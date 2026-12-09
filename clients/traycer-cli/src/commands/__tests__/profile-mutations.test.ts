@@ -896,40 +896,56 @@ describe("synced profile mutations", () => {
     ]);
   });
 
-  it.each([
-    {
-      verb: "remove",
-      run: () =>
-        buildProfileRemoveCommand({
-          provider: "claude",
-          profile: "old-id",
-          yes: true,
-        })(makeCtx(true, true)),
-    },
-    { verb: "rename", run: () => renameProfile("old-id", "Chosen") },
-    {
-      verb: "enable",
-      run: () =>
-        buildProfileSetEnabledCommand({
-          provider: "claude",
-          profile: "old-id",
-          enabled: true,
-        })(makeCtx(false, false)),
-    },
-    {
-      verb: "disable",
-      run: () =>
-        buildProfileSetEnabledCommand({
-          provider: "claude",
-          profile: "old-id",
-          enabled: false,
-        })(makeCtx(false, false)),
-    },
-  ])(
-    "hands the host the listed environment once authn accepts a synced $verb",
-    async ({ run }) => {
-      // An agent's own session hands the write over too.
-      vi.stubEnv("TRAYCER_AGENT_ID", "fixture-agent");
+  it.each(
+    [
+      {
+        verb: "remove",
+        run: () =>
+          buildProfileRemoveCommand({
+            provider: "claude",
+            profile: "old-id",
+            yes: true,
+          })(makeCtx(true, true)),
+      },
+      { verb: "rename", run: () => renameProfile("old-id", "Chosen") },
+      {
+        verb: "enable",
+        run: () =>
+          buildProfileSetEnabledCommand({
+            provider: "claude",
+            profile: "old-id",
+            enabled: true,
+          })(makeCtx(false, false)),
+      },
+      {
+        verb: "disable",
+        run: () =>
+          buildProfileSetEnabledCommand({
+            provider: "claude",
+            profile: "old-id",
+            enabled: false,
+          })(makeCtx(false, false)),
+      },
+    ].flatMap((write) => [
+      {
+        ...write,
+        caller: "an agent session",
+        agentId: "fixture-agent",
+        initiator: undefined,
+      },
+      // The path already hands over from both; this row covers the second.
+      {
+        ...write,
+        caller: "a Desktop-run CLI",
+        agentId: undefined,
+        initiator: "desktop",
+      },
+    ]),
+  )(
+    "hands the host the listed environment once authn accepts a synced $verb from $caller",
+    async ({ run, agentId, initiator }) => {
+      vi.stubEnv("TRAYCER_AGENT_ID", agentId);
+      vi.stubEnv("TRAYCER_HOST_UPDATE_INITIATOR", initiator);
       installRecord(null);
       const item = {
         kind: "managed_profile",

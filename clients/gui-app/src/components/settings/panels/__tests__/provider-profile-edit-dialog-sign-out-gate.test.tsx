@@ -542,7 +542,10 @@ function installSignOutClient() {
       requestId += 1;
       return `req-sign-out-${String(requestId)}`;
     },
-    handlers: { "providers.signOutProfile": () => ({ signedOut: true }) },
+    handlers: {
+      "providers.signOutProfile": () => ({ signedOut: true }),
+      "environment.readNow": () => ({ applied: true }),
+    },
   });
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
@@ -711,7 +714,7 @@ describe("<ProfileEditDialog /> sign-out gate", () => {
     expect(fixture.authnRequests).toEqual([]);
   });
 
-  it("signs out in the listed environment when the host cannot offer sign-ins", async () => {
+  it("signs out in the listed environment when the host cannot offer sign-ins, and hands the sign-out to the computer", async () => {
     fixture.profileRecordsEnvironmentId = "listed-environment";
     fixture.supportsSignOut = false;
     const messenger = installSignOutClient();
@@ -743,8 +746,15 @@ describe("<ProfileEditDialog /> sign-out gate", () => {
       "profile-work",
       null,
     );
-    expect(messenger.calls).toEqual([]);
     await waitFor(() => expect(fixture.openChanges).toEqual([false]));
+    expect(
+      messenger.calls.map(({ method, params }) => ({ method, params })),
+    ).toEqual([
+      {
+        method: "environment.readNow",
+        params: { environmentId: "listed-environment" },
+      },
+    ]);
   });
 
   it("asks for an update when a record list has no environment witness", async () => {
