@@ -46,9 +46,6 @@ describe("the new-conversation modal's early agent", () => {
     await mountPrestartModal();
     typeAsPerson("hello");
     const session = client.live[0];
-    act(() => {
-      session.emitState("ready", null);
-    });
     const answer = Promise.withResolvers<{
       chatId: string;
       initialTurnStarted: boolean;
@@ -83,9 +80,6 @@ describe("the new-conversation modal's early agent", () => {
     await mountPrestartModal();
     typeAsPerson("hello");
     const session = client.live[0];
-    act(() => {
-      session.emitState("ready", null);
-    });
     testState.createChat.mockRejectedValue(new Error("the host said no"));
 
     submit();
@@ -99,9 +93,6 @@ describe("the new-conversation modal's early agent", () => {
     await mountPrestartModal();
     typeAsPerson("hello");
     const session = client.live[0];
-    act(() => {
-      session.emitState("ready", null);
-    });
     expect(pins.held).toBe(1);
     // The write the Send makes just before it dispatches the create.
     const titleWriteError = new Error("the title write failed");
@@ -125,39 +116,6 @@ describe("the new-conversation modal's early agent", () => {
       process.off("unhandledRejection", onRejection);
       testState.titleWriteError = null;
     }
-  });
-
-  it("creates with the chat id of a stream the host has not answered, and keeps it open until the create settles", async () => {
-    await mountPrestartModal();
-    typeAsPerson("hello");
-    const session = client.live[0];
-    const answer = Promise.withResolvers<{
-      chatId: string;
-      initialTurnStarted: boolean;
-    }>();
-    testState.createChat.mockImplementation(() => answer.promise);
-
-    submit();
-
-    await waitFor(() => {
-      expect(testState.createChat).toHaveBeenCalledTimes(1);
-    });
-    expect(testState.createChat.mock.calls[0][0]).toMatchObject({
-      epicId: EPIC_ID,
-      chatId: session.params.chatId,
-    });
-    expect(session.closed).toBe(false);
-
-    await act(async () => {
-      answer.resolve({
-        chatId: session.params.chatId,
-        initialTurnStarted: true,
-      });
-      await answer.promise;
-    });
-    await waitFor(() => {
-      expect(session.closed).toBe(true);
-    });
   });
 
   it("holds no agent while a sandbox is staged", async () => {

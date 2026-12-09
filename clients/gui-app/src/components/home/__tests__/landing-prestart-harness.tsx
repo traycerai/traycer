@@ -189,10 +189,3 @@ export function openPrestartedStream(draftId: string): {
   const [session] = prestartHost.client.live;
   return { harness, session, toolbarStore };
 }
-
-/** The host reports `session`'s agent ready. */
-export function acknowledgePrestart(session: FakePrestartSession): void {
-  act(() => {
-    session.emitState("ready", null);
-  });
-}

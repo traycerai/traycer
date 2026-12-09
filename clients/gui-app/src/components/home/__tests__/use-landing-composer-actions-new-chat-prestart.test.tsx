@@ -7,7 +7,6 @@ import {
 } from "./use-landing-composer-actions.fixture";
 import {
   PRESTART_SURFACE,
-  acknowledgePrestart as acknowledge,
   installPrestartHost,
   openPrestartedStream,
   prestartHost,
@@ -105,7 +104,6 @@ describe("the Start page's early agent through Send", () => {
       "names the stream's ids, keeps the stream open until it settles, and closes it when it %s",
       async (_name, answer) => {
         const { harness, session } = startPrestartedDraft();
-        acknowledge(session);
         const gate = deferred<void>();
         const dispatched = deferred<void>();
         landingMocks.request.mockImplementation(async (method) => {
@@ -134,36 +132,8 @@ describe("the Start page's early agent through Send", () => {
     );
   });
 
-  it("creates with the ids of a stream the host has not answered, and keeps it open until the create settles", async () => {
-    const { harness, session } = startPrestartedDraft();
-    const gate = deferred<void>();
-    const dispatched = deferred<void>();
-    landingMocks.request.mockImplementation(async (method) => {
-      if (method !== "epic.create") return {};
-      dispatched.resolve();
-      await gate.promise;
-      return { roomInfo: null };
-    });
-
-    harness.send(null);
-    await dispatched.promise;
-
-    expect(createCall()).toEqual({
-      epicId: session.params.epicId,
-      chatId: session.params.chatId,
-    });
-    expect(session.closed).toBe(false);
-
-    gate.resolve();
-    await waitFor(() => {
-      expect(session.closed).toBe(true);
-    });
-    harness.queryClient.clear();
-  });
-
   it("closes the stream when the create is not started because the draft closed first", async () => {
     const { harness, session } = startPrestartedDraft();
-    acknowledge(session);
     // The first write the Send makes after taking the ids.
     const stop = useInitialChatHandoffStore.subscribe(() => {
       draftRuntimeRegistry.getOrHydrate(DRAFT_ID)?.close();
@@ -185,7 +155,6 @@ describe("the Start page's early agent through Send", () => {
 
   it("closes the stream, and releases its transport retain, when the Send throws after taking its ids and before the create", () => {
     const { harness, session } = startPrestartedDraft();
-    acknowledge(session);
     expect(prestartHost.pins.held).toBe(1);
     // The first write the Send makes after taking the ids.
     const stop = useInitialChatHandoffStore.subscribe(() => {
