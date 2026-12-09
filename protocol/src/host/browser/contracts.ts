@@ -521,12 +521,30 @@ export type BrowserRemotePartitionCookiesDelta = z.infer<
 
 /**
  * Instruction to empty this home's own remote-partition slice without touching
- * the home's store key or main-jar copy.
+ * the home's store key or main-jar copy. Frozen 2.6 shape, which its answer
+ * `remotePartitionForgetApplied` echoes; 2.7 adds the writer.
  */
-export const browserForgetRemotePartitionCookiesSchema = lazySchema(() =>
+const browserForgetRemotePartitionCookiesV26Schema = lazySchema(() =>
   z
     .object({
       forgottenAt: z.number(),
+    })
+    .strict(),
+);
+
+/** {@link browserForgetRemotePartitionCookiesV26Schema} naming its desktop. */
+export const browserForgetRemotePartitionCookiesSchema = lazySchema(() =>
+  z
+    .object({
+      ...browserForgetRemotePartitionCookiesV26Schema.shape,
+      /**
+       * The desktop install that sent this forget: one random id, the same
+       * on every home and window, so the home keeps each desktop's latest
+       * forget apart and reads that desktop's re-send as a re-send. `null`
+       * from a sender that names none. Unauthenticated: a wrong id can only
+       * make a forget apply, or make that desktop's own re-send read as one.
+       */
+      writerId: z.string().min(1).nullable().default(null),
     })
     .strict(),
 );
@@ -2140,7 +2158,7 @@ const browserSessionsServerFrameV26Arms = [
         // naming it arrives.
         kind: z.literal("remotePartitionForgetApplied"),
         ...textFrameFields,
-        ...browserForgetRemotePartitionCookiesSchema.shape,
+        ...browserForgetRemotePartitionCookiesV26Schema.shape,
       })
       .strict(),
   ),
@@ -2246,6 +2264,21 @@ const browserSessionsRemotePartitionCookiesDeltaFrameV26Schema = lazySchema(
       .strict(),
 );
 
+/**
+ * Clears this account's remote-partition slice on this home without touching
+ * the store key or main-jar copy. Frozen 2.6 shape; 2.7 names the desktop.
+ */
+const browserSessionsForgetRemotePartitionCookiesFrameV26Schema = lazySchema(
+  () =>
+    z
+      .object({
+        kind: z.literal("forgetRemotePartitionCookies"),
+        ...textFrameFields,
+        ...browserForgetRemotePartitionCookiesV26Schema.shape,
+      })
+      .strict(),
+);
+
 const browserSessionsClientFrameV26Arms = [
   lazySchema(() =>
     z
@@ -2258,17 +2291,7 @@ const browserSessionsClientFrameV26Arms = [
       .strict(),
   ),
   browserSessionsRemotePartitionCookiesDeltaFrameV26Schema,
-  lazySchema(() =>
-    z
-      .object({
-        // Clears this account's remote-partition slice on this home without
-        // touching the store key or main-jar copy.
-        kind: z.literal("forgetRemotePartitionCookies"),
-        ...textFrameFields,
-        ...browserForgetRemotePartitionCookiesSchema.shape,
-      })
-      .strict(),
-  ),
+  browserSessionsForgetRemotePartitionCookiesFrameV26Schema,
   lazySchema(() =>
     z
       .object({
@@ -2327,8 +2350,9 @@ export type BrowserSessionsClientFrameV26 = z.infer<
 // --- browser.sessions@2.7: a removal names the copy it ended --------------
 //
 // No new frame kind: the two delta arms are replaced by ones whose removed
-// keys carry `valueDigest`. A 2.6 peer's strict arms reject that key, so a
-// sender projects with `projectBrowserSessionsClientFrameToV26`, which drops it.
+// keys carry `valueDigest`, and the forget arm by one naming its desktop
+// (`writerId`). A 2.6 peer's strict arms reject those keys, so a sender
+// projects with `projectBrowserSessionsClientFrameToV26`, which drops them.
 
 /** The live `browser.sessions` client line, `@2.7`. */
 export const browserSessionsClientFrameSchema = lazySchema(() =>
@@ -2347,9 +2371,17 @@ export const browserSessionsClientFrameSchema = lazySchema(() =>
         ...browserRemotePartitionCookiesDeltaSchema.shape,
       })
       .strict(),
+    z
+      .object({
+        kind: z.literal("forgetRemotePartitionCookies"),
+        ...textFrameFields,
+        ...browserForgetRemotePartitionCookiesSchema.shape,
+      })
+      .strict(),
     ...withoutArms(browserSessionsClientFrameV26Schema.options, [
       browserSessionsPrimaryProfileDeltaFrameV26Schema,
       browserSessionsRemotePartitionCookiesDeltaFrameV26Schema,
+      browserSessionsForgetRemotePartitionCookiesFrameV26Schema,
     ]),
   ]),
 );
@@ -2548,9 +2580,10 @@ export function projectBrowserPrimaryProfileDeltaToV26(
 
 /**
  * A live client frame as a 2.6 peer may receive it: removed keys without the
- * 2.7 value digest, which that peer's strict arms reject, and a remote
- * partition's delta without its removal id. Its removal is then unconditional,
- * as every removal was before 2.7, and never answered.
+ * 2.7 value digest, which that peer's strict arms reject, a remote
+ * partition's delta without its removal id, and a forget without its writer.
+ * The removal is then unconditional, as every removal was before 2.7, and
+ * never answered.
  */
 export function projectBrowserSessionsClientFrameToV26(
   frame: BrowserSessionsClientFrame,
@@ -2570,6 +2603,12 @@ export function projectBrowserSessionsClientFrameToV26(
           path,
         })),
         capturedAt: frame.capturedAt,
+      };
+    case "forgetRemotePartitionCookies":
+      return {
+        kind: frame.kind,
+        hasBinaryPayload: frame.hasBinaryPayload,
+        forgottenAt: frame.forgottenAt,
       };
     default:
       return frame;

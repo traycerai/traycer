@@ -199,6 +199,7 @@ export class BrowserSessionsStreamClient {
       kind: "forgetRemotePartitionCookies",
       hasBinaryPayload: false,
       forgottenAt: forget.forgottenAt,
+      writerId: forget.writerId,
     });
     return true;
   }

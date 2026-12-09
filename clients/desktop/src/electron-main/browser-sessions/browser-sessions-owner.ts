@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type {
   BrowserForgetLedger,
-  BrowserForgetRemotePartitionCookies,
   BrowserPrimaryProfileDelta,
   BrowserRemotePartitionCookiesDelta,
   BrowserSessionsClientFrame,
@@ -283,6 +282,8 @@ export interface BrowserSessionsRemotePartitionPort {
     hostId: string,
     removalId: string,
   ): Promise<void>;
+  /** This desktop install's id, the same for every home and window. */
+  writerId(): string;
 }
 
 export interface BrowserSessionsRegistryDeps {
@@ -714,11 +715,11 @@ export class BrowserSessionsRegistry {
   sendForgetRemotePartitionCookies(
     userId: string,
     hostId: string,
-    forget: BrowserForgetRemotePartitionCookies,
+    forgottenAt: number,
   ): boolean {
     for (const stream of this.streams.values()) {
       if (!stream.matchesRemotePartitionTarget(userId, hostId)) continue;
-      if (stream.sendForgetRemotePartitionCookiesNow(forget)) return true;
+      if (stream.sendForgetRemotePartitionCookiesNow(forgottenAt)) return true;
     }
     return false;
   }
@@ -1505,9 +1506,7 @@ class BrowserSessionsStream {
     };
   }
 
-  sendForgetRemotePartitionCookiesNow(
-    forget: BrowserForgetRemotePartitionCookies,
-  ): boolean {
+  sendForgetRemotePartitionCookiesNow(forgottenAt: number): boolean {
     if (
       this.connectionId === null ||
       this.remoteLifecycleReadyConnectionId !== this.connectionId ||
@@ -1515,7 +1514,18 @@ class BrowserSessionsStream {
     ) {
       return false;
     }
-    return this.client.sendForgetRemotePartitionCookies(forget);
+    return this.sendForget(this.client, forgottenAt);
+  }
+
+  /** Every Remove all this desktop sends a home goes out here. */
+  private sendForget(
+    client: BrowserSessionsStreamClient,
+    forgottenAt: number,
+  ): boolean {
+    return client.sendForgetRemotePartitionCookies({
+      forgottenAt,
+      writerId: this.deps.remotePartitions.writerId(),
+    });
   }
 
   get primaryProfileReady(): boolean {
@@ -2335,10 +2345,7 @@ class BrowserSessionsStream {
     const client = this.client;
     if (client === null) return null;
     const forgottenAt = this.heldForgetAt;
-    if (
-      forgottenAt !== null &&
-      !client.sendForgetRemotePartitionCookies({ forgottenAt })
-    ) {
+    if (forgottenAt !== null && !this.sendForget(client, forgottenAt)) {
       return null;
     }
     const answered = client.supportsRemotePartitionRemovalAnswers();
@@ -2483,11 +2490,12 @@ class BrowserSessionsStream {
               (resent.sentForgetAt === null ||
                 pending.pendingForgetAt > resent.sentForgetAt)
             ) {
-              const sentForget =
-                this.client?.sendForgetRemotePartitionCookies({
-                  forgottenAt: pending.pendingForgetAt,
-                }) ?? false;
-              if (!sentForget) return false;
+              if (
+                this.client === null ||
+                !this.sendForget(this.client, pending.pendingForgetAt)
+              ) {
+                return false;
+              }
             }
             for (const pendingDelta of pending.pendingRemovalDeltas) {
               if (!this.sendRemotePartitionDelta(pendingDelta)) return false;

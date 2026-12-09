@@ -1623,7 +1623,9 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
     const { removalId: _removalId, ...deltaPayloadV26 } = deltaPayload;
     const forgetPayload = {
       forgottenAt: 3_000,
+      writerId: "desktop-1",
     };
+    const { writerId: _writerId, ...forgetPayloadV26 } = forgetPayload;
     const releasePayload = {
       sessionId: "sess-1",
       tabId: "tab-1",
@@ -1799,8 +1801,8 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
     stream26.sendClientFrame(guestClosedFrame);
     stream26.sendClientFrame(reopenFrame);
 
-    // A 2.6 host's strict arm rejects the 2.7 digest and removal id, so the
-    // delta goes without them.
+    // A 2.6 host's strict arms reject the 2.7 digest, removal id and writer,
+    // so the delta and the forget go without them.
     expect(sockets26[0].textSent.slice(sentBefore26).map(parseSent)).toEqual([
       snapshotFrame,
       {
@@ -1809,7 +1811,11 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
         ...deltaPayloadV26,
         removedKeys: [{ domain: "example.com", name: "old", path: "/" }],
       },
-      forgetFrame,
+      {
+        kind: "forgetRemotePartitionCookies",
+        hasBinaryPayload: false,
+        ...forgetPayloadV26,
+      },
       releaseFlushedFrame,
       guestClosedFrame,
       reopenFrame,
@@ -1833,7 +1839,8 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
     );
     expect(sockets26[0].textSent).toHaveLength(sentAfterClose);
 
-    // 3. On negotiated @2.7: the removal names the copy it ended, and itself.
+    // 3. On negotiated @2.7: the removal names the copy it ended, and itself;
+    // the forget names its desktop.
     const { factory: factory27, sockets: sockets27 } = makeFactory();
     const stream27 = new BrowserSessionsStreamClient({
       wsStreamClient: makeClient(factory27),
@@ -1846,8 +1853,10 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
     completeHandshakeAtBrowserSessionsMinor(sockets27[0], 7);
     const sentBefore27 = sockets27[0].textSent.length;
     expect(stream27.sendRemotePartitionCookiesDelta(deltaPayload)).toBe(true);
+    expect(stream27.sendForgetRemotePartitionCookies(forgetPayload)).toBe(true);
     expect(sockets27[0].textSent.slice(sentBefore27).map(parseSent)).toEqual([
       deltaFrame,
+      forgetFrame,
     ]);
     stream27.close();
   });

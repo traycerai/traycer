@@ -87,6 +87,7 @@ import {
   recordUnansweredRemotePartitionRemoval,
   remotePartitionEntryFor,
   remotePartitionFor,
+  remotePartitionWriterId,
   removeRemotePartitions,
   retireRemotePartitionRemoval,
   unansweredRemotePartitionRemovals,
@@ -337,6 +338,7 @@ function partitionsKeepingRemovals(
     recordUnansweredRemoval: recordUnansweredRemotePartitionRemoval,
     unansweredRemovals: unansweredRemotePartitionRemovals,
     retireRemoval: retireRemotePartitionRemoval,
+    writerId: remotePartitionWriterId,
   };
 }
 
@@ -604,9 +606,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       registry.sendRemotePartitionCookiesDelta("user-1", "remote-a", deltaA),
     ).toBe(true);
     expect(
-      registry.sendForgetRemotePartitionCookies("user-1", "remote-a", {
-        forgottenAt: 2_000,
-      }),
+      registry.sendForgetRemotePartitionCookies("user-1", "remote-a", 2_000),
     ).toBe(true);
 
     // Wrong user never sends to user-1's stream.
@@ -614,9 +614,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       registry.sendRemotePartitionCookiesDelta("user-2", "remote-a", deltaA),
     ).toBe(false);
     expect(
-      registry.sendForgetRemotePartitionCookies("user-2", "remote-a", {
-        forgottenAt: 2_000,
-      }),
+      registry.sendForgetRemotePartitionCookies("user-2", "remote-a", 2_000),
     ).toBe(false);
 
     // Local host NEVER receives any remote partition frame.
@@ -785,17 +783,17 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       ),
     ).toBe(true);
     expect(
-      registry.sendForgetRemotePartitionCookies("user-1", "personal-sandbox", {
-        forgottenAt: 200,
-      }),
+      registry.sendForgetRemotePartitionCookies(
+        "user-1",
+        "personal-sandbox",
+        200,
+      ),
     ).toBe(true);
     expect(
       registry.sendRemotePartitionCookiesDelta("user-1", "team-home", sbDelta),
     ).toBe(false);
     expect(
-      registry.sendForgetRemotePartitionCookies("user-1", "team-home", {
-        forgottenAt: 200,
-      }),
+      registry.sendForgetRemotePartitionCookies("user-1", "team-home", 200),
     ).toBe(false);
     expect(
       registry.sendRemotePartitionCookiesDelta(
@@ -805,9 +803,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       ),
     ).toBe(false);
     expect(
-      registry.sendForgetRemotePartitionCookies("user-1", "team-sandbox", {
-        forgottenAt: 200,
-      }),
+      registry.sendForgetRemotePartitionCookies("user-1", "team-sandbox", 200),
     ).toBe(false);
 
     expect(
@@ -1201,9 +1197,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       ),
     ).toBe(false);
     expect(
-      registry.sendForgetRemotePartitionCookies("user-1", "remote-v24", {
-        forgottenAt: 20,
-      }),
+      registry.sendForgetRemotePartitionCookies("user-1", "remote-v24", 20),
     ).toBe(false);
 
     // Pending forget stays persisted on disk across restart.
@@ -1405,9 +1399,11 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       ),
     ).toBe(false);
     expect(
-      registry.sendForgetRemotePartitionCookies("user-1", "remote-accept", {
-        forgottenAt: 1_001,
-      }),
+      registry.sendForgetRemotePartitionCookies(
+        "user-1",
+        "remote-accept",
+        1_001,
+      ),
     ).toBe(false);
 
     // Explicit refusal (accepted: false) leaves attach unrun and pending queue intact on disk.
@@ -1425,9 +1421,11 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       ),
     ).toBe(false);
     expect(
-      registry.sendForgetRemotePartitionCookies("user-1", "remote-accept", {
-        forgottenAt: 1_003,
-      }),
+      registry.sendForgetRemotePartitionCookies(
+        "user-1",
+        "remote-accept",
+        1_003,
+      ),
     ).toBe(false);
 
     await initRemotePartitionStore(browserRemotePartitionsFilePath());
@@ -1924,9 +1922,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       ),
     ).toBe(false);
     expect(
-      registry.sendForgetRemotePartitionCookies("user-1", "remote-v25", {
-        forgottenAt: 20,
-      }),
+      registry.sendForgetRemotePartitionCookies("user-1", "remote-v25", 20),
     ).toBe(false);
     expect(v25Session.framesOfKind("remotePartitionCookiesDelta")).toEqual([]);
     expect(v25Session.framesOfKind("forgetRemotePartitionCookies")).toEqual([]);
@@ -3083,6 +3079,59 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
   });
 
   describe("a Remove all's answer", () => {
+    it("names this desktop on every Remove all it sends a 2.7 home, the same on every window: pending on disk at attach, and live", async () => {
+      const { harness, registry } = registryForHome(
+        "remote-writer",
+        registries,
+        // Held by no connection, so each sends it from disk at its attach.
+        { pendingForgetAt: () => null },
+      );
+      await recordRemotePartition({
+        userId: "user-1",
+        hostId: "remote-writer",
+        partition: remotePartitionFor("user-1", "remote-writer"),
+      });
+      await recordPendingRemotePartitionForget("user-1", "remote-writer", 800);
+      const windows: FakeStreamSession[] = [];
+      for (const n of [1, 2]) {
+        const { session } = await openAcceptedPrimaryRemoteStream(
+          harness,
+          registry,
+          {
+            windowId: `win-${n}`,
+            hostId: "remote-writer",
+            minor: 7,
+            tabId: `tab-${n}`,
+          },
+        );
+        await vi.waitFor(() =>
+          expect(
+            session.framesOfKind("remotePartitionCookiesSnapshot"),
+          ).toHaveLength(1),
+        );
+        windows.push(session);
+      }
+      expect(
+        registry.sendForgetRemotePartitionCookies(
+          "user-1",
+          "remote-writer",
+          900,
+        ),
+      ).toBe(true);
+
+      const forget = (forgottenAt: number): unknown => ({
+        kind: "forgetRemotePartitionCookies",
+        hasBinaryPayload: false,
+        forgottenAt,
+        writerId: remotePartitionWriterId(),
+      });
+      expect(
+        windows.map((session) =>
+          session.framesOfKind("forgetRemotePartitionCookies"),
+        ),
+      ).toEqual([[forget(800), forget(900)], [forget(800)]]);
+    });
+
     it("holds a Remove all on every live connection to the home from its start, until each hears its own answer", async () => {
       const forgets = forgetsOfHome();
       const { harness, registry } = registryForHome(
@@ -3181,6 +3230,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
             kind: "forgetRemotePartitionCookies",
             hasBinaryPayload: false,
             forgottenAt: 900,
+            writerId: remotePartitionWriterId(),
           },
         ]);
         expect(removalIdsSent(session)).toEqual(["removal-after-forget"]);

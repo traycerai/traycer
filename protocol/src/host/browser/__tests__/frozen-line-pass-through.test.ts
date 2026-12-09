@@ -29,7 +29,9 @@ type KeysPassedToAFrozenLineThatItLacks =
       BrowserSessionsClientFrameV26,
       Exclude<
         BrowserSessionsClientFrame["kind"],
-        "primaryProfileDelta" | "remotePartitionCookiesDelta"
+        | "primaryProfileDelta"
+        | "remotePartitionCookiesDelta"
+        | "forgetRemotePartitionCookies"
       >
     >
   | LiveOnlyKeyPathsOfFrames<

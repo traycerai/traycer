@@ -2,7 +2,6 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { BrowserForgetRemotePartitionCookies } from "@traycer/protocol/host/browser/contracts";
 import { browserCookieValueDigest } from "@traycer/protocol/host/browser/cookie-value-digest";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -1137,7 +1136,7 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
 
     const forgetCalls: Array<{
       readonly hostId: string;
-      readonly forget: BrowserForgetRemotePartitionCookies;
+      readonly forgottenAt: number;
       readonly pendingAtSend: number | null;
     }> = [];
     const holds: Array<{
@@ -1152,10 +1151,10 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     ]);
     await forgetRemoteLoginsForUser(
       "user-a",
-      (hostId, forget) => {
+      (hostId, forgottenAt) => {
         forgetCalls.push({
           hostId,
-          forget,
+          forgottenAt,
           pendingAtSend:
             remotePartitionEntryFor("user-a", hostId)?.pendingForgetAt ?? null,
         });
@@ -1184,15 +1183,15 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     // Recorded before it is sent, and kept whether or not the frame was
     // written: only the home's answer retires it.
     for (const call of forgetCalls) {
-      expect(call.pendingAtSend).toBe(call.forget.forgottenAt);
+      expect(call.pendingAtSend).toBe(call.forgottenAt);
       expect(
         remotePartitionEntryFor("user-a", call.hostId)?.pendingForgetAt,
-      ).toBe(call.forget.forgottenAt);
+      ).toBe(call.forgottenAt);
     }
     expect(getOrCreateSession(team.partition).clearStorageDataCalls).toBe(1);
     // Each home's live connections hold the forget from before its partition
     // is touched.
-    const forgottenAt = forgetCalls[0]?.forget.forgottenAt;
+    const forgottenAt = forgetCalls[0]?.forgottenAt;
     expect(holds).toEqual(
       ["online-home", "offline-sandbox", "team-home"].map((hostId) => ({
         hostId,

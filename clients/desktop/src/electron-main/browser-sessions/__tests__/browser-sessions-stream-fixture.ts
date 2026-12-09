@@ -525,6 +525,7 @@ export function createRegistryHarness(): RegistryHarness {
         recordUnansweredRemoval: async () => undefined,
         unansweredRemovals: () => [],
         retireRemoval: async () => undefined,
+        writerId: () => "desktop-writer",
       },
       tabs: tabs.port,
       nativeCapture: null,
