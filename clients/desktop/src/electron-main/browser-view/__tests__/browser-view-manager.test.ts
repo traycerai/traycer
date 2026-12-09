@@ -1383,14 +1383,19 @@ function createHarnessWithOptions(
         ? harnessOptions.resolvePartition(input)
         : partitionForProfile(input.profile, input.sessionId),
     // The real one validates and narrows; this harness is about the manager,
-    // so it echoes what it was handed - the narrowing has its own suite.
+    // so it returns the seed's storage unnarrowed - the narrowing has its own
+    // suite. Like the real one, it returns storage alone: the seed's gates
+    // are not storage, and the seed script's strict parse rejects them.
     seedStorageState: async (input, webContents) => {
       seededWebContents.push(webContents);
       changed();
       const hold = pendingSeedHold;
       pendingSeedHold = null;
       if (hold !== null) await hold;
-      return input.seedStorageState;
+      const seed = input.seedStorageState;
+      return seed === null
+        ? null
+        : { cookies: seed.cookies, origins: seed.origins };
     },
     observePrimaryProfileOrigin: (url, _webContents, profile) => {
       if (profile !== "primary") return;
