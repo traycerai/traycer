@@ -350,6 +350,39 @@ async function openTallCard(page: Page): Promise<void> {
   await expectTallFrame(page, 1_700);
 }
 
+test("a reader's first wheel to the top while the chat opens keeps the transcript at the top", async ({
+  page,
+}) => {
+  await open(page);
+  const scroller = page.locator(transcriptNode());
+  await expect
+    .poll(() => scroller.evaluate((node) => node.scrollTop))
+    .toBeGreaterThan(0);
+
+  // Chrome applies a passive wheel's scroll before it dispatches the event, and
+  // reports the scroll afterwards. Both are done in one task here: a wheel sent
+  // from outside while the transcript grows is clamped to the shorter layout
+  // the compositor still has, and stops short of the top.
+  /** The transcript's offset: at the wheel, then once a frame. */
+  const tops = await scroller.evaluateHandle((node) => {
+    node.scrollTop = 0;
+    node.dispatchEvent(
+      new WheelEvent("wheel", { deltaY: -node.scrollHeight, bubbles: true }),
+    );
+    const seen: number[] = [];
+    const sample = (): void => {
+      seen.push(node.scrollTop);
+      requestAnimationFrame(sample);
+    };
+    sample();
+    return seen;
+  });
+  await expect(card(page, CARD_A)).toBeVisible();
+  await expect(pageFrame(page, CARD_A).locator("#known")).toBeVisible();
+
+  expect(Math.max(...(await tops.jsonValue()))).toBeLessThanOrEqual(1);
+});
+
 test("the blank part of the stuck row keeps the pointer off the page under it", async ({
   page,
 }) => {

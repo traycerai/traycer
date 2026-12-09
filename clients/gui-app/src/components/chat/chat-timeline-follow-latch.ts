@@ -598,7 +598,8 @@ type ArmedReaderDeparture =
       readonly source: "gesture";
       readonly direction: ChatTimelineReaderScrollDirection;
       /** False when fresh issue-time geometry proves this gesture cannot move
-       *  in its requested direction (for example, wheel-up at scrollTop=0). */
+       *  in its requested direction (for example, wheel-up at scrollTop=0
+       *  where the ledger had it, `readerGestureMayMove`). */
       readonly blocksAutomaticCorrection: boolean;
       /** Live geometry at the gesture's event, carried with every announced
        *  write since (`noteScrollerMoved`); null when unmeasurable. Its own
@@ -1759,6 +1760,29 @@ function canReaderGestureMove(
   return geometry.scrollHeight - geometry.clientHeight - geometry.scrollTop > 0;
 }
 
+/** Whether a reader gesture can move the view, judged on fresh geometry; an
+ *  unmeasurable view cannot prove it cannot. A gesture away from the end that
+ *  finds the view at the top, below which the ledger last had it, has already
+ *  moved it: a passive wheel can scroll before its dispatch, and its report is
+ *  still to come. Off the end, nothing else moves the view unannounced
+ *  (`expectedScrollTopRef`). */
+function readerGestureMayMove(
+  geometry: ChatTimelineScrollGeometry | null,
+  accountedBeforeInput: number | null,
+  direction: ChatTimelineReaderScrollDirection,
+): boolean {
+  if (geometry === null || canReaderGestureMove(geometry, direction)) {
+    return true;
+  }
+  return (
+    direction === "away-from-end" &&
+    accountedBeforeInput !== null &&
+    !isChatTimelineAtStrictBottom(geometry) &&
+    restingScrollTop(geometry) <
+      accountedBeforeInput - CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
+  );
+}
+
 /**
  * Replaces the rejected render-gated `maintainScrollAtEnd` design entirely.
  *
@@ -2597,8 +2621,11 @@ export function useChatTimelineFollowLatch(
         liveGeometry !== null && isChatTimelineGeometryMeasurable(liveGeometry)
           ? liveGeometry
           : null;
-      const blocksAutomaticCorrection =
-        geometry === null || canReaderGestureMove(geometry, intent.direction);
+      const blocksAutomaticCorrection = readerGestureMayMove(
+        geometry,
+        accountedBeforeInput,
+        intent.direction,
+      );
       const isTouchContact =
         armedReaderDepartureRef.current?.source === "touch";
       startReaderAnchorTravel(

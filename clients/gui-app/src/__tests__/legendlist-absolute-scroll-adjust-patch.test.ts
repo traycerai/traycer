@@ -1905,14 +1905,19 @@ recheckReaderAnchor(ctx);`,
     // replaced it before it finished (a following chat's end correction), or
     // replaced such a command, is finished the same way: left unfinished, the
     // list stays transparent and takes no pointer until a later measurement
-    // re-issues the first paint at the end.
+    // re-issues the first paint at the end. In `react.*` that finish's
+    // re-layout anchors nothing (`readerTookView`): the rows the list last
+    // drew are the first paint's, and holding them carried a reader who had
+    // wheeled to the top back down by every re-estimate above them.
     it(`${file} finishes an in-flight first-paint scroll where the reader is when it, or a command that took the view from it, is cancelled`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       expect(source).toContain(
         "const isInitialScrollInFlight = !!(state.scrollingTo && (state.scrollingTo.isInitialScroll || state.scrollingTo.tookViewFromInitialScroll && hasActiveInitialScroll(state)));\n      ++imperativeScrollToken;\n      const runPendingScrollToEnd = state.runPendingScrollToEnd;\n      cancelImperativeScroll(state);\n      state.runPendingScrollToEnd = runPendingScrollToEnd;",
       );
       expect(source).toContain(
-        "        clearBootstrapInitialScrollSession(state);\n        finishInitialScroll(ctx, {\n          recalculateItems: true,\n          resolvedOffset: getObservedBootstrapInitialScrollOffset(state)\n        });\n      }\n      return true;",
+        file.startsWith("react.")
+          ? "        clearBootstrapInitialScrollSession(state);\n        finishInitialScroll(ctx, {\n          readerTookView: true,\n          recalculateItems: true,\n          resolvedOffset: getObservedBootstrapInitialScrollOffset(state)\n        });\n      }\n      return true;"
+          : "        clearBootstrapInitialScrollSession(state);\n        finishInitialScroll(ctx, {\n          recalculateItems: true,\n          resolvedOffset: getObservedBootstrapInitialScrollOffset(state)\n        });\n      }\n      return true;",
       );
       expect(source).toContain(
         "    const replaced = state.scrollingTo;\n    state.scrollingTo = {\n      ...scrollTarget,\n      ...averageSizeSnapshot ? { averageSizeSnapshot } : {},\n",
@@ -2060,15 +2065,16 @@ recheckReaderAnchor(ctx);`,
     // Anchoring that re-layout keeps the rows the scroll left on screen there,
     // except at the end, where anchoring inflates the content for a frame.
     // `react.*` alone holds the estimates above the view in that pass, and
-    // releases them only after the initial scroll to the end.
-    it(`${file} recalculates a settled scroll with MVCP unless it finished at the end`, () => {
+    // releases them only after the initial scroll to the end. It anchors
+    // nothing there after the reader took the view from the scroll either.
+    it(`${file} recalculates a settled scroll with MVCP unless it finished at the end${file.startsWith("react.") ? " or the reader took the view from it" : ""}`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       expect(source).toContain(
         "const finishedAtEnd = contentSize < state.scrollLength || distanceFromEnd <= EDGE_POSITION_EPSILON;",
       );
       expect(source).toContain(
         file.startsWith("react.")
-          ? "state.triggerCalculateItemsInView) == null ? void 0 : _b.call(state, { doMVCP: !finishedAtEnd, forceFullItemPositions: true, refreshEstimatesAtEnd: finishedAtEnd && !!initialScrollToEnd && liveAtEnd });"
+          ? "state.triggerCalculateItemsInView) == null ? void 0 : _b.call(state, { doMVCP: !finishedAtEnd && !readerTookView, forceFullItemPositions: true, refreshEstimatesAtEnd: finishedAtEnd && !!initialScrollToEnd && liveAtEnd });"
           : "state.triggerCalculateItemsInView) == null ? void 0 : _b.call(state, { doMVCP: !finishedAtEnd, forceFullItemPositions: true });",
       );
     });
