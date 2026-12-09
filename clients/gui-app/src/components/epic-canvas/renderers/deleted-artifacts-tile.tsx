@@ -612,6 +612,15 @@ function RecordsDeletedArtifactsTile(props: {
                       })
                     }
                   >
+                    {pendingRestores.includes(
+                      restoreKey(entry.artifactId, entry.deleteId),
+                    ) ? (
+                      <AgentSpinningDots
+                        className={undefined}
+                        testId={undefined}
+                        variant={undefined}
+                      />
+                    ) : null}
                     Restore artifact
                   </Button>
                 </div>

@@ -760,6 +760,14 @@ describe("the Deleted tile on records", () => {
     await renderTile([first, second]);
     const disabled = async (title: string): Promise<boolean> =>
       restoreIn(await row(title)).hasAttribute("disabled");
+    // The button keeps its label; the working indicator is the aria-hidden spinner inside it.
+    const working = async (title: string): Promise<boolean> => {
+      const button = restoreIn(await row(title));
+      expect(button.textContent).toContain("Restore artifact");
+      return button.querySelector('[aria-hidden="true"]') !== null;
+    };
+    expect(await working("First")).toBe(false);
+    expect(await working("Second")).toBe(false);
 
     fireEvent.click(restoreIn(await row("First")));
     await act(() => sent.get(first.artifactId)?.promise ?? Promise.resolve());
@@ -769,6 +777,8 @@ describe("the Deleted tile on records", () => {
     // Starting the second did not release the first.
     expect(await disabled("First")).toBe(true);
     expect(await disabled("Second")).toBe(true);
+    expect(await working("First")).toBe(true);
+    expect(await working("Second")).toBe(true);
 
     await act(async () => {
       replies.get(first.artifactId)?.resolve(answer(first, "queued"));
@@ -777,6 +787,8 @@ describe("the Deleted tile on records", () => {
     await within(await row("First")).findByRole("status");
     expect(await disabled("First")).toBe(false);
     expect(await disabled("Second")).toBe(true);
+    expect(await working("First")).toBe(false);
+    expect(await working("Second")).toBe(true);
 
     await act(async () => {
       replies.get(second.artifactId)?.resolve(answer(second, "queued"));
@@ -784,6 +796,7 @@ describe("the Deleted tile on records", () => {
     });
     await within(await row("Second")).findByRole("status");
     expect(await disabled("Second")).toBe(false);
+    expect(await working("Second")).toBe(false);
     expect(state.revives).toHaveLength(2);
   });
 
