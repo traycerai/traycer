@@ -1,3 +1,4 @@
+import { useHostLease } from "@/hooks/host/use-host-lease";
 import { useSettingsDefaultHostId } from "@/components/settings/settings-default-host";
 import { loggableIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
@@ -26,7 +27,7 @@ import { appLogger } from "@/lib/logger";
 import { UNNAMED_HOST_LABEL } from "@/hooks/agent/use-host-reachability";
 import {
   deriveHostScopeStatus,
-  hostListedOffline,
+  hostReadsAway,
   hostRowDemotion,
   isHostScopeUsable,
   type HostScopeStatus,
@@ -173,13 +174,6 @@ export interface HostScopeSelection {
    * host (`resolveScopedHost`).
    */
   readonly defaultsToFirstHost: boolean;
-  /**
-   * A computer the HOSTS list shows offline reads `unreachable` at once,
-   * without this surface dialling it on its own: only the Environment pages
-   * under a Local pick. Every other surface keeps riding out the relay fuse
-   * grace with its own dial.
-   */
-  readonly offlineReadsAway: boolean;
 }
 
 /** The Settings Host scope, with what only Settings knows of its host. */
@@ -326,7 +320,6 @@ export function useHostScope(): SettingsHostScope {
         fromRow?.hostId ?? (selection ?? hosts.at(0))?.hostId ?? null,
       setScopedHostId,
       defaultsToFirstHost: true,
-      offlineReadsAway: false,
     },
     fromRow === null ? mainOptions : { ...options, hosts, retryLists },
   );
@@ -552,7 +545,6 @@ export const WINDOW_HOST_SELECTION: HostScopeSelection = {
   scopedHostId: null,
   setScopedHostId: noScopedHostWrite,
   defaultsToFirstHost: false,
-  offlineReadsAway: false,
 };
 
 function noScopedHostWrite(): void {
@@ -580,24 +572,19 @@ function usePersonalScope(defaultsToFirstHost: boolean): HostScope {
       scopedHostId: localHostId,
       setScopedHostId: noScopedHostWrite,
       defaultsToFirstHost,
-      offlineReadsAway: localHostId !== null,
     }),
     [localHostId, defaultsToFirstHost],
   );
   return useHostScopeFor(selection);
 }
 
-/**
- * One named computer, for a surface nothing on it can re-point. A remote
- * computer the account lists offline reads as away, as a Local pick's does.
- */
+/** One named computer, for a surface nothing on it can re-point. */
 export function useNamedHostScope(hostId: string): HostScope {
   const selection = useMemo(
     (): HostScopeSelection => ({
       scopedHostId: hostId,
       setScopedHostId: noScopedHostWrite,
       defaultsToFirstHost: false,
-      offlineReadsAway: true,
     }),
     [hostId],
   );
@@ -620,6 +607,12 @@ export function useAccountHostScope(): HostScope {
  */
 export function useHostScopeFor(selection: HostScopeSelection): HostScope {
   return useHostScopeWithOptions(selection, useHostOptions());
+}
+
+/** {@link hostReadsAway} for the scope's host, reading its lease. */
+function useListedAway(host: HostScopeOption | null): boolean {
+  const lease = useHostLease(host === null ? null : host.hostId);
+  return host !== null && hostReadsAway(host, lease);
 }
 
 function useHostScopeWithOptions(
@@ -677,10 +670,8 @@ function useHostScopeWithOptions(
   // entry can still carry a stale URL, so keying on the entry built a
   // live-looking client for a host the status machine was about to call `unreachable`.
   // The rule itself lives in `transientClientEntry`, where a test can reach it.
-  // A remote computer the HOSTS list shows offline, on a surface that reads
-  // it as away: no client is built for it, so nothing here dials it.
-  const listedOffline =
-    selection.offlineReadsAway && host !== null && hostListedOffline(host);
+  // No client is built for an away computer, so nothing here dials it.
+  const listedOffline = useListedAway(host);
   const overrideEntry = useMemo(
     () => transientClientEntry(listedOffline ? null : host, isFollowing),
     [isFollowing, host, listedOffline],

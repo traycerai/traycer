@@ -1,3 +1,4 @@
+import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import {
   SETUP_STEPS,
   setupView,
@@ -9,7 +10,7 @@ import {
 } from "@/components/settings/environment/local-row-cohort";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import {
-  hostListedOffline,
+  hostReadsAway,
   unreachableNoticeTitle,
 } from "@/components/settings/host-scope/host-scope-status";
 import type {
@@ -233,6 +234,8 @@ export function environmentPickerModel(input: {
   readonly running: PersonalRunning;
   /** The account's hosts, for computers away since the app opened. */
   readonly accountHosts: readonly HostScopeOption[];
+  /** The selection authority's leases, which say a listed-offline host is not away. */
+  readonly leases: readonly HostLeaseSnapshot[];
 }): EnvironmentPickerModel {
   const statusRows: LocalPickerRow[] = [];
   for (const host of input.hosts) {
@@ -251,6 +254,7 @@ export function environmentPickerModel(input: {
       statuses: input.statuses,
       statusRows,
       running: input.running,
+      leases: input.leases,
     }),
   ];
   if (input.windowHostId === null) {
@@ -311,6 +315,7 @@ function awayPickerRows(input: {
   readonly statuses: ReadonlyMap<string, EnvironmentStatusResponseV11 | null>;
   readonly statusRows: readonly LocalPickerRow[];
   readonly running: PersonalRunning;
+  readonly leases: readonly HostLeaseSnapshot[];
 }): readonly LocalPickerRow[] {
   if (input.running.state !== "ready") return [];
   const runningIds = new Set(input.running.hosts.map((host) => host.hostId));
@@ -319,7 +324,11 @@ function awayPickerRows(input: {
       (host) =>
         isEnvironmentComputer(host) &&
         !teamOwnsHost(host) &&
-        (!host.connectable || hostListedOffline(host)) &&
+        (!host.connectable ||
+          hostReadsAway(
+            host,
+            input.leases.find((lease) => lease.hostId === host.hostId) ?? null,
+          )) &&
         (input.statuses.get(host.hostId) ?? null) === null &&
         !runningIds.has(host.hostId) &&
         !input.statusRows.some((row) => row.hostId === host.hostId),
