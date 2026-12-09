@@ -49,7 +49,10 @@ vi.mock("@/hooks/host/use-host-query", () => ({
     readonly method: string;
     readonly mapVariables: CapturedOptions["mapVariables"];
     readonly requiredHostMethodVersion: CapturedOptions["requiredHostMethodVersion"];
-    readonly options: Omit<CapturedOptions, "method" | "mapVariables">;
+    readonly options: Omit<
+      CapturedOptions,
+      "method" | "mapVariables" | "requiredHostMethodVersion"
+    >;
   }) => {
     testState.captured = {
       method: args.method,

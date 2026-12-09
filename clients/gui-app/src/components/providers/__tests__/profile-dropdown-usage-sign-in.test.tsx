@@ -83,7 +83,6 @@ function renderDropdown(input: {
         eligibilityControls={null}
         admissionByProfileId={null}
         showTerminalBadge={false}
-        terminalComputerName={null}
       />
     </TooltipProvider>,
   );
