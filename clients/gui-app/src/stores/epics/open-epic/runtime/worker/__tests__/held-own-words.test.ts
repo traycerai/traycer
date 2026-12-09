@@ -774,6 +774,17 @@ describe.each(paths)(
       expect(shape(after)).toEqual(TODAYS.before);
     });
 
+    it("keeps the writer's paragraph when another person's words follow the writer's start but split the writer's typed run", () => {
+      const writer = writerOf([P("the cat")]);
+      writer.type([0], "s");
+      const head = replica(201, [P("the cat sits")]);
+      const { after } = stage(path, head, writer.held, new OwedBodyWork());
+      expect(shape(after)).toEqual([
+        html(P("the cat sits")),
+        html(P("the cats")),
+      ]);
+    });
+
     it("keeps both paragraphs when another person's word comes before the writer's per-key words (today's result, not covered by the rule)", () => {
       const writer = writerOf([P(base)]);
       writer.type([0], typed);

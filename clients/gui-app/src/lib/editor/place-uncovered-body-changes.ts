@@ -239,13 +239,22 @@ function paragraphText(block: Block): string | undefined {
     : undefined;
 }
 
-function sharedEdges(
+function sharedPrefix(
   left: readonly string[],
   right: readonly string[],
 ): number {
   const limit = Math.min(left.length, right.length);
   let prefix = 0;
   while (prefix < limit && left[prefix] === right[prefix]) prefix++;
+  return prefix;
+}
+
+function sharedEdges(
+  left: readonly string[],
+  right: readonly string[],
+): number {
+  const limit = Math.min(left.length, right.length);
+  const prefix = sharedPrefix(left, right);
   let suffix = 0;
   while (
     prefix + suffix < limit &&
@@ -553,12 +562,14 @@ function theirsThenOurs(
 /**
  * The writer only added text to the paragraph, in one place, and the seed's
  * paragraph is the writer's text, with or without text added in one place
- * after their shared start: a server that took the writer's words, and
- * perhaps later ones, its writer's or another's, on a document whose history
- * does not name them. Placing the authored paragraph beside it would show
- * those words twice. A writer who removed or replaced text is not held by a
- * seed that still has it. All must hold text only: a hard break or another
- * inline element is not text, and its change stays the merge's to place.
+ * after the writer's own: a server that took the writer's words, and perhaps
+ * later ones, its writer's or another's, on a document whose history does not
+ * name them. Placing the authored paragraph beside it would show those words
+ * twice. Text added before the end of the writer's could have taken the
+ * writer's characters' places, so it proves nothing. A writer who removed or
+ * replaced text is not held by a seed that still has it. All must hold text
+ * only: a hard break or another inline element is not text, and its change
+ * stays the merge's to place.
  */
 function holdsAuthoredText(
   base: Block | undefined,
@@ -574,8 +585,9 @@ function holdsAuthoredText(
     theirs !== undefined &&
     ours.length > 0 &&
     addsInOnePlace(ours, before) &&
-    ours[0] === theirs[0] &&
-    addsInOnePlace(theirs, ours)
+    addsInOnePlace(theirs, ours) &&
+    sharedPrefix(theirs, ours) >=
+      sharedPrefix(ours, before) + ours.length - before.length
   );
 }
 
