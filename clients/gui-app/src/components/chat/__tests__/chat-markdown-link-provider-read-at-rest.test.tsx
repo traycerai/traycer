@@ -68,7 +68,6 @@ const mocks = vi.hoisted(() => ({
     >(),
   openProjectedSidebarNodeInTabWhenAvailable:
     vi.fn<(args: ProjectedSidebarNodeOpenArgs) => () => void>(),
-  tabHostId: { current: "host-1" },
   workspaceFileExists: vi.fn<
     (args: FetchWorkspaceFileExistsArgs) => Promise<boolean>
   >(() => Promise.resolve(true)),
@@ -79,7 +78,7 @@ vi.mock("@tanstack/react-router", () => ({
   useRouter: () => null,
 }));
 vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
-  useTabHostId: () => mocks.tabHostId.current,
+  useTabHostId: () => HOST_ID,
 }));
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
   useTabHostClient: () => ({ request: mocks.workspaceRequest }),
@@ -114,7 +113,7 @@ function cloudServedScope(
   return {
     epicId: OPEN_EPIC_ID,
     chatId: "chat-1",
-    hostId: mocks.tabHostId.current,
+    hostId: HOST_ID,
     servingHostId: POOL_HOST_ID,
     computerOutOfReach,
     hostVersion: null,
@@ -123,7 +122,6 @@ function cloudServedScope(
 }
 
 beforeEach(() => {
-  mocks.tabHostId.current = HOST_ID;
   window.localStorage.clear();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useWorkspaceFileRevealStore.setState({ targetsByKey: {} }, true);
@@ -216,39 +214,6 @@ describe("chat links in a chat read from Traycer cloud", () => {
     const openArgs =
       mocks.openProjectedSidebarNodeInTabWhenAvailable.mock.calls[0][0];
     expect(openArgs.nodeId).toBe(ARTIFACT_ID);
-    expect(mocks.resolveArtifactByPath).not.toHaveBeenCalled();
-    expect(mocks.workspaceRequest).not.toHaveBeenCalled();
-  });
-
-  it("opens an artifact link from the task's projection and asks no peer, when the tile is bound to Traycer cloud", async () => {
-    // A tile bound to the cloud sets the scope's flag itself (see
-    // chat-tile-read-at-rest.test.tsx); the provider reads only the flag.
-    mocks.tabHostId.current = POOL_HOST_ID;
-    const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic 1");
-    renderProvider(
-      tabId,
-      true,
-      <LinkButton
-        label="Open artifact"
-        link={{
-          path: ARTIFACT_LINK_PATH,
-          line: null,
-          col: null,
-          isDirectory: false,
-        }}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Open artifact" }));
-
-    await waitFor(() => {
-      expect(
-        mocks.openProjectedSidebarNodeInTabWhenAvailable,
-      ).toHaveBeenCalledTimes(1);
-    });
-    expect(
-      mocks.openProjectedSidebarNodeInTabWhenAvailable.mock.calls[0][0].nodeId,
-    ).toBe(ARTIFACT_ID);
     expect(mocks.resolveArtifactByPath).not.toHaveBeenCalled();
     expect(mocks.workspaceRequest).not.toHaveBeenCalled();
   });

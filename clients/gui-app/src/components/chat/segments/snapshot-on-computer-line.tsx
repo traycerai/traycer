@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useOutOfReachComputerLabel } from "@/hooks/chats/use-chat-computer-out-of-reach";
-import { quotedHostReference } from "@/lib/host/host-name";
+import { snapshotOnComputerCopy } from "@/lib/chat/snapshot-on-computer-copy";
 
 /**
  * A transcript diff whose chat's computer cannot be asked
@@ -15,8 +15,7 @@ export function SnapshotOnComputerLine(): ReactNode {
       className="text-ui-sm text-muted-foreground"
       data-testid="snapshot-diff-on-computer"
     >
-      This change is on {quotedHostReference(hostLabel, false)}, which is
-      currently unreachable. The diff will load once that host is back.
+      {snapshotOnComputerCopy(hostLabel)}
     </div>
   );
 }

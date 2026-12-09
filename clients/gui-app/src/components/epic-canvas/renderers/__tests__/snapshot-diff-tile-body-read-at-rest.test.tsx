@@ -271,9 +271,7 @@ describe("<SnapshotDiffTileBody /> bound to Traycer cloud", () => {
       renderTile(node, COMPUTER.reachable, POOL_HOST_ID);
 
       const banner = screen.getByTestId(`snapshot-diff-on-computer-${node.id}`);
-      expect(banner.textContent).toContain(
-        "This change is on the host, which is currently unreachable.",
-      );
+      expect(banner.textContent).toBe("This change is on the host.");
       expect(enabledValues(state.segmentReads)).toEqual([false]);
       expect(enabledValues(state.cumulativeReads)).toEqual([false]);
     },

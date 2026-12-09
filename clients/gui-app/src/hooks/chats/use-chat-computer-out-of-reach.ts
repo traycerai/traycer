@@ -1,7 +1,6 @@
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
-import { UNNAMED_HOST_LABEL } from "@/lib/host/host-name";
 
 /**
  * Whether the chat's computer cannot be asked, as the tile read it once for
@@ -20,11 +19,11 @@ export function useChatComputerOutOfReach(): boolean {
 }
 
 /**
- * How a line names the computer the chat's work is on: its directory name,
- * or "the host" while the tile is bound to Traycer cloud, which names no
- * computer of the chat's.
+ * The computer a line names as unreachable: the tile's bound host, by its
+ * directory name. `null` while the tile is bound to Traycer cloud, which
+ * names no computer of the chat's and knows nothing of its reach.
  */
-export function useOutOfReachComputerLabel(tabHostId: string): string {
+export function useOutOfReachComputerLabel(tabHostId: string): string | null {
   const { hostLabel } = useHostReachability(tabHostId);
-  return tabHostId === POOL_HOST_ID ? UNNAMED_HOST_LABEL : hostLabel;
+  return tabHostId === POOL_HOST_ID ? null : hostLabel;
 }
