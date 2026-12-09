@@ -180,6 +180,10 @@ function opencodeState(profile: ProviderProfile): ProviderCliState {
 }
 
 function renderDialog(profile: ProviderProfile) {
+  return renderDialogWith(profile, opencodeState(profile));
+}
+
+function renderDialogWith(profile: ProviderProfile, state: ProviderCliState) {
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: { retry: false },
@@ -190,7 +194,7 @@ function renderDialog(profile: ProviderProfile) {
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <ProfileEditDialog
-          state={opencodeState(profile)}
+          state={state}
           profile={profile}
           profiles={[profile]}
           canOauth
@@ -367,6 +371,24 @@ describe("<ProfileEditDialog /> API-key affordances by `configured`", () => {
     expect(field?.type).toBe("password");
     expect(field?.value).toBe("");
     expect(field?.placeholder).toBe("Replace stored key…");
+  });
+});
+
+describe("<ProfileEditDialog /> empty key prompt", () => {
+  it("asks an Antigravity profile for a Gemini API key, and other providers for their own", () => {
+    const opencodeProfile = profileWithApiKey({
+      supported: true,
+      configured: false,
+    });
+    const { unmount } = renderDialog(opencodeProfile);
+    expect(keyField()?.placeholder).toBe("Paste your OpenCode API key");
+    unmount();
+
+    renderDialogWith(opencodeProfile, {
+      ...opencodeState(opencodeProfile),
+      providerId: "antigravity",
+    });
+    expect(keyField()?.placeholder).toBe("Paste your Gemini API key");
   });
 });
 

@@ -2249,6 +2249,80 @@ describe("ProviderCliCandidatesSection: Antigravity CLI picker (negotiated floor
   );
 });
 
+describe("ProviderCliCandidatesSection: Antigravity on a host at the old lines", () => {
+  const OLD_LINES: Readonly<Record<string, SchemaVersion>> = {
+    "providers.list": { major: 10, minor: 7 },
+    "providers.setSelection": { major: 2, minor: 3 },
+    "providers.addCustomPath": { major: 2, minor: 1 },
+    "providers.removeCustomPath": { major: 2, minor: 1 },
+    "providers.ensurePack": { major: 1, minor: 0 },
+  };
+
+  beforeEach(() => {
+    mocks.methodSchemaVersions = OLD_LINES;
+  });
+
+  afterEach(() => {
+    mocks.methodSchemaVersions = null;
+  });
+
+  it("holds Add custom path with today's reason and sends Retry without a pack", () => {
+    renderSection(
+      providerState({
+        providerId: "antigravity",
+        packId: "antigravity",
+        selected: { kind: "bundled" },
+        candidates: [bundledCandidate({ available: false })],
+        managedInstallState: {
+          status: "error",
+          reason: "network",
+          message: "offline",
+          retryAtMs: null,
+        },
+      }),
+    );
+
+    const button = screen.getByRole("button", { name: "Add custom path" });
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    expect(tooltipTextNear(button)).toBe(
+      "Antigravity runs only its own ACP server (`agy_acp_server`), not the `agy` CLI, so a custom CLI path isn't supported.",
+    );
+    fireEvent.click(button);
+    expect(
+      screen.queryByPlaceholderText("/absolute/path/to/binary"),
+    ).toBeNull();
+
+    screen.getByRole("button", { name: "Retry" }).click();
+    expect(mocks.ensurePackMutate.mock.calls.at(-1)).toStrictEqual([
+      { providerId: "antigravity" },
+    ]);
+  });
+
+  it("keeps the table held when the list line is new but an older floor is missing", () => {
+    mocks.methodSchemaVersions = {
+      ...Object.fromEntries(
+        ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS.map((req) => [
+          req.method,
+          req.version,
+        ]),
+      ),
+      "providers.ensurePack": { major: 1, minor: 0 },
+    };
+    renderSection(
+      providerState({
+        providerId: "antigravity",
+        antigravityCliPicker: true,
+        packId: "antigravity-cli",
+        selected: { kind: "bundled" },
+        candidates: [bundledCandidate({ available: true, version: "1.5.23" })],
+      }),
+    );
+
+    const button = screen.getByRole("button", { name: "Add custom path" });
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+  });
+});
+
 describe("ProviderCliCandidatesSection: a refused Antigravity custom path", () => {
   const REFUSAL = "That file is not the Antigravity CLI (`agy`).";
 
