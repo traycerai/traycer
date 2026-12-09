@@ -133,6 +133,7 @@ vi.mock("../../browser-view/browser-session", () => {
   const durableSession = { partition: "persist:traycer-browser" };
   return {
     browserPrimaryRemovalGeneration: () => 0,
+    browserPrimaryUnsentRemovalSites: () => [],
     browserPrimarySiteRemovedSince: () => false,
     BROWSER_VIEW_EPHEMERAL_PARTITION: "traycer-browser-ephemeral",
     durablePrimaryPartition: () => "persist:traycer-browser",
@@ -416,6 +417,7 @@ describe("browser-view-ipc remote partition and primary-jar isolation", () => {
       primaryJar: {
         userId: null,
         unansweredRemovalSites: null,
+        unsentRemovalSites: [],
         removalGeneration: 0,
       },
       homePartition: null,

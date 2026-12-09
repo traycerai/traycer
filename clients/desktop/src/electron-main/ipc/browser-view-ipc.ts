@@ -43,6 +43,7 @@ import {
   BROWSER_VIEW_EPHEMERAL_PARTITION,
   browserPrimaryRemovalGeneration,
   browserPrimarySiteRemovedSince,
+  browserPrimaryUnsentRemovalSites,
   createBrowserViewWebPreferences,
   cancelBrowserViewDownload,
   clearBrowserViewPendingCertificateError,
@@ -543,14 +544,15 @@ export function registerBrowserViewIpc(
    * Whether a home's write to this desktop's own jar may not land (see
    * `BrowserViewPrimaryJarGate`): the jar is not, or is no longer, the
    * account's the home's stream was opened for, or the write is older than a
-   * removal of `site` there - one the home had not answered when the write
-   * arrived, or one made since.
+   * removal of `site` there - one not yet sent or not yet answered when the
+   * write arrived, or one made since.
    */
   const isPrimaryJarWriteStale = (
     gate: BrowserViewPrimaryJarGate,
     site: string,
   ): boolean =>
     !primaryJarServes(gate.userId) ||
+    gate.unsentRemovalSites.includes(site) ||
     gate.unansweredRemovalSites?.includes(site) === true ||
     browserPrimarySiteRemovedSince(site, gate.removalGeneration);
   let remoteNetworks: RemoteNetworks | null = null;
@@ -558,7 +560,7 @@ export function registerBrowserViewIpc(
    * Whether a seed bound for a home's partition is older than a removal this
    * desktop made there (see `BrowserViewHomePartitionGate`): a Remove all the
    * home had not answered when the create arrived, or one made since, and
-   * the same for a removal of `site`.
+   * the same for a removal of `site`, one not yet sent included.
    */
   const isHomePartitionSeedStale = (
     gate: BrowserViewHomePartitionGate,
@@ -567,6 +569,7 @@ export function registerBrowserViewIpc(
   ): boolean => {
     if (
       gate.forgetUnanswered ||
+      gate.unsentRemovalSites.includes(site) ||
       gate.unansweredRemovalSites?.includes(site) === true
     ) {
       return true;
@@ -1224,6 +1227,7 @@ export function registerBrowserViewIpc(
           : null,
       readForgetLedgerAck: browserForgetLedgerConnectionAck,
       readRemovalGeneration: browserPrimaryRemovalGeneration,
+      readUnsentRemovalSites: browserPrimaryUnsentRemovalSites,
       recordUnansweredPrimaryRemoval,
       unansweredPrimaryRemovals,
       retireUnansweredPrimaryRemoval,
@@ -1281,6 +1285,8 @@ export function registerBrowserViewIpc(
       pendingForgetAt: (userId, hostId) =>
         remoteNetworks?.pendingForgetAt(userId, hostId) ?? null,
       removalGeneration: () => remoteNetworks?.removalGeneration() ?? 0,
+      unsentRemovalSites: (userId, hostId) =>
+        remoteNetworks?.unsentRemovalSites(userId, hostId) ?? [],
       recordUnansweredRemoval: recordUnansweredRemotePartitionRemoval,
       unansweredRemovals: unansweredRemotePartitionRemovals,
       retireRemoval: retireRemotePartitionRemoval,

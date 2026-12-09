@@ -72,6 +72,7 @@ import {
   initRemotePartitionStore,
   MAX_PENDING_REMOTE_REMOVALS,
   PENDING_REMOVAL_DELTA_BATCH,
+  pendingRemotePartitionRemovalSites,
   recordPendingRemotePartitionForget,
   recordPendingRemotePartitionRemovals,
   recordRemotePartition,
@@ -479,6 +480,35 @@ describe("remote-partition-store", () => {
       readonly entries: ReadonlyArray<{ readonly partition: string }>;
     };
     expect(finalDisk.entries.map((e) => e.partition)).toEqual([pB, pC]);
+  });
+
+  it("names a home's sites with a removal waiting to go home from the moment it is handed to the queue until a connection sends it", async () => {
+    await recordRemotePartition({
+      userId: "user-a",
+      hostId: "host-1",
+      partition: remotePartitionFor("user-a", "host-1"),
+    });
+    const waiting = (): readonly string[] =>
+      pendingRemotePartitionRemovalSites("user-a", "host-1");
+
+    const queued = recordPendingRemotePartitionRemovals({
+      userId: "user-a",
+      hostId: "host-1",
+      domain: "example.com",
+      removedKeys: [
+        { domain: "example.com", name: "sid", path: "/", valueDigest: null },
+      ],
+      presentCookies: [],
+      capturedAt: 2_000,
+    });
+    // Its write waits behind the queue's others, and the site is held already.
+    expect(waiting()).toEqual(["example.com"]);
+    expect(pendingRemotePartitionRemovalSites("user-a", "host-2")).toEqual([]);
+    await queued;
+    expect(waiting()).toEqual(["example.com"]);
+
+    await flushPendingRemotePartitionWriteBack("user-a", "host-1", () => true);
+    expect(waiting()).toEqual([]);
   });
 
   it("persists pending removals across store reload, prunes reappeared keys, and clears only after send succeeds", async () => {

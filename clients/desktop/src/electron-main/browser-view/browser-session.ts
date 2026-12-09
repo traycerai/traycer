@@ -395,6 +395,14 @@ export function browserPrimaryRemovalGeneration(): number {
   return primarySiteRemovals.generation();
 }
 
+/**
+ * The sites the durable `primary` jar removed a cookie of whose delta has not
+ * gone out to its homes yet. Read as a home's write to that jar arrives.
+ */
+export function browserPrimaryUnsentRemovalSites(): readonly string[] {
+  return primaryCookieObserver?.sitesWithUnsentRemovals() ?? [];
+}
+
 /** Whether the durable `primary` jar removed a cookie of `site` after `generation`. */
 export function browserPrimarySiteRemovedSince(
   site: string,

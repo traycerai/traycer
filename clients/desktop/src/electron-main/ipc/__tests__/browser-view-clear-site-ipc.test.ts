@@ -236,6 +236,7 @@ vi.mock("../../browser-view/browser-session", () => {
   };
   return {
     browserPrimaryRemovalGeneration: () => 0,
+    browserPrimaryUnsentRemovalSites: () => [],
     browserPrimarySiteRemovedSince: () => false,
     durablePrimaryPartition: durable,
     setBrowserPrimaryAccount: vi.fn((userId: string | null) => {

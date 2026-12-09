@@ -180,6 +180,7 @@ vi.mock("../../browser-view/browser-session", () => {
   return {
     // The durable jar's removal marks, as the cookie observer feeds them.
     browserPrimaryRemovalGeneration: () => fixture.primaryRemovals.length,
+    browserPrimaryUnsentRemovalSites: () => [],
     browserPrimarySiteRemovedSince: (site: string, generation: number) =>
       fixture.primaryRemovals.slice(generation).includes(site),
     durablePrimaryPartition: () => fixture.durablePartition,
@@ -351,6 +352,7 @@ async function seedInto(
     primaryJar: {
       userId: null,
       unansweredRemovalSites: null,
+      unsentRemovalSites: [],
       removalGeneration: 0,
     },
     homePartition: null,
@@ -434,6 +436,7 @@ function homePartitionOnArrival(
     forgetUnanswered: networks.pendingForgetAt("user-1", "host-1") !== null,
     forgetEpoch: networks.forgetEpoch("user-1", "host-1"),
     unansweredRemovalSites: [],
+    unsentRemovalSites: [],
     removalGeneration: networks.removalGeneration(),
     ...overrides,
   };
@@ -546,6 +549,7 @@ describe("createElectronTab storage seed", () => {
           primaryJar: {
             userId: null,
             unansweredRemovalSites: null,
+            unsentRemovalSites: [],
             removalGeneration: 0,
           },
           homePartition: null,
@@ -668,6 +672,7 @@ describe("createElectronTab storage seed", () => {
         primaryJar: {
           userId: null,
           unansweredRemovalSites: null,
+          unsentRemovalSites: [],
           removalGeneration: 0,
         },
         homePartition: null,
@@ -784,7 +789,35 @@ describe("createElectronTab storage seed", () => {
     ): BrowserViewPrimaryJarGate => ({
       userId: fixture.verifiedUserId,
       unansweredRemovalSites,
+      unsentRemovalSites: [],
       removalGeneration: fixture.primaryRemovals.length,
+    });
+
+    it("lands nothing from a seed for a site whose removal this jar had made but not yet sent when the create arrived", async () => {
+      const { apply } = await registerSeedPath();
+      const { ensureBrowserViewSessionForPartition } =
+        await import("../../browser-view/browser-session");
+      const durable = ensureBrowserViewSessionForPartition(
+        fixture.durablePartition,
+      );
+
+      expect(
+        await apply(durable, {
+          cookies: [seedCookie("sid", {})],
+          origins: [ORIGIN],
+          forgetLedgerAcked: await ackedOnArrival(),
+          primaryJar: {
+            ...primaryJarOnArrival([]),
+            unsentRemovalSites: ["example.test"],
+          },
+          homePartition: null,
+        }),
+      ).toBeNull();
+      expect(fixture.merged).toEqual([]);
+      expect(fixture.retained).toEqual([]);
+      expect(await seedRefusalLines()).toEqual([
+        refusalLine("removal-unanswered"),
+      ]);
     });
 
     it("lands nothing, localStorage included, from a seed for a site this jar removed: unanswered when the create arrived, or removed since", async () => {
@@ -961,6 +994,11 @@ describe("createElectronTab storage seed", () => {
         after: async (): Promise<void> => undefined,
       },
       {
+        removal: "the site, made before the create arrived and not yet sent",
+        unanswered: { unsentRemovalSites: ["example.test"] },
+        after: async (): Promise<void> => undefined,
+      },
+      {
         removal:
           "every site, made before the create arrived and not yet answered",
         unanswered: { forgetUnanswered: true },
@@ -991,6 +1029,7 @@ describe("createElectronTab storage seed", () => {
           primaryJar: {
             userId: null,
             unansweredRemovalSites: null,
+            unsentRemovalSites: [],
             removalGeneration: 0,
           },
           homePartition: homePartitionOnArrival(networks, unanswered),
@@ -1025,6 +1064,7 @@ describe("createElectronTab storage seed", () => {
           primaryJar: {
             userId: null,
             unansweredRemovalSites: null,
+            unsentRemovalSites: [],
             removalGeneration: 0,
           },
           homePartition,
@@ -1048,6 +1088,7 @@ describe("createElectronTab storage seed", () => {
         primaryJar: {
           userId: null,
           unansweredRemovalSites: null,
+          unsentRemovalSites: [],
           removalGeneration: 0,
         },
         homePartition: homePartitionOnArrival(networks, {}),

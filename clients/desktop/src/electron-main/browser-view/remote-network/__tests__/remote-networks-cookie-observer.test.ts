@@ -1414,6 +1414,60 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     await networks.flushAllPartitions();
   });
 
+  it("holds a sign-out in a home's partition as unsent from when the jar performs it until it goes home, queued offline included", async () => {
+    let online = false;
+    const delivered: RemotePartitionObservedDelta[] = [];
+    const networks = makeNetworks({
+      userId: () => "user-a",
+      entries: new Map<string, HostDirectoryEntry>([
+        [
+          "live-home",
+          makeRemoteEntry({
+            hostId: "live-home",
+            label: "Live Home",
+            kind: "personal",
+            ownerId: "user-a",
+            ownerKind: "user",
+          }),
+        ],
+      ]),
+      delivered,
+      online: () => online,
+      onPortOpen: () => undefined,
+    });
+    const live = await networks.ensure("live-home");
+    if (live.kind !== "ready") throw new Error("expected ready");
+    const liveSession = getOrCreateSession(live.partition);
+    const signedIn = makeCookie({ name: "sid", domain: "signed-out.test" });
+    const otherSignIn = makeCookie({ name: "sid", domain: "other.test" });
+    liveSession.seed(signedIn);
+    liveSession.seed(otherSignIn);
+    const unsent = (): readonly string[] =>
+      networks.unsentRemovalSites("user-a", "live-home");
+
+    liveSession.removeLocalWithCause(signedIn, "expired-overwrite");
+    expect(unsent()).toEqual(["signed-out.test"]);
+    expect(networks.unsentRemovalSites("user-a", "another-home")).toEqual([]);
+
+    // With the home unreachable it waits queued, until a connection sends it.
+    await networks.flushAllPartitions();
+    expect(delivered).toEqual([]);
+    expect(unsent()).toEqual(["signed-out.test"]);
+    await flushPendingRemotePartitionWriteBack(
+      "user-a",
+      "live-home",
+      () => true,
+    );
+    expect(unsent()).toEqual([]);
+
+    online = true;
+    liveSession.removeLocalWithCause(otherSignIn, "expired-overwrite");
+    expect(unsent()).toEqual(["other.test"]);
+    await networks.flushAllPartitions();
+    expect(delivered).toHaveLength(1);
+    expect(unsent()).toEqual([]);
+  });
+
   it("reports a Remove all of a home's partition pending from its start until a connection hears it answered, and one an earlier run left pending", async () => {
     const makeHomeNetworks = (): RemoteNetworks =>
       makeNetworks({

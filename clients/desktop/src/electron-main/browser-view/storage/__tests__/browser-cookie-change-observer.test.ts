@@ -541,6 +541,38 @@ describe("BrowserCookieChangeObserver unrepresentable cookies", () => {
   });
 });
 
+describe("BrowserCookieChangeObserver removals not yet sent", () => {
+  it("names a site whose removal it reported until a delta has carried it, through its slice read and a failed read's retry", async () => {
+    const source = new GatedCookieChangeSource();
+    const cookie = makeCookie({ name: "sid", domain: "example.com" });
+    source.seed(cookie);
+    const deltas: BrowserPrimaryProfileDelta[] = [];
+    const observer = makeObserver(source, deltas);
+
+    source.remove(cookie);
+    expect(siteRemovals).toEqual(["example.com"]);
+    expect(observer.sitesWithUnsentRemovals()).toEqual(["example.com"]);
+
+    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
+    expect(source.readIsParked()).toBe(true);
+    expect(observer.sitesWithUnsentRemovals()).toEqual(["example.com"]);
+    source.failRead();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(observer.sitesWithUnsentRemovals()).toEqual(["example.com"]);
+
+    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
+    source.releaseRead();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(deltas.map((delta) => delta.removedKeys.length)).toEqual([1]);
+    expect(observer.sitesWithUnsentRemovals()).toEqual([]);
+
+    // A sign-in opens a window too, and is no removal.
+    source.set(makeCookie({ name: "sid", domain: "other.test" }));
+    expect(observer.sitesWithUnsentRemovals()).toEqual([]);
+    observer.dispose();
+  });
+});
+
 describe("BrowserCookieChangeObserver suppression across an in-flight read", () => {
   it("drops a slice whose read spanned a whole suppression - one that opened AND closed inside the await", async () => {
     const source = new GatedCookieChangeSource();

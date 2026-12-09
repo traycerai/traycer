@@ -194,6 +194,7 @@ vi.mock("../../browser-view/browser-session", () => {
   const durableSession = { partition: "persist:traycer-browser" };
   return {
     browserPrimaryRemovalGeneration: () => 0,
+    browserPrimaryUnsentRemovalSites: () => [],
     browserPrimarySiteRemovedSince: () => false,
     durablePrimaryPartition: () => "persist:traycer-browser",
     setBrowserPrimaryAccount: vi.fn(() => true),
@@ -417,6 +418,7 @@ describe("browser-view-ipc wrapObservedRemoteSeedSession self-seed suppression (
           primaryJar: {
             userId: null,
             unansweredRemovalSites: null,
+            unsentRemovalSites: [],
             removalGeneration: 0,
           },
           homePartition: null,
@@ -460,6 +462,7 @@ describe("browser-view-ipc wrapObservedRemoteSeedSession self-seed suppression (
           primaryJar: {
             userId: null,
             unansweredRemovalSites: null,
+            unsentRemovalSites: [],
             removalGeneration: 0,
           },
           homePartition: null,

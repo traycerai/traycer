@@ -1144,6 +1144,7 @@ describe("the browser.sessions jar plane lives in main", () => {
       primaryJar: {
         userId: "user-1",
         unansweredRemovalSites: null,
+        unsentRemovalSites: [],
         removalGeneration: 0,
       },
       homePartition: null,
@@ -4380,6 +4381,7 @@ describe("a removal from this desktop's own jar", () => {
     expect(heldOnArrival(harness, other)).toEqual({
       userId: "user-1",
       unansweredRemovalSites: ["example.com"],
+      unsentRemovalSites: [],
       removalGeneration: 3,
     });
 
@@ -4483,6 +4485,36 @@ describe("a removal from this desktop's own jar", () => {
     registry.dispose();
   });
 
+  it("holds a site whose removal the jar made and has not yet sent against a write arriving now, from a 2.7 home and a 2.6 one", async () => {
+    const harness = createRegistryHarness();
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    const current = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-a",
+      OPEN_REQUEST.hostId,
+      7,
+    );
+    const older = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-b",
+      OPEN_REQUEST.hostId,
+      6,
+    );
+    harness.jar.unsentRemovalSites = ["example.com"];
+
+    expect(heldOnArrival(harness, current)).toMatchObject({
+      unansweredRemovalSites: [],
+      unsentRemovalSites: ["example.com"],
+    });
+    expect(heldOnArrival(harness, older)).toMatchObject({
+      unansweredRemovalSites: null,
+      unsentRemovalSites: ["example.com"],
+    });
+    registry.dispose();
+  });
+
   it("sends a 2.6 home its removals unnamed, and holds them to no answer", async () => {
     const harness = createRegistryHarness();
     const registry = new BrowserSessionsRegistry(harness.deps);
@@ -4503,6 +4535,7 @@ describe("a removal from this desktop's own jar", () => {
     expect(heldOnArrival(harness, session)).toEqual({
       userId: "user-1",
       unansweredRemovalSites: null,
+      unsentRemovalSites: [],
       removalGeneration: 0,
     });
     registry.dispose();

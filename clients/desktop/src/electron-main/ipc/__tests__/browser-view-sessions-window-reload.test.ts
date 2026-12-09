@@ -101,6 +101,7 @@ vi.mock("../../app/cert-trust", () => ({
 
 vi.mock("../../browser-view/browser-session", () => ({
   browserPrimaryRemovalGeneration: () => 0,
+  browserPrimaryUnsentRemovalSites: () => [],
   browserPrimarySiteRemovedSince: () => false,
   createBrowserViewWebPreferences: vi.fn((request: unknown) => ({ request })),
   cancelBrowserViewDownload: vi.fn(),

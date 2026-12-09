@@ -220,6 +220,7 @@ vi.mock("../../browser-view/browser-view-manager", () => ({
 
 vi.mock("../../browser-view/browser-session", () => ({
   browserPrimaryRemovalGeneration: () => 0,
+  browserPrimaryUnsentRemovalSites: () => [],
   browserPrimarySiteRemovedSince: () => false,
   createBrowserViewWebPreferences: vi.fn((request: unknown) => {
     captured.webPreferencesRequests.push(request);
@@ -487,6 +488,7 @@ describe("native browser tab IPC", () => {
       primaryJar: {
         userId: null,
         unansweredRemovalSites: null,
+        unsentRemovalSites: [],
         removalGeneration: 0,
       },
       homePartition: null,

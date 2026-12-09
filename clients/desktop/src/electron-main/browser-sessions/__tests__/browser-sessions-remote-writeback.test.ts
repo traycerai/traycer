@@ -2860,6 +2860,96 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       ).toMatchObject({ unansweredRemovalSites: [] });
     });
 
+    it("holds a site whose removal waits in the attach's buffer against a create arriving meanwhile, until it is sent", async () => {
+      let releaseCapture: (
+        cookies: readonly BrowserStorageCookie[],
+      ) => void = () => undefined;
+      const capture = new Promise<readonly BrowserStorageCookie[]>(
+        (resolve) => {
+          releaseCapture = resolve;
+        },
+      );
+      let captureAsked = false;
+      const { harness, registry } = registryForHome(
+        "remote-buffered",
+        registries,
+        {
+          captureCookies: () => {
+            captureAsked = true;
+            return capture;
+          },
+        },
+      );
+      const { session } = await openAcceptedPrimaryRemoteStream(
+        harness,
+        registry,
+        {
+          windowId: "win-1",
+          hostId: "remote-buffered",
+          minor: 7,
+          tabId: "tab-1",
+        },
+      );
+      await vi.waitFor(() => expect(captureAsked).toBe(true));
+
+      // The attach is reading the partition: the removal waits behind it.
+      expect(
+        registry.sendRemotePartitionCookiesDelta(
+          "user-1",
+          "remote-buffered",
+          makeDelta("gone.test", [], [GONE_KEY], Date.now()),
+        ),
+      ).toBe(true);
+      expect(removalIdsSent(session)).toEqual([]);
+      expect(
+        await homePartitionOfCreate(harness, session, "tab-buffered"),
+      ).toMatchObject({
+        unansweredRemovalSites: [],
+        unsentRemovalSites: ["gone.test"],
+      });
+
+      releaseCapture([]);
+      await vi.waitFor(() => expect(removalIdsSent(session)).toHaveLength(1));
+      expect(
+        await homePartitionOfCreate(harness, session, "tab-sent"),
+      ).toMatchObject({
+        unansweredRemovalSites: ["gone.test"],
+        unsentRemovalSites: [],
+      });
+    });
+
+    it("holds a site whose removal the partition made and has not yet sent home against a create arriving now", async () => {
+      const { harness, registry } = registryForHome(
+        "remote-unsent",
+        registries,
+        {},
+      );
+      const { session } = await openAcceptedPrimaryRemoteStream(
+        harness,
+        registry,
+        {
+          windowId: "win-1",
+          hostId: "remote-unsent",
+          minor: 7,
+          tabId: "tab-1",
+        },
+      );
+      await vi.waitFor(() =>
+        expect(
+          session.framesOfKind("remotePartitionCookiesSnapshot"),
+        ).toHaveLength(1),
+      );
+
+      harness.unsentPartitionRemovalSites = ["gone.test"];
+
+      expect(
+        await homePartitionOfCreate(harness, session, "tab-unsent"),
+      ).toMatchObject({
+        unansweredRemovalSites: [],
+        unsentRemovalSites: ["gone.test"],
+      });
+    });
+
     it("sends a 2.7 home each removal it has not answered again at the next attach, under the same id and ahead of the snapshot", async () => {
       const capturedAt = Date.now();
       const { harness, registry } = registryForHome(
