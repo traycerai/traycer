@@ -783,6 +783,34 @@ test("Escape in the second card's draft asks about discarding it, and keeping it
   await expect(draftText(page)).toHaveText("typed words");
 });
 
+test("Escape in a draft opened while the Comments label is still fading out asks about discarding it", async ({
+  page,
+}) => {
+  const confirms = recordConfirms(page);
+  await open(page);
+  // Holds the pressed toggle's closed tooltip in its fade, so Escape is typed
+  // while it is still mounted.
+  await page.addStyleTag({
+    content:
+      '[data-slot="tooltip-content"][data-state="closed"] { animation-duration: 600s !important; }',
+  });
+  await bringIntoView(page, CARD_A);
+  await bringIntoView(page, CARD_B);
+  await raiseCard(page, CARD_B);
+  await openDraft(page, CARD_B, "#known", "typed words");
+  await expect(
+    page.locator('[data-slot="tooltip-content"][data-state="closed"]'),
+  ).toHaveCount(1);
+  await expect(draftText(page)).toBeFocused();
+
+  await page.keyboard.press("Escape");
+
+  await expect.poll(() => confirms.length).toBe(1);
+  expect(confirms[0]).toContain(DISCARD_QUESTION);
+  await expect(page.getByRole("dialog", { name: "New comment" })).toBeVisible();
+  await expect(draftText(page)).toHaveText("typed words");
+});
+
 // Its Comment presses are the spec's only pointer presses on a control laid
 // over the cross-origin page frame (every other control is driven by focus
 // and Enter), and a press that never reaches the button leaves nothing in a
