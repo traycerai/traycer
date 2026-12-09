@@ -2612,12 +2612,16 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // reconnect, keep their holds.
     // Down, not merely busy: the outage lane also runs for a HostController job
     // that restarts nothing (a lifecycle mode change, a service registration),
-    // and its lease reads `restarting-expected` while its session is up.
+    // and its lease reads `restarting-expected` while its session is up. That
+    // exemption is for the computer still serving: one already released comes
+    // back only through `readyComputer`'s return clock, once its lane ends.
     const restartingHere = (lease: HostLeaseSnapshot | null): boolean =>
       poolOpen &&
       lease?.status === "restarting-expected" &&
       lease.hostId === this.fleet.localHostId &&
-      !this.hasLiveSession(lease.hostId);
+      (!this.hasLiveSession(lease.hostId) ||
+        incumbent?.kind !== "computer" ||
+        incumbent.hostId !== lease.hostId);
 
     // A ready fallback can serve while discovery points at another computer.
     // Its next session loss still gets the serving incumbent's normal hold,
