@@ -24,6 +24,7 @@ import { BrowserTileFindAdapterBridge } from "@/components/epic-canvas/renderers
 import { BrowserTileCertificateInterstitial } from "@/components/epic-canvas/renderers/browser-tile-status-panels";
 import { OverGuestPage } from "@/components/browser-tile/over-guest-page";
 import { BrowserTileToolbar } from "@/components/epic-canvas/renderers/browser-tile-toolbar";
+import { BrowserPasskeyCard } from "./browser-passkey-card";
 import { BrowserPromptCard } from "./browser-prompt-card";
 import { BrowserStartPage } from "./browser-start-page";
 import { useBrowserAddressShortcut } from "@/lib/browser-view/tiles/browser-address-shortcut";
@@ -774,6 +775,11 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
           />
         </div>
         <BrowserPromptCard
+          shown={shouldAttachSurface(visible, showStartPage)}
+          registrationId={registrationId}
+          focusPage={focusPage}
+        />
+        <BrowserPasskeyCard
           shown={shouldAttachSurface(visible, showStartPage)}
           registrationId={registrationId}
           focusPage={focusPage}
