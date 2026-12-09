@@ -42,6 +42,12 @@ export const retiredComposerCanvasAnnotationsKeyPrefix = (): string =>
 export const retiredComposerCanvasAnnotationsKey = (windowId: string): string =>
   `${retiredComposerCanvasAnnotationsKeyPrefix()}${encodeURIComponent(windowId)}`;
 
+// Where mobile builds before the move kept each account's picked computer,
+// outside the persisted prefix. A launch moves these keys under it; Clear
+// sweeps this prefix too, so a key an older build wrote never outlives Clear.
+export const retiredMobilePreferredHostKeyPrefix = (): string =>
+  "traycer.mobile.preferred-host.";
+
 // ── Scoped builders (reproduce today's exact strings) ──────────────────────
 // Each scoped store namespaces its key by the signed-in identity; the bridges
 // pass the CANONICAL `profile.userId` (or `null` → the shared `anon` bucket).
