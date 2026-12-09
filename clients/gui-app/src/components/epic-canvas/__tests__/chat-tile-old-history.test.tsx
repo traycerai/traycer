@@ -7,10 +7,23 @@
  * messages are bubbles, which offer no edit and no such question.
  */
 import "./chat-tile-queue-edit-stubs";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { TestRouterProvider } from "@/__tests__/with-test-router";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { ChatTile } from "@/components/epic-canvas/renderers/chat-tile";
+import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
+import {
+  TileFindContext,
+  type TileFindContextValue,
+} from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
+import { TestEpicSessionWrapper } from "./test-epic-session";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   act,
   fireEvent,
+  render,
   screen,
   waitFor,
   within,
@@ -108,8 +121,35 @@ function publishBot(oldHistory: ChatOldHistory | undefined): void {
   });
 }
 
-/** The host's snapshot again, with a checkpoint of a file edit made after the first message. */
-function snapshotWithFileEdit(): void {
+const PLAIN = { newMessage: false, render: renderChatTile } as const;
+const NEW_MESSAGE_ID = "message-new";
+/** The time of the person's first message since the update: after the cut. */
+const NEW_MESSAGE_AT = 9_000;
+const CUT_AT = 5_000;
+
+function checkpointOf(messageId: string, checkpointId: string) {
+  return {
+    eventId: `event:${checkpointId}`,
+    type: "checkpoint.captured" as const,
+    timestamp: 2,
+    clientActionId: null,
+    actor: null,
+    message: "Checkpoint captured.",
+    turnId: checkpointId,
+    messageId,
+    queueItemId: null,
+    approvalId: null,
+    blockId: null,
+    severity: "info" as const,
+    metadata: { ...MANIFEST, checkpointId },
+  };
+}
+
+/**
+ * The snapshot with a file edit's checkpoint after the first message, and with
+ * `withNewMessage` a second message of the person's after the cut, with its own.
+ */
+function snapshotWithEdits(withNewMessage: boolean): void {
   const callbacks = chatHarness.callbacks();
   act(() => {
     emitChatSnapshot(
@@ -122,22 +162,41 @@ function snapshotWithFileEdit(): void {
               ...frame.snapshot,
               chat: {
                 ...frame.snapshot.chat,
+                messages: withNewMessage
+                  ? [
+                      ...frame.snapshot.chat.messages,
+                      {
+                        role: "user" as const,
+                        messageId: NEW_MESSAGE_ID,
+                        sender: { type: "user" as const, userId: "owner-1" },
+                        message: {
+                          kind: "user" as const,
+                          content: {
+                            type: "doc" as const,
+                            content: [
+                              {
+                                type: "paragraph" as const,
+                                content: [
+                                  {
+                                    type: "text" as const,
+                                    text: "Her new message",
+                                  },
+                                ],
+                              },
+                            ],
+                          },
+                          browserAnnotations: [],
+                        },
+                        timestamp: NEW_MESSAGE_AT,
+                        sessionAnchor: null,
+                      },
+                    ]
+                  : frame.snapshot.chat.messages,
                 events: [
-                  {
-                    eventId: "event:checkpoint-1",
-                    type: "checkpoint.captured",
-                    timestamp: 2,
-                    clientActionId: null,
-                    actor: null,
-                    message: "Checkpoint captured.",
-                    turnId: "checkpoint-1",
-                    messageId: "message-1",
-                    queueItemId: null,
-                    approvalId: null,
-                    blockId: null,
-                    severity: "info",
-                    metadata: MANIFEST,
-                  },
+                  checkpointOf("message-1", "checkpoint-1"),
+                  ...(withNewMessage
+                    ? [checkpointOf(NEW_MESSAGE_ID, "checkpoint-new")]
+                    : []),
                 ],
               },
             },
@@ -150,8 +209,11 @@ function snapshotWithFileEdit(): void {
   });
 }
 
-async function openTile(oldHistory: ChatOldHistory | undefined): Promise<void> {
-  renderChatTile();
+async function openTile(
+  oldHistory: ChatOldHistory | undefined,
+  options: { readonly newMessage: boolean; readonly render: () => void },
+): Promise<void> {
+  options.render();
   await waitFor(() => {
     expect(
       document.querySelector('[data-testid^="chat-tile-pre-content-"]'),
@@ -165,22 +227,22 @@ async function openTile(oldHistory: ChatOldHistory | undefined): Promise<void> {
   act(() => {
     forgetChatCreatedHere(CHAT_ARTIFACT.id);
   });
-  snapshotWithFileEdit();
+  snapshotWithEdits(options.newMessage);
 }
 
 /** The menu trigger of the person's first message, or `null` while it offers none. */
-function messageMenuTrigger(): HTMLElement | null {
+function messageMenuTrigger(messageId: string): HTMLElement | null {
   const row = document.querySelector<HTMLElement>(
-    '[data-message-id="message-1"]',
+    `[data-message-id="${messageId}"]`,
   );
   return row === null
     ? null
     : within(row).queryByRole("button", { name: "Message actions" });
 }
 
-async function editFirstMessageAndSend(): Promise<void> {
+async function editMessageAndSend(messageId: string): Promise<void> {
   const trigger = await waitFor(() => {
-    const found = messageMenuTrigger();
+    const found = messageMenuTrigger(messageId);
     if (found === null) throw new Error("the first message offers no menu");
     return found;
   });
@@ -202,10 +264,10 @@ async function editFirstMessageAndSend(): Promise<void> {
 
 describe("an old chat whose host recorded an old conversation", () => {
   it("asks the revert question when an edit of an old message has file changes below it", async () => {
-    await openTile({ version: 1, state: "unfolded" });
+    await openTile({ version: 1, state: "unfolded" }, PLAIN);
     await settleLegendList();
 
-    await editFirstMessageAndSend();
+    await editMessageAndSend("message-1");
     await settleLegendList();
 
     expect(
@@ -218,10 +280,10 @@ describe("an old chat whose host recorded an old conversation", () => {
   });
 
   it("draws its old messages classic, with a menu to edit them", async () => {
-    await openTile({ version: 1, state: "unfolded" });
+    await openTile({ version: 1, state: "unfolded" }, PLAIN);
     await settleLegendList();
 
-    expect(messageMenuTrigger()).not.toBeNull();
+    expect(messageMenuTrigger("message-1")).not.toBeNull();
     expect(screen.queryByTestId("old-history-fold")).toBeNull();
   });
 });
@@ -233,12 +295,159 @@ describe("a chat that is not an old one", () => {
   ])(
     "draws as a new bot when its host %s: no menu to edit its messages, and no fold",
     async (_label, oldHistory) => {
-      await openTile(oldHistory);
+      await openTile(oldHistory, PLAIN);
       await settleLegendList();
 
-      expect(messageMenuTrigger()).toBeNull();
+      expect(messageMenuTrigger("message-1")).toBeNull();
       expect(screen.queryByTestId("old-history-fold")).toBeNull();
       expect(screen.queryByTestId("revert-on-edit-dialog")).toBeNull();
     },
   );
+});
+
+const FOLDED_AT_NEW_MESSAGE: ChatOldHistory = {
+  version: 1,
+  state: "folded",
+  messageId: NEW_MESSAGE_ID,
+  at: CUT_AT,
+};
+
+/** Back to the conversation, from the Detailed view the person was editing in. */
+function backToConversation(): void {
+  act(() => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, false);
+  });
+}
+
+describe("an edit's revert question when the chat goes back to the conversation view", () => {
+  beforeEach(() => {
+    // Edited in the Detailed view, which draws every row classic.
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+  });
+
+  it("stays asked for an old message, which the conversation view still draws classic", async () => {
+    await openTile(FOLDED_AT_NEW_MESSAGE, {
+      newMessage: true,
+      render: renderChatTile,
+    });
+    await settleLegendList();
+    await editMessageAndSend("message-1");
+    expect(await screen.findByTestId("revert-on-edit-dialog")).not.toBeNull();
+
+    backToConversation();
+    await settleLegendList();
+
+    expect(screen.queryByTestId("revert-on-edit-dialog")).not.toBeNull();
+  });
+
+  it("is hidden for a new message, which the conversation view draws as a bubble", async () => {
+    await openTile(FOLDED_AT_NEW_MESSAGE, {
+      newMessage: true,
+      render: renderChatTile,
+    });
+    await settleLegendList();
+    await editMessageAndSend(NEW_MESSAGE_ID);
+    expect(await screen.findByTestId("revert-on-edit-dialog")).not.toBeNull();
+
+    backToConversation();
+    await settleLegendList();
+
+    expect(screen.queryByTestId("revert-on-edit-dialog")).toBeNull();
+  });
+
+  it("is hidden for any message when the chat has no old conversation", async () => {
+    await openTile(undefined, { newMessage: true, render: renderChatTile });
+    await settleLegendList();
+    await editMessageAndSend("message-1");
+    expect(await screen.findByTestId("revert-on-edit-dialog")).not.toBeNull();
+
+    backToConversation();
+    await settleLegendList();
+
+    expect(screen.queryByTestId("revert-on-edit-dialog")).toBeNull();
+  });
+});
+
+/** The tile with a find host above it, which keeps the adapter the chat's list registers. */
+function renderChatTileWithFind(registered: { adapters: number }): void {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
+  const find: TileFindContextValue = {
+    tileInstanceId: CHAT_ARTIFACT.instanceId,
+    registerAdapter: () => {
+      registered.adapters += 1;
+      return () => {
+        registered.adapters -= 1;
+      };
+    },
+  };
+  render(
+    <TestRouterProvider>
+      <QueryClientProvider client={queryClient}>
+        <RunnerHostProvider
+          runnerHost={
+            new MockRunnerHost({
+              signInUrl: "https://example.com",
+              authnBaseUrl: "https://auth.example.com",
+              localHost: null,
+              hosts: [],
+              workspaceFolderPickerPaths: undefined,
+              hasLocalHost: undefined,
+              traycerCli: undefined,
+            })
+          }
+        >
+          <TooltipProvider>
+            <TestEpicSessionWrapper epicId={EPIC_ID}>
+              <TabHostProvider hostId={CHAT_ARTIFACT.hostId}>
+                <TileFindContext value={find}>
+                  <ChatTile
+                    node={CHAT_ARTIFACT}
+                    viewTabId="tab-queue-edit-steer"
+                    tileId="pane-queue-edit-steer"
+                    isActive
+                  />
+                </TileFindContext>
+              </TabHostProvider>
+            </TestEpicSessionWrapper>
+          </TooltipProvider>
+        </RunnerHostProvider>
+      </QueryClientProvider>
+    </TestRouterProvider>,
+  );
+}
+
+describe("find in an old chat drawn as a conversation", () => {
+  async function openWithFind(
+    oldHistory: ChatOldHistory | undefined,
+  ): Promise<{ adapters: number }> {
+    const registered = { adapters: 0 };
+    await openTile(oldHistory, {
+      newMessage: true,
+      render: () => {
+        renderChatTileWithFind(registered);
+      },
+    });
+    await settleLegendList();
+    return registered;
+  }
+
+  it("works while nothing has been sent since: the old rows are drawn classic and searchable", async () => {
+    const registered = await openWithFind({ version: 1, state: "unfolded" });
+
+    expect(registered.adapters).toBeGreaterThan(0);
+  });
+
+  it("is off once the old conversation has folded: the conversation draws little of the transcript", async () => {
+    const registered = await openWithFind(FOLDED_AT_NEW_MESSAGE);
+
+    expect(registered.adapters).toBe(0);
+  });
+
+  it("is off in a bot chat with no old conversation", async () => {
+    const registered = await openWithFind(undefined);
+
+    expect(registered.adapters).toBe(0);
+  });
 });
