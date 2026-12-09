@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { create } from "zustand";
 import type { TerminalSessionExitReason } from "@traycer/protocol/host/terminal/unary-schemas";
@@ -9,7 +9,9 @@ import { ListedComputerDirectory } from "@/lib/host/test-support/listed-computer
 import {
   listedComputerEntry,
   stoppedSandboxEntry,
+  stoppingSandboxEntry,
 } from "@/lib/host/test-support/listed-computer-entries";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -27,6 +29,7 @@ const testState = vi.hoisted(() => ({
   navigateNested: vi.fn(),
   sandboxEntry: null as HostDirectoryEntry | null,
   closedNotification: vi.fn(),
+  readySessionHostIds: new Set<string>(),
   onSessionLost: vi.fn(),
   handleArgs: [] as Array<{
     readonly enabled: boolean;
@@ -79,6 +82,24 @@ vi.mock(
     >()),
     emitTerminalClosedNotification: testState.closedNotification,
   }),
+);
+
+// A ready relay session to a computer is named by `readySessionHostIds`; every
+// other host reads the real session registry.
+vi.mock(
+  "@traycer-clients/shared/host-transport/remote/active-remote-sessions",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@traycer-clients/shared/host-transport/remote/active-remote-sessions")
+      >();
+    return {
+      ...actual,
+      hasReadyRemoteSession: (hostId: string) =>
+        testState.readySessionHostIds.has(hostId) ||
+        actual.hasReadyRemoteSession(hostId),
+    };
+  },
 );
 
 vi.mock("@/hooks/host/use-bounded-host-load", () => ({
@@ -317,6 +338,7 @@ describe("<TerminalTile /> bound to a computer the account lists offline", () =>
     testState.onSessionLost.mockReset();
     testState.closedNotification.mockReset();
     testState.sandboxEntry = null;
+    testState.readySessionHostIds.clear();
     testState.handleArgs = [];
     resetNavigationSpy();
   });
@@ -382,5 +404,82 @@ describe("<TerminalTile /> bound to a computer the account lists offline", () =>
     expect(screen.queryByText(/permanently closed/)).toBeNull();
     expect(testState.handleArgs.length).toBeGreaterThan(0);
     expect(testState.closedNotification).not.toHaveBeenCalled();
+  });
+
+  describe("whose lease reads it dead offline before its row does", () => {
+    const ONLINE_ROW = listedComputerEntry(HOST_ID, "Work Mac", "connectable");
+
+    function mountLeaseOnHost() {
+      return mountTestSelectionAuthority({
+        hosts: [
+          { hostId: HOST_ID, kind: "remote", teamOwned: false, route: "relay" },
+        ],
+        readyComputers: [HOST_ID],
+      });
+    }
+
+    it("says the computer is unreachable, shows no live terminal, and files no notification", () => {
+      const authority = mountLeaseOnHost();
+      act(() => {
+        authority.goCold(HOST_ID);
+      });
+      renderTile([ONLINE_ROW]);
+
+      expect(screen.getByText(OFFLINE_LINE)).toBeTruthy();
+      expect(screen.queryByText(/permanently closed/)).toBeNull();
+      expect(testState.handleArgs).toHaveLength(0);
+      expect(testState.closedNotification).not.toHaveBeenCalled();
+    });
+
+    it("renders the live tile again, and files no notification, when the lease leaves dead", () => {
+      const authority = mountLeaseOnHost();
+      act(() => {
+        authority.goCold(HOST_ID);
+      });
+      renderTile([ONLINE_ROW]);
+      expect(screen.getByText(OFFLINE_LINE)).toBeTruthy();
+
+      act(() => {
+        authority.connectComputer(HOST_ID);
+      });
+
+      expect(screen.queryByText(OFFLINE_LINE)).toBeNull();
+      expect(testState.handleArgs.length).toBeGreaterThan(0);
+      expect(testState.closedNotification).not.toHaveBeenCalled();
+    });
+
+    it("says a stopping sandbox is stopped and files the stopped notification once", () => {
+      const stopping = stoppingSandboxEntry(ONLINE_ROW);
+      testState.sandboxEntry = stopping;
+      const authority = mountLeaseOnHost();
+      act(() => {
+        authority.goCold(HOST_ID);
+      });
+      renderTile([stopping]);
+
+      expect(
+        screen.getByText(
+          "Work Mac is stopped. Start it to use this terminal again.",
+        ),
+      ).toBeTruthy();
+      expect(testState.handleArgs).toHaveLength(0);
+      expect(testState.closedNotification).toHaveBeenCalledTimes(1);
+      expect(testState.closedNotification).toHaveBeenCalledWith(
+        expect.objectContaining({ sandboxStopped: true }),
+      );
+    });
+
+    it("renders the live tile while a session to the computer is ready", () => {
+      const authority = mountLeaseOnHost();
+      act(() => {
+        authority.goCold(HOST_ID);
+      });
+      testState.readySessionHostIds.add(HOST_ID);
+      renderTile([ONLINE_ROW]);
+
+      expect(screen.queryByText(OFFLINE_LINE)).toBeNull();
+      expect(testState.handleArgs.length).toBeGreaterThan(0);
+      expect(testState.closedNotification).not.toHaveBeenCalled();
+    });
   });
 });

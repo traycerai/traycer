@@ -5,6 +5,7 @@ import type { HostTokenSource } from "@traycer-clients/shared/auth/host-token-so
 import type { RequestContext } from "@traycer/protocol/auth/request-context";
 import type { RequestContextProvider } from "@traycer-clients/shared/auth/request-context-provider";
 import {
+  hostUnavailability,
   isRemoteHostDirectoryEntry,
   type RemoteHostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
@@ -49,7 +50,9 @@ interface ReturnWatchOptions<Registry extends VersionedRpcRegistry> {
 
 /**
  * Holds one reference on the remote session of each computer the selection
- * names in `returnWatchHostIds`, so that a computer coming back is heard.
+ * names in `returnWatchHostIds`, and of each listed computer whose lease is
+ * dead `offline` while its row reads reachable, so that a computer coming
+ * back is heard.
  *
  * Only a live session proves a computer back: a phone or browser lease is
  * `ready` only with one in the page, and a session nobody holds closes after
@@ -57,7 +60,7 @@ interface ReturnWatchOptions<Registry extends VersionedRpcRegistry> {
  * The held session's own park waits for `host_attached`, and its own backoff
  * redials when the relay closes the park. The watch adds no timer and no
  * poll, and stores nothing: a reloaded window watches again from the
- * selection alone.
+ * selection and the leases.
  *
  * It acquires with the identity and the build the runtime messenger uses, so
  * the consumer that serves from the computer adopts the warm session, and it
@@ -108,13 +111,28 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
       userId,
     })?.remoteTransport?.session ?? null;
 
-  // Named by the selection, listed remote, and dialable.
+  // Named by the selection, or read unreachable off a dead lease (below);
+  // listed remote, and dialable.
   const wantedWatches = (
     context: RequestContext,
   ): ReadonlyMap<string, WantedWatch> => {
     const authEpoch = authEpochFor(context.credentials);
     const wanted = new Map<string, WantedWatch>();
-    for (const hostId of options.kernel.snapshot().returnWatchHostIds ?? []) {
+    const snapshot = options.kernel.snapshot();
+    const watched = new Set(snapshot.returnWatchHostIds ?? []);
+    // A computer whose lease is dead `offline` while its row still reads
+    // reachable reads unreachable to every surface bound to it
+    // (`useHostReachability`), and those surfaces dial nothing meanwhile.
+    // Only a live session takes a lease out of dead, so without this one a
+    // computer that comes back would stay unreachable until a reload.
+    for (const lease of snapshot.leases) {
+      if (lease.status !== "dead" || lease.dead.reason !== "offline") continue;
+      const row = options.directory.findById(lease.hostId);
+      if (row !== null && hostUnavailability(row) !== "offline") {
+        watched.add(lease.hostId);
+      }
+    }
+    for (const hostId of watched) {
       const row = options.directory.findById(hostId);
       if (
         row === null ||

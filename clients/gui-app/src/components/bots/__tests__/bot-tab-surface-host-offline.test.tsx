@@ -31,6 +31,7 @@ import {
 } from "./bot-tab-surface-mocks";
 import { act, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { answer, TAB_HOST } from "./bot-tab-surface-harness";
 
 vi.mock("@tanstack/react-router", () => ({
@@ -201,6 +202,56 @@ describe("<BotTabSurface /> on a computer the account lists offline", () => {
     expect(mocks.open.mock.calls.length).toBe(callsBefore + 1);
     expect(screen.queryByTestId("bot-tab-host-offline")).toBeNull();
     expect(screen.queryByTestId("bot-tab-error")).toBeNull();
+    expect(screen.getByTestId("stub-channel")).toBeTruthy();
+  });
+});
+
+describe("<BotTabSurface /> on a listed computer whose lease reads it dead offline before its row does", () => {
+  function mountDeadLease() {
+    const authority = mountTestSelectionAuthority({
+      hosts: [
+        { hostId: TAB_HOST, kind: "remote", teamOwned: false, route: "relay" },
+      ],
+      readyComputers: [TAB_HOST],
+    });
+    act(() => {
+      authority.goCold(TAB_HOST);
+    });
+    return authority;
+  }
+
+  it("says it in place of the connecting dots, with no red error and no Retry, while bot.open has not answered", () => {
+    mountDeadLease();
+    mocks.state.openResult = null;
+    render(surface());
+
+    expect(screen.getByTestId("bot-tab-host-offline").textContent).toBe(
+      OFFLINE_LINE,
+    );
+    expect(screen.queryByTestId("bot-tab-connecting")).toBeNull();
+    expect(screen.queryByTestId("bot-tab-error")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("opens the channel by itself, with no press, when the lease is alive again", () => {
+    const authority = mountDeadLease();
+    mocks.state.openResult = { kind: "error", message: "network down" };
+    const view = render(surface());
+    expect(screen.getByTestId("bot-tab-host-offline")).toBeTruthy();
+    const callsBefore = mocks.open.mock.calls.length;
+
+    act(() => {
+      authority.connectComputer(TAB_HOST);
+    });
+    mocks.state.openResult = answer({ kind: "serve-here", claimed: null });
+    view.rerender(surface());
+    emitHostChange({
+      reason: "availability-recovered",
+      currentHostId: TAB_HOST,
+    });
+
+    expect(mocks.open.mock.calls.length).toBe(callsBefore + 1);
+    expect(screen.queryByTestId("bot-tab-host-offline")).toBeNull();
     expect(screen.getByTestId("stub-channel")).toBeTruthy();
   });
 });

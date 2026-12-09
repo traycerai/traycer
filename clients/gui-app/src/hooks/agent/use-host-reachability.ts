@@ -32,9 +32,10 @@ export type HostReachabilityStatus =
 /**
  * What EVIDENCE produced this verdict.
  *
- * `directory` — the host directory resolved and answered. This is the strong
- * form, and the only one that may drive a destructive or persisted side
- * effect.
+ * `directory` — the host directory resolved and answered, or, for a computer
+ * it lists, the lease reads it dead `offline` while its row reads reachable.
+ * This is the strong form, and the only one that may drive a destructive or
+ * persisted side effect.
  *
  * `starting-deadline` — the host was starting and never finished within
  * `HOST_STARTING_BUDGET_MS`, so the tile stopped waiting (invariant 6). The
@@ -111,7 +112,9 @@ export interface HostReachability {
  * "unreachable" is reserved for a directory that HAS entries but not the
  * bound host (foreign machine, past identity, or a host marked
  * unavailable). A resolved-but-EMPTY directory reports "host-starting"
- * instead - the local host simply hasn't published yet.
+ * instead - the local host simply hasn't published yet. A listed computer
+ * whose lease is dead `offline` reads "unreachable" `offline` while its row
+ * still reads reachable, unless a session to it is ready.
  *
  * "host-starting" is BOUNDED (invariant 6): after `HOST_STARTING_BUDGET_MS`
  * the verdict falls to "unreachable" so the tile reaches a terminal
@@ -162,6 +165,38 @@ export function useHostReachability(hostId: string): HostReachability {
     [hostId, directory, directoryLoading, hasReadySession, poolRestartExpected],
   );
 
+  // The lease learns that a listed computer went off well before the
+  // directory does: the desktop renderer reads the list on the main process's
+  // 60 s ticks, and the web polls it every 60 s. A lease dead `offline` means
+  // the authority knows of no session to the computer anywhere in the app, so
+  // a listed computer that the directory still reads reachable reads what an
+  // offline row reads: unreachable, `offline`, with its listed kind and label.
+  // The row need not follow: a stale host key or a busy host's handshake
+  // timeouts can kill the lease while the row stays reachable, and the
+  // verdict then holds for as long as the lease stays dead. Only a live
+  // session takes a lease out of dead, and the return watch holds one for
+  // each of these the dial gate allows (`mountReturnWatch`). A ready session
+  // outranks the lease here, as it outranks the directory's own `offline`.
+  const leaseOffline =
+    lease?.status === "dead" && lease.dead.reason === "offline";
+  const listedVerdict = useMemo<HostReachability>(() => {
+    if (
+      !leaseOffline ||
+      hasReadySession ||
+      directoryVerdict.status !== "reachable" ||
+      directoryVerdict.hostKind === "unknown"
+    ) {
+      return directoryVerdict;
+    }
+    return {
+      status: "unreachable",
+      hostLabel: directoryVerdict.hostLabel,
+      unavailability: "offline",
+      basis: "directory",
+      hostKind: directoryVerdict.hostKind,
+    };
+  }, [directoryVerdict, leaseOffline, hasReadySession]);
+
   // An announced restart is not an outage. While the lease says
   // `restarting-expected`, the authority expects the host back: inside a
   // restart episode, which only a host that announces its restart opens
@@ -178,19 +213,19 @@ export function useHostReachability(hostId: string): HostReachability {
   const heldVerdict = useMemo<HostReachability>(() => {
     if (
       !restartExpected ||
-      directoryVerdict.status !== "unreachable" ||
-      directoryVerdict.unavailability !== "offline"
+      listedVerdict.status !== "unreachable" ||
+      listedVerdict.unavailability !== "offline"
     ) {
-      return directoryVerdict;
+      return listedVerdict;
     }
     return {
       status: "host-starting",
-      hostLabel: directoryVerdict.hostLabel,
+      hostLabel: listedVerdict.hostLabel,
       unavailability: null,
       basis: "directory",
-      hostKind: directoryVerdict.hostKind,
+      hostKind: listedVerdict.hostKind,
     };
-  }, [directoryVerdict, restartExpected]);
+  }, [listedVerdict, restartExpected]);
 
   // S2. `host-starting` was the one arm with no way out: the directory
   // cannot distinguish "this machine's host is three seconds from publishing"

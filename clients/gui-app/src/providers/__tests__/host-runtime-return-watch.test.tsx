@@ -1,13 +1,14 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render } from "@testing-library/react";
-import { act, useEffect } from "react";
+import { cleanup, render, screen } from "@testing-library/react";
+import { act, useEffect, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
+import { SELECTION_AUTHORITY_CONTRACT_VERSION } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import {
   createFakeAuthorityClock,
   createTestAuthority,
@@ -17,6 +18,7 @@ import {
 } from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
 import { createInProcessSelectionAuthorityClient } from "@traycer-clients/shared/host-selection/in-process-selection-authority";
 import {
+  CONFIRMED_DEATH_REFUSAL_STREAK,
   FAILOVER_CANDIDATE_STABILITY_MS,
   RETURN_TO_TARGET_STABILITY_MS,
   silentAuthorityLog,
@@ -44,6 +46,7 @@ import {
 } from "@/lib/host";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import { RunnerHostContext } from "@/providers/runner-host-context";
+import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
@@ -99,6 +102,7 @@ vi.mock("@/lib/app-version", () => ({
 }));
 
 const REMOTE_ID = "remote-r";
+const SERVING_ID = "remote-serving";
 const USER_ID = "user-1";
 const FAKE_TIMERS = [
   "Date",
@@ -132,6 +136,7 @@ let attachGrantFetches: number;
 let binding: HostRuntimeBinding<HostRpcRegistry> | null;
 let restoreFetch: (() => void) | null;
 let poolSessionSeq: number;
+let listedRows: RemoteHostDirectoryEntry[];
 
 function rowFor(): RemoteHostDirectoryEntry {
   const base = remoteEntry(REMOTE_ID, null);
@@ -158,7 +163,7 @@ function BindingProbe() {
 }
 
 /** Mounts the real provider for this window and waits until it has attached to the authority. */
-async function mountWindow(runnerHost: MockRunnerHost) {
+async function mountWindow(runnerHost: MockRunnerHost, children: ReactNode) {
   const authorityClient = createInProcessSelectionAuthorityClient(
     authority.engine,
     silentAuthorityLog,
@@ -183,10 +188,14 @@ async function mountWindow(runnerHost: MockRunnerHost) {
           invalidator={null}
           requestId={null}
           remoteFetcher={() =>
-            Promise.resolve({ kind: "hosts", entries: [rowFor()] })
+            Promise.resolve({
+              kind: "hosts",
+              entries: [...listedRows, rowFor()],
+            })
           }
         >
           <BindingProbe />
+          {children}
         </HostRuntimeProvider>
       </QueryClientProvider>
     </RunnerHostContext.Provider>,
@@ -271,6 +280,7 @@ beforeEach(() => {
   attachGrantFetches = 0;
   binding = null;
   poolSessionSeq = 0;
+  listedRows = [];
   const restoreValidation = installAuthValidationFetch();
   const validationFetch = globalThis.fetch;
   Object.defineProperty(globalThis, "fetch", {
@@ -332,7 +342,7 @@ async function signedInRunnerHost(): Promise<WatchRunnerHost> {
 describe("return watch through the host runtime provider", () => {
   it("returns to a computer that was away for longer than a session lingers", async () => {
     relay.hostAvailable = false;
-    const window = await mountWindow(await signedInRunnerHost());
+    const window = await mountWindow(await signedInRunnerHost(), null);
     poolServes();
     await untilRemoteDead();
     await advance(REMOTE_SESSION_LINGER_MS + 1_000);
@@ -354,7 +364,7 @@ describe("return watch through the host runtime provider", () => {
   });
 
   it("returns after the window is reloaded while the computer is away", async () => {
-    const first = await mountWindow(await signedInRunnerHost());
+    const first = await mountWindow(await signedInRunnerHost(), null);
     poolServes();
     await vi.waitFor(() => expect(relay.attachGrants).toHaveLength(1));
     await advance(FAILOVER_CANDIDATE_STABILITY_MS);
@@ -378,7 +388,7 @@ describe("return watch through the host runtime provider", () => {
     first.unmount();
     await advance(REMOTE_SESSION_LINGER_MS + 1_000);
     const dialsBeforeReload = relay.attachGrants.length;
-    const reloaded = await mountWindow(await signedInRunnerHost());
+    const reloaded = await mountWindow(await signedInRunnerHost(), null);
     await vi.waitFor(() =>
       expect(relay.attachGrants.length).toBeGreaterThan(dialsBeforeReload),
     );
@@ -401,7 +411,7 @@ describe("return watch through the host runtime provider", () => {
   it("makes no dial to a computer listed offline until a listing shows it reachable", async () => {
     listed = "offline";
     relay.hostAvailable = false;
-    const window = await mountWindow(await signedInRunnerHost());
+    const window = await mountWindow(await signedInRunnerHost(), null);
     poolServes();
     await advance(REMOTE_SESSION_LINGER_MS + 1_000);
     expect(relay.attachGrants).toHaveLength(0);
@@ -424,6 +434,145 @@ describe("return watch through the host runtime provider", () => {
         hostId: REMOTE_ID,
       });
     });
+    window.unmount();
+  });
+});
+
+/** Another computer, not X, serves this window; X is listed and not the selection's target. */
+function otherComputerServes(): {
+  readonly refuseX: () => void;
+} {
+  authority.dispose();
+  authority = createTestAuthority({
+    initialFleet: {
+      identityGeneration: 0,
+      localHostId: null,
+      hosts: [fleetHost(SERVING_ID, "remote"), fleetHost(REMOTE_ID, "remote")],
+    },
+    initialIdentityKey: USER_ID,
+    clock,
+    poolConfigured: true,
+    seedPreferred: SERVING_ID,
+  });
+  listedRows = [
+    {
+      ...remoteEntry(SERVING_ID, null),
+      transportDialability: "not-dialable",
+      owner: { kind: "user", id: USER_ID },
+    },
+  ];
+  const reporter = "other-window";
+  const attached = authority.engine.attach(reporter, {
+    attachSeq: authority.engine.allocateAttachSeq(reporter),
+    callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+    liveSessions: [
+      {
+        hostId: SERVING_ID,
+        sessionId: "serving-session",
+        transportKind: "remote-relay",
+      },
+    ],
+  });
+  if (!attached.ok) throw new Error("expected the second window to attach");
+  return {
+    refuseX: () => {
+      for (let i = 0; i < CONFIRMED_DEATH_REFUSAL_STREAK; i += 1) {
+        authority.engine.ingestEvidence(reporter, attached.incarnationId, {
+          kind: "dial",
+          hostId: REMOTE_ID,
+          attemptId: `refusal-${i}`,
+          outcome: "confirmed-refusal",
+          absentParkId: null,
+          transportKind: "remote-relay",
+          at: clock.now(),
+        });
+      }
+    },
+  };
+}
+
+function ReachabilityProbe() {
+  return (
+    <span data-testid="x-status">{useHostReachability(REMOTE_ID).status}</span>
+  );
+}
+
+describe("return watch of a computer whose lease died offline while its row reads online", () => {
+  it("dials that computer with no surface bound to it, while another computer serves", async () => {
+    relay.hostAvailable = false;
+    const { refuseX } = otherComputerServes();
+    const window = await mountWindow(await signedInRunnerHost(), null);
+    expect(relay.attachGrants).toHaveLength(0);
+
+    act(() => {
+      refuseX();
+    });
+
+    expect(remoteLease()).toMatchObject({
+      status: "dead",
+      dead: { reason: "offline" },
+    });
+    await vi.waitFor(() => expect(relay.attachGrants).toHaveLength(1));
+    window.unmount();
+  });
+
+  it("makes no dial to that computer while its row reads offline, and brings it back once the row reads online", async () => {
+    listed = "offline";
+    relay.hostAvailable = false;
+    const { refuseX } = otherComputerServes();
+    const window = await mountWindow(await signedInRunnerHost(), null);
+
+    act(() => {
+      refuseX();
+    });
+    await advance(REMOTE_SESSION_LINGER_MS + 1_000);
+
+    expect(remoteLease()).toMatchObject({ status: "dead" });
+    expect(relay.attachGrants).toHaveLength(0);
+    expect(attachGrantFetches).toBe(0);
+
+    listed = "connectable";
+    await act(async () => {
+      await binding?.directory.refresh();
+    });
+    await vi.waitFor(() => expect(relay.attachGrants).toHaveLength(1));
+    await attachRemote();
+    window.unmount();
+  });
+
+  it("makes no watch dial to a computer whose lease is not dead", async () => {
+    relay.hostAvailable = false;
+    otherComputerServes();
+    const window = await mountWindow(await signedInRunnerHost(), null);
+    await advance(REMOTE_SESSION_LINGER_MS + 1_000);
+
+    expect(remoteLease()?.status).not.toBe("dead");
+    expect(relay.attachGrants).toHaveLength(0);
+    window.unmount();
+  });
+
+  it("brings a surface bound to it back to reachable by itself when the computer returns", async () => {
+    relay.hostAvailable = false;
+    const { refuseX } = otherComputerServes();
+    const window = await mountWindow(
+      await signedInRunnerHost(),
+      <ReachabilityProbe />,
+    );
+    expect(screen.getByTestId("x-status").textContent).toBe("reachable");
+
+    act(() => {
+      refuseX();
+    });
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("x-status").textContent).toBe("unreachable");
+    });
+    await advance(REMOTE_SESSION_LINGER_MS + 1_000);
+    expect(screen.getByTestId("x-status").textContent).toBe("unreachable");
+
+    await attachRemote();
+    await advance(REMOTE_SESSION_LINGER_MS + 1_000);
+
+    expect(screen.getByTestId("x-status").textContent).toBe("reachable");
     window.unmount();
   });
 });
