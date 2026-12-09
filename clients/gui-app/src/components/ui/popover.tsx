@@ -7,6 +7,7 @@ import { usePaneAwareContentGuard } from "@/components/epic-tabs/pane-visibility
 import { usePortalConcealed } from "@/components/ui/portal-concealment-context";
 import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
 import { declineListSearchAutoFocus } from "@/hooks/ui/decline-list-search-autofocus";
+import { useDialogOverlayBoundaryEl } from "@/providers/dialog-overlay-boundary-context";
 import { useSurfaceOverlayContainerEl } from "@/providers/surface-overlay-container-context";
 import { cn } from "@/lib/utils";
 import { useOverlayDragSuppressionRef } from "@/stores/layout/title-bar-drag-store";
@@ -86,6 +87,10 @@ function PopoverContent({
   // default width cap; both are displaceable by a caller (see
   // `safe-area-collision-padding.ts` and `dropdown-menu.tsx`).
   const safeAreaInsets = useSafeAreaCollisionPadding();
+  // A non-modal popover runs no scroll-lock of its own, so inside a modal
+  // dialog it must portal into the dialog or the dialog's lock swallows wheel
+  // input over it (see `DialogOverlayBoundaryContext`).
+  const dialogBoundary = useDialogOverlayBoundaryEl();
   // A popover opened inside a top-layer surface must portal into it or it
   // paints beneath it (see `surface-overlay-container-context`).
   const surfaceContainer = useSurfaceOverlayContainerEl();
@@ -93,7 +98,7 @@ function PopoverContent({
   if (!paneFocused || concealed) return null;
   return (
     <PopoverPrimitive.Portal
-      container={container ?? surfaceContainer ?? undefined}
+      container={container ?? dialogBoundary ?? surfaceContainer ?? undefined}
     >
       <PopoverPrimitive.Content
         ref={contentRef}
