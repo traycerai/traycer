@@ -906,6 +906,107 @@ describe("desktop app update UI", () => {
     });
   });
 
+  describe("a newer build arriving while the update is on offer", () => {
+    function newerAvailableSnapshot(
+      sequence: number,
+    ): DesktopAppUpdateSnapshot {
+      return { ...availableSnapshot(sequence), latestVersion: "1.3.0" };
+    }
+
+    async function renderOfferedUpdate(): Promise<{
+      bridge: FakeAppUpdatesBridge;
+      closeToast: () => void;
+    }> {
+      const bridge = new FakeAppUpdatesBridge(IDLE_SNAPSHOT);
+      renderWithHost(
+        <>
+          <AppUpdateToastController />
+          <AppUpdateHeaderButton layout="icon" />
+        </>,
+        bridge,
+      );
+      await waitFor(() => {
+        expect(bridge.subscriptionCount()).toBe(1);
+      });
+      act(() => {
+        bridge.emit(availableSnapshot(1));
+      });
+      await waitFor(() => {
+        expect(toastMock).toHaveBeenCalledTimes(1);
+      });
+      const [message, options] = toastMock.mock.lastCall ?? [];
+      const onDismiss = options?.onDismiss;
+      if (message === undefined || onDismiss === undefined) {
+        throw new Error("Expected a dismissible update available toast");
+      }
+      // Sonner calls `onDismiss` once Later has dismissed the toast; the mock
+      // does not, so the test plays that part.
+      const closeToast = () => {
+        render(<>{message}</>);
+        fireEvent.click(screen.getByRole("button", { name: "Later" }));
+        onDismiss();
+      };
+      return { bridge, closeToast };
+    }
+
+    it("keeps a closed toast closed while the header button names the newer build", async () => {
+      const { bridge, closeToast } = await renderOfferedUpdate();
+      closeToast();
+      expect(toastMock.dismiss).toHaveBeenCalledWith("traycer-app-update");
+
+      act(() => {
+        bridge.emit(newerAvailableSnapshot(2));
+      });
+
+      await screen.findByRole("button", { name: "Download update v1.3.0" });
+      expect(toastMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("updates an open toast in place to the newer build", async () => {
+      const { bridge } = await renderOfferedUpdate();
+
+      act(() => {
+        bridge.emit(newerAvailableSnapshot(2));
+      });
+
+      await waitFor(() => {
+        expect(toastMock).toHaveBeenCalledTimes(2);
+      });
+      const [message, options] = toastMock.mock.lastCall ?? [];
+      if (message === undefined) {
+        throw new Error("Expected the refreshed update available toast");
+      }
+      expect(options?.id).toBe("traycer-app-update");
+      render(<>{message}</>);
+      screen.getByText("Version 1.3.0 is ready to download.");
+    });
+
+    it("shows the toast again when a manual check finds the update after it was closed", async () => {
+      const { bridge, closeToast } = await renderOfferedUpdate();
+      closeToast();
+
+      act(() => {
+        bridge.emit({
+          ...availableSnapshot(2),
+          status: "checking",
+          // A manual check older than this window's mount reads as a replay.
+          lastCheckedAt: new Date().toISOString(),
+          lastCheckIntent: "manual",
+        });
+      });
+      act(() => {
+        bridge.emit({
+          ...newerAvailableSnapshot(3),
+          lastCheckIntent: "manual",
+        });
+      });
+
+      await waitFor(() => {
+        expect(toastMock).toHaveBeenCalledTimes(2);
+      });
+    });
+  });
+
   it("clears stale download progress copy when the update becomes ready", async () => {
     const bridge = new FakeAppUpdatesBridge(IDLE_SNAPSHOT);
     renderWithHost(<AppUpdateToastController />, bridge);

@@ -34,26 +34,38 @@ const APP_UPDATE_REPORT_CONTEXT = createReportIssueContext({
   source: "App update",
 });
 
-interface DownloadProgressToastState {
-  dismissed: boolean;
-  active: boolean;
+type AppUpdateStatus = DesktopAppUpdateSnapshot["status"];
+
+/**
+ * Whether the toast of the status now showing has closed. A closed toast stays
+ * closed while its status lasts: a later snapshot in the same status (a newer
+ * build on offer, a download progress tick) updates an open toast but never
+ * reopens a closed one. The next status starts afresh.
+ */
+interface ClosedToastScope {
+  status: AppUpdateStatus | null;
+  closed: boolean;
 }
 
-function prepareDownloadProgressToast(
-  status: DesktopAppUpdateSnapshot["status"],
-  state: DownloadProgressToastState,
+function shouldShowToast(
+  status: AppUpdateStatus,
+  scope: ClosedToastScope,
 ): boolean {
-  if (status !== "downloading") {
-    // A terminal or reset state ends the dismissal scope. Mark the progress
-    // toast inactive before replacing it because Sonner also invokes
-    // `onDismiss` for programmatic removal and replacement.
-    state.active = false;
-    state.dismissed = false;
-    return true;
+  if (scope.status !== status) {
+    scope.status = status;
+    scope.closed = false;
   }
-  if (state.dismissed) return false;
-  state.active = true;
-  return true;
+  return !scope.closed;
+}
+
+// Keyed by the status a toast was shown for. Sonner merges a replacement into
+// the toast it replaces, close handlers included, so a later status's toast
+// can still carry this one's handler.
+function closeToastScope(
+  status: AppUpdateStatus,
+  scope: ClosedToastScope,
+): void {
+  if (scope.status === status) scope.closed = true;
 }
 
 export function AppUpdateToastController(): null {
@@ -110,9 +122,9 @@ export function AppUpdateToastController(): null {
     undefined,
   );
   const mountedAtMsRef = useRef<number | null>(null);
-  const downloadProgressToastStateRef = useRef<DownloadProgressToastState>({
-    dismissed: false,
-    active: false,
+  const closedToastScopeRef = useRef<ClosedToastScope>({
+    status: null,
+    closed: false,
   });
 
   useEffect(() => {
@@ -122,8 +134,8 @@ export function AppUpdateToastController(): null {
       bridgeRef.current = bridge;
       handledSequenceRef.current = 0;
       handledReportCapabilityRef.current = null;
-      downloadProgressToastStateRef.current.dismissed = false;
-      downloadProgressToastStateRef.current.active = false;
+      closedToastScopeRef.current.status = null;
+      closedToastScopeRef.current.closed = false;
       if (!isInitialBridge) {
         mountedAtMsRef.current = Date.now();
       }
@@ -201,14 +213,10 @@ export function AppUpdateToastController(): null {
         onReportIssue: reportIssueAvailable
           ? () => openReportIssueWithContext(APP_UPDATE_REPORT_CONTEXT)
           : null,
-        onDownloadProgressDismiss: () => {
-          const state = downloadProgressToastStateRef.current;
-          if (!state.active) return;
-          state.dismissed = true;
-          state.active = false;
-        },
+        onToastClosed: (status) =>
+          closeToastScope(status, closedToastScopeRef.current),
       },
-      downloadProgressToastStateRef.current,
+      closedToastScopeRef.current,
     );
   }, [
     bridge,
@@ -227,15 +235,15 @@ interface AppUpdateToastActions {
   readonly onRestart: () => void;
   readonly onViewInstructions: () => void;
   readonly onReportIssue: (() => void) | null;
-  readonly onDownloadProgressDismiss: () => void;
+  readonly onToastClosed: (status: AppUpdateStatus) => void;
 }
 
 function showPreparedAppUpdateToast(
   snapshot: DesktopAppUpdateSnapshot,
   actions: AppUpdateToastActions,
-  downloadProgressState: DownloadProgressToastState,
+  closedToastScope: ClosedToastScope,
 ): void {
-  if (!prepareDownloadProgressToast(snapshot.status, downloadProgressState)) {
+  if (!shouldShowToast(snapshot.status, closedToastScope)) {
     return;
   }
   showAppUpdateToast(snapshot, actions);
@@ -267,6 +275,8 @@ function showAppUpdateToast(
           description: snapshot.installBlockedReason,
           duration: APP_UPDATE_TRANSIENT_TOAST_DURATION_MS,
           cancel: null,
+          onDismiss: () => actions.onToastClosed("available"),
+          onAutoClose: () => actions.onToastClosed("available"),
         });
         return;
       }
@@ -287,6 +297,7 @@ function showAppUpdateToast(
           description: null,
           duration: Infinity,
           cancel: null,
+          onDismiss: () => actions.onToastClosed("available"),
         },
       );
       return;
@@ -299,7 +310,7 @@ function showAppUpdateToast(
             : `${snapshot.downloadProgress}% complete`,
         duration: Infinity,
         cancel: null,
-        onDismiss: actions.onDownloadProgressDismiss,
+        onDismiss: () => actions.onToastClosed("downloading"),
       });
       return;
     case "ready":

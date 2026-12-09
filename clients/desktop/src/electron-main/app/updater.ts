@@ -623,14 +623,26 @@ function handleUpdateAvailable(info: UpdateInfo): void {
   if (checkGeneration !== null && checkGeneration !== channelGeneration) {
     return;
   }
-  // Already past the "found it" stage (downloading / downloaded), or already
-  // surfaced as available - don't re-emit or re-notify on a later re-check.
+  // A downloaded build is staged and stays what the restart installs.
+  if (currentSnapshot.status === "ready") {
+    return;
+  }
+  // Builds can ship several times a day (staging does), so the build on offer
+  // goes stale within hours. A newer one takes its place: the button names it
+  // and the download about to start fetches it, without announcing the update
+  // again. No check reaches this point once a download is fetching bytes.
   if (
     currentSnapshot.status === "available" ||
     currentSnapshot.status === "downloading" ||
-    currentSnapshot.status === "ready" ||
     downloadInProgress
   ) {
+    if (info.version !== currentSnapshot.latestVersion) {
+      emitSnapshot({
+        latestVersion: info.version,
+        latestCompatibilityEpoch: readCandidateCompatibilityEpoch(info),
+        lastCheckedAt: new Date().toISOString(),
+      });
+    }
     return;
   }
   const intent = checkIntent ?? "automatic";
@@ -657,7 +669,9 @@ function handleUpdateNotAvailable(info: UpdateInfo): void {
   if (checkGeneration !== null && checkGeneration !== channelGeneration) {
     return;
   }
-  const intent = checkIntent ?? "automatic";
+  // A download asks again before it fetches, so a pressed Download that finds
+  // nothing newer is answered like a manual check.
+  const intent = downloadIntent ?? checkIntent ?? "automatic";
   downloadInProgress = false;
   downloadIntent = null;
   emitSnapshot({
@@ -741,6 +755,10 @@ export async function checkForUpdatesNow(
     }
     return currentSnapshot;
   }
+  // Awaited before the guards below, so nothing awaits between them and
+  // claiming the check: a Download pressed meanwhile either stops this check
+  // at the downloading guard or finds it in flight and waits for it.
+  const canCheck = await canCheckForUpdates(isDev);
   if (currentSnapshot.status === "ready") {
     if (intent === "manual") {
       emitSnapshot({
@@ -762,13 +780,7 @@ export async function checkForUpdatesNow(
     }
     return currentSnapshot;
   }
-  // An update is found but not yet downloading: the header button already shows
-  // "Download update", so a re-check (automatic resume or manual) is a no-op
-  // rather than re-running the feed query and re-firing the availability notice.
-  if (currentSnapshot.status === "available") {
-    return currentSnapshot;
-  }
-  if (!(await canCheckForUpdates(isDev))) {
+  if (!canCheck) {
     log.debug("[updater] check skipped outside a shipped build");
     if (intent === "manual") {
       emitSnapshot({
@@ -834,33 +846,9 @@ export async function checkForUpdatesNow(
     });
   }
   try {
-    if (usesCdnDesktopUpdates() || modeAllowsPrerelease(activeChannelMode)) {
-      const feed = await resolveDesktopReleaseFeed(activeChannelMode);
-      if (checkGeneration !== channelGeneration) {
-        return currentSnapshot;
-      }
-      if (feed === null) {
-        const resolvedIntent = checkIntent ?? intent;
-        emitSnapshot({
-          status: resolvedIntent === "manual" ? "up-to-date" : "idle",
-          latestVersion: CURRENT_VERSION,
-          errorMessage: null,
-          lastCheckedAt: new Date().toISOString(),
-          lastCheckIntent: resolvedIntent,
-        });
-        return currentSnapshot;
-      }
-      applyDesktopReleaseFeed(feed);
-    }
-    if (selectedDesktopRelease?.origins !== undefined) {
-      originOperation = true;
-      try {
-        await checkSelectedDesktopRelease();
-      } finally {
-        originOperation = false;
-      }
-    } else {
-      await autoUpdater.checkForUpdates();
+    const asked = await checkNewestRelease();
+    if (!asked && checkGeneration === channelGeneration) {
+      publishNoNewerRelease(checkIntent ?? intent);
     }
   } catch (err) {
     if (isStagingAuthFailure(err)) {
@@ -885,6 +873,46 @@ export async function checkForUpdatesNow(
     runPendingRecheck();
   }
   return currentSnapshot;
+}
+
+/**
+ * Points electron-updater at the newest release this channel offers and asks
+ * it whether that release is newer than the running build. Its availability
+ * handlers publish the answer, and a download fetches whatever it last
+ * answered, which is why a download asks again first.
+ *
+ * Returns false without asking when the channel offers nothing newer (or moved
+ * while it was being read), leaving that outcome to the caller.
+ */
+async function checkNewestRelease(): Promise<boolean> {
+  if (usesCdnDesktopUpdates() || modeAllowsPrerelease(activeChannelMode)) {
+    const feed = await resolveDesktopReleaseFeed(activeChannelMode);
+    if (feed === null) return false;
+    applyDesktopReleaseFeed(feed);
+  }
+  if (selectedDesktopRelease?.origins === undefined) {
+    await autoUpdater.checkForUpdates();
+    return true;
+  }
+  originOperation = true;
+  try {
+    await checkSelectedDesktopRelease();
+  } finally {
+    originOperation = false;
+  }
+  return true;
+}
+
+function publishNoNewerRelease(intent: DesktopAppUpdateCheckIntent): void {
+  downloadInProgress = false;
+  downloadIntent = null;
+  emitSnapshot({
+    status: intent === "manual" ? "up-to-date" : "idle",
+    latestVersion: CURRENT_VERSION,
+    errorMessage: null,
+    lastCheckedAt: new Date().toISOString(),
+    lastCheckIntent: intent,
+  });
 }
 
 function emitStagingAuthUnavailable(
@@ -1627,9 +1655,9 @@ export function checkForUpdatesAfterResume(isDev: boolean): void {
 }
 
 /**
- * Starts downloading the update the user just opted into from the header
- * button. Only valid once the feed reported an update as `available`; a
- * second call while already downloading is a no-op (re-asserts the state).
+ * Starts downloading the newest build once the user opts into the update on
+ * offer. Only valid once the feed reported an update as `available`; a second
+ * call while already downloading is a no-op (re-asserts the state).
  */
 export function startUpdateDownload(): DesktopAppUpdateSnapshot {
   // Readiness guard (finding 1): a download is only reachable once a candidate
@@ -1677,10 +1705,23 @@ export function startUpdateDownload(): DesktopAppUpdateSnapshot {
   // call in an async IIFE funnels both a synchronous throw and an async rejection
   // into the one `.catch`, so either way the download takes the single
   // reset/error transition in `handleUpdaterError`.
-  const managedOrigins = selectedDesktopRelease?.origins !== undefined;
+  let managedOrigins = selectedDesktopRelease?.origins !== undefined;
   void (async () => {
+    // The offer can be hours old, and staging ships several builds a day. Ask
+    // again and fetch the newest build, so the restart does not land on a
+    // build that is already behind. A check still running finishes first, so
+    // the two cannot point the updater at different releases.
+    await checkSettled;
+    if (!downloadInProgress) return;
+    if (!(await checkNewestRelease())) {
+      publishNoNewerRelease("manual");
+      return;
+    }
+    // The availability handlers withdraw the offer when nothing newer is left.
+    if (!downloadInProgress) return;
     const release = selectedDesktopRelease;
-    originOperation = release?.origins !== undefined;
+    managedOrigins = release?.origins !== undefined;
+    originOperation = managedOrigins;
     try {
       try {
         await autoUpdater.downloadUpdate();
