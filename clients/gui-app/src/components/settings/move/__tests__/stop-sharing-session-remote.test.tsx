@@ -1184,7 +1184,7 @@ describe("lost Stop answers", () => {
       await startStop(status, "none");
       await waitFor(() => expect(say).toHaveBeenCalledTimes(1));
       expect(say.mock.calls[0]?.[0]).toBe(
-        "No reply came back from the Traycer host, so this may or may not have gone through.",
+        "No reply came back, so this may or may not have gone through.",
       );
       expect(screen.queryByTestId("stop-complete")).toBeNull();
       expect(useStopNotesStore.getState().notes).toHaveLength(0);

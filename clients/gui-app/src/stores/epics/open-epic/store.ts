@@ -595,6 +595,7 @@ export interface OpenEpicState {
   /** Projected adapter arm - see `EpicControlProjection`. */
   readonly installedArm: EpicAdapterArm | null;
   readonly poolTaskStatus: EpicRuntimeProjection["poolTaskStatus"];
+  readonly poolTaskUnserved: EpicRuntimeProjection["poolTaskUnserved"];
   readonly poolReplacementWriteEvidence: EpicRuntimeProjection["poolReplacementWriteEvidence"];
   readonly poolReplacementReparentFailures: readonly PoolReplacementReparentFailure[];
   /**
@@ -5817,6 +5818,7 @@ export function createOpenEpicStore(
           // yet", which is what every reader already treats it as.
           installedArm: null,
           poolTaskStatus: null,
+          poolTaskUnserved: null,
           poolReplacementWriteEvidence: null,
           poolReplacementReparentFailures: [],
           poolCommentWrites: new Set(),

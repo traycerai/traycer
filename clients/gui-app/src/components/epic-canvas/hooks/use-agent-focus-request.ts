@@ -84,6 +84,7 @@ import {
   type CanvasTiles,
 } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 const METHOD = "agent.resolveReference";
 
@@ -914,7 +915,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
     if (standing.kind === "fault") {
       toastFromHostError(
         standing.error,
-        standing.error.code === "E_HOST_UNSUPPORTED"
+        isUnservedMethodCode(standing.error.code)
           ? AGENT_LOOKUP_UNSUPPORTED_NOTICE
           : AGENT_LOOKUP_UNAVAILABLE_NOTICE,
       );

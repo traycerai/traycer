@@ -1,11 +1,12 @@
-import type { UseQueryResult } from "@tanstack/react-query";
-import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { BrowserSavedLoginSitesResponse } from "@traycer/protocol/host/browser/contracts";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useHostClient } from "@/lib/host";
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
-import { useHostQuery } from "@/hooks/host/use-host-query";
+import {
+  useHostQuery,
+  type HostQueryResult,
+} from "@/hooks/host/use-host-query";
 
 export const BROWSER_SAVED_LOGIN_SITES_METHOD = "browser.savedLoginSites";
 
@@ -24,7 +25,7 @@ export const BROWSER_SAVED_LOGIN_SITES_METHOD = "browser.savedLoginSites";
  */
 export function useBrowserSavedLoginSitesQuery(args: {
   readonly enabled: boolean;
-}): UseQueryResult<BrowserSavedLoginSitesResponse, HostRpcError> {
+}): HostQueryResult<BrowserSavedLoginSitesResponse> {
   const client = useHostClient();
   const hostId = useAddressableHostId();
   const supported = useHostSupportsMethod(

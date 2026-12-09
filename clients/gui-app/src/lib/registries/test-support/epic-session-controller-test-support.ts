@@ -54,6 +54,12 @@ export interface TestEpicSessionEnvironment {
   ) => HostClient<HostRpcRegistry> | null;
   readonly revalidateAuth: () => void;
   readonly queryClient: QueryClient | null;
+  readonly attemptSharedSession:
+    | ((
+        hostId: string,
+        signal: AbortSignal,
+      ) => Promise<"settled" | "not-shared">)
+    | null;
 }
 
 export interface ControlledTestEpicStream {
@@ -119,6 +125,7 @@ export function defaultTestEpicSessionEnvironment(): TestEpicSessionEnvironment 
     resolveHostClient: () => null,
     revalidateAuth: () => undefined,
     queryClient: null,
+    attemptSharedSession: null,
   };
 }
 

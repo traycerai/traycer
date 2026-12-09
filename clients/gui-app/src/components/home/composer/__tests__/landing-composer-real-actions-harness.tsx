@@ -99,6 +99,8 @@ const host = vi.hoisted(() => ({
   useRealSend: false,
   sendDisabledHint: null as string | null,
   placementHostId: "host-test",
+  placementFollowsEffective: false,
+  composerHostId: null as string | null,
   poolControlsEnabled: false,
   poolUser: null as AuthenticatedUser | null,
   poolCatalogue: null as SandboxCatalogue | null,
@@ -173,6 +175,19 @@ const PLACEMENT_CLIENT = vi.hoisted(() => {
 
 export function setComposerPlacementUnavailable(unavailable: boolean): void {
   PLACEMENT_CLIENT.setUnavailable(unavailable);
+}
+
+/**
+ * An unnamed placement with no pin follows the mounted selection authority's
+ * effective host, as the real hook does, instead of `host.placementHostId`.
+ */
+export function setComposerPlacementFollowsEffective(follows: boolean): void {
+  host.placementFollowsEffective = follows;
+}
+
+/** The host the mounted composer is placed on: what it handed `ComposerBody`. */
+export function composerPlacedHostId(): string | null {
+  return host.composerHostId;
 }
 
 export function setComposerPlacementHostless(hostless: boolean): void {
@@ -336,6 +351,7 @@ vi.mock("@/components/home/composer/composer-body", async () => {
   return {
     ComposerBody: (props: ComposerBodyProps) => {
       host.toolbar = props.toolbarStore;
+      host.composerHostId = props.hostId;
       host.editContent = props.onDocumentChange;
       host.sendDisabledHint = props.workspaceDisabledHint;
       host.installEditor = () => {
@@ -367,13 +383,21 @@ vi.mock("@/components/home/composer/composer-body", async () => {
 vi.mock("@/hooks/host/use-composer-placement", async () => {
   const { useSurfaceHostSelectionStore } =
     await import("@/stores/host/surface-host-selection-store");
+  const { useEffectiveHostId } =
+    await import("@/hooks/host/use-effective-host-id");
   return {
-    useComposerPlacement: () => {
+    useComposerPlacement: (overrideHostId: string | null) => {
       const selection = useSurfaceHostSelectionStore(
         (state) => state.selections[LANDING_SURFACE] ?? null,
       );
+      const effectiveHostId = useEffectiveHostId();
+      const ambientHostId = host.placementFollowsEffective
+        ? effectiveHostId
+        : host.placementHostId;
       const resolvedHostId =
-        selection ?? (host.hostlessSource ? null : host.placementHostId);
+        overrideHostId ??
+        selection ??
+        (host.hostlessSource ? null : ambientHostId);
       const target = {
         resolvedHostId,
         client: resolvedHostId === null ? null : PLACEMENT_CLIENT,
@@ -381,7 +405,7 @@ vi.mock("@/hooks/host/use-composer-placement", async () => {
           resolvedHostId === null || resolvedHostId === HOST_ID
             ? "Local"
             : "Acme sandbox",
-        isPinned: selection !== null,
+        isPinned: overrideHostId !== null || selection !== null,
         namedHostDead: false,
       };
       return {
@@ -399,7 +423,7 @@ vi.mock("@/hooks/host/use-composer-placement", async () => {
         },
         target,
         submitTarget: target,
-        followsEffective: selection === null,
+        followsEffective: overrideHostId === null && selection === null,
         hostLabelFor: () => target.hostLabel,
       };
     },
@@ -615,7 +639,6 @@ vi.mock("@/lib/host", () => {
     },
   };
   const auth = {
-    sandboxControlUnavailableReason: () => null,
     environmentCloud: () => ({ onOriginSignIn: () => true }),
     createSandbox: host.poolCreateSandbox,
     getTeamEnvironment: host.poolGetTeamEnvironment,
@@ -966,6 +989,8 @@ beforeEach(() => {
   host.useRealSend = false;
   host.sendDisabledHint = null;
   host.placementHostId = HOST_ID;
+  host.placementFollowsEffective = false;
+  host.composerHostId = null;
   host.poolControlsEnabled = false;
   host.poolUser = null;
   host.poolCatalogue = null;

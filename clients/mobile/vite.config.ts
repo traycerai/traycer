@@ -23,6 +23,7 @@ import {
   resolveBundledDevelopment,
 } from "./scripts/bundled-build-reload";
 import { checkoutCommit } from "./scripts/checkout-commit";
+import { iapKeyAsset, shippedIapFromEnv } from "./scripts/iap-key-asset";
 import { resolveMobileEnvironment } from "./scripts/mobile-environment";
 import { phoneTiersAtEveryWidth } from "./scripts/phone-tier-css";
 import { sentryDsnFromEnv } from "./scripts/sentry-dsn";
@@ -32,6 +33,7 @@ import {
   sentryWorkerPluginOptions,
 } from "./scripts/sentry-upload";
 import { RELAY_BASE_URL, shippedConfig } from "./scripts/shipped-config";
+import platformFloor from "./platform-floor.json";
 
 // Dev-server endpoint that re-reads the host's pid.json on every request. The
 // baked define config only captures the host port as of Vite startup; the dev
@@ -266,6 +268,8 @@ async function guiAppDevConfig(): Promise<TraycerMobileBakedConfig> {
     environment: "dev",
     authnBaseUrl,
     serverBaseUrl,
+    // The dev loop's traycer-server is not behind IAP.
+    iapAudience: "",
     signInUrl: new URL("/sign-in", cloudUiBaseUrl).toString(),
     // Same dev-gated posture as the desktop's `config.ts`: the shipped relay
     // endpoint unless this run exports its own (`make dev-remote` does). This
@@ -337,14 +341,19 @@ export default defineConfig(async (): Promise<UserConfig> => {
   const sentryUpload = bundledDevelopment
     ? null
     : sentryUploadOptionsFromEnv(process.env, webOutDir);
+  const iap = shippedIapFromEnv(environment, process.env);
   const config =
     environment === "dev"
       ? await guiAppDevConfig()
-      : shippedConfig(environment, {
-          sentryDsn: sentryDsnFromEnv(process.env),
-          sentryRelease: mobileSentryReleaseFromEnv(process.env),
-          buildCommit: shippedBuildCommit(sentryUpload !== null),
-        });
+      : shippedConfig(
+          environment,
+          {
+            sentryDsn: sentryDsnFromEnv(process.env),
+            sentryRelease: mobileSentryReleaseFromEnv(process.env),
+            buildCommit: shippedBuildCommit(sentryUpload !== null),
+          },
+          iap.audience,
+        );
 
   // The dev server (and its pid.json endpoint) exist only for the loopback
   // scaffolding; a shipped build neither serves nor needs a port. The
@@ -409,6 +418,7 @@ export default defineConfig(async (): Promise<UserConfig> => {
       }),
       react(),
       phoneTiersAtEveryWidth(),
+      ...(iap.key === null ? [] : [iapKeyAsset(iap.key)]),
       tailwindcss(),
       pdfjsAssets(),
       sandboxAssets(),
@@ -447,7 +457,12 @@ export default defineConfig(async (): Promise<UserConfig> => {
       },
     },
     build: {
-      target: "es2022",
+      // The oldest WebViews the app runs on (`platform-floor.json`); syntax
+      // above them is lowered, and a WKWebView is the Safari of its iOS.
+      target: [
+        `safari${platformFloor.ios}`,
+        `chrome${platformFloor.androidWebView}`,
+      ],
       emptyOutDir: true,
       outDir: webOutDir,
       // The tunnel-friendly development bundle favors rebuild speed and

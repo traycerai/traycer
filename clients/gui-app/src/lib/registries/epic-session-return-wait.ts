@@ -23,10 +23,27 @@ const PAUSE_LIMIT_MS = 30_000;
  * It must be longer than a healthy pool can need. The session's longest backoff
  * and one attempt with every step at its own timeout are 80 s: 30 s
  * (RECONNECT_MAX_BACKOFF_MS), then 10 s to dial, 10 s to attach, 15 s for the
- * handshake and 15 s to open. Shorter, and a window leaves a pool that was about
- * to answer its last batch.
+ * handshake and 15 s to open. A document's connection that closes and opens
+ * again fits too: up to 10 s to resolve, and about 70 s before a save that
+ * waits is cut off. Shorter, and a window leaves a pool that was about to answer
+ * its last batch.
+ *
+ * The time is counted in ticks, and a gap between two ticks counts at most
+ * {@link POOL_AWAY_GAP_CAP_MS}: a longer gap is a freeze (a phone app in the
+ * background, a machine asleep), when the window runs nothing and the pool
+ * cannot answer it.
  */
 const POOL_AWAY_LIMIT_MS = 90_000;
+
+/** How often the time of a pool out of reach is counted. */
+const POOL_AWAY_TICK_MS = 5_000;
+
+/**
+ * The most a gap between two ticks counts. Above the one minute to which
+ * Chrome's intensive throttling delays a hidden tab's timers, so a window that
+ * is hidden but running counts in full.
+ */
+const POOL_AWAY_GAP_CAP_MS = 70_000;
 
 /** One document that is open in the window, held open on the computer. */
 interface OpenDocument {
@@ -52,6 +69,24 @@ interface RunningPause {
   readonly pause: BodySendingPause;
   readonly startedAt: number;
   readonly timer: number;
+}
+
+/**
+ * The time the pool has gone without answering, from the first step that found
+ * it out of reach. An answer, having nothing to answer, or a computer out of
+ * reach starts it over; a pool connection that comes back and fails again does
+ * not.
+ */
+interface PoolAwayClock {
+  /** The time counted so far. */
+  countedMs: number;
+  /** When the last tick counted. */
+  lastTickAt: number;
+  /** The next tick; null once the pool is given up. */
+  timer: number | null;
+  givenUp: boolean;
+  /** The confirmed revision of each involved document, to see an answer by. */
+  readonly revisions: Map<string, number | null>;
 }
 
 export interface EpicSessionReturnWait {
@@ -81,11 +116,12 @@ export interface EpicSessionReturnWait {
  * Without one nothing can show what the computer's copy has taken in, so such a
  * document is neither waited for nor paused, and moves with its batch in flight.
  *
- * A pool whose connection only reconnects can still answer. A window that is
- * not finished with it waits for it too, with nothing paused.
+ * A pool whose connection only reconnects, or a document whose own connection
+ * to it does, can still answer. A window that is not finished with it waits for
+ * it too, with nothing paused.
  *
  * Time decides nothing about a word: the limit only ends a try. Only a pool
- * that stays out of reach is given up after a time.
+ * that answers nothing while the window runs is given up after a time.
  */
 export function createEpicSessionReturnWait({
   lifecycle,
@@ -118,8 +154,7 @@ export function createEpicSessionReturnWait({
   let changeQueued = false;
   let running: RunningPause | null = null;
   let missed: MissedTry | null = null;
-  let poolAwayTimer: number | null = null;
-  let poolGivenUp = false;
+  let poolAway: PoolAwayClock | null = null;
 
   /**
    * On a microtask: the outgoing session reports from inside its own edit and
@@ -163,17 +198,94 @@ export function createEpicSessionReturnWait({
     return outgoing.store.getState().hostTransportStatus === "open";
   }
 
-  /** Starts the time over in a step that finds the pool back or the computer away. */
-  function watchPoolAway(isAway: boolean): void {
-    if (isAway === (poolAwayTimer !== null)) return;
-    poolGivenUp = false;
-    if (poolAwayTimer !== null) window.clearTimeout(poolAwayTimer);
-    poolAwayTimer = isAway
-      ? window.setTimeout(() => {
-          poolGivenUp = true;
-          noteChange();
-        }, POOL_AWAY_LIMIT_MS)
-      : null;
+  /** Schedules the next tick, no later than the time left. */
+  function scheduleTick(clock: PoolAwayClock): void {
+    clock.timer = window.setTimeout(
+      () => {
+        tick(clock);
+      },
+      Math.min(POOL_AWAY_TICK_MS, POOL_AWAY_LIMIT_MS - clock.countedMs),
+    );
+  }
+
+  /** Counts the time since the last tick, at most the cap. */
+  function tick(clock: PoolAwayClock): void {
+    const now = Date.now();
+    clock.countedMs += Math.min(
+      Math.max(0, now - clock.lastTickAt),
+      POOL_AWAY_GAP_CAP_MS,
+    );
+    clock.lastTickAt = now;
+    if (clock.countedMs < POOL_AWAY_LIMIT_MS) {
+      scheduleTick(clock);
+      return;
+    }
+    clock.timer = null;
+    clock.givenUp = true;
+    noteChange();
+  }
+
+  /** Ends the count, and its tick with it. */
+  function dropPoolAwayClock(): void {
+    const timer = poolAway?.timer ?? null;
+    if (timer !== null) window.clearTimeout(timer);
+    poolAway = null;
+  }
+
+  /** An involved document's confirmed revision moved: the pool answered. */
+  function poolAnsweredSince(
+    clock: PoolAwayClock,
+    involved: readonly string[],
+  ): boolean {
+    let answered = false;
+    for (const artifactId of involved) {
+      const revision = confirmedRevision(artifactId);
+      if (!clock.revisions.has(artifactId)) {
+        clock.revisions.set(artifactId, revision);
+      } else if (clock.revisions.get(artifactId) !== revision) {
+        answered = true;
+      }
+    }
+    return answered;
+  }
+
+  /**
+   * Starts the pool's time when a step finds it out of reach while the computer
+   * is in reach, and starts it over when the pool answers or the computer is
+   * out of reach. A pool in reach that the window owes nothing ends it. Away
+   * with nothing owed, the time runs on: the computer may still lack what the
+   * pool confirmed, and is not waited for without end.
+   */
+  function watchPoolAway(
+    unreachable: boolean,
+    involved: readonly string[],
+  ): void {
+    if (
+      poolAway !== null &&
+      (!computerConnected() ||
+        poolAnsweredSince(poolAway, involved) ||
+        (!unreachable &&
+          involved.every(
+            (artifactId) => poolAnswered(artifactId) && !owesPool(artifactId),
+          )))
+    )
+      dropPoolAwayClock();
+    if (poolAway === null && unreachable && computerConnected()) {
+      const clock: PoolAwayClock = {
+        countedMs: 0,
+        lastTickAt: Date.now(),
+        timer: null,
+        givenUp: false,
+        revisions: new Map(
+          involved.map((artifactId) => [
+            artifactId,
+            confirmedRevision(artifactId),
+          ]),
+        ),
+      };
+      poolAway = clock;
+      scheduleTick(clock);
+    }
   }
 
   function poolRoomState(artifactId: string) {
@@ -509,8 +621,6 @@ export function createEpicSessionReturnWait({
   ): string | null {
     if (!served) return "the computer does not serve every document";
     if (!mayMoveToComputer()) return "the computer or its cloud is away";
-    if (involved.some(poolReconnects))
-      return "a document reconnects to the pool";
     return lacksWordForGood(involved)
       ? "the computer lacks a confirmed word and its cloud"
       : null;
@@ -543,9 +653,13 @@ export function createEpicSessionReturnWait({
       : computerRefused(artifactId);
   }
 
-  /** The step for a pool whose connection is away. */
+  /**
+   * The step for a pool that cannot answer now: its connection is away, or a
+   * document's connection to it reconnects.
+   */
   function stepWhilePoolAway(involved: readonly string[]): boolean {
-    if (poolGivenUp || involved.every(finishedWithPool)) return true;
+    if (poolAway?.givenUp === true || involved.every(finishedWithPool))
+      return true;
     sendAgain("the pool's connection is away");
     return false;
   }
@@ -564,20 +678,20 @@ export function createEpicSessionReturnWait({
   }
 
   function step(): boolean {
-    const poolAway = !poolConnected();
-    watchPoolAway(poolAway && computerConnected());
+    const open = openDocuments();
+    const involved = involvedDocuments(open);
+    const unreachable = !poolConnected() || involved.some(poolReconnects);
+    watchPoolAway(unreachable, involved);
     if (computerTooOld()) {
       statePublishedSeqNeeds(false);
       sendAgain("the computer is too old for a document");
       return false;
     }
     if (!poolServes()) return true;
-    const open = openDocuments();
     holdOpenDocuments(open);
     statePublishedSeqNeeds(true);
-    const involved = involvedDocuments(open);
     if (involved.length === 0) return true;
-    if (poolAway) return stepWhilePoolAway(involved);
+    if (unreachable) return stepWhilePoolAway(involved);
     const served = [...open].every(
       (artifactId) => computerServes(artifactId) || computerRefused(artifactId),
     );
@@ -595,7 +709,7 @@ export function createEpicSessionReturnWait({
 
   function finish(): void {
     ended = true;
-    watchPoolAway(false);
+    dropPoolAwayClock();
     for (const unsubscribe of subscriptions) unsubscribe?.();
     for (const [artifactId, document] of [...documents])
       closeDocument(artifactId, document);

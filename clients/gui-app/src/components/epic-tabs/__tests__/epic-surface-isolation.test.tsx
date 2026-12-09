@@ -205,6 +205,7 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => {
 // `activeHostClient.getActiveHostId()` answers, so both scopes agree.
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => "default-host",
+  useDerivedEffectiveHostId: () => "default-host",
 }));
 
 vi.mock("@/hooks/agent/use-host-reachability", () => ({

@@ -294,6 +294,20 @@ describe("clearAllPersistedStores — blanket-prefix sweep", () => {
     );
   });
 
+  it("also removes a computer pick an older mobile build kept outside the prefix", async () => {
+    localStorageMock.setItem(
+      "traycer.mobile.preferred-host.account-a",
+      "picked-host",
+    );
+
+    await clearAllPersistedStores({ hostClear: null });
+
+    expect(
+      localStorageMock.getItem("traycer.mobile.preferred-host.account-a"),
+    ).toBeNull();
+    expect(localStorageMock.getItem("traycer.token")).not.toBeNull();
+  });
+
   it("drains source and tabs projections BEFORE the provided `hostClear`", async () => {
     const order: string[] = [];
     drainActiveDesktopPerWindowProjection.mockImplementation(() => {

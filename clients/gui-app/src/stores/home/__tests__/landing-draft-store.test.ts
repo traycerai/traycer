@@ -323,6 +323,7 @@ describe("useLandingDraftStore", () => {
     useSelectionAuthorityStore.setState({
       attached: true,
       effectiveHostId: HOST_A,
+      servingPeer: { kind: "computer", hostId: HOST_A },
     });
   });
 

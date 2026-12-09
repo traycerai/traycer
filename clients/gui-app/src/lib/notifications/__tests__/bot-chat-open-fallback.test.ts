@@ -74,7 +74,10 @@ beforeEach(async () => {
   await Promise.resolve();
   await Promise.resolve();
   useTracySurfaceStore.setState(useTracySurfaceStore.getInitialState(), true);
-  useSelectionAuthorityStore.setState({ effectiveHostId: null });
+  useSelectionAuthorityStore.setState({
+    effectiveHostId: null,
+    servingPeer: null,
+  });
   useBotTabLandingStore.setState({ byBotId: {} });
   navigateSpy.mockReset();
   navigateSpy.mockImplementation(() => undefined);
@@ -98,7 +101,10 @@ describe("a chat search hit in a bot's chat", () => {
   // Which of the bot's chats the hit is in (channel, thread, session) is the
   // channel's to resolve: bot-tab-surface.test.tsx lands each kind.
   it("opens the surface on the bot's channel and hands it the hit's chat and row, never an epic tab keyed by the bot id", () => {
-    useSelectionAuthorityStore.setState({ effectiveHostId: "host-team" });
+    useSelectionAuthorityStore.setState({
+      effectiveHostId: "host-team",
+      servingPeer: { kind: "computer", hostId: "host-team" },
+    });
     const intents = searchHit("chat-1");
 
     expect(epicIntentsKeyedByBotId(intents)).toEqual([]);

@@ -848,6 +848,7 @@ describe("<BotChannelView tiles={null} /> a post's surface card: Open", () => {
     useSelectionAuthorityStore.setState({
       attached: true,
       effectiveHostId: HOST_ID,
+      servingPeer: { kind: "computer", hostId: HOST_ID },
     });
     const tabId = useEpicCanvasStore.getState().openEpicTab(TASK_ID, "Deploy");
     mountChannel({
@@ -894,6 +895,7 @@ describe("<BotChannelView tiles={null} /> a post's surface card: Open", () => {
         useSelectionAuthorityStore.setState({
           attached: true,
           effectiveHostId: effective,
+          servingPeer: { kind: "computer", hostId: effective },
         });
       }
       mountChannel({
@@ -916,6 +918,7 @@ describe("<BotChannelView tiles={null} /> a post's surface card: Open", () => {
     useSelectionAuthorityStore.setState({
       attached: true,
       effectiveHostId: HOST_ID,
+      servingPeer: { kind: "computer", hostId: HOST_ID },
     });
     const tabId = useEpicCanvasStore.getState().openEpicTab(TASK_ID, "Deploy");
     mountChannel({
@@ -943,6 +946,7 @@ describe("<BotChannelView tiles={null} /> a post's surface card: Open", () => {
     useSelectionAuthorityStore.setState({
       attached: true,
       effectiveHostId: HOST_ID,
+      servingPeer: { kind: "computer", hostId: HOST_ID },
     });
     const tabId = useEpicCanvasStore.getState().openEpicTab(TASK_ID, "Deploy");
     mountChannel({

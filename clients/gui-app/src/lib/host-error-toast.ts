@@ -71,9 +71,6 @@ export function showPreSendTransportNotice(message: string): void {
  */
 const TRANSPORT_UNKNOWN_OUTCOME_TOAST_ID = "host-transport-notice-unknown";
 
-const HOST_UNKNOWN_OUTCOME_MAY_STILL_APPEAR_NOTICE =
-  "No reply came back from the Traycer host, so this may or may not have gone through, and it may still appear.";
-
 /**
  * Whether this failure is the transport itself, and therefore says nothing
  * about the operation the user asked for.
@@ -290,7 +287,7 @@ function showUnknownOutcomeAfterRefusedRetry(guidance: string | null): void {
   // The description is always stated, `undefined` included: Sonner merges an
   // update into the toast already under this id, so an omitted one would
   // keep an earlier notice's line.
-  toast(HOST_UNKNOWN_OUTCOME_MAY_STILL_APPEAR_NOTICE, {
+  toast(HOST_UNKNOWN_OUTCOME_NOTICE, {
     id: TRANSPORT_UNKNOWN_OUTCOME_TOAST_ID,
     description:
       guidance === null ? undefined : `The retry was refused: ${guidance}`,
@@ -633,6 +630,9 @@ export function toastFromBackgroundHostError(
     reasonedDoorRefusal(error) === null
   )
     return;
+  // Traycer cloud refused a computer's own method before sending it: the
+  // surface that needs a computer says so in place.
+  if (error.code === "E_COMPUTER_NEEDED") return;
   if (isTransientHostRpcFailure(error)) return;
   toastFromHostError(error, fallback);
 }
@@ -884,6 +884,9 @@ function hostErrorToastMessage(error: HostRpcError, fallback: string) {
       ? HOST_UNSUPPORTED_MESSAGE
       : fallback;
   }
+  // Traycer cloud refused a computer's own method: no update fixes it, and
+  // the refusal's own wording is not for the person.
+  if (error.code === "E_COMPUTER_NEEDED") return fallback;
   // BEFORE the `FORBIDDEN` arm, and that ordering is the fix -
   // `s5-status-truthfulness` instance 5. An owner's refused share used to
   // arrive as a plain 403/`FORBIDDEN` and land on that arm, so the app told a
@@ -1036,8 +1039,9 @@ function hostErrorToastMessageWithDetail(
   const message = hostErrorToastMessage(error, fallback);
   if (message !== fallback) return message;
   if (
-    error.code === "E_HOST_UNSUPPORTED" &&
-    !allowsHostUpdateGuidance(hostOfFailedCall(error))
+    (error.code === "E_HOST_UNSUPPORTED" &&
+      !allowsHostUpdateGuidance(hostOfFailedCall(error))) ||
+    error.code === "E_COMPUTER_NEEDED"
   ) {
     return fallback;
   }

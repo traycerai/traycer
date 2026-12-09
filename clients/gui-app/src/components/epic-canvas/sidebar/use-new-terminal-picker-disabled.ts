@@ -6,7 +6,6 @@ import {
   readPoolComputerUnavailable,
   usePoolComputerUnavailable,
 } from "@/hooks/host/use-pool-computer-unavailable";
-import { useSandboxControlUnavailableReason } from "@/hooks/sandboxes/use-sandbox-control-unavailable-reason";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import {
   AVAILABLE_HOST_ROW_SURFACE_STATE,
@@ -38,8 +37,6 @@ export function useNewTerminalPickerDisabled(tabId: string): {
   const catalogue =
     useSandboxCatalogue(noComputer && stage === null).data ?? null;
   const readCatalogue = useSandboxCatalogueReader();
-  // The control-plane reason is immutable for the mounted runner/build.
-  const canWake = useSandboxControlUnavailableReason() === null;
   const { hosts, readHosts } = useHostOptions();
   const blocked = (
     hostId: string | null,
@@ -53,7 +50,7 @@ export function useNewTerminalPickerDisabled(tabId: string): {
     terminalLaunchBlocked(
       {
         ...paths,
-        canWake,
+        canWake: true,
         offeredHosts: paths.noResolvedComputer
           ? pickableHostOptions(offeredHosts, hostId).filter((host) =>
               isHostOptionSelectable(
@@ -72,7 +69,7 @@ export function useNewTerminalPickerDisabled(tabId: string): {
       {
         noResolvedComputer: noComputer,
         hasStage: stage !== null,
-        canStageNew: canWake && hasStageableNewSandboxRow(catalogue),
+        canStageNew: hasStageableNewSandboxRow(catalogue),
       },
       hosts,
     ),
@@ -84,7 +81,7 @@ export function useNewTerminalPickerDisabled(tabId: string): {
         {
           noResolvedComputer: true,
           hasStage: stageTakingTerminal(readStagedSandbox(surfaceKey)) !== null,
-          canStageNew: canWake && hasStageableNewSandboxRow(readCatalogue()),
+          canStageNew: hasStageableNewSandboxRow(readCatalogue()),
         },
         readHosts(),
       );

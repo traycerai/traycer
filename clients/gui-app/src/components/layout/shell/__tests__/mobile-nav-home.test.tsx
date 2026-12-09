@@ -103,6 +103,7 @@ const directory = vi.hoisted(
 );
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => "host-a",
+  useDerivedEffectiveHostId: () => "host-a",
 }));
 vi.mock("@/hooks/host/use-connectable-host-ids", () => ({
   useConnectableHostIds: () => directory.connectable,
@@ -261,7 +262,10 @@ describe("MobileNavDrawer rows", () => {
     indicators.epics = {};
     useTracySurfaceStore.setState(useTracySurfaceStore.getInitialState(), true);
     // The window's host, which a surface the row opens is bound to.
-    useSelectionAuthorityStore.setState({ effectiveHostId: "host-a" });
+    useSelectionAuthorityStore.setState({
+      effectiveHostId: "host-a",
+      servingPeer: { kind: "computer", hostId: "host-a" },
+    });
   });
 
   afterEach(() => {

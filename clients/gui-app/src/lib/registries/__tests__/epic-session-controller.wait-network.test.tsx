@@ -18,23 +18,11 @@ import {
   expectNeverReadOnly,
   expectTypedWordsOnce,
   openAllOnPool,
+  setTaskLanes,
 } from "@/lib/registries/test-support/epic-session-wait-rig-more";
 
 const COMPUTER = "host-a";
 const POOL_SESSION = 1;
-
-/** The task lanes of one session: the pool's, or the computer's. */
-function setTaskLanes(
-  rig: WaitRig,
-  sessionIndex: number,
-  status: "reconnecting" | "open",
-): void {
-  const session = rig.spy.sessions[sessionIndex];
-  act(() => {
-    session.status?.onConnectionStatus(status, null, null, null);
-    session.state?.onConnectionStatus(status, null, null, null);
-  });
-}
 
 /**
  * Hands the pool's worker a word over the window's own pipe, without an edit
@@ -178,22 +166,25 @@ describe("a window whose connection to the pool is away when the computer is rea
   });
 
   it.each([
-    { title: "", interrupt: null },
+    { title: "", interrupt: null, leftAfterInterrupt: 88_000 },
     {
       title: ", counted from when the computer is back in reach",
       interrupt: { sessionIndex: 2, away: "reconnecting", back: "open" },
+      leftAfterInterrupt: 88_000,
     },
     {
-      title: ", counted from when the pool broke again",
+      title:
+        ", still counted when the pool comes back for a moment and answers nothing",
       interrupt: {
         sessionIndex: POOL_SESSION,
         away: "open",
         back: "reconnecting",
       },
+      leftAfterInterrupt: 28_000,
     },
   ] as const)(
     "gives up a pool that stays out of reach for 90 s$title",
-    async ({ interrupt }) => {
+    async ({ interrupt, leftAfterInterrupt }) => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       const rig = await openAllOnPool("network-pool-down", 1);
       const { artifactId } = rig.documents[0];
@@ -216,7 +207,7 @@ describe("a window whose connection to the pool is away when the computer is rea
         setTaskLanes(rig, interrupt.sessionIndex, interrupt.back);
         await rig.flush();
       }
-      await advance(88_000);
+      await advance(leftAfterInterrupt);
       expect(rig.servingHostId(), "before the 90 s").toBe(POOL_HOST_ID);
       expect(rig.presentation().kind, "typeable").toBe("ready");
       await advance(4_000);

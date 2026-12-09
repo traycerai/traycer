@@ -40,6 +40,7 @@ import {
   type ChatComposerSubmitInput,
 } from "@/components/chat/composer/chat-composer";
 import { ChatComposerBannerPortalProvider } from "@/components/chat/composer/chat-composer-banner-portal";
+import { ComposerCompositionContext } from "@/components/chat/composer/composer-composition";
 import { ComposerFocusLayoutContext } from "@/components/home/composer/composer-focus-layout-context";
 import { useKeyboardFocusLayoutWithin } from "@/hooks/ui/use-keyboard-focus-layout";
 import { SubagentContinueAsChatButton } from "@/components/chat/segments/subagent-continue-as-chat-button";
@@ -970,6 +971,7 @@ function ComposerSurface(props: {
   const footerBlocksComposer = useContext(
     ChatSandboxFooterBlocksComposerContext,
   );
+  const [composing, setComposing] = useState(false);
   // Before the snapshot the pre-content body says the state line instead.
   const hideComposer = composerSlotHidden(
     model,
@@ -994,7 +996,11 @@ function ComposerSurface(props: {
       </ComposerSlotShell>
     );
   }
-  if (showPoolActions) {
+  // A word the keyboard is still composing reaches the draft only when it is
+  // finished, and removing the editor before then drops it: the box stays,
+  // unable to send, until the word is in.
+  const heldForComposition = showPoolActions && composing;
+  if (showPoolActions && !heldForComposition) {
     return (
       <ComposerSlotShell topSpacing={layout.topSpacing} bottomSpacing="normal">
         <PoolChatActions model={model} />
@@ -1072,11 +1078,14 @@ function ComposerSurface(props: {
   return (
     <>
       {escapeHatch}
-      <LiveChatComposer
-        model={model}
-        topSpacing={belowSpacing}
-        hasPendingApprovals={model.hasPendingApprovals}
-      />
+      <ComposerCompositionContext value={setComposing}>
+        <LiveChatComposer
+          model={model}
+          topSpacing={belowSpacing}
+          hasPendingApprovals={model.hasPendingApprovals}
+          heldForComposition={heldForComposition}
+        />
+      </ComposerCompositionContext>
     </>
   );
 }
@@ -1117,6 +1126,8 @@ function PoolChatActions(props: {
       surfaceKey={JSON.stringify([currentEpicId, ownerHostId, nodeId])}
       watchPlacement={null}
       originatingChatHostId={ownerHostId}
+      releaseNamedHostOnConnect={null}
+      afterSandboxReady={null}
       place={(hostId) => {
         const tabs = useEpicCanvasStore.getState();
         if (
@@ -1200,12 +1211,16 @@ function LiveChatComposer(props: {
   readonly model: ComposerSurfaceModel;
   readonly topSpacing: ChatLowerSurfaceTopSpacing;
   readonly hasPendingApprovals: boolean;
+  /** Kept only to finish a word while its chat's computer is unavailable. */
+  readonly heldForComposition: boolean;
 }) {
   const { model } = props;
   const tabHostId = useTabHostId();
   const sandboxSays = useContext(ChatSandboxLineContext);
   const focusLayout = useContext(ComposerFocusLayoutContext);
-  const sendGate = composerSendGate(model);
+  const sendGate = props.heldForComposition
+    ? { disabled: true, hint: null }
+    : composerSendGate(model);
   return (
     <ChatComposer
       key={model.queue.editingItem?.queueItemId}

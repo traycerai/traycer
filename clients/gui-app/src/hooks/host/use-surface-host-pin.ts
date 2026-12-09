@@ -28,7 +28,11 @@ import {
   captureAccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import {
+  servingComputerHostIdOf,
+  useSelectionAuthorityStore,
+} from "@/stores/host/selection-authority-store";
+import { useServedByCloud } from "@/lib/host/serving-decision";
 
 export interface SurfaceHostPin {
   /**
@@ -71,6 +75,12 @@ export interface SurfaceHostPin {
   readonly followingHostId: string | null;
   readonly isPinned: boolean;
   readonly latchOnFirstUse: () => void;
+  /**
+   * Nothing this surface can act on serves while Traycer cloud does: no pin,
+   * default or serving computer resolves. The surface draws its
+   * computer-needed state rather than waiting for a host.
+   */
+  readonly computerNeeded: boolean;
 }
 
 /**
@@ -168,6 +178,7 @@ function useSurfaceHostPinResolved(
     (state) => state.clearPinsForHost,
   );
   const effectiveHostId = useEffectiveHostId();
+  const servedByCloud = useServedByCloud();
   const leases = useHostLeases();
   const authorityAttached = useSelectionAuthorityAttached();
   const membership = useSelectionAuthorityStore(
@@ -255,16 +266,16 @@ function useSurfaceHostPinResolved(
     setSelection,
     resolvedHostId,
     readResolvedHostId: () => {
-      const { attached, leases, effectiveHostId } =
-        useSelectionAuthorityStore.getState();
-      const fleet = { authorityAttached: attached, leases };
+      const state = useSelectionAuthorityStore.getState();
+      const fleet = { authorityAttached: state.attached, leases: state.leases };
       const taskHostId =
         isTaskPanel && epic !== null
           ? selectSoleEpicNodeHostId(epic.store.getState())
           : null;
       return resolvedSurfaceHostId(
         useSurfaceHostSelectionStore.getState().selections[surfaceKey] ?? null,
-        resolveDefault(taskHostId, defaultHostId, fleet) ?? effectiveHostId,
+        resolveDefault(taskHostId, defaultHostId, fleet) ??
+          servingComputerHostIdOf(state),
         fleet,
       );
     },
@@ -272,6 +283,7 @@ function useSurfaceHostPinResolved(
     isPinned: selection !== null,
     latchOnFirstUse,
     resolvedFrom,
+    computerNeeded: resolvedHostId === null && servedByCloud,
   };
 }
 

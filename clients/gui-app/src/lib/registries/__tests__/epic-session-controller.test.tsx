@@ -124,10 +124,7 @@ import {
 } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import {
-  createInProcessEpicRuntimeWorker,
-  createProxiedInProcessEpicRuntimeWorker,
-} from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
+import { createInProcessEpicRuntimeWorker } from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
 import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
 import type {
   BodyEditorBinding,
@@ -164,6 +161,7 @@ import {
   resetFakeDurableStreamTransports,
 } from "@/lib/host/test-support/fake-durable-stream-transport";
 import type { InProcessEpicRuntimeWorker } from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
+import { installRealPoolEndpointEnvironment } from "@/lib/registries/test-support/real-pool-endpoint-environment";
 
 import {
   defaultTestEpicSessionEnvironment,
@@ -218,7 +216,6 @@ import {
   type CapturedPoolTaskSession,
   type PoolTaskTransportSpy,
   type PoolEndpointSocket,
-  type PoolTransportForTest,
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
 import { TestEpicSessionTab } from "@/lib/registries/test-support/test-epic-session-tab";
 import { __syncEpicParkingOpenTabsForTests } from "@/lib/epics/epic-parking-open-tabs";
@@ -3697,50 +3694,6 @@ function installPoolStatusLaneFactory(
   __setEpicRuntimeWorkerFactoryForTests(() =>
     createInProcessEpicRuntimeWorker(factories).createWorker(),
   );
-}
-
-interface RealPoolEndpointRig {
-  readonly transports: PoolTransportForTest[];
-  readonly workers: InProcessEpicRuntimeWorker[];
-  readonly openPoolTransport: (
-    endpoint: FakePoolEndpoint,
-  ) => PoolTransportForTest;
-}
-
-function installRealPoolEndpointEnvironment(
-  endpoint: FakePoolEndpoint | (() => FakePoolEndpoint),
-  resolveHostClient:
-    | ((hostId: string) => HostClient<HostRpcRegistry> | null)
-    | null,
-): RealPoolEndpointRig {
-  const transports: PoolTransportForTest[] = [];
-  const workers: InProcessEpicRuntimeWorker[] = [];
-  const bearerSource = {
-    identity: { userId: "pool-t8-test-user" },
-    getBearerToken: () => "pool-t8-test-bearer",
-  };
-  const openPoolTransport = (target: FakePoolEndpoint) =>
-    target.openTransport("pool-t8-test-user", () => bearerSource);
-  installTestEpicSessionEnvironment({
-    ...defaultTestEpicSessionEnvironment(),
-    resolveHostClient: resolveHostClient ?? (() => null),
-    openTransport: (hostId) => {
-      if (hostId !== POOL_HOST_ID) {
-        return fakeDurableStreamTransports().opener(hostId);
-      }
-      const currentEndpoint =
-        typeof endpoint === "function" ? endpoint() : endpoint;
-      const transport = openPoolTransport(currentEndpoint);
-      transports.push(transport);
-      return transport.durableTransport;
-    },
-  });
-  __setEpicRuntimeWorkerFactoryForTests(() => {
-    const worker = createProxiedInProcessEpicRuntimeWorker();
-    workers.push(worker);
-    return worker.createWorker();
-  });
-  return { transports, workers, openPoolTransport };
 }
 
 function taskSubscription(

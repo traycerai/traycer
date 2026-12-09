@@ -40,6 +40,7 @@ vi.mock("@/hooks/bots/use-bot-subscription", async (importOriginal) => {
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn() }));
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => "host-effective",
+  useDerivedEffectiveHostId: () => "host-effective",
 }));
 
 import { HomeBotRow } from "@/components/home/bots/home-bot-row";

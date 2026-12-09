@@ -3,6 +3,7 @@ import type { ChatAutoArchiveGetResponse } from "@traycer/protocol/host/chat-aut
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useHostClient } from "@/lib/host";
 import { useHostQuery } from "@/hooks/host/use-host-query";
+import { usePoolTierHostClient } from "@/hooks/host/use-pool-tier";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 
 // Stable params identity so the host-scoped query key stays referentially
@@ -11,12 +12,13 @@ import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 const CHAT_AUTO_ARCHIVE_GET_PARAMS = {};
 
 /**
- * The account's chat auto-archive policy and the host's threshold bounds, as
- * the surface's host sees them.
+ * The account's chat auto-archive policy and the threshold bounds, as the
+ * peer answering the account-wide pair sees them: the computer serving the
+ * app when it negotiated them, Traycer cloud otherwise.
  *
  * ACCOUNT data over a HOST call, as `useAutoPolicyQuery` is: the record lives
- * on traycer-server so it follows the user to every host, and the host proxies
- * it so what Settings shows is what that host's sweep actually applies.
+ * on traycer-server so it follows the user to every computer, and a computer
+ * proxies it so what Settings shows is what that computer's sweep applies.
  *
  * Partitioned by viewer (`cacheKeyIdentity: [viewerUserId]`) and disabled
  * while the viewer is `""`, for the cross-identity reasons spelled out in
@@ -32,7 +34,8 @@ export function useChatAutoArchivePolicyQuery(): UseQueryResult<
   ChatAutoArchiveGetResponse,
   HostRpcError
 > {
-  const client = useHostClient();
+  // The account's policy is the pool's family (see `usePoolTierHostClient`).
+  const client = usePoolTierHostClient(useHostClient());
   const viewerUserId = useCloudChatViewerId();
   return useHostQuery({
     cacheKeyIdentity: [viewerUserId],

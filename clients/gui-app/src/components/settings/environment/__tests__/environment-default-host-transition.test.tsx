@@ -105,7 +105,10 @@ it.each<"skills" | "mcp-servers">(["skills", "mcp-servers"])(
   "never mounts %s editors for an unanswered new window host",
   (section) => {
     facts.statuses = new Map([["a", environmentStatusFixture({})]]);
-    useSelectionAuthorityStore.setState({ effectiveHostId: "a" });
+    useSelectionAuthorityStore.setState({
+      effectiveHostId: "a",
+      servingPeer: { kind: "computer", hostId: "a" },
+    });
     const queryClient = new QueryClient();
     const view = render(
       <QueryClientProvider client={queryClient}>
@@ -113,7 +116,12 @@ it.each<"skills" | "mcp-servers">(["skills", "mcp-servers"])(
       </QueryClientProvider>,
     );
     expect(facts.mounts).toEqual(["a"]);
-    act(() => useSelectionAuthorityStore.setState({ effectiveHostId: "b" }));
+    act(() =>
+      useSelectionAuthorityStore.setState({
+        effectiveHostId: "b",
+        servingPeer: { kind: "computer", hostId: "b" },
+      }),
+    );
     expect(screen.getByTestId("environment-source-loading")).toBeTruthy();
     expect(facts.mounts).toEqual(["a"]);
     view.unmount();
@@ -140,7 +148,10 @@ it.each<"skills" | "mcp-servers">(["skills", "mcp-servers"])(
 it("waits for a remote computer's registry row and status before mounting editors", () => {
   facts.remote = true;
   facts.registered = false;
-  useSelectionAuthorityStore.setState({ effectiveHostId: "a" });
+  useSelectionAuthorityStore.setState({
+    effectiveHostId: "a",
+    servingPeer: { kind: "computer", hostId: "a" },
+  });
   const queryClient = new QueryClient();
   const view = render(
     <QueryClientProvider client={queryClient}>

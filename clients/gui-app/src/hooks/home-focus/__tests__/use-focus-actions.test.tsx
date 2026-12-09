@@ -84,6 +84,7 @@ vi.mock("@/hooks/home-focus/use-focus-stop-agent-mutation", () => ({
 
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => "effective-host-1",
+  useDerivedEffectiveHostId: () => "effective-host-1",
 }));
 
 vi.mock(

@@ -24,6 +24,7 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 /**
  * The `epic.readChatAttachment` minor whose request carries
@@ -167,7 +168,7 @@ export function resetChatAttachmentHostSupport(): void {
 }
 
 function isHostUnsupported(error: unknown): boolean {
-  return error instanceof HostRpcError && error.code === "E_HOST_UNSUPPORTED";
+  return error instanceof HostRpcError && isUnservedMethodCode(error.code);
 }
 
 /**
