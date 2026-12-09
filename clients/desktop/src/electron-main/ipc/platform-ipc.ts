@@ -1034,23 +1034,30 @@ function buildTemporaryDroppedFileName(name: string, type: string): string {
   return `${stamp}-${randomUUID()}-${base}${extension}`;
 }
 
-function droppedFileExtension(name: string, type: string): string {
-  const ext = path.extname(name);
-  if (ext.length > 0) return ext.slice(0, 24);
+function knownFileExtension(name: string, type: string): string {
+  const ext = path.extname(path.basename(name));
+  if (ext.length > 1) return ext.slice(0, 24);
   if (type === "image/png") return ".png";
   if (type === "image/jpeg") return ".jpg";
   if (type === "image/gif") return ".gif";
   if (type === "image/webp") return ".webp";
   if (type === "application/pdf") return ".pdf";
   if (type === "text/plain") return ".txt";
-  return ".bin";
+  return "";
+}
+
+function droppedFileExtension(name: string, type: string): string {
+  const ext = knownFileExtension(name, type);
+  return ext.length > 0 ? ext : ".bin";
 }
 
 function buildSaveFileFilters(
   name: string,
   type: string,
 ): Electron.FileFilter[] {
-  const extension = droppedFileExtension(name, type).replace(/^\./, "");
+  const extension = knownFileExtension(name, type)
+    .replace(/^\./, "")
+    .toLowerCase();
   if (type === "image/png" || extension === "png") {
     return [{ name: "PNG image", extensions: ["png"] }];
   }
