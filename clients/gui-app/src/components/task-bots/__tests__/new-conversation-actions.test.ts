@@ -539,3 +539,207 @@ describe("the provisional environment and a person's choice", () => {
     expect(row(draftId)?.intro?.provisional).toBeUndefined();
   });
 });
+
+describe("newTaskSendHold: what a send from a provisional new task waits for", () => {
+  /** A new task marked provisional under an unanswered target, and that target's door. */
+  async function provisionalTask() {
+    const loaded = await load();
+    const { actions, useLandingDraftStore, navigate, row } = loaded;
+    actions.registerNewTaskTarget(
+      target(taskSpec(PERSONAL), navigate, { answered: false }),
+    );
+    const draftId = useLandingDraftStore.getState().createDraft(null);
+    actions.markNewDraftAsNewTask(draftId);
+    expect(row(draftId)?.intro?.provisional).toBe(true);
+    return { ...loaded, draftId };
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each([
+    { title: "no draft", make: () => null },
+    { title: "a draft that is not marked", make: (id: string) => id },
+  ])("does not hold a send from $title", async ({ make }) => {
+    const { actions, useLandingDraftStore, navigate } = await load();
+    actions.registerNewTaskTarget(
+      target(taskSpec(PERSONAL), navigate, { answered: false }),
+    );
+    const draftId = useLandingDraftStore.getState().createDraft(null);
+
+    expect(actions.newTaskSendHold(make(draftId))).toBeNull();
+  });
+
+  it("does not hold a send from a draft marked as a factory", async () => {
+    const { actions, useLandingDraftStore, navigate } = await load();
+    actions.registerNewTaskTarget(
+      target(taskSpec(PERSONAL), navigate, { answered: false }),
+    );
+    const draftId = useLandingDraftStore.getState().createDraft(null);
+    useLandingDraftStore.getState().setDraftIntro(draftId, {
+      kind: "factory",
+      environment: TEAM,
+      badgeColor: "green",
+      openedAt: 1,
+      accountId: null,
+      hostId: "host-a",
+      provisional: true,
+    });
+
+    expect(actions.newTaskSendHold(draftId)).toBeNull();
+  });
+
+  it("does not hold a send from a new task whose environment is not provisional", async () => {
+    const { actions, useLandingDraftStore, navigate } = await load();
+    actions.registerNewTaskTarget(
+      target(taskSpec(PERSONAL), navigate, { answered: true }),
+    );
+    const draftId = useLandingDraftStore.getState().createDraft(null);
+    actions.markNewDraftAsNewTask(draftId);
+
+    // Even with the directory not answering any more.
+    actions.registerNewTaskTarget(
+      target(taskSpec(PERSONAL), navigate, { answered: false }),
+    );
+
+    expect(actions.newTaskSendHold(draftId)).toBeNull();
+  });
+
+  it("does not hold a send once the directory has answered, whatever the draft's marker says", async () => {
+    const { actions, useLandingDraftStore, navigate, row } = await load();
+    actions.registerNewTaskTarget(
+      target(taskSpec(PERSONAL), navigate, { answered: false }),
+    );
+    const draftId = useLandingDraftStore.getState().createDraft(null);
+    actions.markNewDraftAsNewTask(draftId);
+    // The answered target arrives; a marker still provisional (one written
+    // after it, as a late mark would be) is not waited on.
+    actions.registerNewTaskTarget(
+      target(taskSpec(PERSONAL), navigate, { answered: true }),
+    );
+    const marked = row(draftId)?.intro;
+    if (marked === undefined) throw new Error("expected a marker");
+    useLandingDraftStore
+      .getState()
+      .setDraftIntro(draftId, { ...marked, provisional: true });
+
+    expect(actions.newTaskSendHold(draftId)).toBeNull();
+  });
+
+  it("holds a send from a provisional new task until the bound, and not a moment less", async () => {
+    vi.useFakeTimers();
+    const { actions, draftId } = await provisionalTask();
+    let settled = false;
+    const hold = actions.newTaskSendHold(draftId);
+    if (hold === null) throw new Error("expected a hold");
+    void hold.then(() => {
+      settled = true;
+    });
+
+    await vi.advanceTimersByTimeAsync(actions.NEW_TASK_SEND_HOLD_MS - 1);
+    expect(settled).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toBe(true);
+    expect(actions.NEW_TASK_SEND_HOLD_MS).toBe(3_000);
+  });
+
+  it("releases the hold when an answered target registers, with the draft already confirmed under the answered environment", async () => {
+    vi.useFakeTimers();
+    const { actions, navigate, draftId, row } = await provisionalTask();
+    let environmentAtRelease: unknown = "not released";
+    let provisionalAtRelease: unknown = "not released";
+    const hold = actions.newTaskSendHold(draftId);
+    if (hold === null) throw new Error("expected a hold");
+    void hold.then(() => {
+      environmentAtRelease = row(draftId)?.intro?.environment;
+      provisionalAtRelease = row(draftId)?.intro?.provisional;
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(environmentAtRelease).toBe("not released");
+
+    actions.registerNewTaskTarget(
+      target(taskSpec(TEAM), navigate, { answered: true }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Released well before the bound, and the marker was confirmed first.
+    expect(environmentAtRelease).toEqual(TEAM);
+    expect(provisionalAtRelease).toBeUndefined();
+  });
+
+  it("releases every send held at once when the directory answers", async () => {
+    vi.useFakeTimers();
+    const { actions, useLandingDraftStore, navigate, draftId } =
+      await provisionalTask();
+    const otherId = useLandingDraftStore.getState().createDraft(null);
+    actions.markNewDraftAsNewTask(otherId);
+    const released: string[] = [];
+    for (const id of [draftId, otherId]) {
+      const hold = actions.newTaskSendHold(id);
+      if (hold === null) throw new Error("expected a hold");
+      void hold.then(() => {
+        released.push(id);
+      });
+    }
+
+    actions.registerNewTaskTarget(
+      target(taskSpec(TEAM), navigate, { answered: true }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(released.toSorted()).toEqual([draftId, otherId].toSorted());
+  });
+
+  it("goes out at the bound when the directory never answers", async () => {
+    vi.useFakeTimers();
+    const { actions, draftId } = await provisionalTask();
+    const hold = actions.newTaskSendHold(draftId);
+    if (hold === null) throw new Error("expected a hold");
+    let settled = false;
+    void hold.then(() => {
+      settled = true;
+    });
+
+    await vi.advanceTimersByTimeAsync(actions.NEW_TASK_SEND_HOLD_MS);
+
+    expect(settled).toBe(true);
+  });
+
+  it("leaves nothing to release once a hold has timed out: a later answer does nothing more", async () => {
+    vi.useFakeTimers();
+    const { actions, navigate, draftId } = await provisionalTask();
+    let releases = 0;
+    const hold = actions.newTaskSendHold(draftId);
+    if (hold === null) throw new Error("expected a hold");
+    void hold.then(() => {
+      releases += 1;
+    });
+    await vi.advanceTimersByTimeAsync(actions.NEW_TASK_SEND_HOLD_MS);
+    expect(releases).toBe(1);
+
+    actions.registerNewTaskTarget(
+      target(taskSpec(TEAM), navigate, { answered: true }),
+    );
+    await vi.advanceTimersByTimeAsync(actions.NEW_TASK_SEND_HOLD_MS);
+
+    expect(releases).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("takes its timer away when the directory answers first", async () => {
+    vi.useFakeTimers();
+    const { actions, navigate, draftId } = await provisionalTask();
+    expect(actions.newTaskSendHold(draftId)).not.toBeNull();
+    const timersWhileHeld = vi.getTimerCount();
+
+    actions.registerNewTaskTarget(
+      target(taskSpec(TEAM), navigate, { answered: true }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(timersWhileHeld).toBeGreaterThan(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
