@@ -1591,6 +1591,27 @@ function recordIsBehind(
 }
 
 /**
+ * Whether a record observation projects differently at a later instant, which
+ * is when the clock that ages it has to keep ticking. Two parts of the record
+ * leg read the clock: a `live` holder proof, which expires
+ * ({@link localLivenessProofHolds}), and the different-attempt bound, which
+ * accepts an `updatedAt` once the clock is within the slack of it
+ * ({@link recordTimestampIsSane}). A record written before it was observed
+ * already passes that bound at any later reading, and one with no parseable
+ * `updatedAt` never does. A parked or retained terminal record is never
+ * `live`, so it projects the same however long it stays.
+ */
+export function recordObservationAgesWithTime(
+  record: FleetUpdateRecordObservation | null,
+): boolean {
+  if (record === null) return false;
+  if (record.liveness === "live") return true;
+  const updatedAtMs = Date.parse(record.updatedAt);
+  if (!Number.isFinite(updatedAtMs)) return false;
+  return !(updatedAtMs <= record.observedAtMs);
+}
+
+/**
  * Whether the record's `updatedAt` is usable as the different-attempt bound.
  *
  * `Date.parse` on a non-timestamp yields `NaN`, which every comparison answers

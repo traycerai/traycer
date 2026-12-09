@@ -2,15 +2,14 @@ import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body
 import { useNowMs } from "@/components/settings/panels/host-settings-panel-hooks";
 
 /**
- * Ticks once per second while mounted so a caller can show a constantly
- * updating elapsed counter (the run indicator, a streaming tool/command's
- * heartbeat, …). Anchored on `startMs` (a wall-clock epoch ms, typically the
- * block/turn start); the interval lives only while the consuming row is
- * mounted, which is exactly the in-progress window. It ticks only while its
- * tile body is on screen (`useTileBodyVisible`): a running chat kept mounted
- * in a hidden or unselected tab is read by nobody, and is shown again with
- * the time taken afresh. Returns whole seconds, clamped at 0 so a small clock
- * skew never shows a negative count.
+ * Ticks once per second while its row is mounted AND its tile body is on
+ * screen (`useTileBodyVisible`), so a caller can show a constantly updating
+ * elapsed counter (the run indicator, a streaming tool/command's heartbeat,
+ * …). A running chat kept mounted in a hidden or unselected tab is read by
+ * nobody, so it does not tick; shown again, it reads at most one second
+ * behind, as a ticking counter does (see `useNowMs`). Anchored on `startMs` (a
+ * wall-clock epoch ms, typically the block/turn start). Returns whole seconds,
+ * clamped at 0 so a small clock skew never shows a negative count.
  */
 export function useElapsedSeconds(
   startMs: number,

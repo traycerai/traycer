@@ -3,7 +3,10 @@ import type {
   IRunnerHost,
   LocalHostSnapshot,
 } from "@traycer-clients/shared/platform/runner-host";
-import { isDocumentVisible } from "@/lib/dom/document-visibility";
+import {
+  isDocumentVisible,
+  subscribeDocumentVisibility,
+} from "@/lib/dom/document-visibility";
 import { startVisibleInterval } from "@/lib/dom/visible-interval";
 
 /**
@@ -27,9 +30,10 @@ import { startVisibleInterval } from "@/lib/dom/visible-interval";
  *
  * `active` says whether anything reads the clock now: a reading on screen, or
  * a deadline being aged. While it is false the clock neither ticks nor
- * re-renders; the first read after that takes the time afresh in the same
- * render, so a reading shown again never paints an old time, and the ticks
- * resume from there.
+ * re-renders. A read after a pause takes the time afresh when the time held is
+ * a whole interval old, and the ticks resume one interval after the time
+ * held, so a reading is never older than one interval, as with a clock that
+ * had kept ticking.
  */
 export function useNowMs(intervalMs: number, active: boolean): number {
   const clock = useMemo(() => createNowClock(intervalMs), [intervalMs]);
@@ -50,7 +54,10 @@ interface NowClock {
  * done; a read while subscribed is the last tick's, as before. A subscription
  * ticks first one interval after the time it holds was taken, as a clock that
  * had kept ticking would have, so the reading is never older than one
- * interval, also when it is shown again within one.
+ * interval, also when it is shown again within one. Until that first tick it
+ * keeps `startVisibleInterval`'s window contract too: no tick while the window
+ * is hidden, and one at once when it is shown again, after which the interval
+ * runs from there.
  */
 function createNowClock(intervalMs: number): NowClock {
   let nowMs = Date.now();
@@ -63,20 +70,40 @@ function createNowClock(intervalMs: number): NowClock {
         onTick();
       };
       let stopTicking: (() => void) | null = null;
+      let stopWaiting: (() => void) | null = null;
+      const tickEveryInterval = (): void => {
+        stopWaiting?.();
+        stopWaiting = null;
+        stopTicking = startVisibleInterval({
+          tick,
+          intervalMs,
+          fireOnShow: true,
+        });
+      };
+      let seenHidden = !isDocumentVisible();
+      const stopWatchingWindow = subscribeDocumentVisibility(() => {
+        if (!isDocumentVisible()) {
+          seenHidden = true;
+          return;
+        }
+        if (!seenHidden) return;
+        tick();
+        tickEveryInterval();
+      });
       const firstTick = window.setTimeout(
         () => {
           if (isDocumentVisible()) tick();
-          stopTicking = startVisibleInterval({
-            tick,
-            intervalMs,
-            fireOnShow: true,
-          });
+          tickEveryInterval();
         },
         Math.max(0, intervalMs - (Date.now() - nowMs)),
       );
+      stopWaiting = () => {
+        window.clearTimeout(firstTick);
+        stopWatchingWindow();
+      };
       return () => {
         subscribed = false;
-        window.clearTimeout(firstTick);
+        stopWaiting?.();
         stopTicking?.();
       };
     },

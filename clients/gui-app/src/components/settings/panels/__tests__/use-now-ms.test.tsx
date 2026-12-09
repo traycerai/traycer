@@ -1,6 +1,7 @@
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, render, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useNowMs } from "@/components/settings/panels/host-settings-panel-hooks";
+import { __setBrowserDocumentHiddenForTests } from "@/lib/dom/document-visibility";
 
 const START_MS = 1_774_000_000_000;
 
@@ -25,6 +26,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  __setBrowserDocumentHiddenForTests(false);
   vi.useRealTimers();
 });
 
@@ -90,5 +92,52 @@ describe("useNowMs", () => {
     seen.length = 0;
     advanceClock(1_000);
     expect(seen).toEqual([START_MS + 2_000]);
+  });
+});
+
+describe("useNowMs, window hidden before the first tick", () => {
+  const INTERVAL_MS = 30_000;
+
+  function renderLabelClock(): number[] {
+    const seen: number[] = [];
+    renderHook(() => {
+      seen.push(useNowMs(INTERVAL_MS, true));
+    });
+    seen.length = 0;
+    return seen;
+  }
+
+  function setWindowHidden(hidden: boolean): void {
+    act(() => {
+      __setBrowserDocumentHiddenForTests(hidden);
+    });
+  }
+
+  it("reads the current time as soon as the window is shown again, and ticks an interval after that", () => {
+    const seen = renderLabelClock();
+    advanceClock(1_000);
+    setWindowHidden(true);
+    advanceClock(20_000);
+    expect(seen).toEqual([]);
+
+    setWindowHidden(false);
+    expect(seen).toEqual([START_MS + 21_000]);
+
+    seen.length = 0;
+    advanceClock(INTERVAL_MS - 1);
+    expect(seen).toEqual([]);
+    advanceClock(1);
+    expect(seen).toEqual([START_MS + 51_000]);
+  });
+
+  it("does not tick while hidden past the first tick's time, and ticks once on show", () => {
+    const seen = renderLabelClock();
+    advanceClock(1_000);
+    setWindowHidden(true);
+    advanceClock(44_000);
+    expect(seen).toEqual([]);
+
+    setWindowHidden(false);
+    expect(seen).toEqual([START_MS + 45_000]);
   });
 });

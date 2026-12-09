@@ -13,8 +13,9 @@ import {
 } from "@/lib/host/fleet-update/canonical-status-observation";
 import { projectLocalUpdate } from "@/lib/host/fleet-update/local-update-projection";
 import {
-  UNKNOWN_FLEET_UPDATE_VIEW,
   type FleetUpdateView,
+  recordObservationAgesWithTime,
+  UNKNOWN_FLEET_UPDATE_VIEW,
 } from "@/lib/host/fleet-update/fleet-update-view";
 import type { HostRpcRegistry } from "@/lib/host";
 
@@ -168,12 +169,17 @@ export function useLocalHostUpdateOperation(): LocalHostUpdateOperation {
   // owns it jointly with the Overview so the two surfaces cannot disagree about
   // one host in the one window this arm exists for.
   //
-  // It ticks only while there is a record to age: `projectLocalUpdate` reads
-  // `recordNowMs` only for a record observation, and a record arriving is a
-  // query change that re-renders this hook, whose first read then takes the
-  // time afresh. With no record the banner re-renders for nothing else. It
-  // buys nothing on the wire leg, which does not read it at all.
-  const nowMs = useNowMs(LOCAL_RECORD_TICK_MS, recordObservation !== null);
+  // It ticks only while the record can still project differently later
+  // (`recordObservationAgesWithTime`): a live proof that will expire, or a
+  // future-stamped record the different-attempt bound will accept. A parked or
+  // retained `failed` record, which can stay for days, never changes with time.
+  // A record arriving or changing is a query change that re-renders this hook;
+  // its first read is then less than one tick old, inside
+  // `LOCAL_LIVENESS_CLOCK_SLACK_MS`. The wire leg does not read this clock.
+  const nowMs = useNowMs(
+    LOCAL_RECORD_TICK_MS,
+    recordObservationAgesWithTime(recordObservation),
+  );
   const { view } = projectLocalUpdate({
     wire: observation,
     record: recordObservation,
