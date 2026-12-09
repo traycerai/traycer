@@ -6,11 +6,13 @@ import type {
   ProviderMcpNotice,
   ProviderMcpCoverage,
   ProviderNativeMutateErrorCode,
+  ProviderNativeMutateErrorCodeV15,
   ProviderPlugin,
   ProviderPluginIcon,
   ProviderSkill,
   ProviderSkillInspectCandidate,
 } from "@traycer/protocol/host/provider-native-schemas";
+import { providerNativeMutateErrorCodeSchema } from "@traycer/protocol/host/provider-native-schemas";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -110,11 +112,19 @@ function throwIfNativeError<
 ): asserts result is Exclude<Result, { readonly ok: false }> | null {
   if (result !== null && !result.ok) {
     throw new ProviderNativeRpcError({
-      code: result.code,
+      code: listOrMutateCode(result.code),
       detail: result.detail,
       method,
     });
   }
+}
+
+/** Only the promote arm answers the `@1.5` codes, so one here is a host off its contract. */
+function listOrMutateCode(
+  code: ProviderNativeMutateErrorCodeV15,
+): ProviderNativeMutateErrorCode {
+  const known = providerNativeMutateErrorCodeSchema.safeParse(code);
+  return known.success ? known.data : "unsupported_action";
 }
 
 export function mapProvidersListToMcpServers(args: {
