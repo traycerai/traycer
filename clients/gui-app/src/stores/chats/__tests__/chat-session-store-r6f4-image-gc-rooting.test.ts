@@ -16,6 +16,7 @@
  *     `landing-image-gc.reconcile()` sweep racing into that exact window
  *     must not delete the bytes the handoff is about to read.
  */
+import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
@@ -288,7 +289,7 @@ function rejectPlain(
 async function seedConfirmedImage(
   bytes: Uint8Array<ArrayBuffer>,
 ): Promise<string> {
-  await startImageWrite().put(bytes);
+  await putAndEnd(startImageWrite(), bytes);
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   const hash = Array.from(new Uint8Array(digest), (byte) =>
     byte.toString(16).padStart(2, "0"),

@@ -829,7 +829,15 @@ export function readDraftBlobsIntoLocalStore(
   client: DraftBlobClient,
   hashes: readonly string[],
 ): Promise<ReadonlyMap<string, ImageBlob>> {
-  return readDraftBlobs(hostId, client, hashes, storeRecoveredHostBlob);
+  // The clear lifetime: a clear adopted while a read is out refuses its write.
+  // It stores only hashes already rooted (`storeRecoveredHostBlob`), so it
+  // holds them only until the read returns.
+  const restore = startImageRestore();
+  return readDraftBlobs(hostId, client, hashes, (hash, bytes) =>
+    storeRecoveredHostBlob(restore, hash, bytes),
+  ).finally(() => {
+    restore.end();
+  });
 }
 
 async function storeRecoveredHostBlob(
@@ -928,7 +936,6 @@ async function readDraftBlobs(
   client: DraftBlobClient,
   hashes: readonly string[],
   store: (
-    restore: LandingImageRestore,
     hash: string,
     bytes: ImageBytes,
   ) => Promise<"stored" | "ephemeral" | "invalid">,
@@ -951,8 +958,6 @@ async function readDraftBlobs(
   // itself a GC root, so they would stay. The cloud-payload sibling fences the
   // same boundary; this is the host leg of it.
   const owner = currentDraftBlobOwnerId();
-  // And the clear lifetime: a clear adopted while a read is out refuses its write.
-  const restore = startImageRestore();
   for (const sha256 of hashes) {
     // Contained, and the containment is the point: an unavailable or failing
     // IndexedDB makes this reject, and OUTSIDE a catch that rejection escaped
@@ -982,7 +987,7 @@ async function readDraftBlobs(
       // fetch; winning it wrongly costs an image in the wrong account's
       // partition.
       if (!stillServingBlobIdentity(owner)) return images;
-      const disposition = await store(restore, sha256, bytes);
+      const disposition = await store(sha256, bytes);
       if (disposition === "invalid") continue;
       if (!stillServingBlobIdentity(owner)) {
         if (disposition === "stored") retireCrossedBlobWrite(sha256);

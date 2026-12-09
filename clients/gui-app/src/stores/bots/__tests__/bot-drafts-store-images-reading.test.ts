@@ -68,14 +68,17 @@ vi.mock("@/lib/composer/landing-image-store", async (importOriginal) => {
       }
       return read.promise;
     },
-    startImageWrite: () => ({
-      put: async (bytes: Uint8Array<ArrayBuffer>) => {
-        const hash = await real.sha256Hex(bytes);
-        images.putCalls.push(hash);
-        await images.puts.get(hash)?.promise;
-        images.putDone.push(hash);
-        return hash;
-      },
+    startImageWrites: () => ({
+      open: () => ({
+        put: async (bytes: Uint8Array<ArrayBuffer>) => {
+          const hash = await real.sha256Hex(bytes);
+          images.putCalls.push(hash);
+          await images.puts.get(hash)?.promise;
+          images.putDone.push(hash);
+          return hash;
+        },
+        end: () => undefined,
+      }),
     }),
     landingImageDeletions: () => images.deletions.count,
     onLandingImagesDeleted: (listener: () => void) => {

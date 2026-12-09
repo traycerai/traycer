@@ -25,6 +25,7 @@
  * fix is a GETTER argument bound directly to the session store
  * (`getDraftBlobBridgeSupported`), read live at every decision.
  */
+import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import "../../../../../__tests__/test-browser-apis";
 import { useEffect } from "react";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
@@ -137,7 +138,7 @@ const OK_CLIENT: DraftBlobClient = {
 
 async function seedConfirmedHash(): Promise<string> {
   const bytes = new Uint8Array([1, 2, 3, 4]);
-  const hash = await startImageWrite().put(bytes);
+  const hash = await putAndEnd(startImageWrite(), bytes);
   const confirmed = await putDraftBlobs(
     GATE_HOST,
     OK_CLIENT,

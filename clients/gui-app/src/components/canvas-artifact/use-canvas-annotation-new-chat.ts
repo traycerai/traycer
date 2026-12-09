@@ -16,7 +16,7 @@ import {
 } from "@/lib/host/read-negotiated-method-version";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import type { CanvasAnnotationScope } from "./canvas-annotation-action";
-import { prepareCanvasAnnotationCrop } from "./canvas-annotation-attach";
+import { placeCanvasAnnotationCrop } from "./canvas-annotation-attach";
 import {
   type CanvasAnnotationCapture,
   captureCanvasAnnotationCrop,
@@ -69,12 +69,19 @@ export function useCanvasAnnotationNewChat(
       // Capture first, before the modal opens over the element.
       const crop = await captureCanvasAnnotationCrop(input);
       if (!stillCurrent()) return;
-      const record = await prepareCanvasAnnotationCrop(input.record, crop);
-      if (!stillCurrent()) return;
-      setNewConversationAnnotations(epicId, userId, [
-        ...readNewConversationAnnotations(epicId),
-        record,
-      ]);
+      const placed = await placeCanvasAnnotationCrop(
+        input.record,
+        crop,
+        (record) => {
+          if (!stillCurrent()) return false;
+          setNewConversationAnnotations(epicId, userId, [
+            ...readNewConversationAnnotations(epicId),
+            record,
+          ]);
+          return true;
+        },
+      );
+      if (!placed) return;
       openModal({
         epicId,
         tabId: viewTabId,

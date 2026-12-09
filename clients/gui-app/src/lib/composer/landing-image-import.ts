@@ -36,7 +36,8 @@ export interface LandingImageImportResult {
    * `reservation.release()` exactly once, right after it either commits this
    * content or discovers its destination is stale - never before, and never
    * more than once (release is idempotent, but a second call is a no-op, not
-   * an additional release).
+   * an additional release). From `importImagesIntoLanding` it also ends the
+   * write holding the images it stored.
    */
   readonly reservation: LandingImageBudgetReservation;
 }
@@ -77,15 +78,41 @@ export interface LandingImageImportInput {
  * Returns `null` on measured-budget rejection or a `LandingImageWrite.put` failure (both
  * release their own reservation before returning).
  */
-export function importImagesIntoLanding(
+export async function importImagesIntoLanding(
   input: LandingImageImportInput,
 ): Promise<LandingImageImportResult | null> {
-  return importImagesUnder(input, startImageWrite());
+  const write = startImageWrite();
+  const imported = await importImagesUnder(input, write).catch(
+    (error: unknown) => {
+      write.end();
+      throw error;
+    },
+  );
+  if (imported === null) {
+    write.end();
+    return null;
+  }
+  const { content, reservation } = imported;
+  // The caller's commit-or-abandon point is this release, and the write holds
+  // every image it stored until then.
+  return {
+    content,
+    reservation: {
+      settleStored: (candidateIndex, hash) => {
+        reservation.settleStored(candidateIndex, hash);
+      },
+      release: () => {
+        reservation.release();
+        write.end();
+      },
+    },
+  };
 }
 
 /**
  * {@link importImagesIntoLanding} through `write`, begun where the operation
  * the import belongs to was admitted: a clear since then refuses its puts.
+ * The caller ends `write` once the content is committed or given up.
  */
 export async function importImagesUnder(
   input: LandingImageImportInput,

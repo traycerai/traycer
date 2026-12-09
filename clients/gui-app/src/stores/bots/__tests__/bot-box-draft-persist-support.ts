@@ -1,3 +1,4 @@
+import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { expect, onTestFinished, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
@@ -175,7 +176,7 @@ export async function storeImageBytes(): Promise<string> {
   const { base64ToBytes } = await import("@/lib/composer/image-base64");
   const bytes = base64ToBytes(IMAGE_B64);
   if (bytes === null) throw new Error("the fixture image decodes");
-  return startImageWrite().put(bytes);
+  return putAndEnd(startImageWrite(), bytes);
 }
 
 /** A paragraph of `text`, then `extras`. */
