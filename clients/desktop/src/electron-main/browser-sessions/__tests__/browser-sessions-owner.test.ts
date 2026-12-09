@@ -48,6 +48,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import {
+  BROWSER_FORGET_LEDGER_MAX_DOMAINS,
   browserForgetLedgerSchema,
   type BrowserForgetLedger,
 } from "@traycer/protocol/host/browser/contracts";
@@ -3826,6 +3827,88 @@ describe("what the ledger every account shared still owes each home", () => {
       session.emit(snapshotFrame(), null);
 
       expect(grantJar(session)).toEqual(harness.jar.ledger);
+    },
+  );
+
+  it("counts no ack for a home that became owed after it attached, and carries them at its next attach", async () => {
+    // Verification is still pending when the stream attaches.
+    selectLegacyForgetsAccount(null);
+    const session = await openLiveStreamForHost(
+      harness,
+      registry,
+      "window-1",
+      "host-1",
+    );
+    // It completes on the same connection, and a forget lands.
+    selectLegacyForgetsAccount("user-a");
+    harness.jar.ledger = {
+      forgetAllAt: null,
+      domains: [{ domain: "new.test", forgottenAt: 20 }],
+      revision: 1,
+    };
+    harness.jar.emitLedgerChange();
+    // The host acks the attach digest, which carried none of them.
+    session.emit(
+      {
+        kind: "primaryProfileForgetLedgerAck",
+        hasBinaryPayload: false,
+        revision: 0,
+      },
+      null,
+    );
+
+    expect(legacyForgetsForHost("host-1")).not.toBeNull();
+
+    session.emitStatus("reconnecting");
+    session.emitStatus("open");
+    session.emit(snapshotFrame(), null);
+    expect(grantJar(session).domains).toContainEqual({
+      domain: "example.com",
+      forgottenAt: 10,
+    });
+  });
+
+  it.each([
+    {
+      why: "it would go over the frame's bound",
+      forget: () => {
+        harness.jar.ledger = {
+          forgetAllAt: null,
+          domains: Array.from(
+            { length: BROWSER_FORGET_LEDGER_MAX_DOMAINS },
+            (_, index) => ({ domain: `site-${index}.test`, forgottenAt: 20 }),
+          ),
+          revision: 1,
+        };
+      },
+    },
+    {
+      why: "nothing is owed while it is built",
+      forget: () => {
+        selectLegacyForgetsAccount("user-c");
+        harness.jar.ledger = {
+          forgetAllAt: null,
+          domains: [{ domain: "new.test", forgottenAt: 20 }],
+          revision: 1,
+        };
+      },
+    },
+  ])(
+    "counts no ack for a later digest that carried none of them because $why",
+    async ({ forget }) => {
+      const session = await openLiveStreamForHost(
+        harness,
+        registry,
+        "window-1",
+        "host-1",
+      );
+      forget();
+      harness.jar.emitLedgerChange();
+      selectLegacyForgetsAccount("user-a");
+
+      grantJar(session);
+
+      expect(legacyForgetsForHost("host-1")).not.toBeNull();
     },
   );
 

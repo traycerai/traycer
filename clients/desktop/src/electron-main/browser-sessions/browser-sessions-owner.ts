@@ -831,9 +831,10 @@ class BrowserSessionsStream {
    */
   private sentForgetLedgerRevision = 0;
   /**
-   * Whether a digest this connection was sent carried what the shared ledger
-   * owes this home. It is carried by every digest until one is acked, so the
-   * next ack on this connection is for one that carried it.
+   * Whether every digest this connection was sent carried what the shared
+   * ledger owes this home, so its next ack is for one that did. Armed only by
+   * the attach digest, and dropped by any digest that goes out without it; a
+   * connection that becomes owed after its attach waits for its next one.
    */
   private legacyForgetsSent = false;
   /** Any ack, including revision zero, authorizes this incarnation as a carrier. */
@@ -2305,7 +2306,7 @@ class BrowserSessionsStream {
    */
   private pushForgetLedger(stage: "attach" | "forget"): void {
     if (!this.primaryProfileReady) return;
-    const ledger = this.forgetLedgerDigest();
+    const ledger = this.forgetLedgerDigest(stage);
     this.sendClientFrame({
       kind: "primaryProfileForgetLedger",
       hasBinaryPayload: false,
@@ -2333,10 +2334,14 @@ class BrowserSessionsStream {
    * Under the account's revision, so the ack prices the account's ledger as
    * it always has.
    */
-  private forgetLedgerDigest(): BrowserForgetLedger {
+  private forgetLedgerDigest(stage: "attach" | "forget"): BrowserForgetLedger {
     const own = this.deps.jar.readForgetLedger(this.hostId);
+    if (stage === "forget" && !this.legacyForgetsSent) return own;
     const legacy = this.deps.jar.readLegacyForgets(this.hostId);
-    if (legacy === null) return own;
+    if (legacy === null) {
+      this.legacyForgetsSent = false;
+      return own;
+    }
     const named = new Set(own.domains.map((entry) => entry.domain));
     const domains = [
       ...own.domains,
@@ -2344,12 +2349,13 @@ class BrowserSessionsStream {
     ];
     if (domains.length > BROWSER_FORGET_LEDGER_MAX_DOMAINS) {
       // Over the frame's bound the host would refuse both. The account's
-      // part shrinks once this home acks it, and the next digest carries
-      // the rest.
+      // part shrinks once this home acks it, and the next attach carries the
+      // rest; this digest carries none, so no ack here may count for it.
       log.warn("[browser-sessions] held the shared ledger's forgets back", {
         hostId: this.hostId,
         domains: domains.length,
       });
+      this.legacyForgetsSent = false;
       return own;
     }
     this.legacyForgetsSent = true;
