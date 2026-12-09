@@ -532,7 +532,9 @@ describe("DraftImageStore", () => {
 
     // Waits for its turn behind the write in progress.
     const again = store.put(orphan.hash, orphan.bytes, 0);
-    const pass = store.collect(rootsNothing);
+    // The window still putting `other` roots it, as a live one does; whether
+    // the listing sees it depends on its rename racing the folder read.
+    const pass = store.collect(() => Promise.resolve(answered([other.hash])));
     written.resolve();
 
     expect(await first).toEqual({ kind: "stored" });
