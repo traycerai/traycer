@@ -234,7 +234,13 @@ device. Android sets no `android:screenOrientation`.
   object dumps and URL paths out of its messages, and the SDK's and the
   platform's wording is sent as it is. A lifecycle breadcrumb, live or
   persisted, leaves only with one of the SDK's states or a class-name `screen`,
-  and the type, level and time the SDK gives it. A fingerprint leaves only from
+  and the type, level and time the SDK gives it. Each change in memory pressure
+  the app sees is a `memory.pressure` entry, so a report shows whether the
+  system warned before it ended the app or its page, how early and how hard:
+  only its time and `level` leave (iOS: `normal`, `warning` or `critical`, from
+  a dispatch source; Android: the `onTrimMemory` level, all but
+  `TRIM_MEMORY_UI_HIDDEN`). The SDK's own `LOW_MEMORY` entry names no level
+  and does not leave. A fingerprint leaves only from
   a fixed list: the web view report's, built from its own checked tags, and on
   Android also the SDK's own ANR fingerprints. Keep it closed: a field it does
   not name never leaves the phone, save one exception on Android, whose

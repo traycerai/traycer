@@ -2,6 +2,7 @@ package com.traycer.app;
 
 import io.sentry.Breadcrumb;
 import io.sentry.SentryEvent;
+import io.sentry.SentryLevel;
 import io.sentry.protocol.App;
 import io.sentry.protocol.Browser;
 import io.sentry.protocol.DebugImage;
@@ -17,6 +18,7 @@ import io.sentry.protocol.SentryStackTrace;
 import io.sentry.protocol.SentryThread;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -30,7 +32,8 @@ import java.util.regex.Pattern;
  * thread name or the wording masked.
  * Any message but the app's own fixed text, the person, the account, the
  * installation id and the device's own details stay behind. The contexts kept
- * are the ones the page reports (`src/sentry.ts`), plus the device's memory.
+ * are the ones the page reports (`src/sentry.ts`), plus the device's memory,
+ * and the trail keeps each trim level Android gave the app, with its time.
  * What the page forwards (`CrashContextPlugin`) is kept by its shape: the
  * `screen` tag as one fixed word, the screen's counts as numbers, and the
  * page's trail entries whole, as the page's own projection already cut them.
@@ -66,6 +69,8 @@ final class CrashReportProjection {
     );
     // An activity's class name: anything else in `screen` could be data.
     private static final Pattern CLASS_NAME = Pattern.compile("[A-Za-z_$][A-Za-z0-9_$]*(\\.[A-Za-z_$][A-Za-z0-9_$]*)*");
+    private static final String CATEGORY_MEMORY_PRESSURE = "memory.pressure";
+    private static final String MEMORY_PRESSURE_LEVEL = "level";
 
     private CrashReportProjection() {}
 
@@ -169,6 +174,7 @@ final class CrashReportProjection {
             List<Breadcrumb> breadcrumbs = new ArrayList<>();
             for (Breadcrumb breadcrumb : event.getBreadcrumbs()) {
                 if (isLifecycle(breadcrumb)) breadcrumbs.add(breadcrumb(breadcrumb));
+                else if (isMemoryPressure(breadcrumb)) breadcrumbs.add(memoryPressure(breadcrumb.getTimestamp(), (Integer) breadcrumb.getData(MEMORY_PRESSURE_LEVEL)));
                 else if (isFromPage(breadcrumb)) breadcrumbs.add(pageBreadcrumb(breadcrumb));
             }
             projected.setBreadcrumbs(breadcrumbs);
@@ -259,6 +265,29 @@ final class CrashReportProjection {
         if (!LIFECYCLE_STATES.contains(breadcrumb.getData("state"))) return false;
         Object screen = breadcrumb.getData("screen");
         return screen == null || (screen instanceof String && CLASS_NAME.matcher((String) screen).matches());
+    }
+
+    /**
+     * The app's memory pressure entry, with a trim level: a whole number, as
+     * Android gives it and as the SDK reads it back from disk.
+     */
+    private static boolean isMemoryPressure(Breadcrumb breadcrumb) {
+        return CATEGORY_MEMORY_PRESSURE.equals(breadcrumb.getCategory())
+            && breadcrumb.getData(MEMORY_PRESSURE_LEVEL) instanceof Integer;
+    }
+
+    /**
+     * A trim level Android gave the app (`NativeCrashReporting.recordMemoryPressure`)
+     * and its time, and nothing else: built here both when it is recorded and
+     * when it leaves.
+     */
+    static Breadcrumb memoryPressure(Date timestamp, int trimLevel) {
+        Breadcrumb breadcrumb = new Breadcrumb(timestamp);
+        breadcrumb.setType("system");
+        breadcrumb.setCategory(CATEGORY_MEMORY_PRESSURE);
+        breadcrumb.setLevel(SentryLevel.INFO);
+        breadcrumb.setData(MEMORY_PRESSURE_LEVEL, trimLevel);
+        return breadcrumb;
     }
 
     /** An entry of the page's trail, forwarded by `CrashContextPlugin`. */
