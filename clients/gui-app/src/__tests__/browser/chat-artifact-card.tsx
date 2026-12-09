@@ -484,6 +484,8 @@ const scope: ChatAttachmentScopeValue = {
   epicId: EPIC_ID,
   chatId: CHAT_ID,
   hostId: HOST_ID,
+  servingHostId: HOST_ID,
+  computerOutOfReach: false,
   hostVersion: null,
   client: readClient,
 };
@@ -536,6 +538,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         sessions: null,
         updatesExternallyManaged: null,
         previousExit: null,
+        recordsHub: false,
       }),
       "host.notifications.indicatorState": () => ({
         epics: {},
@@ -827,6 +830,7 @@ function Transcript(): ReactNode {
           scrollRequest={null}
           onScrollRequestSettled={null}
           onReaderMoved={null}
+          layoutHandleRef={null}
           composerOverlayHeight={0}
           subagentDrillIn={subagentDrillIn}
         />

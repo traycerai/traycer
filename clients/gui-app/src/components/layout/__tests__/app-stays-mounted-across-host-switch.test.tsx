@@ -86,6 +86,7 @@ const compatibleHostStatus: HostStatusResponse = {
   sessions: null,
   updatesExternallyManaged: null,
   previousExit: null,
+  recordsHub: false,
 };
 
 vi.mock("@tanstack/react-router", async (importOriginal) => {
@@ -315,6 +316,7 @@ describe("the app stays mounted across an effective-host switch", () => {
               <HostReadinessControllerProvider
                 onConfigureShell={() => undefined}
                 onOpenSettings={() => undefined}
+                startPageShown={false}
               >
                 <DefaultHostReadyGate>
                   <TargetKindReadout />

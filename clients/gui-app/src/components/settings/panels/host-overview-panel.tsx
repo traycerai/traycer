@@ -1,4 +1,5 @@
 import { useHostStatusReading } from "@/components/settings/host-scope/use-host-read-refusal";
+import { useServedByCloud } from "@/lib/host/serving-decision";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import { HostRestartSessions } from "@/components/host/host-restart-sessions";
@@ -254,6 +255,7 @@ export function HostOverviewPanel(props: {
 }): ReactNode {
   const { scope } = props;
   const isMobile = useIsMobileViewport();
+  const servedByCloud = useServedByCloud();
   const host = scope.host;
   // Only the owner or a team Admin or Editor can read a held plan.
   const previousAccount = useHostPreviousAccount(scope.hostId);
@@ -1783,6 +1785,8 @@ export function HostOverviewPanel(props: {
   const operationShown =
     !offline && operationView !== null && !isQuietUpdateView(operationView);
 
+  // A sandbox comes back by its own Resume; a second one would be billed.
+  const computerNeeded = servedByCloud && host.sandbox === null;
   // Drawn between the header and the tab bar, so it is on every tab: nothing
   // else on the page reports an update in flight, and its controls are the
   // page's only ones with deadlines.
@@ -1816,6 +1820,7 @@ export function HostOverviewPanel(props: {
         usable || previousAccount !== null ? null : scope.retryEntryStatus
       }
       offlineRetryPending={offlineRetryPending}
+      computerNeeded={computerNeeded}
       // The ATTEMPT, when this peer speaks it. Supersedes the coarse notice
       // rather than sitting beside it — two update lines describing one
       // operation in different vocabularies is the drift the shared
@@ -2079,7 +2084,6 @@ export function HostOverviewPanel(props: {
                   label: "Not started",
                   detail: null,
                   tone: "warn",
-                  live: false,
                 },
               }
         }

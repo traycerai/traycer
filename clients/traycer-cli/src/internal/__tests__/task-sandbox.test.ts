@@ -720,6 +720,52 @@ describe("readyTaskSandbox", () => {
     expect(waitMock).toHaveBeenCalledWith(expect.anything(), "host-sbx-1");
   });
 
+  it.each([
+    [
+      "stopped",
+      "start:firecracker-node-slot-unavailable",
+      "No room to start this sandbox right now. Try again in a few minutes.",
+    ],
+    ["stopped", "start:provider-timeout", "couldn't wake the sandbox."],
+    [
+      "suspended",
+      "resume:firecracker-node-slot-unavailable",
+      "No room to start this sandbox right now. Try again in a few minutes.",
+    ],
+  ] as const)(
+    "reports a typed wake refusal to task-sandbox for a %s sandbox with %s",
+    async (state, failureCode, expected) => {
+      const accepted = summary({ state, hostId: "host-sbx-1" });
+      verbMock.mockResolvedValue({
+        kind: "refused",
+        status: 502,
+        code: "provider_failed",
+        reason: null,
+        failureCode,
+        shortfallMc: null,
+        newRateMcPerHour: null,
+        currentAwakeBurnMcPerHour: null,
+        message: null,
+      });
+
+      const error = await rejection(() =>
+        readyTaskSandbox(
+          taskCloud(TASK_CLOUD_EMAIL),
+          "host-sbx-1",
+          accepted,
+          SANDBOX_SELECTION,
+        ),
+      );
+
+      expect(error.message).toContain(expected);
+      expect(verbMock).toHaveBeenCalledTimes(1);
+      expect(verbMock.mock.calls[0][3]).toBe("sbx_1");
+      expect(verbMock.mock.calls[0][4]).toBe(
+        state === "stopped" ? "start" : "resume",
+      );
+    },
+  );
+
   it("does not reset on a failed list read", async () => {
     listMock.mockResolvedValue({
       kind: "network-error",

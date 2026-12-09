@@ -80,7 +80,9 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   choice ({@link chatServingHostId}); both are allowed here. The
  *   whole-download pair (`epic.resolveCloudChatHead`,
  *   `epic.readCloudChatPart`) too: the pool serves it for a chat at rest that
- *   its index cannot open.
+ *   its index cannot open. And a chat's image and file reads
+ *   (`epic.readChatAttachment`, `epic.readChatFile`), which follow the peer
+ *   serving the chat's transcript.
  *
  * A `target-host` or `sender-host` method is never sent to the pool:
  * dispatching one on a pool requester is refused before anything leaves.
@@ -905,8 +907,8 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.mentionTickets": "target-host",
   "epic.prepareArtifactImage": "addressed-peer",
   "epic.readArtifactObject": "addressed-peer",
-  "epic.readChatAttachment": "target-host",
-  "epic.readChatFile": "target-host",
+  "epic.readChatAttachment": "target-host-live-pool-at-rest",
+  "epic.readChatFile": "target-host-live-pool-at-rest",
   // The whole-download pair: a host the device holds reads them as a byte
   // pipe, and the pool serves them for a chat its index cannot open
   // (`CHAT_INDEX_UNAVAILABLE` on `chat.subscribe`).
@@ -993,17 +995,18 @@ export const HOST_UNARY_RPC_ROUTES = {
   "lifecycle.claimShutdown": "target-host",
   "lifecycle.commitShutdown": "target-host",
   "lifecycle.releaseShutdown": "target-host",
-  "loopbackGrant.create": "target-host",
-  "loopbackGrant.release": "target-host",
   "managedCommand.configure": "target-host",
   "managedCommand.configureAgentShell": "target-host",
   "managedCommand.create": "target-host",
   "managedCommand.delete": "target-host",
   "managedCommand.deliverHeld": "target-host",
   "managedCommand.list": "target-host",
+  "managedCommand.readBack": "target-host",
   "managedCommand.restart": "target-host",
   "managedCommand.start": "target-host",
   "managedCommand.stop": "target-host",
+  "managedCommand.stopForAgent": "target-host",
+  "managedCommand.stopRemote": "target-host",
   "managedCommand.view": "target-host",
   "mention.githubCatalog": "target-host",
   "mention.githubSearch": "target-host",
@@ -1154,6 +1157,7 @@ export const HOST_STREAM_RPC_ROUTES = {
   "browser.screencast": "target-host",
   "browser.sessions": "target-host",
   "canvas.subscribe": "target-host",
+  "chat.draftPrestart.subscribe": "target-host",
   "chat.serving.subscribe": "pool-only",
   "chat.subscribe": "target-host-live-pool-at-rest",
   // The doorbell of the host that answered a read, never another: its
@@ -1181,7 +1185,7 @@ export const HOST_STREAM_RPC_ROUTES = {
   "host.notifications.subscribe": "target-host",
   "host.sandbox.egress.subscribe": "target-host",
   "host.tunnel.open": "target-host",
-  "loopbackTunnel.open": "target-host",
+  "loopbackTunnel.openForSession": "target-host",
   "managedCommand.subscribeBotOutput": "target-host",
   "managedCommand.subscribeOutput": "target-host",
   "migration.run": "target-host",

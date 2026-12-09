@@ -429,18 +429,22 @@ function StatusBarHostNotice(props: { readonly scope: HostScope }): ReactNode {
           ? `${scope.hostLabel} is no longer connected`
           : `Can't reach ${scope.hostLabel}`}
       </span>
-      <button
-        type="button"
-        onClick={scope.returnToActive}
-        // The one way out of this state, so the strip's own menu stands down
-        // over it and leaves the platform's alone - the same exemption the two
-        // panel triggers carry.
-        {...{ [STATUS_BAR_MENU_EXEMPT_ATTRIBUTE]: "" }}
-        className="shrink-0 rounded-md px-1 text-primary transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-        data-testid="status-bar-host-return-to-active"
-      >
-        Show the active host
-      </button>
+      {/* With no active host there is nothing to show: following none
+          lands on the first listed host, or on nothing. */}
+      {scope.activeHost === null ? null : (
+        <button
+          type="button"
+          onClick={scope.returnToActive}
+          // The one way out of this state, so the strip's own menu stands down
+          // over it and leaves the platform's alone - the same exemption the two
+          // panel triggers carry.
+          {...{ [STATUS_BAR_MENU_EXEMPT_ATTRIBUTE]: "" }}
+          className="shrink-0 rounded-md px-1 text-primary transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+          data-testid="status-bar-host-return-to-active"
+        >
+          Show the active host
+        </button>
+      )}
     </span>
   );
 }

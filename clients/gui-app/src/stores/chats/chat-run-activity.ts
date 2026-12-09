@@ -144,5 +144,10 @@ export function chatActivityIndicator(
 function hasRunningManagedCommand(
   managedCommands: ChatSessionState["managedCommands"],
 ): boolean {
-  return managedCommands.some((command) => command.status.state === "running");
+  return managedCommands.some(
+    (command) =>
+      command.status.state === "running" ||
+      command.starting === true ||
+      command.stopPending === true,
+  );
 }

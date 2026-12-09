@@ -81,6 +81,7 @@ const host = vi.hoisted(() => ({
   toolbar: null as ComposerToolbarStore | null,
   editContent: null as ComposerBodyProps["onDocumentChange"] | null,
   installEditor: null as (() => void) | null,
+  noteAuthoredEdit: null as (() => void) | null,
   codexAvailable: false,
   hostlessSource: false,
   providers: undefined as ReadonlyArray<ProviderCliState> | undefined,
@@ -353,6 +354,7 @@ vi.mock("@/components/home/composer/composer-body", async () => {
       host.toolbar = props.toolbarStore;
       host.composerHostId = props.hostId;
       host.editContent = props.onDocumentChange;
+      host.noteAuthoredEdit = props.onAuthoredDocumentChange ?? null;
       host.sendDisabledHint = props.workspaceDisabledHint;
       host.installEditor = () => {
         props.editorRef.current = editorHandle();
@@ -925,6 +927,16 @@ export function typeComposerContent(): void {
   });
 }
 
+/** The person types: the editor reports the document and that the edit is theirs. */
+export function authorComposerContent(): void {
+  typeComposerContent();
+  const noteAuthoredEdit = host.noteAuthoredEdit;
+  if (noteAuthoredEdit === null) throw new Error("the composer did not mount");
+  act(() => {
+    noteAuthoredEdit();
+  });
+}
+
 export async function prepareComposerContent(): Promise<void> {
   typeComposerContent();
   await waitFor(() => {
@@ -976,6 +988,7 @@ beforeEach(() => {
   host.toolbar = null;
   host.editContent = null;
   host.installEditor = null;
+  host.noteAuthoredEdit = null;
   host.codexAvailable = false;
   host.providers = [signedOutClaude()];
   host.providerStatus = "success";

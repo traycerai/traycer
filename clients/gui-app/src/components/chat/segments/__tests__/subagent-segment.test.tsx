@@ -3,6 +3,7 @@ import {
   fireEvent,
   render as rtlRender,
   screen,
+  within,
 } from "@testing-library/react";
 import { useState, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -20,6 +21,16 @@ import type {
   SubagentChildSegment,
   SubagentSegment as SubagentSegmentModel,
 } from "@/stores/composer/chat-store";
+
+function requireConversation(container: Element): HTMLElement {
+  const conversation = container.querySelector<HTMLElement>(
+    "[data-subagent-conversation]",
+  );
+  if (conversation === null) {
+    throw new Error("expected the card's conversation to be mounted");
+  }
+  return conversation;
+}
 
 function clickTriggerFor(text: string): void {
   const button = screen.getByText(text).closest("button");
@@ -913,7 +924,7 @@ describe("<SubagentSegment /> promoted feed", () => {
   });
 
   it("renders a nested agent as a row entry once expanded", () => {
-    render(
+    const { container } = render(
       <SubagentSegment
         id="test-parent"
         cardId="test-parent"
@@ -936,11 +947,14 @@ describe("<SubagentSegment /> promoted feed", () => {
       />,
     );
 
-    expect(screen.queryByText("callsite-sweeper")).toBeNull();
+    // The header line names the newest entry; its row is not mounted yet.
+    expect(container.querySelector("[data-subagent-conversation]")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: /Subagent/ }));
 
-    expect(screen.getByText("callsite-sweeper")).toBeTruthy();
+    expect(
+      within(requireConversation(container)).getByText("callsite-sweeper"),
+    ).toBeTruthy();
   });
 
   it("draws no conversation when there are no children", () => {
@@ -971,7 +985,7 @@ describe("<SubagentSegment /> promoted feed", () => {
   });
 
   it("renders a nested provider notice as a compact row once the card is expanded", () => {
-    render(
+    const { container } = render(
       <SubagentSegment
         id="test-parent-notice"
         cardId="test-parent-notice"
@@ -1005,15 +1019,17 @@ describe("<SubagentSegment /> promoted feed", () => {
       />,
     );
 
-    expect(screen.queryByText("Model changed")).toBeNull();
+    expect(container.querySelector("[data-subagent-conversation]")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: /Subagent/ }));
 
-    expect(screen.getByText("Model changed")).toBeTruthy();
+    expect(
+      within(requireConversation(container)).getByText("Model changed"),
+    ).toBeTruthy();
   });
 
   it("renders a second nesting level once the first-level row is itself expanded", () => {
-    render(
+    const { container } = render(
       <SubagentSegment
         id="test-root"
         cardId="test-root"
@@ -1046,12 +1062,23 @@ describe("<SubagentSegment /> promoted feed", () => {
 
     // The nested row's own header is visible immediately - one indent level -
     // but its grandchild only appears once THAT row is itself expanded.
-    expect(screen.getByText("mid-agent")).toBeTruthy();
-    expect(screen.queryByText("leaf-agent")).toBeNull();
+    const conversation = requireConversation(container);
+    expect(within(conversation).getByText("mid-agent")).toBeTruthy();
+    // The mid row's own header already names its newest entry; the leaf row
+    // itself is not mounted until the mid row opens.
+    expect(
+      conversation.querySelector("[data-subagent-conversation]"),
+    ).toBeNull();
 
-    clickTriggerFor("mid-agent");
+    const midTrigger = within(conversation)
+      .getByText("mid-agent")
+      .closest("button");
+    if (midTrigger === null) throw new Error("expected the mid-agent trigger");
+    fireEvent.click(midTrigger);
 
-    expect(screen.getByText("leaf-agent")).toBeTruthy();
+    expect(
+      within(requireConversation(conversation)).getByText("leaf-agent"),
+    ).toBeTruthy();
   });
 
   it("renders the dedicated workflow card for a subagent segment with workflowMeta", () => {
@@ -1246,7 +1273,7 @@ describe("<SubagentSegment /> conversation", () => {
   });
 
   it("mounts no children while the card is closed", () => {
-    render(
+    const { container } = render(
       <ConversationCard
         nested={[textChild("t1", "child words")]}
         result={null}
@@ -1254,9 +1281,11 @@ describe("<SubagentSegment /> conversation", () => {
         variant="card"
       />,
     );
-    expect(screen.queryByText("child words")).toBeNull();
+    expect(container.querySelector("[data-subagent-conversation]")).toBeNull();
     openCard("card");
-    expect(screen.getByText("child words")).toBeTruthy();
+    expect(
+      within(requireConversation(container)).getByText("child words"),
+    ).toBeTruthy();
   });
 
   it("renders a prose child inside the card", () => {
@@ -1344,7 +1373,7 @@ describe("<SubagentSegment /> conversation", () => {
   });
 
   it("shows the hand-back header text nowhere once a child text exists", () => {
-    render(
+    const { container } = render(
       <ConversationCard
         nested={[textChild("t1", "the final answer")]}
         result="[Subagent hand-back] the final answer"
@@ -1356,7 +1385,11 @@ describe("<SubagentSegment /> conversation", () => {
     expect(screen.queryByText(/Subagent hand-back/)).toBeNull();
     openCard("card");
     expect(screen.queryByText(/Subagent hand-back/)).toBeNull();
-    expect(screen.getByText("the final answer")).toBeTruthy();
+    // The header line is the child's text, and the conversation draws it too.
+    expect(screen.getAllByText("the final answer")).toHaveLength(2);
+    expect(
+      within(requireConversation(container)).getByText("the final answer"),
+    ).toBeTruthy();
   });
 
   it("keeps the workflow card's collapsed header off the result once a child text exists", () => {
@@ -1575,6 +1608,307 @@ describe("<SubagentSegment /> open as chat on a card with no nested activity", (
         screen.getByTestId(`subagent-open-as-chat-wf-busy-${variant}`),
       );
       expect(open).toHaveBeenCalledWith(`wf-busy-${variant}`);
+    },
+  );
+});
+
+function toolChild(
+  id: string,
+  toolName: string,
+  inputSummary: string,
+): SubagentChildSegment {
+  return {
+    id,
+    kind: "tool",
+    toolName,
+    inputSummary,
+    inputDetail: null,
+    taskTodoItems: null,
+    error: null,
+    agentMessageSend: null,
+    managedCommand: null,
+    agentMessageReceipt: null,
+    agentMessageDelivery: null,
+    botSendReceipt: null,
+    isStreaming: false,
+    endState: null,
+    stopped: false,
+    progress: null,
+    backgroundOutput: null,
+    backgroundTask: false,
+    startedAt: 0,
+    durationMs: null,
+    parentId: "conv",
+    imageResults: [],
+    artifact: null,
+    mcpApp: null,
+    feedbackDraft: null,
+  };
+}
+
+function reasoningChild(id: string, markdown: string): SubagentChildSegment {
+  return {
+    id,
+    kind: "reasoning",
+    markdown,
+    isStreaming: false,
+    durationMs: 3_000,
+    parentId: "conv",
+  };
+}
+
+function fileChangeChild(id: string, filePath: string): SubagentChildSegment {
+  return {
+    id,
+    kind: "file_change",
+    filePath,
+    operation: "edit",
+    diffSource: "snapshot",
+    beforeHash: "a".repeat(64),
+    afterHash: "b".repeat(64),
+    additions: 1,
+    deletions: 1,
+    sourceBlockIds: [id],
+    reason: "snapshot",
+    isStreaming: false,
+    endState: null,
+    parentId: "conv",
+  };
+}
+
+interface LineCardProps {
+  readonly id: string;
+  readonly variant: "card" | "row" | "promoted";
+  readonly nested: ReadonlyArray<SubagentChildSegment>;
+  readonly progressUpdates: ReadonlyArray<string>;
+  readonly result: string | null;
+  readonly isStreaming: boolean;
+}
+
+function LineCard(props: LineCardProps) {
+  return (
+    <SubagentSegment
+      id={props.id}
+      cardId={props.id}
+      name="reviewer"
+      agentType={null}
+      task="Review it"
+      progressUpdates={props.progressUpdates}
+      result={props.result}
+      isStreaming={props.isStreaming}
+      endState={null}
+      stopped={false}
+      startedAt={null}
+      durationMs={null}
+      toolImageResults={[]}
+      workflowMeta={null}
+      nested={props.nested}
+      variant={props.variant}
+    />
+  );
+}
+
+function lineCard(props: LineCardProps): ReactNode {
+  return (
+    <ChatExpansionTestProviders tileInstanceId="subagent-test-tile">
+      <LineCard {...props} />
+    </ChatExpansionTestProviders>
+  );
+}
+
+describe("<SubagentSegment /> header line", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  const variants = ["card", "row", "promoted"] as const;
+  const twoTools: ReadonlyArray<SubagentChildSegment> = [
+    toolChild("t1", "read_file", "src/a.ts"),
+    toolChild("t2", "read_file", "src/b.ts"),
+  ];
+
+  it.each(variants)(
+    "shows the newest tool's own row line on a running %s subagent with no progress lines",
+    (variant) => {
+      render(
+        <LineCard
+          id={`line-tool-${variant}`}
+          variant={variant}
+          nested={twoTools}
+          progressUpdates={[]}
+          result={null}
+          isStreaming
+        />,
+      );
+      expect(screen.getByText("read_file · src/b.ts")).toBeTruthy();
+      expect(screen.queryByText("read_file · src/a.ts")).toBeNull();
+      expect(screen.queryByText("Starting…")).toBeNull();
+    },
+  );
+
+  it.each(["card", "row"] as const)(
+    "shows the result on a finished %s subagent whose children are not text",
+    (variant) => {
+      render(
+        <LineCard
+          id={`line-result-${variant}`}
+          variant={variant}
+          nested={twoTools}
+          progressUpdates={[]}
+          result="All done."
+          isStreaming={false}
+        />,
+      );
+      expect(screen.getByText("All done.")).toBeTruthy();
+      expect(screen.queryByText("read_file · src/b.ts")).toBeNull();
+    },
+  );
+
+  it("draws no line on a finished promoted subagent", () => {
+    render(
+      <LineCard
+        id="line-result-promoted"
+        variant="promoted"
+        nested={twoTools}
+        progressUpdates={[]}
+        result="All done."
+        isStreaming={false}
+      />,
+    );
+    expect(screen.queryByText("All done.")).toBeNull();
+    expect(screen.queryByText("read_file · src/b.ts")).toBeNull();
+  });
+
+  it.each(["card", "promoted"] as const)(
+    "keeps a %s subagent's progress lines as the header line and under Progress when expanded",
+    (variant) => {
+      render(
+        <LineCard
+          id={`line-progress-${variant}`}
+          variant={variant}
+          nested={twoTools}
+          progressUpdates={["first step", "second step"]}
+          result={null}
+          isStreaming
+        />,
+      );
+      expect(screen.getByText("second step")).toBeTruthy();
+      expect(screen.queryByText("read_file · src/b.ts")).toBeNull();
+      openCard(variant);
+      expect(screen.getByText("Progress")).toBeTruthy();
+      expect(screen.getByText("first step")).toBeTruthy();
+      // Header line + the Progress list entry.
+      expect(screen.getAllByText("second step")).toHaveLength(2);
+    },
+  );
+
+  it("shows Starting… on a running card with no children until a tool child arrives", () => {
+    const base: LineCardProps = {
+      id: "line-starting",
+      variant: "card",
+      nested: [],
+      progressUpdates: [],
+      result: null,
+      isStreaming: true,
+    };
+    const { rerender } = render(<LineCard {...base} />);
+    expect(screen.getByText("Starting…")).toBeTruthy();
+
+    rerender(
+      lineCard({ ...base, nested: [toolChild("t1", "grep", "needle")] }),
+    );
+    expect(screen.queryByText("Starting…")).toBeNull();
+    expect(screen.getByText("grep · needle")).toBeTruthy();
+  });
+
+  it.each(["card", "promoted"] as const)(
+    "shows no Progress heading on an expanded running %s subagent with children and no progress lines",
+    (variant) => {
+      render(
+        <LineCard
+          id={`line-no-progress-${variant}`}
+          variant={variant}
+          nested={twoTools}
+          progressUpdates={[]}
+          result={null}
+          isStreaming
+        />,
+      );
+      openCard(variant);
+      expect(screen.queryByText("Progress")).toBeNull();
+      expect(screen.queryByText("Starting…")).toBeNull();
+    },
+  );
+
+  it("shows Starting… and not the reasoning text on a running card whose only child is reasoning", () => {
+    render(
+      <LineCard
+        id="line-reasoning-only"
+        variant="card"
+        nested={[reasoningChild("r1", "private chain of thought")]}
+        progressUpdates={[]}
+        result={null}
+        isStreaming
+      />,
+    );
+    expect(screen.getByText("Starting…")).toBeTruthy();
+    expect(screen.queryByText("private chain of thought")).toBeNull();
+  });
+
+  it("keeps the tool's line when reasoning is the newest child", () => {
+    render(
+      <LineCard
+        id="line-tool-then-reasoning"
+        variant="card"
+        nested={[
+          toolChild("t1", "read_file", "src/a.ts"),
+          reasoningChild("r1", "private chain of thought"),
+        ]}
+        progressUpdates={[]}
+        result={null}
+        isStreaming
+      />,
+    );
+    expect(screen.getByText("read_file · src/a.ts")).toBeTruthy();
+    expect(screen.queryByText("private chain of thought")).toBeNull();
+  });
+
+  it.each(["card", "promoted"] as const)(
+    "cuts a file path from its start and a tool line from its end on a running %s subagent",
+    (variant) => {
+      const path = "/repo/packages/app/src/components/deeply/nested/widget.tsx";
+      const { container, rerender } = render(
+        <LineCard
+          id={`line-path-${variant}`}
+          variant={variant}
+          nested={[fileChangeChild("f1", path)]}
+          progressUpdates={[]}
+          result={null}
+          isStreaming
+        />,
+      );
+      const startCut = container.querySelector<HTMLElement>(
+        'span[style*="direction: rtl"]',
+      );
+      expect(startCut?.textContent).toBe(path);
+      expect(startCut?.closest(".truncate")).toBeNull();
+
+      rerender(
+        lineCard({
+          id: `line-path-${variant}`,
+          variant,
+          nested: [toolChild("t1", "read_file", path)],
+          progressUpdates: [],
+          result: null,
+          isStreaming: true,
+        }),
+      );
+      expect(
+        container.querySelector('span[style*="direction: rtl"]'),
+      ).toBeNull();
+      expect(
+        screen.getByText(`read_file · ${path}`).classList.contains("truncate"),
+      ).toBe(true);
     },
   );
 });

@@ -1950,6 +1950,7 @@ describe("the chat chip is the composer's picker", () => {
           todayMillicredits: 30,
           todayAwakeMs: null,
           history: [],
+          keptFilesMillicredits: null,
         },
       ],
       awakeBurnMillicreditsPerHour: 120,

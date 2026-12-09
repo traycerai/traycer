@@ -1147,6 +1147,7 @@ export function installPublishedChatTileHooks(): void {
           sessions: null,
           updatesExternallyManaged: null,
           previousExit: null,
+          recordsHub: false,
         }),
         "epic.listCollaborators": () => ({
           collaborators: collaboratorList.entries,

@@ -1,3 +1,4 @@
+import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import {
   SETUP_STEPS,
   setupView,
@@ -8,6 +9,14 @@ import {
   type LocalRowVerb,
 } from "@/components/settings/environment/local-row-cohort";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
+import {
+  hostReadsAway,
+  unreachableNoticeTitle,
+} from "@/components/settings/host-scope/host-scope-status";
+import type {
+  HostsRunningConfiguration,
+  RunningHost,
+} from "@/components/settings/environment/hosts-running-configuration-model";
 import type { NegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import {
   PERSONAL_PICK,
@@ -56,6 +65,10 @@ export function teamOwnsHost(
 }
 
 export interface EnvironmentPickerModel {
+  /**
+   * The dropdown's computer rows, in its order: each computer's status row,
+   * then the computers away since the app opened. The default reads the same.
+   */
   readonly localRows: readonly LocalPickerRow[];
   /** What the window opens on when the person has picked nothing. */
   readonly defaultPick: EnvironmentPick;
@@ -205,14 +218,26 @@ export function personalSubtitle(names: readonly string[]): string {
     : `your settings · on ${first}, ${second} and ${rest} more`;
 }
 
+/** Personal's host list, as the computer rows and the default read it. */
+interface PersonalRunning {
+  readonly state: HostsRunningConfiguration["state"];
+  readonly hosts: readonly Pick<RunningHost, "hostId">[];
+}
+
 export function environmentPickerModel(input: {
   readonly hosts: readonly EnvironmentPickerComputer[];
   readonly statuses: ReadonlyMap<string, EnvironmentStatusResponseV11 | null>;
   readonly versions: ReadonlyMap<string, NegotiatedMethodVersion>;
   /** This window's own host, whose Local row is the default pick. */
   readonly windowHostId: string | null;
+  /** Personal's host list (`useHostsRunningPersonal`). */
+  readonly running: PersonalRunning;
+  /** The account's hosts, for computers away since the app opened. */
+  readonly accountHosts: readonly HostScopeOption[];
+  /** The selection authority's leases, which say a listed-offline host is not away. */
+  readonly leases: readonly HostLeaseSnapshot[];
 }): EnvironmentPickerModel {
-  const localRows: LocalPickerRow[] = [];
+  const statusRows: LocalPickerRow[] = [];
   for (const host of input.hosts) {
     if (host.teamOwned) continue;
     const row = localPickerRow(
@@ -220,14 +245,29 @@ export function environmentPickerModel(input: {
       input.statuses.get(host.hostId) ?? null,
       input.versions.get(host.hostId) ?? null,
     );
-    if (row !== null) localRows.push(row);
+    if (row !== null) statusRows.push(row);
+  }
+  const localRows = [
+    ...statusRows,
+    ...awayPickerRows({
+      hosts: input.accountHosts,
+      statuses: input.statuses,
+      statusRows,
+      running: input.running,
+      leases: input.leases,
+    }),
+  ];
+  if (input.windowHostId === null) {
+    return {
+      localRows,
+      defaultPick: noWindowHostDefault(input.running, localRows),
+    };
   }
   const windowRow =
     localRows.find((row) => row.hostId === input.windowHostId) ?? null;
   const windowStatusKnown =
-    input.windowHostId === null ||
-    (input.hosts.some((host) => host.hostId === input.windowHostId) &&
-      (input.statuses.get(input.windowHostId) ?? null) !== null);
+    input.hosts.some((host) => host.hostId === input.windowHostId) &&
+    (input.statuses.get(input.windowHostId) ?? null) !== null;
   let defaultPick = UNRESOLVED_PICK;
   if (windowStatusKnown) {
     defaultPick =
@@ -236,6 +276,72 @@ export function environmentPickerModel(input: {
         : PERSONAL_PICK;
   }
   return { localRows, defaultPick };
+}
+
+/**
+ * The default while no computer serves this window (Traycer cloud, or a
+ * desktop whose own computer is off). It waits until Personal's list has
+ * answered, so Settings never opens on Personal and then moves, and while the
+ * list cannot be read, rather than open an empty Personal that may be wrong.
+ * Any host on Personal keeps Personal. Otherwise the account's computers
+ * still run their own settings, so the window opens on the first of them, in
+ * the dropdown's order, by the rule a window's own computer follows: a row
+ * too old to show, or one already partly moved, is not opened on.
+ */
+function noWindowHostDefault(
+  running: PersonalRunning,
+  localRows: readonly LocalPickerRow[],
+): EnvironmentPick {
+  if (running.state !== "ready") return UNRESOLVED_PICK;
+  if (running.hosts.length > 0) return PERSONAL_PICK;
+  const first = localRows.find(
+    (row) => !row.needsUpdate && row.defaultsToLocal,
+  );
+  return first === undefined
+    ? PERSONAL_PICK
+    : { kind: "local", hostId: first.hostId, hostName: first.name };
+}
+
+/**
+ * A computer that is away and has not answered since the app opened, so its
+ * own status is unknown, still has a row the person can pick: it says the
+ * computer cannot be reached, offers no move, and its pages show it away.
+ * Only while Personal's host list has answered without it (its settings have
+ * not moved, so as far as is known nothing has, and it can be the default),
+ * and never for a team's computer.
+ */
+function awayPickerRows(input: {
+  readonly hosts: readonly HostScopeOption[];
+  readonly statuses: ReadonlyMap<string, EnvironmentStatusResponseV11 | null>;
+  readonly statusRows: readonly LocalPickerRow[];
+  readonly running: PersonalRunning;
+  readonly leases: readonly HostLeaseSnapshot[];
+}): readonly LocalPickerRow[] {
+  if (input.running.state !== "ready") return [];
+  const runningIds = new Set(input.running.hosts.map((host) => host.hostId));
+  return input.hosts
+    .filter(
+      (host) =>
+        isEnvironmentComputer(host) &&
+        !teamOwnsHost(host) &&
+        (!host.connectable ||
+          hostReadsAway(
+            host,
+            input.leases.find((lease) => lease.hostId === host.hostId) ?? null,
+          )) &&
+        (input.statuses.get(host.hostId) ?? null) === null &&
+        !runningIds.has(host.hostId) &&
+        !input.statusRows.some((row) => row.hostId === host.hostId),
+    )
+    .map((host) => ({
+      kind: "local",
+      hostId: host.hostId,
+      name: host.name,
+      subtitle: unreachableNoticeTitle(host),
+      verb: null,
+      needsUpdate: false,
+      defaultsToLocal: true,
+    }));
 }
 
 /**

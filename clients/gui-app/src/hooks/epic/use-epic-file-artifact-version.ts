@@ -15,8 +15,10 @@ import {
   useHostQuery,
   useHostQueryEntryHash,
 } from "@/hooks/host/use-host-query";
+import { useComputerNeededFor } from "@/hooks/host/use-computer-needed";
 import {
   artifactVersionPaging,
+  artifactVersionsAvailability,
   useLiveCurrentVersionNumber,
   useVersionPagePlaceholder,
   type ArtifactVersionState,
@@ -39,10 +41,13 @@ export function useEpicFileArtifactVersion(props: {
   const client = useTabHostClient();
   const hostId = useTabHostId();
   const viewTabId = useEpicViewTabId();
-  const supported = useHostSupportsMethod(
-    hostId,
-    "epic.listFileArtifactVersions",
-  );
+  const availability = artifactVersionsAvailability({
+    supported: useHostSupportsMethod(hostId, "epic.listFileArtifactVersions"),
+    computerNeeded: useComputerNeededFor(
+      hostId,
+      "epic.listFileArtifactVersions",
+    ),
+  });
   const [before, setBefore] = useState<string | undefined>(undefined);
   const isFile = props.artifact?.kind === "file";
   const live = liveFileObject(props.artifact);
@@ -65,7 +70,7 @@ export function useEpicFileArtifactVersion(props: {
     params: { ...list, before },
     cacheKeyIdentity,
     options: {
-      enabled: supported && viewTabId !== null && isFile,
+      enabled: availability === "available" && viewTabId !== null && isFile,
       placeholderData,
     },
   });
@@ -101,7 +106,7 @@ export function useEpicFileArtifactVersion(props: {
     currentVersionNumber,
     selectionAvailable: viewTabId !== null,
     selectVersion,
-    supported,
+    availability,
     history,
     ...artifactVersionPaging(before, setBefore, history.data?.nextCursor),
   };

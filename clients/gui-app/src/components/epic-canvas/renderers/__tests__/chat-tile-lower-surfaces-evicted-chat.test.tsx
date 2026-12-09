@@ -86,6 +86,7 @@ const poolActionHarness = vi.hoisted(() => {
     },
     directory: {
       knownHostIds: () => [],
+      getLocalHostId: () => null,
       refresh: vi.fn(),
       findById: (hostId: string) =>
         poolActionHarness.directoryEntry?.hostId === hostId
@@ -444,7 +445,6 @@ function props(
       workspaceAvailability: WORKSPACE_COMPOSER_READY,
       onClone: () => undefined,
       onContinueOnTeamHosts: () => undefined,
-      suggestedPrompt: undefined,
     },
     todo: null,
     restoreContext: RESTORE_CONTEXT,

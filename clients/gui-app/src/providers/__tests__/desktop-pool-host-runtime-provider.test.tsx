@@ -136,6 +136,7 @@ describe("desktop pool build through the real host runtime provider", () => {
                 <HostReadinessControllerProvider
                   onConfigureShell={() => undefined}
                   onOpenSettings={() => undefined}
+                  startPageShown={false}
                 >
                   <HostReadyGate>
                     <main data-testid="desktop-pool-ready">app</main>

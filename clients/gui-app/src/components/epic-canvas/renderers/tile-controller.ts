@@ -34,6 +34,8 @@ export interface TileController {
    * nothing here to save or clear.
    */
   readonly profile: BrowserSessionProfileKind;
+  /** Computer display name shown beside the address for a non-local tab. */
+  readonly computerName: string | null;
   readonly url: string;
   readonly addressValue: string;
   readonly selectAddressOnFocus: boolean;

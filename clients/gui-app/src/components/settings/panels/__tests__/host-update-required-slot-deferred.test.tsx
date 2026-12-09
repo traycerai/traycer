@@ -181,7 +181,6 @@ function renderSlot(management: IHostManagement): void {
               label: "irrelevant to this fixture",
               detail: null,
               tone: "warn",
-              live: false,
             },
           })}
         />

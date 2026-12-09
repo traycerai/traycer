@@ -821,6 +821,7 @@ export function useArtifactImagePaste(
     filePaths,
     captureImageInsertion,
     fileAttach: null,
+    hostStarting: false,
   });
   return { supported: operations.supported, paste };
 }

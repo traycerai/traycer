@@ -746,10 +746,12 @@ function CanvasEditorSurface({
     settledViewport,
     playingBoard,
   });
+  const [drawnInCanvasPage, setDrawnInCanvasPage] = useState(false);
   usePublishVisibleCanvasCounts(
     artifactId,
     snapshot.order.length,
     liveBoards.size,
+    drawnInCanvasPage,
   );
   useLayoutEffect(() => {
     const stage = stageRef.current;
@@ -1488,6 +1490,7 @@ function CanvasEditorSurface({
                     height: presentation.height,
                   }}
                   zoom={shownViewport.zoom}
+                  onDrawnInCanvasPage={setDrawnInCanvasPage}
                 >
                   <ReactFlow<CanvasFlowNode>
                     // A press on the pane pins a comment while comments are

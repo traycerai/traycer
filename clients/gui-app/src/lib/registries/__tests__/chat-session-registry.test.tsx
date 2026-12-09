@@ -1318,6 +1318,7 @@ const PROBE_NAMES = [
   "autoPermissionModeProtocolSupported",
   "ultracodeProtocolSupported",
   "queuePauseReasonProtocolSupported",
+  "managedCommandsOpenOnlyProtocolSupported",
   "queuedSteerRestartConfirmationSupported",
   "queuedWorktreeIntentProtocolSupported",
 ] as const satisfies readonly HandleProbe[];
@@ -1344,6 +1345,7 @@ const STORE_READS: Record<
     s.autoPermissionModeProtocolSupported,
   ultracodeProtocolSupported: (s) => s.ultracodeProtocolSupported,
   queuePauseReasonProtocolSupported: (s) => s.queuePauseReasonProtocolSupported,
+  managedCommandsOpenOnlyProtocolSupported: (s) => s.managedCommandsOpenOnly,
   queuedSteerRestartConfirmationSupported: (s) =>
     s.queuedSteerRestartConfirmationSupported(),
   queuedWorktreeIntentProtocolSupported: (s) =>

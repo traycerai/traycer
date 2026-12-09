@@ -1346,14 +1346,17 @@ function RateLimitHostUnavailableNotice({
           ? "It was removed or signed out, so its usage limits can't be read."
           : "Provider usage limits are read from the host itself, so they're unavailable while it's offline."}
       </p>
-      <button
-        type="button"
-        onClick={scope.returnToActive}
-        className="rounded-md px-1 py-0.5 text-ui-sm text-primary transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-        data-testid="rate-limit-host-return-to-active"
-      >
-        Show the active host
-      </button>
+      {/* With no active host there is nothing to show. */}
+      {scope.activeHost === null ? null : (
+        <button
+          type="button"
+          onClick={scope.returnToActive}
+          className="rounded-md px-1 py-0.5 text-ui-sm text-primary transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+          data-testid="rate-limit-host-return-to-active"
+        >
+          Show the active host
+        </button>
+      )}
     </div>
   );
 }

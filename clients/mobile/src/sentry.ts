@@ -264,7 +264,8 @@ export function approvedBuildAndPhoneDetails(): ApprovedReportDetails {
 /**
  * The screen in front of the person, from gui-app through the runner host
  * (`reportVisibleScreen`): the `screen` tag, and for a canvas the
- * `screen_details` context with its counts, numbers only. Leaving a screen
+ * `screen_details` context with its counts, numbers, and whether it is drawn
+ * in the canvas page, a flag. Leaving a screen
  * replaces both, so a report never carries a count from the screen before.
  * Set on the isolation scope, they also reach the native SDKs
  * (`native-crash-context.ts`), so a native crash, a freeze or a lost web view
@@ -283,6 +284,7 @@ export function approveVisibleScreen(screen: VisibleScreen): void {
     approveContext("screen_details", {
       boards: counts.boards,
       live_boards: counts.liveBoards,
+      canvas_page: counts.inCanvasPage,
     });
   }
 }

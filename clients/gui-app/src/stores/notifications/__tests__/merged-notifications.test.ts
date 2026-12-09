@@ -3,7 +3,7 @@ import type {
   HostNotificationEntry,
   HostNotificationEntryV23,
   HostNotificationsCloudFeedRow,
-  HostNotificationsCloudFeedRowV18,
+  HostNotificationsCloudFeedRowV19,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
   type NotificationEntry,
@@ -17,6 +17,8 @@ import {
   rowFromHostEntry,
 } from "@/stores/notifications/merged-notifications";
 import { classifyNotificationLifecycle } from "@/lib/notifications/notification-lifecycle";
+import { notificationSummaryContribution } from "@/lib/notifications/dropped-notification-kinds";
+import { EVERY_SEVERITY_COUNTED } from "@/lib/notifications/notification-count-gate";
 import type { AppLocalNotificationEntry } from "@/stores/notifications/app-local-notifications-store";
 import type { HostNotificationFeedEntry } from "@/stores/notifications/host-notifications-store";
 
@@ -958,7 +960,7 @@ describe("merged notifications feed", () => {
 
     function cloudRowOf(
       entry: HostNotificationFeedEntry,
-    ): HostNotificationsCloudFeedRowV18 {
+    ): HostNotificationsCloudFeedRowV19 {
       return {
         entryId: entry.id,
         originHostId: "host-a",
@@ -1366,6 +1368,87 @@ describe("merged notifications feed", () => {
         presentation: { epicTitle: "Deploy", chatTitle: "Release" },
       });
       expect(row.secrets).toMatchObject({ kind: "grant-request" });
+    });
+  });
+
+  describe("collaboration cloud rows", () => {
+    it("projects collab.invited as a collaboration invitation excluded from unread and attention counts", () => {
+      const feedRow: HostNotificationsCloudFeedRowV19 = {
+        entryId: "collab-invite-1",
+        originHostId: "00000000-0000-0000-0000-000000000000",
+        coalesceKey: "collab:access:epic-1",
+        entry: {
+          id: "collab-invite-1",
+          updatedAt: 100,
+          readAt: null,
+          kind: "collab.invited",
+          sourceRef: null,
+          severity: "needs_action",
+          outcome: "completed",
+          epicId: "epic-1",
+          chatId: null,
+          payload: {
+            kind: "collab_invited",
+            epicId: "epic-1",
+            actorName: "Alice",
+          },
+        },
+        presentation: { epicTitle: "Roadmap", chatTitle: null },
+      };
+
+      const row = rowFromCloudFeedRow(feedRow);
+      expect(row.category).toBe("collaboration");
+      expect(row.payload).toEqual({ kind: "epic", epicId: "epic-1" });
+      expect(classifyNotificationLifecycle(row)).toEqual({
+        section: "attention",
+        tier: "invitation",
+      });
+      expect(
+        notificationSummaryContribution(feedRow.entry, EVERY_SEVERITY_COUNTED),
+      ).toEqual({ unread: 0, attention: 0 });
+    });
+
+    it("projects collab.thread.created as a recent artifact collaboration row counted toward unread", () => {
+      const feedRow: HostNotificationsCloudFeedRowV19 = {
+        entryId: "collab-thread-1",
+        originHostId: "00000000-0000-0000-0000-000000000000",
+        coalesceKey: "collab:comment:threadCreated:thread-1",
+        entry: {
+          id: "collab-thread-1",
+          updatedAt: 200,
+          readAt: null,
+          kind: "collab.thread.created",
+          sourceRef: null,
+          severity: "info",
+          outcome: "completed",
+          epicId: "epic-1",
+          chatId: null,
+          payload: {
+            kind: "collab_thread_created",
+            epicId: "epic-1",
+            artifactType: "spec",
+            artifactId: "artifact-1",
+            threadId: "thread-1",
+            actorName: "Bob",
+          },
+        },
+        presentation: { epicTitle: "Roadmap", chatTitle: null },
+      };
+
+      const row = rowFromCloudFeedRow(feedRow);
+      expect(row.category).toBe("collaboration");
+      expect(row.payload).toEqual({
+        kind: "artifact",
+        epicId: "epic-1",
+        artifactId: "artifact-1",
+        threadId: "thread-1",
+      });
+      expect(classifyNotificationLifecycle(row)).toEqual({
+        section: "recent",
+      });
+      expect(
+        notificationSummaryContribution(feedRow.entry, EVERY_SEVERITY_COUNTED),
+      ).toEqual({ unread: 1, attention: 0 });
     });
   });
 });

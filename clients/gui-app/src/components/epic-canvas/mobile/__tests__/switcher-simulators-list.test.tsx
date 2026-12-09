@@ -47,6 +47,7 @@ const world = vi.hoisted(() => ({
     health: { state: string };
   }>,
   userId: "",
+  localHostId: "mock-local",
   client: null as HostClient<HostRpcRegistry> | null,
   streamByHost: new Map<string, unknown>(),
   streamListeners: new Set<() => void>(),
@@ -58,7 +59,10 @@ vi.mock("@/components/settings/host-scope/use-host-options", () => ({
   useHostOptions: () => ({ hosts: world.hosts, readHosts: () => world.hosts }),
 }));
 vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
-  useReactiveLocalHostId: () => "mock-local",
+  useReactiveLocalHostId: () => world.localHostId,
+}));
+vi.mock("@/lib/host/local-host-id-snapshot", () => ({
+  readLocalHostIdSnapshot: () => world.localHostId,
 }));
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostSupportsMethod: () => true,

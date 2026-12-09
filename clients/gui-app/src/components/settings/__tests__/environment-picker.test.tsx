@@ -834,7 +834,6 @@ describe("<EnvironmentPicker />", () => {
           label: "Offline",
           detail: null,
           tone: "idle",
-          live: false,
         },
       });
       openMenu();
@@ -1076,7 +1075,7 @@ describe("a Local pick whose computer moved to Personal", () => {
     runningOn(["old"], {});
     showMacUnderPersonal();
     const onOldPage = () => (
-      <SettingsDefaultHost value={{ hostId: "old", capture: () => undefined }}>
+      <SettingsDefaultHost value={{ hostId: "old" }}>
         {pickerElement("mac")}
       </SettingsDefaultHost>
     );

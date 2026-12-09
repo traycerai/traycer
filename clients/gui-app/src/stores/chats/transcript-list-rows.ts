@@ -315,9 +315,10 @@ interface BackingTierSources {
  * One way a tier's contents reach the renderer.
  *
  * `servesTiers` is declared PER CHANNEL because eligibility is a property of
- * the channel, not the tier: the status-label shortcut is live-only BY
- * CONSTRUCTION (a model the renderer itself calls Pending or Streaming is
- * live whatever the record plumbing says - and precisely because it says
+ * the channel, not the tier: the active-or-pending shortcut is live-only BY
+ * CONSTRUCTION (a model the renderer marks Pending, Streaming, or an active
+ * assistant turn carrying a non-null `runState` is live whatever the record
+ * plumbing says - and precisely because it says
  * nothing about records, it can never place a row in the stale tier, which
  * drives SUPPRESSION; handing it there is the over-suppression defect this
  * pass has been bitten by twice). A channel added without a tier declaration
@@ -355,7 +356,7 @@ interface BackingChannel {
 const BACKING_CHANNELS: readonly BackingChannel[] = [
   {
     servesTiers: ["live"],
-    isBacked: (model) => isExplicitlyPendingOrStreaming(model),
+    isBacked: (model) => isActiveOrPendingRow(model),
   },
   {
     servesTiers: ["live", "stale"],
@@ -587,8 +588,12 @@ function projectedLiveSetupRowIds(
   return liveRowIds;
 }
 
-function isExplicitlyPendingOrStreaming(model: ChatMessageModel): boolean {
-  return model.statusLabel === "Pending" || model.statusLabel === "Streaming";
+function isActiveOrPendingRow(model: ChatMessageModel): boolean {
+  return (
+    model.statusLabel === "Pending" ||
+    model.statusLabel === "Streaming" ||
+    (model.role === "assistant" && model.runState !== null)
+  );
 }
 
 /**
@@ -823,8 +828,107 @@ function placeholderRowsFor(
  * one stale member would split the unit and make the later merge drop it as
  * already placed.
  */
+function spanCarriesAssistantTurn(
+  window: TranscriptWindow,
+  span: TranscriptWindow["spans"][number],
+  turnKey: string,
+): boolean {
+  return spanMessages(window, span).some(
+    (message) =>
+      message.role === "assistant" && assistantTurnKey(message) === turnKey,
+  );
+}
+
+function matchesRemappedActiveCandidate(input: {
+  readonly candidate: ChatMessageModel;
+  readonly span: TranscriptWindow["spans"][number];
+  readonly oldTurnKey: string;
+  readonly oldSuffix: string;
+  readonly placedRowIds: ReadonlySet<string>;
+  readonly excludedRowIds: ReadonlyMap<string, number> | ReadonlySet<string>;
+  readonly skeletonOrdinals: ReadonlyMap<string, number>;
+  readonly allowedOrdinal: number | null;
+}): boolean {
+  const { candidate } = input;
+  if (candidate.role !== "assistant" || candidate.runState === null) {
+    return false;
+  }
+  if (
+    candidate.persistentMessageId === null ||
+    !input.span.messageIds.includes(candidate.persistentMessageId)
+  ) {
+    return false;
+  }
+  if (
+    input.placedRowIds.has(candidate.id) ||
+    input.excludedRowIds.has(candidate.id) ||
+    input.span.rowIds.includes(candidate.id)
+  ) {
+    return false;
+  }
+  if (input.allowedOrdinal !== null) {
+    const candidateSkeletonOrdinal = input.skeletonOrdinals.get(candidate.id);
+    if (
+      candidateSkeletonOrdinal !== undefined &&
+      candidateSkeletonOrdinal !== input.allowedOrdinal
+    ) {
+      return false;
+    }
+  }
+  const newTurnKey = assistantRowTurnKey(candidate.id);
+  if (newTurnKey === null || newTurnKey === input.oldTurnKey) return false;
+  return (
+    candidate.id.slice(assistantRowId(newTurnKey).length) === input.oldSuffix
+  );
+}
+
+/**
+ * Display-only correspondence for an active assistant row whose `turnId` was
+ * remapped locally (for example, a provisional launch id replaced by a provider
+ * UUID on `turnStateChanged`) while the span holding its persisted record still
+ * carries the pre-remap wire row id.
+ *
+ * Wire structures (`window.spans`, `window.staleSpans`, `window.skeleton`) stay
+ * host-authoritative so in-flight range responses and resume digests continue
+ * to validate against the server's epoch. This only seats the already rendered
+ * active working model in place until the host's next index frame catches up.
+ */
+function remappedActiveModelForSpanRow(input: {
+  readonly window: TranscriptWindow;
+  readonly span: TranscriptWindow["spans"][number];
+  readonly rowId: string;
+  readonly allowedOrdinal: number | null;
+  readonly rendered: readonly ChatMessageModel[];
+  readonly placedRowIds: ReadonlySet<string>;
+  readonly excludedRowIds: ReadonlyMap<string, number> | ReadonlySet<string>;
+  readonly skeletonOrdinals: ReadonlyMap<string, number>;
+}): ChatMessageModel | undefined {
+  const oldTurnKey = assistantRowTurnKey(input.rowId);
+  if (oldTurnKey === null) return undefined;
+  // If any assistant record in this span still carries the span's turn key,
+  // a missing model means the renderer intentionally withheld that row (e.g.
+  // pinned-todo), not that the record's turnId was remapped in place.
+  if (spanCarriesAssistantTurn(input.window, input.span, oldTurnKey)) {
+    return undefined;
+  }
+  const oldSuffix = input.rowId.slice(assistantRowId(oldTurnKey).length);
+  return input.rendered.find((candidate) =>
+    matchesRemappedActiveCandidate({
+      candidate,
+      span: input.span,
+      oldTurnKey,
+      oldSuffix,
+      placedRowIds: input.placedRowIds,
+      excludedRowIds: input.excludedRowIds,
+      skeletonOrdinals: input.skeletonOrdinals,
+      allowedOrdinal: input.allowedOrdinal,
+    }),
+  );
+}
+
 function seatStaleRows(input: {
   readonly window: TranscriptWindow;
+  readonly rendered: readonly ChatMessageModel[];
   readonly modelsById: ReadonlyMap<string, ChatMessageModel>;
   readonly skeletonOrdinals: ReadonlyMap<string, number>;
   readonly modelByOrdinal: Map<number, ChatMessageModel>;
@@ -845,7 +949,23 @@ function seatStaleRows(input: {
       // unverified" marker, not a row id - nothing can match it.
       if (rowId === "") return;
       if (input.placedRowIds.has(rowId)) return;
-      let ordinal = input.skeletonOrdinals.get(rowId);
+      const directModel = input.modelsById.get(rowId);
+      const model =
+        directModel ??
+        remappedActiveModelForSpanRow({
+          window,
+          span,
+          rowId,
+          allowedOrdinal: null,
+          rendered: input.rendered,
+          placedRowIds: input.placedRowIds,
+          excludedRowIds: input.excludedRowIds,
+          skeletonOrdinals: input.skeletonOrdinals,
+        });
+      const effectiveRowId = model === undefined ? rowId : model.id;
+      let ordinal =
+        input.skeletonOrdinals.get(effectiveRowId) ??
+        input.skeletonOrdinals.get(rowId);
       // Whether the REPLACEMENT index still names this id, which is the only
       // evidence here that it is a current row id and not a pre-rebase one.
       // Read below, where a missing model has to be told apart from a
@@ -857,7 +977,7 @@ function seatStaleRows(input: {
         ordinal = oldOrdinal;
       }
       if (ordinal >= window.rowCount) return;
-      if (input.excludedRowIds.has(rowId)) {
+      if (input.excludedRowIds.has(effectiveRowId)) {
         input.suppressedOrdinals.add(ordinal);
         return;
       }
@@ -867,7 +987,6 @@ function seatStaleRows(input: {
       ) {
         return;
       }
-      const model = input.modelsById.get(rowId);
       if (model === undefined) {
         // The fresh-span pass reads a missing model as the renderer WITHHOLDING
         // the row and emits nothing, and it is entitled to: its row ids are the
@@ -888,7 +1007,7 @@ function seatStaleRows(input: {
         return;
       }
       input.modelByOrdinal.set(ordinal, model);
-      input.placedRowIds.add(rowId);
+      input.placedRowIds.add(effectiveRowId);
     });
   }
 }
@@ -975,7 +1094,7 @@ function preSplitSkeletonTurnRows(input: {
  *
  * Consumes {@link liveBackingLookup}'s FULL channel set, not an id subset.
  * The two-channel version of this pass (row ids + persistent ids) left a
- * skeleton-named setup card, steer split, or Pending/Streaming model behind
+ * skeleton-named setup card, steer split, or active working / Pending model behind
  * its placeholder: not seated here, and not appended at the tail either,
  * because {@link appendUnplacedRenderedRows} skips every model the skeleton
  * names. Whether a model is live-backed is ONE question with one answer set;
@@ -1051,6 +1170,7 @@ function invalidatedTranscriptListRows(
   const staleSeatedRowIds = new Set<string>();
   seatStaleRows({
     window,
+    rendered,
     modelsById: new Map(rendered.map((model) => [model.id, model])),
     skeletonOrdinals: skeletonOrdinalByRowId(window.skeleton),
     modelByOrdinal: staleByOrdinal,
@@ -1171,7 +1291,18 @@ export function transcriptListRows(input: {
         suppressedOrdinals.add(ordinal);
         return;
       }
-      const model = modelsById.get(rowId);
+      const model =
+        modelsById.get(rowId) ??
+        remappedActiveModelForSpanRow({
+          window,
+          span,
+          rowId,
+          allowedOrdinal: ordinal,
+          rendered,
+          placedRowIds,
+          excludedRowIds: heldPreSplitRows,
+          skeletonOrdinals,
+        });
       if (model === undefined) {
         // The span proves the body is HELD; its absence from `rendered` means
         // a renderer policy withheld the row (see the module doc). Emit
@@ -1180,7 +1311,7 @@ export function transcriptListRows(input: {
         return;
       }
       modelByOrdinal.set(ordinal, model);
-      placedRowIds.add(rowId);
+      placedRowIds.add(model.id);
     });
   }
 
@@ -1195,9 +1326,9 @@ export function transcriptListRows(input: {
   // one copy of the body this client has. What the user sees is a message they
   // just sent turning into a skeleton placeholder until the range lands.
   //
-  // Restricted to models a LIVE RECORD backs, directly by row id or through
-  // the projected model's persistent record id. A rendered model alone is not
-  // evidence that the client holds the row:
+  // Restricted to models `isLiveBacked` accepts (active/pending rows, live
+  // records by row id or persistent id, setup cards, and transient steers). A
+  // rendered model alone is not evidence that the client holds the row:
   // hydrating one row of a steer-split assistant turn pulls the turn's shared
   // records, and rendering those projects EVERY row of that turn - including
   // ones the host never served, whose bodies here would be this client's
@@ -1230,6 +1361,7 @@ export function transcriptListRows(input: {
   if (window.staleSpans.length > 0) {
     seatStaleRows({
       window,
+      rendered,
       modelsById,
       skeletonOrdinals,
       modelByOrdinal,
@@ -1298,9 +1430,10 @@ interface UnplacedRenderedRows {
  * the ordinal is accounted for, and appending a second, ordinal-less copy
  * would draw the row twice.
  *
- * A row the renderer itself calls Pending or Streaming is neither: it is the
- * send or turn in progress, built from the client's own live copy rather than
- * inferred from a sibling, and it is drawn in every state. Such a row is always
+ * A row the renderer marks as in progress (`Pending`, `Streaming`, or a
+ * persisted active-turn assistant row carrying a non-null `runState`) is
+ * neither: it is the send or turn in progress, built from the client's own live
+ * copy rather than inferred from a sibling, and it is drawn in every state. Such a row is always
  * live-backed, so where the skeleton names a free ordinal below `rowCount`
  * {@link seatLiveRecords} has already seated it there. Reaching this point
  * therefore means its named ordinal draws nothing of its own: it is past
@@ -1344,7 +1477,7 @@ function unplacedRenderedRows(input: {
     if (
       input.skeletonOrdinals.has(model.id) &&
       !input.heldPreSplitRows.has(model.id) &&
-      !isExplicitlyPendingOrStreaming(model)
+      !isActiveOrPendingRow(model)
     ) {
       continue;
     }

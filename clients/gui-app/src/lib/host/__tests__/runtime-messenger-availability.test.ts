@@ -219,6 +219,8 @@ function controllableSession(): ControllableSession {
       return () => availability.delete(listener);
     },
     subscribeReadinessLost: () => () => undefined,
+    isHostAttached: () => session.ready,
+    subscribeHostAttached: () => () => undefined,
     getMethodSupport: () => methodSupport,
     getMethodSchemaVersion: () => methodSchemaVersion,
     subscribeMethodSupport: (listener) => {
@@ -290,6 +292,7 @@ const hostStatusResponse = {
   sessions: null,
   updatesExternallyManaged: null,
   previousExit: null,
+  recordsHub: false,
 } satisfies ResponseOfMethod<HostRpcRegistry, "host.status">;
 
 let hostTokensForHarness = inertHostTokenSource();

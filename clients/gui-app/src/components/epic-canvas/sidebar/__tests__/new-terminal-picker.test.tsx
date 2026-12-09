@@ -310,7 +310,12 @@ vi.mock("@/hooks/host/use-effective-host-id", async (importOriginal) => {
 vi.mock("@/lib/host", async () => ({
   ...(await vi.importActual<typeof import("@/lib/host")>("@/lib/host")),
   useHostBinding: () => ({
-    directory: { refresh: refreshDirectory, selectById },
+    directory: {
+      refresh: refreshDirectory,
+      selectById,
+      onChange: () => ({ dispose() {} }),
+      getLocalHostId: () => null,
+    },
   }),
 }));
 

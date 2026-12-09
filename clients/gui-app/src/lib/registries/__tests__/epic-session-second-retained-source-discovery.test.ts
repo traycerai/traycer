@@ -63,7 +63,7 @@ it("retries placement when discovery adds a second retained source", async () =>
     );
   };
   const firstCapture = vi.fn();
-  const releaseFirst = firstWorker.holdNextMainFrame((frame) => {
+  const releaseFirst = firstWorker.holdMainFramesFrom((frame) => {
     if (!readCarry(frame, artifactId)) return false;
     firstCapture();
     return true;
@@ -84,7 +84,7 @@ it("retries placement when discovery adds a second retained source", async () =>
   const secondWorker = rig.transportSpy.workers[2];
   assertTestFixture(secondWorker, "expected the computer worker");
   const secondScan = vi.fn();
-  const releaseSecond = secondWorker.holdNextMainFrame((frame) => {
+  const releaseSecond = secondWorker.holdMainFramesFrom((frame) => {
     if (!readCarry(frame, undefined)) return false;
     secondScan();
     return true;
@@ -92,7 +92,7 @@ it("retries placement when discovery adds a second retained source", async () =>
   firstWorker.setDelivery("queued");
   releaseFirst();
   const candidateCapture = vi.fn();
-  const releaseCandidate = firstWorker.holdNextMainFrame((frame) => {
+  const releaseCandidate = firstWorker.holdMainFramesFrom((frame) => {
     if (!readCarry(frame, artifactId)) return false;
     candidateCapture();
     return true;

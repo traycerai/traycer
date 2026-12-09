@@ -1,5 +1,13 @@
 import type { ToolCallManagedCommandStarted } from "@traycer/protocol/persistence/epic/content-blocks";
+import type {
+  ChatManagedCommand,
+  ManagedCommandStatus,
+} from "@traycer/protocol/host/managed-command/unary-schemas";
 import { LivePulse } from "@/components/ui/live-pulse";
+import {
+  ManagedCommandHostPill,
+  ManagedCommandStopPendingPill,
+} from "@/components/managed-commands/managed-command-host-pill";
 import { ManagedCommandMonitorIcon } from "@/components/managed-commands/managed-command-monitor-icon";
 import { ManagedCommandStatusDot } from "@/components/managed-commands/managed-command-status-dot";
 import { ManagedCommandTranscriptDoor } from "@/components/managed-commands/managed-command-transcript-door";
@@ -7,12 +15,12 @@ import {
   managedCommandStatusLabel,
   managedCommandTitle,
 } from "@/lib/managed-commands/managed-command-copy";
-import {
-  localManagedCommandDoor,
-  useManagedCommandDoor,
-} from "@/lib/managed-commands/use-managed-command-door";
+import { useManagedCommandDoor } from "@/lib/managed-commands/use-managed-command-door";
 import { useChatContainerId } from "@/components/chat/chat-container-context";
-import { useManagedCommandPresence } from "@/stores/managed-commands/managed-commands-for-chat";
+import {
+  useManagedCommandPresence,
+  type ManagedCommandPresence,
+} from "@/stores/managed-commands/managed-commands-for-chat";
 import { useMaybeChatTranscript } from "@/components/chat/chat-transcript-context";
 import {
   scopedChatOpenId,
@@ -57,39 +65,198 @@ export interface ManagedCommandStartSegmentProps {
   readonly headerFindUnitId: string | null;
 }
 
+const STATUS_SEPARATOR = (
+  <span aria-hidden className="shrink-0 text-muted-foreground/40">
+    ·
+  </span>
+);
+
+function StartCardStatusText(props: { readonly children: string }) {
+  return (
+    <span className="shrink-0 text-ui-xs text-muted-foreground">
+      {props.children}
+    </span>
+  );
+}
+
+function StartCardStatusDot(props: { readonly status: ManagedCommandStatus }) {
+  return (
+    <span className="flex shrink-0 items-center gap-1.5 text-ui-xs text-muted-foreground">
+      <ManagedCommandStatusDot status={props.status} className={undefined} />
+      {managedCommandStatusLabel(props.status)}
+    </span>
+  );
+}
+
+/**
+ * The card's status: the live entry's while there is one, else the ended
+ * status stamped on the card, else nothing.
+ */
+function StartCardStatus(props: {
+  readonly live: ChatManagedCommand | null;
+  readonly stale: boolean;
+  readonly stampedStatus: ManagedCommandStatus | null;
+}) {
+  const { live, stampedStatus } = props;
+  if (live === null) {
+    if (props.stale) {
+      return <StartCardStatusText>Status unavailable</StartCardStatusText>;
+    }
+    if (stampedStatus === null) return null;
+    return (
+      <>
+        {STATUS_SEPARATOR}
+        <StartCardStatusDot status={stampedStatus} />
+      </>
+    );
+  }
+  if (live.starting === true) {
+    return (
+      <>
+        {STATUS_SEPARATOR}
+        <StartCardStatusText>Starting…</StartCardStatusText>
+      </>
+    );
+  }
+  return (
+    <>
+      {STATUS_SEPARATOR}
+      {live.statusUnknown === true ? (
+        <StartCardStatusText>Status unavailable</StartCardStatusText>
+      ) : (
+        <StartCardStatusDot status={live.status} />
+      )}
+      {live.stopPending === true ? (
+        <ManagedCommandStopPendingPill className="shrink-0" />
+      ) : null}
+    </>
+  );
+}
+
+/**
+ * The live cluster, in the trailing position every other segment uses. Only
+ * while it runs: a settled shell shows no total, matching `CommandSegment`'s
+ * density call rather than inventing a duration this feed shows nowhere else.
+ */
+function StartCardLiveCluster(props: {
+  readonly live: ChatManagedCommand | null;
+}) {
+  return (
+    <span className="ml-auto flex shrink-0 items-center gap-1.5">
+      <StartCardLiveClusterContent live={props.live} />
+    </span>
+  );
+}
+
+function StartCardLiveClusterContent(props: {
+  readonly live: ChatManagedCommand | null;
+}) {
+  const { live } = props;
+  if (live === null) return null;
+  if (live.starting === true) {
+    return (
+      <LivePulse
+        size="xs"
+        tone="active"
+        running
+        ariaLabel="Shell starting"
+        className={undefined}
+      />
+    );
+  }
+  if (live.status.state !== "running" || live.statusUnknown === true) {
+    return null;
+  }
+  return (
+    <>
+      <span data-find-skip className="contents">
+        <LiveElapsed startedAt={live.status.startedAtMs} />
+      </span>
+      <LivePulse
+        size="xs"
+        tone="active"
+        running
+        ariaLabel="Shell running"
+        className={undefined}
+      />
+    </>
+  );
+}
+
+interface StartCardReading {
+  readonly live: ChatManagedCommand | null;
+  readonly gone: boolean;
+  readonly stampedStatus: ManagedCommandStatus | null;
+  readonly shellHostId: string | null;
+  readonly monitoring: boolean;
+  readonly description: string;
+}
+
+/**
+ * One read rule for local and remote shells: the live entry while there is
+ * one, else what the card carries.
+ *
+ * A stamped deletion, or a full-list owner stream that omits the shell, is a
+ * deletion. With no live entry only a stamped END is drawn: a card copied into
+ * a fork, or one whose last stamp never landed, still says "running", and that
+ * is not something this card can know.
+ *
+ * An unstamped card says nothing about where its shell ran. A live entry
+ * settles it (a null host there is the chat's own); without one the host is
+ * unknown, and the output window is left to report what it finds.
+ */
+function readStartCard(
+  card: ToolCallManagedCommandStarted,
+  presence: ManagedCommandPresence,
+  chatHostId: string | null,
+): StartCardReading {
+  const gone = card.deleted === true || presence.kind === "absent";
+  const stamped = card.lastStatus ?? null;
+  const stampedStatus =
+    !gone && stamped !== null && stamped.state !== "running" ? stamped : null;
+  if (presence.kind !== "present" && presence.kind !== "stale") {
+    return {
+      live: null,
+      gone,
+      stampedStatus,
+      shellHostId: card.hostId ?? null,
+      monitoring: card.monitoring,
+      description: card.description,
+    };
+  }
+  const known = presence.command;
+  return {
+    live: presence.kind === "present" ? known : null,
+    gone,
+    stampedStatus,
+    shellHostId: known.hostId ?? chatHostId,
+    monitoring: known.monitoring,
+    description: known.description,
+  };
+}
+
 export function ManagedCommandStartSegment(
   props: ManagedCommandStartSegmentProps,
 ) {
   const { managedCommand, command, variant } = props;
   const epicId = useChatContainerId();
+  const owner = useMaybeChatTranscript();
+  const chatHostId = owner?.hostId ?? null;
   const presence = useManagedCommandPresence({
     epicId,
     commandId: managedCommand.commandId,
-    owner: useMaybeChatTranscript(),
+    owner,
   });
-  const live = presence.kind === "present" ? presence.command : null;
-  const known =
-    presence.kind === "present" || presence.kind === "stale"
-      ? presence.command
-      : null;
-  // A start/restart card only ever names a shell this host runs.
-  const openOutput = localManagedCommandDoor(useManagedCommandDoor());
+  const { live, gone, stampedStatus, shellHostId, monitoring, description } =
+    readStartCard(managedCommand, presence, chatHostId);
+  const door = useManagedCommandDoor();
   const openScope = useChatOpenStoreScope();
   const open = useToolOpenStore((state) =>
     state.openIds.has(scopedChatOpenId(openScope, props.id)),
   );
   const setToolOpen = useToolOpenStore((state) => state.setOpen);
 
-  // Only an authoritative absence is a deletion: the owning chat's stream is
-  // open and its set omits the shell. Before that set has arrived - a chat
-  // still hydrating, a dropped connection, a transcript with no live session -
-  // absence proves nothing, and the card must not claim a deletion it cannot
-  // see; the door stays open, and the window it opens says what it finds.
-  const gone = presence.kind === "absent";
-  const monitoring =
-    known === null ? managedCommand.monitoring : known.monitoring;
-  const description =
-    known === null ? managedCommand.description : known.description;
+  const isStarting = live?.starting === true;
 
   const header = (
     <>
@@ -105,56 +272,35 @@ export function ManagedCommandStartSegment(
       <span className="min-w-0 flex-1 truncate text-ui-sm text-foreground/85">
         {managedCommandTitle({ description, monitoring })}
       </span>
+      <ManagedCommandHostPill
+        shellHostId={shellHostId}
+        chatHostId={chatHostId}
+        className="shrink-0"
+      />
       {/* A deleted shell keeps its name and drops its state: there is no status
           left to report, and "Exited" frozen from before the delete would be
           the card claiming to know something it does not. */}
-      {live === null ? null : (
-        <>
-          <span aria-hidden className="shrink-0 text-muted-foreground/40">
-            ·
-          </span>
-          <span className="flex shrink-0 items-center gap-1.5 text-ui-xs text-muted-foreground">
-            <ManagedCommandStatusDot
-              status={live.status}
-              className={undefined}
-            />
-            {managedCommandStatusLabel(live.status)}
-          </span>
-        </>
-      )}
-      {presence.kind === "stale" ? (
-        <span className="text-ui-xs text-muted-foreground">
-          Status unavailable
-        </span>
-      ) : null}
-      {/* The live cluster, in the trailing position every other segment uses.
-          Only while it runs: a settled shell shows no total, matching
-          `CommandSegment`'s density call rather than inventing a duration this
-          feed shows nowhere else. */}
-      <span className="ml-auto flex shrink-0 items-center gap-1.5">
-        {live !== null && live.status.state === "running" ? (
-          <>
-            <span data-find-skip className="contents">
-              <LiveElapsed startedAt={live.status.startedAtMs} />
-            </span>
-            <LivePulse
-              size="xs"
-              tone="active"
-              ariaLabel="Shell running"
-              className={undefined}
-            />
-          </>
-        ) : null}
-      </span>
+      <StartCardStatus
+        live={live}
+        stale={presence.kind === "stale"}
+        stampedStatus={stampedStatus}
+      />
+      <StartCardLiveCluster live={live} />
     </>
   );
 
   const headerAction = (
     <ManagedCommandTranscriptDoor
       commandId={managedCommand.commandId}
-      hostId={null}
+      hostId={shellHostId}
       gone={gone}
-      onOpen={openOutput}
+      onOpen={
+        door === null || isStarting
+          ? null
+          : (cmdId) => {
+              door(cmdId, shellHostId);
+            }
+      }
       testId={`managed-command-start-door-${managedCommand.commandId}`}
     />
   );

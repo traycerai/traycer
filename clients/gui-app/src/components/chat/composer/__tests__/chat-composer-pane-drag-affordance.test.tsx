@@ -207,9 +207,10 @@ vi.mock("@/components/chat/composer/use-chat-composer-draft", () => ({
   useChatComposerDraft: () => ({
     initialContent: EMPTY_DOCUMENT,
     initialSelection: null,
-    draftContent: EMPTY_DOCUMENT,
     draftHasText: true,
     draftHasImages: false,
+    draftHasFiles: false,
+    draftHasPendingFile: false,
     handleDocumentChange: () => undefined,
     handleSelectionChange: () => undefined,
   }),
@@ -381,7 +382,6 @@ function composerElement(restingSandbox: RestingChatSandbox | null) {
       workspaceAvailability={{ status: "ready", disabledHint: null }}
       topSpacing="normal"
       topSlot={null}
-      suggestedPrompt={undefined}
       restingSandbox={restingSandbox}
     />
   );

@@ -72,6 +72,7 @@ import { McpAppRow } from "./mcp-app-row";
 import { FeedbackDraftCard } from "./feedback-draft-card";
 import { ArtifactRow } from "./artifact-row";
 import { ToolImageGallery } from "./tool-image-gallery";
+import { genericToolRowName } from "./tool-row-display";
 import { BotSendCard } from "@/components/bots/bot-send-card";
 import { paintedBotSendOf } from "@/lib/bots/bot-send-tool";
 
@@ -186,6 +187,7 @@ function ToolBadge({ state, endState }: ToolBadgeProps) {
       <LivePulse
         size="xs"
         tone="active"
+        running
         ariaLabel="Tool running"
         className={undefined}
       />
@@ -562,9 +564,8 @@ function renderToolCardBody(
 }
 
 function GenericToolHeader(props: GenericToolHeaderProps) {
-  const browser = isTraycerBrowserReplToolName(props.toolName);
-  const Icon = browser ? Globe2 : Wrench;
-  const label = browser ? "Browser" : props.toolName;
+  const Icon = isTraycerBrowserReplToolName(props.toolName) ? Globe2 : Wrench;
+  const label = genericToolRowName(props.toolName);
   const status = (
     <span className="ml-auto flex shrink-0 items-center gap-1.5">
       <ToolHeaderElapsedLabel elapsed={props.elapsed} />

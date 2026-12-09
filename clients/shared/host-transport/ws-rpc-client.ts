@@ -3163,14 +3163,20 @@ function openSession(options: SessionOptions): Session {
   let opened = false;
   let closed = false;
   /**
-   * Set by `onerror` when it fires before the socket ever opened. Under Blink
-   * a pre-open `error` event is followed by the awaiting caller's `finally`
-   * closing this session (setting `closed = true`) in the microtask
-   * checkpoint, and only THEN does `close` fire - so by the time `onclose`
-   * reads `closed` for `selfInitiated`, it is true even though the caller's
-   * teardown was itself downstream of a genuine refusal, not the cause of it.
-   * Without this flag that refusal is reported as `indeterminate` and
-   * silently dropped from death detection.
+   * Set by `onerror` when it fires before the socket ever opened AND before
+   * this client closed it. Under Blink a pre-open `error` event is followed by
+   * the awaiting caller's `finally` closing this session (setting
+   * `closed = true`) in the microtask checkpoint, and only THEN does `close`
+   * fire - so by the time `onclose` reads `closed` for `selfInitiated`, it is
+   * true even though the caller's teardown was itself downstream of a genuine
+   * refusal, not the cause of it. Without this flag that refusal is reported
+   * as `indeterminate` and silently dropped from death detection.
+   *
+   * The reverse order is never a refusal: closing a socket whose handshake is
+   * still pending makes the platform fail it, which fires `error` and then
+   * `close` (Blink, and the Node `ws` client alike). That error is the echo of
+   * our own `close()`/`abort()`, so an error arriving once `closed` is set
+   * says nothing about the host.
    */
   let erroredBeforeOpen = false;
   /**
@@ -3643,7 +3649,7 @@ function openSession(options: SessionOptions): Session {
   };
 
   socket.onerror = (event: WebSocketErrorEvent) => {
-    if (!opened) {
+    if (!opened && !closed) {
       erroredBeforeOpen = true;
     }
     if (multiplex !== null) {
@@ -3687,10 +3693,11 @@ function openSession(options: SessionOptions): Session {
     }
     if (!opened) {
       // `erroredBeforeOpen` overrides `selfInitiated`: an `error` event ahead
-      // of `close` is itself the refusal, and the caller's `finally`-driven
-      // `close()` that intervenes before this handler runs is a downstream
-      // reaction to it, not an independent teardown - see the flag's comment
-      // above the declaration.
+      // of our own close is itself the refusal, and the caller's
+      // `finally`-driven `close()` that intervenes before this handler runs is
+      // a downstream reaction to it, not an independent teardown. An error
+      // that followed our close never sets it - see the flag's comment above
+      // the declaration.
       reportDialOutcome(
         erroredBeforeOpen || !selfInitiated ? "refusal" : "indeterminate",
       );

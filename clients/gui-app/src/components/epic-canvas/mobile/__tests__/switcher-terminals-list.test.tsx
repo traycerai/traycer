@@ -124,7 +124,13 @@ const hostClient = vi.hoisted((): HostClientHolder => ({
 
 vi.mock("@/lib/host", () => ({
   useHostDirectory: () => ({ findById: () => null }),
-  useHostBinding: () => ({ directory: { knownHostIds: () => KNOWN_HOST_IDS } }),
+  useHostBinding: () => ({
+    directory: {
+      knownHostIds: () => KNOWN_HOST_IDS,
+      onChange: () => ({ dispose() {} }),
+      getLocalHostId: () => null,
+    },
+  }),
 }));
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => ({ openSettings }),

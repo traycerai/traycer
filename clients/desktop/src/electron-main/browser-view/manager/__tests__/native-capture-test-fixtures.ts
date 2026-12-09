@@ -33,6 +33,7 @@ export function createNativeCaptureEntry(
       lifecycle,
     },
     profile: "primary",
+    partition: "persist:traycer-browser",
     webContents: contents,
     listeners: {},
     desiredVisible: true,

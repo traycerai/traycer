@@ -5,6 +5,7 @@
  * canvas for its pane, so sidebar collapse/resize can never remount canvas
  * content.
  */
+import { useCloseRealTabsWhenNotEditable } from "@/hooks/browser/use-close-real-tabs-when-not-editable";
 import { use, useEffect, useMemo, useState, type ReactNode } from "react";
 import { TileCanvas } from "@/components/epic-canvas/canvas/tile-canvas";
 import { ChatStreamPrewarm } from "@/components/epic-canvas/chat-stream-prewarm";
@@ -185,6 +186,7 @@ function EpicShellSessionBody(
 ) {
   const snapshotLoaded = useEpicSnapshotLoaded();
   const snapshotFetchError = useEpicSnapshotFetchError();
+  useCloseRealTabsWhenNotEditable(props.epicId);
   const hasActiveHandoff = useInitialChatHandoffStore((state) =>
     selectHasActiveInitialChatHandoffForEpic(state, props.epicId),
   );

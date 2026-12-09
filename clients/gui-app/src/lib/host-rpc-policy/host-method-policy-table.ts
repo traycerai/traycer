@@ -920,6 +920,17 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  "managedCommand.stopForAgent": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "managedCommand.stopRemote": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "managedCommand.readBack": { ...LATEST_SCHEDULING, poll: null },
   "agent.gui.listHarnesses": {
     ...LATEST_SCHEDULING,
     poll: defineConditionPolicy("agent.gui.listHarnesses", {
@@ -1120,19 +1131,6 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: null,
   },
   "portForward.cutLease": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  // "Open on this phone": `fifo`, never joined. Two views of one task send
-  // identical creates and each needs a grant of its own, and a release is a
-  // side effect that must not be answered with another call's result.
-  "loopbackGrant.create": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  "loopbackGrant.release": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,

@@ -3,6 +3,7 @@ import { hostRpcRegistry } from "@traycer/protocol/host";
 import type {
   HostNotificationsCloudFeedRow,
   HostNotificationsCloudFeedRowV17,
+  HostNotificationsCloudFeedRowV19,
   HostNotificationsIndicatorState,
   HostNotificationsIndicatorStateResponse,
 } from "@traycer/protocol/host/notifications/contracts";
@@ -345,6 +346,66 @@ describe("cloud notification indicator derivation", () => {
 
     expect(result.chats).toEqual({ "chat-1": counted(1) });
     expect(result.epics).toEqual({ "epic-1": counted(1) });
+  });
+
+  it("excludes unread collab.invited cloud rows from epic unread counts and approval glyphs", () => {
+    const inviteRow: HostNotificationsCloudFeedRowV19 = {
+      entryId: "collab-invite-1",
+      originHostId: "00000000-0000-0000-0000-000000000000",
+      coalesceKey: "collab:access:epic-1",
+      entry: {
+        id: "collab-invite-1",
+        updatedAt: 1,
+        readAt: null,
+        kind: "collab.invited",
+        sourceRef: null,
+        severity: "needs_action",
+        outcome: "completed",
+        epicId: "epic-1",
+        chatId: null,
+        payload: {
+          kind: "collab_invited",
+          epicId: "epic-1",
+          actorName: "Alice",
+        },
+      },
+      presentation: { epicTitle: "Roadmap", chatTitle: null },
+    };
+    const countedRow: HostNotificationsCloudFeedRowV19 = {
+      entryId: "browser-2",
+      originHostId: "host-b",
+      coalesceKey: "browser.human.needed:chat-2",
+      entry: {
+        id: "browser-2",
+        updatedAt: 2,
+        readAt: null,
+        kind: "browser.human.needed",
+        sourceRef: null,
+        severity: "needs_action",
+        outcome: null,
+        resolvedAt: null,
+        epicId: "epic-2",
+        chatId: "chat-2",
+        payload: {
+          kind: "browser_human_needed",
+          epicId: "epic-2",
+          chatId: "chat-2",
+          sessionId: "session-2",
+          tabId: "tab-2",
+          reason: "sign in",
+        },
+      },
+      presentation: { epicTitle: null, chatTitle: null },
+    };
+
+    const result = selectCloudNotificationIndicators(
+      { "collab-invite-1": inviteRow, "browser-2": countedRow },
+      ["epic-1", "epic-2"],
+      [],
+    );
+
+    expect(result.epics).toEqual({ "epic-2": counted(1) });
+    expect(result.chats).toEqual({});
   });
 
   it("uses the origin's durable terminal ordering cursor", () => {

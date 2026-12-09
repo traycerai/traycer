@@ -40,6 +40,7 @@ function createEntry(
       lifecycle,
     },
     profile: "primary",
+    partition: "persist:traycer-browser",
     webContents: new FakeWebContents(),
     listeners: {},
     desiredVisible: true,

@@ -41,6 +41,11 @@ vi.mock("@/hooks/rate-limits/use-status-bar-rate-limit-segments", () => ({
   useStatusBarRateLimitSegments: segments,
   useStatusBarWindowedProviders: () => [],
 }));
+// The watched host's provider list, read for its computer-needed state: a
+// computer answers it here.
+vi.mock("@/hooks/providers/use-providers-list-query", () => ({
+  useProvidersList: () => ({ computerNeeded: false }),
+}));
 
 /**
  * The reader boundary's own scope input, mutable per test so the gate tests

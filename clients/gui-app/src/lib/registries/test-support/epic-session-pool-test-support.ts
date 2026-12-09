@@ -48,7 +48,7 @@ import {
   hostStreamRpcRegistry,
 } from "@traycer/protocol/host/registry";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
-import { hostStatusV111 } from "@traycer/protocol/host/status/contracts";
+import { hostStatusV112 } from "@traycer/protocol/host/status/contracts";
 import {
   SOCKET_KEEPALIVE_PING,
   SOCKET_KEEPALIVE_PONG,
@@ -532,12 +532,13 @@ export interface PoolTransportForTest {
 
 /**
  * What the pool's `host.status` resolver answers: ready, its version, the
- * floor protocol, idle, and every richer field null. Parsed through the
+ * floor protocol, idle, every richer field null, and no records service
+ * (`recordsHub: false`, what an answer from before 1.12 reads as). Parsed through the
  * protocol's own contract, at the version the fake advertises (checked when
  * an endpoint is built), so the answer cannot drift from what a typed reader
  * decodes.
  */
-const POOL_HOST_STATUS_CONTRACT = hostStatusV111;
+const POOL_HOST_STATUS_CONTRACT = hostStatusV112;
 const POOL_HOST_STATUS_RESULT = POOL_HOST_STATUS_CONTRACT.responseSchema.parse({
   ready: true,
   hostVersion: "0.0.0-pool-test",
@@ -555,6 +556,7 @@ const POOL_HOST_STATUS_RESULT = POOL_HOST_STATUS_CONTRACT.responseSchema.parse({
   sessions: null,
   updatesExternallyManaged: null,
   previousExit: null,
+  recordsHub: false,
 });
 
 export class FakePoolEndpoint {

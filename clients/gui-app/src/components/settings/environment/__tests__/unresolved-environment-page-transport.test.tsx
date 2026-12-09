@@ -44,6 +44,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { serveComputer } from "@/lib/host/test-support/serving-computer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -99,6 +100,10 @@ beforeEach(() => {
     pick: null,
     defaultPick: UNRESOLVED_PICK,
   });
+});
+
+beforeEach(() => {
+  serveComputer("host-a");
 });
 
 afterEach(() => {

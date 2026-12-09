@@ -21,7 +21,10 @@ import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/moc
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
 import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
-import { RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS } from "@/lib/drafts/draft-capability";
+import {
+  DRAFT_LIST_OPTIONS,
+  RELEASED_DRAFT_UPSERT_OPTIONS,
+} from "@/lib/drafts/draft-capability";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import {
   DesktopStateTestAuthSession,
@@ -149,15 +152,20 @@ describe("landing drafts saved by 1.5.x", () => {
         requestId: () => crypto.randomUUID(),
         handlers: {},
       });
-      const { callerVersion } = RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS;
-      messenger.setHandlerAtVersion("drafts.list", callerVersion, () => ({
-        drafts: hostState === "tombstone" || switchesAccount ? [] : [document],
-        tombstones: hostState === "tombstone" ? [{ draftId, revision: 2 }] : [],
-        snapshotSeq: 2,
-      }));
+      messenger.setHandlerAtVersion(
+        "drafts.list",
+        DRAFT_LIST_OPTIONS.callerVersion,
+        () => ({
+          drafts:
+            hostState === "tombstone" || switchesAccount ? [] : [document],
+          tombstones:
+            hostState === "tombstone" ? [{ draftId, revision: 2 }] : [],
+          snapshotSeq: 2,
+        }),
+      );
       messenger.setHandlerAtVersion(
         "drafts.upsert",
-        callerVersion,
+        RELEASED_DRAFT_UPSERT_OPTIONS.callerVersion,
         ({ draft }) => {
           if (draft.kind !== "landing")
             throw new Error("expected a landing upsert");

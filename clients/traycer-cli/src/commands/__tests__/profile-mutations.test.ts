@@ -13,11 +13,12 @@ import {
 } from "@traycer/protocol/host/provider-schemas";
 import { HostRpcError } from "../../../../shared/host-transport/host-messenger";
 import {
+  callHostRpcAtResolvedEndpoint,
   callHostRpcWithDispatch,
   callHostRpcWithDispatchAndAuth,
+  resolveEndpoint,
   type HostRpcDispatch,
 } from "../../internal/host-rpc";
-import { handSaveToRunningHost } from "../../internal/config-host-write";
 import { resolveHostAuth } from "../../internal/host-auth";
 import { readSignInEnvironmentLabel } from "../../internal/sign-in-environments";
 import { noopLogger } from "../../logger";
@@ -58,17 +59,12 @@ vi.mock("../../internal/host-rpc", async () => {
   >("../../internal/host-rpc");
   return {
     ...actual,
+    callHostRpcAtResolvedEndpoint: vi.fn(),
+    resolveEndpoint: vi.fn(),
     callHostRpcWithDispatch: vi.fn(),
     callHostRpcWithDispatchAndAuth: vi.fn(),
   };
 });
-
-vi.mock("../../internal/config-host-write", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("../../internal/config-host-write")
-  >()),
-  handSaveToRunningHost: vi.fn(async () => undefined),
-}));
 
 vi.mock("../../internal/host-auth", () => ({ resolveHostAuth: vi.fn() }));
 
@@ -86,6 +82,8 @@ const LISTED_AUTH = {
 };
 
 const dispatchMock = vi.mocked(callHostRpcWithDispatch);
+
+const HOST_ENDPOINT = { hostId: "fixture-host", websocketUrl: null };
 
 function makeCtx(json: boolean, nonInteractive: boolean): CommandContext {
   return {
@@ -208,6 +206,7 @@ beforeEach(() => {
     }),
   );
   vi.mocked(readSignInEnvironmentLabel).mockResolvedValue("Personal");
+  vi.mocked(resolveEndpoint).mockResolvedValue(HOST_ENDPOINT);
   installHost();
 });
 
@@ -812,7 +811,10 @@ const RECORDS_PATH = "/api/v3/environments/fixture-environment/profile-records";
 const ITEMS_PATH = "/api/v3/environments/fixture-environment/items";
 
 describe("synced profile mutations", () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
 
   it("requests a host update when the listed record has no environment witness", async () => {
     installRecord(null);
@@ -926,6 +928,8 @@ describe("synced profile mutations", () => {
   ])(
     "hands the host the listed environment once authn accepts a synced $verb",
     async ({ run }) => {
+      // An agent's own session hands the write over too.
+      vi.stubEnv("TRAYCER_AGENT_ID", "fixture-agent");
       installRecord(null);
       const item = {
         kind: "managed_profile",
@@ -947,13 +951,16 @@ describe("synced profile mutations", () => {
 
       await run();
 
-      expect(handSaveToRunningHost).toHaveBeenCalledExactlyOnceWith(
+      expect(callHostRpcAtResolvedEndpoint).toHaveBeenCalledExactlyOnceWith(
+        "environment.readNow",
+        { environmentId: "fixture-environment" },
+        HOST_ENDPOINT,
         LISTED_AUTH,
-        "fixture-environment",
+        PLAIN_DISPATCH,
       );
       const lastWrite = Math.max(...fetchMock.mock.invocationCallOrder);
       expect(
-        vi.mocked(handSaveToRunningHost).mock.invocationCallOrder[0],
+        vi.mocked(callHostRpcAtResolvedEndpoint).mock.invocationCallOrder[0],
       ).toBeGreaterThan(lastWrite);
     },
   );
@@ -982,7 +989,27 @@ describe("synced profile mutations", () => {
       })(makeCtx(true, true)),
     );
 
-    expect(handSaveToRunningHost).not.toHaveBeenCalled();
+    expect(callHostRpcAtResolvedEndpoint).not.toHaveBeenCalled();
+  });
+
+  it("succeeds when the host cannot be asked to read an accepted write", async () => {
+    installRecord(null);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async () => Response.json(recordActionResponse())),
+    );
+    vi.mocked(callHostRpcAtResolvedEndpoint).mockRejectedValueOnce(
+      new Error("host unreachable"),
+    );
+
+    const result = await buildProfileRemoveCommand({
+      provider: "claude",
+      profile: "old-id",
+      yes: true,
+    })(makeCtx(true, true));
+
+    expect(result.data).toMatchObject({ removed: true });
+    expect(callHostRpcAtResolvedEndpoint).toHaveBeenCalledOnce();
   });
 
   it("renames a synced account even when its local backing row is unreadable", async () => {

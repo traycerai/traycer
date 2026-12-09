@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Play, RotateCcw, Trash2 } from "lucide-react";
-import type { ManagedCommand } from "@traycer/protocol/host/managed-command/unary-schemas";
+import type { ChatManagedCommand } from "@traycer/protocol/host/managed-command/unary-schemas";
 import {
   ManagedCommandActionButton,
   ManagedCommandStopButton,
@@ -14,6 +14,7 @@ import {
   useManagedCommandRelaunchOnHostRestart,
   useManagedCommandStart,
   useManagedCommandStop,
+  type ManagedCommandOwningChat,
   useManagedCommandStopAllIsPending,
 } from "@/hooks/managed-command/use-managed-command-lifecycle-mutations";
 import {
@@ -22,8 +23,21 @@ import {
 } from "@/lib/managed-commands/managed-command-copy";
 import { cn } from "@/lib/utils";
 
+/**
+ * The chat that keeps a shell's reference when the shell runs on a host other
+ * than the one this surface is bound to; `null` for a shell on that host.
+ */
+function owningChatOnAnotherHost(
+  command: ChatManagedCommand,
+  surfaceHostId: string,
+): ManagedCommandOwningChat | null {
+  const shellHostId = command.hostId ?? null;
+  if (shellHostId === null || shellHostId === surfaceHostId) return null;
+  return { hostId: surfaceHostId, chatId: command.chatId };
+}
+
 export interface ManagedCommandLifecycleActionsProps {
-  readonly command: ManagedCommand;
+  readonly command: ChatManagedCommand;
   readonly epicId: string;
   readonly hostId: string;
   readonly className: string | undefined;
@@ -54,7 +68,8 @@ export interface ManagedCommandLifecycleActionsProps {
 export function ManagedCommandLifecycleActions(
   props: ManagedCommandLifecycleActionsProps,
 ) {
-  const { command, epicId, hostId } = props;
+  const { command, epicId } = props;
+  const hostId = command.hostId ?? props.hostId;
   const start = useManagedCommandStart();
   const stop = useManagedCommandStop();
   // The command's chat may be running a Stop all batch that already carries
@@ -84,6 +99,10 @@ export function ManagedCommandLifecycleActions(
   const remove = useManagedCommandDelete();
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const variables = { hostId, epicId, commandId: command.id };
+  const stopVariables = {
+    ...variables,
+    chat: owningChatOnAnotherHost(command, props.hostId),
+  };
   const isRunning = command.status.state === "running";
 
   return (
@@ -93,9 +112,10 @@ export function ManagedCommandLifecycleActions(
           commandId={command.id}
           ariaLabel="Stop"
           isPending={stop.isPending || stopAllPending}
+          disabled={command.stopPending === true || command.starting === true}
           className={undefined}
           onStop={() => {
-            stop.mutate(variables);
+            stop.mutate(stopVariables);
           }}
         />
       ) : (
@@ -104,6 +124,7 @@ export function ManagedCommandLifecycleActions(
           ariaLabel="Start"
           icon={<Play aria-hidden className="size-3.5" />}
           isPending={start.isPending}
+          disabled={false}
           testId={`managed-command-start-${command.id}`}
           className={undefined}
           pressed={undefined}
@@ -126,6 +147,7 @@ export function ManagedCommandLifecycleActions(
             />
           }
           isPending={configure.isPending || configurePending}
+          disabled={false}
           testId={`managed-command-relaunch-${command.id}`}
           className={undefined}
           pressed={relaunchOnHostRestart}
@@ -142,6 +164,7 @@ export function ManagedCommandLifecycleActions(
         ariaLabel="Delete"
         icon={<Trash2 aria-hidden className="size-3.5" />}
         isPending={remove.isPending}
+        disabled={false}
         testId={`managed-command-delete-${command.id}`}
         className={undefined}
         pressed={undefined}
@@ -177,7 +200,7 @@ export function ManagedCommandLifecycleActions(
  * list that only ever holds running commands.
  */
 export function ManagedCommandStopAction(props: {
-  readonly command: ManagedCommand;
+  readonly command: ChatManagedCommand;
   readonly epicId: string;
   readonly hostId: string;
   readonly className: string | undefined;
@@ -188,19 +211,24 @@ export function ManagedCommandStopAction(props: {
   const stopAllPending = useManagedCommandStopAllIsPending(
     props.command.chatId,
   );
-  if (props.command.status.state !== "running") return null;
+  const stopPending = props.command.stopPending === true;
+  const starting = props.command.starting === true;
+  if (props.command.status.state !== "running" && !stopPending) return null;
+  const targetHostId = props.command.hostId ?? props.hostId;
   return (
     <span className={cn("flex shrink-0 items-center", props.className)}>
       <ManagedCommandStopButton
         commandId={props.command.id}
         ariaLabel="Stop"
         isPending={stop.isPending || stopAllPending}
+        disabled={stopPending || starting}
         className={undefined}
         onStop={() => {
           stop.mutate({
-            hostId: props.hostId,
+            hostId: targetHostId,
             epicId: props.epicId,
             commandId: props.command.id,
+            chat: owningChatOnAnotherHost(props.command, props.hostId),
           });
         }}
       />

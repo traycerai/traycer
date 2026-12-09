@@ -4,16 +4,22 @@ import { streamReportsOutboundDebt } from "./logical-stream";
 import { TunnelStreamEndpoint } from "./tunnel-stream";
 
 /**
- * The opening side of one tunnel stream (`host.tunnel.open`, or the phone's
- * `loopbackTunnel.open`, which shares its frames and window): binds a
+ * The opening side of one tunnel stream (`host.tunnel.open`, or
+ * `loopbackTunnel.openForSession`, which shares its frames and window): binds a
  * subscribed `IStreamSession` to a {@link TunnelStreamEndpoint} and turns the
  * session's status projection into the one thing a TCP tunnel can use - a
  * reset.
  *
- * A tunnel NEVER survives a reconnect. The shared session re-subscribes every
- * live stream after a redial, which is right for a resumable subscription and
- * wrong here: the bytes in flight when the link dropped are gone and the peer's
- * socket with them. So the first `reconnecting` closes the stream (which also
+ * A tunnel survives an outage the session RESUMES, and nothing else. A
+ * `reconnecting` that comes `"held"` (see `StreamContinuity`) means the host
+ * keeps this stream and both sides' resume ledgers carry every byte in flight,
+ * so the tunnel waits: what it writes queues, and the stream goes on in order
+ * once the session resumes. That holds for a tunnel whose `accept` has not
+ * arrived yet as well: its first frame opens it. Any other `reconnecting` is
+ * a rebuild (the hold passed, the host refused the resume, a fresh session):
+ * the bytes in flight are gone and the peer's socket with them, and the
+ * session would re-subscribe the stream, which is right for a resumable
+ * subscription and wrong here. So that one closes the stream (which also
  * removes it from the session's replay set) and reports `link-dropped`.
  */
 
@@ -22,7 +28,7 @@ export type HostTunnelResetReason =
   | { readonly kind: "fatal"; readonly details: FatalErrorDetails }
   /** The accepting host closed the stream without a verdict. */
   | { readonly kind: "peer-closed" }
-  /** The session under the tunnel dropped; a tunnel is not resumable. */
+  /** The session under the tunnel was rebuilt rather than resumed; the bytes in flight are gone. */
   | { readonly kind: "link-dropped" }
   /** The peer broke the tunnel framing or overran its window, or one of this side's handlers threw. */
   | { readonly kind: "violation"; readonly reason: string };
@@ -138,9 +144,13 @@ export function openHostTunnel(
       }
     });
   });
-  stream.onStatusChange((status, reason) => {
+  stream.onStatusChange((status, reason, _retryCause, continuity) => {
     if (status === "reconnecting") {
-      fail({ kind: "link-dropped" });
+      // Held: the session will resume this stream, or turn it with a plain
+      // `reconnecting` (or `closed`) when it cannot.
+      if (continuity !== "held") {
+        fail({ kind: "link-dropped" });
+      }
       return;
     }
     if (status === "closed") {

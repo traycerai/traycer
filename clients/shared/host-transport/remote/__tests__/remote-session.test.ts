@@ -72,7 +72,7 @@ import {
   type MuxFrameTypeValue,
   type QosClassValue,
 } from "@traycer/protocol/host-transport/mux";
-import { loopbackTunnelOpenV10 } from "@traycer/protocol/host/loopback-tunnel";
+import { loopbackTunnelOpenForSessionV10 } from "@traycer/protocol/host/loopback-tunnel";
 import {
   isTargetAnswer,
   wasRequestNotSent,
@@ -9847,10 +9847,10 @@ describe("RemoteSession per-stream retryable FATAL recovery", () => {
       const relay = new FakeRelayHost();
       relay.openAckCapabilities = [SESSION_CAPABILITY_TUNNEL_STREAMS];
       const tunnelStreamRegistry = defineVersionedStreamRpcRegistry({
-        "loopbackTunnel.open": {
+        "loopbackTunnel.openForSession": {
           1: {
             latestMinor: 0,
-            versions: { 0: { contract: loopbackTunnelOpenV10 } },
+            versions: { 0: { contract: loopbackTunnelOpenForSessionV10 } },
           },
         },
       });
@@ -9863,9 +9863,7 @@ describe("RemoteSession per-stream retryable FATAL recovery", () => {
         ...buildSessionOptions(relay, lease, null),
         streamRegistry: tunnelStreamRegistry,
       });
-      const stream = session.subscribe("loopbackTunnel.open", {
-        epicId: "epic",
-        grantId: "grant",
+      const stream = session.subscribe("loopbackTunnel.openForSession", {
         port: 3000,
         address: "localhost",
       });

@@ -18,6 +18,7 @@
  * regression back to calling them directly throws instead of silently
  * passing.
  */
+import { Profiler } from "react";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   forgetUnrestorableTileInstances,
@@ -4923,6 +4924,7 @@ describe("ResourceMonitorPopover · stopping a shell rather than killing it", ()
       hostId: "host-1",
       epicId: "epic-1",
       commandId: "cmd-1",
+      chat: null,
     });
     expect(resourcesKillMock.mutate).not.toHaveBeenCalled();
   });
@@ -5040,6 +5042,7 @@ describe("ResourceMonitorPopover · stopping a shell rather than killing it", ()
       hostId: "host-1",
       epicId: "epic-1",
       commandId: "cmd-1",
+      chat: null,
     });
     // The shell's pids are NOT folded into the kill: the chat's are the only
     // ones signalled.
@@ -5066,6 +5069,7 @@ describe("ResourceMonitorPopover · stopping a shell rather than killing it", ()
       hostId: "host-1",
       epicId: "epic-1",
       commandId: "cmd-1",
+      chat: null,
     });
     expect(resourcesKillMock.mutate).not.toHaveBeenCalled();
   });
@@ -5206,6 +5210,26 @@ describe("ResourceMonitorPopover · host picker", () => {
       screen.getByTestId("resource-monitor-host-return-to-active"),
     );
     expect(returnToActive).toHaveBeenCalled();
+  });
+
+  it("offers no way back to an active host for an unreachable pick when the app has none", () => {
+    hostScopeMock.scope = watchingSecondHostScope({
+      status: "unreachable",
+      activeHostId: null,
+      activeHost: null,
+    });
+    hostScopeMock.hasExplicitPick = true;
+    installStubFactory();
+    renderPopover();
+
+    fireEvent.click(screen.getByRole("button", { name: "Resources" }));
+
+    expect(
+      screen.getByTestId("resource-monitor-host-unavailable"),
+    ).not.toBeNull();
+    expect(
+      screen.queryByTestId("resource-monitor-host-return-to-active"),
+    ).toBeNull();
   });
 
   it("holds the global stream mount out of the tree while the pick has not resolved its own client", () => {
@@ -5504,6 +5528,26 @@ describe("ResourceMonitorPopover · host picker", () => {
     expect(returnToActive).toHaveBeenCalled();
   });
 
+  it("offers no way back to an active host for a pick too old to stream when the app has none", () => {
+    hostScopeMock.scope = watchingSecondHostScope({
+      activeHostId: null,
+      activeHost: null,
+    });
+    hostScopeMock.hasExplicitPick = true;
+    hostScopeMock.streamBinding = fakeScopedStreamBinding();
+    globalResourcesUnsupportedMock.unsupported = true;
+    renderPopover();
+
+    fireEvent.click(screen.getByRole("button", { name: "Resources" }));
+
+    expect(
+      screen.getByTestId("resource-monitor-host-incompatible"),
+    ).not.toBeNull();
+    expect(
+      screen.queryByTestId("resource-monitor-host-return-to-active"),
+    ).toBeNull();
+  });
+
   it("does not show the incompatible notice for the active host, even when unsupported", () => {
     hostScopeMock.scope = SINGLE_HOST_SCOPE;
     globalResourcesUnsupportedMock.unsupported = true;
@@ -5739,6 +5783,54 @@ describe("ResourceMonitorPopover · custom trigger", () => {
     expect(screen.getByRole("dialog").getAttribute("data-side")).toBe("top");
   });
 
+  it("does not re-render the wrapper when a new resource sample lands", () => {
+    const stub = installStubFactory();
+    const commits = vi.fn();
+    render(
+      <TooltipProvider>
+        <EpicLease epicId="epic-1" />
+        <Profiler id="resource-monitor" onRender={commits}>
+          <ResourceMonitorPopover
+            trigger="custom"
+            claimsOpenAction
+            contentSide="top"
+            triggerNode={
+              <button type="button" data-testid="status-bar-trigger">
+                cpu
+              </button>
+            }
+          />
+        </Profiler>
+        {/* A reading outside the profiled wrapper: it must redraw, or the
+            sample never reached the store and the silence proves nothing. */}
+        <ResourceMonitorPopover
+          trigger="header-button"
+          form="inline"
+          claimsOpenAction={false}
+        />
+      </TooltipProvider>,
+    );
+    act(() => {
+      stub.emit().onSnapshot(projection({ app: app(), owners: [owner({})] }));
+    });
+    const reading = screen.getByTestId("resource-monitor-header-button");
+    const before = reading.getAttribute("aria-label");
+    commits.mockClear();
+
+    act(() => {
+      stub.emit().onUpdate(
+        projection({
+          sampledAt: 2_000,
+          app: { ...app(), sampledAt: 2_000, cpuPercent: 80 },
+          owners: [owner({ sampledAt: 2_000, cpuPercent: 40 })],
+        }),
+      );
+    });
+
+    expect(reading.getAttribute("aria-label")).not.toBe(before);
+    expect(commits).not.toHaveBeenCalled();
+  });
+
   it("leaves the header's own panel opening downward", () => {
     installStubFactory();
     renderPopover();
@@ -5819,6 +5911,28 @@ describe("ResourceMonitorPopover · header-button forms (G6)", () => {
     expect(button.getAttribute("aria-label")).toBe(
       "Resources: mem 20.0 MB, procs 1",
     );
+  });
+
+  it("redraws the header button's reading when a new sample lands", () => {
+    const stub = renderPopoverForm("inline");
+    act(() => {
+      stub.emit().onSnapshot(projection({ app: app(), owners: [owner({})] }));
+    });
+    const button = screen.getByTestId("resource-monitor-header-button");
+    const before = button.getAttribute("aria-label");
+
+    act(() => {
+      stub.emit().onUpdate(
+        projection({
+          sampledAt: 2_000,
+          app: { ...app(), sampledAt: 2_000, cpuPercent: 160 },
+          owners: [owner({})],
+        }),
+      );
+    });
+
+    expect(button.getAttribute("aria-label")).not.toBe(before);
+    expect(button.getAttribute("aria-label")).toContain("cpu 10");
   });
 
   it("is not w-full in the header's own form, unlike the strip's readout", () => {

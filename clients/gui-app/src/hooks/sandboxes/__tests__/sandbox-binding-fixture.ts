@@ -72,6 +72,9 @@ export interface FakeSandboxBinding {
     readonly refresh: Mock<() => void>;
     /** A wake reads the host's sandbox facts (a team's asks first); none by default. */
     readonly findById: Mock<(hostId: string) => HostDirectoryEntry | null>;
+    /** No computer of this machine's own: whether one is unavailable reads it. */
+    readonly getLocalHostId: () => string | null;
+    readonly onChange: () => { readonly dispose: () => void };
   };
 }
 
@@ -128,6 +131,8 @@ export function createFakeSandboxBinding(): FakeSandboxBinding {
       findById: vi.fn<(hostId: string) => HostDirectoryEntry | null>(
         () => null,
       ),
+      getLocalHostId: () => null,
+      onChange: () => ({ dispose: () => undefined }),
     },
   };
 }

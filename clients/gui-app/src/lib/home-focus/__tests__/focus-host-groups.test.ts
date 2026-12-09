@@ -106,6 +106,7 @@ function backgroundRow(
     taskTitle: "Task",
     chatTitle: "Chat",
     hostId: null,
+    chatHostId: null,
     label: "10min heartbeat",
     kind: "background-item",
     itemKind: "monitor",

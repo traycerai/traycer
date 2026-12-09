@@ -34,7 +34,8 @@ vi.mock("@/components/settings/panels/use-provider-native-scope", async () => {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { serveComputer } from "@/lib/host/test-support/serving-computer";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { RetryableTransportError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -94,6 +95,10 @@ const DOCS_SERVER: ProviderMcpServer = {
   configOnly: false,
   stdioDegraded: false,
 };
+
+beforeEach(() => {
+  serveComputer("host-a");
+});
 
 afterEach(() => {
   cleanup();

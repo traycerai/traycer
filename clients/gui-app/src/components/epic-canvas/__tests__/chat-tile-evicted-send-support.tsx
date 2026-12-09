@@ -21,6 +21,7 @@ import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-ru
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import type { ChatSubscribeServerFrame } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   ChatRunSettings,
@@ -37,6 +38,7 @@ import {
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
 import { ChatTile } from "@/components/epic-canvas/renderers/chat-tile";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
@@ -61,6 +63,8 @@ import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
 import { PoolChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { ListedEvicted } from "./chat-tile-evicted-send-listed";
+import { PaneVisibleHost } from "./chat-tile-evicted-send-pane-visibility";
+import { resetEvictedTilePaneVisible } from "./chat-tile-evicted-send-pane-visibility-state";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
@@ -260,6 +264,17 @@ interface ChatStream {
 
 export const streams: ChatStream[] = [];
 
+export type SnapshotMessage = Extract<
+  ChatSubscribeServerFrame,
+  { readonly kind: "snapshot" }
+>["snapshot"]["chat"]["messages"][number];
+
+/**
+ * Messages a test adds to the transcript every opened stream's snapshot
+ * carries, after the fixture's earlier message. Reset for every test.
+ */
+export const snapshotMessages: SnapshotMessage[] = [];
+
 function installChatStreams(): void {
   __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
     const sent: ChatSubscribeClientFrame[] = [];
@@ -289,6 +304,24 @@ export function openStream(
   managedCommands: readonly ManagedCommand[] | undefined,
   ownerUserId: string,
 ): void {
+  openStreamInTurn(stream, access, {
+    managedCommands,
+    ownerUserId,
+    turn: "settled",
+  });
+}
+
+/** `openStream` whose snapshot says a turn is streaming, or idle. */
+export function openStreamInTurn(
+  stream: ChatStream,
+  access: ChatAccessFixture,
+  options: {
+    readonly managedCommands: readonly ManagedCommand[] | undefined;
+    readonly ownerUserId: string;
+    readonly turn: "streaming" | "settled";
+  },
+): void {
+  const { managedCommands, ownerUserId, turn } = options;
   if (
     access.role === "owner" &&
     (access.ownerUserId !== ownerUserId ||
@@ -297,7 +330,11 @@ export function openStream(
     throw new Error("expected live access for the saved creator");
   }
   act(() => {
-    stream.callbacks.onConnectionStatus("open", null, null, null);
+    // A streaming turn opens after its snapshot, so the session is never
+    // idle-and-open between the two, which a hidden tile would catch up on.
+    if (turn === "settled") {
+      stream.callbacks.onConnectionStatus("open", null, null, null);
+    }
     stream.callbacks.onSnapshot({
       kind: "snapshot",
       hasBinaryPayload: false,
@@ -340,6 +377,7 @@ export function openStream(
               timestamp: 1,
               sessionAnchor: null,
             },
+            ...snapshotMessages,
           ],
           events: [],
         },
@@ -349,8 +387,9 @@ export function openStream(
           canAct: access.canAct,
         },
         queue: { status: "idle", items: [] },
-        runStatus: "idle",
+        runStatus: turn === "streaming" ? "running" : "idle",
         activeTurn: null,
+        ...(turn === "streaming" ? { turnInProgress: true } : {}),
         pendingApprovals: [],
         pendingInterviews: [],
         worktreeBinding: {
@@ -380,6 +419,9 @@ export function openStream(
         portForwards: [],
       },
     });
+    if (turn === "streaming") {
+      stream.callbacks.onConnectionStatus("open", null, null, null);
+    }
   });
 }
 
@@ -485,7 +527,10 @@ export interface Mounted {
   readonly queryClient: QueryClient;
 }
 
-function mountEvictedTile(source: ChatSourceFixture): Mounted {
+function mountEvictedTile(
+  source: ChatSourceFixture,
+  tabHostId: string,
+): Mounted {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
@@ -519,13 +564,15 @@ function mountEvictedTile(source: ChatSourceFixture): Mounted {
                     source.starterUserId,
                   )}
                 >
-                  <TabHostProvider hostId={HOST_ID}>
-                    <ChatTile
-                      node={CHAT_ARTIFACT}
-                      viewTabId="tab-evicted-send"
-                      tileId="pane-evicted-send"
-                      isActive
-                    />
+                  <TabHostProvider hostId={tabHostId}>
+                    <PaneVisibleHost>
+                      <ChatTile
+                        node={{ ...CHAT_ARTIFACT, hostId: tabHostId }}
+                        viewTabId="tab-evicted-send"
+                        tileId="pane-evicted-send"
+                        isActive
+                      />
+                    </PaneVisibleHost>
                   </TabHostProvider>
                 </ListedEvicted>
               </TestEpicSessionWrapper>
@@ -538,20 +585,37 @@ function mountEvictedTile(source: ChatSourceFixture): Mounted {
   return { witnessClient, witness, queryClient };
 }
 
-export async function mountOnThePool(
+export function mountOnThePool(
   access: ChatAccessFixture,
   source: ChatSourceFixture,
 ): Promise<Mounted> {
-  const mounted = mountEvictedTile(source);
-  await waitFor(() => {
-    expect(mounted.witnessClient.sessions).toHaveLength(1);
-  });
-  act(() => {
-    mounted.witnessClient.sessions[0]?.emit(
-      { kind: "serving", hasBinaryPayload: false, serving: AT_REST },
-      null,
-    );
-  });
+  return mountOnThePoolBoundTo(HOST_ID, AT_REST, access, source);
+}
+
+/**
+ * The tile's bound host is `tabHostId`: its node and its tab both carry it.
+ * `serving` is what the serving witness first says of the chat.
+ */
+export async function mountOnThePoolBoundTo(
+  tabHostId: string,
+  serving: ChatServing,
+  access: ChatAccessFixture,
+  source: ChatSourceFixture,
+): Promise<Mounted> {
+  const mounted = mountEvictedTile(source, tabHostId);
+  // A tile bound to Traycer cloud has no computer to watch: it reads the chat
+  // from the cloud without the serving witness.
+  if (tabHostId !== POOL_HOST_ID) {
+    await waitFor(() => {
+      expect(mounted.witnessClient.sessions).toHaveLength(1);
+    });
+    act(() => {
+      mounted.witnessClient.sessions[0]?.emit(
+        { kind: "serving", hasBinaryPayload: false, serving },
+        null,
+      );
+    });
+  }
   await waitFor(() => {
     expect(streams).toHaveLength(1);
   });
@@ -684,7 +748,9 @@ export function resetEvictedSendFixture(): void {
   resetFocusedComposerControlsForTests();
   // The image's bytes are already on the chat's host, so its hash goes bare.
   setHostHeldImageHashes(CHAT_ARTIFACT.id, null, [HASH]);
+  resetEvictedTilePaneVisible();
   streams.length = 0;
+  snapshotMessages.length = 0;
   hydrates.length = 0;
   installChatStreams();
   epicHarness.install(seedDocWithChat, "editor");

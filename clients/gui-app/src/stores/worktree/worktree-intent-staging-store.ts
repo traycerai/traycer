@@ -17,6 +17,7 @@ import {
 } from "@/lib/persist/preference-storage";
 import { basePersistOptions, worktreeIntentStagingKey } from "@/lib/persist";
 import { persistRouted } from "@/lib/persist/routed-persist";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { createWorktreeRetryIdentity } from "@/lib/worktree/worktree-retry-identity";
 import {
   worktreeFolderIntentReferencesRemoved,
@@ -28,7 +29,6 @@ import {
   EMPTY_STAGING_CONTENTS,
   hostAgnosticStagingId,
   isPersistableStagingKey,
-  jsonValuesEqual,
   PENDING_FORK_CHAT_OWNER_ID,
   QUEUE_EDIT_OWNER_PREFIX,
   serializedStagingKeyHostSegment,

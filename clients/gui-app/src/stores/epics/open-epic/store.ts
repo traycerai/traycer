@@ -195,6 +195,8 @@ import {
   type AcknowledgedBodyCarry,
   type BodyDelivery,
   type GrantEndAnswer,
+  type RestoredBodyEdits,
+  type RestoredRendererEdit,
   type StagedBodySettlement,
 } from "./runtime/worker/named-body-obligations";
 import type { RuntimeProjectionHandlers } from "@traycer-clients/shared/replica-runtime/worker/runtime-projection-subscription";
@@ -1383,6 +1385,8 @@ type PrepareBodyEditorInstall = (
 
 export interface BodyEditorHandoff {
   drain(): boolean;
+  /** An input method composition is open in the editor. */
+  composing(): boolean;
   onInputSettled(listener: () => void): () => void;
   ownsBinding(binding: BodyEditorBinding): boolean;
   prepareInstall: PrepareBodyEditorInstall;
@@ -1601,6 +1605,30 @@ export interface OpenEpicStoreHandle {
   readonly readOwedBodyCuts?: (
     artifactId: string | undefined,
   ) => readonly RendererBodyCutRef[];
+  /**
+   * No document body is materialized until `restored` settles, so the first
+   * install of each body already holds the edits restored before it.
+   */
+  readonly holdBodyInstallsUntil?: (restored: Promise<void>) => void;
+  /**
+   * Owes edits kept on the device by an earlier run of the app, as unsent
+   * renderer edits of this binding, and keeps the body read-only until an
+   * install places them or `placed` settles false.
+   */
+  readonly restoreHeldBodyEdits?: (
+    artifactId: string,
+    edits: readonly RestoredRendererEdit[],
+  ) => RestoredBodyEdits;
+  /** Whether an editor of the body has a composition open. */
+  readonly isBodyComposing?: (artifactId: string) => boolean;
+  /**
+   * Calls `idle` once no editor of the named bodies (every body when null)
+   * has a composition open, and answers how to stop waiting.
+   */
+  readonly whenBodiesStopComposing?: (
+    artifactIds: readonly string[] | null,
+    idle: () => void,
+  ) => () => void;
   // eslint-disable-next-line max-params -- Revalidation uses the exact captured refs without recapturing bytes.
   readonly readRendererBodyTail?: (
     artifactId: string,
@@ -2788,6 +2816,39 @@ export function createOpenEpicStore(
   const bodySendingPauses = new Set<object>();
   let bodySendingStopped = false;
   const bodyWriters = new Map<string, Set<(suspended: boolean) => void>>();
+  /**
+   * Restores of edits kept on the device still to be placed in each body. A
+   * body with any takes no typing: no restore lands in a body the person can
+   * type in.
+   */
+  const bodyRestoresPending = new Map<string, number>();
+  function setBodyWritersSuspended(artifactId: string, suspended: boolean) {
+    for (const setSuspended of [...(bodyWriters.get(artifactId) ?? [])])
+      setSuspended(suspended);
+  }
+  /** Keeps the body read-only until the answer is called. */
+  function holdBodyForRestore(artifactId: string): () => void {
+    const pending = bodyRestoresPending.get(artifactId) ?? 0;
+    bodyRestoresPending.set(artifactId, pending + 1);
+    if (pending === 0) setBodyWritersSuspended(artifactId, true);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const left = (bodyRestoresPending.get(artifactId) ?? 1) - 1;
+      if (left > 0) {
+        bodyRestoresPending.set(artifactId, left);
+        return;
+      }
+      bodyRestoresPending.delete(artifactId);
+      setBodyWritersSuspended(artifactId, false);
+    };
+  }
+  function isBodyComposing(artifactId: string): boolean {
+    return registeredBodyEditors(artifactId).some((editor) =>
+      editor.composing(),
+    );
+  }
   function registeredBodyEditors(artifactId: string): BodyEditorHandoff[] {
     return [...mountedBodyEditors]
       .filter(
@@ -2919,6 +2980,8 @@ export function createOpenEpicStore(
       bodyWriters.get(artifactId) ?? new Set<(suspended: boolean) => void>();
     bodyWriters.set(artifactId, writers);
     writers.add(setSuspended);
+    // An editor mounted while a restore is pending joins the read-only body.
+    if (bodyRestoresPending.has(artifactId)) setSuspended(true);
     return () => {
       writers.delete(setSuspended);
       if (writers.size === 0) bodyWriters.delete(artifactId);
@@ -5441,6 +5504,8 @@ export function createOpenEpicStore(
 
   const bodyBudget = createHotBodyBudgetAdapter(options.accounting);
   const bodyScheduler = createRendererRuntimeEnvironment().scheduler;
+  /** Set while edits kept on the device are being restored; see `holdBodyInstallsUntil`. */
+  let bodyRestoreGate: Promise<void> | null = null;
 
   const namedBodies = createNamedBodyObligations({
     readCarryWork: (key) => ({
@@ -5491,7 +5556,7 @@ export function createOpenEpicStore(
         )
       );
     },
-    materialize: ({
+    materialize: async ({
       key: artifactId,
       binding,
       previousHold,
@@ -5507,6 +5572,8 @@ export function createOpenEpicStore(
           ? {}
           : { pendingCompletionIds: completionIds }),
       };
+      const restoring = bodyRestoreGate;
+      if (restoring !== null) await restoring;
       return runtime.port.call("body/materialize", request, NO_TRANSFER);
     },
     endGrant: async (docKey, binding, hold, displayed) => {
@@ -6785,6 +6852,65 @@ export function createOpenEpicStore(
     },
     observeBodyCuts: (observer) => namedBodies.observeBodyCuts(observer),
     readOwedBodyCuts: (artifactId) => namedBodies.readOwedBodyCuts(artifactId),
+    holdBodyInstallsUntil: (restored) => {
+      const gate = restored.then(
+        () => undefined,
+        () => undefined,
+      );
+      bodyRestoreGate = gate;
+      void gate.then(() => {
+        if (bodyRestoreGate === gate) bodyRestoreGate = null;
+      });
+    },
+    restoreHeldBodyEdits: (artifactId, edits) => {
+      const release = holdBodyForRestore(artifactId);
+      const restored = namedBodies.restore(artifactId, edits);
+      void restored.placed.then(release);
+      return restored;
+    },
+    isBodyComposing,
+    whenBodiesStopComposing: (artifactIds, idle) => {
+      let waiting = true;
+      let stops: (() => void)[] = [];
+      const stop = (): void => {
+        waiting = false;
+        for (const release of stops.splice(0)) release();
+      };
+      const bodies = (): readonly string[] =>
+        artifactIds ??
+        [...mountedBodyEditors].flatMap((entry) =>
+          entry.epicId === epicId && entry.userId === userId
+            ? [entry.artifactId]
+            : [],
+        );
+      const attempt = (): void => {
+        if (!waiting) return;
+        for (const release of stops.splice(0)) release();
+        const composing = bodies().flatMap((artifactId) =>
+          registeredBodyEditors(artifactId).filter((editor) =>
+            editor.composing(),
+          ),
+        );
+        if (composing.length === 0) {
+          stop();
+          idle();
+          return;
+        }
+        const onMounted = (changedEpic: string, changedUser: string | null) => {
+          if (changedEpic === epicId && changedUser === userId) attempt();
+        };
+        mountedBodyEditorObservers.add(onMounted);
+        // A composition ends with an input-settled wake.
+        stops = [
+          ...composing.map((editor) => editor.onInputSettled(attempt)),
+          () => {
+            mountedBodyEditorObservers.delete(onMounted);
+          },
+        ];
+      };
+      attempt();
+      return stop;
+    },
     // eslint-disable-next-line max-params -- Revalidate the same held binding and accounted cuts at install.
     readRendererBodyTail: (
       artifactId,

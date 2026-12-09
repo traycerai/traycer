@@ -1,9 +1,9 @@
 import { z } from "zod";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import {
-  hostNotificationsCloudFeedRowSchemaV18,
+  hostNotificationsCloudFeedRowSchemaV19,
   hostNotificationsCloudFeedSummarySchema,
-  type HostNotificationsCloudFeedRowV18,
+  type HostNotificationsCloudFeedRowV19,
   type HostNotificationsCloudFeedSummary,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
@@ -19,7 +19,7 @@ const SERVICE = "host.notifications.cloudFeed.subscribe";
 
 /** The account notification feed as the list and the badge paint it. */
 export interface NotificationFeedReplicaPage {
-  readonly rows: readonly HostNotificationsCloudFeedRowV18[];
+  readonly rows: readonly HostNotificationsCloudFeedRowV19[];
   readonly summary: HostNotificationsCloudFeedSummary;
   /**
    * The `cloudFeed.subscribe` version the serving tier negotiated when this
@@ -39,7 +39,7 @@ const shellSchema = z.object({
     })
     .nullable(),
 });
-const rowsSchema = z.array(hostNotificationsCloudFeedRowSchemaV18);
+const rowsSchema = z.array(hostNotificationsCloudFeedRowSchemaV19);
 
 /**
  * The cloud notification feed in the replica tier. Every row is the

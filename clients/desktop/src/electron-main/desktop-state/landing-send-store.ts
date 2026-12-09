@@ -10,6 +10,7 @@ import {
   chatRecoveryDraftId,
   desktopDraftDeliverySchema,
   HELD_LANDING_SEND_DEADLINE_MS,
+  parseMirroredDraftRow,
 } from "@traycer-clients/shared/landing-send-operations";
 import type {
   ChatDraftSend,
@@ -200,6 +201,11 @@ export interface LandingSendsLedger {
     edit: AuthoredDraftEdit,
   ): { readonly draftId: string } | null;
   occupyDraftSlot?(address: DraftTakeAddress, clearRevision: number): void;
+  releaseDraftSlot?(
+    address: DraftTakeAddress,
+    draftId: string,
+    clearRevision: number,
+  ): void;
   prepareChatDraftTake?(source: DraftTakeSource): DraftTake | null;
   applyChatDraftTake?(take: DraftTake): void;
   canRestoreChatDraftTake?(take: DraftTake, newAddress: boolean): boolean;
@@ -264,6 +270,8 @@ export class LandingSendStore {
   private isCurrentDraftAccount = (_accountId: string): boolean => true;
   private readonly freshDraftIds = new Set<string>();
   private readonly unpublishedDraftIds = new Set<string>();
+  private readonly supersededDraftIds = new Set<string>();
+  private readonly supersededByDraftId = new Map<string, Set<string>>();
   private retirementView: LandingDraftRetirementSnapshot = {
     revision: 0,
     retiredIds: null,
@@ -296,6 +304,10 @@ export class LandingSendStore {
     { readonly revision: number; readonly accountId: string }
   >();
   private readonly heldChatSends = new Map<string, HeldChatSend>();
+  private openTakenIds: {
+    readonly sends: readonly TrackedChatSend[];
+    readonly ids: ReadonlySet<string>;
+  } | null = null;
   private readonly preparingImageRetries = new Map<string, string>();
   private displacedDraftRevision = 0;
   private readRecoveryWrite:
@@ -891,10 +903,17 @@ export class LandingSendStore {
     return "live";
   }
 
+  /**
+   * Asked once per stored draft row by every admission pass, so the set is
+   * kept while the committed sends are the same array and none is held.
+   */
   private openTakenDraftIds(): ReadonlySet<string> {
-    return new Set(
+    const sends = this.knownChatSends;
+    if (this.heldChatSends.size === 0 && this.openTakenIds?.sends === sends)
+      return this.openTakenIds.ids;
+    const ids = new Set(
       [
-        ...this.knownChatSends,
+        ...sends,
         ...[...this.heldChatSends.values()].map(({ send }) => send),
       ].flatMap(({ drafts }) =>
         drafts.flatMap(({ take }) =>
@@ -902,6 +921,8 @@ export class LandingSendStore {
         ),
       ),
     );
+    this.openTakenIds = this.heldChatSends.size === 0 ? { sends, ids } : null;
+    return ids;
   }
 
   retirementSnapshot(): LandingDraftRetirementSnapshot {
@@ -987,12 +1008,31 @@ export class LandingSendStore {
           !this.canUseComposerDraft(edit.draftId))
           ? null
           : this.options.ledger.admitDraftAuthorEdit?.(edit);
-      if (authored != null) this.admittedComposerIds.add(authored.draftId);
-      return unchanged(
-        authored == null
-          ? { kind: "unavailable", reason: "draft edit refused" }
-          : { kind: "draft-authored", draftId: authored.draftId },
-      );
+      let changed = false;
+      if (authored != null) {
+        this.admittedComposerIds.add(authored.draftId);
+        // The owner lookup reads every mirrored draft, so only a remap pays
+        // it, never a keystroke. Admission writes the slot's row in a later
+        // turn: the rows still name the superseded id's owner here.
+        if (authored.draftId !== edit.draftId) {
+          changed = this.handleSupersededDraft(
+            edit.draftId,
+            authored.draftId,
+            accountId,
+            this.knownDraftOwner(edit.draftId, accountId) ??
+              this.draftRowOwner(edit.row),
+            null,
+          );
+        }
+      }
+      return {
+        response:
+          authored == null
+            ? { kind: "unavailable", reason: "draft edit refused" }
+            : { kind: "draft-authored", draftId: authored.draftId },
+        changed,
+        delivered: null,
+      };
     }
     if (request.kind === "occupy-draft-slot") {
       if (
@@ -1001,6 +1041,18 @@ export class LandingSendStore {
       )
         this.options.ledger.occupyDraftSlot?.(
           request.address,
+          request.clearRevision,
+        );
+      return unchanged({ kind: "chat-draft-send-settled" });
+    }
+    if (request.kind === "release-draft-slot") {
+      if (
+        this.isCurrentDraftAccount(request.accountId) &&
+        !this.isRetiredAccount(request.accountId)
+      )
+        this.options.ledger.releaseDraftSlot?.(
+          request.address,
+          request.draftId,
           request.clearRevision,
         );
       return unchanged({ kind: "chat-draft-send-settled" });
@@ -1054,6 +1106,11 @@ export class LandingSendStore {
     }
     if (request.kind === "check-draft") {
       const state = this.retiredState(request.draftId);
+      if (state === "live" && this.supersededDraftIds.has(request.draftId))
+        return unchanged({
+          kind: "unavailable",
+          reason: "draft id superseded",
+        });
       if (request.writingTo !== undefined && state === "live") {
         if (this.isRetiredAccount(request.writingTo.accountId))
           return unchanged(ACCOUNT_EVIDENCE_UNAVAILABLE);
@@ -1223,15 +1280,45 @@ export class LandingSendStore {
       return unchanged({ kind: "chat-draft-send-tracked" });
     }
     const drafts: TrackedDraft[] = [];
+    const pendingSuperseded: Array<{
+      readonly supersededId: string;
+      readonly replacementId: string;
+      readonly knownOwner: string | null;
+      readonly fallbackTarget: LandingDraftDeleteTarget;
+    }> = [];
     for (const draft of send.drafts) {
       const { source, ...delivery } = draft;
       if (source !== undefined) {
+        const preTakeOwner = this.knownDraftOwner(
+          delivery.draftId,
+          send.accountId,
+        );
         const take = this.options.ledger.prepareChatDraftTake?.(source);
         if (take == null || !this.canUseComposerDraft(take.draftId))
           return unchanged({
             kind: "unavailable",
             reason: "draft take refused",
           });
+        if (delivery.draftId !== take.draftId) {
+          pendingSuperseded.push({
+            supersededId: delivery.draftId,
+            replacementId: take.draftId,
+            knownOwner: preTakeOwner ?? this.draftRowOwner(source.row),
+            fallbackTarget: delivery.target,
+          });
+        }
+        const remappedIds = this.supersededByDraftId.get(take.draftId);
+        if (remappedIds !== undefined) {
+          for (const supersededId of remappedIds) {
+            if (supersededId === delivery.draftId) continue;
+            pendingSuperseded.push({
+              supersededId,
+              replacementId: take.draftId,
+              knownOwner: this.knownDraftOwner(supersededId, send.accountId),
+              fallbackTarget: delivery.target,
+            });
+          }
+        }
         const publishingTo = this.publishingDrafts.get(take.draftId);
         const owner =
           publishingTo?.accountId === send.accountId
@@ -1266,16 +1353,99 @@ export class LandingSendStore {
       this.publishingDrafts.delete(take.draftId);
       this.admittedComposerIds.delete(take.draftId);
       this.servedComposerIds.delete(take.draftId);
+      this.supersededByDraftId.delete(take.draftId);
       if (!this.retirementReady()) this.freshDraftIds.add(take.freshId);
       this.options.ledger.applyChatDraftTake?.(take);
+    }
+    let retiredRemapped = false;
+    for (const {
+      supersededId,
+      replacementId,
+      knownOwner,
+      fallbackTarget,
+    } of pendingSuperseded) {
+      if (
+        this.handleSupersededDraft(
+          supersededId,
+          replacementId,
+          send.accountId,
+          knownOwner,
+          fallbackTarget,
+        )
+      )
+        retiredRemapped = true;
     }
     if (drafts.some(({ take }) => take !== undefined))
       this.emitRetirementChange();
     return {
       response: { kind: "chat-draft-send-tracked" },
-      changed: saved,
+      changed: saved || retiredRemapped,
       delivered: null,
     };
+  }
+
+  private knownDraftOwner(draftId: string, accountId: string): string | null {
+    const publishingTo = this.publishingDrafts.get(draftId);
+    if (publishingTo?.accountId === accountId) return publishingTo.hostId;
+    return this.options.ledger.mirroredDraftOwner?.(draftId) ?? null;
+  }
+
+  private draftRowOwner(rawRow: string): string | null {
+    const parsed = parseMirroredDraftRow(rawRow);
+    return typeof parsed?.ownerHostId === "string" &&
+      parsed.ownerHostId.length > 0
+      ? parsed.ownerHostId
+      : null;
+  }
+
+  private handleSupersededDraft(
+    supersededId: string,
+    replacementId: string,
+    accountId: string,
+    knownOwner: string | null,
+    fallbackTarget: LandingDraftDeleteTarget | null,
+  ): boolean {
+    if (
+      this.originatedChatTakes.has(supersededId) ||
+      this.openTakenDraftIds().has(supersededId) ||
+      this.readyState().retirements.entries.has(supersededId) ||
+      this.takenDraftReceipts.has(supersededId)
+    )
+      return false;
+    this.supersededDraftIds.add(supersededId);
+    if (this.supersededDraftIds.size > UNPUBLISHED_DRAFT_ID_CAP) {
+      const oldest = this.supersededDraftIds.values().next();
+      if (!oldest.done) this.supersededDraftIds.delete(oldest.value);
+    }
+    const target =
+      knownOwner !== null
+        ? fallbackTarget === null
+          ? { hostId: knownOwner, accountId }
+          : { ...fallbackTarget, hostId: knownOwner }
+        : !this.unpublishedDraftIds.has(supersededId)
+          ? fallbackTarget
+          : null;
+    if (target === null) {
+      if (!this.unpublishedDraftIds.has(supersededId)) {
+        let pending = this.supersededByDraftId.get(replacementId);
+        if (pending === undefined) {
+          pending = new Set<string>();
+          this.supersededByDraftId.set(replacementId, pending);
+          if (this.supersededByDraftId.size > UNPUBLISHED_DRAFT_ID_CAP) {
+            const oldest = this.supersededByDraftId.keys().next();
+            if (!oldest.done) this.supersededByDraftId.delete(oldest.value);
+          }
+        }
+        pending.add(supersededId);
+      }
+      return false;
+    }
+    this.publishingDrafts.delete(supersededId);
+    this.supersededDraftIds.delete(supersededId);
+    this.admittedComposerIds.delete(supersededId);
+    this.servedComposerIds.delete(supersededId);
+    this.oweTakenDraftDelete(supersededId, target, 0);
+    return true;
   }
 
   private retryChatDraftSend(
@@ -2596,6 +2766,7 @@ export class LandingSendStore {
     }
     this.pendingRetirements.delete(draftId);
     this.unpublishedDraftIds.delete(draftId);
+    this.supersededDraftIds.delete(draftId);
     if (delivery?.epicId != null) this.publishingDrafts.delete(draftId);
     if (confirmedAt !== null) this.forgetLandingDeleteRevision(draftId);
     if (this.retirementView.pendingIds?.includes(draftId))
@@ -3066,6 +3237,8 @@ export class LandingSendStore {
     const wasIndexHeld = this.indexHeld;
     this.indexHeld = false;
     this.freshDraftIds.clear();
+    this.supersededDraftIds.clear();
+    this.supersededByDraftId.clear();
     this.admittedComposerIds.clear();
     this.servedComposerIds.clear();
     if (this.status.kind !== "ready") {

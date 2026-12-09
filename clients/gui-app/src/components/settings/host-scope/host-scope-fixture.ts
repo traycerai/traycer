@@ -67,7 +67,6 @@ export function hostScopeOptionFixture(
       label: "Online",
       detail: null,
       tone: "live",
-      live: true,
     },
     updateState: "current",
     entry: null,
@@ -278,7 +277,6 @@ export function noHostsScopeModule() {
       scopedHostId: null,
       setScopedHostId: () => undefined,
       defaultsToFirstHost: false,
-      offlineReadsAway: false,
     },
   };
 }

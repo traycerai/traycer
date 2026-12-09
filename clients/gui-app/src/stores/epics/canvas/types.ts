@@ -98,10 +98,12 @@ export type TerminalTitleSource = "default" | "manual";
  * when the underlying Y.Doc projection evolves. Renderer-local terminal and
  * browser tabs use their own ref shapes instead.
  *
- * `hostId` is the host (== device) the artifact lives on. Per
- * CLAUDE.md, chat/terminal artifacts are bound to a host for life;
- * binding is set at open time and survives serialization. Tiles read it
- * via `useTabHostId()` instead of the reactive global.
+ * `hostId` is the host (== device) stamped at open time; it survives
+ * serialization. Per CLAUDE.md, a chat is bound to that host for life. A task
+ * record (spec, ticket, story, review, HTML, file, canvas) instead follows the
+ * server that holds the task, and the stamp is only its fallback while no task
+ * session is open (`renderTile`). Tiles read their host via `useTabHostId()`
+ * instead of the reactive global.
  *
  * `instanceId` is the per-tab identity (a fresh uuid minted when the tab
  * is opened), decoupled from the content `id`. Tab identity - active /

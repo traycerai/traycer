@@ -446,6 +446,7 @@ function activationDebtStatusHandler(): MockHandlerMap<HostRpcRegistry> {
       sessions: null,
       updatesExternallyManaged: null,
       previousExit: null,
+      recordsHub: false,
     }),
   };
 }
@@ -913,6 +914,7 @@ function statusWithBusy(
     sessions: null,
     updatesExternallyManaged: null,
     previousExit: null,
+    recordsHub: false,
   };
 }
 
@@ -1562,6 +1564,7 @@ function activationAttemptStatusHandler(): MockHandlerMap<HostRpcRegistry> {
       sessions: null,
       updatesExternallyManaged: null,
       previousExit: null,
+      recordsHub: false,
     }),
     "host.update.check": () => ({
       outcome: "ok" as const,
