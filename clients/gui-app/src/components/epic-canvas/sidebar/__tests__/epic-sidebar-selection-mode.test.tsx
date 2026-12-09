@@ -1364,9 +1364,21 @@ function fakeEpicStoreState() {
     chats: {
       allIds: chatRecords.map((record) => record.id),
       byId: Object.fromEntries(
-        chatRecords.map((record) => [record.id, { hostId: record.hostId }]),
+        // Each chat states its kind, as every chat a host has labelled does:
+        // a kind-less one would carry "Not ready yet", which is not what
+        // these rows are about.
+        chatRecords.map((record) => [
+          record.id,
+          {
+            hostId: record.hostId,
+            chatKind: record.parentId === null ? "bot" : "agent",
+          },
+        ]),
       ),
     },
+    // A store always carries the task's chat migration, which a chat row's
+    // read-only mark reads.
+    chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
     // The tree index, because the row-level tree reads subscribe HERE now
     // rather than through `useEpicTreeIndex`. A row that used to take the
     // whole slice re-rendered on every record change; it now selects its own
@@ -1525,6 +1537,7 @@ import {
 } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { EMPTY_RECORD_STAND_INS } from "@/stores/epics/open-epic/types";
+import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 
 const TAB_ID = "tab-1";
 const EPIC_ID = "epic-1";
