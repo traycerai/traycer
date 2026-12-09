@@ -167,3 +167,115 @@ describe("the Detailed view toggle", () => {
     ).toBe("Detailed view");
   });
 });
+
+describe("the view of a chat its host recorded an old conversation in", () => {
+  const UNFOLDED: ChatProjection["oldHistory"] = {
+    version: 1,
+    state: "unfolded",
+  };
+  const FOLDED: ChatProjection["oldHistory"] = {
+    version: 1,
+    state: "folded",
+    messageId: "her-first",
+    at: 5_000,
+  };
+  const NEVER: ChatProjection["oldHistory"] = { version: 1, state: "never" };
+
+  it.each([
+    ["unfolded", UNFOLDED],
+    ["folded", FOLDED],
+  ])(
+    "is the conversation when nothing is chosen, though a %s bot made before the build would open Detailed by its age alone",
+    (state, oldHistory) => {
+      const id = `old-history-${state}`;
+
+      expect(
+        viewOf(
+          id,
+          [chat(id, { chatKind: "bot", createdAt: OLD, oldHistory })],
+          "probe",
+        ),
+      ).toBe("courier|not-detailed|conversation");
+    },
+  );
+
+  it.each([
+    ["unfolded", UNFOLDED],
+    ["folded", FOLDED],
+  ])(
+    "is the conversation when the person's stored choice is the conversation, for a %s chat",
+    (state, oldHistory) => {
+      const id = `old-history-chosen-conversation-${state}`;
+      setCourierDetailedView(id, false);
+
+      expect(
+        viewOf(
+          id,
+          [chat(id, { chatKind: "bot", createdAt: NEW, oldHistory })],
+          "probe",
+        ),
+      ).toBe("courier|not-detailed|conversation");
+    },
+  );
+
+  it.each([
+    ["unfolded", UNFOLDED],
+    ["folded", FOLDED],
+  ])(
+    "is Detailed when the person chose Detailed, for a %s chat",
+    (state, oldHistory) => {
+      const id = `old-history-chosen-detailed-${state}`;
+      setCourierDetailedView(id, true);
+
+      expect(
+        viewOf(
+          id,
+          [chat(id, { chatKind: "bot", createdAt: NEW, oldHistory })],
+          "probe",
+        ),
+      ).toBe("courier|detailed|full");
+    },
+  );
+
+  it("is the conversation for a chat that never folds, with no fallback to its age", () => {
+    expect(
+      viewOf(
+        "never-folds",
+        [
+          chat("never-folds", {
+            chatKind: "bot",
+            createdAt: OLD,
+            oldHistory: NEVER,
+          }),
+        ],
+        "probe",
+      ),
+    ).toBe("courier|not-detailed|conversation");
+  });
+
+  it("is Detailed by its age only while the host states nothing about an old conversation", () => {
+    expect(
+      viewOf(
+        "no-statement",
+        [chat("no-statement", { chatKind: "bot", createdAt: OLD })],
+        "probe",
+      ),
+    ).toBe("courier|detailed|full");
+  });
+
+  it("offers the way into Detailed view for an old chat, which does not open in it", () => {
+    expect(
+      viewOf(
+        "old-history-toggle",
+        [
+          chat("old-history-toggle", {
+            chatKind: "bot",
+            createdAt: OLD,
+            oldHistory: FOLDED,
+          }),
+        ],
+        "toggle",
+      ),
+    ).toBe("Detailed view");
+  });
+});
