@@ -122,6 +122,7 @@ import {
   deriveUpdateReady,
   isStrictlyNewerHostVersion,
   probeHostBusyVerdict,
+  publishedHostProcessIsGone,
   readHostActivationTarget,
   readDesktopHostInstallRecord,
   readDesktopHostStagedRecord,
@@ -4523,11 +4524,13 @@ export class HostController {
   }
 
   /**
-   * Installed, not answering, and no supervisor alive or being admitted: a
-   * host launchd is still booting (a login start, a supervisor's relaunch) is
-   * not down, and the start's register would boot it out. A `pid.json` a
-   * killed host left behind does not count: with no live supervisor that
-   * host is down.
+   * Installed, not answering, no supervisor alive or being admitted, and no
+   * host process that could still answer: a host launchd is still booting (a
+   * login start, a supervisor's relaunch) is not down, and the start's
+   * register would boot it out. A `pid.json` left behind counts only once
+   * its process is proven gone - a killed host's is, while a live host that
+   * is slow to answer, or a record caught mid-write, keeps the check-first
+   * order.
    */
   private async isInstalledHostDown(): Promise<boolean> {
     const [installed, runningRuntimeVersion, supervisor] = await Promise.all([
@@ -4535,12 +4538,16 @@ export class HostController {
       readRunningRuntimeVersion(this.layout, this.reachabilityProbe),
       this.supervisorRun.readSupervisorRunProvingAbsence(),
     ]);
-    return (
-      installed !== null &&
-      runningRuntimeVersion === null &&
-      supervisor !== "in-motion" &&
-      supervisor.state !== "enforcing"
-    );
+    if (
+      installed === null ||
+      runningRuntimeVersion !== null ||
+      supervisor === "in-motion" ||
+      supervisor.state === "enforcing"
+    )
+      return false;
+    if (supervisor.state === "not-running") return true;
+    const published = await readRunningHostIdentity(this.layout);
+    return published !== null && (await publishedHostProcessIsGone(published));
   }
 
   /** `host ensure --no-service-register`: the CLI installs bytes, starts nothing. */

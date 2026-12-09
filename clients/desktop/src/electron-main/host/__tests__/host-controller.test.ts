@@ -16303,6 +16303,8 @@ describe("packaged-mac converge: an installed host that is down starts before it
     readonly startDone: Promise<void>;
     /** Keeps every readiness wait pending until the returned call. */
     readonly holdReadiness: () => () => void;
+    /** Makes the published endpoint stop answering. */
+    readonly stopAnswering: () => void;
   } {
     const events: string[] = [];
     const spawned = deferred<void>();
@@ -16310,6 +16312,7 @@ describe("packaged-mac converge: an installed host that is down starts before it
     const startDone = deferred<void>();
     let readiness = Promise.resolve();
     let started = "none";
+    let answering = true;
     vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
     writeInstallRecord("production", {
       version: "1.7.0",
@@ -16352,7 +16355,7 @@ describe("packaged-mac converge: an installed host that is down starts before it
       },
       async () => {
         startDone.resolve();
-        return true;
+        return answering;
       },
     );
     return {
@@ -16361,6 +16364,9 @@ describe("packaged-mac converge: an installed host that is down starts before it
       spawned: spawned.promise,
       published: published.promise,
       startDone: startDone.promise,
+      stopAnswering: () => {
+        answering = false;
+      },
       holdReadiness: () => {
         const held = deferred<void>();
         readiness = held.promise;
@@ -16764,9 +16770,44 @@ describe("packaged-mac converge: an installed host that is down starts before it
         readSupervisorRunProvingAbsenceMock.mockResolvedValue("in-motion");
       },
     },
+    {
+      when: "a live host with no supervisor record does not answer",
+      force: false,
+      policy: "keep-installed" as const,
+      arrange: (stopAnswering: () => void): void => {
+        stopAnswering();
+        writePidMetadata("production", {
+          version: "1.7.0",
+          pid: process.pid,
+          processStartIdentity: ownProcessStartIdentity() ?? undefined,
+        });
+        readSupervisorRunMock.mockResolvedValue({
+          state: "not-enforcing",
+          supervisorPid: null,
+          admittedAs: null,
+          cliVersion: null,
+        });
+      },
+    },
+    {
+      when: "pid.json is caught mid-write with no supervisor record",
+      force: false,
+      policy: "keep-installed" as const,
+      arrange: (): void => {
+        const layout = getHostFsLayout("production");
+        mkdirSync(layout.rootDir, { recursive: true });
+        writeFileSync(layout.pidMetadataFile, '{"pid":');
+        readSupervisorRunMock.mockResolvedValue({
+          state: "not-enforcing",
+          supervisorPid: null,
+          admittedAs: null,
+          cliVersion: null,
+        });
+      },
+    },
   ])("runs the check first when $when", async ({ force, policy, arrange }) => {
-    const { controller, events } = stageDownHost(noopEnsure);
-    arrange();
+    const { controller, events, stopAnswering } = stageDownHost(noopEnsure);
+    arrange(stopAnswering);
 
     await controller.convergeReady(force, { kind: "background" }, policy);
 
