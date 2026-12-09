@@ -28,6 +28,18 @@ vi.mock(
     return { ...actual, ...recordingRouting(actual) };
   },
 );
+vi.mock("@/hooks/host/use-host-stream-client-for", async (original) => {
+  const actual =
+    await original<typeof import("@/hooks/host/use-host-stream-client-for")>();
+  const { recordingStreamBinding } =
+    await import("./settings-cloud-sweep-record");
+  return {
+    ...actual,
+    useHostStreamClientFor: recordingStreamBinding(
+      actual.useHostStreamClientFor,
+    ),
+  };
+});
 vi.mock("@/hooks/host/use-host-queries", async (original) => {
   const actual =
     await original<typeof import("@/hooks/host/use-host-queries")>();

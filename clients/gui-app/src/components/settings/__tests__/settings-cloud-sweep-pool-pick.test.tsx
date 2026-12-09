@@ -147,8 +147,14 @@ describe("Settings opened naming Traycer cloud as the machine, served by Traycer
       hostId: POOL_HOST_ID,
     });
     let permissions = "rendered";
+    const opening: string[] = [];
     try {
-      await renderSection("permissions");
+      const view = await renderSection("permissions");
+      opening.push(...refusalReport());
+      if (POOL_TEXT.test(view.container.textContent))
+        opening.push("pool refusal text on screen");
+      if (RAW_REFUSAL.test(view.container.textContent))
+        opening.push("raw refusal on screen");
     } catch (error) {
       permissions = `threw ${String(error).slice(0, 60)}`;
     }
@@ -156,9 +162,10 @@ describe("Settings opened naming Traycer cloud as the machine, served by Traycer
 
     const state = scopeState();
     const visits = await visitScopedSections();
-    expect({ permissions, namesPool: namesPool(state), visits }).toEqual({
+    expect(namesPool(state), JSON.stringify(state)).toBe(false);
+    expect({ permissions, opening, visits }).toEqual({
       permissions: "rendered",
-      namesPool: false,
+      opening: [],
       visits: [],
     });
   });
