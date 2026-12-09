@@ -28,6 +28,14 @@ import {
 export const HELD_BODY_JOURNAL_DB_NAME = persistKey("held-body-journal");
 
 const CUTS_STORE = "cuts";
+/** Pasted images whose bytes no server has committed, one per picture. */
+const PENDING_IMAGES_STORE = "pending-images";
+type JournalStore = typeof CUTS_STORE | typeof PENDING_IMAGES_STORE;
+const JOURNAL_STORES: readonly JournalStore[] = [
+  CUTS_STORE,
+  PENDING_IMAGES_STORE,
+];
+const DATABASE_VERSION = 2;
 const RECORD_VERSION = 1;
 const WRITER_LOCK_PREFIX = "held-body-writer:";
 /** How far back a cut's history is followed to find the previous cut of its run. */
@@ -116,6 +124,34 @@ export interface HeldBodyRestore {
   }[];
 }
 
+/**
+ * An image in an artifact's body whose bytes no server has committed: one per
+ * picture, named by its content hash.
+ */
+export interface PendingArtifactImage {
+  readonly bytes: Uint8Array;
+  readonly src: string;
+  readonly attachmentHash: string;
+}
+
+interface PendingImageRecord extends PendingArtifactImage {
+  readonly version: typeof RECORD_VERSION;
+}
+
+export interface KeptPendingImage {
+  /** A server committed it, refused it, or no image shows it any more. */
+  forget(): void;
+}
+
+export interface TakenPendingImage {
+  readonly artifactId: string;
+  readonly image: PendingArtifactImage;
+  /** Committed, refused or gone: the record goes. */
+  forget(): void;
+  /** Not finished this time; a later open takes it again. */
+  abandon(): void;
+}
+
 export interface HeldBodyJournal {
   /** Keep `cut` on the device: the registry owes it from this turn. */
   hold(accountSubject: string, epicId: string, cut: RendererBodyCutRef): void;
@@ -161,6 +197,21 @@ export interface HeldBodyJournal {
    * a later open.
    */
   forgetHeld(): void;
+  /**
+   * Keep an image whose bytes are owed. Keeping the same picture again
+   * replaces its record.
+   */
+  keepImage(
+    accountSubject: string,
+    epicId: string,
+    artifactId: string,
+    image: PendingArtifactImage,
+  ): KeptPendingImage;
+  /** The pending images of this account's task no live instance holds, taken over by this one. */
+  takeImages(
+    accountSubject: string,
+    epicId: string,
+  ): Promise<readonly TakenPendingImage[]>;
 }
 
 /**
@@ -171,7 +222,13 @@ export interface HeldBodyJournal {
 type JournalOp =
   /** The entry's record as it is when its transaction runs. */
   | { readonly kind: "put"; readonly entry: HeldEntry }
-  | { readonly kind: "delete"; readonly keys: readonly JournalKey[] }
+  | {
+      readonly kind: "put-image";
+      readonly ref: RecordRef;
+      readonly record: PendingImageRecord;
+      readonly clearRevision: number;
+    }
+  | { readonly kind: "delete"; readonly refs: readonly RecordRef[] }
   | HandOffOp;
 
 interface HandOffOp {
@@ -179,15 +236,25 @@ interface HandOffOp {
   readonly accountSubject: string;
   readonly epicId: string;
   /**
-   * This instance's records, each rewritten under `UNOWNED_WRITER`, by key
-   * id. A take here before the op lands takes a record back out of it.
+   * This instance's records, each rewritten under `UNOWNED_WRITER`, by
+   * `refId`. A take here before the op lands takes a record back out of it.
    */
-  readonly keys: Map<string, JournalKey>;
+  readonly refs: Map<string, RecordRef>;
+}
+
+/** A record: the store that holds it and its key there. */
+interface RecordRef {
+  readonly store: JournalStore;
+  readonly key: JournalKey;
+}
+
+function refId({ store, key }: RecordRef): string {
+  return JSON.stringify([store, ...key]);
 }
 
 /** A record this instance wrote, took or handed off, and its task. */
 interface KnownRecord {
-  readonly key: JournalKey;
+  readonly ref: RecordRef;
   readonly epicScope: string;
 }
 
@@ -316,6 +383,21 @@ function requestDone(request: IDBRequest): Promise<void> {
   });
 }
 
+/** A stored image this app can finish, or null; see {@link readRecord}. */
+function readPendingImage(value: unknown): PendingArtifactImage | null {
+  if (typeof value !== "object" || value === null) return null;
+  const record: Record<string, unknown> = { ...value };
+  const bytes = readBytes(record.bytes);
+  if (
+    record.version !== RECORD_VERSION ||
+    bytes === null ||
+    typeof record.src !== "string" ||
+    typeof record.attachmentHash !== "string"
+  )
+    return null;
+  return { bytes, src: record.src, attachmentHash: record.attachmentHash };
+}
+
 function requestValue(request: IDBRequest): Promise<unknown> {
   return new Promise((resolve, reject) => {
     request.onsuccess = () => resolve(request.result);
@@ -327,6 +409,10 @@ function requestValue(request: IDBRequest): Promise<unknown> {
 /** Where a hand-off moves the record at `key`. */
 function unownedKey(key: JournalKey): JournalKey {
   return [key[0], key[1], key[2], UNOWNED_WRITER, key[4]];
+}
+
+function cutRef(key: JournalKey): RecordRef {
+  return { store: CUTS_STORE, key };
 }
 
 function transactionDone(transaction: IDBTransaction): Promise<void> {
@@ -409,6 +495,11 @@ export function createHeldBodyJournal(): HeldBodyJournal {
   const deleting = new Set<string>();
   /** Hand-offs issued and not yet landed. */
   const handingOff = new Set<HandOffOp>();
+  /** Images an owed entry in this instance holds, by `refId`. */
+  const heldImages = new Set<string>();
+  const takenImages = new Set<string>();
+  /** Images forgotten since they were kept: a write still queued for one is dropped. */
+  const releasedImages = new Set<string>();
   /** Writers whose lock a take found held, watched until it is let go. */
   const watchedWriters = new Map<string, Set<string>>();
   let retryTimer: number | null = null;
@@ -470,10 +561,11 @@ export function createHeldBodyJournal(): HeldBodyJournal {
     const factory = indexedDBFactory();
     if (closed || factory === undefined) return Promise.resolve(null);
     database ??= new Promise((resolve) => {
-      const request = factory.open(HELD_BODY_JOURNAL_DB_NAME, 1);
+      const request = factory.open(HELD_BODY_JOURNAL_DB_NAME, DATABASE_VERSION);
       request.onupgradeneeded = () => {
-        if (!request.result.objectStoreNames.contains(CUTS_STORE))
-          request.result.createObjectStore(CUTS_STORE);
+        for (const name of JOURNAL_STORES)
+          if (!request.result.objectStoreNames.contains(name))
+            request.result.createObjectStore(name);
       };
       request.onsuccess = () => {
         const db = request.result;
@@ -516,7 +608,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
       throw new Error("The held-body journal's database did not open");
     }
     try {
-      return db.transaction(CUTS_STORE, mode);
+      return db.transaction([...JOURNAL_STORES], mode);
     } catch (error: unknown) {
       database = null;
       throw error;
@@ -567,7 +659,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
           retryRound = 0;
           for (const op of ops) {
             if (op.kind === "delete")
-              for (const key of op.keys) deleting.delete(keyId(key));
+              for (const ref of op.refs) deleting.delete(refId(ref));
             if (op.kind === "hand-off") handingOff.delete(op);
           }
         } catch (error: unknown) {
@@ -624,18 +716,17 @@ export function createHeldBodyJournal(): HeldBodyJournal {
     const transaction = await openTransaction("readwrite");
     if (transaction === null) return;
     const done = transactionDone(transaction);
-    const store = transaction.objectStore(CUTS_STORE);
     const handedOff: { accountSubject: string; epicId: string }[] = [];
     await Promise.all([
-      applyOps(store, ops, currentClearRevision(), handedOff),
+      applyOps(transaction, ops, currentClearRevision(), handedOff),
       done,
     ]);
     for (const message of handedOff) handOffs?.postMessage(message);
   }
 
-  /** Makes `ops` in `store`'s transaction, in the order they were issued. */
+  /** Makes `ops` in `transaction`, in the order they were issued. */
   async function applyOps(
-    store: IDBObjectStore,
+    transaction: IDBTransaction,
     ops: readonly JournalOp[],
     clearRevision: number,
     handedOff: { accountSubject: string; epicId: string }[],
@@ -646,18 +737,31 @@ export function createHeldBodyJournal(): HeldBodyJournal {
           // A write racing Clear is dropped. A sign-out or an account switch
           // keeps it: the key names the account.
           if (!op.entry.released && op.entry.clearRevision === clearRevision)
-            store.put(recordOf(op.entry), [...op.entry.key]);
+            transaction
+              .objectStore(CUTS_STORE)
+              .put(recordOf(op.entry), [...op.entry.key]);
+          break;
+        case "put-image":
+          if (
+            op.clearRevision === clearRevision &&
+            !releasedImages.has(refId(op.ref))
+          )
+            transaction
+              .objectStore(op.ref.store)
+              .put(op.record, [...op.ref.key]);
           break;
         case "delete":
-          for (const key of op.keys) store.delete([...key]);
+          for (const { store, key } of op.refs)
+            transaction.objectStore(store).delete([...key]);
           break;
         case "hand-off": {
           let moved = 0;
-          for (const key of [...op.keys.values()]) {
-            const value: unknown = await requestValue(store.get([...key]));
+          for (const { store, key } of [...op.refs.values()]) {
+            const records = transaction.objectStore(store);
+            const value: unknown = await requestValue(records.get([...key]));
             if (value === undefined) continue;
-            store.put(value, [...unownedKey(key)]);
-            store.delete([...key]);
+            records.put(value, [...unownedKey(key)]);
+            records.delete([...key]);
             moved += 1;
           }
           if (moved > 0)
@@ -670,21 +774,53 @@ export function createHeldBodyJournal(): HeldBodyJournal {
     }
   }
 
-  /** Deletes `keys`, which no take restores while the delete is pending. */
-  function enqueueDelete(keys: readonly JournalKey[]): void {
-    if (keys.length === 0) return;
-    for (const key of keys) {
-      known.delete(keyId(key));
-      deleting.add(keyId(key));
+  /** Deletes `refs`, which no take restores while the delete is pending. */
+  function enqueueDelete(refs: readonly RecordRef[]): void {
+    if (refs.length === 0) return;
+    for (const ref of refs) {
+      known.delete(refId(ref));
+      deleting.add(refId(ref));
     }
-    enqueue({ kind: "delete", keys });
+    enqueue({ kind: "delete", refs });
   }
 
   /** The records of a task this instance knows. */
-  function recordsOf(scope: string): JournalKey[] {
+  function recordsOf(scope: string): RecordRef[] {
     return [...known.values()].flatMap((record) =>
-      record.epicScope === scope ? [record.key] : [],
+      record.epicScope === scope ? [record.ref] : [],
     );
+  }
+
+  /**
+   * Whether a take by writer `own` may take the record at `ref` (`live`: the
+   * writer locks held, or null without Web Locks), as far as its writer and a
+   * pending delete go. A writer found live is added to `liveWriters`.
+   */
+  function freeRecord(
+    ref: RecordRef,
+    own: string,
+    live: ReadonlySet<string> | null,
+    liveWriters: Set<string>,
+  ): boolean {
+    const writerId = ref.key[3];
+    if (deleting.has(refId(ref))) return false;
+    if (writerId === own || writerId === UNOWNED_WRITER) return true;
+    // Without Web Locks no other writer can be proved gone.
+    if (live === null) return false;
+    if (!live.has(`${WRITER_LOCK_PREFIX}${writerId}`)) return true;
+    liveWriters.add(writerId);
+    return false;
+  }
+
+  /**
+   * A take moved the record at `from` to this writer's `owned`: it is taken
+   * back from a hand-off of this instance's not landed yet, and it is no
+   * longer placed here until its restore is.
+   */
+  function takeBack(owned: RecordRef, from: RecordRef): void {
+    for (const handOff of handingOff) handOff.refs.delete(refId(owned));
+    known.delete(refId({ ...owned, key: unownedKey(owned.key) }));
+    known.delete(refId(from));
   }
 
   /**
@@ -759,7 +895,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
       }
       markDirty(next);
     }
-    enqueueDelete([entry.key]);
+    enqueueDelete([cutRef(entry.key)]);
     forgetRunIfEmpty(run);
   }
 
@@ -817,7 +953,10 @@ export function createHeldBodyJournal(): HeldBodyJournal {
       run.entries.push(entry);
       entries.set(cut, entry);
       heldIds.add(entry.id);
-      known.set(entry.id, { key, epicScope: entry.epicScope });
+      known.set(refId(cutRef(key)), {
+        ref: cutRef(key),
+        epicScope: entry.epicScope,
+      });
       markDirty(entry);
     },
 
@@ -832,9 +971,15 @@ export function createHeldBodyJournal(): HeldBodyJournal {
       if (closed || indexedDBFactory() === undefined) return;
       const scope = epicScope(accountSubject, epicId);
       forgetEpic(scope, true);
-      // Exactly the records whose words this instance placed. A take not yet
-      // placed is not among them: its words were never shown here.
-      enqueueDelete(recordsOf(scope));
+      const records = recordsOf(scope);
+      for (const ref of records)
+        if (ref.store === PENDING_IMAGES_STORE) {
+          heldImages.delete(refId(ref));
+          releasedImages.add(refId(ref));
+        }
+      // Exactly the records whose words or images this instance placed. A
+      // take not yet placed is not among them: it was never shown here.
+      enqueueDelete(records);
     },
 
     handOff(accountSubject, epicId) {
@@ -842,18 +987,20 @@ export function createHeldBodyJournal(): HeldBodyJournal {
       const scope = epicScope(accountSubject, epicId);
       forgetEpic(scope, false);
       ensureWriter();
-      const own = recordsOf(scope).filter((key) => key[3] !== UNOWNED_WRITER);
+      const own = recordsOf(scope).filter(
+        (ref) => ref.key[3] !== UNOWNED_WRITER,
+      );
       if (own.length === 0) return;
-      for (const key of own) {
-        known.delete(keyId(key));
-        const handed = unownedKey(key);
-        known.set(keyId(handed), { key: handed, epicScope: scope });
+      for (const ref of own) {
+        known.delete(refId(ref));
+        const handed: RecordRef = { ...ref, key: unownedKey(ref.key) };
+        known.set(refId(handed), { ref: handed, epicScope: scope });
       }
       const op: HandOffOp = {
         kind: "hand-off",
         accountSubject,
         epicId,
-        keys: new Map(own.map((key) => [keyId(key), key])),
+        refs: new Map(own.map((ref) => [refId(ref), ref])),
       };
       handingOff.add(op);
       enqueue(op);
@@ -883,18 +1030,10 @@ export function createHeldBodyJournal(): HeldBodyJournal {
                 ),
               );
         const liveWriters = new Set<string>();
-        // Without Web Locks no other writer can be proved gone: only this
-        // instance's records and handed-off ones are taken there.
-        const isFree = (key: JournalKey): boolean => {
-          const id = keyId(key);
-          if (deleting.has(id)) return false;
-          if (key[3] === own.id) return !heldIds.has(id) && !takenIds.has(id);
-          if (key[3] === UNOWNED_WRITER) return true;
-          if (live === null) return false;
-          if (!live.has(`${WRITER_LOCK_PREFIX}${key[3]}`)) return true;
-          liveWriters.add(key[3]);
-          return false;
-        };
+        const isFree = (key: JournalKey): boolean =>
+          freeRecord(cutRef(key), own.id, live, liveWriters) &&
+          (key[3] !== own.id ||
+            (!heldIds.has(keyId(key)) && !takenIds.has(keyId(key))));
         const transaction = await openTransaction("readwrite");
         if (transaction === null) return null;
         const done = transactionDone(transaction);
@@ -946,11 +1085,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
                 writes.push(requestDone(store.delete([...key])));
                 writes.push(requestDone(store.put(record, [...owned])));
               }
-              // Taken back from a hand-off of this instance's not landed yet.
-              for (const handOff of handingOff)
-                handOff.keys.delete(keyId(owned));
-              known.delete(keyId(unownedKey(owned)));
-              known.delete(keyId(key));
+              takeBack(cutRef(owned), cutRef(key));
               takenIds.add(keyId(owned));
               return { ...edit, key: owned };
             },
@@ -980,12 +1115,12 @@ export function createHeldBodyJournal(): HeldBodyJournal {
     },
 
     settle(edits, cuts) {
-      const moved: JournalKey[] = [];
+      const moved: RecordRef[] = [];
       for (const [index, edit] of edits.entries()) {
         takenIds.delete(keyId(edit.key));
         const cut = cuts[index] ?? null;
         // Its words are placed and held under the restored cut's own record.
-        if (cut !== null && entries.has(cut)) moved.push(edit.key);
+        if (cut !== null && entries.has(cut)) moved.push(cutRef(edit.key));
       }
       enqueueDelete(moved);
     },
@@ -1002,6 +1137,128 @@ export function createHeldBodyJournal(): HeldBodyJournal {
       runs.clear();
       openRuns.clear();
       heldIds.clear();
+      heldImages.clear();
+    },
+
+    keepImage(accountSubject, epicId, artifactId, image) {
+      if (closed || indexedDBFactory() === undefined) return { forget() {} };
+      const own = ensureWriter();
+      const ref: RecordRef = {
+        store: PENDING_IMAGES_STORE,
+        key: [accountSubject, epicId, artifactId, own.id, image.attachmentHash],
+      };
+      const id = refId(ref);
+      heldImages.add(id);
+      releasedImages.delete(id);
+      known.set(id, { ref, epicScope: epicScope(accountSubject, epicId) });
+      enqueue({
+        kind: "put-image",
+        ref,
+        record: {
+          version: RECORD_VERSION,
+          bytes: image.bytes,
+          src: image.src,
+          attachmentHash: image.attachmentHash,
+        },
+        clearRevision: currentClearRevision(),
+      });
+      return {
+        forget() {
+          if (!heldImages.delete(id)) return;
+          releasedImages.add(id);
+          enqueueDelete([ref]);
+        },
+      };
+    },
+
+    takeImages(accountSubject, epicId) {
+      if (closed || indexedDBFactory() === undefined)
+        return Promise.resolve([]);
+      const own = ensureWriter();
+      const scope = epicScope(accountSubject, epicId);
+      return serially(async (): Promise<readonly TakenPendingImage[]> => {
+        if (!(await own.ready)) return [];
+        const locks = webLocks();
+        const live =
+          locks === null
+            ? null
+            : new Set(
+                ((await locks.query()).held ?? []).flatMap((lock) =>
+                  lock.name === undefined ? [] : [lock.name],
+                ),
+              );
+        const liveWriters = new Set<string>();
+        const transaction = await openTransaction("readwrite");
+        if (transaction === null) return [];
+        const done = transactionDone(transaction);
+        const store = transaction.objectStore(PENDING_IMAGES_STORE);
+        const free: { ref: RecordRef; image: PendingArtifactImage }[] = [];
+        await new Promise<void>((resolve, reject) => {
+          const cursor = store.openCursor(epicRange(accountSubject, epicId));
+          cursor.onerror = () =>
+            reject(cursor.error ?? new Error("cursor failed"));
+          cursor.onsuccess = () => {
+            const at = cursor.result;
+            if (at === null) {
+              resolve();
+              return;
+            }
+            const key = at.primaryKey;
+            const image = readPendingImage(at.value);
+            if (isJournalKey(key) && image !== null) {
+              const ref: RecordRef = { store: PENDING_IMAGES_STORE, key };
+              const id = refId(ref);
+              if (
+                freeRecord(ref, own.id, live, liveWriters) &&
+                (key[3] !== own.id ||
+                  (!heldImages.has(id) && !takenImages.has(id)))
+              )
+                free.push({ ref, image });
+            }
+            at.continue();
+          };
+        });
+        const writes: Promise<void>[] = [];
+        const taken = free.map(({ ref, image }): TakenPendingImage => {
+          const { key } = ref;
+          // Rewritten under this writer in the read's own transaction, as a
+          // take of words is.
+          const owned: RecordRef = {
+            store: PENDING_IMAGES_STORE,
+            key: [key[0], key[1], key[2], own.id, key[4]],
+          };
+          if (key[3] !== own.id) {
+            writes.push(requestDone(store.delete([...key])));
+            writes.push(
+              requestDone(
+                store.put({ version: RECORD_VERSION, ...image }, [
+                  ...owned.key,
+                ]),
+              ),
+            );
+          }
+          takeBack(owned, ref);
+          const id = refId(owned);
+          takenImages.add(id);
+          return {
+            artifactId: key[2],
+            image,
+            forget() {
+              if (!takenImages.delete(id)) return;
+              enqueueDelete([owned]);
+            },
+            abandon() {
+              takenImages.delete(id);
+            },
+          };
+        });
+        await Promise.all(writes);
+        await done;
+        if (locks !== null)
+          for (const writerId of liveWriters)
+            watchWriter(locks, writerId, scope);
+        return taken;
+      });
     },
   };
 }

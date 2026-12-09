@@ -224,7 +224,15 @@ export const registry = new OpenEpicSessionRegistry({
   maxLive: () => getRetentionProfile().maxLiveEpics,
   onPoolReplacementWrites: adoptPoolReplacementWrites,
   heldBodyJournal,
+  // Loaded lazily: the images module reaches this registry through the owner.
+  restoreHeldImages: (accountSubject, epicId) => {
+    void import("@/lib/artifacts/pending-artifact-images").then((images) =>
+      images.restorePendingArtifactImages(accountSubject, epicId),
+    );
+  },
 });
+// Its owner observer must be in place before any image is owed.
+void import("@/lib/artifacts/pending-artifact-images");
 const ownershipReleasedListeners = new Set<(epicId: string) => void>();
 
 registry.setReleaseListener((epicId) => {

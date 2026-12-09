@@ -343,6 +343,11 @@ export interface OpenEpicSessionRegistryOptions {
   readonly onPoolReplacementWrites?: PoolReplacementWriteDisposition;
   /** The device copy of the owed document edits; none keeps them in memory only. */
   readonly heldBodyJournal?: HeldBodyJournal;
+  /**
+   * Finishes the images an account's task left owed on the device, called
+   * with each take of its kept edits.
+   */
+  readonly restoreHeldImages?: (accountSubject: string, epicId: string) => void;
 }
 
 /**
@@ -1044,6 +1049,9 @@ export class OpenEpicSessionRegistry {
   >();
   private disposingBodyProgress = false;
   private readonly heldBodyJournal: HeldBodyJournal | null;
+  private readonly restoreHeldImages:
+    | ((accountSubject: string, epicId: string) => void)
+    | null;
   /**
    * Set while cuts are retired for a reason other than a server covering them
    * or the person discarding them (a binding fence, an identity change): their
@@ -1081,6 +1089,7 @@ export class OpenEpicSessionRegistry {
 
   constructor(options: OpenEpicSessionRegistryOptions) {
     this.heldBodyJournal = options.heldBodyJournal ?? null;
+    this.restoreHeldImages = options.restoreHeldImages ?? null;
     // Another window let a task go with words still owed (a window transfer):
     // the window that has it open now takes them.
     this.heldBodyJournal?.observeHandOffs((accountSubject, epicId) => {
@@ -1776,6 +1785,7 @@ export class OpenEpicSessionRegistry {
     const { epicId } = handle;
     state.startBound();
     state.settled = false;
+    this.restoreHeldImages?.(state.userId, epicId);
     void journal.take(state.userId, epicId).then(
       (restore) => {
         state.settled = true;
