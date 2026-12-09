@@ -1,3 +1,4 @@
+import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { applyAccountWrite } from "@/lib/persist/preference-storage";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
@@ -1961,6 +1962,7 @@ function useSelectedChatArchive(canMutate: boolean): SelectedChatArchiveAction {
   );
   const ownerHostIds = useEpicNodeHostIds(selectedRootIds);
   const chatsById = useChatsByIdForWriteRoute();
+  const localHostId = useReactiveLocalHostId();
   // Each record is gated on the host its archive will be SENT to (a live
   // stand-in when its owner is down), as the row's own control is.
   const supported = useSyncExternalStore(subscribeRecordWriteRouting, () =>
@@ -1991,6 +1993,7 @@ function useSelectedChatArchive(canMutate: boolean): SelectedChatArchiveAction {
         nodeId: chatId,
         sessionHostId,
         method: "epic.setChatArchived",
+        readLocalHostId: () => localHostId,
       });
       return (
         route === "computer-needed" ||
@@ -2713,6 +2716,7 @@ function useBulkDeleteUnavailable(
   const sessionHostId = useEpicSessionHostId();
   const tree = useEpicTreeIndex();
   const chatsById = useChatsByIdForWriteRoute();
+  const localHostId = useReactiveLocalHostId();
   const deleteIds = useMemo(() => {
     if (ids === null || ids.length === 0) return [];
     return sidebarBulkDeleteIds({
@@ -2735,13 +2739,14 @@ function useBulkDeleteUnavailable(
         nodeId: id,
         sessionHostId,
         method: "epic.deleteChat",
+        readLocalHostId: () => localHostId,
       });
       return (
         route === "computer-needed" ||
         (servedByCloud && route === "unavailable")
       );
     });
-  }, [chatsById, deleteIds, recordById, sessionHostId]);
+  }, [chatsById, deleteIds, localHostId, recordById, sessionHostId]);
   const unavailable = useSyncExternalStore(
     subscribeRecordWriteRouting,
     readUnavailable,

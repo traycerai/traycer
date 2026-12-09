@@ -1,3 +1,4 @@
+import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
 import { useCallback } from "react";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -147,7 +148,7 @@ export function useRenameCanvasTab(
             nodeId: id,
             sessionHostId: getEpicSessionHandleHostId(epicHandle),
           }) === "unavailable") ||
-        readHostCannotTakeWrite(tab.hostId)
+        readHostCannotTakeWrite(tab.hostId, readLocalHostIdSnapshot)
       ) {
         return;
       }

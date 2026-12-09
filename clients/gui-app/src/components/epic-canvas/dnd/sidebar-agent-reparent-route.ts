@@ -1,3 +1,4 @@
+import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { useCallback, useSyncExternalStore } from "react";
 import { readHostCannotTakeWrite } from "@/hooks/host/use-host-cannot-take-write";
 import {
@@ -53,10 +54,14 @@ export function reparentOwnerHostId(
 export function readAgentReparentBlocked(
   route: ReparentRoute,
   ownerHostId: string | null,
+  readLocalHostId: () => string | null,
 ): boolean {
   return (
     route !== "artifact" &&
-    readHostCannotTakeWrite(route === "unavailable" ? null : ownerHostId)
+    readHostCannotTakeWrite(
+      route === "unavailable" ? null : ownerHostId,
+      readLocalHostId,
+    )
   );
 }
 
@@ -66,6 +71,7 @@ export function useSidebarReparentBlocked(
 ): boolean {
   const handle = useMaybeOpenEpicHandle();
   const store = handle === null ? null : handle.store;
+  const localHostId = useReactiveLocalHostId();
   const subscribe = useCallback(
     (onChange: () => void) => {
       if (store === null) return () => undefined;
@@ -87,7 +93,8 @@ export function useSidebarReparentBlocked(
     return readAgentReparentBlocked(
       agentReparentRoute(state, node, ownerHostId),
       ownerHostId,
+      () => localHostId,
     );
-  }, [nodeId, sessionHostId, store]);
+  }, [localHostId, nodeId, sessionHostId, store]);
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }

@@ -13,7 +13,10 @@ vi.mock("sonner", () => ({
 
 vi.mock("@/lib/host", () => ({
   useHostBinding: () => ({
-    directory: {},
+    directory: {
+      onChange: () => ({ dispose() {} }),
+      getLocalHostId: () => null,
+    },
     hostClient: { request: vi.fn() },
   }),
 }));
