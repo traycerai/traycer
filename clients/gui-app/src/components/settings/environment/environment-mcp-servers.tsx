@@ -197,7 +197,11 @@ function McpServerRow(props: {
   const using = providersUsing(server, props.providers);
   const enabled = server.item !== null;
   const pending = putItem.isPending || setEnabled.isPending || remove.isPending;
-  const toolHost = using.at(0) ?? null;
+  // Antigravity's tools are read per account, not host-wide.
+  const toolReaders = using.filter(
+    (providerId) => providerId !== "antigravity",
+  );
+  const toolHost = toolReaders.at(0) ?? null;
   return (
     <li className="flex flex-col gap-2 rounded-lg border border-border/60 p-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -312,7 +316,7 @@ function McpServerRow(props: {
       {toolsOpen && enabled ? (
         <TeamViewingHostBinding unavailable={null}>
           <div className="flex flex-col gap-3">
-            {using.map((providerId) => (
+            {toolReaders.map((providerId) => (
               <McpServerTools
                 key={providerId}
                 server={server}
@@ -432,7 +436,7 @@ export function McpServerTools(props: {
     providerId: props.providerId,
     scope: "global",
     workspaceRoot: null,
-    enabled: item !== null,
+    enabled: item !== null && props.providerId !== "antigravity",
     pollWhilePending: false,
   });
   if (item === null) return null;
@@ -445,7 +449,9 @@ export function McpServerTools(props: {
       {props.showProvider ? (
         <h4 className="text-ui-xs font-medium">{label}</h4>
       ) : null}
-      {list.isPending ? <MutedAgentSpinner /> : null}
+      {/* `isLoading`, not `isPending`: a read disabled on purpose (Antigravity's)
+          with nothing cached stays pending for good. */}
+      {list.isLoading ? <MutedAgentSpinner /> : null}
       {/* The tools are the host's read, not the page's: say where it is. */}
       {list.isError && !list.isFetching ? (
         <TeamReadFailed

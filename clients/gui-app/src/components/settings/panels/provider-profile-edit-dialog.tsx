@@ -8,6 +8,7 @@ import {
   type ProviderProfileAccentColor,
   type ProviderProfileApiKeyState,
 } from "@traycer/protocol/host/provider-schemas";
+import { providerApiKeyPlaceholder } from "@/lib/providers/provider-api-key-placeholder";
 import { CopyTextButton } from "@/components/copy-text-button";
 import { ProviderProfileCard } from "@/components/providers/provider-profile-card";
 import {
@@ -294,7 +295,6 @@ function ProfileApiKeyForm(props: {
   const { hostName, runsPersonal } = useKeyCustodyHost();
 
   const apiKey = props.apiKey;
-  const providerLabel = PROVIDER_DISPLAY_NAMES[props.providerId];
   const trimmed = props.draft.trim();
   const busy = setApiKey.isPending || clearApiKey.isPending || props.disabled;
   const saveLabel = apiKey.configured ? "Replace key" : "Add key";
@@ -339,7 +339,7 @@ function ProfileApiKeyForm(props: {
           placeholder={
             apiKey.configured
               ? "Replace stored key…"
-              : `Paste your ${providerLabel} API key`
+              : providerApiKeyPlaceholder(props.providerId)
           }
           value={props.draft}
           onChange={(event) => props.onDraftChange(event.target.value)}

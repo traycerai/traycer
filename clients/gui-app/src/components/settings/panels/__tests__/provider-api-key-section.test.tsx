@@ -195,6 +195,25 @@ describe("ProviderApiKeySection on a host that takes no credentials", () => {
   });
 });
 
+describe("ProviderApiKeySection empty-field prompt", () => {
+  it.each([
+    ["antigravity", "Paste your Gemini API key"],
+    ["cursor", "Paste your Cursor API key"],
+  ] as const)("asks %s for %s", (providerId, placeholder) => {
+    render(
+      <ProviderApiKeySection
+        state={apiKeyState(providerId)}
+        draft=""
+        onDraftChange={() => undefined}
+      />,
+    );
+
+    expect(screen.getByLabelText("API key").getAttribute("placeholder")).toBe(
+      placeholder,
+    );
+  });
+});
+
 describe("ProviderApiKeySection on a key that belongs to another vendor", () => {
   const ANTHROPIC_KEY = "sk-ant-api03-clearly-fake-test-key-do-not-use";
   const OPENROUTER_KEY = "sk-or-v1-clearly-fake-test-key-do-not-use";

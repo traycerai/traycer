@@ -19,6 +19,14 @@ export function profileCommitId(profile: ProviderProfile): string | null {
   return profile.kind === "ambient" ? null : profile.profileId;
 }
 
+/** The terminal login's row label where environments name it. */
+export function ownLoginLabel(
+  providerLabel: string,
+  hostName: string | null,
+): string {
+  return `${providerLabel}'s own login on ${hostName ?? "this computer"}`;
+}
+
 export function profileDisplayLabel(profile: ProviderProfile): string {
   return profile.label;
 }

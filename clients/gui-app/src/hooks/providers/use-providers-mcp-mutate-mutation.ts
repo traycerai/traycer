@@ -1,8 +1,10 @@
 import type { Query, UseMutationResult } from "@tanstack/react-query";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION } from "@traycer/protocol/host";
 import type {
   ProvidersMcpMutateAction,
+  ProviderNativeAccountSelector,
   ProviderNativeScope,
 } from "@traycer/protocol/host/provider-native-schemas";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
@@ -33,6 +35,7 @@ export type McpMutateVariables = {
   readonly providerId: ProviderId;
   readonly scope: ProviderNativeScope;
   readonly workspaceRoot: string | null;
+  readonly account?: ProviderNativeAccountSelector | null;
   readonly mutation: ProvidersMcpMutateAction;
   /**
    * When true, the hook skips the global toast so the caller can render a
@@ -50,6 +53,7 @@ interface McpMutateSnapshot {
     readonly providerId: ProviderId;
     readonly scope: ProviderNativeScope;
     readonly workspaceRoot: string | null;
+    readonly account?: ProviderNativeAccountSelector | null;
   };
 }
 
@@ -109,6 +113,7 @@ export function useProvidersMcpMutate(): UseMutationResult<
         providerId: variables.providerId,
         scope: variables.scope,
         workspaceRoot: variables.workspaceRoot,
+        account: variables.account,
       };
       const listKey = providersNativeQueryKeys.mcpList(hostId, listParams);
       const listQuery = queryClient.getQueryCache().find({
@@ -123,23 +128,32 @@ export function useProvidersMcpMutate(): UseMutationResult<
         listParams,
         listData: queryClient.getQueryData<McpListData>(listKey),
       };
-      const response = await client.request(
-        "providers.nativeMutate",
-        await grant(
-          {
-            providerId: variables.providerId,
-            executableWriteGrant: null,
-            expectedEnvironmentId: null,
-            mutation: {
-              kind: "mcp",
-              scope: variables.scope,
-              workspaceRoot: variables.workspaceRoot,
-              mutation: variables.mutation,
-            },
+      const hasAccount =
+        variables.account !== undefined && variables.account !== null;
+      const request = await grant(
+        {
+          providerId: variables.providerId,
+          executableWriteGrant: null,
+          expectedEnvironmentId: null,
+          ...(hasAccount ? { account: variables.account } : {}),
+          mutation: {
+            kind: "mcp" as const,
+            scope: variables.scope,
+            workspaceRoot: variables.workspaceRoot,
+            mutation: variables.mutation,
           },
-          client,
-        ),
+        },
+        client,
       );
+      const response =
+        hasAccount || variables.providerId === "antigravity"
+          ? await client.requestWithSignalRequiringHostMethodVersion(
+              "providers.nativeMutate",
+              request,
+              undefined,
+              ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
+            )
+          : await client.request("providers.nativeMutate", request);
       return { data: mapNativeMutateToMcpMutate({ response }), snapshot };
     },
     onSuccess: ({ data, snapshot }, _variables, ctx) => {
@@ -208,6 +222,7 @@ export function useProvidersMcpMutate(): UseMutationResult<
             providerId: variables.providerId,
             scope: variables.scope,
             workspaceRoot: variables.workspaceRoot,
+            account: variables.account,
           }),
           exact: true,
         });
