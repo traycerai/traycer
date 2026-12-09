@@ -374,10 +374,10 @@ function EpicRepointFailureCard(props: {
       />
     );
   }
-  const hostLabel =
-    targetHostId === POOL_HOST_ID
-      ? POOL_HOST_LABEL
-      : (targetHostId ?? "the selected host");
+  const hostLabel = repointTargetLabel(
+    targetHostId,
+    targetEntry?.label ?? null,
+  );
   return (
     <div
       data-testid="epic-repoint-failure"
@@ -391,8 +391,12 @@ function EpicRepointFailureCard(props: {
   );
 }
 
-/** What the delay line calls the server an attempt is still connecting to. */
-function stillConnectingHostLabel(
+/**
+ * What the failure card and the delay line call the server an attempt is
+ * for: the cloud by its name, a computer by the name the person gave it,
+ * never by its id.
+ */
+function repointTargetLabel(
   targetHostId: string | null,
   directoryLabel: string | null,
 ): string {
@@ -417,7 +421,7 @@ function EpicStillConnecting(props: {
       <span role="status" className="text-ui-sm">
         {retryAtCapacity
           ? `Two attempts are still connecting to ${POOL_HOST_LABEL}.`
-          : `Still connecting to ${stillConnectingHostLabel(
+          : `Still connecting to ${repointTargetLabel(
               presentation.targetHostId,
               targetEntry?.label ?? null,
             )}…`}

@@ -32,14 +32,14 @@ const ALIGNMENTS: readonly { mode: CanvasAlignMode; label: string }[] = [
 ];
 interface ArrangeControlsProps {
   readonly facts: CanvasStructureFacts;
-  readonly pending: boolean;
+  readonly disabled: boolean;
   readonly apply: (edit: ArtboardEdit | null) => void;
 }
 function StructureButton(props: {
   readonly label: string;
   readonly name: string;
   readonly note: string | null;
-  readonly pending: boolean;
+  readonly disabled: boolean;
   readonly onClick: () => void;
 }) {
   return (
@@ -53,7 +53,7 @@ function StructureButton(props: {
         size="xs"
         variant="outline"
         aria-label={props.name}
-        disabled={props.pending || props.note !== null}
+        disabled={props.disabled || props.note !== null}
         onClick={props.onClick}
       >
         {props.label}
@@ -61,7 +61,7 @@ function StructureButton(props: {
     </TooltipWrapper>
   );
 }
-function ArrangementButtons({ facts, pending, apply }: ArrangeControlsProps) {
+function ArrangementButtons({ facts, disabled, apply }: ArrangeControlsProps) {
   const alignNote = facts.refusal ?? arrangementRefusal(facts.nodes, 2);
   const distributeNote = facts.refusal ?? arrangementRefusal(facts.nodes, 3);
   return (
@@ -77,7 +77,7 @@ function ArrangementButtons({ facts, pending, apply }: ArrangeControlsProps) {
             name={`Align ${mode}`}
             label={label}
             note={alignNote}
-            pending={pending}
+            disabled={disabled}
             onClick={() => apply(alignElements(facts.nodes, mode))}
           />
         ))}
@@ -85,14 +85,14 @@ function ArrangementButtons({ facts, pending, apply }: ArrangeControlsProps) {
           name="Distribute horizontally"
           label="Distribute horizontally"
           note={distributeNote}
-          pending={pending}
+          disabled={disabled}
           onClick={() => apply(distributeElements(facts.nodes, "x"))}
         />
         <StructureButton
           name="Distribute vertically"
           label="Distribute vertically"
           note={distributeNote}
-          pending={pending}
+          disabled={disabled}
           onClick={() => apply(distributeElements(facts.nodes, "y"))}
         />
       </div>
@@ -107,7 +107,7 @@ function GroupingControls(
     readonly setMessage: (message: string | null) => void;
   },
 ) {
-  const { facts, pending, apply } = props;
+  const { facts, disabled, apply } = props;
   const [wrapOpen, setWrapOpen] = useState(false);
   const [className, setClassName] = useState("");
   const wrap = (tag: "div" | "section", classes: string | null): void => {
@@ -139,14 +139,14 @@ function GroupingControls(
           name="Group"
           label="Group"
           note={facts.wrapRefusal}
-          pending={pending}
+          disabled={disabled}
           onClick={() => wrap("div", null)}
         />
         <StructureButton
           name="Wrap"
           label="Wrap"
           note={facts.wrapRefusal}
-          pending={pending}
+          disabled={disabled}
           onClick={() => setWrapOpen(!wrapOpen)}
         />
       </div>
@@ -168,14 +168,14 @@ function GroupingControls(
               name="Wrap in div"
               label="Wrap in div"
               note={facts.wrapRefusal}
-              pending={pending}
+              disabled={disabled}
               onClick={() => wrap("div", className || null)}
             />
             <StructureButton
               name="Wrap in section"
               label="Wrap in section"
               note={facts.wrapRefusal}
-              pending={pending}
+              disabled={disabled}
               onClick={() => wrap("section", className || null)}
             />
           </div>
@@ -205,7 +205,7 @@ export function CanvasStructureToolbar(props: {
   );
   const controls = {
     facts,
-    pending: action.pending,
+    disabled: action.pending || action.computerNeeded,
     apply: (edit: ArtboardEdit | null) => {
       void action.apply(edit);
     },
@@ -257,7 +257,7 @@ export function CanvasStructureToolbar(props: {
             name="Ungroup"
             label="Ungroup"
             note={facts.unwrapRefusal}
-            pending={action.pending}
+            disabled={controls.disabled}
             onClick={() => controls.apply({ kind: "unwrap-element" })}
           />
         </div>

@@ -24,6 +24,7 @@ import {
 } from "./remote-session";
 import { RemoteHostMessenger } from "./remote-host-messenger";
 import { RemoteStreamClient } from "./remote-stream-client";
+import { PoolStreamClient } from "./pool-stream-client";
 import {
   mintRelayPassWithHostTokenViaHttp,
   mintRelayPassWithHostTokenViaHttpWithSignal,
@@ -801,7 +802,7 @@ export function createPoolHostTransport<
   return {
     session,
     messenger: new RemoteHostMessenger(session),
-    streamClient: new RemoteStreamClient(session),
+    streamClient: new PoolStreamClient(session),
   };
 }
 

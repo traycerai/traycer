@@ -93,17 +93,18 @@ import { z } from "zod";
  *
  * It also does not reach every caller. This runs inside the MAJOR-version
  * downgrade bridges, so it covers 7.0 and 8.0 callers. A caller on the
- * canonical major but an older MINOR - 9.0 against a 9.1 canonical, or either
- * against a future 9.2 - takes a different path in `traycer-host`'s
- * `handler.ts`: `downgradeCanonicalToCaller` returns the canonical value
- * untouched for a matching major, and `projectResponseWithinMajor` has no
- * `providers.list` entry, so the value goes straight to the caller row's
- * `safeParse`. Enum growth there degrades or 500s exactly as it did before.
- * Wiring that up means a `providers.list` case in `projectResponseWithinMajor`
- * keyed on the caller's minor; it is deliberately not in this change, because
- * that seam's own comment records how a projection written for one minor
- * silently captured the next one, and getting it wrong there costs more than
- * the gap does.
+ * canonical major but an older MINOR takes a different path: the dispatcher
+ * leaves the canonical value untouched for a matching major and applies the
+ * same-major projection table (`WITHIN_MAJOR_RESPONSE_PROJECTIONS` in
+ * `@traycerai/common`, applied by `projectResponseWithinMajor`). Its
+ * `providers.list` entry re-parses a pre-`10.3` caller's answer through the
+ * published `10.2` preimage and maps the two new native refusal codes; it does
+ * not run this walk, so enum growth in an array leaf within a major degrades
+ * or 500s exactly as it did before. Running this walk there means calling it
+ * from that entry for the caller's minor; it is deliberately not done,
+ * because the table's own comment records how a projection written for one
+ * minor silently captured the next one, and getting it wrong there costs more
+ * than the gap does.
  *
  * WHY IT WALKS THE SCHEMA rather than reading parse errors. The obvious
  * implementation - parse, then delete whatever the issues point at - cannot

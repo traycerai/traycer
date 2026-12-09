@@ -812,6 +812,43 @@ function currentHostRpcManifests(): {
   return { floor, optional };
 }
 
+describe("the methods a computer's session records from its handshake", () => {
+  afterEach(() => {
+    resetNegotiatedManifests();
+  });
+
+  it("are every method the ack lists, the ones the pool never serves included", async () => {
+    const relay = new FakeRelayHost();
+    relay.floorRpcManifest = currentHostRpcManifests().floor;
+    const session = new RemoteSession({
+      ...buildSessionOptions(
+        relay,
+        new MutableBearerLease("fake-host-token", "user-1"),
+        null,
+      ),
+      rpcRegistry: hostRpcRegistry,
+    });
+    try {
+      session.start();
+      await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
+
+      const recorded = getNegotiatedHostMethods("host-1");
+      if (recorded === null) throw new Error("the handshake recorded nothing");
+      for (const method of [
+        "terminal.create",
+        "epic.renameChat",
+        "agent.sendMessage",
+        "epic.listTasks",
+        "host.status",
+      ]) {
+        expect(recorded.has(method), method).toBe(true);
+      }
+    } finally {
+      session.close();
+    }
+  });
+});
+
 describe("RemoteSession client identity", () => {
   beforeEach(() => {
     resetNegotiatedManifests();

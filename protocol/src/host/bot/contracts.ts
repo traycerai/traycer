@@ -661,7 +661,7 @@ export const botOnboardingReadUpgradeV10ToV11 = defineUpgradePath<
  * `bot.onboarding.read@1.2` (T67b): the setup stays once the team's main bot
  * exists, `live`, with how the team's host came. A `1.1` setup is a main bot
  * still to be set up; a `1.1` caller is served `null` once it is live
- * (`WITHIN_MAJOR_RESPONSE_PROJECTIONS` on the host).
+ * (`WITHIN_MAJOR_RESPONSE_PROJECTIONS` in `@traycerai/common`).
  */
 export const botOnboardingReadV12 = defineRpcContract({
   method: "bot.onboarding.read",
@@ -690,7 +690,7 @@ export const botOnboardingReadUpgradeV11ToV12 = defineUpgradePath<
  * a computer of the team's own, and a setup whose machine holds the team's
  * host before the bot exists is `host_joining`. A `1.2` caller is served a
  * machine's arrival as `null` and `host_joining` as `needs_host`
- * (`WITHIN_MAJOR_RESPONSE_PROJECTIONS` on the host).
+ * (`WITHIN_MAJOR_RESPONSE_PROJECTIONS` in `@traycerai/common`).
  */
 export const botOnboardingReadV13 = defineRpcContract({
   method: "bot.onboarding.read",

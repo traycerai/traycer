@@ -124,9 +124,11 @@ function expectCrossTaskActivation(node: {
   expect(tileNavigationMocks.openTile).not.toHaveBeenCalled();
 }
 
-vi.mock("@/hooks/host/use-host-query", () => ({
-  useHostQuery: () => ({ data: undefined }),
-}));
+vi.mock("@/hooks/host/use-host-query", async () => {
+  const { stubHostQueryResult } =
+    await import("@/lib/host/test-support/stub-host-query-result");
+  return { useHostQuery: () => stubHostQueryResult(undefined) };
+});
 
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
   useTabHostClient: () => null,

@@ -7,6 +7,8 @@ import { use, type ReactNode } from "react";
 import { isHostScopeUsable } from "@/components/settings/host-scope/host-scope-status";
 import { useScopedHostBinding } from "@/components/settings/host-scope/use-scoped-host-binding";
 import { HostRuntimeContext, useHostBinding } from "@/lib/host";
+import { ComputerNeededState } from "@/components/host/computer-needed-state";
+import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
 import { isWindowedRateLimitProvider } from "@/lib/rate-limits/rate-limit-window-catalog";
 import { useWatchHostScope } from "@/hooks/host-scope/use-watch-host-scope";
 import { useRateLimitProfileSelection } from "@/hooks/rate-limits/use-rate-limit-profile-selection";
@@ -54,6 +56,10 @@ function ReadLayoutUsage(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const providers = useStatusBarWindowedProviders();
+  const { computerNeeded } = useProvidersList({
+    enabled: true,
+    subscribed: true,
+  });
   const profileSelection = useRateLimitProfileSelection(props.hostId);
   const { cluster } = useStatusBarRateLimitSegments({
     providers,
@@ -79,6 +85,7 @@ function ReadLayoutUsage(props: {
         hostId: props.hostId,
         profileSelection,
         cluster,
+        computerNeeded,
         hostName: props.hostName,
       }}
     >
@@ -123,7 +130,11 @@ export function ProviderLimitWindowsReader(
 }
 
 export function NoLayoutUsageProviders(): ReactNode {
-  const { hostName } = useLayoutUsage();
+  const { hostName, computerNeeded } = useLayoutUsage();
+  // "No providers report" would claim a list no computer was asked for.
+  if (computerNeeded) {
+    return <ComputerNeededState testId="layout-usage-computer-needed" />;
+  }
   return (
     <p className="text-ui-xs text-muted-foreground">
       No providers on {hostName} report usage limits.

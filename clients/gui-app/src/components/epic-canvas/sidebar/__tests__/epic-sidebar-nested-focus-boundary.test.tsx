@@ -172,6 +172,7 @@ vi.mock("@/hooks/epic/use-epic-nested-focus-navigation", () => ({
 // tree-focused tests need no QueryClient. An empty query renders no results.
 vi.mock("@/hooks/epic/use-epic-search-artifacts-query", () => ({
   useEpicSearchArtifacts: () => ({
+    computerNeeded: false,
     isSuccess: false,
     isError: false,
     isFetching: false,
