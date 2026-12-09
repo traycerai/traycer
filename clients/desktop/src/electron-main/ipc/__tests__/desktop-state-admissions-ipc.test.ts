@@ -2369,4 +2369,34 @@ describe("landing staging placement", () => {
       { savedWindows: () => Promise.resolve() },
     );
   });
+
+  it("keeps the serving computer's slot when there is no pick", async () => {
+    await withHarnessUsingRoutes(
+      new FsControl(),
+      DESKTOP_STATE_ROUTES,
+      async ({ bridge, service, directory }) => {
+        const windows = bridge.perWindowState;
+        if (windows === undefined) throw new Error("window state is required");
+        const slot = "landing:stand-in:staged";
+        const path = join(
+          directory,
+          `worktree-intent-staging.${accountHash(ACCOUNT_A)}.json`,
+        );
+        bridge.select(selection(null, "stand-in", 1));
+        await windows.update(WINDOW_1, { landingDrafts: [stagedDraft] });
+        await service.setItem({
+          requestId: "stage-serving",
+          id: { key: STAGING_KEY, accountId: ACCOUNT_A },
+          value: stagingRecord(slot),
+        });
+        bridge.select(selection(null, "stand-in", 2));
+        await expect(
+          service.setItem(mergeInto(slot, "serving-merge")),
+        ).resolves.toMatchObject({ outcome: "applied" });
+        await service.flush();
+        expect(await readFile(path, "utf8")).toContain(slot);
+      },
+      { savedWindows: () => Promise.resolve() },
+    );
+  });
 });
