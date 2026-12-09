@@ -364,7 +364,6 @@ function renderBothScopes(initialHostId: string | null) {
         scopedHostId,
         setScopedHostId,
         defaultsToFirstHost: true,
-        offlineReadsAway: false,
       }),
       personal: usePersonalHostScope(),
     };
@@ -609,7 +608,6 @@ describe("a scope naming the authority's pick while another computer serves", ()
         scopedHostId: WINDOW_HOST_ID,
         setScopedHostId: () => undefined,
         defaultsToFirstHost: true,
-        offlineReadsAway: false,
       }),
     );
 

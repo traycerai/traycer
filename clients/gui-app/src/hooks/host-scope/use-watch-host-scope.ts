@@ -56,7 +56,6 @@ export function useWatchHostScope(): WatchHostScope {
     scopedHostId,
     setScopedHostId,
     defaultsToFirstHost: !servedByCloud,
-    offlineReadsAway: false,
   });
   const setHostId = useCallback(
     (hostId: string) => {

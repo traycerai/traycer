@@ -15,12 +15,14 @@ import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
 import {
   deriveHostScopeStatus,
   hostListReadiness,
+  hostReadsAway,
   isHostScopeUsable,
   sandboxSummariesPending,
   sandboxSummariesUnread,
@@ -373,5 +375,32 @@ describe("sandboxSummariesPending", () => {
     expect(
       sandboxSummariesPending([sandboxHost(true)], PENDING_FIRST_READ),
     ).toBe(false);
+  });
+});
+
+describe("hostReadsAway", () => {
+  const offline = hostScopeOptionFixture({
+    hostId: "m",
+    isLocalMachine: false,
+    health: {
+      state: "offline",
+      label: "Offline",
+      detail: null,
+      tone: "idle",
+    },
+  });
+  const online = hostScopeOptionFixture({ hostId: "m", isLocalMachine: false });
+  const lease = (
+    status: "ready" | "degraded" | "connecting",
+  ): HostLeaseSnapshot => ({ hostId: "m", status, dead: null });
+
+  it.each([
+    ["offline row, degraded lease", offline, lease("degraded"), false],
+    ["offline row, ready lease", offline, lease("ready"), false],
+    ["offline row, connecting lease", offline, lease("connecting"), true],
+    ["offline row, no lease", offline, null, true],
+    ["online row, no lease", online, null, false],
+  ])("%s", (_label, host, hostLease, expected) => {
+    expect(hostReadsAway(host, hostLease)).toBe(expected);
   });
 });
