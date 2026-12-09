@@ -1,5 +1,12 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { createComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
+import type {
+  HarnessOption,
+  ProviderId,
+} from "@/components/home/data/landing-options";
+import {
+  createComposerToolbarStore,
+  type ComposerToolbarStore,
+} from "@/stores/composer/composer-toolbar-store";
 import {
   commitProfileSelection,
   commitSelection,
@@ -269,5 +276,131 @@ describe("commitSelection - host scoping", () => {
     commitSelection(store, "claude", "sonnet-4.5", "profile-a");
 
     expect(useComposerHarnessMemoryStore.getState().byHost).toEqual({});
+  });
+});
+
+function harness(id: ProviderId): HarnessOption {
+  return {
+    id,
+    label: id,
+    enabled: true,
+    available: true,
+    error: null,
+    modes: ["gui", "tui"],
+    requiresApiKey: false,
+    supportedPermissionModes: ["supervised", "full_access"],
+    nativeAutoJudge: false,
+    availabilityPending: false,
+  };
+}
+
+/** A store whose saved harness is Claude; pushing a catalog without it reroutes. */
+function claudeStore(): ComposerToolbarStore {
+  return createComposerToolbarStore({
+    purpose: "run",
+    reasoningFallback: "model-default",
+    seedKey: "fallback-order",
+    values: {
+      ultracode: false,
+      permission: "supervised",
+      selection: { harnessId: "claude", modelSlug: "", profileId: null },
+      reasoning: "",
+      serviceTier: "",
+    },
+    onSettingsChange: null,
+    tuiOnly: false,
+    chatLineCarriesAutoMode: null,
+    ultracodeCarried: false,
+    hostId: HOST_A,
+  });
+}
+
+function pushHarnesses(
+  store: ComposerToolbarStore,
+  harnesses: ReadonlyArray<HarnessOption>,
+): void {
+  store.getState().setCatalog({
+    hostId: HOST_A,
+    harnesses,
+    modelsHarnessId: "claude",
+    models: [],
+    modelsLoaded: false,
+    tuiOnly: false,
+    chatLineCarriesAutoMode: null,
+    ultracodeCarried: false,
+    keepsUnavailablePick: false,
+  });
+}
+
+describe("composer fallback order when the saved harness is unavailable", () => {
+  const unavailableClaude: HarnessOption = {
+    ...harness("claude"),
+    available: false,
+  };
+  const unavailableCodex: HarnessOption = {
+    ...harness("codex"),
+    available: false,
+  };
+
+  it("prefers a signed-in harness over signed-out Antigravity, and falls back to Antigravity when every eligible harness is signed out", () => {
+    const signedOutAntigravity: HarnessOption = {
+      ...harness("antigravity"),
+      authStatus: "unauthenticated",
+    };
+    const store = claudeStore();
+    pushHarnesses(store, [
+      unavailableCodex,
+      unavailableClaude,
+      signedOutAntigravity,
+      { ...harness("opencode"), authStatus: "authenticated" },
+    ]);
+    expect(store.getState().selection.harnessId).toBe("opencode");
+
+    const allSignedOut = claudeStore();
+    pushHarnesses(allSignedOut, [
+      unavailableCodex,
+      unavailableClaude,
+      signedOutAntigravity,
+      { ...harness("opencode"), authStatus: "unauthenticated" },
+    ]);
+    expect(allSignedOut.getState().selection.harnessId).toBe("antigravity");
+  });
+
+  it.each(["unknown", "unavailable", undefined] as const)(
+    "prefers an authenticated or configured harness over one whose auth is %s",
+    (unsettledAuthStatus) => {
+      for (const readyAuthStatus of ["authenticated", "configured"] as const) {
+        const store = claudeStore();
+        pushHarnesses(store, [
+          unavailableCodex,
+          unavailableClaude,
+          unsettledAuthStatus === undefined
+            ? harness("antigravity")
+            : { ...harness("antigravity"), authStatus: unsettledAuthStatus },
+          { ...harness("opencode"), authStatus: readyAuthStatus },
+        ]);
+        expect(store.getState().selection.harnessId).toBe("opencode");
+      }
+    },
+  );
+
+  it("keeps canonical order when both are ready, or when the host reports no auth at all", () => {
+    const bothReady = claudeStore();
+    pushHarnesses(bothReady, [
+      unavailableCodex,
+      unavailableClaude,
+      { ...harness("antigravity"), authStatus: "authenticated" },
+      { ...harness("opencode"), authStatus: "authenticated" },
+    ]);
+    expect(bothReady.getState().selection.harnessId).toBe("antigravity");
+
+    const legacyHost = claudeStore();
+    pushHarnesses(legacyHost, [
+      unavailableCodex,
+      unavailableClaude,
+      harness("antigravity"),
+      harness("opencode"),
+    ]);
+    expect(legacyHost.getState().selection.harnessId).toBe("antigravity");
   });
 });
