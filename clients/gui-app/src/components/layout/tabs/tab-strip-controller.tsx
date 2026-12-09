@@ -27,7 +27,7 @@ import { tabDuplicate, tabResolveIntent } from "@/stores/tabs/registry";
 import type { HeaderTab, TabRef } from "@/stores/tabs/types";
 import type { StripItem } from "@/stores/tabs/layout";
 import type { TabCustomizations, TabGroups } from "@/stores/tabs/tab-groups";
-import { openNewEpicIntent } from "@/lib/commands/actions/new-epic";
+import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import { registerDynamicActionHandler } from "@/lib/keybindings/dispatch";
 import {
   activatePreparedPairTabIntent,
@@ -146,8 +146,8 @@ export function useTabStripController(): TabStripController {
   const onSetTaskPinned = useTaskPinDispatch(taskPinnedStates);
 
   const onNewTab = useCallback(() => {
-    navigateToTabIntent(navigate, openNewEpicIntent(), undefined);
-  }, [navigate]);
+    startNewTask({ replace: false });
+  }, []);
 
   const onHomeTab = useCallback(() => {
     navigateToTabIntent(navigate, homeTabIntent(), undefined);

@@ -40,12 +40,6 @@ export function useNewConversationTargets(input: {
     const ticked = environments.filter((environment) =>
       tickedIds.has(environment.id),
     );
-    const taskEnvironment =
-      ticked.at(0) ??
-      environments.find(
-        (environment) => environment.id === TASK_LIST_PERSONAL_ID,
-      ) ??
-      null;
     const factoryEnvironment =
       ticked.find((environment) => environment.bucket !== "local") ?? null;
     const factoryBadgeColor = (environmentId: string): TaskListBadgeColor =>
@@ -53,14 +47,7 @@ export function useNewConversationTargets(input: {
         factorySectionRows(model, environmentId).map((row) => row.badgeColor),
       );
     return {
-      task: {
-        kind: "task",
-        environment:
-          taskEnvironment === null
-            ? PERSONAL_ENVIRONMENT
-            : introEnvironment(taskEnvironment),
-        badgeColor: null,
-      },
+      task: newTaskSpec(environments, tickedIds),
       factory:
         factoryEnvironment === null
           ? null
@@ -73,6 +60,31 @@ export function useNewConversationTargets(input: {
       taskEnvironmentId: (taskId) => listedTaskEnvironmentId(model, taskId),
     };
   }, [environments, model, tickedIds]);
+}
+
+/**
+ * Where a new task starts: the first ticked environment, else Personal. Read
+ * from the environments and the ticks alone, so every way of starting a new
+ * task reads it, with or without the list on screen.
+ */
+export function newTaskSpec(
+  environments: readonly TaskListEnvironmentOption[],
+  tickedIds: ReadonlySet<string>,
+): IntroDraftSpec {
+  const taskEnvironment =
+    environments.find((environment) => tickedIds.has(environment.id)) ??
+    environments.find(
+      (environment) => environment.id === TASK_LIST_PERSONAL_ID,
+    ) ??
+    null;
+  return {
+    kind: "task",
+    environment:
+      taskEnvironment === null
+        ? PERSONAL_ENVIRONMENT
+        : introEnvironment(taskEnvironment),
+    badgeColor: null,
+  };
 }
 
 /** The factories the list draws under `environmentId`. */

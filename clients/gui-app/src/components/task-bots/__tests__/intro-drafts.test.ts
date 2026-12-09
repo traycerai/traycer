@@ -63,11 +63,15 @@ function localGroup(hostId: string): IntroDraftEnvironment {
 
 /** A new task opened under `environment`, as the list's New task opens it. */
 function openNewTask(environment: IntroDraftEnvironment): string {
-  openIntroDraft(navigate, {
-    kind: "task",
-    environment,
-    badgeColor: null,
-  });
+  openIntroDraft(
+    navigate,
+    {
+      kind: "task",
+      environment,
+      badgeColor: null,
+    },
+    undefined,
+  );
   return useLandingDraftStore.getState().createDraft(null);
 }
 
@@ -133,11 +137,15 @@ function rowOf(draftId: string): LandingDraftTab | undefined {
 
 /** A new task (or factory) opened under Personal while `user-1` is signed in. */
 function openPersonal(kind: "task" | "factory"): string {
-  openIntroDraft(navigate, {
-    kind,
-    environment: PERSONAL,
-    badgeColor: kind === "factory" ? "green" : null,
-  });
+  openIntroDraft(
+    navigate,
+    {
+      kind,
+      environment: PERSONAL,
+      badgeColor: kind === "factory" ? "green" : null,
+    },
+    undefined,
+  );
   return useLandingDraftStore.getState().createDraft(null);
 }
 

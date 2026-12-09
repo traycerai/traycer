@@ -32,7 +32,7 @@ import { useHeaderTabs } from "@/stores/tabs/use-header-tabs";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useRegionShown } from "@/lib/layout-overrides";
 import { homeHeaderTab } from "@/stores/tabs/kinds/home";
-import { openNewEpicIntent } from "@/lib/commands/actions/new-epic";
+import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import { draftTabIntent, navigateToTabIntent } from "@/lib/tab-navigation";
 import { resumableLandingDraftId } from "@/stores/home/landing-draft-store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
@@ -503,17 +503,17 @@ function useHomeTabDisabledFallback(
     previouslyEnabledRef.current = enabled;
     if (enabled || !previouslyEnabled || activeItemId !== null) return;
     const existingDraftId = resumableLandingDraftId();
-    navigateToTabIntent(
-      navigate,
-      existingDraftId === null
-        ? openNewEpicIntent()
-        : draftTabIntent(existingDraftId),
-      // REPLACE, because the entry being left is Home's own and Home has just
-      // stopped existing. Pushing over it puts a destination that renders
-      // nothing one Back press away, and Back is the one gesture a user
-      // reaches for when a surface changes under them.
-      { replace: true },
-    );
+    // REPLACE, because the entry being left is Home's own and Home has just
+    // stopped existing. Pushing over it puts a destination that renders
+    // nothing one Back press away, and Back is the one gesture a user
+    // reaches for when a surface changes under them.
+    if (existingDraftId === null) {
+      startNewTask({ replace: true });
+      return;
+    }
+    navigateToTabIntent(navigate, draftTabIntent(existingDraftId), {
+      replace: true,
+    });
   }, [activeItemId, enabled, navigate]);
 }
 

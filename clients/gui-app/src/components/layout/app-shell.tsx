@@ -1,3 +1,4 @@
+import { NewTaskActionHost } from "@/components/task-bots/new-conversation-actions-host";
 import { isMobileApp } from "@/lib/mobile-app";
 import { SoundtrackPageControlsScope } from "@/components/soundtrack/soundtrack-page-controls-scope";
 import { useState, type ReactNode } from "react";
@@ -234,6 +235,10 @@ function AppShellBody(props: AppShellProps) {
                     the task list has to exist whether or not the list is on
                     screen. Mounted once. */}
                   <TabStripKeybindingBridge />
+                  {/* App-wide: every New task control, and the window opening
+                    on a new task, start it the same way whether or not the
+                    task list is on screen. Mounted once. */}
+                  <NewTaskActionHost />
                   <SoundtrackShortcutBridge />
                   <MigrationRunController />
                   <MigrationBlockingModalHost />

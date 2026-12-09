@@ -393,8 +393,8 @@ function hasLongerTabSlotWithPrefix(
 type StaticHandler = (router: KeybindingRouter) => boolean;
 
 const STATIC_HANDLERS: Readonly<Partial<Record<ActionId, StaticHandler>>> = {
-  "epic.new": (r) => {
-    openNewEpic(r);
+  "epic.new": () => {
+    openNewEpic();
     return true;
   },
   "epic.duplicate-tab": (r) => duplicateActiveEpicTab(r),

@@ -1,4 +1,5 @@
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
+import { registerNewTaskTarget } from "@/components/task-bots/new-conversation-actions";
 import type { TaskPinnedState } from "@/hooks/epic/use-epic-task-pinned-states-query";
 import { INERT_ROOT_STATE_PORT } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import {
@@ -69,6 +70,7 @@ import {
   createRoute,
   createRouter,
   RouterProvider,
+  useNavigate,
 } from "@tanstack/react-router";
 import {
   act,
@@ -664,10 +666,34 @@ function seedPhaseMigrationHeaderTabs(): void {
   });
 }
 
+/** Where a new task starts, as the app shell's `NewTaskActionHost` publishes it. */
+function NewTaskTarget(): null {
+  const navigate = useNavigate();
+  useEffect(
+    () =>
+      registerNewTaskTarget({
+        spec: {
+          kind: "task",
+          environment: {
+            id: "personal",
+            bucket: "personal",
+            ownerId: null,
+            hostId: null,
+          },
+          badgeColor: null,
+        },
+        navigate,
+      }),
+    [navigate],
+  );
+  return null;
+}
+
 function buildRouter(initialPath: string) {
   const rootRoute = createRootRoute({
     component: () => (
       <QueryClientProvider client={queryClient}>
+        <NewTaskTarget />
         <TooltipProvider>
           {/* The app's own join scope and top bridge (`AppColumnFrame`), so a
               joined tab's published outline reaches the real bridge. */}

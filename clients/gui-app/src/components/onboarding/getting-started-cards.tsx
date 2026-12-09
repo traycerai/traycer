@@ -1,7 +1,6 @@
 import { ArrowRight, Check } from "lucide-react";
 import { useNavigate, type UseNavigateResult } from "@tanstack/react-router";
-import { openNewEpicIntent } from "@/lib/commands/actions/new-epic";
-import { activateTabIntent } from "@/lib/tab-navigation";
+import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { ignoreError } from "@/lib/browser-view/ignore-error";
@@ -100,7 +99,7 @@ function openGettingStartedCard(
       navigateToSettingsSection("providers");
       return;
     case "task":
-      activateTabIntent(ctx.navigate, openNewEpicIntent(), undefined);
+      startNewTask({ replace: false });
       return;
     case "secret":
       ctx.setPick(null);

@@ -1,3 +1,4 @@
+import type { UseNavigateResult } from "@tanstack/react-router";
 import { create } from "zustand";
 import type {
   TaskListBadgeColor,
@@ -6,16 +7,22 @@ import type {
 import { createTaskBot } from "@/lib/bots-in-tasks/start-thread";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
+import {
+  markOpenedDraftAsNewTask,
+  openIntroDraft,
+  type IntroDraftSpec,
+} from "./intro-drafts";
 
 /**
- * What only the task list can do: start a task or a factory under the
- * environments ticked in it, and bring a task forward. The task list
- * registers these (`NewConversationActionsHost`). While it is not mounted
- * they do nothing, which leaves no control unanswered: the controls that
- * start a task or a factory are in the list.
+ * What only the task list can do: start a factory under the environments
+ * ticked in it, and bring a task forward. The task list registers these
+ * (`NewConversationActionsHost`). While it is not mounted they do nothing,
+ * which leaves no control unanswered: the controls that start a factory are
+ * in the list. A new task is started by every window, list or not
+ * (`startNewTask`).
  */
 export interface TaskListActions {
-  readonly startNewTask: () => void;
   readonly startNewFactory: () => void;
   /** Bring `taskId` forward, opening it if it is not open. */
   readonly openTask: (taskId: string) => void;
@@ -43,14 +50,80 @@ export function registerTaskListActions(actions: TaskListActions): () => void {
 }
 
 /**
- * Open the person's new task: a draft whose bot speaks first. Answers whether
- * the task list was there to open it.
+ * Where this window starts a new task, and its navigation: published by
+ * `NewTaskActionHost`, which the app shell mounts once, from the task list's
+ * environments and ticks whether or not the list is on screen.
  */
-export function startNewTask(): boolean {
-  const actions = currentActions();
-  if (actions === null) return false;
-  actions.startNewTask();
-  return true;
+interface NewTaskTarget {
+  readonly spec: IntroDraftSpec;
+  readonly navigate: UseNavigateResult<string>;
+}
+
+const useNewTaskTargetStore = create<{
+  readonly current: NewTaskTarget | null;
+}>()(() => ({ current: null }));
+
+/** A new task asked for before the shell published where it starts. */
+let newTaskRequested: NewTaskOptions | null = null;
+
+/** Drafts opened as a new task before the shell published where it starts. */
+const draftsAwaitingNewTask = new Set<string>();
+
+export function registerNewTaskTarget(target: NewTaskTarget): () => void {
+  useNewTaskTargetStore.setState({ current: target });
+  for (const draftId of draftsAwaitingNewTask) {
+    markOpenedDraftAsNewTask(draftId, target.spec);
+  }
+  draftsAwaitingNewTask.clear();
+  const requested = newTaskRequested;
+  if (requested !== null) {
+    newTaskRequested = null;
+    openNewTask(target, requested);
+  }
+  return () => {
+    if (useNewTaskTargetStore.getState().current === target) {
+      useNewTaskTargetStore.setState({ current: null });
+    }
+  };
+}
+
+/** `replace`: the new task takes the place of the entry being left. */
+export interface NewTaskOptions {
+  readonly replace: boolean;
+}
+
+function openNewTask(target: NewTaskTarget, options: NewTaskOptions): void {
+  openIntroDraft(target.navigate, target.spec, options);
+  // A folded category draws only its selected task, so the draft's row needs it open.
+  useSideTabStripStore.getState().setCategoryFolded("tasks", false);
+}
+
+/**
+ * Open the person's new task: a draft whose bot speaks first, under the
+ * task list's first ticked environment. Asked for before the app shell has
+ * published that, it opens as soon as it has.
+ */
+export function startNewTask(options: NewTaskOptions): void {
+  const target = useNewTaskTargetStore.getState().current;
+  if (target === null) {
+    newTaskRequested = options;
+    return;
+  }
+  openNewTask(target, options);
+}
+
+/**
+ * Draft `draftId` was just opened as a new draft from outside the app's own
+ * controls (the window opening on a new task, the end of onboarding): mark it
+ * as a new task, whose bot speaks first, as soon as where it starts is known.
+ */
+export function markNewDraftAsNewTask(draftId: string): void {
+  const target = useNewTaskTargetStore.getState().current;
+  if (target === null) {
+    draftsAwaitingNewTask.add(draftId);
+    return;
+  }
+  markOpenedDraftAsNewTask(draftId, target.spec);
 }
 
 /** Open the person's new factory: a draft whose bot asks what it should keep doing. */

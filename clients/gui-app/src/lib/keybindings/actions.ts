@@ -205,7 +205,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   "epic.new": {
     id: "epic.new",
     label: "New task",
-    description: "Open the landing page to start a new task.",
+    description: "Start a new task.",
     category: "epics",
     kind: "chord",
     defaultChord: "mod+n",

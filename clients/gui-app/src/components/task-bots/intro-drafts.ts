@@ -129,16 +129,17 @@ export function useOpenIntroDrafts(): readonly IntroDraft[] {
 export function openIntroDraft(
   navigate: UseNavigateResult<string>,
   spec: IntroDraftSpec,
+  options: { readonly replace: boolean } | undefined,
 ): void {
   const existing = openIntroDraftId(spec.kind);
   if (existing !== null) {
-    navigateToTabIntent(navigate, draftTabIntent(existing), undefined);
+    navigateToTabIntent(navigate, draftTabIntent(existing), options);
     return;
   }
   const before = new Set(
     useLandingDraftStore.getState().drafts.map((draft) => draft.id),
   );
-  navigateToTabIntent(navigate, newDraftTabIntent(null), undefined);
+  navigateToTabIntent(navigate, newDraftTabIntent(null), options);
   claimOpenedDraft(before, spec);
 }
 
@@ -458,6 +459,43 @@ function openIntroDraftId(kind: IntroDraftKind): string | null {
 }
 
 /**
+ * Mark draft `draftId` as a new task or factory under `spec`, in one write,
+ * with the account signed in and the composer's host now.
+ */
+export function markIntroDraft(draftId: string, spec: IntroDraftSpec): void {
+  useLandingDraftStore.getState().setDraftIntro(draftId, {
+    kind: spec.kind,
+    environment: spec.environment,
+    badgeColor: spec.badgeColor,
+    openedAt: Date.now(),
+    accountId: signedInUserId(),
+    hostId: readComposerHostIdSnapshot(),
+  });
+}
+
+/**
+ * Mark draft `draftId`, just opened as a new draft, as a new task under
+ * `spec`: only while it is still empty and unmarked, so a draft resumed with
+ * text (the installed mobile app resumes its one draft) is left as it is.
+ */
+export function markOpenedDraftAsNewTask(
+  draftId: string,
+  spec: IntroDraftSpec,
+): void {
+  const draft = useLandingDraftStore
+    .getState()
+    .drafts.find((candidate) => candidate.id === draftId);
+  if (
+    draft === undefined ||
+    draft.intro !== undefined ||
+    !isLandingDraftEmpty(draft)
+  ) {
+    return;
+  }
+  markIntroDraft(draftId, spec);
+}
+
+/**
  * Mark the draft the new-draft navigation opened, in one write, with the
  * account signed in and the composer's host now. The draft is created when
  * the navigation commits, which may be after this returns.
@@ -467,14 +505,7 @@ function claimOpenedDraft(
   spec: IntroDraftSpec,
 ): void {
   const mark = (draftId: string): void => {
-    useLandingDraftStore.getState().setDraftIntro(draftId, {
-      kind: spec.kind,
-      environment: spec.environment,
-      badgeColor: spec.badgeColor,
-      openedAt: Date.now(),
-      accountId: signedInUserId(),
-      hostId: readComposerHostIdSnapshot(),
-    });
+    markIntroDraft(draftId, spec);
   };
   const opened = openedDraftId(before);
   if (opened !== null) {

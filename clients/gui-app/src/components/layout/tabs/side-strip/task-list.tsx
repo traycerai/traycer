@@ -387,7 +387,12 @@ function TaskListCategoryRows(props: {
     ? `Show ${name.toLowerCase()}`
     : `Hide ${name.toLowerCase()}`;
   const newLabel = category.kind === "factory" ? "New factory" : "New task";
-  const startNew = category.kind === "task" ? startNewTask : openNewFactory;
+  const startNew =
+    category.kind === "task"
+      ? () => {
+          startNewTask({ replace: false });
+        }
+      : openNewFactory;
   const countId = useId();
   const markId = useId();
   // Folded, the header's mark stands for its rows, and describes the toggle.
