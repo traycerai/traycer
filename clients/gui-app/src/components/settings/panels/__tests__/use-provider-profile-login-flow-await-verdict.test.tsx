@@ -123,6 +123,7 @@ function startedAnswer(): StartLoginResponse {
     failure: null,
     pending: null,
     pack: null,
+    acceptsCode: null,
   };
 }
 

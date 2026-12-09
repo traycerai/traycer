@@ -249,6 +249,14 @@ const UNRESOLVED_MODEL_TOKENS: ReadonlySet<string> = new Set([
   "inherit",
 ]);
 
+function isInformativeModelToken(token: string): boolean {
+  return (
+    /[a-z]/.test(token) &&
+    !PROVIDER_GENERIC_TOKENS.has(token) &&
+    !UNRESOLVED_MODEL_TOKENS.has(token)
+  );
+}
+
 /**
  * Whether a limited window's `family` gates the model described by
  * `modelTokens` (the union of its slug's and label's tokens).
@@ -305,16 +313,16 @@ export function rateLimitFamilyAffectsModel(
   modelTokens: ReadonlySet<string>,
 ): boolean {
   if (family === null) return true;
-  const familyTokens = rateLimitMatchTokens(family).filter(
-    (token) => /[a-z]/.test(token) && !PROVIDER_GENERIC_TOKENS.has(token),
-  );
-  if (familyTokens.length === 0) return true;
-  const informativeModelTokens = [...modelTokens].filter(
+  const tokens = rateLimitMatchTokens(family);
+  // Claude/GPT is a shared third-party pool, not a Claude model family.
+  const thirdPartyPool = tokens.includes("claude") && tokens.includes("gpt");
+  const familyTokens = tokens.filter(
     (token) =>
       /[a-z]/.test(token) &&
-      !PROVIDER_GENERIC_TOKENS.has(token) &&
-      !UNRESOLVED_MODEL_TOKENS.has(token),
+      (!PROVIDER_GENERIC_TOKENS.has(token) ||
+        (thirdPartyPool && token === "claude")),
   );
-  if (informativeModelTokens.length === 0) return true;
+  if (familyTokens.length === 0) return true;
+  if (![...modelTokens].some(isInformativeModelToken)) return true;
   return familyTokens.some((token) => modelTokens.has(token));
 }

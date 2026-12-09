@@ -955,6 +955,7 @@ export function useProviderProfileLoginFlow(
                   shareSkillsAndPlugins: options.shareSkillsAndPlugins,
                 }
               : null,
+          target: null,
         },
         startLogin: (request) => startLogin.mutateAsync(request),
         ensurePack: () => ensurePack.mutateAsync({ providerId }),

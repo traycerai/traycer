@@ -28,7 +28,7 @@ export function useProvidersDetectVersion(args: {
     cacheKeyIdentity: undefined,
     client,
     method: "providers.detectVersion",
-    params: { candidatePath: args.candidatePath },
+    params: { candidatePath: args.candidatePath, providerId: null },
     options: { enabled: args.enabled && args.candidatePath.length > 0 },
   });
 }

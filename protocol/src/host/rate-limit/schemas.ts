@@ -458,13 +458,9 @@ const cursorRateLimitsSchema = lazySchema(() =>
     }),
 );
 
-// One Antigravity quota bucket: the shared window primitive plus Google's own
-// bucket identity. `bucketId` ("gemini-5h", "3p-weekly") is the only stable key
-// the payload carries, so the GUI's window catalog keys on it. `windowKind` is
-// Google's raw `window` token ("5h", "weekly") kept as a bare string rather than
-// an enum: Google owns that vocabulary, and an enum would reject a new window at
-// the wire boundary instead of rendering it - `durationMinutes` carries the
-// meaning consumers act on, and is null for a token the host does not know.
+// Antigravity quota bucket. The host includes the upstream bucket
+// identity and window token. The token is open-ended, and `durationMinutes`
+// is null for an unknown duration.
 const antigravityRateLimitWindowSchema = lazySchema(() =>
   providerRateLimitWindowSchema.extend({
     bucketId: z.string().min(1),
@@ -472,28 +468,8 @@ const antigravityRateLimitWindowSchema = lazySchema(() =>
   }),
 );
 
-// Antigravity arm - httpFetch-class provider (a refresh-token exchange and
-// POSTs to Google's Cloud Code Private API, no subprocess). The host reads
-// `v1internal:retrieveUserQuotaSummary`, the surface Antigravity's own quota
-// panel renders: named model groups ("Gemini Models", "Claude and GPT models"),
-// each with a 5-hour and a weekly window. The ACP server itself reports no
-// quota, and the per-model quota surfaces carry only the 5-hour window. When
-// the summary names no Gemini group (Google stopped sending one for some
-// accounts), the host reads the per-model surface too and puts the shared
-// Gemini pool first as "Gemini Models" with that one 5-hour window.
-//
-// Otherwise nested exactly as Google groups it, so a group Google adds or
-// renames needs no protocol change. Every window feeds the shared severity
-// rollup. Each group is its own pool for its own models, so the host's
-// per-model scopes (`providerProfileRateLimitScopeSchema`) name a window's
-// group as its family. `planName` is the subscription Google names for the
-// account ("Google AI Pro"), null when it names none. A group may legitimately
-// carry no windows (Google marks such a group purely informational).
-//
-// ORDER: groups keep Google's order (Gemini first). A group's windows are
-// shortest first, unknown lengths last - the host sorts them, because Google
-// lists the weekly bucket ahead of the 5-hour one - so a consumer may read a
-// group's first window as its session window.
+// Model groups are in provider order and each group sorts its
+// windows from shortest to longest, with unknown durations last.
 const antigravityRateLimitsSchema = lazySchema(() =>
   z.object({
     provider: z.literal(rateLimitCapableProviderIdSchema.enum.antigravity),
@@ -656,8 +632,9 @@ const unavailableProviderRateLimitsSchemaV151 = lazySchema(() =>
 // The credential a provider's chats actually authenticate with, when it is not
 // the plan whose usage the read would report. `kind` is Traycer's own closed
 // classification; `source` is the provider's own token for it (Claude Code's
-// `apiKeySource`, `tokenSource` or `apiProvider`), kept a free string so a
-// value the CLI adds later still reaches the client, which names it verbatim.
+// `apiKeySource`, `tokenSource` or `apiProvider`; Antigravity's
+// `GEMINI_API_KEY`, or `vertex` on Google Cloud as Claude's), kept a free string so a value the CLI adds later still
+// reaches the client, which names it verbatim.
 export const rateLimitChatCredentialSchema = lazySchema(() =>
   z.object({
     kind: z.enum(["api-key", "token", "cloud-provider"]),
@@ -671,9 +648,10 @@ export type RateLimitChatCredential = z.infer<
 const unavailableProviderRateLimitsSchema = lazySchema(() =>
   unavailableProviderRateLimitsSchemaV151.extend({
     reason: rateLimitUnavailableReasonSchemaV3,
-    // Present only on a Claude Code `rate_limits_not_available` read whose
-    // handshake reported a credential other than the plan login: the plan's
-    // limits are not what those chats spend. Rides the unreleased heads only;
+    // Present only on a `rate_limits_not_available` read whose account's
+    // chats use a credential other than the plan login (Claude Code's
+    // handshake reported one, or Antigravity's launch selects
+    // `GEMINI_API_KEY` or Google Cloud): the plan's limits are not what those chats spend. Rides the unreleased heads only;
     // `degradeProviderRateLimitsToV151` drops it for every older line, which
     // then sees the bare `rate_limits_not_available` it always did.
     chatCredential: rateLimitChatCredentialSchema.optional(),

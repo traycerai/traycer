@@ -9,11 +9,23 @@ import {
   providerCliStateSchema,
   providerMutationCliStateSchemaV21,
   providersListResponseSchema,
+  providersListResponseSchemaV101Preimage,
   providersListResponseSchemaV102Preimage,
   providersListResponseSchemaV103Preimage,
   providersListResponseSchemaV104Preimage,
   providersListResponseSchemaV105Preimage,
   providersListResponseSchemaV106Preimage,
+  providersListResponseSchemaV107Preimage,
+  providersListResponseSchemaV108Preimage,
+  providersListResponseSchemaV109Preimage,
+  providersListResponseSchemaV1010Preimage,
+  providersListResponseSchemaV1011Preimage,
+  providersListResponseSchemaV1012Preimage,
+  providersListResponseSchemaV1013Preimage,
+  providersListResponseSchemaV1014Preimage,
+  providersListResponseSchemaV1015Preimage,
+  providersListResponseSchemaV1016Preimage,
+  providersListResponseSchemaV1017Preimage,
   providersUsePackVersionResponseSchema,
 } from "@traycer/protocol/host/provider-schemas";
 
@@ -65,11 +77,9 @@ const MACOS_INELIGIBLE = {
 } as const;
 
 describe("providers.list@10.2 carries macosRequirement", () => {
-  it("keeps list@10.2 registered after the next minor opens", () => {
+  it("keeps list@10.2 registered below the 10.18 head", () => {
     const entry = hostRpcRegistry["providers.list"][10];
-    // 10.3 (MCP origin), 10.4 (open-chat plugins), 10.5 (the envelope keys),
-    // 10.6 (OpenCode's managed lines) and 10.7 (`chatsFollow`) opened above it.
-    expect(entry.latestMinor).toBe(7);
+    expect(entry.latestMinor).toBe(18);
     expect(entry.versions[2].contract.schemaVersion).toEqual({
       major: 10,
       minor: 2,
@@ -154,45 +164,35 @@ describe("providers.list@10.2 carries macosRequirement", () => {
     expect(echo).not.toHaveProperty("macosRequirement");
   });
 
-  it("binds 10.1 and 10.2 to preimages instead of the live response", () => {
-    const preimage = Reflect.get(
-      providerSchemas,
-      "providersListResponseSchemaV101Preimage",
+  it("binds 10.1 through 10.17 to their own preimages and 10.18 to the live response", () => {
+    const line = hostRpcRegistry["providers.list"][10];
+    const frozen = [
+      [1, providersListResponseSchemaV101Preimage],
+      [2, providersListResponseSchemaV102Preimage],
+      [3, providersListResponseSchemaV103Preimage],
+      [4, providersListResponseSchemaV104Preimage],
+      [5, providersListResponseSchemaV105Preimage],
+      [6, providersListResponseSchemaV106Preimage],
+      [7, providersListResponseSchemaV107Preimage],
+      [8, providersListResponseSchemaV108Preimage],
+      [9, providersListResponseSchemaV109Preimage],
+      [10, providersListResponseSchemaV1010Preimage],
+      [11, providersListResponseSchemaV1011Preimage],
+      [12, providersListResponseSchemaV1012Preimage],
+      [13, providersListResponseSchemaV1013Preimage],
+      [14, providersListResponseSchemaV1014Preimage],
+      [15, providersListResponseSchemaV1015Preimage],
+      [16, providersListResponseSchemaV1016Preimage],
+      [17, providersListResponseSchemaV1017Preimage],
+    ] as const;
+    for (const [minor, schema] of frozen) {
+      expect(line.versions[minor].contract.responseSchema, `10.${minor}`).toBe(
+        schema,
+      );
+    }
+    expect(line.versions[18].contract.responseSchema).toBe(
+      providersListResponseSchema,
     );
-    expect(preimage).toBeDefined();
-    expect(
-      hostRpcRegistry["providers.list"][10].versions[1].contract,
-    ).toMatchObject({ responseSchema: preimage });
-    // Each earlier line binds its own preimage; the head names the live
-    // response.
-    expect(
-      hostRpcRegistry["providers.list"][10].versions[2].contract,
-    ).toMatchObject({
-      responseSchema: providersListResponseSchemaV102Preimage,
-    });
-    expect(
-      hostRpcRegistry["providers.list"][10].versions[3].contract,
-    ).toMatchObject({
-      responseSchema: providersListResponseSchemaV103Preimage,
-    });
-    expect(
-      hostRpcRegistry["providers.list"][10].versions[4].contract,
-    ).toMatchObject({
-      responseSchema: providersListResponseSchemaV104Preimage,
-    });
-    expect(
-      hostRpcRegistry["providers.list"][10].versions[5].contract,
-    ).toMatchObject({
-      responseSchema: providersListResponseSchemaV105Preimage,
-    });
-    expect(
-      hostRpcRegistry["providers.list"][10].versions[6].contract,
-    ).toMatchObject({
-      responseSchema: providersListResponseSchemaV106Preimage,
-    });
-    expect(
-      hostRpcRegistry["providers.list"][10].versions[7].contract,
-    ).toMatchObject({ responseSchema: providersListResponseSchema });
   });
 
   it("upgrades a 10.1 response by filling macosRequirement: null on every provider", () => {
