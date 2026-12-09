@@ -11,6 +11,12 @@ import {
   runtime,
 } from "./published-chat-tile-test-support";
 
+import {
+  assistantMessage,
+  DEFAULT_PUBLISH,
+  publishCloudChat,
+  userMessage,
+} from "@traycer-clients/shared/cloud-chat/__tests__/__fixtures__/published-cloud-chat";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import {
@@ -523,5 +529,67 @@ describe("TabGroupView with the live and published chat renderers", () => {
       hostId: OWNER_NODE.hostId,
       ownerUserId: "u-1",
     });
+  });
+
+  it("says the session is read-only on a published copy's pending feedback draft, with no Send or Skip", async () => {
+    createCanvasAuthority("dead");
+    await clearChatPartCache(undefined);
+    fixtureState.cloudResolverFixture = await publishCloudChat({
+      ...DEFAULT_PUBLISH,
+      cohorts: [
+        [
+          userMessage("m-user"),
+          assistantMessage("m-feedback", [
+            {
+              type: "tool_call",
+              blockId: "feedback-draft-1",
+              parentBlockId: null,
+              status: "completed",
+              timestamp: 10,
+              toolName: "report_feedback",
+              inputSummary: "report_feedback",
+              inputDetail: null,
+              taskTodoItems: null,
+              error: null,
+              agentMessageSend: null,
+              managedCommand: null,
+              sandbox: null,
+              agentMessageReceipt: null,
+              agentMessageDelivery: null,
+              botSendReceipt: null,
+              artifact: null,
+              mcpApp: null,
+              feedbackDraft: {
+                category: "tool_problem",
+                toolName: "traycer_run_shell",
+                goal: "Restart a shell with a new working directory.",
+                observed: "The process kept the old directory.",
+                suggestion: null,
+                suggestDiagnostics: false,
+                state: "pending",
+                decidedAt: null,
+                failureReason: null,
+              },
+              progress: null,
+              backgroundOutput: null,
+              backgroundTask: false,
+              stopped: false,
+              startedAt: 10,
+              endedAt: 10,
+              imageResults: [],
+            },
+          ]),
+        ],
+      ],
+    });
+    openCanvasChat(publishedCanvasChat(POOL_ID));
+    renderCanvas();
+    await advanceLegendListTime(0);
+
+    expect(
+      await screen.findByText("This session is read-only."),
+    ).not.toBeNull();
+    expect(screen.queryByRole("button", { name: /^Send/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Skip/ })).toBeNull();
   });
 });

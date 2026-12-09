@@ -365,7 +365,10 @@ function FeedbackDraftActions(props: {
             {draft.suggestDiagnostics
               ? "The agent suggested this. You can untick it."
               : "Logs from this machine and app and host details, as in Report an issue."}{" "}
-            <FeedbackDraftPreviewLink live={live} disabled={disabled} />
+            <FeedbackDraftPreviewLink
+              live={live}
+              disabled={live.held !== null}
+            />
           </span>
         </div>
       </div>

@@ -423,15 +423,16 @@ describe("TabGroupView with the live and published chat renderers", () => {
     // The cover and sandbox setup stream also observe the requester identity.
     expect(clientSubscriptions.activeCount()).toBe(4);
     expect(clientSubscriptions.registrations).toHaveBeenCalledTimes(4);
-    // Ten existing host/owner capability observers do not depend on this row.
-    expect(readinessSubscriptions).toHaveBeenCalledTimes(10);
+    // Eleven existing host/owner capability observers, the chat tile's read of
+    // its bound host's reach among them, do not depend on this row.
+    expect(readinessSubscriptions).toHaveBeenCalledTimes(11);
 
     act(() => canvas.setPoolDirectoryEntryForTest?.(entry));
     await waitFor(() => expect(capabilityReads).toHaveBeenCalled());
     expect(contextReader).toHaveBeenCalled();
     expect(clientSubscriptions.activeCount()).toBe(5);
     expect(clientSubscriptions.registrations).toHaveBeenCalledTimes(5);
-    expect(readinessSubscriptions).toHaveBeenCalledTimes(11);
+    expect(readinessSubscriptions).toHaveBeenCalledTimes(12);
   });
 
   it("reads a relevant pool's missing auth context without registering capability listeners", async () => {
@@ -463,14 +464,14 @@ describe("TabGroupView with the live and published chat renderers", () => {
     expect(capabilityReads).not.toHaveBeenCalled();
     expect(clientSubscriptions.activeCount()).toBe(4);
     expect(clientSubscriptions.registrations).toHaveBeenCalledTimes(4);
-    expect(readinessSubscriptions).toHaveBeenCalledTimes(10);
+    expect(readinessSubscriptions).toHaveBeenCalledTimes(11);
 
     act(() => canvas.setPoolDirectoryEntryForTest?.(entry));
     await waitFor(() => expect(contextReader).toHaveBeenCalled());
     expect(capabilityReads).not.toHaveBeenCalled();
     expect(clientSubscriptions.activeCount()).toBe(4);
     expect(clientSubscriptions.registrations).toHaveBeenCalledTimes(4);
-    expect(readinessSubscriptions).toHaveBeenCalledTimes(10);
+    expect(readinessSubscriptions).toHaveBeenCalledTimes(11);
   });
 
   it.each([

@@ -541,6 +541,7 @@ async function openChat(input: {
   snapshotMessages.push(...input.snapshotMessages);
   const mounted = await mountOnThePoolBoundTo(
     tabHostState.hostId ?? HOST_ID,
+    AT_REST,
     POOL_VIEWER_ACCESS,
     SOURCE,
   );
@@ -995,6 +996,7 @@ function assistantMessageWithFeedbackDraft(): SnapshotMessage {
 function recordFeedbackDraftSupport(): void {
   recordNegotiatedHostManifest(HOST_ID, {
     "chat.feedbackDraft.decide": { major: 1, minor: 0 },
+    "chat.feedbackDraft.preview": { major: 1, minor: 0 },
   });
 }
 
@@ -1104,9 +1106,22 @@ describe("a feedback draft in a chat Traycer cloud serves", () => {
     expect(feedbackRequestsTo("pool")).toEqual([]);
   });
 
-  it("sends Skip to the computer in a chat live on it", async () => {
-    const { mounted, peers } = await openDraftAtRest();
-    peers.setComputerHandlers({
+  /** A chat live on its computer from the first pass: the witness says so at mount. */
+  async function openDraftLive(
+    access: ChatAccessFixture,
+    computerHandlers: Parameters<ReadAtRestPeers["setComputerHandlers"]>[0],
+  ): Promise<ReadAtRestPeers> {
+    const peers = createReadAtRestPeers(new QueryClient());
+    peers.setComputerHandlers(computerHandlers);
+    snapshotMessages.push(assistantMessageWithFeedbackDraft());
+    await mountOnThePoolBoundTo(HOST_ID, OWNER_LIVE, access, SOURCE);
+    await advanceLegendListTime(0);
+    await screen.findByText(/Include diagnostic data|Only someone who can act/);
+    return peers;
+  }
+
+  it("sends Skip to the computer in a chat live on it from the first pass", async () => {
+    await openDraftLive(ADMITTED_SAVED_CREATOR_ACCESS, {
       "chat.feedbackDraft.decide": () => ({
         kind: "settled",
         feedbackDraft: {
@@ -1116,7 +1131,6 @@ describe("a feedback draft in a chat Traycer cloud serves", () => {
         },
       }),
     });
-    await ownerComesBack(mounted, OWNER_LIVE, ADMITTED_SAVED_CREATOR_ACCESS);
 
     await waitFor(() => {
       expect(feedbackButton("Skip").hasAttribute("disabled")).toBe(false);
@@ -1131,9 +1145,36 @@ describe("a feedback draft in a chat Traycer cloud serves", () => {
     expect(feedbackRequestsTo("pool")).toEqual([]);
   });
 
-  it("tells a viewer who cannot act that only someone who can may send it, in a chat live on its computer", async () => {
-    const { mounted } = await openDraftAtRest();
-    await ownerComesBack(mounted, OWNER_LIVE, POOL_VIEWER_ACCESS);
+  it("keeps View pressable while a Send is in flight", async () => {
+    await openDraftLive(ADMITTED_SAVED_CREATOR_ACCESS, {
+      "chat.feedbackDraft.decide": () => new Promise(() => undefined),
+      "chat.feedbackDraft.preview": () => ({
+        kind: "preview",
+        details: [{ label: "Host version", value: "1.6.0" }],
+        logTail: "started",
+        logTailTruncated: false,
+      }),
+    });
+    await waitFor(() => {
+      expect(feedbackButton("Send").hasAttribute("disabled")).toBe(false);
+    });
+
+    fireEvent.click(feedbackButton("Send"));
+
+    await waitFor(() => {
+      expect(feedbackButton("Send").hasAttribute("disabled")).toBe(true);
+    });
+    expect(
+      feedbackButton("Send").querySelector('[aria-hidden="true"]'),
+    ).not.toBeNull();
+    const view = within(feedbackCard()).getByRole("button", { name: "View" });
+    expect(view.hasAttribute("disabled")).toBe(false);
+    fireEvent.click(view);
+    expect(await screen.findByText("Diagnostic data")).not.toBeNull();
+  });
+
+  it("tells a viewer who cannot act that only someone who can may send it, in a chat live on its computer from the first pass", async () => {
+    await openDraftLive(POOL_VIEWER_ACCESS, {});
 
     expect(
       await screen.findByText(
