@@ -1,7 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import type { WebContents } from "electron";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { Mock } from "vitest";
 import { isHeldGuestFocused } from "../../app/held-guest-focus";
 import { log } from "../../app/logger";
@@ -281,6 +289,7 @@ class FakeDebugger implements BrowserViewDebugger {
   deferCommands = false;
   readonly commandResolvers: Array<(value: unknown) => void> = [];
   private deferredMethod: string | null = null;
+  private failedMethod: string | null = null;
   private readonly deferredMethodResolvers: Array<(value: unknown) => void> =
     [];
   readonly commands: Array<{
@@ -324,6 +333,9 @@ class FakeDebugger implements BrowserViewDebugger {
     this.lifecycle.push(method);
     this.commands.push({ method, params: commandParams, sessionId });
     this.changed();
+    if (this.failedMethod === method) {
+      return Promise.reject(new Error(`${method} failed`));
+    }
     if (this.deferCommands || this.deferredMethod === method) {
       return new Promise((resolve) => {
         if (this.deferCommands) this.commandResolvers.push(resolve);
@@ -373,6 +385,10 @@ class FakeDebugger implements BrowserViewDebugger {
 
   deferMethod(method: string): void {
     this.deferredMethod = method;
+  }
+
+  failMethod(method: string): void {
+    this.failedMethod = method;
   }
 
   resolveDeferredMethod(method: string, value: unknown): void {
@@ -1010,6 +1026,8 @@ type HarnessOptions = {
   readonly isCurrentPrimaryPartition?: (partition: string) => boolean;
   /** Whether a removal of the seed's site came after the seed. */
   readonly seedIsStale?: (input: BrowserViewEnsureTab) => boolean;
+  /** Subscribes to every removal of a site this desktop makes. */
+  readonly subscribeSiteRemovals?: (listener: () => void) => () => void;
 };
 
 /**
@@ -1415,6 +1433,8 @@ function createHarnessWithOptions(
     isCurrentPrimaryPartition:
       harnessOptions?.isCurrentPrimaryPartition ?? (() => true),
     seedIsStale: (input) => harnessOptions?.seedIsStale?.(input) ?? false,
+    subscribeSiteRemovals:
+      harnessOptions?.subscribeSiteRemovals ?? (() => () => undefined),
     hostPlatform: harnessOptions?.hostPlatform ?? "darwin",
     onCrashedGuestReplaced: (capability) => {
       replacedGuests.push(capability);
@@ -2787,38 +2807,41 @@ describe("BrowserViewManager native tab lifecycle", () => {
     ).toHaveLength(2);
   });
 
+  /** A tab whose home seeds its site's localStorage. */
+  const SEEDED_TAB: BrowserViewEnsureTab = {
+    hostId: "host-1",
+    sessionId: "session-1",
+    tabId: "tab-1",
+    requestedUrl: "https://example.com/target",
+    profile: "primary",
+    remoteRoute: false,
+    seedStorageState: {
+      cookies: [],
+      origins: [
+        {
+          origin: "https://example.com",
+          localStorage: [{ name: "token", value: "carried" }],
+        },
+      ],
+      forgetLedgerAcked: 0,
+      primaryJar: {
+        userId: null,
+        unansweredRemovalSites: null,
+        unsentRemovalSites: [],
+        removalGeneration: 0,
+      },
+      homePartition: null,
+    },
+    connectionId: null,
+  };
+
   it("drops a seed's localStorage script before the first navigation when its site was removed after the seed", async () => {
     let siteRemoved = false;
     const harness = createHarnessWithOptions({
       requireLoadedTargetForPageCommands: true,
       seedIsStale: () => siteRemoved,
     });
-    const provisioned = await harness.manager.ensureTab("window-1", {
-      hostId: "host-1",
-      sessionId: "session-1",
-      tabId: "tab-1",
-      requestedUrl: "https://example.com/target",
-      profile: "primary",
-      remoteRoute: false,
-      seedStorageState: {
-        cookies: [],
-        origins: [
-          {
-            origin: "https://example.com",
-            localStorage: [{ name: "token", value: "carried" }],
-          },
-        ],
-        forgetLedgerAcked: 0,
-        primaryJar: {
-          userId: null,
-          unansweredRemovalSites: null,
-          unsentRemovalSites: [],
-          removalGeneration: 0,
-        },
-        homePartition: null,
-      },
-      connectionId: null,
-    });
+    const provisioned = await harness.manager.ensureTab("window-1", SEEDED_TAB);
     const view = harness.guests[0];
     if (view === undefined) throw new Error("expected native guest");
     expect(view.lifecycle.at(-1)).toBe("Page.addScriptToEvaluateOnNewDocument");
@@ -2835,6 +2858,74 @@ describe("BrowserViewManager native tab lifecycle", () => {
       "Page.removeScriptToEvaluateOnNewDocument",
       "loadURL",
     ]);
+  });
+
+  it("drops a seed's localStorage script while its page is still loading once its site is removed", async () => {
+    let siteRemoved = false;
+    const removalListeners = new Set<() => void>();
+    const harness = createHarnessWithOptions({
+      requireLoadedTargetForPageCommands: true,
+      seedIsStale: () => siteRemoved,
+      subscribeSiteRemovals: (listener) => {
+        removalListeners.add(listener);
+        return () => {
+          removalListeners.delete(listener);
+        };
+      },
+    });
+    const provisioned = await harness.manager.ensureTab("window-1", SEEDED_TAB);
+    const view = harness.guests[0];
+    if (view === undefined) throw new Error("expected native guest");
+    const loading = Promise.withResolvers<void>();
+    view.nextLoadURLDeferred = loading;
+    await harness.manager.acceptTab(provisioned);
+    await view.debugger.until(() =>
+      view.loadUrls.includes("https://example.com/target"),
+    );
+
+    // The person clears the site while the first response is in flight.
+    siteRemoved = true;
+    for (const listener of removalListeners) listener();
+
+    // Gone before the page has loaded, so its document never runs it.
+    await vi.waitFor(() =>
+      expect(view.lifecycle.slice(-2)).toEqual([
+        "loadURL",
+        "Page.removeScriptToEvaluateOnNewDocument",
+      ]),
+    );
+    loading.resolve();
+    await vi.waitFor(() => expect(removalListeners.size).toBe(0));
+  });
+
+  it("keeps a tab off its page when its stale seed's script cannot be removed", async () => {
+    const harness = createHarnessWithOptions({
+      requireLoadedTargetForPageCommands: true,
+      seedIsStale: () => true,
+    });
+    const provisioned = await harness.manager.ensureTab("window-1", SEEDED_TAB);
+    const view = harness.guests[0];
+    if (view === undefined) throw new Error("expected native guest");
+    view.debugger.failMethod("Page.removeScriptToEvaluateOnNewDocument");
+    const warned = vi.spyOn(log, "warn");
+    onTestFinished(() => {
+      warned.mockRestore();
+    });
+    const keptOff = (): boolean =>
+      warned.mock.calls.some(
+        ([message]) =>
+          message ===
+          "[browser-view] kept a seeded tab off its page: its stale seed's script could not be removed",
+      );
+
+    await harness.manager.acceptTab(provisioned);
+    await vi.waitFor(() =>
+      expect(
+        keptOff() || view.loadUrls.includes("https://example.com/target"),
+      ).toBe(true),
+    );
+
+    expect(view.loadUrls).not.toContain("https://example.com/target");
   });
 
   it("attaches on the first agent dispatch and keeps that attachment for the incarnation", async () => {

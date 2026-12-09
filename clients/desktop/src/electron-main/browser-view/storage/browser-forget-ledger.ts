@@ -243,6 +243,7 @@ const completedClears = new Set<number>();
  */
 let headlessOriginKeyIds = new Set<string>();
 const changeListeners = new Set<() => void>();
+const recordListeners = new Set<() => void>();
 /**
  * Open {@link deferBrowserForgetLedgerNotifications} scopes, and whether a
  * bump happened inside one. The ledger itself is never deferred - every
@@ -1053,6 +1054,18 @@ export function onBrowserForgetLedgerChanged(listener: () => void): {
 }
 
 /**
+ * Calls `listener` as each forget is recorded, until the returned stop: a
+ * Remove all or a site's, one inside a
+ * {@link deferBrowserForgetLedgerNotifications} scope included.
+ */
+export function onBrowserForgetRecorded(listener: () => void): () => void {
+  recordListeners.add(listener);
+  return () => {
+    recordListeners.delete(listener);
+  };
+}
+
+/**
  * Holds the "tell every stream" edge until `end()`, for a caller that records
  * sites one at a time (the login import, one revision per site as each
  * reaches its removals): the records themselves land in memory and on disk
@@ -1099,6 +1112,7 @@ function mutate(next: ForgetLedgerRecord): void {
   ledger = next;
   reindexHeadlessOriginKeys();
   if (!bumped) return;
+  for (const listener of [...recordListeners]) listener();
   if (deferredNotificationDepth > 0) {
     notificationPending = true;
     return;

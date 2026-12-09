@@ -243,6 +243,8 @@ export class RemoteNetworks {
    */
   private readonly removingPartitions = new Map<string, number>();
   private readonly forgetEpochs = new Map<string, number>();
+  /** Told as each Remove all of a home's partition starts. */
+  private readonly forgetListeners = new Set<() => void>();
   /** The latest Remove all made this run, by home. */
   private readonly forgetsMade = new Map<string, number>();
   /** The latest Remove all each home answered this run. */
@@ -714,6 +716,7 @@ export class RemoteNetworks {
       key,
       Math.max(this.forgetsMade.get(key) ?? forgottenAt, forgottenAt),
     );
+    for (const listener of [...this.forgetListeners]) listener();
   }
 
   /** The home answered `remotePartitionForgetApplied` for `forgottenAt`. */
@@ -745,6 +748,19 @@ export class RemoteNetworks {
       (this.forgetsAnswered.get(key) ?? Number.NEGATIVE_INFINITY)
       ? latestMade
       : null;
+  }
+
+  /**
+   * Calls `listener` after each removal from a remote partition, until the
+   * returned stop: one site's, or a Remove all's as it starts.
+   */
+  onRemoval(listener: () => void): () => void {
+    const stopSites = this.siteRemovals.subscribe(listener);
+    this.forgetListeners.add(listener);
+    return () => {
+      stopSites();
+      this.forgetListeners.delete(listener);
+    };
   }
 
   /** Counts every one-site removal from a remote partition, of any home. */

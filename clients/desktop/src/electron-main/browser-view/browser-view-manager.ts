@@ -272,6 +272,12 @@ interface BrowserViewManagerOptions {
     input: BrowserViewEnsureTab,
     webContents: BrowserViewWebContents,
   ) => boolean;
+  /**
+   * Subscribes to every removal of a site this desktop makes, in its own jar
+   * or a home's partition, a Remove all included: a seed's script still
+   * installed while its page loads is asked `seedIsStale` again on each.
+   */
+  readonly subscribeSiteRemovals: (listener: () => void) => () => void;
   readonly observePrimaryProfileOrigin: (
     url: string,
     webContents: BrowserViewWebContents,
@@ -620,6 +626,7 @@ export class BrowserViewManager {
       releaseRendererGuest: options.releaseRendererGuest,
       seedStorageState: options.seedStorageState,
       seedIsStale: options.seedIsStale,
+      subscribeSiteRemovals: options.subscribeSiteRemovals,
       closeEntry: (entry) => this.closeEntry(entry),
       releaseIsolatedSessionStorage: (entry) => {
         this.releaseIsolatedSessionStorage(entry);
