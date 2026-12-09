@@ -71,8 +71,9 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   And the task records the cloud holds, which a computer relays and the
  *   pool answers itself: a task's browser tabs (`browser.catalog.read`), its
  *   titles and contexts (`epic.getTaskContexts`), its host list
- *   (`epic.listTaskHosts`), its simulator catalog (`simulator.catalog.read`)
- *   and its agent graph feed (`host.communicationGraph.subscribe`).
+ *   (`epic.listTaskHosts`), its simulator catalog (`simulator.catalog.read`),
+ *   its agent graph feed (`host.communicationGraph.subscribe`) and the agent
+ *   a reference names (`agent.resolveReference`).
  * - `target-host-live-pool-at-rest` - a chat's transcript: its host serves
  *   it while it is live, the pool at rest (a team sandbox that is not awake,
  *   or a machine that dropped the chat's records). Which one is the caller's
@@ -624,7 +625,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "agent.resolveMessagePeer": "target-host",
   // The computer the asking surface is on answers which agent a reference
   // names, never the pool: only a host can answer as its own tools do.
-  "agent.resolveReference": "target-host",
+  "agent.resolveReference": "addressed-peer",
   "agent.roles.claim": "target-host",
   "agent.roles.list": "target-host",
   "agent.roles.relinquish": "target-host",
