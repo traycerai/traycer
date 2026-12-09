@@ -15,7 +15,7 @@ export class ArtifactImageOperationUnknownError extends Error {
  * image's node: it cannot take the commit now, which says nothing about the
  * picture.
  */
-export class ArtifactImageNotConvergedError extends Error {
+class ArtifactImageNotConvergedError extends Error {
   constructor() {
     super("The artifact image could not be committed yet.");
     this.name = "ArtifactImageNotConvergedError";

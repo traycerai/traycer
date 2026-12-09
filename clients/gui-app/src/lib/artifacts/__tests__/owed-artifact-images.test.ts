@@ -62,9 +62,7 @@ import {
 import {
   finishOwedArtifactImage,
   finishOwedArtifactImageAfterReadOnly,
-  observeOwedArtifactImages,
   type OwedArtifactImage,
-  type OwedArtifactImageOutcome,
 } from "../owed-artifact-images";
 
 const reportableErrorToast = vi.hoisted(() => vi.fn());
@@ -434,23 +432,16 @@ describe("finishOwedArtifactImage", () => {
     expect(reportableErrorToast).not.toHaveBeenCalled();
   });
 
-  it("settles two owed pastes of the same bytes as one: one promise, one prepare, one commit, one owed and one settled", async () => {
+  it("settles two owed pastes of the same bytes as one: one promise, one prepare, one commit", async () => {
     const server = fakeServer(() => true);
     const { body } = mountServing(server, [imageElement(), imageElement()]);
-    const seen: string[] = [];
-    const stop = observeOwedArtifactImages({
-      owed: () => seen.push("owed"),
-      settled: (_image, outcome) => seen.push(`settled:${outcome}`),
-    });
 
     const first = finishOwedArtifactImage(owedImage(null));
     const second = finishOwedArtifactImage(owedImage(null));
 
     expect(second).toBe(first);
     await expect(first).resolves.toBe("committed");
-    stop();
     expect(callMethods(server)).toEqual(["prepare", "commit"]);
-    expect(seen).toEqual(["owed", "settled:committed"]);
     expect(srcsInBody(body)).toEqual([SRC, SRC]);
   });
 
@@ -816,22 +807,6 @@ describe("finishOwedArtifactImage", () => {
     expect(callMethods(second)).toEqual(["prepare", "commit"]);
     expect(srcsInBody(successor.body)).toEqual([SRC]);
     expect(reportableErrorToast).not.toHaveBeenCalled();
-  });
-
-  it("reports the hand-over and then the outcome to an observer", async () => {
-    const server = fakeServer(() => true);
-    mountServing(server, [imageElement()]);
-    const seen: string[] = [];
-    const stop = observeOwedArtifactImages({
-      owed: (image) => seen.push(`owed:${image.src}`),
-      settled: (image, outcome: OwedArtifactImageOutcome) =>
-        seen.push(`settled:${image.src}:${outcome}`),
-    });
-
-    await finishOwedArtifactImage(owedImage(null));
-    stop();
-
-    expect(seen).toEqual([`owed:${SRC}`, `settled:${SRC}:committed`]);
   });
 
   it("commits a pool Finish whose answer was lost when the requester that sent it reads the bytes", async () => {

@@ -27,7 +27,7 @@ export type RendererBodyCutState =
   | "retired";
 
 /** An owed renderer edit as typed: its document, the history it was typed on, and its bytes. */
-export interface HeldRendererEdit {
+interface HeldRendererEdit {
   readonly docGuid: string;
   readonly basis: RendererBodyBasis;
   readonly update: Uint8Array;

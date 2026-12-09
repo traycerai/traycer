@@ -255,7 +255,7 @@ function liveReadOnlyReason(
  * {@link feedbackDraftHold}, and `"published-copy"` for one's own published
  * copy whose resting sandbox the composer wakes.
  */
-export type FeedbackDraftHold =
+type FeedbackDraftHold =
   | "computer-unreachable"
   | "served-by-cloud"
   | "published-copy";

@@ -36,7 +36,7 @@ const abortKey = (operationId: string): string =>
   `artifact-image:${operationId}:abort`;
 
 /** Why a server would not prepare an image, as it said. */
-export type ArtifactImagePrepareState = Extract<
+type ArtifactImagePrepareState = Extract<
   PrepareArtifactImageResponse,
   { readonly ok: false }
 >["state"];
