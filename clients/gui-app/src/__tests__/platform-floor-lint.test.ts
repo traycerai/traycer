@@ -92,7 +92,7 @@ describe("the platform-floor lint", () => {
       (report) => report.ruleId === "platform-floor/static-member",
     );
 
-    expect(reports.map((report) => report.line)).toContain(329);
+    expect(reports.map((report) => report.line)).toContain(331);
     expect(reports[0]?.message).toContain("Promise.withResolvers");
   });
 
