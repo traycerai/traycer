@@ -1927,7 +1927,14 @@ function sidebarDeleteTargetForRecord(
 }
 
 interface SelectedChatArchiveAction {
+  /** The host each archive goes to answers the method; false hides the button. */
   readonly supported: boolean;
+  /**
+   * The row's own Archive rule refuses a selected row: its computer cannot
+   * take the archive, whoever serves, or it is unadopted while Traycer cloud
+   * serves. The button is drawn disabled, with no copy of its own.
+   */
+  readonly blocked: boolean;
   readonly pending: boolean;
   readonly selectedHasActiveAgent: boolean;
   readonly archiveSelected: () => void;
@@ -1955,36 +1962,42 @@ function useSelectedChatArchive(canMutate: boolean): SelectedChatArchiveAction {
   const ownerHostIds = useEpicNodeHostIds(selectedRootIds);
   const chatsById = useChatsByIdForWriteRoute();
   // Each record is gated on the host its archive will be SENT to (a live
-  // stand-in when its owner is down): that host answers the method, and the
-  // row's own Archive rule lets it through.
-  const supported = useSyncExternalStore(
-    subscribeRecordWriteRouting,
-    () =>
-      (ownerHostIds.length === 0 ? [sessionHostId] : ownerHostIds).every(
-        (ownerHostId) => {
-          const hostId = readRecordWriteServingHostId(
-            ownerHostId ?? sessionHostId,
-            "epic.setChatArchived",
-            sessionHostId,
-          );
-          return (
-            hostId !== null &&
-            getNegotiatedHostMethods(hostId)?.has(SET_CHAT_ARCHIVED_METHOD) ===
-              true
-          );
-        },
-      ) &&
-      selectedRootIds.every(
-        (chatId) =>
-          readChatWriteRoute({
-            chatsById,
-            isChatRow: true,
-            nodeId: chatId,
-            sessionHostId,
-            method: "epic.setChatArchived",
-          }) === "registry-rpc",
-      ),
+  // stand-in when its owner is down), as the row's own control is.
+  const supported = useSyncExternalStore(subscribeRecordWriteRouting, () =>
+    (ownerHostIds.length === 0 ? [sessionHostId] : ownerHostIds).every(
+      (ownerHostId) => {
+        const hostId = readRecordWriteServingHostId(
+          ownerHostId ?? sessionHostId,
+          "epic.setChatArchived",
+          sessionHostId,
+        );
+        return (
+          hostId !== null &&
+          getNegotiatedHostMethods(hostId)?.has(SET_CHAT_ARCHIVED_METHOD) ===
+            true
+        );
+      },
+    ),
   );
+  // Bulk Delete's rule, for the archive: an unadopted row blocks only while
+  // the cloud serves, as before on a computer.
+  const blocked = useSyncExternalStore(subscribeRecordWriteRouting, () => {
+    const servedByCloud =
+      useSelectionAuthorityStore.getState().servingPeer?.kind === "pool";
+    return selectedRootIds.some((chatId) => {
+      const route = readChatWriteRoute({
+        chatsById,
+        isChatRow: true,
+        nodeId: chatId,
+        sessionHostId,
+        method: "epic.setChatArchived",
+      });
+      return (
+        route === "computer-needed" ||
+        (servedByCloud && route === "unavailable")
+      );
+    });
+  });
   const selectedHasActiveAgent =
     sidebarIdsWithinRoots({
       ids: [...activeAgentIds],
@@ -1995,6 +2008,7 @@ function useSelectedChatArchive(canMutate: boolean): SelectedChatArchiveAction {
     if (
       selection.panelId !== "chats" ||
       !supported ||
+      blocked ||
       !canMutate ||
       archiveChats.isPending ||
       selectedRootIds.length === 0 ||
@@ -2062,6 +2076,7 @@ function useSelectedChatArchive(canMutate: boolean): SelectedChatArchiveAction {
     );
   }, [
     archiveChats,
+    blocked,
     canMutate,
     epicId,
     ownerHostIds,
@@ -2074,6 +2089,7 @@ function useSelectedChatArchive(canMutate: boolean): SelectedChatArchiveAction {
   ]);
   return {
     supported,
+    blocked,
     pending: archiveChats.isPending,
     selectedHasActiveAgent,
     archiveSelected,
@@ -2670,6 +2686,7 @@ function SidebarSelectedChatArchiveButton(props: {
           disabled={
             props.selectedCount === 0 ||
             !props.canMutate ||
+            props.action.blocked ||
             props.action.pending ||
             props.action.selectedHasActiveAgent
           }

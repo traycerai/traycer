@@ -7212,17 +7212,35 @@ describe("bulk chat selection where a row's computer cannot take the write", () 
     expect(bulkDelete().matches(":disabled")).toBe(false);
   });
 
-  it("offers no bulk Archive while Traycer cloud serves and a selected row's computer is off, though it answers the method", () => {
+  it("draws bulk Archive disabled while Traycer cloud serves and a selected row's computer is off, though it answers the method, and a press archives nothing", () => {
     mountWriteGateFleet({
       servedBy: "cloud",
       computers: { "host-on": "offline", "host-off": "offline" },
     });
     openSelection(POOL_HOST_ID, OWNERS_BY_CHAT);
 
-    expect(
-      screen.queryByTestId("epic-sidebar-archive-selected-chats"),
-    ).toBeNull();
-    expect(bulkDelete()).not.toBeNull();
+    expect(bulkArchive().matches(":disabled")).toBe(true);
+    fireEvent.click(bulkArchive());
+    expect(testState.archiveMutateAsync).not.toHaveBeenCalled();
+  });
+
+  it("leaves bulk Archive enabled when a computer serves and a selected chat is not adopted by its host", () => {
+    // The host serves the record plane, and the real chats are doc-homed.
+    ARCHIVE_SUPPORTED_METHODS.add("epic.listChatRecords");
+    onTestFinished(() => {
+      ARCHIVE_SUPPORTED_METHODS.delete("epic.listChatRecords");
+    });
+    mountWriteGateFleet({
+      servedBy: { computer: "host-on" },
+      computers: { "host-on": "ready" },
+    });
+    openSelection("host-on", {
+      "chat-root": "host-on",
+      "chat-child": "host-on",
+      "agent-root": "host-on",
+    });
+
+    expect(bulkArchive().matches(":disabled")).toBe(false);
   });
 
   it("offers bulk Archive while Traycer cloud serves and every selected row's computer is ready", () => {

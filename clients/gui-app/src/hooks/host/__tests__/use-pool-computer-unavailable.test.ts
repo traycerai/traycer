@@ -1,12 +1,15 @@
+import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { describe, expect, it } from "vitest";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { renderHook } from "@testing-library/react";
 import { useHostCannotTakeWrite } from "@/hooks/host/use-host-cannot-take-write";
 import {
+  poolComputerUnavailable,
   readPoolComputerUnavailable,
   usePoolComputerUnavailable,
 } from "@/hooks/host/use-pool-computer-unavailable";
 import { mountWriteGateFleet } from "@/lib/host/test-support/write-gate-fleet";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 
 function mountCloud(): void {
@@ -99,4 +102,44 @@ describe("poolComputerUnavailable through the real authority", () => {
       ).toBe(expected);
     },
   );
+
+  it.each([
+    ["a team computer", { teamOwned: true, kind: "remote" }],
+    ["a sandbox", { teamOwned: false, kind: "sandbox" }],
+  ] as const)(
+    "while the cloud serves, %s whose restart is expected is available",
+    (_name, shape) => {
+      const authority = mountTestSelectionAuthority({
+        hosts: [{ hostId: "restarting", route: "relay", ...shape }],
+      });
+      authority.expectRestart("restarting");
+
+      expect(
+        useSelectionAuthorityStore
+          .getState()
+          .leases.find((lease) => lease.hostId === "restarting")?.status,
+      ).toBe("restarting-expected");
+      expect(readPoolComputerUnavailable("restarting")).toBe(false);
+    },
+  );
+
+  // The engine has no producer for `degraded` yet, so the rule is read on a
+  // state naming that lease directly.
+  it("while the cloud serves, an unwatched host whose lease is degraded is available", () => {
+    mountCloud();
+    const state = useSelectionAuthorityStore.getState();
+    const degraded = {
+      ...state,
+      leases: state.leases.map((lease): HostLeaseSnapshot =>
+        lease.hostId === "teamUp"
+          ? { hostId: lease.hostId, status: "degraded", dead: null }
+          : lease,
+      ),
+    };
+
+    expect(
+      degraded.leases.find((lease) => lease.hostId === "teamUp")?.status,
+    ).toBe("degraded");
+    expect(poolComputerUnavailable(degraded, "teamUp")).toBe(false);
+  });
 });
