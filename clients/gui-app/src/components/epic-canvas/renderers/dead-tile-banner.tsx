@@ -52,6 +52,10 @@ export type DeadTileOwnerKind = "terminal" | "agent";
  *
  * `host-unreachable` - the bound host cannot be reached from here at all.
  *
+ * `host-offline` - the account lists the bound computer and it is offline. A
+ * terminal on it is unavailable until the computer is back, not closed, so
+ * the banner says that and the tile reconnects when it returns.
+ *
  * `not-running-remotely` - the host IS reachable and simply has no PTY for
  * this agent. It is a separate reason because the honest remedy is different
  * and this client has none of it: the tile may not start one. A cross-host
@@ -81,6 +85,7 @@ export type DeadTileOwnerKind = "terminal" | "agent";
  */
 export type DeadTileReason =
   | "host-unreachable"
+  | "host-offline"
   | "not-running-remotely"
   | "record-unavailable"
   | "sandbox-stopped"
@@ -107,8 +112,11 @@ function terminalDeadTileMessage(
   if (reason === "sandbox-stopped") {
     return `${hostLabelAtSentenceStart(hostLabel)} is stopped. Start it to use this terminal again.`;
   }
-  return ownerKind === "agent"
-    ? `${quotedHostReference(hostLabel, true)} is unreachable, so this agent is unavailable until that host is back. The agent and its transcript are kept — closing this tab only removes it from the canvas.`
+  if (ownerKind === "agent") {
+    return `${quotedHostReference(hostLabel, true)} is unreachable, so this agent is unavailable until that host is back. The agent and its transcript are kept — closing this tab only removes it from the canvas.`;
+  }
+  return reason === "host-offline"
+    ? `${quotedHostReference(hostLabel, true)} is unreachable, so this terminal is unavailable until that host is back. Closing this tab only removes it from the canvas.`
     : `${quotedHostReference(hostLabel, true)} is unreachable. This terminal is permanently closed.`;
 }
 

@@ -239,6 +239,24 @@ export function useHostReachability(hostId: string): HostReachability {
 }
 
 /**
+ * The account lists the bound computer and it is offline: switched off,
+ * asleep, or not answering. That is not proof that anything on it is gone,
+ * so a surface bound to it says the computer is unreachable and waits for it,
+ * and never draws or files a death.
+ *
+ * A computer the directory does not list at all (it left the account, or
+ * belongs to a past identity) is `unreachable` and `offline` too, but has no
+ * entry to read a kind from (`hostKind: "unknown"`). That one stays a death.
+ */
+export function isListedHostOffline(reachability: HostReachability): boolean {
+  return (
+    reachability.status === "unreachable" &&
+    reachability.unavailability === "offline" &&
+    reachability.hostKind !== "unknown"
+  );
+}
+
+/**
  * The label a surface may NAME this host by, or `null` while the directory
  * has not resolved one, or has no name for it.
  *
