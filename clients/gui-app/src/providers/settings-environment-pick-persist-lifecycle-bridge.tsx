@@ -22,7 +22,10 @@ import {
   PERSONAL_PICK,
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
-import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import {
+  computerPick,
+  useSettingsEnvironmentPickStore,
+} from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 
 /** The computer the window showed inside a configuration (`environmentPickValue`). */
@@ -205,7 +208,7 @@ export function SettingsEnvironmentPickPersistLifecycleBridge(): ReactNode {
         settingsEnvironmentPickKey(transition.userId, readWindowId()),
       );
       useSettingsEnvironmentPickStore.setState((state) => ({
-        pick: record?.pick ?? null,
+        pick: computerPick(record?.pick ?? null),
         acts: state.acts + 1,
       }));
       const host = record?.host ?? null;

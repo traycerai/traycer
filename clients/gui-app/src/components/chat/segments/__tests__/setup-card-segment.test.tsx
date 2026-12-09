@@ -1,3 +1,4 @@
+import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import {
   act,
   cleanup,
@@ -8,6 +9,10 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  mountWriteGateFleet,
+  type FleetComputerState,
+} from "@/lib/host/test-support/write-gate-fleet";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import {
   SetupCardSegment,
@@ -179,9 +184,11 @@ function viewModel(
 
 function renderCard(model: SetupCardViewModel) {
   return render(
-    <TooltipProvider>
-      <SetupCardSegment model={model} viewTabId={VIEW_TAB_ID} />
-    </TooltipProvider>,
+    <TabHostProvider hostId="host-1">
+      <TooltipProvider>
+        <SetupCardSegment model={model} viewTabId={VIEW_TAB_ID} />
+      </TooltipProvider>
+    </TabHostProvider>,
   );
 }
 
@@ -953,4 +960,104 @@ describe("<SetupCardSegment /> tab-host scoping", () => {
     renderCard(viewModel("failed", [workspace({ state: "failed" })]));
     expect(screen.queryByRole("button", { name: "Retry setup" })).toBeNull();
   });
+});
+
+describe("<SetupCardSegment /> Retry where the tab's computer cannot take it", () => {
+  const folderIntent = {
+    kind: "worktree" as const,
+    workspacePath: "/repo",
+    repoIdentifier: null,
+    isPrimary: true,
+    branch: {
+      type: "new" as const,
+      name: "traycer/fresh-fox",
+      source: "main",
+      carryUncommittedChanges: false,
+    },
+    scripts: null,
+  };
+
+  // The tab's client names "host-1" (see `tabClient`); the authority says who
+  // serves the app and what that computer's lease is. A computer serves only
+  // while ready, and the cloud keeps serving while the tab's computer is not.
+  function serveFrom(
+    peer: "cloud" | "computer",
+    tabComputer: FleetComputerState,
+  ): void {
+    if (peer === "cloud") {
+      mountWriteGateFleet({
+        servedBy: "cloud",
+        computers: { "host-1": tabComputer },
+      });
+      return;
+    }
+    mountWriteGateFleet({
+      servedBy: { computer: "host-2" },
+      computers: { "host-1": tabComputer, "host-2": "ready" },
+    });
+  }
+
+  function failedSetup(): SetupCardViewModel {
+    return viewModel("failed", [workspace({ state: "failed" })]);
+  }
+
+  function failedProvision(): SetupCardViewModel {
+    return viewModel("failed", [
+      workspace({
+        state: "failed",
+        worktreePath: null,
+        errorMessage: "fatal: could not create work tree dir",
+        retryFolderIntent: folderIntent,
+      }),
+    ]);
+  }
+
+  it("disables Retry setup on Traycer cloud while the tab's computer is not ready, and sends nothing", () => {
+    serveFrom("cloud", "offline");
+    renderCard(failedSetup());
+
+    const retry = screen.getByRole("button", { name: "Retry setup" });
+    expect(retry.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(retry);
+    expect(retryMutate).not.toHaveBeenCalled();
+  });
+
+  it("disables Retry creation on Traycer cloud while the tab's computer is not ready, and sends nothing", () => {
+    serveFrom("cloud", "connecting");
+    renderCard(failedProvision());
+
+    const retry = screen.getByRole("button", { name: "Retry creation" });
+    expect(retry.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(retry);
+    expect(createMutate).not.toHaveBeenCalled();
+  });
+
+  it("enables Retry setup on Traycer cloud once the tab's computer is ready", () => {
+    serveFrom("cloud", "ready");
+    renderCard(failedSetup());
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry setup" }));
+    expect(retryMutate).toHaveBeenCalledTimes(1);
+  });
+
+  it("disables Retry setup on a computer while the tab's computer is offline, and sends nothing", () => {
+    serveFrom("computer", "offline");
+    renderCard(failedSetup());
+
+    const retry = screen.getByRole("button", { name: "Retry setup" });
+    expect(retry.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(retry);
+    expect(retryMutate).not.toHaveBeenCalled();
+  });
+
+  it.each([["connecting"], ["ready"]] as const)(
+    "enables Retry setup on a computer while the tab's computer is %s",
+    (state) => {
+      serveFrom("computer", state);
+      renderCard(failedSetup());
+
+      fireEvent.click(screen.getByRole("button", { name: "Retry setup" }));
+      expect(retryMutate).toHaveBeenCalledTimes(1);
+    },
+  );
 });

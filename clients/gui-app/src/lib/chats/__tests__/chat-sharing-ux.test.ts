@@ -12,8 +12,39 @@ describe("decideChatSharingMenuEntry", () => {
   it("hides the entry when the host does not advertise the RPC", () => {
     expect(
       decideChatSharingMenuEntry({
-        supported: false,
+        support: "hidden",
         isChat: true,
+        canMutate: true,
+        visibility: "private",
+        pending: false,
+      }),
+    ).toEqual({ kind: "hidden" });
+  });
+
+  it("shows the entry disabled, with no tooltip, when Traycer cloud serves the task", () => {
+    for (const visibility of ["private", "task"] as const) {
+      expect(
+        decideChatSharingMenuEntry({
+          support: "disabled",
+          isChat: true,
+          canMutate: true,
+          visibility,
+          pending: false,
+        }),
+      ).toEqual({
+        kind: "entry",
+        action: visibility === "task" ? "make-private" : "share",
+        disabled: true,
+        disabledTooltip: null,
+      });
+    }
+  });
+
+  it("hides a disabled entry on non-chat rows", () => {
+    expect(
+      decideChatSharingMenuEntry({
+        support: "disabled",
+        isChat: false,
         canMutate: true,
         visibility: "private",
         pending: false,
@@ -24,7 +55,7 @@ describe("decideChatSharingMenuEntry", () => {
   it("hides the entry on non-chat rows", () => {
     expect(
       decideChatSharingMenuEntry({
-        supported: true,
+        support: "available",
         isChat: false,
         canMutate: true,
         visibility: "private",
@@ -36,7 +67,7 @@ describe("decideChatSharingMenuEntry", () => {
   it("offers Share with task when the folded cloud row is private", () => {
     expect(
       decideChatSharingMenuEntry({
-        supported: true,
+        support: "available",
         isChat: true,
         canMutate: true,
         visibility: "private",
@@ -53,7 +84,7 @@ describe("decideChatSharingMenuEntry", () => {
   it("offers Make private when the folded cloud row is task-visible", () => {
     expect(
       decideChatSharingMenuEntry({
-        supported: true,
+        support: "available",
         isChat: true,
         canMutate: true,
         visibility: "task",
@@ -70,7 +101,7 @@ describe("decideChatSharingMenuEntry", () => {
   it("disables the unpublished arm with the publishes-shortly tooltip", () => {
     expect(
       decideChatSharingMenuEntry({
-        supported: true,
+        support: "available",
         isChat: true,
         canMutate: true,
         visibility: null,
@@ -87,7 +118,7 @@ describe("decideChatSharingMenuEntry", () => {
   it("disables every entry while a sharing write is in flight", () => {
     expect(
       decideChatSharingMenuEntry({
-        supported: true,
+        support: "available",
         isChat: true,
         canMutate: true,
         visibility: "task",
@@ -104,7 +135,7 @@ describe("decideChatSharingMenuEntry", () => {
   it("greys the entry out without a tooltip when the viewer cannot mutate", () => {
     expect(
       decideChatSharingMenuEntry({
-        supported: true,
+        support: "available",
         isChat: true,
         canMutate: false,
         visibility: "private",

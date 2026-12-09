@@ -1,8 +1,6 @@
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
-import { useHostBinding } from "@/lib/host";
-import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
-import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
+import { useOpenConnectComputer } from "@/hooks/host/use-open-connect-computer";
 
 /**
  * "Connect a computer": opens Add a computer over Settings. It stands where
@@ -18,8 +16,7 @@ export function ConnectComputerAction(props: {
   readonly beforeOpen: (() => boolean) | null;
   readonly size: "default" | "sm";
 }): ReactNode {
-  const binding = useHostBinding();
-  const { openSettings } = useSystemTabModalActions();
+  const openConnectComputer = useOpenConnectComputer();
   return (
     <Button
       type="button"
@@ -27,15 +24,7 @@ export function ConnectComputerAction(props: {
       size={props.size}
       onClick={() => {
         if (props.beforeOpen?.() === false) return;
-        const knownHostIds = binding?.directory.knownHostIds() ?? [];
-        useAddHostDialogStore.getState().openDialog(knownHostIds);
-        openSettings({
-          section: null,
-          resetToGeneral: false,
-          tab: null,
-          draft: null,
-          hostId: null,
-        });
+        openConnectComputer();
       }}
     >
       Connect a computer

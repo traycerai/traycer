@@ -337,6 +337,7 @@ function MobileTileTitleField(props: {
   const chatWriteRoute = useChatWriteRoute(
     tile.type === "chat" && matchesProjection,
     tile.id,
+    "epic.renameChat",
   );
   const terminalRenamable =
     terminalControl === null ||
@@ -360,7 +361,7 @@ function MobileTileTitleField(props: {
   const editable =
     tileRenameKind(tile) !== null &&
     canMutate &&
-    chatWriteRoute !== "unavailable" &&
+    chatWriteRoute === "registry-rpc" &&
     terminalRenamable;
   return (
     <InlineTitleField

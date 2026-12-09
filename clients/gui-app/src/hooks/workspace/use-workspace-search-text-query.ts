@@ -1,17 +1,16 @@
 import { useMemo } from "react";
-import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type {
-  HostRpcError,
-  ResponseOfMethod,
-} from "@traycer-clients/shared/host-transport/host-messenger";
+import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
 import type {
   WorkspaceSearchSource,
   WorkspaceSearchTextOptions,
 } from "@traycer/protocol/host/workspace/unary-schemas";
 import { keepPreviousDataForSameHost } from "@/hooks/host/keep-previous-data-same-host";
-import { useHostQuery } from "@/hooks/host/use-host-query";
+import {
+  useHostQuery,
+  type HostQueryResult,
+} from "@/hooks/host/use-host-query";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 
 const WORKSPACE_SEARCH_TEXT_LIMIT = 200;
@@ -54,10 +53,7 @@ export interface UseWorkspaceSearchTextArgs {
  */
 export function useWorkspaceSearchText(
   args: UseWorkspaceSearchTextArgs,
-): UseQueryResult<
-  ResponseOfMethod<HostRpcRegistry, "workspace.searchText">,
-  HostRpcError
-> {
+): HostQueryResult<ResponseOfMethod<HostRpcRegistry, "workspace.searchText">> {
   const trimmedQuery = args.query.trim();
   const { options, reference } = args;
   const { hostId } = useReactiveHostReadiness(args.client);

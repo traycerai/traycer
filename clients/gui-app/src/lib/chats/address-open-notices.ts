@@ -20,3 +20,6 @@ export const AGENT_LOOKUP_UNAVAILABLE_NOTICE =
   "Can’t reach anything to look up this agent right now. Try again when you’re back online.";
 export const AGENT_LOOKUP_UNSUPPORTED_NOTICE =
   "This computer can’t look up this agent.";
+/** Traycer cloud refused the lookup: it needs a computer, which can be added. */
+export const AGENT_LOOKUP_NEEDS_COMPUTER_NOTICE =
+  "Connect a computer to look up this agent.";
