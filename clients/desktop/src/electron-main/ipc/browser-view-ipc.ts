@@ -592,11 +592,17 @@ export function registerBrowserViewIpc(
       if (input.seedStorageState === null || input.profile === "isolated") {
         return null;
       }
-      // One line per seed refused whole, by the tab it was for. The applier
-      // traces its own refusals per connection and samples them, so a seed it
-      // refuses can leave no line of its own.
+      // One line per seed that landed nothing, by the tab it was for. The
+      // applier traces its own refusals per connection and samples them, so a
+      // seed it refuses can leave no line of its own. A seed some of whose
+      // cookies landed leaves none.
       const refuseSeed = (
-        reason: "no-site" | "saving-off" | BrowserObservedProfileOutcome,
+        reason:
+          | "no-site"
+          | "saving-off"
+          | "owned-by-desktop"
+          | "nothing-applied"
+          | BrowserObservedProfileOutcome,
       ): null => {
         log.info("[browser-view] refused a home's sign-in seed for a tab", {
           hostId: input.hostId,
@@ -695,9 +701,14 @@ export function registerBrowserViewIpc(
       // The cost is a localStorage-only login on a cookie-less site never
       // carrying over, which is the fail-closed half of a channel that is
       // add-only by construction (universal-sign-in decision 8).
-      if (result.ownedByDesktopCookies > 0 || result.appliedCookies === 0) {
-        return null;
+      if (result.appliedCookies === 0) {
+        return refuseSeed(
+          result.ownedByDesktopCookies > 0
+            ? "owned-by-desktop"
+            : "nothing-applied",
+        );
       }
+      if (result.ownedByDesktopCookies > 0) return null;
       // Retained only for a seed that LANDED, and after the verdict rather
       // than before it. These origins are what a quit capture reads
       // localStorage from and ships to the host, so retaining them for a

@@ -377,6 +377,7 @@ describe("createElectronTab storage seed", () => {
     // matching one, so a seed carrying the user's live session name with a
     // past expiry would sign them out. Nothing reaches the jar at all.
     expect(fixture.merged).toEqual([]);
+    expect(await seedRefusalLines()).toEqual([refusalLine("nothing-applied")]);
   });
 
   it("refuses a name the desktop's own browsing owns and still adds a new one", async () => {
@@ -479,6 +480,7 @@ describe("createElectronTab storage seed", () => {
     expect(seeded).toBeNull();
     expect(fixture.merged).toEqual([]);
     expect(fixture.retained).toEqual([]);
+    expect(await seedRefusalLines()).toEqual([refusalLine("owned-by-desktop")]);
   });
 
   // One unrelated cookie landing beside a refusal buys no right to clear the
@@ -499,6 +501,8 @@ describe("createElectronTab storage seed", () => {
     expect(fixture.merged).toEqual([{ name: "prefs", domain: "example.test" }]);
     expect(seeded).toBeNull();
     expect(fixture.retained).toEqual([]);
+    // Part of the seed landed, so it was not refused and leaves no line.
+    expect(await seedRefusalLines()).toEqual([]);
   });
 
   // A cookie-less seed establishes nothing about the origin, so clearing and
@@ -510,6 +514,7 @@ describe("createElectronTab storage seed", () => {
     expect(seeded).toBeNull();
     expect(fixture.merged).toEqual([]);
     expect(fixture.retained).toEqual([]);
+    expect(await seedRefusalLines()).toEqual([refusalLine("nothing-applied")]);
   });
 
   it("hands back only the tab's own site for the localStorage script", async () => {
