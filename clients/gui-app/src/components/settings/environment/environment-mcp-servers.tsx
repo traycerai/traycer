@@ -408,7 +408,7 @@ export function McpServerTools(props: {
     providerId: props.providerId,
     scope: "global",
     workspaceRoot: null,
-    enabled: item !== null,
+    enabled: item !== null && props.providerId !== "antigravity",
     pollWhilePending: false,
   });
   if (item === null) return null;
@@ -514,7 +514,8 @@ function McpToolReads(props: {
     providerId: providerId ?? "claude-code",
     scope: "global",
     workspaceRoot: null,
-    enabled: props.enabled && providerId !== undefined,
+    enabled:
+      props.enabled && providerId !== undefined && providerId !== "antigravity",
     pollWhilePending: false,
   });
   if (providerId === undefined) return props.children(props.lists);
@@ -850,7 +851,10 @@ function ToolReadNotices(props: {
 }): ReactNode {
   return (
     <>
-      {props.lists.some((list) => list.isPending) ? (
+      {/* `isLoading`, not `isPending`: a read disabled on purpose (Antigravity's)
+          with nothing cached stays pending for good, and the list keeps its
+          slot so it lines up with `providers`. */}
+      {props.lists.some((list) => list.isLoading) ? (
         <MutedAgentSpinner />
       ) : null}
       {props.lists.map((list, index) => {

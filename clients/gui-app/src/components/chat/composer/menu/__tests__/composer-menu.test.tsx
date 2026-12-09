@@ -5,14 +5,18 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { isWithinTextEntryPopup } from "@/components/layout/shell/shell-gestures";
 import {
+  DEFAULT_PULL_REQUEST_MENTION_FILTER,
   mentionProviderRegistry,
   type MentionFlowStep,
 } from "@/lib/composer/mentions";
 import { setNativeKeyboardState } from "@/lib/native-keyboard";
+import { DialogOverlayBoundaryContext } from "@/providers/dialog-overlay-boundary-context";
+import { useGithubMentionFilterStore } from "@/stores/composer/github-mention-filter-store";
 
 import {
   createComposerPickerStore,
@@ -21,8 +25,13 @@ import {
 } from "../../picker/composer-picker-store";
 import { ComposerMenu } from "../composer-menu";
 
+beforeEach(() => {
+  useGithubMentionFilterStore.getState().resetForTests();
+});
+
 afterEach(() => {
   cleanup();
+  useGithubMentionFilterStore.getState().resetForTests();
 });
 
 async function flush(): Promise<void> {
@@ -414,4 +423,59 @@ describe("ComposerMenu and the software keyboard", () => {
       expect(clientRect.mock.calls.length).toBeGreaterThan(passesAfterOpen);
     },
   );
+});
+
+describe("ComposerMenu inside a modal dialog's overlay boundary", () => {
+  // The menu portals to `document.body`, so the filter popover it opens must
+  // portal there too, beside it. In the boundary it would paint beneath the
+  // menu, which sits in the body's stacking context.
+  it("portals the GitHub filter popover to document body beside the menu, not into the boundary", async () => {
+    const boundary = document.createElement("div");
+    document.body.append(boundary);
+    const store = createComposerPickerStore();
+    openMentionPicker(store, () => new DOMRect(20, 300, 0, 20));
+    store.getState().setStep(PULL_REQUESTS_STEP);
+    store.getState().setStepChrome({
+      sessionId: SESSION_ID,
+      step: PULL_REQUESTS_STEP,
+      chrome: {
+        refresh: null,
+        freshness: null,
+        notice: null,
+        filter: {
+          section: "pull-requests",
+          epicId: "epic-1",
+          repositories: [
+            { githubHost: "github.com", owner: "traycerai", repo: "traycer" },
+          ],
+          selected: DEFAULT_PULL_REQUEST_MENTION_FILTER,
+        },
+        banner: null,
+        appendedStatus: null,
+        emptyLabel: null,
+      },
+    });
+
+    render(
+      <DialogOverlayBoundaryContext.Provider value={boundary}>
+        <ComposerMenu
+          pickerStore={store}
+          replyRow={null}
+          menuCopy={mentionProviderRegistry.menuCopy}
+          listboxId={null}
+        />
+      </DialogOverlayBoundaryContext.Provider>,
+    );
+    await flush();
+
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Filter" }));
+
+    const popover = await screen.findByRole("radiogroup", { name: /state/i });
+    expect(boundary.contains(popover)).toBe(false);
+    expect(
+      popover.closest("[data-radix-popper-content-wrapper]")?.parentElement,
+    ).toBe(document.body);
+  });
 });

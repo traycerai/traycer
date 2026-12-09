@@ -230,6 +230,7 @@ const providerKeyListRowSchema = z
       "openrouter",
       "huggingface",
       "amp",
+      "antigravity",
     ]),
     state: z.enum(["live", "removed"]),
     signInNumber: revisionSchema,

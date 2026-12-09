@@ -97,14 +97,15 @@ import { z } from "zod";
  * leaves the canonical value untouched for a matching major and applies the
  * same-major projection table (`WITHIN_MAJOR_RESPONSE_PROJECTIONS` in
  * `@traycerai/common`, applied by `projectResponseWithinMajor`). Its
- * `providers.list` entry re-parses a pre-`10.3` caller's answer through the
- * published `10.2` preimage and maps the two new native refusal codes; it does
- * not run this walk, so enum growth in an array leaf within a major degrades
- * or 500s exactly as it did before. Running this walk there means calling it
- * from that entry for the caller's minor; it is deliberately not done,
- * because the table's own comment records how a projection written for one
- * minor silently captured the next one, and getting it wrong there costs more
- * than the gap does.
+ * `providers.list` entries project only named growth: a pre-`10.3` caller's
+ * answer is re-parsed through the published `10.2` preimage with the two new
+ * native refusal codes mapped, and a pre-`10.16` caller's answer is projected
+ * for Antigravity's per-account tabs. They do not run this walk, so enum
+ * growth in an array leaf within a major degrades or 500s exactly as it did
+ * before. Running this walk there means calling it from those entries for the
+ * caller's minor; it is deliberately not done, because the table's own
+ * comment records how a projection written for one minor silently captured
+ * the next one, and getting it wrong there costs more than the gap does.
  *
  * WHY IT WALKS THE SCHEMA rather than reading parse errors. The obvious
  * implementation - parse, then delete whatever the issues point at - cannot
