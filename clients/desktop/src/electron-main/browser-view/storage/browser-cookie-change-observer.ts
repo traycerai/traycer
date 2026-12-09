@@ -2,8 +2,10 @@ import type { Cookie } from "electron";
 import type {
   BrowserCookieKey,
   BrowserPrimaryProfileDelta,
+  BrowserPrimaryProfileRemovedCookieKey,
   BrowserStorageCookie,
 } from "@traycer/protocol/host/browser/contracts";
+import { browserCookieValueDigest } from "@traycer/protocol/host/browser/cookie-value-digest";
 import {
   cookieDomainInScope,
   cookieJarHost,
@@ -33,10 +35,10 @@ import { browserStorageCookies, cookieKeyId } from "./browser-storage-state";
  *
  * What counts as WITNESSED is narrower than what counts as changed
  * (universal-sign-in decision 7). A removal reaches `removedKeys` only when it
- * has a non-housekeeping cause, the jar has been attached past the grace
- * window where it takes one (the shared `primary` jar does, a remote partition
- * does not), and - when `includeSessionCookieRemovals` is `false` (the shared
- * `primary` jar) - it is not a session cookie.
+ * has a non-housekeeping cause and - when `includeSessionCookieRemovals` is
+ * `false` (the shared `primary` jar) - it is not a session cookie. The shared
+ * `primary` jar also marks a removal from its first minute
+ * (`withinRemovalGrace`), for homes on a line that expects it held back.
  */
 
 /** The slice of Electron's `Session["cookies"]` this observer needs. */
@@ -75,13 +77,13 @@ export interface BrowserCookieChangeObserverOptions {
   /** Wall clock. It stamps `issuedAt`, which the host orders captures by. */
   readonly now: () => number;
   /**
-   * A monotonic millisecond clock, for the startup grace window only. Wall
-   * clock cannot measure that elapsed time: an NTP correction or a manual
-   * change that steps the clock BACKWARD would hold the window open, and the
-   * one thing the window must not do is stay shut indefinitely on the field
-   * that carries logout evidence.
+   * A monotonic millisecond clock that times
+   * {@link BROWSER_COOKIE_REMOVAL_GRACE_MS} from attach, so a removal inside
+   * it is marked; `null` for a jar whose removals are never marked (a remote
+   * partition, whose homes never held them back). Wall clock cannot time it:
+   * a step backward would keep marking removals indefinitely.
    */
-  readonly monotonicNow: () => number;
+  readonly removalGraceClock: (() => number) | null;
   readonly coalesceWindowMs: number;
   /**
    * Whether removals of session cookies (`expires < 0`) are named in
@@ -91,13 +93,6 @@ export interface BrowserCookieChangeObserverOptions {
    * explicitly removed keys).
    */
   readonly includeSessionCookieRemovals: boolean;
-  /**
-   * Whether removals inside {@link BROWSER_COOKIE_REMOVAL_GRACE_MS} of attach
-   * are withheld. Absent means `true`, the shared `primary` jar's setting; a
-   * persisted personal remote partition passes `false` (the constant says
-   * why).
-   */
-  readonly startupRemovalGrace?: boolean;
 }
 
 // ponytail: quiet time trades login latency for fewer deltas; tune from live traffic.
@@ -108,21 +103,32 @@ export const BROWSER_COOKIE_DELTA_MAX_WAIT_MS = 10_000;
 /**
  * The `cause` values Chromium reports for a removal NOBODY asked for.
  *
- * This is the deterministic half of the hardening, and the primary mechanism:
  * `expired` is the expiry sweep (including the one that runs when the store is
  * loaded at boot) and `evicted` is capacity garbage collection, which is what
  * silently drops a live `user_session` from a jar that has crossed Chromium's
- * per-host cookie cap - minutes or hours into a run, where no startup window
- * would ever see it. Neither is evidence of anything the user or the site did.
+ * per-host cookie cap - minutes or hours into a run. Neither is evidence of
+ * anything the user or the site did.
  *
- * The witnessable causes are the complement, and they are witnessable on
- * purpose. `explicit` is a consumer's own deletion (the site's script, or a
- * clear), and `expired-overwrite` is a `Set-Cookie` carrying a past date -
- * the canonical shape of a server-side sign-out, and the single most important
- * removal this observer exists to carry. `overwrite` is left witnessable too
- * because it is neutralised more precisely elsewhere: its insert half re-sets
- * the key inside the same window, and {@link removedKeysNotPresent} drops any
- * claim the flushed slice still holds.
+ * This set alone keeps boot-time cleanup out of `removedKeys`, from a jar's
+ * first event. Chromium 148's `CookieMonster` (Electron 42) labels every
+ * removal it starts by itself `EXPIRED` (the expiry sweeps, the one at first
+ * load included) or `EVICTED` (capacity eviction, and the first load's purge
+ * of control-character cookies), or does not report it at all (duplicates
+ * trimmed at load, aliases); cookies read from disk insert with no event.
+ *
+ * The witnessable causes are the complement, and they come only from a
+ * caller's delete or set: a jar's own pages, or this app. This app's writers
+ * add nothing a sign-out could be mistaken for. The observed-sign-in applier
+ * only sets, announces each write, and drops an already-expired cookie rather
+ * than letting it delete the jar's. The login import, Forget saved logins and
+ * its boot reconciliation run with this observer muted, and a site clear is
+ * the person's own. `explicit` is a consumer's own deletion (the site's
+ * script, or a clear), and `expired-overwrite` is a `Set-Cookie` carrying a
+ * past date - the canonical shape of a server-side sign-out, and the single
+ * most important removal this observer exists to carry. `overwrite` is left
+ * witnessable too because it is neutralised more precisely elsewhere: its
+ * insert half re-sets the key inside the same window, and
+ * {@link removedKeysNotPresent} drops any claim the flushed slice still holds.
  */
 const HOUSEKEEPING_REMOVAL_CAUSES: ReadonlySet<string> = new Set([
   "expired",
@@ -130,43 +136,16 @@ const HOUSEKEEPING_REMOVAL_CAUSES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * How long after the observer attaches no removal is witnessed at all.
+ * How long after the `primary` jar's observer attaches its removals are
+ * marked `withinRemovalGrace`.
  *
- * This is the RESIDUAL guard, not the main one - {@link
- * HOUSEKEEPING_REMOVAL_CAUSES} is. The incident it was built for: on
- * 2026-09-01 four persistent keys left the jar 18 seconds after attach, on a
- * jar nobody was browsing, and the resulting `removedKeys` signed the user out
- * of live remote sessions. The cause strings of those four events were never
- * recorded, so it is UNVERIFIED whether the cause filter alone would have
- * caught them; this window covers the residual possibility that boot-time
- * cleanup announces itself under a cause outside `expired`/`evicted`.
- *
- * A timer is defensible only for that residual, and only because the residual
- * is defined by missing evidence: there is no ordering fact to wait on when
- * the question is "does Chromium ever label a boot sweep something else". The
- * fix is evidence, not a better clock - every suppressed removal now traces
- * its `cause`, and ticket 07's live two-machine pass is expected to record
- * what a boot actually emits. **Once those causes confirm the documented
- * semantics, this window and its constant should be deleted**, leaving the
- * deterministic filter alone.
- *
- * A persisted personal remote partition does not take the window
- * (`startupRemovalGrace: false`): for its jar the residual is closed from
- * source. Chromium 148's `CookieMonster` (Electron 42) labels every removal it
- * starts by itself `EXPIRED` (the expiry sweeps, the one at first load
- * included) or `EVICTED` (capacity eviction, and the first load's purge of
- * control-character cookies), or does not report it at all (duplicates
- * trimmed at load, aliases); cookies read from disk insert with no event.
- * `explicit`, `overwrite` and `expired-overwrite` come only from a caller's
- * delete or set, and a remote partition's callers are its own pages and this
- * app, whose seed only sets and announces each write and whose clears suppress
- * or end the observer first unless the user asked for them. The `primary` jar
- * keeps the window: its incident happened there, and it has writers a remote
- * partition does not.
- *
- * Sized with margin over the observed 18 s (3.3x). The cost is bounded but it
- * is not free: see {@link BrowserCookieChangeObserver.attach} for what the
- * blind minute actually covers.
+ * Homes on `browser.sessions` 2.6 or older were built with this window: the
+ * desktop withheld every removal for this long after attach, a guard for the
+ * 2026-09-01 boot drop (four keys left a jar nobody was browsing 18 s after
+ * attach, cause unrecorded). The sender drops marked removals for such a home,
+ * so it sees exactly what it was built for. A home on 2.7 or later takes them
+ * all: the housekeeping causes alone keep boot-time cleanup out of
+ * `removedKeys`.
  */
 export const BROWSER_COOKIE_REMOVAL_GRACE_MS = 60_000;
 
@@ -189,9 +168,7 @@ export type BrowserCookieRemovalSuppressionReason =
    * A cookie with no expiry. It dies with the browser process, so its removal
    * is what a restart looks like, not what a sign-out looks like.
    */
-  | "session-cookie"
-  /** Inside {@link BROWSER_COOKIE_REMOVAL_GRACE_MS} of attach. */
-  | "grace-window";
+  | "session-cookie";
 
 /** One removal that was withheld from `removedKeys`, and what withheld it. */
 interface SuppressedRemoval {
@@ -203,8 +180,11 @@ interface SuppressedRemoval {
 interface CoalescingWindow {
   /** When the window opened - the delta's `issuedAt`. */
   readonly issuedAt: number;
-  /** Keys seen removed during the window, deduped by their id. */
-  readonly removedKeys: Map<string, BrowserCookieKey>;
+  /**
+   * Keys seen removed during the window, deduped by their id, each with the
+   * digest of the value the removal ended (`browser.sessions@2.7`).
+   */
+  readonly removedKeys: Map<string, BrowserPrimaryProfileRemovedCookieKey>;
   /**
    * Removals withheld from `removedKeys`, keyed the same way `removedKeys` is
    * so a re-set retracts a withheld claim exactly as it retracts a witnessed
@@ -231,6 +211,16 @@ export class BrowserCookieChangeObserver {
   private readonly inFlightFlushes = new Set<Promise<void>>();
   /** Reference-counted whole-jar suppression (`suppressAll`). */
   private suppressedGlobally = 0;
+  /** Reference-counted one-site suppression (`suppressSite`), by site. */
+  private readonly suppressedSites = new Map<string, number>();
+  /**
+   * Removals whose slice read failed while their site was muted, kept for
+   * the instruction that muted it ({@link suppressSite}) to carry, by site.
+   */
+  private readonly removalsOwedToSiteInstructions = new Map<
+    string,
+    Map<string, BrowserPrimaryProfileRemovedCookieKey>
+  >();
   /**
    * Insert events this observer is still expecting from the observed-sign-in
    * applier, counted per key id.
@@ -265,10 +255,8 @@ export class BrowserCookieChangeObserver {
    */
   private suppressionEpoch = 0;
   /**
-   * Monotonic reading of when this observer started listening - the instant
-   * the grace window opened. `null` until {@link attach}, which
-   * {@link removalSuppression} treats as INSIDE the window: the field it
-   * gates is destructive, so the unreachable state fails closed.
+   * {@link BrowserCookieChangeObserverOptions.removalGraceClock}'s reading
+   * when this observer started listening, or `null` before {@link attach}.
    */
   private attachedAt: number | null = null;
   private listener:
@@ -287,19 +275,6 @@ export class BrowserCookieChangeObserver {
   /**
    * Idempotent: an observer subscribes once. The `primary` jar has one for the
    * process; a remote partition gets a new one each time its network is built.
-   *
-   * For the `primary` jar this is also where
-   * {@link BROWSER_COOKIE_REMOVAL_GRACE_MS} starts (a remote partition takes
-   * no window), and the anchor is worth being honest about. The caller
-   * attaches on the first `ensureBrowserViewSession` for the durable
-   * partition, which is LAZY: it is
-   * the user's first browser tile of the run, not app start, and it can happen
-   * an hour in. So the blind minute is the first minute of BROWSING, and the
-   * shape it swallows is real - a restored tab that comes back signed in, and
-   * a "sign out" clicked on it straight away, is inside the window. That is
-   * the residual cost of a guard kept for a residual risk (see the constant),
-   * and it is the second reason to delete the window once ticket 07's live
-   * causes confirm the deterministic filter is sufficient.
    */
   attach(): void {
     if (this.listener !== null) return;
@@ -312,7 +287,7 @@ export class BrowserCookieChangeObserver {
       this.recordChange(cookie, cause, removed);
     };
     this.listener = listener;
-    this.attachedAt = this.options.monotonicNow();
+    this.attachedAt = this.options.removalGraceClock?.() ?? null;
     this.options.cookies.on("changed", listener);
   }
 
@@ -384,18 +359,48 @@ export class BrowserCookieChangeObserver {
   }
 
   /**
-   * Whether a removal the jar performed right now would be withheld by
-   * {@link BROWSER_COOKIE_REMOVAL_GRACE_MS}. A caller removing cookies on the
-   * user's own instruction carries those removals itself while this holds,
-   * since no event this observer sees can.
+   * One site's suppression, for an instruction that carries its own removals
+   * (a remote partition's site clear): changes to `domain`'s registrable
+   * domain are not observed for the duration of `action`, so they are not
+   * reported a second time as witnessed sign-outs.
+   *
+   * The site's open window is dropped rather than flushed: flushed, it would
+   * send the home a cookie the instruction is about to remove, one frame
+   * ahead of the removal. The keys it watched leave are handed to `action`
+   * to carry with its own, so a sign-out just before the instruction still
+   * reaches the home, and so are those of a read of the site that was
+   * already in flight and failed. Every other open window is flushed and
+   * every read in flight awaited, so no other site's evidence is dropped and
+   * no read of this site's jar from before the instruction lands after it.
    */
-  withholdsRemovalsNow(): boolean {
-    const attachedAt = this.attachedAt;
-    if (attachedAt === null) return true;
-    if (this.options.startupRemovalGrace === false) return false;
-    return (
-      this.options.monotonicNow() - attachedAt < BROWSER_COOKIE_REMOVAL_GRACE_MS
-    );
+  async suppressSite<T>(
+    domain: string,
+    action: (witnessedRemovals: readonly BrowserCookieKey[]) => Promise<T>,
+  ): Promise<T> {
+    const site = registrableDomain(domain) ?? domain;
+    this.suppressedSites.set(site, (this.suppressedSites.get(site) ?? 0) + 1);
+    try {
+      const witnessed = new Map(this.windows.get(site)?.removedKeys ?? []);
+      this.dropWindow(site);
+      await this.flush();
+      for (const [keyId, key] of this.removalsOwedToSiteInstructions.get(
+        site,
+      ) ?? []) {
+        witnessed.set(keyId, key);
+      }
+      this.removalsOwedToSiteInstructions.delete(site);
+      return await action(
+        [...witnessed.values()].map(({ domain: keyDomain, name, path }) => ({
+          domain: keyDomain,
+          name,
+          path,
+        })),
+      );
+    } finally {
+      const remaining = (this.suppressedSites.get(site) ?? 1) - 1;
+      if (remaining > 0) this.suppressedSites.set(site, remaining);
+      else this.suppressedSites.delete(site);
+    }
   }
 
   /**
@@ -440,7 +445,7 @@ export class BrowserCookieChangeObserver {
 
   private recordChange(cookie: Cookie, cause: string, removed: boolean): void {
     const scope = registrableDomain(cookie.domain ?? "");
-    if (scope === null || this.isSuppressed()) return;
+    if (scope === null || this.isSuppressed(scope)) return;
     const normalized = normalizedCookieOf(cookie);
     if (!removed && normalized !== null) {
       const keyId = cookieKeyId(normalized);
@@ -518,11 +523,27 @@ export class BrowserCookieChangeObserver {
       );
     }
     window.suppressedRemovals.delete(keyId);
+    // The event's cookie is the copy the jar dropped, so its value says which
+    // sign-in ended: a tab restored with a stale copy, signed out by the site,
+    // ends only that copy at the home.
     window.removedKeys.set(keyId, {
       domain: normalized.domain,
       name: normalized.name,
       path: normalized.path,
+      valueDigest: browserCookieValueDigest(normalized.value),
+      withinRemovalGrace: this.withinRemovalGrace(),
     });
+  }
+
+  /**
+   * Whether a removal the jar performed now falls inside
+   * {@link BROWSER_COOKIE_REMOVAL_GRACE_MS} of attach. Decided at event time,
+   * like every other answer about a removal.
+   */
+  private withinRemovalGrace(): boolean {
+    const clock = this.options.removalGraceClock;
+    if (clock === null || this.attachedAt === null) return false;
+    return clock() - this.attachedAt < BROWSER_COOKIE_REMOVAL_GRACE_MS;
   }
 
   /** One outstanding applier mark for this key, if there is one to spend. */
@@ -538,9 +559,7 @@ export class BrowserCookieChangeObserver {
    * Whether this removal is evidence of a sign-out, and if not, why not.
    *
    * The order is deterministic-first: the cause is Chromium's own account of
-   * WHY the cookie went, so it outranks both heuristics and is the reason a
-   * capacity eviction hours into a run - which no startup window could see -
-   * is caught at all.
+   * WHY the cookie went, so it outranks the session-cookie heuristic.
    *
    * Every answer is decided at EVENT time rather than at flush time: a
    * removal's meaning belongs to the moment the jar performed it, and the
@@ -557,14 +576,13 @@ export class BrowserCookieChangeObserver {
     if (!this.options.includeSessionCookieRemovals && cookie.expires < 0) {
       return "session-cookie";
     }
-    if (this.withholdsRemovalsNow()) return "grace-window";
     return null;
   }
 
   private openWindow(domain: string): CoalescingWindow {
     const window: CoalescingWindow = {
       issuedAt: this.options.now(),
-      removedKeys: new Map<string, BrowserCookieKey>(),
+      removedKeys: new Map<string, BrowserPrimaryProfileRemovedCookieKey>(),
       suppressedRemovals: new Map<string, SuppressedRemoval>(),
       quietTimer: setTimeout(() => {
         void this.flushWindow(domain);
@@ -578,8 +596,8 @@ export class BrowserCookieChangeObserver {
     return window;
   }
 
-  private isSuppressed(): boolean {
-    return this.suppressedGlobally > 0;
+  private isSuppressed(domain: string): boolean {
+    return this.suppressedGlobally > 0 || this.suppressedSites.has(domain);
   }
 
   private dropAllWindows(): void {
@@ -598,7 +616,7 @@ export class BrowserCookieChangeObserver {
     const window = this.windows.get(domain);
     if (window === undefined) return Promise.resolve();
     this.dropWindow(domain);
-    if (this.isSuppressed()) return Promise.resolve();
+    if (this.isSuppressed(domain)) return Promise.resolve();
     traceSuppressedRemovals(domain, window.suppressedRemovals);
     const epoch = this.suppressionEpoch;
     const task = this.runFlushTask(domain, window, epoch);
@@ -648,14 +666,25 @@ export class BrowserCookieChangeObserver {
    * every key that has come back, as any read does. Once only: evidence
    * whose read already failed and was retried is dropped as before, so a jar
    * that cannot be read is not polled forever. Nothing is kept across a
-   * suppression or a dispose, which drop a read's slice anyway.
+   * whole-jar suppression or a dispose, which drop a read's slice anyway. A
+   * site's suppression keeps them for its instruction to carry instead.
    */
   private retainAfterFailedRead(
     domain: string,
     failed: CoalescingWindow,
     epoch: number,
   ): void {
-    if (this.suppressionEpoch !== epoch || this.isSuppressed()) return;
+    if (this.suppressionEpoch !== epoch || this.suppressedGlobally > 0) return;
+    if (this.suppressedSites.has(domain)) {
+      // An instruction for this site waits on this read and carries what it
+      // watched leave, whatever the read's earlier failures.
+      const owed =
+        this.removalsOwedToSiteInstructions.get(domain) ??
+        new Map<string, BrowserPrimaryProfileRemovedCookieKey>();
+      for (const [keyId, key] of failed.removedKeys) owed.set(keyId, key);
+      this.removalsOwedToSiteInstructions.set(domain, owed);
+      return;
+    }
     if (failed.failedReads >= FAILED_READ_RETRIES) return;
     const window = this.windows.get(domain) ?? this.openWindow(domain);
     for (const [keyId, key] of failed.removedKeys) {
@@ -670,7 +699,7 @@ export class BrowserCookieChangeObserver {
    */
   private async readSlice(
     domain: string,
-    removedKeys: ReadonlyMap<string, BrowserCookieKey>,
+    removedKeys: ReadonlyMap<string, BrowserPrimaryProfileRemovedCookieKey>,
     issuedAt: number,
   ): Promise<BrowserPrimaryProfileDelta> {
     // `get({ domain })` already answers with the domain and its subdomains;
@@ -698,9 +727,9 @@ export class BrowserCookieChangeObserver {
  * artifact.
  */
 function removedKeysNotPresent(
-  removed: ReadonlyMap<string, BrowserCookieKey>,
+  removed: ReadonlyMap<string, BrowserPrimaryProfileRemovedCookieKey>,
   present: readonly BrowserStorageCookie[],
-): readonly BrowserCookieKey[] {
+): readonly BrowserPrimaryProfileRemovedCookieKey[] {
   const presentIds = new Set(present.map((cookie) => cookieKeyId(cookie)));
   return [...removed.entries()].flatMap(([id, key]) =>
     presentIds.has(id) ? [] : [key],
@@ -710,18 +739,15 @@ function removedKeysNotPresent(
 /**
  * One line per (reason, cause) pair per flushed delta - never one per cookie.
  *
- * The `cause` is the point as much as the reason is: it is the evidence
- * ticket 07's live pass needs in order to answer whether boot-time cleanup
- * ever announces itself outside {@link HOUSEKEEPING_REMOVAL_CAUSES}, which is
- * the only question keeping {@link BROWSER_COOKIE_REMOVAL_GRACE_MS} alive.
+ * The `cause` is the point as much as the reason is: it is what a support log
+ * reads to tell Chromium's own housekeeping from a removal it was asked for.
  *
- * `session-cookie` goes to DEBUG and the other two to INFO. A session cookie
- * dying is ordinary traffic on any site that re-sets one, and at INFO it would
- * write a line per domain per window for the life of the process; a
- * housekeeping eviction and a grace-window suppression are rare or
- * once-per-boot, and are exactly what a support log should carry. No cookie
- * name and no value is ever written; the fields go through the same sanitiser
- * the sibling browser-view traces use.
+ * `session-cookie` goes to DEBUG and `housekeeping-cause` to INFO. A session
+ * cookie dying is ordinary traffic on any site that re-sets one, and at INFO it
+ * would write a line per domain per window for the life of the process; a
+ * housekeeping removal is rare, and is exactly what a support log should
+ * carry. No cookie name and no value is ever written; the fields go through
+ * the same sanitiser the sibling browser-view traces use.
  */
 function traceSuppressedRemovals(
   domain: string,

@@ -8,13 +8,12 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { build } from "esbuild";
 
-// A remote partition's observer takes no startup window (see
-// BROWSER_COOKIE_REMOVAL_GRACE_MS): what keeps a persisted partition's
+// A cookie observer takes no startup window: what keeps a persisted jar's
 // first-load cleanup out of `removedKeys` is only the cause Chromium labels it
 // with. This pins that against the installed Electron. The first run writes a
 // cookie that expires on disk; the second loads the store with the real
 // observer attached, configured as RemoteNetworks configures it. An Electron
-// bump that fails this means rechecking the remote-partition removal filter
+// bump that fails this means rechecking the observer's removal filter
 // against CookieMonster's `kChangeCauseMapping`, not updating the expected
 // cause.
 

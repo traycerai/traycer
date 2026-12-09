@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BrowserForgetRemotePartitionCookies } from "@traycer/protocol/host/browser/contracts";
+import { browserCookieValueDigest } from "@traycer/protocol/host/browser/cookie-value-digest";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
@@ -211,10 +212,7 @@ vi.mock("../../browser-session", () => ({
 }));
 
 import { log } from "../../../app/logger";
-import {
-  BROWSER_COOKIE_DELTA_WINDOW_MS,
-  BROWSER_COOKIE_REMOVAL_GRACE_MS,
-} from "../../storage/browser-cookie-change-observer";
+import { BROWSER_COOKIE_DELTA_WINDOW_MS } from "../../storage/browser-cookie-change-observer";
 import {
   initBrowserSavedLogins,
   setBrowserSavedLoginsEnabled,
@@ -528,7 +526,6 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
         const answer = await networks.ensure(hostId);
         if (answer.kind !== "ready") throw new Error("expected ready");
       }
-      await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_REMOVAL_GRACE_MS);
       getOrCreateSession(secondPartition).seed(doomed);
 
       let settled = false;
@@ -592,8 +589,7 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     expect(offered).toEqual([]);
     expect(delivered).toEqual([]);
 
-    // Pass grace window, then remove a session cookie while offline.
-    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_REMOVAL_GRACE_MS);
+    // Remove a session cookie while offline.
     const sessionCookie = makeSessionCookie({
       name: "offline_logout_sid",
       domain: "logout.test",
@@ -673,7 +669,6 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     });
     const first = await networks.ensure("home-1");
     if (first.kind !== "ready") throw new Error("expected ready");
-    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_REMOVAL_GRACE_MS);
 
     // Saving off ends the persisted network and its observer; saving on
     // builds both again over the same, already-loaded partition Session.
@@ -691,7 +686,14 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
 
     expect(delivered.map((event) => event.delta.removedKeys)).toEqual([
-      [{ domain: "login.test", name: "e2e_persist", path: "/" }],
+      [
+        {
+          domain: "login.test",
+          name: "e2e_persist",
+          path: "/",
+          valueDigest: browserCookieValueDigest("e2e_persist-value"),
+        },
+      ],
     ]);
   });
 
@@ -734,11 +736,18 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
 
     expect(delivered.map((event) => event.delta.removedKeys)).toEqual([
-      [{ domain: "login.test", name: "e2e_persist", path: "/" }],
+      [
+        {
+          domain: "login.test",
+          name: "e2e_persist",
+          path: "/",
+          valueDigest: browserCookieValueDigest("e2e_persist-value"),
+        },
+      ],
     ]);
   });
 
-  it("emits unsuppressed removals on clearSiteInTab and clearRemoteSiteForUser (including cold persisted entries and session cookies)", async () => {
+  it("carries a clear's removals home once, naming no value, on clearSiteInTab and clearRemoteSiteForUser (including cold persisted entries and session cookies)", async () => {
     const entries = new Map<string, HostDirectoryEntry>([
       [
         "live-home",
@@ -798,12 +807,11 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
       makeCookie({ name: "team_sess", domain: "clear-me.test" }),
     );
 
-    // Advance past grace window so live observer witnesses removals.
-    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_REMOVAL_GRACE_MS);
-
     await networks.clearSiteInTab("tab-clear.test", liveSession);
     await networks.flushPartition(live.partition);
 
+    // Once: the partition's observer, muted for the clear, adds no witnessed
+    // copy naming the partition's own value.
     expect(delivered).toHaveLength(1);
     expect(delivered[0]).toMatchObject({
       hostId: "live-home",
@@ -811,7 +819,12 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
         domain: "tab-clear.test",
         cookies: [],
         removedKeys: [
-          { domain: "tab-clear.test", name: "live_sess", path: "/" },
+          {
+            domain: "tab-clear.test",
+            name: "live_sess",
+            path: "/",
+            valueDigest: null,
+          },
         ],
       },
     });
@@ -827,7 +840,12 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
         domain: "clear-me.test",
         cookies: [],
         removedKeys: [
-          { domain: "clear-me.test", name: "cold_sess", path: "/" },
+          {
+            domain: "clear-me.test",
+            name: "cold_sess",
+            path: "/",
+            valueDigest: null,
+          },
         ],
       },
     });
@@ -921,7 +939,7 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     ).toEqual(["cold_keep", "dev_live"]);
   });
 
-  it("carries a clear's removals to the home straight after the partition's first attach, through its observer", async () => {
+  it("carries a clear's removals to the home straight after the partition's first attach, once and naming no value", async () => {
     const entries = new Map<string, HostDirectoryEntry>([
       [
         "fresh-home",
@@ -954,11 +972,6 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
         domain: "settings-clear.test",
       }),
     );
-    // A remote partition takes no startup window, so its observer witnesses
-    // the clear's removals itself.
-    expect(
-      networks.observerForPartition(fresh.partition)?.withholdsRemovalsNow(),
-    ).toBe(false);
 
     const removalsFor = (domain: string): readonly unknown[] =>
       delivered
@@ -968,18 +981,94 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     await networks.clearSiteInTab("tab-clear.test", freshSession);
     await networks.flushPartition(fresh.partition);
     expect(removalsFor("tab-clear.test")).toEqual([
-      { domain: "tab-clear.test", name: "tab_sid", path: "/" },
+      {
+        domain: "tab-clear.test",
+        name: "tab_sid",
+        path: "/",
+        valueDigest: null,
+      },
     ]);
 
     await clearRemoteSiteForUser("user-a", "settings-clear.test");
     await networks.flushAllPartitions();
     expect(removalsFor("settings-clear.test")).toEqual([
-      { domain: "settings-clear.test", name: "settings_sid", path: "/" },
+      {
+        domain: "settings-clear.test",
+        name: "settings_sid",
+        path: "/",
+        valueDigest: null,
+      },
     ]);
     expect(delivered.every((event) => event.hostId === "fresh-home")).toBe(
       true,
     );
     expect(await freshSession.cookies.get({})).toEqual([]);
+  });
+
+  it("never sends home the session a clear removes, still carries a sign-out just before it, and sends another site's change first", async () => {
+    const entries = new Map<string, HostDirectoryEntry>([
+      [
+        "live-home",
+        makeRemoteEntry({
+          hostId: "live-home",
+          label: "Live Home",
+          kind: "personal",
+          ownerId: "user-a",
+          ownerKind: "user",
+        }),
+      ],
+    ]);
+    const delivered: RemotePartitionObservedDelta[] = [];
+    const networks = makeNetworks({
+      userId: () => "user-a",
+      entries,
+      delivered,
+      online: () => true,
+      onPortOpen: () => undefined,
+    });
+    const live = await networks.ensure("live-home");
+    if (live.kind !== "ready") throw new Error("expected ready");
+    const sess = getOrCreateSession(live.partition);
+    const signedOut = makeCookie({ name: "old_sid", domain: "clear-me.test" });
+    sess.seed(signedOut);
+
+    // All inside one coalescing window: a sign-in and a sign-out on the site
+    // about to be cleared, and a sign-in on another site.
+    sess.setLocal(makeCookie({ name: "fresh", domain: "clear-me.test" }));
+    sess.removeLocalWithCause(signedOut, "explicit");
+    sess.setLocal(makeCookie({ name: "elsewhere", domain: "keep-me.test" }));
+    await clearRemoteSiteForUser("user-a", "clear-me.test");
+    await networks.flushAllPartitions();
+
+    expect(
+      delivered.map((event) => ({
+        domain: event.delta.domain,
+        cookies: event.delta.cookies.map((cookie) => cookie.name),
+        removedKeys: event.delta.removedKeys.toSorted((left, right) =>
+          left.name.localeCompare(right.name),
+        ),
+      })),
+    ).toEqual([
+      { domain: "keep-me.test", cookies: ["elsewhere"], removedKeys: [] },
+      {
+        domain: "clear-me.test",
+        cookies: [],
+        removedKeys: [
+          {
+            domain: "clear-me.test",
+            name: "fresh",
+            path: "/",
+            valueDigest: null,
+          },
+          {
+            domain: "clear-me.test",
+            name: "old_sid",
+            path: "/",
+            valueDigest: null,
+          },
+        ],
+      },
+    ]);
   });
 
   it("suppresses per-key removals on forgetRemoteLoginsForUser, sends forget to each personal home (or queues offline), and skips team homes", async () => {
@@ -1034,8 +1123,6 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     ) {
       throw new Error("expected ready");
     }
-
-    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_REMOVAL_GRACE_MS);
 
     getOrCreateSession(online.partition).seed(
       makeCookie({ name: "online_sid", domain: "example.com" }),
@@ -1298,7 +1385,6 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
 
     const secretCookieName = "top_secret_cookie_name_rt5b";
     const secretCookieValue = "top_secret_cookie_value_998877";
-    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_REMOVAL_GRACE_MS);
 
     await sess.cookies.set({
       url: "https://secret-site.test/",

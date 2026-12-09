@@ -3,7 +3,9 @@ import type { Cookie } from "electron";
 import type {
   BrowserCookieKey,
   BrowserPrimaryProfileDelta,
+  BrowserPrimaryProfileRemovedCookieKey,
 } from "@traycer/protocol/host/browser/contracts";
+import { browserCookieValueDigest } from "@traycer/protocol/host/browser/cookie-value-digest";
 import {
   BROWSER_COOKIE_DELTA_MAX_WAIT_MS,
   BROWSER_COOKIE_DELTA_WINDOW_MS,
@@ -119,17 +121,26 @@ class FakeCookieChangeSource implements BrowserCookieChangeSource {
  * flush's await, which is the interval neither point-in-time check can see.
  */
 class GatedCookieChangeSource extends FakeCookieChangeSource {
-  private pendingRead: (() => void) | null = null;
+  private pendingRead: {
+    readonly release: () => void;
+    readonly fail: () => void;
+  } | null = null;
 
   override get(filter: { readonly domain: string }): Promise<Cookie[]> {
     // Read the jar now, resolve later: what the flush ends up holding is the
     // slice as it was when the read started, exactly as a real in-flight read
     // would be.
     const slice = super.get(filter);
-    return new Promise<Cookie[]>((resolve) => {
-      this.pendingRead = () => {
-        this.pendingRead = null;
-        resolve(slice);
+    return new Promise<Cookie[]>((resolve, reject) => {
+      this.pendingRead = {
+        release: () => {
+          this.pendingRead = null;
+          resolve(slice);
+        },
+        fail: () => {
+          this.pendingRead = null;
+          reject(new Error("cookie store read failed"));
+        },
       };
     });
   }
@@ -139,9 +150,20 @@ class GatedCookieChangeSource extends FakeCookieChangeSource {
   }
 
   releaseRead(): void {
+    this.parkedRead().release();
+  }
+
+  failRead(): void {
+    this.parkedRead().fail();
+  }
+
+  private parkedRead(): {
+    readonly release: () => void;
+    readonly fail: () => void;
+  } {
     const pendingRead = this.pendingRead;
     if (pendingRead === null) throw new Error("no cookie read is parked");
-    pendingRead();
+    return pendingRead;
   }
 }
 
@@ -169,15 +191,27 @@ class FailingReadCookieChangeSource extends FakeCookieChangeSource {
 const localWrites: BrowserCookieKey[] = [];
 
 /**
- * Attaches with the startup grace window running: the clock reads the attach
- * instant.
- *
- * `monotonicNow` is driven off the same faked `Date` as `now` rather than off
- * `performance`, so `advanceTimersByTimeAsync` moves both and a test's elapsed
- * time means one thing. In production they are different clocks precisely
- * because the wall one can go backwards.
+ * A removed key as the observer names it: with the digest of the value the
+ * jar dropped, which for a fixture cookie is `<name>-value`, and unmarked.
  */
-function makeObserverAtAttach(
+function removedKey(
+  domain: string,
+  name: string,
+): BrowserPrimaryProfileRemovedCookieKey {
+  return {
+    domain,
+    name,
+    path: "/",
+    valueDigest: browserCookieValueDigest(`${name}-value`),
+    withinRemovalGrace: false,
+  };
+}
+
+/** The `primary` jar's monotonic clock, apart from the faked wall clock. */
+let removalGraceClockMs = 0;
+
+/** An observer configured as the shared `primary` jar's is, attached now. */
+function attachPrimaryObserver(
   source: BrowserCookieChangeSource,
   deltas: BrowserPrimaryProfileDelta[],
 ): BrowserCookieChangeObserver {
@@ -185,7 +219,7 @@ function makeObserverAtAttach(
     cookies: source,
     emit: (delta) => deltas.push(delta),
     now: () => Date.now(),
-    monotonicNow: () => Date.now(),
+    removalGraceClock: () => removalGraceClockMs,
     coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
     includeSessionCookieRemovals: false,
     onLocalCookieWrite: (key) => localWrites.push(key),
@@ -195,18 +229,15 @@ function makeObserverAtAttach(
 }
 
 /**
- * The same, then straight past the startup grace window - the state a jar is
- * in for all but the first minute of a run, and the only state in which a
- * removal is witnessed at all. Nothing is scheduled at attach, so moving the
- * clock here fires no timer; it just puts the observer where every test that
- * is not ABOUT the grace window means to be.
+ * The same observer past its first minute, so its removals are unmarked; the
+ * first minute has its own tests.
  */
 function makeObserver(
   source: BrowserCookieChangeSource,
   deltas: BrowserPrimaryProfileDelta[],
 ): BrowserCookieChangeObserver {
-  const observer = makeObserverAtAttach(source, deltas);
-  vi.setSystemTime(Date.now() + BROWSER_COOKIE_REMOVAL_GRACE_MS);
+  const observer = attachPrimaryObserver(source, deltas);
+  removalGraceClockMs += BROWSER_COOKIE_REMOVAL_GRACE_MS;
   return observer;
 }
 
@@ -216,6 +247,7 @@ beforeEach(() => {
   // is an absence.
   vi.clearAllMocks();
   localWrites.length = 0;
+  removalGraceClockMs = 0;
 });
 
 afterEach(() => {
@@ -291,9 +323,7 @@ describe("BrowserCookieChangeObserver coalescing", () => {
     // `resetCookie` was removed then re-set within the same window (Chromium's
     // `overwrite` cause) and is present in the flushed slice, so its claim is
     // a coalescing artifact and must not survive.
-    expect(delta.removedKeys).toEqual([
-      { domain: "example.com", name: "gone", path: "/" },
-    ]);
+    expect(delta.removedKeys).toEqual([removedKey("example.com", "gone")]);
 
     observer.dispose();
   });
@@ -467,9 +497,7 @@ describe("BrowserCookieChangeObserver quiet timer and max-wait cap", () => {
     expect(deltas).toHaveLength(1);
     const delta = deltas[0];
     if (delta === undefined) throw new Error("expected a flushed delta");
-    expect(delta.removedKeys).toEqual([
-      { domain: "example.com", name: "sid", path: "/" },
-    ]);
+    expect(delta.removedKeys).toEqual([removedKey("example.com", "sid")]);
     expect(delta.cookies.map((cookie) => cookie.name)).toEqual(["fresh"]);
 
     observer.dispose();
@@ -502,9 +530,7 @@ describe("BrowserCookieChangeObserver unrepresentable cookies", () => {
     const delta = deltas[0];
     if (delta === undefined) throw new Error("expected a flushed delta");
     expect(delta.cookies).toEqual([]);
-    expect(delta.removedKeys).toEqual([
-      { domain: "example.com", name: "gone", path: "/" },
-    ]);
+    expect(delta.removedKeys).toEqual([removedKey("example.com", "gone")]);
 
     observer.dispose();
   });
@@ -591,9 +617,7 @@ describe("BrowserCookieChangeObserver removedKeys (ticket 14)", () => {
     // The cookie is genuinely absent from the re-read slice, so its key
     // survives as logout evidence.
     expect(delta.cookies).toEqual([]);
-    expect(delta.removedKeys).toEqual([
-      { domain: "example.com", name: "sid", path: "/" },
-    ]);
+    expect(delta.removedKeys).toEqual([removedKey("example.com", "sid")]);
 
     observer.dispose();
   });
@@ -658,9 +682,7 @@ describe("BrowserCookieChangeObserver removedKeys (ticket 14)", () => {
     expect(deltas).toHaveLength(1);
     const delta = deltas[0];
     if (delta === undefined) throw new Error("expected a flushed delta");
-    expect(delta.removedKeys).toEqual([
-      { domain: "example.com", name: "sid", path: "/" },
-    ]);
+    expect(delta.removedKeys).toEqual([removedKey("example.com", "sid")]);
 
     observer.dispose();
   });
@@ -693,12 +715,16 @@ describe("BrowserCookieChangeObserver removedKeys (ticket 14)", () => {
         domain: expectedCapturedCookie.domain,
         name: expectedCapturedCookie.name,
         path: expectedCapturedCookie.path,
+        valueDigest: browserCookieValueDigest(expectedCapturedCookie.value),
+        withinRemovalGrace: false,
       },
     ]);
     expect(Object.keys(delta.removedKeys[0] ?? {}).sort()).toEqual([
       "domain",
       "name",
       "path",
+      "valueDigest",
+      "withinRemovalGrace",
     ]);
 
     observer.dispose();
@@ -718,7 +744,7 @@ describe("BrowserCookieChangeObserver removedKeys (ticket 14)", () => {
  * reconciles the host's cache from `cookies`; it evicts nothing.
  */
 describe("BrowserCookieChangeObserver witnessed-removal hardening", () => {
-  it("never witnesses a session cookie's removal, inside the grace window or long after it", async () => {
+  it("never witnesses a session cookie's removal", async () => {
     const source = new FakeCookieChangeSource();
     const sessionCookie = makeSessionCookie({
       name: "sid",
@@ -727,30 +753,18 @@ describe("BrowserCookieChangeObserver witnessed-removal hardening", () => {
     source.seed(sessionCookie);
 
     const deltas: BrowserPrimaryProfileDelta[] = [];
-    const observer = makeObserverAtAttach(source, deltas);
+    const observer = makeObserver(source, deltas);
 
-    // Inside the window - where the grace rule would suppress it anyway.
+    // A session cookie dies with the process, so its removal is what a
+    // restart looks like.
     source.remove(sessionCookie);
     await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
 
     expect(deltas).toHaveLength(1);
-    const graceDelta = deltas[0];
-    if (graceDelta === undefined) throw new Error("expected grace delta");
-    expect(graceDelta.removedKeys).toEqual([]);
-
-    // Hours later, with the grace window long spent: still not a logout. A
-    // session cookie dies with the process, so its removal is what a restart
-    // looks like.
-    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_REMOVAL_GRACE_MS * 60);
-    source.seed(sessionCookie);
-    source.remove(sessionCookie);
-    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
-
-    expect(deltas).toHaveLength(2);
-    expect(deltas[1]?.removedKeys).toEqual([]);
+    expect(deltas[0]?.removedKeys).toEqual([]);
     // The desktop's own view still tracked the change: the slice was re-read
     // and the cookie is gone from it. Only the logout claim was withheld.
-    expect(deltas[1]?.cookies).toEqual([]);
+    expect(deltas[0]?.cookies).toEqual([]);
     // Suppression is traceable, which is how the next forensic pass tells
     // "nothing was removed" apart from "a removal was not believed". At DEBUG,
     // because a session cookie dying is ordinary traffic and INFO would write
@@ -768,84 +782,35 @@ describe("BrowserCookieChangeObserver witnessed-removal hardening", () => {
     observer.dispose();
   });
 
-  it("witnesses a persistent cookie's removal only once the startup grace window has passed", async () => {
+  it("witnesses a persistent cookie's sign-out from the jar's first event", async () => {
     const source = new FakeCookieChangeSource();
-    const early = makeCookie({ name: "early", domain: "example.com" });
-    const late = makeCookie({ name: "late", domain: "example.com" });
-    source.seed(early);
-    source.seed(late);
+    const signedOut = makeCookie({
+      name: "user_session",
+      domain: "github.com",
+    });
+    const kept = makeCookie({ name: "prefs", domain: "github.com" });
+    source.seed(signedOut);
+    source.seed(kept);
 
     const deltas: BrowserPrimaryProfileDelta[] = [];
-    const observer = makeObserverAtAttach(source, deltas);
+    const observer = makeObserver(source, deltas);
 
-    // The incident's own timing: 18 s after attach, well inside the window.
-    await vi.advanceTimersByTimeAsync(18_000);
-    source.remove(early);
-    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
-
-    expect(deltas).toHaveLength(1);
-    const removalDelta = deltas[0];
-    if (removalDelta === undefined) throw new Error("expected removal delta");
-    expect(removalDelta.removedKeys).toEqual([]);
-    expect(deltas[0]?.cookies.map((cookie) => cookie.name)).toEqual(["late"]);
-
-    // Past the window, the same shape of removal is the user signing out.
-    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_REMOVAL_GRACE_MS);
-    source.remove(late);
-    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
-
-    expect(deltas).toHaveLength(2);
-    expect(deltas[1]?.removedKeys).toEqual([
-      { domain: "example.com", name: "late", path: "/" },
-    ]);
-
-    observer.dispose();
-  });
-
-  it("leaves additions untouched throughout - only removals are untrusted at startup", async () => {
-    const source = new FakeCookieChangeSource();
-    const deltas: BrowserPrimaryProfileDelta[] = [];
-    const observer = makeObserverAtAttach(source, deltas);
-
-    // A sign-in one second into the run, session cookie and all: the whole
-    // point of the epic is that this still reaches the host.
-    source.set(makeSessionCookie({ name: "sid", domain: "example.com" }));
+    // A restored tab comes back signed in and the person signs out at once:
+    // the site's `Set-Cookie` with a past date, seconds after attach.
     await vi.advanceTimersByTimeAsync(1_000);
-    source.set(makeCookie({ name: "remember", domain: "example.com" }));
+    source.removeWithCause(signedOut, "expired-overwrite");
     await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
 
     expect(deltas).toHaveLength(1);
-    expect(deltas[0]?.cookies.map((cookie) => cookie.name).sort()).toEqual([
-      "remember",
-      "sid",
+    expect(deltas[0]?.cookies.map((cookie) => cookie.name)).toEqual(["prefs"]);
+    expect(deltas[0]?.removedKeys).toEqual([
+      removedKey("github.com", "user_session"),
     ]);
-    expect(deltas[0]?.removedKeys).toEqual([]);
 
     observer.dispose();
   });
 
-  it("still reports a remove-then-re-set inside the grace window as no removal, and the re-set cookie as present", async () => {
-    const source = new FakeCookieChangeSource();
-    const cookie = makeCookie({ name: "sid", domain: "example.com" });
-    source.seed(cookie);
-
-    const deltas: BrowserPrimaryProfileDelta[] = [];
-    const observer = makeObserverAtAttach(source, deltas);
-
-    // Chromium's `overwrite` cause, during the window: the suppression must not
-    // have disturbed the machinery that already handles this.
-    source.remove(cookie);
-    source.set(cookie);
-    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
-
-    expect(deltas).toHaveLength(1);
-    expect(deltas[0]?.cookies.map((entry) => entry.name)).toEqual(["sid"]);
-    expect(deltas[0]?.removedKeys).toEqual([]);
-
-    observer.dispose();
-  });
-
-  it("reports zero removedKeys for the 2026-09-01 boot drop: four keys vanish 18 s after attach", async () => {
+  it("reports zero removedKeys for a boot drop Chromium labels as its own: four keys expire 18 s after attach", async () => {
     const source = new FakeCookieChangeSource();
     const dropped = [
       makeCookie({ name: "sid", domain: "github.com" }),
@@ -858,42 +823,39 @@ describe("BrowserCookieChangeObserver witnessed-removal hardening", () => {
     });
 
     const deltas: BrowserPrimaryProfileDelta[] = [];
-    const observer = makeObserverAtAttach(source, deltas);
+    const observer = makeObserver(source, deltas);
 
-    // Chromium's boot-time housekeeping, as the forensics recorded it: no user
-    // touched the browser, and four persistent keys left the jar at once.
+    // The 2026-09-01 shape: no user touched the browser, and four persistent
+    // keys left the jar at once. Any removal Chromium starts by itself
+    // reaches the observer as `expired` or `evicted`.
     await vi.advanceTimersByTimeAsync(18_000);
     dropped.forEach((cookie) => {
-      source.remove(cookie);
+      source.removeWithCause(cookie, "expired");
     });
     await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
 
     // The delta still goes out - the jar really did change, and the host's
     // cache converges on it - but it carries no logout evidence, and the empty
     // list is what makes `loggedOutDomains` return `[]` and the evict fan-out
-    // never run. Before this ticket these four keys signed live remote
-    // sessions out of GitHub.
+    // never run.
     expect(deltas).toHaveLength(1);
     expect(deltas[0]?.domain).toBe("github.com");
     expect(deltas[0]?.cookies).toEqual([]);
     expect(deltas[0]?.removedKeys).toEqual([]);
-    // Counted, not one line per cookie, and carrying the CAUSE string: that is
-    // the evidence ticket 07's live pass needs to decide whether boot cleanup
-    // ever announces itself outside `expired`/`evicted` - the one open
-    // question keeping this window alive.
-    // The DOMAIN is browsing history and this log lands in the support bundle,
-    // so it stays on the debug line; the INFO line carries the counted reason
-    // and nothing that names a site.
+    // Counted, not one line per cookie, and carrying the CAUSE string. The
+    // DOMAIN is browsing history and this log lands in the support bundle, so
+    // it stays on the debug line; the INFO line carries the counted reason and
+    // nothing that names a site.
     expect(log.info).toHaveBeenCalledWith(
       "[browser-view] withheld cookie removals from a delta",
-      { reason: "grace-window", cause: "explicit", removals: 4 },
+      { reason: "housekeeping-cause", cause: "expired", removals: 4 },
     );
     expect(log.debug).toHaveBeenCalledWith(
       "[browser-view] withheld cookie removals from a delta",
       {
         domain: "github.com",
-        reason: "grace-window",
-        cause: "explicit",
+        reason: "housekeeping-cause",
+        cause: "expired",
         removals: 4,
       },
     );
@@ -901,7 +863,7 @@ describe("BrowserCookieChangeObserver witnessed-removal hardening", () => {
     observer.dispose();
   });
 
-  it("never witnesses a capacity eviction, hours into a run where no startup window could see it", async () => {
+  it("never witnesses a capacity eviction, hours into a run", async () => {
     const source = new FakeCookieChangeSource();
     const evicted = makeCookie({ name: "user_session", domain: "github.com" });
     const kept = makeCookie({ name: "prefs", domain: "github.com" });
@@ -910,8 +872,7 @@ describe("BrowserCookieChangeObserver witnessed-removal hardening", () => {
 
     const deltas: BrowserPrimaryProfileDelta[] = [];
     const observer = makeObserver(source, deltas);
-    // Ten minutes in: the grace window is long spent and the cookie is
-    // persistent, so the CAUSE is the only thing standing between Chromium's
+    // Ten minutes in, and the cookie is persistent, so the CAUSE is the only thing standing between Chromium's
     // per-host capacity GC and a witnessed logout - which is the 2026-08-31
     // bug verbatim. (It broadcast a `primaryProfileEvict` back then; ticket 08
     // retired that frame, and what a witnessed removal now reaches is this
@@ -964,8 +925,34 @@ describe("BrowserCookieChangeObserver witnessed-removal hardening", () => {
     await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
 
     expect(deltas).toHaveLength(2);
-    expect(deltas[1]?.removedKeys).toEqual([
-      { domain: "example.com", name: "sid", path: "/" },
+    expect(deltas[1]?.removedKeys).toEqual([removedKey("example.com", "sid")]);
+
+    observer.dispose();
+  });
+
+  it("names the copy a sign-out ended, so a restored tab's stale session is not the home's newer one", async () => {
+    const source = new FakeCookieChangeSource();
+    // A tab restored with an older copy of the session; the home has since
+    // moved on to "session-v2" under the same key.
+    const stale = {
+      ...makeCookie({ name: "sid", domain: "example.com" }),
+      value: "session-v1",
+    };
+    source.seed(stale);
+    const deltas: BrowserPrimaryProfileDelta[] = [];
+    const observer = makeObserver(source, deltas);
+
+    source.removeWithCause(stale, "expired-overwrite");
+    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
+
+    expect(deltas[0]?.removedKeys).toEqual([
+      {
+        domain: "example.com",
+        name: "sid",
+        path: "/",
+        valueDigest: browserCookieValueDigest("session-v1"),
+        withinRemovalGrace: false,
+      },
     ]);
 
     observer.dispose();
@@ -992,6 +979,57 @@ describe("BrowserCookieChangeObserver witnessed-removal hardening", () => {
     expect(log.debug).not.toHaveBeenCalled();
     expect(log.info).not.toHaveBeenCalled();
 
+    observer.dispose();
+  });
+});
+
+describe("BrowserCookieChangeObserver first-minute removals", () => {
+  it("marks a primary-jar removal made within a minute of attach, as of when it happened, and none after", async () => {
+    const source = new FakeCookieChangeSource();
+    const early = makeCookie({ name: "early", domain: "example.com" });
+    const late = makeCookie({ name: "late", domain: "example.com" });
+    source.seed(early);
+    source.seed(late);
+    const deltas: BrowserPrimaryProfileDelta[] = [];
+    const observer = attachPrimaryObserver(source, deltas);
+
+    removalGraceClockMs = BROWSER_COOKIE_REMOVAL_GRACE_MS - 1;
+    source.remove(early);
+    // Its window closes after the minute is up: the mark is the removal's own.
+    removalGraceClockMs = BROWSER_COOKIE_REMOVAL_GRACE_MS;
+    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
+    source.remove(late);
+    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
+
+    expect(deltas.map((delta) => delta.removedKeys)).toEqual([
+      [{ ...removedKey("example.com", "early"), withinRemovalGrace: true }],
+      [removedKey("example.com", "late")],
+    ]);
+    observer.dispose();
+  });
+});
+
+describe("BrowserCookieChangeObserver site instruction", () => {
+  it("hands the instruction a sign-out whose read was in flight and failed as it began", async () => {
+    const source = new GatedCookieChangeSource();
+    const signedIn = makeCookie({ name: "sid", domain: "clear.test" });
+    source.seed(signedIn);
+    const deltas: BrowserPrimaryProfileDelta[] = [];
+    const observer = makeRemoteObserver(source, deltas);
+
+    source.remove(signedIn);
+    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
+    expect(source.readIsParked()).toBe(true);
+
+    const carried = observer.suppressSite("clear.test", (witnessed) =>
+      Promise.resolve(witnessed),
+    );
+    source.failRead();
+
+    expect(await carried).toEqual([
+      { domain: "clear.test", name: "sid", path: "/" },
+    ]);
+    expect(deltas).toEqual([]);
     observer.dispose();
   });
 });
@@ -1133,7 +1171,8 @@ describe("BrowserCookieChangeObserver witnessed-removal event log (ticket 04 ins
   });
 });
 
-function makeRemoteObserverAtAttach(
+/** An attached observer configured as a persisted remote partition's is. */
+function makeRemoteObserver(
   source: BrowserCookieChangeSource,
   deltas: BrowserPrimaryProfileDelta[],
 ): BrowserCookieChangeObserver {
@@ -1141,27 +1180,17 @@ function makeRemoteObserverAtAttach(
     cookies: source,
     emit: (delta) => deltas.push(delta),
     now: () => Date.now(),
-    monotonicNow: () => Date.now(),
+    removalGraceClock: null,
     coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
     includeSessionCookieRemovals: true,
-    startupRemovalGrace: false,
     onLocalCookieWrite: (key) => localWrites.push(key),
   });
   observer.attach();
   return observer;
 }
 
-function makeRemoteObserver(
-  source: BrowserCookieChangeSource,
-  deltas: BrowserPrimaryProfileDelta[],
-): BrowserCookieChangeObserver {
-  const observer = makeRemoteObserverAtAttach(source, deltas);
-  vi.setSystemTime(Date.now() + BROWSER_COOKIE_REMOVAL_GRACE_MS);
-  return observer;
-}
-
 describe("BrowserCookieChangeObserver remote partition policy (RT-5B)", () => {
-  it("witnesses session cookie removals after the grace window for explicit and expired-overwrite causes when still absent at close", async () => {
+  it("witnesses session cookie removals for explicit and expired-overwrite causes when still absent at close", async () => {
     const source = new FakeCookieChangeSource();
     const explicitSession = makeSessionCookie({
       name: "sess-explicit",
@@ -1185,37 +1214,15 @@ describe("BrowserCookieChangeObserver remote partition policy (RT-5B)", () => {
     expect(deltas.find((d) => d.domain === "example.com")).toEqual({
       domain: "example.com",
       cookies: [],
-      removedKeys: [
-        { domain: "example.com", name: "sess-explicit", path: "/" },
-      ],
+      removedKeys: [removedKey("example.com", "sess-explicit")],
       issuedAt: expect.any(Number),
     });
     expect(deltas.find((d) => d.domain === "app.test")).toEqual({
       domain: "app.test",
       cookies: [],
-      removedKeys: [
-        { domain: "app.test", name: "sess-expired-overwrite", path: "/" },
-      ],
+      removedKeys: [removedKey("app.test", "sess-expired-overwrite")],
       issuedAt: expect.any(Number),
     });
-    observer.dispose();
-  });
-
-  it("fails closed before attach: withholds every removal until it is listening, then none", () => {
-    const observer = new BrowserCookieChangeObserver({
-      cookies: new FakeCookieChangeSource(),
-      emit: () => undefined,
-      now: () => Date.now(),
-      monotonicNow: () => Date.now(),
-      coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
-      includeSessionCookieRemovals: true,
-      startupRemovalGrace: false,
-      onLocalCookieWrite: () => undefined,
-    });
-    expect(observer.withholdsRemovalsNow()).toBe(true);
-
-    observer.attach();
-    expect(observer.withholdsRemovalsNow()).toBe(false);
     observer.dispose();
   });
 
@@ -1240,11 +1247,9 @@ describe("BrowserCookieChangeObserver remote partition policy (RT-5B)", () => {
     source.seed(evicted);
 
     const deltas: BrowserPrimaryProfileDelta[] = [];
-    const observer = makeRemoteObserverAtAttach(source, deltas);
-    // No startup window: straight after attach is where a store's first load
-    // runs its cleanup, and that cleanup is `expired` or `evicted`.
-    expect(observer.withholdsRemovalsNow()).toBe(false);
-
+    const observer = makeRemoteObserver(source, deltas);
+    // Straight after attach is where a store's first load runs its cleanup,
+    // and that cleanup is `expired` or `evicted`.
     source.removeWithCause(expired, "expired");
     source.removeWithCause(evicted, "evicted");
     source.removeWithCause(signedOut, "explicit");
@@ -1258,9 +1263,7 @@ describe("BrowserCookieChangeObserver remote partition policy (RT-5B)", () => {
     ).toEqual({
       "expired-site.test": [],
       "evicted-site.test": [],
-      "signout-site.test": [
-        { domain: "signout-site.test", name: "sess-signout", path: "/" },
-      ],
+      "signout-site.test": [removedKey("signout-site.test", "sess-signout")],
       "refresh-site.test": [],
     });
     const refreshDelta = deltas.find((d) => d.domain === "refresh-site.test");
@@ -1348,7 +1351,7 @@ describe("BrowserCookieChangeObserver remote partition policy (RT-5B)", () => {
       {
         domain: "example.com",
         cookies: [],
-        removedKeys: [{ domain: "example.com", name: "sess", path: "/" }],
+        removedKeys: [removedKey("example.com", "sess")],
         issuedAt: expect.any(Number),
       },
     ]);
@@ -1402,7 +1405,7 @@ describe("BrowserCookieChangeObserver remote partition policy (RT-5B)", () => {
     await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
 
     expect(deltas[0]?.removedKeys).toEqual([
-      { domain: "example.com", name: secretName, path: "/" },
+      removedKey("example.com", secretName),
     ]);
     const serializedLogs = JSON.stringify([
       ...vi.mocked(log.debug).mock.calls,
@@ -1411,6 +1414,9 @@ describe("BrowserCookieChangeObserver remote partition policy (RT-5B)", () => {
     ]);
     expect(serializedLogs).not.toContain(secretName);
     expect(serializedLogs).not.toContain(`${secretName}-value`);
+    expect(serializedLogs).not.toContain(
+      browserCookieValueDigest(`${secretName}-value`),
+    );
     expect(log.debug).toHaveBeenCalledWith(
       "[browser-view] witnessed cookie removal",
       { domain: "example.com", cause: "explicit" },

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type {
   BrowserPrimaryProfileDelta,
   BrowserRemotePartitionCookiesDelta,
+  BrowserRemovedCookieKey,
   BrowserSessionsServerFrame,
   BrowserStorageCookie,
 } from "@traycer/protocol/host/browser/contracts";
@@ -155,11 +156,7 @@ function makeCookie(name: string, domain: string): BrowserStorageCookie {
 function makeDelta(
   domain: string,
   cookies: readonly BrowserStorageCookie[],
-  removedKeys: readonly {
-    readonly domain: string;
-    readonly name: string;
-    readonly path: string;
-  }[],
+  removedKeys: readonly BrowserRemovedCookieKey[],
   capturedAt: number,
 ): BrowserRemotePartitionCookiesDelta {
   return {
@@ -694,7 +691,12 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       hostId: "remote-attach",
       domain: "offline-cleared.test",
       removedKeys: [
-        { domain: "offline-cleared.test", name: "old_sid", path: "/" },
+        {
+          domain: "offline-cleared.test",
+          name: "old_sid",
+          path: "/",
+          valueDigest: null,
+        },
       ],
       presentCookies: [],
       capturedAt: 1_000,
@@ -1146,7 +1148,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
     const bufferedDelta = makeDelta(
       "buffered.test",
       [],
-      [{ domain: "buffered.test", name: "sid", path: "/" }],
+      [{ domain: "buffered.test", name: "sid", path: "/", valueDigest: null }],
       9_000,
     );
     expect(
@@ -1184,7 +1186,14 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       userId: "user-1",
       hostId: "remote-accept",
       domain: "queued.test",
-      removedKeys: [{ domain: "queued.test", name: "queued_sid", path: "/" }],
+      removedKeys: [
+        {
+          domain: "queued.test",
+          name: "queued_sid",
+          path: "/",
+          valueDigest: null,
+        },
+      ],
       presentCookies: [],
       capturedAt: 888,
     });
@@ -2118,7 +2127,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       const removal = makeDelta(
         "masked.test",
         [],
-        [{ domain: "masked.test", name: "sid", path: "/" }],
+        [{ domain: "masked.test", name: "sid", path: "/", valueDigest: null }],
         4_000,
       );
 
@@ -2164,7 +2173,14 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
         userId: "user-1",
         hostId: "remote-masked-sync",
         domain: "offline.test",
-        removedKeys: [{ domain: "offline.test", name: "old_sid", path: "/" }],
+        removedKeys: [
+          {
+            domain: "offline.test",
+            name: "old_sid",
+            path: "/",
+            valueDigest: null,
+          },
+        ],
         presentCookies: [],
         capturedAt: 1_000,
       });
@@ -2197,7 +2213,14 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
           makeDelta(
             "buffered.test",
             [],
-            [{ domain: "buffered.test", name: "sid", path: "/" }],
+            [
+              {
+                domain: "buffered.test",
+                name: "sid",
+                path: "/",
+                valueDigest: null,
+              },
+            ],
             2_000,
           ),
         ),
