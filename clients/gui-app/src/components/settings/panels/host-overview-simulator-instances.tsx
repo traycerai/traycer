@@ -70,7 +70,7 @@ export function SimulatorRunningNowRow(props: {
 }): ReactNode {
   const { client, hostId } = props;
   const instances = useSimulatorInstancesQuery(client, hostId, true);
-  const nowMs = useNowMs(30_000);
+  const nowMs = useNowMs(30_000, true);
   const list = useMemo(() => instances.data?.instances ?? [], [instances.data]);
   const epicIds = useMemo(
     () => [
