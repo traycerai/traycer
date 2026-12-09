@@ -874,6 +874,12 @@ class BrowserSessionsStream {
   private openedLocally: boolean | null = null;
   /** Whether the route is authorized for primary-jar frames (`local` or personal physical remote). */
   private openedJarAuthorized = false;
+  /**
+   * Whether this user owns that host: this machine's own, or a remote whose
+   * owner is the signed-in user. A collaborator's personal host is personal,
+   * but not one to hear this user's sites.
+   */
+  private openedOwnedByUser = false;
   /** Whether the route targets a personal remote host/sandbox eligible for remote-partition write-back. */
   private openedPersonalRemote = false;
   private remotePartitionAttachSyncStartedConnectionId: string | null = null;
@@ -1048,6 +1054,9 @@ class BrowserSessionsStream {
             ? allowsBrowserLoginSync(target)
             : isRemoteHostDirectoryEntry(target) &&
               isPersonalRemoteHost(target);
+        this.openedOwnedByUser =
+          target.kind === "local" ||
+          (target.owner?.kind === "user" && target.owner.id === userId);
         this.openedPersonalRemote =
           target.kind === "remote" &&
           isRemoteHostDirectoryEntry(target) &&
@@ -1306,10 +1315,14 @@ class BrowserSessionsStream {
     return this.jarRouteOpen && this.localLifecycleReadySent;
   }
 
-  /** An open or held route of this machine's jar plane, whatever its jar state. */
+  /**
+   * An open or held route of this machine's jar plane to a host this user
+   * owns, whatever its jar state.
+   */
   private get jarRouteOpen(): boolean {
     return (
       this.openedJarAuthorized &&
+      this.openedOwnedByUser &&
       this.ownerIsCurrent() &&
       (this.connectionStatus === "open" || this.streamHeld)
     );
@@ -1541,6 +1554,7 @@ class BrowserSessionsStream {
     this.openedOwnerKey = null;
     this.openedLocally = null;
     this.openedJarAuthorized = false;
+    this.openedOwnedByUser = false;
     this.openedPersonalRemote = false;
     this.retireConnection();
     this.resolveCaptureAckWaiters();

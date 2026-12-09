@@ -3248,17 +3248,28 @@ describe("remote desktop lifecycle readiness, capability gating, and acceptance"
     registry.dispose();
   });
 
-  it("tells a personal home a Remove all made while it was away when a hostless desktop reconnects, and tells a team host nothing", async () => {
+  it("tells a personal home a Remove all made while it was away when a hostless desktop reconnects, and tells a team host or a collaborator's host nothing", async () => {
     const harness = createRegistryHarness();
     const homeId = "remote-home";
     const teamId = "remote-team";
+    const collaboratorId = "remote-collaborator";
     const homeEntry = personalRemoteEntry(homeId);
     const teamEntry = remoteEntryOwnedBy(teamId, TEAM_OWNER);
+    // Personal, but another person's: it must not hear this user's sites.
+    const collaboratorEntry = remoteEntryOwnedBy(collaboratorId, {
+      kind: "user",
+      id: "user-2",
+    });
     harness.localHostId = null;
     harness.publishDirectoryEntry(homeId, homeEntry);
     harness.publishDirectoryEntry(teamId, teamEntry);
-    harness.resolveHost = async (hostId) =>
-      hostId === homeId ? homeEntry : teamEntry;
+    harness.publishDirectoryEntry(collaboratorId, collaboratorEntry);
+    const entries = new Map([
+      [homeId, homeEntry],
+      [teamId, teamEntry],
+      [collaboratorId, collaboratorEntry],
+    ]);
+    harness.resolveHost = async (hostId) => entries.get(hostId) ?? null;
     const registry = new BrowserSessionsRegistry(harness.deps);
     const home = await openStreamWithVersion(
       harness,
@@ -3272,6 +3283,13 @@ describe("remote desktop lifecycle readiness, capability gating, and acceptance"
       registry,
       "window-team",
       teamId,
+      4,
+    );
+    const collaborator = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-collaborator",
+      collaboratorId,
       4,
     );
 
@@ -3301,6 +3319,7 @@ describe("remote desktop lifecycle readiness, capability gating, and acceptance"
       sentRevision: 3,
     });
     expect(team.framesOfKind("primaryProfileForgetLedger")).toEqual([]);
+    expect(collaborator.framesOfKind("primaryProfileForgetLedger")).toEqual([]);
     registry.dispose();
   });
 
