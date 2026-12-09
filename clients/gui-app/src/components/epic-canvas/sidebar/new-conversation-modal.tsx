@@ -537,9 +537,9 @@ export function NewConversationModalHost(props: {
   // sees the body's events. React still routes events from the body's DOM
   // (nested inside the dialog's node) through the dialog's React capture, so
   // plain clicks in the body are fine - but an overlay the body opens that
-  // portals to `document.body`, such as the model picker, is neither in the
-  // dialog's DOM nor in its React tree, and the dialog dismissed itself on
-  // every click in it. The body's React capture sees those (React capture
+  // portals to `document.body`, such as the @/slash menu or the non-modal speed
+  // menu, is neither in the dialog's DOM nor in its React tree, and the dialog
+  // dismissed itself on every click in it. The body's React capture sees those (React capture
   // follows portals), so it records the pointer-down here and the dialog
   // declines to treat that same event as an outside interaction.
   const bodyPointerDownRef = useRef<Event | null>(null);
@@ -660,12 +660,11 @@ function NewConversationModalDialog(props: {
   // (first Escape closes only the picker); once it's closed the call returns
   // false and Escape falls through to dismiss the dialog (second Escape).
   //
-  // The workspace controls' nested Branch/Location popovers portal to
-  // `document.body` by default, landing as a DOM sibling of this dialog - the
-  // dialog's scroll-lock then swallows wheel input over their scrollable
-  // lists even though the lists themselves scroll fine (see
-  // `DialogOverlayBoundaryContext`). Publishing this dialog's own content node
-  // lets those nested overlays portal inside it instead, so the lock
+  // The body's popovers (the model picker, the workspace controls) run no
+  // scroll-lock of their own. Portalled to `document.body` they land as a DOM
+  // sibling of this dialog, and the dialog's scroll-lock swallows wheel input
+  // over their lists (see `DialogOverlayBoundaryContext`). Publishing this
+  // dialog's own content node lets them portal inside it instead, so the lock
   // recognizes their content as its own.
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -677,18 +676,18 @@ function NewConversationModalDialog(props: {
         // grew with the draft and, being `-translate-y-1/2`, spilled off BOTH
         // edges of the screen with nothing to scroll: on a phone the first
         // typed lines simply left the box. The scroll lives on the body
-        // wrapper below rather than here, because the workspace controls'
-        // popovers portal into THIS node (see `DialogOverlayBoundaryContext`)
+        // wrapper below rather than here, because the body's popovers portal
+        // into THIS node (see `DialogOverlayBoundaryContext`)
         // and an overflow container that is also their containing block - this
         // one is, it carries a transform - would clip them.
         className="flex max-h-[calc(var(--spacing-safe-dvh)-2rem)] w-[min(92vw,48rem)] max-w-[min(92vw,48rem)] flex-col sm:max-w-[min(92vw,48rem)]"
         data-testid="epic-sidebar-new-conversation-modal"
         data-leader-scope={LEADER_SCOPE_NEW_CONVERSATION_MODAL}
         // A pointer-down the body's React tree already saw is the body's own
-        // (the model picker's rows and effort slider portal to `document.body`
-        // and would otherwise read as outside; see `bodyPointerDownRef`). The
-        // host switcher's list mounts outside the body's tree as well as this
-        // dialog, so it keeps its own check. Dismissing on either would throw
+        // (the body's menus portal to `document.body` and would otherwise read
+        // as outside; see `bodyPointerDownRef`). The host switcher's list
+        // carries its own marker, so it reads as inside wherever it portalled
+        // (see `host-switcher-portal.ts`). Dismissing on either would throw
         // away the form someone is in the middle of filling, for the crime of
         // choosing a model or a host in it.
         onInteractOutside={(event) => {

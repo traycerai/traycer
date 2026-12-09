@@ -21,32 +21,14 @@ import {
 } from "@/components/ui/context-menu";
 import { DialogOverlayBoundaryContext } from "@/providers/dialog-overlay-boundary-context";
 
-function MenuWithBoundary(): ReactNode {
-  const [boundary, setBoundary] = useState<HTMLDivElement | null>(null);
-  return (
-    <div ref={setBoundary} data-testid="dialog-boundary">
-      <DialogOverlayBoundaryContext.Provider value={boundary}>
-        <DropdownMenu>
-          <DropdownMenuTrigger>Open</DropdownMenuTrigger>
-          <DropdownMenuContent data-testid="parent-menu">
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger>More</DropdownMenuSubTrigger>
-              <DropdownMenuSubContent data-testid="submenu">
-                <DropdownMenuItem>Nested item</DropdownMenuItem>
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </DialogOverlayBoundaryContext.Provider>
-    </div>
-  );
-}
-
-function MenuWithoutBoundary(): ReactNode {
+function MenuTree(props: { readonly container?: HTMLElement }): ReactNode {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger>Open</DropdownMenuTrigger>
-      <DropdownMenuContent data-testid="parent-menu">
+      <DropdownMenuContent
+        data-testid="parent-menu"
+        container={props.container}
+      >
         <DropdownMenuSub>
           <DropdownMenuSubTrigger>More</DropdownMenuSubTrigger>
           <DropdownMenuSubContent data-testid="submenu">
@@ -55,6 +37,22 @@ function MenuWithoutBoundary(): ReactNode {
         </DropdownMenuSub>
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+/** A dialog boundary is published; the root menu is told where to portal. */
+function MenuWithBoundary(props: {
+  readonly rootInBoundary: boolean;
+}): ReactNode {
+  const [boundary, setBoundary] = useState<HTMLDivElement | null>(null);
+  return (
+    <div ref={setBoundary} data-testid="dialog-boundary">
+      <DialogOverlayBoundaryContext.Provider value={boundary}>
+        <MenuTree
+          container={props.rootInBoundary ? (boundary ?? undefined) : undefined}
+        />
+      </DialogOverlayBoundaryContext.Provider>
+    </div>
   );
 }
 
@@ -76,6 +74,13 @@ function ContextSubmenu(): ReactNode {
   );
 }
 
+/** The node a Radix popper layer was portalled into (its wrapper's parent). */
+function portalHost(layer: HTMLElement): HTMLElement | null {
+  return (
+    layer.closest("[data-radix-popper-content-wrapper]")?.parentElement ?? null
+  );
+}
+
 async function openSubmenu(): Promise<HTMLElement> {
   const trigger = screen.getByRole("button", { name: "Open" });
   fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
@@ -88,26 +93,31 @@ async function openSubmenu(): Promise<HTMLElement> {
 
 afterEach(cleanup);
 
-describe("DropdownMenuSubContent portal ownership", () => {
-  it("portals under the dialog boundary instead of the parent menu", async () => {
-    render(<MenuWithBoundary />);
+describe("overlay submenu portal ownership", () => {
+  it("lands a submenu in the boundary its root menu portalled into, outside the root's node", async () => {
+    render(<MenuWithBoundary rootInBoundary />);
+
+    const submenu = await openSubmenu();
+    const boundary = screen.getByTestId("dialog-boundary");
+    expect(boundary.contains(screen.getByTestId("parent-menu"))).toBe(true);
+    expect(boundary.contains(submenu)).toBe(true);
+    expect(screen.getByTestId("parent-menu").contains(submenu)).toBe(false);
+  });
+
+  it("lands a submenu in document body beside a root that portalled there, not in the published boundary", async () => {
+    render(<MenuWithBoundary rootInBoundary={false} />);
 
     const submenu = await openSubmenu();
     const boundary = screen.getByTestId("dialog-boundary");
     const parent = screen.getByTestId("parent-menu");
-    expect(boundary.contains(submenu)).toBe(true);
+    expect(boundary.contains(parent)).toBe(false);
+    expect(boundary.contains(submenu)).toBe(false);
     expect(parent.contains(submenu)).toBe(false);
+    expect(portalHost(submenu)).toBe(document.body);
+    expect(portalHost(parent)).toBe(document.body);
   });
 
-  it("still portals to document body outside a parent menu without a boundary", async () => {
-    render(<MenuWithoutBoundary />);
-
-    const submenu = await openSubmenu();
-    expect(document.body.contains(submenu)).toBe(true);
-    expect(screen.getByTestId("parent-menu").contains(submenu)).toBe(false);
-  });
-
-  it("portals context-menu submenus outside their parent content", async () => {
+  it("lands a context-menu submenu in document body, outside its parent content", async () => {
     render(<ContextSubmenu />);
 
     fireEvent.contextMenu(screen.getByTestId("context-target"));
@@ -116,9 +126,8 @@ describe("DropdownMenuSubContent portal ownership", () => {
     fireEvent.keyDown(submenuTrigger, { key: "ArrowRight" });
 
     const submenu = await screen.findByTestId("context-submenu");
-    expect(document.body.contains(submenu)).toBe(true);
-    expect(screen.getByTestId("context-parent-menu").contains(submenu)).toBe(
-      false,
-    );
+    const parent = screen.getByTestId("context-parent-menu");
+    expect(portalHost(submenu)).toBe(document.body);
+    expect(parent.contains(submenu)).toBe(false);
   });
 });

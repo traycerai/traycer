@@ -6,6 +6,11 @@ import { Popover as PopoverPrimitive } from "radix-ui";
 import { usePaneAwareContentGuard } from "@/components/epic-tabs/pane-visibility-context";
 import { usePortalConcealed } from "@/components/ui/portal-concealment-context";
 import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
+import {
+  DialogOverlayBoundaryContext,
+  nestedOverlayBoundary,
+  useDialogOverlayBoundaryEl,
+} from "@/providers/dialog-overlay-boundary-context";
 import { cn } from "@/lib/utils";
 
 function Popover({
@@ -65,6 +70,7 @@ function PopoverContent({
   layout = "padded",
   appearance = "popover",
   onCloseAutoFocus,
+  children,
   ...props
 }: PopoverContentProps) {
   // Keep a pane's controlled root open state intact while its document portal is
@@ -82,9 +88,14 @@ function PopoverContent({
   // default width cap; both are displaceable by a caller (see
   // `safe-area-collision-padding.ts` and `dropdown-menu.tsx`).
   const safeAreaInsets = useSafeAreaCollisionPadding();
+  // Inside a modal dialog a popover portals into the dialog: it runs no
+  // scroll-lock of its own, so the dialog's lock would swallow wheel input
+  // over it anywhere else (see `DialogOverlayBoundaryContext`).
+  const dialogBoundary = useDialogOverlayBoundaryEl();
   if (!paneFocused || concealed) return null;
+  const portalContainer = container ?? dialogBoundary ?? null;
   return (
-    <PopoverPrimitive.Portal container={container}>
+    <PopoverPrimitive.Portal container={portalContainer ?? undefined}>
       <PopoverPrimitive.Content
         ref={ref}
         data-slot="popover-content"
@@ -109,7 +120,13 @@ function PopoverContent({
         )}
         onCloseAutoFocus={handleCloseAutoFocus}
         {...props}
-      />
+      >
+        <DialogOverlayBoundaryContext.Provider
+          value={nestedOverlayBoundary(portalContainer)}
+        >
+          {children}
+        </DialogOverlayBoundaryContext.Provider>
+      </PopoverPrimitive.Content>
     </PopoverPrimitive.Portal>
   );
 }
