@@ -9,7 +9,11 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
-import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
+import {
+  QueryClientProvider,
+  QueryObserver,
+  type QueryClient,
+} from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -21,7 +25,7 @@ import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
-import { queryKeys } from "@/lib/query-keys";
+import { providersListQueryKey, queryKeys } from "@/lib/query-keys";
 import { fetchProviderRateLimits } from "@/lib/rate-limits/provider-rate-limit-fetch";
 
 const mocks = vi.hoisted<{
@@ -195,5 +199,69 @@ describe("useConsumeRateLimitResetCreditMutation onSuccess", () => {
     harness.settleGetRateLimitUsage(0);
     await flush();
     expect(harness.queryClient.getQueryData(queryKey)).toEqual(afterForced);
+  });
+
+  it("refetches this host's providers.list once the spent credit's forced read has landed, so the card's Updated time moves", async () => {
+    const harness = buildHarness();
+    mocks.hostId = mockLocalHostEntry.hostId;
+    mocks.client = harness.client;
+    const wrapper = wrapperFor(harness.queryClient);
+    const usageKey = queryKeys.hostMethod<
+      HostRpcRegistry,
+      "host.getRateLimitUsage"
+    >(mockLocalHostEntry.hostId, "host.getRateLimitUsage", {
+      accountContext: DEFAULT_ACCOUNT_CONTEXT,
+      providerId: "codex",
+      profileId: "personal",
+    });
+    // An active list observer, as the popover holds, already at capture time
+    // 0. Each host answer records whether the reading had landed when the
+    // list was asked.
+    const list: { readonly landedWhenFetched: boolean[] } = {
+      landedWhenFetched: [],
+    };
+    let listFetched = (): void => undefined;
+    const firstListFetch = new Promise<void>((resolve) => {
+      listFetched = resolve;
+    });
+    const answerList = (): Promise<{ capturedAt: number }> => {
+      list.landedWhenFetched.push(
+        harness.queryClient.getQueryData(usageKey) !== undefined,
+      );
+      listFetched();
+      return Promise.resolve({ capturedAt: list.landedWhenFetched.length });
+    };
+    const observer = new QueryObserver(harness.queryClient, {
+      queryKey: providersListQueryKey(mockLocalHostEntry.hostId),
+      queryFn: answerList,
+      initialData: { capturedAt: 0 },
+      staleTime: Infinity,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+
+    const mutationHook = renderHook(
+      () => useConsumeRateLimitResetCreditMutation(),
+      { wrapper },
+    );
+    act(() => {
+      mutationHook.result.current.mutate({
+        providerId: "codex",
+        profileId: "personal",
+        idempotencyKey: "idem-1",
+        creditId: null,
+      });
+    });
+    await waitFor(() =>
+      expect(harness.getRateLimitUsageCalls).toEqual([
+        { profileId: "personal", force: true },
+      ]),
+    );
+    expect(list.landedWhenFetched).toEqual([]);
+
+    harness.settleGetRateLimitUsage(0);
+    await firstListFetch;
+
+    expect(list.landedWhenFetched).toEqual([true]);
+    unsubscribe();
   });
 });

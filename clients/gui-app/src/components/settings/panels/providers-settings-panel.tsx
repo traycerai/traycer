@@ -158,9 +158,7 @@ type ProvidersListQuery = UseQueryResult<
 // `nativeCapabilities` object. An id this side renames that an older client
 // cannot parse fails the enum and drops that ENTIRE object, silently taking
 // MCP/Plugins/Skills with it. So every rename lands here, on the label, and
-// never on the id - `general` shows as "CLI & Args" and `usage` as
-// "Profiles & Limits", for every provider: the design names the tab the same
-// everywhere, whether or not this provider has profiles to put in it.
+// never on the id.
 const PROVIDER_TAB_LABELS: Record<ProviderTabKey, string> = {
   general: "CLI & Args",
   permissions: "Permissions",
@@ -373,8 +371,7 @@ const PROVIDER_DESCRIPTIONS: Record<ProviderId, string> = {
   omp: "Oh My Pi - can1357's coding CLI via your linked provider subscriptions.",
   reasonix:
     "Reasonix - a coding CLI you point at your own model provider; keys live in Reasonix's own store, set up from its terminal wizard.",
-  antigravity:
-    "Antigravity - Google's agent server via your Google account; Traycer can sign the terminal account in or switch its Google account, but never signs it out.",
+  antigravity: "Antigravity agent via your Google account.",
   commandcode:
     "Command Code - a coding CLI via your Command Code account; install it yourself and sign in from a terminal.",
 };
@@ -1483,9 +1480,14 @@ function ProviderDetail({
     permissionsTab,
     useContext(ProvidersPanelViewContext),
   );
+  const tabLabel = (tab: ProviderTabKey): string =>
+    tab === "usage" && providerId === "antigravity"
+      ? "Profiles"
+      : PROVIDER_TAB_LABELS[tab];
   // Bundled once here (rather than threaded as eight separate props) since
   // only the "usage" ("Profiles & Limits") tab body needs the profile-
   // management surface - the other tabs never see it.
+  const openAddProfile = (): void => setAddProfileOpen(true);
   const profileTab: ProviderProfileTabProps = {
     hostId,
     isSelectedHostLocal,
@@ -1493,7 +1495,8 @@ function ProviderDetail({
     credentialRefusal,
     startInReauth: shouldStartInReauth,
     failedAttempt: failedProfileAttempt,
-    onAddProfile: () => setAddProfileOpen(true),
+    onAddProfile: openAddProfile,
+    onUsageSignIn: canAddProfile ? openAddProfile : null,
     onDismissFailedAttempt: () => setFailedProfileAttempt(null),
     selectedProfileId,
     onSelectedProfileIdChange: setSelectedProfileId,
@@ -1599,7 +1602,7 @@ function ProviderDetail({
               tabs={tabs}
               activeTab={activeTab}
               onSelect={onActiveTabChange}
-              labelFor={(tab) => PROVIDER_TAB_LABELS[tab]}
+              labelFor={tabLabel}
             />
           ) : (
             /* Line (underline) tabs, not the filled default. Seven unrelated
@@ -1617,7 +1620,7 @@ function ProviderDetail({
             >
               {tabs.map((tab) => (
                 <TabsTrigger key={tab} value={tab} className="flex-none">
-                  {PROVIDER_TAB_LABELS[tab]}
+                  {tabLabel(tab)}
                 </TabsTrigger>
               ))}
             </TabsList>
@@ -1656,7 +1659,7 @@ function ProviderDetail({
               {...(isMobile
                 ? {
                     "aria-labelledby": undefined,
-                    "aria-label": PROVIDER_TAB_LABELS[tab],
+                    "aria-label": tabLabel(tab),
                   }
                 : {})}
               className={cn(
@@ -1712,6 +1715,7 @@ interface ProviderProfileTabProps {
   readonly hostId: string | null;
   readonly isSelectedHostLocal: boolean;
   readonly canAddProfile: boolean;
+  readonly onUsageSignIn: (() => void) | null;
   /** `useHostCredentialRefusal` for the scoped host; see `canAddProfile`. */
   readonly credentialRefusal: string | null;
   readonly startInReauth: boolean;
@@ -1893,6 +1897,7 @@ function ProviderTabBody({
             {state.profiles.length === 0 ? (
               <ProviderRateLimitForProvider
                 providerId={state.providerId}
+                onSignIn={profileTab.onUsageSignIn}
                 profileId={null}
                 usageUpdatedAt={null}
                 fetchEligible={resolveRateLimitFetchEligibility(state).ambient}

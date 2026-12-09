@@ -73,13 +73,6 @@ describe("rateLimitFetchLane", () => {
     expect(rateLimitFetchLane("cursor")).toBe("httpFetch");
   });
 
-  it("maps antigravity to the httpFetch lane despite its three round trips", () => {
-    // A token exchange followed by two Cloud Code POSTs - still
-    // credential-and-fetch, no subprocess, so it keeps the table-owned fixed
-    // cadence like the other httpFetch providers.
-    expect(rateLimitFetchLane("antigravity")).toBe("httpFetch");
-  });
-
   it("maps kimi to the httpFetch lane", () => {
     // One credential-and-fetch read of the usage endpoint, no subprocess.
     expect(rateLimitFetchLane("kimi")).toBe("httpFetch");

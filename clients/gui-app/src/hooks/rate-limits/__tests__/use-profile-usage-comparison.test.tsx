@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  hashKey,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import { DEFAULT_ACCOUNT_CONTEXT } from "@traycer/protocol/common/schemas";
 import type {
   ProviderCliState,
@@ -15,7 +19,11 @@ import {
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
 import type { ReactNode } from "react";
-import { queryKeys } from "@/lib/query-keys";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { providersListQueryKey, queryKeys } from "@/lib/query-keys";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import type { RunTargetHost } from "@/hooks/rate-limits/use-run-target-host";
 import { __resetProviderRateLimitFetchesForTests } from "@/lib/rate-limits/provider-rate-limit-fetch";
@@ -164,10 +172,46 @@ describe("useProfileUsageComparison", () => {
   });
   afterEach(() => {
     cleanup();
+    resetNegotiatedManifests();
     __resetProviderRateLimitFetchesForTests();
     scopesRef.byHostId.clear();
     providerStateRef.providers = [];
   });
+
+  it.each([
+    ["6.0", 0, 0],
+    ["6.1", 1, 2],
+  ] as const)(
+    "lists Antigravity's profiles for comparison only from a host.getRateLimitUsage 6.1 host (%s)",
+    (_name, minor, entryCount) => {
+      recordNegotiatedHostManifest("default-host", {
+        "host.getRateLimitUsage": { major: 6, minor },
+      });
+      providerStateRef.providers = [
+        rateLimitProviderState("antigravity", "authenticated"),
+      ];
+      const queryClient = new QueryClient();
+      const request = vi.fn(goodResponse);
+      const { scope } = buildHostScope("default-host", queryClient, request);
+      scopesRef.byHostId.set(null, scope);
+
+      const { result } = renderHook(
+        () =>
+          useProfileUsageComparison({
+            runTargetHostId: null,
+            providerId: "antigravity",
+            profiles: [
+              profile("ambient-1", "ambient", "Terminal account", {}),
+              profile("work-1", "managed", "Work", {}),
+            ],
+          }),
+        { wrapper: wrapperFor(queryClient) },
+      );
+
+      expect(result.current.entries.size).toBe(entryCount);
+      expect(request).not.toHaveBeenCalled();
+    },
+  );
 
   it("issues zero host.getRateLimitUsage calls purely from mounting (cache-only observation)", () => {
     const queryClient = new QueryClient();
@@ -381,8 +425,17 @@ describe("useProfileUsageComparison", () => {
     ]);
   });
 
-  it("ensureFresh fetches once for a cold profile, then no-ops on still-fresh cache while a forced refresh still fires", async () => {
+  it("ensureFresh fetches once for a cold profile, then no-ops on still-fresh cache while a forced refresh still fires and refetches the list", async () => {
     const queryClient = new QueryClient();
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    const listKey = hashKey(providersListQueryKey("default-host"));
+    const listRefetches = (): number =>
+      invalidate.mock.calls.filter(
+        ([filters]) =>
+          filters?.queryKey !== undefined &&
+          hashKey(filters.queryKey) === listKey &&
+          filters.exact === true,
+      ).length;
     const calls: Array<unknown> = [];
     const { scope } = buildHostScope("default-host", queryClient, (params) => {
       calls.push(params);
@@ -411,10 +464,15 @@ describe("useProfileUsageComparison", () => {
     // composers nominate the same probe target.
     await result.current.entries.get("p-a")?.ensureFresh();
     expect(calls).toHaveLength(1);
+    // An automatic read can be answered from the host's gauge, so it leaves
+    // the list - and the profile's Updated time - where they are.
+    expect(listRefetches()).toBe(0);
 
-    // A user-initiated refresh bypasses the freshness floor as before.
+    // A user-initiated refresh bypasses the freshness floor as before, then
+    // refetches the list once for the capture time of what it read.
     await result.current.entries.get("p-a")?.refresh();
     expect(calls).toHaveLength(2);
+    expect(listRefetches()).toBe(1);
   });
 
   it("routes an explicit refresh for the httpFetch lane through the profile's own passive query, addressing exactly that profile", async () => {

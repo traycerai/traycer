@@ -1,6 +1,8 @@
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useMemo,
@@ -78,6 +80,7 @@ import {
   type RateLimitProfileSelection,
 } from "@/hooks/rate-limits/use-rate-limit-profile-selection";
 import { fetchProviderRateLimits } from "@/lib/rate-limits/provider-rate-limit-fetch";
+import { refetchProvidersListAfterRefresh } from "@/lib/rate-limits/refetch-providers-list-after-refresh";
 import { HostSwitcher } from "@/components/settings/host-scope/host-switcher";
 import { isHostScopeUsable } from "@/components/settings/host-scope/host-scope-status";
 import { isHostSwitcherListInteraction } from "@/components/settings/host-scope/host-switcher-portal";
@@ -900,6 +903,28 @@ function RateLimitPopoverScopedBody({
     [displayedHostId, onClose, openSettings],
   );
 
+  // Opens Settings on the account with its sign-in started, on the host whose
+  // usage the click came from.
+  const signInProfile = (providerId: ProviderId, profileId: string): void => {
+    onClose();
+    const focus = useProvidersFocusStore.getState();
+    focus.setProfileFocus({
+      harnessId: providerIdToGuiHarnessId(providerId),
+      hostId: displayedHostId,
+      profileId,
+      startSignIn: true,
+    });
+    focus.setFocusTab("usage");
+    carryViewedHostIntoSettingsScope(displayedHostId);
+    openSettings({
+      section: "providers",
+      resetToGeneral: false,
+      tab: null,
+      draft: null,
+      hostId: null,
+    });
+  };
+
   // Zero-state only when there is genuinely nothing to show: no host-RPC
   // providers AND no eligible Traycer tab.
   if (providers.length === 0 && !traycerSubscription.eligible) {
@@ -974,25 +999,29 @@ function RateLimitPopoverScopedBody({
           onClose={onClose}
         />
         <div className="min-h-0 min-w-0 overflow-y-auto p-3">
-          {resolvedTab === "overview" ? (
-            <RateLimitOverview
-              railTabs={railTabs}
-              providers={providers}
-              profileSelection={profileSelection}
-              displayedHostId={displayedHostId}
-              openOpenCodeModelProviders={openOpenCodeModelProviders}
-              manageProvider={manageProvider}
-            />
-          ) : (
-            <RateLimitDetailPane
-              tab={resolvedTab}
-              providers={providers}
-              profileSelection={profileSelection}
-              displayedHostId={displayedHostId}
-              openOpenCodeModelProviders={openOpenCodeModelProviders}
-              manageProvider={manageProvider}
-            />
-          )}
+          <UsageSignInContext.Provider
+            value={displayedHostId === null ? null : { signIn: signInProfile }}
+          >
+            {resolvedTab === "overview" ? (
+              <RateLimitOverview
+                railTabs={railTabs}
+                providers={providers}
+                profileSelection={profileSelection}
+                displayedHostId={displayedHostId}
+                openOpenCodeModelProviders={openOpenCodeModelProviders}
+                manageProvider={manageProvider}
+              />
+            ) : (
+              <RateLimitDetailPane
+                tab={resolvedTab}
+                providers={providers}
+                profileSelection={profileSelection}
+                displayedHostId={displayedHostId}
+                openOpenCodeModelProviders={openOpenCodeModelProviders}
+                manageProvider={manageProvider}
+              />
+            )}
+          </UsageSignInContext.Provider>
         </div>
       </div>
     </RateLimitPopoverResizeSurface>
@@ -1617,26 +1646,30 @@ function RateLimitRefreshAllButton({
 
   // Fire-and-forget, not awaited: httpFetch providers refresh via a direct
   // invalidation, each ephemeralProcess profile gets its own forced fetch, and
-  // Traycer refetches its subscription/usage queries. Returns
+  // Traycer refetches its subscription/usage queries. Once the provider reads
+  // settle, the list is refetched once for the cards' Updated times. Returns
   // an already-resolved promise so `RefreshIconButton` gets its
   // `() => Promise<void>` contract without gating the spinner on the fetches
   // themselves - `refreshing` (above) owns that.
   const refreshAll = (): Promise<void> => {
-    httpFetchRequests.forEach(({ providerId, profileId }) => {
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.hostMethod<
-          HostRpcRegistry,
-          "host.getRateLimitUsage"
-        >(hostId, "host.getRateLimitUsage", {
-          accountContext: DEFAULT_ACCOUNT_CONTEXT,
-          providerId,
-          profileId,
+    const reads = [
+      ...httpFetchRequests.map(({ providerId, profileId }) =>
+        queryClient.invalidateQueries({
+          queryKey: queryKeys.hostMethod<
+            HostRpcRegistry,
+            "host.getRateLimitUsage"
+          >(hostId, "host.getRateLimitUsage", {
+            accountContext: DEFAULT_ACCOUNT_CONTEXT,
+            providerId,
+            profileId,
+          }),
         }),
-      });
-    });
-    ephemeralProcessRequests.forEach((target) => {
-      void fetchProviderRateLimits(fetchScope, target, { force: true });
-    });
+      ),
+      ...ephemeralProcessRequests.map((target) =>
+        fetchProviderRateLimits(fetchScope, target, { force: true }),
+      ),
+    ];
+    void refetchProvidersListAfterRefresh(fetchScope, reads);
     if (traycerRefreshTarget.enabled) {
       void traycerRefreshTarget.refetch();
       traycerRefreshTarget.rateLimitAccountContexts.forEach(
@@ -1990,33 +2023,30 @@ function ProfileRateLimitProviderBlock({
   const isRefreshing = fetchEligibleQueries.some((query) => query.isFetching);
 
   const refresh = (): Promise<void> => {
-    if (lane === "ephemeralProcess") {
-      refreshEligibleTargets.forEach((target) => {
-        void fetchProviderRateLimits(
-          fetchScope,
-          {
-            providerId,
-            accountContext: DEFAULT_ACCOUNT_CONTEXT,
-            profileId: target.profileId,
-          },
-          { force: true },
-        );
-      });
-      return Promise.resolve();
-    }
-    refreshEligibleTargets.forEach((target) => {
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.hostMethod<
-          HostRpcRegistry,
-          "host.getRateLimitUsage"
-        >(hostId, "host.getRateLimitUsage", {
-          accountContext: DEFAULT_ACCOUNT_CONTEXT,
-          providerId,
-          profileId: target.profileId,
-        }),
-        exact: true,
-      });
-    });
+    const reads = refreshEligibleTargets.map((target) =>
+      lane === "ephemeralProcess"
+        ? fetchProviderRateLimits(
+            fetchScope,
+            {
+              providerId,
+              accountContext: DEFAULT_ACCOUNT_CONTEXT,
+              profileId: target.profileId,
+            },
+            { force: true },
+          )
+        : queryClient.invalidateQueries({
+            queryKey: queryKeys.hostMethod<
+              HostRpcRegistry,
+              "host.getRateLimitUsage"
+            >(hostId, "host.getRateLimitUsage", {
+              accountContext: DEFAULT_ACCOUNT_CONTEXT,
+              providerId,
+              profileId: target.profileId,
+            }),
+            exact: true,
+          }),
+    );
+    void refetchProvidersListAfterRefresh(fetchScope, reads);
     return Promise.resolve();
   };
 
@@ -2168,6 +2198,14 @@ function ManageProviderLink({
   );
 }
 
+/**
+ * The popover's way to start an account's sign-in from its usage line; null
+ * where no host is displayed, so the line offers nothing to press.
+ */
+const UsageSignInContext = createContext<{
+  readonly signIn: (providerId: ProviderId, profileId: string) => void;
+} | null>(null);
+
 function RateLimitProviderProfileUsageMessage({
   disabledWithoutUsage,
   signedOutWithoutUsage,
@@ -2183,6 +2221,25 @@ function RateLimitProviderProfileUsageMessage({
   readonly profileId: string | null;
   readonly openOpenCodeModelProviders: () => void;
 }): ReactNode {
+  const usageSignIn = useContext(UsageSignInContext);
+  if (
+    state.kind === "unavailable" &&
+    state.provider === "antigravity" &&
+    state.reason === "not_signed_in"
+  ) {
+    return (
+      <button
+        type="button"
+        className="text-left text-ui-xs text-muted-foreground underline"
+        onClick={() =>
+          usageSignIn?.signIn("antigravity", profileId ?? "ambient")
+        }
+        disabled={usageSignIn === null}
+      >
+        Sign in to see usage
+      </button>
+    );
+  }
   if (disabledWithoutUsage) {
     return (
       <p className="text-ui-xs text-muted-foreground">
@@ -2713,7 +2770,12 @@ function RateLimitProviderBody({
       );
     case "unavailable":
       if (state.chatCredential !== null) {
-        return <ChatCredentialNotice credential={state.chatCredential} />;
+        return (
+          <ChatCredentialNotice
+            provider={state.provider}
+            credential={state.chatCredential}
+          />
+        );
       }
       return (
         <div className="flex flex-col items-start gap-1.5">
