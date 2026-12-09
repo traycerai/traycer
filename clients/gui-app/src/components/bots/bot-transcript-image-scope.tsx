@@ -27,7 +27,7 @@ export function BotTranscriptImageScope(props: {
       servingHostId: hostId,
       // Read through the tab's host like the rest of the bot view, which has
       // no out-of-reach state of its own to agree with.
-      computerUnreachable: false,
+      computerOutOfReach: false,
       hostVersion,
       client,
     }),

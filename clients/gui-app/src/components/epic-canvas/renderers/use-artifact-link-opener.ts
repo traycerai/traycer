@@ -298,7 +298,7 @@ function useTreeLinkRuntime(args: {
       client: tabHostClient,
       workspaceClient: tabHostClient,
       // An artifact page's links are in no chat, so no chat's computer applies.
-      computerUnreachable: false,
+      computerOutOfReach: false,
       navigate,
       // An artifact tile is a task's own, never a Tracy transcript.
       tracyOrigin: null,

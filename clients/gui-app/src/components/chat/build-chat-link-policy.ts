@@ -103,7 +103,7 @@ export interface ChatLinkPolicyDeps {
    * against the open task's projection, and a workspace file link opens its
    * file tile, which says where the file is, without probing.
    */
-  readonly computerUnreachable: boolean;
+  readonly computerOutOfReach: boolean;
   readonly navigate: UseNavigateResult<string>;
   /**
    * The Tracy transcript the links are drawn in, taken when the policy is
@@ -216,7 +216,7 @@ export function buildChatLinkPolicy(deps: ChatLinkPolicyDeps): ChatLinkHandler {
       return true;
     }
 
-    if (deps.computerUnreachable) {
+    if (deps.computerOutOfReach) {
       if (!openWorkspaceFileUnprobed(deps, lifecycle, link)) {
         lifecycle.onAsyncFailure();
       }
@@ -343,7 +343,7 @@ function resolveAndOpenArtifactLink(
   target: ArtifactLinkTarget,
 ): Promise<void> {
   const { artifactEpicId, resolveHostId, clickToken } = target;
-  if (deps.computerUnreachable) {
+  if (deps.computerOutOfReach) {
     const projected =
       artifactEpicId === deps.openEpicId && deps.epicHandle !== null
         ? projectedArtifactForLinkPath(

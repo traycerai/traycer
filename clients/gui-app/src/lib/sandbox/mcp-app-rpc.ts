@@ -7,8 +7,7 @@ import type {
   ChatMcpAppUpdateModelContextRequest,
   ChatMcpAppUpdateModelContextResponse,
 } from "@traycer/protocol/host/chat/mcp-app";
-import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import { useChatComputerUnreachable } from "@/hooks/chats/use-chat-computer-unreachable";
+import { useChatComputerOutOfReach } from "@/hooks/chats/use-chat-computer-out-of-reach";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { useHostBinding } from "@/lib/host";
@@ -24,11 +23,11 @@ import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
  * without the methods answers `E_HOST_UNSUPPORTED` itself, and the row shows
  * the app read-only from its stored result.
  *
- * The app's session is on the chat's computer. While that computer is known to
- * be unreachable nothing is sent: every call is answered at once with the
- * bridge's own `session-unavailable` refusal, and the row's offline notice
- * names that computer over the app's last result. A tab bound to Traycer cloud
- * is answered the same way, since no app session is ever on the cloud.
+ * The app's session is on the chat's computer. While that computer cannot be
+ * asked (`useChatComputerOutOfReach`: it is unreachable, or the tile is bound
+ * to Traycer cloud, where no app session ever is) nothing is sent: every call
+ * is answered at once with the bridge's own `session-unavailable` refusal, and
+ * the row's offline notice is drawn over the app's last result.
  */
 export interface McpAppRpc {
   readonly callTool: (
@@ -60,8 +59,7 @@ export function useMcpAppRpc(): McpAppRpc {
   const override = use(McpAppRpcContext);
   const hostId = use(TabHostContext);
   const binding = useHostBinding();
-  const sessionOutOfReach =
-    useChatComputerUnreachable() || hostId === POOL_HOST_ID;
+  const sessionOutOfReach = useChatComputerOutOfReach();
   return useMemo<McpAppRpc>(() => {
     if (override !== null) return override;
     if (sessionOutOfReach) return SESSION_OUT_OF_REACH_RPC;

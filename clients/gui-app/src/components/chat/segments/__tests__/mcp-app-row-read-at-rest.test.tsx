@@ -97,14 +97,14 @@ const SERVER = "Sheets";
 // The chat's computer is the tab's bound host; the cloud serves the chat. The
 // chat tile reads the computer's reachability once and carries it in the scope.
 function cloudServedScope(
-  computerUnreachable: boolean,
+  computerOutOfReach: boolean,
 ): ChatAttachmentScopeValue {
   return {
     epicId: EPIC_ID,
     chatId: CHAT_ID,
     hostId: COMPUTER_ID,
     servingHostId: POOL_HOST_ID,
-    computerUnreachable,
+    computerOutOfReach,
     hostVersion: null,
     client: null,
   };
@@ -254,8 +254,9 @@ describe("<McpAppRow /> with a reachable computer", () => {
 describe("<McpAppRow /> in a chat tile bound to Traycer cloud", () => {
   it("sends nothing and shows the offline notice, never that the host cannot run tools", async () => {
     const peers = renderRow({
+      // A tile bound to Traycer cloud carries its computer as out of reach.
       scope: {
-        ...cloudServedScope(false),
+        ...cloudServedScope(true),
         hostId: POOL_HOST_ID,
         servingHostId: POOL_HOST_ID,
       },
@@ -271,6 +272,8 @@ describe("<McpAppRow /> in a chat tile bound to Traycer cloud", () => {
 
     const notice = screen.getByTestId("mcp-app-unreachable");
     expect(notice.textContent).not.toContain("can't run tools here");
+    // The cloud names no computer of the chat's.
+    expect(notice.textContent).not.toContain("This app's session is on");
     expect(mcpAppMethodsSentTo(peers, "computer")).toEqual([]);
     expect(mcpAppMethodsSentTo(peers, "pool")).toEqual([]);
   });

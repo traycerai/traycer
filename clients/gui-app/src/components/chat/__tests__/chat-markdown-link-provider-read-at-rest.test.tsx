@@ -108,14 +108,14 @@ const ARTIFACT_LINK_PATH = `/Users/me/.traycer/epics/${OPEN_EPIC_ID}/artifacts/s
 // The chat's computer is the tab's bound host; the cloud serves the chat. The
 // chat tile reads the computer's reachability once and carries it in the scope.
 function cloudServedScope(
-  computerUnreachable: boolean,
+  computerOutOfReach: boolean,
 ): ChatAttachmentScopeValue {
   return {
     epicId: OPEN_EPIC_ID,
     chatId: "chat-1",
     hostId: HOST_ID,
     servingHostId: POOL_HOST_ID,
-    computerUnreachable,
+    computerOutOfReach,
     hostVersion: null,
     client: null,
   };
@@ -160,7 +160,7 @@ function LinkButton(props: {
 
 function renderProvider(
   tabId: string,
-  computerUnreachable: boolean,
+  computerOutOfReach: boolean,
   children: ReactNode,
 ): void {
   const queryClient = new QueryClient({
@@ -168,7 +168,7 @@ function renderProvider(
   });
   render(
     <QueryClientProvider client={queryClient}>
-      <ChatAttachmentScopeContext value={cloudServedScope(computerUnreachable)}>
+      <ChatAttachmentScopeContext value={cloudServedScope(computerOutOfReach)}>
         <ChatMarkdownLinkProvider tabId={tabId} workspaceRoots={["/repo"]}>
           {children}
         </ChatMarkdownLinkProvider>

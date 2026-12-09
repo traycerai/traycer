@@ -1805,22 +1805,23 @@ function useChatTileAttachmentScope(input: {
     [binding, servingHostId, tabHostClient, tabHostId],
   );
   const hostVersion = useHostDirectoryEntry(servingHostId)?.version ?? null;
-  const computerUnreachable =
+  const tabHostUnreachable =
     useHostReachability(tabHostId).status === "unreachable";
+  const computerOutOfReach = tabHostId === POOL_HOST_ID || tabHostUnreachable;
   return useMemo(
     () => ({
       epicId,
       chatId,
       hostId: tabHostId,
       servingHostId,
-      computerUnreachable,
+      computerOutOfReach,
       hostVersion,
       client,
     }),
     [
       chatId,
       client,
-      computerUnreachable,
+      computerOutOfReach,
       epicId,
       hostVersion,
       servingHostId,
