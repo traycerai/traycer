@@ -1354,12 +1354,6 @@ const HELD_KIND_CASES: readonly HeldKindCase[] = [
     proposed: { text: "echo ready" },
   },
   {
-    section: "agent-memories",
-    kind: "agent_memory",
-    key: "memory",
-    proposed: { enabled: true },
-  },
-  {
     section: "permissions",
     kind: "browser_agent_access",
     key: "browser",
@@ -1586,55 +1580,6 @@ describe("Personal read from the sign-in service on a team's computer", () => {
     await waitFor(() => {
       expect(posted(log)).toEqual([
         `/api/v3/environments/${TEAM_ID}/review/held/hold-walk/apply`,
-      ]);
-    });
-  });
-});
-
-describe("Memories through a computer", () => {
-  const MEMORIES_PAGE: FrameOptions = {
-    ...SHELL_PAGE,
-    section: "agent-memories",
-  };
-
-  it("puts the page in an inert region under the team line on a team's computer", async () => {
-    renderPage(
-      hostWith({ principal: { kind: "team", teamName: "Acme" } }, {}),
-      MEMORIES_PAGE,
-    );
-
-    const line = await screen.findByTestId("team-owned-line");
-    expect(line.closest("[inert]")).toBeNull();
-    expect(
-      screen.getByRole("button", { name: "Edit the page" }).closest("[inert]"),
-    ).not.toBeNull();
-  });
-
-  it("puts the page in an inert region under the update line on a computer that predates these settings", async () => {
-    renderPage(hostWith({}, {}), {
-      ...MEMORIES_PAGE,
-      methods: ["host.status"],
-    });
-
-    const line = await screen.findByTestId("personal-page-read-only");
-    expect(line.closest("[inert]")).toBeNull();
-    expect(
-      screen.getByRole("button", { name: "Edit the page" }).closest("[inert]"),
-    ).not.toBeNull();
-  });
-
-  it("lists an agent memory's convergence notice with Undo on a computer that runs Personal", async () => {
-    const host = hostWith(
-      {},
-      { notices: [noticeFixture({ kind: "agent_memory", key: "memory" })] },
-    );
-    renderPage(host, MEMORIES_PAGE);
-
-    fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
-
-    await waitFor(() => {
-      expect(host.paramsOf("environment.undo")).toEqual([
-        { kind: "agent_memory", key: "memory", os: null },
       ]);
     });
   });

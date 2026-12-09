@@ -14,7 +14,6 @@ const PAGE_ITEM_KINDS: Readonly<
   "mcp-servers": new Set(["mcp_server"]),
   skills: new Set(["skill"]),
   "machine-setup": new Set(["setup_script"]),
-  "agent-memories": new Set(["agent_memory"]),
 };
 
 /** The item kinds `section` edits, or `null` for a page with none. */

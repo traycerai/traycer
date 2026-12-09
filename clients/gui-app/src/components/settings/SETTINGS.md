@@ -937,7 +937,7 @@ Account; the rest is the app itself.
   {relative}, or **Signing out**. The icon is decorative. **Sign out** is on
   the row; **Sign out everywhere** is on the list.
 - **Environment** (group id `personal`) - Providers, MCP servers, Skills,
-  Permissions, Memories (id `agent-memories`), Agents (id `agents`:
+  Permissions, Agents (id `agents`:
   tabs Selection guide and Definitions), Model routing, Variables & shells
   (id `shell`), Secrets, Sandboxes, Storage, and Members on a team; a Local
   row shows only Providers, Permissions, Agents,
@@ -951,54 +951,6 @@ Account; the rest is the app itself.
   setup, which Sandboxes edits. These pages
   read through the window's own host (`usePersonalHostScope()`), never
   through the picker.
-  - **Memories** is one switch, "Let agents use and update common memory":
-    whether the configuration's agents are shown its common memory and keep it
-    current (`agent_memory`, key `memory`; the route and section id stay
-    `agent-memories`). Its own page rather than a Permissions tab, because
-    Permissions is what an agent may do inside a task and this is what it
-    carries between tasks. Read from the configuration on its own pages and
-    from `config.agentMemories.get` otherwise, the same two sources as
-    Browser agent access; the switch sits behind `useHostMethodSupport` on
-    both `config.agentMemories.get` and `.set`, so a host that cannot honour
-    it shows a disabled row rather than a flip that fails. Editing follows
-    the configuration's own authority (`useCanEditConfiguration()`), which is
-    what the item-write route enforces; a viewer reads On/Off as text.
-    `.set` answers `{enabled, state, revision, environmentId, uploadId}`.
-    `applied` means this host has received that write and the switch shows it;
-    `saved` means the configuration holds it and this host has not read it
-    back yet; `queued` means this computer is still holding the edit to send,
-    so it is saved nowhere, has no revision, and carries the `uploadId` the
-    row recognises it by later. The row says which rather than letting the
-    switch snap back unexplained.
-    Both halves carry the same correspondence, because the setting arrives by
-    projection and a read taken right after a write can be behind it: `.get`
-    answers `{enabled, revision, environmentId}`, where `revision` is how far
-    this host's projection has got, and the row keeps the line up until a
-    read's `revision` reaches the one the write was saved as FOR THE SAME
-    `environmentId`. Both halves matter. A value match is not proof - an
-    earlier revision can carry the asked-for value while a revision this host
-    has not received yet overturns it - and neither is a revision from another
-    configuration, which a rebind can serve without the host's id changing.
-    The host applies the same test before it says `applied`.
-    The host row reads the getter every time it opens, however fresh the
-    cache, showing the cached answer until the read lands: the host may have
-    moved to another configuration, or the setting changed elsewhere, since
-    that answer. A write's read is cached only once the host has reached it,
-    so the read on opening agrees with it or is newer.
-    The host row observes each write for at most 60 seconds from submission.
-    One single-flight loop reads the getter, and while queued reads
-    `environment.status` for an exact upload id, environment and item
-    address. Version 1.2 carries accepted receipts; a 1.1 host can report
-    refusals in `pendingUploads` but supplies no accepted receipt. It rechecks
-    the getter after status to reject a rebind during the read. An accepted
-    receipt latches its revision floor; missing receipts
-    keep waiting and never acknowledge a write. Confirmation requires the same
-    non-null environment, a revision at or above that floor, and the requested
-    value. A later opposite value is unconfirmed. Explicit queue refusals are
-    distinguished from transport failures. Terminal outcomes, supersession,
-    unmount and the independent deadline stop observation. Null environment
-    reads remain unavailable evidence; another environment silently ends it.
-
 - **Host** - headed by THE host picker (`host-scope/host-switcher.tsx`).
   Its popup is headed "Look at another host", with the caption "Changes what this
   window shows. Nothing is created."
@@ -1306,7 +1258,7 @@ Approve or Discard; Viewers may read, and an unknown or failed role grants no
 verbs. While the window's computer is a team's, or its ownership is unread,
 Personal's page shows its held rows with Review inert, and the review refuses
 Personal's choices, whichever way they are sent. Every held kind has a readable
-value: a page's one switch (Memories, Permissions ▸ Browser) reads as that
+value: a page's one switch (Permissions ▸ Browser) reads as that
 row's label with On or Off. Apply sends the hold and displayed live revisions; Discard sends the
 hold revision. The list displays both the proposed and current validated,
 masked value, and a removal when the current item is absent. A conflict
@@ -1319,7 +1271,7 @@ own settlement refresh review; no new poll or proposal push is promised.
 
 **Personal ▸ Notices and "needs you"** (`personal/personal-page-notices.tsx`).
 In a Personal page's header, for the item kinds the
-page edits (Memories edits `agent_memory`): each convergence notice from `environment.notices`
+page edits: each convergence notice from `environment.notices`
 ("LOG_LEVEL from dev-box now applies everywhere.", or "from the dashboard")
 with Undo (`environment.undo`, with the grant) while `undoAvailable`, and each
 "needs you" row from `environment.review` ("LOG_LEVEL is waiting for you:
@@ -1355,7 +1307,7 @@ computer uses the environment's, so a variable notice offers no Keep and a
 Variables row shows only Pending. A team's host shows no
 notices: its Personal pages are read-only (`inert`) under the team line,
 like a host whose version predates these settings. That covers every page that
-saves an item kind through the computer, Memories included, and on Permissions
+saves an item kind through the computer, and on Permissions
 the Browser tab alone (`PersonalReadOnlyRegion`): the rest of that page saves no
 item kind. Such a host would save the change to the environment it serves,
 which on a team's computer is the team's.

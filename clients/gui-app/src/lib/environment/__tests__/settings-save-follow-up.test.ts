@@ -133,14 +133,6 @@ const ITEMS: readonly Item[] = [
     value: { enabled: true },
   },
   {
-    name: "agent_memory",
-    kind: "agent_memory",
-    key: "memory",
-    os: null,
-    operation: "put",
-    value: { enabled: false },
-  },
-  {
     name: "fallback_policy",
     kind: "fallback_policy",
     key: "fallback",

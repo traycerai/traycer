@@ -92,8 +92,6 @@ const REGION_MANIFEST = {
       "environment.agentDefinitions.delete",
       "config.browser.get",
       "config.browser.set",
-      "config.agentMemories.get",
-      "config.agentMemories.set",
       "environment.setup.get",
       "environment.setup.put",
       "environment.setup.attempts",

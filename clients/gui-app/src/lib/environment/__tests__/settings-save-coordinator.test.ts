@@ -25,8 +25,8 @@ const ACCOUNT_ID = "account-a";
 const ENVIRONMENT_ID = "environment-a";
 const HOST_ID = "host-a";
 const SHARING_GENERATION = 3;
-const KEY = "memory";
-const KIND = "agent_memory";
+const KEY = "browser";
+const KIND = "browser_agent_access";
 
 type Value = { readonly enabled: boolean };
 
@@ -296,7 +296,7 @@ describe("settings save edit fence", () => {
   });
 
   it("continues after A's unanswered apply when B replaced its row", async () => {
-    const otherKey = "memory-other";
+    const otherKey = "browser-other";
     const applyStarted = deferred<void>();
     const applyAnswer = deferred<EnvironmentTransportAnswer>();
     const proposalsForBoth: EnvironmentProposalsResponse = {

@@ -17,7 +17,6 @@ import type {
   ReviewHeldEntry,
   ReviewHeldProjectionInput,
 } from "@traycer-clients/shared/environment/environment-review";
-import { AGENT_MEMORIES } from "@/components/settings/panels/agent-memories.definitions";
 import { BROWSER_AGENT_ACCESS } from "@/components/settings/panels/browser-agent-access.definitions";
 import {
   configurationPackValueSchema,
@@ -198,7 +197,6 @@ const switchValueSchema = z.object({ enabled: z.boolean() });
 
 /** The kinds that are a page's one switch, by that row's label. */
 const SWITCH_LABELS: ReadonlyMap<string, string> = new Map([
-  ["agent_memory", AGENT_MEMORIES.definitions.traycerMemories.label],
   [
     "browser_agent_access",
     BROWSER_AGENT_ACCESS.definitions.agentBrowserAccess.label,
