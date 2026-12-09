@@ -235,6 +235,7 @@ import {
   oldHistoryCut,
   type OldHistoryCut,
 } from "@/lib/chat/old-history-cut";
+import { OLD_HISTORY_FOLD_EASE_MS } from "@/components/courier/old-history-fold-row";
 import {
   use,
   useCallback,
@@ -2523,6 +2524,28 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     return cutBefore === null ? null : { kind: "fold", before: cutBefore };
   }, [cutBefore, cutKind]);
   const [oldHistoryOpen, setOldHistoryOpen] = useState(false);
+  // The fold arrives when the old conversation folds while the chat is open:
+  // the person wrote again. It eases in then and only then, and a reader on
+  // the rows it took is set down on it. A chat opened folded is still.
+  const oldHistoryState = oldHistory?.state ?? null;
+  const [seenOldHistoryState, setSeenOldHistoryState] =
+    useState(oldHistoryState);
+  const [foldArrivals, setFoldArrivals] = useState(0);
+  const [foldArrivalsEased, setFoldArrivalsEased] = useState(0);
+  if (seenOldHistoryState !== oldHistoryState) {
+    setSeenOldHistoryState(oldHistoryState);
+    if (seenOldHistoryState === "unfolded" && oldHistoryState === "folded") {
+      setFoldArrivals(foldArrivals + 1);
+    }
+  }
+  const foldEasingIn = foldArrivals !== foldArrivalsEased;
+  useEffect(() => {
+    if (!foldEasingIn) return;
+    const eased = setTimeout(() => {
+      setFoldArrivalsEased(foldArrivals);
+    }, OLD_HISTORY_FOLD_EASE_MS);
+    return () => clearTimeout(eased);
+  }, [foldArrivals, foldEasingIn]);
   // Whether a closed fold holds this row, so it is not on screen.
   const hiddenByFold = useCallback(
     (message: ChatMessageModel): boolean =>
@@ -2582,8 +2605,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       onToggleFold: () => {
         setOldHistoryOpen((open) => !open);
       },
+      foldEasingIn,
     };
-  }, [oldHistoryCutNow]);
+  }, [foldEasingIn, oldHistoryCutNow]);
 
   // Restore the persisted reading position once, on mount (tries
   // the tab-key entry first, then the durable chat-key entry - RESTORE-FIRST).
@@ -5819,6 +5843,40 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   useLayoutEffect(() => {
     navigateToMessageRef.current = navigateToMessage;
   }, [navigateToMessage]);
+
+  // A fold that arrives while the reader is on the rows it takes leaves
+  // nothing on screen to hold them at: they are set down on the fold, the
+  // chat's first row, rather than wherever the shorter list leaves them. A
+  // reader with a row from the cut down in view is held at it as usual.
+  const landedFoldArrivals = useRef(foldArrivals);
+  useLayoutEffect(() => {
+    if (landedFoldArrivals.current === foldArrivals) return;
+    landedFoldArrivals.current = foldArrivals;
+    if (readerCapture === null || placements.length > 0) return;
+    // Set down on it, the reader sees the fold there, not arriving.
+    setFoldArrivalsEased(foldArrivals);
+    releaseForExplicitNavigation();
+    const toFold = (): void => {
+      issueFreeTimelineNavigation(
+        {
+          index: 0,
+          viewOffset: listTopOffsetAdjustmentRef.current,
+          animated: false,
+        },
+        null,
+        null,
+      );
+    };
+    if (revealChatEnd("head", toFold) !== "in-slice") return;
+    toFold();
+  }, [
+    foldArrivals,
+    issueFreeTimelineNavigation,
+    placements,
+    readerCapture,
+    releaseForExplicitNavigation,
+    revealChatEnd,
+  ]);
 
   // The iOS status-bar tap asks for the top. A bare scroll there would read
   // to the follow latch as layout settling and be pulled back to the newest

@@ -180,6 +180,8 @@ interface ChatTimelineItemSizeOscillationInfo {
 export interface ChatTimelineOldHistory {
   readonly isOldRow: (row: TranscriptListRow) => boolean;
   readonly onToggleFold: () => void;
+  /** Whether the fold has just arrived, and eases in if it mounts now. */
+  readonly foldEasingIn: boolean;
 }
 
 export interface ChatTimelineProps {
@@ -606,6 +608,7 @@ export const ChatTimeline = memo(function ChatTimeline({
               <OldHistoryFoldRow
                 open={item.open}
                 onToggle={oldHistory.onToggleFold}
+                easeIn={oldHistory.foldEasingIn}
               />
             )}
           </>
