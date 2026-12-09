@@ -1,10 +1,6 @@
 import { useMemo } from "react";
-import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type {
-  HostRpcError,
-  ResponseOfMethod,
-} from "@traycer-clients/shared/host-transport/host-messenger";
+import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
 import type {
   WorkspaceSearchPathResult,
@@ -14,7 +10,10 @@ import type {
   WorkspaceSearchSource,
 } from "@traycer/protocol/host/workspace/unary-schemas";
 import { keepPreviousDataForSameHost } from "@/hooks/host/keep-previous-data-same-host";
-import { useHostQuery } from "@/hooks/host/use-host-query";
+import {
+  useHostQuery,
+  type HostQueryResult,
+} from "@/hooks/host/use-host-query";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 
 const WORKSPACE_SEARCH_PATHS_LIMIT = 50;
@@ -50,10 +49,7 @@ export interface UseWorkspaceSearchPathsArgs {
  */
 export function useWorkspaceSearchPaths(
   args: UseWorkspaceSearchPathsArgs,
-): UseQueryResult<
-  ResponseOfMethod<HostRpcRegistry, "workspace.searchPaths">,
-  HostRpcError
-> {
+): HostQueryResult<ResponseOfMethod<HostRpcRegistry, "workspace.searchPaths">> {
   const trimmedQuery = args.query.trim();
   const reference = useMemo(() => ({ root: args.root ?? "" }), [args.root]);
   return useWorkspaceSearchPathsCore({
@@ -96,10 +92,7 @@ export interface UseWorkspaceSearchPathsForSourceArgs {
  */
 export function useWorkspaceSearchPathsForSource(
   args: UseWorkspaceSearchPathsForSourceArgs,
-): UseQueryResult<
-  ResponseOfMethod<HostRpcRegistry, "workspace.searchPaths">,
-  HostRpcError
-> {
+): HostQueryResult<ResponseOfMethod<HostRpcRegistry, "workspace.searchPaths">> {
   const source = args.source;
   const fallbackSource = useMemo(() => ({ root: "" }), []);
   return useWorkspaceSearchPathsCore({
@@ -119,9 +112,8 @@ function useWorkspaceSearchPathsCore(args: {
   readonly query: string;
   readonly kinds: WorkspaceSearchPathsKindFilter;
   readonly enabled: boolean;
-}): UseQueryResult<
-  ResponseOfMethod<HostRpcRegistry, "workspace.searchPaths">,
-  HostRpcError
+}): HostQueryResult<
+  ResponseOfMethod<HostRpcRegistry, "workspace.searchPaths">
 > {
   const trimmedQuery = args.query.trim();
   const { hostId } = useReactiveHostReadiness(args.client);

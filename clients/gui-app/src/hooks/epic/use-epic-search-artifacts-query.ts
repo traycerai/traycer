@@ -1,13 +1,12 @@
 import { useMemo } from "react";
-import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type {
-  HostRpcError,
-  ResponseOfMethod,
-} from "@traycer-clients/shared/host-transport/host-messenger";
+import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
-import { useHostQuery } from "@/hooks/host/use-host-query";
+import {
+  useHostQuery,
+  type HostQueryResult,
+} from "@/hooks/host/use-host-query";
 
 const EPIC_SEARCH_ARTIFACTS_LIMIT = 50;
 
@@ -56,10 +55,7 @@ export interface UseEpicSearchArtifactsArgs {
  */
 export function useEpicSearchArtifacts(
   args: UseEpicSearchArtifactsArgs,
-): UseQueryResult<
-  ResponseOfMethod<HostRpcRegistry, "epic.searchArtifacts">,
-  HostRpcError
-> {
+): HostQueryResult<ResponseOfMethod<HostRpcRegistry, "epic.searchArtifacts">> {
   const trimmedQuery = args.query.trim();
   const { kinds, statuses, subtreePath } = args;
   const params = useMemo(
