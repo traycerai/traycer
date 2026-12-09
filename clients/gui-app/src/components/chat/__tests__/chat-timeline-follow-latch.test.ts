@@ -194,6 +194,7 @@ function fireTouch(
   Object.defineProperty(event, "touches", {
     configurable: true,
     value: {
+      length: type === "touchend" ? 0 : 1,
       item: (index: number) =>
         index === 0 && type !== "touchend" ? { clientY } : null,
     },
@@ -10311,6 +10312,17 @@ describe("useChatTimelineFollowLatch", () => {
       flushAnimationFrame();
     }
 
+    function settleReaderTravel(
+      node: HTMLDivElement,
+      source: "scroll" | "touch",
+    ): void {
+      node.dispatchEvent(
+        new CustomEvent("legend-list-scroller-settled", { detail: source }),
+      );
+      flushAnimationFrame();
+      flushAnimationFrame();
+    }
+
     function captureOf(result: {
       readonly current: ChatTimelineFollowLatch;
     }): ChatTimelineReaderAnchorCapture | null {
@@ -10377,7 +10389,9 @@ describe("useChatTimelineFollowLatch", () => {
           captureOf(result)?.generation ?? 0,
         );
         result.current.noteReaderGesture(READER_AWAY);
-        settleView(node);
+        node.scrollTop -= 40;
+        fireNativeScroll(node);
+        settleReaderTravel(node, "scroll");
         expect(captureOf(result)?.reading?.screenOffset).toBe(5);
       },
     );
@@ -10393,8 +10407,7 @@ describe("useChatTimelineFollowLatch", () => {
       fireTouch(node, "touchstart", 300);
       node.scrollTop += 20;
       fireTouch(node, "touchend", 280);
-      flushAnimationFrame();
-      flushAnimationFrame();
+      settleReaderTravel(node, "touch");
       expect(captureOf(result)?.reading?.screenOffset).toBe(5);
     });
 
@@ -10461,8 +10474,9 @@ describe("useChatTimelineFollowLatch", () => {
       expect(captureOf(result)).toBeNull();
 
       fireTouch(node, "touchend", 300);
-      flushAnimationFrame();
-      flushAnimationFrame();
+      settleView(node);
+      expect(captureOf(result)).toBeNull();
+      settleReaderTravel(node, "touch");
       expect(captureOf(result)?.generation).toBe(1);
     });
 
@@ -10513,17 +10527,107 @@ describe("useChatTimelineFollowLatch", () => {
     });
 
     describe("retires the anchor the list was given", () => {
-      it("when the reader's input moves the view, and takes a new anchor under the next generation", () => {
+      it("when a wheel is reported late, and captures only after its own movement settles", () => {
         const { node, result, listRef } = mountCaptured({});
 
         result.current.noteReaderGesture(READER_AWAY);
 
         expect(listRef.retireReaderAnchor).toHaveBeenCalledTimes(1);
         expect(listRef.retireReaderAnchor).toHaveBeenCalledWith(1);
-        flushAnimationFrame();
-        flushAnimationFrame();
+        node.dispatchEvent(new Event("scrollend"));
+        settleReaderTravel(node, "scroll");
+        expect(captureOf(result)).toBeNull();
+
+        node.scrollTop -= 40;
+        settleView(node);
+        expect(captureOf(result)).toBeNull();
+        settleReaderTravel(node, "scroll");
         expect(captureOf(result)?.generation).toBe(2);
-        expect(node.scrollTop).toBe(500);
+        expect(node.scrollTop).toBe(460);
+      });
+
+      it("credits cumulative wheel travel across one-pixel scroll reports", () => {
+        const { node, result } = mountCaptured({});
+        result.current.noteReaderGesture(READER_AWAY);
+
+        for (const top of [499, 498, 497]) {
+          node.scrollTop = top;
+          fireNativeScroll(node);
+        }
+        expect(captureOf(result)).toBeNull();
+        settleReaderTravel(node, "scroll");
+
+        expect(captureOf(result)?.generation).toBe(2);
+        expect(node.scrollTop).toBe(497);
+      });
+
+      it("does not credit a browser clamp when content grows back below the reader", () => {
+        const { node, result } = mountCaptured({
+          isReattachSuppressed: () => true,
+        });
+        result.current.noteReaderGesture(READER_AWAY);
+        shim.setGeometry(node, { scrollTop: 497, scrollHeight: 1097 });
+        fireNativeScroll(node);
+        shim.setGeometry(node, { scrollHeight: 3000 });
+        fireNativeScroll(node);
+        settleReaderTravel(node, "scroll");
+
+        expect(captureOf(result)).toBeNull();
+      });
+
+      it("credits a passive wheel that moved the live view before the input handler ran", () => {
+        const { node, result } = mountCaptured({});
+        node.scrollTop = 460;
+        node.dispatchEvent(
+          new WheelEvent("wheel", { deltaY: -40, bubbles: true }),
+        );
+        expect(captureOf(result)).toBeNull();
+
+        fireNativeScroll(node);
+        settleReaderTravel(node, "scroll");
+
+        expect(captureOf(result)?.generation).toBe(2);
+      });
+
+      it("does not credit an announced write or an earlier wheel's movement to the current input", () => {
+        const { node, result } = mountCaptured({});
+        result.current.noteReaderGesture(READER_AWAY);
+        node.scrollTop -= 40;
+        fireNativeScroll(node);
+        result.current.noteReaderGesture(READER_AWAY);
+
+        node.dispatchEvent(
+          new CustomEvent(CHAT_TIMELINE_SCROLLER_MOVED_EVENT, {
+            detail: {
+              from: 460,
+              fromEnd: 2400,
+              to: 420,
+              intended: 420,
+              cause: "offset",
+            },
+          }),
+        );
+        node.scrollTop = 420;
+        fireNativeScroll(node);
+        settleReaderTravel(node, "scroll");
+        expect(captureOf(result)).toBeNull();
+
+        result.current.beginOwnedFreeNavigation();
+        result.current.completeOwnedFreeNavigation();
+        expect(captureOf(result)?.generation).toBe(2);
+      });
+
+      it("resumes capture after a wheel up at the head that cannot move the viewport", () => {
+        const { node, result } = mountCaptured({ scrollTop: 0 });
+
+        node.dispatchEvent(
+          new WheelEvent("wheel", { deltaY: -40, bubbles: true }),
+        );
+        flushAnimationFrame();
+        flushAnimationFrame();
+
+        expect(node.scrollTop).toBe(0);
+        expect(captureOf(result)?.generation).toBe(2);
       });
 
       it("not for a click on the content, which publishes no reading position", () => {
