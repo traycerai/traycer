@@ -1450,14 +1450,21 @@ interface ChatMessagesInnerProps extends ChatMessagesProps {
 function resolvePendingHydrationRestoreAnchorId(
   restoredTabState: SavedChatTabScrollState,
   rawSavedTabState: SavedChatTabScrollState | null,
+  rows: ReadonlyArray<TranscriptListRow>,
 ): string | null {
   if (rawSavedTabState?.mode === "following-end") return null;
   const rawSavedAnchorMessageId = rawSavedTabState?.anchorMessageId ?? null;
   if (rawSavedAnchorMessageId === null) return null;
-  if (restoredTabState.anchorMessageId === rawSavedAnchorMessageId) {
-    return null;
+  if (restoredTabState.anchorMessageId !== rawSavedAnchorMessageId) {
+    return rawSavedAnchorMessageId;
   }
-  return rawSavedAnchorMessageId;
+  // A saved row drawn cold: its placeholder holds none of the content the
+  // saved offset and reading name, so it lands once it is drawn.
+  return rows.some(
+    (row) => row.key === rawSavedAnchorMessageId && row.kind === "placeholder",
+  )
+    ? rawSavedAnchorMessageId
+    : null;
 }
 
 function savedRestoreRequiresPersistenceGate(
@@ -2626,31 +2633,47 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       if (index === -1) return null;
       return { index, viewOffset: restoredTabState.offset, viewPosition: 0 };
     });
-  const pendingHydrationRestoreAnchorId =
-    resolvePendingHydrationRestoreAnchorId(restoredTabState, rawSavedTabState);
-  // A cold turn part must retain its exact coordinate until that part lands.
-  // Legacy whole-row restores keep their nearest-row normalization behavior.
+  // Read against the rows the mount drew, as the saved states above are.
+  const [pendingHydrationRestoreAnchorId] = useState(() =>
+    resolvePendingHydrationRestoreAnchorId(
+      restoredTabState,
+      rawSavedTabState,
+      chatRows,
+    ),
+  );
+  // A cold turn part, or a saved row drawn cold, must retain its exact
+  // coordinate until it lands. A whole-row restore drawn warm keeps its
+  // nearest-row normalization.
   const savedAnchorRowKey =
     rawSavedTabState?.anchorRowKey ?? restoredTabState.anchorRowKey ?? null;
   const isSavedTurnPart =
     savedAnchorRowKey !== null &&
     savedAnchorRowKey !== rawSavedTabState?.anchorMessageId;
+  const holdsSavedCoordinate =
+    isSavedTurnPart ||
+    (pendingHydrationRestoreAnchorId !== null &&
+      pendingHydrationRestoreAnchorId === restoredTabState.anchorMessageId);
   // Non-null only when the mount-time restore above had to clamp away from
-  // the true saved anchor - the hydration-retry effect below (declared
-  // after `navigateToMessage`, which it needs) resolves this against
-  // `messages` as it grows, then nulls it out permanently, so an ordinary
-  // NEW live message arriving later can never re-trigger a jump back here.
+  // the true saved anchor, or landed in the saved row's placeholder - the
+  // hydration-retry effect below (declared after `navigateToMessage`, which
+  // it needs) resolves this against `messages` as it grows, then nulls it out
+  // permanently, so an ordinary NEW live message arriving later can never
+  // re-trigger a jump back here.
   const pendingHydrationRestoreAnchorIdRef = useRef<string | null>(
     pendingHydrationRestoreAnchorId,
   );
   const rememberVisibilityReplaySource = useCallback((): void => {
-    // An unresolved part keeps its semantic source across registry eviction.
-    // A whole-row fallback can publish a new saved view while retrying its
-    // original row; a later replay owns that published coordinate instead.
-    if (isSavedTurnPart && pendingHydrationRestoreAnchorIdRef.current !== null)
+    // An unresolved part, or a saved row still cold, keeps its semantic
+    // source across registry eviction. A whole-row fallback can publish a new
+    // saved view while retrying its original row; a later replay owns that
+    // published coordinate instead.
+    if (
+      holdsSavedCoordinate &&
+      pendingHydrationRestoreAnchorIdRef.current !== null
+    )
       return;
     restoreSourceSnapshotRef.current = peekSavedChatTabState(identity);
-  }, [identity, isSavedTurnPart]);
+  }, [identity, holdsSavedCoordinate]);
   useLayoutEffect(() => {
     if (pendingHydrationRestoreAnchorId !== null && rawSavedTabState !== null) {
       rememberPendingHydrationRestore(identity, rawSavedTabState);
@@ -4019,7 +4042,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   > | null => {
     if (
       restorePersistencePendingRef.current ||
-      (isSavedTurnPart && pendingHydrationRestoreAnchorIdRef.current !== null)
+      (holdsSavedCoordinate &&
+        pendingHydrationRestoreAnchorIdRef.current !== null)
     )
       return null;
     const list = chatTimelineRef.current;
@@ -4121,7 +4145,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           : anchorIndex + resolvedRowSliceRef.current.start,
       offset: captureChatFreeScrollingOffset(measurementSource, anchorIndex),
     };
-  }, [isSavedTurnPart]);
+  }, [holdsSavedCoordinate]);
 
   // Persist the reading position on unmount and synchronously on transcript
   // pointerdown. This tile can still be unmounted without warning (evicted past
@@ -4153,7 +4177,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const isLive = isEpicCanvasTileInstanceLive(instanceId);
       if (
         restorePersistencePendingRef.current ||
-        (isSavedTurnPart && pendingHydrationRestoreAnchorIdRef.current !== null)
+        (holdsSavedCoordinate &&
+          pendingHydrationRestoreAnchorIdRef.current !== null)
       ) {
         // A live tab already has both cache entries that this mount read. Do
         // not overwrite them from a transient bootstrap viewport. A permanent
@@ -4193,7 +4218,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       }
       persistCurrentScroll();
     };
-  }, [captureLiveChatTabScrollSnapshot, identity, instanceId, isSavedTurnPart]);
+  }, [
+    captureLiveChatTabScrollSnapshot,
+    identity,
+    instanceId,
+    holdsSavedCoordinate,
+  ]);
 
   // Structural moves can mount the replacement fiber before this fiber's
   // unmount cleanup. Publish the same coherent snapshot synchronously so the
@@ -4769,10 +4799,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           // follow authority after the saved row has actually landed.
           setTimelineMode("free-scrolling", false);
           onValidated();
-          // Positioning the owning placeholder is only a bootstrap. Only the
-          // exact part's validated callback clears the hydration transaction.
+          // Positioning a placeholder (a part's owner, or the saved row drawn
+          // cold) is only a bootstrap. Only the exact coordinate's validated
+          // callback clears the hydration transaction.
           if (
-            !isSavedTurnPart ||
+            !holdsSavedCoordinate ||
             pendingHydrationRestoreAnchorIdRef.current === null
           ) {
             acceptExhaustedPersistedRestoreFallback(
@@ -4816,7 +4847,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     [
       captureLiveChatTabScrollSnapshot,
       claimNavigationSettle,
-      isSavedTurnPart,
+      holdsSavedCoordinate,
       revealRowInSlice,
       noteRestoreIssued,
       setTimelineMode,
@@ -5154,11 +5185,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       },
       onExhausted: () => {
         resolvePendingRestoreEndLandingRef.current = null;
-        // A bounded whole-row restore accepts its clamped fallback. A part's
-        // provisional owner position still cannot replace the exact saved
-        // coordinate while its hydration is pending.
+        // A bounded whole-row restore accepts its clamped fallback. A
+        // provisional placeholder position still cannot replace the exact
+        // saved coordinate while its hydration is pending.
         restorePersistencePendingRef.current =
-          isSavedTurnPart &&
+          holdsSavedCoordinate &&
           pendingHydrationRestoreAnchorIdRef.current !== null;
         pendingMeasuredFreeRestoreRef.current = null;
         reconcileInvalidTimelineLanding();
@@ -5186,7 +5217,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     }
   }, [
     identity,
-    isSavedTurnPart,
+    holdsSavedCoordinate,
     reconcileInvalidTimelineLanding,
     restoredTabState,
     restoreSavedPosition,
@@ -5613,7 +5644,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     // truth and release the gate.
     const acceptFailedReplayLanding = (): void => {
       restorePersistencePendingRef.current =
-        isSavedTurnPart && pendingHydrationRestoreAnchorIdRef.current !== null;
+        holdsSavedCoordinate &&
+        pendingHydrationRestoreAnchorIdRef.current !== null;
       pendingMeasuredFreeRestoreRef.current = null;
       reconcileInvalidTimelineLanding();
     };
@@ -5635,7 +5667,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     concealScrollGeometry,
     endNavigationSettleForConcealment,
     identity,
-    isSavedTurnPart,
+    holdsSavedCoordinate,
     landScrollRequestRow,
     logEndNavigation,
     reconcileInvalidTimelineLanding,
@@ -5933,6 +5965,25 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   useEffect(() => {
     const anchorId = pendingHydrationRestoreAnchorIdRef.current;
     if (anchorId === null) return;
+    // The cold row the saved position lies in - the saved row itself, or the
+    // owner of a saved part - is demanded and held at its top; once it is
+    // drawn, this effect lands the saved position in it.
+    const awaitColdRow = (
+      row: Extract<TranscriptListRow, { readonly kind: "placeholder" }>,
+      rowIndex: number,
+    ): void => {
+      onVisibleOrdinalRangeChange({
+        fromOrdinal: row.ordinal,
+        toOrdinal: row.ordinal + 1,
+      });
+      noteRestoreIssued();
+      void chatTimelineRef.current?.scrollToIndex({
+        index: rowIndex,
+        animated: false,
+        viewPosition: 0,
+        viewOffset: 0,
+      });
+    };
     const index = rowIndexByKeyRef.current.get(anchorId);
     if (index === undefined) {
       if (rawSavedTabState === null) return;
@@ -5970,17 +6021,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       }
       // The saved index used the expanded list. Demand the owning ordinal
       // directly, then replay the original part key and offset after hydration.
-      onVisibleOrdinalRangeChange({
-        fromOrdinal: ownerRow.ordinal,
-        toOrdinal: ownerRow.ordinal + 1,
-      });
-      noteRestoreIssued();
-      void chatTimelineRef.current?.scrollToIndex({
-        index: ownerIndex,
-        animated: false,
-        viewPosition: 0,
-        viewOffset: 0,
-      });
+      awaitColdRow(ownerRow, ownerIndex);
+      return;
+    }
+    const row = listRows[index];
+    if (row.kind === "placeholder") {
+      awaitColdRow(row, index);
       return;
     }
     restoreSavedPosition(anchorId, rawSavedTabState, {

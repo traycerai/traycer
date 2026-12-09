@@ -40,6 +40,16 @@ const OWNER_NEVER_NAMED: Seed = {
   anchorIndex: 81,
   offset: -60,
 };
+/** A turn whose reply is one row of 14 paragraphs, far above the tail the
+ *  snapshot keeps hydrated. */
+const LONG_ROW = "assistant:turn-202";
+const LONG_ROW_ANCHOR: Seed = {
+  mode: "free-scrolling",
+  anchorMessageId: LONG_ROW,
+  anchorRowKey: LONG_ROW,
+  anchorIndex: 414,
+  offset: -400,
+};
 const SEGMENT_GONE: Seed = {
   mode: "free-scrolling",
   anchorMessageId: `${OWNER}#gone-seg`,
@@ -241,6 +251,61 @@ function paragraphTop(page: Page, text: string): Promise<number | null> {
   );
 }
 
+/**
+ * The tab unmounts, every row but the last two is evicted while it is gone, and
+ * it mounts again. It unmounts at the wider pane, so the position it saves is
+ * the one read there, and remounts into one `narrowTo` wide (`null`: the same
+ * width). The saved anchor is read in the unmount's commit; whether a restore
+ * is waiting and whether `rowKey` is cold are read in the reopen commit's own
+ * task, before the host can answer.
+ */
+function reopenCold(
+  page: Page,
+  rowKey: string,
+  narrowTo: string | null,
+): Promise<{
+  readonly savedAnchor: string | null;
+  readonly waiting: boolean;
+  readonly cold: boolean | null;
+}> {
+  return page.evaluate(
+    ({ selector, key, width }) => {
+      const probe = window.__chatScrollProbe;
+      const range = probe.hydratedRange();
+      if (range === null) throw new Error("not on the windowed line");
+      const old = document.querySelector(selector);
+      probe.setHydrationLatency(300);
+      return new Promise<{
+        savedAnchor: string | null;
+        waiting: boolean;
+        cold: boolean | null;
+      }>((resolve) => {
+        let savedAnchor: string | null = null;
+        // Observed in each commit's own task: the narrowing lands before the
+        // remount.
+        const observer = new MutationObserver(() => {
+          const node = document.querySelector(selector);
+          if (node === old) return;
+          if (node === null) {
+            savedAnchor = probe.saved()?.anchorMessageId ?? null;
+            if (width !== null) document.body.style.width = width;
+            return;
+          }
+          observer.disconnect();
+          resolve({
+            savedAnchor,
+            waiting: probe.pendingRestore() !== null,
+            cold: probe.isPlaceholder(key),
+          });
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+        probe.remountEvicted(range.rowCount - 2);
+      });
+    },
+    { selector: SCROLL, key: rowKey, width: narrowTo },
+  );
+}
+
 test.describe("a cold return over a saved position the list cannot name yet", () => {
   test("a narrower pane after the landing keeps the block it landed on", async ({
     page,
@@ -278,32 +343,8 @@ test.describe("a cold return over a saved position the list cannot name yet", ()
     const landed = await paragraphAtLandingLine(page);
     if (landed === null) throw new Error("no paragraph at the landing line");
 
-    // The tab unmounts at the wider pane, so the position it saves is the one
-    // read there, and remounts into a narrower one.
-    const waitingAtReopen = await page.evaluate((selector) => {
-      const probe = window.__chatScrollProbe;
-      const range = probe.hydratedRange();
-      if (range === null) throw new Error("not on the windowed line");
-      const old = document.querySelector(selector);
-      probe.setHydrationLatency(300);
-      return new Promise<boolean>((resolve) => {
-        // Observed in each commit's own task: the narrowing lands before the
-        // remount, and the pending restore is read before the host can answer.
-        const observer = new MutationObserver(() => {
-          const node = document.querySelector(selector);
-          if (node === old) return;
-          if (node === null) {
-            document.body.style.width = "600px";
-            return;
-          }
-          observer.disconnect();
-          resolve(probe.pendingRestore() !== null);
-        });
-        observer.observe(document.body, { childList: true, subtree: true });
-        probe.remountEvicted(range.rowCount - 2);
-      });
-    }, SCROLL);
-    expect(waitingAtReopen, "the saved part is cold at the reopen").toBe(true);
+    const reopened = await reopenCold(page, OWNER, "600px");
+    expect(reopened.waiting, "the saved part is cold at the reopen").toBe(true);
 
     await expect
       .poll(() =>
@@ -314,6 +355,54 @@ test.describe("a cold return over a saved position the list cannot name yet", ()
     const after = await paragraphTop(page, landed.text);
     expect(Math.abs((after ?? 9999) - landed.top)).toBeLessThanOrEqual(2);
   });
+
+  for (const reopen of [
+    {
+      title:
+        "a whole row read at another width, cold again at the reopen, keeps the paragraph the reader was reading",
+      narrowTo: "600px",
+    },
+    {
+      title:
+        "a whole row cold again at a reopen of the same width keeps the paragraph the reader was reading",
+      narrowTo: null,
+    },
+  ]) {
+    test(reopen.title, async ({ page }) => {
+      await coldMount(page, LONG_ROW_ANCHOR, SPLIT_TURN, false);
+      await waitForSkeletonComplete(page);
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () => window.__chatScrollProbe.pendingRestore() === null,
+          ),
+        )
+        .toBe(true);
+      await settle(page, 20);
+      const landed = await paragraphAtLandingLine(page);
+      if (landed === null) throw new Error("no paragraph at the landing line");
+      expect(landed.text, "the reader is part way down the row").toMatch(
+        /^Reply 405, paragraph ([2-9]|1[0-4])\./,
+      );
+
+      const reopened = await reopenCold(page, LONG_ROW, reopen.narrowTo);
+      expect(reopened.savedAnchor, "the unmount saved the whole row").toBe(
+        LONG_ROW,
+      );
+      expect(reopened.cold, "the saved row is cold at the reopen").toBe(true);
+
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () => window.__chatScrollProbe.pendingRestore() === null,
+          ),
+        )
+        .toBe(true);
+      await settle(page, 20);
+      const after = await paragraphTop(page, landed.text);
+      expect(Math.abs((after ?? 9999) - landed.top)).toBeLessThanOrEqual(2);
+    });
+  }
 
   test("a part of a long turn waits at the tail, then lands exactly", async ({
     page,
