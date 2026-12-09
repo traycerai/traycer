@@ -706,17 +706,19 @@ async function runOnReady(state: BootState): Promise<void> {
       initBrowserForgetLedger(browserForgetLedgerFilePath()),
     ),
     // Once, on the first start where each account has its own jar: the jar
-    // every account shared, and its ledger, go. What that ledger still owes
-    // each home is kept first, and read on every start before any host
-    // stream can attach. The clear is not awaited: no account browses on
+    // every account shared, and its ledger, go. What that ledger still owes,
+    // and to which accounts, is kept first, and read on every start before
+    // any host stream can attach. The clear is not awaited: no account browses on
     // that jar, so nothing waits for it to empty.
     timed("on-ready", "browser-legacy-jar", async () => {
-      await keepLegacyBrowserForgets();
-      void retireLegacyBrowserJar().catch((error: unknown) => {
-        log.warn("[browser-view] retiring the shared browser jar failed", {
-          error: describeLogError(error),
-        });
-      });
+      await keepLegacyBrowserForgets(state.config.environment);
+      void retireLegacyBrowserJar(state.config.environment).catch(
+        (error: unknown) => {
+          log.warn("[browser-view] retiring the shared browser jar failed", {
+            error: describeLogError(error),
+          });
+        },
+      );
     }),
     timed("on-ready", "spell-check", () => enableSpellCheck()),
     timed("on-ready", "notification-handler", () =>

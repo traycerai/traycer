@@ -1,12 +1,23 @@
-import { access, mkdtemp, rm, writeFile } from "node:fs/promises";
+import {
+  access,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { serializeCredentials } from "@traycer/protocol/config/credentials";
+import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
+import type { BrowserForgetLedger } from "@traycer/protocol/host/browser/contracts";
 import {
   keepLegacyBrowserForgetsIn,
   legacyForgetsForHost,
   recordLegacyForgetAck,
   retireLegacyBrowserJarOnce,
+  selectLegacyForgetsAccount,
 } from "../browser-legacy-jar";
 
 vi.mock("electron", () => ({
@@ -18,6 +29,8 @@ let paths = {
   markerPath: "",
   legacyLedgerPath: "",
   legacyForgetsPath: "",
+  credentialsPath: "",
+  accountCacheIdentityDirectory: "",
 };
 
 beforeEach(async () => {
@@ -26,10 +39,13 @@ beforeEach(async () => {
     markerPath: join(directory, "browser-legacy-jar-retired"),
     legacyLedgerPath: join(directory, "browser-forget-ledger.json"),
     legacyForgetsPath: join(directory, "browser-legacy-forgets.json"),
+    credentialsPath: join(directory, "credentials.json"),
+    accountCacheIdentityDirectory: join(directory, "identity"),
   };
 });
 
 afterEach(async () => {
+  selectLegacyForgetsAccount(null);
   await rm(directory, { recursive: true, force: true });
 });
 
@@ -52,6 +68,18 @@ async function writeLegacyLedger(): Promise<void> {
       ackedByHost: [{ hostId: "host-1", revision: 1 }],
       headlessOriginKeys: [],
     }),
+  );
+}
+
+/** `userId` had signed in before the update: its account-cache identity is saved. */
+async function savedIdentityOf(userId: string): Promise<void> {
+  await mkdir(paths.accountCacheIdentityDirectory, { recursive: true });
+  await writeFile(
+    join(
+      paths.accountCacheIdentityDirectory,
+      `${credentialAccountHash(userId)}.json`,
+    ),
+    "{}",
   );
 }
 
@@ -103,12 +131,62 @@ describe("retireLegacyBrowserJarOnce", () => {
     expect(await exists(paths.legacyLedgerPath)).toBe(true);
     expect(await exists(paths.markerPath)).toBe(false);
   });
+
+  it("keeps only the marker when nothing is owed", async () => {
+    // A shared ledger with forgets, but no account this desktop can show
+    // browsed on that jar.
+    await writeLegacyLedger();
+    await keepLegacyBrowserForgetsIn(paths);
+
+    await retireLegacyBrowserJarOnce({
+      ...paths,
+      clearLegacyJar: () => Promise.resolve(),
+    });
+
+    expect(await exists(paths.markerPath)).toBe(true);
+    expect(await exists(paths.legacyForgetsPath)).toBe(false);
+  });
 });
 
 describe("keepLegacyBrowserForgetsIn", () => {
+  it("owes only the accounts it can show used the shared jar, and keeps no account id", async () => {
+    await writeLegacyLedger();
+    await writeFile(
+      paths.credentialsPath,
+      serializeCredentials({
+        token: "token-a",
+        refreshToken: "refresh-a",
+        savedAt: "2026-12-09T00:00:00.000Z",
+        user: { id: "user-a", email: "a@example.com", name: "A" },
+      }),
+    );
+    await savedIdentityOf("user-b");
+
+    await keepLegacyBrowserForgetsIn(paths);
+
+    const owedTo = (userId: string): BrowserForgetLedger | null => {
+      selectLegacyForgetsAccount(userId);
+      return legacyForgetsForHost("host-1");
+    };
+    const owed = {
+      forgetAllAt: null,
+      domains: [{ domain: "example.com", forgottenAt: 10 }],
+      revision: 2,
+    };
+    // The one signed in at the update, and one with a saved identity.
+    expect(owedTo("user-a")).toEqual(owed);
+    expect(owedTo("user-b")).toEqual(owed);
+    expect(owedTo("user-c")).toBeNull();
+    const kept = await readFile(paths.legacyForgetsPath, "utf8");
+    expect(kept).not.toContain("user-a");
+    expect(kept).not.toContain("user-b");
+  });
+
   it("does not hand a home back the forgets it acked when the retirement is retried", async () => {
     await writeLegacyLedger();
+    await savedIdentityOf("user-a");
     await keepLegacyBrowserForgetsIn(paths);
+    selectLegacyForgetsAccount("user-a");
     expect(legacyForgetsForHost("host-1")).not.toBeNull();
     await recordLegacyForgetAck("host-1");
     await expect(

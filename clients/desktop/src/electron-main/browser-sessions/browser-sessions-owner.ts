@@ -12,6 +12,7 @@ import type {
   ElectronTabGuestClosedReason,
 } from "@traycer/protocol/host/browser/contracts";
 import {
+  BROWSER_FORGET_LEDGER_MAX_DOMAINS,
   BROWSER_PRIMARY_PROFILE_OBSERVED_MAX_COOKIES,
   NATIVE_CAPTURE_MAX_FRAME_BYTES,
   isBrowserSessionsJarServerFrame,
@@ -198,8 +199,8 @@ export interface BrowserSessionsJarPort {
   onForgetLedgerChanged(listener: () => void): { dispose: () => void };
   /**
    * What the ledger every account shared, before each had its own, still owes
-   * this home, or null: what it told this home and the home never acked, or
-   * all of it for a home it never named. Sent at attach until the home acks.
+   * this home, or null. It rides this home's own digest until the home acks
+   * one that carried it.
    */
   readLegacyForgets(hostId: string): BrowserForgetLedger | null;
   recordLegacyForgetAck(hostId: string): Promise<void>;
@@ -830,11 +831,11 @@ class BrowserSessionsStream {
    */
   private sentForgetLedgerRevision = 0;
   /**
-   * The revision of the shared ledger's digest this connection was sent and
-   * has not acked, or null. It is sent first at attach, so the first ack that
-   * echoes it is its own, and never counts toward the account's ledger.
+   * Whether a digest this connection was sent carried what the shared ledger
+   * owes this home. It is carried by every digest until one is acked, so the
+   * next ack on this connection is for one that carried it.
    */
-  private legacyForgetsSentRevision: number | null = null;
+  private legacyForgetsSent = false;
   /** Any ack, including revision zero, authorizes this incarnation as a carrier. */
   ackReceived = false;
   lastAckOrder = 0;
@@ -1644,7 +1645,7 @@ class BrowserSessionsStream {
       // A new incarnation has been told nothing yet, so it can ack nothing
       // yet either.
       this.sentForgetLedgerRevision = 0;
-      this.legacyForgetsSentRevision = null;
+      this.legacyForgetsSent = false;
       this.electronTabs?.connect();
       this.sendLifecycleReadyIfReady();
     } else if (status === "open") {
@@ -1687,7 +1688,7 @@ class BrowserSessionsStream {
     this.nativeGuestReleaseSentConnectionId = null;
     this.remoteDesktopAcceptance = null;
     this.sentForgetLedgerRevision = 0;
-    this.legacyForgetsSentRevision = null;
+    this.legacyForgetsSent = false;
     this.ackReceived = false;
     this.lastAckOrder = 0;
     this.standingCaptureRequestId = null;
@@ -1877,11 +1878,11 @@ class BrowserSessionsStream {
       this.localLifecycleReadySent = true;
       // ONE synchronous burst, and the order in it is the attach ordering
       // guarantee. `electronTabLifecycleReady` is what makes the host CHALLENGE
-      // this stream for a desktop identity; the ledger digests ride immediately
+      // this stream for a desktop identity; the ledger digest rides immediately
       // behind it on the same ordered stream, and the store-key
       // handshake begins a full attestation round trip after that - so the
-      // digests are always RECEIVED before the handshake completes, and
-      // therefore before the attach replay they must precede.
+      // digest is always RECEIVED before the handshake completes, and therefore
+      // before the attach replay it must precede.
       this.sendClientFrame({
         kind:
           this.demandOnly && supportsDemandPlacement
@@ -1891,7 +1892,6 @@ class BrowserSessionsStream {
         coLocatedHostId: localHostId,
         desktopWindowId: this.windowId,
       });
-      this.pushLegacyForgets();
       this.pushForgetLedger("attach");
       if (
         this.deps.nativeCapture !== null &&
@@ -2305,7 +2305,7 @@ class BrowserSessionsStream {
    */
   private pushForgetLedger(stage: "attach" | "forget"): void {
     if (!this.primaryProfileReady) return;
-    const ledger = this.deps.jar.readForgetLedger(this.hostId);
+    const ledger = this.forgetLedgerDigest();
     this.sendClientFrame({
       kind: "primaryProfileForgetLedger",
       hasBinaryPayload: false,
@@ -2327,26 +2327,37 @@ class BrowserSessionsStream {
   }
 
   /**
-   * What the ledger every account shared still owes this home, sent ahead of
-   * the account's own digest. Traced like that digest: counts and the
-   * revision, never a domain.
+   * This home's digest, with what the ledger every account shared still owes
+   * it folded in. One frame, never two: a host parks one digest per
+   * connection until it grants the jar, so a second would replace the first.
+   * Under the account's revision, so the ack prices the account's ledger as
+   * it always has.
    */
-  private pushLegacyForgets(): void {
-    if (!this.primaryProfileReady) return;
+  private forgetLedgerDigest(): BrowserForgetLedger {
+    const own = this.deps.jar.readForgetLedger(this.hostId);
     const legacy = this.deps.jar.readLegacyForgets(this.hostId);
-    if (legacy === null) return;
-    this.sendClientFrame({
-      kind: "primaryProfileForgetLedger",
-      hasBinaryPayload: false,
-      ...legacy,
-    });
-    this.legacyForgetsSentRevision = legacy.revision;
-    log.info("[browser-sessions] pushed the shared ledger's unacked forgets", {
-      hostId: this.hostId,
-      revision: legacy.revision,
-      domains: legacy.domains.length,
-      forgetAll: legacy.forgetAllAt !== null,
-    });
+    if (legacy === null) return own;
+    const named = new Set(own.domains.map((entry) => entry.domain));
+    const domains = [
+      ...own.domains,
+      ...legacy.domains.filter((entry) => !named.has(entry.domain)),
+    ];
+    if (domains.length > BROWSER_FORGET_LEDGER_MAX_DOMAINS) {
+      // Over the frame's bound the host would refuse both. The account's
+      // part shrinks once this home acks it, and the next digest carries
+      // the rest.
+      log.warn("[browser-sessions] held the shared ledger's forgets back", {
+        hostId: this.hostId,
+        domains: domains.length,
+      });
+      return own;
+    }
+    this.legacyForgetsSent = true;
+    return {
+      forgetAllAt: own.forgetAllAt ?? legacy.forgetAllAt,
+      domains,
+      revision: own.revision,
+    };
   }
 
   /**
@@ -2357,8 +2368,8 @@ class BrowserSessionsStream {
   private handleForgetLedgerAck(revision: number): void {
     const connectionId = this.connectionId;
     if (connectionId === null) return;
-    if (revision === this.legacyForgetsSentRevision) {
-      this.legacyForgetsSentRevision = null;
+    if (this.legacyForgetsSent) {
+      this.legacyForgetsSent = false;
       log.info("[browser-sessions] host acked the shared ledger's forgets", {
         hostId: this.hostId,
         revision,
@@ -2371,7 +2382,6 @@ class BrowserSessionsStream {
             error: describeLogError(cause),
           });
         });
-      return;
     }
     this.ackReceived = true;
     this.lastAckOrder = this.nextForgetLedgerAckOrder();

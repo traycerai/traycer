@@ -115,6 +115,7 @@ import {
 import {
   legacyForgetsForHost,
   recordLegacyForgetAck,
+  selectLegacyForgetsAccount,
 } from "../browser-view/storage/browser-legacy-jar";
 import { trustBrowserCertificate } from "../app/cert-trust";
 import {
@@ -914,6 +915,7 @@ export function registerBrowserViewIpc(
   let followedPrimaryAccountId = jarPlanePrincipal()?.userId ?? null;
   setBrowserPrimaryAccount(followedPrimaryAccountId);
   selectBrowserForgetLedgerAccount(followedPrimaryAccountId);
+  selectLegacyForgetsAccount(followedPrimaryAccountId);
   /** Re-run for each account's ledger as it becomes current. */
   let forgetLedgerReconciled = reconcileForgetLedger();
 
@@ -1280,6 +1282,7 @@ export function registerBrowserViewIpc(
     const switchAccount = (): void => {
       setBrowserPrimaryAccount(accountId);
       selectBrowserForgetLedgerAccount(accountId);
+      selectLegacyForgetsAccount(accountId);
       primaryProfileSnapshots.reset();
     };
     const switching = inJarPeriodOrder(async () => {

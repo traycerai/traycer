@@ -43,14 +43,20 @@ import {
   type FakeStreamSession,
   type RegistryHarness,
 } from "./browser-sessions-stream-fixture";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
+import {
+  browserForgetLedgerSchema,
+  type BrowserForgetLedger,
+} from "@traycer/protocol/host/browser/contracts";
 import {
   keepLegacyBrowserForgetsIn,
   legacyForgetsForHost,
   recordLegacyForgetAck,
   retireLegacyBrowserJarOnce,
+  selectLegacyForgetsAccount,
 } from "../../browser-view/storage/browser-legacy-jar";
 
 /**
@@ -3673,6 +3679,30 @@ describe("status events carry the negotiated reopenTabHere capability", () => {
   });
 });
 
+/**
+ * The host's rule for digests that reach it before it grants the jar: it
+ * parks one per connection, each replacing the last, and prunes and acks the
+ * parked one at the grant. Answers what it pruned.
+ */
+function grantJar(session: FakeStreamSession): BrowserForgetLedger {
+  const parked = session.framesOfKind("primaryProfileForgetLedger").at(-1);
+  if (parked === undefined) throw new Error("no digest parked");
+  const pruned = browserForgetLedgerSchema.parse({
+    forgetAllAt: parked.forgetAllAt,
+    domains: parked.domains,
+    revision: parked.revision,
+  });
+  session.emit(
+    {
+      kind: "primaryProfileForgetLedgerAck",
+      hasBinaryPayload: false,
+      revision: pruned.revision,
+    },
+    null,
+  );
+  return pruned;
+}
+
 describe("what the ledger every account shared still owes each home", () => {
   let harness: RegistryHarness;
   let registry: BrowserSessionsRegistry;
@@ -3686,20 +3716,19 @@ describe("what the ledger every account shared still owes each home", () => {
       markerPath: join(directory, "browser-legacy-jar-retired"),
       legacyLedgerPath: join(directory, "browser-forget-ledger.json"),
       legacyForgetsPath,
+      credentialsPath: join(directory, "credentials.json"),
+      accountCacheIdentityDirectory: join(directory, "identity"),
     };
-    // The shared ledger as the last build left it: host-1 acked through
-    // revision 1, so it never confirmed example.com's forget at 2; host-2
-    // confirmed both; host-3 was never named.
+    // The shared ledger as the last build left it: a forget-all at revision
+    // 1, then example.com at 2. host-1 acked through 1, so it never
+    // confirmed example.com; host-2 confirmed both; host-3 was never named.
     await writeFile(
       paths.legacyLedgerPath,
       JSON.stringify({
         revision: 2,
         clearedThrough: 2,
-        forgetAll: null,
-        domains: [
-          { domain: "older.org", forgottenAt: 5, revision: 1 },
-          { domain: "example.com", forgottenAt: 10, revision: 2 },
-        ],
+        forgetAll: { at: 5, revision: 1 },
+        domains: [{ domain: "example.com", forgottenAt: 10, revision: 2 }],
         ackedByHost: [
           { hostId: "host-1", revision: 1 },
           { hostId: "host-2", revision: 2 },
@@ -3707,12 +3736,22 @@ describe("what the ledger every account shared still owes each home", () => {
         headlessOriginKeys: [],
       }),
     );
+    // user-a browsed on that jar: its account-cache identity is saved.
+    await mkdir(paths.accountCacheIdentityDirectory);
+    await writeFile(
+      join(
+        paths.accountCacheIdentityDirectory,
+        `${credentialAccountHash("user-a")}.json`,
+      ),
+      "{}",
+    );
     // The update's first start.
     await keepLegacyBrowserForgetsIn(paths);
     await retireLegacyBrowserJarOnce({
       ...paths,
       clearLegacyJar: () => Promise.resolve(),
     });
+    selectLegacyForgetsAccount("user-a");
     harness = createRegistryHarness();
     registry = new BrowserSessionsRegistry({
       ...harness.deps,
@@ -3726,25 +3765,29 @@ describe("what the ledger every account shared still owes each home", () => {
 
   afterEach(async () => {
     registry.dispose();
+    selectLegacyForgetsAccount(null);
     await rm(directory, { recursive: true, force: true });
   });
 
   it.each([
     {
-      why: "the home that never acked its last forget",
+      why: "what the home never acked",
       home: "host-1",
-      owed: [{ domain: "example.com", forgottenAt: 10 }],
+      owed: {
+        forgetAllAt: null,
+        domains: [{ domain: "example.com", forgottenAt: 10 }],
+      },
     },
     {
-      why: "a home it never named, with all of it",
+      why: "all of it, for a home it never named",
       home: "host-3",
-      owed: [
-        { domain: "older.org", forgottenAt: 5 },
-        { domain: "example.com", forgottenAt: 10 },
-      ],
+      owed: {
+        forgetAllAt: 5,
+        domains: [{ domain: "example.com", forgottenAt: 10 }],
+      },
     },
   ])(
-    "reaches $why on its next attach, until it acks",
+    "has a pre-update account's home prune $why at the grant, though a later forget parked over the first digest, then never again",
     async ({ home, owed }) => {
       const session = await openLiveStreamForHost(
         harness,
@@ -3752,26 +3795,23 @@ describe("what the ledger every account shared still owes each home", () => {
         "window-1",
         home,
       );
+      // A forget lands before the host grants the jar: a second digest.
+      harness.jar.ledger = {
+        forgetAllAt: null,
+        domains: [{ domain: "new.test", forgottenAt: 20 }],
+        revision: 1,
+      };
+      harness.jar.emitLedgerChange();
 
-      expect(
-        session
-          .framesOfKind("primaryProfileForgetLedger")
-          .map(({ domains, revision }) => ({ domains, revision })),
-      ).toEqual([
-        { domains: owed, revision: 2 },
-        { domains: [], revision: 0 },
+      expect(grantJar(session)).toEqual({
+        forgetAllAt: owed.forgetAllAt,
+        domains: [{ domain: "new.test", forgottenAt: 20 }, ...owed.domains],
+        revision: 1,
+      });
+      // One ack, and it is the account's too.
+      expect(harness.jar.acks).toEqual([
+        expect.objectContaining({ revision: 1, sentRevision: 1 }),
       ]);
-
-      session.emit(
-        {
-          kind: "primaryProfileForgetLedgerAck",
-          hasBinaryPayload: false,
-          revision: 2,
-        },
-        null,
-      );
-      // That ack was for the shared ledger, not the signed-in account's.
-      expect(harness.jar.acks).toEqual([]);
       await vi.waitFor(async () => {
         const kept: unknown = JSON.parse(
           await readFile(legacyForgetsPath, "utf8"),
@@ -3785,24 +3825,30 @@ describe("what the ledger every account shared still owes each home", () => {
       session.emitStatus("open");
       session.emit(snapshotFrame(), null);
 
-      const digests = session.framesOfKind("primaryProfileForgetLedger");
-      expect(digests).toHaveLength(3);
-      expect(digests[2]?.domains).toEqual([]);
+      expect(grantJar(session)).toEqual(harness.jar.ledger);
     },
   );
 
-  it("never reaches a home that had acked all of it", async () => {
+  it.each([
+    {
+      why: "a home that had acked all of it",
+      account: "user-a",
+      home: "host-2",
+    },
+    {
+      why: "the home of an account first seen after the update, not even its forget-all",
+      account: "user-c",
+      home: "host-3",
+    },
+  ])("never reaches $why", async ({ account, home }) => {
+    selectLegacyForgetsAccount(account);
     const session = await openLiveStreamForHost(
       harness,
       registry,
       "window-1",
-      "host-2",
+      home,
     );
 
-    expect(
-      session
-        .framesOfKind("primaryProfileForgetLedger")
-        .map(({ domains, revision }) => ({ domains, revision })),
-    ).toEqual([{ domains: [], revision: 0 }]);
+    expect(grantJar(session)).toEqual(harness.jar.ledger);
   });
 });
