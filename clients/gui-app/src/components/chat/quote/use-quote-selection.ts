@@ -392,6 +392,27 @@ function hasNonVisibleTextAncestor(node: Node): boolean {
   );
 }
 
+/** Whether `node` sits in a `visibility: hidden` subtree of a cloned range,
+ *  which `Selection.toString()` leaves out. A clone has no computed style, so
+ *  this reads what it keeps, nearest element first: an inline `visibility`,
+ *  else the `invisible` / `visible` utilities. `AgentSpinningDots` draws every
+ *  frame this way and shows one, so its hidden frames are never selection
+ *  text. */
+function isHiddenInClone(node: Node): boolean {
+  let element = node.parentElement;
+  while (element !== null) {
+    const inline = element.style.visibility;
+    if (inline === "hidden" || inline === "collapse") return true;
+    if (inline === "visible") return false;
+    if (inline === "") {
+      if (element.classList.contains("invisible")) return true;
+      if (element.classList.contains("visible")) return false;
+    }
+    element = element.parentElement;
+  }
+  return false;
+}
+
 function isUnderNonVisibleSvgAncestor(node: Node): boolean {
   let ancestor = node.parentElement;
   while (ancestor !== null) {
@@ -422,8 +443,9 @@ function isUnderQuoteExcludeAncestor(node: Node): boolean {
  *  (one button per option) under one excluded container, and Chromium
  *  synthesizes a layout separator between them in `Selection.toString()`
  *  even though they share an ancestor. Joining the parts directly would lose
- *  that boundary and make the tail unmatchable. Non-rendered SVG chrome
- *  (which the browser's own stringifier already omits) is excluded. */
+ *  that boundary and make the tail unmatchable. Non-rendered SVG chrome and
+ *  hidden text (which the browser's own stringifier already omits) are
+ *  excluded. */
 function excludedVisibleTailParts(range: Range): ReadonlyArray<string> {
   const fragment = range.cloneContents();
   const walker = document.createTreeWalker(fragment, NodeFilter.SHOW_TEXT);
@@ -432,7 +454,8 @@ function excludedVisibleTailParts(range: Range): ReadonlyArray<string> {
   while (node !== null) {
     if (
       isUnderQuoteExcludeAncestor(node) &&
-      !isUnderNonVisibleSvgAncestor(node)
+      !isUnderNonVisibleSvgAncestor(node) &&
+      !isHiddenInClone(node)
     ) {
       const text = node.textContent ?? "";
       if (text.trim().length > 0) parts.push(text);
