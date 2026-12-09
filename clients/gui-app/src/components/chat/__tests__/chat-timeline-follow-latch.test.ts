@@ -8,7 +8,7 @@ import {
   vi,
   type Mock,
 } from "vitest";
-import type { LegendListRef, LegendListState } from "@legendapp/list/react";
+import type { LegendListRef } from "@legendapp/list/react";
 import { SANDBOX_SCROLL_GESTURE_EVENT } from "@/lib/sandbox/bridge-host";
 import {
   CHAT_TIMELINE_FOLLOW_CORRECTION_MAX_ATTEMPTS,
@@ -21,6 +21,10 @@ import {
   type ChatTimelineFollowLatch,
   type ChatTimelineReaderAnchorCapture,
 } from "@/components/chat/chat-timeline-follow-latch";
+import {
+  makeFakeListState,
+  makeUnimplementedListRef,
+} from "./legend-list-ref-fixture";
 
 describe("isChatTimelineGeometryMeasurable", () => {
   it("is false for hidden/unmeasured (clientHeight 0) geometry", () => {
@@ -202,14 +206,6 @@ function fireTouch(
   node.dispatchEvent(event);
 }
 
-/** Throws if ever actually invoked - only `getScrollableNode`/`scrollToEnd`
- *  are exercised by the latch under test; every other member of the (large)
- *  `LegendListRef` interface is stubbed just to keep this a real, uncast
- *  `LegendListRef` value. */
-function notImplemented(): never {
-  throw new Error("not implemented in this test double");
-}
-
 const DEFAULT_FOLLOW_LATCH_OPTIONS = {
   onFollowIntentChange: undefined,
   onReaderGesture: undefined,
@@ -252,56 +248,6 @@ interface FakeListRef {
 const FAKE_LAST_ROW_KEY = "last-row";
 const FAKE_LAST_ROW_TOP_PX = 1000;
 
-/** The slice of the list's state the latch reads - its rows and where they
- *  sit - over a state otherwise at rest. */
-function makeFakeListState(list: {
-  readonly rowTops: ReadonlyMap<string, number>;
-  readonly contentLength: number;
-  readonly rowElements: ReadonlyMap<string, HTMLElement>;
-  readonly renderedEnd: number | null;
-  readonly rowSizes: ReadonlyMap<string, number>;
-}) {
-  const { rowTops, contentLength, rowElements, renderedEnd, rowSizes } = list;
-  const keys = [...rowTops.keys()];
-  const state: LegendListState = {
-    activeStickyIndex: -1,
-    contentLength,
-    data: keys,
-    elementAtIndex: (index) => rowElements.get(keys[index]) ?? null,
-    end: renderedEnd ?? keys.length - 1,
-    endBuffered: 0,
-    isAtEnd: false,
-    isAtStart: false,
-    isNearEnd: false,
-    isNearStart: false,
-    isEndReached: false,
-    isStartReached: false,
-    isWithinMaintainScrollAtEndThreshold: false,
-    getAverageItemSizes: () => ({}),
-    indexByKey: (key) => {
-      const index = keys.indexOf(key);
-      return index === -1 ? undefined : index;
-    },
-    keyAtIndex: (index) => keys[index],
-    listen: () => () => undefined,
-    listenToPosition: () => () => undefined,
-    positionAtIndex: (index) => rowTops.get(keys[index]),
-    positionByKey: (key) => rowTops.get(key),
-    scroll: 0,
-    scrollAdjustPending: 0,
-    scrollLength: 0,
-    scrollVelocity: 0,
-    // The list answers `sizesKnown.get(...)`, so a row it has never
-    // measured has no size - it does not fall back to the estimate it lays
-    // the row out with, and it answers `undefined` rather than a number.
-    sizeAtIndex: (index) => rowSizes.get(keys[index]),
-    sizes: new Map(),
-    start: 0,
-    startBuffered: 0,
-  };
-  return state;
-}
-
 function makeFakeListRef(node: HTMLDivElement): FakeListRef {
   const rowTops = new Map<string, number>([
     [FAKE_LAST_ROW_KEY, FAKE_LAST_ROW_TOP_PX],
@@ -315,14 +261,7 @@ function makeFakeListRef(node: HTMLDivElement): FakeListRef {
   const scrollToEnd = vi.fn((): Promise<void> => Promise.resolve());
   const scrollToOffset = vi.fn((): Promise<void> => Promise.resolve());
   const current: LegendListRef = {
-    cancelPendingScroll,
-    clearCaches: notImplemented,
-    flashScrollIndicators: notImplemented,
-    getAnimatableRef: () => node,
-    getNativeScrollRef: () => node,
-    getScrollableNode: () => node,
-    getScrollResponder: () => null,
-    getState: () =>
+    ...makeUnimplementedListRef(node, () =>
       makeFakeListState({
         rowTops,
         contentLength,
@@ -330,18 +269,11 @@ function makeFakeListRef(node: HTMLDivElement): FakeListRef {
         renderedEnd,
         rowSizes,
       }),
-    reportContentInset: notImplemented,
-    recheckReaderAnchor: notImplemented,
+    ),
+    cancelPendingScroll,
     retireReaderAnchor,
-    scrollIndexIntoView: notImplemented,
-    scrollItemIntoView: notImplemented,
     scrollToEnd,
-    scrollToIndex: notImplemented,
-    scrollToItem: notImplemented,
     scrollToOffset,
-    setItemSize: notImplemented,
-    setScrollProcessingEnabled: notImplemented,
-    setVisibleContentAnchorOffset: notImplemented,
   };
   return {
     current,
@@ -10370,6 +10302,7 @@ describe("useChatTimelineFollowLatch", () => {
           head: "Alpha heading",
           offsetInRow: 5,
           screenOffset: 5,
+          rowWidth: 300,
         },
         rows: [
           { rowId: "a", segmentId: null, screenTop: 0 },

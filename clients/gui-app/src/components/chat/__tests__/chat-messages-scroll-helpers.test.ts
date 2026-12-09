@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type {
   ChatMessage as ChatMessageModel,
   MessageSegment,
@@ -22,10 +22,16 @@ import {
 import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
 import {
   placeChatReaderAnchor,
+  readingViewOffset,
   resolveReaderAnchorNode,
+  savedReaderAnchorFields,
 } from "@/components/chat/chat-reader-anchor";
 import type { ChatTimelineReaderAnchorCapture } from "@/components/chat/chat-timeline-follow-latch";
 import { makeMessageAt } from "./chat-message-fixtures";
+import {
+  makeFakeListState,
+  makeUnimplementedListRef,
+} from "./legend-list-ref-fixture";
 
 function user(id: string, createdAt: number): ChatMessageModel {
   return {
@@ -531,6 +537,7 @@ describe("placeChatReaderAnchor over a long turn's parts", () => {
         head: "",
         offsetInRow: 30,
         screenOffset: 18,
+        rowWidth: 400,
       },
       rows: [row],
     };
@@ -582,6 +589,7 @@ describe("placeChatReaderAnchor over a long turn's parts", () => {
         ...{ occurrence: 0 },
         offsetInRow: 0,
         screenOffset: 0,
+        rowWidth: 400,
       }),
     ).toBe(row.querySelector("p"));
   });
@@ -613,5 +621,124 @@ describe("placeChatReaderAnchor over a long turn's parts", () => {
     const row = { rowId: "gone", segmentId: null, screenTop: 0 };
 
     expect(placed({ generation: 1, reading: null, rows: [row] })).toEqual([]);
+  });
+});
+
+describe("a saved reading's paragraph", () => {
+  const reading = {
+    key: "row",
+    blockId: "paragraphs",
+    tagName: "P",
+    head: "Same",
+    occurrence: 1,
+    offsetInRow: 20,
+    rowWidth: 400,
+  };
+
+  function placeAt(element: Element, top: number, width: number): void {
+    vi.spyOn(element, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, top, width, 300),
+    );
+  }
+
+  /** A viewport at 50px over one `width` row at `rowTop`, whose second copy of a
+   *  repeated paragraph stands 60px down it. The list also knows a row "other"
+   *  at the same place. */
+  function laidOut(rowTop: number, width: number) {
+    const node = document.createElement("div");
+    const row = document.createElement("div");
+    row.innerHTML =
+      '<div data-block-id="paragraphs"><p>Same</p><p>Same</p></div>';
+    const [first, second] = row.querySelectorAll("p");
+    placeAt(node, 50, width);
+    placeAt(row, rowTop, width);
+    placeAt(first, rowTop + 20, width);
+    placeAt(second, rowTop + 60, width);
+    const rowElements = new Map([
+      ["row", row],
+      ["other", row],
+    ]);
+    const list = makeUnimplementedListRef(node, () =>
+      makeFakeListState({
+        rowTops: new Map([
+          ["row", 0],
+          ["other", 0],
+        ]),
+        contentLength: 0,
+        rowElements,
+        renderedEnd: null,
+        rowSizes: new Map(),
+      }),
+    );
+    return { node, list, paragraph: second };
+  }
+
+  it("offsets a row at another width by how far the saved paragraph moved down it", () => {
+    const { list } = laidOut(38, 300);
+
+    expect(readingViewOffset(list, "row", -120, reading)).toBe(-160);
+  });
+
+  it("keeps the view offset at the width the row was read at, wherever the paragraph is", () => {
+    const { list } = laidOut(38, 400);
+
+    expect(readingViewOffset(list, "row", -120, reading)).toBe(-120);
+  });
+
+  it("keeps the view offset while the saved row is not rendered", () => {
+    const { list } = laidOut(38, 300);
+
+    expect(
+      readingViewOffset(list, "unrendered", -120, {
+        ...reading,
+        key: "unrendered",
+      }),
+    ).toBe(-120);
+  });
+
+  it("keeps the view offset of a row other than the reading's", () => {
+    const { list } = laidOut(38, 300);
+
+    expect(readingViewOffset(list, "other", -120, reading)).toBe(-120);
+  });
+
+  /** The fields saved at anchor `key`, for a reading captured with "row"
+   *  12px above the viewport's top. */
+  function savedAt(rowTop: number, key: string) {
+    const { node, list, paragraph } = laidOut(rowTop, 400);
+    const row = { rowId: "row", segmentId: null, screenTop: -12 };
+    return savedReaderAnchorFields({
+      mode: "free-scrolling",
+      row: null,
+      list,
+      node,
+      key,
+      capture: {
+        generation: 1,
+        reading: {
+          row,
+          element: paragraph,
+          blockId: "paragraphs",
+          head: "Same",
+          occurrence: 1,
+          offsetInRow: 20,
+          screenOffset: 8,
+          rowWidth: 400,
+        },
+        rows: [row],
+      },
+    });
+  }
+
+  it("saves the reading while the row stands where it was captured", () => {
+    expect(savedAt(38, "row")).toEqual({ readerAnchorReading: reading });
+  });
+
+  it("saves no reading once the row has moved more than 1px since the capture", () => {
+    expect(savedAt(40, "row")).toEqual({});
+  });
+
+  it("saves no reading when it was captured in a row other than the anchor's", () => {
+    expect(savedAt(38, "other").readerAnchorReading).toBeUndefined();
   });
 });

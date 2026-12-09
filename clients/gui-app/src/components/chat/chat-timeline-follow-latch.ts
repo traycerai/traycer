@@ -396,7 +396,8 @@ interface ChatTimelineReaderAnchorRow {
 /** Where the reader was reading: the row the reading line falls in, the block
  *  at that line inside it with the first characters of its text, and that
  *  block's top (the line's, when the row has no block there) in the row and
- *  down from the viewport's top. */
+ *  down from the viewport's top; and the row's width, which laid that block
+ *  out where it is in the row. */
 interface ChatTimelineReaderAnchorReading {
   readonly row: ChatTimelineReaderAnchorRow;
   readonly element: Element | null;
@@ -405,6 +406,7 @@ interface ChatTimelineReaderAnchorReading {
   readonly occurrence?: number;
   readonly offsetInRow: number;
   readonly screenOffset: number;
+  readonly rowWidth: number;
 }
 
 export interface ChatTimelineReaderAnchorCapture {
@@ -1184,12 +1186,11 @@ export function readerAnchorNodeMatches(node: Element, head: string): boolean {
 
 export function matchingReaderAnchorNodes(
   block: Element,
-  element: Element,
+  tagName: string,
   head: string,
 ): Element[] {
   return [block, ...block.querySelectorAll("*")].filter(
-    (node) =>
-      node.tagName === element.tagName && readerAnchorNodeMatches(node, head),
+    (node) => node.tagName === tagName && readerAnchorNodeMatches(node, head),
   );
 }
 
@@ -1538,7 +1539,7 @@ interface ReaderAnchorLine {
 function readerAnchorReadingAt(
   row: ChatTimelineReaderAnchorRow,
   rowElement: Element,
-  rowTop: number,
+  rowBox: DOMRect,
   { readingY, viewportTop }: ReaderAnchorLine,
 ): ChatTimelineReaderAnchorReading {
   let element: Element | null = null;
@@ -1557,7 +1558,7 @@ function readerAnchorReadingAt(
   const head = element === null ? "" : tailBlockHead(element);
   const occurrence =
     block !== null && element !== null
-      ? matchingReaderAnchorNodes(block, element, head).indexOf(element)
+      ? matchingReaderAnchorNodes(block, element.tagName, head).indexOf(element)
       : undefined;
   return {
     row,
@@ -1565,8 +1566,9 @@ function readerAnchorReadingAt(
     blockId: block?.dataset.blockId ?? null,
     head,
     ...(occurrence === undefined ? {} : { occurrence }),
-    offsetInRow: pointTop - rowTop,
+    offsetInRow: pointTop - rowBox.top,
     screenOffset: pointTop - viewportTop,
+    rowWidth: rowBox.width,
   };
 }
 
@@ -1612,7 +1614,7 @@ function captureReaderAnchor(
     const row = { ...identity, screenTop: rect.top - viewport.top };
     rows.push(row);
     if (rect.top <= readingY && rect.bottom > readingY) {
-      reading = readerAnchorReadingAt(row, element, rect.top, {
+      reading = readerAnchorReadingAt(row, element, rect, {
         readingY,
         viewportTop: viewport.top,
       });

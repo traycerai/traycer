@@ -135,11 +135,36 @@ const EVENTS: ReadonlyArray<{
       await page.evaluate(() => window.__chatScrollProbe.remountLater(true));
     },
   },
+  // The pane is narrowed in the page, on <body>, so that its order against
+  // the unmount is fixed.
   {
-    name: "a remount into a narrower pane",
+    name: "a remount into a pane narrowed in the task that unmounts it",
     run: async (page) => {
-      await page.setViewportSize({ width: 600, height: 700 });
-      await page.evaluate(() => window.__chatScrollProbe.remountLater(true));
+      await page.evaluate(() => {
+        document.body.style.width = "600px";
+        window.__chatScrollProbe.remountLater(true);
+      });
+    },
+  },
+  {
+    name: "a remount into a pane narrowed while the tile is unmounted",
+    run: async (page) => {
+      await page.evaluate(
+        () =>
+          new Promise<void>((resolve) => {
+            const observer = new MutationObserver(() => {
+              const mounted = document.querySelector(
+                '[data-testid="chat-messages-scroll"]',
+              );
+              if (mounted !== null) return;
+              observer.disconnect();
+              document.body.style.width = "600px";
+              resolve();
+            });
+            observer.observe(document.body, { childList: true, subtree: true });
+            window.__chatScrollProbe.remountLater(true);
+          }),
+      );
     },
   },
 ];

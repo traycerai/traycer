@@ -3,6 +3,7 @@ import { QuoteArea } from "@/components/chat/quote/quote-area";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import {
   savedReaderAnchorFields,
+  readingViewOffset,
   resolveReaderAnchorNode,
   placeChatReaderAnchor,
   sameReaderAnchorPlacements,
@@ -102,6 +103,7 @@ import {
   saveChatTabState,
   savedChatTabAnchorRowKey,
   type ChatTabScrollMode,
+  type SavedChatReaderAnchorReading,
   type SavedChatTabScrollState,
   type SaveChatTabStateInput,
 } from "@/stores/chats/chat-tab-state-cache";
@@ -451,6 +453,9 @@ interface PersistedTimelineRestorePolicy {
   readonly isAborted: () => boolean;
   readonly onValidated: () => void;
   readonly onExhausted: () => void;
+  /** Where in the row the reader was reading (`readingViewOffset`); null
+   *  places the row by its offset alone. */
+  readonly reading: SavedChatReaderAnchorReading | null;
 }
 
 /**
@@ -4598,7 +4603,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       viewOffset: number,
       policy: PersistedTimelineRestorePolicy,
     ): boolean => {
-      const { isAborted, onValidated, onExhausted } = policy;
+      const { isAborted, onValidated, onExhausted, reading } = policy;
       const list = chatTimelineRef.current;
       const initialIndex = rowIndexByKeyRef.current.get(messageId);
       if (!list) return false;
@@ -4625,6 +4630,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const scrollNode = list.getScrollableNode();
       const targetIndex = (): number | null =>
         rowIndexByKeyRef.current.get(messageId) ?? null;
+      // At another width the reader's paragraph sits elsewhere in its row:
+      // the row is placed so the paragraph is where it was read.
+      const targetViewOffset = (): number =>
+        readingViewOffset(list, messageId, viewOffset, reading);
       const landedAtSavedLocation = (): boolean => {
         const index = targetIndex();
         if (index === null) return false;
@@ -4635,7 +4644,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
             scroll: scrollNode.scrollTop,
             topOffsetAdjustment: listTopOffsetAdjustmentRef.current,
           },
-          { index, viewOffset, animated: false },
+          { index, viewOffset: targetViewOffset(), animated: false },
           CHAT_TIMELINE_NAVIGATION_LANDING_EPSILON_PX,
         );
       };
@@ -4650,7 +4659,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           index,
           animated: false,
           viewPosition: 0,
-          viewOffset,
+          viewOffset: targetViewOffset(),
         });
       };
 
@@ -5043,6 +5052,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     // movement and always agree with wherever the geometry currently sits.
     const list = chatTimelineRef.current;
     const issuedIndex = rowIndexByKeyRef.current.get(pending.messageId);
+    const reading = restoredTabState.readerAnchorReading ?? null;
     const issuedTarget: IssuedFreeRestoreTarget = {
       targetScrollTop:
         list === null || issuedIndex === undefined
@@ -5050,7 +5060,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           : expectedTimelineScrollTop(
               list,
               issuedIndex,
-              pending.viewOffset,
+              readingViewOffset(
+                list,
+                pending.messageId,
+                pending.viewOffset,
+                reading,
+              ),
               listTopOffsetAdjustmentRef.current,
             ),
       rows: listRowsRef.current,
@@ -5079,6 +5094,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       pending.messageId,
       pending.viewOffset,
       {
+        reading,
         isAborted: () => {
           // A scrollbar/manual strict-end landing can be observed by the
           // restoration settle before the browser publishes its native scroll
@@ -5168,6 +5184,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     identity,
     isSavedTurnPart,
     reconcileInvalidTimelineLanding,
+    restoredTabState.readerAnchorReading,
     restorePersistedTimelineLocation,
   ]);
 
@@ -5600,6 +5617,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       replay.anchorMessageId,
       replay.offset,
       {
+        reading: null,
         isAborted: () => false,
         onValidated: () => undefined,
         onExhausted: acceptFailedReplayLanding,
@@ -5826,6 +5844,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         split.state.anchorMessageId,
         split.state.offset,
         {
+          reading: null,
           isAborted: () => false,
           onValidated: () => {
             pendingHydrationRestoreAnchorIdRef.current = null;
@@ -5850,6 +5869,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const key = neighbor.anchorMessageId;
       if (revealRowInSlice(key, () => undefined, null) !== "unchanged") return;
       restorePersistedTimelineLocation(key, neighbor.offset, {
+        reading: null,
         isAborted: () => false,
         onValidated: () => {
           pendingHydrationRestoreAnchorIdRef.current = null;
@@ -5961,6 +5981,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     }
     const rawOffset = rawSavedTabState?.offset ?? 0;
     restorePersistedTimelineLocation(anchorId, rawOffset, {
+      reading: null,
       isAborted: () => false,
       onValidated: () => {
         pendingHydrationRestoreAnchorIdRef.current = null;
