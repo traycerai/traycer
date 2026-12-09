@@ -10,12 +10,10 @@ import type {
 import { ChevronDown } from "lucide-react";
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
 import {
-  isEnvironmentComputer,
   isStaleLocalPick,
   LOCAL_BADGE_TOOLTIP,
   movedLocalPickHostId,
   personalSubtitle,
-  teamOwnsHost,
   type EnvironmentPickerModel,
   type LocalPickerRow,
 } from "@/components/settings/environment/environment-picker-model";
@@ -41,11 +39,6 @@ import {
   WINDOW_HOST_SELECTION,
   type HostScope,
 } from "@/components/settings/host-scope/use-host-scope";
-import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
-import {
-  hostListedOffline,
-  unreachableNoticeTitle,
-} from "@/components/settings/host-scope/host-scope-status";
 import { InviteAcceptDialog } from "@/components/settings/members/invite-accept-dialog";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
@@ -261,42 +254,6 @@ function MovedPickCarry(props: { readonly pick: LocalPick }): ReactNode {
 }
 
 /**
- * A computer that is away and has not answered since the app opened, so its
- * own status is unknown, still has a row the person can pick: it says the
- * computer cannot be reached, offers no move, and its pages show it away.
- * Only while Personal's host list has answered without it (its settings have
- * not moved), and never for a team's computer.
- */
-function awayPickerRows(input: {
-  readonly hosts: readonly HostScopeOption[];
-  readonly statuses: ReadonlyMap<string, EnvironmentStatusResponseV11 | null>;
-  readonly localRows: readonly LocalPickerRow[];
-  readonly running: HostsRunningConfiguration;
-}): readonly LocalPickerRow[] {
-  if (input.running.state !== "ready") return [];
-  const runningIds = new Set(input.running.hosts.map((host) => host.hostId));
-  return input.hosts
-    .filter(
-      (host) =>
-        isEnvironmentComputer(host) &&
-        !teamOwnsHost(host) &&
-        (!host.connectable || hostListedOffline(host)) &&
-        (input.statuses.get(host.hostId) ?? null) === null &&
-        !runningIds.has(host.hostId) &&
-        !input.localRows.some((row) => row.hostId === host.hostId),
-    )
-    .map((host) => ({
-      kind: "local",
-      hostId: host.hostId,
-      name: host.name,
-      subtitle: unreachableNoticeTitle(host),
-      verb: null,
-      needsUpdate: false,
-      defaultsToLocal: false,
-    }));
-}
-
-/**
  * The dropdown's pick upkeep for while the dropdown is not on screen: a phone
  * shows a section's page without the rail, and a running settings search
  * replaces the rail's list. Without it a Local pick whose computer has since
@@ -454,18 +411,7 @@ export function EnvironmentPicker(props: {
   useEnvironmentStatusPlacementLists();
   const status = useEnvironmentPickerModel(props.scope);
   const running = useHostsRunningPersonal(true);
-  const model: EnvironmentPickerModel = {
-    ...status.picker,
-    localRows: [
-      ...status.picker.localRows,
-      ...awayPickerRows({
-        hosts: props.scope.hosts,
-        statuses: status.statuses,
-        localRows: status.picker.localRows,
-        running,
-      }),
-    ],
-  };
+  const model = status.picker;
   const openAddHost = useAddHostDialogStore((state) => state.openDialog);
   // A default held on its moved computer (`moved`) is what the pages show
   // until the carry turns it, so the trigger names it too.
@@ -534,15 +480,15 @@ export function EnvironmentPicker(props: {
                 openAddHost(props.scope.hosts.map((host) => host.hostId))
               }
             />
+            {model.localRows.length > 0 || running.state === "failed" ? (
+              <DropdownMenuSeparator />
+            ) : null}
             {model.localRows.length > 0 ? (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuLabel>
-                  {model.localRows.some((row) => row.kind === "setup")
-                    ? "Computers"
-                    : "Runs its own settings"}
-                </DropdownMenuLabel>
-              </>
+              <DropdownMenuLabel>
+                {model.localRows.some((row) => row.kind === "setup")
+                  ? "Computers"
+                  : "Runs its own settings"}
+              </DropdownMenuLabel>
             ) : null}
             {model.localRows.map((row) => (
               <EnvironmentPickerRow
@@ -569,6 +515,9 @@ export function EnvironmentPicker(props: {
                 verb={localRowVerb(row, openMoveSheet, openHostOverview)}
               />
             ))}
+            {running.state === "failed" ? (
+              <ComputerListFailedLine onRetry={running.retry} />
+            ) : null}
           </DropdownMenuRadioGroup>
         </DropdownMenuContent>
       </DropdownMenu>
@@ -580,6 +529,33 @@ export function EnvironmentPicker(props: {
       {status.moved === null ? null : (
         <MovedPickCarry key={status.moved.hostId} pick={status.moved} />
       )}
+    </>
+  );
+}
+
+/**
+ * Where the computer rows go while Personal's host list cannot be read: a
+ * computer running its own settings cannot be told from one that moved, so
+ * none is listed, and the line says why. The Hosts list's own failed line.
+ */
+function ComputerListFailedLine(props: {
+  readonly onRetry: () => void;
+}): ReactNode {
+  return (
+    <>
+      <DropdownMenuLabel data-testid="environment-picker-computers-failed">
+        Couldn&apos;t load your hosts
+      </DropdownMenuLabel>
+      <DropdownMenuItem
+        onSelect={(event) => {
+          // The menu stays open, so the rows appear in place.
+          event.preventDefault();
+          props.onRetry();
+        }}
+        data-testid="environment-picker-computers-retry"
+      >
+        Try again
+      </DropdownMenuItem>
     </>
   );
 }

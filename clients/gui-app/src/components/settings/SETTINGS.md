@@ -831,8 +831,14 @@ The Environment default stays unresolved until the window's own computer is
 listed and its status has answered. The picker shows a spinner, and every
 Environment page waits without mounting its editors. Failed host lists reuse
 `HostScopeGate`; failed status reads show the existing settings read error and
-Retry. An answered host keeps its Local or Personal default, and a window with
-no host keeps Personal. A listed sandbox defaults to Personal without a Local
+Retry. An answered host keeps its Local or Personal default. A window with no
+host (Traycer cloud serves, or the desktop's own computer is off) defaults to
+Personal while a computer runs Personal; when none does, the account's
+computers still run their own settings, so it opens on the first computer row
+in the dropdown's order (status rows, then computers away since the app
+opened). While Personal's host list cannot be read, that window's default
+waits, and the dropdown shows "Couldn't load your hosts" with Try again where
+the computer rows go. A listed sandbox defaults to Personal without a Local
 status read. The stored default belongs to the window host it was derived for;
 a host change makes readers unresolved immediately, before upkeep runs.
 An explicit choice still takes precedence.
