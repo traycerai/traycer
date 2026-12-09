@@ -341,6 +341,16 @@ function ProviderSkillsTabBody({
       accountWritable,
       accountReadOnly,
     };
+    // The body is keyed by account, so once it is gone its account is no
+    // longer the selected one: a write still waiting on its inspect or hash
+    // must not reach it.
+    return () => {
+      liveWrites.current = {
+        canAuthor: false,
+        accountWritable: false,
+        accountReadOnly: false,
+      };
+    };
   });
 
   /**

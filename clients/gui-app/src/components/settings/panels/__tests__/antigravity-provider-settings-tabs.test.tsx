@@ -1163,6 +1163,14 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
                 }
               : null,
         }),
+        "workspace.readFile": (req) => ({
+          workspacePath: req.workspacePath,
+          filePath: req.filePath,
+          content:
+            "---\nname: legacy-server-skill\ndescription: Read-only skill\n---\n\n# Legacy body\n",
+          truncated: false,
+          error: null,
+        }),
       },
     });
 
@@ -1201,6 +1209,14 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
     expect(
       screen.queryByRole("button", { name: /edit legacy-server-skill/i }),
     ).toBeNull();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /^Open legacy-server-skill/ }),
+    );
+    const detail = await screen.findByRole("dialog");
+    expect(await within(detail).findAllByText("Legacy body")).not.toEqual([]);
+    expect(within(detail).queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(within(detail).queryByRole("button", { name: "Remove" })).toBeNull();
   });
 
   /** Renders the Terminal account's Skills tab over a host listing `skills`, read-only as `answer` says. */
@@ -2144,6 +2160,84 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
       await waitFor(() => {
         expect(screen.queryByRole("dialog")).toBeNull();
       });
+    });
+
+    it("installs nothing for an import whose inspect answers after the tab re-resolves to the other account", async () => {
+      const inspect = Promise.withResolvers<NativeMutationResult>();
+      const mutateRequests: RequestOfMethod<
+        HostRpcRegistry,
+        "providers.nativeMutate"
+      >[] = [];
+      const { queryClient, runnerHost } = setupLivePanelHost({
+        listVersion: { major: 10, minor: 16 },
+        mutateVersion: { major: 1, minor: 6 },
+        handlers: {
+          "providers.list": (req) => ({
+            providers: [both],
+            native:
+              req.native?.kind === "skills"
+                ? { ok: true, kind: "skills", skills: [] }
+                : null,
+          }),
+          // The inspect waits on the test; an install would land at once.
+          "providers.nativeMutate": async (req) => {
+            mutateRequests.push(req);
+            return mutateRequests.length === 1
+              ? { result: await inspect.promise }
+              : { result: { ok: true, kind: "skills", skills: [] } };
+          },
+        },
+      });
+      const view = (state: ProviderCliState) => (
+        <QueryClientProvider client={queryClient}>
+          <RunnerHostProvider runnerHost={runnerHost}>
+            <TooltipProvider>
+              <ProviderSkillsTab
+                state={state}
+                accountContext={accountContextFor(state)}
+              />
+            </TooltipProvider>
+          </RunnerHostProvider>
+        </QueryClientProvider>
+      );
+      const { rerender } = render(view(both));
+
+      fireEvent.click(
+        (await screen.findAllByRole("button", { name: /^Add skill/ }))[0],
+      );
+      const composer = screen.getByRole("dialog");
+      fireEvent.change(within(composer).getByLabelText("Skill source"), {
+        target: { value: "owner/repo" },
+      });
+      fireEvent.click(
+        within(composer).getByRole("button", { name: "Add skill" }),
+      );
+      await waitFor(() => expect(mutateRequests).toHaveLength(1));
+
+      rerender(view(secondOnly));
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).toBeNull();
+      });
+      // One uninstalled candidate: the composer would install it on its own.
+      inspect.resolve({
+        ok: true,
+        kind: "skillsInspect",
+        token: "inspect-token",
+        commitSha: "abc123",
+        candidates: [
+          {
+            name: "late-skill",
+            description: null,
+            relPath: "late-skill",
+            installed: false,
+          },
+        ],
+      });
+
+      // An install the continuation sent would hold a mutation open until it
+      // is recorded.
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+      expect(mutateRequests).toHaveLength(1);
     });
   });
 
