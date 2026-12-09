@@ -4,6 +4,8 @@ import { hashKey, type Mutation } from "@tanstack/react-query";
 import { Trash2 } from "lucide-react";
 import {
   useLayoutEffect,
+  useEffect,
+  useCallback,
   useMemo,
   useRef,
   useState,
@@ -17,6 +19,7 @@ import {
   type ArtifactRestorePreconditionReason,
   type DeletedArtifactEntry,
   type DeletedArtifactsReadResponse,
+  type DeletedArtifactsListResponseV20,
 } from "@traycer/protocol/host/epic/artifact-versions";
 import type { EpicReadArtifactObjectWant } from "@traycer/protocol/host/epic/artifact-objects";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -30,6 +33,8 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { useDeletedArtifactKindSupport } from "@/hooks/epic/use-deleted-artifact-kind-support";
 import { useDeletedArtifactsAvailable } from "@/hooks/epic/use-deleted-artifacts-available";
 import { useHostQuery } from "@/hooks/host/use-host-query";
+import { useHostQueries } from "@/hooks/host/use-host-queries";
+import { useEpicStore } from "@/hooks/use-epic-store";
 import { useHostScopedMutationForClient } from "@/hooks/host/use-host-scoped-mutation";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
@@ -42,6 +47,7 @@ import { createHostObjectReader } from "@/lib/sandbox/artifact-serving/host-obje
 import { cn } from "@/lib/utils";
 import { TraycerMarkdown } from "@/markdown/traycer-markdown";
 import type { DeletedArtifactsTileRef } from "@/stores/epics/canvas/types";
+import type { DeletedArtifactsSlice } from "@/stores/epics/open-epic/types";
 
 const DELETED_AT_FORMATTER = new Intl.DateTimeFormat(undefined, {
   month: "short",
@@ -278,17 +284,22 @@ function DeletedArtifactsTileContent(props: {
   const deleted = useHostQuery({
     client,
     method: "epic.deletedArtifacts.list",
-    params: { epicId: props.node.epicId },
+    params: { epicId: props.node.epicId, cursor: null, limit: 50 },
     cacheKeyIdentity: [support.listMinor],
     options: { enabled: true },
   });
+  const { refetch: refetchDeleted } = deleted;
+  const refreshDeleted = useCallback(() => {
+    void refetchDeleted();
+  }, [refetchDeleted]);
   const revive = useHostScopedMutationForClient(client, {
     method: "epic.deletedArtifacts.revive",
     mutationKey: epicMutationKeys.reviveDeletedArtifact(),
     errorMessage: RESTORE_FAILED_COPY,
     invalidateMethods: ["epic.deletedArtifacts.list"],
   });
-  const entries = deleted.data?.entries ?? NO_ENTRIES;
+  const entries =
+    deleted.data?.source === "legacy" ? deleted.data.entries : NO_ENTRIES;
   // An HTML or file restore reports the host's refusals beside its entry
   // while a tile is open to show them; every other failure toasts.
   const objectReviveKey = epicMutationKeys.reviveDeletedObjectArtifact(
@@ -324,6 +335,15 @@ function DeletedArtifactsTileContent(props: {
     () => objectRestoreStates(objectAttempts, entries),
     [objectAttempts, entries],
   );
+  if (deleted.data?.source === "records")
+    return (
+      <RecordsDeletedArtifactsTile
+        epicId={props.node.epicId}
+        firstPage={deleted.data}
+        canRestore={canRestore}
+        onRefresh={refreshDeleted}
+      />
+    );
   const selected =
     entries.find((entry) => entry.artifactId === selectedArtifactId) ??
     entries.at(0) ??
@@ -366,6 +386,7 @@ function DeletedArtifactsTileContent(props: {
             const variables = {
               epicId: props.node.epicId,
               artifactId: entry.artifactId,
+              deleteId: null,
             };
             if (deletedObjectKind(entry, support.namesKinds) === null) {
               revive.mutate(variables);
@@ -385,6 +406,276 @@ function DeletedArtifactsTileContent(props: {
           }
           readsContent={support.readsContent}
         />
+      </div>
+    </section>
+  );
+}
+
+type RecordsDeletedPage = Extract<
+  DeletedArtifactsListResponseV20,
+  { source: "records" }
+>;
+
+function restoreKey(artifactId: string, deleteId: string): string {
+  return JSON.stringify([artifactId, deleteId]);
+}
+
+function sameDeletions(
+  a: DeletedArtifactsSlice,
+  b: DeletedArtifactsSlice,
+): boolean {
+  return (
+    a === b ||
+    (a.allIds.length === b.allIds.length &&
+      a.allIds.every(
+        (id) =>
+          Object.hasOwn(b.byId, id) &&
+          a.byId[id]?.deletedAt === b.byId[id]?.deletedAt,
+      ))
+  );
+}
+
+/** The records list is paged in the order the host supplies. */
+function RecordsDeletedArtifactsTile(props: {
+  readonly epicId: string;
+  readonly firstPage: RecordsDeletedPage;
+  readonly canRestore: boolean;
+  readonly onRefresh: () => void;
+}): ReactNode {
+  const client = useTabHostClient();
+  const { onRefresh } = props;
+  const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
+  const snapshotLoaded = useEpicStore((state) => state.snapshotLoaded);
+  const previousDeletedArtifacts = useRef<DeletedArtifactsSlice | null>(
+    snapshotLoaded ? deletedArtifacts : null,
+  );
+  const [cursors, setCursors] = useState<string[]>([]);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [requested, setRequested] = useState<ReadonlySet<string>>(new Set());
+  const pages = useHostQueries({
+    client,
+    requests: cursors.map((cursor) => ({
+      method: "epic.deletedArtifacts.list" as const,
+      params: { epicId: props.epicId, cursor, limit: 50 },
+    })),
+    cacheKeyIdentity: undefined,
+    options: null,
+  });
+  useEffect(() => {
+    if (!snapshotLoaded) return;
+    const previous = previousDeletedArtifacts.current;
+    previousDeletedArtifacts.current = deletedArtifacts;
+    if (previous !== null && sameDeletions(previous, deletedArtifacts)) return;
+    setCursors([]);
+    onRefresh();
+  }, [deletedArtifacts, snapshotLoaded, onRefresh]);
+  const revive = useHostScopedMutationForClient(client, {
+    method: "epic.deletedArtifacts.revive",
+    mutationKey: epicMutationKeys.reviveDeletedArtifact(),
+    errorMessage: RESTORE_FAILED_COPY,
+    invalidateMethods: ["epic.deletedArtifacts.list"],
+    onSuccess: (result) => {
+      if (result.source === "records" && result.status === "queued") {
+        setRequested((prior) =>
+          new Set(prior).add(restoreKey(result.artifactId, result.deleteId)),
+        );
+      }
+    },
+  });
+  const recordsPages = pages.flatMap((page) =>
+    page.data?.source === "records" ? [page.data] : [],
+  );
+  const entries = [props.firstPage, ...recordsPages].flatMap(
+    (page) => page.entries,
+  );
+  const lastPage = recordsPages.at(-1) ?? props.firstPage;
+  const nextCursor = lastPage.nextCursor;
+  const selected =
+    entries.find(
+      (entry) => restoreKey(entry.artifactId, entry.deleteId) === selectedKey,
+    ) ??
+    entries.at(0) ??
+    null;
+  const loadingNext = pages.some((page) => page.isFetching);
+  const failedPage = pages.find((page) => page.isError);
+  return (
+    <section
+      aria-label="Deleted artifacts"
+      data-testid="deleted-artifacts-tile"
+      className="flex h-full min-h-0 flex-col bg-background"
+    >
+      <DeletedArtifactsHeader />
+      <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,2fr)_minmax(0,3fr)] lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] lg:grid-rows-1">
+        <div className="min-h-0 overflow-y-auto border-b p-5 lg:border-r lg:border-b-0">
+          {entries.length === 0 ? <p>No deleted artifacts</p> : null}
+          <div className="space-y-2">
+            {entries.map((entry) => (
+              <div
+                key={restoreKey(entry.artifactId, entry.deleteId)}
+                className="flex items-stretch rounded-lg border"
+              >
+                <button
+                  type="button"
+                  aria-label={`Preview deleted artifact ${entry.title ?? "Untitled artifact"}`}
+                  aria-pressed={
+                    selected !== null &&
+                    restoreKey(selected.artifactId, selected.deleteId) ===
+                      restoreKey(entry.artifactId, entry.deleteId)
+                  }
+                  className="min-w-0 flex-1 p-4 text-left"
+                  onClick={() =>
+                    setSelectedKey(restoreKey(entry.artifactId, entry.deleteId))
+                  }
+                >
+                  <p className="truncate font-medium">
+                    {entry.title ?? "Untitled artifact"}
+                  </p>
+                  <p className="text-ui-xs text-muted-foreground">
+                    Deleted {formatDeletedAt(entry.deletedAt)}
+                  </p>
+                  {requested.has(
+                    restoreKey(entry.artifactId, entry.deleteId),
+                  ) ? (
+                    <p role="status">Restoring…</p>
+                  ) : null}
+                </button>
+                <div className="flex shrink-0 items-center p-4 pl-0">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={
+                      !props.canRestore ||
+                      (revive.isPending &&
+                        revive.variables.artifactId === entry.artifactId)
+                    }
+                    onClick={() =>
+                      revive.mutate({
+                        epicId: props.epicId,
+                        artifactId: entry.artifactId,
+                        deleteId: entry.deleteId,
+                      })
+                    }
+                  >
+                    Restore artifact
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+          {failedPage !== undefined ? (
+            <div>
+              <p className="text-muted-foreground">
+                Couldn't load more deleted artifacts.
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  void failedPage.refetch();
+                }}
+              >
+                Retry
+              </Button>
+            </div>
+          ) : null}
+          {failedPage === undefined && nextCursor !== null ? (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={loadingNext}
+              onClick={() =>
+                setCursors((prior) =>
+                  prior.includes(nextCursor) ? prior : [...prior, nextCursor],
+                )
+              }
+            >
+              Load more
+            </Button>
+          ) : null}
+        </div>
+        <RecordsDeletedPreview epicId={props.epicId} selected={selected} />
+      </div>
+    </section>
+  );
+}
+
+function RecordsDeletedPreview(props: {
+  readonly epicId: string;
+  readonly selected: RecordsDeletedPage["entries"][number] | null;
+}): ReactNode {
+  const { selected } = props;
+  if (selected === null)
+    return <PreviewNote copy="Select an artifact to preview." />;
+  if (!["spec", "ticket", "story", "review"].includes(selected.kind)) {
+    return <PreviewNote copy="Preview isn't available." />;
+  }
+  return (
+    <RecordsDeletedMarkdownPreview
+      epicId={props.epicId}
+      artifactId={selected.artifactId}
+      deleteId={selected.deleteId}
+      title={selected.title}
+    />
+  );
+}
+
+function RecordsDeletedMarkdownPreview(props: {
+  readonly epicId: string;
+  readonly artifactId: string;
+  readonly deleteId: string;
+  readonly title: string | null;
+}): ReactNode {
+  const client = useTabHostClient();
+  const preview = useHostQuery({
+    client,
+    method: "epic.deletedArtifacts.read",
+    params: {
+      epicId: props.epicId,
+      artifactId: props.artifactId,
+      deleteId: props.deleteId,
+    },
+    cacheKeyIdentity: undefined,
+    options: { enabled: true },
+  });
+  return (
+    <section
+      aria-label="Deleted artifact preview"
+      className="flex min-h-0 flex-col"
+    >
+      <DeletedArtifactPreviewHeader
+        title={props.title ?? "Untitled artifact"}
+        caption={null}
+      />
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {preview.isLoading ? <PreviewNote copy="Loading preview…" /> : null}
+        {preview.isError ? (
+          <PreviewFailed
+            copy="Couldn't load this preview."
+            onRetry={() => {
+              void preview.refetch();
+            }}
+          />
+        ) : null}
+        {preview.data?.source === "records" &&
+        preview.data.kind === "markdown" ? (
+          <TraycerMarkdown
+            className="mx-auto w-full max-w-[min(100%,72vw)] px-6 py-5 text-foreground"
+            proseSize="normal"
+            components={null}
+            remarkPlugins={null}
+            rehypePlugins={null}
+            quotable={false}
+            isStreaming={false}
+          >
+            {preview.data.markdown}
+          </TraycerMarkdown>
+        ) : null}
+        {preview.data !== undefined &&
+        !(
+          preview.data.source === "records" && preview.data.kind === "markdown"
+        ) ? (
+          <PreviewNote copy="No saved body is available to preview." />
+        ) : null}
       </div>
     </section>
   );
@@ -713,7 +1004,10 @@ function DeletedArtifactPreview(props: {
 /** An HTML, file or canvas entry: what it held when deleted, from its tombstone. */
 function DeletedObjectPreviewPane(props: {
   readonly epicId: string;
-  readonly entry: DeletedArtifactEntry;
+  readonly entry: Pick<
+    DeletedArtifactEntry,
+    "artifactId" | "title" | "deletedAt"
+  >;
   readonly kind: DeletedObjectKind;
   readonly readsContent: boolean;
 }): ReactNode {
@@ -761,7 +1055,11 @@ function DeletedObjectContent(props: {
   const read = useHostQuery({
     client,
     method: "epic.deletedArtifacts.read",
-    params: { epicId: props.epicId, artifactId: props.artifactId },
+    params: {
+      epicId: props.epicId,
+      artifactId: props.artifactId,
+      deleteId: null,
+    },
     // An artifact restored, changed and deleted again is a new deletion under
     // the same id, with content of its own.
     cacheKeyIdentity: [props.deletedAt],
@@ -778,6 +1076,8 @@ function DeletedObjectContent(props: {
       }),
     [client, props.epicId],
   );
+  if (read.data?.source === "records")
+    return <PreviewNote copy={NO_SAVED_COPY_COPY} />;
   if (read.data !== undefined)
     return (
       <DeletedObjectView

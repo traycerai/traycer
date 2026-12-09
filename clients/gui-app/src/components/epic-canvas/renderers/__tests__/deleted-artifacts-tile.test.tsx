@@ -167,7 +167,11 @@ vi.mock("@/hooks/host/use-host-query", async (importOriginal) => {
     }
     if (args.method === "epic.deletedArtifacts.list") {
       return {
-        data: { entries: state.entries },
+        data: {
+          source: "legacy",
+          entries: state.entries,
+          nextCursor: null,
+        },
         isLoading: state.loading,
         isError: state.error,
         refetch: () => state.refetchCalls.push(args.method),
@@ -639,6 +643,7 @@ describe("<DeletedArtifactsTile />", () => {
     expect(callsTo("epic.deletedArtifacts.read")[0]?.params).toEqual({
       epicId: EPIC_ID,
       artifactId: "artifact-html",
+      deleteId: null,
     });
     expect(callsTo("epic.readArtifactObject")[0]).toEqual({
       method: "epic.readArtifactObject",
