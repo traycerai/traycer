@@ -1,0 +1,954 @@
+import { QueryClientProvider } from "@tanstack/react-query";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  waitForElementToBeRemoved,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
+import {
+  EDITOR_OF_LIVE_TASK,
+  openLaneRig,
+  type LaneStateChanges,
+} from "@/stores/epics/open-epic/test-support/lane-arm-rig";
+import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
+import { createAppQueryClient } from "@/lib/query-client";
+import { hostQueryKeys } from "@/lib/query-keys";
+import type { HostRpcRegistry } from "@/lib/host";
+import { makeDeletedArtifactsTileRef } from "@/stores/epics/canvas/tile-schema/deleted-artifacts-tile";
+
+/*
+ * The Deleted tile against a host that answers from records (2.0). The real
+ * query and mutation hooks run; the host client is the boundary that is faked.
+ */
+type Entry = {
+  readonly artifactId: string;
+  readonly deleteId: string;
+  readonly deletedAt: number;
+  readonly title: string;
+  readonly kind: string;
+};
+
+const state = vi.hoisted(() => ({
+  /** The records page answered for each cursor. */
+  pages: new Map<
+    string | null,
+    { entries: unknown[]; nextCursor: string | null }
+  >(),
+  listCursors: [] as Array<string | null>,
+  /** Cursors the host currently fails to list. */
+  failingCursors: new Set<string | null>(),
+  holdPage: null as Promise<void> | null,
+  holdFirstPage: null as Promise<void> | null,
+  revives: [] as unknown[],
+  /** Every method the tile sent the host, in order. */
+  methods: [] as string[],
+  /** The answer to a preview read, by `artifactId:deleteId`. */
+  previews: new Map<string, unknown>(),
+  /** Every preview read the tile sent. */
+  previewReads: [] as unknown[],
+  /** Called as each preview read reaches the host. */
+  onPreviewRead: () => {},
+  /** While set, a preview read is not answered until it settles. */
+  holdPreview: null as Promise<void> | null,
+  failPreview: false,
+  answerRevive: (_params: unknown): Promise<unknown> =>
+    Promise.reject(new Error("no revive answer set")),
+}));
+
+const listFailure = vi.hoisted(
+  () => (): Error => new Error("the host could not list this page"),
+);
+
+const hostClient = vi.hoisted(() => {
+  const send = (
+    method: string,
+    params: { readonly cursor?: string | null },
+  ): Promise<unknown> => {
+    state.methods.push(method);
+    if (method === "epic.deletedArtifacts.list") {
+      const cursor = params.cursor ?? null;
+      state.listCursors.push(cursor);
+      if (state.failingCursors.has(cursor))
+        return Promise.reject(listFailure());
+      return (
+        cursor === null
+          ? (state.holdFirstPage ?? Promise.resolve())
+          : (state.holdPage ?? Promise.resolve())
+      ).then(() => ({
+        source: "records",
+        ...state.pages.get(cursor),
+      }));
+    }
+    if (method === "epic.deletedArtifacts.read") {
+      state.previewReads.push(params);
+      state.onPreviewRead();
+      if (state.failPreview) return Promise.reject(new Error("preview failed"));
+      const read = params as { artifactId: string; deleteId: string };
+      return (state.holdPreview ?? Promise.resolve()).then(
+        () =>
+          state.previews.get(`${read.artifactId}:${read.deleteId}`) ?? {
+            source: "records",
+            kind: "unavailable",
+            reason: "notStored",
+          },
+      );
+    }
+    if (method === "epic.deletedArtifacts.revive") {
+      state.revives.push(params);
+      return state.answerRevive(params);
+    }
+    return Promise.resolve({ kind: "unavailable", reason: "unsupported_kind" });
+  };
+  return {
+    getActiveHostId: () => "host-a",
+    getRequestContextUserId: () => "user-a",
+    request: send,
+    requestWithSignal: send,
+  };
+});
+
+const toast = vi.hoisted(() => Object.assign(vi.fn(), { error: vi.fn() }));
+vi.mock("sonner", () => ({ toast }));
+vi.mock("@/hooks/host/use-tab-host-client", () => ({
+  useTabHostClient: () => hostClient,
+}));
+vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
+  useTabHostId: () => "host-a",
+}));
+vi.mock("@/hooks/epic/use-deleted-artifacts-available", () => ({
+  useDeletedArtifactsAvailable: () => true,
+}));
+vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
+  useEpicPermissionRole: () => "owner",
+}));
+
+import { DeletedArtifactsTile } from "../deleted-artifacts-tile";
+
+const entry = (title: string, minutesAgo: number, kind: string): Entry => ({
+  artifactId: `artifact-${title}`,
+  deleteId: `delete-${title}`,
+  deletedAt: 1_700_000_000_000 - minutesAgo * 60_000,
+  title,
+  kind,
+});
+
+const answer = (
+  restored: Entry,
+  status: "queued" | "already-live" | "stale",
+) => ({
+  source: "records",
+  status,
+  artifactId: restored.artifactId,
+  deleteId: restored.deleteId,
+});
+
+type OpenTask = {
+  readonly handle: OpenedStoreForTest;
+  /** A commit tombstoning `gone`; again for an artifact already tombstoned. */
+  readonly deleted: (gone: Entry) => Promise<void>;
+  /** A records restore: the journal rotates and the new snapshot lacks the row. */
+  readonly restored: (back: Entry) => Promise<void>;
+  /** The journal rotates with the same tombstones. */
+  readonly replaced: () => Promise<void>;
+  /** A commit that changes only the task's title. */
+  readonly retitled: (title: string) => Promise<void>;
+};
+
+/**
+ * A real open-epic store on the state lane, the one the app reads records
+ * deletions from. Every delivery is checked on the store, so no case rests on
+ * a frame that was dropped.
+ */
+async function openTask(deleted: readonly Entry[]): Promise<OpenTask> {
+  const rig = openLaneRig({ unaries: absentLaneUnaries() });
+  const tombstones = new Map<string, Entry>(
+    deleted.map((gone) => [gone.artifactId, gone]),
+  );
+  let epoch = 1;
+  let seq = 1;
+  let revision = 1;
+  const record = (gone: Entry) => ({
+    kind: "spec" as const,
+    id: gone.artifactId,
+    title: gone.title,
+    deletedAt: new Date(gone.deletedAt).toISOString(),
+    revision,
+  });
+  const settle = async (): Promise<void> => {
+    for (let turn = 0; turn < 3; turn += 1) await rig.handle.flush();
+  };
+  const held = () =>
+    Object.values(rig.handle.store.getState().deletedArtifacts.byId)
+      .map((row) => [row.id, row.deletedAt])
+      .sort();
+  const expected = () =>
+    [...tombstones.values()]
+      .map((gone) => [gone.artifactId, new Date(gone.deletedAt).toISOString()])
+      .sort();
+  const deliver = async (frames: () => void): Promise<void> => {
+    await act(async () => {
+      frames();
+      await settle();
+    });
+    expect(held()).toEqual(expected());
+  };
+  const snapshot = (basis: "cold" | "authorityEpochChanged"): void => {
+    rig.deliverStatusSnapshot(`epoch-${String(epoch)}`, EDITOR_OF_LIVE_TASK);
+    rig.deliverStateTombstones(
+      `epoch-${String(epoch)}`,
+      basis,
+      seq,
+      [...tombstones.values()].map(record),
+    );
+  };
+  const rotate = (): void => {
+    epoch += 1;
+    seq = 1;
+    snapshot("authorityEpochChanged");
+  };
+  const commit = (changes: LaneStateChanges): void => {
+    seq += 1;
+    rig.deliverStateDelta(`epoch-${String(epoch)}`, seq, changes);
+  };
+  rig.openLaneSockets();
+  await deliver(() => snapshot("cold"));
+  return {
+    handle: rig.handle,
+    deleted: (gone) =>
+      deliver(() => {
+        tombstones.set(gone.artifactId, gone);
+        revision += 1;
+        commit({ artifactTombstones: [record(gone)], epicMeta: null });
+      }),
+    restored: (back) =>
+      deliver(() => {
+        tombstones.delete(back.artifactId);
+        rotate();
+      }),
+    replaced: () => deliver(rotate),
+    retitled: async (title) => {
+      await deliver(() => {
+        revision += 1;
+        commit({
+          artifactTombstones: [],
+          epicMeta: { revision, meta: { title } },
+        });
+      });
+      expect(rig.handle.store.getState().epic.title).toBe(title);
+    },
+  };
+}
+
+let queryClient = createAppQueryClient();
+let task: OpenTask;
+
+beforeEach(() => {
+  toast.mockReset();
+  toast.error.mockReset();
+  state.pages = new Map();
+  state.listCursors = [];
+  state.failingCursors = new Set();
+  state.holdPage = null;
+  state.holdFirstPage = null;
+  state.revives = [];
+  state.methods = [];
+  state.previews = new Map();
+  state.previewReads = [];
+  state.onPreviewRead = () => {};
+  state.holdPreview = null;
+  state.failPreview = false;
+  queryClient = createAppQueryClient();
+  // The app's one retry of a failed read, without its wait.
+  queryClient.setDefaultOptions({
+    ...queryClient.getDefaultOptions(),
+    queries: { ...queryClient.getDefaultOptions().queries, retryDelay: 0 },
+  });
+  resetNegotiatedManifests();
+  recordNegotiatedHostManifest("host-a", {
+    "epic.deletedArtifacts.list": { major: 2, minor: 0 },
+    "epic.deletedArtifacts.read": { major: 1, minor: 0 },
+    "epic.deletedArtifacts.revive": { major: 2, minor: 0 },
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  task.handle.dispose();
+  queryClient.clear();
+  resetNegotiatedManifests();
+});
+
+async function renderTile(deleted: readonly Entry[]): Promise<void> {
+  task = await openTask(deleted);
+  render(
+    <EpicSessionContext value={task.handle}>
+      <QueryClientProvider client={queryClient}>
+        <PaneVisibilityContext value>
+          <TabBodySelectedContext value>
+            <DeletedArtifactsTile
+              node={makeDeletedArtifactsTileRef("epic-a", "host-a")}
+            />
+          </TabBodySelectedContext>
+        </PaneVisibilityContext>
+      </QueryClientProvider>
+    </EpicSessionContext>,
+  );
+}
+
+const previewName = /^Preview deleted artifact /;
+const listedTitles = (): string[] =>
+  screen
+    .getAllByRole("button", { name: previewName })
+    .map((button) =>
+      (button.getAttribute("aria-label") ?? "").replace(previewName, ""),
+    );
+const find = (title: string): Promise<HTMLElement> =>
+  screen.findByRole("button", { name: `Preview deleted artifact ${title}` });
+
+async function row(title: string): Promise<HTMLElement> {
+  const parent = (await find(title)).parentElement;
+  if (parent === null) throw new Error(`no row for ${title}`);
+  return parent;
+}
+
+const restoreIn = (element: HTMLElement): HTMLElement =>
+  within(element).getByRole("button", { name: "Restore artifact" });
+
+const loadMore = (): HTMLElement | null =>
+  screen.queryByRole("button", { name: "Load more" });
+
+describe("the Deleted tile on records", () => {
+  it("shows progress while retrying a failed refresh of a preview", async () => {
+    const plan = entry("Plan", 1, "spec");
+    state.pages.set(null, { entries: [plan], nextCursor: null });
+    state.previews.set(`${plan.artifactId}:${plan.deleteId}`, {
+      source: "records",
+      kind: "markdown",
+      markdown: "Saved plan",
+    });
+    await renderTile([]);
+    await screen.findByText("Saved plan");
+    state.failPreview = true;
+    await act(() =>
+      queryClient.invalidateQueries({
+        predicate: (query) =>
+          JSON.stringify(query.queryKey).includes("epic.deletedArtifacts.read"),
+      }),
+    );
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    state.failPreview = false;
+    const release = Promise.withResolvers<void>();
+    state.holdPreview = release.promise;
+    fireEvent.click(retry);
+    await waitFor(() => expect(retry.hasAttribute("disabled")).toBe(true));
+    expect(retry.querySelector('[aria-hidden="true"]')).not.toBeNull();
+    release.resolve();
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull(),
+    );
+  });
+  it("shows progress while loading a later page", async () => {
+    state.pages.set(null, {
+      entries: [entry("Newest", 1, "spec")],
+      nextCursor: "next",
+    });
+    state.pages.set("next", {
+      entries: [entry("Older", 2, "spec")],
+      nextCursor: "more",
+    });
+    const release = Promise.withResolvers<void>();
+    state.holdPage = release.promise;
+    await renderTile([]);
+    await find("Newest");
+    const button = screen.getByRole("button", { name: "Load more" });
+    expect(button.querySelector('[aria-hidden="true"]')).toBeNull();
+    fireEvent.click(button);
+    await waitFor(() => expect(button.hasAttribute("disabled")).toBe(true));
+    expect(button.querySelector('[aria-hidden="true"]')).not.toBeNull();
+    release.resolve();
+    await find("Older");
+    expect(
+      screen
+        .getByRole("button", { name: "Load more" })
+        .querySelector('[aria-hidden="true"]'),
+    ).toBeNull();
+  });
+  it("keeps the host's newest-first order and fetches the next page only when asked", async () => {
+    state.pages.set(null, {
+      entries: [entry("Newest", 1, "spec"), entry("Second", 2, "file")],
+      nextCursor: "after-second",
+    });
+    state.pages.set("after-second", {
+      entries: [entry("Oldest", 3, "spec")],
+      nextCursor: null,
+    });
+    await renderTile([]);
+    await find("Second");
+    expect(listedTitles()).toEqual(["Newest", "Second"]);
+    expect(state.listCursors).toEqual([null]);
+
+    const more = loadMore();
+    if (more === null) throw new Error("no Load more button");
+    fireEvent.click(more);
+
+    await find("Oldest");
+    expect(listedTitles()).toEqual(["Newest", "Second", "Oldest"]);
+    expect(state.listCursors).toEqual([null, "after-second"]);
+    expect(loadMore()).toBeNull();
+  });
+
+  it("offers a retry when a later page fails, and fetches that page again", async () => {
+    state.pages.set(null, {
+      entries: [entry("Newest", 1, "spec")],
+      nextCursor: "after-newest",
+    });
+    state.pages.set("after-newest", {
+      entries: [entry("Older", 2, "spec")],
+      nextCursor: null,
+    });
+    state.failingCursors.add("after-newest");
+    await renderTile([]);
+    await find("Newest");
+    const more = loadMore();
+    if (more === null) throw new Error("no Load more button");
+    fireEvent.click(more);
+
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    expect(listedTitles()).toEqual(["Newest"]);
+    state.failingCursors.clear();
+    state.listCursors = [];
+    fireEvent.click(retry);
+
+    await find("Older");
+    expect(listedTitles()).toEqual(["Newest", "Older"]);
+    expect(state.listCursors).toEqual(["after-newest"]);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("selects one delete when two entries share an artifact", async () => {
+    const earlier = entry("Earlier delete", 2, "spec");
+    const later = {
+      ...entry("Later delete", 1, "spec"),
+      artifactId: earlier.artifactId,
+    };
+    state.pages.set(null, { entries: [later, earlier], nextCursor: null });
+    await renderTile([]);
+    const pressed = async (): Promise<Array<string | null>> =>
+      Promise.all(
+        ["Later delete", "Earlier delete"].map(async (title) =>
+          (await find(title)).getAttribute("aria-pressed"),
+        ),
+      );
+    expect(await pressed()).toEqual(["true", "false"]);
+
+    fireEvent.click(await find("Earlier delete"));
+
+    expect(await pressed()).toEqual(["false", "true"]);
+  });
+
+  it("disables Restore only while the request is on its way", async () => {
+    const plan = entry("Plan", 1, "spec");
+    state.pages.set(null, { entries: [plan], nextCursor: null });
+    const sent = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<unknown>();
+    state.answerRevive = () => {
+      sent.resolve();
+      return reply.promise;
+    };
+    await renderTile([plan]);
+    const button = restoreIn(await row("Plan"));
+    expect(button.hasAttribute("disabled")).toBe(false);
+
+    fireEvent.click(button);
+    await act(() => sent.promise);
+    expect(restoreIn(await row("Plan")).hasAttribute("disabled")).toBe(true);
+
+    await act(async () => {
+      reply.resolve(answer(plan, "queued"));
+      await reply.promise;
+    });
+    await within(await row("Plan")).findByRole("status");
+    expect(restoreIn(await row("Plan")).hasAttribute("disabled")).toBe(false);
+    expect(state.revives).toHaveLength(1);
+  });
+
+  it("reads the selected delete's markdown and shows it, never through the version log", async () => {
+    const plan = entry("Plan", 1, "spec");
+    state.pages.set(null, { entries: [plan], nextCursor: null });
+    state.previews.set(`${plan.artifactId}:${plan.deleteId}`, {
+      source: "records",
+      kind: "markdown",
+      markdown: "A paragraph the plan held.",
+    });
+    await renderTile([]);
+
+    expect(await screen.findByText("A paragraph the plan held.")).toBeTruthy();
+    expect(state.previewReads).toEqual([
+      {
+        epicId: "epic-a",
+        artifactId: plan.artifactId,
+        deleteId: plan.deleteId,
+      },
+    ]);
+    expect(state.methods).not.toContain("epic.artifactVersions.getBlob");
+  });
+
+  it("previews the delete that is selected when two share an artifact", async () => {
+    const earlier = entry("Earlier delete", 2, "spec");
+    const later = {
+      ...entry("Later delete", 1, "spec"),
+      artifactId: earlier.artifactId,
+    };
+    state.pages.set(null, { entries: [later, earlier], nextCursor: null });
+    for (const [gone, text] of [
+      [later, "the later body"],
+      [earlier, "the earlier body"],
+    ] as const)
+      state.previews.set(`${gone.artifactId}:${gone.deleteId}`, {
+        source: "records",
+        kind: "markdown",
+        markdown: text,
+      });
+    await renderTile([]);
+    await screen.findByText("the later body");
+
+    fireEvent.click(await find("Earlier delete"));
+
+    await screen.findByText("the earlier body");
+    expect(
+      state.previewReads.map((read) => (read as { deleteId: string }).deleteId),
+    ).toEqual([later.deleteId, earlier.deleteId]);
+  });
+
+  it.each([
+    {
+      answer: { source: "records", kind: "unavailable", reason: "notStored" },
+      shown: "No saved body is available to preview.",
+    },
+    {
+      answer: { source: "records", kind: "markdown", markdown: "Held text." },
+      shown: "Held text.",
+    },
+  ])(
+    "shows it is loading while the preview read is held, and the answer only once it comes ($answer.kind)",
+    async ({ answer: held, shown }) => {
+      const plan = entry("Plan", 1, "spec");
+      state.pages.set(null, { entries: [plan], nextCursor: null });
+      state.previews.set(`${plan.artifactId}:${plan.deleteId}`, held);
+      const release = Promise.withResolvers<void>();
+      const asked = Promise.withResolvers<void>();
+      state.holdPreview = release.promise;
+      state.onPreviewRead = () => asked.resolve();
+      await renderTile([]);
+      await act(() => asked.promise);
+
+      expect(screen.getByText("Loading preview…")).toBeTruthy();
+      expect(
+        screen.queryByText("No saved body is available to preview."),
+      ).toBeNull();
+      expect(screen.queryByText("Held text.")).toBeNull();
+
+      release.resolve();
+      await screen.findByText(shown);
+      expect(screen.queryByText("Loading preview…")).toBeNull();
+    },
+  );
+
+  it.each(["stale", "not-deleted", "invalid", "notStored"])(
+    "shows no body, and no failure, when the host says a preview is unavailable (%s)",
+    async (reason) => {
+      const plan = entry("Plan", 1, "spec");
+      state.pages.set(null, { entries: [plan], nextCursor: null });
+      state.previews.set(`${plan.artifactId}:${plan.deleteId}`, {
+        source: "records",
+        kind: "unavailable",
+        reason,
+      });
+      const asked = Promise.withResolvers<void>();
+      state.onPreviewRead = () => asked.resolve();
+      await renderTile([]);
+
+      await act(() => asked.promise);
+      await screen.findByText("No saved body is available to preview.");
+      expect(state.previewReads).toHaveLength(1);
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(toast).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["file", "html", "canvas"])(
+    "says plainly there is no preview of a deleted %s, and reads nothing for it",
+    async (kind) => {
+      state.pages.set(null, {
+        entries: [entry("Gone", 1, kind)],
+        nextCursor: null,
+      });
+      await renderTile([]);
+      await find("Gone");
+
+      await screen.findByText("Preview isn't available.");
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(new Set(state.methods)).toEqual(
+        new Set(["epic.deletedArtifacts.list"]),
+      );
+    },
+  );
+
+  it("restores a canvas, naming the delete it is restoring", async () => {
+    state.pages.set(null, {
+      entries: [entry("Board", 1, "canvas")],
+      nextCursor: null,
+    });
+    const sent = Promise.withResolvers<void>();
+    state.answerRevive = () => {
+      sent.resolve();
+      return new Promise(() => {});
+    };
+    await renderTile([]);
+    const board = await row("Board");
+    expect(within(board).queryByText("Canvases can't be restored.")).toBeNull();
+
+    fireEvent.click(restoreIn(board));
+    await act(() => sent.promise);
+
+    expect(state.revives).toEqual([
+      {
+        epicId: "epic-a",
+        artifactId: "artifact-Board",
+        deleteId: "delete-Board",
+      },
+    ]);
+  });
+
+  it("shows a queued restore as restoring, not done, and lets it be asked again", async () => {
+    const plan = entry("Plan", 1, "spec");
+    state.pages.set(null, { entries: [plan], nextCursor: null });
+    state.answerRevive = () => Promise.resolve(answer(plan, "queued"));
+    await renderTile([plan]);
+
+    fireEvent.click(restoreIn(await row("Plan")));
+
+    const planRow = await row("Plan");
+    expect((await within(planRow).findByRole("status")).textContent).toMatch(
+      /restoring…/i,
+    );
+    // Nothing reports a later server refusal, so the restore stays retryable.
+    expect(restoreIn(planRow).hasAttribute("disabled")).toBe(false);
+    expect(toast).not.toHaveBeenCalled();
+
+    state.pages.set(null, { entries: [], nextCursor: null });
+    const removed = waitForElementToBeRemoved(() =>
+      screen.queryByRole("button", { name: "Preview deleted artifact Plan" }),
+    );
+    await task.restored(plan);
+    await removed;
+  });
+
+  /** A tile showing two pages, with the host's next first page already changed. */
+  async function twoPagesLoaded() {
+    const [newest, older] = [
+      entry("Newest", 1, "spec"),
+      entry("Older", 2, "spec"),
+    ];
+    state.pages.set(null, { entries: [newest], nextCursor: "after-newest" });
+    state.pages.set("after-newest", { entries: [older], nextCursor: null });
+    await renderTile([newest, older]);
+    await find("Newest");
+    const more = loadMore();
+    if (more === null) throw new Error("no Load more button");
+    fireEvent.click(more);
+    await find("Older");
+    state.listCursors = [];
+    return { newest, older };
+  }
+
+  it.each([
+    {
+      change: "an artifact is deleted",
+      after: [entry("Latest", 0, "spec")],
+      deliver: () => task.deleted(entry("Latest", 0, "spec")),
+    },
+    {
+      change: "a restore rotates the journal",
+      after: [entry("Newest", 1, "spec")],
+      deliver: () => task.restored(entry("Older", 2, "spec")),
+    },
+    {
+      change: "an artifact is deleted again at a later time",
+      after: [entry("Older", 0, "spec")],
+      deliver: () => task.deleted(entry("Older", 0, "spec")),
+    },
+  ])(
+    "reloads the first page once and drops the later ones when $change",
+    async ({ after, deliver }) => {
+      await twoPagesLoaded();
+      state.pages.set(null, { entries: after, nextCursor: "after-latest" });
+
+      await deliver();
+
+      // The fresh first page names a next one; the two loaded pages did not.
+      await screen.findByRole("button", { name: "Load more" });
+      expect(listedTitles()).toEqual(after.map(({ title }) => title));
+      expect(state.listCursors).toEqual([null]);
+    },
+  );
+
+  it("asks the host for the same next cursor again after a restore reset the list, never reusing the cached page", async () => {
+    const [newest, older, oldest] = [
+      entry("Newest", 1, "spec"),
+      entry("Older", 2, "spec"),
+      entry("Oldest", 3, "spec"),
+    ];
+    state.pages.set(null, { entries: [newest], nextCursor: "after-newest" });
+    state.pages.set("after-newest", {
+      entries: [older, oldest],
+      nextCursor: null,
+    });
+    await renderTile([newest, older, oldest]);
+    await find("Newest");
+    const first = loadMore();
+    if (first === null) throw new Error("no Load more button");
+    fireEvent.click(first);
+    await find("Older");
+    expect(listedTitles()).toEqual(["Newest", "Older", "Oldest"]);
+    expect(state.listCursors).toEqual([null, "after-newest"]);
+
+    // Another computer restores Older: the first page is unchanged and keeps its next cursor,
+    // but the page behind that cursor no longer holds Older.
+    state.pages.set("after-newest", { entries: [oldest], nextCursor: null });
+    state.listCursors = [];
+    await task.restored(older);
+    await screen.findByRole("button", { name: "Load more" });
+    expect(listedTitles()).toEqual(["Newest"]);
+
+    const again = loadMore();
+    if (again === null) throw new Error("no Load more button");
+    fireEvent.click(again);
+    await find("Oldest");
+
+    expect(state.listCursors).toContain("after-newest");
+    expect(listedTitles()).toEqual(["Newest", "Oldest"]);
+    expect(
+      screen.queryByRole("button", { name: "Preview deleted artifact Older" }),
+    ).toBeNull();
+  });
+
+  it("leaves another host's cached page of the same task alone when a deletion changes", async () => {
+    const [newest, older] = [
+      entry("Newest", 1, "spec"),
+      entry("Older", 2, "spec"),
+    ];
+    state.pages.set(null, { entries: [newest], nextCursor: "after-newest" });
+    await renderTile([newest, older]);
+    await find("Newest");
+    const otherHostPage = hostQueryKeys.method<
+      HostRpcRegistry,
+      "epic.deletedArtifacts.list"
+    >("host-b", "epic.deletedArtifacts.list", {
+      epicId: "epic-a",
+      cursor: "after-newest",
+      limit: 50,
+    });
+    const held = {
+      source: "records" as const,
+      entries: [older],
+      nextCursor: null,
+    };
+    queryClient.setQueryData(otherHostPage, held);
+    expect(queryClient.getQueryState(otherHostPage)?.isInvalidated).toBe(false);
+
+    state.pages.set(null, { entries: [newest], nextCursor: "after-newest" });
+    state.listCursors = [];
+    await task.restored(older);
+    await waitFor(() => expect(state.listCursors).toEqual([null]));
+
+    // This host's list reloaded; the other host's page was neither dropped nor marked stale.
+    expect(queryClient.getQueryData(otherHostPage)).toEqual(held);
+    expect(queryClient.getQueryState(otherHostPage)?.isInvalidated).toBe(false);
+  });
+
+  it("keeps the rows and offers Retry when the first page's refresh fails after it loaded", async () => {
+    const [newest, older] = [
+      entry("Newest", 1, "spec"),
+      entry("Older", 2, "spec"),
+    ];
+    state.pages.set(null, { entries: [newest, older], nextCursor: null });
+    await renderTile([newest, older]);
+    await find("Older");
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+
+    state.failingCursors.add(null);
+    await task.restored(older);
+
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    expect(listedTitles()).toEqual(["Newest", "Older"]);
+
+    state.failingCursors.clear();
+    state.pages.set(null, { entries: [newest], nextCursor: null });
+    const release = Promise.withResolvers<void>();
+    state.holdFirstPage = release.promise;
+    fireEvent.click(retry);
+    await waitFor(() => expect(retry.hasAttribute("disabled")).toBe(true));
+    expect(retry.querySelector('[aria-hidden="true"]')).not.toBeNull();
+    release.resolve();
+    await waitFor(() => expect(listedTitles()).toEqual(["Newest"]));
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("keeps each restore disabled while its own request is on its way, however many are pending", async () => {
+    const [first, second] = [
+      entry("First", 1, "spec"),
+      entry("Second", 2, "spec"),
+    ];
+    state.pages.set(null, { entries: [first, second], nextCursor: null });
+    const replies = new Map<string, PromiseWithResolvers<unknown>>();
+    const sent = new Map<string, PromiseWithResolvers<void>>();
+    for (const gone of [first, second]) {
+      replies.set(gone.artifactId, Promise.withResolvers<unknown>());
+      sent.set(gone.artifactId, Promise.withResolvers<void>());
+    }
+    state.answerRevive = (params) => {
+      const { artifactId } = params as { artifactId: string };
+      sent.get(artifactId)?.resolve();
+      return replies.get(artifactId)?.promise ?? Promise.reject(new Error("?"));
+    };
+    await renderTile([first, second]);
+    const disabled = async (title: string): Promise<boolean> =>
+      restoreIn(await row(title)).hasAttribute("disabled");
+    // The button keeps its label; the working indicator is the aria-hidden spinner inside it.
+    const working = async (title: string): Promise<boolean> => {
+      const button = restoreIn(await row(title));
+      expect(button.textContent).toContain("Restore artifact");
+      return button.querySelector('[aria-hidden="true"]') !== null;
+    };
+    expect(await working("First")).toBe(false);
+    expect(await working("Second")).toBe(false);
+
+    fireEvent.click(restoreIn(await row("First")));
+    await act(() => sent.get(first.artifactId)?.promise ?? Promise.resolve());
+    fireEvent.click(restoreIn(await row("Second")));
+    await act(() => sent.get(second.artifactId)?.promise ?? Promise.resolve());
+
+    // Starting the second did not release the first.
+    expect(await disabled("First")).toBe(true);
+    expect(await disabled("Second")).toBe(true);
+    expect(await working("First")).toBe(true);
+    expect(await working("Second")).toBe(true);
+
+    await act(async () => {
+      replies.get(first.artifactId)?.resolve(answer(first, "queued"));
+      await replies.get(first.artifactId)?.promise;
+    });
+    await within(await row("First")).findByRole("status");
+    expect(await disabled("First")).toBe(false);
+    expect(await disabled("Second")).toBe(true);
+    expect(await working("First")).toBe(false);
+    expect(await working("Second")).toBe(true);
+
+    await act(async () => {
+      replies.get(second.artifactId)?.resolve(answer(second, "queued"));
+      await replies.get(second.artifactId)?.promise;
+    });
+    await within(await row("Second")).findByRole("status");
+    expect(await disabled("Second")).toBe(false);
+    expect(await working("Second")).toBe(false);
+    expect(state.revives).toHaveLength(2);
+  });
+
+  it.each([
+    {
+      change: "only the task's title changes",
+      deliver: () => task.retitled("Renamed task"),
+    },
+    {
+      change: "the journal rotates with the same deletions",
+      deliver: () => task.replaced(),
+    },
+  ])("keeps the loaded pages when $change", async ({ deliver }) => {
+    const { older } = await twoPagesLoaded();
+
+    await deliver();
+
+    expect(state.listCursors).toEqual([]);
+    expect(listedTitles()).toEqual(["Newest", "Older"]);
+    // The same tile does reload for a real change, so its watch is live.
+    state.pages.set(null, { entries: [], nextCursor: null });
+    await task.restored(older);
+    await screen.findByText("No deleted artifacts");
+    expect(state.listCursors).toEqual([null]);
+  });
+
+  it.each([
+    { status: "already-live" as const, after: [] },
+    { status: "stale" as const, after: [entry("Deleted again", 0, "spec")] },
+  ])(
+    "reloads the list, without restoring, when the host answers $status",
+    async ({ status, after }) => {
+      const plan = entry("Plan", 1, "spec");
+      state.pages.set(null, { entries: [plan], nextCursor: null });
+      state.answerRevive = () => {
+        state.pages.set(null, { entries: after, nextCursor: null });
+        return Promise.resolve(answer(plan, status));
+      };
+      await renderTile([]);
+
+      fireEvent.click(restoreIn(await row("Plan")));
+
+      await waitForElementToBeRemoved(() =>
+        screen.queryByRole("button", {
+          name: "Preview deleted artifact Plan",
+        }),
+      );
+      expect(
+        screen
+          .queryAllByRole("button", { name: previewName })
+          .map((button) => button.getAttribute("aria-label")),
+      ).toEqual(after.map(({ title }) => `Preview deleted artifact ${title}`));
+      expect(screen.queryByText(/restoring…/i)).toBeNull();
+      expect(toast).not.toHaveBeenCalled();
+    },
+  );
+
+  it("offers the restore again when the host could not queue it", async () => {
+    state.pages.set(null, {
+      entries: [entry("Plan", 1, "spec")],
+      nextCursor: null,
+    });
+    const refused = Promise.withResolvers<void>();
+    toast.error.mockImplementation(() => refused.resolve());
+    state.answerRevive = () =>
+      Promise.reject(
+        new HostRpcError({
+          code: "RPC_ERROR",
+          message: "Artifact revive could not complete now: unreadable",
+          requestId: "request-1",
+          method: "epic.deletedArtifacts.revive",
+          fatalDetails: null,
+        }),
+      );
+    await renderTile([]);
+
+    fireEvent.click(restoreIn(await row("Plan")));
+    await act(() => refused.promise);
+
+    const planRow = await row("Plan");
+    expect(restoreIn(planRow).hasAttribute("disabled")).toBe(false);
+    expect(within(planRow).queryByText(/restoring…/i)).toBeNull();
+  });
+});
