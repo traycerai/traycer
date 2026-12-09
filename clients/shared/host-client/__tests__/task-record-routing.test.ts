@@ -1,5 +1,5 @@
 // The task records Traycer cloud holds (its host list, browser catalog,
-// simulator catalog, task contexts and agent graph) are asked of the peer the
+// simulator catalog, task contexts, agent graph and the agent a reference names) are asked of the peer the
 // requester names: the pool when its handshake lists the method, refused
 // before anything leaves when it does not, a computer as before. The element
 // edit behind the canvas stays a computer's.
@@ -29,6 +29,7 @@ const UNARY_TASK_RECORDS = [
   "epic.getTaskContexts",
   "epic.listTaskHosts",
   "simulator.catalog.read",
+  "agent.resolveReference",
 ] as const;
 type TaskRecordMethod = (typeof UNARY_TASK_RECORDS)[number];
 
@@ -56,6 +57,7 @@ function clientOverRecordingTransport(): {
       "epic.getTaskContexts": down("epic.getTaskContexts"),
       "epic.listTaskHosts": down("epic.listTaskHosts"),
       "simulator.catalog.read": down("simulator.catalog.read"),
+      "agent.resolveReference": down("agent.resolveReference"),
       "epic.editArtboard": down("epic.editArtboard"),
     },
   });
@@ -88,6 +90,7 @@ const REQUESTS: Record<TaskRecordMethod, unknown> = {
   "epic.getTaskContexts": { taskIds: ["task-1"] },
   "epic.listTaskHosts": { taskId: "task-1" },
   "simulator.catalog.read": { epicId: "epic-1" },
+  "agent.resolveReference": { taskId: "task-1", text: "agent-1" },
 };
 
 async function call(

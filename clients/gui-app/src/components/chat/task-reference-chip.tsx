@@ -84,7 +84,9 @@ export function TaskReferenceChip(props: {
 
 function CodeReference(props: { readonly referenceId: string }): ReactNode {
   const queryClient = useContext(QueryClientContext);
-  const hostClient = useOptionalHostClient();
+  // An agent reference is a task record: on Traycer cloud the window's client
+  // names no host, and the cloud resolves it.
+  const hostClient = useTaskRecordRequester(useOptionalHostClient());
   const asWritten = referenceIdAsWritten(props.referenceId, "code");
   if (
     queryClient === undefined ||
@@ -107,8 +109,13 @@ function TaskTitleSourcesGate(props: {
 }): ReactNode {
   const queryClient = useContext(QueryClientContext);
   const hostClient = useOptionalHostClient();
+  const agentClient = useTaskRecordRequester(hostClient);
   const asWritten = referenceIdAsWritten(props.referenceId, "text");
-  if (queryClient === undefined || hostClient === null) {
+  if (
+    queryClient === undefined ||
+    hostClient === null ||
+    agentClient === null
+  ) {
     return asWritten;
   }
   if (COMPLETE_ID.test(props.referenceId)) {
@@ -120,7 +127,7 @@ function TaskTitleSourcesGate(props: {
         notATask={
           <LocatedAgentReferenceChip
             publicId={props.referenceId}
-            hostClient={hostClient}
+            hostClient={agentClient}
             fallback={asWritten}
           />
         }

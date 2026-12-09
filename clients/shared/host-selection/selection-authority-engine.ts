@@ -2591,7 +2591,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     if (
       effectiveHostId === null &&
       (!this.hasFleetAnswer ||
-        this.coldStartTargetHeld(targetHostId, leases, now))
+        (!poolOpen && this.coldStartTargetHeld(targetHostId, leases, now)))
     ) {
       this.returnReady = null;
       return null;
@@ -2605,6 +2605,23 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     const effective = this.leaseFor(effectiveHostId, leases);
     const returning =
       effective?.status === "ready" && this.departures.has(effective.hostId);
+    // With the cloud open, this machine's own computer holds nothing while it
+    // starts or restarts: the cloud serves at once, and the computer takes
+    // over again once it has been ready for the return window (the owner's
+    // "Traycer cloud at once"). A remote computer's restart, and any
+    // reconnect, keep their holds.
+    // Down, not merely busy: the outage lane also runs for a HostController job
+    // that restarts nothing (a lifecycle mode change, a service registration),
+    // and its lease reads `restarting-expected` while its session is up. That
+    // exemption is for the computer still serving: one already released comes
+    // back only through `readyComputer`'s return clock, once its lane ends.
+    const restartingHere = (lease: HostLeaseSnapshot | null): boolean =>
+      poolOpen &&
+      lease?.status === "restarting-expected" &&
+      lease.hostId === this.fleet.localHostId &&
+      (!this.hasLiveSession(lease.hostId) ||
+        incumbent?.kind !== "computer" ||
+        incumbent.hostId !== lease.hostId);
 
     // A ready fallback can serve while discovery points at another computer.
     // Its next session loss still gets the serving incumbent's normal hold,
@@ -2616,7 +2633,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       incumbent?.kind === "computer" &&
       incumbent.hostId !== this.selection.effectiveHostId &&
       this.mayKeepServing(incumbent.hostId, effective, targetHostId, leases) &&
-      (incumbentLease?.status === "restarting-expected" ||
+      ((incumbentLease?.status === "restarting-expected" &&
+        !restartingHere(incumbentLease)) ||
         (incumbentLease?.status === "connecting" &&
           effective?.status !== "ready"));
     if (heldDuringDiscovery) {
@@ -2624,11 +2642,16 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return incumbent;
     }
 
+    // With the cloud open, a computer that has never served this identity is
+    // starting, not reconnecting: the launch's own computer serves no hold.
     const heldEffective =
-      effective?.status === "restarting-expected" ||
+      (effective?.status === "restarting-expected" &&
+        !restartingHere(effective)) ||
       (effective?.status === "connecting" &&
-        (incumbentLease?.hostId === effective.hostId ||
-          (!this.servedByComputer &&
+        ((incumbentLease?.hostId === effective.hostId &&
+          (this.servedByComputer || !poolOpen)) ||
+          (!poolOpen &&
+            !this.servedByComputer &&
             effective.hostId === this.fleet.localHostId &&
             !this.localEnsureGaveUp)));
     if (

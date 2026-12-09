@@ -137,6 +137,9 @@ vi.mock("@/hooks/epic/use-epic-session-host-client", () => ({
 vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
   useEpicSessionHostId: () => "host-1",
 }));
+vi.mock("@/hooks/host/use-tab-host-client", () => ({
+  useTabHostClient: () => hostClientRef.current,
+}));
 vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
   useTabHostId: () => "host-1",
 }));
