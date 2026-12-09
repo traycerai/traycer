@@ -1,6 +1,4 @@
 import Image from "@tiptap/extension-image";
-import { ReactNodeViewRenderer } from "@tiptap/react";
-import { ArtifactImageNodeView } from "./artifact-image-node-view";
 
 /** Artifact image schema: portable src/alt plus collaboration-only render data. */
 export const ArtifactImageNode = Image.extend({
@@ -17,8 +15,5 @@ export const ArtifactImageNode = Image.extend({
   // the attachment hash that its renderer requires.
   parseHTML() {
     return [];
-  },
-  addNodeView() {
-    return ReactNodeViewRenderer(ArtifactImageNodeView);
   },
 });

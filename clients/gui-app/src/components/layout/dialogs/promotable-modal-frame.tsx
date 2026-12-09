@@ -1,4 +1,4 @@
-import { useId, useRef, type ReactNode } from "react";
+import { useCallback, useId, useRef, type ReactNode } from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { SquareArrowOutUpRight, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -8,6 +8,8 @@ import {
   interactionStartedOnOverlay,
 } from "@/components/layout/dialogs/dialog-outside-guard";
 import { BackdropDimSource } from "@/components/ui/backdrop-dim-source";
+import { useOverlayFocusReturn } from "@/components/ui/overlay-focus-return";
+import { useDialogSurfaceRef } from "@/components/ui/dialog-surfaces";
 import { useTitleBarDragSuppression } from "@/stores/layout/title-bar-drag-store";
 
 interface PromotableModalFrameProps {
@@ -29,7 +31,11 @@ interface PromotableModalFrameProps {
    * body that consumed the key itself.
    */
   readonly onEscapeKeyDown: (event: KeyboardEvent) => void;
-  readonly onOpenAutoFocus: ((event: Event) => void) | undefined;
+  /**
+   * Whether opening moves focus into the frame. `false` leaves focus where it
+   * is, for a caller whose focus belongs to a surface outside the frame.
+   */
+  readonly focusOnOpen: boolean;
   readonly children: ReactNode;
 }
 
@@ -60,6 +66,15 @@ export function PromotableModalFrame(
 ): ReactNode {
   const overlayRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const setContentNode = useCallback((node: HTMLDivElement | null) => {
+    contentRef.current = node;
+  }, []);
+  // Settings and History open from a shortcut, the palette or a menu, never
+  // from a trigger. The frame outlives the content Radix remounts when the
+  // theme editor flips modality, so the place to return to does too.
+  const surfaceRef = useDialogSurfaceRef(setContentNode);
+  const { ref: focusReturnRef, onCloseAutoFocus: returnFocusOnClose } =
+    useOverlayFocusReturn(surfaceRef, undefined);
   // The frame is 80% of the window, so it lies over the side strip's and the
   // header's window-drag regions. Electron resolves those at the OS level,
   // before the DOM: a press on the frame where a drag region sits underneath
@@ -110,11 +125,19 @@ export function PromotableModalFrame(
         <BackdropDimSource strength="30" />
       </DialogPrimitive.Overlay>
       <DialogPrimitive.Content
-        ref={contentRef}
+        ref={focusReturnRef}
         data-slot="dialog-content"
         aria-describedby={undefined}
         className={cn(FRAME_CONTENT_CLASS, props.contentClassName)}
-        onOpenAutoFocus={props.onOpenAutoFocus}
+        // The frame takes focus itself. Radix would give it to the first
+        // control, which is a title-bar button (Settings' Previous track), and
+        // that button's tooltip opens on focus as if it had been pressed. The
+        // first Tab still reaches the title bar.
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          if (props.focusOnOpen) contentRef.current?.focus();
+        }}
+        onCloseAutoFocus={returnFocusOnClose}
         onPointerDownOutside={preventUnlessGenuineBackdropGesture}
         onInteractOutside={preventUnlessGenuineBackdropGesture}
         onEscapeKeyDown={props.onEscapeKeyDown}

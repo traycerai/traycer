@@ -1,4 +1,4 @@
-import { ipcRenderer } from "electron";
+import { invokeRunnerHost } from "./runner-host-invoke";
 import { RunnerHostInvoke } from "../ipc-contracts/ipc-channels";
 
 /**
@@ -14,7 +14,7 @@ export interface PowerBridgeSurface {
 export function buildPowerBridge(): PowerBridgeSurface {
   return {
     setSleepBlocked: (blocked) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.powerSetSleepBlocked,
         blocked,
       ) as Promise<void>,

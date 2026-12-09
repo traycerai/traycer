@@ -10,7 +10,17 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
-import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  POOL_HOST_ID,
+  type HostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/host-directory";
+import {
+  remoteEntry,
+  sandboxFacts,
+} from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
+import type { RetainingChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
 import {
   type EpicRouteFocusIntent,
   useEpicRouteSynchronization,
@@ -23,6 +33,7 @@ import type {
   TileLayoutNode,
 } from "@/stores/epics/canvas/types";
 import type { EpicCanvasStore } from "@/stores/epics/canvas/store";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { getCurrentNestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import {
@@ -55,6 +66,7 @@ import {
 import {
   HOSTED_TILE_INSTANCE_ID_ATTRIBUTE,
   HOSTED_TILE_PANE_ID_ATTRIBUTE,
+  HOSTED_TILE_VIEW_TAB_ID_ATTRIBUTE,
 } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 
 type CanvasStoreSlice = Pick<
@@ -103,6 +115,9 @@ interface TestState {
   chatRecordListAuthoritative: boolean;
   /** Whether the `useCloudChatList` mock has answered (`isSuccess`) yet. */
   cloudChatListAnswered: boolean;
+  cloudArmRows: readonly CloudChatSummary[];
+  cloudArmSettled: boolean;
+  servingWitness: RetainingChatServingWitness | null;
   /** The host that owns every cloud row the mock lists. */
   cloudOwnerHostId: string;
   /** Content-activity clock of a cloud row, by chat id (default 1). */
@@ -124,6 +139,7 @@ interface TestState {
   openEpicState: {
     readonly setLastFocusedArtifactId: Mock;
     readonly setLastFocusedThreadId: Mock;
+    chats: OpenEpicState["chats"];
   };
 }
 
@@ -147,6 +163,9 @@ const testState = vi.hoisted<TestState>(() => ({
   cloudCollaboratorChatIds: new Set<string>(),
   chatRecordListAuthoritative: true,
   cloudChatListAnswered: true,
+  cloudArmRows: [],
+  cloudArmSettled: true,
+  servingWitness: null,
   cloudOwnerHostId: "owner-host",
   cloudChatActivity: {},
   nodeRecency: {},
@@ -164,6 +183,7 @@ const testState = vi.hoisted<TestState>(() => ({
   openEpicState: {
     setLastFocusedArtifactId: vi.fn(),
     setLastFocusedThreadId: vi.fn(),
+    chats: { allIds: [], byId: {} },
   },
 }));
 
@@ -188,13 +208,13 @@ vi.mock("@/lib/canvas/tile-open/open-tile", () => ({
     _tabId: string,
     prepare: () => unknown,
   ) => prepare(),
-  openTileWithNavigation: (
+  openTileReportingPlacement: (
     intent: unknown,
     navigateNested: (typeof tileNavigationMocks.navigationSeams)[number],
   ) => {
     tileNavigationMocks.navigationSeams.push(navigateNested);
     tileNavigationMocks.openTile(intent);
-    return null;
+    return { target: null, placement: { kind: "not-placed" } };
   },
 }));
 
@@ -215,6 +235,7 @@ vi.mock("@/providers/use-open-epic-handle", () => ({
   useOpenEpicHandle: () => ({
     store: {
       getState: () => testState.openEpicState,
+      subscribe: () => () => undefined,
     },
   }),
 }));
@@ -341,6 +362,16 @@ vi.mock("@/lib/host", async (importOriginal) => {
   return { ...actual, useHostClient: () => null };
 });
 
+vi.mock("@/hooks/environment/use-environment-arms", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/environment/use-environment-arms")
+  >()),
+  useEnvironmentArmChatState: () => ({
+    chats: testState.cloudArmRows,
+    settled: testState.cloudArmSettled,
+  }),
+}));
+
 // A SETTLED, successful list - the sweep under test refuses to run until the
 // cloud list has produced an answer that can AUTHORIZE it (success,
 // `E_HOST_UNSUPPORTED`, or a disabled query), because an in-flight or
@@ -353,29 +384,6 @@ vi.mock("@/lib/host", async (importOriginal) => {
 // consumer starts reading fails `compile` here rather than silently reading
 // `undefined`.
 vi.mock("@/hooks/chats/use-cloud-chat-queries", () => {
-  const cloudRow = (
-    chatId: string,
-    isOwnedByViewer: boolean,
-  ): CloudChatSummary => ({
-    identity: {
-      taskId: EPIC_ID,
-      chatId,
-      ownerUserId: isOwnedByViewer ? "user-1" : "collaborator-1",
-    },
-    ownerHostId: testState.cloudOwnerHostId,
-    createdAt: 1,
-    visibility: "task",
-    title: null,
-    isTitleEditedByUser: false,
-    parentChatId: null,
-    isArchived: false,
-    runSettingsSummary: null,
-    metadataUpdatedAt: testState.cloudChatActivity[chatId] ?? 1,
-    headSha256: null,
-    publishedAt: null,
-    throughRecordSeq: null,
-    isOwnedByViewer,
-  });
   // Keeps one identity while the fixture does, as the query's own `data` does.
   // A fresh object per render would re-fire the sweep on any rerender, which
   // hides a dependency the effect is missing.
@@ -467,6 +475,7 @@ const THREAD_FOCUS_INTENT: EpicRouteFocusIntent = {
   tabId: TAB_ID,
   focusedAt: 123,
   focusArtifactId: "artifact-1",
+  focusAgentPublicId: undefined,
   focusThreadId: "thread-1",
   focusPaneId: undefined,
   focusTileInstanceId: undefined,
@@ -512,6 +521,9 @@ function resetStores(): void {
   testState.cloudCollaboratorChatIds = new Set();
   testState.chatRecordListAuthoritative = true;
   testState.cloudChatListAnswered = true;
+  testState.cloudArmRows = [];
+  testState.cloudArmSettled = true;
+  testState.servingWitness = null;
   testState.cloudOwnerHostId = "owner-host";
   testState.cloudChatActivity = {};
   testState.nodeRecency = {};
@@ -529,6 +541,7 @@ function resetStores(): void {
   });
   testState.openEpicState.setLastFocusedArtifactId.mockClear();
   testState.openEpicState.setLastFocusedThreadId.mockClear();
+  testState.openEpicState.chats = { allIds: [], byId: {} };
   useTabRecoveryHistory.setState({ entries: [], ready: true });
 }
 
@@ -642,9 +655,33 @@ function routeIntent(
     tabId,
     focusedAt: undefined,
     focusArtifactId: undefined,
+    focusAgentPublicId: undefined,
     focusThreadId: undefined,
     focusPaneId,
     focusTileInstanceId,
+  };
+}
+
+function cloudRow(chatId: string, isOwnedByViewer: boolean): CloudChatSummary {
+  return {
+    identity: {
+      taskId: EPIC_ID,
+      chatId,
+      ownerUserId: isOwnedByViewer ? "user-1" : "collaborator-1",
+    },
+    ownerHostId: testState.cloudOwnerHostId,
+    createdAt: 1,
+    visibility: "task",
+    title: null,
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    isArchived: false,
+    runSettingsSummary: null,
+    metadataUpdatedAt: testState.cloudChatActivity[chatId] ?? 1,
+    headSha256: null,
+    publishedAt: null,
+    throughRecordSeq: null,
+    isOwnedByViewer,
   };
 }
 
@@ -693,7 +730,16 @@ async function withRealCanvas(
       mount: (intent) => {
         const hook = renderHook(
           (props: EpicRouteFocusIntent) => useEpicRouteSynchronization(props),
-          { initialProps: intent },
+          {
+            initialProps: intent,
+            wrapper: ({ children }: { readonly children: ReactNode }) => (
+              <ChatServingWitnessContext.Provider
+                value={testState.servingWitness}
+              >
+                {children}
+              </ChatServingWitnessContext.Provider>
+            ),
+          },
         );
         unmounts.push(hook.unmount);
         return hook;
@@ -755,6 +801,7 @@ describe("useEpicRouteSynchronization", () => {
           tabId: TAB_ID,
           focusedAt: undefined,
           focusArtifactId: undefined,
+          focusAgentPublicId: undefined,
           focusThreadId: undefined,
           focusPaneId: undefined,
           focusTileInstanceId: undefined,
@@ -847,6 +894,7 @@ describe("useEpicRouteSynchronization", () => {
           tabId: TAB_ID,
           focusedAt: 904,
           focusArtifactId: "chat-notified",
+          focusAgentPublicId: undefined,
           focusThreadId: undefined,
           focusPaneId: undefined,
           focusTileInstanceId: undefined,
@@ -891,6 +939,7 @@ describe("useEpicRouteSynchronization", () => {
           tabId: TAB_ID,
           focusedAt: undefined,
           focusArtifactId: undefined,
+          focusAgentPublicId: undefined,
           focusThreadId: undefined,
           focusPaneId: "pane-current",
           focusTileInstanceId: "tile-b",
@@ -934,6 +983,7 @@ describe("useEpicRouteSynchronization", () => {
           tabId: TAB_ID,
           focusedAt: undefined,
           focusArtifactId: undefined,
+          focusAgentPublicId: undefined,
           focusThreadId: undefined,
           focusPaneId: "pane-current",
           focusTileInstanceId: "tile-a",
@@ -948,6 +998,7 @@ describe("useEpicRouteSynchronization", () => {
       tabId: TAB_ID,
       focusedAt: undefined,
       focusArtifactId: undefined,
+      focusAgentPublicId: undefined,
       focusThreadId: undefined,
       focusPaneId: "pane-current",
       focusTileInstanceId: "tile-b",
@@ -1004,6 +1055,7 @@ describe("useEpicRouteSynchronization", () => {
             tabId: realTabId,
             focusedAt: undefined,
             focusArtifactId: undefined,
+            focusAgentPublicId: undefined,
             focusThreadId: undefined,
             focusPaneId: paneId,
             focusTileInstanceId: "tile-a",
@@ -1053,6 +1105,7 @@ describe("useEpicRouteSynchronization", () => {
           tabId: TAB_ID,
           focusedAt: undefined,
           focusArtifactId: undefined,
+          focusAgentPublicId: undefined,
           focusThreadId: undefined,
           focusPaneId: "pane-current",
           focusTileInstanceId: undefined,
@@ -1122,6 +1175,7 @@ describe("useEpicRouteSynchronization", () => {
           tabId: TAB_ID,
           focusedAt: undefined,
           focusArtifactId: undefined,
+          focusAgentPublicId: undefined,
           focusThreadId: undefined,
           focusPaneId: "pane-current",
           focusTileInstanceId: "tile-stale",
@@ -1160,6 +1214,7 @@ describe("useEpicRouteSynchronization", () => {
           tabId: TAB_ID,
           focusedAt: undefined,
           focusArtifactId: undefined,
+          focusAgentPublicId: undefined,
           focusThreadId: undefined,
           focusPaneId: "pane-stale",
           focusTileInstanceId: undefined,
@@ -1498,6 +1553,7 @@ describe("useEpicRouteSynchronization", () => {
       tabId: TAB_ID,
       focusedAt: undefined,
       focusArtifactId: undefined,
+      focusAgentPublicId: undefined,
       focusThreadId: undefined,
       focusPaneId: undefined,
       focusTileInstanceId: undefined,
@@ -1753,6 +1809,53 @@ describe("useEpicRouteSynchronization", () => {
     });
   });
 
+  it("opens the projected environment-owned team sandbox record with its environment owner key", async () => {
+    await withRealCanvas("Team sandbox record", async ({ tabId, mount }) => {
+      const owner = remoteEntry("team-sandbox", {
+        ...sandboxFacts("team-1"),
+        state: "suspended",
+      });
+      testState.useRealResolver = true;
+      testState.records = [
+        { ...landingRecord("environment-chat", "chat"), hostId: owner.hostId },
+      ];
+      testState.hostDirectory = { [owner.hostId]: owner };
+      testState.openEpicState.chats = {
+        allIds: ["environment-chat"],
+        byId: {
+          "environment-chat": {
+            id: "environment-chat",
+            title: "Environment chat",
+            parentId: null,
+            createdAt: 1,
+            updatedAt: 2,
+            userId: "env_team",
+            ownedByViewer: true,
+            hostId: owner.hostId,
+            isTitleEditedByUser: false,
+            docResident: false,
+            pendingMove: false,
+            archivedAt: null,
+            settings: null,
+          },
+        },
+      } satisfies OpenEpicState["chats"];
+
+      mount(routeIntent(tabId, undefined, undefined));
+
+      await waitFor(() => {
+        expect(openedTileRefs()).toMatchObject([
+          {
+            id: "environment-chat",
+            type: "chat",
+            hostId: owner.hostId,
+            ownerUserId: "env_team",
+          },
+        ]);
+      });
+    });
+  });
+
   describe("a task whose chats only the cloud lists", () => {
     const REACHABLE_OWNER: HostDirectoryEntry = {
       hostId: "owner-host",
@@ -1851,6 +1954,123 @@ describe("useEpicRouteSynchronization", () => {
       });
     });
   });
+
+  it("opens a collaborator's published copy from pool records and preserves the first-open choice on handback", async () => {
+    await withRealCanvas("Pool-served task", async ({ tabId, mount }) => {
+      testState.useRealResolver = true;
+      testState.sessionHostId = POOL_HOST_ID;
+      testState.chatRecordListAuthoritative = false;
+      testState.cloudChatListAnswered = false;
+      testState.records = [landingRecord("spec-1", "spec")];
+      const intent = routeIntent(tabId, undefined, undefined);
+      const poolChats = [cloudRow("theirs-1", false)];
+      const hook = mount({ ...intent, poolChats });
+      expect(openedTileRefs()).toEqual([]);
+
+      // The collaborator's foreign row is in the pool list and is absent
+      // from the editable projection, even after that projection is settled.
+      testState.chatRecordListAuthoritative = true;
+      hook.rerender({ ...intent, poolChats });
+      const copy = {
+        id: `published-chat:${EPIC_ID}:collaborator-1:theirs-1`,
+        type: "published-chat",
+        hostId: POOL_HOST_ID,
+        ownerHostId: "owner-host",
+      };
+      await waitFor(() => expect(openedTileRefs()).toMatchObject([copy]));
+
+      testState.sessionHostId = "owner-host";
+      testState.cloudChatListAnswered = true;
+      testState.cloudCollaboratorChatIds = new Set(["newer-chat"]);
+      hook.rerender(intent);
+      expect(openedTileRefs()).toMatchObject([copy]);
+    });
+  });
+
+  it("lands on a spec once the pool answers with no chat records", async () => {
+    await withRealCanvas("Pool-served task", async ({ tabId, mount }) => {
+      testState.useRealResolver = true;
+      testState.sessionHostId = POOL_HOST_ID;
+      testState.cloudChatListAnswered = false;
+      testState.records = [landingRecord("spec-1", "spec")];
+      const intent = routeIntent(tabId, undefined, undefined);
+      const hook = mount(intent);
+      expect(openedTileIds()).toEqual([]);
+
+      hook.rerender({ ...intent, poolChats: [] });
+      await waitFor(() => expect(openedTileIds()).toEqual(["spec-1"]));
+    });
+  });
+
+  it.each([{ olderPoolChat: false }, { olderPoolChat: true }])(
+    "waits for a private team chat in a sleeping sandbox (older pool chat: $olderPoolChat)",
+    async ({ olderPoolChat }) => {
+      await withRealCanvas(
+        "Pool-served task with a team sandbox",
+        async ({ tabId, mount }) => {
+          const owner = remoteEntry("team-sandbox", {
+            ...sandboxFacts("team-1"),
+            state: "suspended",
+          });
+          testState.useRealResolver = true;
+          testState.sessionHostId = POOL_HOST_ID;
+          testState.cloudChatListAnswered = false;
+          testState.records = [landingRecord("spec-1", "spec")];
+          const sleepingOwner: RemoteHostDirectoryEntry = {
+            ...owner,
+            transportDialability: "not-dialable",
+            remoteStatus: { ...owner.remoteStatus, connectivity: "offline" },
+          };
+          testState.hostDirectory = { [owner.hostId]: sleepingOwner };
+          testState.cloudArmSettled = false;
+          testState.servingWitness = {
+            verdictFor: () => "at-rest",
+            subscribe: () => () => undefined,
+            retain: () => () => undefined,
+            reopen: () => undefined,
+            servingFor: () => null,
+            endedUnservedFor: () => false,
+          };
+
+          const intent = routeIntent(tabId, undefined, undefined);
+          const hook = mount(intent);
+          const poolChats = olderPoolChat
+            ? [cloudRow("older-collaborator", false)]
+            : [];
+          hook.rerender({ ...intent, poolChats });
+          expect(openedTileIds()).toEqual([]);
+
+          testState.cloudArmRows = [
+            {
+              ...cloudRow("team-chat", false),
+              ownerHostId: owner.hostId,
+              identity: {
+                taskId: EPIC_ID,
+                chatId: "team-chat",
+                ownerUserId: "env_team",
+              },
+              creatorUserId: "user-test",
+              visibility: "private",
+              metadataUpdatedAt: 2,
+            },
+          ];
+          testState.cloudArmSettled = true;
+          hook.rerender({ ...intent, poolChats });
+
+          await waitFor(() => {
+            expect(openedTileRefs()).toMatchObject([
+              {
+                id: "team-chat",
+                type: "chat",
+                hostId: owner.hostId,
+                ownerUserId: "env_team",
+              },
+            ]);
+          });
+        },
+      );
+    },
+  );
 
   it("opens the chat that follows a first batch of html on a canvas with no layout", async () => {
     await withRealCanvas("No layout", async ({ store, tabId, mount }) => {
@@ -2098,6 +2318,7 @@ describe("useEpicRouteSynchronization", () => {
       tabId: TAB_ID,
       focusedAt: undefined,
       focusArtifactId: undefined,
+      focusAgentPublicId: undefined,
       focusThreadId: undefined,
       focusPaneId: undefined,
       focusTileInstanceId: undefined,
@@ -2169,6 +2390,7 @@ describe("useEpicRouteSynchronization", () => {
           tabId: TAB_ID,
           focusedAt: undefined,
           focusArtifactId: undefined,
+          focusAgentPublicId: undefined,
           focusThreadId: undefined,
           focusPaneId: undefined,
           focusTileInstanceId: undefined,
@@ -2230,6 +2452,7 @@ describe("useEpicRouteSynchronization", () => {
           tabId: TAB_ID,
           focusedAt: undefined,
           focusArtifactId: undefined,
+          focusAgentPublicId: undefined,
           focusThreadId: undefined,
           focusPaneId: undefined,
           focusTileInstanceId: undefined,
@@ -2251,6 +2474,7 @@ describe("useEpicRouteSynchronization", () => {
       tabId: TAB_ID,
       focusedAt: undefined,
       focusArtifactId: undefined,
+      focusAgentPublicId: undefined,
       focusThreadId: undefined,
       focusPaneId: undefined,
       focusTileInstanceId: undefined,
@@ -2326,6 +2550,7 @@ describe("useEpicRouteSynchronization", () => {
           tabId: TAB_ID,
           focusedAt: undefined,
           focusArtifactId: undefined,
+          focusAgentPublicId: undefined,
           focusThreadId: undefined,
           focusPaneId: undefined,
           focusTileInstanceId: undefined,
@@ -2380,6 +2605,7 @@ describe("useEpicRouteSynchronization", () => {
           tabId: TAB_ID,
           focusedAt: undefined,
           focusArtifactId: undefined,
+          focusAgentPublicId: undefined,
           focusThreadId: undefined,
           focusPaneId: undefined,
           focusTileInstanceId: undefined,
@@ -2457,6 +2683,7 @@ describe("useEpicRouteSynchronization", () => {
           tabId: TAB_ID,
           focusedAt: undefined,
           focusArtifactId: undefined,
+          focusAgentPublicId: undefined,
           focusThreadId: undefined,
           focusPaneId: undefined,
           focusTileInstanceId: undefined,
@@ -2522,6 +2749,7 @@ describe("useEpicRouteSynchronization", () => {
           tabId: TAB_ID,
           focusedAt: undefined,
           focusArtifactId: undefined,
+          focusAgentPublicId: undefined,
           focusThreadId: undefined,
           focusPaneId: undefined,
           focusTileInstanceId: undefined,
@@ -2554,6 +2782,7 @@ describe("useEpicRouteSynchronization", () => {
           tabId: TAB_ID,
           focusedAt: undefined,
           focusArtifactId: undefined,
+          focusAgentPublicId: undefined,
           focusThreadId: undefined,
           focusPaneId: undefined,
           focusTileInstanceId: undefined,
@@ -2615,6 +2844,7 @@ describe("useEpicRouteSynchronization", () => {
           tabId: TAB_ID,
           focusedAt: undefined,
           focusArtifactId: undefined,
+          focusAgentPublicId: undefined,
           focusThreadId: undefined,
           focusPaneId: undefined,
           focusTileInstanceId: undefined,
@@ -2682,6 +2912,7 @@ describe("useEpicRouteSynchronization", () => {
           tabId: TAB_ID,
           focusedAt: undefined,
           focusArtifactId: undefined,
+          focusAgentPublicId: undefined,
           focusThreadId: undefined,
           focusPaneId: undefined,
           focusTileInstanceId: undefined,
@@ -2746,6 +2977,7 @@ describe("useEpicRouteSynchronization", () => {
           tabId: TAB_ID,
           focusedAt: undefined,
           focusArtifactId: undefined,
+          focusAgentPublicId: undefined,
           focusThreadId: undefined,
           focusPaneId: undefined,
           focusTileInstanceId: undefined,
@@ -2801,6 +3033,7 @@ describe("useEpicRouteSynchronization", () => {
             tabId: TAB_ID,
             focusedAt: undefined,
             focusArtifactId: undefined,
+            focusAgentPublicId: undefined,
             focusThreadId: undefined,
             focusPaneId: "pane-current",
             focusTileInstanceId: "tile-current",
@@ -2830,6 +3063,7 @@ describe("useEpicRouteSynchronization", () => {
         tabId: TAB_ID,
         focusedAt: undefined,
         focusArtifactId: undefined,
+        focusAgentPublicId: undefined,
         focusThreadId: undefined,
         focusPaneId: "pane-current",
         focusTileInstanceId: "tile-current",
@@ -2885,6 +3119,7 @@ describe("useEpicRouteSynchronization", () => {
             tabId: TAB_ID,
             focusedAt: undefined,
             focusArtifactId: undefined,
+            focusAgentPublicId: undefined,
             focusThreadId: undefined,
             focusPaneId: "pane-current",
             focusTileInstanceId: "tile-current",
@@ -2947,6 +3182,7 @@ describe("useEpicRouteSynchronization", () => {
             tabId: TAB_ID,
             focusedAt: undefined,
             focusArtifactId: undefined,
+            focusAgentPublicId: undefined,
             focusThreadId: undefined,
             focusPaneId: "pane-target",
             focusTileInstanceId: "tile-target",
@@ -2996,6 +3232,7 @@ describe("useEpicRouteSynchronization", () => {
             tabId: TAB_ID,
             focusedAt: undefined,
             focusArtifactId: undefined,
+            focusAgentPublicId: undefined,
             focusThreadId: undefined,
             focusPaneId: "pane-current",
             focusTileInstanceId: "tile-current",
@@ -3021,6 +3258,7 @@ describe("useEpicRouteSynchronization", () => {
         tabId: TAB_ID,
         focusedAt: undefined,
         focusArtifactId: undefined,
+        focusAgentPublicId: undefined,
         focusThreadId: undefined,
         focusPaneId: "pane-current",
         focusTileInstanceId: "tile-current",
@@ -3082,6 +3320,7 @@ describe("useEpicRouteSynchronization", () => {
             tabId: TAB_ID,
             focusedAt: undefined,
             focusArtifactId: undefined,
+            focusAgentPublicId: undefined,
             focusThreadId: undefined,
             focusPaneId: "pane-hosted",
             focusTileInstanceId: "tile-hosted",
@@ -3102,6 +3341,89 @@ describe("useEpicRouteSynchronization", () => {
       paneEl.remove();
     }
   });
+
+  it.each([
+    { route: "its tile", focusTileInstanceId: "tile-hosted" },
+    { route: "its pane", focusTileInstanceId: undefined },
+  ])(
+    "keeps focus on a field drawn over a hosted tile's page while applying a route to $route",
+    async ({ focusTileInstanceId }) => {
+      testState.nestedFocusEnabled = true;
+      setSinglePaneCanvas(
+        "pane-hosted",
+        [specTile("browser-hosted", "tile-hosted", "Hosted browser")],
+        "tile-hosted",
+      );
+
+      const hostedRecord = document.createElement("div");
+      hostedRecord.setAttribute(
+        HOSTED_TILE_INSTANCE_ID_ATTRIBUTE,
+        "tile-hosted",
+      );
+      hostedRecord.setAttribute(HOSTED_TILE_PANE_ID_ATTRIBUTE, "pane-hosted");
+      hostedRecord.setAttribute(HOSTED_TILE_VIEW_TAB_ID_ATTRIBUTE, TAB_ID);
+      hostedRecord.tabIndex = -1;
+      const paneEl = document.createElement("div");
+      paneEl.setAttribute("data-group-id", "pane-hosted");
+      paneEl.setAttribute("data-active", "true");
+      paneEl.tabIndex = -1;
+      document.body.append(hostedRecord, paneEl);
+
+      // The page and what is drawn over it live in the guest layer, outside the
+      // tile's record; only the page's own element names the record's owners.
+      const guestWrapper = document.createElement("div");
+      guestWrapper.setAttribute(
+        HOSTED_TILE_INSTANCE_ID_ATTRIBUTE,
+        "tile-hosted",
+      );
+      guestWrapper.setAttribute(HOSTED_TILE_PANE_ID_ATTRIBUTE, "pane-hosted");
+      guestWrapper.setAttribute(HOSTED_TILE_VIEW_TAB_ID_ATTRIBUTE, TAB_ID);
+      const overlayField = document.createElement("input");
+      overlayField.setAttribute("aria-label", "Page dialog answer");
+      document.body.append(guestWrapper, overlayField);
+
+      const activation = renderHook(() =>
+        usePaneActivationOwnership({
+          active: false,
+          activate: () => undefined,
+        }),
+      );
+
+      try {
+        activation.result.current.claimPointerDown({
+          defaultPrevented: false,
+          scope: guestWrapper,
+          target: overlayField,
+        });
+        overlayField.focus();
+
+        renderHook(
+          (intent: EpicRouteFocusIntent) => useEpicRouteSynchronization(intent),
+          {
+            initialProps: {
+              epicId: EPIC_ID,
+              tabId: TAB_ID,
+              focusedAt: undefined,
+              focusArtifactId: undefined,
+              focusThreadId: undefined,
+              focusAgentPublicId: undefined,
+              focusPaneId: "pane-hosted",
+              focusTileInstanceId,
+            },
+          },
+        );
+
+        await flushFocusRestore();
+        expect(document.activeElement).toBe(overlayField);
+      } finally {
+        activation.unmount();
+        overlayField.remove();
+        guestWrapper.remove();
+        paneEl.remove();
+        hostedRecord.remove();
+      }
+    },
+  );
 
   it("ticket 21 slice 4: falls back to the physical selected wrapper when no hosted record exists (switch-off parity)", async () => {
     testState.nestedFocusEnabled = true;
@@ -3135,6 +3457,7 @@ describe("useEpicRouteSynchronization", () => {
             tabId: TAB_ID,
             focusedAt: undefined,
             focusArtifactId: undefined,
+            focusAgentPublicId: undefined,
             focusThreadId: undefined,
             focusPaneId: "pane-unhosted",
             focusTileInstanceId: "tile-unhosted",
@@ -3166,6 +3489,7 @@ describe("useEpicRouteSynchronization", () => {
           tabId: TAB_ID,
           focusedAt: undefined,
           focusArtifactId: undefined,
+          focusAgentPublicId: undefined,
           focusThreadId: undefined,
           focusPaneId: undefined,
           focusTileInstanceId: undefined,

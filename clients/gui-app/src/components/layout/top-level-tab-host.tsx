@@ -12,6 +12,7 @@ import {
   type FocusEvent,
   type PointerEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { useDroppable } from "@dnd-kit/core";
 import { useNavigate } from "@tanstack/react-router";
@@ -65,10 +66,12 @@ import { PhaseMigrationSurface } from "@/components/epic-tabs/phase-migration-su
 import {
   PaneActivationFocusIntentContext,
   usePaneActivationOwnership,
+  type PaneActivationFocusIntent,
 } from "@/components/epic-canvas/pane-activation";
 import { TabSurfaceActivityProvider } from "./tab-surface-activity";
 import { SurfacePresentationBoundary } from "./surface-presentation-boundary";
 import {
+  TopLevelSurfaceOwnActivationContext,
   type TopLevelSurfaceActivator,
   useTopLevelSurfaceActivator,
 } from "./top-level-surface-activation-context";
@@ -79,7 +82,7 @@ import {
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
 import { STABLE_TILE_SURFACE_HOST_ENABLED } from "@/components/epic-canvas/surface-host/stable-tile-surface-host-switch";
 import { renderHostedChatSurfaceBody } from "@/components/epic-canvas/surface-host/hosted-chat-surface-body";
-import { remeasureTileSurfaceGeometry } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
+import { useRemeasureMovedSurfaces } from "@/components/epic-canvas/surface-host/use-remeasure-moved-surfaces";
 import {
   activateHostedTopLevelSurface,
   refIsFocused,
@@ -107,6 +110,11 @@ export function TopLevelTabHost() {
     })),
   );
   const headerTabs = useHeaderTabs();
+  // Each mounted surface's focus intent, by tab ref key: a hosted claim marks
+  // the surface it activates, so that surface's own focus restore yields.
+  const surfaceFocusIntents = useRef(
+    new Map<string, PaneActivationFocusIntent>(),
+  );
   const homeTabEnabled = useRegionShown("homeTab");
   // Home holds the selection as `activeItemId === null`, so it is the one
   // surface whose visibility is not a question about `items`.
@@ -182,23 +190,20 @@ export function TopLevelTabHost() {
       },
     ];
   });
-  // Hosted chat bodies (`StableTileSurfaceHost`) are positioned by rects the
-  // geometry coordinator reads inside a ResizeObserver callback, and a
-  // ResizeObserver reports SIZE changes only. A placement change here can move
-  // a surface without resizing it - "Reverse views" swaps the two sides'
-  // `left` offsets while each side keeps its width (`1 - leftRatio` on the
-  // other side is the same width it already had) - so without this the two
-  // hosted bodies stay painted at their pre-swap rects while the tab strips
-  // and sidebars around them have already crossed over. Layout effect, not
-  // effect: the surface styles above are applied in this same commit and the
-  // re-read has to see them before paint. Parent layout effects run after the
-  // children's, so every record's own registration already exists by now.
-  const placementSignature = mounts
-    .map((mount) => surfacePlacementKey(mount.tab, mount.placement))
-    .join("\u001f");
-  useLayoutEffect(() => {
-    remeasureTileSurfaceGeometry();
-  }, [placementSignature]);
+  useRemeasureMovedSurfaces(
+    new Map(
+      mounts.flatMap((mount) =>
+        mount.placement.kind === "hidden"
+          ? []
+          : [
+              [
+                tabRefKey(mount.tab),
+                surfacePlacementKey(mount.tab, mount.placement),
+              ] as const,
+            ],
+      ),
+    ),
+  );
 
   return (
     <div
@@ -215,6 +220,7 @@ export function TopLevelTabHost() {
         <TopLevelSurfaceMount
           mount={homeMount}
           activateSurface={activateSurface}
+          surfaceFocusIntents={surfaceFocusIntents}
         />
       ) : null}
       {mounts.map((mount) => (
@@ -222,6 +228,7 @@ export function TopLevelTabHost() {
           key={tabRefKey(mount.tab)}
           mount={mount}
           activateSurface={activateSurface}
+          surfaceFocusIntents={surfaceFocusIntents}
         />
       ))}
       {STABLE_TILE_SURFACE_HOST_ENABLED ? (
@@ -229,6 +236,7 @@ export function TopLevelTabHost() {
           tabsByRefKey={tabsByRefKey}
           activeItem={activeItem}
           activateSurface={activateSurface}
+          surfaceFocusIntents={surfaceFocusIntents}
         />
       ) : null}
       {renderedActiveItem?.kind === "split" ? (
@@ -250,9 +258,21 @@ function HostedTileSurfaceHostMount(props: {
   readonly tabsByRefKey: ReadonlyMap<string, HeaderTab>;
   readonly activeItem: StripItem | null;
   readonly activateSurface: TopLevelSurfaceActivator | null;
+  readonly surfaceFocusIntents: RefObject<
+    Map<string, PaneActivationFocusIntent>
+  >;
 }): ReactNode {
-  const { activateSurface, activeItem, tabsByRefKey } = props;
+  const { activateSurface, activeItem, surfaceFocusIntents, tabsByRefKey } =
+    props;
   const pendingTabRef = useRef<HeaderTab | null>(null);
+  // When a claim marks the hosted plane's focus intent, the surface it
+  // activates gets the same mark, so that surface's own autofocus yields too.
+  const markSurfaceFocusIntent = useCallback(
+    (tab: HeaderTab, target: EventTarget | null, owner: EventTarget | null) => {
+      surfaceFocusIntents.current.get(tabRefKey(tab))?.mark(target, owner);
+    },
+    [surfaceFocusIntents],
+  );
   const activatePendingTab = useCallback(() => {
     const tab = pendingTabRef.current;
     if (tab === null) return;
@@ -268,8 +288,12 @@ function HostedTileSurfaceHostMount(props: {
   } = activation;
 
   const claimFocusFromTarget = useCallback(
-    (target: EventTarget | null, defaultPrevented: boolean): void => {
-      activateHostedTopLevelSurface(target, defaultPrevented, {
+    (
+      owner: EventTarget | null,
+      target: EventTarget | null,
+      defaultPrevented: boolean,
+    ): void => {
+      activateHostedTopLevelSurface(owner, defaultPrevented, {
         tabsByRefKey,
         activeItem,
         activate:
@@ -277,19 +301,33 @@ function HostedTileSurfaceHostMount(props: {
             ? null
             : (tab) => {
                 pendingTabRef.current = tab;
-                claimActivationFocus({
-                  defaultPrevented: false,
-                  scope: target,
-                  target,
-                });
+                if (
+                  claimActivationFocus({
+                    defaultPrevented: false,
+                    scope: owner,
+                    target,
+                  })
+                ) {
+                  markSurfaceFocusIntent(tab, target, owner);
+                }
               },
       });
     },
-    [activeItem, activateSurface, claimActivationFocus, tabsByRefKey],
+    [
+      activeItem,
+      activateSurface,
+      claimActivationFocus,
+      markSurfaceFocusIntent,
+      tabsByRefKey,
+    ],
   );
   const claimPointerDownFromTarget = useCallback(
-    (target: EventTarget | null, defaultPrevented: boolean): void => {
-      activateHostedTopLevelSurface(target, defaultPrevented, {
+    (
+      owner: EventTarget | null,
+      target: EventTarget | null,
+      defaultPrevented: boolean,
+    ): void => {
+      activateHostedTopLevelSurface(owner, defaultPrevented, {
         tabsByRefKey,
         activeItem,
         activate:
@@ -297,25 +335,39 @@ function HostedTileSurfaceHostMount(props: {
             ? null
             : (tab) => {
                 pendingTabRef.current = tab;
-                claimActivationPointerDown({
-                  defaultPrevented: false,
-                  scope: target,
-                  target,
-                });
+                if (
+                  claimActivationPointerDown({
+                    defaultPrevented: false,
+                    scope: owner,
+                    target,
+                  })
+                ) {
+                  markSurfaceFocusIntent(tab, target, owner);
+                }
               },
       });
     },
-    [activeItem, activateSurface, claimActivationPointerDown, tabsByRefKey],
+    [
+      activeItem,
+      activateSurface,
+      claimActivationPointerDown,
+      markSurfaceFocusIntent,
+      tabsByRefKey,
+    ],
   );
   const claimFocus = useCallback(
     (event: FocusEvent<HTMLDivElement>): void => {
-      claimFocusFromTarget(event.target, event.defaultPrevented);
+      claimFocusFromTarget(event.target, event.target, event.defaultPrevented);
     },
     [claimFocusFromTarget],
   );
   const claimPointerDown = useCallback(
     (event: PointerEvent<HTMLDivElement>): void => {
-      claimPointerDownFromTarget(event.target, event.defaultPrevented);
+      claimPointerDownFromTarget(
+        event.target,
+        event.target,
+        event.defaultPrevented,
+      );
     },
     [claimPointerDownFromTarget],
   );
@@ -355,8 +407,11 @@ interface MountedTopLevelSurface {
 function TopLevelSurfaceMount(props: {
   readonly mount: MountedTopLevelSurface;
   readonly activateSurface: TopLevelSurfaceActivator | null;
+  readonly surfaceFocusIntents: RefObject<
+    Map<string, PaneActivationFocusIntent>
+  >;
 }): ReactNode {
-  const { mount, activateSurface } = props;
+  const { mount, activateSurface, surfaceFocusIntents } = props;
   const activate = useCallback(() => {
     activateSurface?.(mount.tab);
   }, [activateSurface, mount.tab]);
@@ -364,18 +419,25 @@ function TopLevelSurfaceMount(props: {
     active: mount.activity.focused,
     activate,
   });
+  const surfaceKey = tabRefKey(mount.tab);
+  const { focusIntent } = paneActivation;
+  useLayoutEffect(() => {
+    const intents = surfaceFocusIntents.current;
+    intents.set(surfaceKey, focusIntent);
+    return () => {
+      if (intents.get(surfaceKey) === focusIntent) intents.delete(surfaceKey);
+    };
+  }, [focusIntent, surfaceFocusIntents, surfaceKey]);
 
   return (
-    <PaneActivationFocusIntentContext.Provider
-      value={paneActivation.focusIntent}
-    >
+    <PaneActivationFocusIntentContext.Provider value={focusIntent}>
       <div
         aria-hidden={!mount.activity.visible}
         className={surfaceClassName(mount.placement)}
         data-focused={mount.activity.focused ? "true" : "false"}
         data-shell-sheet={mount.tab.kind === "epic" ? undefined : "route"}
         data-surface-kind={mount.tab.kind}
-        data-surface-ref={tabRefKey(mount.tab)}
+        data-surface-ref={surfaceKey}
         data-testid={`top-level-surface-${mount.tab.kind}-${mount.tab.id}`}
         data-visible={mount.activity.visible ? "true" : "false"}
         onFocusCapture={paneActivation.onFocusCapture}
@@ -389,41 +451,45 @@ function TopLevelSurfaceMount(props: {
               : browserGuestCssSheetAnchorName(mount.tab.id),
         }}
       >
-        <TabSurfaceActivityProvider activity={mount.activity}>
-          <SurfacePresentationBoundary
-            visible={mount.activity.visible}
-            focused={mount.activity.focused}
-          >
-            {mount.tab.kind === "home" ||
-            mount.tab.kind === "draft" ||
-            mount.tab.kind === "settings" ? (
-              <SoundtrackPlaybackControls placement="surface" />
-            ) : null}
-            {/* A retained hidden tab must start its loading delay only when
+        <TopLevelSurfaceOwnActivationContext.Provider value={paneActivation}>
+          <TabSurfaceActivityProvider activity={mount.activity}>
+            <SurfacePresentationBoundary
+              visible={mount.activity.visible}
+              focused={mount.activity.focused}
+            >
+              {mount.tab.kind === "home" ||
+              mount.tab.kind === "draft" ||
+              mount.tab.kind === "settings" ? (
+                <SoundtrackPlaybackControls placement="surface" />
+              ) : null}
+              {/* A retained hidden tab must start its loading delay only when
                 the user actually opens it. */}
-            {mount.tab.kind === "tracy" ? (
-              // The tab's one group of playback controls is held out here,
-              // so it is there while the surface's code is still loading.
-              <TracyPlaybackScope>
+              {mount.tab.kind === "tracy" ? (
+                // The tab's one group of playback controls is held out here,
+                // so it is there while the surface's code is still loading.
+                <TracyPlaybackScope>
+                  <Suspense
+                    fallback={
+                      mount.activity.visible ? <TracySurfacePending /> : null
+                    }
+                  >
+                    <TabSurface tab={mount.tab} />
+                  </Suspense>
+                </TracyPlaybackScope>
+              ) : (
                 <Suspense
                   fallback={
-                    mount.activity.visible ? <TracySurfacePending /> : null
+                    mount.activity.visible ? (
+                      <DelayedRoutePendingScreen />
+                    ) : null
                   }
                 >
                   <TabSurface tab={mount.tab} />
                 </Suspense>
-              </TracyPlaybackScope>
-            ) : (
-              <Suspense
-                fallback={
-                  mount.activity.visible ? <DelayedRoutePendingScreen /> : null
-                }
-              >
-                <TabSurface tab={mount.tab} />
-              </Suspense>
-            )}
-          </SurfacePresentationBoundary>
-        </TabSurfaceActivityProvider>
+              )}
+            </SurfacePresentationBoundary>
+          </TabSurfaceActivityProvider>
+        </TopLevelSurfaceOwnActivationContext.Provider>
       </div>
     </PaneActivationFocusIntentContext.Provider>
   );

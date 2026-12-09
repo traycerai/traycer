@@ -185,6 +185,12 @@ const RECOGNISED_RPC_DOOR_OUTCOMES: Record<HostDoorReason, RpcDoorOutcome> = {
     expectedRequests: 1,
     refuseAgainAfterMint: false,
   },
+  local_record_stalled: {
+    expectedKind: "local-record-stalled",
+    expectedMintAttempts: 0,
+    expectedRequests: 1,
+    refuseAgainAfterMint: false,
+  },
 };
 
 const RPC_DOOR_CASES: readonly RpcDoorReasonCase[] = [
@@ -1217,7 +1223,6 @@ describe("persistent /rpc door refusals through the host-only token", () => {
     { code: "TEAM_MEMBERSHIP_REQUIRED", expected: ["older-host"] },
     { code: "TEAM_MEMBERSHIP_UNAVAILABLE", expected: [] },
     { code: "INCOMPATIBLE", expected: [] },
-    { code: "REMOTE_ACCESS_OFF", expected: [] },
     { code: "HOST_RESTARTING", expected: [] },
   ])(
     "a /rpc open refused without a reason under $code is rethrown and raises only the state its code earns",

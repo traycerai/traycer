@@ -115,7 +115,11 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   chatId: "identity string included in the calibrated fixed store charge",
   connectionStatus: "small scalar included in the fixed store charge",
   fatalClose: true,
+  poolCopyRefusal: true,
+  poolStreamHandshake: true,
   snapshotLoaded: "boolean included in the fixed store charge",
+  poolSnapshotSubscriptionId: "short key included in the fixed store charge",
+  poolChatIdentityMismatch: "boolean included in the fixed store charge",
   preSnapshotRetries: true,
   preSnapshotReloadStartedAt: "timestamp included in the fixed store charge",
   transcriptBaselineEpoch: "counter included in the fixed store charge",
@@ -156,6 +160,7 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
     "small scalar included in the fixed store charge",
   queuePauseReasonProtocolSupported:
     "small scalar included in the fixed store charge",
+  managedCommandsOpenOnly: "small scalar included in the fixed store charge",
   turnInProgress: "boolean included in the fixed store charge",
   pendingApprovals: "charged by chatWholeSetSliceBytes",
   pendingFileEditApprovals: "charged by chatWholeSetSliceBytes",
@@ -210,7 +215,6 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   liveTurnUsage: true,
   worktreeBinding: true,
   missingWorktreePaths: true,
-  suggestedPrompt: true,
   opencodeLineHeld: true,
   thinkingTokens: true,
 } as const satisfies Readonly<Record<ChatSessionDataKey, true | string>>;

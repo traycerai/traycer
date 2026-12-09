@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { ComposerDraftEditorHarness } from "@/components/chat/composer/__tests__/composer-draft-test-support";
@@ -34,6 +34,7 @@ async function mountComposer(
   const editorRef: { current: ComposerPromptEditorHandle | null } = {
     current: null,
   };
+  const ready = Promise.withResolvers<void>();
   render(
     <ComposerDraftEditorHarness
       chatId={chatId}
@@ -41,11 +42,11 @@ async function mountComposer(
       hostId={HOST_ID}
       editorRef={editorRef}
       selectionRef={{ current: null }}
+      isActive={false}
+      onReady={() => ready.resolve()}
     />,
   );
-  await waitFor(() => {
-    expect(editorRef.current?.isReady()).toBe(true);
-  });
+  await ready.promise;
   const editor = editorRef.current;
   if (editor === null) throw new Error("expected the composer editor");
   return editor;

@@ -270,9 +270,13 @@ export function publishedChatSessionState(
     // promising something that is never going to arrive.
     connectionStatus: "closed",
     fatalClose: null,
+    poolCopyRefusal: null,
+    poolStreamHandshake: null,
     // The whole point - the transcript is here, so the surface renders it
     // rather than a loading gate.
     snapshotLoaded: true,
+    poolSnapshotSubscriptionId: null,
+    poolChatIdentityMismatch: false,
     // No stream, so no attempt ever failed. Same statement as
     // `connectionStatus: "closed"` above, in the vocabulary of the bounded
     // loading gate: there is nothing here that is still trying.
@@ -355,6 +359,7 @@ export function publishedChatSessionState(
     // view's rule: it has no queue surface, so it drops no queue text, and a
     // queue-pause notice stays in the transcript. Published and replica alike.
     queuePauseReasonProtocolSupported: false,
+    managedCommandsOpenOnly: null,
     draftBlobBridgeSupported: false,
     interviewDeliveryRetryProtocolSupported: false,
     turnInProgress: false,
@@ -401,11 +406,10 @@ export function publishedChatSessionState(
     // no incident at all. A consumer that must speak an outcome exactly once
     // therefore says nothing here, which is correct.
     lastFallbackOutcome: undefined,
-    // Both are live-only state the host never publishes: a frozen copy has no
-    // next prompt to suggest and no turn to be thinking in.
-    suggestedPrompt: undefined,
     // A copy runs no turn, so nothing holds it on a line.
     opencodeLineHeld: undefined,
+    // Live-only state the host never publishes: a frozen copy has no turn to
+    // be thinking in.
     thinkingTokens: null,
     fallbackChoiceLease: null,
     pendingBackgroundStops: {},
@@ -454,6 +458,7 @@ export function publishedChatSessionState(
     // perfectly well go on reading.
     refreshMissingWorktreePaths: () => undefined,
     retry: () => undefined,
+    retryPoolStream: () => undefined,
     retryFromUser: () => undefined,
     wake: () => undefined,
     // A published copy is complete: every ordinal is hydrated by construction,

@@ -6,7 +6,10 @@ import {
   uninstallHostServiceWithAttempt,
   withParkPreservingServiceTeardown,
 } from "../host/update-mutation";
-import { findForegroundHostRun } from "../host/foreground-host-run";
+import {
+  findForegroundHostRun,
+  hostRunUnconfirmedRefusal,
+} from "../host/foreground-host-run";
 import {
   readServiceRegistrationOwnership,
   serviceTaskNotOwnedError,
@@ -50,6 +53,9 @@ export const serviceUninstallCommand: CommandFn = async (
     // the service's, so removing the service leaves it running, on every
     // platform and whoever asks (`UninstallServiceOptions.leaveForegroundRun`).
     const foregroundRun = await findForegroundHostRun(ctx.runtime.environment);
+    if (foregroundRun === "in-motion") {
+      throw hostRunUnconfirmedRefusal("host service uninstall");
+    }
     ctx.runtime.logger.debug("Service uninstall label resolved", {
       environment: ctx.runtime.environment,
       label: label.id,

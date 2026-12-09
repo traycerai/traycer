@@ -54,6 +54,7 @@ import { useSandboxRunwayWarning } from "@/hooks/sandboxes/use-sandbox-runway-wa
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import {
   sandboxOperationShown,
+  type SandboxRowVerb,
   useSandboxOperation,
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import { formatRelativeTimestamp, useSampledNow } from "@/lib/relative-time";
@@ -65,14 +66,17 @@ import {
   formatRunway,
   sandboxBalanceMc,
   sandboxCostTodayMc,
+  sandboxKeptFilesMc,
   sandboxRunwayMinutes,
 } from "@/lib/sandboxes/sandbox-balance";
 import { formatMemory } from "@/lib/sandboxes/sandbox-pricing";
 import {
   awakeHourlyRate,
+  formatSandboxChargeRoundedUp,
   formatSandboxCost,
   formatSandboxDollars,
   hourlyRate,
+  SANDBOX_KEPT_FILES_LABEL,
   sandboxSizeLabel,
   sandboxVerbPendingLine,
   WINDOWS_SANDBOX_LIMITATION,
@@ -630,7 +634,9 @@ function SandboxGuestConfigFailure(props: {
 
 /**
  * Rate, today's charge, and the personal ledger as separate rows. A team's
- * sandbox keeps the rate lines and skips the ledger.
+ * sandbox keeps the rate lines and skips the ledger. Every group is a subgrid
+ * of one two-column grid, so each label and each value lines up with every
+ * other row of the tab.
  */
 export function SandboxCostsPanel(props: {
   readonly sandbox: HostScopeSandbox;
@@ -641,7 +647,7 @@ export function SandboxCostsPanel(props: {
   }
   return (
     <div
-      className="flex min-w-0 flex-col gap-3 text-ui-xs"
+      className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-3 text-ui-xs"
       data-testid="sandbox-card-cost"
     >
       <SandboxCostRates
@@ -667,7 +673,7 @@ function SandboxCostRates(props: {
     props.ownerKind === "user"
   ) {
     return (
-      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
+      <dl className="col-span-full grid grid-cols-subgrid gap-y-1">
         <dt className="text-muted-foreground">Rate</dt>
         <dd>Free</dd>
       </dl>
@@ -677,7 +683,7 @@ function SandboxCostRates(props: {
   if (price === null) return null;
   const storage = Math.max(price.suspendedMc, price.stoppedMc);
   return (
-    <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
+    <dl className="col-span-full grid grid-cols-subgrid gap-y-1">
       <dt className="text-muted-foreground">Rate</dt>
       <dd>{`${awakeHourlyRate(price.awakeMc, price.offer ?? null)} while awake`}</dd>
       <dt className="text-muted-foreground">Storage rate</dt>
@@ -703,9 +709,10 @@ function SandboxCostLedger(props: {
     null;
   const balanceMc = sandboxBalanceMc(user);
   const burn = costs.data?.awakeBurnMillicreditsPerHour ?? null;
+  const keptFilesMc = sandboxKeptFilesMc(cost, props.frozen);
   return (
     <>
-      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
+      <dl className="col-span-full grid grid-cols-subgrid gap-y-1">
         <SandboxLedgerRow
           label="Today"
           testId="sandbox-card-cost-today"
@@ -742,6 +749,14 @@ function SandboxCostLedger(props: {
           }
           failed={costs.isError}
         />
+        {keptFilesMc === null ? null : (
+          <SandboxLedgerRow
+            label={SANDBOX_KEPT_FILES_LABEL}
+            testId="sandbox-card-kept-files"
+            value={formatSandboxChargeRoundedUp(keptFilesMc)}
+            failed={false}
+          />
+        )}
         <SandboxLedgerRow
           label="Pending"
           testId={undefined}
@@ -755,7 +770,12 @@ function SandboxCostLedger(props: {
           {formatBalance(balanceMc, burn, props.frozen)}
         </dd>
       </dl>
-      <SandboxRunwayWarningLine warning={warning} />
+      {/* An empty grid item would still take a row and its gap. */}
+      {warning.kind === "none" ? null : (
+        <div className="col-span-full">
+          <SandboxRunwayWarningLine warning={warning} />
+        </div>
+      )}
     </>
   );
 }
@@ -1126,6 +1146,15 @@ export function SandboxHeaderActions(props: {
   );
 }
 
+function headerPendingVerb(
+  pendingVerb: SandboxRowVerb | null,
+  actions: readonly SandboxCardAction[],
+): SandboxRowVerb | null {
+  return pendingVerb === "resume" && !actions.includes("resume")
+    ? null
+    : pendingVerb;
+}
+
 function SandboxHeaderActionSet(props: {
   readonly summary: SandboxSummary;
   readonly sandbox: HostScopeSandbox;
@@ -1147,6 +1176,7 @@ function SandboxHeaderActionSet(props: {
     (action) => actions.includes(action),
   );
   const pendingVerb = operation?.kind === "pending" ? operation.verb : null;
+  const visiblePendingVerb = headerPendingVerb(pendingVerb, actions);
   const verb = useSandboxVerb(summary.id);
   const destroy = useSandboxDestroy(summary);
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -1188,14 +1218,14 @@ function SandboxHeaderActionSet(props: {
         data-testid={`sandbox-card-${primary}`}
         onClick={() => run(primary)}
       >
-        {pendingVerb === primary ? (
+        {visiblePendingVerb === primary ? (
           <AgentSpinningDots
             className={undefined}
             testId={undefined}
             variant={undefined}
           />
         ) : null}
-        {pendingVerb === primary ? (
+        {visiblePendingVerb === primary ? (
           <span role="status">{sandboxVerbPendingLine(primary)}</span>
         ) : (
           SANDBOX_CARD_ACTION_LABEL[primary]
@@ -1248,9 +1278,9 @@ function SandboxHeaderActionSet(props: {
       ) : (
         props.renderActions(primaryControl, menuItems)
       )}
-      {pendingVerb !== null && pendingVerb !== primary ? (
+      {visiblePendingVerb !== null && visiblePendingVerb !== primary ? (
         <span role="status" className="text-ui-xs">
-          {sandboxVerbPendingLine(pendingVerb)}
+          {sandboxVerbPendingLine(visiblePendingVerb)}
         </span>
       ) : null}
       <SandboxOperationFailure

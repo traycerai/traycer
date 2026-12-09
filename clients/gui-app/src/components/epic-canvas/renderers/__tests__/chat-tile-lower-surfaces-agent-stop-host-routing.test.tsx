@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -7,7 +8,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ReactElement, ReactNode } from "react";
+import { useSyncExternalStore, type ReactElement, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -68,8 +69,30 @@ vi.mock("@/components/chat/composer/chat-composer", () => ({
 }));
 
 let agentStopControlsMock: AgentStopControls = { self: null, descendants: [] };
+const agentStopControlsListeners = new Set<() => void>();
+
+function subscribeAgentStopControls(listener: () => void): () => void {
+  agentStopControlsListeners.add(listener);
+  return () => {
+    agentStopControlsListeners.delete(listener);
+  };
+}
+
+/** Changes the controls and re-renders the surfaces holding them, as the real
+ *  hook's store does, with no new props. */
+function changeAgentStopControls(controls: AgentStopControls): void {
+  agentStopControlsMock = controls;
+  act(() => {
+    for (const listener of [...agentStopControlsListeners]) listener();
+  });
+}
+
 vi.mock("@/hooks/agent/use-agent-stop-controls", () => ({
-  useAgentStopControls: () => agentStopControlsMock,
+  useAgentStopControls: () =>
+    useSyncExternalStore(
+      subscribeAgentStopControls,
+      () => agentStopControlsMock,
+    ),
 }));
 
 // The layout signal, faked per test. Real module spread back in so everything
@@ -253,6 +276,7 @@ function surfacesProps(
     runtime: { snapshotLoaded: true },
     access: {
       isViewer: false,
+      sandboxesReadOnly: false,
       isCopy: false,
       canAct: true,
       readOnlyNotice: null,
@@ -331,7 +355,6 @@ function surfacesProps(
       workspaceAvailability: WORKSPACE_COMPOSER_READY,
       onClone: () => undefined,
       onContinueOnTeamHosts: () => undefined,
-      suggestedPrompt: undefined,
     },
     todo: null,
     restoreContext: EMPTY_RESTORE,
@@ -742,22 +765,16 @@ describe("stop confirmation on a phone layout", () => {
     const client = new QueryClient({
       defaultOptions: { mutations: { retry: false } },
     });
-    // The SAME props object, and so the same `getStopConfirmationTarget`
-    // callback identity, through the rerender below - production wires this
-    // through a stable `useCallback`, and the guard treats a fresh callback
-    // identity as an invalidating change (see the getter-replacement test
-    // above), so a rebuilt props object here would wrongly fail this test.
     const props = phoneProps(onStopTurn, () => stopTarget(PHONE_TURN_ID, 0, 0));
-    const view = render(tile(props, client));
+    render(tile(props, client));
 
     fireEvent.click(screen.getByTestId("composer-stop-trigger"));
     const dialog = await screen.findByTestId("confirm-destructive-dialog");
 
-    agentStopControlsMock = {
+    changeAgentStopControls({
       self: agentRow(CHAT_ID, "This chat"),
       descendants: [agentRow("child-1", "Child one")],
-    };
-    view.rerender(tile(props, client));
+    });
     fireEvent.click(within(dialog).getByTestId("confirm-action"));
 
     // Confirming must not stop only this turn behind the sub-agent's back.
@@ -847,7 +864,7 @@ describe("cascade stop confirmation stays scoped to the captured turn", () => {
         surfacesProps(onStopTurn),
         () => live.value,
       );
-      const view = render(tile(props, queryClient));
+      render(tile(props, queryClient));
 
       fireEvent.click(screen.getByTestId("composer-stop-trigger"));
       const phoneDialog = await screen.findByTestId(
@@ -858,11 +875,10 @@ describe("cascade stop confirmation stays scoped to the captured turn", () => {
       // still TURN_A at the moment of confirm - the handoff itself must
       // carry the captured target (not re-read a fresh one) into the cascade
       // dialog that replaces it.
-      agentStopControlsMock = {
+      changeAgentStopControls({
         self: agentRow(CHAT_ID, "This chat"),
         descendants: [agentRow("child-1", "Child one")],
-      };
-      view.rerender(tile(props, queryClient));
+      });
       fireEvent.click(within(phoneDialog).getByTestId("confirm-action"));
 
       const cascadeDialog = await screen.findByTestId("stop-children-dialog");
@@ -892,16 +908,15 @@ describe("cascade stop confirmation stays scoped to the captured turn", () => {
       surfacesProps(onStopTurn),
       () => live.value,
     );
-    const view = render(tile(props, queryClient));
+    render(tile(props, queryClient));
 
     fireEvent.click(screen.getByTestId("composer-stop-trigger"));
     const phoneDialog = await screen.findByTestId("confirm-destructive-dialog");
 
-    agentStopControlsMock = {
+    changeAgentStopControls({
       self: agentRow(CHAT_ID, "This chat"),
       descendants: [agentRow("child-1", "Child one")],
-    };
-    view.rerender(tile(props, queryClient));
+    });
 
     // The turn moves on to TURN_B before the user ever confirms - the stale
     // phone dialog is still showing, on the same getter, with no rerender.

@@ -1,3 +1,10 @@
+import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
+import { useChatTitleOwner } from "@/lib/chats/chat-open-expectations";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import {
+  readWriteFieldBusy,
+  useWriteFieldBusy,
+} from "@/hooks/epic/use-write-field-busy";
 import { useBrowserAttention } from "@/hooks/notifications/use-browser-attention";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { NOTIFICATION_STATUS_TONES } from "@/components/notifications/notification-indicator-tones";
@@ -82,6 +89,7 @@ import { CommGraphTileIcon } from "@/components/epic-canvas/comm-graph/comm-grap
 import { ManagedCommandMonitorIcon } from "@/components/managed-commands/managed-command-monitor-icon";
 import { useManagedCommandOnHost } from "@/stores/managed-commands/managed-commands-for-chat";
 import {
+  persistChatTileTitle,
   useEpicCanvasStore,
   useIsActivePane,
   useTabActivation,
@@ -215,6 +223,8 @@ function useTabElementRegistry() {
  * insertion index from the cursor x against rendered tab rects.
  */
 export function TabStrip(props: TabStripProps) {
+  const presentation = useContext(EpicSessionPresentationContext);
+  const readOnly = presentation !== null && presentation.kind !== "ready";
   const {
     epicId,
     tabId,
@@ -249,6 +259,7 @@ export function TabStrip(props: TabStripProps) {
   const { setNodeRef: stripEndDropRef } = useDroppable({
     id: getArtifactTabStripEndDropId(groupId),
     data: stripEndDropData,
+    disabled: readOnly,
   });
 
   // Auto-scroll active tab into view when it changes.
@@ -574,6 +585,17 @@ function TerminalTabItem(
   );
 }
 
+function useTabRenameAvailability(tab: EpicCanvasTileRef) {
+  const handle = useMaybeOpenEpicHandle();
+  const artifactId =
+    isOpenableEpicNodeKind(tab.type) && tab.type !== "chat" ? tab.id : null;
+  const titleBusy = useWriteFieldBusy(handle, "rename", artifactId);
+  return {
+    renameBlocked: titleBusy,
+    isBusyNow: () => readWriteFieldBusy(handle, "rename", artifactId),
+  };
+}
+
 function useTabRenameControl(args: {
   readonly tab: EpicCanvasTileRef;
   readonly epicId: string;
@@ -603,23 +625,35 @@ function useTabRenameControl(args: {
     isTerminalTab && terminalTabUsesLegacyReads(terminalControl)
       ? resolvedHostClient
       : null;
+  const titleOwner = useChatTitleOwner(
+    tab.type === "chat" ? { epicId, chatId: tab.id, hostId: tab.hostId } : null,
+    tab.instanceId,
+    tab.type === "chat" ? tab.ownerUserId : undefined,
+  );
   const fallbackDisplayTitle = useEpicTabDisplayTitle(
     {
       id: tab.id,
       name: tab.name,
       type: tab.type,
       hostId: tabHostId(tab),
+      titleOwner,
     },
     epicId,
     terminalHostClient,
   );
-  useRecordTitleWriteThrough(tab, epicId, viewTabId, fallbackDisplayTitle);
+  useRecordTitleWriteThrough(
+    tab,
+    epicId,
+    viewTabId,
+    fallbackDisplayTitle.saveable,
+  );
   const displayTitle =
     browserPresentation?.title ??
     (terminalControl?.mode === "capable" || terminalControl?.mode === "unknown"
       ? terminalControl.displayTitle
-      : fallbackDisplayTitle);
+      : fallbackDisplayTitle.display);
   const canRename = canRenameCanvasTab(tab, canRenameTabs, terminalControl);
+  const { renameBlocked, isBusyNow } = useTabRenameAvailability(tab);
   const renameTerminal = useTerminalRenameFor(terminalHostClient);
   const { mutate: renameTerminalMutate } = renameTerminal;
   const handleRename = (next: string) => {
@@ -638,10 +672,17 @@ function useTabRenameControl(args: {
   };
   const rename = useInlineRename({
     value: displayTitle,
-    canEdit: canRename,
+    canEdit: canRename && !renameBlocked,
+    isBlocked: isBusyNow,
     onCommit: handleRename,
   });
-  return { displayTitle, browserPresentation, canRename, rename };
+  return {
+    displayTitle,
+    browserPresentation,
+    canRename,
+    rename,
+    onEditTitle: renameBlocked ? null : rename.startEditing,
+  };
 }
 
 /**
@@ -650,8 +691,8 @@ function useTabRenameControl(args: {
  * is before its title is generated, and only an explicit rename touched it
  * afterwards: so every reader that has no live source (the drag overlay chip,
  * the strip before the projection hydrates) kept announcing "Untitled agent"
- * for the tile's life. Written through the same rename action an explicit
- * rename uses, held to the tile's own host, and only when the live answer is
+ * for the tile's life. Chat titles are written to the resolving instance.
+ * Other record-backed tiles use the artifact rename action. The live answer must be
  * a different non-empty title - the hook falls back to the snapshot itself,
  * so an unresolved title never writes. Terminal tiles are out: their snapshot
  * carries a title source the terminal rename path owns.
@@ -682,8 +723,12 @@ function useRecordTitleWriteThrough(
   const hostId = tabHostId(tab);
   useEffect(() => {
     if (nextName === null) return;
+    if (tab.type === "chat") {
+      persistChatTileTitle(viewTabId, tab, nextName);
+      return;
+    }
     renameArtifactInTab(viewTabId, tab.id, nextName, hostId);
-  }, [hostId, nextName, renameArtifactInTab, tab.id, viewTabId]);
+  }, [hostId, nextName, renameArtifactInTab, tab, viewTabId]);
 }
 
 function canRenameCanvasTab(
@@ -699,6 +744,19 @@ function canRenameCanvasTab(
     return true;
   }
   return terminalControl.mode === "capable" && terminalControl.canMutate;
+}
+
+function useTabDragDisabled(): boolean {
+  const presentation = useContext(EpicSessionPresentationContext);
+  return (
+    useDragSourceDisabled() ||
+    (presentation !== null && presentation.kind !== "ready")
+  );
+}
+
+function useTabDropDisabled(isDragging: boolean): boolean {
+  const presentation = useContext(EpicSessionPresentationContext);
+  return isDragging || (presentation !== null && presentation.kind !== "ready");
 }
 
 function TabItemBody(
@@ -745,7 +803,7 @@ function TabItemBody(
     }),
     [epicId, groupId, isPreview, tab.instanceId, tabId],
   );
-  const dragDisabled = useDragSourceDisabled();
+  const dragDisabled = useTabDragDisabled();
   const {
     listeners,
     setNodeRef: dragRef,
@@ -765,17 +823,18 @@ function TabItemBody(
     }),
     [groupId, index, tab.instanceId, tabId],
   );
+  const dropDisabled = useTabDropDisabled(isDragging);
   const { setNodeRef: dropRef } = useDroppable({
     id: getArtifactTabDropId(groupId, tab.instanceId),
     data: dropData,
     // Keep the dimmed source frame as layout space, never as a drop target.
     // Otherwise provisional reordering can slide it beneath the pointer and
     // mask the adjacent tab that should drive the next insertion boundary.
-    disabled: isDragging,
+    disabled: dropDisabled,
   });
   const { onRename } = menuProps;
   const fileTreeShown = useRegionValue("railFileTree", "shown") === "shown";
-  const { displayTitle, browserPresentation, canRename, rename } =
+  const { displayTitle, browserPresentation, canRename, rename, onEditTitle } =
     useTabRenameControl({
       tab,
       epicId,
@@ -961,7 +1020,7 @@ function TabItemBody(
           tab.type !== WORKSPACE_FILE_TAB_KIND || fileTreeShown
         }
         onCopyFilePath={absoluteFilePath === null ? null : handleCopyFilePath}
-        onEditTitle={rename.startEditing}
+        onEditTitle={onEditTitle}
         onOpenUsage={onOpenUsage}
         chatRouting={
           tab.type === "chat"
@@ -1460,7 +1519,6 @@ function BrowserTabAttentionIcon(props: {
   }
   return (
     <BrowserFavicon
-      faviconUrl={props.presentation?.faviconUrl ?? null}
       isolated={props.presentation?.isolated ?? false}
       className="size-3.5"
     />

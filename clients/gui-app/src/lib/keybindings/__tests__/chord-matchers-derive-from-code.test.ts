@@ -102,7 +102,14 @@ const CODE_DERIVED_MATCHERS: ReadonlyArray<{
  */
 const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "desktop/src/electron-main/browser-view/annotation/browser-annotation-overlay-guest.ts": 3,
-  "desktop/src/electron-main/browser-view/manager/browser-view-chords.ts": 2,
+  // A key the debugger delivers is the person's own when it matches one the
+  // tab is sending on their behalf: both `key`s are compared with the rest of
+  // the chord. An identity check between two events, not a registered chord.
+  "desktop/src/electron-main/browser-view/manager/browser-view-agent-focus.ts": 2,
+  // Two more for `keyTypesChord`: a menu accelerator's Latin letter matches
+  // the letter the key types, whatever the layout, as the native menu reads
+  // its accelerators. A platform convention, not a registered chord.
+  "desktop/src/electron-main/browser-view/manager/browser-view-chords.ts": 4,
   // A key held while focus was in an agent's tab is sent on as the key that
   // was typed: its `key` and the character it types go to Chromium as they
   // came, and macOS's standard key bindings are looked up by that character,
@@ -124,6 +131,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/canvas-artifact/canvas-selection-overlay.tsx": 2,
   "gui-app/src/components/canvas-artifact/use-canvas-structure-gesture.ts": 1,
   "gui-app/src/components/chat/chat-messages.tsx": 10,
+  // Marks editor input before Tiptap handles editing keys and layout-aware
+  // undo or redo. The event still goes to the editor's normal keymaps.
+  "gui-app/src/components/chat/composer/composer-prompt-editor.tsx": 5,
   "gui-app/src/components/chat/composer/menu/github-mention-filter-popover.tsx": 3,
   "gui-app/src/components/chat/composer/picker/suggestion-render.ts": 3,
   "gui-app/src/components/chat/composer/profile-rate-limit-switch-banner.tsx": 3,
@@ -206,8 +216,28 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // trackpad pinch; this does not resolve a registered shortcut.
   "gui-app/src/hooks/ui/use-wheel-zoom.ts": 1,
   "gui-app/src/hooks/use-primary-action-shortcut.ts": 1,
-  "gui-app/src/lib/browser-view/sessions/screencast-controller.ts": 2,
-  "gui-app/src/lib/browser-view/sessions/screencast-input-encoding.ts": 4,
+  // A key typed at a page that takes none is reported to main with its
+  // `key` beside its `code`, and the browser's zoom keys are read by the
+  // character they type, as the zoom shortcuts are. Not a registered chord.
+  "gui-app/src/lib/browser-view/guest/persistent-browser-guest-host.ts": 2,
+  // The streamed tab's page input asks whether a key is a bare modifier, a
+  // dead key, or one typed character, which is held until its keystroke shows
+  // whether it typed or began a composition, and is then sent as the typed
+  // character. A key's release is matched to its press by the character it
+  // typed where the browser reports no code (an Android soft keyboard), and
+  // the key goes to the page under its own name. Typed text and page input,
+  // not a registered chord.
+  "gui-app/src/lib/browser-view/sessions/screencast-controller.ts": 12,
+  // Four for the paste chord and history-key translation, plus
+  // screencastKeyCode: a named editing key the browser reports with no code
+  // (every key from an Android soft keyboard) is sent under its own name, so
+  // the page acts on it. Forwarded to the page, not a registered chord.
+  "gui-app/src/lib/browser-view/sessions/screencast-input-encoding.ts": 5,
+  // Text typed while the window starts, before anything has focus, is kept
+  // and typed into the restored chat's message box once its editor is ready:
+  // a key is read to tell typing from other keys and to replay the character
+  // it types. Not a registered chord.
+  "gui-app/src/lib/composer/startup-keys.ts": 6,
   "gui-app/src/lib/keybindings/bare-key-owner.ts": 1,
   "gui-app/src/lib/keybindings/chord.ts": 4,
   // The macOS Ctrl+N/P/J/K list aliases are a platform text-editing
@@ -228,6 +258,10 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // the key, not chords.
   "gui-app/src/lib/simulator-view/simulator-input-encoding.ts": 2,
   "gui-app/src/lib/terminal-line-edit.ts": 6,
+  // The code a highlight slot shows (`ShownCode`) has a `code` and a `key`
+  // field, so the scan reads it as an event; the `.key` there is its cache
+  // key, not a keyboard key.
+  "gui-app/src/markdown/shiki-highlight-cache.ts": 3,
   "gui-app/src/providers/keybinding-provider.tsx": 2,
   // `${item.kind}:${item.key}` builds a row key for an environment
   // configuration item; the `.key` there is a field, not a keyboard key.

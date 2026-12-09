@@ -155,6 +155,7 @@ function controllerFor(
     readinessFor: () => readiness,
     defaultHostPresentation: presentation,
     hasBeenDefaultHostReady,
+    startPageAwaitingHost: false,
   };
 }
 
@@ -175,6 +176,8 @@ function setEffectiveHost(hostId: string): void {
     preferredHostId: hostId,
     targetHostId: hostId,
     effectiveHostId: hostId,
+    servingPeer: { kind: "computer", hostId },
+    noPeerPresentation: null,
     leases: [],
     selectionRevision: 1,
   });

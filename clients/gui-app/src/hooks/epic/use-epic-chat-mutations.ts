@@ -21,10 +21,12 @@ import type {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
+  HostMethodVersionUnsatisfiedError,
   HostRpcError,
   toHostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useHostMutation } from "@/hooks/host/use-host-query";
+import { CREATE_CHAT_ANNOTATION_REQUIREMENT } from "@/lib/host/read-negotiated-method-version";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import {
@@ -298,6 +300,10 @@ function useCreateChatForClient(
   >({
     client,
     method: "epic.createChat",
+    requiredHostMethodVersion: (params) =>
+      (params.initialMessage?.browserAnnotations?.length ?? 0) > 0
+        ? CREATE_CHAT_ANNOTATION_REQUIREMENT
+        : null,
     mapVariables: (params) => {
       if (
         ownerFence !== null &&
@@ -432,6 +438,11 @@ function useCreateChatForClient(
         // rejection that can have armed a timer is a lifecycle throw inside the
         // `onSuccess` above, AFTER the arm, and this clear cancels it.
         clearEpicCreateSeedPending(variables.epicId, variables.chatId);
+        if (
+          ownerFence !== null &&
+          error instanceof HostMethodVersionUnsatisfiedError
+        )
+          return;
         if (isInlineForkRefusal(error)) return;
         // A step inside an operation that recovers from it, not the end of
         // one: the clone-on-host-switch flow narrates the history downgrade
@@ -986,7 +997,7 @@ export function useEpicArchiveChats(): UseMutationResult<
       );
       toastFromOwnerHostBatchWriteFailuresWithUnconfirmed(
         outcomes,
-        unconfirmedRows,
+        { beforeDispatch: unconfirmedRows, afterDispatch: 0 },
         variables.archived ? ARCHIVE_BATCH_COPY : UNARCHIVE_BATCH_COPY,
       );
     },

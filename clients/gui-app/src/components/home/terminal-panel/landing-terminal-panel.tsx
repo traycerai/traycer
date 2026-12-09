@@ -1,3 +1,16 @@
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { useServingPeerHostId } from "@/lib/host/serving-decision";
+import {
+  readStagedSandbox,
+  useStagedSandbox,
+} from "@/stores/composer/staged-sandbox-store";
+import { stageTakingTerminal } from "@/lib/sandboxes/staged-terminal-target";
+import { terminalLaunchBlocked } from "@/lib/terminals/terminal-launch-availability";
+import { useLandingNewTabAvailability } from "./landing-new-tab-availability";
+import {
+  readPoolComputerUnavailable,
+  usePoolComputerUnavailable,
+} from "@/hooks/host/use-pool-computer-unavailable";
 import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
 import {
   useCallback,
@@ -20,6 +33,9 @@ import {
 } from "lucide-react";
 import { v4 as uuidv4 } from "uuid";
 import { Button } from "@/components/ui/button";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
+import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 import { registerDynamicActionHandler } from "@/lib/keybindings/dispatch";
 import { useLandingTerminalSurfaceActive } from "./landing-terminal-surface-binding";
 import {
@@ -104,11 +120,8 @@ import {
   type LandingBrowserViewModel,
 } from "./landing-browser-presentation";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
-import { screencastRoleForShell } from "@/lib/browser-view/sessions/use-screencast-session";
-import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import {
   landingBrowserCapMessage,
-  landingBrowserViewerMessage,
   useLandingBrowserOpenLink,
   useLandingBrowserOpenTab,
   LANDING_BROWSER_TAB_CAP,
@@ -623,6 +636,22 @@ function settleTerminalReveal(args: {
  * target, while chooser presentation reads the provider's workspace source for
  * that same captured draft. No consumer reads live host or draft focus.
  */
+function landingTerminalLaunchBlocked(
+  noResolvedComputer: boolean,
+  hasStage: boolean,
+): boolean {
+  return terminalLaunchBlocked(
+    {
+      noResolvedComputer,
+      hasStage,
+      canStageNew: false,
+      canWake: false,
+      offeredHosts: [],
+    },
+    readPoolComputerUnavailable,
+  );
+}
+
 export function LandingTerminalPanel(): ReactNode {
   const {
     focusedLandingPageId,
@@ -1012,7 +1041,17 @@ export function LandingTerminalPanel(): ReactNode {
   // open gesture and create from THAT captured snapshot up-front (the non-empty
   // set suppresses the open reconciliation's auto-spawn). If already open, it is
   // just a `+` - create against the effective target, never re-capturing.
+  const onPool = useServingPeerHostId() === POOL_HOST_ID;
+  const hostStarting = useHostReadinessController().startPageAwaitingHost;
+  const noPoolComputer = usePoolComputerUnavailable(target.hostId);
+  const hasTerminalStage =
+    stageTakingTerminal(useStagedSandbox(composerSurfaceKey)) !== null;
+  const terminalDisabledOnPool = landingTerminalLaunchBlocked(
+    noPoolComputer,
+    hasTerminalStage,
+  );
   const revealAndCreateTerminal = useCallback(() => {
+    if (hostStarting) return;
     // A sandbox staged on the composer is where this terminal is wanted, and
     // asking for one there is its first action: it is created or woken, and
     // the terminal opens on the handoff. Never on the host the composer falls
@@ -1027,6 +1066,13 @@ export function LandingTerminalPanel(): ReactNode {
       dismissPlaceholder();
       return;
     }
+    if (
+      landingTerminalLaunchBlocked(
+        readPoolComputerUnavailable(target.hostId),
+        false,
+      )
+    )
+      return;
     if (directoryRequestRef.current !== null) {
       if (panelOpen) return;
       replaceDirectoryRequest(null);
@@ -1079,6 +1125,7 @@ export function LandingTerminalPanel(): ReactNode {
     composerSurfaceKey,
     createTerminalTab,
     dismissPlaceholder,
+    hostStarting,
     panelOpen,
     pending,
     replaceDirectoryRequest,
@@ -1595,10 +1642,25 @@ export function LandingTerminalPanel(): ReactNode {
    * placeholder rather than adding a second - only one exists at a time.
    */
   const openNewTabPlaceholder = useCallback(() => {
+    if (
+      hostStarting ||
+      landingTerminalLaunchBlocked(
+        readPoolComputerUnavailable(target.hostId),
+        stageTakingTerminal(readStagedSandbox(composerSurfaceKey)) !== null,
+      )
+    )
+      return;
     if (!panelOpen) setPanelOpen(true);
     const state = useLandingPanelStore.getState();
     openPlaceholder(`landing-placeholder-${uuidv4()}`, state.tabs.length);
-  }, [openPlaceholder, panelOpen, setPanelOpen]);
+  }, [
+    composerSurfaceKey,
+    hostStarting,
+    openPlaceholder,
+    panelOpen,
+    setPanelOpen,
+    target.hostId,
+  ]);
 
   const togglePanel = useCallback(() => {
     if (panelOpen) {
@@ -1610,6 +1672,7 @@ export function LandingTerminalPanel(): ReactNode {
       focusActiveComposer();
       return;
     }
+    if (hostStarting) return;
     const state = useLandingPanelStore.getState();
     if (state.tabs.length === 0 && state.placeholder === null) {
       // An empty panel raises no directory request: which folder to launch in
@@ -1636,6 +1699,7 @@ export function LandingTerminalPanel(): ReactNode {
   }, [
     capture,
     clearPending,
+    hostStarting,
     panelOpen,
     replaceDirectoryRequest,
     setMaximized,
@@ -1647,16 +1711,7 @@ export function LandingTerminalPanel(): ReactNode {
     togglePanel();
   }, [panelOpen, togglePanel]);
 
-  // Whether this SHELL can drive a browser tab, which is what decides whether
-  // the tile it opens is controllable or a "View only" screencast. It is the
-  // shell's own capability and not the device's, so a desktop looking at a
-  // remote host still qualifies - that tab's pixels stream, but its input does
-  // too.
-  const canDriveBrowserTabs =
-    screencastRoleForShell(useRunnerHostOrNull()) === "tile";
-
   const browserOpenTab = useLandingBrowserOpenTab({
-    canDriveTabs: canDriveBrowserTabs,
     hostId: target.hostId,
     browserSessions,
     // Same rule as the terminal arm: replace the placeholder it was picked from
@@ -1673,13 +1728,21 @@ export function LandingTerminalPanel(): ReactNode {
   // chooser on an empty panel, and this gesture has already answered the very
   // question the chooser asks.
   const revealAndOpenBrowserTab = useCallback(() => {
+    if (hostStarting || readPoolComputerUnavailable(target.hostId)) return;
     if (!panelOpen) setPanelOpen(true);
     // The row this ask is for, read NOW like every other opener - a chooser
     // the reader opens while the device is answering is a later choice than
     // this one, and `fulfillPlaceholder` leaves a row this ask did not name
     // alone.
     openBrowserTab({ placeholderInstanceId: claimAskedRow() });
-  }, [claimAskedRow, openBrowserTab, panelOpen, setPanelOpen]);
+  }, [
+    claimAskedRow,
+    hostStarting,
+    openBrowserTab,
+    panelOpen,
+    setPanelOpen,
+    target.hostId,
+  ]);
 
   // The TERMINAL card's gate, reading the effective target only: capability
   // from the captured host, fail-closed on an unpinned client, and the
@@ -1688,6 +1751,7 @@ export function LandingTerminalPanel(): ReactNode {
   // browser, so the refusal belongs on the card it is about.
   const { createEnabled, createDisabledReason } = landingTerminalCreateGate({
     panelOpen,
+    hostStarting,
     availability: target.availability,
     hostId: target.hostId,
     primaryWorkspacePath: target.primaryWorkspacePath,
@@ -1701,18 +1765,18 @@ export function LandingTerminalPanel(): ReactNode {
    * having spoken. Everything else the browser needs, it can wait for.
    */
   const browserDisabledReason = useMemo((): string | null => {
+    if (hostStarting) return HOST_PROGRESS_IDLE_HEADING;
     const count = browserOpenTab.tabCount;
-    // First, and above the device's own terms: a shell that can only watch is
-    // refused whatever the device says, and saying "connecting" there would be
-    // a wait that resolves into a card the reader still cannot use.
-    if (!canDriveBrowserTabs) return landingBrowserViewerMessage();
+    if (noPoolComputer) return "";
     if (count === null) return LANDING_PANEL_CONNECTING_MESSAGE;
     return count >= LANDING_BROWSER_TAB_CAP ? landingBrowserCapMessage() : null;
-  }, [browserOpenTab.tabCount, canDriveBrowserTabs]);
+  }, [browserOpenTab.tabCount, hostStarting, noPoolComputer]);
 
   const pickNewTabKind = useCallback(
     (kind: LandingNewTabKind): void => {
+      if (hostStarting) return;
       if (kind === "browser") {
+        if (readPoolComputerUnavailable(target.hostId)) return;
         // The row the pick was made from, carried with the ask. A later pick -
         // the other card, or a chord - can take this row while the device is
         // answering, and that later choice is the one the reader is looking at.
@@ -1727,7 +1791,7 @@ export function LandingTerminalPanel(): ReactNode {
       // after a picker round trip.
       revealAndCreateTerminal();
     },
-    [openBrowserTab, revealAndCreateTerminal],
+    [hostStarting, openBrowserTab, revealAndCreateTerminal, target.hostId],
   );
 
   const visibleDirectoryRequest = useMemo(() => {
@@ -1797,6 +1861,35 @@ export function LandingTerminalPanel(): ReactNode {
     landingTargetVerdictGoverns(tabs) &&
     placeholder?.automation === undefined;
 
+  // The pool can take the staged action before the computer panel mounts.
+  useEffect(() => {
+    if (
+      !surfaceActive ||
+      hostStarting ||
+      !onPool ||
+      (panelUnavailable && !hasTerminalStage)
+    )
+      return;
+    return registerDynamicActionHandler(
+      "app.terminal.new",
+      revealAndCreateTerminal,
+    );
+  }, [
+    hasTerminalStage,
+    hostStarting,
+    onPool,
+    panelUnavailable,
+    revealAndCreateTerminal,
+    surfaceActive,
+  ]);
+  usePublishLandingNewTabAvailability({
+    surfaceActive,
+    hostStarting,
+    onPool,
+    terminalDisabledOnPool,
+    noPoolComputer,
+  });
+
   const renamePanelTab = (instanceId: string, name: string): void => {
     const tab = useLandingPanelStore
       .getState()
@@ -1845,6 +1938,7 @@ export function LandingTerminalPanel(): ReactNode {
       {panelUnavailable ? null : (
         <LandingTerminalPanelContents
           landingPageId={landingPageId}
+          hostStarting={hostStarting}
           tabs={tabs}
           placeholder={placeholder}
           activeInstanceId={activeInstanceId}
@@ -1855,7 +1949,12 @@ export function LandingTerminalPanel(): ReactNode {
           primaryWorkspacePath={target.primaryWorkspacePath}
           activeHostId={target.hostId}
           createEnabled={createEnabled}
-          createDisabledReason={createDisabledReason}
+          createDisabledReason={resolvePanelCreateDisabledReason({
+            hostStarting,
+            onPool,
+            hasTerminalStage,
+            createDisabledReason,
+          })}
           reconciledContext={reconciledContext}
           maximized={layout.maximized}
           directoryPicker={visibleDirectoryRequest}
@@ -1863,8 +1962,14 @@ export function LandingTerminalPanel(): ReactNode {
           onOpenPanel={openPanel}
           onToggleMaximized={() => setMaximized(!layout.maximized)}
           onSetPanelWidthFraction={setPanelWidthFraction}
-          onOpenNewTab={openNewTabPlaceholder}
-          onRevealAndCreate={revealAndCreateTerminal}
+          onOpenNewTab={
+            hostStarting || terminalDisabledOnPool
+              ? null
+              : openNewTabPlaceholder
+          }
+          onRevealAndCreate={
+            hostStarting || onPool ? null : revealAndCreateTerminal
+          }
           onPickNewTabKind={pickNewTabKind}
           onDismissPlaceholder={dismissPlaceholder}
           browserDisabledReason={browserDisabledReason}
@@ -1889,6 +1994,7 @@ export function LandingTerminalPanel(): ReactNode {
 
 interface LandingTerminalPanelContentsProps {
   readonly landingPageId: string;
+  readonly hostStarting: boolean;
   readonly tabs: ReadonlyArray<LandingPanelTabRef>;
   readonly placeholder: LandingPanelPlaceholder | null;
   readonly activeInstanceId: string | null;
@@ -1915,8 +2021,8 @@ interface LandingTerminalPanelContentsProps {
   readonly onToggleMaximized: () => void;
   readonly onSetPanelWidthFraction: (fraction: number) => void;
   /** The "+", the empty-strip double-click and `tab.new`: open the chooser. */
-  readonly onOpenNewTab: () => void;
-  readonly onRevealAndCreate: () => void;
+  readonly onOpenNewTab: (() => void) | null;
+  readonly onRevealAndCreate: (() => void) | null;
   readonly onPickNewTabKind: (kind: LandingNewTabKind) => void;
   readonly onDismissPlaceholder: () => void;
   /** Why the chooser's Browser card cannot be picked, or `null`. */
@@ -1992,15 +2098,18 @@ function LandingTerminalPanelContents(
     activeInstanceId: props.activeInstanceId,
   });
   const keyBarActive = isMobile && props.panelOpen && keyBarInstanceId !== null;
+  const { onOpenNewTab } = props;
+  const openNewTab = useCallback(() => onOpenNewTab?.(), [onOpenNewTab]);
   useLandingTerminalShortcuts({
     landingPageId: props.landingPageId,
+    hostStarting: props.hostStarting,
     panelOpen: props.panelOpen,
     maximized: props.maximized,
     onTogglePanel: props.onTogglePanel,
     onOpenPanel: props.onOpenPanel,
     onRevealAndCreate: props.onRevealAndCreate,
     onRevealAndOpenBrowserTab: props.onRevealAndOpenBrowserTab,
-    onOpenNewTab: props.onOpenNewTab,
+    onOpenNewTab: openNewTab,
     onDismissPlaceholder: props.onDismissPlaceholder,
     onToggleMaximized: props.onToggleMaximized,
     onActivateTab: props.onActivateTab,
@@ -2035,8 +2144,10 @@ function LandingTerminalPanelContents(
     },
     [isDragging, props.panelOpen, scheduleTerminalLayoutReconcile],
   );
-  const revealToggle = props.panelOpen ? null : (
-    <LandingTerminalPanelToggle onOpenPanel={props.onOpenPanel} />
+  const revealToggle = renderDesktopPanelRevealToggle(
+    props.panelOpen,
+    props.onOpenPanel,
+    props.hostStarting,
   );
   useEffect(() => {
     const panel = panelRef.current;
@@ -2115,7 +2226,7 @@ function LandingTerminalPanelContents(
           activeInstanceId={
             props.directoryPicker === null ? props.activeInstanceId : null
           }
-          addTooltip={LANDING_NEW_TAB_TOOLTIP}
+          addTooltip={landingPanelAddTooltip(props.hostStarting)}
           onAdd={props.onOpenNewTab}
           onActivate={props.onActivateTab}
           onClose={props.onCloseTab}
@@ -2128,6 +2239,7 @@ function LandingTerminalPanelContents(
         />
         <LandingTerminalPanelBody
           landingPageId={props.landingPageId}
+          hostStarting={props.hostStarting}
           tabs={props.tabs}
           placeholder={props.placeholder}
           activeInstanceId={props.activeInstanceId}
@@ -2146,7 +2258,7 @@ function LandingTerminalPanelContents(
           onCancelDirectoryPicker={props.onCancelDirectoryPicker}
           authorityEntries={props.authorityEntries}
           onCloseTab={props.onCloseTab}
-          onOpenNewTab={props.onOpenNewTab}
+          onOpenNewTab={openNewTab}
           onOpenBrowserLink={props.onOpenBrowserLink}
           onPickNewTabKind={props.onPickNewTabKind}
           onDismissPlaceholder={props.onDismissPlaceholder}
@@ -2264,8 +2376,50 @@ function landingTerminalCreateDisabledReason(args: {
  * drives the `+` button's disabled state and tooltip. Both stay in lockstep so
  * a fail-closed client or an unsupported host disables the action either way.
  */
+function usePublishLandingNewTabAvailability(args: {
+  readonly surfaceActive: boolean;
+  readonly hostStarting: boolean;
+  readonly onPool: boolean;
+  readonly terminalDisabledOnPool: boolean;
+  readonly noPoolComputer: boolean;
+}): void {
+  const {
+    surfaceActive,
+    hostStarting,
+    onPool,
+    terminalDisabledOnPool,
+    noPoolComputer,
+  } = args;
+  useLayoutEffect(() => {
+    if (!surfaceActive || !onPool) return;
+    useLandingNewTabAvailability.setState({
+      terminalDisabled: hostStarting || terminalDisabledOnPool,
+      browserDisabled: hostStarting || noPoolComputer,
+    });
+    return () => useLandingNewTabAvailability.setState(null);
+  }, [
+    hostStarting,
+    noPoolComputer,
+    onPool,
+    surfaceActive,
+    terminalDisabledOnPool,
+  ]);
+}
+
+function resolvePanelCreateDisabledReason(args: {
+  readonly hostStarting: boolean;
+  readonly onPool: boolean;
+  readonly hasTerminalStage: boolean;
+  readonly createDisabledReason: string | null;
+}): string | null {
+  if (args.hostStarting) return HOST_PROGRESS_IDLE_HEADING;
+  if (args.onPool && args.hasTerminalStage) return null;
+  return args.createDisabledReason;
+}
+
 function landingTerminalCreateGate(args: {
   readonly panelOpen: boolean;
+  readonly hostStarting: boolean;
   readonly availability: LandingTerminalAvailability;
   readonly hostId: string | null;
   readonly primaryWorkspacePath: string | null;
@@ -2276,6 +2430,12 @@ function landingTerminalCreateGate(args: {
   readonly createEnabled: boolean;
   readonly createDisabledReason: string | null;
 } {
+  if (args.hostStarting) {
+    return {
+      createEnabled: false,
+      createDisabledReason: HOST_PROGRESS_IDLE_HEADING,
+    };
+  }
   const createDisabledReason = landingTerminalCreateDisabledReason({
     availability: args.availability,
     primaryWorkspacePath: args.primaryWorkspacePath,
@@ -2323,11 +2483,12 @@ function systemTabOverlayActive(): boolean {
  */
 function useLandingTerminalShortcuts(args: {
   readonly landingPageId: string;
+  readonly hostStarting: boolean;
   readonly panelOpen: boolean;
   readonly maximized: boolean;
   readonly onTogglePanel: () => void;
   readonly onOpenPanel: () => void;
-  readonly onRevealAndCreate: () => void;
+  readonly onRevealAndCreate: (() => void) | null;
   readonly onToggleMaximized: () => void;
   readonly onActivateTab: (instanceId: string) => void;
   readonly onCloseTab: (tab: LandingPanelTabRef) => void;
@@ -2338,6 +2499,7 @@ function useLandingTerminalShortcuts(args: {
 }): void {
   const {
     landingPageId,
+    hostStarting,
     panelOpen,
     maximized,
     onTogglePanel,
@@ -2361,38 +2523,34 @@ function useLandingTerminalShortcuts(args: {
   // static canvas handler run.
   const surfaceActive = useLandingTerminalSurfaceActive();
   useEffect(() => {
-    if (!surfaceActive) return;
+    if (!surfaceActive || (!panelOpen && hostStarting)) return;
     return registerDynamicActionHandler("app.terminal.toggle", onTogglePanel);
-  }, [onTogglePanel, surfaceActive]);
-  // Reveal-and-create is one gesture in the panel: a collapsed panel captures
-  // the open gesture and creates from that captured snapshot up-front (the
-  // non-empty set suppresses reconciliation's auto-spawn), while an open panel
-  // is just a `+`. It self-gates, so this is safe while the host is connecting.
+  }, [hostStarting, onTogglePanel, panelOpen, surfaceActive]);
   useEffect(() => {
-    if (!surfaceActive) return;
+    if (!surfaceActive || hostStarting || onRevealAndCreate === null) return;
     return registerDynamicActionHandler("app.terminal.new", onRevealAndCreate);
-  }, [onRevealAndCreate, surfaceActive]);
+  }, [hostStarting, onRevealAndCreate, surfaceActive]);
   // The browser twin of the chord above. It self-gates on the device's
   // coordinator being live, so it is safe to register while one is connecting.
   useEffect(() => {
-    if (!surfaceActive) return;
+    if (!surfaceActive || hostStarting) return;
     return registerDynamicActionHandler(
       "app.browser.new",
       onRevealAndOpenBrowserTab,
     );
-  }, [onRevealAndOpenBrowserTab, surfaceActive]);
+  }, [hostStarting, onRevealAndOpenBrowserTab, surfaceActive]);
   // `tab.new` (the ⌘T family) asks for a NEW TAB, which is now a question
   // rather than a terminal: it opens the chooser. `app.terminal.new` above is
   // the direct chord that still bypasses it.
   useEffect(() => {
-    if (!surfaceActive) return;
+    if (!surfaceActive || hostStarting) return;
     return registerDynamicActionHandler("tab.new", () => {
       if (systemTabOverlayActive()) return;
       onOpenNewTab();
     });
-  }, [onOpenNewTab, surfaceActive]);
+  }, [hostStarting, onOpenNewTab, surfaceActive]);
   useEffect(() => {
-    if (!surfaceActive) return;
+    if (!surfaceActive || (!panelOpen && hostStarting)) return;
     return registerDynamicActionHandler("app.terminal.maximize", () => {
       if (!panelOpen) {
         // Revealing an already-maximized panel (possible when the last tab
@@ -2403,7 +2561,14 @@ function useLandingTerminalShortcuts(args: {
       }
       onToggleMaximized();
     });
-  }, [maximized, onOpenPanel, onToggleMaximized, panelOpen, surfaceActive]);
+  }, [
+    hostStarting,
+    maximized,
+    onOpenPanel,
+    onToggleMaximized,
+    panelOpen,
+    surfaceActive,
+  ]);
   useEffect(() => {
     if (!surfaceActive) return;
     return registerDynamicActionHandler("tab.close", () => {
@@ -2514,25 +2679,66 @@ function useLandingTerminalShortcuts(args: {
   }, [landingPageId, onActivateTab, surfaceActive]);
 }
 
+function landingPanelAddTooltip(hostStarting: boolean): string {
+  return hostStarting ? HOST_PROGRESS_IDLE_HEADING : LANDING_NEW_TAB_TOOLTIP;
+}
+
+function renderDesktopPanelRevealToggle(
+  panelOpen: boolean,
+  onOpenPanel: () => void,
+  hostStarting: boolean,
+): ReactNode {
+  if (panelOpen) return null;
+  return (
+    <LandingTerminalPanelToggle
+      onOpenPanel={onOpenPanel}
+      disabled={hostStarting}
+      disabledReason={hostStarting ? HOST_PROGRESS_IDLE_HEADING : null}
+    />
+  );
+}
+
+function landingPanelConnectingStatus(hostStarting: boolean): string {
+  return hostStarting
+    ? HOST_PROGRESS_IDLE_HEADING
+    : LANDING_PANEL_CONNECTING_MESSAGE;
+}
+
 function LandingTerminalPanelToggle(props: {
   readonly onOpenPanel: () => void;
+  readonly disabled: boolean;
+  readonly disabledReason: string | null;
 }): ReactNode {
-  return (
+  const button = (
     <Button
       type="button"
       variant="ghost"
       size="icon-sm"
       aria-label="Open panel"
       data-testid="landing-terminal-toggle"
+      disabled={props.disabled}
       // Occupies exactly the box the header's collapse button renders in
       // while the panel is open (1px panel border + an icon-sm button
       // centered in the h-9 header row, inset by the header's px-2), so
       // toggling the panel never moves the control under the pointer.
-      className="absolute top-1.25 right-2 z-10"
-      onClick={props.onOpenPanel}
+      className={props.disabled ? undefined : "absolute top-1.25 right-2 z-10"}
+      onClick={props.disabled ? undefined : props.onOpenPanel}
     >
       <PanelRightOpen className="size-4" />
     </Button>
+  );
+  if (!props.disabled) return button;
+  return (
+    <TooltipWrapper
+      label={props.disabledReason}
+      side="left"
+      sideOffset={6}
+      align={undefined}
+    >
+      <span className="absolute top-1.25 right-2 z-10 inline-flex">
+        {button}
+      </span>
+    </TooltipWrapper>
   );
 }
 
@@ -2561,7 +2767,9 @@ function LandingTerminalHeaderToggle(props: {
     (state) => landingPanelLayoutFor(state, props.landingPageId).panelOpen,
   );
   const setPanelOpen = useLandingPanelStore((state) => state.setPanelOpen);
-  return (
+  const hostStarting = useHostReadinessController().startPageAwaitingHost;
+  const disabled = !panelOpen && hostStarting;
+  const button = (
     <Button
       type="button"
       variant="muted"
@@ -2570,10 +2778,15 @@ function LandingTerminalHeaderToggle(props: {
       data-testid={
         panelOpen ? "landing-terminal-collapse" : "landing-terminal-toggle"
       }
+      disabled={disabled}
       className="shrink-0"
-      onClick={() => {
-        setPanelOpen(props.landingPageId, !panelOpen);
-      }}
+      onClick={
+        disabled
+          ? undefined
+          : () => {
+              setPanelOpen(props.landingPageId, !panelOpen);
+            }
+      }
     >
       {panelOpen ? (
         <PanelRightClose className="size-4" />
@@ -2581,6 +2794,17 @@ function LandingTerminalHeaderToggle(props: {
         <PanelRightOpen className="size-4" />
       )}
     </Button>
+  );
+  if (!disabled) return button;
+  return (
+    <TooltipWrapper
+      label={HOST_PROGRESS_IDLE_HEADING}
+      side="bottom"
+      sideOffset={6}
+      align={undefined}
+    >
+      <span className="inline-flex shrink-0">{button}</span>
+    </TooltipWrapper>
   );
 }
 
@@ -2675,6 +2899,7 @@ function LandingTerminalPanelHeader(props: {
 
 function LandingTerminalPanelBody(props: {
   readonly landingPageId: string;
+  readonly hostStarting: boolean;
   readonly tabs: ReadonlyArray<LandingPanelTabRef>;
   readonly placeholder: LandingPanelPlaceholder | null;
   readonly activeInstanceId: string | null;
@@ -2741,7 +2966,7 @@ function LandingTerminalPanelBody(props: {
         role="status"
         className="flex min-h-0 flex-1 items-center justify-center p-6 text-center text-ui-sm text-muted-foreground"
       >
-        {LANDING_PANEL_CONNECTING_MESSAGE}
+        {landingPanelConnectingStatus(props.hostStarting)}
       </div>
     );
   }
@@ -2927,18 +3152,23 @@ function isLandingTerminalPanelElement(
   );
 }
 
+/**
+ * The box the handle and panel lay out in: the nearest ancestor that has one.
+ * The panel is portaled into its pane through `display: contents` wrappers (the
+ * pane anchor, then the bridge that applies the surface's activation), which
+ * keep the pane's flex layout but measure as zero, so every one is stepped over.
+ */
 function resolveLandingTerminalResizeContainer(
   handle: HTMLElement,
 ): HTMLElement | null {
-  const parent = handle.parentElement;
-  if (parent === null) return null;
-
-  // Split landing panes portal the handle and panel into a `display: contents`
-  // anchor. That anchor preserves flex layout but has no box of its own, so its
-  // bounding rect is always zero-sized. Measure the pane's flex row instead.
-  return window.getComputedStyle(parent).display === "contents"
-    ? parent.parentElement
-    : parent;
+  let container = handle.parentElement;
+  while (
+    container !== null &&
+    window.getComputedStyle(container).display === "contents"
+  ) {
+    container = container.parentElement;
+  }
+  return container;
 }
 
 interface LandingTerminalPanelResizeArgs {

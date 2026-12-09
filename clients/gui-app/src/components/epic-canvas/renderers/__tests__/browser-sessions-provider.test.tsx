@@ -8,7 +8,10 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useState, type ReactNode } from "react";
+import { createContext, useContext, useState, type ReactNode } from "react";
+import { Editor } from "@tiptap/core";
+import { EditorContent } from "@tiptap/react";
+import StarterKit from "@tiptap/starter-kit";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import {
   PaneSurfaceActivityContext,
@@ -82,6 +85,7 @@ const hookState = vi.hoisted(() => ({
 }));
 
 const surfaceHostOpenedTabMock = vi.hoisted(() => vi.fn());
+const CanvasHostIdContext = createContext("host-test");
 
 vi.mock("@/hooks/browser/use-browser-catalog-inventory", () => ({
   useBrowserCatalogInventory: () => undefined,
@@ -96,7 +100,7 @@ vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
 }));
 
 vi.mock("@/components/epic-canvas/hooks/use-canvas-host-id", () => ({
-  useCanvasHostId: () => "host-test",
+  useCanvasHostId: () => useContext(CanvasHostIdContext),
 }));
 
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
@@ -190,7 +194,7 @@ vi.mock("@/providers/use-runner-host", () => ({
 }));
 
 /** What a host serving the live `browser.sessions` line negotiates. */
-const LIVE_BROWSER_STREAM_VERSION: SchemaVersion = { major: 2, minor: 0 };
+const LIVE_BROWSER_STREAM_VERSION: SchemaVersion = { major: 2, minor: 5 };
 
 /**
  * Fake browser.sessions transport. When `dropUntilLive` is true, every client
@@ -658,21 +662,58 @@ describe("BrowserSessionsProvider (ticket 08 epic subscription)", () => {
     });
   });
 
-  it("still falls through for an epic scope on the canvas host", () => {
-    // The other half of the guard: the behavior it must not change. A canvas
-    // -host, epic-scope boundary opens nothing, because the canvas already
-    // provides exactly that stream.
-    render(
-      <BrowserSessionsHostBoundary
-        hostId="host-test"
-        scope={epicScope("epic-1")}
-      >
-        <div data-testid="fell-through" />
-      </BrowserSessionsHostBoundary>,
+  it("keeps the editor mounted and focused when the canvas host flips", async () => {
+    const otherTransport = installTransportForHost(
+      "host-other",
+      "ws://host-other/stream",
     );
+    const canvasHostClient = createTestHostClient("canvas-host");
+    const editor = new Editor({
+      extensions: [StarterKit],
+      content: "<p>Draft</p>",
+    });
+    function Tree(props: { readonly canvasHostId: string }) {
+      return (
+        <CanvasHostIdContext.Provider value={props.canvasHostId}>
+          <BrowserSessionsHostProvider
+            hostId={props.canvasHostId}
+            hostClient={canvasHostClient}
+            scope={epicScope("epic-1")}
+          >
+            <BrowserSessionsHostBoundary
+              hostId="host-test"
+              scope={epicScope("epic-1")}
+            >
+              <EditorContent editor={editor} />
+            </BrowserSessionsHostBoundary>
+          </BrowserSessionsHostProvider>
+        </CanvasHostIdContext.Provider>
+      );
+    }
+    const rendered = render(<Tree canvasHostId="host-test" />);
+    const root = editor.view.dom;
+    act(() => {
+      editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+      editor.view.focus();
+      editor.view.dispatch(editor.state.tr.insertText("!"));
+    });
+    expect(editor.state.doc.textContent).toBe("Draft!");
+    expect(editor.view.hasFocus()).toBe(true);
+    expect(hookState.streamClient?.subscribes).toHaveLength(1);
 
-    expect(screen.getByTestId("fell-through")).toBeTruthy();
-    expect(hookState.streamClient?.subscribes).toEqual([]);
+    rendered.rerender(<Tree canvasHostId="host-other" />);
+    await waitFor(() => {
+      expect(otherTransport.wsStreamClient.subscribes).toEqual([
+        { method: "browser.sessions", params: openRequest({}) },
+      ]);
+    });
+    expect(root.isConnected).toBe(true);
+    expect(editor.view.dom).toBe(root);
+    expect(editor.state.doc.textContent).toBe("Draft!");
+    expect(editor.view.hasFocus()).toBe(true);
+    expect(hookState.openedHostIds).toEqual(["host-test", "host-other"]);
+    expect(hookState.streamClient?.subscribes).toHaveLength(1);
+    editor.destroy();
   });
 
   it("shares one coordinator until the last same-owner provider unmounts", async () => {

@@ -9,11 +9,15 @@ import { dispatchEpicWriteCommand } from "@/stores/epics/open-epic/runtime/epic-
 import { dispatchEpicLaneUnary } from "@/stores/epics/open-epic/runtime/epic-lane-unary-dispatch";
 import {
   classifyEpicWriteCommandFailure,
+  EpicWriteCommandTransportUnavailableError,
   readWriteCommandIntent,
 } from "@/stores/epics/open-epic/runtime/epic-write-command";
 import { createLateBoundProjectionTarget } from "@/stores/epics/open-epic/runtime/worker/late-bound-projection-target";
 import type { EpicRuntimeProjection } from "@/stores/epics/open-epic/runtime/epic-runtime-projection";
 import { appLogger } from "@/lib/logger";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { ARTIFACT_SUBSCRIBE_METHOD } from "@traycer-clients/shared/host-transport/artifact-stream-client";
 import {
   createOpenEpicStore,
   isProjectionPatch,
@@ -125,6 +129,11 @@ export interface EpicSessionHandleSpec {
    * without that being a reason to tear down and reacquire the session.
    */
   readonly readRequesterTarget: () => EpicSessionRequesterTarget;
+  readonly isDisplayedMovePending?: (artifactId: string) => boolean;
+  readonly readHeldDisplayedWriters?: () => readonly {
+    readonly artifactId: string;
+    readonly source: OpenEpicStoreHandle;
+  }[];
   /**
    * The host terminated the epic stream with `UNAUTHORIZED`, so the current
    * context bearer is no longer accepted. The caller re-validates the live
@@ -407,12 +416,21 @@ export function createEpicSessionHandle(
           };
         }
         try {
+          // A retained pool worker can have posted this call before its
+          // transport ended. Its old request context no longer owns a send.
+          if (
+            hostId === POOL_HOST_ID &&
+            (transportClosed ||
+              (useAuthStore.getState().profile?.userId ?? null) !== userId)
+          ) {
+            throw new EpicWriteCommandTransportUnavailableError();
+          }
           const sent = await dispatchEpicWriteCommand(
             { epicId, requester: requesterForHandleHost },
             commandId,
             narrowed,
           );
-          return { ok: true, hostId: sent.hostId };
+          return { ok: true, ...sent };
         } catch (cause: unknown) {
           return {
             ok: false,
@@ -435,11 +453,15 @@ export function createEpicSessionHandle(
       accounting,
       projection: projection.handlers,
       body: {
-        applyDocUpdate: (docKey, update) => {
-          bodyTarget?.applyDocUpdate(docKey, update);
+        onWorkerLost: () => bodyTarget?.onWorkerLost?.(),
+        onBodyCutCoverage: (coverage) =>
+          bodyTarget?.onBodyCutCoverage?.(coverage),
+        onBodyOffered: (offered) => bodyTarget?.onBodyOffered?.(offered),
+        applyDocUpdate: (docKey, update, docGuid, attachment) => {
+          bodyTarget?.applyDocUpdate(docKey, update, docGuid, attachment);
         },
-        applyAwareness: (docKey, frame) => {
-          bodyTarget?.applyAwareness(docKey, frame);
+        applyAwareness: (docKey, frame, docGuid, attachment) => {
+          bodyTarget?.applyAwareness(docKey, frame, docGuid, attachment);
         },
       },
       epicId,
@@ -455,11 +477,20 @@ export function createEpicSessionHandle(
     const created = createOpenEpicStore({
       epicId,
       userId,
+      ...(spec.isDisplayedMovePending === undefined
+        ? {}
+        : { isDisplayedMovePending: spec.isDisplayedMovePending }),
+      ...(spec.readHeldDisplayedWriters === undefined
+        ? {}
+        : { readHeldDisplayedWriters: spec.readHeldDisplayedWriters }),
       // The same value the runtime binding above was built with - see its own
       // comment. Carried onto the handle so the registry's cap-guard can tell
       // whether the activity plane speaks for this session.
       hostId,
       accounting,
+      readDocumentStreamMinor: () =>
+        wsStreamClient.getMethodSchemaVersion(ARTIFACT_SUBSCRIBE_METHOD)
+          ?.minor ?? null,
       // THIS session's socket, never the app-wide one. Every surface owns its
       // own transport - a chat opens one per session, and this opener holds the
       // epic's - so a wake resolved from anywhere else would collapse the
@@ -478,8 +509,8 @@ export function createEpicSessionHandle(
         command: (command) => {
           runtimeWorker.command(command);
         },
-        awarenessOut: (docKey, frame, localClientId) => {
-          runtimeWorker.awarenessOut(docKey, frame, localClientId);
+        awarenessOut: (docKey, frame, localClientId, docGuid) => {
+          runtimeWorker.awarenessOut(docKey, frame, localClientId, docGuid);
         },
         currentUser: (nextUserId) => {
           runtimeWorker.currentUser(nextUserId);
@@ -530,7 +561,11 @@ export function createEpicSessionHandle(
       spec.onAuthError();
     });
     const noteSessionHealth = (state: OpenEpicState): void => {
-      if (!state.snapshotLoaded || state.hostTransportStatus !== "open") {
+      if (
+        !state.snapshotLoaded ||
+        state.hostTransportStatus !== "open" ||
+        (hostId === POOL_HOST_ID && state.poolTaskStatus !== "status-ready")
+      ) {
         return;
       }
       // Only a loaded replica on an open transport proves that a previous

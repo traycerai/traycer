@@ -29,6 +29,10 @@ import {
 import { withServiceInstallReport } from "../service/registration-repair";
 import { isServiceTaskNotOwnedError } from "../service/platforms/windows-task-gate";
 import {
+  releasedHostUpdateShutdown,
+  updateShutdownDeferred,
+} from "../service/platforms/required-cooperative-stop";
+import {
   createBytesOnlyInstallLifecycle,
   createServiceInstallLifecycle,
 } from "../service/install-lifecycle";
@@ -291,6 +295,10 @@ export interface ProvisionHostOptions {
   // Runs OUTSIDE cli-lock and before staging, so a hook that blocks on a
   // human neither holds the lock nor waits out a download.
   readonly beforeMutate: (() => Promise<void>) | null;
+  // Called under the lock as this call is about to stop, swap, register or
+  // start a host, after everything that only reads or downloads. A throw
+  // ends the call with nothing of the host touched.
+  readonly beforeLifecycleMutation: (() => void) | null;
 }
 
 interface ProvisionState {
@@ -588,6 +596,7 @@ async function startOverUpdateAttempt(
               throw yielded;
             }
             await assertHostNotBusy(opts.runtime.environment);
+            opts.beforeLifecycleMutation?.();
             if (context.activeAttempt !== null) {
               opts.runtime.logger.info(
                 "Host provisioning is starting the installed host beside a standing update attempt",
@@ -748,6 +757,7 @@ async function restartServiceOverStalledSupervisor(
             );
           }
           await assertHostNotBusy(opts.runtime.environment);
+          opts.beforeLifecycleMutation?.();
           const supervisor = await findLiveServiceSupervisor(
             opts.runtime.environment,
           );
@@ -771,6 +781,13 @@ async function restartServiceOverStalledSupervisor(
             totalBytes: null,
             workUnits: null,
           });
+          if (
+            !opts.force &&
+            (await releasedHostUpdateShutdown(opts.runtime.environment)) !==
+              undefined
+          ) {
+            throw updateShutdownDeferred();
+          }
           await restartHostServiceWithAttempt(
             capability,
             contenderOptions,
@@ -1146,6 +1163,7 @@ async function provisionUnderLock(
             );
             return { kind: "need-stage" };
           }
+          opts.beforeLifecycleMutation?.();
           opts.runtime.logger.debug(
             "Host provisioning selected install branch",
             {
@@ -1192,6 +1210,7 @@ async function provisionUnderLock(
             ),
           };
         }
+        opts.beforeLifecycleMutation?.();
         if (!state.registered && state.statusReadable) {
           opts.runtime.logger.debug(
             "Host provisioning selected service-register branch",
@@ -1344,9 +1363,14 @@ async function commitInstall(
   // When the host owns service registration, install the bytes without service
   // bootstrap. On Windows, still stop the slot first so stale processes do not
   // keep the install directory open during the swap.
+  const shutdown =
+    opts.registerService && !opts.force
+      ? await releasedHostUpdateShutdown(opts.runtime.environment)
+      : undefined;
   const handle = opts.registerService
     ? createServiceInstallLifecycle({
         environment: opts.runtime.environment,
+        command: "host ensure",
         bootstrap: {
           enableLinger: opts.enableLinger,
           allowSelfInvocation: opts.allowSelfInvocation,
@@ -1356,6 +1380,7 @@ async function commitInstall(
         // denied the cooperative shutdown claim and `--force` aborted
         // anyway.
         force: opts.force,
+        ...(shutdown === undefined ? {} : { shutdown }),
         onWillStopHost: null,
         // `host ensure` provisions bytes; it drives no attempt record, so
         // it observes neither swap barrier.
@@ -1368,6 +1393,7 @@ async function commitInstall(
       : createBytesOnlyInstallLifecycle(
           controller,
           label,
+          opts.force,
           NO_INSTALL_PHASE_HOOKS,
         );
   opts.runtime.logger.debug("Host provisioning install lifecycle prepared", {
@@ -1494,6 +1520,12 @@ async function runServiceRegister(
       allowSelfInvocation: opts.allowSelfInvocation,
     },
   );
+  if (
+    !opts.force &&
+    (await releasedHostUpdateShutdown(opts.runtime.environment)) !== undefined
+  ) {
+    throw updateShutdownDeferred();
+  }
   await installHostServiceWithAttempt(
     capability,
     contenderOptions,
@@ -1669,6 +1701,12 @@ async function runStart(
       override: null,
       allowSelfInvocation: opts.allowSelfInvocation,
     });
+    if (
+      !opts.force &&
+      (await releasedHostUpdateShutdown(opts.runtime.environment)) !== undefined
+    ) {
+      throw updateShutdownDeferred();
+    }
     let rewriteError: unknown = null;
     let rewriteKeptDisabled = false;
     try {

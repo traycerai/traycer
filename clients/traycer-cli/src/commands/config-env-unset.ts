@@ -1,6 +1,11 @@
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import type { CommandFn, CommandResult } from "../runner/runner";
 import { setEnvOverride } from "../store/config-store";
+import {
+  listEnvironmentVariables,
+  saveConfig,
+  settingsPageOf,
+} from "../internal/config-env-direct";
 import { writeConfigViaRunningHost } from "../internal/config-host-write";
 
 // Runner-aware `traycer config env unset --key KEY`. Records an explicit
@@ -24,12 +29,34 @@ export function buildConfigEnvUnsetCommand(
         exitCode: 1,
       });
     }
-    const response = await writeConfigViaRunningHost("config.env.set", {
-      key: args.key,
-      value: null,
-      executableWriteGrant: null,
+    await saveConfig<boolean>({
+      refuseWhenPlacementUnread: true,
+      inEnvironment: async (target) => {
+        const variables = await listEnvironmentVariables(target);
+        if (variables.has(args.key)) {
+          throw cliError({
+            code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+            message: `Change this in ${await settingsPageOf(target)}, or use config env delete --key ${args.key}.`,
+            details: { key: args.key },
+            exitCode: 1,
+          });
+        }
+        await setEnvOverride(args.key, null);
+        return true;
+      },
+      viaHost: async (signIn) => {
+        const response = await writeConfigViaRunningHost(
+          "config.env.set",
+          { key: args.key, value: null, executableWriteGrant: null },
+          signIn,
+        );
+        return response === null ? null : true;
+      },
+      toFile: async () => {
+        await setEnvOverride(args.key, null);
+        return true;
+      },
     });
-    if (response === null) await setEnvOverride(args.key, null);
     return {
       data: { key: args.key, value: null },
       human: ctx.runtime.json ? null : `unset ${args.key}`,

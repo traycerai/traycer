@@ -3,12 +3,6 @@ import { Monitor } from "lucide-react";
 import { HostSwitcher } from "@/components/settings/host-scope/host-switcher";
 import { HostScopeConnecting } from "@/components/settings/host-scope/host-scope-gate";
 import {
-  credentialTargetHostOptions,
-  hostTakesCredentials,
-  SANDBOX_CREDENTIALS_REFUSED,
-} from "@/components/settings/host-scope/host-option-model";
-import {
-  onboardingHostIsSandbox,
   onboardingHostReadiness,
   type OnboardingHostPicker,
 } from "@/components/onboarding/onboarding-host-picker-model";
@@ -22,10 +16,8 @@ export function OnboardingHostPickerBar(props: {
   readonly className: string;
 }): ReactNode {
   const { scope } = props.picker;
-  // The tour signs providers in on the picked host and imports onto it, and a
-  // sandbox refuses credentials: it is never offered here.
   const hosts = useMemo(
-    () => credentialTargetHostOptions(scope.hosts),
+    () => scope.hosts.filter((host) => host.entry?.kind !== "pool"),
     [scope.hosts],
   );
   // Every host the tour cannot reach, with the word its row would carry if
@@ -68,14 +60,7 @@ export function OnboardingHostPickerBar(props: {
         <div className="flex min-w-0 flex-1">
           <HostSwitcher
             hosts={hosts}
-            // A sandbox scope is never shown as the tour's pick: it is not one
-            // of the rows above, and the stages are held until a personal
-            // host is chosen.
-            selected={
-              scope.host !== null && hostTakesCredentials(scope.host)
-                ? scope.host
-                : null
-            }
+            selected={scope.host?.entry?.kind === "pool" ? null : scope.host}
             activeHostId={scope.activeHostId}
             onSelect={props.picker.onSelectHost}
             // The tour WRITES to the picked host - it imports sessions onto
@@ -99,6 +84,7 @@ export function OnboardingHostPickerBar(props: {
             disabled={false}
             isLoading={scope.isLoading}
             listsFailed={scope.listsFailed}
+            accountHasHost={false}
             onRetryLists={scope.retryLists}
             updateViewForHost={null}
             composer={null}
@@ -149,7 +135,6 @@ function onboardingNoticeHeadline(
   refusal: string | null,
 ): string {
   const { scope } = picker;
-  if (onboardingHostIsSandbox(picker)) return SANDBOX_CREDENTIALS_REFUSED;
   if (refusal !== null) return refusal;
   return scope.status === "vanished"
     ? `${scope.hostLabel} is no longer connected`
@@ -160,9 +145,6 @@ function onboardingNoticeNextStep(
   picker: OnboardingHostPicker,
   refusal: string | null,
 ): string {
-  if (onboardingHostIsSandbox(picker)) {
-    return "Pick one of your own devices to continue.";
-  }
   return refusal === null
     ? "Reconnect this device to continue."
     : `Update Traycer on ${picker.scope.hostLabel}.`;

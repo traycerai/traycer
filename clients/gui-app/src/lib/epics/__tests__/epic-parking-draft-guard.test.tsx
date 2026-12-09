@@ -5,6 +5,7 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
+import * as Y from "yjs";
 import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
 
 // ── Module mocks ─────────────────────────────────────────────────────────
@@ -292,6 +293,8 @@ function FloatingDraftHarness({
             tileId="tile-1"
             editor={editor}
             onCreated={() => undefined}
+            canUseServer
+            canSubmit={() => true}
           />
         </EpicSessionGate>
       </TestEpicSessionTab>
@@ -520,17 +523,22 @@ describe("renderer parking draft-guard pins", () => {
     expect(isEpicParked(EPIC_ID)).toBe(true);
   });
 
-  it("keeps a deferred park blocked throughout floating draft attachment loss", async () => {
+  it("keeps a deferred park blocked throughout floating draft attachment loss", async ({
+    onTestFinished,
+  }) => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const user = userEvent.setup({ delay: null });
     const epicId = "epic-floating-draft-detach";
     const queryClient = newQueryClient();
     const editorLabel = "Start a thread…";
     const authoredText = "keep the quoted draft";
+    const bodyDoc = new Y.Doc();
+    onTestFinished(() => bodyDoc.destroy());
     useCommentThreadsStore.getState().setDraft(epicId, {
       draftId: "draft-1",
       artifactId: "spec-1",
       tileId: "tile-1",
+      bodyDoc,
       from: 1,
       to: 9,
       quotedText: "Selected",

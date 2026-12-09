@@ -15,6 +15,7 @@ import { sandboxWakeCapacityRefusalMessage } from "@traycer-clients/shared/host-
 import type { HostHealthState } from "@/components/settings/host-scope/host-health";
 import { frozenDestroyAt } from "@/lib/sandboxes/sandbox-balance";
 import {
+  SANDBOX_DEFAULT_IDLE_MINUTES,
   formatSandboxDate,
   formatSandboxUtcDay,
   sandboxFailedToStart,
@@ -373,9 +374,6 @@ export function sandboxBilledPriceField(
       return null;
   }
 }
-
-/** The idle period the control plane applies when a row sets none. */
-export const SANDBOX_DEFAULT_IDLE_MINUTES = 30;
 
 function formatMinutes(minutes: number): string {
   if (minutes < 60) return `${minutes} min`;

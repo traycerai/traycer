@@ -32,7 +32,10 @@ import {
   isHarnessRowSignedOut,
   signedOutTerminalBesideSignedInProfile,
 } from "@/lib/providers/provider-ambient-auth";
-import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
+import {
+  providerIdToGuiHarnessId,
+  sortGuiHarnessesByProviderOrder,
+} from "@/lib/provider-ordering";
 import {
   hiddenModelProvidersForHarness,
   modelProviderHidden,
@@ -374,7 +377,8 @@ function providerSignedOutInPalette(
 }
 
 /**
- * Signed-out providers sort last, keeping catalog order within each group.
+ * Signed-out providers sort last, keeping canonical provider order within each
+ * group.
  *
  * Generic over the row so the caller keeps the catalog's own element type -
  * `HarnessOption` is the narrow shape the item builders read (`id`, `label`),
@@ -385,20 +389,17 @@ function paletteProviderOrder<T extends HarnessOption>(
   harnesses: ReadonlyArray<T>,
   providers: ReadonlyArray<ProviderCliState> | undefined,
 ): ReadonlyArray<T> {
-  return harnesses
-    .filter((provider) => providerOfferableInPalette(provider))
-    .toSorted(
-      (left, right) =>
-        Number(
-          providerSignedOutInPalette(left, profilesOfHarness(providers, left)),
-        ) -
-        Number(
-          providerSignedOutInPalette(
-            right,
-            profilesOfHarness(providers, right),
-          ),
-        ),
-    );
+  return sortGuiHarnessesByProviderOrder(
+    harnesses.filter((provider) => providerOfferableInPalette(provider)),
+  ).toSorted(
+    (left, right) =>
+      Number(
+        providerSignedOutInPalette(left, profilesOfHarness(providers, left)),
+      ) -
+      Number(
+        providerSignedOutInPalette(right, profilesOfHarness(providers, right)),
+      ),
+  );
 }
 
 /** The profile rows `providers.list` holds for a harness; none before it loads. */

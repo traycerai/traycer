@@ -1229,7 +1229,7 @@ describe("credentials store disk pressure", () => {
     await fillReserve();
 
     pressures.length = 0;
-    const deleted = await store.signOut(null);
+    const deleted = await store.signOut(null, undefined);
     expect(deleted.diskPressure).toBeNull();
     expect(pressures).toEqual([]);
   });

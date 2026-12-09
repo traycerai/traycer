@@ -99,6 +99,7 @@ const LATCHED_CONTROLLER: HostReadinessController = {
   readinessFor: () => ({ kind: "ready" }),
   defaultHostPresentation: EMPTY_PRESENTATION,
   hasBeenDefaultHostReady: true,
+  startPageAwaitingHost: false,
 };
 
 function deadLease(hostId: string): HostLeaseSnapshot {
@@ -115,6 +116,8 @@ function applySnapshot(overrides: Partial<SelectionKernelSnapshot>): void {
     preferredHostId: null,
     targetHostId: null,
     effectiveHostId: null,
+    servingPeer: null,
+    noPeerPresentation: null,
     leases: [],
     selectionRevision: 1,
     ...overrides,

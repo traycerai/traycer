@@ -22,7 +22,9 @@ import {
 import {
   focusActiveComposer,
   focusRegisteredActiveComposer,
+  registerComposerFocus,
 } from "@/lib/composer/composer-focus-registry";
+import { resetPrimaryFocusCoordinatorForTests } from "@/lib/focus/primary-focus-coordinator";
 import {
   PaneFocusProbeContext,
   PaneSurfaceActivityContext,
@@ -2689,6 +2691,62 @@ describe("PendingInterviewCard keyboard navigation", () => {
 
     expect(focusRegisteredActiveComposer()).toBe(false);
     expect(document.activeElement).not.toBe(cardEl);
+  });
+
+  it("does not steal focus into an inactive split partner when mounted with isActive in an unfocused pane", () => {
+    vi.useFakeTimers();
+    const externalControl = document.createElement("button");
+    const partner = document.createElement("textarea");
+    document.body.append(externalControl, partner);
+    externalControl.focus();
+    const partnerFocus = vi.fn();
+    const unregisterPartner = registerComposerFocus(
+      "inactive-split-partner",
+      {
+        focus: (isCurrent) => {
+          partnerFocus();
+          if (isCurrent()) partner.focus();
+        },
+        containsActiveElement: (activeElement) => activeElement === partner,
+        isEligible: () => partner.isConnected,
+      },
+      false,
+      () => true,
+    );
+
+    try {
+      render(
+        <PaneFocusProbeContext.Provider value={() => false}>
+          <TooltipProvider>
+            <PendingInterviewCard
+              epicId="epic-1"
+              chatId="chat-1"
+              blockId="unfocused-split-mount"
+              questions={[singleSelect("q", "Question?", ["Alpha", "Beta"])]}
+              isActive
+              isBusy={false}
+              onSubmit={vi.fn()}
+              onSkip={null}
+              onFork={null}
+              navigationHighlighted={false}
+            />
+          </TooltipProvider>
+        </PaneFocusProbeContext.Provider>,
+      );
+
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
+
+      expect(partnerFocus).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(externalControl);
+    } finally {
+      unregisterPartner();
+      externalControl.remove();
+      partner.remove();
+      resetPrimaryFocusCoordinatorForTests();
+      vi.useRealTimers();
+    }
   });
 
   // Deliberately NOT the shape of the `?`'s accessible name (`Beta details`):

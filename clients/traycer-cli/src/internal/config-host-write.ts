@@ -7,7 +7,7 @@ import type {
 import { isAgentSession } from "../agent-worktree-create";
 import { runByDesktop } from "../host/update-contender";
 import { CLI_ERROR_CODES, CliError } from "../runner/errors";
-import { resolveHostAuth } from "./host-auth";
+import { resolveHostAuth, type HostAuth } from "./host-auth";
 import {
   callHostRpcAtResolvedEndpoint,
   hostRpcToCliError,
@@ -24,16 +24,117 @@ type ConfigWriteMethod =
   | "config.env.set"
   | "config.env.delete";
 
-/** Null selects the existing file road, only before any request is sent. */
+/**
+ * Null selects the existing file road, only before any request is sent.
+ * `signIn`: the sign-in to ask the host under, or null for the stored one.
+ */
 export async function writeConfigViaRunningHost<
   Method extends ConfigWriteMethod,
 >(
   method: Method,
   params: RequestOfMethod<HostRpcRegistry, Method>,
+  signIn: HostAuth | null,
 ): Promise<ResponseOfMethod<HostRpcRegistry, Method> | null> {
-  // Desktop's local fallback and agent commands still edit the shared file.
-  if (isAgentSession(process.env) || runByDesktop()) return null;
-  const auth = await resolveHostAuth("optional");
+  return askRunningHost(method, params, signIn);
+}
+
+/**
+ * Hands a save authn accepted in `environmentId` to this computer's running
+ * host, under `signIn`, and returns once that host has read it, so the next
+ * terminal or agent it starts has the save. With no host running, an older
+ * host, a host that cannot read now, or any failure or timeout of the call,
+ * it returns as if nothing were asked: the save stands and the host's bell
+ * brings it.
+ */
+export async function handSaveToRunningHost(
+  signIn: HostAuth,
+  environmentId: string,
+): Promise<void> {
+  try {
+    await askRunningHost("environment.readNow", { environmentId }, signIn);
+  } catch {
+    // The save is made; the host learns of it from its bell.
+  }
+}
+
+/**
+ * The variables the running host has in force, asked under `signIn`, or null
+ * when no host answers (`readFromRunningHost`).
+ */
+export async function listEnvViaRunningHost(
+  signIn: HostAuth,
+): Promise<ResponseOfMethod<HostRpcRegistry, "config.env.list"> | null> {
+  return readFromRunningHost(() =>
+    askRunningHost("config.env.list", {}, signIn),
+  );
+}
+
+/**
+ * The shell selection the running host has in force, asked under `signIn`,
+ * or null when no host answers (`readFromRunningHost`).
+ */
+export async function getShellViaRunningHost(
+  signIn: HostAuth,
+): Promise<ResponseOfMethod<HostRpcRegistry, "config.shell.get"> | null> {
+  return readFromRunningHost(() =>
+    askRunningHost("config.shell.get", {}, signIn),
+  );
+}
+
+/**
+ * A read changes nothing, so a host that gave no answer, whether the
+ * connection failed before the request went out or the answer was lost, is
+ * no host, and null sends the reader to the shared file. Anything the host
+ * answered, a refusal included, is the command's error.
+ */
+async function readFromRunningHost<T>(
+  read: () => Promise<T | null>,
+): Promise<T | null> {
+  try {
+    return await read();
+  } catch (error) {
+    if (
+      error instanceof CliError &&
+      (error.code === CLI_ERROR_CODES.HOST_UNREACHABLE ||
+        error.code === CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN)
+    )
+      return null;
+    throw error;
+  }
+}
+
+/** Sign-ins asked under because authn could not say where this computer is placed. */
+const placementUnread = new WeakSet<HostAuth>();
+
+/**
+ * `signIn`, marked for a save that authn could not place: a running host,
+ * which knows its own placement, saves it on a Local computer and refuses it
+ * in an environment, also for Desktop and an agent session.
+ */
+export function askedWhilePlacementUnread(signIn: HostAuth): HostAuth {
+  placementUnread.add(signIn);
+  return signIn;
+}
+
+async function askRunningHost<
+  Method extends
+    | ConfigWriteMethod
+    | "config.env.list"
+    | "config.shell.get"
+    | "environment.readNow",
+>(
+  method: Method,
+  params: RequestOfMethod<HostRpcRegistry, Method>,
+  signIn: HostAuth | null,
+): Promise<ResponseOfMethod<HostRpcRegistry, Method> | null> {
+  // Desktop's local fallback and agent commands still edit the shared file,
+  // unless authn could not say where this computer is placed: the host knows.
+  if (
+    (isAgentSession(process.env) || runByDesktop()) &&
+    (signIn === null || !placementUnread.has(signIn))
+  )
+    return null;
+  const auth = signIn ?? (await resolveHostAuth("optional"));
   if (auth === null) return null;
   let endpoint: HostTransportEndpoint;
   try {
@@ -55,7 +156,8 @@ export async function writeConfigViaRunningHost<
       PLAIN_DISPATCH,
     );
   } catch (error) {
-    // A refusal or lost answer cannot authorize a second write to the file.
+    // A refusal or lost answer cannot authorize a second write to the file,
+    // nor stand in for the host's answer.
     throw hostRpcToCliError(error);
   }
 }

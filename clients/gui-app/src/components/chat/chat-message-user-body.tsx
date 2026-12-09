@@ -13,6 +13,7 @@ import {
 import {
   use,
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -101,6 +102,9 @@ import {
 import { UserMessageAttachmentGallery } from "./user-message-attachment-gallery";
 import { BrowserReferenceChips } from "./browser-reference-chips";
 import { ComposerArea } from "@/components/home/composer/composer-shell";
+import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import { chatTileCatalogActivity } from "@/components/epic-canvas/renderers/chat-tile-surface-activity";
+import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
 import { LivePulse } from "@/components/ui/live-pulse";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { A2APeerPicture } from "./segments/a2a-peer-picture";
@@ -125,7 +129,10 @@ import { containsPendingFileAttachment } from "@/lib/composer/file-attachments";
 import { useComposerPendingImageIngest } from "@/hooks/composer/use-composer-pending-image-ingest";
 import { useWorkspaceMentionRoots } from "@/hooks/composer/use-workspace-mention-roots";
 import { useEpicAttachmentBytesPresence } from "@/lib/attachments/use-attachment-blob-src";
-import { hasLandingImageBytes } from "@/lib/composer/landing-image-store";
+import {
+  hasLandingImageBytes,
+  landingImageWithheld,
+} from "@/lib/composer/landing-image-store";
 import { useChatAttachmentByteReader } from "@/lib/attachments/use-chat-image-fetcher";
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
 import { resolveDraftImageBytes } from "@/lib/drafts/resolve-draft-image-bytes";
@@ -746,6 +753,7 @@ function UserMessageSteerBadge({
         <LivePulse
           size="xs"
           tone="active"
+          running
           ariaLabel="Steering queued message"
           className={undefined}
         />
@@ -769,6 +777,23 @@ function InlineUserMessageEditor({
   editing: ChatMessageEditing;
 }): ReactNode {
   const [pickerStore] = useState(() => createComposerPickerStore());
+  const editorRef = useRef<ComposerPromptEditorHandle | null>(null);
+  const paneFocused = usePaneFocused();
+  const tabSelected = useTabBodySelected();
+  const focused = chatTileCatalogActivity(
+    paneFocused,
+    tabSelected,
+    editing.isActive,
+  );
+  const focusedRef = useRef(focused);
+  useLayoutEffect(() => {
+    focusedRef.current = focused;
+  }, [focused]);
+  useEffect(() => {
+    if (focused) return;
+    editorRef.current?.dismissActiveSuggestion();
+    pickerStore.getState().close();
+  }, [focused, pickerStore]);
   const hostClient = useTabHostClient();
   const tabHostId = useTabHostId();
   const resolvedMentionRoots = useWorkspaceMentionRoots(
@@ -776,7 +801,6 @@ function InlineUserMessageEditor({
     editing.fallbackToGlobalMentionRoots,
     tabHostId,
   );
-  const editorRef = useRef<ComposerPromptEditorHandle | null>(null);
   const epicImagePresence = useEpicAttachmentBytesPresence();
   // Local partition OR epic replica. The epic map answers for a SENT image
   // only, so on its own it strips a pasted hash-only node whose bytes are
@@ -784,14 +808,13 @@ function InlineUserMessageEditor({
   // hold it" as "these bytes do not exist". It is partial availability, never
   // provenance.
   //
-  // `null` before the snapshot loads is preserved rather than collapsed into a
-  // permissive predicate: that is the paste handler's own "do not filter at
-  // all" signal, and it is what this surface has always passed while the
-  // replica is unknown.
+  // Before the snapshot loads nothing is filtered, except a hash a draft
+  // image collection may be deleting.
   const hasPastedImageBytes = useMemo(
     () =>
       epicImagePresence === null
-        ? null
+        ? (hash: string) =>
+            hasLandingImageBytes(hash) || !landingImageWithheld(hash)
         : (hash: string) =>
             hasLandingImageBytes(hash) || epicImagePresence(hash),
     [epicImagePresence],
@@ -842,8 +865,7 @@ function InlineUserMessageEditor({
     profileId: editing.slashProfileId,
     mentionRoots: resolvedMentionRoots,
     currentEpicId: editing.currentEpicId,
-    // The inline editor mounts only while a message is being edited - active.
-    isActive: true,
+    isActive: focused,
     // An edited message is re-sent to THIS chat; there is no fork to offer.
     localSlashCommands: NO_LOCAL_SLASH_COMMANDS,
   });
@@ -917,6 +939,10 @@ function InlineUserMessageEditor({
     const scrollSnapshot = captureScrollSnapshot(containerRef.current);
     let attempt = 0;
     const focusWhenReady = (): void => {
+      if (!focusedRef.current) {
+        focusFrameRef.current = null;
+        return;
+      }
       editorRef.current?.focusAtEnd("hold-view");
       restoreScrollSnapshot(scrollSnapshot);
       attempt += 1;
@@ -954,7 +980,7 @@ function InlineUserMessageEditor({
         slashProviderId={editing.slashProviderId}
         hasPastedImageBytes={hasPastedImageBytes}
         ingestPastedComposerImages={ingestPastedComposerImages}
-        isActive
+        isActive={focused}
         disabled={editing.pending}
         placeholder="Edit message"
         editorClassName="max-h-[min(60vh,18rem)] min-h-9 overflow-y-auto text-ui leading-7 text-foreground"
@@ -966,7 +992,6 @@ function InlineUserMessageEditor({
         onDragOver={onDragOver}
         onDrop={onDrop}
         onKeyDown={handleEditorKeyDown}
-        interceptKeyDown={null}
         onFocus={NOOP}
         onBlur={NOOP}
         onEditorReady={reingestPendingImages}
@@ -974,6 +999,7 @@ function InlineUserMessageEditor({
     ),
     [
       editing,
+      focused,
       handleEditorKeyDown,
       ingestPastedComposerImages,
       onDragOver,

@@ -28,6 +28,7 @@
  */
 import type {
   DocReplicaEvent,
+  DocSnapshotEvent,
   DocUnavailableEvent,
 } from "@traycer-clients/shared/replica-runtime";
 import type { EpicRoomEvent } from "./epic-runtime-events";
@@ -69,6 +70,33 @@ function availabilityOfUnavailable(
     : "retrying";
 }
 
+function roomSnapshotOf(
+  event: DocSnapshotEvent,
+): Extract<EpicRoomEvent, { kind: "room-snapshot" }> {
+  return {
+    kind: "room-snapshot",
+    artifactRoomId: event.docId,
+    update: event.update,
+    hostStateVectorBase64: event.hostStateVectorBase64,
+    // Both stated by the authority, and both forwarded rather than
+    // decided here. This is the pair the tier's merge-vs-seed-vs-replace
+    // rule reads, and the reason that rule could move out of the applier
+    // at all.
+    seed: event.seed,
+    docGuid: event.docGuid,
+    ...(event.readOnly === true ? { readOnly: true } : {}),
+    ...(event.seedCoverage === undefined
+      ? {}
+      : { seedCoverage: event.seedCoverage }),
+    ...(event.publishedSeq === undefined
+      ? {}
+      : { publishedSeq: event.publishedSeq }),
+    ...(event.servedMinor === undefined
+      ? {}
+      : { servedMinor: event.servedMinor }),
+  };
+}
+
 /**
  * One body-lane event, translated. Total over the union: a member added by a
  * later minor is a compile error here rather than a body that silently stops
@@ -79,21 +107,7 @@ export function laneBodyTranslationOf(
 ): LaneBodyTranslation {
   switch (event.kind) {
     case "doc-snapshot":
-      return {
-        kind: "room-event",
-        event: {
-          kind: "room-snapshot",
-          artifactRoomId: event.docId,
-          update: event.update,
-          hostStateVectorBase64: event.hostStateVectorBase64,
-          // Both stated by the authority, and both forwarded rather than
-          // decided here. This is the pair the tier's merge-vs-seed-vs-replace
-          // rule reads, and the reason that rule could move out of the applier
-          // at all.
-          seed: event.seed,
-          docGuid: event.docGuid,
-        },
-      };
+      return { kind: "room-event", event: roomSnapshotOf(event) };
     case "doc-update":
       return {
         kind: "room-event",
@@ -111,6 +125,9 @@ export function laneBodyTranslationOf(
           // this boundary was the invariant going missing exactly where that
           // comment predicted it would.
           docGuid: event.docGuid,
+          ...(event.publishedSeq === undefined
+            ? {}
+            : { publishedSeq: event.publishedSeq }),
         },
       };
     case "doc-coverage-ack":
@@ -125,6 +142,9 @@ export function laneBodyTranslationOf(
           // the CURRENT document's dirty watermark against bytes the host has
           // never seen.
           docGuid: event.docGuid,
+          ...(event.publishedSeq === undefined
+            ? {}
+            : { publishedSeq: event.publishedSeq }),
         },
       };
     case "doc-awareness":
@@ -168,6 +188,9 @@ export function laneBodyTranslationOf(
           kind: "room-availability",
           artifactRoomId: event.docId,
           availability: availabilityOfUnavailable(event),
+          ...(event.code === "body-moved" || event.code === "body-unavailable"
+            ? { retryingNamedBody: true as const }
+            : {}),
         },
       };
   }

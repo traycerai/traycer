@@ -47,6 +47,29 @@ function inboundVideoRtp(report: RTCStatsReport): StatRecord | null {
   return null;
 }
 
+export interface VideoDecodeProgress {
+  readonly received: number;
+  readonly decoded: number;
+}
+
+/** Compare complete inbound frames with decoder output when both are reported. */
+export function readVideoDecodeProgress(
+  report: RTCStatsReport,
+): VideoDecodeProgress | null {
+  const inbound = inboundVideoRtp(report);
+  const received = inbound?.framesReceived;
+  const decoded = inbound?.framesDecoded;
+  if (
+    typeof received !== "number" ||
+    typeof decoded !== "number" ||
+    !Number.isFinite(received) ||
+    !Number.isFinite(decoded)
+  ) {
+    return null;
+  }
+  return { received, decoded };
+}
+
 /**
  * The inbound video RTP stat's jitter, in milliseconds - `null` when the report
  * carries none yet (pre-first-sample). Read by the registry's adaptive

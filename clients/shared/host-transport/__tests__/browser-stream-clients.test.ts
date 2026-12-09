@@ -176,6 +176,24 @@ function completeHandshakeWithManifest(
   });
 }
 
+function completeHandshakeAtBrowserSessionsMinor(
+  socket: StubStreamWebSocket,
+  minor: number,
+): void {
+  socket.fireOpen();
+  const manifest = buildStreamManifest(
+    hostStreamRpcRegistry,
+    SERVES_EVERY_INSTALLED_MAJOR,
+  );
+  socket.fireText({
+    kind: "openAck",
+    manifest: {
+      ...manifest,
+      "browser.sessions": { ...manifest["browser.sessions"], minor },
+    },
+  });
+}
+
 /** Parses one text frame written to the wire into a plain record. */
 function parseSent(raw: string): Record<string, unknown> {
   return JSON.parse(raw) as Record<string, unknown>;
@@ -265,6 +283,84 @@ describe("BrowserSessionsStreamClient", () => {
 });
 
 describe("BrowserScreencastStreamClient", () => {
+  it.each([0, 1, 2])(
+    "projects typed input to the negotiated screencast 2.%s contract",
+    (minor) => {
+      const { factory, sockets } = makeFactory();
+      const stream = new BrowserScreencastStreamClient({
+        wsStreamClient: makeClient(factory),
+        scope: { kind: "independent" },
+        sessionId: "browser-session-1",
+        tabId: "browser-tab-1",
+        maxWidth: 1280,
+        maxHeight: 720,
+        quality: 80,
+        format: "jpeg",
+        role: "tile",
+        handoffToken: null,
+        callbacks: {
+          onServerFrame: () => undefined,
+          onConnectionStatus: () => undefined,
+        },
+      });
+      const socket = sockets[0];
+      socket.fireOpen();
+      const manifest = buildStreamManifest(
+        hostStreamRpcRegistry,
+        SERVES_EVERY_INSTALLED_MAJOR,
+      );
+      socket.fireText({
+        kind: "openAck",
+        manifest: {
+          ...manifest,
+          "browser.screencast": { ...manifest["browser.screencast"], minor },
+        },
+      });
+      expect(parseSent(socket.textSent[1]).schemaVersion).toMatchObject({
+        major: 2,
+        minor,
+      });
+
+      const text = {
+        kind: "insertText",
+        hasBinaryPayload: false,
+        armEpoch: 1,
+        seq: 0,
+        text: "word",
+      } as const;
+      const keyDown = {
+        kind: "keyboard",
+        hasBinaryPayload: false,
+        armEpoch: 1,
+        seq: 1,
+        type: "rawKeyDown",
+        code: "Enter",
+        key: "Enter",
+        modifiers: 0,
+        autoRepeat: false,
+      } as const;
+      stream.sendClientFrame({ ...text, castSequence: 7 });
+      stream.sendClientFrame({ ...keyDown, castSequence: null });
+
+      const sent = socket.textSent.slice(2).map(parseSent);
+      expect(sent).toEqual(
+        minor >= 2
+          ? [
+              { ...text, castSequence: 7 },
+              { ...keyDown, castSequence: null },
+            ]
+          : [text, keyDown],
+      );
+      const legacy =
+        hostStreamRpcRegistry["browser.screencast"][2].versions[1].contract
+          .clientFrameSchema;
+      expect(legacy.safeParse({ ...text, castSequence: 7 }).success).toBe(
+        false,
+      );
+      stream.close();
+    },
+  );
+
   it("pairs a frame envelope with its binary payload and leaves acking to the consumer", () => {
     const { factory, sockets } = makeFactory();
     const client = makeClient(factory);
@@ -790,7 +886,7 @@ describe("BrowserScreencastStreamClient against a @1-only host (epic scope)", ()
   });
 });
 
-describe("browser.sessions / browser.screencast: the `independent` scope uses @2.1", () => {
+describe("browser.sessions / browser.screencast with independent scope", () => {
   it("sends the strict scope request to a @1-only host and surfaces its frozen-schema refusal", () => {
     const { factory, sockets } = makeFactory();
     const client = makeClient(factory);
@@ -929,7 +1025,7 @@ describe("browser.sessions / browser.screencast: the `independent` scope uses @2
     stream.close();
   });
 
-  it("subscribes at @2 with scope: independent against a host serving both majors", () => {
+  it("subscribes at @2.6 with scope: independent against a host serving both majors", () => {
     const { factory, sockets } = makeFactory();
     const client = makeClient(factory);
     const stream = new BrowserSessionsStreamClient({
@@ -944,7 +1040,7 @@ describe("browser.sessions / browser.screencast: the `independent` scope uses @2
     completeHandshake(sockets[0]);
 
     const subscribeFrame = parseSent(sockets[0].textSent[1]);
-    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 2 });
+    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 6 });
     expect(subscribeFrame.params).toEqual({ scope: { kind: "independent" } });
 
     stream.close();
@@ -970,12 +1066,13 @@ describe("browser.sessions against a host serving @1 and @2 (epic scope)", () =>
     completeHandshake(sockets[0]);
 
     const subscribeFrame = parseSent(sockets[0].textSent[1]);
-    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 2 });
+    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 6 });
     expect(subscribeFrame.params).toEqual({
       scope: { kind: "epic", epicId: "epic-1" },
     });
 
     const liveSession = {
+      openedBy: "user" as const,
       sessionId: "browser-session-1",
       scope: { kind: "epic" as const, epicId: "epic-1" },
       hostId: "host-1",
@@ -992,6 +1089,7 @@ describe("browser.sessions against a host serving @1 and @2 (epic scope)", () =>
           viewed: false,
           drivenBy: [],
           boundWindowId: "window-1",
+          nativePlacement: null,
         },
       ],
     };
@@ -1034,5 +1132,628 @@ describe("browser.sessions against a host serving @1 and @2 (epic scope)", () =>
     });
 
     stream.close();
+  });
+});
+
+describe("browser.sessions@2.2 and @2.3 minor gate", () => {
+  it("drops 2.3 sends and receives at 2.2 while passing a 2.2 frame unchanged", () => {
+    const { factory, sockets } = makeFactory();
+    const client = makeClient(factory);
+    const received: BrowserSessionsServerFrame[] = [];
+    const stream = new BrowserSessionsStreamClient({
+      wsStreamClient: client,
+      scope: { kind: "independent" },
+      callbacks: {
+        onServerFrame: (frame) => received.push(frame),
+        onConnectionStatus: () => undefined,
+      },
+    });
+    completeHandshakeAtBrowserSessionsMinor(sockets[0], 2);
+    expect(stream.supportsNativeCapture()).toBe(false);
+
+    const sentBefore = sockets[0].textSent.length;
+    stream.sendClientFrame({
+      kind: "nativeCaptureRouteCapability",
+      hasBinaryPayload: false,
+      nativeCapture: { formats: ["jpeg"], maxFrameBytes: 1 },
+    });
+    stream.sendClientFrame(CLOSE_TAB_FRAME);
+    expect(sockets[0].textSent).toHaveLength(sentBefore + 1);
+    expect(parseSent(sockets[0].textSent[sentBefore])).toEqual(CLOSE_TAB_FRAME);
+
+    const v22Frame = {
+      kind: "sessionClosed",
+      hasBinaryPayload: false,
+      sessionId: "browser-session-1",
+      reason: "completed",
+    };
+    sockets[0].fireText(v22Frame);
+    sockets[0].fireText({
+      kind: "startNativeCapture",
+      hasBinaryPayload: false,
+      sessionId: "s",
+      tabId: "t",
+      registrationId: "r",
+      captureGeneration: 1,
+      captureToken: "capture-token-fixture",
+      format: "jpeg",
+      quality: 80,
+      maxFramesPerSecond: 30,
+      maxWidth: 800,
+      maxHeight: 600,
+    });
+    sockets[0].fireText({
+      kind: "cdpRequest",
+      hasBinaryPayload: false,
+      requestId: "r",
+      tabId: "t",
+      registrationId: "b",
+      target: { kind: "root" },
+      command: { kind: "cdpReload", ignoreCache: false },
+    });
+    expect(received).toEqual([v22Frame]);
+    stream.close();
+  });
+
+  it("delivers and sends 2.3 frames at 2.3, and reports support only after negotiation", () => {
+    const { factory, sockets } = makeFactory();
+    const client = makeClient(factory);
+    const received: BrowserSessionsServerFrame[] = [];
+    const stream = new BrowserSessionsStreamClient({
+      wsStreamClient: client,
+      scope: { kind: "independent" },
+      callbacks: {
+        onServerFrame: (frame) => received.push(frame),
+        onConnectionStatus: () => undefined,
+      },
+    });
+    expect(stream.supportsNativeCapture()).toBe(false);
+    completeHandshakeAtBrowserSessionsMinor(sockets[0], 3);
+    expect(parseSent(sockets[0].textSent[1]).schemaVersion).toMatchObject({
+      major: 2,
+      minor: 3,
+    });
+    expect(stream.supportsNativeCapture()).toBe(true);
+
+    const clientFrame = {
+      kind: "nativeCaptureRouteCapability" as const,
+      hasBinaryPayload: false as const,
+      nativeCapture: { formats: ["jpeg"] as ["jpeg"], maxFrameBytes: 1 },
+    };
+    const sentBefore = sockets[0].textSent.length;
+    stream.sendClientFrame(clientFrame);
+    expect(parseSent(sockets[0].textSent[sentBefore])).toEqual(clientFrame);
+
+    const serverFrame = {
+      kind: "startNativeCapture",
+      hasBinaryPayload: false,
+      sessionId: "s",
+      tabId: "t",
+      registrationId: "r",
+      captureGeneration: 1,
+      captureToken: "capture-token-fixture",
+      format: "jpeg",
+      quality: 80,
+      maxFramesPerSecond: 30,
+      maxWidth: 800,
+      maxHeight: 600,
+    };
+    const cdpRequest = {
+      kind: "cdpRequest",
+      hasBinaryPayload: false,
+      requestId: "r",
+      tabId: "t",
+      registrationId: "b",
+      target: { kind: "root" },
+      command: { kind: "cdpReload", ignoreCache: false },
+    };
+    sockets[0].fireText(serverFrame);
+    sockets[0].fireText(cdpRequest);
+    expect(received.map((frame) => frame.kind)).toEqual([
+      "startNativeCapture",
+      "cdpRequest",
+    ]);
+    stream.close();
+  });
+
+  it("drops 2.4 sends/receives and refuses openTabOnWindow locally at 2.3, and speaks 2.4 after negotiating 2.4", () => {
+    const { factory, sockets } = makeFactory();
+    const client = makeClient(factory);
+    const received: BrowserSessionsServerFrame[] = [];
+    const stream = new BrowserSessionsStreamClient({
+      wsStreamClient: client,
+      scope: { kind: "epic", epicId: "epic-1" },
+      callbacks: {
+        onServerFrame: (frame) => received.push(frame),
+        onConnectionStatus: () => undefined,
+      },
+    });
+    expect(stream.supportsRemoteDesktopPlacement()).toBe(false);
+    completeHandshakeAtBrowserSessionsMinor(sockets[0], 3);
+    expect(stream.supportsNativeCapture()).toBe(true);
+    expect(stream.supportsRemoteDesktopPlacement()).toBe(false);
+
+    const sentBefore = sockets[0].textSent.length;
+    stream.sendClientFrame({
+      kind: "remoteDesktopLifecycleReady",
+      hasBinaryPayload: false,
+      desktopWindowId: "win-1",
+      deviceLabel: "My Mac",
+    });
+    stream.sendClientFrame({
+      kind: "openTabOnWindow",
+      hasBinaryPayload: false,
+      requestId: "req-23",
+      sessionId: null,
+      tabId: null,
+      url: "http://localhost:5173",
+      desktopWindowId: "win-1",
+    });
+    expect(sockets[0].textSent).toHaveLength(sentBefore);
+    expect(received).toEqual([
+      {
+        kind: "openTabOnWindowResult",
+        hasBinaryPayload: false,
+        requestId: "req-23",
+        result: {
+          ok: false,
+          placement: "not_accepted",
+          reason: "Remote desktop placement requires a newer host.",
+        },
+      },
+    ]);
+
+    sockets[0].fireText({
+      kind: "remoteDesktopLifecycleAcceptance",
+      hasBinaryPayload: false,
+      desktopWindowId: "win-1",
+      accepted: true,
+      refusalReason: null,
+    });
+    expect(received).toHaveLength(1);
+    stream.close();
+
+    const { factory: factory24, sockets: sockets24 } = makeFactory();
+    const client24 = makeClient(factory24);
+    const received24: BrowserSessionsServerFrame[] = [];
+    const stream24 = new BrowserSessionsStreamClient({
+      wsStreamClient: client24,
+      scope: { kind: "epic", epicId: "epic-1" },
+      callbacks: {
+        onServerFrame: (frame) => received24.push(frame),
+        onConnectionStatus: () => undefined,
+      },
+    });
+    completeHandshakeAtBrowserSessionsMinor(sockets24[0], 4);
+    expect(stream24.supportsRemoteDesktopPlacement()).toBe(true);
+
+    const sent24Before = sockets24[0].textSent.length;
+    const readyFrame = {
+      kind: "remoteDesktopLifecycleReady" as const,
+      hasBinaryPayload: false as const,
+      desktopWindowId: "win-1",
+      deviceLabel: "My Mac",
+    };
+    stream24.sendClientFrame(readyFrame);
+    expect(parseSent(sockets24[0].textSent[sent24Before])).toEqual(readyFrame);
+
+    const openWindowFrame = {
+      kind: "openTabOnWindow" as const,
+      hasBinaryPayload: false as const,
+      requestId: "req-24",
+      sessionId: "sess-1",
+      tabId: "tab-1",
+      url: "http://localhost:5173",
+      desktopWindowId: "win-1",
+    };
+    const sentOpenBefore = sockets24[0].textSent.length;
+    stream24.sendClientFrame(openWindowFrame);
+    expect(parseSent(sockets24[0].textSent[sentOpenBefore])).toEqual(
+      openWindowFrame,
+    );
+
+    const acceptFrame = {
+      kind: "remoteDesktopLifecycleAcceptance",
+      hasBinaryPayload: false,
+      desktopWindowId: "win-1",
+      accepted: true,
+      refusalReason: null,
+    };
+    sockets24[0].fireText(acceptFrame);
+    expect(received24).toEqual([acceptFrame]);
+    stream24.close();
+  });
+
+  it.each([3, 4])(
+    "refuses reopenTabHere locally and strips/lifts 2.5 tab fields at minor 2.%i",
+    (minor) => {
+      const { factory, sockets } = makeFactory();
+      const client = makeClient(factory);
+      const received: BrowserSessionsServerFrame[] = [];
+      const stream = new BrowserSessionsStreamClient({
+        wsStreamClient: client,
+        scope: { kind: "epic", epicId: "epic-1" },
+        callbacks: {
+          onServerFrame: (frame) => received.push(frame),
+          onConnectionStatus: () => undefined,
+        },
+      });
+      expect(stream.supportsReopenTabHere()).toBe(false);
+      completeHandshakeAtBrowserSessionsMinor(sockets[0], minor);
+      expect(stream.supportsReopenTabHere()).toBe(false);
+
+      const sentBefore = sockets[0].textSent.length;
+      stream.sendClientFrame({
+        kind: "reopenTabHere",
+        hasBinaryPayload: false,
+        requestId: "req-below-25",
+        sessionId: "sess-1",
+        tabId: "tab-1",
+        targetWindowId: null,
+      });
+      expect(sockets[0].textSent).toHaveLength(sentBefore);
+      expect(received).toEqual([
+        {
+          kind: "reopenTabHereResult",
+          hasBinaryPayload: false,
+          requestId: "req-below-25",
+          result: { ok: false, reason: "no_runtime" },
+        },
+      ]);
+
+      // A 2.5 frame emitted anyway is dropped by the strict legacy schema.
+      sockets[0].fireText({
+        kind: "reopenTabHereResult",
+        hasBinaryPayload: false,
+        requestId: "req-unexpected-25",
+        result: {
+          ok: true,
+          sessionId: "sess-1",
+          tabId: "tab-1",
+          runtimeKind: "headless",
+          alreadyReachable: false,
+        },
+      });
+      expect(received).toHaveLength(1);
+
+      // Legacy 2.4 snapshot without 2.5 fields lifts with null defaults.
+      sockets[0].fireText({
+        kind: "snapshot",
+        hasBinaryPayload: false,
+        sessions: [
+          {
+            sessionId: "sess-1",
+            scope: { kind: "epic", epicId: "epic-1" },
+            hostId: "host-1",
+            profile: "primary",
+            lastActivityAt: 100,
+            runtime: { kind: "electron", revision: 1 },
+            tabs: [
+              {
+                tabId: "tab-1",
+                url: "https://example.com/",
+                originTier: "external",
+                status: "ready",
+                title: "Example",
+                viewed: false,
+                drivenBy: [],
+                boundWindowId: "win-1",
+              },
+            ],
+          },
+        ],
+      });
+      expect(received).toHaveLength(2);
+      const snap = received[1];
+      if (snap.kind !== "snapshot") throw new Error("expected snapshot");
+      expect(snap.sessions[0]?.tabs[0]?.nativePlacement).toBeNull();
+      expect(snap.sessions[0]?.openedBy).toBe("agent");
+
+      stream.close();
+    },
+  );
+
+  it("sends reopenTabHere and delivers nativePlacement verbatim at 2.5", () => {
+    const { factory, sockets } = makeFactory();
+    const client = makeClient(factory);
+    const received: BrowserSessionsServerFrame[] = [];
+    const stream = new BrowserSessionsStreamClient({
+      wsStreamClient: client,
+      scope: { kind: "epic", epicId: "epic-1" },
+      callbacks: {
+        onServerFrame: (frame) => received.push(frame),
+        onConnectionStatus: () => undefined,
+      },
+    });
+    completeHandshakeAtBrowserSessionsMinor(sockets[0], 5);
+    expect(stream.supportsReopenTabHere()).toBe(true);
+
+    const reopenFrame = {
+      kind: "reopenTabHere" as const,
+      hasBinaryPayload: false as const,
+      requestId: "req-25",
+      sessionId: "sess-1",
+      tabId: "tab-1",
+      targetWindowId: null,
+    };
+    const sentBefore = sockets[0].textSent.length;
+    stream.sendClientFrame(reopenFrame);
+    expect(parseSent(sockets[0].textSent[sentBefore])).toEqual(reopenFrame);
+
+    const resultFrame: BrowserSessionsServerFrame = {
+      kind: "reopenTabHereResult",
+      hasBinaryPayload: false,
+      requestId: "req-25",
+      result: {
+        ok: true,
+        sessionId: "sess-1",
+        tabId: "tab-1",
+        runtimeKind: "headless",
+        alreadyReachable: false,
+      },
+    };
+    const updatedFrame: BrowserSessionsServerFrame = {
+      kind: "sessionUpdated",
+      hasBinaryPayload: false,
+      session: {
+        openedBy: "agent",
+        sessionId: "sess-1",
+        scope: { kind: "epic", epicId: "epic-1" },
+        hostId: "host-1",
+        profile: "primary",
+        lastActivityAt: 200,
+        runtime: { kind: "electron", revision: 2 },
+        tabs: [
+          {
+            tabId: "tab-1",
+            url: "https://example.com/",
+            originTier: "external",
+            status: "ready",
+            title: "Example",
+            viewed: false,
+            drivenBy: [],
+            boundWindowId: "win-1",
+            nativePlacement: {
+              locality: "remote",
+              deviceLabel: "Work MacBook",
+            },
+          },
+        ],
+      },
+    };
+    sockets[0].fireText(resultFrame);
+    sockets[0].fireText(updatedFrame);
+    expect(received).toEqual([resultFrame, updatedFrame]);
+    stream.close();
+  });
+});
+
+describe("browser.sessions@2.5 and @2.6 minor gate", () => {
+  it("gates remote-partition write-back frames at @2.6 while preserving @2.5 reopenTabHere and nativePlacement", () => {
+    const cookie = {
+      name: "sid",
+      value: "secret-cookie",
+      domain: "example.com",
+      path: "/",
+      expires: -1,
+      httpOnly: true,
+      secure: true,
+      sameSite: "Lax" as const,
+      partitionKey: null,
+    };
+    const snapshotPayload = {
+      cookies: [cookie],
+      capturedAt: 1_000,
+    };
+    const deltaPayload = {
+      domain: "example.com",
+      cookies: [cookie],
+      removedKeys: [{ domain: "example.com", name: "old", path: "/" }],
+      capturedAt: 2_000,
+    };
+    const forgetPayload = {
+      forgottenAt: 3_000,
+    };
+    const releasePayload = {
+      sessionId: "sess-1",
+      tabId: "tab-1",
+      registrationId: "reg-1",
+    };
+    const snapshotFrame: BrowserSessionsClientFrame = {
+      kind: "remotePartitionCookiesSnapshot",
+      hasBinaryPayload: false,
+      ...snapshotPayload,
+    };
+    const deltaFrame: BrowserSessionsClientFrame = {
+      kind: "remotePartitionCookiesDelta",
+      hasBinaryPayload: false,
+      ...deltaPayload,
+    };
+    const forgetFrame: BrowserSessionsClientFrame = {
+      kind: "forgetRemotePartitionCookies",
+      hasBinaryPayload: false,
+      ...forgetPayload,
+    };
+    const releaseFlushedFrame: BrowserSessionsClientFrame = {
+      kind: "remotePartitionReleaseFlushed",
+      hasBinaryPayload: false,
+      ...releasePayload,
+    };
+    const guestClosedFrame: BrowserSessionsClientFrame = {
+      kind: "electronTabGuestClosed",
+      hasBinaryPayload: false,
+      ...releasePayload,
+      reason: "replaced",
+    };
+    const reopenFrame: BrowserSessionsClientFrame = {
+      kind: "reopenTabHere",
+      hasBinaryPayload: false,
+      requestId: "req-reopen-25-26",
+      sessionId: "sess-1",
+      tabId: "tab-1",
+      targetWindowId: "win-1",
+    };
+    const reopenResultFrame: BrowserSessionsServerFrame = {
+      kind: "reopenTabHereResult",
+      hasBinaryPayload: false,
+      requestId: "req-reopen-25-26",
+      result: {
+        ok: true,
+        sessionId: "sess-1",
+        tabId: "tab-1",
+        runtimeKind: "electron",
+        alreadyReachable: true,
+      },
+    };
+    const updatedWithNativePlacement: BrowserSessionsServerFrame = {
+      kind: "sessionUpdated",
+      hasBinaryPayload: false,
+      session: {
+        openedBy: "agent",
+        sessionId: "sess-1",
+        scope: { kind: "epic", epicId: "epic-1" },
+        hostId: "host-1",
+        profile: "primary",
+        lastActivityAt: 200,
+        runtime: { kind: "electron", revision: 2 },
+        tabs: [
+          {
+            tabId: "tab-1",
+            url: "https://example.com/",
+            originTier: "external",
+            status: "ready",
+            title: "Example",
+            viewed: false,
+            drivenBy: [],
+            boundWindowId: "win-1",
+            nativePlacement: {
+              locality: "remote",
+              deviceLabel: "Work MacBook",
+            },
+          },
+        ],
+      },
+    };
+
+    // 1. Before handshake settles + on negotiated @2.5
+    const { factory: factory25, sockets: sockets25 } = makeFactory();
+    const received25: BrowserSessionsServerFrame[] = [];
+    const stream25 = new BrowserSessionsStreamClient({
+      wsStreamClient: makeClient(factory25),
+      scope: { kind: "epic", epicId: "epic-1" },
+      callbacks: {
+        onServerFrame: (frame) => received25.push(frame),
+        onConnectionStatus: () => undefined,
+      },
+    });
+
+    expect(stream25.supportsReopenTabHere()).toBe(false);
+    expect(stream25.supportsRemotePartitionCookieWriteBack()).toBe(false);
+    expect(stream25.sendRemotePartitionCookiesSnapshot(snapshotPayload)).toBe(
+      false,
+    );
+    expect(stream25.sendRemotePartitionCookiesDelta(deltaPayload)).toBe(false);
+    expect(stream25.sendForgetRemotePartitionCookies(forgetPayload)).toBe(
+      false,
+    );
+    expect(stream25.sendRemotePartitionReleaseFlushed(releasePayload)).toBe(
+      false,
+    );
+    expect(sockets25[0].textSent).toEqual([]);
+
+    completeHandshakeAtBrowserSessionsMinor(sockets25[0], 5);
+    expect(parseSent(sockets25[0].textSent[1]).schemaVersion).toMatchObject({
+      major: 2,
+      minor: 5,
+    });
+    expect(stream25.supportsReopenTabHere()).toBe(true);
+    expect(stream25.supportsRemotePartitionCookieWriteBack()).toBe(false);
+
+    const sentBefore25 = sockets25[0].textSent.length;
+    expect(stream25.sendRemotePartitionCookiesSnapshot(snapshotPayload)).toBe(
+      false,
+    );
+    expect(stream25.sendRemotePartitionCookiesDelta(deltaPayload)).toBe(false);
+    expect(stream25.sendForgetRemotePartitionCookies(forgetPayload)).toBe(
+      false,
+    );
+    expect(stream25.sendRemotePartitionReleaseFlushed(releasePayload)).toBe(
+      false,
+    );
+    stream25.sendClientFrame(snapshotFrame);
+    stream25.sendClientFrame(deltaFrame);
+    stream25.sendClientFrame(forgetFrame);
+    stream25.sendClientFrame(releaseFlushedFrame);
+    stream25.sendClientFrame(guestClosedFrame);
+    expect(sockets25[0].textSent).toHaveLength(sentBefore25);
+
+    stream25.sendClientFrame(reopenFrame);
+    expect(sockets25[0].textSent).toHaveLength(sentBefore25 + 1);
+    expect(parseSent(sockets25[0].textSent[sentBefore25])).toEqual(reopenFrame);
+
+    sockets25[0].fireText(reopenResultFrame);
+    sockets25[0].fireText(updatedWithNativePlacement);
+    expect(received25).toEqual([reopenResultFrame, updatedWithNativePlacement]);
+    stream25.close();
+
+    // 2. On negotiated @2.6
+    const { factory: factory26, sockets: sockets26 } = makeFactory();
+    const received26: BrowserSessionsServerFrame[] = [];
+    const stream26 = new BrowserSessionsStreamClient({
+      wsStreamClient: makeClient(factory26),
+      scope: { kind: "epic", epicId: "epic-1" },
+      callbacks: {
+        onServerFrame: (frame) => received26.push(frame),
+        onConnectionStatus: () => undefined,
+      },
+    });
+    expect(stream26.supportsRemotePartitionCookieWriteBack()).toBe(false);
+
+    completeHandshakeAtBrowserSessionsMinor(sockets26[0], 6);
+    expect(parseSent(sockets26[0].textSent[1]).schemaVersion).toMatchObject({
+      major: 2,
+      minor: 6,
+    });
+    expect(stream26.supportsReopenTabHere()).toBe(true);
+    expect(stream26.supportsRemotePartitionCookieWriteBack()).toBe(true);
+
+    const sentBefore26 = sockets26[0].textSent.length;
+    expect(stream26.sendRemotePartitionCookiesSnapshot(snapshotPayload)).toBe(
+      true,
+    );
+    expect(stream26.sendRemotePartitionCookiesDelta(deltaPayload)).toBe(true);
+    expect(stream26.sendForgetRemotePartitionCookies(forgetPayload)).toBe(true);
+    expect(stream26.sendRemotePartitionReleaseFlushed(releasePayload)).toBe(
+      true,
+    );
+    stream26.sendClientFrame(guestClosedFrame);
+    stream26.sendClientFrame(reopenFrame);
+
+    expect(sockets26[0].textSent.slice(sentBefore26).map(parseSent)).toEqual([
+      snapshotFrame,
+      deltaFrame,
+      forgetFrame,
+      releaseFlushedFrame,
+      guestClosedFrame,
+      reopenFrame,
+    ]);
+
+    sockets26[0].fireText(reopenResultFrame);
+    sockets26[0].fireText(updatedWithNativePlacement);
+    expect(received26).toEqual([reopenResultFrame, updatedWithNativePlacement]);
+
+    stream26.close();
+    const sentAfterClose = sockets26[0].textSent.length;
+    expect(stream26.sendRemotePartitionCookiesSnapshot(snapshotPayload)).toBe(
+      false,
+    );
+    expect(stream26.sendRemotePartitionCookiesDelta(deltaPayload)).toBe(false);
+    expect(stream26.sendForgetRemotePartitionCookies(forgetPayload)).toBe(
+      false,
+    );
+    expect(stream26.sendRemotePartitionReleaseFlushed(releasePayload)).toBe(
+      false,
+    );
+    expect(sockets26[0].textSent).toHaveLength(sentAfterClose);
   });
 });

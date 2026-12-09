@@ -219,6 +219,13 @@ export interface HostHealthMonitorDeps {
    */
   readonly readLiveSupervisorPid: () => Promise<number | null>;
   /**
+   * Whether the terminal run a hold latched, by its supervisor's pid, may
+   * still be running (`HostLifecyclePolicyStore.terminalRunHolds`): ended on
+   * a proven absence, another supervisor or none, or that pid provably dead;
+   * held while the record cannot be read and the pid may live.
+   */
+  readonly terminalRunHolds: (heldPid: number) => Promise<boolean>;
+  /**
    * Told once a live host has stayed unreachable past `UNREACHABLE_WARN_MS`,
    * with its pid, a new offer id and how long it has been silent, and told
    * `null` when that ends (it answers again, or dies). Production publishes it
@@ -379,11 +386,11 @@ export function startHostHealthMonitor(
   // `powershell`) every other tick for as long as the stall lasts.
   let nextLivenessCheckAt = 0;
   // The supervisor of a terminal-started run a recovery was refused over
-  // (`HostRecoveryNotServiceRunError`), or `null`. While
-  // `readLiveSupervisorPid` still names it, that run is present and not this
-  // app's: no recovery is asked for - no governor grant, no CLI, no retry
-  // ladder. The first read that names anything else ends the hold and
-  // recovery owns the host again.
+  // (`HostRecoveryNotServiceRunError`), or `null`. While `terminalRunHolds`
+  // says that run may still be running, it is present and not this app's: no
+  // recovery is asked for - no governor grant, no CLI, no retry ladder. Once
+  // it has ended - another supervisor or none named, or its pid provably
+  // dead - recovery owns the host again.
   let terminalRunSupervisorPid: number | null = null;
   // Set once a recovery was refused because the host's Scheduled Task is not
   // this account's - another Windows user's, or one whose owner could not be
@@ -399,8 +406,7 @@ export function startHostHealthMonitor(
     const held = terminalRunSupervisorPid;
     if (held === null) return false;
     // A read that throws is not evidence the run ended.
-    const live = await deps.readLiveSupervisorPid().catch(() => held);
-    if (live === held) return true;
+    if (await deps.terminalRunHolds(held).catch(() => true)) return true;
     terminalRunSupervisorPid = null;
     log.info("[host-health] terminal host run ended - resuming recovery", {
       supervisorPid: held,

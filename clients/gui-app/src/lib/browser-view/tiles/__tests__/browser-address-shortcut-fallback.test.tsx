@@ -11,6 +11,7 @@ import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import { useScreencastArmedStore } from "@/stores/screencast-armed-store";
 import { PaneFocusProbeContext } from "@/components/epic-tabs/pane-visibility-context";
 import { useAddressDraft } from "@/components/epic-canvas/renderers/use-address-draft";
+import { OpenDialogSurface } from "@/components/ui/__tests__/open-dialog-surface";
 import { useBrowserAddressShortcut } from "@/lib/browser-view/tiles/browser-address-shortcut";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
@@ -123,6 +124,13 @@ function dispatchModL(target: EventTarget): KeyboardEvent {
   return event;
 }
 
+function releaseArmedOwners(): void {
+  const ownerIds = [...useScreencastArmedStore.getState().owners.keys()];
+  for (const ownerId of ownerIds) {
+    useScreencastArmedStore.getState().release(ownerId);
+  }
+}
+
 function addressInput(label: string): HTMLInputElement {
   const input = screen.getByRole("textbox", { name: `Address ${label}` });
   if (!(input instanceof HTMLInputElement)) {
@@ -135,15 +143,13 @@ describe("focusBrowserAddressForShortcut fallback through the real KeybindingPro
   beforeEach(() => {
     window.localStorage.clear();
     useKeybindingStore.setState({ bindings: getDefaultBindings() });
-    const store = useScreencastArmedStore.getState();
-    if (store.ownerId !== null) store.release(store.ownerId);
+    releaseArmedOwners();
   });
 
   afterEach(() => {
     cleanup();
     document.body.innerHTML = "";
-    const store = useScreencastArmedStore.getState();
-    if (store.ownerId !== null) store.release(store.ownerId);
+    releaseArmedOwners();
   });
 
   it("focuses and fully selects the address bar on mod+L when focus is unowned (body)", () => {
@@ -311,10 +317,7 @@ describe("focusBrowserAddressForShortcut fallback through the real KeybindingPro
         <AddressProbe enabled label="a" />
       </KeybindingProvider>,
     );
-    const dialog = document.createElement("div");
-    dialog.setAttribute("role", "dialog");
-    dialog.setAttribute("data-state", "open");
-    document.body.appendChild(dialog);
+    render(<OpenDialogSurface />);
     document.body.focus();
 
     act(() => {

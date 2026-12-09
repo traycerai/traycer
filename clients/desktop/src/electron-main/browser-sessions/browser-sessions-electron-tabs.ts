@@ -1,8 +1,14 @@
-import type {
-  BrowserCdpResult,
-  BrowserSessionsClientFrame,
-  BrowserSessionsServerFrame,
-  BrowserViewportGeometry,
+import {
+  BROWSER_DIALOG_MESSAGE_MAX_CHARS,
+  BROWSER_DIALOG_URL_MAX_CHARS,
+  NATIVE_CAPTURE_MAX_FRAME_BYTES,
+  NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
+  NATIVE_POINTER_VIEW_CHANGED_MESSAGE,
+  type BrowserCdpResult,
+  type BrowserSessionsClientFrame,
+  type BrowserSessionsServerFrame,
+  type BrowserViewportGeometry,
+  type ElectronTabGuestClosedReason,
 } from "@traycer/protocol/host/browser/contracts";
 import {
   browserViewNativeTabKeyId,
@@ -15,8 +21,21 @@ import type {
   BrowserViewElectronTabCdpDispatch,
   BrowserViewEnsureTab,
   BrowserViewNativeTabTransfer,
+  BrowserViewOrphanTabRelease,
 } from "../browser-view/browser-view-port";
 import { describeLogError, log } from "../app/logger";
+import type { NativeCaptureSource } from "../browser-view/capture/native-capture-source";
+import type {
+  BrowserViewNativeDialogEvent,
+  BrowserViewNativeTakeover,
+} from "../browser-view/manager/browser-view-native-capture";
+import {
+  NativeCaptureCoordinator,
+  type NativeCaptureBinding,
+  type NativeCaptureStart,
+  type NativeCaptureStream,
+  type NativeCaptureStreamHandlers,
+} from "./native-capture/native-capture-coordinator";
 
 type CreateElectronTabFrame = Extract<
   BrowserSessionsServerFrame,
@@ -30,6 +49,10 @@ type ReleaseElectronTabFrame = Extract<
   BrowserSessionsServerFrame,
   { readonly kind: "releaseElectronTab" }
 >;
+type ReleaseStaleElectronGuestFrame = Extract<
+  BrowserSessionsServerFrame,
+  { readonly kind: "releaseStaleElectronGuest" }
+>;
 type CdpRequestFrame = Extract<
   BrowserSessionsServerFrame,
   { readonly kind: "cdpRequest" }
@@ -37,6 +60,10 @@ type CdpRequestFrame = Extract<
 type ElectronViewportRequest = Extract<
   BrowserSessionsServerFrame,
   { readonly kind: "electronViewportRequest" }
+>;
+type StartNativeCaptureFrame = Extract<
+  BrowserSessionsServerFrame,
+  { readonly kind: "startNativeCapture" }
 >;
 
 /**
@@ -49,8 +76,19 @@ export interface BrowserSessionsTabPort {
     windowId: string,
     input: BrowserViewEnsureTab,
   ): Promise<BrowserViewNativeTabCapability>;
-  acceptTab(input: BrowserViewNativeTabCapability): Promise<void>;
+  /**
+   * `replaced` when the guest was on a jar the saved-logins pref no longer
+   * names, and was closed rather than started: its home is told so, and
+   * places it again.
+   */
+  acceptTab(
+    input: BrowserViewNativeTabCapability,
+  ): Promise<"activated" | "replaced">;
   releaseTab(input: BrowserViewNativeTabCapability): Promise<boolean>;
+  releaseOrphanTab(
+    windowId: string,
+    input: BrowserViewOrphanTabRelease,
+  ): Promise<string | null>;
   dispatchElectronTabCdp(
     input: BrowserViewElectronTabCdpDispatch,
   ): Promise<BrowserCdpResult>;
@@ -65,10 +103,63 @@ export interface BrowserSessionsTabPort {
   ): () => void;
 }
 
+/**
+ * The native guests' capture surface, which is the `BrowserViewManager` in
+ * production: pixels, relayed dialogs and the person's takeover gestures.
+ */
+export interface BrowserSessionsNativeCapturePort {
+  createNativeCaptureSource(
+    input: BrowserViewNativeTabCapability,
+  ): NativeCaptureSource | null;
+  onNativeTabDialog(
+    listener: (event: BrowserViewNativeDialogEvent) => void,
+  ): () => void;
+  onNativeTabTakeover(
+    listener: (takeover: BrowserViewNativeTakeover) => void,
+  ): () => void;
+  setNativeTabDialogOwner(
+    input: BrowserViewNativeTabCapability,
+    dialogId: string,
+    owner: "desktop" | "remote",
+  ): void;
+  answerNativeTabDialog(
+    input: BrowserViewNativeTabCapability,
+    dialogId: string,
+    accept: boolean,
+    promptText: string | null,
+  ): boolean;
+  resetNativeTabInput(input: BrowserViewNativeTabCapability): void;
+}
+
+export interface ElectronTabsNativeCapture {
+  readonly port: BrowserSessionsNativeCapturePort;
+  /**
+   * Whether this connection may capture: a `@2.3` host on this machine's own
+   * link. Read at call time, since the version settles after the attach.
+   */
+  readonly available: () => boolean;
+  readonly openStream: (
+    start: NativeCaptureStart,
+    handlers: NativeCaptureStreamHandlers,
+  ) => NativeCaptureStream | null;
+}
+
 export interface ElectronTabsOptions {
   readonly hostId: string;
   /** The window this stream belongs to; every native tab is born into it. */
   readonly windowId: string;
+  /**
+   * True when this stream connects to a remote computer rather than this
+   * machine's own host. Main decides partition placement from this rather
+   * than trusting a host-sent field.
+   */
+  readonly remoteRoute: boolean;
+  /**
+   * Whether `createElectronTab` may be admitted on this connection: always true
+   * for a local route; true on a remote route only after the host has accepted
+   * `remoteDesktopLifecycleReady` for this window.
+   */
+  readonly canAcceptCreate: () => boolean;
   readonly tabs: BrowserSessionsTabPort;
   /**
    * The live stream incarnation, read at call time rather than captured: a
@@ -84,11 +175,32 @@ export interface ElectronTabsOptions {
    */
   readonly onTabBound: (capability: BrowserViewNativeTabCapability) => void;
   readonly onTabReleased: (capability: BrowserViewNativeTabCapability) => void;
+  /**
+   * A host-requested release of an accepted `primary` tab closed its guest:
+   * send the write-back its partition still owes. Awaited while the tab still
+   * counts as held ({@link ElectronTabs.hasLivePrimaryTab}), so that write-back
+   * is admitted and routed as the tab's own. Never rejects.
+   */
+  readonly flushPrimaryRelease: () => Promise<void>;
+  /**
+   * A `releaseElectronTab` from the host has settled, its write-back flush
+   * included, whether or not it found a guest to close.
+   */
+  readonly onReleaseSettled: (
+    frame: Extract<
+      BrowserSessionsServerFrame,
+      { readonly kind: "releaseElectronTab" }
+    >,
+  ) => void;
   readonly onDemandChanged: () => void;
+  /** `null` where this desktop offers no capture. */
+  readonly nativeCapture: ElectronTabsNativeCapture | null;
 }
 
 interface ElectronTabBirth {
   readonly create: CreateElectronTabFrame;
+  /** The connection generation the create arrived on. */
+  readonly connectionGeneration: number;
   readonly settled: Promise<void>;
   provisioned: BrowserViewNativeTabCapability | null;
   accepted: ElectronTabAcceptedFrame | null;
@@ -96,6 +208,8 @@ interface ElectronTabBirth {
   activated: boolean;
   published: boolean;
   lastStatus: BrowserViewNativeTabStatusChange | null;
+  /** Sent `nativeCaptureBindingCapability` for its provisioning. */
+  captureDeclared: boolean;
 }
 
 export interface ElectronTabs {
@@ -109,8 +223,38 @@ export interface ElectronTabs {
    * reports: a tile bound to this guest and visible.
    */
   isTabViewed(tabId: string): boolean | null;
+  /** Every guest this stream has provisioned and not retired. */
+  liveTabs(): readonly BrowserViewNativeTabCapability[];
+  /** Whether this stream owns a host-accepted primary tab (or is finishing its close). */
+  hasLivePrimaryTab(): boolean;
+  /** Whether a host-requested release of a `primary` tab is still settling here. */
+  isReleasingPrimaryTab(): boolean;
+  /** Marks a closed primary tab registration retired after last-tab cookie flush completes. */
+  retireClosedPrimaryRegistration(
+    capability: BrowserViewNativeTabCapability,
+  ): void;
+  /**
+   * This desktop destroyed `capability`'s guest itself, for `reason`: a jar
+   * it switched or wiped, now in place (`replaced`), or a task no longer
+   * editable in that window (`closedHere`). An accepted birth is retired and
+   * the home told with `electronTabGuestClosed`; a birth still waiting on its
+   * `electronTabAccepted` is told in answer to that accept. Anything else is
+   * not this stream's to report.
+   */
+  reportGuestClosed(
+    capability: BrowserViewNativeTabCapability,
+    reason: ElectronTabGuestClosedReason,
+  ): void;
   hasDemand(): boolean;
   replayBindings(): void;
+  /**
+   * The account this stream was opened for has left - another signed in, or
+   * the person signed out. Every guest it holds closes, accepted or not, the
+   * way a window close takes them: one account's work must never go on as
+   * the next's. Its home, losing the stream, suspends the tabs to dormant,
+   * and places them again when that account is back.
+   */
+  closeEveryGuest(): void;
   connect(): void;
   disconnect(): void;
   dispose(): void;
@@ -164,8 +308,177 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
   const birthByRequestId = new Map<string, ElectronTabBirth>();
   const requestIdByTabKey = new Map<string, string>();
   const releaseByIncarnation = new Map<string, Promise<void>>();
+  /**
+   * Releases still closing a guest. Each counts as demand, so the stream
+   * stays up for a create the host sends behind a release, however many
+   * tasks later it arrives.
+   */
+  let releasesInFlight = 0;
+  let primaryReleasesInFlight = 0;
+  const closedPrimaryRegistrationIds = new Set<string>();
+  /**
+   * Registrations provisioned here whose guest this desktop destroyed before
+   * the host's `electronTabAccepted` landed, with the reason it did. The host
+   * commits the binding before it sends that accept, so the accept is
+   * answered with `electronTabGuestClosed` rather than activated.
+   */
+  const guestsClosedBeforeAccept = new Map<
+    string,
+    ElectronTabGuestClosedReason
+  >();
+  const holdingDemand = <T>(release: Promise<T>): Promise<T> => {
+    releasesInFlight += 1;
+    return release.finally(() => {
+      releasesInFlight -= 1;
+      options.onDemandChanged();
+    });
+  };
   let disposeStatusSubscription: (() => void) | null = null;
   let disposeTransferSubscription: (() => void) | null = null;
+  let disposeCaptureSubscriptions: (() => void) | null = null;
+  const nativeCapture = options.nativeCapture;
+
+  const captureKeyFor = (
+    binding: NativeCaptureBinding,
+  ): BrowserViewNativeTabCapability => ({
+    hostId: options.hostId,
+    sessionId: binding.sessionId,
+    tabId: binding.tabId,
+    registrationId: binding.registrationId,
+  });
+
+  /** The live, accepted birth holding exactly this binding. */
+  const capturableBirth = (
+    binding: NativeCaptureBinding,
+  ): ElectronTabBirth | null => {
+    const birth = findProvisionedBirthByTabId(
+      birthByRequestId.values(),
+      binding.tabId,
+    );
+    if (
+      birth === null ||
+      birth.create.sessionId !== binding.sessionId ||
+      acceptedProvisioning(birth)?.registrationId !== binding.registrationId
+    ) {
+      return null;
+    }
+    return birth;
+  };
+
+  const coordinator =
+    nativeCapture === null
+      ? null
+      : new NativeCaptureCoordinator({
+          canCapture: (binding) =>
+            !disposed &&
+            connected &&
+            nativeCapture.available() &&
+            capturableBirth(binding)?.captureDeclared === true,
+          createSource: (binding) =>
+            nativeCapture.port.createNativeCaptureSource(
+              captureKeyFor(binding),
+            ),
+          openStream: (start, handlers) =>
+            nativeCapture.openStream(start, handlers),
+          reportStopped: (stop, reason) => {
+            if (disposed || !connected) return;
+            options.sendFrame({
+              kind: "nativeCaptureStopped",
+              hasBinaryPayload: false,
+              sessionId: stop.sessionId,
+              tabId: stop.tabId,
+              registrationId: stop.registrationId,
+              captureGeneration: stop.captureGeneration,
+              reason,
+            });
+          },
+          maxFrameBytes: NATIVE_CAPTURE_MAX_FRAME_BYTES,
+          now: Date.now,
+        });
+
+  const ensureCaptureSubscriptions = (): void => {
+    if (nativeCapture === null || disposeCaptureSubscriptions !== null) return;
+    const offDialog = nativeCapture.port.onNativeTabDialog((event) => {
+      if (event.key.hostId !== options.hostId) return;
+      if (disposed || !connected || capturableBirth(event.key) === null) return;
+      const binding = {
+        sessionId: event.key.sessionId,
+        tabId: event.key.tabId,
+        registrationId: event.key.registrationId,
+      };
+      if (event.kind === "opened") {
+        options.sendFrame({
+          kind: "electronDialogOpened",
+          hasBinaryPayload: false,
+          ...binding,
+          dialogId: event.dialog.dialogId,
+          type: event.dialog.type,
+          message: event.dialog.message.slice(
+            0,
+            BROWSER_DIALOG_MESSAGE_MAX_CHARS,
+          ),
+          defaultPrompt: event.dialog.defaultPrompt.slice(
+            0,
+            BROWSER_DIALOG_MESSAGE_MAX_CHARS,
+          ),
+          url: event.dialog.url.slice(0, BROWSER_DIALOG_URL_MAX_CHARS),
+        });
+        return;
+      }
+      options.sendFrame({
+        kind: "electronDialogClosed",
+        hasBinaryPayload: false,
+        ...binding,
+        dialogId: event.dialogId,
+        accepted: event.accepted,
+        answeredBy: event.answeredBy,
+      });
+    });
+    const offTakeover = nativeCapture.port.onNativeTabTakeover((takeover) => {
+      if (takeover.key.hostId !== options.hostId) return;
+      if (disposed || !connected || coordinator === null) return;
+      // Only a binding a remote device is watching has anything to take back.
+      if (!coordinator.isCapturing(takeover.key)) return;
+      options.sendFrame({
+        kind: "electronTabTakeover",
+        hasBinaryPayload: false,
+        sessionId: takeover.key.sessionId,
+        tabId: takeover.key.tabId,
+        registrationId: takeover.key.registrationId,
+        trigger: takeover.trigger,
+      });
+    });
+    disposeCaptureSubscriptions = () => {
+      offDialog();
+      offTakeover();
+    };
+  };
+
+  const retireCapture = (birth: ElectronTabBirth): void => {
+    if (coordinator === null || birth.provisioned === null) return;
+    coordinator.retireBinding({
+      sessionId: birth.create.sessionId,
+      tabId: birth.create.tabId,
+      registrationId: birth.provisioned.registrationId,
+    });
+  };
+
+  const handleStartCapture = (frame: StartNativeCaptureFrame): void => {
+    if (coordinator === null) return;
+    coordinator.handleStart({
+      sessionId: frame.sessionId,
+      tabId: frame.tabId,
+      registrationId: frame.registrationId,
+      captureGeneration: frame.captureGeneration,
+      captureToken: frame.captureToken,
+      params: {
+        quality: frame.quality,
+        maxFramesPerSecond: frame.maxFramesPerSecond,
+        maxWidth: frame.maxWidth,
+        maxHeight: frame.maxHeight,
+      },
+    });
+  };
 
   const isCurrentConnection = (generation: number): boolean =>
     !disposed && connected && generation === connectionGeneration;
@@ -195,23 +508,25 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
     const incarnationKey = `${tabKey}:${registrationId}`;
     const existing = releaseByIncarnation.get(incarnationKey);
     if (existing !== undefined) return existing;
-    const pending = options.tabs
-      .releaseTab(capability)
-      .then(() => {
-        options.onTabReleased(capability);
-        if (birthByRequestId.get(birth.create.requestId) === birth) {
-          birthByRequestId.delete(birth.create.requestId);
-        }
-        if (requestIdByTabKey.get(tabKey) === birth.create.requestId) {
-          requestIdByTabKey.delete(tabKey);
-        }
-        releaseByIncarnation.delete(incarnationKey);
-        options.onDemandChanged();
-      })
-      .catch((cause: unknown) => {
-        releaseByIncarnation.delete(incarnationKey);
-        throw cause;
-      });
+    retireCapture(birth);
+    const pending = holdingDemand(
+      options.tabs
+        .releaseTab(capability)
+        .then(() => {
+          options.onTabReleased(capability);
+          if (birthByRequestId.get(birth.create.requestId) === birth) {
+            birthByRequestId.delete(birth.create.requestId);
+          }
+          if (requestIdByTabKey.get(tabKey) === birth.create.requestId) {
+            requestIdByTabKey.delete(tabKey);
+          }
+          releaseByIncarnation.delete(incarnationKey);
+        })
+        .catch((cause: unknown) => {
+          releaseByIncarnation.delete(incarnationKey);
+          throw cause;
+        }),
+    );
     releaseByIncarnation.set(incarnationKey, pending);
     return pending;
   }
@@ -227,6 +542,7 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
     birth: ElectronTabBirth,
     notifyReleased: boolean,
   ): void => {
+    retireCapture(birth);
     birth.cancelled = true;
     const tabKey = browserViewNativeTabKeyId({
       hostId: options.hostId,
@@ -238,6 +554,10 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
     }
     if (requestIdByTabKey.get(tabKey) === birth.create.requestId) {
       requestIdByTabKey.delete(tabKey);
+    }
+    if (birth.provisioned !== null) {
+      closedPrimaryRegistrationIds.delete(birth.provisioned.registrationId);
+      guestsClosedBeforeAccept.delete(birth.provisioned.registrationId);
     }
     if (notifyReleased && birth.provisioned !== null) {
       options.onTabReleased(
@@ -271,7 +591,8 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
         ) {
           return;
         }
-        birth.lastStatus = change;
+        // Kept for a later replay, which is not the commit's own report.
+        birth.lastStatus = { ...change, userActivated: false };
         sendCurrentTabState(birth, change);
       },
     );
@@ -322,8 +643,14 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
     const provisioned = acceptedProvisioning(birth);
     if (birth.activated || provisioned === null) return;
     birth.activated = true;
+    const generation = connectionGeneration;
     void options.tabs
       .acceptTab(nativeKeyFor(birth, provisioned.registrationId))
+      .then((outcome) => {
+        if (outcome !== "replaced" || !isCurrentConnection(generation)) return;
+        if (birthByRequestId.get(birth.create.requestId) !== birth) return;
+        reportClosedGuest(birth, "replaced");
+      })
       .catch((cause: unknown) => {
         log.warn("[browser-sessions] electron tab activation failed", {
           error: describeLogError(cause),
@@ -354,6 +681,15 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
         return Promise.resolve();
       }
       return existing.settled;
+    }
+    if (!options.canAcceptCreate()) {
+      sendCreateFailure(
+        options,
+        frame,
+        "native_unavailable",
+        "Native tab placement is not accepted on this connection.",
+      );
+      return Promise.resolve();
     }
 
     const tabKey = browserViewNativeTabKeyId({
@@ -389,11 +725,10 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
           sessionId: frame.sessionId,
           tabId: frame.tabId,
           requestedUrl: frame.requestedUrl,
-          // Relayed verbatim: the host owns which jar the guest is born into,
-          // and the seed goes to the one validated write path, which is in
-          // this process either way.
           profile: frame.profile,
-          seedStorageState: frame.seedStorageState,
+          remoteRoute: options.remoteRoute,
+          seedStorageState:
+            frame.profile === "isolated" ? null : frame.seedStorageState,
           connectionId: options.connectionId(),
         })
         .then((provisioned) => {
@@ -428,6 +763,18 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
             tabId: frame.tabId,
             registrationId: provisioned.registrationId,
           });
+          if (nativeCapture?.available() === true) {
+            birth.captureDeclared = true;
+            ensureCaptureSubscriptions();
+            options.sendFrame({
+              kind: "nativeCaptureBindingCapability",
+              hasBinaryPayload: false,
+              sessionId: frame.sessionId,
+              tabId: frame.tabId,
+              registrationId: provisioned.registrationId,
+              nativeCapture: NATIVE_CAPTURE_CAPABILITY,
+            });
+          }
           activateAcceptedBirth(birth);
           publishAcceptedBirth(birth);
         })
@@ -442,12 +789,14 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
           );
           retireBirth(birth, true);
         }),
+      connectionGeneration: generation,
       provisioned: null,
       accepted: null,
       cancelled: false,
       activated: false,
       published: false,
       lastStatus: null,
+      captureDeclared: false,
     };
     birthByRequestId.set(frame.requestId, birth);
     requestIdByTabKey.set(tabKey, frame.requestId);
@@ -455,19 +804,128 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
     return birth.settled;
   };
 
-  const release = async (frame: ReleaseElectronTabFrame): Promise<void> => {
+  /**
+   * The host's release of one registration. A birth already provisioned is
+   * retired and its close started before this returns, as is a guest with no
+   * birth: a create for the key right behind the release then waits for the
+   * close and births fresh, rather than restoring the guest being released.
+   */
+  const release = (frame: ReleaseElectronTabFrame): Promise<void> => {
     const tabKey = browserViewNativeTabKeyId({
       hostId: options.hostId,
       sessionId: frame.sessionId,
       tabId: frame.tabId,
     });
     const createRequestId = requestIdByTabKey.get(tabKey);
-    if (createRequestId === undefined) return;
-    const birth = birthByRequestId.get(createRequestId);
-    if (birth === undefined) return;
-    await birth.settled;
-    if (birth.provisioned?.registrationId !== frame.registrationId) return;
-    return releaseBirth(birth);
+    const birth =
+      createRequestId === undefined
+        ? undefined
+        : birthByRequestId.get(createRequestId);
+    if (birth === undefined) {
+      return releaseOrphan(
+        frame.sessionId,
+        frame.tabId,
+        frame.registrationId,
+      ).then(() => undefined);
+    }
+    const releaseProvisioned = (): Promise<void> => {
+      if (birth.provisioned?.registrationId !== frame.registrationId) {
+        return Promise.resolve();
+      }
+      const keepPrimaryDuringRelease =
+        birth.create.profile === "primary" &&
+        acceptedProvisioning(birth)?.registrationId === frame.registrationId &&
+        !closedPrimaryRegistrationIds.has(frame.registrationId);
+      if (keepPrimaryDuringRelease) primaryReleasesInFlight += 1;
+      retireBirth(birth, false);
+      const pendingRelease = releaseBirth(birth);
+      return keepPrimaryDuringRelease
+        ? pendingRelease
+            .finally(() => options.flushPrimaryRelease())
+            .finally(() => {
+              primaryReleasesInFlight -= 1;
+            })
+        : pendingRelease;
+    };
+    return birth.provisioned === null
+      ? birth.settled.then(releaseProvisioned)
+      : releaseProvisioned();
+  };
+
+  /**
+   * Releases the guest at the key that this stream holds no birth for, in
+   * this window, and answers the registration it closed. Called synchronously
+   * on the frame, so the close is under way before any later frame - a create
+   * for the key waits for it.
+   */
+  const releaseOrphan = (
+    sessionId: string,
+    tabId: string,
+    registrationId: string | null,
+  ): Promise<string | null> =>
+    holdingDemand(
+      options.tabs
+        .releaseOrphanTab(options.windowId, {
+          hostId: options.hostId,
+          sessionId,
+          tabId,
+          registrationId,
+          connectionId: options.connectionId(),
+        })
+        .then((released) => {
+          if (released !== null) {
+            options.onTabReleased({
+              hostId: options.hostId,
+              sessionId,
+              tabId,
+              registrationId: released,
+            });
+          }
+          return released;
+        }),
+    );
+
+  /**
+   * A restarted host's release by key. A birth this connection created is
+   * the host's own fresh guest and is kept; one from an earlier connection is
+   * retired, and its guest released with any other orphan at the key.
+   */
+  const releaseStale = (frame: ReleaseStaleElectronGuestFrame): void => {
+    const tabKey = browserViewNativeTabKeyId({
+      hostId: options.hostId,
+      sessionId: frame.sessionId,
+      tabId: frame.tabId,
+    });
+    const createRequestId = requestIdByTabKey.get(tabKey);
+    const birth =
+      createRequestId === undefined
+        ? undefined
+        : birthByRequestId.get(createRequestId);
+    let retired: BrowserViewNativeTabCapability | null = null;
+    if (birth !== undefined) {
+      if (birth.connectionGeneration === connectionGeneration) return;
+      retired =
+        birth.provisioned === null
+          ? null
+          : nativeKeyFor(birth, birth.provisioned.registrationId);
+      retireBirth(birth, false);
+    }
+    void releaseOrphan(frame.sessionId, frame.tabId, null)
+      .catch((cause: unknown) => {
+        log.warn("[browser-sessions] stale electron guest release failed", {
+          error: describeLogError(cause),
+          sessionId: frame.sessionId,
+          tabId: frame.tabId,
+        });
+        return null;
+      })
+      .then((released) => {
+        // The retired birth's guest may already be gone; its registration is
+        // still announced once, as `releaseBirth` would have.
+        if (retired !== null && released !== retired.registrationId) {
+          options.onTabReleased(retired);
+        }
+      });
   };
 
   const handleCdpFrame = (frame: CdpRequestFrame): void => {
@@ -502,14 +960,34 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
     request: CdpRequestFrame,
     birth: ElectronTabBirth,
   ): Promise<BrowserCdpResult> {
+    const binding: NativeCaptureBinding = {
+      sessionId: birth.create.sessionId,
+      tabId: birth.create.tabId,
+      registrationId: request.registrationId,
+    };
+    const command = request.command;
+    // A native input aimed at a capture frame goes only to the document
+    // and view that frame showed: read as it is sent, since the guest can
+    // navigate or scroll while it waits.
+    const refusal = (): string | null => {
+      if (!("frameDocument" in command) || command.frameDocument === null) {
+        return null;
+      }
+      const changed =
+        coordinator === null
+          ? "document"
+          : coordinator.changedSince(binding.tabId, command.frameDocument);
+      if (changed === "document")
+        return NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE;
+      return changed === "view" ? NATIVE_POINTER_VIEW_CHANGED_MESSAGE : null;
+    };
     try {
       return await options.tabs.dispatchElectronTabCdp({
         hostId: options.hostId,
-        sessionId: birth.create.sessionId,
-        tabId: birth.create.tabId,
-        registrationId: request.registrationId,
+        ...binding,
         target: request.target,
-        command: request.command,
+        command,
+        refusal,
       });
     } catch (cause: unknown) {
       return {
@@ -586,6 +1064,28 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
     });
   };
 
+  /**
+   * Retires an accepted birth whose guest this desktop destroyed, and tells
+   * the home why. The frame goes first: the retire drops the birth's demand,
+   * and nothing the home sends can land between the two.
+   */
+  const reportClosedGuest = (
+    birth: ElectronTabBirth,
+    reason: ElectronTabGuestClosedReason,
+  ): void => {
+    const provisioned = acceptedProvisioning(birth);
+    if (provisioned === null) return;
+    options.sendFrame({
+      kind: "electronTabGuestClosed",
+      hasBinaryPayload: false,
+      sessionId: birth.create.sessionId,
+      tabId: birth.create.tabId,
+      registrationId: provisioned.registrationId,
+      reason,
+    });
+    retireBirth(birth, true);
+  };
+
   const handleAccepted = (frame: ElectronTabAcceptedFrame): void => {
     const birth = birthByRequestId.get(frame.requestId);
     if (
@@ -596,6 +1096,15 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
       return;
     }
     birth.accepted = frame;
+    const closedBeforeAccept = guestsClosedBeforeAccept.get(
+      frame.registrationId,
+    );
+    if (closedBeforeAccept !== undefined) {
+      // The host bound a guest this desktop already destroyed.
+      guestsClosedBeforeAccept.delete(frame.registrationId);
+      reportClosedGuest(birth, closedBeforeAccept);
+      return;
+    }
     activateAcceptedBirth(birth);
     if (birth.lastStatus !== null) {
       sendCurrentTabState(birth, birth.lastStatus);
@@ -610,7 +1119,7 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
   };
 
   return {
-    hasDemand: () => birthByRequestId.size > 0,
+    hasDemand: () => birthByRequestId.size > 0 || releasesInFlight > 0,
     replayBindings: () => {
       for (const birth of birthByRequestId.values()) {
         const provisioned = acceptedProvisioning(birth);
@@ -624,7 +1133,19 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
           if (connected && !disposed) void acceptCreate(frame);
           return;
         case "releaseElectronTab":
-          if (connected && !disposed) void release(frame);
+          if (connected && !disposed) {
+            // Wanted until the release is answered: closing the last guest
+            // drops its birth's demand, and the owner could otherwise let the
+            // stream go before the release's flush and answer had run.
+            void holdingDemand(
+              release(frame).finally(() => {
+                options.onReleaseSettled(frame);
+              }),
+            );
+          }
+          return;
+        case "releaseStaleElectronGuest":
+          if (connected && !disposed) releaseStale(frame);
           return;
         case "electronTabAccepted":
           if (connected && !disposed) handleAccepted(frame);
@@ -635,8 +1156,101 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
         case "electronViewportRequest":
           handleViewportFrame(frame);
           return;
+        case "startNativeCapture":
+          if (connected && !disposed) handleStartCapture(frame);
+          return;
+        case "stopNativeCapture":
+          coordinator?.handleStop(frame);
+          return;
+        case "electronDialogOwner":
+          if (connected && !disposed && capturableBirth(frame) !== null) {
+            nativeCapture?.port.setNativeTabDialogOwner(
+              captureKeyFor(frame),
+              frame.dialogId,
+              frame.owner,
+            );
+          }
+          return;
+        case "answerElectronDialog":
+          // A dialog that is no longer open drops its answer.
+          if (connected && !disposed && capturableBirth(frame) !== null) {
+            nativeCapture?.port.answerNativeTabDialog(
+              captureKeyFor(frame),
+              frame.dialogId,
+              frame.accept,
+              frame.promptText,
+            );
+          }
+          return;
+        case "resetNativeInput":
+          // Synchronous, so every `cdpRequest` handled after it waits for the
+          // renewed debugger. A stale registration resets nothing.
+          if (connected && !disposed && capturableBirth(frame) !== null) {
+            nativeCapture?.port.resetNativeTabInput(captureKeyFor(frame));
+          }
+          return;
         default:
           return;
+      }
+    },
+    liveTabs: () =>
+      Array.from(birthByRequestId.values()).flatMap((birth) => {
+        const provisioned = birth.provisioned;
+        return provisioned === null || birthStatus(birth) === "retired"
+          ? []
+          : [provisioned];
+      }),
+    isReleasingPrimaryTab: () => !disposed && primaryReleasesInFlight > 0,
+    hasLivePrimaryTab: () => {
+      if (disposed) return false;
+      if (primaryReleasesInFlight > 0) return true;
+      for (const birth of birthByRequestId.values()) {
+        const accepted = acceptedProvisioning(birth);
+        if (
+          birth.create.profile === "primary" &&
+          accepted !== null &&
+          !closedPrimaryRegistrationIds.has(accepted.registrationId)
+        ) {
+          return true;
+        }
+      }
+      return false;
+    },
+    retireClosedPrimaryRegistration: (capability) => {
+      if (capability.hostId !== options.hostId) return;
+      const birth = findProvisionedBirth(
+        birthByRequestId.values(),
+        options.hostId,
+        capability.sessionId,
+        capability.tabId,
+      );
+      if (
+        birth === null ||
+        birth.create.profile !== "primary" ||
+        birth.provisioned?.registrationId !== capability.registrationId
+      ) {
+        return;
+      }
+      closedPrimaryRegistrationIds.add(capability.registrationId);
+    },
+    reportGuestClosed: (capability, reason) => {
+      if (disposed || !connected || capability.hostId !== options.hostId) {
+        return;
+      }
+      const birth = findProvisionedBirth(
+        birthByRequestId.values(),
+        options.hostId,
+        capability.sessionId,
+        capability.tabId,
+      );
+      if (birth?.provisioned?.registrationId !== capability.registrationId) {
+        return;
+      }
+      const status = birthStatus(birth);
+      if (status === "accepted") {
+        reportClosedGuest(birth, reason);
+      } else if (status === "provisioned") {
+        guestsClosedBeforeAccept.set(capability.registrationId, reason);
       }
     },
     isTabViewed: (tabId) => {
@@ -653,13 +1267,27 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
     disconnect: () => {
       connected = false;
       connectionGeneration += 1;
+      coordinator?.retireAll();
       retireEveryBirth();
+      closedPrimaryRegistrationIds.clear();
+      guestsClosedBeforeAccept.clear();
+    },
+    closeEveryGuest: () => {
+      for (const birth of Array.from(birthByRequestId.values())) {
+        retireBirth(birth, false);
+        void releaseBirth(birth).catch(() => undefined);
+      }
     },
     dispose: () => {
       disposed = true;
       connected = false;
       connectionGeneration += 1;
+      coordinator?.dispose();
+      disposeCaptureSubscriptions?.();
+      disposeCaptureSubscriptions = null;
       retireEveryBirth();
+      closedPrimaryRegistrationIds.clear();
+      guestsClosedBeforeAccept.clear();
       disposeStatusSubscription?.();
       disposeStatusSubscription = null;
       disposeTransferSubscription?.();
@@ -667,6 +1295,12 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
     },
   };
 }
+
+/** What this desktop's producer can send: JPEG, up to the wire's ceiling. */
+const NATIVE_CAPTURE_CAPABILITY = {
+  formats: ["jpeg" as const],
+  maxFrameBytes: NATIVE_CAPTURE_MAX_FRAME_BYTES,
+};
 
 function sendTabState(
   options: ElectronTabsOptions,
@@ -689,6 +1323,7 @@ function sendTabState(
     // bound and visible) rather than of a lease object on the far side of an
     // IPC boundary.
     viewed: change.viewed,
+    userActivated: change.userActivated,
   });
 }
 
@@ -796,6 +1431,7 @@ function sameCreate(
     left.tabId === right.tabId &&
     left.requestedUrl === right.requestedUrl &&
     left.reason === right.reason &&
+    left.profile === right.profile &&
     JSON.stringify(left.seedStorageState) ===
       JSON.stringify(right.seedStorageState)
   );

@@ -104,6 +104,8 @@ import { buildHostStoreFormatsCommand } from "./commands/host-store-formats";
 import { buildHostPurgeStageCommand } from "./commands/host-purge-stage";
 import { buildHostAvailableCommand } from "./commands/host-available";
 import { buildHostDownloadCommand } from "./commands/host-download";
+import { hostRemovePreviousCommand } from "./commands/host-remove-previous";
+import { REMOVE_PREVIOUS_SUBCOMMAND } from "./host/previous-account";
 import { hostDoctorCommand } from "./commands/host-doctor";
 import { buildHostEnsureCommand } from "./commands/host-ensure";
 import { buildHostUseCommand } from "./commands/host-use";
@@ -1543,11 +1545,15 @@ function registerHostCommands(program: Command): void {
       // before Commander handles the argv.
       .option(
         "--release <version>",
-        "Registry version to install (defaults to 'latest'). Mutually exclusive with --from.",
+        "Registry version to install (defaults to 'latest'). Mutually exclusive with --from and --bundled.",
       )
       .option(
         "--from <path>",
-        "Install from a local archive. Mutually exclusive with --release.",
+        "Install from a local archive. Mutually exclusive with --release and --bundled.",
+      )
+      .option(
+        "--bundled <path>",
+        "Install from a bundled host archive. Mutually exclusive with --from and --release.",
       )
       .option(
         "--no-linger",
@@ -1605,7 +1611,9 @@ function registerHostCommands(program: Command): void {
           ? opts.release
           : null;
       const fromPath = typeof opts.from === "string" ? opts.from : null;
-      // The --release/--from mutual-exclusion check must run INSIDE the
+      const bundledPath =
+        typeof opts.bundled === "string" ? opts.bundled : null;
+      // The source mutual-exclusion check must run INSIDE the
       // returned CommandFn so the runner catches it (CliError → NDJSON
       // error envelope). Throwing in this build callback escapes
       // runCommand's try/catch and dumps a raw stack trace with no
@@ -1620,16 +1628,30 @@ function registerHostCommands(program: Command): void {
             exitCode: 1,
           });
         }
+        if (
+          bundledPath !== null &&
+          (typeof opts.release === "string" || fromPath !== null)
+        ) {
+          throw cliError({
+            code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+            message:
+              "host install: --bundled, --release and --from are mutually exclusive",
+            details: null,
+            exitCode: 1,
+          });
+        }
         return buildHostInstallCommand({
           team: typeof opts.team === "string" ? opts.team : null,
           attemptAdoption: attemptAdoptionNonce(opts),
           lifecycleOrigin: hostStartOriginFromOption(opts.lifecycleOrigin),
-          // Registry path defaults to "latest" when neither flag is set.
+          // Registry path defaults to "latest" when no source flag is set.
           // For --from installs the value is unused (the archive supplies
           // the version), but the underlying command contract still wants
           // a concrete token - pass "latest" as the safe placeholder.
+          // Bundled installs also ignore the placeholder.
           versionRequest: explicitVersion ?? "latest",
           fromPath,
+          bundledPath,
           // commander's `--no-linger` materialises as `linger: false`.
           enableLinger: opts.linger !== false,
           allowSelfInvocation: opts.allowSelfInvocation === true,
@@ -1754,6 +1776,11 @@ function registerHostCommands(program: Command): void {
       .description("Claim this team computer as your own.")
       .option("--yes", "Skips the question, for scripts."),
     (opts) => buildHostClaimCommand({ yes: opts.yes === true }),
+  );
+
+  withRunner(
+    host.command(REMOVE_PREVIOUS_SUBCOMMAND),
+    () => hostRemovePreviousCommand,
   );
 
   withRunner(

@@ -1,9 +1,10 @@
 import { useMemo } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { PROFILE_RECORD_FAILURE_COPY } from "@traycer-clients/shared/host-client/profile-record-actions";
 import { useAuthService, type HostRpcRegistry } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
+import { expectedHostOf } from "@/lib/host/expected-host";
 import { providersMutationKeys } from "@/lib/query-keys";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useCachedProviderProfilesReader } from "./use-cached-providers-list";
@@ -17,6 +18,7 @@ export function useNameProfileRecordForClient(
   environmentId: string | undefined,
 ) {
   const auth = useAuthService();
+  const queryClient = useQueryClient();
   const hostId = useRequesterHostId(client);
   const pinnedClient = useMemo(
     () =>
@@ -41,7 +43,10 @@ export function useNameProfileRecordForClient(
         throw new Error(PROFILE_RECORD_FAILURE_COPY.action.name);
       }
       const result = await auth.nameProfileRecord(
-        environmentId,
+        {
+          environmentId,
+          expectedHost: expectedHostOf(pinnedClient, hostId, queryClient),
+        },
         variables.providerId,
         { profileId: variables.profileId, name: variables.label },
         context.abortSignal,

@@ -7,6 +7,7 @@ import type {
 import {
   connectionManifestSchema,
   fatalErrorDetailsSchema,
+  hostInstanceIdWireFieldSchema,
   hostResponseErrorSchema,
   schemaVersionSchema,
 } from "../framework/ws-protocol";
@@ -212,8 +213,7 @@ export interface EncodeMuxFrameInput {
 /**
  * `OPEN.authz.v` values. `1`: a host-agent attach grant (a host dialing another
  * of its owner's hosts; `bearer` is empty). `2`: a session grant minted beside
- * a client attach grant; `bearer` is empty, so no user credential reaches the
- * host.
+ * a client attach grant; the frame carries the grant and an empty `bearer`.
  */
 export const OPEN_AUTHZ_HOST_AGENT_GRANT_VERSION = 1;
 export const OPEN_AUTHZ_SESSION_GRANT_VERSION = 2;
@@ -291,6 +291,12 @@ export interface SessionOpenPayload {
    * logical stream.
    */
   readonly cloudAuthorized?: boolean;
+  /**
+   * Window UUID v4 and a generation, separated by a dot. The generation grows
+   * with each page load and with each connection to the server pool. Older
+   * peers may omit it.
+   */
+  readonly windowLineageId?: string;
 }
 
 /**
@@ -333,6 +339,7 @@ export interface SessionManifests {
 export interface SessionOpenAckPayload {
   readonly manifest: SessionManifests;
   readonly capabilities: readonly string[];
+  readonly hostInstanceId?: string;
 }
 
 /** Host-standing evidence payload (REAUTH_NOTICE, R4-D2). */
@@ -446,6 +453,16 @@ const reservedAuthzSlotSchema: z.ZodType<ReservedAuthzSlot> = lazySchema(() =>
     .nullable(),
 );
 
+export const windowLineageIdSchema: z.ZodType<string> = lazySchema(() =>
+  z
+    .string()
+    .max(53)
+    .regex(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.[1-9][0-9]{0,15}$/,
+    )
+    .refine((value) => Number.isSafeInteger(Number(value.slice(37)))),
+);
+
 export const sessionOpenPayloadSchema: z.ZodType<SessionOpenPayload> =
   lazySchema(() =>
     z.object({
@@ -462,6 +479,8 @@ export const sessionOpenPayloadSchema: z.ZodType<SessionOpenPayload> =
       // only the second may later be withdrawn by a control frame - so the parse
       // boundary keeps them apart instead of collapsing them.
       cloudAuthorized: z.boolean().optional(),
+      // Lineage conveys no privilege, so an invalid value must not refuse the session.
+      windowLineageId: windowLineageIdSchema.optional().catch(undefined),
     }),
   );
 
@@ -470,6 +489,7 @@ export const sessionOpenAckPayloadSchema: z.ZodType<SessionOpenAckPayload> =
     z.object({
       manifest: sessionManifestsSchema,
       capabilities: z.array(z.string()),
+      hostInstanceId: hostInstanceIdWireFieldSchema,
     }),
   );
 
@@ -597,7 +617,7 @@ export const SESSION_CAPABILITY_RESUME = "session.resume";
 
 /**
  * Advertised in `openAck.capabilities` by a host that serves tunnel streams
- * (`host.tunnel.open`, see `host-transport/remote/tunnel-stream.ts`). A tunnel rides
+ * (`streamMethodIsTunnel`, see `host-transport/remote/tunnel-stream.ts`). A tunnel rides
  * the ordinary SUBSCRIBE / STREAM_FRAME / CLOSE frames, so the tag changes no
  * frame format; what it declares is the per-stream credit discipline inside
  * that stream. A dialer refuses to open a tunnel against a host that did not

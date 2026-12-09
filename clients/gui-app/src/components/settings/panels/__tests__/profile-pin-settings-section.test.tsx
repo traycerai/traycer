@@ -141,7 +141,6 @@ function ListedSection(props: { readonly selectedProfileId: string | null }) {
       hostId={holder.client?.getActiveHostId() ?? null}
       isSelectedHostLocal
       canAddProfile
-      credentialRefusal={null}
       onOpenCliSettings={() => undefined}
       startInReauth={false}
       failedAttempt={null}
@@ -257,6 +256,36 @@ describe("Settings profile pin", () => {
     expect(screen.queryByRole("menuitem", { current: true })).toBeNull();
   });
 
+  it("an unknown focus keeps the own-login label without selecting the ambient fallback", async () => {
+    const ambient = pinProfile({
+      profileId: "ambient-row",
+      label: "Terminal account",
+      kind: "ambient",
+      enabled: true,
+      authStatus: "authenticated",
+      aliases: [],
+      personNotice: null,
+      terminalOnThisComputer: true,
+      otherNames: [],
+    });
+    const host = mount({
+      profiles: [ambient, side, work],
+      removed: [],
+      selectedProfileId: "missing-id",
+      answerLabel: null,
+      failAnswer: false,
+      methods: ANSWER_NAME,
+    });
+    await waitFor(() => {
+      expect(host.listCalls.length).toBeGreaterThan(0);
+      expect(triggerName()).toMatch(/own login/);
+    });
+    const profileMenu = screen.getByRole("menu");
+    expect(
+      within(profileMenu).queryByRole("menuitem", { current: true }),
+    ).toBeNull();
+  });
+
   it("needs a sign-in replaces the status badge, hides the detail, and offers Sign in", async () => {
     const noticed = stale(
       managed({
@@ -291,7 +320,7 @@ describe("Settings profile pin", () => {
     ).toContain("Needs a sign-in");
   });
 
-  it("waiting for Traycer replaces the status badge and offers Sign in", async () => {
+  it("waiting for Traycer replaces the status badge and withholds Sign in", async () => {
     const noticed = stale(
       managed({
         profileId: "work-row",
@@ -316,10 +345,10 @@ describe("Settings profile pin", () => {
       notices.some((node) => node.getAttribute("data-slot") === "badge"),
     ).toBe(true);
     expect(screen.queryByText("Clock skew")).toBeNull();
-    expect(screen.getByRole("button", { name: "Sign in" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
   });
 
-  it("a null person notice keeps the standing badge and its detail", async () => {
+  it("a null person notice shows the standing without its cause", async () => {
     mount({
       profiles: [
         side,
@@ -341,8 +370,11 @@ describe("Settings profile pin", () => {
       failAnswer: false,
       methods: [],
     });
-    await screen.findByText("Stale");
-    expect(screen.getByText("Clock skew")).toBeDefined();
+    const statuses = await screen.findAllByText("Stale");
+    expect(
+      statuses.some((node) => node.getAttribute("data-slot") === "badge"),
+    ).toBe(true);
+    expect(screen.queryByText("Clock skew")).toBeNull();
     expect(screen.queryByText("Needs a sign-in")).toBeNull();
     expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
   });

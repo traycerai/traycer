@@ -1,4 +1,11 @@
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
@@ -10,7 +17,7 @@ import {
   MentionSuggestionList,
 } from "../collaborator-mention-suggestion";
 
-function MountedMentionPortal() {
+function MountedMentionPortal(props: { readonly inert: boolean }) {
   const editor = useEditor({
     extensions: [StarterKit],
     content: "<p>Comment text</p>",
@@ -24,6 +31,7 @@ function MountedMentionPortal() {
       <EditorContent editor={editor} />
       <CommentMentionPortal
         editor={editor}
+        inert={props.inert}
         items={[{ userId: "u1", displayName: "Alice", email: "a@x.io" }]}
         command={() => undefined}
         getReferenceClientRect={() => new DOMRect(0, 0, 0, 0)}
@@ -45,26 +53,50 @@ async function flush(): Promise<void> {
 describe("CommentMentionPortal pane routing (HIGH3)", () => {
   // Exercise the production portal owner with an attached Tiptap view. The
   // presentational list alone does not install the editor attachment or pane
-  // portal context used by a real comment composer.
-  it("renders into the pane portal host with a mounted comment editor", async () => {
-    render(
+  // portal context used by a real comment composer. The mention list is
+  // wrapped so the composer can make it inert while interaction is blocked.
+  it("stays under the pane portal host and follows the interaction-blocked state", async () => {
+    const queryClient = new QueryClient();
+    const pane = (inert: boolean) => (
       <SurfacePresentationBoundary visible focused>
-        <QueryClientProvider client={new QueryClient()}>
-          <MountedMentionPortal />
+        <QueryClientProvider client={queryClient}>
+          <MountedMentionPortal inert={inert} />
         </QueryClientProvider>
-      </SurfacePresentationBoundary>,
+      </SurfacePresentationBoundary>
     );
+    const view = render(pane(false));
     const editorContent = await screen.findByTestId("comment-editor");
     expect(editorContent.isConnected).toBe(true);
 
-    const list = await screen.findByRole("listbox");
-    await waitFor(() => {
-      const panePortalHost = document.querySelector(
-        "[data-slot='pane-portal-host']",
-      );
-      expect(panePortalHost).not.toBeNull();
-      expect(list.parentElement).toBe(panePortalHost);
-    });
+    const panePortalHost = document.querySelector(
+      "[data-slot='pane-portal-host']",
+    );
+    if (!(panePortalHost instanceof HTMLElement))
+      throw new Error("Pane portal host is missing");
+    const paneQueries = within(panePortalHost);
+    const list = await paneQueries.findByRole("listbox");
+    await waitFor(() =>
+      expect(list.closest("[data-slot='pane-portal-host']")).toBe(
+        panePortalHost,
+      ),
+    );
+    const inertBoundary = list.parentElement;
+    expect(inertBoundary).not.toBeNull();
+    expect(inertBoundary).not.toBe(panePortalHost);
+    expect(inertBoundary?.parentElement).toBe(panePortalHost);
+    expect(inertBoundary?.hasAttribute("inert")).toBe(false);
+
+    view.rerender(pane(true));
+    await waitFor(() =>
+      expect(inertBoundary?.hasAttribute("inert")).toBe(true),
+    );
+    expect(await paneQueries.findByRole("listbox")).toBe(list);
+
+    view.rerender(pane(false));
+    await waitFor(() =>
+      expect(inertBoundary?.hasAttribute("inert")).toBe(false),
+    );
+    expect(await paneQueries.findByRole("listbox")).toBe(list);
   });
 });
 

@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { traycerDataRoot } from "@traycer/protocol/config/data-root";
+import { cliConfigPath } from "@traycer/protocol/config/paths";
 import {
   updateAttemptLockPath,
   updateAttemptRecordPath,
@@ -327,6 +328,19 @@ describe("posixServiceRelocationPort.stopRunningHosts slot handling", () => {
       force: false,
     });
     expect(process.env[DEV_DESKTOP_SLOT_ENV]).toBe("other");
+  });
+
+  it("stops a running host while the CLI config path is an ordinary directory", async () => {
+    await mkdir(cliConfigPath(), { recursive: true });
+    const controller = newController();
+    const blockers = await portFor(controller).stopRunningHosts({
+      sourceRoot: root,
+      destinationRoot,
+    });
+    expect(blockers).toEqual([]);
+    expect(controller.stops.map((stop) => stop.labelId)).toEqual([
+      UNSLOTTED_DEV.id,
+    ]);
   });
 
   describe("labelHostHomeDir", () => {

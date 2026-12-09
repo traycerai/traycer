@@ -899,7 +899,7 @@ describe("fetchTeamEnvironmentViaHttp", () => {
     stubFetch(() => jsonResponse(401, { error: "bad token" }));
     await expect(
       fetchTeamEnvironmentViaHttp(BASE, BEARER, TEAM_ID),
-    ).resolves.toEqual({ kind: "unauthorized" });
+    ).resolves.toEqual({ kind: "unauthorized", status: 401 });
 
     stubFetch(() => jsonResponse(403, { error: "forbidden" }));
     await expect(
@@ -1229,6 +1229,7 @@ describe("replaceEnvironmentApiKeyViaHttp", () => {
     profileId: "profile.with.dots",
     harnessId: "claude",
     key: "synthetic-provider-key-DO-NOT-LOG",
+    expectedHostId: null,
   };
   const binding = {
     connections: [{ profileId: request.profileId, bindingVersion: 7 }],

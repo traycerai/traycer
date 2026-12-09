@@ -1,3 +1,7 @@
+import {
+  SettingsDefaultHost,
+  useOpenSettingsHost,
+} from "@/components/settings/settings-default-host";
 import { useEffect, useMemo, type ReactNode } from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { SoundtrackPlaybackControls } from "@/components/soundtrack/soundtrack-playback-controls";
@@ -71,7 +75,7 @@ export function SystemTabModalHost(): ReactNode {
       }}
     >
       {modal.active === null ? null : (
-        <SystemTabModalSurface
+        <ModalHostSurface
           active={modal.active}
           editingTheme={editingTheme}
           onClose={modal.close}
@@ -79,6 +83,23 @@ export function SystemTabModalHost(): ReactNode {
         />
       )}
     </DialogPrimitive.Root>
+  );
+}
+
+function ModalHostSurface(props: SystemTabModalSurfaceProps): ReactNode {
+  return props.active.kind === "settings" ? (
+    <SettingsModalLifetime {...props} />
+  ) : (
+    <SystemTabModalSurface {...props} />
+  );
+}
+
+function SettingsModalLifetime(props: SystemTabModalSurfaceProps): ReactNode {
+  const held = useOpenSettingsHost();
+  return (
+    <SettingsDefaultHost value={held}>
+      <SystemTabModalSurface {...props} />
+    </SettingsDefaultHost>
   );
 }
 
@@ -133,11 +154,9 @@ export function SystemTabModalSurface(
       onEscapeKeyDown={(event) => {
         if (overlayConsumesEscape(active)) event.preventDefault();
       }}
-      onOpenAutoFocus={(event) => {
-        // Radix remounts its content when modality changes. Let the editor's
-        // own autofocus finish instead of taking focus back into Settings.
-        if (editingTheme) event.preventDefault();
-      }}
+      // Radix remounts its content when modality changes. Let the editor's own
+      // autofocus finish instead of taking focus back into Settings.
+      focusOnOpen={!editingTheme}
     >
       <SystemTabModalBody active={active} onClose={onClose} />
     </PromotableModalFrame>

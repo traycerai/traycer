@@ -84,7 +84,12 @@ import {
   SESSION_NOT_READY_FATAL_CODE,
   STREAM_CAPABILITY_CLOUD_VERDICT_UPDATE,
 } from "@traycer/protocol/framework/stream-ws-protocol";
-import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
+import {
+  CLIENT_CAPABILITY_FINAL_STOP,
+  CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1,
+  type FatalErrorDetails,
+} from "@traycer/protocol/framework/ws-protocol";
+import type { SchemaVersion } from "@traycer/protocol/framework/index";
 
 /**
  * StubWebSocket - fully scriptable `StreamWebSocketLike` mirror of the
@@ -658,6 +663,70 @@ describe("WsStreamClient", () => {
     },
   );
 
+  it("names the own-delete verdict capability by its wire value", () => {
+    expect(CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1).toBe(
+      "epic.ownDeleteVerdict/1",
+    );
+  });
+
+  it.each([
+    {
+      label: "takesOwnDeleteVerdict: true",
+      takes: true,
+      lists: [
+        CLIENT_CAPABILITY_FINAL_STOP,
+        CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1,
+      ],
+    },
+    {
+      label: "takesOwnDeleteVerdict: false",
+      takes: false,
+      lists: [CLIENT_CAPABILITY_FINAL_STOP],
+    },
+    {
+      label: "no takesOwnDeleteVerdict option",
+      takes: undefined,
+      lists: [CLIENT_CAPABILITY_FINAL_STOP],
+    },
+  ])(
+    "lists $lists on every open, redials included, with $label",
+    async ({ takes, lists }) => {
+      const { factory, sockets } = makeFactory();
+      const ctx = makeRequestContext("token-abc");
+      const client = new WsStreamClient({
+        clientIdentity: TEST_CLIENT_IDENTITY,
+        registry: hostStreamRpcRegistry,
+        endpoint: () => mockLocalHostEntry,
+        hostId: mockLocalHostEntry.hostId,
+        bearer: () => ctx.credentials,
+        userId: ctx.identity.userId,
+        auth: null,
+        clock: null,
+        hostCredentialMint: null,
+        onHostCredentialState: null,
+        evidence: NO_TRANSPORT_EVIDENCE,
+        webSocketFactory: factory,
+        dialTimeoutMs: 1000,
+        openAckTimeoutMs: 1000,
+        pingIntervalMs: 25_000,
+        pongTimeoutMs: 50_000,
+        initialBackoffMs: 10,
+        maxBackoffMs: 1_000,
+        ...(takes === undefined ? {} : { takesOwnDeleteVerdict: takes }),
+      });
+      client.subscribe("epic.subscribe", { epicId: "epic-1" });
+
+      const first = await nthSocket(sockets, 0);
+      first.fireOpen();
+      expect(parseText(first.textSent[0]).capabilities).toEqual(lists);
+
+      first.fireClose(1006, "abnormal", false);
+      const second = await nthSocket(sockets, 1);
+      second.fireOpen();
+      expect(parseText(second.textSent[0]).capabilities).toEqual(lists);
+    },
+  );
+
   it("walks dial → open → openAck → subscribe and transitions to open status", async () => {
     const { factory, sockets } = makeFactory();
     const client = makeClient({
@@ -687,7 +756,7 @@ describe("WsStreamClient", () => {
     expect(stub.textSent).toHaveLength(1);
     const openFrame = parseText(stub.textSent[0]);
     expect(openFrame.kind).toBe("open");
-    expect(openFrame).not.toHaveProperty("capabilities");
+    expect(openFrame.capabilities).toEqual([CLIENT_CAPABILITY_FINAL_STOP]);
     expect(openFrame.token).toBe("token-abc");
     // The open frame's manifest is the client's raw canonical - no per-method
     // substitution needed. A same-major minor skew (e.g. host-v1.0.0's
@@ -1424,6 +1493,94 @@ describe("WsStreamClient", () => {
     expect(observedCode).toBe("INCOMPATIBLE");
   });
 
+  describe("subscribeWithParamsProviderAtVersion", () => {
+    const PINNED = { major: 1, minor: 49 } as const;
+
+    const CHAT_PARAMS = {
+      epicId: "epic-1",
+      chatId: "chat-1",
+      resume: null,
+      expected: { ownerUserId: "owner-key-1", publicId: "agt-public-1" },
+    };
+    const chatParams = (_version: SchemaVersion | null) => CHAT_PARAMS;
+
+    it("refuses a host whose line is below the pinned minor before any subscribe frame, and closes fatally", async () => {
+      const provider = vi.fn(chatParams);
+      const { factory, sockets } = makeFactory();
+      const client = makeClient({
+        factory,
+        authToken: "token-abc",
+        pingIntervalMs: 25_000,
+        pongTimeoutMs: 50_000,
+        initialBackoffMs: 10,
+        maxBackoffMs: 1_000,
+      });
+      const session = client.subscribeWithParamsProviderAtVersion(
+        "chat.subscribe",
+        PINNED,
+        provider,
+      );
+      let closedCode: string | null = null;
+      session.onStatusChange((status, reason) => {
+        if (
+          status === "closed" &&
+          reason !== null &&
+          reason.kind === "fatalError"
+        ) {
+          closedCode = reason.details.code;
+        }
+      });
+
+      await flush();
+      const socket = sockets[0]?.socket;
+      if (socket === undefined) throw new Error("expected the socket");
+      completeHandshakeWithMethodOverride(socket, "chat.subscribe", {
+        major: 1,
+        minor: 47,
+      });
+
+      const sent = socket.textSent.map(parseText);
+      expect(sent.some((frame) => frame.kind === "subscribe")).toBe(false);
+      expect(sent[sent.length - 1]?.kind).toBe("fatalError");
+      expect(provider).not.toHaveBeenCalled();
+      expect(closedCode).toBe("INCOMPATIBLE");
+      expect(socket.closed).not.toBeNull();
+      client.close("pinned refusal test complete");
+    });
+
+    it("subscribes a host at the pinned minor, reading the provider with the negotiated version", async () => {
+      const provider = vi.fn(chatParams);
+      const { factory, sockets } = makeFactory();
+      const client = makeClient({
+        factory,
+        authToken: "token-abc",
+        pingIntervalMs: 25_000,
+        pongTimeoutMs: 50_000,
+        initialBackoffMs: 10,
+        maxBackoffMs: 1_000,
+      });
+      client.subscribeWithParamsProviderAtVersion(
+        "chat.subscribe",
+        PINNED,
+        provider,
+      );
+
+      await flush();
+      const socket = sockets[0]?.socket;
+      if (socket === undefined) throw new Error("expected the socket");
+      completeHandshakeWithMethodOverride(socket, "chat.subscribe", PINNED);
+
+      expect(socket.textSent.map(parseText)).toContainEqual({
+        kind: "subscribe",
+        method: "chat.subscribe",
+        schemaVersion: PINNED,
+        params: CHAT_PARAMS,
+      });
+      expect(provider).toHaveBeenCalledWith(PINNED);
+      client.close("pinned subscribe test complete");
+    });
+  });
+
   describe("live-session evidence (invariant 5)", () => {
     it("announces the local stream session once subscribed, and retracts it against the SAME host on teardown", async () => {
       // `/stream` is a live session and the authority's strongest evidence
@@ -1555,6 +1712,63 @@ describe("WsStreamClient", () => {
       });
       expect(sawClosed).toBe(false);
       expect(recorder.ofKind("restartIntent")).toHaveLength(0);
+      expect(recorder.ofKind("finalStop")).toHaveLength(0);
+    });
+
+    it("a capability-enabled host final-stop reports the ACK-matched instance and takes the ordinary retry path without a refusal", async () => {
+      const { factory, sockets } = makeFactory();
+      const recorder = new RecordingTransportEvidence();
+      const client = makeClientWithEvidence({
+        factory,
+        authToken: "t",
+        evidence: recorder,
+        endpoint: () => mockLocalHostEntry,
+      });
+      const session = client.subscribe("epic.subscribe", { epicId: "epic-1" });
+      const statuses: StreamConnectionStatus[] = [];
+      session.onStatusChange((status) => statuses.push(status));
+
+      await flush();
+      const socket = sockets[0]?.socket;
+      if (socket === undefined) throw new Error("expected a stream socket");
+      socket.fireOpen();
+      const open = parseText(socket.textSent[0]);
+      socket.fireText({
+        kind: "openAck",
+        manifest: open.manifest,
+        hostInstanceId: "instance-42",
+      });
+
+      const established = recorder.ofKind("sessionEstablished");
+      expect(established).toHaveLength(1);
+      expect(established[0]?.hostInstanceId).toBe("instance-42");
+      expect(open.capabilities).toEqual([CLIENT_CAPABILITY_FINAL_STOP]);
+
+      socket.fireText({
+        kind: "fatalError",
+        details: {
+          code: "HOST_STOPPING",
+          reason: "The host is stopping",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+          retryable: true,
+          finalStop: { hostInstanceId: "instance-42" },
+        },
+      });
+
+      expect(recorder.ofKind("finalStop")).toEqual([
+        {
+          kind: "finalStop",
+          hostId: mockLocalHostEntry.hostId,
+          hostInstanceId: "instance-42",
+        },
+      ]);
+      expect(recorder.ofKind("sessionLost")).toHaveLength(1);
+      expect(recorder.ofKind("dialRefusal")).toHaveLength(0);
+      expect(statuses).toContain("reconnecting");
+      expect(statuses).not.toContain("closed");
+
+      session.close();
     });
 
     it("a fatalError frame carrying restartIntent with retryable absent still reports the tombstone - every arm reports it, not only the retryable one", async () => {
@@ -1713,6 +1927,73 @@ describe("WsStreamClient", () => {
 
     unsubscribe();
     session.close();
+  });
+
+  it("noteHostMayHaveRestarted forgets a method the host lacked, and leaves an open sibling as it was", async () => {
+    const { factory, sockets } = makeFactory();
+    const client = makeClient({
+      factory,
+      authToken: "t",
+      pingIntervalMs: 25_000,
+      pongTimeoutMs: 50_000,
+      initialBackoffMs: 10,
+      maxBackoffMs: 1_000,
+    });
+    const olderHost = {
+      "epic.subscribe": { major: 1, minor: 0 },
+      "chat.subscribe": { major: 1, minor: 2 },
+      "terminal.subscribe": { major: 1, minor: 3 },
+    };
+    const sibling = client.subscribe("terminal.subscribe", {
+      sessionId: "terminal-session-1",
+      cols: 80,
+      rows: 24,
+    });
+    client.subscribe("resources.subscribe", { epicId: "epic-1" });
+    await flush();
+    // A later handshake changed the prediction for the terminal's method.
+    // The open terminal still speaks the version it originally negotiated.
+    const [terminal, refused] = sockets.map(({ socket }) => socket);
+    terminal.fireOpen();
+    terminal.fireText({
+      kind: "openAck",
+      manifest: { ...olderHost, "terminal.subscribe": { major: 1, minor: 2 } },
+    });
+    refused.fireOpen();
+    refused.fireText({ kind: "openAck", manifest: olderHost });
+
+    expect(client.getMethodSupport("resources.subscribe")).toBe("unsupported");
+    const negotiated = client.getMethodSchemaVersion("terminal.subscribe");
+    expect(negotiated).toEqual({ major: 1, minor: 2 });
+    const predicted = client.getMethodSchemaVersion("epic.subscribe");
+    expect(predicted).not.toBeNull();
+    const dialed = sockets.length;
+    const observed: string[] = [];
+    client.subscribeMethodSupport(() => {
+      observed.push(client.getMethodSupport("resources.subscribe"));
+    });
+
+    client.noteHostMayHaveRestarted("test");
+
+    expect(observed).toEqual(["unknown"]);
+    expect(client.getMethodSupport("terminal.subscribe")).toBe("supported");
+    expect(client.getMethodSchemaVersion("terminal.subscribe")).toBe(
+      negotiated,
+    );
+    expect(client.getMethodSchemaVersion("epic.subscribe")).toBe(predicted);
+    expect(sockets).toHaveLength(dialed);
+
+    client.noteHostMayHaveRestarted("test");
+    expect(observed).toEqual(["unknown"]);
+
+    sibling.close();
+    expect(client.getMethodSchemaVersion("terminal.subscribe")).toEqual({
+      major: 1,
+      minor: 3,
+    });
+    client.noteHostMayHaveRestarted("test");
+    expect(client.getMethodSchemaVersion("epic.subscribe")).toBeNull();
+    client.close("test");
   });
 
   it("marks missing browser streams unsupported without poisoning terminal.subscribe", async () => {
@@ -2272,8 +2553,8 @@ describe("WsStreamClient", () => {
     browserSessionsSession.close();
 
     // A host that offers both installed majors: the client's own canonical
-    // (major 2, latest minor 2) is what gets declared, since neither side is
-    // older here.
+    // (major 2 at its latest installed minor) is what gets declared, since
+    // neither side is older here.
     let capturedBrowserSessionsBothMajorsVersion: {
       major: number;
       minor: number;
@@ -2290,12 +2571,12 @@ describe("WsStreamClient", () => {
     completeHandshake(sockets[1].socket);
     expect(capturedBrowserSessionsBothMajorsVersion).toMatchObject({
       major: 2,
-      minor: 2,
+      minor: hostStreamRpcRegistry["browser.sessions"][2].latestMinor,
     });
     browserSessionsBothMajorsSession.close();
 
     // Same-major MINOR downgrade: `chat.subscribe`'s client canonical is its
-    // newest installed minor (8), but a host that only installs up through
+    // newest installed minor, but a host that only installs up through
     // minor 5 must have the provider told THAT minor, not the client's own -
     // declaring the client's canonical here is exactly what broke
     // `chat.subscribe@1.1` against a host whose registry had no `@1.1`
@@ -2532,6 +2813,61 @@ describe("WsStreamClient", () => {
     // Same session object stays live; close only when the consumer tears down.
     session.close();
     expect(statuses.at(-1)).toBe("closed");
+    vi.useRealTimers();
+  });
+
+  it("noteHostMayHaveRestarted dials a session in backoff now, at the rung it earned, and leaves an open sibling alone", () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+
+    const { factory, sockets } = makeFactory();
+    const client = new WsStreamClient({
+      clientIdentity: TEST_CLIENT_IDENTITY,
+      registry: hostStreamRpcRegistry,
+      endpoint: () => mockLocalHostEntry,
+      hostId: mockLocalHostEntry.hostId,
+      bearer: () => makeRequestContext("t")?.credentials ?? null,
+      userId: AUTHENTICATED_USER_FIXTURE_ID,
+      auth: null,
+      clock: null,
+      hostCredentialMint: null,
+      onHostCredentialState: null,
+      evidence: NO_TRANSPORT_EVIDENCE,
+      webSocketFactory: factory,
+      dialTimeoutMs: 10_000,
+      openAckTimeoutMs: 10_000,
+      pingIntervalMs: 60_000,
+      pongTimeoutMs: 120_000,
+      initialBackoffMs: 1_000,
+      maxBackoffMs: 10_000,
+    });
+    client.subscribe("epic.subscribe", { epicId: "epic-down" });
+    client.subscribe("epic.subscribe", { epicId: "epic-open" });
+    const [down, open] = sockets.map(({ socket }) => socket);
+    completeHandshake(down);
+    completeHandshake(open);
+    const sentOnOpen = open.textSent.length;
+
+    down.fireClose(1006, "abnormal", false);
+    client.noteHostMayHaveRestarted("test");
+    client.noteHostMayHaveRestarted("test");
+    vi.advanceTimersByTime(0);
+
+    expect(sockets).toHaveLength(3);
+    expect(open.closed).toBeNull();
+    expect(open.textSent).toHaveLength(sentOnOpen);
+
+    // A dial already in flight is not waiting, and the next failure waits the
+    // second rung rather than the first again.
+    client.noteHostMayHaveRestarted("test");
+    vi.advanceTimersByTime(0);
+    expect(sockets).toHaveLength(3);
+    sockets[2].socket.fireClose(1006, "abnormal", false);
+    vi.advanceTimersByTime(1_999);
+    expect(sockets).toHaveLength(3);
+    vi.advanceTimersByTime(1);
+    expect(sockets).toHaveLength(4);
+
+    client.close("test");
     vi.useRealTimers();
   });
 

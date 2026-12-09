@@ -43,6 +43,18 @@ const allAvailable = (n: number): HarnessData => ({
   harnesses: [{ available: true, availabilityPending: false, n }],
 });
 
+const providersPendingResponse = {
+  providers: [
+    {
+      enabled: true,
+      authPending: true,
+      availabilityPending: false,
+      candidates: [],
+      profiles: [],
+    },
+  ],
+};
+
 describe("condition-poll episode coordinator", () => {
   let client: QueryClient;
   let coordinator: ConditionPollEpisodeCoordinator;
@@ -233,6 +245,36 @@ describe("condition-poll episode coordinator", () => {
       const unsubscribe = observer.subscribe(() => undefined);
       unsubscribes.push(unsubscribe);
     }).toThrow(/missing a hostRpcMethod stamp/);
+  });
+
+  it("names an unstamped authn poller by its scope and method, never its params or viewer", () => {
+    const observer = new QueryObserver(client, {
+      queryKey: [
+        "host",
+        "authn",
+        "environment.host.list",
+        { environmentId: "env-made-up" },
+        "viewer-made-up",
+      ],
+      queryFn: () => Promise.resolve({ hosts: [] }),
+      refetchInterval: 5_000,
+      staleTime: Infinity,
+      gcTime: Infinity,
+    });
+    let thrown: unknown = null;
+    try {
+      unsubscribes.push(observer.subscribe(() => undefined));
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toBeInstanceOf(Error);
+    const message = thrown instanceof Error ? thrown.message : "";
+    expect(message).toContain(
+      'Polling host query ["host","authn","environment.host.list"] is missing',
+    );
+    expect(message).not.toContain("viewer-made-up");
+    expect(message).not.toContain("env-made-up");
   });
 
   it("resumes per-lane counters across unavailable → pending → unavailable", () => {
@@ -566,45 +608,63 @@ describe("condition-poll episode coordinator", () => {
     stop();
   });
 
-  it("starts active data at its initial delay after cold-error attempts", async () => {
-    vi.setSystemTime(0);
-    const method = "speech.getModelStatus" as const;
-    const fetchTimes: number[] = [];
-    const outcomes = [
-      () => Promise.reject(new Error("cold one")),
-      () => Promise.reject(new Error("cold two")),
-      () => Promise.resolve({ downloadState: "downloading" }),
-      () => Promise.resolve({ downloadState: "downloading" }),
-    ];
-    let outcomeIndex = 0;
-    const observer = new QueryObserver(client, {
-      queryKey: ["host", "test-host", method, "cold-error-data"],
-      queryFn: () => {
-        fetchTimes.push(Date.now());
-        const outcome = outcomes[outcomeIndex];
-        outcomeIndex += 1;
-        return outcome();
-      },
-      meta: stampHostRpcMethod(undefined, method),
-      retry: false,
-      refetchInterval: coordinator.refetchIntervalFor(method),
-      refetchIntervalInBackground: true,
-      staleTime: Infinity,
-      gcTime: Infinity,
-    });
-    const stop = observer.subscribe(() => undefined);
+  it.each([
+    {
+      method: "speech.getModelStatus" as const,
+      queryKeySuffix: "speech-cold-error-data",
+      elapsed: [1_500, 1_500, 1_500, 1_500],
+      expectedTimes: [0, 1_500, 4_500, 6_000],
+      outcomes: [
+        () => Promise.reject(new Error("cold one")),
+        () => Promise.reject(new Error("cold two")),
+        () => Promise.resolve({ downloadState: "downloading" }),
+        () => Promise.resolve({ downloadState: "downloading" }),
+      ],
+    },
+    {
+      method: PROVIDERS_METHOD,
+      queryKeySuffix: "providers-cold-error-data",
+      elapsed: [800, 1_600, 800],
+      expectedTimes: [0, 800, 2_400, 3_200],
+      outcomes: [
+        () => Promise.reject(new Error("providers cold one")),
+        () => Promise.reject(new Error("providers cold two")),
+        () => Promise.resolve(providersPendingResponse),
+        () => Promise.resolve(providersPendingResponse),
+      ],
+    },
+  ])(
+    "starts active $method data at its initial delay after cold errors",
+    async ({ method, queryKeySuffix, elapsed, expectedTimes, outcomes }) => {
+      vi.setSystemTime(0);
+      const fetchTimes: number[] = [];
+      let outcomeIndex = 0;
+      const observer = new QueryObserver(client, {
+        queryKey: ["host", "test-host", method, queryKeySuffix],
+        queryFn: () => {
+          fetchTimes.push(Date.now());
+          const outcome = outcomes[outcomeIndex];
+          outcomeIndex += 1;
+          return outcome();
+        },
+        meta: stampHostRpcMethod(undefined, method),
+        retry: false,
+        refetchInterval: coordinator.refetchIntervalFor(method),
+        refetchIntervalInBackground: true,
+        staleTime: Infinity,
+        gcTime: Infinity,
+      });
+      const stop = observer.subscribe(() => undefined);
 
-    await vi.advanceTimersByTimeAsync(0);
-    await vi.advanceTimersByTimeAsync(1_500);
-    await vi.advanceTimersByTimeAsync(1_500);
-    await vi.advanceTimersByTimeAsync(1_500);
-    await vi.advanceTimersByTimeAsync(1_500);
+      await vi.advanceTimersByTimeAsync(0);
+      for (const duration of elapsed) {
+        await vi.advanceTimersByTimeAsync(duration);
+      }
 
-    // The two initial errors consume their own error-lane exponent. The first
-    // active result must still schedule from the data lane's 1.5s base.
-    expect(fetchTimes).toEqual([0, 1_500, 4_500, 6_000]);
-    stop();
-  });
+      expect(fetchTimes).toEqual(expectedTimes);
+      stop();
+    },
+  );
 
   it("does not let a stale-data error advance the active-data exponent", async () => {
     vi.setSystemTime(0);
@@ -721,4 +781,53 @@ describe("condition-poll episode coordinator", () => {
       },
     };
   }
+});
+
+describe("condition-poll episode coordinator in a development window", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  it("logs a poller without a stamp and keeps running, without the viewer's id", async () => {
+    vi.stubEnv("MODE", "development");
+    vi.stubEnv("DEV", true);
+    vi.resetModules();
+    const { QueryClient: DevQueryClient, QueryObserver: DevQueryObserver } =
+      await import("@tanstack/react-query");
+    const { appLogger } = await import("@/lib/logger");
+    const { getConditionPollEpisodeCoordinator: devCoordinator } =
+      await import("@/lib/query/condition-poll-episode-coordinator");
+    const logged = vi.spyOn(appLogger, "error").mockImplementation(() => {
+      // The line is observed here, not written.
+    });
+    const devClient = new DevQueryClient();
+    const coordinator = devCoordinator(devClient);
+    const observer = new DevQueryObserver(devClient, {
+      queryKey: [
+        "host",
+        "authn",
+        "environment.host.list",
+        { environmentId: "env-made-up" },
+        "viewer-made-up",
+      ],
+      queryFn: () => Promise.resolve({ hosts: [] }),
+      refetchInterval: 5_000,
+      staleTime: Infinity,
+      gcTime: Infinity,
+    });
+
+    const unsubscribe = observer.subscribe(() => undefined);
+
+    expect(logged).toHaveBeenCalledOnce();
+    const [message, , error] = logged.mock.calls[0];
+    expect(message).toBe("[condition-poll] host query poll policy broken");
+    expect(error).toBeInstanceOf(Error);
+    const detail = error instanceof Error ? error.message : "";
+    expect(detail).toContain("is missing a hostRpcMethod stamp");
+    expect(detail).not.toContain("viewer-made-up");
+    unsubscribe();
+    coordinator.dispose();
+    devClient.clear();
+  });
 });

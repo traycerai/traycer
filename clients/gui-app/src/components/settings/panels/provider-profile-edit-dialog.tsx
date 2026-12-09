@@ -24,6 +24,8 @@ import {
   profileDisplayLabel,
   profileEnablementTooltipText,
   profileEligibilityToggleDisabledReason,
+  removedProfilesForProvider,
+  resolveProfilePin,
 } from "@/components/providers/provider-profile-model";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -36,13 +38,24 @@ import { useAccountProfileRecolorForClient } from "@/hooks/providers/use-account
 import { useRemoveProviderProfile } from "@/hooks/providers/use-remove-provider-profile-mutation";
 import { useNameProfileRecordForClient } from "@/hooks/providers/use-name-profile-record-mutation";
 import { useRenameProviderProfile } from "@/hooks/providers/use-rename-provider-profile-mutation";
+import { SettingsSaveEditorProvider } from "@/providers/settings-save-editor-provider";
 import { useProvidersAnswerProfileNameForClient } from "@/hooks/providers/use-providers-answer-profile-name-mutation";
 import {
   listOffersSignIns,
   profileOtherNames,
 } from "@/components/providers/provider-profile-model";
 import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
-import { SIGN_IN_AGAIN_DIALOG_TITLE } from "@/components/providers/profile-sync-copy";
+import {
+  REMOVED_PROFILE_PIN_TEXT,
+  SIGN_IN_AGAIN_DIALOG_TITLE,
+} from "@/components/providers/profile-sync-copy";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { useCachedProviderProfilesReader } from "@/hooks/providers/use-cached-providers-list";
 import { useProviderProfileAddFlowStore } from "@/stores/settings/provider-profile-add-flow-store";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
@@ -53,8 +66,6 @@ import {
   ProviderProfileReauthPanel,
   type ReauthSignInOutcomes,
 } from "./provider-profile-reauth-panel";
-import { CredentialRefusalNote } from "@/components/providers/credential-refusal-note";
-import { useHostCredentialRefusal } from "@/hooks/host/use-host-credential-refusal";
 import {
   usePersonalHostName,
   usePersonalHostState,
@@ -320,9 +331,6 @@ function ProfileApiKeyForm(props: {
     onSaved,
   );
   const clearApiKey = useClearProviderProfileApiKey(onSaved);
-  // A sandbox never takes a key; removing one sends nothing secret, so
-  // Remove key stays.
-  const credentialRefusal = useHostCredentialRefusal(null);
   const { hostName, runsPersonal } = useKeyCustodyHost();
 
   const apiKey = props.apiKey;
@@ -336,7 +344,7 @@ function ProfileApiKeyForm(props: {
     // `min(1)` on the wire: an empty paste is a slip, and the host refuses it
     // rather than reading it as a clear. Refuse it here too so the slip never
     // becomes a round trip.
-    if (busy || trimmed.length === 0 || credentialRefusal !== null) return;
+    if (busy || trimmed.length === 0) return;
     // Drop the sibling's error before starting: the two are separate observers,
     // so a failure from one otherwise outlives the other's success and gets
     // rendered underneath a profile whose state contradicts it. Only the most
@@ -375,7 +383,7 @@ function ProfileApiKeyForm(props: {
           }
           value={props.draft}
           onChange={(event) => props.onDraftChange(event.target.value)}
-          disabled={busy || credentialRefusal !== null}
+          disabled={busy}
           onKeyDown={(event) => {
             if (event.key === "Enter") onSave();
           }}
@@ -387,7 +395,7 @@ function ProfileApiKeyForm(props: {
           size="sm"
           variant="secondary"
           onClick={onSave}
-          disabled={busy || trimmed.length === 0 || credentialRefusal !== null}
+          disabled={busy || trimmed.length === 0}
         >
           {setApiKey.isPending ? <MutedAgentSpinner /> : null}
           {saveLabel}
@@ -414,7 +422,6 @@ function ProfileApiKeyForm(props: {
           </Button>
         ) : null}
       </div>
-      <CredentialRefusalNote refusal={credentialRefusal} />
       {/*
         A profile's key is never forwarded to Personal: it stays on the host
         that saved it, encrypted at rest (`encryptSecret`, AES-256-GCM, the key
@@ -743,9 +750,41 @@ function useProfileEnvironmentName(
   return providersList?.scope === "personal" ? "Personal" : null;
 }
 
-export function ProfileEditDialog(props: {
+/**
+ * Hold edits while the account is absent from the current list.
+ */
+function UnavailableProfileDialog(props: {
+  readonly profile: ProviderProfile;
+  readonly removed: boolean;
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+}): ReactNode {
+  return (
+    <Dialog open={props.open} onOpenChange={props.onOpenChange}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{profileDisplayLabel(props.profile)}</DialogTitle>
+          <DialogDescription>
+            {props.removed ? REMOVED_PROFILE_PIN_TEXT : "Unavailable"}
+          </DialogDescription>
+        </DialogHeader>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function showUnavailableProfile(
+  unavailable: boolean,
+  switchingAccount: boolean,
+  removePending: boolean,
+): boolean {
+  return unavailable && !switchingAccount && !removePending;
+}
+
+interface ProfileEditDialogProps {
   readonly state: ProviderCliState;
   readonly profileRecordsEnvironmentId?: string;
+  /** The account this edit was opened on, for the edit's whole life. */
   readonly profile: ProviderProfile;
   readonly profiles: readonly ProviderProfile[];
   readonly canOauth: boolean;
@@ -763,7 +802,18 @@ export function ProfileEditDialog(props: {
     profileId: string | null,
     enabled: boolean,
   ) => void;
-}): ReactNode {
+}
+
+/** One editor: a Save that renames and recolours edits the colour over its own rename. */
+export function ProfileEditDialog(props: ProfileEditDialogProps): ReactNode {
+  return (
+    <SettingsSaveEditorProvider>
+      <ProfileEditDialogContent {...props} />
+    </SettingsSaveEditorProvider>
+  );
+}
+
+function ProfileEditDialogContent(props: ProfileEditDialogProps): ReactNode {
   const providerId = props.state.providerId;
   const [signInSettled, setSignInSettled] = useState(false);
   const signInOutcomes = useReauthSignInOutcomes(
@@ -929,6 +979,33 @@ export function ProfileEditDialog(props: {
     );
   };
 
+  const profilePin = resolveProfilePin(
+    props.profiles,
+    removedProfilesForProvider(providersList, providerId),
+    profileCommitId(props.profile),
+  );
+  const profileUnavailable = profilePin.kind !== "row";
+  // A sign-in already running stays on its account and settles there.
+  if (
+    showUnavailableProfile(
+      profileUnavailable,
+      switchingAccount,
+      removeProfile.isPending,
+    )
+  ) {
+    return (
+      <UnavailableProfileDialog
+        profile={props.profile}
+        removed={profilePin.kind === "removed"}
+        open={props.open || confirmRemoveOpen}
+        onOpenChange={(open) => {
+          setConfirmRemoveOpen(false);
+          props.onOpenChange(open);
+        }}
+      />
+    );
+  }
+
   return (
     <ProfileEditDialogPresentation
       profile={props.profile}
@@ -983,7 +1060,9 @@ export function ProfileEditDialog(props: {
     >
       <ProfileEligibilityEditor
         profile={props.profile}
-        available={props.profileEnablementAvailable}
+        available={
+          props.profileEnablementAvailable ? !profileUnavailable : false
+        }
         pending={enablementPending}
         disabledReason={eligibilityDisabledReason}
         onSetEnabled={(enabled) =>

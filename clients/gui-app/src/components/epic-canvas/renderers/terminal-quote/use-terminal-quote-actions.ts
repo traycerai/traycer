@@ -45,8 +45,9 @@ export function useTerminalQuoteActions(
   const quoteToChat = useCallback(
     (chatId: string, text: string) => {
       // Draft first: a composer that is not mounted yet reads this as its
-      // initial content, and one that is already mounted syncs and focuses on
-      // the store bump. Either way the quote is there before the tile lands.
+      // initial content, and one that is already mounted syncs its content and
+      // places its caret at the end before `revealChat` activates and focuses
+      // the tile. Either way the quote is there before the tile lands.
       appendTerminalQuoteToDraft(
         { epicId, chatId },
         {
@@ -78,9 +79,8 @@ export function useTerminalQuoteActions(
         tabId: viewTabId,
         placement: null,
         parentId: null,
-        // This tile is bound to `tabHostId` for life and the quote points at a
-        // terminal that only exists on that host, so the chat has to be created
-        // there - not on whichever host happens to be active app-wide.
+        // Prefer the terminal's host, where the reference can be resolved.
+        // A pool fallback keeps the quoted text if that computer is offline.
         hostId: tabHostId,
       });
     },

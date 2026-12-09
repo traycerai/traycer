@@ -13,12 +13,9 @@ import {
   keyedSeen,
 } from "@/lib/persist/keyed-seen-store";
 
-let storageKeyCounter = 0;
-
-function uniqueStorageKey(): string {
-  storageKeyCounter += 1;
-  return `test:keyed-seen-store:${String(storageKeyCounter)}`;
-}
+// The store writes through the preference storage, which takes routed keys
+// only; `beforeEach` empties it, so each test starts from no record.
+const STORAGE_KEY = "traycer-gui-app:claim-notices-told";
 
 /**
  * Writes another window's mark straight into storage, in the shape the store
@@ -72,8 +69,61 @@ describe("createKeyedSeenStore", () => {
     window.localStorage.clear();
   });
 
+  it("dismisses a notice in this window when storage is over quota", () => {
+    const store = createKeyedSeenStore(STORAGE_KEY, 1);
+    store.getState().markSeen("v", "older");
+    const saved = window.localStorage.getItem(STORAGE_KEY);
+    const write = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(() => {
+        throw new DOMException("quota", "QuotaExceededError");
+      });
+    try {
+      store.getState().markSeen("v", "newer");
+      expect(keyedSeen(store.getState().seen, "v", "newer")).toBe(true);
+      expect(keyedSeen(store.getState().seen, "v", "older")).toBe(false);
+      expect(window.localStorage.getItem(STORAGE_KEY)).toBe(saved);
+    } finally {
+      write.mockRestore();
+    }
+  });
+
+  it("keeps a mark taken in the same millisecond as the held one when storage refuses the write", () => {
+    vi.mocked(Date.now).mockReturnValue(5000);
+    const store = createKeyedSeenStore(STORAGE_KEY, 1);
+    store.getState().markSeen("v", "older");
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("quota", "QuotaExceededError");
+    });
+
+    store.getState().markSeen("v", "newer");
+
+    expect(keyedSeen(store.getState().seen, "v", "newer")).toBe(true);
+    expect(keyedSeen(store.getState().seen, "v", "older")).toBe(false);
+  });
+
+  it("keeps the newer of two same-millisecond marks in the store", () => {
+    vi.mocked(Date.now).mockReturnValue(5000);
+    const store = createKeyedSeenStore(STORAGE_KEY, 1);
+    store.getState().markSeen("v", "older");
+    store.getState().markSeen("v", "newer");
+
+    expect(keyedSeen(store.getState().seen, "v", "newer")).toBe(true);
+    expect(keyedSeen(store.getState().seen, "v", "older")).toBe(false);
+  });
+
+  it("keeps the newest persisted mark when the clock moves backward", () => {
+    const store = createKeyedSeenStore(STORAGE_KEY, 1);
+    store.getState().markSeen("v", "newest");
+    clock = 10;
+    store.getState().markSeen("v", "older");
+    const reopened = createKeyedSeenStore(STORAGE_KEY, 1);
+    expect(keyedSeen(reopened.getState().seen, "v", "newest")).toBe(true);
+    expect(keyedSeen(reopened.getState().seen, "v", "older")).toBe(false);
+  });
+
   it("keeps this window's memory when storage has been emptied under it", () => {
-    const storageKey = uniqueStorageKey();
+    const storageKey = STORAGE_KEY;
     const store = createKeyedSeenStore(storageKey, 10);
 
     store.getState().markSeen("v", "a");
@@ -86,7 +136,7 @@ describe("createKeyedSeenStore", () => {
   });
 
   it("unions another window's mark with this window's own", () => {
-    const storageKey = uniqueStorageKey();
+    const storageKey = STORAGE_KEY;
     const store = createKeyedSeenStore(storageKey, 10);
 
     store.getState().markSeen("v", "a");
@@ -100,7 +150,7 @@ describe("createKeyedSeenStore", () => {
   });
 
   it("holds the cap: three distinct marks under a cap of two keep only the two newest", () => {
-    const storageKey = uniqueStorageKey();
+    const storageKey = STORAGE_KEY;
     const store = createKeyedSeenStore(storageKey, 2);
 
     store.getState().markSeen("v", "a");
@@ -115,7 +165,7 @@ describe("createKeyedSeenStore", () => {
   });
 
   it("holds the cap with the union: an older foreign mark is the one dropped", () => {
-    const storageKey = uniqueStorageKey();
+    const storageKey = STORAGE_KEY;
     const store = createKeyedSeenStore(storageKey, 2);
 
     store.getState().markSeen("v", "a");
@@ -130,7 +180,7 @@ describe("createKeyedSeenStore", () => {
   });
 
   it("holds the cap when storage was emptied between marks: memory is the union's base", () => {
-    const storageKey = uniqueStorageKey();
+    const storageKey = STORAGE_KEY;
     const store = createKeyedSeenStore(storageKey, 2);
 
     store.getState().markSeen("v", "a");

@@ -1,3 +1,4 @@
+import type { AccountCacheAuthority } from "../../auth/account-caches";
 import {
   createSandboxSetupBuildCalls,
   type SandboxSetupBuildCalls,
@@ -34,11 +35,13 @@ import {
   type TeamComputerReleaseResult,
 } from "../team-computer-release";
 import type { SandboxCatalogueReadinessRequest } from "@traycer/protocol/host/sandbox-control";
+import type { HostListResponse } from "@traycer/protocol/host/host-status";
 import {
   createSandboxViaHttp,
   destroySandboxViaHttp,
   fetchSandboxCatalogueViaHttp,
   fetchSandboxCostViaHttp,
+  fetchSandboxViaHttp,
   fetchTraycerModelsViaHttp,
   getSandboxAutomationViaHttp,
   keepSandboxViaHttp,
@@ -52,6 +55,7 @@ import {
   type SandboxCatalogueFetchResult,
   type SandboxCostsFetchResult,
   type SandboxCostFetchResult,
+  type SandboxFetchResult,
   type SandboxCreateFetchResult,
   type SandboxListFetchResult,
   type SandboxLifecycleVerbFetchResult,
@@ -165,6 +169,7 @@ import type {
   TraycerShellProbeResult,
   TrayEpic,
   TrayIndicatorState,
+  VisibleScreen,
 } from "../../platform/runner-host";
 import { defaultShellArgs } from "@traycer/protocol/config/shell-family";
 import {
@@ -301,6 +306,7 @@ function sameFlags(a: readonly string[], b: readonly string[]): boolean {
 export class MockRunnerHost implements IRunnerHost {
   readonly browserView = null;
   readonly sandboxArtifacts = null;
+  readonly hostPageView = null;
   readonly signInUrl: string;
   readonly authnBaseUrl: string;
   readonly environmentTransport = fetchEnvironmentTransport;
@@ -434,6 +440,12 @@ export class MockRunnerHost implements IRunnerHost {
     return Promise.resolve({ kind: "published" });
   }
 
+  /** Never: this mock adopts no listing into its fleet. */
+  fleetHoldsListing(listing: HostListResponse): boolean {
+    void listing;
+    return false;
+  }
+
   readonly tray: MockTrayState = new MockTrayState();
   readonly workspaceFolders: IWorkspaceFoldersHost = {
     // The mock stands in for a desktop-style shell with a native dialog.
@@ -539,6 +551,7 @@ export class MockRunnerHost implements IRunnerHost {
       clock: systemAuthorityClock,
       newIncarnationId: createIncrementingIncarnationIds(),
       log: silentAuthorityLog,
+      poolConfigured: this.poolBaseUrl.length > 0,
     });
     this.selectionAuthority = this.selectionAuthorityMount.client;
     this.publishSelectionFleet();
@@ -905,6 +918,18 @@ export class MockRunnerHost implements IRunnerHost {
     );
   }
 
+  getSandbox(
+    bearerToken: string,
+    sandboxId: string,
+  ): Promise<SandboxFetchResult> {
+    return fetchSandboxViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      null,
+      sandboxId,
+    );
+  }
+
   getSandboxCatalogue(
     bearerToken: string,
     context: SandboxCatalogueReadinessRequest | null,
@@ -967,6 +992,11 @@ export class MockRunnerHost implements IRunnerHost {
     // No shell item to show it.
     void indicator;
     return Promise.resolve();
+  }
+
+  reportVisibleScreen(screen: VisibleScreen): void {
+    // No crash reports of its own to name it on.
+    void screen;
   }
 
   onVoiceTrayAction(handler: (action: VoiceTrayAction) => void): Disposable {
@@ -1345,6 +1375,8 @@ export class MockRunnerHost implements IRunnerHost {
     };
   }
 
+  /** A test wires main's authority here to run desktop account caches. */
+  accountCaches: AccountCacheAuthority | null = null;
   readonly secureStorage: ISecureStorage = {
     get: async (key: string): Promise<string | null> => {
       const value = this.secureStorageEntries.get(key);
@@ -1470,7 +1502,13 @@ export class MockRunnerHost implements IRunnerHost {
         rejection: null,
       };
     },
-    delete: async (): Promise<void> => {
+    delete: async (expectedToken): Promise<"kept" | void> => {
+      const current = this.tokenStoreEntries.get(MOCK_TOKEN_STORE_KEY);
+      if (
+        expectedToken !== undefined &&
+        (current?.token ?? null) !== expectedToken
+      )
+        return "kept";
       this.tokenStoreEntries.delete(MOCK_TOKEN_STORE_KEY);
       this.notifyTokenStoreChangedAfterMutation();
     },
@@ -1494,6 +1532,26 @@ export class MockRunnerHost implements IRunnerHost {
       this.tokenStoreQuarantinedTokens.delete(expectedToken);
       this.notifyTokenStoreChangedAfterMutation();
       return "deleted";
+    },
+    deleteIfAccount: async (accountId, expectedToken) => {
+      const stored = this.tokenStoreEntries.get(MOCK_TOKEN_STORE_KEY) ?? null;
+      if (
+        expectedToken !== undefined &&
+        (stored?.token ?? null) !== expectedToken
+      )
+        return { kind: "kept", credentials: stored };
+      if (stored === null) return { kind: "absent" as const };
+      if (stored.user.id !== accountId) {
+        return { kind: "kept" as const, credentials: stored };
+      }
+      this.tokenStoreEntries.delete(MOCK_TOKEN_STORE_KEY);
+      this.notifyTokenStoreChangedAfterMutation();
+      return {
+        kind: "deleted" as const,
+        accountId: stored.user.id,
+        token: stored.token,
+        refreshToken: stored.refreshToken,
+      };
     },
     subscribe: (listener: (change: TokenStoreChange) => void): Disposable => {
       this.tokenStoreChangeListeners.add(listener);

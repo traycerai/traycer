@@ -24,7 +24,12 @@
  * `RuntimeEnvironment` / `EpicSessionFacts` / transport boundary, matching
  * `open-epic/__tests__` convention.
  */
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { createFakeBridgePair } from "@traycer-clients/shared/replica-runtime/worker/test-support/fake-bridge-pair";
+import { stubMainCallHandlers } from "@traycer-clients/shared/replica-runtime/worker/test-support/stub-main-call-handlers";
+import { createMainBridgeEndpoint } from "@traycer-clients/shared/replica-runtime/worker/bridge-endpoint";
+import { startEpicRuntimeWorkerHost } from "../worker/epic-runtime-worker-host";
+import { stubCore } from "../../test-support/stub-epic-runtime-worker-core";
 import * as Y from "yjs";
 import { Awareness, encodeAwarenessUpdate } from "y-protocols/awareness";
 import type {
@@ -143,6 +148,7 @@ interface TestHarness {
     advanceClock(ms: number): void;
   };
   readonly session: EpicSessionFacts & { readonly state: FakeSessionState };
+  readonly revokedBodyReceipts: readonly string[];
   readonly sent: EpicOutboundRequest[];
   /**
    * The frames the transport ACCEPTED, which is a different set from `sent`
@@ -170,6 +176,7 @@ interface TestHarness {
 function createHarness(): TestHarness {
   const environment = createFakeEnvironment();
   const session = createFakeSession();
+  const revokedBodyReceipts: string[] = [];
   const sent: EpicOutboundRequest[] = [];
   const delivered: EpicOutboundRequest[] = [];
   const transport: {
@@ -187,11 +194,20 @@ function createHarness(): TestHarness {
       if (outcome.kind === "sent") delivered.push(request);
       return outcome;
     },
+    onSentBatchRevoked: (key) => revokedBodyReceipts.push(key),
     onDivergenceChanged: () => undefined,
     isDisposed: () => false,
     budget: null,
   });
-  return { tier, environment, session, sent, delivered, transport };
+  return {
+    revokedBodyReceipts,
+    tier,
+    environment,
+    session,
+    sent,
+    delivered,
+    transport,
+  };
 }
 
 /** Encodes a fresh `Y.Doc` containing `text` as a full snapshot, plus its base64 state vector. */
@@ -809,7 +825,7 @@ describe("applySnapshot — doc identity (seed/docGuid) and null-vector watermar
     leaseOf(leaseGrant).release();
   });
 
-  it('"full" with an UNCHANGED guid still merges - local content survives', () => {
+  it("merges a full same-GUID seed containing the outstanding edit’s basis", () => {
     const { tier } = createHarness();
     trackTierDisposal(tier);
 
@@ -828,19 +844,18 @@ describe("applySnapshot — doc identity (seed/docGuid) and null-vector watermar
     // Local content added BETWEEN the two snapshots.
     entry.doc.getMap("local-marker").set("kept", "yes");
 
-    const second = makeSnapshotBytes("more-content");
+    const second = new Y.Doc();
+    Y.applyUpdate(second, seed.bytes);
+    second.getText("body").insert(0, "more-content");
     const outcome = tier.applySnapshot({
       artifactRoomId: "room-merge-same-guid",
-      snapshotBytes: second.bytes,
-      hostStateVectorBase64: second.hostStateVectorBase64,
+      snapshotBytes: Y.encodeStateAsUpdate(second),
+      hostStateVectorBase64: encodeDocStateVectorBase64(second),
       seed: "full",
       docGuid: "guid-c",
     });
 
-    // "merged", not "seeded" - the SAME guid never tears the room down. This
-    // is the pin that stops a "fix" for the replace case above from just
-    // replacing on every snapshot: that would also produce a new entry
-    // object and wipe the local edit below.
+    second.destroy();
     expect(outcome).toBe("merged");
     expect(tier.peek("room-merge-same-guid")).toBe(entry);
     expect(entry.doc.getMap("local-marker").get("kept")).toBe("yes");
@@ -1067,6 +1082,7 @@ describe("incremental frames naming a superseded doc identity", () => {
       "room-fence-coverage",
       coveringVector,
       "guid-superseded",
+      undefined,
     );
 
     // THE REDDENING ASSERTION.
@@ -1075,7 +1091,12 @@ describe("incremental frames naming a superseded doc identity", () => {
 
     // ...and the same vector under the CURRENT identity does retire it, which
     // is what makes the assertion above about the guid rather than the vector.
-    tier.applyCoverage("room-fence-coverage", coveringVector, "guid-current");
+    tier.applyCoverage(
+      "room-fence-coverage",
+      coveringVector,
+      "guid-current",
+      undefined,
+    );
     expect(entry.dirtyWatermarkStateVectorBase64).toBeNull();
     expect(tier.hasDivergence()).toBe(false);
 
@@ -1129,7 +1150,7 @@ describe("applyCoverage — the body lane's own retirement path for local diverg
     // running this after the covering half below would make it vacuous — a
     // tier that clears the watermark unconditionally on any `applyCoverage`
     // call would still pass.
-    tier.applyCoverage("room-coverage", preEditVector, null);
+    tier.applyCoverage("room-coverage", preEditVector, null, undefined);
     expect(tier.hasDivergence()).toBe(true);
     expect(entry.dirtyWatermarkStateVectorBase64).not.toBeNull();
 
@@ -1140,7 +1161,7 @@ describe("applyCoverage — the body lane's own retirement path for local diverg
     // trivially exact by construction, matching the covering-vector pattern
     // the null-vector pin above already uses for the `@1` `room-update` path.
     const coveringVector = encodeDocStateVectorBase64(entry.doc);
-    tier.applyCoverage("room-coverage", coveringVector, null);
+    tier.applyCoverage("room-coverage", coveringVector, null, undefined);
 
     expect(entry.dirtyWatermarkStateVectorBase64).toBeNull();
     expect(tier.hasDivergence()).toBe(false);
@@ -1166,6 +1187,497 @@ describe("applyCoverage — the body lane's own retirement path for local diverg
  * bytes into cold state, where the reconcile never looks — the edits are not
  * dropped loudly, they are filed somewhere nothing reads.
  */
+describe("zero-byte carry authority coverage", () => {
+  function withUntrackedLiveBatch() {
+    const { tier, sent } = createHarness();
+    trackTierDisposal(tier);
+    const artifactId = "carry-awaiting-authority";
+    const docGuid = "same-guid";
+    const seed = makeSnapshotBytes("authority");
+    tier.acquireSync(artifactId);
+    tier.applySnapshot({
+      artifactRoomId: artifactId,
+      snapshotBytes: seed.bytes,
+      hostStateVectorBase64: seed.hostStateVectorBase64,
+      seed: "full",
+      docGuid,
+    });
+    const entry = requireHotEntry(tier, artifactId);
+    // A worker-local edit has a real outstanding batch and no renderer cut.
+    entry.doc.getText("body").insert(0, "worker-owned ");
+    expect(sent).toHaveLength(1);
+    expect(entry.inFlightUpdate).not.toBeNull();
+    const request = {
+      artifactId,
+      docGuid,
+      binding: "binding",
+      target: { docGuid, attachment: "attachment", hold: "hold" },
+      generation: 1,
+      attemptId: "attempt",
+      update: null,
+      seedSnapshot: Y.encodeSnapshot(Y.snapshot(entry.doc)),
+    };
+    return { tier, entry, seed, request, sent };
+  }
+
+  it("applies an unheld carry before ACK and accepts its exact replay after a seed change", async () => {
+    const { tier, entry, request, seed, sent } = withUntrackedLiveBatch();
+    tier.applyCoverage(
+      request.artifactId,
+      encodeDocStateVectorBase64(entry.doc),
+      request.docGuid,
+      undefined,
+    );
+    const { attemptId: _attemptId, ...requestWithoutAttempt } = request;
+    const submissionsBeforeCarry = sent.length;
+    const pair = createFakeBridgePair("sync");
+    const host = startEpicRuntimeWorkerHost(pair.worker);
+    const main = createMainBridgeEndpoint(pair.main, stubMainCallHandlers({}));
+    host.installCore(
+      stubCore({
+        acceptBodyCarry: (input) => tier.acceptExternalCarry(input, () => true),
+      }),
+    );
+    onTestFinished(() => {
+      main.dispose();
+      host.shutdown();
+    });
+    const editor = new Y.Doc();
+    onTestFinished(() => editor.destroy());
+    Y.applyUpdate(editor, seed.bytes);
+    editor.getText("body").insert(0, "external ");
+    const update = Y.encodeStateAsUpdate(
+      editor,
+      Y.encodeStateVector(entry.doc),
+    );
+    const carry = {
+      ...requestWithoutAttempt,
+      update,
+      admission: "apply",
+    } as const;
+
+    await expect(main.call("body/accept-carry", carry, [])).resolves.toEqual({
+      admitted: true,
+      covered: false,
+    });
+    expect(entry.doc.getText("body").toJSON()).toContain("external ");
+    expect(sent).toHaveLength(submissionsBeforeCarry + 1);
+
+    // A peer edit changes the current seed; exact replay still succeeds because
+    // these bytes are already integrated, without submitting another update.
+    tier.applyUpdate(
+      request.artifactId,
+      makeSnapshotBytes("peer edit").bytes,
+      null,
+      request.docGuid,
+    );
+    await expect(main.call("body/accept-carry", carry, [])).resolves.toEqual({
+      admitted: true,
+      covered: false,
+    });
+    expect(sent).toHaveLength(submissionsBeforeCarry + 1);
+
+    const coverage = main.call(
+      "body/accept-carry",
+      { ...carry, admission: "coverage" },
+      [],
+    );
+    await vi.waitFor(() => expect(entry.carryWaiters.size).toBe(1));
+    expect(sent).toHaveLength(submissionsBeforeCarry + 1);
+    tier.applyCoverage(
+      request.artifactId,
+      encodeDocStateVectorBase64(entry.doc),
+      request.docGuid,
+      undefined,
+    );
+    await expect(coverage).resolves.toEqual({ covered: true });
+  });
+
+  it("shares a pending equality prepare across one unanswered delivery until the covering ACK", async () => {
+    const { tier, entry, request } = withUntrackedLiveBatch();
+    const pair = createFakeBridgePair("sync");
+    const host = startEpicRuntimeWorkerHost(pair.worker);
+    const main = createMainBridgeEndpoint(pair.main, stubMainCallHandlers({}));
+    host.installCore(
+      stubCore({
+        acceptBodyCarry: (input) => tier.acceptExternalCarry(input, () => true),
+      }),
+    );
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      main.dispose();
+      host.shutdown();
+      vi.useRealTimers();
+    });
+    const preparing = main.call(
+      "body/accept-carry",
+      { ...request, admission: "prepare" },
+      [],
+    );
+    const pending = entry.pendingCarrySeed;
+    expect(pending?.request.attemptId).toBe(request.attemptId);
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(pair.fromMain).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(pair.fromMain).toHaveLength(2);
+    expect(pair.fromMain[1]?.delivered).toEqual(pair.fromMain[0]?.delivered);
+    expect(entry.pendingCarrySeed).toBe(pending);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(pair.fromMain).toHaveLength(2);
+    expect(pair.fromWorker).toHaveLength(0);
+    tier.applyCoverage(
+      request.artifactId,
+      encodeDocStateVectorBase64(entry.doc),
+      request.docGuid,
+      undefined,
+    );
+    await expect(preparing).resolves.toEqual({
+      covered: false,
+      admitted: true,
+    });
+    await expect(
+      main.call("body/accept-carry", { ...request, admission: "commit" }, []),
+    ).resolves.toEqual({ covered: true });
+  });
+
+  it("waits through an irrelevant ACK for the exact batch on the same attachment", async () => {
+    const { tier, entry, seed, request } = withUntrackedLiveBatch();
+    const prepare = { ...request, admission: "prepare" } as const;
+    const finished = vi.fn();
+    const preparing = tier.acceptExternalCarry(prepare, () => true);
+    void preparing.then(finished);
+    await Promise.resolve();
+    expect(finished).not.toHaveBeenCalled();
+    expect(entry.carryAdmission).toBeNull();
+
+    tier.applyCoverage(
+      request.artifactId,
+      seed.hostStateVectorBase64,
+      request.docGuid,
+      undefined,
+    );
+    await Promise.resolve();
+    expect(finished).not.toHaveBeenCalled();
+    expect(entry.carryAdmission).toBeNull();
+
+    tier.applyCoverage(
+      request.artifactId,
+      encodeDocStateVectorBase64(entry.doc),
+      request.docGuid,
+      undefined,
+    );
+    expect(await preparing).toBe(true);
+    expect(entry.carryAdmission).toMatchObject({
+      attemptId: request.attemptId,
+    });
+    expect(
+      await tier.acceptExternalCarry(
+        { ...request, admission: "commit" },
+        () => true,
+      ),
+    ).toBe(true);
+  });
+
+  it("cancels a pending exact prepare without consuming the batch it needed", async () => {
+    const { tier, entry, request } = withUntrackedLiveBatch();
+    const preparing = tier.acceptExternalCarry(
+      { ...request, admission: "prepare" },
+      () => true,
+    );
+    await tier.acceptExternalCarry(
+      { ...request, admission: "cancel" },
+      () => true,
+    );
+    expect(await preparing).toBe(false);
+    expect(entry.inFlightUpdate).not.toBeNull();
+    tier.applyCoverage(
+      request.artifactId,
+      encodeDocStateVectorBase64(entry.doc),
+      request.docGuid,
+      undefined,
+    );
+    expect(entry.carryAdmission).toBeNull();
+    expect(
+      await tier.acceptExternalCarry(
+        { ...request, admission: "commit" },
+        () => true,
+      ),
+    ).toBe(false);
+  });
+
+  it("waits for the sent batch and the queued continuation on the same attachment", async () => {
+    const { tier, entry, seed, request } = withUntrackedLiveBatch();
+    const firstVector = encodeDocStateVectorBase64(entry.doc);
+    entry.doc.getText("body").insert(0, "queued ");
+    expect(entry.pendingUpdates).toHaveLength(1);
+    const prepare = {
+      ...request,
+      admission: "prepare",
+      seedSnapshot: Y.encodeSnapshot(Y.snapshot(entry.doc)),
+    } as const;
+    const finished = vi.fn();
+    const preparing = tier.acceptExternalCarry(prepare, () => true);
+    void preparing.then(finished);
+    await Promise.resolve();
+    expect(finished).not.toHaveBeenCalled();
+
+    tier.applyCoverage(
+      request.artifactId,
+      seed.hostStateVectorBase64,
+      request.docGuid,
+      undefined,
+    );
+    await Promise.resolve();
+    expect(finished).not.toHaveBeenCalled();
+
+    tier.applyCoverage(
+      request.artifactId,
+      firstVector,
+      request.docGuid,
+      undefined,
+    );
+    await Promise.resolve();
+    expect(entry.inFlightUpdate).not.toBeNull();
+    expect(entry.pendingUpdates).toHaveLength(0);
+    expect(entry.carryAdmission).toBeNull();
+    expect(finished).not.toHaveBeenCalled();
+
+    tier.applyCoverage(
+      request.artifactId,
+      encodeDocStateVectorBase64(entry.doc),
+      request.docGuid,
+      undefined,
+    );
+    expect(await preparing).toBe(true);
+    expect(entry.carryAdmission).toMatchObject({
+      attemptId: request.attemptId,
+    });
+  });
+
+  it("continues waiting for the frozen seed after a later worker-local edit", async () => {
+    const { tier, entry, seed, request } = withUntrackedLiveBatch();
+    const firstVector = encodeDocStateVectorBase64(entry.doc);
+    entry.doc.getText("body").insert(0, "queued ");
+    expect(entry.pendingUpdates).toHaveLength(1);
+    const prepare = {
+      ...request,
+      admission: "prepare",
+      seedSnapshot: Y.encodeSnapshot(Y.snapshot(entry.doc)),
+    } as const;
+    const finished = vi.fn();
+    const preparing = tier.acceptExternalCarry(prepare, () => true);
+    void preparing.then(finished);
+    await Promise.resolve();
+    expect(finished).not.toHaveBeenCalled();
+
+    tier.applyCoverage(
+      request.artifactId,
+      seed.hostStateVectorBase64,
+      request.docGuid,
+      undefined,
+    );
+    await Promise.resolve();
+    expect(finished).not.toHaveBeenCalled();
+
+    entry.doc.getText("body").insert(0, "later ");
+    expect(entry.pendingUpdates).toHaveLength(2);
+
+    tier.applyCoverage(
+      request.artifactId,
+      firstVector,
+      request.docGuid,
+      undefined,
+    );
+    await Promise.resolve();
+    expect(entry.inFlightUpdate).not.toBeNull();
+    expect(entry.pendingUpdates).toHaveLength(0);
+    expect(entry.carryAdmission).toBeNull();
+    expect(finished).not.toHaveBeenCalled();
+
+    tier.applyCoverage(
+      request.artifactId,
+      encodeDocStateVectorBase64(entry.doc),
+      request.docGuid,
+      undefined,
+    );
+    expect(await preparing).toBe(true);
+    expect(entry.carryAdmission).toMatchObject({
+      attemptId: request.attemptId,
+    });
+  });
+
+  it("binds the continued receipt to the frozen seed through commit", async () => {
+    const { tier, entry, request } = withUntrackedLiveBatch();
+    const firstVector = encodeDocStateVectorBase64(entry.doc);
+    entry.doc.getText("body").delete(0, 1);
+    const frozen = {
+      ...request,
+      seedSnapshot: Y.encodeSnapshot(Y.snapshot(entry.doc)),
+    };
+    const preparing = tier.acceptExternalCarry(
+      { ...frozen, admission: "prepare" },
+      () => true,
+    );
+    entry.doc.getText("body").insert(0, "later ");
+    tier.applyCoverage(
+      request.artifactId,
+      firstVector,
+      request.docGuid,
+      undefined,
+    );
+    tier.applyCoverage(
+      request.artifactId,
+      encodeDocStateVectorBase64(entry.doc),
+      request.docGuid,
+      undefined,
+    );
+    expect(await preparing).toBe(true);
+
+    const commit = { ...frozen, admission: "commit" } as const;
+    expect(
+      await tier.acceptExternalCarry(
+        { ...commit, seedSnapshot: Y.encodeSnapshot(Y.snapshot(entry.doc)) },
+        () => true,
+      ),
+    ).toBe(false);
+    expect(await tier.acceptExternalCarry(commit, () => true)).toBe(true);
+    expect(await tier.acceptExternalCarry(commit, () => true)).toBe(false);
+  });
+});
+
+// The credit for acknowledged words proved against a seed (`admission:
+// "read"`): a read of the served copy, with no role, no write admission and
+// no wait, so a read-only successor settles them without a write.
+describe("read check of a served copy for acknowledged words", () => {
+  function withServedCopy() {
+    const harness = createHarness();
+    const { tier } = harness;
+    trackTierDisposal(tier);
+    const artifactId = "carry-read-check";
+    const docGuid = "served-guid";
+    const seed = makeSnapshotBytes("served words");
+    tier.acquireSync(artifactId);
+    tier.applySnapshot({
+      artifactRoomId: artifactId,
+      snapshotBytes: seed.bytes,
+      hostStateVectorBase64: seed.hostStateVectorBase64,
+      seed: "full",
+      docGuid,
+    });
+    const entry = requireHotEntry(tier, artifactId);
+    const request = {
+      artifactId,
+      docGuid,
+      binding: "binding",
+      target: { docGuid, attachment: "attachment", hold: "hold" },
+      generation: 1,
+      update: null,
+      seedSnapshot: Y.encodeSnapshot(Y.snapshot(entry.doc)),
+      admission: "read",
+    } as const;
+    return { ...harness, entry, request, docGuid };
+  }
+
+  it("answers for the proved seed with no writable role and sends nothing", async () => {
+    const { tier, session, sent, entry, request } = withServedCopy();
+    session.state.permissionRole = null;
+    session.state.canSendBodyWrites = false;
+    tier.revokeCarryAdmissions(request.artifactId);
+    expect(await tier.acceptExternalCarry(request, () => true)).toBe(true);
+    // The write-admitted path refuses the same request in the same state.
+    const unadmitted = { ...request, admission: undefined };
+    expect(await tier.acceptExternalCarry(unadmitted, () => true)).toBe(false);
+    expect(sent).toHaveLength(0);
+    expect(entry.carryAdmission).toBeNull();
+    expect(entry.carryWaiters.size).toBe(0);
+    expect(entry.pendingCarrySeed).toBeNull();
+  });
+
+  it("refuses at once a seed the served copy does not equal", async () => {
+    const { tier, sent, request } = withServedCopy();
+    const other = new Y.Doc();
+    other.getText("body").insert(0, "a word the copy lacks");
+    const seedSnapshot = Y.encodeSnapshot(Y.snapshot(other));
+    other.destroy();
+    expect(
+      await tier.acceptExternalCarry({ ...request, seedSnapshot }, () => true),
+    ).toBe(false);
+    expect(sent).toHaveLength(0);
+  });
+
+  it("refuses once a refresh changed the copy after the proof, and answers for the refreshed seed", async () => {
+    const { tier, sent, entry, request, docGuid } = withServedCopy();
+    tier.applyUpdate(
+      request.artifactId,
+      makeSnapshotBytes("refreshed").bytes,
+      null,
+      docGuid,
+    );
+    expect(await tier.acceptExternalCarry(request, () => true)).toBe(false);
+    const refreshed = {
+      ...request,
+      seedSnapshot: Y.encodeSnapshot(Y.snapshot(entry.doc)),
+    };
+    expect(await tier.acceptExternalCarry(refreshed, () => true)).toBe(true);
+    expect(sent).toHaveLength(0);
+  });
+
+  it("refuses another document, and an attachment that is no longer current", async () => {
+    const { tier, request } = withServedCopy();
+    expect(
+      await tier.acceptExternalCarry(
+        { ...request, docGuid: "superseded-guid" },
+        () => true,
+      ),
+    ).toBe(false);
+    expect(await tier.acceptExternalCarry(request, () => false)).toBe(false);
+  });
+
+  it("refuses while the copy holds a local edit no coverage has confirmed", async () => {
+    const { tier, entry, request } = withServedCopy();
+    entry.doc.getText("body").insert(0, "unconfirmed ");
+    const local = {
+      ...request,
+      seedSnapshot: Y.encodeSnapshot(Y.snapshot(entry.doc)),
+    };
+    expect(await tier.acceptExternalCarry(local, () => true)).toBe(false);
+    expect(entry.pendingCarrySeed).toBeNull();
+  });
+});
+
+describe("permission-loss fallback receipt fence", () => {
+  it.each(["local observer", "queue flush"])(
+    "retires the sent batch before clearing it through the %s",
+    (fallback) => {
+      const { tier, session, sent, revokedBodyReceipts } = createHarness();
+      trackTierDisposal(tier);
+      const room = "write-before-revocation";
+      const seed = makeSnapshotBytes("base");
+      tier.acquireSync(room);
+      tier.applySnapshot({
+        artifactRoomId: room,
+        snapshotBytes: seed.bytes,
+        hostStateVectorBase64: seed.hostStateVectorBase64,
+        seed: "full",
+        docGuid: "named-body",
+      });
+      const entry = requireHotEntry(tier, room);
+      const text = entry.doc.getText("body");
+      text.insert(text.length, " sent");
+      expect(sent).toHaveLength(1);
+      expect(entry.inFlightUpdate).not.toBeNull();
+
+      session.state.permissionRole = null;
+      if (fallback === "local observer") text.insert(text.length, " revoked");
+      else tier.flushPending(room);
+      expect(revokedBodyReceipts).toEqual([room]);
+      expect(entry.inFlightUpdate).toBeNull();
+      expect(entry.pendingUpdates).toEqual([]);
+      expect(sent).toHaveLength(1);
+    },
+  );
+});
+
 describe("settleColdState refuses a pinned room", () => {
   const GUID = "guid-settle";
 
@@ -1444,6 +1956,675 @@ describe("outbound body updates — the transport's ANSWER decides whether bytes
       "offline-edit",
     );
   });
+
+  it("sends three queued edits together after the real in-flight receipt", () => {
+    const harness = createHarness();
+    trackTierDisposal(harness.tier);
+    const artifactRoomId = "room-coalesced-ack";
+    const docGuid = "guid-coalesced-ack";
+    const seed = makeSnapshotBytes("hello");
+    harness.tier.applySnapshot({
+      artifactRoomId,
+      snapshotBytes: seed.bytes,
+      hostStateVectorBase64: seed.hostStateVectorBase64,
+      seed: "full",
+      docGuid,
+    });
+    harness.tier.acquireSync(artifactRoomId);
+    const entry = requireHotEntry(harness.tier, artifactRoomId);
+    const authority = new Y.Doc();
+    Y.applyUpdate(authority, seed.bytes);
+
+    entry.doc.getMap("body").set("edit-1", "one");
+    const firstBatch = shippedUpdates(harness).at(0);
+    if (firstBatch === undefined) {
+      throw new Error("expected the first body update to be accepted");
+    }
+    Y.applyUpdate(authority, firstBatch);
+
+    entry.doc.getMap("body").set("edit-2", "two");
+    entry.doc.getMap("body").set("edit-3", "three");
+    entry.doc.getMap("body").set("edit-4", "four");
+    expect(shippedUpdates(harness)).toHaveLength(1);
+
+    // The receiver applies the actual first batch before reporting its
+    // coverage vector; the three later edits are not in that ACK.
+    harness.tier.applyCoverage(
+      artifactRoomId,
+      encodeDocStateVectorBase64(authority),
+      docGuid,
+      undefined,
+    );
+    const acceptedAfterFirstAck = shippedUpdates(harness);
+    expect(acceptedAfterFirstAck).toHaveLength(2);
+    const coalescedBatch = acceptedAfterFirstAck.at(1);
+    if (coalescedBatch === undefined) {
+      throw new Error("expected one coalesced follow-up body update");
+    }
+    Y.applyUpdate(authority, coalescedBatch);
+
+    // The first receipt covers only edit-1. The next delivery must carry every
+    // later edit so one matching coverage ACK can retire them together.
+    const authorityBody = authority.getMap("body");
+    expect(authorityBody.get("edit-2"), "the batch carries edit-2").toBe("two");
+    expect(authorityBody.get("edit-3"), "the batch carries edit-3").toBe(
+      "three",
+    );
+    expect(authorityBody.get("edit-4"), "the batch carries edit-4").toBe(
+      "four",
+    );
+
+    harness.tier.applyCoverage(
+      artifactRoomId,
+      encodeDocStateVectorBase64(authority),
+      docGuid,
+      undefined,
+    );
+    expect(shippedUpdates(harness)).toHaveLength(2);
+    expect(entry.dirtyWatermarkStateVectorBase64).toBeNull();
+    expect(harness.tier.hasDivergence()).toBe(false);
+    authority.destroy();
+  });
+
+  it("retires a delete-only receipt with explicit unchanged-vector coverage", () => {
+    const harness = createHarness();
+    trackTierDisposal(harness.tier);
+    const artifactRoomId = "room-delete-only-ack";
+    const docGuid = "guid-delete-only-ack";
+    const seedDoc = new Y.Doc();
+    seedDoc.getMap("body").set("delete-me", "present");
+    const seedBytes = Y.encodeStateAsUpdate(seedDoc);
+    const seedVector = encodeDocStateVectorBase64(seedDoc);
+    harness.tier.applySnapshot({
+      artifactRoomId,
+      snapshotBytes: seedBytes,
+      hostStateVectorBase64: seedVector,
+      seed: "full",
+      docGuid,
+    });
+    harness.tier.acquireSync(artifactRoomId);
+    const entry = requireHotEntry(harness.tier, artifactRoomId);
+    const authority = new Y.Doc();
+    Y.applyUpdate(authority, seedBytes);
+    const beforeDeleteVector = encodeDocStateVectorBase64(entry.doc);
+
+    entry.doc.getMap("body").delete("delete-me");
+    expect(encodeDocStateVectorBase64(entry.doc)).toBe(beforeDeleteVector);
+    const deleteOnlyBatch = shippedUpdates(harness).at(0);
+    if (deleteOnlyBatch === undefined) {
+      throw new Error("expected the delete-only body update to be accepted");
+    }
+    Y.applyUpdate(authority, deleteOnlyBatch);
+    expect(authority.getMap("body").has("delete-me")).toBe(false);
+    expect(encodeDocStateVectorBase64(authority)).toBe(beforeDeleteVector);
+
+    harness.tier.applyCoverage(
+      artifactRoomId,
+      encodeDocStateVectorBase64(authority),
+      docGuid,
+      undefined,
+    );
+
+    expect(entry.inFlightUpdate).toBeNull();
+    expect(entry.dirtyWatermarkStateVectorBase64).toBeNull();
+    expect(harness.tier.hasDivergence()).toBe(false);
+    expect(shippedUpdates(harness)).toHaveLength(1);
+    seedDoc.destroy();
+    authority.destroy();
+  });
+});
+
+describe("atomic named body admission", () => {
+  it.each(["insert", "delete"] as const)(
+    "requires current seed evidence to cover a reflected %s",
+    (kind) => {
+      const covered = vi.fn();
+      const tier = createArtifactRoomTier({
+        environment: createFakeEnvironment(),
+        session: createFakeSession(),
+        send: () => ({ kind: "sent" }),
+        onDivergenceChanged: () => undefined,
+        onBodyCutCoverage: covered,
+        isDisposed: () => false,
+        budget: null,
+      });
+      trackTierDisposal(tier);
+      const room = "room-authority-reseed";
+      const docGuid = "same-guid";
+      const seed = makeSnapshotBytes("original body");
+      const staleSnapshot = {
+        artifactRoomId: room,
+        snapshotBytes: seed.bytes,
+        hostStateVectorBase64: seed.hostStateVectorBase64,
+        seed: "full",
+        docGuid,
+      } as const;
+      tier.acquireSync(room);
+      tier.applySnapshot(staleSnapshot);
+      const attachment = tier.statedAttachment(room);
+      if (attachment === null) throw new Error("Expected an attachment");
+
+      const editor = new Y.Doc();
+      try {
+        Y.applyUpdate(editor, seed.bytes);
+        const beforeEdit = Y.encodeStateVector(editor);
+        const text = editor.getText("body");
+        if (kind === "delete") text.delete(0, "original ".length);
+        else text.insert(text.length, " appended");
+        const update = Y.encodeStateAsUpdate(editor, beforeEdit);
+        expect(
+          tier.admitLocalEdit(room, {
+            attachment,
+            binding: "original-binding",
+            docGuid,
+            localSequence: 1,
+            update,
+          }),
+        ).toBe("worker-owned");
+        tier.applyUpdate(room, update, null, docGuid);
+        expect(covered).not.toHaveBeenCalled();
+
+        tier.applySnapshot(staleSnapshot);
+        expect(covered).not.toHaveBeenCalled();
+
+        const hostVector = encodeDocStateVectorBase64(editor);
+        const delta = Y.encodeStateAsUpdate(
+          editor,
+          Y.encodeStateVector(editor),
+        );
+        expect(Y.decodeUpdate(delta).structs).toEqual([]);
+        if (kind === "delete") {
+          expect(hostVector).toBe(seed.hostStateVectorBase64);
+          // Same vector without the delete set cannot settle the operation.
+          tier.applySnapshot({
+            ...staleSnapshot,
+            seed: "delta-against-offer",
+            snapshotBytes: Uint8Array.of(0, 0),
+          });
+          expect(covered).not.toHaveBeenCalled();
+        }
+        tier.applySnapshot({
+          ...staleSnapshot,
+          seed: "delta-against-offer",
+          snapshotBytes: delta,
+          hostStateVectorBase64: hostVector,
+        });
+        expect(covered).toHaveBeenCalledExactlyOnceWith({
+          docKey: room,
+          binding: "original-binding",
+          sequences: [1],
+        });
+      } finally {
+        editor.destroy();
+      }
+    },
+  );
+
+  it.each(["ack", "full reseed after eviction"] as const)(
+    "retains the exact read-only basis until %s covers the replay batch",
+    (delivery) => {
+      const { tier, sent } = createHarness();
+      trackTierDisposal(tier);
+      const room = "read-only-basis";
+      const docGuid = "same-guid";
+      const seed = makeSnapshotBytes("body");
+      const reseed = () =>
+        tier.applySnapshot({
+          artifactRoomId: room,
+          snapshotBytes: seed.bytes,
+          hostStateVectorBase64: seed.hostStateVectorBase64,
+          seed: "full",
+          docGuid,
+        });
+      tier.acquireSync(room);
+      reseed();
+      const live = requireHotEntry(tier, room);
+      const initialAttachment = tier.statedAttachment(room);
+      if (initialAttachment === null) throw new Error("expected an attachment");
+      tier.noteOfferedAttachment(room, initialAttachment);
+
+      reseed();
+      expect(tier.readOwedSources(room)).toEqual([]);
+      const sourceAttachment = tier.statedAttachment(room);
+      if (sourceAttachment === null) throw new Error("expected an attachment");
+      tier.noteOfferedAttachment(room, sourceAttachment);
+      tier.noteRefusedReadOnlyEdit(room, initialAttachment);
+      tier.noteRefusedReadOnlyEdit(room, sourceAttachment);
+      tier.noteRefusedReadOnlyEdit(room, sourceAttachment);
+
+      reseed();
+      const target = requireHotEntry(tier, room);
+      const targetAttachment = tier.statedAttachment(room);
+      if (targetAttachment === null) throw new Error("expected an attachment");
+      expect(target).toBe(live);
+      expect(targetAttachment).not.toBe(sourceAttachment);
+      const sources = tier.readOwedSources(room);
+      expect(sources).toHaveLength(1);
+      const source = sources.at(0);
+      if (source === undefined) throw new Error("expected a retained basis");
+      expect(source.sourceAttachment).toBe(sourceAttachment);
+      expect(source.baseUpdate).toEqual(seed.bytes);
+      expect(source.localUpdate).toEqual(seed.bytes);
+      expect(tier.hasDivergence()).toBe(false);
+      expect(sent).toHaveLength(0);
+
+      const editor = new Y.Doc();
+      try {
+        Y.applyUpdate(editor, source.baseUpdate);
+        const basis = Y.encodeStateVector(editor);
+        const body = editor.getText("body");
+        body.insert(body.length, " queued edit");
+        const update = Y.encodeStateAsUpdate(editor, basis);
+        expect(
+          tier.admitReplay(
+            room,
+            {
+              id: "read-only-replay",
+              target: { docGuid, attachment: targetAttachment, hold: "hold" },
+              sources: [
+                {
+                  cutId: source.cutId,
+                  throughLocalSequence: source.includedLocalSequence,
+                },
+              ],
+              rendererSequences: [1],
+              rendererUpdates: [
+                { cutId: source.cutId, sequences: [1], update },
+              ],
+              placement: { kind: "write" },
+            },
+            update,
+            undefined,
+          ),
+        ).toBe("worker-owned");
+        expect(sent).toHaveLength(1);
+        expect(tier.hasDivergence()).toBe(true);
+
+        if (delivery === "ack") {
+          tier.applyCoverage(
+            room,
+            encodeDocStateVectorBase64(editor),
+            docGuid,
+            undefined,
+          );
+          expect(tier.readOwedSources(room)).toEqual([]);
+          expect(tier.hasDivergence()).toBe(false);
+        } else {
+          tier.destroyAll(true);
+          expect(tier.holdsNamedBody()).toBe(true);
+          reseed();
+          const rotated = tier
+            .readOwedSources(room)
+            .find(
+              (item) =>
+                item.sourceAttachment === sourceAttachment &&
+                item.includedLocalSequence === 1,
+            );
+          if (rotated === undefined)
+            throw new Error(
+              "The stale seed must leave the original renderer tail owed",
+            );
+          tier.applySnapshot({
+            artifactRoomId: room,
+            docGuid,
+            seed: "full",
+            snapshotBytes: Y.encodeStateAsUpdate(editor),
+            hostStateVectorBase64: encodeDocStateVectorBase64(editor),
+          });
+          expect(
+            tier.readOwedSources(room).map((item) => item.cutId),
+          ).not.toContain(rotated.cutId);
+        }
+      } finally {
+        editor.destroy();
+      }
+    },
+  );
+
+  it.each(["ordinary", "replay"])(
+    "refuses a mixed %s update without integrating or queuing any part",
+    (kind) => {
+      const harness = createHarness();
+      const { tier } = harness;
+      trackTierDisposal(tier);
+      const room = "mixed-update";
+      const docGuid = "named-cut";
+      const seed = makeSnapshotBytes("base");
+      tier.acquireSync(room);
+      tier.applySnapshot({
+        artifactRoomId: room,
+        snapshotBytes: seed.bytes,
+        hostStateVectorBase64: seed.hostStateVectorBase64,
+        seed: "full",
+        docGuid,
+      });
+      const attachment = tier.statedAttachment(room);
+      if (attachment === null) throw new Error("expected a named attachment");
+
+      const donor = new Y.Doc();
+      const independent = new Y.Doc();
+      const control = new Y.Doc();
+      try {
+        const text = donor.getText("body");
+        text.insert(0, "missing predecessor");
+        const predecessor = Y.encodeStateAsUpdate(donor);
+        const predecessorClock = Y.encodeStateVector(donor);
+        text.insert(text.length, " withheld tail");
+        const unresolved = Y.encodeStateAsUpdate(donor, predecessorClock);
+        independent.getText("body").insert(0, "independent part");
+        const mixed = Y.mergeUpdates([
+          unresolved,
+          Y.encodeStateAsUpdate(independent),
+        ]);
+
+        // Applying this input directly demonstrates Yjs's partial integration.
+        Y.applyUpdate(control, seed.bytes);
+        Y.applyUpdate(control, mixed);
+        expect(control.getText("body").toJSON()).toContain("independent part");
+        expect(control.store.pendingStructs).not.toBeNull();
+
+        const entry = requireHotEntry(tier, room);
+        const before = Y.encodeStateAsUpdate(entry.doc);
+        const admit = () =>
+          kind === "ordinary"
+            ? tier.admitLocalEdit(room, {
+                docGuid,
+                attachment,
+                update: mixed,
+                localSequence: 1,
+              })
+            : tier.admitReplay(
+                room,
+                {
+                  id: "mixed-replay",
+                  target: { docGuid, attachment, hold: "hold" },
+                  placement: { kind: "write" },
+                  sources: [],
+                  rendererSequences: [1],
+                },
+                mixed,
+                undefined,
+              );
+        expect(admit()).toBe("refused");
+        expect(Y.encodeStateAsUpdate(entry.doc)).toEqual(before);
+        expect(entry.doc.store.pendingStructs).toBeNull();
+        expect(entry.doc.store.pendingDs).toBeNull();
+        expect(harness.sent).toHaveLength(0);
+        expect(tier.hasDivergence()).toBe(false);
+
+        // Later authority input must not integrate anything the worker refused.
+        tier.applyUpdate(room, predecessor, null, docGuid);
+        expect(entry.doc.getText("body").toJSON()).not.toContain(
+          "withheld tail",
+        );
+        expect(entry.doc.getText("body").toJSON()).not.toContain(
+          "independent part",
+        );
+        expect(harness.sent).toHaveLength(0);
+
+        expect(admit()).toBe("worker-owned");
+        expect(entry.doc.getText("body").toJSON()).toContain("withheld tail");
+        expect(entry.doc.getText("body").toJSON()).toContain(
+          "independent part",
+        );
+        expect(harness.sent).toHaveLength(1);
+      } finally {
+        donor.destroy();
+        independent.destroy();
+        control.destroy();
+      }
+    },
+  );
+  it("rejects a malformed carry and retains each accepted edit across eviction", () => {
+    const { tier, sent } = createHarness();
+    trackTierDisposal(tier);
+    const room = "malformed-carried-subset";
+    const sourceSeed = makeSnapshotBytes("source");
+    const targetSeed = makeSnapshotBytes("target");
+    tier.acquireSync(room);
+    tier.applySnapshot({
+      artifactRoomId: room,
+      snapshotBytes: sourceSeed.bytes,
+      hostStateVectorBase64: sourceSeed.hostStateVectorBase64,
+      seed: "full",
+      docGuid: "source-guid",
+    });
+    const sourceAttachment = tier.statedAttachment(room);
+    if (sourceAttachment === null)
+      throw new Error("expected a source attachment");
+
+    const sourceEditor = new Y.Doc();
+    const targetEditor = new Y.Doc();
+    try {
+      Y.applyUpdate(sourceEditor, sourceSeed.bytes);
+      const sourceText = sourceEditor.getText("body");
+      const beforeEdit = Y.encodeStateVector(sourceEditor);
+      sourceText.insert(sourceText.length, " worker edit");
+      expect(
+        tier.admitLocalEdit(room, {
+          docGuid: "source-guid",
+          attachment: sourceAttachment,
+          update: Y.encodeStateAsUpdate(sourceEditor, beforeEdit),
+          localSequence: 1,
+        }),
+      ).toBe("worker-owned");
+
+      const beforeTail = Y.encodeStateVector(sourceEditor);
+      sourceText.insert(sourceText.length, " renderer tail");
+      const tail = Y.encodeStateAsUpdate(sourceEditor, beforeTail);
+      tier.applySnapshot({
+        artifactRoomId: room,
+        snapshotBytes: targetSeed.bytes,
+        hostStateVectorBase64: targetSeed.hostStateVectorBase64,
+        seed: "full",
+        docGuid: "target-guid",
+      });
+      const targetAttachment = tier.statedAttachment(room);
+      const sources = tier.readOwedSources(room);
+      const cut = sources.at(0);
+      if (targetAttachment === null || cut === undefined) {
+        throw new Error("expected a target attachment and the archived source");
+      }
+
+      Y.applyUpdate(targetEditor, targetSeed.bytes);
+      const targetText = targetEditor.getText("body");
+      const beforePlacement = Y.encodeStateVector(targetEditor);
+      targetText.insert(targetText.length, " worker edit renderer tail");
+      const placed = Y.encodeStateAsUpdate(targetEditor, beforePlacement);
+      const entry = requireHotEntry(tier, room);
+      const before = Y.encodeStateAsUpdate(entry.doc);
+      const sentBefore = sent.length;
+      const admit = (carriedUpdate: Uint8Array) =>
+        tier.admitReplay(
+          room,
+          {
+            id: "cutless-tail",
+            target: {
+              docGuid: "target-guid",
+              attachment: targetAttachment,
+              hold: "hold",
+            },
+            sources: [
+              {
+                cutId: cut.cutId,
+                throughLocalSequence: cut.includedLocalSequence,
+              },
+            ],
+            rendererSequences: [2],
+            rendererUpdates: [
+              { cutId: cut.cutId, sequences: [2], update: tail },
+            ],
+            placement: { kind: "write", carriedUpdate },
+          },
+          placed,
+          undefined,
+        );
+      expect(() => admit(Uint8Array.of(255))).toThrow();
+      expect(Y.encodeStateAsUpdate(entry.doc)).toEqual(before);
+      expect(entry.inFlightUpdate).toBeNull();
+      expect(sent).toHaveLength(sentBefore);
+      expect(tier.readOwedSources(room)).toEqual(sources);
+
+      expect(admit(placed)).toBe("worker-owned");
+      expect(entry.doc.getText("body").toJSON()).toBe(
+        "target worker edit renderer tail",
+      );
+      expect(sent).toHaveLength(sentBefore + 1);
+      tier.destroyAll(true);
+      tier.applySnapshot({
+        artifactRoomId: room,
+        snapshotBytes: targetSeed.bytes,
+        hostStateVectorBase64: targetSeed.hostStateVectorBase64,
+        seed: "full",
+        docGuid: "target-guid",
+      });
+      const original = tier
+        .readOwedSources(room)
+        .filter((source) => source.sourceDocGuid === "source-guid");
+      expect(
+        original.map(({ includedLocalSequence }) => includedLocalSequence),
+      ).toEqual([1, 2]);
+      const [first, second] = original;
+      expect(first.cutId).toBe(cut.cutId);
+      expect(second.cutId).not.toBe(cut.cutId);
+      expect(second.workerUpdate).toEqual(tail);
+      const recovered = new Y.Doc();
+      try {
+        for (const source of original)
+          Y.applyUpdate(recovered, source.localUpdate);
+        expect(recovered.getText("body").toJSON()).toBe(
+          "source worker edit renderer tail",
+        );
+      } finally {
+        recovered.destroy();
+      }
+    } finally {
+      sourceEditor.destroy();
+      targetEditor.destroy();
+    }
+  });
+});
+
+describe("settleColdState's no-op shadow stays stable", () => {
+  const GUID = "guid-no-op-settle";
+  const ROOM = "room-no-op-settle";
+
+  function seedRoom(tier: ArtifactRoomTier): {
+    entry: ArtifactRoomReplicaEntry;
+    release: () => void;
+  } {
+    const seed = makeSnapshotBytes("cache survives settle");
+    tier.applySnapshot({
+      artifactRoomId: ROOM,
+      snapshotBytes: seed.bytes,
+      hostStateVectorBase64: seed.hostStateVectorBase64,
+      seed: "full",
+      docGuid: GUID,
+    });
+    const grant = tier.acquireSync(ROOM);
+    return {
+      entry: requireHotEntry(tier, ROOM),
+      release: () => leaseOf(grant).release(),
+    };
+  }
+
+  it("preserves the named shadow when identical held bytes settle", () => {
+    const { tier } = createHarness();
+    trackTierDisposal(tier);
+    const { entry, release } = seedRoom(tier);
+    const coveredBeforeSettle = entry.coveredDoc;
+
+    const sameHeldUpdate = Y.encodeStateAsUpdate(entry.doc);
+    const settlement = tier.settleColdState(ROOM, sameHeldUpdate, GUID);
+    expect(settlement.accepted).toBe(true);
+
+    // Settlement must preserve the covered cut already named by this entry.
+    expect(entry.coveredDoc).toBe(coveredBeforeSettle);
+    expect(entry.dirtyWatermarkStateVectorBase64).toBeNull();
+    expect(tier.hasDivergence()).toBe(false);
+
+    release();
+    tier.demoteIdle();
+    expect(tier.peek(ROOM)).toBeNull();
+    const rematerialized = tier.acquireSync(ROOM);
+    expect(rematerialized.kind).toBe("granted");
+    expect(requireHotEntry(tier, ROOM).doc.getText("body").toJSON()).toBe(
+      "cache survives settle",
+    );
+  });
+
+  it("preserves an existing no-op shadow without dirtying or changing cached bytes", () => {
+    const { tier } = createHarness();
+    trackTierDisposal(tier);
+    const { entry, release } = seedRoom(tier);
+    entry.doc.transact(() => undefined);
+    const priorShadow = entry.coveredDoc;
+    if (priorShadow === null) {
+      throw new Error("expected the no-op transaction to capture a shadow");
+    }
+    expect(entry.dirtyWatermarkStateVectorBase64).toBeNull();
+    expect(tier.hasDivergence()).toBe(false);
+
+    const settlement = tier.settleColdState(
+      ROOM,
+      Y.encodeStateAsUpdate(entry.doc),
+      GUID,
+    );
+    expect(settlement.accepted).toBe(true);
+    expect(entry.coveredDoc).toBe(priorShadow);
+    expect(entry.dirtyWatermarkStateVectorBase64).toBeNull();
+    expect(tier.hasDivergence()).toBe(false);
+
+    release();
+    tier.demoteIdle();
+    expect(tier.peek(ROOM)).toBeNull();
+    tier.acquireSync(ROOM);
+    expect(requireHotEntry(tier, ROOM).doc.getText("body").toJSON()).toBe(
+      "cache survives settle",
+    );
+  });
+});
+
+describe("dispose clears archived source docs", () => {
+  it("releases replay state archived under an old document GUID", () => {
+    const { tier } = createHarness();
+    trackTierDisposal(tier);
+    const artifactRoomId = "room-dispose-replay-archive";
+    const oldGuid = "guid-before-archive";
+    const newGuid = "guid-after-archive";
+    const oldSeed = makeSnapshotBytes("old body");
+    tier.applySnapshot({
+      artifactRoomId,
+      snapshotBytes: oldSeed.bytes,
+      hostStateVectorBase64: oldSeed.hostStateVectorBase64,
+      seed: "full",
+      docGuid: oldGuid,
+    });
+    tier.acquireSync(artifactRoomId);
+    const oldEntry = requireHotEntry(tier, artifactRoomId);
+    oldEntry.doc.getText("body").insert(0, "local ");
+
+    const newSeed = makeSnapshotBytes("new body");
+    tier.applySnapshot({
+      artifactRoomId,
+      snapshotBytes: newSeed.bytes,
+      hostStateVectorBase64: newSeed.hostStateVectorBase64,
+      seed: "full",
+      docGuid: newGuid,
+    });
+    expect(tier.readReplaySource(artifactRoomId, oldGuid)).not.toBeNull();
+
+    tier.dispose();
+
+    // Archived replay state only survives a live replacement. Terminal
+    // disposal ends that owner, including the old-generation local cut.
+    expect(
+      tier.readReplaySource(artifactRoomId, oldGuid) === null,
+      "dispose removes the archived old-GUID replay source",
+    ).toBe(true);
+    expect(tier.statedDocGuid(artifactRoomId)).toBeNull();
+    expect(tier.hasDivergence()).toBe(false);
+  });
 });
 
 describe("hot-growth accounting survives a transport that TRANSFERS the update", () => {
@@ -1576,3 +2757,160 @@ describe("hot-growth accounting survives a transport that TRANSFERS the update",
     expect(Object.is(laterObserverUpdate, transferredUpdate)).toBe(false);
   });
 });
+
+it.each([true, false])(
+  "settles a reset transport copy only when the same-GUID full seed contains the deletion (covered=%s)",
+  async (coversDeletion) => {
+    const { tier, sent } = createHarness();
+    trackTierDisposal(tier);
+    const room = "reset-transport-copy";
+    const docGuid = "regranted-guid";
+    const server = new Y.Doc();
+    onTestFinished(() => server.destroy());
+    const body = server.getText("body");
+    body.insert(0, "hello old");
+    const initial = Y.encodeStateAsUpdate(server);
+    const vector = encodeDocStateVectorBase64(server);
+    const receive = (bytes: Uint8Array) =>
+      tier.applySnapshot({
+        artifactRoomId: room,
+        docGuid,
+        seed: "full",
+        snapshotBytes: bytes,
+        hostStateVectorBase64: vector,
+      });
+    tier.acquireSync(room);
+    receive(initial);
+    const originalSeed = Y.encodeSnapshot(Y.snapshot(server));
+    body.delete(5, 4);
+    const deletion = Y.encodeStateAsUpdate(
+      server,
+      Y.encodeStateVectorFromUpdate(initial),
+    );
+    expect(encodeDocStateVectorBase64(server)).toBe(vector);
+    const offer = () => {
+      const attachment = tier.statedAttachment(room);
+      if (attachment === null)
+        throw new Error("expected the serving attachment");
+      return tier.acceptExternalCarry(
+        {
+          artifactId: room,
+          docGuid,
+          binding: "outgoing-binding",
+          target: { docGuid, attachment, hold: "held-editor" },
+          generation: 1,
+          seedSnapshot: originalSeed,
+          update: deletion,
+        },
+        () => tier.statedAttachment(room) === attachment,
+      );
+    };
+    const first = offer();
+    expect(sent).toHaveLength(1);
+    tier.invalidate(room, true);
+    expect(await first).toBe(false);
+    receive(coversDeletion ? Y.encodeStateAsUpdate(server) : initial);
+    expect(sent).toHaveLength(1);
+    expect(tier.encodeColdState(room)?.workerOwesBodyWork).toBeUndefined();
+    expect(tier.readCarryManifest({ artifactId: room }).bodies).toHaveLength(0);
+    expect(tier.hasDivergence()).toBe(!coversDeletion);
+    if (!coversDeletion) {
+      const resend = offer();
+      expect(sent).toHaveLength(2);
+      tier.applyCoverage(room, vector, docGuid, undefined);
+      expect(await resend).toBe(true);
+    }
+    expect(tier.hasDivergence()).toBe(false);
+    const covered = tier.encodeCoveredBody(room);
+    if (covered === null) throw new Error("expected the covered body");
+    const saved = new Y.Doc();
+    onTestFinished(() => saved.destroy());
+    Y.applyUpdate(saved, covered);
+    expect(saved.getText("body").toJSON()).toBe("hello");
+  },
+);
+
+it.each(["insertion", "delete only"] as const)(
+  "reads a same-GUID full rollback as current authority before reconciliation ACK (%s)",
+  async (change) => {
+    const harness = createHarness();
+    const { tier } = harness;
+    trackTierDisposal(tier);
+    const room = "synthetic-rollback-room";
+    const docGuid = "synthetic-rollback-guid";
+    const server = new Y.Doc();
+    onTestFinished(() => server.destroy());
+    server.getText("body").insert(0, "start");
+    const before = Y.encodeStateAsUpdate(server);
+    const rollback = new Y.Doc();
+    onTestFinished(() => rollback.destroy());
+    Y.applyUpdate(rollback, before);
+
+    if (change === "insertion") server.getText("body").insert(5, " saved");
+    else server.getText("body").delete(0, 1);
+    const coveredBefore = Y.snapshot(server);
+    const savedText = server.getText("body").toJSON();
+    const lease = leaseOf(tier.acquireSync(room));
+    onTestFinished(() => lease.release());
+    const seed = (doc: Y.Doc) =>
+      tier.applySnapshot({
+        artifactRoomId: room,
+        docGuid,
+        seed: "full",
+        snapshotBytes: Y.encodeStateAsUpdate(doc),
+        hostStateVectorBase64: encodeDocStateVectorBase64(doc),
+      });
+    seed(server);
+    const oldResident = requireHotEntry(tier, room).doc;
+    const initial = tier.encodeCoveredBody(room);
+    if (initial === null) throw new Error("Expected initial authority");
+    expect(initial).toEqual(Y.encodeStateAsUpdate(server));
+    tier.abandonPendingReceipt(room);
+    harness.delivered.length = 0;
+
+    expect(seed(rollback)).toBe("merged");
+    expect(requireHotEntry(tier, room).doc).toBe(oldResident);
+    expect(oldResident.getText("body").toJSON()).toBe(savedText);
+    const covered = tier.encodeCoveredBody(room);
+    if (covered === null) throw new Error("Expected replacement authority");
+    const reader = new Y.Doc();
+    onTestFinished(() => reader.destroy());
+    Y.applyUpdate(reader, covered);
+    expect.soft(reader.getText("body").toJSON()).toBe("start");
+    expect
+      .soft(Y.equalSnapshots(Y.snapshot(reader), Y.snapshot(rollback)))
+      .toBe(true);
+
+    const attachment = tier.statedAttachment(room);
+    if (attachment === null) throw new Error("Expected current attachment");
+    const readCovered = () =>
+      tier.acceptExternalCarry(
+        {
+          artifactId: room,
+          docGuid,
+          target: { docGuid, attachment, hold: "synthetic-hold" },
+          binding: "synthetic-binding",
+          generation: 1,
+          update: null,
+          seedSnapshot: Y.encodeSnapshot(coveredBefore),
+          admission: "read",
+        },
+        () => tier.statedAttachment(room) === attachment,
+      );
+    expect.soft(await readCovered()).toBe(false);
+
+    const writes = harness.delivered.filter(
+      (request) => request.kind === "room-update",
+    );
+    expect(writes).toHaveLength(1);
+    Y.applyUpdate(rollback, writes[0].update);
+    expect(rollback.getText("body").toJSON()).toBe(savedText);
+    tier.applyCoverage(
+      room,
+      encodeDocStateVectorBase64(rollback),
+      docGuid,
+      undefined,
+    );
+    expect(await readCovered()).toBe(true);
+  },
+);

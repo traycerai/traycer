@@ -104,4 +104,63 @@ describe("PrimaryFocusCoordinatorProvider", () => {
       expect(document.activeElement).toBe(endpoint);
     },
   );
+
+  it("does not snap focus back to a composer on streaming DOM mutations after focus blurs to body, while a terminal still reconciles", async () => {
+    const mutateAndAwaitObserverDelivery = async (
+      container: HTMLElement,
+    ): Promise<void> => {
+      await act(async () => {
+        const observed = new Promise<void>((resolve) => {
+          const probe = new MutationObserver(() => {
+            probe.disconnect();
+            resolve();
+          });
+          probe.observe(container, { childList: true, subtree: true });
+        });
+        container.appendChild(document.createElement("div"));
+        await observed;
+      });
+    };
+
+    // Positive control: a terminal's intent persists across relocation, proving
+    // MutationObserver delivery actually ran during the flush helper.
+    const terminalView = render(
+      <PrimaryFocusCoordinatorProvider>
+        <HandoffProbe target={{ kind: "terminal", instanceId: "terminal-a" }} />
+      </PrimaryFocusCoordinatorProvider>,
+    );
+    const terminalEndpoint = terminalView.getByRole("textbox", {
+      name: "primary endpoint",
+    });
+    expect(document.activeElement).toBe(terminalEndpoint);
+    expect(focus).toHaveBeenCalledTimes(1);
+
+    terminalEndpoint.blur();
+    expect(document.activeElement).not.toBe(terminalEndpoint);
+    await mutateAndAwaitObserverDelivery(terminalView.container);
+    expect(focus).toHaveBeenCalledTimes(2);
+    expect(document.activeElement).toBe(terminalEndpoint);
+
+    cleanup();
+    resetPrimaryFocusCoordinatorForTests();
+    focus.mockReset();
+
+    const composerView = render(
+      <PrimaryFocusCoordinatorProvider>
+        <HandoffProbe target={{ kind: "composer", surfaceId: "chat-a" }} />
+      </PrimaryFocusCoordinatorProvider>,
+    );
+    const composerEndpoint = composerView.getByRole("textbox", {
+      name: "primary endpoint",
+    });
+    expect(document.activeElement).toBe(composerEndpoint);
+    expect(focus).toHaveBeenCalledTimes(1);
+
+    composerEndpoint.blur();
+    expect(document.activeElement).not.toBe(composerEndpoint);
+    await mutateAndAwaitObserverDelivery(composerView.container);
+
+    expect(focus).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).not.toBe(composerEndpoint);
+  });
 });

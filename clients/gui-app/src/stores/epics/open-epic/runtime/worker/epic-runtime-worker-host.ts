@@ -31,11 +31,23 @@ import {
 import {
   inertMutationResult,
   RUNTIME_BRIDGE_PROTOCOL_VERSION,
+  type ArtifactBodyCarryManifest,
+  type ArtifactBodyTakeoverSeed,
+  type RuntimeWorkerCallRequest,
+  type ArtifactBodyReplaySource,
+  type AttachmentId,
+  type BodyCutCoverage,
+  type BodyOffered,
+  type HoldId,
+  type OwedSource,
+  type SettledBodyCompletion,
+  type WriteBinding,
   type ArtifactBodySeedMode,
   type EpicMutation,
   type EpicMutationResult,
   type RuntimeCommand,
   type RuntimeWorkerCallResponse,
+  type RuntimeWriteAdoptionRequest,
   type MainToWorkerEvent,
   type RuntimeWorkerBootstrap,
   type RuntimeWorkerLogEntry,
@@ -48,7 +60,6 @@ import {
   createWorkerStreamClient,
   type WorkerStreamClientHandle,
 } from "@traycer-clients/shared/replica-runtime/worker/worker-stream-client";
-import type { SendOutcome } from "@traycer-clients/shared/replica-runtime/adapter";
 import type { RuntimeEnvironment } from "@traycer-clients/shared/replica-runtime/runtime-environment";
 import { createWorkerRuntimeEnvironment } from "../worker-runtime-environment";
 import { createWorkerAccountingPort } from "./worker-accounting-port";
@@ -81,7 +92,7 @@ export interface EpicRuntimeWorkerCore {
    * is where Tiptap needs it.
    */
   materializeBody(
-    artifactId: string,
+    request: RuntimeWorkerCallRequest<"body/materialize">,
   ): Promise<ArtifactBodyMaterialization | null>;
   /**
    * Take an artifact body's encoded state back and settle it.
@@ -91,13 +102,7 @@ export interface EpicRuntimeWorkerCore {
    * which an edit exists nowhere. `accepted: false` tells the main thread to
    * keep the doc.
    */
-  demoteBody(input: {
-    readonly docKey: string;
-    readonly generation: number;
-    /** What the caller materialized at; a moved identity is refused. */
-    readonly docGuid: string;
-    readonly update: Uint8Array;
-  }): Promise<{
+  demoteBody(input: RuntimeWorkerCallRequest<"body/demote">): Promise<{
     readonly accepted: boolean;
     readonly settledBytes: number;
     /** WHY, when refused. `null` when accepted. Shared with `body/release`. */
@@ -109,10 +114,19 @@ export interface EpicRuntimeWorkerCore {
    * Answers the lane's own `SendOutcome` unchanged - `queued` is not a failure
    * and must not be retried; only `dropped` is loss.
    */
-  updateBody(input: {
-    readonly docKey: string;
-    readonly update: Uint8Array;
-  }): Promise<{ readonly outcome: SendOutcome }>;
+  readBodyTakeoverSeed?(
+    input: RuntimeWorkerCallRequest<"body/takeover-seed">,
+  ): Promise<ArtifactBodyTakeoverSeed | null>;
+  acceptBodyCarry?(
+    input: RuntimeWorkerCallRequest<"body/accept-carry">,
+  ): Promise<boolean>;
+  readBodyCarryManifest?(
+    input: RuntimeWorkerCallRequest<"body/read-carry">,
+  ): ArtifactBodyCarryManifest;
+  pauseBodySending?(paused: boolean): void;
+  updateBody(
+    input: RuntimeWorkerCallRequest<"body/update">,
+  ): Promise<RuntimeWorkerCallResponse<"body/update">>;
   /**
    * One metadata mutation against the replica and its optimistic overlay.
    *
@@ -136,11 +150,16 @@ export interface EpicRuntimeWorkerCore {
     docKey: string,
     frame: Uint8Array,
     localClientId: number,
+    docGuid: string | null,
   ): void;
   /**
    * Let go of a forward-only body. Settles nothing; see `body/release`.
    */
-  releaseBody(docKey: string): {
+  releaseBody(
+    docKey: string,
+    binding: WriteBinding | undefined,
+    hold: HoldId | undefined,
+  ): {
     readonly released: boolean;
     readonly reason: "not-held" | "newer-generation" | "pinned" | null;
   };
@@ -151,6 +170,7 @@ export interface EpicRuntimeWorkerCore {
    * own state, which is why this is a call and not a push.
    */
   enqueueWriteCommand(intent: unknown): Promise<EnqueuedWriteCommand>;
+  adoptReplacementWrites(request: RuntimeWriteAdoptionRequest): boolean;
   /**
    * Wait for attachment bytes. Settles `null` on cancel or teardown, never on
    * a timeout - "resolves when they land" is the contract.
@@ -161,6 +181,8 @@ export interface EpicRuntimeWorkerCore {
   ): Promise<Uint8Array | null>;
   /** Stop a wait. `false` when the id was never pending or has settled. */
   cancelAttachmentAwait(awaitId: number): boolean;
+  /** The chat creations held open now, for a session swap to carry. */
+  readPendingChatCreations(): readonly unknown[];
   /** The root replica's encoded state, for a transfer into another session. */
   encodeRootState(): Promise<Uint8Array>;
   /** Take a root state in. `applied` is a data-loss guard, never optimistic. */
@@ -212,6 +234,13 @@ export interface ArtifactBodyMaterialization {
   readonly hostStateVector: string | null;
   /** The room's known remote peers. See the protocol field for the ordering. */
   readonly awarenessFrames: readonly Uint8Array[];
+  readonly replay?: ArtifactBodyReplaySource;
+  readonly hold?: HoldId;
+  readonly attachment?: AttachmentId;
+  readonly sources?: readonly OwedSource[];
+  readonly settledCompletions?: readonly SettledBodyCompletion[];
+  readonly workerOwesBodyWork?: true;
+  readonly authoritySnapshot?: Uint8Array;
 }
 
 export interface EpicRuntimeWorkerHost {
@@ -258,10 +287,23 @@ export interface EpicRuntimeWorkerHost {
    * sequences interleave into an order that drops deliveries as stale.
    */
   publishProjection(value: unknown): void;
+  dirtyProjectionRevision?(): number;
   /** Push a resident body's update to main's live doc (`body/doc-in`). */
-  publishBodyDocUpdate(docKey: string, update: Uint8Array): void;
+  publishBodyDocUpdate(
+    docKey: string,
+    update: Uint8Array,
+    docGuid: string | null,
+    attachment: AttachmentId | undefined,
+  ): void;
+  publishBodyCutCoverage?(coverage: BodyCutCoverage): void;
+  publishBodyOffered?(offered: BodyOffered): void;
   /** Push a remote presence frame for one body (`body/awareness-in`). */
-  publishBodyAwareness(docKey: string, frame: Uint8Array): void;
+  publishBodyAwareness(
+    docKey: string,
+    frame: Uint8Array,
+    docGuid: string | null,
+    attachment: AttachmentId | undefined,
+  ): void;
   /**
    * Runs `listener` when the bootstrap lands, BEFORE `ready` is emitted.
    *
@@ -305,8 +347,18 @@ export function startEpicRuntimeWorkerHost(
   // hides chats owned by a different user and shows none while unknown.
   let currentUserId: string | null = null;
   let stopped = false;
+  // A repeated prepare can arrive while equality still awaits coverage, or
+  // after its answer was lost. Both deliveries share the original ruling.
+  const prepareReplies = new Map<
+    string,
+    {
+      readonly attemptId: string;
+      readonly ruling: Promise<boolean>;
+    }
+  >();
   const bootstrapListeners = new Set<(facts: RuntimeWorkerBootstrap) => void>();
   let projectionRevision = 0;
+  let dirtyProjectionRevision = 0;
 
   /**
    * Answer a release. Split out so the handler can stay a one-liner that is
@@ -314,7 +366,9 @@ export function startEpicRuntimeWorkerHost(
    * never awaits, which is what makes the ordering argument on `body/release`
    * hold: once invoked it completes without interleaving.
    */
-  function releaseBodyReply(request: { readonly docKey: string }): {
+  function releaseBodyReply(
+    request: RuntimeWorkerCallRequest<"body/release">,
+  ): {
     value: {
       readonly released: boolean;
       readonly reason: "not-held" | "newer-generation" | "pinned" | null;
@@ -330,7 +384,9 @@ export function startEpicRuntimeWorkerHost(
         transfer: NO_TRANSFER,
       };
     }
-    return { value: core.releaseBody(request.docKey), transfer: NO_TRANSFER };
+    const { docKey, binding, hold } = request;
+    const value = core.releaseBody(docKey, binding, hold);
+    return { value, transfer: NO_TRANSFER };
   }
 
   const handlers: RuntimeWorkerCallHandlers = {
@@ -359,8 +415,7 @@ export function startEpicRuntimeWorkerHost(
       };
     },
     "body/materialize": async (request) => {
-      const held =
-        core === null ? null : await core.materializeBody(request.artifactId);
+      const held = core === null ? null : await core.materializeBody(request);
       if (held === null) {
         // No core, or no body for that artifact. Both reach the main thread as
         // an `unavailable` grant, which is what a lease with nothing behind it
@@ -378,6 +433,12 @@ export function startEpicRuntimeWorkerHost(
           transfer: NO_TRANSFER,
         };
       }
+      const grant = {
+        ...(held.hold === undefined ? {} : { hold: held.hold }),
+        ...(held.settledCompletions === undefined
+          ? {}
+          : { settledCompletions: held.settledCompletions }),
+      };
       if (held.update === null) {
         // AWAITING SEED. `docKey` is stated and `update` is not, which is the
         // discriminator main reads - see `ArtifactBodyMaterialization`.
@@ -390,6 +451,7 @@ export function startEpicRuntimeWorkerHost(
         return {
           value: {
             docKey: held.docKey,
+            ...grant,
             update: null,
             docGuid: null,
             seedMode: "full",
@@ -408,10 +470,70 @@ export function startEpicRuntimeWorkerHost(
           seedMode: held.seedMode,
           hostStateVector: held.hostStateVector,
           awarenessFrames: held.awarenessFrames,
+          ...(held.replay === undefined ? {} : { replay: held.replay }),
+          ...grant,
+          ...(held.attachment === undefined
+            ? {}
+            : { attachment: held.attachment }),
+          ...(held.attachment !== undefined && held.workerOwesBodyWork === true
+            ? { workerOwesBodyWork: held.workerOwesBodyWork }
+            : {}),
+          ...(held.attachment !== undefined &&
+          held.authoritySnapshot !== undefined
+            ? { authoritySnapshot: held.authoritySnapshot }
+            : {}),
+          ...(held.sources === undefined ? {} : { sources: held.sources }),
         },
         transfer: prepared.transfer,
       };
     },
+    "body/accept-carry": async (request) => {
+      let ruling: Promise<boolean> | undefined;
+      if (request.admission === "prepare") {
+        const previous = prepareReplies.get(request.artifactId);
+        if (previous?.attemptId === request.attemptId) {
+          ruling = previous.ruling;
+        } else {
+          ruling = core?.acceptBodyCarry?.(request) ?? Promise.resolve(false);
+          prepareReplies.set(request.artifactId, {
+            attemptId: request.attemptId,
+            ruling,
+          });
+        }
+      } else {
+        if (
+          request.attemptId !== undefined &&
+          prepareReplies.get(request.artifactId)?.attemptId ===
+            request.attemptId
+        )
+          prepareReplies.delete(request.artifactId);
+        ruling = core?.acceptBodyCarry?.(request);
+      }
+      const accepted = (await ruling) ?? false;
+      return {
+        value:
+          request.admission === "prepare" || request.admission === "apply"
+            ? { covered: false, ...(accepted ? { admitted: true } : {}) }
+            : { covered: accepted },
+        transfer: NO_TRANSFER,
+      };
+    },
+    "body/takeover-seed": async (request) => ({
+      value: { seed: (await core?.readBodyTakeoverSeed?.(request)) ?? null },
+      transfer: NO_TRANSFER,
+    }),
+    "body/pause-sending": (request) => {
+      core?.pauseBodySending?.(request.paused);
+      return Promise.resolve({ value: {}, transfer: NO_TRANSFER });
+    },
+    "body/read-carry": (request) =>
+      Promise.resolve({
+        value: core?.readBodyCarryManifest?.(request) ?? {
+          bodies: [],
+          complete: false,
+        },
+        transfer: NO_TRANSFER,
+      }),
     "body/update": async (request) => {
       if (core === null) {
         // No core: the body lane this update was destined for does not exist
@@ -427,6 +549,9 @@ export function startEpicRuntimeWorkerHost(
               kind: "dropped",
               reason: "runtime worker holds no replica",
             },
+            ...(request.binding === undefined
+              ? {}
+              : { admission: { kind: "refused" as const } }),
           },
           transfer: NO_TRANSFER,
         };
@@ -456,6 +581,11 @@ export function startEpicRuntimeWorkerHost(
         core === null ? false : core.cancelAttachmentAwait(request.awaitId);
       return Promise.resolve({ value: { cancelled }, transfer: NO_TRANSFER });
     },
+    "chat-creations/read": () => {
+      // None without a core: the swap then carries nothing.
+      const creations = core === null ? [] : core.readPendingChatCreations();
+      return Promise.resolve({ value: { creations }, transfer: NO_TRANSFER });
+    },
     "root/encode": async () => {
       // Empty bytes without a core, and the caller's `applied` guard is what
       // makes that safe: an empty update applies as nothing rather than as a
@@ -475,6 +605,11 @@ export function startEpicRuntimeWorkerHost(
           : await core.applyRootUpdate(request.update, request.asLocalEdit);
       return { value: { applied }, transfer: NO_TRANSFER };
     },
+    "command/adopt-replacement": (request) =>
+      Promise.resolve({
+        value: { accepted: core?.adoptReplacementWrites(request) ?? false },
+        transfer: NO_TRANSFER,
+      }),
     "command/enqueue": async (request) => {
       // REFUSED without a core, never a minted id: an id handed back for a
       // command nothing queued is a caller waiting on a record that will never
@@ -625,6 +760,7 @@ export function startEpicRuntimeWorkerHost(
           event.docKey,
           event.frame,
           event.localClientId,
+          event.docGuid,
         );
         return;
       }
@@ -677,6 +813,7 @@ export function startEpicRuntimeWorkerHost(
   function shutdown(): void {
     if (stopped) return;
     stopped = true;
+    prepareReplies.clear();
     unsubscribe();
     const disposing = core;
     core = null;
@@ -694,30 +831,59 @@ export function startEpicRuntimeWorkerHost(
     accounting: accounting.port,
     bootstrapFacts: () => bootstrap,
     main: bridge,
-    publishBodyDocUpdate(docKey, update): void {
+    publishBodyDocUpdate(docKey, update, docGuid, attachment): void {
       if (stopped) return;
       const encoded = takeBytesForTransfer(update);
       bridge.emit(
-        { kind: "body/doc-in", docKey, update: encoded.bytes },
+        {
+          kind: "body/doc-in",
+          docKey,
+          docGuid,
+          update: encoded.bytes,
+          ...(attachment === undefined ? {} : { attachment }),
+        },
         encoded.transfer,
       );
     },
-    publishBodyAwareness(docKey, frame): void {
+    publishBodyCutCoverage(coverage): void {
+      if (stopped) return;
+      bridge.emit({ kind: "body/cuts-covered", ...coverage }, NO_TRANSFER);
+    },
+    publishBodyOffered(offered): void {
+      if (stopped) return;
+      bridge.emit({ kind: "body/offered", ...offered }, NO_TRANSFER);
+    },
+    publishBodyAwareness(docKey, frame, docGuid, attachment): void {
       if (stopped) return;
       const encoded = takeBytesForTransfer(frame);
       bridge.emit(
-        { kind: "body/awareness-in", docKey, frame: encoded.bytes },
+        {
+          kind: "body/awareness-in",
+          docKey,
+          docGuid,
+          frame: encoded.bytes,
+          ...(attachment === undefined ? {} : { attachment }),
+        },
         encoded.transfer,
       );
     },
     publishProjection(value): void {
       if (stopped) return;
       projectionRevision += 1;
+      if (
+        typeof value === "object" &&
+        value !== null &&
+        Object.hasOwn(value, "isDirty") &&
+        typeof Reflect.get(value, "isDirty") === "boolean"
+      ) {
+        dirtyProjectionRevision = projectionRevision;
+      }
       bridge.emit(
         { kind: "projection", revision: projectionRevision, value },
         NO_TRANSFER,
       );
     },
+    dirtyProjectionRevision: () => dirtyProjectionRevision,
     onBootstrap(listener): () => void {
       bootstrapListeners.add(listener);
       return () => bootstrapListeners.delete(listener);
@@ -725,6 +891,7 @@ export function startEpicRuntimeWorkerHost(
     currentUserId: () => currentUserId,
     installCore(next): void {
       const previous = core;
+      prepareReplies.clear();
       core = next;
       previous?.dispose();
     },

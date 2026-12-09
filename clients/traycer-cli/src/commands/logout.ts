@@ -1,3 +1,6 @@
+import { readAccessTokenFamilyId } from "@traycer-clients/shared/auth/jwt-exp";
+import { signOutSessionViaHttp } from "@traycer-clients/shared/auth/devices-sessions-fetcher";
+import { config } from "../config";
 import {
   isManagedSignIn,
   managedSignInRefusal,
@@ -28,26 +31,33 @@ import { forgetCliHostTokens } from "../internal/cli-host-tokens";
 // still on disk.
 export const logoutCommand: CommandFn = async (ctx): Promise<CommandResult> => {
   if (isManagedSignIn()) throw managedSignInRefusal();
-  const { hadSession, signedOutUserId, signOut } = await runWithCliStore(
-    async (store) => {
+  const { hadSession, signedOutUserId, signedOutFamily, signOut } =
+    await runWithCliStore(async (store) => {
       const before = await store.read();
-      const outcome = await withCommitRetry(() => store.signOut(null), null);
+      if (before !== null) {
+        await signOutSessionViaHttp(config.authnBaseUrl, before.refreshToken);
+      }
+      const outcome = await withCommitRetry(
+        () => store.signOut(null, before?.token ?? null),
+        null,
+      );
       return {
         hadSession: before !== null,
         signedOutUserId: before?.user.id ?? null,
+        signedOutFamily:
+          before === null ? null : readAccessTokenFamilyId(before.token),
         signOut: outcome,
       };
-    },
-  );
-  if (signOut.outcome !== "deleted") {
+    });
+  if (signOut.outcome !== "deleted" && signOut.outcome !== "superseded") {
     // `lock-busy` (another traycer process holds the credentials lock) or
     // `commit-failed`. Neither can claim signed-out - but neither can claim
-    // still-signed-in either: `commitMutation` DELETES the credentials file at
-    // its apply step and only then finalizes the sidecar, so a finalize fault
-    // returns `commit-failed` with the file already gone. The message says
-    // "could not confirm" because that is the whole of what is known, and
-    // points at the one action that resolves it either way - logout is
-    // idempotent, so re-running is always safe.
+    // still-signed-in either: `commitMutation` records the sign-out before its
+    // delete, so a delete fault returns `commit-failed` with that record left
+    // for the next credentials acquisition, by any process, to complete. The
+    // message says "could not confirm" because that is the whole of what is
+    // known, and points at the one action that resolves it either way - logout
+    // is idempotent, so re-running is always safe.
     throw cliError({
       code: CLI_ERROR_CODES.UNEXPECTED,
       message:
@@ -56,11 +66,12 @@ export const logoutCommand: CommandFn = async (ctx): Promise<CommandResult> => {
       exitCode: 1,
     });
   }
-  // The person's host-only tokens leave with their sign-in. A failure leaves
-  // tokens no host-bound command can use without that sign-in, and the next
-  // sign-in of another account removes them; it does not undo the sign-out.
+  // The remote revocation and cleanup both belong to the captured sign-in,
+  // including when a replacement won the local comparison.
   if (signedOutUserId !== null)
-    await forgetCliHostTokens(signedOutUserId).catch(() => undefined);
+    await forgetCliHostTokens(signedOutUserId, signedOutFamily).catch(
+      () => undefined,
+    );
   // Published chat bytes do not survive leaving the account.
   //
   // The store is shared across environments and signed-in users on purpose - an

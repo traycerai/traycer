@@ -1,3 +1,4 @@
+import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
 /**
  * The vocabulary the epic adapters decode INTO and the epic replicas apply.
  *
@@ -117,10 +118,19 @@ export type EpicRoomEvent =
    */
   | {
       readonly kind: "room-snapshot";
+      readonly readOnly?: true;
       readonly artifactRoomId: string;
       readonly update: Uint8Array;
       readonly hostStateVectorBase64: string | null;
       readonly seed: DocSeedMode;
+      readonly seedCoverage?: ArtifactSeedCoverage;
+      /**
+       * The chain position the seeded copy derives from. Absent on an arm or
+       * a server that states none; never invented.
+       */
+      readonly publishedSeq?: number;
+      /** The document stream's minor when it served this seed, when known. */
+      readonly servedMinor?: number;
       readonly docGuid: string | null;
     }
   | {
@@ -158,6 +168,11 @@ export type EpicRoomEvent =
        * be found to have changed.
        */
       readonly docGuid: string | null;
+      /**
+       * The chain position the server's copy derives from after this update.
+       * Absent on an arm or a server that states none.
+       */
+      readonly publishedSeq?: number;
     }
   /**
    * How much of what THIS client pushed the authority now holds.
@@ -182,6 +197,11 @@ export type EpicRoomEvent =
        * accounting while existing nowhere but this tab.
        */
       readonly docGuid: string | null;
+      /**
+       * The chain position of the revision the acknowledged updates landed
+       * in. Absent on an arm or a server that states none.
+       */
+      readonly publishedSeq?: number;
     }
   | {
       readonly kind: "room-awareness";
@@ -205,22 +225,29 @@ export type EpicRoomEvent =
       readonly kind: "room-availability";
       readonly artifactRoomId: string;
       readonly availability: EpicArtifactRoomAvailability;
+      readonly retryingNamedBody?: true;
     }
   /**
-   * Where a READY body stands against the host's cloud (`artifact.subscribe@1.1`
+   * Where a body stands against the host's cloud (`artifact.subscribe@1.1`
    * only - `@1` never emits it).
    *
    * Beside availability rather than inside it: a `"syncing"` body is served
    * and editable, and the tile keeps its editor mounted under a non-blocking
    * affordance. Folding it into `"retrying"` would unmount the editor over a
-   * document the host already holds, which is the state this event exists to
-   * end. Forgotten with the body: the replica drops it on every snapshot and
-   * every non-ready transition, and the host re-states it after the next seed.
+   * document the host already holds. A pool replica can receive `"syncing"`
+   * before the seed and keeps that state until the host restates it after the
+   * seed or the replica invalidates the body. Other replicas clear it on reseed.
    */
   | {
       readonly kind: "room-body-sync";
       readonly artifactRoomId: string;
       readonly state: "syncing" | "synced";
+    }
+  | {
+      readonly kind: "room-body-attachment";
+      readonly artifactRoomId: string;
+      readonly state: "pending" | "reset" | "live" | "released";
+      readonly heldRetry?: string;
     }
   | {
       readonly kind: "room-reconnected";

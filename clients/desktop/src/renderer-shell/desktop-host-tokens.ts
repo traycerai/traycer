@@ -1,6 +1,6 @@
 import {
   createHostMintRecords,
-  hostTokenIssuedLater,
+  hostTokenWrite,
   isIssuedHostTokenEra,
   type HostTokenSource,
 } from "@traycer-clients/shared/auth/host-token-source";
@@ -30,7 +30,6 @@ export function createDesktopHostTokenSource(
   >();
   const listeners = new Set<(change: HostTokenChange) => void>();
   const reported = new Map<string, number>();
-  const forgetting = new Map<string, number>();
   // How this window's asks ended, for every client in it: `lastFailureOf` is a
   // synchronous read, so it cannot ask main.
   const records = createHostMintRecords();
@@ -59,19 +58,19 @@ export function createDesktopHostTokenSource(
   // this person out: what this window held of theirs goes with it.
   const learn = (userId: string, reportedEra: number): void => {
     const era = issued(reportedEra);
-    if (era === NO_ISSUED_HOST_TOKEN_ERA || forgetting.has(userId)) return;
+    if (era === NO_ISSUED_HOST_TOKEN_ERA) return;
     const known = reported.get(userId);
     if (known !== undefined && era <= known) return;
-    if (known !== undefined) dropPerson(userId);
     reported.set(userId, era);
+    if (known !== undefined) dropPerson(userId);
   };
   // The one way a token enters this window's copy: main's change events, its
   // snapshot, and the replies to an obtain or an adoption main kept. Each is
   // what main held when it was sent, and they can arrive out of order, so a
-  // token never replaces one this copy holds that was issued later, unless
-  // the copy still holds exactly the token it replaces (`replaces`: what
-  // main's write replaced, for a change event; what an obtain was sent to
-  // replace, for its reply), as main's store does. It is the only place this
+  // token replaces one this copy holds only as main's store decides it
+  // ({@link hostTokenWrite}), with `replaces` what main's write
+  // replaced, for a change event, and what an obtain was sent to replace, for
+  // its reply. It is the only place this
   // window announces a token, and it announces only when its copy changed: a
   // change event and a reply carrying the token the copy already holds, in
   // the same era, announce it once between them.
@@ -85,7 +84,7 @@ export function createDesktopHostTokenSource(
     const era = issued(reportedEra);
     if (era === NO_ISSUED_HOST_TOKEN_ERA) return;
     learn(userId, era);
-    if (forgetting.has(userId) || reported.get(userId) !== era) return;
+    if (reported.get(userId) !== era) return;
     const key = keyOf(userId, hostId);
     const holding = copy.get(key);
     if (
@@ -98,8 +97,7 @@ export function createDesktopHostTokenSource(
       token !== null &&
       holding !== undefined &&
       holding.era === era &&
-      holding.token.token !== replaces &&
-      hostTokenIssuedLater(holding.token, token)
+      hostTokenWrite(token, holding.token, replaces) === null
     )
       return;
     if (token === null) copy.delete(key);
@@ -115,12 +113,10 @@ export function createDesktopHostTokenSource(
     return era;
   };
   const stillIn = (userId: string, began: number, answered: number): boolean =>
-    !forgetting.has(userId) &&
-    issued(answered) === began &&
-    reported.get(userId) === began;
+    issued(answered) === began && reported.get(userId) === began;
   // Pairs a change reached before the snapshot was taken in: the change is
   // the newer of the two. Kept beside `apply`'s order because a change may
-  // remove the pair, which no issue second orders.
+  // remove the pair, which no token order covers.
   const delivered = new Set<string>();
   let isLoaded = false;
   bridge.subscribe((change) => {
@@ -155,7 +151,7 @@ export function createDesktopHostTokenSource(
     });
   const current = (userId: string, hostId: string): HostToken | null => {
     const entry = copy.get(keyOf(userId, hostId));
-    if (entry === undefined || forgetting.has(userId)) return null;
+    if (entry === undefined) return null;
     return entry.era === reported.get(userId) ? entry.token : null;
   };
   return {
@@ -164,11 +160,10 @@ export function createDesktopHostTokenSource(
     whenLoaded: () => loaded,
     heldFor: (userId) => {
       const held = new Map<string, HostToken>();
-      for (const key of copy.keys()) {
-        if (!key.startsWith(`${userId}\u0000`)) continue;
-        const hostId = key.slice(userId.length + 1);
-        const token = current(userId, hostId);
-        if (token !== null) held.set(hostId, token);
+      const era = reported.get(userId);
+      for (const [key, entry] of copy) {
+        if (entry.era === era && key.startsWith(`${userId}\u0000`))
+          held.set(key.slice(userId.length + 1), entry.token);
       }
       return held;
     },
@@ -186,6 +181,7 @@ export function createDesktopHostTokenSource(
         fresh,
         era,
         owner === null ? null : { observed: owner.observed },
+        replaces,
       );
       learn(userId, reply.era);
       if (!stillIn(userId, era, reply.era)) return { kind: "superseded" };
@@ -223,7 +219,6 @@ export function createDesktopHostTokenSource(
       const signIn = bridge.signIn(userId);
       return era === undefined ||
         signIn === null ||
-        forgetting.has(userId) ||
         issued(bridge.era(userId)) !== era
         ? null
         : records.lastFailureOf(owner, userId, era, signIn);
@@ -238,8 +233,7 @@ export function createDesktopHostTokenSource(
         : { kind: "superseded" };
     },
     adopt: async (userId, hostId, token, era, stillWanted) => {
-      if (forgetting.has(userId) || era === NO_ISSUED_HOST_TOKEN_ERA)
-        return false;
+      if (era === NO_ISSUED_HOST_TOKEN_ERA) return false;
       // Main writes it: asked in the step that sends it there, the last this
       // window can check before main's write. Main checks the host process
       // this window observes for the host id now against its own, at the write.
@@ -254,23 +248,18 @@ export function createDesktopHostTokenSource(
       return kept;
     },
     forgetUser: async (userId) => {
-      forgetting.set(userId, (forgetting.get(userId) ?? 0) + 1);
-      dropPerson(userId);
-      try {
-        const reply = await bridge.forgetUser(userId);
-        // A malformed answer leaves no era known, so nothing reads until
-        // main reports one again.
-        const era = issued(reply.era);
-        if (era === NO_ISSUED_HOST_TOKEN_ERA) reported.delete(userId);
-        else reported.set(userId, era);
-      } finally {
-        const left = (forgetting.get(userId) ?? 1) - 1;
-        if (left === 0) forgetting.delete(userId);
-        else forgetting.set(userId, left);
+      const started = reported.get(userId);
+      const reply = await bridge.forgetUser(userId);
+      if (issued(reply.era) !== NO_ISSUED_HOST_TOKEN_ERA) {
+        learn(userId, reply.era);
+      } else if (reported.get(userId) === started) {
+        reported.delete(userId);
+        dropPerson(userId);
       }
     },
     era: eraOf,
     signInKey: (userId) => bridge.signIn(userId),
+    signInEndsAt: (userId) => bridge.signInEndsAt(userId),
     // Main mints with its own verified sign-in.
     bindSignIn: () => undefined,
     // Main judges a refusal against its own sign-in.

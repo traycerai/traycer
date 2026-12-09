@@ -83,12 +83,13 @@ export function openCanvasLayout(
 }
 
 const number = lazySchema(() => z.number().finite().optional());
-const pageSchema = lazySchema(() =>
+export const canvasPageSchema = lazySchema(() =>
   z
     .object({ id: z.string().optional(), name: z.string().optional() })
     .passthrough(),
 );
-const boardSchema = lazySchema(() =>
+const pageSchema = canvasPageSchema;
+export const canvasBoardSchema = lazySchema(() =>
   z
     .object({
       x: number,
@@ -102,7 +103,8 @@ const boardSchema = lazySchema(() =>
     })
     .passthrough(),
 );
-const noteSchema = lazySchema(() =>
+const boardSchema = canvasBoardSchema;
+export const canvasNoteSchema = lazySchema(() =>
   z
     .object({
       type: z
@@ -132,6 +134,39 @@ const noteSchema = lazySchema(() =>
       page: z.string().optional(),
     })
     .passthrough(),
+);
+const noteSchema = canvasNoteSchema;
+
+export const canvasBoardFrameSchema = lazySchema(() =>
+  z.object({
+    x: z.number().finite(),
+    y: z.number().finite(),
+    w: z.number().finite(),
+    h: z.number().finite(),
+  }),
+);
+
+export const canvasLayoutSnapshotSchema = lazySchema(() =>
+  z.object({
+    v: z.literal(1),
+    title: z.string(),
+    pages: z.array(
+      canvasPageSchema.extend({
+        id: z.string(),
+        name: z.string(),
+        pos: z.string(),
+      }),
+    ),
+    boards: z.record(
+      z.string(),
+      canvasBoardSchema.extend({
+        pos: z.string(),
+      }),
+    ),
+    notes: z.record(z.string(), canvasNoteSchema),
+    order: z.array(z.string()),
+    extra: z.record(z.string(), z.unknown()),
+  }),
 );
 
 /** Missing data is repaired by the host; malformed present fields are rejected. */

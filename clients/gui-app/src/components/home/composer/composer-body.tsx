@@ -73,7 +73,7 @@ export interface ComposerBodyProps {
     | null;
   /**
    * Forwarded to the chat `ComposerPromptEditor`'s `onEditorReady` (fired once
-   * when its async editor is created). Landing passes a callback that re-ingests
+   * per editor, after the commit that first shows it). Landing passes a callback that re-ingests
    * a restored draft's still-pending b64 image nodes; `null` where the editor
    * has nothing to resume (chat / new-conversation).
    */
@@ -93,6 +93,7 @@ export interface ComposerBodyProps {
    */
   readonly terminalLoginSurface: ProviderTerminalLoginSurface | null;
   readonly onSubmit: () => void;
+  readonly onAuthoredDocumentChange?: (() => void) | undefined;
   readonly onDocumentChange: (
     content: JsonContent,
     selection: { from: number; to: number },
@@ -130,6 +131,7 @@ export function ComposerBody({
   terminalLoginSurface,
   onSubmit,
   onDocumentChange,
+  onAuthoredDocumentChange,
   onSelectionChange,
 }: ComposerBodyProps) {
   const harnessId = useStore(toolbarStore, (s) => s.selection.harnessId);
@@ -190,13 +192,13 @@ export function ComposerBody({
             editorClassName={editorClassName}
             stabilizeImageAttachmentCaret
             onDocumentChange={onDocumentChange}
+            onAuthoredDocumentChange={onAuthoredDocumentChange}
             onSelectionChange={onSelectionChange}
             onSubmit={onSubmit}
             onPaste={paste.onPaste}
             onDragOver={paste.onDragOver}
             onDrop={paste.onDrop}
             onKeyDown={undefined}
-            interceptKeyDown={null}
             onFocus={NOOP}
             onBlur={NOOP}
             onEditorReady={onEditorReady}

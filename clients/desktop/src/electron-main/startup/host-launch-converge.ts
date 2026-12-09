@@ -346,6 +346,12 @@ export function armLocalHostBootOnSignIn(
           log.info("[host-controller] local host boot deferred to a sign-in");
           return;
         }
+        // The sign-in edge that starts a cold launch's host: with the job
+        // and activation lines after it, a packaged log's start timeline.
+        const bootStartedMs = performance.now();
+        log.info("[host-controller] local host boot starting", {
+          msSinceStart: Math.round(bootStartedMs),
+        });
         const outcome = await hostController.convergeReady(
           false,
           { kind: "background" },
@@ -355,6 +361,7 @@ export function armLocalHostBootOnSignIn(
           settle();
           log.info("[host-controller] local host boot complete", {
             kind: outcome.kind,
+            ms: Math.round(performance.now() - bootStartedMs),
           });
           return;
         }
@@ -521,7 +528,11 @@ export async function runLaunchHostConvergeReconcile(
   // new release dormant until a later launch. Join (or start) the same
   // controller-owned staging work, then make the apply/activate decision
   // from the post-stage status.
+  const stageStartedMs = performance.now();
   await hostController.stageLatest();
+  log.info("[host-controller] launch converge staged", {
+    ms: Math.round(performance.now() - stageStartedMs),
+  });
   const status = await hostController.getStatus();
   if (status.removedByUser) {
     log.info("[host-controller] launch converge skipped after staging removal");
@@ -546,7 +557,12 @@ export async function runLaunchHostConvergeReconcile(
     // downgrade. The CLI keeps a held, viable host and answers `applied:
     // false`; it applies over a held host the registry has yanked; and an
     // explicit "Update now" is not this path and always applies.
+    const applyStartedMs = performance.now();
     const applied = await hostController.applyStaged("launch", false);
+    log.info("[host-controller] launch converge applied", {
+      kind: applied.kind,
+      ms: Math.round(performance.now() - applyStartedMs),
+    });
     if (applied.kind === "ok" && !applied.value.applied) {
       // Parked (or nothing was staged by the time the CLI looked) on a host
       // that is REACHABLE. Nothing started, so any activation debt it carries

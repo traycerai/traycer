@@ -96,6 +96,7 @@ function readinessController(
     // narrator-owned kind (loading-host) suppresses the toast behind its
     // dead-pointer-events overlay rather than blocking the app from mounting.
     hasBeenDefaultHostReady: true,
+    startPageAwaitingHost: false,
   };
 }
 
@@ -170,10 +171,12 @@ describe("<LoginImportAnnouncementController />", () => {
     navigateToSettingsSectionMock.mockReset();
   });
 
-  it("shows once and consumes, so a second mount shows nothing", () => {
+  it("shows once and consumes, so a second mount shows nothing", async () => {
     const { unmount } = render(<LoginImportAnnouncementController />);
 
-    expect(toastMock).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(toastMock).toHaveBeenCalledTimes(1);
+    });
     expect(
       useFeatureAnnouncementsStore.getState().consumed["login-import"],
     ).toBeDefined();
@@ -199,7 +202,7 @@ describe("<LoginImportAnnouncementController />", () => {
     expect(toastMock).not.toHaveBeenCalled();
   });
 
-  it("holds while the tour is open, then shows when it closes", () => {
+  it("holds while the tour is open, then shows when it closes", async () => {
     useOnboardingTourOpenStore.getState().setOpen(true);
     render(<LoginImportAnnouncementController />);
 
@@ -209,10 +212,12 @@ describe("<LoginImportAnnouncementController />", () => {
       useOnboardingTourOpenStore.getState().setOpen(false);
     });
 
-    expect(toastMock).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(toastMock).toHaveBeenCalledTimes(1);
+    });
   });
 
-  it("does not claim while the move ask holds, then shows and claims on release", () => {
+  it("does not claim while the move ask holds, then shows and claims on release", async () => {
     moveAskHoldMock.value = true;
     const { rerender } = render(<LoginImportAnnouncementController />);
 
@@ -224,16 +229,20 @@ describe("<LoginImportAnnouncementController />", () => {
     moveAskHoldMock.value = false;
     rerender(<LoginImportAnnouncementController />);
 
-    expect(toastMock).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(toastMock).toHaveBeenCalledTimes(1);
+    });
     expect(
       useFeatureAnnouncementsStore.getState().consumed["login-import"],
     ).toBeDefined();
   });
 
-  it("keeps a shown announcement up when the move ask begins", () => {
+  it("keeps a shown announcement up when the move ask begins", async () => {
     const { rerender } = render(<LoginImportAnnouncementController />);
 
-    expect(toastMock).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(toastMock).toHaveBeenCalledTimes(1);
+    });
     moveAskHoldMock.value = true;
     rerender(<LoginImportAnnouncementController />);
 
@@ -264,10 +273,12 @@ describe("<LoginImportAnnouncementController />", () => {
     });
   });
 
-  it("the primary action requests the import intent then navigates, and dismisses the toast", () => {
+  it("the primary action requests the import intent then navigates, and dismisses the toast", async () => {
     render(<LoginImportAnnouncementController />);
 
-    expect(toastMock).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(toastMock).toHaveBeenCalledTimes(1);
+    });
     const [messageNode] = toastMock.mock.lastCall ?? [];
     if (messageNode === undefined) {
       throw new Error("expected the announcement toast content");
@@ -296,7 +307,7 @@ describe("<LoginImportAnnouncementController />", () => {
     );
   });
 
-  it("does not show when another window already claimed the announcement", () => {
+  it("does not show when another window already claimed the announcement", async () => {
     // Written straight into localStorage, as another renderer's own
     // claim()/consume() would have - never through THIS window's store.
     window.localStorage.setItem(
@@ -311,17 +322,22 @@ describe("<LoginImportAnnouncementController />", () => {
 
     render(<LoginImportAnnouncementController />);
 
-    // claim()'s own rehydrate adopts the other window's record before the
-    // controller decides whether to show anything.
+    // The claim is decided against the stored record and lost; its answer
+    // adopts the other window's record, and nothing shows.
+    await waitFor(() => {
+      expect(
+        useFeatureAnnouncementsStore.getState().consumed["login-import"],
+      ).toBe(123);
+    });
     expect(toastMock).not.toHaveBeenCalled();
-    expect(
-      useFeatureAnnouncementsStore.getState().consumed["login-import"],
-    ).toBe(123);
   });
 
-  it("Later dismisses and the announcement stays consumed", () => {
+  it("Later dismisses and the announcement stays consumed", async () => {
     render(<LoginImportAnnouncementController />);
 
+    await waitFor(() => {
+      expect(toastMock).toHaveBeenCalledTimes(1);
+    });
     const [messageNode] = toastMock.mock.lastCall ?? [];
     if (messageNode === undefined) {
       throw new Error("expected the announcement toast content");
@@ -339,9 +355,11 @@ describe("<LoginImportAnnouncementController />", () => {
     expect(toastMock).not.toHaveBeenCalled();
   });
 
-  it("dismisses the toast once the tour opens after it showed", () => {
+  it("dismisses the toast once the tour opens after it showed", async () => {
     render(<LoginImportAnnouncementController />);
-    expect(toastMock).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(toastMock).toHaveBeenCalledTimes(1);
+    });
 
     act(() => {
       useOnboardingTourOpenStore.getState().setOpen(true);
@@ -352,9 +370,11 @@ describe("<LoginImportAnnouncementController />", () => {
     );
   });
 
-  it("dismisses the toast once availability flips to false after it showed", () => {
+  it("dismisses the toast once availability flips to false after it showed", async () => {
     const { rerender } = render(<LoginImportAnnouncementController />);
-    expect(toastMock).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(toastMock).toHaveBeenCalledTimes(1);
+    });
 
     loginImportAvailableMock.value = false;
     rerender(<LoginImportAnnouncementController />);
@@ -364,12 +384,14 @@ describe("<LoginImportAnnouncementController />", () => {
     );
   });
 
-  it("does NOT dismiss the toast when only the window narrator gate closes over it", () => {
+  it("does NOT dismiss the toast when only the window narrator gate closes over it", async () => {
     const harness = renderWithReadiness(
       <LoginImportAnnouncementController />,
       READY_READINESS,
     );
-    expect(toastMock).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(toastMock).toHaveBeenCalledTimes(1);
+    });
 
     // The narrator gate is transient - a toast under its dialog is inert
     // rather than wrong, and comes back live when the dialog goes. It must
@@ -395,7 +417,7 @@ describe("<LoginImportAnnouncementController />", () => {
     expect(toastMock.dismiss).not.toHaveBeenCalled();
   });
 
-  it("holds the toast while no Settings surface is reachable, then shows once the system-tab modal API publishes", () => {
+  it("holds the toast while no Settings surface is reachable, then shows once the system-tab modal API publishes", async () => {
     setSystemTabModalApi(null);
     render(<LoginImportAnnouncementController />);
 
@@ -408,6 +430,8 @@ describe("<LoginImportAnnouncementController />", () => {
       setSystemTabModalApi(buildFakeSystemTabModalApi());
     });
 
-    expect(toastMock).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(toastMock).toHaveBeenCalledTimes(1);
+    });
   });
 });

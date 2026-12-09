@@ -153,6 +153,7 @@ function StandardProviderNoticeSegment(props: ProviderNoticeSegmentProps) {
         <LivePulse
           size="xs"
           tone="active"
+          running
           ariaLabel="Provider notice active"
           className={undefined}
         />

@@ -2727,12 +2727,8 @@ export const providersListResponseSchemaV108Preimage = lazySchema(() =>
   z.object({
     providers: z.array(providerCliStateSchemaV109),
     native: nativeListResultSchema.nullable().default(null),
-    // True on a sandbox host: it stores no provider credential
-    // (`SANDBOX_HOST_REFUSES_CREDENTIALS`), so API keys, logins and profiles
-    // are managed in the user's account and reach the sandbox through the
-    // egress broker. The Providers panel then replaces its credential controls
-    // with one line pointing there. Absent means false, which is every host
-    // that is not a sandbox and every host that predates the flag.
+    // Legacy flag for hosts that directed credential management to the
+    // account. Current hosts omit it and offer their own provider controls.
     //
     // A new KEY on `providers.list@10.5`. The frozen 10.0-10.4 responses strip
     // it on the within-major re-parse, so no emission gate is needed.
@@ -2830,10 +2826,78 @@ export const providersListResponseSchemaV1013Preimage = lazySchema(() =>
     ),
   }),
 );
-/** Carries the list’s mirror environment even if the mirror has no records. */
-export const providersListResponseSchema = lazySchema(() =>
+/** Frozen 10.14 list: carries the list’s mirror environment even if the mirror has no records. */
+export const providersListResponseSchemaV1014Preimage = lazySchema(() =>
   providersListResponseSchemaV1013Preimage.extend({
     profileRecordsEnvironmentId: z.string().min(1).optional(),
+  }),
+);
+
+/**
+ * The item of the environment this computer runs that each of its own acts on an
+ * account or a provider's MCP server edits, as the computer decides it: a folder
+ * signed in to another account names no item, and a server names the item of the
+ * entry its provider holds, or whose copy it reads. A computer running Personal
+ * refuses those edits, and the app writes them to the service by these keys. An
+ * act with no entry is this computer's own.
+ */
+export const providersListEnvironmentItemsSchema = lazySchema(() =>
+  z.object({
+    /**
+     * Where this computer's acts are now:
+     * - `environment`: in `environmentId`. The items below are the ones its
+     *   acts there edit; an act they don't name is its own.
+     * - `unsettled`: it can't name them yet. Its placement, or that
+     *   environment's configuration, is not read yet, or changed as it read.
+     * - `none`: in no environment.
+     * Each is an answer: a computer that omits the field leaves its acts its
+     * own. Only `environment` carries items.
+     */
+    placement: z.discriminatedUnion("kind", [
+      z.object({
+        kind: z.literal("environment"),
+        environmentId: z.string().min(1),
+      }),
+      z.object({ kind: z.literal("unsettled") }),
+      z.object({ kind: z.literal("none") }),
+    ]),
+    /**
+     * By the id an account's acts name. Its Remove deletes `itemKey`; its rename
+     * and colour edit that item only when `renames`.
+     */
+    profiles: z.array(
+      z.object({
+        providerId: z.string().min(1),
+        profileId: z.string().min(1),
+        itemKey: z.string().min(1),
+        renames: z.boolean(),
+      }),
+    ),
+    /**
+     * By a provider's global MCP server name. Its Remove deletes `itemKey`; its
+     * tool toggle edits that item only when `togglesTools`.
+     */
+    mcpServers: z.array(
+      z.object({
+        providerId: z.string().min(1),
+        name: z.string().min(1),
+        itemKey: z.string().min(1),
+        togglesTools: z.boolean(),
+      }),
+    ),
+  }),
+);
+export type ProvidersListEnvironmentItems = z.infer<
+  typeof providersListEnvironmentItemsSchema
+>;
+
+/**
+ * Carries, on a full list (`native: null`), the environment item each act edits.
+ * Absent from an older computer and on a native poll.
+ */
+export const providersListResponseSchema = lazySchema(() =>
+  providersListResponseSchemaV1014Preimage.extend({
+    environmentItems: providersListEnvironmentItemsSchema.optional(),
   }),
 );
 export type ProvidersListResponse = z.infer<typeof providersListResponseSchema>;
@@ -4396,6 +4460,19 @@ export type ProvidersStartLoginResponseV15 = z.infer<
 >;
 
 /**
+ * Antigravity's started or attached login attempt accepts a pasted code when
+ * true. Null means the attempt is unknown or not applicable to the provider.
+ */
+export const providersStartLoginResponseSchemaV17 = lazySchema(() =>
+  providersStartLoginResponseSchemaV15.extend({
+    acceptsCode: z.boolean().nullable(),
+  }),
+);
+export type ProvidersStartLoginResponseV17 = z.infer<
+  typeof providersStartLoginResponseSchemaV17
+>;
+
+/**
  * `providers.awaitLogin@2.1` request. Blocks until an in-flight
  * `providers.startLogin` child finishes (the browser loopback completes or the
  * CLI exits), then returns the freshly re-probed state - the honest "did the
@@ -4535,11 +4612,8 @@ export const providersAwaitLoginResponseSchemaV23 = lazySchema(() =>
   }),
 );
 
-/**
- * Signed-in ids name destination list rows; a leave-staged id names the exact folder,
- * which may be an alias in the list, not its admission handle.
- */
-export const providerLoginProfileOutcomeSchema = lazySchema(() =>
+/** Frozen 2.4–2.6 profile outcomes. */
+export const providerLoginProfileOutcomeSchemaV26 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("waiting-for-profile") }),
     z.object({ kind: z.literal("account-mismatch") }),
@@ -4567,13 +4641,47 @@ export const providerLoginProfileOutcomeSchema = lazySchema(() =>
     }),
   ]),
 );
+/**
+ * Signed-in ids name destination list rows; a leave-staged id names the exact folder,
+ * which may be an alias in the list, not its admission handle.
+ */
+export const providerLoginProfileOutcomeSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("waiting-for-profile") }),
+    z.object({ kind: z.literal("account-mismatch") }),
+    z.object({ kind: z.literal("account-unproven") }),
+    z.object({
+      kind: z.literal("target-refused"),
+      reason: z.enum([
+        "not-authorized",
+        "target-unavailable",
+        "target-removed",
+        "offer-refused",
+        "profile-sign-out-in-progress",
+      ]),
+    }),
+    z.object({
+      kind: z.literal("staged-for-leave"),
+      profileId: z.string().min(1),
+    }),
+    z.object({
+      kind: z.literal("signed-in"),
+      profileId: z.string().min(1),
+      restoredExisting: z.literal(true).optional(),
+    }),
+    z.object({
+      kind: z.literal("already-signed-in"),
+      profileId: z.string().min(1),
+    }),
+  ]),
+);
 export type ProviderLoginProfileOutcome = z.infer<
   typeof providerLoginProfileOutcomeSchema
 >;
 
 export const providersAwaitLoginResponseSchemaV24 = lazySchema(() =>
   providersAwaitLoginResponseSchemaV23.extend({
-    profileOutcome: providerLoginProfileOutcomeSchema
+    profileOutcome: providerLoginProfileOutcomeSchemaV26
       .nullable()
       .optional()
       .catch(null),
@@ -4608,10 +4716,18 @@ export const providersAwaitLoginResponseSchemaV25 = lazySchema(() =>
       .catch(null),
   }),
 );
-export const providersAwaitLoginResponseSchema = lazySchema(() =>
+export const providersAwaitLoginResponseSchemaV26 = lazySchema(() =>
   providersAwaitLoginResponseSchemaV25.extend({
     // The environment of the original recorded or recovered sign-in.
     profileOutcomeEnvironmentId: z.string().min(1).optional(),
+  }),
+);
+export const providersAwaitLoginResponseSchema = lazySchema(() =>
+  providersAwaitLoginResponseSchemaV26.extend({
+    profileOutcome: providerLoginProfileOutcomeSchema
+      .nullable()
+      .optional()
+      .catch(null),
   }),
 );
 export const providersAwaitLoginResponseSchemaV20 = lazySchema(() =>
@@ -5708,6 +5824,30 @@ export type ProvidersClaudeAgentLaunchSetRequest = z.infer<
 >;
 export type ProvidersClaudeAgentLaunchResponse = z.infer<
   typeof providersClaudeAgentLaunchResponseSchema
+>;
+
+// ── Claude artifacts ───────────────────────────────────────────────────────
+//
+// Whether every Claude Code session this host starts may use Claude's own
+// artifact feature. Claude Code only, so a pair of its own rather than a
+// field on every `providers.list` row. Both are new names at `@1.0` on the
+// optional-capability channel: a host that predates them refuses per call,
+// and the client draws no switch. `set` echoes the stored value so the
+// settings row can settle on it.
+export const providersClaudeArtifactsGetRequestSchema = lazySchema(() =>
+  z.object({}),
+);
+export const providersClaudeArtifactsSetRequestSchema = lazySchema(() =>
+  z.object({ allowed: z.boolean() }),
+);
+export const providersClaudeArtifactsResponseSchema = lazySchema(() =>
+  z.object({ allowed: z.boolean() }),
+);
+export type ProvidersClaudeArtifactsSetRequest = z.infer<
+  typeof providersClaudeArtifactsSetRequestSchema
+>;
+export type ProvidersClaudeArtifactsResponse = z.infer<
+  typeof providersClaudeArtifactsResponseSchema
 >;
 
 // ── Hidden model providers ─────────────────────────────────────────────────

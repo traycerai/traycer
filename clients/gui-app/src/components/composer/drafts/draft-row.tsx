@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { CommandItem } from "@/components/ui/command";
 import { Kbd } from "@/components/ui/kbd";
 import { ShortcutHint } from "@/components/ui/shortcut-hint";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { AnalyticsDraftInput } from "@/lib/analytics";
 import type { DraftInventoryRow } from "@/lib/drafts/draft-inventory";
 import { useRelativeTimestamp } from "@/lib/relative-time";
@@ -26,7 +27,8 @@ interface DraftRowProps {
   readonly onHighlight: () => void;
   readonly onOpen: (input: AnalyticsDraftInput) => void;
   readonly onCopy: (input: AnalyticsDraftInput) => void;
-  readonly onDelete: (input: AnalyticsDraftInput) => void;
+  readonly onDelete: ((input: AnalyticsDraftInput) => void) | null;
+  readonly deleteDisabledReason: string | null;
 }
 
 /**
@@ -38,8 +40,16 @@ interface DraftRowProps {
  * occupy one cell and cross-fade, so the row never reflows under the pointer.
  */
 export function DraftRow(props: DraftRowProps) {
-  const { row, sourceChip, mobile, onHighlight, onOpen, onCopy, onDelete } =
-    props;
+  const {
+    row,
+    sourceChip,
+    mobile,
+    onHighlight,
+    onOpen,
+    onCopy,
+    onDelete,
+    deleteDisabledReason,
+  } = props;
   const relative = useRelativeTimestamp(row.lastTouchedAt);
   return (
     <CommandItem
@@ -62,6 +72,7 @@ export function DraftRow(props: DraftRowProps) {
             onOpen={onOpen}
             onCopy={onCopy}
             onDelete={onDelete}
+            deleteDisabledReason={deleteDisabledReason}
           />
         }
       />
@@ -111,17 +122,27 @@ export function DraftRowTrailing(props: {
   readonly relative: string;
   readonly onOpen: (input: AnalyticsDraftInput) => void;
   readonly onCopy: (input: AnalyticsDraftInput) => void;
-  readonly onDelete: (input: AnalyticsDraftInput) => void;
+  readonly onDelete: ((input: AnalyticsDraftInput) => void) | null;
+  readonly deleteDisabledReason: string | null;
 }) {
-  const { mobile, relative, onOpen, onCopy, onDelete } = props;
+  const { mobile, relative, onOpen, onCopy, onDelete, deleteDisabledReason } =
+    props;
   if (mobile) {
     return (
       <span className="pointer-events-none relative flex shrink-0 items-center gap-0.5">
         <span className="tabular-nums">{relative}</span>
-        <DraftRowIconButton label="Copy draft" onPress={onCopy}>
+        <DraftRowIconButton
+          label="Copy draft"
+          onPress={onCopy}
+          disabledReason={null}
+        >
           <Copy className="size-3.5" aria-hidden />
         </DraftRowIconButton>
-        <DraftRowIconButton label="Delete draft" onPress={onDelete}>
+        <DraftRowIconButton
+          label="Delete draft"
+          onPress={onDelete}
+          disabledReason={deleteDisabledReason}
+        >
           <Trash2 className="size-3.5" aria-hidden />
         </DraftRowIconButton>
       </span>
@@ -149,6 +170,7 @@ export function DraftRowTrailing(props: {
           glyph="↵"
           shortcut="Enter"
           onPress={onOpen}
+          disabledReason={null}
         />
         <DraftRowKeyButton
           label="Copy draft"
@@ -156,6 +178,7 @@ export function DraftRowTrailing(props: {
           glyph="C"
           shortcut="C"
           onPress={onCopy}
+          disabledReason={null}
         />
         <DraftRowKeyButton
           label="Delete draft"
@@ -163,6 +186,7 @@ export function DraftRowTrailing(props: {
           glyph="D"
           shortcut="D"
           onPress={onDelete}
+          disabledReason={deleteDisabledReason}
         />
       </span>
     </span>
@@ -180,15 +204,17 @@ function DraftRowKeyButton(props: {
   readonly word: string;
   readonly glyph: string;
   readonly shortcut: string;
-  readonly onPress: (input: AnalyticsDraftInput) => void;
+  readonly onPress: ((input: AnalyticsDraftInput) => void) | null;
+  readonly disabledReason: string | null;
 }) {
-  const { label, word, glyph, shortcut, onPress } = props;
-  return (
+  const { label, word, glyph, shortcut, onPress, disabledReason } = props;
+  const button = (
     <button
       type="button"
       aria-label={label}
+      aria-disabled={onPress === null}
       aria-keyshortcuts={shortcut}
-      className="inline-flex h-5 items-center gap-1 rounded px-0.5 text-ui-xs text-muted-foreground hover:text-foreground focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
+      className="inline-flex h-5 items-center gap-1 rounded px-0.5 text-ui-xs text-muted-foreground hover:text-foreground aria-disabled:cursor-not-allowed aria-disabled:opacity-50 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
       onPointerDown={(event: MouseEvent<HTMLButtonElement>) => {
         event.preventDefault();
         event.stopPropagation();
@@ -196,7 +222,7 @@ function DraftRowKeyButton(props: {
       onClick={(event: MouseEvent<HTMLButtonElement>) => {
         event.preventDefault();
         event.stopPropagation();
-        onPress(event.detail === 0 ? "keyboard" : "pointer");
+        onPress?.(event.detail === 0 ? "keyboard" : "pointer");
       }}
     >
       {/* D14: hover OR highlight. The cluster hover is the pointer's way in;
@@ -212,29 +238,51 @@ function DraftRowKeyButton(props: {
       </ShortcutHint>
     </button>
   );
+  return (
+    <TooltipWrapper
+      label={onPress === null ? disabledReason : null}
+      side="top"
+      sideOffset={undefined}
+      align={undefined}
+    >
+      {button}
+    </TooltipWrapper>
+  );
 }
 
 function DraftRowIconButton(props: {
   readonly label: string;
-  readonly onPress: (input: AnalyticsDraftInput) => void;
+  readonly onPress: ((input: AnalyticsDraftInput) => void) | null;
+  readonly disabledReason: string | null;
   readonly children: ReactNode;
 }) {
-  const { label, onPress, children } = props;
-  return (
+  const { label, onPress, disabledReason, children } = props;
+  const button = (
     <button
       type="button"
       aria-label={label}
-      className="pointer-events-auto inline-flex size-7 items-center justify-center rounded text-muted-foreground hover:bg-foreground/8 hover:text-foreground focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
+      aria-disabled={onPress === null}
+      className="pointer-events-auto inline-flex size-7 items-center justify-center rounded text-muted-foreground hover:bg-foreground/8 hover:text-foreground aria-disabled:cursor-not-allowed aria-disabled:opacity-50 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
       // cmdk selects the highlighted row on any Enter that bubbles to its root
       // and cancels the native click; keep the key here so the button acts.
       onKeyDown={(event) => event.stopPropagation()}
       onClick={(event: MouseEvent<HTMLButtonElement>) => {
         event.preventDefault();
         event.stopPropagation();
-        onPress(event.detail === 0 ? "keyboard" : "pointer");
+        onPress?.(event.detail === 0 ? "keyboard" : "pointer");
       }}
     >
       {children}
     </button>
+  );
+  return (
+    <TooltipWrapper
+      label={onPress === null ? disabledReason : null}
+      side="top"
+      sideOffset={undefined}
+      align={undefined}
+    >
+      {button}
+    </TooltipWrapper>
   );
 }

@@ -47,6 +47,7 @@ import {
 } from "@/components/settings/environment/team-pick-label";
 import { HeldValueHostRuntime } from "@/components/settings/personal/__tests__/held-value-host-runtime";
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
+import type { SettingsSectionId } from "@/lib/settings-sections";
 import { SettingsSurface } from "@/components/settings/settings-surface";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
@@ -469,6 +470,7 @@ function mountBoundary(options: {
 function mountFrame(options: {
   readonly environments: () => readonly EnvironmentDescriptorV11[];
   readonly invitations: readonly EnvironmentInvitation[];
+  readonly section: SettingsSectionId;
 }): { readonly rerenderList: () => Promise<void> } {
   useSettingsEnvironmentPickStore.setState({
     pick: { kind: "team", environmentId: "env-a" },
@@ -481,7 +483,7 @@ function mountFrame(options: {
   }));
   render(
     <HeldValueHostRuntime>
-      <PersonalPageFrame section="secrets">
+      <PersonalPageFrame section={options.section}>
         <Probe />
       </PersonalPageFrame>
     </HeldValueHostRuntime>,
@@ -502,6 +504,7 @@ describe("a team the environment list no longer carries", () => {
       current: [PERSONAL, team("editor")],
     };
     const { rerenderList } = mountFrame({
+      section: "secrets",
       environments: () => listed.current,
       invitations: [],
     });
@@ -537,6 +540,7 @@ describe("a team the environment list no longer carries", () => {
 
   it("raises nothing for a team it never read the name of", async () => {
     const { rerenderList } = mountFrame({
+      section: "secrets",
       environments: () => [PERSONAL],
       invitations: [],
     });
@@ -550,6 +554,36 @@ describe("a team the environment list no longer carries", () => {
     // A pick made on another computer: the selection still moves, because no
     // page can read it, but no removal is claimed from a team never seen.
     expect(hoisted.toasts).toEqual([]);
+  });
+
+  it("moves a team the list no longer carries to Personal on a page outside the Environment group", async () => {
+    const { rerenderList } = mountFrame({
+      environments: () => [PERSONAL],
+      invitations: [],
+      section: "host",
+    });
+    await rerenderList();
+
+    await waitFor(() =>
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+        PERSONAL_PICK,
+      ),
+    );
+  });
+
+  it("keeps a team that invited the person back on a page outside the Environment group", async () => {
+    const { rerenderList } = mountFrame({
+      environments: () => [PERSONAL],
+      invitations: [INVITATION],
+      section: "host",
+    });
+    await rerenderList();
+    await screen.findByTestId("probe");
+
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "team",
+      environmentId: "env-a",
+    });
   });
 
   it("offers Review for a team that has invited the person back", async () => {
@@ -1382,11 +1416,13 @@ describe("configuration access after the team-computer lift", () => {
 
     await waitFor(() => expect(listQuery.state.status).toBe("error"));
     expect(probe.getAttribute("data-can-edit")).toBe("false");
+    // The role is unknown, not lost: the page says the read failed.
     expect(
-      await screen.findByText(
-        "You can see Acme's settings but not change them.",
-      ),
+      await screen.findByText("Couldn't read these settings."),
     ).toBeTruthy();
+    expect(
+      screen.queryByText("You can see Acme's settings but not change them."),
+    ).toBeNull();
   });
 
   it("makes the approval policy read-only when its cached Admin role read fails", async () => {

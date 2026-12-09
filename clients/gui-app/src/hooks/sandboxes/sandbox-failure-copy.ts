@@ -122,7 +122,7 @@ export function sandboxCapacityFailureMessage(
 ): string | null {
   return failureCode === "firecracker-no-capacity" ||
     failureCode === "no_capacity"
-    ? "No room for a new sandbox right now. Try again in a few minutes."
+    ? "No room for this sandbox right now. Try again in a few minutes."
     : null;
 }
 

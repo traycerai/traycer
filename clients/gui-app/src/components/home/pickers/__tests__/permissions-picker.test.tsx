@@ -3,6 +3,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -15,9 +16,13 @@ import {
   AUTO_JUDGE_UNAVAILABLE_DESCRIPTION,
   type PermissionMode,
 } from "@/components/home/data/landing-options";
+import { ComposerFocusSurfaceContext } from "@/components/home/composer/composer-focus-surface-context";
+import { registerComposerFocus } from "@/lib/composer/composer-focus-registry";
+import { resetPrimaryFocusCoordinatorForTests } from "@/lib/focus/primary-focus-coordinator";
 
 afterEach(() => {
   cleanup();
+  resetPrimaryFocusCoordinatorForTests();
 });
 
 function openMenu() {
@@ -33,6 +38,7 @@ interface RenderPickerOptions {
   readonly hostKnowsAutoMode: boolean;
   readonly turnActive: boolean;
   readonly judgeBilling: AutoJudgeBilling | null;
+  readonly closeFocus: "trigger" | "composer";
   readonly onOpenPermissionSettings: (() => void) | null;
   readonly onChange: (next: PermissionMode) => void;
 }
@@ -45,6 +51,7 @@ const DEFAULT_RENDER_PICKER_OPTIONS: RenderPickerOptions = {
   hostKnowsAutoMode: true,
   turnActive: false,
   judgeBilling: null,
+  closeFocus: "trigger",
   onOpenPermissionSettings: null,
   onChange: vi.fn(),
 };
@@ -69,7 +76,7 @@ function renderPicker(overrides: Partial<RenderPickerOptions>) {
       hostKnowsAutoMode={options.hostKnowsAutoMode}
       turnActive={options.turnActive}
       judgeBilling={options.judgeBilling}
-      closeFocus="trigger"
+      closeFocus={options.closeFocus}
       interactive
       onOpenPermissionSettings={options.onOpenPermissionSettings}
     />,
@@ -585,5 +592,119 @@ describe("<PermissionsPicker /> - Max Mode judge suffix", () => {
     openMenu();
 
     expect(within(autoMenuItem()).queryByText(/Max Mode/)).toBeNull();
+  });
+});
+
+describe("<PermissionsPicker /> - closeFocus='composer'", () => {
+  it("does not fall back to an inactive split partner in the focused surface when closing with no active composer", async () => {
+    const partner = document.createElement("textarea");
+    document.body.append(partner);
+    const partnerFocus = vi.fn();
+    const unregisterPartner = registerComposerFocus(
+      "inactive-split-partner",
+      {
+        focus: (isCurrent) => {
+          partnerFocus();
+          if (isCurrent()) partner.focus();
+        },
+        containsActiveElement: (activeElement) => activeElement === partner,
+        isEligible: () => partner.isConnected,
+      },
+      false,
+      () => true,
+    );
+
+    try {
+      renderPicker({ closeFocus: "composer" });
+      openMenu();
+
+      fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+      await waitFor(() => {
+        expect(screen.queryByRole("menu")).toBeNull();
+      });
+
+      expect(partnerFocus).not.toHaveBeenCalled();
+      expect(document.activeElement).not.toBe(partner);
+    } finally {
+      unregisterPartner();
+      partner.remove();
+    }
+  });
+
+  it("returns focus to its owning composer surface even when another active composer is registered ahead of it", async () => {
+    const inlineEdit = document.createElement("textarea");
+    const owningComposer = document.createElement("textarea");
+    document.body.append(inlineEdit, owningComposer);
+    const inlineEditFocus = vi.fn();
+    const owningFocus = vi.fn();
+    const unregisterInlineEdit = registerComposerFocus(
+      "inline-edit-surface",
+      {
+        focus: (isCurrent) => {
+          inlineEditFocus();
+          if (isCurrent()) inlineEdit.focus();
+        },
+        containsActiveElement: (activeElement) => activeElement === inlineEdit,
+        isEligible: () => inlineEdit.isConnected,
+      },
+      true,
+      () => true,
+    );
+    const unregisterOwning = registerComposerFocus(
+      "owning-composer-surface",
+      {
+        focus: (isCurrent) => {
+          owningFocus();
+          if (isCurrent()) owningComposer.focus();
+        },
+        containsActiveElement: (activeElement) =>
+          activeElement === owningComposer,
+        isEligible: () => owningComposer.isConnected,
+      },
+      true,
+      () => true,
+    );
+
+    try {
+      render(
+        <ComposerFocusSurfaceContext value="owning-composer-surface">
+          <PermissionsPicker
+            value={DEFAULT_RENDER_PICKER_OPTIONS.value}
+            disabled={false}
+            onChange={DEFAULT_RENDER_PICKER_OPTIONS.onChange}
+            supportedPermissionModes={
+              DEFAULT_RENDER_PICKER_OPTIONS.supportedPermissionModes
+            }
+            harnessLabel={DEFAULT_RENDER_PICKER_OPTIONS.harnessLabel}
+            catalogSupportedModes={
+              DEFAULT_RENDER_PICKER_OPTIONS.catalogSupportedModes
+            }
+            hostKnowsAutoMode={DEFAULT_RENDER_PICKER_OPTIONS.hostKnowsAutoMode}
+            turnActive={DEFAULT_RENDER_PICKER_OPTIONS.turnActive}
+            judgeBilling={DEFAULT_RENDER_PICKER_OPTIONS.judgeBilling}
+            closeFocus="composer"
+            interactive
+            onOpenPermissionSettings={
+              DEFAULT_RENDER_PICKER_OPTIONS.onOpenPermissionSettings
+            }
+          />
+        </ComposerFocusSurfaceContext>,
+      );
+      openMenu();
+
+      fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+      await waitFor(() => {
+        expect(screen.queryByRole("menu")).toBeNull();
+      });
+
+      expect(owningFocus).toHaveBeenCalledTimes(1);
+      expect(inlineEditFocus).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(owningComposer);
+    } finally {
+      unregisterInlineEdit();
+      unregisterOwning();
+      inlineEdit.remove();
+      owningComposer.remove();
+    }
   });
 });

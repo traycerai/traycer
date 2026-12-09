@@ -717,7 +717,7 @@ describe("Team Review through the addressed page", () => {
     ]);
   });
 
-  it("shows the newer masked Current value and revision after a conflict, then uses them only on a fresh press", async () => {
+  it("shows the newer Current value and revision after a conflict, then uses them only on a fresh press", async () => {
     const first = held({
       id: "hold-agent",
       kind: "agent_definition",
@@ -782,11 +782,8 @@ describe("Team Review through the addressed page", () => {
     ) {
       throw new Error("agent text was not rendered as a read-only textarea");
     }
-    expect(proposedText.value).toBe("Proposed API_KEY=•••");
-    expect(currentText.value).toBe("Newer API_KEY=•••");
-    expect(`${proposedText.value} ${currentText.value}`).not.toContain(
-      "LIVE_SECRET",
-    );
+    expect(proposedText.value).toBe("Proposed API_KEY=PROPOSED_SECRET");
+    expect(currentText.value).toBe("Newer API_KEY=LIVE_SECRET");
     expect(
       choiceRequests(scenario.harness).map((request) => ({
         path: new URL(request.url).pathname,
@@ -984,8 +981,7 @@ describe("Team Review through the addressed page", () => {
     const legacyMcp = within(dialog).getByTestId(
       "retrospective-held-mcp-stdio",
     );
-    expect(legacyMcp.textContent).toContain("npx --api-key •••");
-    expect(legacyMcp.textContent).not.toContain("STDIO_SECRET");
+    expect(legacyMcp.textContent).toContain("npx --api-key STDIO_SECRET");
     const fallback = within(dialog).getByTestId(
       "retrospective-held-fallback-policy",
     );

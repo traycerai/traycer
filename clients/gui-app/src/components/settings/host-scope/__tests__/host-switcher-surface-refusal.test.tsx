@@ -39,6 +39,7 @@ function renderSwitcher(refusalByHostId: ReadonlyMap<string, string>): void {
       disabled={false}
       isLoading={false}
       listsFailed={false}
+      accountHasHost={false}
       onRetryLists={() => undefined}
       updateViewForHost={null}
       composer={null}
@@ -109,6 +110,7 @@ describe("<HostSwitcher /> surface refusals for a fork target", () => {
         disabled={false}
         isLoading={false}
         listsFailed={false}
+        accountHasHost={false}
         onRetryLists={() => undefined}
         updateViewForHost={null}
         composer={null}
@@ -152,6 +154,7 @@ describe("<HostSwitcher /> surface refusals for a fork target", () => {
         disabled={false}
         isLoading={false}
         listsFailed={false}
+        accountHasHost={false}
         onRetryLists={() => undefined}
         updateViewForHost={null}
         composer={null}
@@ -184,7 +187,6 @@ describe("<HostSwitcher /> surface refusals for a fork target", () => {
         label: "Offline",
         detail: null,
         tone: "idle",
-        live: false,
       },
     });
     const outdated = hostScopeOptionFixture({
@@ -196,7 +198,6 @@ describe("<HostSwitcher /> surface refusals for a fork target", () => {
         label: "Update required",
         detail: null,
         tone: "idle",
-        live: false,
       },
     });
     render(
@@ -214,6 +215,7 @@ describe("<HostSwitcher /> surface refusals for a fork target", () => {
         disabled={false}
         isLoading={false}
         listsFailed={false}
+        accountHasHost={false}
         onRetryLists={() => undefined}
         updateViewForHost={null}
         composer={null}

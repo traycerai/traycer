@@ -14,7 +14,6 @@ import type {
   EnvironmentReviewEntry,
   EnvironmentStatusResponseV13,
   EnvironmentWriteOutcome,
-  HostRemoteAccessSetResponseV20,
   LocalOverride,
 } from "@traycer/protocol/host/environment-schemas";
 import type { ConfigEnvEntry } from "@traycer/protocol/host/config/schemas";
@@ -24,12 +23,11 @@ import {
   environmentStatusFixture,
 } from "@/lib/environment/__tests__/environment-test-support";
 import type { HostRpcRegistry } from "@/lib/host";
-import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
 import type { EnvironmentMessengerWrapper } from "@/lib/environment/__tests__/environment-test-support";
 
 /**
- * A fake host for the Access and setup tab and the Personal page notices. The
+ * A fake host for the setup, terminal sign-in and Personal page notices. The
  * client is a real `HostClient` over an in-memory messenger; this is the host
  * on the far side. Every answer is read from `state` when the request lands,
  * so a test changes what the host says by changing `state` and re-reading.
@@ -55,7 +53,6 @@ export const ACCESS_METHODS: readonly string[] = [
   "config.env.localOverride.set",
   "config.env.localOverride.clear",
   "config.env.list",
-  "host.remoteAccess.set",
   "host.status.refresh",
   "environment.host.read",
   "providers.list",
@@ -71,9 +68,6 @@ export interface AccessHostState {
   overrides: LocalOverride[];
   providers: ProviderCliState[];
   envEntries: ConfigEnvEntry[];
-  /** What `host.remoteAccess.set` answers. */
-  remoteAccessAnswer: HostRemoteAccessSetResponseV20;
-  remoteAccessError: HostRpcError | null;
   statusRefreshError: Error | null;
   binding: EnvironmentHostBinding | null;
   /** What `environment.undo` answers. */
@@ -91,6 +85,7 @@ export interface AccessHostReads {
   status: number;
   notices: number;
   review: number;
+  localOverrides: number;
 }
 
 export interface AccessHost {
@@ -115,8 +110,6 @@ export function accessHostState(
     overrides: [],
     providers: [],
     envEntries: [],
-    remoteAccessAnswer: { state: "off" },
-    remoteAccessError: null,
     statusRefreshError: null,
     binding: null,
     undoAnswer: { outcome: "saved", revision: 2 },
@@ -157,6 +150,7 @@ function buildAccessHostCore(
     status: 0,
     notices: 0,
     review: 0,
+    localOverrides: 0,
   };
   const { client } = buildEnvironmentClient({
     hostId,
@@ -192,17 +186,15 @@ function buildAccessHostCore(
           evidence: { version: null, at: null },
         };
       },
-      "environment.localOverrides": () => ({ overrides: [...state.overrides] }),
+      "environment.localOverrides": () => {
+        reads.localOverrides += 1;
+        return { overrides: [...state.overrides] };
+      },
       "providers.list": () => ({
         providers: [...state.providers],
         native: null,
       }),
       "config.env.list": () => ({ entries: [...state.envEntries] }),
-      "host.remoteAccess.set": (request) => {
-        requests.push({ method: "host.remoteAccess.set", params: request });
-        if (state.remoteAccessError !== null) throw state.remoteAccessError;
-        return state.remoteAccessAnswer;
-      },
       "host.status.refresh": (request) => {
         requests.push({ method: "host.status.refresh", params: request });
         if (state.statusRefreshError !== null) throw state.statusRefreshError;

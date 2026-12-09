@@ -103,6 +103,7 @@ const READY_CONTROLLER: HostReadinessController = {
   readinessFor: () => ({ kind: "ready" }),
   defaultHostPresentation: EMPTY_PRESENTATION,
   hasBeenDefaultHostReady: true,
+  startPageAwaitingHost: false,
 };
 
 interface AuthReference {
@@ -197,6 +198,8 @@ function attachWindow(hostId: string): void {
     preferredHostId: null,
     targetHostId: hostId,
     effectiveHostId: hostId,
+    servingPeer: { kind: "computer", hostId },
+    noPeerPresentation: null,
     leases: [],
     selectionRevision: 1,
   };

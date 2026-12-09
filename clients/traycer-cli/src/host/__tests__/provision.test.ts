@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type Mock,
+} from "vitest";
 import type { RuntimeContext } from "../../runner/runtime";
 import { noopLogger } from "../../logger";
 
@@ -32,6 +40,15 @@ const mocks = vi.hoisted(() => ({
   lockHeld: false,
   lockAcquisitions: 0,
   gateStoreFormatFloorMock: vi.fn(),
+  readHostPidMetadataMock: vi.fn(
+    async (): Promise<import("../pid-metadata").HostPidMetadata | null> => null,
+  ),
+}));
+
+vi.mock("../pid-metadata", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../pid-metadata")>()),
+  readHostPidMetadata: mocks.readHostPidMetadataMock,
+  publishedHostProcessGoneAsync: async () => false,
 }));
 
 vi.mock("../../installer", () => ({
@@ -232,6 +249,7 @@ function makeOpts(
     adoption: undefined,
     lifecycleOrigin: "terminal",
     beforeMutate: null,
+    beforeLifecycleMutation: null,
     supervisorRelaunchWait: null,
     ...overrides,
   };
@@ -269,6 +287,7 @@ function sampleStaged(version: string): StagedHostInstallSource {
     stagingDir: "/tmp/staging-dir",
     archivePath: "/tmp/staging-dir/archive.tar.gz",
     archiveIsTemporary: true,
+    acquiredFromLocalSource: false,
     executablePath: "/tmp/staging-dir/traycer-host",
     version,
     runtimeVersion: null,
@@ -429,6 +448,51 @@ describe("provisionHost - Finding 1: lost fast-path prediction never stages insi
       "commit",
       "lock-exit",
     ]);
+  });
+
+  it("uses the exact cooperative stop when ensure upgrades a running 1.5.4 service", async () => {
+    createServiceControllerMock.mockReturnValue({
+      status: async () => ({
+        state: "running",
+        version: "1.5.4",
+        listenUrl: "ws://127.0.0.1:7100/rpc",
+        pid: 4242,
+      }),
+    });
+    readHostInstallRecordMock.mockResolvedValue(sampleRecord("1.5.4"));
+    stageHostInstallSourceMock.mockResolvedValue(sampleStaged("2.0.0"));
+    commitHostInstallSourceMock.mockResolvedValue({
+      record: sampleRecord("2.0.0"),
+      previous: sampleRecord("1.5.4"),
+      installGeneration: "id:install-2.0.0",
+    });
+    mocks.readHostPidMetadataMock.mockResolvedValueOnce({
+      pid: 4242,
+      hostId: "released-host",
+      websocketUrl: "ws://127.0.0.1:7100/rpc",
+      version: "1.5.4",
+      startedAt: "2026-01-01T00:00:00.000Z",
+      processStartIdentity: "linux:fixture-boot 44",
+      processStartIdentityRead: "present",
+      layer0: null,
+      layer0Slot: null,
+    });
+
+    await expect(provisionHost(makeOpts({}))).resolves.toMatchObject({
+      action: "installed",
+    });
+    expect(createServiceInstallLifecycleMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        force: false,
+        shutdown: {
+          shutdownMode: "require-cooperative",
+          expectedShutdownHost: {
+            pid: 4242,
+            startIdentity: "linux:fixture-boot 44",
+          },
+        },
+      }),
+    );
   });
 });
 
@@ -1045,6 +1109,101 @@ describe("provisionHost - beforeMutate gate", () => {
     const result = await provisionHost(makeOpts({ beforeMutate: null }));
 
     expect(result.action).toBe("installed");
+  });
+
+  describe("beforeLifecycleMutation", () => {
+    const notInstalledController = (): {
+      readonly install: Mock;
+      readonly start: Mock;
+    } => {
+      const controller = {
+        status: async () => ({
+          state: "not-installed" as const,
+          version: null,
+          listenUrl: null,
+          pid: null,
+        }),
+        install: vi.fn(),
+        start: vi.fn(),
+        hostStartAdoptionLabel: vi.fn(
+          async (label: { id: string }) => label.id,
+        ),
+      };
+      createServiceControllerMock.mockReturnValue(controller);
+      readHostInstallRecordMock.mockResolvedValue(null);
+      stageHostInstallSourceMock.mockResolvedValue(sampleStaged("2.0.0"));
+      commitHostInstallSourceMock.mockResolvedValue({
+        record: sampleRecord("2.0.0"),
+        previous: null,
+        installGeneration: "id:install-2.0.0",
+      });
+      return controller;
+    };
+
+    it("runs under the lock after staging and before the commit", async () => {
+      notInstalledController();
+
+      const result = await provisionHost(
+        makeOpts({
+          beforeLifecycleMutation: () => {
+            mocks.callOrder.push("before-lifecycle-mutation");
+          },
+        }),
+      );
+
+      expect(result.action).toBe("installed");
+      expect(mocks.callOrder).toEqual([
+        "stage",
+        "lock-enter",
+        "before-lifecycle-mutation",
+        "commit",
+        "lock-exit",
+      ]);
+    });
+
+    it("is not called on a no-op run", async () => {
+      createServiceControllerMock.mockReturnValue({
+        status: async () => ({
+          state: "running",
+          version: "host",
+          listenUrl: "ws://127.0.0.1:7100/rpc",
+          pid: 4242,
+        }),
+        install: vi.fn(),
+        start: vi.fn(),
+        hostStartAdoptionLabel: vi.fn(
+          async (label: { id: string }) => label.id,
+        ),
+      });
+      readHostInstallRecordMock.mockResolvedValue(sampleRecord("2.0.0"));
+      const hook = vi.fn();
+
+      const result = await provisionHost(
+        makeOpts({ beforeLifecycleMutation: hook }),
+      );
+
+      expect(result.action).toBe("noop");
+      expect(hook).not.toHaveBeenCalled();
+    });
+
+    it("ends the call with the hook's error before any commit, install or start", async () => {
+      const controller = notInstalledController();
+      const refusal = new Error("cancelled before the commit");
+
+      await expect(
+        provisionHost(
+          makeOpts({
+            beforeLifecycleMutation: () => {
+              throw refusal;
+            },
+          }),
+        ),
+      ).rejects.toBe(refusal);
+
+      expect(commitHostInstallSourceMock).not.toHaveBeenCalled();
+      expect(controller.install).not.toHaveBeenCalled();
+      expect(controller.start).not.toHaveBeenCalled();
+    });
   });
 });
 

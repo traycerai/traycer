@@ -1,30 +1,42 @@
 import type {
   ClipboardEvent as ReactClipboardEvent,
   CompositionEvent as ReactCompositionEvent,
+  FocusEvent as ReactFocusEvent,
   InputEvent as ReactInputEvent,
   KeyboardEvent as ReactKeyboardEvent,
   MouseEvent as ReactMouseEvent,
   PointerEvent as ReactPointerEvent,
   RefObject,
 } from "react";
-import type {
-  BrowserScreencastCaptureMode,
-  BrowserScreencastClientFrame,
-  BrowserScreencastServerFrame,
+import {
+  type BrowserScreencastCaptureMode,
+  type BrowserScreencastClientFrame,
+  type BrowserScreencastMetadata,
+  type BrowserScreencastServerFrame,
 } from "@traycer/protocol/host/browser/contracts";
-import { createScreencastArmBuffer } from "@/components/epic-canvas/renderers/screencast-arm-buffer";
-import { deriveSpecDeadlineMs } from "@traycer/protocol/host-transport/rtt-deadlines";
-import { VIEWER_CONTROL_PLANE_DEADLINES } from "@/lib/browser-view/sessions/control-plane-deadlines";
+import { BROWSER_TEXT_INPUT_TYPES } from "@traycer/protocol/host/browser/cdp-dispatch";
+import {
+  BROWSER_COMPOSITION_TEXT_LIMIT,
+  type BrowserCompositionOperation,
+} from "@traycer/protocol/host/browser/composition";
+import { appLogger } from "@/lib/logger";
+import { isWindowFocusRestore } from "@/lib/browser-view/tiles/window-focus-restore";
 import {
   buildScreencastPointerFrame,
+  buildUnaimedPointerFrame,
+  UNAIMED_WHEEL,
   inputModifiers,
+  namesNoSurface,
   screencastHistoryKey,
+  screencastKeyCode,
   isScreencastModChord,
   isScreencastPasteChord,
   nextPointerClickCount,
+  POINTER_CLICK_SLOP_PX,
   pointerButton,
   type PointerClickCount,
   type PointerLike,
+  type ScreencastCompositionInput,
   type ScreencastFrameSize,
   type ScreencastInputFrame,
   type ScreencastKeyboardInput,
@@ -35,8 +47,38 @@ import type { BrowserInputChannelLabel } from "@/lib/browser-view/tiles/webrtc-m
 import { wheelDeltaToPixels } from "@/lib/wheel-delta-to-pixels";
 import { isTextHistoryShortcut } from "@traycer-clients/shared/keybindings/text-history-shortcut";
 import { isMac } from "@/lib/keybindings/platform";
+import { endNativeComposition } from "@/lib/native-composition";
+import { isMobileApp } from "@/lib/mobile-app";
+import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
+
+function focusedLocalElement(document: Document): Element | null {
+  let element = document.activeElement;
+  while (element?.shadowRoot?.activeElement)
+    element = element.shadowRoot.activeElement;
+  return element;
+}
+
+function takesLocalTextInput(element: HTMLElement): boolean {
+  if (element instanceof HTMLInputElement)
+    return (
+      !element.readOnly &&
+      !element.matches(":disabled") &&
+      BROWSER_TEXT_INPUT_TYPES.includes(element.type)
+    );
+  if (element instanceof HTMLTextAreaElement)
+    return !element.readOnly && !element.matches(":disabled");
+  return element.isContentEditable;
+}
 
 const WHEEL_LINE_HEIGHT_PX = 16;
+
+const MOUSE_BUTTON_BITS = {
+  left: 1,
+  right: 2,
+  middle: 4,
+  back: 8,
+  forward: 16,
+} as const;
 
 /**
  * Finger travel that commits a touch press to a scroll instead of a tap. Wider
@@ -45,6 +87,39 @@ const WHEEL_LINE_HEIGHT_PX = 16;
  * tap into a one-pixel scroll.
  */
 const TOUCH_SCROLL_SLOP_PX = 8;
+
+/** Text held while control is requested; a grant that never comes drops it. */
+const PENDING_TEXT_LIMIT = 4096;
+
+/** Keys that change another key's meaning and type nothing by themselves. */
+const MODIFIER_KEYS: ReadonlySet<string> = new Set([
+  "Alt",
+  "AltGraph",
+  "CapsLock",
+  "Control",
+  "Fn",
+  "FnLock",
+  "Hyper",
+  "Meta",
+  "Shift",
+  "Super",
+]);
+
+type KeyReleaseEvent = Pick<
+  KeyboardEvent,
+  "code" | "key" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey" | "repeat"
+>;
+
+interface ForwardedKeyDown {
+  readonly frame: ScreencastKeyboardInput;
+  readonly key: string;
+  readonly shiftKey: boolean;
+  readonly hostIsMac: boolean | null;
+}
+
+function keyReleaseIdentity(code: string, key: string): string {
+  return code === "" ? `key:${key}` : `code:${code}`;
+}
 
 export type ScreencastDialog = Extract<
   BrowserScreencastServerFrame,
@@ -59,10 +134,16 @@ export interface ScreencastSessionRefs {
   /** The video plane's paint surface; null on a tile that never negotiated. */
   readonly videoRef: RefObject<HTMLVideoElement | null>;
   readonly imeInputRef: RefObject<HTMLInputElement | null>;
+  /**
+   * A second hidden input lets the keyboard see a different focused field
+   * when a press ends a composition.
+   */
+  readonly imeSpareInputRef: RefObject<HTMLInputElement | null>;
 }
 
 export interface ScreencastOverlayHandlers {
-  readonly onFocus: () => void;
+  readonly onFocus: (event: ReactFocusEvent<HTMLButtonElement>) => void;
+  readonly onMouseDown: (event: ReactMouseEvent<HTMLButtonElement>) => void;
   /** Hover pre-arms, so the click that follows costs no arm round trip. */
   readonly onPointerEnter: () => void;
   /**
@@ -80,11 +161,14 @@ export interface ScreencastOverlayHandlers {
 }
 
 export interface ScreencastImeHandlers {
-  readonly onFocus: () => void;
+  readonly onFocus: (event: ReactFocusEvent<HTMLInputElement>) => void;
+  readonly onBlur: (event: ReactFocusEvent<HTMLInputElement>) => void;
   readonly onKeyDown: (event: ReactKeyboardEvent<HTMLInputElement>) => void;
   readonly onKeyUp: (event: ReactKeyboardEvent<HTMLInputElement>) => void;
   readonly onPaste: (event: ReactClipboardEvent<HTMLInputElement>) => void;
-  readonly onCompositionStart: () => void;
+  readonly onCompositionStart: (
+    event: ReactCompositionEvent<HTMLInputElement>,
+  ) => void;
   readonly onCompositionEnd: (
     event: ReactCompositionEvent<HTMLInputElement>,
   ) => void;
@@ -124,15 +208,23 @@ export type ScreencastInputTransport = (
 export interface ScreencastController {
   readonly activeArmEpoch: () => number | null;
   readonly desiredArmEpoch: () => number | null;
-  readonly lastFrameAt: () => number | null;
   readonly activeDialog: () => ScreencastDialog | null;
   readonly setVisible: (visible: boolean) => void;
   readonly setFrameSize: (frameSize: ScreencastFrameSize | null) => void;
   readonly setActiveDialog: (dialog: ScreencastDialog | null) => void;
-  /** Drops the dialog and composition the previous transport incarnation left. */
-  readonly resetInputContext: () => void;
-  /** Latches the sequence the browser has actually painted (`<img onLoad>`); JPEG-plane pointer frames carry this for host-side hit-test correlation. */
-  readonly notePresentedSequence: (sequence: number | null) => void;
+  /**
+   * Latches the frame the browser has actually painted (`<img onLoad>`);
+   * JPEG-plane pointer frames carry its sequence for host-side hit-test
+   * correlation. Answers whether it was taken: a frame that arrived before the
+   * presentation was retired is not a surface.
+   */
+  readonly notePresentedFrame: (frame: ScreencastPresentedFrame) => boolean;
+  /**
+   * The JPEG presentation ended (a new or resized capture, a failure, a lost
+   * transport): no painted frame is a surface until one that arrived after
+   * this paints.
+   */
+  readonly retirePresentedFrame: () => void;
   /**
    * Latches the host's viewport epoch, the video plane's correlation token -
    * a video tile paints no `castSequence`, so this is what its pointer frames
@@ -160,10 +252,37 @@ export interface ScreencastController {
   readonly setInputTransport: (
     transport: ScreencastInputTransport | null,
   ) => void;
-  /** Frame arrived over the wire: freshness clock + the ack the host gates the next capture on. Fires before paint - a tile acks on arrival, same as PiP. */
-  readonly noteFrameArrived: (sequence: number) => void;
-  /** Allocates the next arm epoch without sending; the caller emits the frame. */
-  readonly startArmEpoch: () => number;
+  /**
+   * Frame arrived over the wire: freshness clock + the ack the host gates the
+   * next capture on. Fires before paint - a tile acks on arrival, same as
+   * PiP, and nothing holds the ack back: the host sends only so many frames
+   * ahead of it. Answers the frame's run, which the painted frame carries
+   * back as `ScreencastPresentedFrame.run`.
+   */
+  readonly noteFrameArrived: (
+    sequence: number,
+    metadata: BrowserScreencastMetadata,
+  ) => number;
+  /**
+   * The stream opened, as a fresh cycle. Answers the claim to send on it, if
+   * any: the one made while nothing could reach the host, or a new one when
+   * `focused`, the person being in the tab already. The caller sends it,
+   * since a stream can open before anything else can be sent on it.
+   */
+  readonly noteStreamOpened: (focused: boolean) => ScreencastArmRequest | null;
+  /**
+   * The stream is not open and its host holds nothing of it: lost, replaced,
+   * or a dial that failed. Input waiting for a stream that never opened is
+   * kept for the one that does, while another will be tried (`redials`);
+   * losing an open one drops everything local.
+   */
+  readonly noteStreamLost: (redials: boolean) => void;
+  readonly noteCompositionCapability: (frame: CompositionCapability) => void;
+  readonly noteTextFocus: (frame: TextFocus) => void;
+  readonly noteTextFocusReady: (supported: boolean) => void;
+  readonly hasTextFocusSupport: () => boolean;
+  readonly noteLocalFocusChange: () => void;
+  readonly noteCompositionEnded: (frame: CompositionEnded) => void;
   readonly noteArmed: (armEpoch: number) => void;
   /**
    * The host refused a pre-arm (another viewer is driving). Latches hover
@@ -178,6 +297,15 @@ export interface ScreencastController {
    * is promoted immediately - the mux cannot reorder against it any more.
    */
   readonly noteInputAck: (armEpoch: number, lastSeq: number) => void;
+  /**
+   * Runs `run` once the press this tile is making has reached the host: none
+   * is down, no arm that would carry a held one is in flight, and the host
+   * has acked the last press frame sent. At once when there is none. Whatever
+   * re-lays the page out (taking Fit) waits on this, or the page moves under
+   * the press and the host refuses it as aimed at a layout that is gone. A
+   * lost arm or press releases the wait.
+   */
+  readonly afterPressReachesHost: (run: () => void) => void;
   readonly disarm: () => void;
   readonly clearLocalArm: (notifyHost: boolean) => void;
   /**
@@ -195,10 +323,98 @@ export interface ScreencastController {
   ) => void;
   readonly handleTileKeyDown: (event: KeyboardEvent) => void;
   readonly handleTileKeyUp: (event: KeyboardEvent) => void;
-  readonly clearClaimedLocalCodes: () => void;
+  /**
+   * A key-up anywhere in the document: the release of a forwarded key whose
+   * up lands outside the tab's input, because focus moved (a dialog, the
+   * address bar), is still the page's.
+   */
+  readonly handleDocumentKeyUp: (event: KeyboardEvent) => void;
+  /** The native `beforeinput`, which React's `onBeforeInput` never sees. */
+  readonly handleBeforeInput: (event: InputEvent) => void;
+  /** The host's report of the tab's page, from every `navState` frame. */
+  readonly noteNavState: (url: string, loading: boolean) => void;
+  readonly abandonKeystrokes: () => void;
+  readonly abandonPointers: () => void;
   readonly handleWheel: (event: WheelEvent, surface: HTMLElement) => void;
   readonly overlayHandlers: ScreencastOverlayHandlers;
   readonly imeHandlers: ScreencastImeHandlers;
+}
+
+export type ScreencastArmRequest = Extract<
+  BrowserScreencastClientFrame,
+  { readonly kind: "arm" | "preArm" }
+>;
+
+/** A painted JPEG frame. */
+export interface ScreencastPresentedFrame {
+  readonly sequence: number;
+  /** What `noteFrameArrived` answered for it (see `receivedRun`). */
+  readonly run: number;
+}
+
+/**
+ * What a press was aimed at: the plane painting when it was made, the
+ * correlation token on screen then, and on the JPEG plane the run of the frame
+ * painted then. The two planes' tokens are different number spaces, so a press
+ * is aimed only on its own plane: one made at `castSequence` 37 is not aimed
+ * at epoch 37.
+ */
+interface PressSurface {
+  readonly plane: BrowserScreencastCaptureMode;
+  readonly token: number | null;
+  readonly run: number | null;
+}
+
+/**
+ * Whether two frames show the page at the same place: the same layout, scroll
+ * and scale. Only the capture time may differ, so a repaint of content that
+ * did not move keeps every point of it where it was.
+ */
+function sameFrameView(
+  a: BrowserScreencastMetadata,
+  b: BrowserScreencastMetadata,
+): boolean {
+  return (
+    a.offsetTop === b.offsetTop &&
+    a.pageScaleFactor === b.pageScaleFactor &&
+    a.deviceWidth === b.deviceWidth &&
+    a.deviceHeight === b.deviceHeight &&
+    a.scrollOffsetX === b.scrollOffsetX &&
+    a.scrollOffsetY === b.scrollOffsetY
+  );
+}
+
+/** What took a composition's target: the person or a dialog, or a new page. */
+type CompositionVoid = "displaced" | "navigated";
+
+/** Whether held wheels name the same point on the same frame, or both lack aim. */
+function sameAim(
+  a: ScreencastPointerInput | null,
+  b: ScreencastPointerInput | null,
+): boolean {
+  if (a === null || b === null) return a === b;
+  return (
+    a.castSequence === b.castSequence &&
+    a.viewportEpoch === b.viewportEpoch &&
+    a.normalizedX === b.normalizedX &&
+    a.normalizedY === b.normalizedY
+  );
+}
+
+/** A scroll as the person made it, in client pixels. */
+interface WheelTravel {
+  readonly pointer: PointerLike;
+  readonly deltaX: number;
+  readonly deltaY: number;
+}
+
+/** Two scrolls as one, ending where the later one did. */
+function addTravel(held: WheelTravel, next: WheelTravel): WheelTravel {
+  return {
+    pointer: next.pointer,
+    deltaX: held.deltaX + next.deltaX,
+    deltaY: held.deltaY + next.deltaY,
+  };
 }
 
 interface CapturedPointer {
@@ -206,47 +422,213 @@ interface CapturedPointer {
   readonly pointerId: number;
 }
 
+type PointerPress = Omit<PointerClickCount, "count">;
+
+type TextFocus = Extract<BrowserScreencastServerFrame, { kind: "textFocus" }>;
+
+type PressImeFocus = "current" | (() => void) | null;
+
+/** `frame`, naming the frame `press` was made on instead of its own. */
+function onFrameOf(
+  press: ScreencastPointerInput,
+  frame: ScreencastPointerInput,
+): ScreencastPointerInput {
+  return {
+    ...frame,
+    castSequence: press.castSequence,
+    viewportEpoch: press.viewportEpoch,
+  };
+}
+
+function pointerPress(
+  event: Pick<PointerLike, "button" | "clientX" | "clientY">,
+): PointerPress {
+  return {
+    button: event.button,
+    clientX: event.clientX,
+    clientY: event.clientY,
+    at: performance.now(),
+  };
+}
+
+type LocalTouchFocus = {
+  readonly holder: Element | null;
+  readonly version: number;
+};
+
+type PendingTextFocusTap = {
+  readonly id: number;
+  readonly focus: LocalTouchFocus;
+  readonly rollback: {
+    readonly restore: Element | null;
+    readonly version: number;
+  } | null;
+};
+
 /** The one finger a touch gesture is being translated from. */
 interface ActiveTouch {
   readonly pointerId: number;
   readonly startX: number;
   readonly startY: number;
   /**
-   * The frame that was on screen when the finger LANDED. A click means "this
-   * point of what I was looking at", and what the user was looking at is the
-   * frame under the press - not whatever has repainted by the time they lift.
+   * What was on screen when the finger LANDED. A click means "this point of
+   * what I was looking at", and that point is still the same one after a
+   * repaint only while the page has not moved under it.
    */
-  readonly downSequence: number | null;
+  readonly downSurface: PressSurface;
+  readonly downFrame: ScreencastPointerInput | null;
+  readonly localFocus: LocalTouchFocus;
   lastX: number;
   lastY: number;
   scrolling: boolean;
 }
 
 /**
- * A touch gesture completed while the host had not yet answered the arm
- * request. They are held in ONE ordered queue rather than in per-kind slots,
- * because the finger's order is the only order the page can be replayed in: a
- * tap belongs before the swipe that followed it and after the swipe that
- * preceded it, and no rule about kinds can recover that.
- *
- * The queue is also why touch does not use the arm buffer. That buffer holds
- * exactly one gesture and drops it when a second `up` lands outside the first
- * `down`'s slop - correct for a mouse, where a press and a release bracket one
- * click, and destructive for touch, where two taps in the window are two
- * gestures and forcing them through one pen annihilated both.
+ * A primary click of a non-touch pointer on a viewer that follows page
+ * focus, from its press until it lifts or travels into a drag. Its release
+ * carries a tap id, as a finger's does; the cursor keeps its own semantics
+ * for everything else.
  */
-type PendingTouchGesture =
+interface FocusPress {
+  readonly pointerId: number;
+  readonly startX: number;
+  readonly startY: number;
+  readonly localFocus: LocalTouchFocus;
+}
+
+/** The cursor left the click slop: the press is a drag. */
+function pressTravelled(
+  press: FocusPress,
+  clientX: number,
+  clientY: number,
+): boolean {
+  return (
+    Math.abs(clientX - press.startX) > POINTER_CLICK_SLOP_PX ||
+    Math.abs(clientY - press.startY) > POINTER_CLICK_SLOP_PX
+  );
+}
+
+interface HeldPointer extends PressPointer {
+  readonly kind: "held";
+  readonly frame: ScreencastPointerInput;
+  readonly surface: PressSurface;
+  readonly press: PointerPress;
+  moveCount: number;
+}
+
+interface LivePointer extends PressPointer {
+  readonly kind: "live";
+  readonly frame: ScreencastPointerInput;
+  readonly surface: PressSurface;
+  /** A stale or unaimed press keeps its own stamp for its remaining steps. */
+  readonly pinned: boolean;
+}
+
+const MAX_HELD_POINTER_MOVES = 120;
+const MAX_HELD_COMPOSITION_FRAMES = 128;
+
+type CompositionCapability = Extract<
+  BrowserScreencastServerFrame,
+  { kind: "compositionCapability" }
+>;
+type CompositionEnded = Extract<
+  BrowserScreencastServerFrame,
+  { kind: "compositionEnded" }
+>;
+
+interface MirroredComposition {
+  readonly armEpoch: number;
+  readonly compositionId: number;
+  readonly target: NonNullable<CompositionCapability["target"]>;
+  phase: "empty" | "marked" | "retired";
+}
+
+interface LocalComposition {
+  readonly input: HTMLInputElement;
+  readonly heldBefore: string;
+  readonly mirror: MirroredComposition | null;
+  nativeEndRequested: boolean;
+}
+
+function localCompositionValue({ input, heldBefore }: LocalComposition): {
+  readonly text: string;
+  readonly prefixLength: number;
+} {
+  const value = input.value;
+  if (!value.startsWith(heldBefore)) return { text: value, prefixLength: 0 };
+  return {
+    text: value.slice(heldBefore.length),
+    prefixLength: heldBefore.length,
+  };
+}
+
+/** Steps keep their place in the queue even when a gesture spans other input. */
+type PendingInput =
   | {
       readonly kind: "wheel";
-      readonly pointer: PointerLike;
-      readonly deltaX: number;
-      readonly deltaY: number;
+      readonly travel: WheelTravel;
+      /**
+       * Where its last step was aimed, on the frame painted then; `null` with
+       * none painted.
+       */
+      readonly aimed: ScreencastPointerInput | null;
+      /** Whether the page navigated since it was made, or was doing so then. */
+      readonly navigated: boolean;
     }
   | {
       readonly kind: "tap";
       readonly down: ScreencastPointerInput;
       readonly up: ScreencastPointerInput;
-    };
+      readonly surface: PressSurface;
+      readonly press: PointerPress;
+    }
+  | {
+      readonly kind: "pointer";
+      readonly gesture: HeldPointer;
+      readonly frame: ScreencastPointerInput;
+    }
+  | { readonly kind: "lostPress" }
+  | { readonly kind: "claim" }
+  | { readonly kind: "text"; readonly text: string; readonly stamp: TypedStamp }
+  | {
+      readonly kind: "composition";
+      readonly armEpoch: number;
+      readonly frame: ScreencastCompositionInput;
+    }
+  | {
+      readonly kind: "key";
+      readonly identity: string;
+      readonly down: ForwardedKeyDown;
+    }
+  | {
+      readonly kind: "keyUp";
+      readonly identity: string;
+      readonly frame: ScreencastKeyboardInput;
+    }
+  | { readonly kind: "nav"; readonly frame: ScreencastNavInput };
+
+/**
+ * What typed input names, taken when it is typed: held text or a held key can
+ * leave after the plane has changed. On JPEG it is the painted frame, or
+ * `null` with none painted, which the host refuses. On video it names
+ * nothing, as a live video key does, and the host takes it as typed there
+ * however late it arrives.
+ */
+type TypedStamp = Pick<ScreencastKeyboardInput, "castSequence">;
+
+/** The mouse or pen a press is made with. */
+interface PressPointer {
+  readonly pointerId: number;
+  readonly pointerType: string;
+}
+
+interface PendingKey {
+  readonly identity: string;
+  readonly down: ForwardedKeyDown;
+  readonly char: ScreencastKeyboardInput;
+  /** The stamp its frames carry. */
+  readonly stamp: TypedStamp;
+}
 
 /**
  * The non-React half of a screencast tile: the arm/disarm epoch protocol, the
@@ -262,18 +644,21 @@ export function createScreencastController(options: {
   readonly sendFrame: (frame: BrowserScreencastClientFrame) => void;
   readonly listeners: ScreencastControllerListeners;
   /**
-   * The host's measured control-plane RTT for this subscription, or `null`
-   * before any `rttProbe` has landed. Only the arm buffer's timeout reads
-   * it, and only when a press is buffered.
-   */
-  readonly readControlPlaneRttMs: () => number | null;
-  /**
    * Whether the video plane has DECODED a frame - not merely attached a
    * track. The `<video>` is in the tree from `ontrack`, blank, while the tile
    * shows its connecting loader; a pointer normalized against that element
    * would be aimed at pixels nobody can see.
    */
   readonly readVideoPainting: () => boolean;
+  /**
+   * Whether the host refuses a press or scroll naming a frame or epoch it no
+   * longer presents (`browser.screencast@2.2`), so one the page moved under can
+   * be sent for it to judge. An older host (v1.5.4) lands some of them and
+   * then strands the button their drag holds; there a bare arm already takes
+   * a driven tab, so such a press is dropped here instead, as before. Known
+   * only once the stream is open.
+   */
+  readonly readHostJudgesStalePress: () => boolean;
   /**
    * What the surface hosting this tile does with `mod+t`, or `null` where it
    * has no answer and the key belongs to the page.
@@ -282,7 +667,7 @@ export function createScreencastController(options: {
    * `reserved-chords-registration.ts`. A native tile gets that chord from
    * main, which claims the keystroke and names the command back to the tile;
    * a streamed tile has no main in its path at all - the app's own keybinding
-   * registry is out of the chain while a tile is armed
+   * registry is out of the chain for a key pressed inside an armed tile
    * (`keybinding-provider.tsx` skips every app action then), and everything
    * this handler does not claim is forwarded to the remote page as input. So
    * the chord has to be claimed HERE or it is not claimed anywhere.
@@ -305,8 +690,8 @@ export function createScreencastController(options: {
 }): ScreencastController {
   const {
     listeners,
-    readControlPlaneRttMs,
     readRequestCloseTab,
+    readHostJudgesStalePress,
     readRequestNewTab,
     readVideoPainting,
     refs,
@@ -314,12 +699,25 @@ export function createScreencastController(options: {
   } = options;
 
   let visible = false;
+  /** Whether what is sent now reaches the host, or waits for it on a resume. */
+  let streamOpen = false;
   let armEpochCounter = 0;
   let desiredArmEpoch: number | null = null;
   let activeArmEpoch: number | null = null;
   let inputSequence = 0;
-  let presentedSequence: number | null = null;
+  let presentedFrame: ScreencastPresentedFrame | null = null;
   let viewportEpoch: number | null = null;
+  /**
+   * The run of the last JPEG frame received. A frame starts a new run when it
+   * shows the page anywhere but exactly where the previous received frame did
+   * (another layout, scroll or scale), or is the first after a retire. Runs
+   * only grow, so content that moved away and back is two new runs.
+   */
+  let receivedRun = 0;
+  /** The view the last received frame showed; `null` forces a new run. */
+  let receivedView: BrowserScreencastMetadata | null = null;
+  /** Frames of a run below this belong to a retired presentation. */
+  let retiredBefore = 0;
   let captureMode: BrowserScreencastCaptureMode = "jpeg";
   let inputTransport: ScreencastInputTransport | null = null;
   let pendingInputTransport: ScreencastInputTransport | null = null;
@@ -330,6 +728,13 @@ export function createScreencastController(options: {
    * overtake it and be stale-rejected ahead of it.
    */
   let lastMuxInputSeq: number | null = null;
+  /**
+   * The newest tap, key or text frame sent on the reliable channel that no
+   * `inputAck` has yet covered. Moves and wheels ride the reliable channel
+   * until one does. Bounded by the ack itself: only these frames set it, so
+   * continuous scrolling behind a tap does not hold it open.
+   */
+  let unconsumedReliableSeq: number | null = null;
   /** Whether the arm request in flight is a speculative (hover) one. */
   let pendingArmIsPreArm = false;
   /**
@@ -345,27 +750,95 @@ export function createScreencastController(options: {
    * the cost of being wrong (the owner released meanwhile) is one click.
    */
   let preArmDenied = false;
-  let lastFrameAt: number | null = null;
   let activeDialog: ScreencastDialog | null = null;
   let composing = false;
+  /**
+   * What took the keyboard's composition target away, so that its text is not
+   * sent when it commits: a page dialog, the toolbar, or a navigation of the
+   * page, after which the commit still takes control (`claimControl`).
+   * `composing` is left alone: the input still has to hold the text until the
+   * keyboard ends the composition.
+   */
+  let compositionVoidedBy: CompositionVoid | null = null;
+  /**
+   * The prefix already committed by presses, or `null` until a press.
+   * If the keyboard shortens this prefix while composing, later additions
+   * go to the field the press chose.
+   */
+  let compositionCommitted: string | null = null;
+  /**
+   * The keyboard's open composition, whoever it was typed for, or `null` when
+   * none is open: the hidden input it is in, and what that input held when it
+   * started, which is not part of it. Unlike `composing`, a lost arm does not
+   * clear it: nothing here ended the keyboard's composition.
+   */
+  let openComposition: LocalComposition | null = null;
+  /** The old proxy can still deliver terminal events during its focus handoff. */
+  let spentMirroredInput: HTMLInputElement | null = null;
+  let mirroredImeHandoffFrom: HTMLInputElement | null = null;
+  let compositionCapability: CompositionCapability | null = null;
+  let textFocusSupported: boolean | null = null;
+  let textFocusDocument: number | null = null;
+  let localFocusVersion = 0;
+  let nextFocusTap = 0;
+  let pendingFocusTap: PendingTextFocusTap | null = null;
+  let textFocusEditable: boolean | null = null;
+  let nextCompositionId = 0;
+  /** Which hidden input typing goes to: the one of the two that last took focus. */
+  let spareInputHasKeys = false;
   let frameSize: ScreencastFrameSize | null = null;
   let capturedPointer: CapturedPointer | null = null;
   let activeTouch: ActiveTouch | null = null;
-  let pendingTouchGestures: PendingTouchGesture[] = [];
-  let suppressPointerId: number | null = null;
+  let focusPress: FocusPress | null = null;
+  let pendingInput: PendingInput[] = [];
+  /** The last press frame sent, under its arm, until an `inputAck` covers it. */
+  let unackedPress: { readonly armEpoch: number; readonly seq: number } | null =
+    null;
+  let pressWaiters: (() => void)[] = [];
+  /**
+   * The last press the person made never reached the page, so its focus is
+   * still on whatever field was chosen before that. Typing goes nowhere until
+   * a press lands: it was meant for the field the lost press would have
+   * chosen. Survives the grant and a lost arm, because neither moves the
+   * page's focus.
+   */
+  let textTargetLost = false;
+  /**
+   * A printable key's frames, held from its keydown until the rest of its
+   * keystroke says what it did. A keyboard that is not yet composing can
+   * start a composition with this very key (iOS WebKit marks neither
+   * `isComposing` nor `keyCode` 229 on it), and a key that became part of a
+   * composition must not also reach the page as a typed key. Its `input` of
+   * `insertText` of its own character says it typed; `compositionstart`, or a
+   * `beforeinput` or `input` of `insertCompositionText`, says it composed; a
+   * keyup before either says it typed nothing here, which is still a key the
+   * page should see. Only its own keystroke in this field decides it: focus
+   * leaving, a lost text target, a press, a paste or a nav drops it unsent, so
+   * the page never holds a key it was not told was released.
+   *
+   * Written only through `setPendingKey`, and by `abandonKeystrokes`.
+   */
+  let pendingKey: PendingKey | null = null;
+  /**
+   * The held key dropped when the window left (`abandonKeystrokes`), until
+   * its keyup or the next keystroke. Its input may keep focus, so its text can
+   * still come, and goes as typed where the key was, not on what is painted by
+   * then.
+   */
+  let abandonedKey: PendingKey | null = null;
+  /**
+   * The page the host last reported on this stream, to tell a new page from a
+   * repeat; `null` before its first report.
+   */
+  let navUrl: string | null = null;
+  let navLoading = false;
+  const suppressedPointers = new Set<number>();
   let pointerClickCount: PointerClickCount | null = null;
-  let pendingNav: ScreencastNavInput[] = [];
-  const acceptedPointerDowns = new Map<
+  const pointerDowns = new Map<
     ScreencastPointerInput["button"],
-    ScreencastPointerInput
+    HeldPointer | LivePointer
   >();
-  const forwardedKeyDowns = new Map<
-    string,
-    {
-      readonly frame: ScreencastKeyboardInput;
-      readonly hostIsMac: boolean | null;
-    }
-  >();
+  const forwardedKeyDowns = new Map<string, ForwardedKeyDown>();
   const claimedLocalCodes = new Set<string>();
 
   /**
@@ -379,41 +852,98 @@ export function createScreencastController(options: {
     (readVideoPainting() ? refs.videoRef.current : null) ??
     refs.imageRef.current;
 
-  /**
-   * The one place the display plane decides anything on this side: which token
-   * the pointer frames (and the arm buffer) correlate against. `captureMode`
-   * is the host telling us whether a JPEG frame is coming at all - `video`
-   * covers the whole time its cast is stopped, live track or not - so the
-   * epoch is the only token that exists in that window.
-   */
-  const correlationToken = (): number | null =>
-    captureMode === "video" ? viewportEpoch : presentedSequence;
+  const presentedCastSequence = (): number | null =>
+    captureMode === "jpeg" ? (presentedFrame?.sequence ?? null) : null;
 
-  const armBuffer = createScreencastArmBuffer<ScreencastPointerInput>(
-    () => {
-      pointerClickCount = null;
-      if (capturedPointer === null) return;
-      suppressPointerId = capturedPointer.pointerId;
-    },
-    () =>
-      deriveSpecDeadlineMs(
-        VIEWER_CONTROL_PLANE_DEADLINES.armBuffer,
-        readControlPlaneRttMs(),
-      ),
-  );
+  const typedStamp = (): TypedStamp =>
+    captureMode === "video" ? {} : { castSequence: presentedCastSequence() };
 
-  const sendInput = (frame: ScreencastInputFrame): void => {
-    if (activeArmEpoch === null) return;
-    if (frame.kind === "keyboard") {
-      if (frame.type === "rawKeyDown") {
-        const held = forwardedKeyDowns.get(frame.code);
-        forwardedKeyDowns.set(frame.code, {
-          frame,
-          hostIsMac:
-            held === undefined ? options.readHostIsMac() : held.hostIsMac,
-        });
-      } else if (frame.type === "keyUp") forwardedKeyDowns.delete(frame.code);
+  const setPendingKey = (next: PendingKey | null): void => {
+    pendingKey = next;
+    abandonedKey = null;
+  };
+
+  /** An epoch can only address the decoded video that the viewer sees. */
+  const correlationToken = (): number | null => {
+    if (captureMode === "video") {
+      return readVideoPainting() ? viewportEpoch : null;
     }
+    return presentedCastSequence();
+  };
+
+  const currentSurface = (): PressSurface => ({
+    plane: captureMode,
+    token: correlationToken(),
+    run: captureMode === "video" ? null : (presentedFrame?.run ?? null),
+  });
+
+  /** No painted frame is a surface until one received from here on paints. */
+  const retirePresentation = (): void => {
+    receivedView = null;
+    receivedRun += 1;
+    retiredBefore = receivedRun + 1;
+    presentedFrame = null;
+  };
+
+  /**
+   * Whether a press still points at what it was aimed at. On the JPEG plane
+   * it does while every frame received since it shows the page where the
+   * press's frame did, painted yet or not: a page repainting in place (a
+   * caret, a ticking clock, an animation elsewhere) has not moved the point
+   * under the finger, and refusing on every repaint loses most taps on a page
+   * that repaints often. A video-plane epoch moves only with the layout, so
+   * there a new token is always moved content.
+   *
+   * This decides only what the person sees here (the keyboard, the text that
+   * follows). The tap names the frame it was pressed on, and the host, which
+   * knows every frame it sent and its epoch, decides whether it lands - and
+   * drops the typing after one it refuses.
+   */
+  const pressStillAimed = (surface: PressSurface): boolean => {
+    const token = correlationToken();
+    if (surface.plane !== captureMode) return false;
+    if (surface.token === null || token === null) return false;
+    if (captureMode === "video") return surface.token === token;
+    return surface.run !== null && surface.run === receivedRun;
+  };
+
+  /**
+   * Whether a press the page moved under stays here, unsent: on a host that
+   * does not judge one (`readHostJudgesStalePress`), as before it could. Until
+   * the stream opens nobody knows which host it is, so a press made then is
+   * held, and judged when it is sent.
+   */
+  const dropsStalePress = (aimed: boolean): boolean =>
+    !aimed && streamOpen && !readHostJudgesStalePress();
+
+  /**
+   * What became of one touch tap, at debug level: a tap the page never
+   * receives is otherwise silent on both sides of the wire.
+   */
+  const logTap = (outcome: string, downSequence: number | null): void => {
+    appLogger.debug("screencast tap", {
+      outcome,
+      downSequence,
+      // Not named for a token: the log sanitizer redacts any such field.
+      currentFrameStamp: correlationToken(),
+      captureMode,
+      armEpoch: activeArmEpoch,
+      frameWidth: frameSize?.width ?? null,
+      frameHeight: frameSize?.height ?? null,
+      surface: paintSurface() !== null,
+    });
+  };
+
+  const sendWireInput = (
+    frame: ScreencastInputFrame,
+    channel: BrowserInputChannelLabel | null,
+  ): void => {
+    if (activeArmEpoch === null) return;
+    if (frame.kind === "pointer" && frame.type === "down") {
+      textTargetLost = false;
+      setPendingKey(null);
+    }
+    if (frame.kind === "insertText") engageControl();
     // One encoder, two sinks: the DataChannels carry the SAME wire frame the
     // mux would have carried, so the host has a single parse path.
     const wire: BrowserScreencastClientFrame = {
@@ -423,18 +953,45 @@ export function createScreencastController(options: {
       seq: inputSequence,
     };
     inputSequence += 1;
+    if (isPressFrame(frame)) {
+      unackedPress = { armEpoch: activeArmEpoch, seq: wire.seq };
+    }
     const transport = inputTransport;
+    const preferred =
+      transport === null || captureMode !== "video" ? null : channel;
+    // A move or wheel sent on the lossy channel while a reliable frame is
+    // still unconsumed can overtake it, and the host's one sequence would then
+    // reject the tap or key as stale. Behind it, on the ordered reliable
+    // channel, it cannot.
     const label =
-      transport === null || captureMode !== "video"
-        ? null
-        : inputTransportLabel(frame);
+      preferred === "input-lossy" && unconsumedReliableSeq !== null
+        ? "input-reliable"
+        : preferred;
     if (
       label !== null &&
       transport !== null &&
       transport(label, JSON.stringify(wire))
     ) {
+      if (label === "input-reliable") {
+        // The host acks only what arrives on the mux, so the same frame goes
+        // there too, under the same sequence. The host's watermark keeps
+        // exactly one copy, in order: whichever arrives first, everything
+        // after it in either stream carries a higher sequence. The ack that
+        // copy earns is what says this frame has been consumed.
+        // A promoted motion follows the fence but never extends it.
+        if (preferred === "input-reliable") unconsumedReliableSeq = wire.seq;
+        lastMuxInputSeq = wire.seq;
+        sendFrame(wire);
+      }
       return;
     }
+    // The host keeps one sequence for the mux and the channels, and the mux
+    // runs behind them: a later frame sent on a channel would arrive first and
+    // have this one rejected as stale. So the frames after it follow it on the
+    // mux until the host acks it, and promotion takes the channel back then -
+    // in either capture mode, since the plane can return to video before the
+    // ack does.
+    if (transport !== null) inputTransport = null;
     lastMuxInputSeq = wire.seq;
     sendFrame(wire);
   };
@@ -469,74 +1026,170 @@ export function createScreencastController(options: {
   // Coalescing every tick into at most one send per animation frame caps each
   // continuous stream at ~60/s, leaving headroom for keyboard bursts and
   // clicks sharing the same budget.
-  const moveInput = rafCoalescer((_pending, next) => next, sendInput);
-  const wheelInput = rafCoalescer(
-    (pending, next) => ({
-      ...next,
-      deltaX: pending.deltaX + next.deltaX,
-      deltaY: pending.deltaY + next.deltaY,
-    }),
-    // A pending move belongs ahead of the wheel it preceded.
+  const moveInput = rafCoalescer(
+    (_pending, next) => next,
     (frame) => {
-      moveInput.flush();
-      sendInput(frame);
+      sendWireInput(frame, "input-lossy");
     },
   );
-
-  const sendDiscretePointer = (frame: ScreencastPointerInput): void => {
-    wheelInput.flush();
+  const sendWheel = (
+    frame: ScreencastPointerInput,
+    channel: BrowserInputChannelLabel,
+  ): void => {
     moveInput.flush();
-    sendInput(frame);
-    if (frame.type === "down") {
-      acceptedPointerDowns.set(frame.button, frame);
-      return;
+    sendWireInput(frame, channel);
+  };
+  /**
+   * A wheel of a viewer that holds the claim. One more tick of a scroll is
+   * droppable; an unaimed wheel scrolls nothing and is sent only to take
+   * control, so losing it would leave the tab with whoever was driving.
+   */
+  const sendLiveWheel = (frame: ScreencastPointerInput): void =>
+    sendWheel(frame, namesNoSurface(frame) ? "input-reliable" : "input-lossy");
+  const wheelInput = rafCoalescer(
+    // An unaimed wheel only takes control, which the aimed one does too.
+    (pending, next) =>
+      namesNoSurface(next)
+        ? pending
+        : {
+            ...next,
+            deltaX: pending.deltaX + next.deltaX,
+            deltaY: pending.deltaY + next.deltaY,
+          },
+    sendLiveWheel,
+  );
+
+  // A pending wheel and the discrete input that follows it have to take the
+  // same ordered paths. Once a wheel's own animation frame sends it, that
+  // continuous input remains droppable.
+  const sendInput = (frame: ScreencastInputFrame): void => {
+    moveInput.flush();
+    const wheel = wheelInput.take();
+    if (wheel !== null) sendWireInput(wheel, "input-reliable");
+    sendWireInput(frame, inputTransportLabel(frame));
+  };
+
+  // The chain describes what the page received, using the original press
+  // times even when several clicks reach the page together on arm.
+  const sendPointerDown = (
+    frame: ScreencastPointerInput,
+    press: PointerPress,
+  ): ScreencastPointerInput => {
+    const counted = nextPointerClickCount(pointerClickCount, press, press.at);
+    pointerClickCount = counted;
+    const down = { ...frame, clickCount: counted.count };
+    sendInput(down);
+    return down;
+  };
+
+  const sendPointerClick = (
+    down: ScreencastPointerInput,
+    up: ScreencastPointerInput,
+    press: PointerPress,
+  ): void => {
+    const { clickCount } = sendPointerDown(down, press);
+    sendInput({ ...up, clickCount });
+  };
+
+  const retireMirroredComposition = (): void => {
+    pendingInput = pendingInput.filter((entry) => entry.kind !== "composition");
+    if (openComposition !== null) resetMirroredComposition(openComposition);
+  };
+
+  const invalidateLegacyTextTarget = (by: CompositionVoid): void => {
+    setPendingKey(null);
+    // A composition already displaced is cancelled for good: a navigation
+    // after it must not have its commit take control.
+    if (
+      composing &&
+      !openComposition?.mirror &&
+      compositionVoidedBy !== "displaced"
+    ) {
+      compositionVoidedBy = by;
     }
-    if (frame.type === "up") acceptedPointerDowns.delete(frame.button);
   };
 
   const resetTransientInput = (): void => {
-    armBuffer.drop();
+    // A press discarded here never reached the page, so the field it chose
+    // never took focus: the text that follows must not reach the old one. A
+    // finger still down and not yet scrolling is such a press too: its
+    // release, with nothing left to end, records nothing.
+    if (
+      (activeTouch !== null && !activeTouch.scrolling) ||
+      pendingInput.some(
+        (entry) =>
+          entry.kind === "tap" ||
+          (entry.kind === "pointer" && entry.frame.type === "down") ||
+          entry.kind === "lostPress",
+      )
+    ) {
+      textTargetLost = true;
+    }
     activeTouch = null;
-    pendingTouchGestures = [];
-    pendingNav = [];
+    focusPress = null;
+    pendingInput = [];
+    setPendingKey(null);
     forwardedKeyDowns.clear();
     claimedLocalCodes.clear();
-    suppressPointerId = null;
-    acceptedPointerDowns.clear();
+    suppressedPointers.clear();
+    pointerDowns.clear();
     pointerClickCount = null;
     moveInput.cancel();
     wheelInput.cancel();
     releaseCapturedPointer();
   };
 
+  // Held input goes out only with an arm, so with none in flight it is not
+  // on its way to the host. A press sent under an arm that has since gone is
+  // never acked, and never reaches the page either.
+  const pressOutstanding = (): boolean =>
+    activeTouch !== null ||
+    pointerDowns.size > 0 ||
+    (activeArmEpoch === null && desiredArmEpoch !== null) ||
+    (unackedPress !== null && unackedPress.armEpoch === activeArmEpoch);
+
+  const settlePressWaiters = (): void => {
+    if (pressWaiters.length === 0 || pressOutstanding()) return;
+    const waiting = pressWaiters;
+    pressWaiters = [];
+    for (const run of waiting) run();
+  };
+
   const resetLocalArmRefs = (): number | null => {
     const armEpoch = activeArmEpoch ?? desiredArmEpoch;
+    const composition = openComposition;
+    const endsMirroredWord = composition?.mirror?.armEpoch === armEpoch;
     desiredArmEpoch = null;
     activeArmEpoch = null;
     lastMuxInputSeq = null;
+    unconsumedReliableSeq = null;
     gestureArmed = false;
-    activeDialog = null;
-    composing = false;
+    // The card answers only the current dialog, so dropping it takes the card
+    // down: left up, it could never be answered, and the host's settle for it
+    // would find nothing here to match.
+    if (activeDialog !== null) {
+      activeDialog = null;
+      listeners.onDialogSettled();
+    }
+    if (!endsMirroredWord) composing = false;
     resetTransientInput();
+    if (endsMirroredWord) resetMirroredComposition(composition);
+    resetTextFocus();
+    settlePressWaiters();
     return armEpoch;
   };
 
-  const startArmEpoch = (): number => {
+  const newArmRequest = (kind: "arm" | "preArm"): ScreencastArmRequest => {
     armEpochCounter += 1;
     desiredArmEpoch = armEpochCounter;
     inputSequence = 0;
-    // Minting an epoch outside `sendArmRequest` (the reconnect-with-focus arm
-    // in `use-screencast-session`) is always a real claim.
-    pendingArmIsPreArm = false;
-    gestureArmed = true;
-    return armEpochCounter;
+    pendingArmIsPreArm = kind === "preArm";
+    gestureArmed = kind === "arm";
+    return { kind, hasBinaryPayload: false, armEpoch: armEpochCounter };
   };
 
   const sendArmRequest = (kind: "arm" | "preArm"): void => {
-    const armEpoch = startArmEpoch();
-    pendingArmIsPreArm = kind === "preArm";
-    gestureArmed = kind === "arm";
-    sendFrame({ kind, hasBinaryPayload: false, armEpoch });
+    sendFrame(newArmRequest(kind));
   };
 
   /**
@@ -566,6 +1219,8 @@ export function createScreencastController(options: {
    * epoch matches it any more).
    */
   const armForGesture = (): void => {
+    // The proxy move can run even after its arm was revoked.
+    if (mirroredImeHandoffFrom !== null) return;
     if (activeArmEpoch !== null) {
       engageControl();
       return;
@@ -587,103 +1242,956 @@ export function createScreencastController(options: {
     sendFrame({ kind: "disarm", hasBinaryPayload: false, armEpoch });
   };
 
-  const deliverArmBuffer = (): void => {
-    const hadPending = armBuffer.hasPending();
-    const gesture = armBuffer.takeIfCurrent(correlationToken());
-    if (gesture === null) {
-      if (hadPending && capturedPointer !== null) {
-        suppressPointerId = capturedPointer.pointerId;
-      }
-      return;
+  const replayHeldPointer = (
+    entry: Extract<PendingInput, { kind: "pointer" }>,
+  ): boolean => {
+    const { gesture, frame } = entry;
+    if (frame.type === "down") {
+      const aimed = pressStillAimed(gesture.surface);
+      if (dropsStalePress(aimed)) return false;
+      const down = sendPointerDown(frame, gesture.press);
+      pointerDowns.set(down.button, {
+        kind: "live",
+        pointerId: gesture.pointerId,
+        pointerType: gesture.pointerType,
+        frame: down,
+        surface: gesture.surface,
+        pinned: !aimed,
+      });
+      return aimed;
     }
-    sendDiscretePointer(gesture.down);
-    sendDiscretePointer(gesture.up);
+    const accepted = pointerDowns.get(gesture.frame.button);
+    if (accepted?.kind !== "live" || accepted.pointerId !== gesture.pointerId) {
+      if (frame.type === "up") endUnsentFocusTap(frame.focusTapId);
+      return true;
+    }
+    if (frame.type === "up") pointerDowns.delete(gesture.frame.button);
+    sendInput({
+      ...frame,
+      clickCount: frame.type === "up" ? accepted.frame.clickCount : 0,
+    });
+    return true;
   };
 
   /**
-   * The gestures a finger completed while the arm request was in flight,
-   * replayed in the order they were made now that there is an epoch to stamp
-   * them with. Without this the whole first interaction with a freshly-opened
-   * tile is lost: arming is a round trip, and on a relay it easily outlasts a
-   * swipe or a tap.
-   *
-   * A stale TAP is dropped rather than sent. Its coordinates were normalized
-   * against the frame that was on screen when the finger landed, so replaying
-   * it against a frame that has since repainted clicks whatever moved into
-   * that spot - the same refusal the arm buffer applies to a mouse click. A
-   * wheel keeps no such promise: it carries a delta, and scrolling by it is
-   * right whatever the page has repainted underneath.
+   * A held wheel as it is sent: on what is painting now, since a repaint does
+   * not change what scrolling by a delta means. One made on no painted frame,
+   * or on a page that has navigated since, has no such claim on what is
+   * painting now: a host that judges it gets it as it was made, for that host
+   * to refuse and give control for.
    */
-  const flushPendingTouchGestures = (): void => {
-    const queued = pendingTouchGestures;
-    pendingTouchGestures = [];
-    if (activeArmEpoch === null) return;
-    // A multi-click chain describes what the PAGE received. Discarding a stale
-    // tap breaks it, so nothing after the discard may claim to continue it -
-    // neither the taps still in this queue, whose counts were stamped when they
-    // were made, nor the next tap the finger produces.
-    let chainBroken = false;
-    for (const gesture of queued) {
-      if (gesture.kind === "wheel") {
-        const frame = buildPointerFrame({
-          event: gesture.pointer,
-          type: "wheel",
-          clampToEdge: true,
-          deltaX: gesture.deltaX,
-          deltaY: gesture.deltaY,
-        });
-        if (frame !== null) sendDiscretePointer(frame);
-        continue;
-      }
-      // Whichever plane stamped it: exactly one of the two tokens is set, and
-      // it is the one `correlationToken` was reading when the finger landed.
-      if (
-        (gesture.down.castSequence ?? gesture.down.viewportEpoch) !==
-        correlationToken()
-      ) {
-        chainBroken = true;
-        continue;
-      }
-      sendDiscretePointer(
-        chainBroken ? { ...gesture.down, clickCount: 1 } : gesture.down,
-      );
-      sendDiscretePointer(
-        chainBroken ? { ...gesture.up, clickCount: 1 } : gesture.up,
-      );
+  const mapReplayWheel = (
+    entry: Extract<PendingInput, { kind: "wheel" }>,
+  ): ScreencastPointerInput | null => {
+    const { aimed, navigated, travel } = entry;
+    const asMade: ScreencastPointerInput =
+      aimed === null
+        ? UNAIMED_WHEEL
+        : { ...aimed, deltaX: travel.deltaX, deltaY: travel.deltaY };
+    const judged = readHostJudgesStalePress();
+    if (judged && (navigated || aimed === null)) return asMade;
+    return buildWheelFrame(travel, true) ?? (judged ? asMade : null);
+  };
+
+  /**
+   * A key held for the grant, or its release. Typing after a press the page
+   * never received goes nowhere, as a live key does (see `textTargetLost`),
+   * and a release goes only where its key went.
+   */
+  const replayHeldKey = (
+    entry: Extract<PendingInput, { kind: "key" | "keyUp" }>,
+  ): void => {
+    if (entry.kind === "key") {
+      if (!textTargetLost) forwardKeyDown(entry.identity, entry.down);
+      return;
     }
-    if (chainBroken) pointerClickCount = null;
+    if (forwardedKeyDowns.delete(entry.identity)) sendInput(entry.frame);
+  };
+
+  /** Sends a queued tap, and says whether it still pointed where it was aimed. */
+  const replayHeldTap = (
+    entry: Extract<PendingInput, { kind: "tap" }>,
+  ): boolean => {
+    const aimed = pressStillAimed(entry.surface);
+    logTap(aimed ? "sent-on-arm" : "stale-on-arm", entry.surface.token);
+    if (dropsStalePress(aimed)) {
+      endUnsentFocusTap(entry.up.focusTapId);
+      return false;
+    }
+    sendPointerClick(entry.down, entry.up, entry.press);
+    return aimed;
+  };
+
+  const replayHeldComposition = ({
+    armEpoch,
+    frame,
+  }: Extract<PendingInput, { kind: "composition" }>): void => {
+    if (
+      activeArmEpoch === armEpoch &&
+      !textTargetLost &&
+      compositionCapability?.target?.targetToken === frame.targetToken
+    ) {
+      sendInput(frame);
+    }
+  };
+
+  const replayHeldInput = (entry: PendingInput): boolean => {
+    switch (entry.kind) {
+      case "wheel": {
+        const wheel = mapReplayWheel(entry);
+        if (wheel !== null) sendWheel(wheel, "input-reliable");
+        break;
+      }
+      case "tap":
+        return replayHeldTap(entry);
+      case "pointer":
+        return replayHeldPointer(entry);
+      case "lostPress":
+        noteLostPress();
+        break;
+      case "claim":
+        if (readHostJudgesStalePress())
+          sendWheel(UNAIMED_WHEEL, "input-reliable");
+        break;
+      case "text":
+        if (!textTargetLost) {
+          sendInput({ kind: "insertText", text: entry.text, ...entry.stamp });
+        }
+        break;
+      case "composition":
+        replayHeldComposition(entry);
+        break;
+      case "key":
+      case "keyUp":
+        replayHeldKey(entry);
+        break;
+      case "nav":
+        sendInput(entry.frame);
+        break;
+    }
+    return true;
+  };
+
+  /**
+   * The input made while the arm request was in flight, replayed in the order
+   * it was made now that there is an epoch to stamp it with. Without this the
+   * whole first interaction with a freshly-opened tile is lost: arming is a
+   * round trip, and on a relay it easily outlasts a swipe, a tap or a word.
+   *
+   * A stale TAP - one whose page has moved under it (`pressStillAimed`) - is
+   * still sent to a host that judges it (`dropsStalePress`), naming the frame
+   * the finger landed on, as a stale mouse gesture is: the host refuses it
+   * rather than clicking whatever moved into that spot, and the tap takes
+   * control all the same. Here it is a lost press. Text typed after a press
+   * the page never received is dropped (see `textTargetLost`).
+   *
+   * A held wheel goes reliably, unlike a live one: it asked for control, and
+   * may be all there is to take it. For what it names see `mapReplayWheel`.
+   */
+  const flushPendingInput = (): void => {
+    const queued = pendingInput;
+    pendingInput = [];
+    if (activeArmEpoch === null || queued.length === 0) return;
+    const downAtGrant = [...pointerDowns.values()];
+    pointerDowns.clear();
+    let discardedOnReplay = false;
+    for (const entry of queued) {
+      if (!replayHeldInput(entry)) {
+        discardedOnReplay = true;
+        noteLostPress();
+      }
+    }
+    for (const gesture of downAtGrant) {
+      if (
+        ![...pointerDowns.values()].some(
+          ({ pointerId }) => pointerId === gesture.pointerId,
+        )
+      ) {
+        suppressedPointers.add(gesture.pointerId);
+      }
+    }
+    // After a stale replay, the first live press starts its own chain.
+    if (discardedOnReplay) pointerClickCount = null;
   };
 
   const noteArmed = (armEpoch: number): void => {
     // The host resets its `lastSeq` on every arm, so this epoch starts with an
     // empty mux by definition.
     lastMuxInputSeq = null;
+    unconsumedReliableSeq = null;
     preArmDenied = false;
     adoptPendingTransport();
     activeArmEpoch = armEpoch;
     if (gestureArmed) listeners.onControlEngaged(armEpoch);
-    // The finger's own gestures first, in the order it made them; then the
-    // mouse path's buffered click, which is a different pointer's business.
-    flushPendingTouchGestures();
-    deliverArmBuffer();
-    const pending = pendingNav;
-    pendingNav = [];
-    for (const frame of pending) sendInput(frame);
+    flushPendingInput();
+    settlePressWaiters();
+  };
+
+  /**
+   * Typing held across a navigation and a canceled held press still take
+   * control. An unaimed wheel takes it without forwarding either input.
+   * A claim held before open is gated at replay, once the version is known.
+   */
+  const claimControl = (): void => {
+    if (streamOpen && !readHostJudgesStalePress()) return;
+    if (activeArmEpoch !== null) {
+      sendWheel(UNAIMED_WHEEL, "input-reliable");
+      return;
+    }
+    if (pendingInput.some((entry) => entry.kind === "claim")) return;
+    pendingInput.push({ kind: "claim" });
+  };
+
+  /**
+   * The page navigated under the input held for the grant. Typing goes no
+   * further (`claimControl`). A click, a tap and a scroll name the frame they
+   * were made on, so they go as they were made and the host refuses them if
+   * that page is gone; an older host would land some of them, so there only a
+   * tap is kept, judged on its frame when it is replayed (`pressStillAimed`).
+   * A nav is a request about no page at all. A mirrored word stays in
+   * order with those requests until the host withdraws its target.
+   */
+  const carryHeldInputAcrossNavigation = (): void => {
+    const judged = readHostJudgesStalePress();
+    if (!judged) {
+      discardHeldPresses(() => true);
+      for (const [button, pointer] of pointerDowns) {
+        if (pointer.kind !== "held") continue;
+        pointerDowns.delete(button);
+        suppressedPointers.add(pointer.pointerId);
+      }
+    }
+    const held = pendingInput;
+    pendingInput = [];
+    for (const entry of held) {
+      switch (entry.kind) {
+        case "text":
+        case "key":
+        case "keyUp":
+        case "claim":
+          claimControl();
+          break;
+        case "wheel":
+          if (judged) pendingInput.push({ ...entry, navigated: true });
+          break;
+        case "composition":
+        case "pointer":
+        case "lostPress":
+        case "nav":
+        case "tap":
+          pendingInput.push(entry);
+          break;
+      }
+    }
+  };
+
+  /**
+   * Text the person committed into the IME input. Typing into the tab is
+   * reaching for it, as a press is, so a tile without control asks for it
+   * and holds the text until the grant: focus left here by another device
+   * taking control, or by the window handing it back, has nothing else to
+   * re-arm it. A refused or lost arm drops the held text with the rest of
+   * the transient input.
+   */
+  const commitText = (text: string, stamp: TypedStamp): void => {
+    if (activeArmEpoch !== null) {
+      if (!textTargetLost) sendInput({ kind: "insertText", text, ...stamp });
+      return;
+    }
+    armForGesture();
+    // A same-URL reload can report loading both before and after committing
+    // the new document. Holding text now risks replaying it across that
+    // boundary on a peer that cannot check the presented frame.
+    if (navLoading) {
+      claimControl();
+      return;
+    }
+    let held = 0;
+    for (const entry of pendingInput) {
+      if (entry.kind === "text") held += entry.text.length;
+    }
+    const kept = text.slice(0, Math.max(0, PENDING_TEXT_LIMIT - held));
+    if (kept === "") return;
+    const last = pendingInput.at(-1);
+    // A video stamp's `castSequence` is absent and a JPEG one's never is, so
+    // text typed on the two planes never merges.
+    if (
+      last?.kind === "text" &&
+      last.stamp.castSequence === stamp.castSequence
+    ) {
+      pendingInput[pendingInput.length - 1] = {
+        kind: "text",
+        text: last.text + kept,
+        stamp,
+      };
+      return;
+    }
+    pendingInput.push({ kind: "text", text: kept, stamp });
+  };
+
+  /**
+   * The open composition's text past what a press already committed of it. A
+   * conversion that rewrote that part (kana to kanji) adds nothing.
+   */
+  const addedToComposition = (composed: string): string => {
+    const committed = compositionCommitted ?? "";
+    return composed.startsWith(committed)
+      ? composed.slice(committed.length)
+      : "";
+  };
+
+  const updateCommittedCompositionPrefix = (
+    input: HTMLInputElement,
+    event: Event,
+  ): void => {
+    if (
+      compositionVoidedBy === null &&
+      input === openComposition?.input &&
+      event instanceof InputEvent &&
+      event.inputType === "insertCompositionText" &&
+      event.data !== null &&
+      compositionCommitted?.startsWith(event.data)
+    ) {
+      compositionCommitted = event.data;
+    }
+  };
+
+  const keyInput = (): HTMLInputElement | null =>
+    (spareInputHasKeys ? refs.imeSpareInputRef : refs.imeInputRef).current;
+
+  const isKeyInput = (target: EventTarget | null): boolean =>
+    target !== null &&
+    (target === refs.imeInputRef.current ||
+      target === refs.imeSpareInputRef.current);
+
+  const followsPageTextFocus = (): boolean =>
+    textFocusSupported === true && isCoarsePointer();
+
+  // DOM focus is synchronous. Authorize only the target of this call, for
+  // the duration of the call, so a focus event from any other path is refused.
+  let ruleFocusTarget: HTMLInputElement | null = null;
+  const focusTextKeyboard = (input: HTMLInputElement): void => {
+    const previous = ruleFocusTarget;
+    ruleFocusTarget = input;
+    try {
+      input.focus();
+    } finally {
+      ruleFocusTarget = previous;
+    }
+  };
+
+  /**
+   * The page's field lost focus, so an uncommitted word has nowhere to go: it
+   * is dropped before the blur, which would otherwise end it into the page.
+   */
+  const discardPageComposition = (): void => {
+    const open = openComposition;
+    if (open === null && !composing) return;
+    openComposition = null;
+    composing = false;
+    compositionCommitted = null;
+    compositionVoidedBy = null;
+    const mirror = open?.mirror;
+    if (mirror?.phase === "marked")
+      sendCompositionOperation(mirror, { kind: "cancel" });
+    if (mirror) mirror.phase = "retired";
+    if (open !== null) open.input.value = "";
+    listeners.onComposingChange(false);
+    endNativeComposition();
+  };
+
+  const closeTextKeyboard = (restore: Element | null): void => {
+    const focused = keyInput()?.ownerDocument.activeElement;
+    if (!(focused instanceof HTMLElement) || !isKeyInput(focused)) return;
+    discardPageComposition();
+    if (
+      restore instanceof HTMLElement &&
+      restore.isConnected &&
+      visible &&
+      activeDialog === null &&
+      !isKeyInput(restore)
+    )
+      restore.focus();
+    if (focused === focused.ownerDocument.activeElement) focused.blur();
+  };
+
+  const tapStillOwnsLocalFocus = (focus: LocalTouchFocus): boolean => {
+    const input = keyInput();
+    return (
+      input !== null &&
+      visible &&
+      activeDialog === null &&
+      focus.version === localFocusVersion &&
+      focus.holder === focusedLocalElement(input.ownerDocument)
+    );
+  };
+
+  const releaseLocalTextFocus = (focus: LocalTouchFocus): void => {
+    const holder = focus.holder;
+    if (
+      holder instanceof HTMLElement &&
+      !isKeyInput(holder) &&
+      takesLocalTextInput(holder) &&
+      tapStillOwnsLocalFocus(focus)
+    )
+      holder.blur();
+  };
+
+  const undoGestureFocus = (tap: PendingTextFocusTap): void => {
+    const rollback = tap.rollback;
+    if (
+      rollback === null ||
+      rollback.version !== localFocusVersion ||
+      !isKeyInput(document.activeElement)
+    )
+      return;
+    closeTextKeyboard(rollback.restore);
+  };
+
+  const hasPendingTextFocusTap = (): boolean =>
+    pendingFocusTap !== null ||
+    focusPress !== null ||
+    (activeTouch !== null && !activeTouch.scrolling);
+
+  const enforceTextFocus = (): void => {
+    if (
+      !followsPageTextFocus() ||
+      hasPendingTextFocusTap() ||
+      textFocusEditable !== false
+    )
+      return;
+    closeTextKeyboard(null);
+  };
+
+  /** A tagged release that never reaches the host ends its tap here. */
+  const endUnsentFocusTap = (focusTapId: number | undefined): void => {
+    const tap = pendingFocusTap;
+    if (tap === null || tap.id !== focusTapId) return;
+    pendingFocusTap = null;
+    undoGestureFocus(tap);
+    enforceTextFocus();
+  };
+
+  const resetTextFocus = (): void => {
+    pendingFocusTap = null;
+    textFocusEditable = null;
+    if (followsPageTextFocus()) closeTextKeyboard(null);
+  };
+
+  const settleTextFocusTap = (
+    tap: PendingTextFocusTap,
+    editable: boolean | null,
+  ): void => {
+    pendingFocusTap = null;
+    if (editable === null) {
+      undoGestureFocus(tap);
+      return;
+    }
+    if (!editable) {
+      releaseLocalTextFocus(tap.focus);
+      return;
+    }
+    const input = keyInput();
+    if (input === null || !visible || activeDialog !== null) return;
+    const focused = focusedLocalElement(input.ownerDocument);
+    if (
+      focused instanceof HTMLElement &&
+      !isKeyInput(focused) &&
+      takesLocalTextInput(focused) &&
+      !tapStillOwnsLocalFocus(tap.focus)
+    )
+      return;
+    focusTextKeyboard(input);
+  };
+
+  const noteTextFocus = (frame: TextFocus): void => {
+    if (!followsPageTextFocus()) return;
+    if (frame.armEpoch !== null && frame.armEpoch !== activeArmEpoch) return;
+    if (textFocusDocument !== frame.documentRevision) {
+      if (textFocusDocument !== null) {
+        if (frame.documentRevision < textFocusDocument) return;
+        resetTextFocus();
+      }
+      textFocusDocument = frame.documentRevision;
+    }
+    if (frame.editable !== null) textFocusEditable = frame.editable;
+    const tap = pendingFocusTap;
+    if (tap !== null && frame.settledTapId === tap.id)
+      settleTextFocusTap(tap, frame.editable);
+    enforceTextFocus();
+  };
+
+  const focusOtherImeInput = (input: HTMLInputElement): void => {
+    const other =
+      input === refs.imeInputRef.current
+        ? refs.imeSpareInputRef
+        : refs.imeInputRef;
+    other.current?.focus();
+  };
+
+  const handoffRetiredMirroredInput = (input: HTMLInputElement): boolean => {
+    const hasSuccessor = openComposition !== null;
+    const shouldHandOff = !hasSuccessor && document.activeElement === input;
+    if (shouldHandOff) {
+      const previousHandoff = mirroredImeHandoffFrom;
+      mirroredImeHandoffFrom = input;
+      try {
+        focusOtherImeInput(input);
+      } finally {
+        mirroredImeHandoffFrom = previousHandoff;
+      }
+    }
+    if (spentMirroredInput === input) input.value = "";
+    return !hasSuccessor && !shouldHandOff;
+  };
+
+  const resetMirroredComposition = (composition: LocalComposition): boolean => {
+    if (openComposition !== composition || composition.mirror === null)
+      return false;
+    composition.mirror.phase = "retired";
+    if (!composing) return false;
+
+    // Focus can synchronously end this word or begin another on the spare.
+    const input = composition.input;
+    spentMirroredInput = input;
+    composing = false;
+    openComposition = null;
+    listeners.onComposingChange(false);
+    return handoffRetiredMirroredInput(input);
+  };
+
+  const startMirroredComposition = (): MirroredComposition | null => {
+    // The host's advertised editable stays valid across capture-only switches.
+    const target = compositionCapability?.target;
+    const armEpoch = activeArmEpoch ?? desiredArmEpoch;
+    if (
+      target === null ||
+      target === undefined ||
+      armEpoch === null ||
+      !gestureArmed ||
+      textTargetLost ||
+      activeDialog !== null
+    )
+      return null;
+    nextCompositionId += 1;
+    return {
+      armEpoch,
+      compositionId: nextCompositionId,
+      target,
+      phase: "empty",
+    };
+  };
+
+  const sendCompositionOperation = (
+    mirror: MirroredComposition,
+    operation: BrowserCompositionOperation,
+  ): boolean => {
+    if (
+      mirror.phase === "retired" ||
+      compositionCapability?.target?.targetToken !==
+        mirror.target.targetToken ||
+      textTargetLost ||
+      activeDialog !== null
+    )
+      return false;
+    const frame: ScreencastCompositionInput = {
+      kind: "composition",
+      ...mirror.target,
+      compositionId: mirror.compositionId,
+      operation,
+    };
+    if (activeArmEpoch === mirror.armEpoch) {
+      sendInput(frame);
+      return true;
+    }
+    if (
+      activeArmEpoch !== null ||
+      desiredArmEpoch !== mirror.armEpoch ||
+      !gestureArmed
+    )
+      return false;
+    return holdCompositionOperation(mirror, frame);
+  };
+
+  const holdCompositionOperation = (
+    mirror: MirroredComposition,
+    frame: ScreencastCompositionInput,
+  ): boolean => {
+    const { operation } = frame;
+    const previous = pendingInput.at(-1);
+    if (
+      operation.kind === "update" &&
+      previous?.kind === "composition" &&
+      previous.frame.compositionId === mirror.compositionId &&
+      previous.frame.operation.kind === "update" &&
+      previous.frame.operation.text === operation.text &&
+      previous.frame.operation.selectionStart === operation.selectionStart &&
+      previous.frame.operation.selectionEnd === operation.selectionEnd
+    )
+      return true;
+    let heldFrames = 0;
+    let heldText = operation.kind === "cancel" ? 0 : operation.text.length;
+    for (const entry of pendingInput) {
+      if (entry.kind !== "composition") continue;
+      heldFrames += 1;
+      const pending = entry.frame.operation;
+      if (pending.kind !== "cancel") heldText += pending.text.length;
+    }
+    if (
+      heldFrames >= MAX_HELD_COMPOSITION_FRAMES ||
+      heldText > PENDING_TEXT_LIMIT
+    ) {
+      discardOverLimitComposition(mirror);
+      return false;
+    }
+    pendingInput.push({
+      kind: "composition",
+      armEpoch: mirror.armEpoch,
+      frame,
+    });
+    return true;
+  };
+
+  const discardOverLimitComposition = (mirror: MirroredComposition): void => {
+    // No frame from this generation has left this pending arm. Discard it
+    // whole so a later grant cannot replay only the prefix or its terminal.
+    pendingInput = pendingInput.filter(
+      (entry) =>
+        entry.kind !== "composition" ||
+        entry.armEpoch !== mirror.armEpoch ||
+        entry.frame.compositionId !== mirror.compositionId,
+    );
+    mirror.phase = "retired";
+    const composition = openComposition;
+    if (composition?.mirror === mirror) resetMirroredComposition(composition);
+  };
+
+  const updateMirroredComposition = (composition: LocalComposition): void => {
+    const mirror = composition.mirror;
+    if (mirror === null || mirror.phase === "retired") return;
+    const { text, prefixLength } = localCompositionValue(composition);
+    if (text.length > BROWSER_COMPOSITION_TEXT_LIMIT) {
+      if (mirror.phase === "marked")
+        sendCompositionOperation(mirror, { kind: "cancel" });
+      resetMirroredComposition(composition);
+      return;
+    }
+    if (mirror.phase === "empty" && text.length === 0) return;
+    const start =
+      (composition.input.selectionStart ?? composition.input.value.length) -
+      prefixLength;
+    const end =
+      (composition.input.selectionEnd ?? composition.input.value.length) -
+      prefixLength;
+    const selectionStart = Math.max(0, Math.min(start, text.length));
+    const selectionEnd = Math.max(selectionStart, Math.min(end, text.length));
+    if (
+      sendCompositionOperation(mirror, {
+        kind: "update",
+        text,
+        selectionStart,
+        selectionEnd,
+      })
+    )
+      mirror.phase = "marked";
+  };
+
+  const onImeComposingInput = (
+    event: ReactInputEvent<HTMLInputElement>,
+  ): void => {
+    const open = openComposition;
+    if (open?.mirror) {
+      const native = event.nativeEvent;
+      if (
+        event.currentTarget === open.input &&
+        native instanceof InputEvent &&
+        native.isComposing &&
+        native.inputType === "insertCompositionText"
+      )
+        updateMirroredComposition(open);
+      return;
+    }
+    updateCommittedCompositionPrefix(event.currentTarget, event.nativeEvent);
+  };
+
+  const finishMirroredComposition = (
+    mirror: MirroredComposition,
+    text: string,
+  ): void => {
+    if (mirror.phase === "retired") return;
+    if (text.length === 0 || text.length > BROWSER_COMPOSITION_TEXT_LIMIT) {
+      if (mirror.phase === "marked")
+        sendCompositionOperation(mirror, { kind: "cancel" });
+    } else {
+      if (
+        mirror.phase === "empty" &&
+        !sendCompositionOperation(mirror, {
+          kind: "update",
+          text,
+          selectionStart: text.length,
+          selectionEnd: text.length,
+        })
+      ) {
+        mirror.phase = "retired";
+        return;
+      }
+      sendCompositionOperation(mirror, { kind: "commit", text });
+    }
+    mirror.phase = "retired";
+  };
+
+  /** Commit ahead of the press and carry any deferred IME focus move. */
+  const commitCompositionForPress = (): PressImeFocus => {
+    const open = openComposition;
+    if (open !== null && open.mirror !== null) {
+      if (!composing) return null;
+      const focusAtPress = document.activeElement;
+      setPendingKey(null);
+      finishMirroredComposition(open.mirror, localCompositionValue(open).text);
+      if (!resetMirroredComposition(open)) return null;
+      return () => {
+        if (openComposition === null && document.activeElement === focusAtPress)
+          focusOtherImeInput(open.input);
+      };
+    }
+    if (composing && compositionVoidedBy === null) {
+      setPendingKey(null);
+      const value = openComposition?.input.value ?? "";
+      const heldBefore = openComposition?.heldBefore ?? "";
+      const composed = value.startsWith(heldBefore)
+        ? value.slice(heldBefore.length)
+        : value;
+      const added = addedToComposition(composed);
+      if (added !== "") commitText(added, typedStamp());
+      compositionCommitted = composed;
+    } else {
+      invalidateLegacyTextTarget("displaced");
+    }
+    endLegacyCompositionForPress();
+    return "current";
+  };
+
+  const focusImeAfterPress = (focus: PressImeFocus, aimed: boolean): void => {
+    if (focus === "current") keyInput()?.focus();
+    else if (aimed) focus?.();
+  };
+
+  const endLegacyCompositionForPress = (): void => {
+    const composition = openComposition;
+    // A lost tap must not reopen the keyboard after focus leaves the IME.
+    if (composition === null || !isKeyInput(document.activeElement)) return;
+    focusOtherImeInput(composition.input);
+    // `onCompositionEnd` clears it when the engine ended it during the move.
+    if (openComposition !== composition) return;
+    composition.input.focus();
+    if (openComposition !== composition || composition.nativeEndRequested) {
+      return;
+    }
+    composition.nativeEndRequested = true;
+    endNativeComposition();
+  };
+
+  /** A press refused before it reached the page, in the order it was made. */
+  const noteLostPress = (): void => {
+    // A press the page never received breaks its multi-click chain.
+    pointerClickCount = null;
+    if (activeArmEpoch === null) {
+      pendingInput.push({ kind: "lostPress" });
+      return;
+    }
+    textTargetLost = true;
+    setPendingKey(null);
+  };
+
+  /**
+   * A scroll made before the grant - a mouse wheel, or a finger translated
+   * into one. Scrolling the tab is reaching for it, as a press is, so it asks
+   * for control and is held for `noteArmed` to replay; consecutive wheels
+   * at the same point on the same frame and with the same modifiers fold.
+   * A wheel made during a load keeps its original aim just as a wheel
+   * crossed by a navigation does.
+   */
+  const holdWheel = (travel: WheelTravel): void => {
+    armForGesture();
+    if (navLoading && !readHostJudgesStalePress()) return;
+    const aimed = buildWheelFrame(travel, true);
+    const last = pendingInput.at(-1);
+    if (
+      last?.kind === "wheel" &&
+      last.navigated === navLoading &&
+      sameAim(last.aimed, aimed) &&
+      inputModifiers(last.travel.pointer) === inputModifiers(travel.pointer)
+    ) {
+      pendingInput[pendingInput.length - 1] = {
+        ...last,
+        travel: addTravel(last.travel, travel),
+        aimed,
+      };
+      return;
+    }
+    pendingInput.push({
+      kind: "wheel",
+      travel,
+      aimed,
+      navigated: navLoading,
+    });
+  };
+
+  /**
+   * A key that types nothing (Enter, Escape, Tab, an arrow), pressed before
+   * the grant: held as itself, stamped when it was typed, for `noteArmed` to
+   * forward. Held once - its auto-repeat while the arm is in flight adds
+   * nothing the page needs - and, like held text, not across a navigation.
+   */
+  const holdKey = (event: KeyReleaseEvent): void => {
+    if (event.repeat) return;
+    if (navLoading) {
+      claimControl();
+      return;
+    }
+    const { identity, down } = prepareKeyDown(event, typedStamp());
+    pendingInput.push({ kind: "key", identity, down });
+  };
+
+  /** The keys held for the grant whose release is not held with them. */
+  const keysHeldForGrant = (): ReadonlyMap<string, ForwardedKeyDown> => {
+    const held = new Map<string, ForwardedKeyDown>();
+    for (const entry of pendingInput) {
+      if (entry.kind === "key") held.set(entry.identity, entry.down);
+      else if (entry.kind === "keyUp") held.delete(entry.identity);
+    }
+    return held;
+  };
+
+  /**
+   * The release of a key still held for the grant goes with it, so the page
+   * is never left holding a key it was not told was released. `false` when
+   * no such key is held.
+   */
+  const holdKeyUp = (event: KeyReleaseEvent): boolean => {
+    const code = screencastKeyCode(event);
+    const identity = keyReleaseIdentity(code, event.key);
+    const held = keysHeldForGrant().get(identity);
+    if (held === undefined) return false;
+    pendingInput.push({
+      kind: "keyUp",
+      identity,
+      frame: {
+        kind: "keyboard",
+        type: "keyUp",
+        code,
+        ...screencastHistoryKey(event, isMac(), held.hostIsMac),
+        autoRepeat: event.repeat,
+      },
+    });
+    return true;
   };
 
   const requestNav = (frame: ScreencastNavInput): void => {
+    invalidateLegacyTextTarget("displaced");
     if (activeArmEpoch !== null) {
       sendInput(frame);
       return;
     }
-    pendingNav = [...pendingNav, frame];
+    pendingInput.push({ kind: "nav", frame });
     armForGesture();
   };
 
-  const releaseForwardedPageKeys = (): void => {
-    for (const { frame } of Array.from(forwardedKeyDowns.values())) {
-      sendInput({ ...frame, type: "keyUp", autoRepeat: false });
+  const releaseForwardedKeys = (codeLessOnly: boolean): void => {
+    for (const [identity, { frame }] of keysHeldForGrant()) {
+      pendingInput.push({ kind: "keyUp", identity, frame: releaseOf(frame) });
     }
+    if (activeArmEpoch === null) abandonPointers();
+    for (const [identity, { frame }] of forwardedKeyDowns) {
+      if (codeLessOnly && frame.code !== "") continue;
+      forwardedKeyDowns.delete(identity);
+      sendInput(releaseOf(frame));
+    }
+  };
+
+  const releaseForwardedPageKeys = (): void => {
+    pendingFocusTap = null;
+    releaseForwardedKeys(false);
+  };
+
+  /**
+   * The window left, so the rest of a keystroke may never come: it blurred,
+   * or its document hid, which is all Android's WebView reports of an app
+   * switch, and which leaves focus where it was. A key the page has not been
+   * sent is dropped. One it was told is down, or will be at the grant, gets
+   * its release.
+   */
+  const abandonKeystrokes = (): void => {
+    claimedLocalCodes.clear();
+    abandonedKey = pendingKey ?? abandonedKey;
+    pendingKey = null;
+    releaseForwardedPageKeys();
+  };
+
+  const discardHeldPresses = (
+    discards: (gesture: HeldPointer) => boolean,
+  ): void => {
+    if (pendingInput.length === 0) return;
+    const kept: PendingInput[] = [];
+    for (const entry of pendingInput) {
+      if (entry.kind !== "pointer" || !discards(entry.gesture)) {
+        kept.push(entry);
+      } else if (entry.frame.type === "down") {
+        kept.push({ kind: "lostPress" });
+      }
+    }
+    pendingInput = kept;
+  };
+
+  const endLostPresses = (
+    lost: (pointer: PressPointer) => boolean,
+    modifiers: number,
+  ): void => {
+    discardHeldPresses(
+      (gesture) =>
+        pointerDowns.get(gesture.frame.button) === gesture && lost(gesture),
+    );
+    for (const [button, pointer] of pointerDowns) {
+      if (!lost(pointer)) continue;
+      pointerDowns.delete(button);
+      if (pointer.kind === "live") {
+        sendInput({ ...pointer.frame, type: "up", buttons: 0, modifiers });
+      }
+    }
+  };
+
+  const endPresses = (pointerId: number | null, modifiers: number): void => {
+    const ends = (id: number): boolean =>
+      pointerId === null || id === pointerId;
+    endLostPresses((pointer) => ends(pointer.pointerId), modifiers);
+    if (focusPress !== null && ends(focusPress.pointerId)) {
+      focusPress = null;
+      enforceTextFocus();
+    }
+    if (pointerId === null) suppressedPointers.clear();
+    else suppressedPointers.delete(pointerId);
+    if (capturedPointer !== null && ends(capturedPointer.pointerId))
+      releaseCapturedPointer();
+  };
+
+  const abandonPointers = (): void => {
+    if (activeTouch !== null && !activeTouch.scrolling) noteLostPress();
+    activeTouch = null;
+    focusPress = null;
+    enforceTextFocus();
+    if (activeArmEpoch === null) {
+      // Focus can leave before the physical button lifts. Keep that tail
+      // suppressed until the browser reports a release or a new press.
+      for (const { pointerId } of pointerDowns.values()) {
+        suppressedPointers.add(pointerId);
+      }
+      endLostPresses(() => true, 0);
+      releaseCapturedPointer();
+      return;
+    }
+    endPresses(null, 0);
+    // A finger dropped here sends the host nothing to ack.
+    settlePressWaiters();
   };
 
   const buildPointerFrame = (request: {
@@ -693,37 +2201,65 @@ export function createScreencastController(options: {
     readonly deltaX: number;
     readonly deltaY: number;
   }): ScreencastPointerInput | null => {
-    let clickCount = 0;
-    if (request.type === "down") {
-      const counted = nextPointerClickCount(
-        pointerClickCount,
-        request.event,
-        performance.now(),
-      );
-      pointerClickCount = counted;
-      clickCount = counted.count;
-    } else if (request.type === "up") {
-      const accepted = acceptedPointerDowns.get(
-        pointerButton(request.event.button),
-      );
-      const down = pointerClickCount;
-      clickCount =
-        accepted?.clickCount ??
-        (down?.button === request.event.button ? down.count : 1);
-    }
     return buildScreencastPointerFrame({
       event: request.event,
       type: request.type,
       clampToEdge: request.clampToEdge,
       deltaX: request.deltaX,
       deltaY: request.deltaY,
-      clickCount,
+      clickCount: 0,
       correlationToken: correlationToken(),
       captureMode,
       surface: paintSurface(),
       frameSize,
     });
   };
+
+  const buildWheelFrame = (
+    travel: WheelTravel,
+    clampToEdge: boolean,
+  ): ScreencastPointerInput | null =>
+    buildPointerFrame({
+      event: travel.pointer,
+      type: "wheel",
+      clampToEdge,
+      deltaX: travel.deltaX,
+      deltaY: travel.deltaY,
+    });
+
+  /**
+   * A wheel of a viewer that holds the claim. With no point on a painted frame
+   * to aim at it goes unaimed, as a press does (`pressFrame`).
+   */
+  const liveWheelFrame = (
+    travel: WheelTravel,
+    clampToEdge: boolean,
+  ): ScreencastPointerInput | null =>
+    buildWheelFrame(travel, clampToEdge) ??
+    (readHostJudgesStalePress() ? UNAIMED_WHEEL : null);
+
+  /**
+   * The frame for a press or its release. With no point on a painted frame
+   * to aim at - nothing painted, or a press in the band beside the frame - it
+   * names no surface, for a host that judges an unaimed press
+   * (`dropsStalePress`): it takes control there and lands nothing. On an
+   * older host such a press stays here, as before. A move never goes
+   * unaimed: it takes no control.
+   */
+  const pressFrame = (
+    event: PointerLike,
+    type: "down" | "up",
+    clampToEdge: boolean,
+  ): ScreencastPointerInput | null =>
+    buildPointerFrame({ event, type, clampToEdge, deltaX: 0, deltaY: 0 }) ??
+    (dropsStalePress(false) ? null : buildUnaimedPointerFrame(event, type));
+
+  /** What an unaimed press was aimed at: nothing, so it is never still aimed. */
+  const unaimedSurface = (): PressSurface => ({
+    plane: captureMode,
+    token: null,
+    run: null,
+  });
 
   /**
    * The overlay button by ref, NOT `event.currentTarget`: a touch tap is
@@ -744,56 +2280,184 @@ export function createScreencastController(options: {
     capturedPointer = { element, pointerId: event.pointerId };
   };
 
-  const onPointerDown = (event: ReactPointerEvent<HTMLButtonElement>): void => {
-    event.preventDefault();
-    capturePointer(event);
-    if (activeArmEpoch !== null) {
-      engageControl();
-      const frame = buildPointerFrame({
-        event,
-        type: "down",
-        clampToEdge: false,
-        deltaX: 0,
-        deltaY: 0,
-      });
-      if (frame !== null) sendDiscretePointer(frame);
-    } else {
-      armForGesture();
-      if (event.button !== 0) {
-        suppressPointerId = event.pointerId;
-      } else {
-        const frame = buildPointerFrame({
-          event,
-          type: "down",
-          clampToEdge: false,
-          deltaX: 0,
-          deltaY: 0,
-        });
-        const token = correlationToken();
-        if (frame !== null && token !== null) {
-          armBuffer.storeDown({
-            payload: frame,
-            correlationToken: token,
-            clientX: event.clientX,
-            clientY: event.clientY,
-            isPrimary: true,
-          });
+  const suppressMousePress = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+  ): void => {
+    // Keep a rejected press's release local without taking capture away
+    // from another pointer whose press is still in flight.
+    if (capturedPointer === null) capturePointer(event);
+    suppressedPointers.add(event.pointerId);
+  };
+
+  const queueHeldPointer = (
+    gesture: HeldPointer,
+    frame: ScreencastPointerInput,
+  ): void => {
+    const entry = { kind: "pointer", gesture, frame } as const;
+    if (frame.type === "move") {
+      if (gesture.moveCount >= MAX_HELD_POINTER_MOVES) {
+        const last = pendingInput.at(-1);
+        if (
+          last?.kind === "pointer" &&
+          last.frame.type === "move" &&
+          last.gesture === gesture
+        ) {
+          pendingInput[pendingInput.length - 1] = entry;
         }
+        return;
+      }
+      gesture.moveCount += 1;
+    }
+    pendingInput.push(entry);
+  };
+
+  /** A primary click where the page follows focus is judged from its press. */
+  const beginFocusPress = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+    button: ScreencastPointerInput["button"],
+  ): void => {
+    if (button !== "left" || !followsPageTextFocus()) return;
+    focusPress = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      localFocus: {
+        holder: focusedLocalElement(event.currentTarget.ownerDocument),
+        version: localFocusVersion,
+      },
+    };
+  };
+
+  /** A click whose cursor leaves the slop is a drag: it asks the page nothing. */
+  const notePressTravel = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+  ): void => {
+    const press = focusPress;
+    if (
+      press?.pointerId !== event.pointerId ||
+      !pressTravelled(press, event.clientX, event.clientY)
+    )
+      return;
+    focusPress = null;
+    enforceTextFocus();
+  };
+
+  /**
+   * Where the page follows focus, the click's answer decides it, a word's
+   * deferred hand-off between the key inputs included.
+   */
+  const focusAtPress = (focus: PressImeFocus, aimed: boolean): void => {
+    if (!followsPageTextFocus()) focusImeAfterPress(focus, aimed);
+    enforceTextFocus();
+  };
+
+  const onPointerDown = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+    chorded: boolean,
+  ): void => {
+    let focusIme: PressImeFocus = null;
+    let surface: PressSurface | null = null;
+    if (!chorded) {
+      pendingFocusTap = null;
+      event.preventDefault();
+      focusIme = commitCompositionForPress();
+      // A new primary pointer proves that the previous one of this type lifted.
+      if (event.isPrimary) {
+        endLostPresses(
+          ({ pointerType }) => pointerType === event.pointerType,
+          inputModifiers(event),
+        );
+      }
+      suppressedPointers.delete(event.pointerId);
+      if (activeArmEpoch === null) armForGesture();
+      else engageControl();
+    }
+    const frame = pressFrame(event, "down", chorded);
+    const button = pointerButton(event.button);
+    const owner = pointerDowns.get(button);
+    if (frame === null || owner !== undefined) {
+      if (!chorded) {
+        if (owner?.pointerId !== event.pointerId) suppressMousePress(event);
+        noteLostPress();
+      }
+    } else {
+      if (!chorded) {
+        capturePointer(event);
+        beginFocusPress(event, button);
+      }
+      const press = pointerPress(event);
+      const unaimed = namesNoSurface(frame);
+      surface = unaimed ? unaimedSurface() : currentSurface();
+      if (activeArmEpoch === null) {
+        const gesture: HeldPointer = {
+          kind: "held",
+          pointerId: event.pointerId,
+          pointerType: event.pointerType,
+          frame,
+          surface,
+          press,
+          moveCount: 0,
+        };
+        pointerDowns.set(button, gesture);
+        queueHeldPointer(gesture, frame);
+      } else {
+        const down = sendPointerDown(frame, press);
+        pointerDowns.set(button, {
+          kind: "live",
+          pointerId: event.pointerId,
+          pointerType: event.pointerType,
+          frame: down,
+          surface,
+          pinned: unaimed,
+        });
+        if (unaimed) noteLostPress();
       }
     }
-    refs.imeInputRef.current?.focus();
+    focusAtPress(focusIme, surface !== null && pressStillAimed(surface));
+  };
+
+  // A mouse reports button changes inside a chord as pointer moves. Send
+  // those transitions reliably and keep capture until the last button lifts.
+  const handleChordedMouseButton = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+  ): boolean => {
+    const button = pointerButton(event.button);
+    if (
+      event.pointerType !== "mouse" ||
+      event.buttons === 0 ||
+      button === "none"
+    ) {
+      return false;
+    }
+    if ((event.buttons & MOUSE_BUTTON_BITS[button]) === 0) {
+      return releasePointerButton(event, button);
+    }
+    if (
+      pointerDowns.has(button) ||
+      capturedPointer?.pointerId !== event.pointerId
+    ) {
+      return false;
+    }
+    onPointerDown(event, true);
+    return true;
   };
 
   const onPointerMove = (event: ReactPointerEvent<HTMLButtonElement>): void => {
-    if (armBuffer.hasPending()) {
-      armBuffer.noteMove(event.clientX, event.clientY);
-      if (!armBuffer.hasPending()) suppressPointerId = event.pointerId;
-      return;
+    if (event.buttons === 0) endPresses(event.pointerId, inputModifiers(event));
+    notePressTravel(event);
+    if (suppressedPointers.has(event.pointerId) || !gestureArmed) return;
+    if (handleChordedMouseButton(event)) return;
+    let owner: HeldPointer | LivePointer | undefined;
+    for (const pointer of pointerDowns.values()) {
+      if (
+        pointer.pointerId === event.pointerId &&
+        (pointer.kind === "held" || pointer.pinned)
+      ) {
+        owner = pointer;
+        break;
+      }
     }
-    if (suppressPointerId === event.pointerId) return;
-    // A hover-only claim forwards nothing: the pointer crossing a tile must
-    // not drive the remote cursor.
-    if (activeArmEpoch === null || !gestureArmed) return;
+    if (activeArmEpoch === null && owner === undefined) return;
     const frame = buildPointerFrame({
       event,
       type: "move",
@@ -802,62 +2466,100 @@ export function createScreencastController(options: {
       deltaY: 0,
     });
     if (frame === null) return;
-    moveInput.schedule(frame);
+    if (owner?.kind === "held") {
+      queueHeldPointer(owner, onFrameOf(owner.frame, frame));
+    } else {
+      moveInput.schedule(
+        owner === undefined ? frame : onFrameOf(owner.frame, frame),
+      );
+    }
+  };
+
+  const releaseSuppressedPointer = (pointerId: number): boolean => {
+    if (!suppressedPointers.delete(pointerId)) return false;
+    if (capturedPointer?.pointerId === pointerId) {
+      releaseCapturedPointer();
+    }
+    return true;
+  };
+
+  const pointerRelease = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+    down: ScreencastPointerInput,
+    pinned: boolean,
+  ): ScreencastPointerInput => {
+    const frame = buildPointerFrame({
+      event,
+      type: "up",
+      clampToEdge: true,
+      deltaX: 0,
+      deltaY: 0,
+    });
+    if (frame === null) {
+      return {
+        ...down,
+        type: "up",
+        buttons: event.buttons,
+        modifiers: inputModifiers(event),
+      };
+    }
+    return {
+      ...(pinned ? onFrameOf(down, frame) : frame),
+      clickCount: down.clickCount,
+    };
+  };
+
+  const releasePointerButton = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+    button: ScreencastPointerInput["button"],
+  ): boolean => {
+    const owner = pointerDowns.get(button);
+    if (owner?.pointerId !== event.pointerId) return false;
+    pointerDowns.delete(button);
+    const press =
+      button === "left" && focusPress?.pointerId === event.pointerId
+        ? focusPress
+        : null;
+    if (press !== null) focusPress = null;
+    const aimed = pressStillAimed(owner.surface);
+    const tap =
+      press !== null && !pressTravelled(press, event.clientX, event.clientY)
+        ? focusTapFor(null, aimed, press.localFocus)
+        : {};
+    if (owner.kind === "held") {
+      queueHeldPointer(owner, {
+        ...pointerRelease(event, owner.frame, true),
+        ...tap,
+      });
+    } else {
+      sendInput({
+        ...pointerRelease(event, owner.frame, owner.pinned),
+        ...tap,
+      });
+    }
+    enforceTextFocus();
+    return true;
   };
 
   const onPointerUp = (event: ReactPointerEvent<HTMLButtonElement>): void => {
-    if (armBuffer.hasPending()) {
-      const frame = buildPointerFrame({
-        event,
-        type: "up",
-        clampToEdge: true,
-        deltaX: 0,
-        deltaY: 0,
-      });
-      if (frame !== null) {
-        armBuffer.storeMatchingUp({
-          payload: frame,
-          isPrimary: event.button === 0,
-          clientX: event.clientX,
-          clientY: event.clientY,
-        });
-      }
+    if (releaseSuppressedPointer(event.pointerId)) return;
+    releasePointerButton(event, pointerButton(event.button));
+    if (capturedPointer?.pointerId === event.pointerId)
       releaseCapturedPointer();
-      return;
-    }
-    if (suppressPointerId === event.pointerId) {
-      suppressPointerId = null;
-      releaseCapturedPointer();
-      return;
-    }
-    if (
-      activeArmEpoch !== null &&
-      acceptedPointerDowns.has(pointerButton(event.button))
-    ) {
-      const frame = buildPointerFrame({
-        event,
-        type: "up",
-        clampToEdge: true,
-        deltaX: 0,
-        deltaY: 0,
-      });
-      if (frame !== null) sendDiscretePointer(frame);
-    }
-    releaseCapturedPointer();
   };
 
-  const onPointerCancel = (): void => {
-    if (activeArmEpoch !== null) {
-      for (const accepted of acceptedPointerDowns.values()) {
-        sendDiscretePointer({ ...accepted, type: "up", buttons: 0 });
-      }
-    }
-    armBuffer.drop();
-    suppressPointerId = null;
-    acceptedPointerDowns.clear();
+  const onPointerCancel = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+  ): void => {
+    if (releaseSuppressedPointer(event.pointerId)) return;
+    const wasHeld = [...pointerDowns.values()].some(
+      (pointer) =>
+        pointer.kind === "held" && pointer.pointerId === event.pointerId,
+    );
+    endPresses(event.pointerId, inputModifiers(event));
+    if (wasHeld) claimControl();
     moveInput.cancel();
     wheelInput.cancel();
-    releaseCapturedPointer();
   };
 
   /**
@@ -881,36 +2583,32 @@ export function createScreencastController(options: {
     shiftKey: event.shiftKey,
   });
 
-  /** The same pointer, reported where the finger first touched down. */
-  const touchPointerLikeAt = (
-    touch: ActiveTouch,
-    event: ReactPointerEvent<HTMLButtonElement>,
-    buttons: number,
-  ): PointerLike => ({
-    clientX: touch.startX,
-    clientY: touch.startY,
-    button: 0,
-    buttons,
-    altKey: event.altKey,
-    ctrlKey: event.ctrlKey,
-    metaKey: event.metaKey,
-    shiftKey: event.shiftKey,
-  });
-
   const onTouchPointerDown = (
     event: ReactPointerEvent<HTMLButtonElement>,
   ): void => {
     event.preventDefault();
     // A second finger is a pinch or a stray palm, neither of which this
     // translation represents; leaving the first one in charge keeps the
-    // in-flight scroll coherent instead of tearing between two origins.
-    if (activeTouch !== null) return;
+    // in-flight scroll coherent instead of tearing between two origins. A
+    // primary touch is no second finger: it begins only with no other finger
+    // down, so the one in charge lifted unreported.
+    if (activeTouch !== null && !event.isPrimary) return;
+    pendingFocusTap = null;
     capturePointer(event);
+    const downFrame = pressFrame(touchPointerLike(event, 1), "down", true);
     activeTouch = {
       pointerId: event.pointerId,
       startX: event.clientX,
       startY: event.clientY,
-      downSequence: correlationToken(),
+      downSurface:
+        downFrame !== null && namesNoSurface(downFrame)
+          ? unaimedSurface()
+          : currentSurface(),
+      downFrame,
+      localFocus: {
+        holder: focusedLocalElement(event.currentTarget.ownerDocument),
+        version: localFocusVersion,
+      },
       lastX: event.clientX,
       lastY: event.clientY,
       scrolling: false,
@@ -928,35 +2626,30 @@ export function createScreencastController(options: {
    */
   const translateTouchScroll = (
     event: ReactPointerEvent<HTMLButtonElement>,
+    touch: ActiveTouch,
     deltaX: number,
     deltaY: number,
   ): void => {
     if (deltaX === 0 && deltaY === 0) return;
+    const travel: WheelTravel = {
+      pointer: {
+        ...touchPointerLike(event, 0),
+        // Keep a swipe on the scroller where it began as the finger travels.
+        clientX: touch.startX,
+        clientY: touch.startY,
+      },
+      // Not `-deltaX`, whose negative zero a JSON frame turns into zero.
+      deltaX: 0 - deltaX,
+      deltaY: 0 - deltaY,
+    };
     if (activeArmEpoch === null) {
-      // Queued rather than dropped, and replayed by `noteArmed`. Consecutive
-      // moves fold into one wheel entry; a tap in between ends the run, so the
-      // scroll either side of it stays on its own side.
-      const last = pendingTouchGestures.at(-1);
-      const carried = last?.kind === "wheel" ? last : null;
-      const next: PendingTouchGesture = {
-        kind: "wheel",
-        pointer: touchPointerLike(event, 0),
-        deltaX: (carried?.deltaX ?? 0) - deltaX,
-        deltaY: (carried?.deltaY ?? 0) - deltaY,
-      };
-      if (carried === null) pendingTouchGestures.push(next);
-      else pendingTouchGestures[pendingTouchGestures.length - 1] = next;
+      holdWheel(travel);
       return;
     }
-    const frame = buildPointerFrame({
-      event: touchPointerLike(event, 0),
-      type: "wheel",
-      clampToEdge: true,
-      deltaX: -deltaX,
-      deltaY: -deltaY,
-    });
+    const frame = liveWheelFrame(travel, true);
     if (frame === null) return;
-    sendDiscretePointer(frame);
+    wheelInput.flush();
+    sendLiveWheel(frame);
   };
 
   /** Whether the finger has travelled far enough to mean a scroll. */
@@ -978,10 +2671,53 @@ export function createScreencastController(options: {
     if (!touch.scrolling) {
       if (!travelExceedsSlop(touch, event.clientX, event.clientY)) return;
       touch.scrolling = true;
+      enforceTextFocus();
     }
     touch.lastX = event.clientX;
     touch.lastY = event.clientY;
-    translateTouchScroll(event, deltaX, deltaY);
+    translateTouchScroll(event, touch, deltaX, deltaY);
+  };
+
+  /** Why a released tap goes nowhere, or `null` when it is sent. */
+  const lostTapOutcome = (
+    aimed: boolean,
+    pressed: ScreencastPointerInput | null,
+  ): string | null => {
+    if (dropsStalePress(aimed)) return "stale-frame";
+    if (pressed === null) return aimed ? "unmapped" : "stale-frame";
+    if (!pointerDowns.has(pressed.button)) return null;
+    return aimed ? "button-held" : "stale-frame";
+  };
+
+  /**
+   * A released click's tap id, for a finger or a cursor alike: the rule
+   * engine decides focus from its answer. On touch web it also focuses the
+   * key input inside the gesture, keeping what that move displaced.
+   */
+  const focusTapFor = (
+    focus: PressImeFocus,
+    aimed: boolean,
+    localFocus: LocalTouchFocus,
+  ): Pick<ScreencastPointerInput, "focusTapId"> => {
+    if (!aimed) return {};
+    if (!followsPageTextFocus()) {
+      focusImeAfterPress(focus, true);
+      return {};
+    }
+    const focusTapId = ++nextFocusTap;
+    const before = document.activeElement;
+    const input = keyInput();
+    if (!isMobileApp() && input !== null && tapStillOwnsLocalFocus(localFocus))
+      focusTextKeyboard(input);
+    pendingFocusTap = {
+      id: focusTapId,
+      focus: localFocus,
+      rollback:
+        !isKeyInput(before) && isKeyInput(document.activeElement)
+          ? { restore: before, version: localFocusVersion }
+          : null,
+    };
+    return { focusTapId };
   };
 
   const onTouchPointerUp = (
@@ -999,72 +2735,68 @@ export function createScreencastController(options: {
     const scrolled =
       touch.scrolling || travelExceedsSlop(touch, event.clientX, event.clientY);
     if (scrolled) {
+      enforceTextFocus();
+      logTap("scroll", touch.downSurface.token);
       // And the final segment is part of the scroll, whether it is what tipped
       // the gesture over the slop or the tail of one already under way.
       translateTouchScroll(
         event,
+        touch,
         event.clientX - touch.lastX,
         event.clientY - touch.lastY,
       );
       return;
     }
-    // Built from where the finger LANDED and stamped with the frame that was
-    // presented then. Building from the pointer-up event instead would aim the
-    // click at the current frame, so a repaint between press and release would
-    // click whatever moved under the finger - and the stale-frame check below
-    // would wave it through, because it would be comparing the new frame
-    // against itself.
-    const downSequence = touch.downSequence;
-    // Refused, not merely stamped. A tap belongs to the frame it was made
-    // against; once that frame is gone the coordinates describe content that
-    // has been replaced, and BOTH delivery paths must say so. Sending it here
-    // while the queued path rejects the identical situation would make the
-    // answer depend on how busy the host happened to be.
-    if (downSequence === null || downSequence !== correlationToken()) {
-      // The page receives no click, so the multi-click chain it would have
-      // continued does not exist.
-      pointerClickCount = null;
+    const focusIme = commitCompositionForPress();
+    const downSequence = touch.downSurface.token;
+    // A tap belongs to the page as it stood under the press. Once that has
+    // moved (`pressStillAimed`), the coordinates describe content that has
+    // been replaced: here it is a lost press, with no keyboard raised for it.
+    // To a host that judges it (`dropsStalePress`) it still goes, naming the
+    // frame it was pressed on, and BOTH delivery paths send it, so the answer
+    // does not depend on how busy the host happened to be: the host refuses
+    // it, and it takes control all the same.
+    // A repaint that left the page where it was moves nothing, and the host
+    // lands that tap.
+    const aimed = pressStillAimed(touch.downSurface);
+    const pressed = touch.downFrame;
+    const lost = lostTapOutcome(aimed, pressed);
+    if (pressed === null || lost !== null) {
+      logTap(lost ?? "unmapped", downSequence);
+      noteLostPress();
+      enforceTextFocus();
       return;
     }
-    const pressed = buildPointerFrame({
-      event: touchPointerLikeAt(touch, event, 1),
-      type: "down",
-      clampToEdge: true,
-      deltaX: 0,
-      deltaY: 0,
-    });
-    const released = buildPointerFrame({
-      event: touchPointerLikeAt(touch, event, 0),
+    const released: ScreencastPointerInput = {
+      ...pressed,
       type: "up",
-      clampToEdge: true,
-      deltaX: 0,
-      deltaY: 0,
+      buttons: 0,
+      modifiers: inputModifiers(event),
+      ...focusTapFor(focusIme, aimed, touch.localFocus),
+    };
+    enforceTextFocus();
+    const press = pointerPress({
+      button: 0,
+      clientX: touch.startX,
+      clientY: touch.startY,
     });
-    if (pressed === null || released === null) {
-      // `buildPointerFrame` advances the multi-click counter for a `down`
-      // before it can fail to normalize, so a tap that dies here has still
-      // been counted. Same invariant as the stale-frame branch above: no
-      // click reached the page, so there is no chain to continue.
-      pointerClickCount = null;
-      return;
-    }
-    // A tap is a click, and a click is where typing goes - so the hidden IME
-    // input takes focus, raising the phone's keyboard. It happens HERE, after
-    // the tap has survived every check: focusing before them raises the
-    // keyboard over a gesture that is then discarded, leaving it covering the
-    // screen for a tap the page never received. Still inside the pointer-up
-    // handler, so it is still the user gesture iOS requires. Nothing has to
-    // undo it: only a deliberate release disarms, so focus leaving the IME
-    // input later costs the tile nothing.
-    refs.imeInputRef.current?.focus();
     if (activeArmEpoch !== null) {
-      sendDiscretePointer(pressed);
-      sendDiscretePointer(released);
+      logTap(aimed ? "sent" : "stale-frame", downSequence);
+      sendPointerClick(pressed, released, press);
+      if (!aimed) noteLostPress();
       return;
     }
+    // A stale tap is judged again, and lost, when it is replayed.
+    logTap(aimed ? "queued" : "stale-frame", downSequence);
     // Still waiting on the host's `armed`: queue the pair behind whatever the
     // finger did before it.
-    pendingTouchGestures.push({ kind: "tap", down: pressed, up: released });
+    pendingInput.push({
+      kind: "tap",
+      down: pressed,
+      up: released,
+      surface: touch.downSurface,
+      press,
+    });
   };
 
   const onTouchPointerCancel = (
@@ -1079,67 +2811,201 @@ export function createScreencastController(options: {
     // Only the gesture in flight is abandoned; gestures already completed into
     // the queue were the user's and still owed to the page.
     releaseCapturedPointer();
+    enforceTextFocus();
+  };
+
+  const forwardKeyDown = (identity: string, down: ForwardedKeyDown): void => {
+    forwardedKeyDowns.set(identity, down);
+    sendInput(down.frame);
+  };
+
+  const heldKeyIdentity = (
+    code: string,
+    event: KeyReleaseEvent,
+    includePending: boolean,
+  ): string => {
+    const exact = keyReleaseIdentity(code, event.key);
+    const pending = includePending ? pendingKey : null;
+    if (
+      code !== "" ||
+      forwardedKeyDowns.has(exact) ||
+      pending?.identity === exact
+    ) {
+      return exact;
+    }
+    if (event.key.length !== 1) return exact;
+    // A unique case match is stronger than a change to an unrelated glyph.
+    // For other glyphs, only a key whose Shift state changed can match.
+    const candidates = Array.from(forwardedKeyDowns).filter(
+      ([identity]) => identity !== pending?.identity,
+    );
+    if (pending !== null) candidates.push([pending.identity, pending.down]);
+    const printable = candidates.filter(
+      ([, down]) => down.frame.code === "" && down.key.length === 1,
+    );
+    const sameLetter = printable.filter(
+      ([, down]) => down.key.toLowerCase() === event.key.toLowerCase(),
+    );
+    if (sameLetter.length !== 0) {
+      return sameLetter.length === 1 ? sameLetter[0][0] : exact;
+    }
+    const changedShift = printable.filter(
+      ([, down]) => down.shiftKey !== event.shiftKey,
+    );
+    return changedShift.length === 1 ? changedShift[0][0] : exact;
+  };
+
+  const flushPendingKey = (): void => {
+    const key = pendingKey;
+    setPendingKey(null);
+    if (key === null) return;
+    forwardKeyDown(key.identity, key.down);
+    sendInput(key.char);
+  };
+
+  const prepareKeyDown = (
+    event: KeyReleaseEvent,
+    stamp: TypedStamp,
+  ): Pick<PendingKey, "identity" | "down"> => {
+    const code = screencastKeyCode(event);
+    const identity = event.repeat
+      ? heldKeyIdentity(code, event, false)
+      : keyReleaseIdentity(code, event.key);
+    const held = forwardedKeyDowns.get(identity);
+    const hostIsMac =
+      held === undefined ? options.readHostIsMac() : held.hostIsMac;
+    const down: ForwardedKeyDown = {
+      key: event.key,
+      shiftKey: event.shiftKey,
+      hostIsMac,
+      frame: {
+        kind: "keyboard",
+        type: "rawKeyDown",
+        ...stamp,
+        code,
+        ...screencastHistoryKey(event, isMac(), hostIsMac),
+        autoRepeat: event.repeat,
+      },
+    };
+    return { identity, down };
   };
 
   const onImeKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
+    // A new keystroke: the text of the one before it has come or never will.
+    abandonedKey = null;
     if (activeDialog !== null) return;
-    if (event.nativeEvent.isComposing || composing) return;
-    if (activeArmEpoch === null) return;
+    const key = event.key;
+    if (composing || isInputMethodKey(event.nativeEvent, key)) return;
+    if (activeArmEpoch === null) {
+      // A bare modifier, or a Ctrl or Cmd chord, is the start of an app
+      // shortcut rather than typing, and claims nothing. Any other key asks
+      // for control (see `commitText`). A printable key is not cancelled, so
+      // its text arrives as `input` and is held until the grant; a key that
+      // types nothing, such as Enter, is held as itself.
+      const altGraph = event.getModifierState("AltGraph");
+      if (MODIFIER_KEYS.has(key)) return;
+      if ((event.ctrlKey || event.metaKey) && !altGraph) return;
+      armForGesture();
+      if (key.length === 1) return;
+      event.preventDefault();
+      holdKey(event);
+      return;
+    }
     if (isScreencastPasteChord(event.nativeEvent)) {
       claimedLocalCodes.add(event.code);
       return;
     }
-    event.preventDefault();
-    const held = forwardedKeyDowns.get(event.code);
-    sendInput({
-      kind: "keyboard",
-      type: "rawKeyDown",
-      code: event.code,
-      ...screencastHistoryKey(
-        event,
-        isMac(),
-        held === undefined ? options.readHostIsMac() : held.hostIsMac,
-      ),
-      autoRepeat: event.repeat,
-    });
-    if (event.key.length === 1 && !event.ctrlKey && !event.metaKey) {
-      sendInput({
-        kind: "keyboard",
-        type: "char",
-        code: event.code,
-        key: event.key,
-        modifiers: inputModifiers(event),
-        autoRepeat: event.repeat,
-      });
-    }
-  };
-
-  const onImeKeyUp = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
-    if (activeDialog !== null) return;
-    if (event.nativeEvent.isComposing || composing) return;
-    if (claimedLocalCodes.delete(event.code)) {
+    // Its keyup is not forwarded either: only a forwarded keydown has one.
+    if (textTargetLost) {
       event.preventDefault();
       return;
     }
-    if (activeArmEpoch === null) return;
-    const held = forwardedKeyDowns.get(event.code);
-    if (held === undefined) return;
-    event.preventDefault();
+    const stamp = typedStamp();
+    if (!MODIFIER_KEYS.has(key)) engageControl();
+    // A key still held from the keystroke before typed nothing that this
+    // input saw; it is sent before the next one.
+    flushPendingKey();
+    const { identity, down } = prepareKeyDown(event, stamp);
+    const { code } = down.frame;
+    if (key.length !== 1 || event.ctrlKey || event.metaKey) {
+      event.preventDefault();
+      forwardKeyDown(identity, down);
+      return;
+    }
+    // Not cancelled: whether it types or composes is told by what follows.
+    setPendingKey({
+      identity,
+      down,
+      stamp,
+      char: {
+        kind: "keyboard",
+        type: "char",
+        ...stamp,
+        code,
+        key,
+        modifiers: inputModifiers(event),
+        autoRepeat: event.repeat,
+      },
+    });
+  };
+
+  /**
+   * Releases are owed, presses can be refused: a key the page was told is
+   * down gets its up whatever came since - a page dialog (the host holds the
+   * up behind it), a composition that began after it, or focus that left the
+   * tab's input. `false` when the key was never forwarded.
+   */
+  const sendOwedKeyUp = (
+    event: KeyReleaseEvent,
+    source: "ime" | "ime-refused" | "outside",
+  ): boolean => {
+    if (activeArmEpoch === null) return holdKeyUp(event);
+    const code = screencastKeyCode(event);
+    const identity =
+      source === "outside"
+        ? keyReleaseIdentity(code, event.key)
+        : heldKeyIdentity(code, event, source === "ime");
+    if (source === "ime" && pendingKey?.identity === identity)
+      flushPendingKey();
+    const held = forwardedKeyDowns.get(identity);
+    if (held === undefined) return false;
+    forwardedKeyDowns.delete(identity);
     sendInput({
       kind: "keyboard",
       type: "keyUp",
-      code: event.code,
+      code,
       // Metadata can arrive mid-press. Keep that press's platform while still
       // reflecting modifiers released before this key.
       ...screencastHistoryKey(event, isMac(), held.hostIsMac),
       autoRepeat: event.repeat,
     });
+    return true;
+  };
+
+  const onImeKeyUp = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
+    // A key's text comes before its keyup. One with no code is known by its
+    // letter, whose case Shift may have changed since.
+    const released = keyReleaseIdentity(screencastKeyCode(event), event.key);
+    if (abandonedKey?.identity.toLowerCase() === released.toLowerCase()) {
+      abandonedKey = null;
+    }
+    const claimed = claimedLocalCodes.delete(event.code);
+    const pressesRefused =
+      claimed ||
+      activeDialog !== null ||
+      event.nativeEvent.isComposing ||
+      composing;
+    if (
+      sendOwedKeyUp(event, pressesRefused ? "ime-refused" : "ime") ||
+      claimed
+    ) {
+      event.preventDefault();
+    }
   };
 
   return {
     activeArmEpoch: () => activeArmEpoch,
     desiredArmEpoch: () => desiredArmEpoch,
-    lastFrameAt: () => lastFrameAt,
     activeDialog: () => activeDialog,
     setVisible: (next) => {
       visible = next;
@@ -1148,15 +3014,21 @@ export function createScreencastController(options: {
       frameSize = next;
     },
     setActiveDialog: (dialog) => {
+      // A page dialog refuses presses from here on: a key not yet forwarded
+      // and a composition under way are dropped. A key already forwarded is
+      // still owed its up, which the host holds until the dialog closes.
       activeDialog = dialog;
+      if (dialog !== null) {
+        retireMirroredComposition();
+        invalidateLegacyTextTarget("displaced");
+      }
     },
-    resetInputContext: () => {
-      activeDialog = null;
-      composing = false;
+    notePresentedFrame: (frame) => {
+      if (frame.run < retiredBefore) return false;
+      presentedFrame = frame;
+      return true;
     },
-    notePresentedSequence: (sequence) => {
-      presentedSequence = sequence;
-    },
+    retirePresentedFrame: retirePresentation,
     noteViewportEpoch: (epoch) => {
       viewportEpoch = epoch;
     },
@@ -1165,19 +3037,15 @@ export function createScreencastController(options: {
     setCaptureMode: (mode) => {
       if (mode === captureMode) return;
       captureMode = mode;
-      // The two planes' tokens are different number spaces, so a gesture
-      // buffered under the old one must not be matched against the new one:
-      // a press held at `castSequence` 37 would replay against epoch 37.
-      armBuffer.drop();
-      // The finger's side of the same hazard: a queued tap carries the old
-      // plane's token, and so does the finger still down. The scroll it may
-      // still be making is token-free and keeps going; only the tap it could
-      // end with is refused, by the `null` both delivery paths reject.
-      pendingTouchGestures = [];
+      // The frame painted before the switch belongs to a cast that stopped or
+      // has not restarted.
+      retirePresentation();
+      // A press made on the other plane is no longer aimed
+      // (`pressStillAimed`), and still goes, naming the old plane's token: the
+      // host refuses a JPEG frame once its cast stopped, and maps a video
+      // epoch only while that epoch's layout holds. Either way it takes
+      // control. For a held wheel see `mapReplayWheel`.
       pointerClickCount = null;
-      if (activeTouch !== null) {
-        activeTouch = { ...activeTouch, downSequence: null };
-      }
     },
     setInputTransport: (transport) => {
       pendingInputTransport = transport;
@@ -1186,18 +3054,88 @@ export function createScreencastController(options: {
       if (transport === null) inputTransport = null;
       else adoptPendingTransport();
     },
-    noteFrameArrived: (sequence) => {
-      lastFrameAt = Date.now();
+    noteFrameArrived: (sequence, metadata) => {
       sendFrame({ kind: "ack", hasBinaryPayload: false, sequence });
+      if (receivedView === null || !sameFrameView(receivedView, metadata)) {
+        receivedRun += 1;
+      }
+      receivedView = metadata;
+      return receivedRun;
     },
-    startArmEpoch,
+    noteStreamOpened: (focused) => {
+      streamOpen = true;
+      if (focused) return newArmRequest("arm");
+      if (desiredArmEpoch === null) return null;
+      return newArmRequest(pendingArmIsPreArm ? "preArm" : "arm");
+    },
+    noteCompositionCapability: (frame) => {
+      const targetChanged =
+        compositionCapability?.target?.targetToken !==
+        frame.target?.targetToken;
+      compositionCapability = frame;
+      if (targetChanged) retireMirroredComposition();
+    },
+    noteTextFocus,
+    noteTextFocusReady: (supported) => {
+      if (textFocusSupported !== null) return;
+      textFocusSupported = supported;
+      // A key input focused before support was known (a legacy hand-off) did
+      // not get its focus from a tap's answer.
+      if (followsPageTextFocus() && !hasPendingTextFocusTap())
+        closeTextKeyboard(null);
+    },
+    hasTextFocusSupport: () => textFocusSupported === true,
+    noteLocalFocusChange: () => {
+      localFocusVersion += 1;
+    },
+    noteCompositionEnded: (frame) => {
+      pendingInput = pendingInput.filter(
+        (entry) =>
+          entry.kind !== "composition" ||
+          entry.armEpoch !== frame.armEpoch ||
+          entry.frame.compositionId !== frame.compositionId ||
+          entry.frame.targetToken !== frame.targetToken,
+      );
+      const composition = openComposition;
+      if (composition === null) return;
+      const mirror = composition.mirror;
+      if (
+        (activeArmEpoch ?? desiredArmEpoch) === frame.armEpoch &&
+        mirror?.armEpoch === frame.armEpoch &&
+        mirror.compositionId === frame.compositionId &&
+        mirror.target.targetToken === frame.targetToken
+      )
+        resetMirroredComposition(composition);
+    },
+    noteStreamLost: (redials) => {
+      compositionCapability = null;
+      retireMirroredComposition();
+      navUrl = null;
+      navLoading = false;
+      if (streamOpen || !redials) clearLocalArm(false);
+      textFocusSupported = null;
+      textFocusDocument = null;
+      textFocusEditable = null;
+      streamOpen = false;
+    },
     noteArmed,
+    afterPressReachesHost: (run) => {
+      pressWaiters.push(run);
+      settlePressWaiters();
+    },
     notePreArmDenied: () => {
       preArmDenied = true;
     },
     noteInputAck: (armEpoch, lastSeq) => {
-      if (armEpoch !== activeArmEpoch || lastMuxInputSeq === null) return;
-      if (lastSeq < lastMuxInputSeq) return;
+      if (armEpoch !== activeArmEpoch) return;
+      if (unconsumedReliableSeq !== null && lastSeq >= unconsumedReliableSeq) {
+        unconsumedReliableSeq = null;
+      }
+      if (unackedPress !== null && lastSeq >= unackedPress.seq) {
+        unackedPress = null;
+        settlePressWaiters();
+      }
+      if (lastMuxInputSeq === null || lastSeq < lastMuxInputSeq) return;
       lastMuxInputSeq = null;
       adoptPendingTransport();
     },
@@ -1229,7 +3167,7 @@ export function createScreencastController(options: {
         accept,
         promptText,
       });
-      refs.imeInputRef.current?.focus();
+      if (!followsPageTextFocus()) keyInput()?.focus();
     },
     handleTileKeyDown: (event) => {
       const tile = refs.tileRef.current;
@@ -1241,7 +3179,7 @@ export function createScreencastController(options: {
         event.preventDefault();
         event.stopPropagation();
         claimedLocalCodes.add(event.code);
-        if (document.activeElement === refs.imeInputRef.current) {
+        if (isKeyInput(document.activeElement)) {
           releaseForwardedPageKeys();
         }
         focusScreencastAddressBar(tile);
@@ -1269,7 +3207,7 @@ export function createScreencastController(options: {
         // does for the address bar above - so the page has to be told about
         // the keys it still believes are down, or the modifier this chord was
         // typed with stays stuck there.
-        if (document.activeElement === refs.imeInputRef.current) {
+        if (isKeyInput(document.activeElement)) {
           releaseForwardedPageKeys();
         }
         requestNewTab();
@@ -1292,7 +3230,7 @@ export function createScreencastController(options: {
         // Before the callback, not after: the close retires the row
         // synchronously, and the frames have to go out while this stream is
         // still up.
-        if (document.activeElement === refs.imeInputRef.current) {
+        if (isKeyInput(document.activeElement)) {
           releaseForwardedPageKeys();
         }
         requestCloseTab();
@@ -1302,17 +3240,49 @@ export function createScreencastController(options: {
       if (!claimedLocalCodes.delete(event.code)) return;
       event.preventDefault();
       event.stopPropagation();
+      // A paste chord can be claimed on the autorepeat of a key the page was
+      // already told is down; that key's up is still the page's.
+      sendOwedKeyUp(event, "outside");
     },
-    clearClaimedLocalCodes: () => {
-      claimedLocalCodes.clear();
+    handleDocumentKeyUp: (event) => {
+      // The tab's own input forwards its key-ups itself.
+      if (isKeyInput(event.target)) return;
+      sendOwedKeyUp(event, "outside");
     },
+    handleBeforeInput: (event) => {
+      // The held key is about to become composed text, which reaches the page
+      // when the composition ends.
+      if (
+        isKeyInput(event.target) &&
+        event.inputType === "insertCompositionText"
+      ) {
+        setPendingKey(null);
+      }
+    },
+    noteNavState: (url, loading) => {
+      // URL and loading changes invalidate ordinary typing. A mirrored word
+      // uses the host's editable offer, which it withdraws on document commit.
+      // The first URL report says where the page already was.
+      const navigated = navUrl !== null && url !== navUrl;
+      // Input made while a page loads is not for the page that will be there
+      // (`holdKey`, `holdWheel`), so neither is what is held when a load is
+      // heard of, whether it began since or was under way at the first report.
+      const foundLoading = loading && !navLoading;
+      if (navigated || foundLoading) {
+        invalidateLegacyTextTarget("navigated");
+        carryHeldInputAcrossNavigation();
+      }
+      navUrl = url;
+      navLoading = loading;
+    },
+    abandonKeystrokes,
+    abandonPointers,
     handleWheel: (event, surface) => {
-      if (activeArmEpoch === null) return;
+      // A tile without control that is not showing asks for nothing.
+      if (activeArmEpoch === null && !visible) return;
       event.preventDefault();
-      const frame = buildPointerFrame({
-        event,
-        type: "wheel",
-        clampToEdge: false,
+      const travel: WheelTravel = {
+        pointer: event,
         deltaX: wheelDeltaToPixels(
           event.deltaX,
           event.deltaMode,
@@ -1325,13 +3295,28 @@ export function createScreencastController(options: {
           surface.clientHeight,
           WHEEL_LINE_HEIGHT_PX,
         ),
-      });
+      };
+      if (activeArmEpoch === null) {
+        holdWheel(travel);
+        return;
+      }
+      // Scrolling the tab takes control of it, as a press does.
+      engageControl();
+      const frame = liveWheelFrame(travel, false);
       if (frame === null) return;
       wheelInput.schedule(frame);
     },
     overlayHandlers: {
-      onFocus: () => {
-        refs.imeInputRef.current?.focus();
+      onFocus: (event) => {
+        if (followsPageTextFocus() || isWindowFocusRestore(event.target))
+          return;
+        keyInput()?.focus();
+      },
+      // iOS WebKit still sends a compatibility mousedown after we cancel
+      // touch pointerdown. Its default takes focus from the key input. The
+      // controller sets focus itself on an aimed press.
+      onMouseDown: (event) => {
+        event.preventDefault();
       },
       onPointerEnter: preArm,
       // A speculative claim the pointer merely raised is released the moment
@@ -1342,68 +3327,211 @@ export function createScreencastController(options: {
       },
       // A finger is translated before it reaches the pointer path: forwarded
       // verbatim it becomes a mouse drag, which on the remote page selects
-      // text rather than scrolling. Every other pointer type - mouse, pen,
-      // and the synthetic pointers a test drives - takes the branch below
-      // unchanged.
+      // text rather than scrolling. A pen's primary press follows the same tap
+      // settlement when the touch viewer can read page focus; its other
+      // buttons keep the pointer path and their button.
       onPointerDown: (event) => {
-        if (event.pointerType === "touch") {
+        if (
+          event.pointerType === "touch" ||
+          (event.pointerType === "pen" &&
+            event.button === 0 &&
+            followsPageTextFocus())
+        ) {
           onTouchPointerDown(event);
           return;
         }
-        onPointerDown(event);
+        onPointerDown(event, false);
       },
       onPointerMove: (event) => {
-        if (event.pointerType === "touch") {
+        if (
+          event.pointerType === "touch" ||
+          activeTouch?.pointerId === event.pointerId
+        ) {
           onTouchPointerMove(event);
           return;
         }
         onPointerMove(event);
       },
       onPointerUp: (event) => {
-        if (event.pointerType === "touch") {
+        if (
+          event.pointerType === "touch" ||
+          activeTouch?.pointerId === event.pointerId
+        ) {
           onTouchPointerUp(event);
-          return;
+        } else {
+          onPointerUp(event);
         }
-        onPointerUp(event);
+        settlePressWaiters();
       },
       onPointerCancel: (event) => {
-        if (event.pointerType === "touch") {
+        if (
+          event.pointerType === "touch" ||
+          activeTouch?.pointerId === event.pointerId
+        ) {
           onTouchPointerCancel(event);
-          return;
+        } else {
+          onPointerCancel(event);
         }
-        onPointerCancel();
+        settlePressWaiters();
       },
       onContextMenu: (event) => {
-        if (activeArmEpoch === null) return;
-        event.preventDefault();
+        if (
+          activeArmEpoch !== null ||
+          pendingInput.some(
+            (entry) =>
+              entry.kind === "pointer" &&
+              entry.frame.type === "down" &&
+              entry.frame.button === "right",
+          )
+        ) {
+          event.preventDefault();
+        }
       },
     },
     imeHandlers: {
-      onFocus: armForGesture,
+      onFocus: (event) => {
+        if (event.currentTarget === spentMirroredInput)
+          spentMirroredInput = null;
+        spareInputHasKeys =
+          event.currentTarget === refs.imeSpareInputRef.current;
+        // I-open: on a touch viewer that follows page focus, the key inputs
+        // gain focus only from the rule engine's own call. Focus passing
+        // between the two inputs gains nothing: it ends an IME word.
+        const restored = isWindowFocusRestore(event.target);
+        if (
+          followsPageTextFocus() &&
+          event.currentTarget !== ruleFocusTarget &&
+          !isKeyInput(event.relatedTarget) &&
+          (!restored || textFocusEditable !== true)
+        ) {
+          closeTextKeyboard(null);
+          return;
+        }
+        // Returning to the window does not claim the page again.
+        if (restored) return;
+        armForGesture();
+      },
+      onBlur: (event) => {
+        setPendingKey(null);
+        // A pending arm keeps its held input during the paired move.
+        if (
+          activeArmEpoch === null &&
+          event.currentTarget === mirroredImeHandoffFrom
+        )
+          return;
+        // The document can still identify physical keys by code after focus
+        // leaves. An empty code cannot identify a glyph changed by Shift
+        // outside the IME, so release it from the frame we actually sent.
+        releaseForwardedKeys(true);
+      },
       onKeyDown: onImeKeyDown,
       onKeyUp: onImeKeyUp,
       onPaste: (event) => {
-        if (activeArmEpoch === null) return;
+        setPendingKey(null);
         if (!visible) return;
         const text = event.clipboardData.getData("text/plain");
         event.preventDefault();
-        if (text === "") return;
-        sendInput({ kind: "insertText", text });
+        if (text === "" || activeDialog !== null) return;
+        // Typed text's path: sent when armed, otherwise it asks for control
+        // and is held for the grant.
+        commitText(text, typedStamp());
       },
-      onCompositionStart: () => {
+      onCompositionStart: (event) => {
+        if (event.currentTarget === spentMirroredInput) return;
+        // The key that started it is part of the composition, not a key.
+        setPendingKey(null);
         composing = true;
+        const mirror = startMirroredComposition();
+        openComposition = {
+          input: event.currentTarget,
+          heldBefore: event.currentTarget.value,
+          mirror,
+          nativeEndRequested: false,
+        };
+        compositionCommitted = null;
+        compositionVoidedBy = null;
+        if (activeDialog !== null) compositionVoidedBy = "displaced";
+        else if (mirror === null && activeArmEpoch === null && navLoading) {
+          // An unarmed legacy composition can outlive an ambiguous same-URL load.
+          compositionVoidedBy = "navigated";
+        }
         listeners.onComposingChange(true);
-      },
-      onCompositionEnd: (event) => {
-        composing = false;
-        listeners.onComposingChange(false);
-        event.currentTarget.value = "";
-        if (event.data !== "") {
-          sendInput({ kind: "insertText", text: event.data });
+        // A route that supports marking must already have a deliberate arm.
+        if (compositionCapability?.supported) return;
+        // Composing is typing into the tab: ask for control now, so the grant
+        // is usually back before the text is committed.
+        if (activeArmEpoch === null) armForGesture();
+        else if (compositionVoidedBy === null && !textTargetLost) {
+          engageControl();
         }
       },
+      onCompositionEnd: (event) => {
+        if (event.currentTarget === spentMirroredInput) return;
+        // `composing` is cleared by a lost or refused arm, which cannot end
+        // the keyboard's own composition. Its eventual end, however the
+        // keyboard finalizes it, belongs to the control that is gone, and
+        // must neither be typed nor ask the new owner for control.
+        const open = openComposition;
+        if (open?.mirror && event.currentTarget !== open.input) return;
+        const ownComposition = composing;
+        composing = false;
+        listeners.onComposingChange(false);
+        // One composition is open at a time, and WebKit fires its end on
+        // whichever input has focus, so any end closes it and empties the
+        // input that held it as well as this one.
+        if (openComposition !== null) openComposition.input.value = "";
+        openComposition = null;
+        event.currentTarget.value = "";
+        if (!ownComposition) return;
+        if (open?.mirror) {
+          finishMirroredComposition(open.mirror, event.data);
+          return;
+        }
+        const added = addedToComposition(event.data);
+        if (added === "") return;
+        if (compositionVoidedBy === null) commitText(added, typedStamp());
+        else if (compositionVoidedBy === "navigated") claimControl();
+      },
       onInput: (event) => {
-        if (!composing) event.currentTarget.value = "";
+        if (event.currentTarget === spentMirroredInput) {
+          event.currentTarget.value = "";
+          return;
+        }
+        if (composing) {
+          onImeComposingInput(event);
+          return;
+        }
+        event.currentTarget.value = "";
+        // Its keys go nowhere while a page dialog is open, so neither does
+        // what they type.
+        if (activeDialog !== null) return;
+        const native = event.nativeEvent;
+        if (!(native instanceof InputEvent)) return;
+        if (native.inputType === "insertCompositionText") {
+          setPendingKey(null);
+          return;
+        }
+        // A replacement (`insertReplacementText`) names text this input no
+        // longer holds, since it empties after every commit, so there is
+        // nothing on the page it could be said to replace.
+        if (native.inputType !== "insertText") return;
+        // The held key's own text: it typed, so it goes to the page as that
+        // key, not as text. Other text is what was committed instead, and is
+        // sent as it is.
+        if (pendingKey?.down.key === native.data) {
+          flushPendingKey();
+          return;
+        }
+        const stamp =
+          abandonedKey?.down.key === native.data
+            ? abandonedKey.stamp
+            : typedStamp();
+        setPendingKey(null);
+        // A soft keyboard commits some text outside any composition: a space
+        // or punctuation after a word, an emoji. Its keydown is `keyCode` 229
+        // or `Unidentified`, so no key is held for it.
+        if (native.data === null || native.data === "") return;
+        commitText(native.data, stamp);
       },
     },
   };
@@ -1413,8 +3541,38 @@ interface RafCoalescer {
   readonly schedule: (frame: ScreencastPointerInput) => void;
   /** Emits whatever is pending right now (a discrete frame needs it ordered ahead). */
   readonly flush: () => void;
+  /** Takes pending input before a caller chooses how to send it. */
+  readonly take: () => ScreencastPointerInput | null;
   /** Drops whatever is pending without emitting it (teardown, pointer cancel). */
   readonly cancel: () => void;
+}
+
+/** The release of a key the page was told is down, when its own never comes. */
+function releaseOf(down: ScreencastKeyboardInput): ScreencastKeyboardInput {
+  return {
+    kind: "keyboard",
+    type: "keyUp",
+    code: down.code,
+    key: down.key,
+    modifiers: down.modifiers,
+    autoRepeat: false,
+  };
+}
+
+/**
+ * A key whose text, if any, an input method or a dead key delivers later, as
+ * `input` or at the composition's end, so it is neither sent nor cancelled.
+ * `keyCode` 229 is a key an input method is processing: desktop IMEs in every
+ * engine, and Gboard for most keys. A dead key starts a composition with the
+ * key after it.
+ */
+function isInputMethodKey(event: KeyboardEvent, key: string): boolean {
+  return (
+    event.isComposing ||
+    // eslint-disable-next-line @typescript-eslint/no-deprecated -- an IME-processed key reports isComposing false in Chrome, Firefox and Safari; only keyCode 229 marks it, and there is no non-deprecated spelling
+    event.keyCode === 229 ||
+    key === "Dead"
+  );
 }
 
 /**
@@ -1437,10 +3595,15 @@ function rafCoalescer(
     window.cancelAnimationFrame(raf);
     raf = null;
   };
-  const flush = (): void => {
+  const take = (): ScreencastPointerInput | null => {
     const frame = pending;
     pending = null;
     cancelRaf();
+    return frame;
+  };
+
+  const flush = (): void => {
+    const frame = take();
     if (frame !== null) emit(frame);
   };
 
@@ -1454,6 +3617,7 @@ function rafCoalescer(
       });
     },
     flush,
+    take,
     cancel: () => {
       pending = null;
       cancelRaf();
@@ -1467,11 +3631,21 @@ function rafCoalescer(
  * would mis-handle out of order or missing takes the reliable one. Nav frames
  * ride `sendInput` too and are control - they stay on the mux.
  */
+/** A pointer's press or release, which the host aims at the layout it saw. */
+function isPressFrame(frame: ScreencastInputFrame): boolean {
+  return (
+    frame.kind === "pointer" && (frame.type === "down" || frame.type === "up")
+  );
+}
+
 function inputTransportLabel(
   frame: ScreencastInputFrame,
 ): BrowserInputChannelLabel | null {
+  // The host reads the channels in the 2.1 shape, which has no stamp. Input
+  // typed on a JPEG keeps its stamp, so it goes on the mux even when the
+  // plane has turned to video since.
   if (frame.kind === "keyboard" || frame.kind === "insertText") {
-    return "input-reliable";
+    return frame.castSequence === undefined ? "input-reliable" : null;
   }
   if (frame.kind !== "pointer") return null;
   return frame.type === "move" || frame.type === "wheel"

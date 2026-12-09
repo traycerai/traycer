@@ -1,20 +1,38 @@
 import "../../../../../__tests__/test-browser-apis";
 import {
+  act,
   cleanup,
   fireEvent,
   render as renderUi,
   type RenderResult,
   screen,
+  waitFor,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
-import type { BrowserSessionsState } from "@/lib/browser-view/sessions/browser-sessions-coordinator";
 import { renderTile } from "@/components/epic-canvas/renderers/tile-render";
 import { useOpenLink } from "@/lib/links/open-link";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
+import {
+  BrowserOpenSessionsProvider,
+  BrowserSessionsProvider,
+} from "@/components/epic-canvas/renderers/browser-sessions-provider";
+import { BrowsersPanelActions } from "@/components/epic-canvas/sidebar/epic-browser-sidebar";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
+import type {
+  BrowserSessionsSession,
+  BrowserSessionsSessionArgs,
+} from "@/lib/browser-view/sessions/browser-sessions-session";
+import { useMaybeBrowserSessionsContext } from "@/components/epic-canvas/renderers/browser-sessions-context";
+import { makeBrowserSessionTileRef } from "@/stores/epics/canvas/tile-schema/browser-tile";
+import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 
 /**
  * Every link surface below reaches the external-link bridge mutation, which
@@ -25,8 +43,12 @@ function render(ui: ReactNode): RenderResult {
 }
 
 const CANVAS_HOST_ID = "host-canvas";
-const TILE_HOST_ID = "host-remote";
+const REPOINTED_CANVAS_HOST_ID = "host-canvas-repointed";
+const LOCAL_HOST_ID = "host-local";
+const TILE_HOST_ID = "host-tile";
+const PINNED_HOST_ID = "host-pinned";
 const EPIC_ID = "epic-1";
+const VIEW_TAB_ID = "view-1";
 
 /**
  * The two-host fence: which hosts the sessions machinery was acquired for, and
@@ -34,57 +56,84 @@ const EPIC_ID = "epic-1";
  * host must reach ITS host, never the canvas host's stream.
  */
 const sessionsHarness = vi.hoisted(() => ({
-  acquiredHostIds: [] as string[],
-  openTabCalls: [] as Array<{ readonly hostId: string; readonly url: string }>,
+  openedKeys: [] as BrowserSessionsSessionArgs["key"][],
+  sentFrames: [] as Array<{
+    readonly hostId: string;
+    readonly frame: Record<string, unknown>;
+  }>,
+  closedHosts: [] as string[],
+  callbacks: [] as BrowserSessionsSessionArgs["callbacks"][],
+  localHostId: "host-local" as string | null,
+  canvasHostId: "host-canvas",
 }));
 
-vi.mock(
-  "@/lib/browser-view/sessions/browser-sessions-coordinator",
-  async () => {
-    const actual = await vi.importActual<
-      typeof import("@/lib/browser-view/sessions/browser-sessions-coordinator")
-    >("@/lib/browser-view/sessions/browser-sessions-coordinator");
-    const states = new Map<string, BrowserSessionsState>();
-    const listeners = new Map<string, Set<() => void>>();
-    const notify = (key: string): void => {
-      listeners.get(key)?.forEach((listener) => listener());
-    };
+const pickerHarness = vi.hoisted(() => ({
+  hosts: [
+    {
+      hostId: "host-local",
+      name: "Local host",
+      connectable: true,
+      sandbox: null,
+      entry: null,
+      item: null,
+      health: { state: "online" as const },
+    },
+    {
+      hostId: "host-tile",
+      name: "Tile host",
+      connectable: true,
+      sandbox: null,
+      entry: null,
+      item: null,
+      health: { state: "online" as const },
+    },
+    {
+      hostId: "host-pinned",
+      name: "Pinned host",
+      connectable: true,
+      sandbox: null,
+      entry: null,
+      item: null,
+      health: { state: "online" as const },
+    },
+  ] as HostScopeOption[],
+}));
+
+vi.mock("@/lib/browser-view/sessions/browser-sessions-session", () => ({
+  openBrowserSessionsSession: (
+    args: BrowserSessionsSessionArgs,
+  ): BrowserSessionsSession => {
+    sessionsHarness.openedKeys.push(args.key);
+    sessionsHarness.callbacks.push(args.callbacks);
     return {
-      ...actual,
-      hasBrowserSessionsCoordinator: (key: string) => states.has(key),
-      browserSessionsCoordinatorState: (key: string | null) =>
-        key === null ? null : (states.get(key) ?? null),
-      upsertBrowserSessionsCoordinatorConsumer: () => undefined,
-      subscribeToBrowserSessionsCoordinator: (
-        key: string | null,
-        listener: () => void,
-      ) => {
-        if (key === null) return () => undefined;
-        const existing = listeners.get(key) ?? new Set<() => void>();
-        existing.add(listener);
-        listeners.set(key, existing);
-        return () => {
-          existing.delete(listener);
-        };
+      send: (frame) => {
+        sessionsHarness.sentFrames.push({
+          hostId: args.key.hostId,
+          frame: frame,
+        });
+        if (frame.kind === "openTab") {
+          args.callbacks.onFrame({
+            kind: "openTabResult",
+            hasBinaryPayload: false,
+            requestId: frame.requestId,
+            result: {
+              ok: true,
+              sessionId: "opened-session",
+              tabId: "opened-tab",
+              handoffToken: null,
+            },
+          });
+        }
       },
-      acquireBrowserSessionsCoordinator: (args: {
-        readonly key: string;
-        readonly owner: { readonly hostId: string };
-      }) => {
-        sessionsHarness.acquiredHostIds.push(args.owner.hostId);
-        states.set(args.key, liveSessionsState(args.owner.hostId));
-        notify(args.key);
-        return () => {
-          states.delete(args.key);
-          notify(args.key);
-        };
+      close: () => {
+        sessionsHarness.closedHosts.push(args.key.hostId);
       },
     };
   },
-);
+}));
 
 vi.mock("@/components/epic-canvas/hooks/use-canvas-host-id", () => ({
-  useCanvasHostId: () => CANVAS_HOST_ID,
+  useCanvasHostId: () => sessionsHarness.canvasHostId,
 }));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   // `getRequestContextUserId` because the provider asks the client whether
@@ -94,7 +143,10 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
     hostId === null ? null : { hostId, getRequestContextUserId: () => null },
 }));
 vi.mock("@/hooks/epic/use-epic-session-host-client", () => ({
-  useEpicSessionHostClient: () => null,
+  useEpicSessionHostClient: () => ({
+    hostId: sessionsHarness.canvasHostId,
+    getRequestContextUserId: () => null,
+  }),
 }));
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   useHostDirectoryEntry: () => null,
@@ -118,7 +170,32 @@ vi.mock("@/lib/host/use-durable-stream-transport", () => ({
   },
 }));
 vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
-  useReactiveLocalHostId: () => CANVAS_HOST_ID,
+  useReactiveLocalHostId: () => sessionsHarness.localHostId,
+}));
+vi.mock("@/hooks/browser/use-browser-catalog-inventory", () => ({
+  useBrowserCatalogInventory: () => undefined,
+}));
+vi.mock("@/components/settings/host-scope/use-host-options", () => ({
+  useHostOptions: () => ({
+    hosts: pickerHarness.hosts,
+    readHosts: () => pickerHarness.hosts,
+    activeHostId: sessionsHarness.canvasHostId,
+    isLoading: false,
+    directoryResolved: true,
+    directoryFailed: false,
+    listsResolved: true,
+    listsFailed: false,
+    retryLists: () => undefined,
+    nowMs: 0,
+  }),
+}));
+vi.mock("@/components/settings/host-scope/host-option-row", () => ({
+  HostOptionRow: (props: { readonly host: HostScopeOption }) => (
+    <span>{props.host.name}</span>
+  ),
+}));
+vi.mock("@/components/epic-canvas/sidebar/browser-create-picker", () => ({
+  BrowserCreatePicker: () => null,
 }));
 // Both exports, because a `vi.mock` factory REPLACES the module: the browser
 // tile body reads `useRunnerHostOrNull` for this renderer's desktop window id,
@@ -138,36 +215,58 @@ vi.mock("@/components/epic-canvas/tile-minimap/tile-minimap-scope", () => ({
 vi.mock("@/components/epic-canvas/renderers/ticket-tile", () => ({
   TicketTile: () => <LinkClickProbe />,
 }));
-
-function liveSessionsState(hostId: string): BrowserSessionsState {
-  return {
-    hostId,
-    lifecycle: "live",
-    inventoryReady: true,
-    canMaterializeElectron: false,
-    connectionGeneration: 0,
-    items: [],
-    viewports: {},
-    setViewport: () => Promise.reject(new Error("not used")),
-    reportViewport: () => undefined,
-    errorMessage: null,
-    retry: () => undefined,
-    openTab: (_sessionId, url) => {
-      sessionsHarness.openTabCalls.push({ hostId, url });
-      return Promise.resolve({
-        sessionId: "sess-1",
-        tabId: "tab-1",
-        handoffToken: null,
-      });
-    },
-    prepareOpenTab: () => {
-      throw new Error("not used in this test");
-    },
-    closeTab: () => Promise.resolve(),
-    attachTab: () => Promise.reject(new Error("not used")),
-    moveTab: () => Promise.reject(new Error("not used")),
-  };
-}
+vi.mock("@/hooks/notifications/use-browser-attention", () => ({
+  useConsumeBrowserAttention: () => undefined,
+}));
+vi.mock(
+  "@/components/epic-tabs/pane-visibility-context",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/epic-tabs/pane-visibility-context")
+    >()),
+    usePaneFocused: () => true,
+  }),
+);
+vi.mock(
+  "@/components/epic-canvas/renderers/use-close-canvas-tile-with-nested-focus",
+  () => ({
+    useCloseCanvasTileWithNestedFocus: () => () => undefined,
+  }),
+);
+vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
+  useEpicTileNavigation: () => ({
+    openTile: (
+      _intent: Record<string, unknown>,
+      _provenance: NestedFocusProvenance,
+    ) => undefined,
+  }),
+}));
+vi.mock("@/components/browser-tile/browser-tab-tile", () => ({
+  BrowserTabTile: (props: {
+    readonly onOpenLinkInNewTile:
+      | ((
+          url: string,
+          disposition: "foreground" | "background",
+          provenance: NestedFocusProvenance,
+        ) => void)
+      | null;
+  }) => (
+    <button
+      type="button"
+      data-testid="browser-popup-link"
+      onClick={() => {
+        props.onOpenLinkInNewTile?.(
+          "https://example.test/popup",
+          "foreground",
+          "automatic",
+        );
+      }}
+    >
+      popup
+    </button>
+  ),
+  PendingBrowserTabTile: () => null,
+}));
 
 /**
  * Stands in for any in-tile link surface (Markdown anchors, terminal OSC-8
@@ -175,16 +274,38 @@ function liveSessionsState(hostId: string): BrowserSessionsState {
  */
 function LinkClickProbe() {
   const openLink = useOpenLink();
+  const sessions = useMaybeBrowserSessionsContext();
   return (
-    <button
-      type="button"
-      data-testid="tile-link"
-      onClick={() => {
-        void openLink("https://example.test/docs", "markdown", null);
-      }}
-    >
-      link
-    </button>
+    <>
+      <input data-testid="tile-editor" defaultValue="draft" />
+      <button
+        type="button"
+        data-testid="tile-link"
+        onClick={() => {
+          void openLink("https://example.test/docs", "markdown", null);
+        }}
+      >
+        link
+      </button>
+      <button
+        type="button"
+        data-testid="terminal-link"
+        onClick={() => {
+          void openLink("http://localhost:5173/ready", "terminal", null);
+        }}
+      >
+        terminal link
+      </button>
+      <button
+        type="button"
+        data-testid="tile-direct-open"
+        onClick={() => {
+          void sessions?.openTab(null, "https://example.test/tile-direct");
+        }}
+      >
+        direct tile open
+      </button>
+    </>
   );
 }
 
@@ -198,10 +319,23 @@ function tileNode(hostId: string): EpicCanvasTileRef {
   };
 }
 
+function browserTileNode(hostId: string): EpicCanvasTileRef {
+  return makeBrowserSessionTileRef({
+    hostId,
+    sessionId: "existing-session",
+    tabId: "existing-tab",
+  });
+}
+
 describe("renderTile browser sessions host boundary", () => {
   beforeEach(() => {
-    sessionsHarness.acquiredHostIds = [];
-    sessionsHarness.openTabCalls = [];
+    sessionsHarness.openedKeys = [];
+    sessionsHarness.sentFrames = [];
+    sessionsHarness.callbacks = [];
+    sessionsHarness.closedHosts = [];
+    sessionsHarness.localHostId = LOCAL_HOST_ID;
+    sessionsHarness.canvasHostId = CANVAS_HOST_ID;
+    useSurfaceHostSelectionStore.getState().resetForTests();
     useEpicCanvasStore.setState({ canvasByTabId: {}, tabsById: {} });
     useSettingsStore.setState({
       linkOpen: {
@@ -217,41 +351,302 @@ describe("renderTile browser sessions host boundary", () => {
 
   afterEach(cleanup);
 
-  it("routes a remote-host tile's first link click to that tile's host", () => {
-    render(
-      renderTile({
-        node: tileNode(TILE_HOST_ID),
-        viewTabId: "view-1",
-        tileId: "pane-1",
-        epicId: EPIC_ID,
-        isActive: true,
-      }),
-    );
-
-    fireEvent.click(screen.getByTestId("tile-link"));
-
-    expect(sessionsHarness.acquiredHostIds).toEqual([TILE_HOST_ID]);
-    expect(sessionsHarness.openTabCalls).toEqual([
-      { hostId: TILE_HOST_ID, url: "https://example.test/docs" },
-    ]);
+  afterEach(() => {
+    useSurfaceHostSelectionStore.getState().resetForTests();
   });
 
-  it("keeps a canvas-host tile on the ambient stream", () => {
+  function renderTileWithAmbientHost(tileHostId: string) {
+    renderTileNodeWithAmbientHost(tileNode(tileHostId));
+  }
+
+  function renderTileNodeWithAmbientHost(node: EpicCanvasTileRef) {
     render(
-      renderTile({
-        node: tileNode(CANVAS_HOST_ID),
-        viewTabId: "view-1",
-        tileId: "pane-1",
-        epicId: EPIC_ID,
-        isActive: true,
-      }),
+      <BrowserOpenSessionsProvider epicId={EPIC_ID} tabId={VIEW_TAB_ID}>
+        {renderTile({
+          node,
+          viewTabId: VIEW_TAB_ID,
+          tileId: "pane-1",
+          epicId: EPIC_ID,
+          isActive: true,
+        })}
+      </BrowserOpenSessionsProvider>,
     );
+  }
 
-    expect(screen.getByTestId("tile-link")).toBeTruthy();
+  function makeLive(): void {
+    act(() => {
+      for (const callbacks of sessionsHarness.callbacks) {
+        callbacks.onStatus({
+          lifecycle: "live",
+          errorMessage: null,
+          continuity: null,
+          remoteDesktopPlacementPending: false,
+          supportsReopenTabHere: false,
+        });
+      }
+    });
+  }
 
-    // No boundary is mounted for the canvas host: the ambient provider above
-    // the canvas already owns that stream, and a second one would be a second
-    // socket for the same host.
-    expect(sessionsHarness.acquiredHostIds).toEqual([]);
+  async function selectPinnedHostWithPicker(): Promise<void> {
+    const user = userEvent.setup();
+    render(<BrowsersPanelActions epicId={EPIC_ID} tabId={VIEW_TAB_ID} />);
+    await user.click(screen.getByRole("button", { name: "Filter browsers" }));
+    await user.click(screen.getByRole("menuitem", { name: "Open links on" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Pinned host" }));
+    expect(
+      Object.values(useSurfaceHostSelectionStore.getState().selections),
+    ).toContain(PINNED_HOST_ID);
+    cleanup();
+  }
+
+  function openFramesFor(url: string): Array<Record<string, unknown>> {
+    return sessionsHarness.sentFrames
+      .filter(({ frame }) => frame.kind === "openTab" && frame.url === url)
+      .map(({ frame }) => frame);
+  }
+
+  it.each([
+    ["a pinned host", PINNED_HOST_ID, LOCAL_HOST_ID, PINNED_HOST_ID],
+    ["the serving local host", null, LOCAL_HOST_ID, LOCAL_HOST_ID],
+    ["the tile host", null, null, TILE_HOST_ID],
+  ] as const)(
+    "routes a link to %s in picker order",
+    async (_name, pinHostId, localHostId, expectedHostId) => {
+      sessionsHarness.localHostId = localHostId;
+      if (pinHostId !== null) {
+        mountTestSelectionAuthority({
+          hosts: [
+            {
+              hostId: LOCAL_HOST_ID,
+              kind: "local",
+              teamOwned: false,
+              route: "direct",
+            },
+            {
+              hostId: PINNED_HOST_ID,
+              kind: "remote",
+              teamOwned: false,
+              route: "relay",
+            },
+          ],
+          localHostId: LOCAL_HOST_ID,
+          readyComputers: [LOCAL_HOST_ID, PINNED_HOST_ID],
+        });
+        await selectPinnedHostWithPicker();
+      }
+      renderTileWithAmbientHost(TILE_HOST_ID);
+      makeLive();
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("tile-link"));
+        await Promise.resolve();
+      });
+
+      expect(openFramesFor("https://example.test/docs")).toHaveLength(1);
+      const [frame] = openFramesFor("https://example.test/docs");
+      expect(frame).toMatchObject({
+        kind: "openTab",
+        hasBinaryPayload: false,
+        sessionId: null,
+        url: "https://example.test/docs",
+      });
+      expect(typeof frame.requestId).toBe("string");
+      expect(
+        sessionsHarness.sentFrames.find(
+          ({ frame: sentFrame }) =>
+            sentFrame.kind === "openTab" &&
+            sentFrame.url === "https://example.test/docs",
+        )?.hostId,
+      ).toBe(expectedHostId);
+    },
+  );
+
+  it("falls through a dead local lease to the tile host", async () => {
+    sessionsHarness.localHostId = LOCAL_HOST_ID;
+    const authority = mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: LOCAL_HOST_ID,
+          kind: "local",
+          teamOwned: false,
+          route: "direct",
+        },
+        {
+          hostId: PINNED_HOST_ID,
+          kind: "remote",
+          teamOwned: false,
+          route: "relay",
+        },
+      ],
+      localHostId: LOCAL_HOST_ID,
+      readyComputers: [LOCAL_HOST_ID, PINNED_HOST_ID],
+    });
+    authority.goCold(LOCAL_HOST_ID);
+    await waitFor(() =>
+      expect(
+        authority
+          .snapshot()
+          .leases.find((lease) => lease.hostId === LOCAL_HOST_ID)?.status,
+      ).toBe("dead"),
+    );
+    authority.advance(0);
+    renderTileWithAmbientHost(TILE_HOST_ID);
+    makeLive();
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("tile-link"));
+      await Promise.resolve();
+    });
+
+    const [frame] = openFramesFor("https://example.test/docs");
+    expect(frame).toMatchObject({
+      kind: "openTab",
+      hasBinaryPayload: false,
+      sessionId: null,
+      url: "https://example.test/docs",
+    });
+    expect(typeof frame.requestId).toBe("string");
+    expect(
+      sessionsHarness.sentFrames.find(
+        ({ frame: sentFrame }) =>
+          sentFrame.kind === "openTab" &&
+          sentFrame.url === "https://example.test/docs",
+      )?.hostId,
+    ).toBe(TILE_HOST_ID);
+  });
+
+  it("records explicit terminal origins independently of host selection", async () => {
+    sessionsHarness.localHostId = CANVAS_HOST_ID;
+    renderTileWithAmbientHost(TILE_HOST_ID);
+    makeLive();
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("terminal-link"));
+      await Promise.resolve();
+    });
+
+    expect(useSettingsStore.getState().browserDevOrigins).toEqual([
+      "http://localhost:5173",
+    ]);
+    const [frame] = openFramesFor("http://localhost:5173/ready");
+    expect(frame).toMatchObject({
+      kind: "openTab",
+      hasBinaryPayload: false,
+      sessionId: null,
+      url: "http://localhost:5173/ready",
+    });
+    expect(typeof frame.requestId).toBe("string");
+    expect(
+      sessionsHarness.sentFrames.find(
+        ({ frame: sentFrame }) =>
+          sentFrame.kind === "openTab" &&
+          sentFrame.url === "http://localhost:5173/ready",
+      )?.hostId,
+    ).toBe(TILE_HOST_ID);
+  });
+
+  it("opens a real browser-tile popup on its origin host and session", async () => {
+    sessionsHarness.localHostId = LOCAL_HOST_ID;
+    renderTileNodeWithAmbientHost(browserTileNode(TILE_HOST_ID));
+    makeLive();
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("browser-popup-link"));
+      await Promise.resolve();
+    });
+
+    const [frame] = openFramesFor("https://example.test/popup");
+    expect(frame).toMatchObject({
+      kind: "openTab",
+      hasBinaryPayload: false,
+      sessionId: "existing-session",
+      url: "https://example.test/popup",
+    });
+    expect(typeof frame.requestId).toBe("string");
+    expect(
+      sessionsHarness.sentFrames.find(
+        ({ frame: sentFrame }) =>
+          sentFrame.kind === "openTab" &&
+          sentFrame.url === "https://example.test/popup",
+      )?.hostId,
+    ).toBe(TILE_HOST_ID);
+  });
+
+  it("shares the ambient stream with a same-key tile boundary and retains focus", async () => {
+    sessionsHarness.localHostId = CANVAS_HOST_ID;
+    sessionsHarness.canvasHostId = CANVAS_HOST_ID;
+    const rendered = renderUi(
+      <WithTestQueryClient>
+        <EpicViewTabContext.Provider value={VIEW_TAB_ID}>
+          <BrowserSessionsProvider epicId={EPIC_ID}>
+            {renderTile({
+              node: tileNode(CANVAS_HOST_ID),
+              viewTabId: VIEW_TAB_ID,
+              tileId: "pane-1",
+              epicId: EPIC_ID,
+              isActive: true,
+            })}
+          </BrowserSessionsProvider>
+        </EpicViewTabContext.Provider>
+      </WithTestQueryClient>,
+    );
+    makeLive();
+
+    const editor = screen.getByTestId("tile-editor");
+    editor.focus();
+    expect(document.activeElement).toBe(editor);
+    expect(sessionsHarness.openedKeys).toHaveLength(1);
+    expect(sessionsHarness.openedKeys[0]).toMatchObject({
+      hostId: CANVAS_HOST_ID,
+      scope: { kind: "epic", epicId: EPIC_ID },
+    });
+
+    sessionsHarness.canvasHostId = REPOINTED_CANVAS_HOST_ID;
+    sessionsHarness.localHostId = REPOINTED_CANVAS_HOST_ID;
+    rendered.rerender(
+      <WithTestQueryClient>
+        <EpicViewTabContext.Provider value={VIEW_TAB_ID}>
+          <BrowserSessionsProvider epicId={EPIC_ID}>
+            {renderTile({
+              node: tileNode(CANVAS_HOST_ID),
+              viewTabId: VIEW_TAB_ID,
+              tileId: "pane-1",
+              epicId: EPIC_ID,
+              isActive: true,
+            })}
+          </BrowserSessionsProvider>
+        </EpicViewTabContext.Provider>
+      </WithTestQueryClient>,
+    );
+    makeLive();
+
+    expect(screen.getByTestId("tile-editor")).toBe(editor);
+    expect(document.activeElement).toBe(editor);
+    expect(sessionsHarness.openedKeys).toHaveLength(2);
+    expect(sessionsHarness.openedKeys[1]).toMatchObject({
+      hostId: REPOINTED_CANVAS_HOST_ID,
+      scope: { kind: "epic", epicId: EPIC_ID },
+    });
+    expect(sessionsHarness.closedHosts).not.toContain(CANVAS_HOST_ID);
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("tile-direct-open"));
+      await Promise.resolve();
+    });
+    const [frame] = openFramesFor("https://example.test/tile-direct");
+    expect(frame).toMatchObject({
+      kind: "openTab",
+      hasBinaryPayload: false,
+      sessionId: null,
+      url: "https://example.test/tile-direct",
+    });
+    expect(typeof frame.requestId).toBe("string");
+    expect(
+      sessionsHarness.sentFrames.find(
+        ({ frame: sentFrame }) =>
+          sentFrame.kind === "openTab" &&
+          sentFrame.url === "https://example.test/tile-direct",
+      )?.hostId,
+    ).toBe(CANVAS_HOST_ID);
   });
 });

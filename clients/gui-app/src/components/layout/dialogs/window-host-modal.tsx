@@ -1,8 +1,11 @@
 import { type ReactNode } from "react";
 import { HostUpdateRequiredAction } from "@/components/settings/host-scope/host-update-required-action";
 import { Dialog as DialogPrimitive } from "radix-ui";
+import { useDialogSurfaceRef } from "@/components/ui/dialog-surfaces";
+import { useOverlayFocusReturn } from "@/components/ui/overlay-focus-return";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { PreviousAccountRemoval } from "@/components/host/previous-account";
 import { HostBootCard } from "@/components/centered-card";
 import { BELOW_APP_HEADER_TOP_CLASS } from "@/components/layout/header/app-header-height";
 import { ClientUpdateRequiredAction } from "@/components/host/client-update-required-action";
@@ -116,6 +119,31 @@ export interface WindowHostModalProps {
 export function WindowHostModal(props: WindowHostModalProps): ReactNode {
   const localHostId = useReactiveLocalHostId();
   const copy = modalCopy(props.variant, props.cause, localHostId);
+  const surfaceRef = useDialogSurfaceRef<HTMLDivElement>(null);
+  // Re-derivation opens and closes this, never a trigger. A blip of the
+  // verdict at launch lies over a composer that already holds focus, and a
+  // modal Radix dialog gives focus back only to its trigger.
+  const { ref: focusReturnRef, onCloseAutoFocus: returnFocusOnClose } =
+    useOverlayFocusReturn(surfaceRef, undefined);
+  const body = previousAccountCover(props, "end") ?? (
+    <>
+      <DialogPrimitive.Title
+        data-slot="dialog-title"
+        data-testid="window-host-modal-title"
+        className="font-heading text-lg leading-none font-medium"
+      >
+        {copy.title}
+      </DialogPrimitive.Title>
+      <p
+        className="text-ui-sm text-muted-foreground"
+        data-testid="window-host-modal-description"
+      >
+        {copy.description}
+      </p>
+      <WindowHostModalBody {...props} />
+      <NarrationActions {...props} copy={copy} align="end" />
+    </>
+  );
   return (
     <DialogPrimitive.Root open modal>
       <DialogPrimitive.Portal>
@@ -127,6 +155,7 @@ export function WindowHostModal(props: WindowHostModalProps): ReactNode {
           <BackdropDimSource strength="40" />
         </DialogPrimitive.Overlay>
         <DialogPrimitive.Content
+          ref={focusReturnRef}
           data-slot="dialog-content"
           data-testid="window-host-modal"
           data-variant={props.variant.kind}
@@ -144,6 +173,7 @@ export function WindowHostModal(props: WindowHostModalProps): ReactNode {
           onInteractOutside={(event) => {
             event.preventDefault();
           }}
+          onCloseAutoFocus={returnFocusOnClose}
           // `top-safe-center-y` / `left-safe-center-x`, not the halfway
           // marks: a fixed surface escapes `#root`'s safe-area reservation,
           // and the raw centre lines run through the reserved strips (the
@@ -151,26 +181,7 @@ export function WindowHostModal(props: WindowHostModalProps): ReactNode {
           // clamp carries `--safe-area-width` for the same reason.
           className="fixed top-safe-center-y left-safe-center-x z-60 flex max-h-[85svh] w-[min(92vw,32rem,var(--safe-area-width))] -translate-x-1/2 -translate-y-1/2 flex-col gap-4 overflow-y-auto rounded-xl bg-background p-6 text-foreground ring-1 ring-foreground/10 shadow-2xl outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95"
         >
-          <DialogPrimitive.Title
-            data-slot="dialog-title"
-            data-testid="window-host-modal-title"
-            className="font-heading text-lg leading-none font-medium"
-          >
-            {copy.title}
-          </DialogPrimitive.Title>
-          <p
-            className="text-ui-sm text-muted-foreground"
-            data-testid="window-host-modal-description"
-          >
-            {copy.description}
-          </p>
-          <WindowHostModalBody
-            cause={props.cause}
-            variant={props.variant}
-            progress={props.progress}
-            bootBody={props.bootBody}
-          />
-          <NarrationActions {...props} copy={copy} align="end" />
+          {body}
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>
@@ -233,8 +244,10 @@ export function WindowHostStartupCard(props: WindowHostModalProps): ReactNode {
   // progressing or slow. A SETTLED failure gets the titled face below even on
   // the cold-start cause - a crash report under no heading reads as debris.
   const offlineColdStart =
-    props.cause === "cold-start" && props.variant.kind === "offline";
+    (props.cause === "cold-start" || props.cause === "local-record-stalled") &&
+    props.variant.kind === "offline";
   const bareColdStart = offlineColdStart && !props.showReportIssue;
+  const previousAccount = previousAccountCover(props, "center");
   return (
     <div
       className={cn(
@@ -251,7 +264,7 @@ export function WindowHostStartupCard(props: WindowHostModalProps): ReactNode {
         }}
         viewportCapped
       >
-        {bareColdStart ? null : (
+        {bareColdStart || previousAccount !== null ? null : (
           <div className="flex flex-col gap-2">
             <h2
               data-testid="window-host-startup-card-title"
@@ -269,18 +282,27 @@ export function WindowHostStartupCard(props: WindowHostModalProps): ReactNode {
             )}
           </div>
         )}
-        <WindowHostModalBody
-          cause={props.cause}
-          variant={props.variant}
-          progress={props.progress}
-          bootBody={props.bootBody}
-        />
-        {props.settingsOnly ? null : (
+        {previousAccount ?? <WindowHostModalBody {...props} />}
+        {props.settingsOnly || previousAccount !== null ? null : (
           <NarrationActions {...props} copy={copy} align="center" />
         )}
       </HostBootCard>
     </div>
   );
+}
+
+function previousAccountCover(
+  props: WindowHostModalProps,
+  align: "center" | "end",
+): ReactNode {
+  const { variant, onSwitchAccount: onSignOut } = props;
+  return variant.kind === "previous-account" ? (
+    <PreviousAccountRemoval
+      key={variant.hostId}
+      {...variant}
+      presentation={{ kind: "window", align, onSignOut }}
+    />
+  ) : null;
 }
 
 /**
@@ -633,7 +655,7 @@ function modalCopy(
       },
     };
   }
-  if (cause === "cold-start") {
+  if (cause === "cold-start" || cause === "local-record-stalled") {
     return {
       title: "Setting up Traycer",
       description:

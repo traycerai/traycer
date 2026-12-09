@@ -1,13 +1,18 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { FirstTaskLandingGuide } from "@/components/onboarding/first-task-guide";
 import { useRouterState } from "@tanstack/react-router";
-import { v4 as uuidv4 } from "uuid";
+import {
+  allocateLandingDraftId,
+  useLandingDraftRetirements,
+} from "@/lib/persist/landing-sends-port";
+import { landingDraftPresentation } from "@/lib/drafts/landing-draft-retirement";
 import { HomeHero } from "@/components/home/home-hero";
 import { LandingComposer } from "@/components/home/composer/landing-composer";
 import { SurfaceActivityProvider } from "@/components/home/composer/surface-activity-context";
 import { HostUpdateBanner } from "@/components/home/host-update-banner";
 import { AccessCheckNotice } from "@/components/home/access-check-notice";
 import { HostWorkspaceSelector } from "@/components/home/host-workspace-selector/host-workspace-selector";
+import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
 import { CurrentTasksSection } from "@/components/home/current-tasks-section";
 import { useTabSurfaceActivity } from "@/components/layout/tab-surface-activity-hooks";
 import { parseSystemTabOverlayView } from "@/lib/system-tab-overlay-search";
@@ -19,8 +24,12 @@ import { useMobileStripForm } from "@/components/layout/tabs/mobile-strip-form-c
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 import "./home-touch-targets.css";
 import { isMobileApp } from "@/lib/mobile-app";
-import { restoreLandingSurfaceFocus } from "@/components/home/landing-surface-focus-restore";
+import {
+  landingSurfaceOwnsFocus,
+  restoreLandingSurfaceFocus,
+} from "@/components/home/landing-surface-focus-restore";
 import { usePaneActivationFocusIntent } from "@/components/epic-canvas/pane-activation";
+import { registerSurfaceFocusRestore } from "@/lib/focus/surface-focus-restore";
 import { LandingAppearanceWallpaper } from "@/components/home/landing-appearance-wallpaper";
 import { Palette } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -38,7 +47,13 @@ import { MobileDrawerTaskPaintReporter } from "@/components/layout/shell/mobile-
  * boundary; this surface only supplies a keyed shell for the top-level host.
  */
 export function LandingDraftSurface() {
-  const draftId = useDraftSurfaceId();
+  const boundDraftId = useDraftSurfaceId();
+  const draftId = useLandingDraftRetirements(() =>
+    boundDraftId !== null &&
+    landingDraftPresentation(boundDraftId, undefined) === "allowed"
+      ? boundDraftId
+      : null,
+  );
   const { workspaceFolders, settings } = useLandingDraftShell(draftId);
   const activity = useTabSurfaceActivity();
   const showGreeting = useSettingsStore((state) => state.showGreeting);
@@ -67,6 +82,7 @@ export function LandingDraftSurface() {
     () => ({ kind: "home" as const, draftId }),
     [draftId],
   );
+  const hostStarting = useHostReadinessController().startPageAwaitingHost;
   const workspaceControls = useMemo(
     () => renderLandingWorkspaceControls.bind(null, workspaceSurface),
     [workspaceSurface],
@@ -89,7 +105,7 @@ export function LandingDraftSurface() {
     const rememberFocusedElement = (event: globalThis.FocusEvent): void => {
       if (
         event.target instanceof HTMLElement &&
-        surface.contains(event.target)
+        landingSurfaceOwnsFocus(surface, event.target)
       ) {
         lastFocusedElementRef.current = event.target;
       }
@@ -97,10 +113,12 @@ export function LandingDraftSurface() {
     // Native focus events follow the DOM tree. The landing terminal is owned
     // by a sibling React root and portaled into this surface's anchor, so a
     // React onFocusCapture here cannot observe it even though its DOM lives
-    // below this node.
-    document.addEventListener("focusin", rememberFocusedElement);
+    // below this node. `focus` in the capture phase rather than `focusin`:
+    // a browser page taking focus fires `focus` on its `<webview>` and no
+    // `focusin`.
+    document.addEventListener("focus", rememberFocusedElement, true);
     return () =>
-      document.removeEventListener("focusin", rememberFocusedElement);
+      document.removeEventListener("focus", rememberFocusedElement, true);
   }, []);
 
   useEffect(() => {
@@ -127,6 +145,14 @@ export function LandingDraftSurface() {
       focusRestorationTargetRef.current,
     );
   }, [draftId, paneActivationFocusIntent, surfaceEffectivelyFocused]);
+
+  useEffect(() => {
+    if (!surfaceEffectivelyFocused) return;
+    return registerSurfaceFocusRestore(() => {
+      if (isMobileApp()) return;
+      restoreLandingSurfaceFocus(draftId, surfaceRef.current, null);
+    });
+  }, [draftId, surfaceEffectivelyFocused]);
 
   return (
     <div
@@ -212,7 +238,10 @@ export function LandingDraftSurface() {
           </div>
 
           <FirstTaskLandingGuide
-            enabled={surfaceEffectivelyFocused}
+            enabled={firstTaskGuideEnabled(
+              surfaceEffectivelyFocused,
+              hostStarting,
+            )}
             rootRef={surfaceRef}
             workspaceFolders={workspaceFolders}
           />
@@ -265,12 +294,12 @@ function usePendingDraftId(draftId: string | null): string {
   // the retired draft id (a stale interactive editor). Adjusting here
   // re-renders synchronously before commit, so the new pending id is the first
   // key after the transition - exactly one remount, no stale frame.
-  const [pendingDraftId, setPendingDraftId] = useState(() => uuidv4());
+  const [pendingDraftId, setPendingDraftId] = useState(allocateLandingDraftId);
   const [prevDraftId, setPrevDraftId] = useState<string | null>(draftId);
   if (draftId !== prevDraftId) {
     setPrevDraftId(draftId);
     if (draftId === null) {
-      setPendingDraftId(uuidv4());
+      setPendingDraftId(allocateLandingDraftId());
     }
   }
   return pendingDraftId;
@@ -407,6 +436,13 @@ function CustomizeStartPageButton() {
       </TooltipWrapper>
     </div>
   );
+}
+
+function firstTaskGuideEnabled(
+  surfaceEffectivelyFocused: boolean,
+  hostStarting: boolean,
+): boolean {
+  return surfaceEffectivelyFocused && !hostStarting;
 }
 
 function renderLandingWorkspaceControls(

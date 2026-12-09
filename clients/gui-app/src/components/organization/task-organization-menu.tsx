@@ -65,6 +65,7 @@ export function TaskOrganizationMenu(props: {
   readonly canEdit: boolean;
   readonly title: string | undefined;
   readonly dropdown?: boolean;
+  readonly poolLabelFallback?: boolean;
   /** Opens the editor on an anchor, where the menu's host has one to open; else `null`. */
   readonly onEditGroup: ((anchorId: string) => void) | null;
 }) {
@@ -108,6 +109,7 @@ export function TaskOrganizationMenu(props: {
             kind: "labels",
             taskId: props.taskId,
             canEdit: props.canEdit,
+            poolFallback: props.poolLabelFallback,
           })
         }
       >

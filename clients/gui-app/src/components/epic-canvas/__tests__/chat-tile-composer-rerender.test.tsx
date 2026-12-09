@@ -80,6 +80,7 @@ import { ContextUsageChip } from "@/components/chat/context-usage-chip";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { useLayoutStore } from "@/stores/layout/layout-store";
+import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
 import type { TokenUsage } from "@traycer/protocol/persistence/epic/foundation";
 
 const USAGE_PROBE_75: TokenUsage = {
@@ -116,6 +117,7 @@ function render(ui: ReactElement) {
         <LazyMotion features={domAnimation}>{ui}</LazyMotion>
       </TooltipProvider>
     </TabHostProvider>,
+    { wrapper: WithTestQueryClient },
   );
   return {
     ...result,
@@ -148,6 +150,7 @@ const RUNTIME: ChatLowerRuntimeState = {
 const ACCESS: ChatLowerAccessState = {
   isCopy: false,
   isViewer: false,
+  sandboxesReadOnly: false,
   canAct: true,
   readOnlyNotice: null,
 };
@@ -241,7 +244,6 @@ const COMPOSER: ChatLowerComposerState = {
   workspaceAvailability: WORKSPACE_COMPOSER_READY,
   onClone: () => undefined,
   onContinueOnTeamHosts: () => undefined,
-  suggestedPrompt: undefined,
 };
 
 // ── Per-token (dock-only) inputs: fresh identity each token, like the real app ─

@@ -210,7 +210,6 @@ export function buildHostScopeOptions(
   const unenrolled = (input.sandboxes ?? [])
     .filter((summary) => !listed.has(summary.hostId))
     .map((summary) => unenrolledSandboxOption(summary, input));
-
   return [...options, ...unenrolled].sort(compareHostOptions);
 }
 
@@ -717,12 +716,30 @@ export function unavailableHostOption(
       label: "Offline",
       detail: null,
       tone: "idle",
-      live: false,
     },
     updateState: null,
     entry: null,
     item: null,
     kind: null,
     sandbox: null,
+  };
+}
+
+/** Keep a selected host visible while its fleet or directory row is pending. */
+export function connectingHostOption(
+  hostId: string,
+  listed: HostScopeOption | null,
+): HostScopeOption {
+  return {
+    ...(listed ?? unavailableHostOption(hostId, "Connecting…")),
+    name: listed === null ? "Connecting…" : `${listed.name} · Connecting…`,
+    connectable: false,
+    isActive: true,
+    health: {
+      state: "unknown",
+      label: "Connecting…",
+      detail: null,
+      tone: "idle",
+    },
   };
 }

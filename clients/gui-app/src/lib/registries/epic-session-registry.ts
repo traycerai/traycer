@@ -10,6 +10,7 @@ import {
   useSyncExternalStore,
   type Context,
 } from "react";
+import { adoptPoolReplacementWrites } from "./pool-replacement-write-disposition";
 import { getEpicRuntimeWorkerFactoryOverride } from "./epic-runtime-worker-factory-slot";
 import {
   OpenEpicSessionRegistry,
@@ -24,6 +25,7 @@ import { getRetentionProfile } from "@/stores/replica-memory/retention-profile";
 export {
   attributeEpicSessionTransportClose,
   isEpicSessionHandleDead,
+  readEpicSessionTransportCloseTrigger,
   trackEpicSessionHandleLiveness,
   trackEpicSessionTransportCloseAttribution,
 } from "@/stores/epics/open-epic/session-registry";
@@ -56,6 +58,10 @@ export type EpicSessionPresentationState =
       readonly kind: "failed";
       readonly targetHostId: string | null;
       readonly originalHostId: string | null;
+      /** A live candidate is still being established behind this presentation. */
+      readonly successorPending?: boolean;
+      /** Both pool attempts are still live and either can finish. */
+      readonly retryAtCapacity?: boolean;
     };
 
 export type EpicSessionPresentation = EpicSessionPresentationState & {
@@ -204,6 +210,7 @@ export const registry = new OpenEpicSessionRegistry({
   // on every cap walk so the phone's smaller cap applies whenever its
   // bootstrap selected it.
   maxLive: () => getRetentionProfile().maxLiveEpics,
+  onPoolReplacementWrites: adoptPoolReplacementWrites,
 });
 const ownershipReleasedListeners = new Set<(epicId: string) => void>();
 
@@ -329,6 +336,7 @@ function useEpicReadLiveSessionSnapshot<T>(
   const snapshotCache = useRef<LiveSessionSnapshotCache<T> | null>(null);
   const subscribe = useCallback(
     (listener: () => void): (() => void) => {
+      if (canonicalEpicIds.length === 0) return () => {};
       let storeUnsubscribers: Array<() => void> = [];
       const bindStores = (): void => {
         for (const unsubscribe of storeUnsubscribers) unsubscribe();
@@ -376,6 +384,37 @@ function projectLiveChatEpicIds(
   return { signature: JSON.stringify(entries), snapshot };
 }
 
+function createLiveChatProjector() {
+  let previousHandles: ReadonlyArray<unknown> = [];
+  let previousIds: ReadonlyArray<ReadonlyArray<string> | undefined> = [];
+  let previousEpicIds: ReadonlyArray<string> = [];
+  let previous: LiveSessionSnapshotCache<
+    Readonly<Record<string, string>>
+  > | null = null;
+  return (ids: ReadonlyArray<string>) => {
+    const handles = ids.map((id) => registry.peek(id));
+    const allIds = handles.map(
+      (handle) => handle?.store.getState().chats.allIds,
+    );
+    if (
+      previous !== null &&
+      handles.length === previousHandles.length &&
+      handles.every(
+        (handle, index) =>
+          ids[index] === previousEpicIds[index] &&
+          handle === previousHandles[index] &&
+          allIds[index] === previousIds[index],
+      )
+    )
+      return previous;
+    previousHandles = handles;
+    previousIds = allIds;
+    previousEpicIds = ids;
+    previous = projectLiveChatEpicIds(ids);
+    return previous;
+  };
+}
+
 /**
  * The chat ids that still exist in the currently-live sessions for a set of
  * task tabs, each mapped to its OWNING epic. Notification task rollups use
@@ -389,9 +428,10 @@ function projectLiveChatEpicIds(
 export function useLiveChatEpicIdsForEpics(
   epicIds: ReadonlyArray<string>,
 ): Readonly<Record<string, string>> {
+  const project = useMemo(() => createLiveChatProjector(), []);
   return useEpicReadLiveSessionSnapshot(
     epicIds,
-    projectLiveChatEpicIds,
+    project,
     () => EMPTY_LIVE_CHAT_EPIC_IDS,
   );
 }
@@ -559,8 +599,10 @@ export function useLocalHomedOpenEpicHostIds(
  */
 export type EpicLocalHomeReading = "local" | "no-local-claim" | "unstated";
 
-function readEpicLocalHomeReading(epicId: string): EpicLocalHomeReading {
-  const state = registry.peek(epicId)?.store.getState();
+export function readSessionLocalHome(
+  handle: OpenEpicStoreHandle | null,
+): EpicLocalHomeReading {
+  const state = handle?.store.getState();
   if (state === undefined) return "unstated";
   const status =
     state.durabilityStatus ?? state.retainedDurabilityStatus ?? null;
@@ -594,8 +636,10 @@ function projectEpicLocalHomeReading(
   // the guard - would index an empty array and call the registry with
   // `undefined`.
   const epicId = canonicalEpicIds.at(0);
-  const reading: EpicLocalHomeReading =
-    epicId === undefined ? "unstated" : readEpicLocalHomeReading(epicId);
+  const reading =
+    epicId === undefined
+      ? "unstated"
+      : readSessionLocalHome(registry.peek(epicId));
   return { signature: reading, snapshot: reading };
 }
 

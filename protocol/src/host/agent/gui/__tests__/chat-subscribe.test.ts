@@ -48,6 +48,9 @@ import {
   chatSubscribeV139,
   chatSubscribeV140,
   chatSubscribeV148,
+  chatSubscribeV149,
+  chatSubscribeV150,
+  chatSubscribeV151,
   createImageResolutionUpdatedFrame,
   chatApprovalStateSchema,
   chatApprovalStateSchemaPreAuto,
@@ -1919,6 +1922,7 @@ describe("chat.subscribe@1.6 (image generation)", () => {
     error: null,
     agentMessageSend: null,
     managedCommand: null,
+    sandbox: null,
     agentMessageReceipt: null,
     agentMessageDelivery: null,
     botSendReceipt: null,
@@ -2398,8 +2402,10 @@ describe("chat.subscribe registry membership", () => {
     // Ultracode request; all earlier settings tuples remain frozen. `42` adds
     // the delivery's `worktreeIntent`, stripped for every `<=1.41` peer, and
     // `43` the `slack` user message, degraded to a plain user row for every
-    // `<=1.42` peer. `48` adds a sandbox setup proposal stamp to a tool call.
-    expect(entry[1].latestMinor).toBe(48);
+    // `<=1.42` peer. `48` adds a sandbox setup proposal stamp; `50` adds the
+    // created sandbox stamp to a tool call. `51` carries open shells only, and
+    // shells on another host.
+    expect(entry[1].latestMinor).toBe(51);
     expect(entry[1].versions[6].contract).toBe(chatSubscribeV16);
     expect(entry[1].versions[7].contract).toBe(chatSubscribeV17);
     expect(entry[1].versions[8].contract).toBe(chatSubscribeV18);
@@ -2436,6 +2442,9 @@ describe("chat.subscribe registry membership", () => {
     expect(entry[1].versions[39].contract).toBe(chatSubscribeV139);
     expect(entry[1].versions[40].contract).toBe(chatSubscribeV140);
     expect(entry[1].versions[48].contract).toBe(chatSubscribeV148);
+    expect(entry[1].versions[49].contract).toBe(chatSubscribeV149);
+    expect(entry[1].versions[50].contract).toBe(chatSubscribeV150);
+    expect(entry[1].versions[51].contract).toBe(chatSubscribeV151);
     expect(chatSubscribeV17.schemaVersion).toEqual({ major: 1, minor: 7 });
     expect(chatSubscribeV18.schemaVersion).toEqual({ major: 1, minor: 8 });
     expect(chatSubscribeV19.schemaVersion).toEqual({ major: 1, minor: 9 });

@@ -28,6 +28,13 @@ export interface BrowserViewEnsureTab extends BrowserViewNativeTabKey {
    * partition and never carries a seed.
    */
   readonly profile: BrowserSessionProfileKind;
+  /**
+   * True only when the `createElectronTab` frame arrived on a stream to a
+   * remote home computer. Decided by main from its own directory resolution,
+   * never from a host-sent field, and determines whether the guest lands in
+   * `rt-1`'s remote partition rather than local `primary`/`isolated`.
+   */
+  readonly remoteRoute: boolean;
   readonly seedStorageState: BrowserStorageState | null;
   /**
    * The live stream incarnation the `createElectronTab` frame arrived on - the
@@ -40,9 +47,31 @@ export interface BrowserViewEnsureTab extends BrowserViewNativeTabKey {
   readonly connectionId: string | null;
 }
 
+/**
+ * A release for a guest this stream holds no birth for: one a stream restart
+ * forgot, or one a restarted host cannot name. `registrationId` is the exact
+ * incarnation, or `null` for whichever guest holds the key, which spares a
+ * guest born or restored on `connectionId`.
+ */
+export interface BrowserSessionReleaseRequest {
+  readonly profile: BrowserSessionProfileKind;
+  readonly sessionId: string;
+  readonly partition: string;
+}
+
+export interface BrowserViewOrphanTabRelease extends BrowserViewNativeTabKey {
+  readonly registrationId: string | null;
+  readonly connectionId: string | null;
+}
+
 export interface BrowserViewElectronTabCdpDispatch extends BrowserViewNativeTabCapability {
   readonly target: BrowserCdpTarget;
   readonly command: BrowserCdpCommand;
+  /**
+   * For an input command: why it may no longer be sent, or `null`. Read in
+   * the same step that sends it, after every wait before that.
+   */
+  readonly refusal: () => string | null;
 }
 
 /**
@@ -146,6 +175,19 @@ export interface BrowserViewCropRect {
   readonly height: number;
 }
 
+export interface BrowserViewWebSource {
+  readonly code: string;
+}
+
+export interface BrowserViewCaptureOptions {
+  /**
+   * Copies a hidden page without making it visible for the copy. A visible
+   * copy counts the page as captured until it completes, and keeps it awake
+   * for as long as a copy that never gets a frame is pending.
+   */
+  readonly stayHidden: boolean;
+}
+
 export interface BrowserViewCapturedImage {
   getSize(): { readonly width: number; readonly height: number };
   toJPEG(quality: number): Uint8Array;
@@ -209,14 +251,27 @@ export interface BrowserViewWebContents {
   /** Set only while this guest holds its window's keyboard focus. */
   readonly focusedFrame: BrowserViewFocusedFrame | null;
   readonly navigationHistory: BrowserViewNavigationHistory | undefined;
+  /** Whether a key the page leaves runs the window's menu items: Electron's. */
+  setIgnoreMenuShortcuts(ignore: boolean): void;
   loadURL(url: string): Promise<unknown>;
   executeJavaScript(script: string, userGesture: boolean): Promise<unknown>;
-  capturePage(): Promise<BrowserViewCapturedImage>;
+  /** Runs in a world of its own: page scripts cannot see or replace its globals. */
+  executeJavaScriptInIsolatedWorld(
+    worldId: number,
+    scripts: readonly BrowserViewWebSource[],
+    userGesture: boolean,
+  ): Promise<unknown>;
+  /** `undefined` copies the whole view. */
+  capturePage(
+    rect: BrowserViewCropRect | undefined,
+    options: BrowserViewCaptureOptions,
+  ): Promise<BrowserViewCapturedImage>;
   getURL(): string;
   getTitle(): string;
   isDestroyed(): boolean;
   close(): void;
   reload(): void;
+  reloadIgnoringCache(): void;
   /** Cancels any pending navigation, without touching the committed page. */
   stop(): void;
   findInPage(text: string, options: BrowserViewFindInPageOptions): number;

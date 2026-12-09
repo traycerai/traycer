@@ -11,7 +11,7 @@ const LOCAL_OWNER_SOURCE = Symbol("local-host-owner");
 
 /**
  * Remote ownership comes from the registry. Local ownership uses the same
- * account-scoped read as Overview, which also works with Remote access off.
+ * account-scoped read as Overview.
  * An unresolved read does not invent an owner.
  */
 export function useHostOwnerTeamId(hostId: string | null): string | null {
@@ -41,11 +41,6 @@ export function useHostOwnerTeamId(hostId: string | null): string | null {
   if (!local) return source;
   const owner = ownership.data?.owner;
   return owner?.kind === "team" ? owner.id : null;
-}
-
-/** Whether a host is a team's sandbox. */
-export function useOnTeamSandbox(hostId: string | null): boolean {
-  return useSandboxHostConfiguration(hostId)?.kind === "team";
 }
 
 /**

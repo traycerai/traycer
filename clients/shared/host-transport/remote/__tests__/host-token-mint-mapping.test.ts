@@ -54,13 +54,13 @@ describe("host-only token mint response mapping", () => {
     ).toEqual({ kind: "not-admitted" });
 
     const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
-    stubResponse(403, { code: "remote_access_off", token: "private" });
+    stubResponse(403, { code: "attach_denied", token: "private" });
     expect(
       await mintHostTokenViaHttp(BASE_URL, HOST_ID, SIGN_IN_TOKEN, null),
     ).toEqual({ kind: "not-admitted" });
     expect(warning).toHaveBeenCalledOnce();
     expect(warning.mock.calls[0][0]).toContain("HTTP 403");
-    expect(warning.mock.calls[0][0]).not.toContain("remote_access_off");
+    expect(warning.mock.calls[0][0]).not.toContain("attach_denied");
   });
 
   it("maps rejected sign-in, frozen sandbox and unavailable authn answers", async () => {
@@ -209,7 +209,7 @@ describe("host-only token mint response mapping", () => {
   });
 
   it("keeps an attach-grant 403 on the existing refusal path", async () => {
-    stubResponse(403, { code: "remote_access_off" });
+    stubResponse(403, { code: "attach_denied" });
     expect(
       await mintRelayPassWithHostTokenViaHttp(BASE_URL, HOST_ID, SIGN_IN_TOKEN),
     ).toMatchObject({ kind: "as-today", provision: { kind: "unavailable" } });

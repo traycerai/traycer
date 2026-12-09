@@ -1,3 +1,4 @@
+import { shallow } from "zustand/shallow";
 import type { NotificationIndicatorState } from "@/stores/notifications/notification-indicator-state";
 import {
   groupNeedsYouByEpic,
@@ -147,6 +148,32 @@ export function moreUrgentSection(
 export interface StripTabMember {
   readonly tab: HeaderTab;
   readonly row: StripTaskRow;
+}
+
+/** Every row field is a primitive but `agents`, itself a record of primitives. */
+function stripTaskRowsEqual(a: StripTaskRow, b: StripTaskRow): boolean {
+  if (!("agents" in a) || !("agents" in b)) return shallow(a, b);
+  const { agents: aAgents, ...aRest } = a;
+  const { agents: bAgents, ...bRest } = b;
+  return shallow(aRest, bRest) && shallow(aAgents, bAgents);
+}
+
+/**
+ * Whether two readings of an item's members draw the same: the same tabs, each
+ * with an equal row. The sections build every row afresh whenever any strip
+ * input moves, so identity says nothing about whether a row changed.
+ */
+export function stripTabMembersEqual(
+  a: ReadonlyArray<StripTabMember> | null,
+  b: ReadonlyArray<StripTabMember> | null,
+): boolean {
+  if (a === b) return true;
+  if (a === null || b === null || a.length !== b.length) return false;
+  return a.every(
+    (member, index) =>
+      member.tab === b[index].tab &&
+      stripTaskRowsEqual(member.row, b[index].row),
+  );
 }
 
 /** One tab, or the two halves of a split pair. */

@@ -193,6 +193,9 @@ function controllableSession(): ControllableSession {
     subscribeWithParamsProvider: vi.fn(() => {
       throw new Error("not exercised by this test");
     }),
+    subscribeWithParamsProviderAtVersion: vi.fn(() => {
+      throw new Error("not exercised by this test");
+    }),
     notifyBearerRotated: vi.fn(),
     notifyCloudVerdictChanged: vi.fn(),
     wake: vi.fn(),
@@ -216,6 +219,8 @@ function controllableSession(): ControllableSession {
       return () => availability.delete(listener);
     },
     subscribeReadinessLost: () => () => undefined,
+    isHostAttached: () => session.ready,
+    subscribeHostAttached: () => () => undefined,
     getMethodSupport: () => methodSupport,
     getMethodSchemaVersion: () => methodSchemaVersion,
     subscribeMethodSupport: (listener) => {
@@ -373,6 +378,7 @@ function harness(): {
     readonly fatal: FatalErrorDetails;
   }[] = [];
   const binding = buildRuntimeHostMessenger<HostRpcRegistry>({
+    credentialRenewal: null,
     confirmRowBeforeSignIn: () => Promise.resolve(true),
     registry: hostRpcRegistry,
     resolveTarget: (hostId) =>
@@ -1263,6 +1269,7 @@ describe("RuntimeHostMessenger availability forwarding", () => {
         };
       });
       const binding = buildRuntimeHostMessenger<HostRpcRegistry>({
+        credentialRenewal: null,
         confirmRowBeforeSignIn: () => Promise.resolve(true),
         registry: hostRpcRegistry,
         resolveTarget: () => remoteEntry,
@@ -1408,6 +1415,7 @@ describe("RuntimeHostMessenger availability forwarding", () => {
     }));
     let currentRemoteEntry: RemoteHostDirectoryEntry = remoteEntry;
     const binding = buildRuntimeHostMessenger<HostRpcRegistry>({
+      credentialRenewal: null,
       confirmRowBeforeSignIn: () => Promise.resolve(true),
       registry: hostRpcRegistry,
       resolveTarget: (hostId) =>
@@ -1471,6 +1479,7 @@ describe("RuntimeHostMessenger availability forwarding", () => {
     let currentRemoteEntry: RemoteHostDirectoryEntry = remoteEntry;
     const hostTokens = inertHostTokenSource();
     const binding = buildRuntimeHostMessenger<HostRpcRegistry>({
+      credentialRenewal: null,
       confirmRowBeforeSignIn: () => Promise.resolve(true),
       registry: hostRpcRegistry,
       resolveTarget: (hostId) =>
@@ -1626,6 +1635,7 @@ function sandboxVerdictRig(
     },
   );
   const binding = buildRuntimeHostMessenger<HostRpcRegistry>({
+    credentialRenewal: null,
     confirmRowBeforeSignIn: () => Promise.resolve(true),
     registry: hostRpcRegistry,
     resolveTarget: (requestedHostId) => {

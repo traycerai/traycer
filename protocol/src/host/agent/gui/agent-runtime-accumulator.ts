@@ -984,6 +984,7 @@ export function accumulateEvent(
         {
           type: "tool_call",
           managedCommand: null,
+          sandbox: null,
           agentMessageReceipt: null,
           artifact: null,
           agentMessageDelivery: null,
@@ -1024,6 +1025,7 @@ export function accumulateEvent(
           // `agentMessageSend`: re-completing a block must not erase identity
           // the first completion established.
           managedCommand: event.managedCommand ?? existing.managedCommand,
+          sandbox: event.sandbox ?? existing.sandbox,
           // Same rule: the receipt is identity established by the completion
           // that carried it, and a re-completion without one keeps it.
           agentMessageReceipt:
@@ -1074,6 +1076,7 @@ export function accumulateEvent(
           error: null,
           agentMessageSend: event.agentMessageSend,
           managedCommand: event.managedCommand ?? null,
+          sandbox: event.sandbox ?? null,
           agentMessageReceipt: event.agentMessageReceipt ?? null,
           artifact: event.artifact ?? null,
           agentMessageDelivery: event.agentMessageDelivery ?? null,
@@ -1121,6 +1124,7 @@ export function accumulateEvent(
         {
           type: "tool_call",
           managedCommand: null,
+          sandbox: null,
           agentMessageReceipt: null,
           artifact: null,
           agentMessageDelivery: null,

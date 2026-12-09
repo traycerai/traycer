@@ -3,7 +3,10 @@ import {
   browserSessionsClientFrameSchema,
   browserSessionsServerFrameSchema,
 } from "@traycer/protocol/host/browser/contracts";
-import { browserSessionsClientFrameSchemaV10 } from "@traycer/protocol/host/browser/contracts-v1";
+import {
+  browserSessionsClientFrameSchemaV10,
+  browserSessionsServerFrameSchemaV10,
+} from "@traycer/protocol/host/browser/contracts-v1";
 import {
   BROWSER_SESSIONS_V1_NO_WINDOW_BINDING_REASON,
   isBrowserSessionsV1NoWindowBindingRefusal,
@@ -52,6 +55,8 @@ describe("browser-contracts-v1-bridge", () => {
       epicId: "epic-1",
     });
     expect(lifted.sessions[0].tabs[0].boundWindowId).toBeNull();
+    expect(lifted.sessions[0].tabs[0].nativePlacement).toBeNull();
+    expect(lifted.sessions[0].openedBy).toBe("agent");
   });
 
   it("lifts sessionCreated and sessionUpdated the same way", () => {
@@ -67,6 +72,7 @@ describe("browser-contracts-v1-bridge", () => {
       if (lifted.kind !== kind) throw new Error(`expected ${kind}`);
       expect(lifted.session.scope).toEqual({ kind: "epic", epicId: "epic-1" });
       expect(lifted.session.tabs[0].boundWindowId).toBeNull();
+      expect(lifted.session.tabs[0].nativePlacement).toBeNull();
     }
   });
 
@@ -170,6 +176,120 @@ describe("browser-contracts-v1-bridge", () => {
     }
   });
 
+  it("ignores all 2.3 client additions and projects a 2.3 CDP result as ignored", () => {
+    const additions = [
+      { kind: "desktopDevToolsPort", hasBinaryPayload: false, port: 5173 },
+      {
+        kind: "nativeCaptureRouteCapability",
+        hasBinaryPayload: false,
+        nativeCapture: { formats: ["jpeg"], maxFrameBytes: 1 },
+      },
+      {
+        kind: "nativeCaptureBindingCapability",
+        hasBinaryPayload: false,
+        sessionId: "s",
+        tabId: "t",
+        registrationId: "r",
+        nativeCapture: { formats: ["jpeg"], maxFrameBytes: 1 },
+      },
+      {
+        kind: "nativeCaptureStopped",
+        hasBinaryPayload: false,
+        sessionId: "s",
+        tabId: "t",
+        registrationId: "r",
+        captureGeneration: 0,
+        reason: "stopped",
+      },
+      {
+        kind: "electronTabTakeover",
+        hasBinaryPayload: false,
+        sessionId: "s",
+        tabId: "t",
+        registrationId: "r",
+        trigger: "pointer",
+      },
+      {
+        kind: "electronDialogOpened",
+        hasBinaryPayload: false,
+        sessionId: "s",
+        tabId: "t",
+        registrationId: "r",
+        dialogId: "d",
+        type: "alert",
+        message: "",
+        defaultPrompt: "",
+        url: "",
+      },
+      {
+        kind: "electronDialogClosed",
+        hasBinaryPayload: false,
+        sessionId: "s",
+        tabId: "t",
+        registrationId: "r",
+        dialogId: "d",
+        accepted: true,
+        answeredBy: "desktop",
+      },
+    ];
+    for (const frame of additions) {
+      expect(
+        projectBrowserSessionsClientFrameToV10(
+          browserSessionsClientFrameSchema.parse(frame),
+        ),
+      ).toEqual({ kind: "ignored" });
+    }
+    const cdpResult = browserSessionsClientFrameSchema.parse({
+      kind: "cdpResult",
+      hasBinaryPayload: false,
+      requestId: "r",
+      result: { kind: "cdpReload", ok: true },
+    });
+    expect(
+      browserSessionsClientFrameSchemaV10.safeParse(cdpResult).success,
+    ).toBe(false);
+    expect(projectBrowserSessionsClientFrameToV10(cdpResult)).toEqual({
+      kind: "ignored",
+    });
+    expect(
+      browserSessionsServerFrameSchemaV10.safeParse({
+        kind: "cdpRequest",
+        hasBinaryPayload: false,
+        requestId: "r",
+        tabId: "t",
+        registrationId: "b",
+        target: { kind: "root" },
+        command: { kind: "cdpReload", ignoreCache: false },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("ignores remoteDesktopLifecycleReady and refuses openTabOnWindow against a @1 host", () => {
+    expect(
+      projectBrowserSessionsClientFrameToV10(
+        browserSessionsClientFrameSchema.parse({
+          kind: "remoteDesktopLifecycleReady",
+          hasBinaryPayload: false,
+          desktopWindowId: "window-1",
+          deviceLabel: "My Mac",
+        }),
+      ),
+    ).toEqual({ kind: "ignored" });
+    expect(
+      projectBrowserSessionsClientFrameToV10(
+        browserSessionsClientFrameSchema.parse({
+          kind: "openTabOnWindow",
+          hasBinaryPayload: false,
+          requestId: "open-win-1",
+          sessionId: null,
+          tabId: null,
+          url: "https://example.com",
+          desktopWindowId: "window-1",
+        }),
+      ),
+    ).toEqual({ kind: "unsupported", requestId: "open-win-1" });
+  });
+
   it("refuses attachTab and moveTab, which this line has no spelling for", () => {
     for (const kind of ["attachTab", "moveTab"] as const) {
       const projected = projectBrowserSessionsClientFrameToV10(
@@ -203,6 +323,27 @@ describe("browser-contracts-v1-bridge", () => {
     expect(projected.frame).toEqual(frame);
   });
 
+  it("drops userActivated from a tab state for the frozen line", () => {
+    const state = {
+      kind: "electronTabState",
+      hasBinaryPayload: false,
+      registrationId: "registration-1",
+      sessionId: "browser-session-1",
+      tabId: "browser-tab-1",
+      url: "https://example.com/",
+      title: null,
+      status: "ready",
+      viewed: true,
+    } as const;
+    const projected = projectBrowserSessionsClientFrameToV10(
+      browserSessionsClientFrameSchema.parse({ ...state, userActivated: true }),
+    );
+    if (projected.kind !== "frame") throw new Error("expected a frame");
+    expect(browserSessionsClientFrameSchemaV10.parse(projected.frame)).toEqual(
+      state,
+    );
+  });
+
   it("exports the refusal reason as a stable, non-empty string", () => {
     expect(BROWSER_SESSIONS_V1_NO_WINDOW_BINDING_REASON.length).toBeGreaterThan(
       0,
@@ -232,5 +373,97 @@ describe("browser-contracts-v1-bridge", () => {
       ),
     ).toBe(false);
     expect(isBrowserSessionsV1NoWindowBindingRefusal(null)).toBe(false);
+  });
+
+  it("drops reopenTabHere as unsupported on @1 and lifts @1 tabs with null nativePlacement", () => {
+    const projected = projectBrowserSessionsClientFrameToV10(
+      browserSessionsClientFrameSchema.parse({
+        kind: "reopenTabHere",
+        hasBinaryPayload: false,
+        requestId: "req-reopen-v1",
+        sessionId: "browser-session-1",
+        tabId: "browser-tab-1",
+        targetWindowId: null,
+      }),
+    );
+    expect(projected).toEqual({
+      kind: "unsupported",
+      requestId: "req-reopen-v1",
+    });
+
+    const lifted = liftBrowserSessionsServerFrameFromV10(
+      browserSessionsServerFrameSchemaV10.parse({
+        kind: "sessionUpdated",
+        hasBinaryPayload: false,
+        session: v10Session,
+      }),
+    );
+    expect(lifted).not.toBeNull();
+    if (lifted === null || lifted.kind !== "sessionUpdated") {
+      throw new Error("expected lifted sessionUpdated");
+    }
+    expect(browserSessionsServerFrameSchema.parse(lifted)).toEqual(lifted);
+    expect(lifted.session.tabs[0]?.nativePlacement).toBeNull();
+  });
+
+  it("ignores all 2.6 remote-partition cookie write-back frames on @1, which the frozen line rejects", () => {
+    const cookie = {
+      name: "sid",
+      value: "secret-cookie",
+      domain: "example.com",
+      path: "/",
+      expires: -1,
+      httpOnly: true,
+      secure: true,
+      sameSite: "Lax" as const,
+      partitionKey: null,
+    };
+    const v26Frames = [
+      {
+        kind: "remotePartitionCookiesSnapshot",
+        hasBinaryPayload: false,
+        cookies: [cookie],
+        capturedAt: 1_000,
+      },
+      {
+        kind: "remotePartitionCookiesDelta",
+        hasBinaryPayload: false,
+        domain: "example.com",
+        cookies: [cookie],
+        removedKeys: [{ domain: "example.com", name: "old", path: "/" }],
+        capturedAt: 2_000,
+      },
+      {
+        kind: "forgetRemotePartitionCookies",
+        hasBinaryPayload: false,
+        forgottenAt: 3_000,
+      },
+      {
+        kind: "remotePartitionReleaseFlushed",
+        hasBinaryPayload: false,
+        sessionId: "browser-session-1",
+        tabId: "browser-tab-1",
+        registrationId: "registration-1",
+      },
+      {
+        kind: "electronTabGuestClosed",
+        hasBinaryPayload: false,
+        sessionId: "browser-session-1",
+        tabId: "browser-tab-1",
+        registrationId: "registration-1",
+        reason: "closedHere",
+      },
+    ] as const;
+
+    for (const frame of v26Frames) {
+      expect(browserSessionsClientFrameSchemaV10.safeParse(frame).success).toBe(
+        false,
+      );
+      expect(
+        projectBrowserSessionsClientFrameToV10(
+          browserSessionsClientFrameSchema.parse(frame),
+        ),
+      ).toEqual({ kind: "ignored" });
+    }
   });
 });

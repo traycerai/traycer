@@ -20,16 +20,13 @@ import { sandboxFreezeOf } from "@/lib/host/host-messenger";
 import {
   isRemoteHostDirectoryEntry,
   type RemoteHostDirectoryEntry,
-  type RemoteHostSandboxFacts,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   createPoolHostTransport,
   createRemoteHostTransport,
+  type RemoteHostTransport,
 } from "@traycer-clients/shared/host-transport/remote/index";
-import type {
-  HostStatusDTO,
-  HostOwnerPrincipal,
-} from "@traycer/protocol/host/host-status";
+import type { HostStatusDTO } from "@traycer/protocol/host/host-status";
 import {
   hostRpcRegistry,
   hostStreamRpcRegistry,
@@ -61,7 +58,10 @@ import {
   appHostCredentialMintFlow,
   noteHostCredentialState,
 } from "@/lib/auth/host-credential-provisioning";
-import { acquireHostStreamClient } from "@/lib/host/host-stream-client-cache";
+import {
+  acquireHostStreamClient,
+  type HostStreamClientLease,
+} from "@/lib/host/host-stream-client-cache";
 import { useCloudCapabilityRestored } from "@/hooks/host/use-cloud-capability-restored";
 import {
   authorizesCloudCapability,
@@ -75,6 +75,10 @@ import { processReconnectEngine } from "@traycer-clients/shared/host-client/host
 import { transportEvidenceRelay } from "@/lib/host/transport-evidence";
 import { appServerClock } from "@/lib/clock/app-server-clock";
 import { getGuiClientIdentity } from "@/lib/host/client-identity";
+import {
+  getWindowLineageId,
+  nextPoolConnectionLineageId,
+} from "@/lib/host/window-lineage";
 import { appLogger } from "@/lib/logger";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import {
@@ -112,51 +116,10 @@ const PLACEHOLDER_REMOTE_STATUS: HostStatusDTO = {
   lastSeenAt: null,
 };
 
-/**
- * Inert placeholder for a fabricated sandbox entry, for the same reason as
- * {@link PLACEHOLDER_REMOTE_STATUS}: transport construction reads only whether
- * the entry HAS sandbox facts (it decides what `OPEN` presents), never them.
- */
-const PLACEHOLDER_SANDBOX_FACTS: RemoteHostSandboxFacts = {
-  state: null,
-  frozen: false,
-  profile: null,
-  ownerTeamName: null,
-  ownerTeamId: null,
-};
-
-interface RemoteEndpointIdentity {
-  readonly publicKey: string | null;
-  readonly ownerKind: HostOwnerPrincipal["kind"] | null;
-  readonly ownerId: string | null;
-  readonly ownerName: string | null;
-  readonly hasSandbox: boolean;
-}
-
-/** Primitive identity keeps equivalent directory publications on one client. */
-function remoteEndpointIdentity(
-  target: HostDirectoryEntry | null,
-): RemoteEndpointIdentity {
-  const remote =
-    target !== null && isRemoteHostDirectoryEntry(target) ? target : null;
-  const owner = remote?.owner ?? null;
-  return {
-    publicKey: remote?.publicKey ?? null,
-    ownerKind: owner?.kind ?? null,
-    ownerId: owner?.id ?? null,
-    ownerName: owner?.kind === "team" ? owner.name : null,
-    hasSandbox: remote !== null && remote.sandbox !== null,
-  };
-}
-
-function ownerFromEndpointIdentity(
-  kind: HostOwnerPrincipal["kind"] | null,
-  id: string | null,
-  name: string | null,
-): HostOwnerPrincipal | null {
-  if (id === null) return null;
-  if (kind === "user") return { kind, id };
-  return kind === "team" && name !== null ? { kind, id, name } : null;
+function remotePublicKeyOf(target: HostDirectoryEntry | null): string | null {
+  return target !== null && isRemoteHostDirectoryEntry(target)
+    ? target.publicKey
+    : null;
 }
 
 export interface HostStreamClientBinding {
@@ -224,13 +187,10 @@ export function hostStreamTransportKeyFor(
   target: HostDirectoryEntry | null,
   userId: string | null,
 ): string | null {
-  // Reuse the canonical transport identity so this per-tab key stays in
-  // lockstep with the app-wide `HostStreamProvider` key and cannot drift.
-  // A same-content directory re-emit yields the same `transport`, so the memo
-  // below keeps the same `WsStreamClient` and the active chat socket survives
-  // benign `onLocalHostChange` churn. The `userId` scope rebuilds the client
-  // when the signed-in identity changes; token rotation is handled live by the
-  // `bearer` closure and intentionally does NOT key the client.
+  // Reuse the canonical transport key so this one stays in lockstep with the
+  // app-wide `HostStreamProvider`'s and cannot drift. `null` is "nothing to
+  // dial". Token rotation is handled live by the `bearer` closure and
+  // intentionally does NOT move the key.
   const transport = hostTransportKey(target);
   if (transport === null || userId === null) {
     return null;
@@ -263,32 +223,8 @@ function liveLocalRow(
   };
 }
 
-/**
- * Constructs a per-host stream client with the standard dial/heartbeat
- * timings - the single place those timings live, shared by the app-wide
- * `HostStreamProvider`, the transient per-tab binding hook below, and the
- * session-owned durable transport (`openDurableStreamTransport`). Non-hook so
- * it can be called wherever a stream transport must be OWNED for a non-React
- * lifetime.
- *
- * Selects the transport by `target.kind` (T14, mirrors `useHostClientFor`'s
- * `buildMessenger`):
- *  - `local`: a `WsStreamClient` dialing `endpoint` (read live on each
- *    (re)dial, so a host respawn on a new url is followed without a client
- *    rebuild); `auth` wires UNAUTHORIZED recovery (null = terminal, for
- *    one-shot streams).
- *  - `remote`: a persistent `RemoteSession` (Noise-NK + mux) behind a
- *    `RemoteStreamClient`, built the SAME way `useHostClientFor` builds its
- *    RPC messenger for the same host - an independent session, not a shared
- *    one (a true single mux session per host across the RPC/stream/app-wide
- *    consumers is a further optimization, not required for this transport
- *    selection). Returns `null` when the host's public key does not decode
- *    (a malformed registry row degrades to "unconnectable").
- *
- * `bearer` is read live on each (re)dial for both branches so a credential
- * rotation is reflected.
- */
-export function buildHostStreamClient(params: {
+/** What {@link buildHostStreamClient} builds a host's stream client from. */
+export interface HostStreamClientBuildParams {
   readonly target: HostDirectoryEntry;
   readonly endpoint: HostEndpointProvider;
   readonly bearer: BearerSourceProvider;
@@ -339,9 +275,19 @@ export function buildHostStreamClient(params: {
    * host on every open session; a local one-shot does not.
    */
   readonly watchHostTokens: boolean;
-}): IHostStreamClient<HostStreamRpcRegistry> | null {
-  if (hostDirectoryEntryNeedsUpdate(params.target, MINIMUM_HOST_VERSION))
-    return null;
+}
+
+/**
+ * The shared `(hostId, userId)` session transport behind a pool or remote
+ * target (`"not-shared"` for a local or mock one, which has none), or `null`
+ * when it is refused before any dial.
+ */
+function buildSharedSessionTransport(
+  params: HostStreamClientBuildParams,
+):
+  | RemoteHostTransport<HostRpcRegistry, HostStreamRpcRegistry>
+  | "not-shared"
+  | null {
   if (isPoolHostDirectoryEntry(params.target)) {
     // The server pool: the remote session on a direct leg, never the plain
     // per-socket client below. Its credentials are fixed by the entry's kind.
@@ -360,13 +306,14 @@ export function buildHostStreamClient(params: {
       webSocketFactory: browserStreamWebSocketFactory,
       requestId: uuidv4,
       clientIdentity: getGuiClientIdentity(),
+      windowLineageId: nextPoolConnectionLineageId,
       proactiveWakeEligible: params.proactiveWakeEligible,
     });
     if (poolTransport === null) return null;
     if (params.autoStart) {
       poolTransport.session.start();
     }
-    return poolTransport.streamClient;
+    return poolTransport;
   }
   if (params.target.kind === "remote") {
     // Fail closed: an incomplete remote row (no public key / no relay url)
@@ -400,8 +347,11 @@ export function buildHostStreamClient(params: {
         () => getHostBindingSnapshot()?.directory ?? null,
       ),
       door: appHostDoorObserver(params.target.hostId),
-      // The same as the runtime messenger: the first builder of this session sets it.
+      // The same as the runtime messenger: the first builder of this session sets these.
       showsNobodySignedIn: true,
+      showsLocalRecordStalled: true,
+      takesOwnDeleteVerdict: true,
+      readsProfileRefusalCodes: true,
       onState: noteHostTokenRefusal,
       cloudAuthorized: params.cloudAuthorized,
       auth: params.auth,
@@ -416,14 +366,50 @@ export function buildHostStreamClient(params: {
       requestId: uuidv4,
       evidence: transportEvidenceRelay,
       clientIdentity: getGuiClientIdentity(),
+      windowLineageId: getWindowLineageId,
       proactiveWakeEligible: params.proactiveWakeEligible,
     });
     if (remoteTransport === null) return null;
     if (params.autoStart) {
       remoteTransport.session.start();
     }
-    return remoteTransport.streamClient;
+    return remoteTransport;
   }
+  return "not-shared";
+}
+
+/**
+ * Constructs a per-host stream client with the standard dial/heartbeat
+ * timings - the single place those timings live, shared by the app-wide
+ * `HostStreamProvider`, the transient per-tab binding hook below, and the
+ * session-owned durable transport (`openDurableStreamTransport`). Non-hook so
+ * it can be called wherever a stream transport must be OWNED for a non-React
+ * lifetime.
+ *
+ * Selects the transport by `target.kind` (T14, mirrors `useHostClientFor`'s
+ * `buildMessenger`):
+ *  - `local`: a `WsStreamClient` dialing `endpoint` (read live on each
+ *    (re)dial, so a host respawn on a new url is followed without a client
+ *    rebuild); `auth` wires UNAUTHORIZED recovery (null = terminal, for
+ *    one-shot streams).
+ *  - `remote`: a persistent `RemoteSession` (Noise-NK + mux) behind a
+ *    `RemoteStreamClient`, built the SAME way `useHostClientFor` builds its
+ *    RPC messenger for the same host - an independent session, not a shared
+ *    one (a true single mux session per host across the RPC/stream/app-wide
+ *    consumers is a further optimization, not required for this transport
+ *    selection). Returns `null` when the host's public key does not decode
+ *    (a malformed registry row degrades to "unconnectable").
+ *
+ * `bearer` is read live on each (re)dial for both branches so a credential
+ * rotation is reflected.
+ */
+export function buildHostStreamClient(
+  params: HostStreamClientBuildParams,
+): IHostStreamClient<HostStreamRpcRegistry> | null {
+  if (hostDirectoryEntryNeedsUpdate(params.target, MINIMUM_HOST_VERSION))
+    return null;
+  const shared = buildSharedSessionTransport(params);
+  if (shared !== "not-shared") return shared?.streamClient ?? null;
   // An allowlist, not a fall-through: the plain per-socket client presents
   // the host-only token to its named endpoint. Only local socket kinds reach
   // it.
@@ -520,6 +506,9 @@ export function buildHostStreamClient(params: {
     initialBackoffMs: DEFAULT_INITIAL_BACKOFF_MS,
     maxBackoffMs: DEFAULT_MAX_BACKOFF_MS,
     clientIdentity: getGuiClientIdentity(),
+    showsLocalRecordStalled: true,
+    // Its task tabs close on their own delete's answer: see `EpicAccessCoordinator`.
+    takesOwnDeleteVerdict: true,
   });
   if (params.watchHostTokens) {
     const stopWatching = params.hostTokens.subscribe((change) => {
@@ -529,6 +518,84 @@ export function buildHostStreamClient(params: {
     client.onClosed(stopWatching);
   }
   return client;
+}
+
+/**
+ * Brings the shared `(hostId, userId)` session a pool or remote target's
+ * streams ride on to the end of one attach attempt, without subscribing to
+ * anything: one `host.status` is parked on it until the attempt ends. Its
+ * `openAck` records the host's stream versions before the parked request is
+ * released, so once this settles the negotiated-stream-version registry says
+ * what a subscribe on that host would negotiate, or still says nothing.
+ *
+ * The attempt's own ends settle it: the session's ready boundary, the attempt
+ * dropping, a terminal fatal, a close, the host detaching, or `signal`
+ * aborting (the caller reads its own signal to tell that end apart). The
+ * parked request is cancelled once the attempt has ended: its answer is never
+ * waited for. A session already
+ * terminal is not asked. `"not-shared"` for a local or mock target, whose
+ * per-socket client handshakes only on a subscribe; nothing is opened for it.
+ * The session is acquired as the tile would acquire it and released at once,
+ * so it lingers warm for the tile that follows.
+ */
+export async function settleSharedSessionAttempt(
+  params: HostStreamClientBuildParams,
+  signal: AbortSignal,
+): Promise<"settled" | "not-shared"> {
+  if (hostDirectoryEntryNeedsUpdate(params.target, MINIMUM_HOST_VERSION)) {
+    return "settled";
+  }
+  const shared = buildSharedSessionTransport({ ...params, autoStart: true });
+  if (shared === "not-shared") return "not-shared";
+  if (shared === null) return "settled";
+  const { session } = shared;
+  // Carries the parked request: aborted with the caller's signal, and once
+  // the attempt has ended, so a request still in flight is not waited on.
+  const request = new AbortController();
+  const abortRequest = (): void => {
+    request.abort();
+  };
+  signal.addEventListener("abort", abortRequest);
+  try {
+    if (
+      signal.aborted ||
+      session.isClosed() ||
+      session.terminalFatal() !== null ||
+      session.isReady()
+    ) {
+      return "settled";
+    }
+    await new Promise<void>((resolve) => {
+      // The ready boundary is the attempt's success: `openAck` has recorded
+      // the stream versions by then. The parked request's settling is every
+      // other end (the attempt dropping, a terminal fatal, a close, the host
+      // detaching, the caller aborting); its answer is not waited for.
+      const stopWatchingReady = session.subscribeAvailabilityRecovered(() => {
+        resolve();
+      });
+      void session
+        .sendUnary(
+          "host.status",
+          {},
+          null,
+          request.signal,
+          null,
+          undefined,
+          false,
+          null,
+        )
+        .catch(() => undefined)
+        .finally(() => {
+          resolve();
+        });
+      request.signal.addEventListener("abort", stopWatchingReady);
+    });
+    return "settled";
+  } finally {
+    signal.removeEventListener("abort", abortRequest);
+    request.abort();
+    shared.streamClient.close("shared-session-attempt-settled");
+  }
 }
 
 /**
@@ -581,17 +648,14 @@ export function useHostStreamClientBindingFor(
   // `null` when signed out or the credential lease was released - the
   // "no bound user" / "no auth" gate.
   const userId = useRequestContextUserId(globalClient);
-  const transportKey = hostStreamTransportKeyFor(target, userId);
   const endpointHostId = target?.hostId ?? null;
   const endpointWebsocketUrl = target?.websocketUrl ?? null;
   const endpointKind = target?.kind ?? null;
-  const {
-    publicKey: endpointPublicKey,
-    ownerKind: endpointOwnerKind,
-    ownerId: endpointOwnerId,
-    ownerName: endpointOwnerName,
-    hasSandbox: endpointHasSandbox,
-  } = remoteEndpointIdentity(target);
+  const endpointVersion = target?.version ?? null;
+  const endpointPublicKey = remotePublicKeyOf(target);
+  // Null while nothing can be dialed; otherwise the user, the host, its address
+  // and its owner.
+  const dialKey = hostStreamTransportKeyFor(target, userId);
 
   const [binding, setBinding] = useState<HostStreamClientBinding | null>(null);
   const [rebuildNonce, setRebuildNonce] = useState(0);
@@ -600,6 +664,19 @@ export function useHostStreamClientBindingFor(
   const { parkIfFrozen, releases: frozenParkReleases } =
     useFrozenSandboxRebuildPark(sandboxFreezeOf(target));
   const teardownInProgressRef = useRef(false);
+  // This hook instance's ONE reference on the shared client.
+  const heldLeaseRef = useRef<HostStreamClientLease | null>(null);
+  // The client closes here only if nothing else still holds it: neither a
+  // sibling surface on the same host nor an outstanding `pin()`, which closes
+  // it at its `unpin()` instead.
+  const releaseHeldLease = useCallback((): void => {
+    const held = heldLeaseRef.current;
+    if (held === null) return;
+    heldLeaseRef.current = null;
+    teardownInProgressRef.current = true;
+    held.release();
+    teardownInProgressRef.current = false;
+  }, []);
   // Same rebuild pacing the app-wide `HostStreamProvider` runs, and needed here
   // MORE than there: that provider follows the active host, while this hook
   // dials whichever machine its caller names - a per-tab binding, or a host
@@ -615,8 +692,28 @@ export function useHostStreamClientBindingFor(
     processReconnectEngine().createRebuildPacer(),
   );
 
-  // Builds AND owns the client's lifecycle inside this ONE effect, rather
-  // than a `useMemo` (as this hook did before S1's session cache) - see
+  // The only release on a change of props, and the unmount's: it lists exactly
+  // what makes a DIFFERENT client - the transport's identity, its owner, and
+  // the objects the client closed over. A row that moved in any other field
+  // (its version, the owner's name, the sandbox facts) keeps the lease, so no
+  // metadata refresh can close a live stream: the client captured none of them,
+  // and what an `OPEN` presents is a live read of the row. Declared
+  // before the build effect; React runs its cleanup before either body, so a
+  // changed identity is released and then acquired in one commit.
+  useEffect(
+    () => releaseHeldLease,
+    [
+      auth,
+      authnBaseUrl,
+      dialKey,
+      endpointPublicKey,
+      globalClient,
+      hostTokens,
+      releaseHeldLease,
+    ],
+  );
+
+  // Acquires the client inside an effect, not a `useMemo` - see
   // `useHostClientFor`'s identically-shaped effect (`use-host-client-for.ts`)
   // for the full "why": a discarded `useMemo` invocation (StrictMode dev
   // double-invoke, or a discarded concurrent render in prod) used to be
@@ -624,14 +721,11 @@ export function useHostStreamClientBindingFor(
   // reclaimed); under the shared `(hostId, userId)` session cache
   // (S1) a discarded acquire instead holds a live,
   // never-released reference on the ONE shared session, so the session's
-  // refCount would never return to zero. This effect's cleanup is guaranteed
-  // to run for exactly the committed acquire, so it supersedes both the old
-  // `useMemo` AND `useCloseWsStreamClientOnReplace` (which only protected
-  // against closing a STABLE memoized client too eagerly - moot now that the
-  // client is built and closed by this same effect).
+  // refCount would never return to zero. Only a committed effect acquires, and
+  // the release effect above returns exactly what it took.
   useEffect(() => {
     if (
-      transportKey === null ||
+      dialKey === null ||
       endpointHostId === null ||
       endpointWebsocketUrl === null ||
       endpointKind === null ||
@@ -640,6 +734,15 @@ export function useHostStreamClientBindingFor(
       setBinding(null);
       return;
     }
+    // Still the client for this identity: a new version or a rebuild request
+    // replaces a client that has CLOSED, and only hurries one that is waiting
+    // to redial.
+    const held = heldLeaseRef.current;
+    if (held !== null && !held.client.isClosed()) {
+      held.client.noteHostMayHaveRestarted?.("host-row-or-capability-change");
+      return;
+    }
+    releaseHeldLease();
     const endpoint = {
       hostId: endpointHostId,
       websocketUrl: endpointWebsocketUrl,
@@ -656,11 +759,6 @@ export function useHostStreamClientBindingFor(
     // decided to dial, not a directory row carrying a verdict about a machine.
     // The gate that decides whether to dial at all ran above this, against the
     // real entry.
-    const owner = ownerFromEndpointIdentity(
-      endpointOwnerKind,
-      endpointOwnerId,
-      endpointOwnerName,
-    );
     const memoizedTarget =
       endpointKind === "remote" && endpointPublicKey !== null
         ? ({
@@ -674,10 +772,8 @@ export function useHostStreamClientBindingFor(
             remoteStatus: PLACEHOLDER_REMOTE_STATUS,
             // Fabricated endpoint, not a directory verdict: never in fuse grace.
             relayFuseGrace: false,
-            owner,
-            // Ownership and sandbox presence are independent. A physical team
-            // computer must never acquire fabricated sandbox facts.
-            sandbox: endpointHasSandbox ? PLACEHOLDER_SANDBOX_FACTS : null,
+            owner: null,
+            sandbox: null,
           } satisfies RemoteHostDirectoryEntry)
         : ({
             hostId: endpointHostId,
@@ -689,7 +785,7 @@ export function useHostStreamClientBindingFor(
           } satisfies HostDirectoryEntry);
 
     // ONE reference on the SHARED client for this hook instance, taken here
-    // and returned in the cleanup below. `buildHostStreamClient` runs only on
+    // and returned by `releaseHeldLease`. `buildHostStreamClient` runs only on
     // a cache miss: a second surface naming the same host adopts this exact
     // object, and that shared object identity is what makes the two share a
     // `git.subscribeStatus` instead of opening one each (the subscription
@@ -735,6 +831,7 @@ export function useHostStreamClientBindingFor(
       setBinding(null);
       return;
     }
+    heldLeaseRef.current = lease;
     const client = lease.client;
     // The SAME identity the binding is filed under, so the streak follows the
     // transport rather than this hook instance: a caller that retargets is
@@ -752,34 +849,21 @@ export function useHostStreamClientBindingFor(
       pin: lease.retain,
       unpin: lease.release,
     });
-
-    return () => {
-      teardownInProgressRef.current = true;
-      // Returns THIS hook instance's own reference. The client is closed here
-      // only if nothing else still holds one - neither a sibling surface on
-      // the same host nor an outstanding `pin()`. A pinned transport
-      // therefore still outlives this unmount and closes at the `unpin()`
-      // that brings the count to zero, exactly as before.
-      lease.release();
-      teardownInProgressRef.current = false;
-    };
   }, [
     auth,
     authnBaseUrl,
+    dialKey,
     endpointHostId,
     endpointKind,
-    endpointOwnerKind,
-    endpointOwnerId,
-    endpointOwnerName,
-    endpointHasSandbox,
     endpointPublicKey,
+    endpointVersion,
     endpointWebsocketUrl,
     globalClient,
     hostTokens,
     rebuildBackoff,
     rebuildNonce,
+    releaseHeldLease,
     frozenParkReleases,
-    transportKey,
     userId,
   ]);
 
@@ -878,18 +962,11 @@ export function useHostStreamClientBindingFor(
   // the nonce bump alone would be paced by a streak of up to 30s that the
   // restored capability has already invalidated.
   //
-  // Not gated on `client.isClosed()`: a remote binding whose client is
-  // healthy has an empty streak and rebuilds instantly, so the bump costs one
-  // re-acquire of an already-cached session; gating on the closed flag would
-  // instead miss the case this is for, where the demotion's rebuild is still
-  // sitting in its `setTimeout` and no client is published to ask.
+  // An open client ignores the bump: the build effect keeps a live lease.
   //
   // REMOTE bindings only. Cloud authorization is consulted by the remote
   // attach-grant path alone, so a local binding's backoff was never earned
-  // under the capability - and its healthy client would only be released by
-  // the effect cleanup, which for the sole holder closes the local
-  // `WsStreamClient` and reconnects every epic, chat and terminal stream on
-  // it, for a verdict the local plane never asked about.
+  // under the capability.
   useCloudCapabilityRestored(
     useCallback(() => {
       if (endpointKind !== "remote") return;
@@ -898,7 +975,7 @@ export function useHostStreamClientBindingFor(
     }, [endpointKind, rebuildBackoff]),
   );
 
-  return transportKey === null || binding?.client.isClosed() === true
+  return dialKey === null || binding?.client.isClosed() === true
     ? null
     : binding;
 }

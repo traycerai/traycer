@@ -22,7 +22,8 @@ import { cn } from "@/lib/utils";
  * the bot's picture, "thread", and the first words of the post it hangs off -
  * that opens the bot's channel with the thread beside it, unless that post is
  * gone from the channel. Any other token
- * goes on to {@link TaskReferenceChip}: a task's chip, or the id as written.
+ * goes on to {@link TaskReferenceChip}: a task's chip, an agent's found by its
+ * public id, or the id as written.
  */
 export function ThreadReferenceChip(props: {
   readonly referenceId: string;
@@ -50,13 +51,14 @@ function HeldThreadReference(props: {
   if (held === null) {
     return <TaskReferenceChip referenceId={referenceId} display={display} />;
   }
-  return <ThreadReferenceButton held={held} />;
+  return <ThreadReferenceButton held={held} referenceId={referenceId} />;
 }
 
 function ThreadReferenceButton(props: {
   readonly held: HeldBotThread;
+  readonly referenceId: string;
 }): ReactNode {
-  const { held } = props;
+  const { held, referenceId } = props;
   const title = held.thread.anchor?.excerpt ?? null;
   const openChannel = useOpenBotChannel();
   // A thread whose post is gone from the channel cannot be opened, as in the
@@ -89,6 +91,8 @@ function ThreadReferenceButton(props: {
           "text-ui-sm font-medium text-primary transition-colors hover:bg-primary/15 hover:text-primary focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none aria-disabled:hover:bg-primary/10",
         )}
         data-thread-reference={held.thread.threadId}
+        data-thread-token={referenceId}
+        data-bot-lifetime={String(held.botLifetime)}
         data-bot-id={held.botId}
         // Excluded from quote selection, as the agent and task chips are: a drag
         // across it must not append its title as quoted text.

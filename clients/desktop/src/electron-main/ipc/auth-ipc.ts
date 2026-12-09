@@ -9,7 +9,9 @@ import type {
   HostTokenMintOutcome,
   HostTokenRenewal,
 } from "@traycer-clients/shared/auth/host-token-source";
+import { readAccessTokenFamilyId } from "@traycer-clients/shared/auth/jwt-exp";
 import { forgetHostTokensOnSignOut } from "@traycer-clients/shared/auth/host-token-sign-out";
+import { startHostTokenRenewals } from "@traycer-clients/shared/auth/host-token-renewals";
 import { listTeamComputersViaHttp } from "@traycer-clients/shared/host-client/team-computers";
 import { mintTeamComputerInstallTokenViaHttp } from "@traycer-clients/shared/host-client/team-computer-install";
 import { releaseTeamComputerViaHttp } from "@traycer-clients/shared/host-client/team-computer-release";
@@ -59,6 +61,7 @@ import {
   destroySandboxViaHttp,
   fetchSandboxCatalogueViaHttp,
   fetchSandboxCostViaHttp,
+  fetchSandboxViaHttp,
   fetchTraycerModelsViaHttp,
   getSandboxAutomationViaHttp,
   keepSandboxViaHttp,
@@ -99,12 +102,6 @@ import {
   updateBotRunSettingsViaHttp,
 } from "@traycer-clients/shared/host-client/bot-setup";
 import { config } from "../../config";
-import type {
-  DesktopAuthSessionSetResult,
-  DesktopAuthSessionSnapshot,
-  DesktopAuthVerificationRevoked,
-} from "../../ipc-contracts/window-types";
-import { createDesktopBearerVerifier } from "../auth/bearer-verifier";
 import {
   createCachedIapTokenProvider,
   resolveIapKeyFilePath,
@@ -117,7 +114,6 @@ import {
   parseBotDeleteRequest,
   parseBotUpdateReplyModeRequest,
   parseBotUpdateRunSettingsRequest,
-  parseDesktopAuthSession,
   parseMintHostCredentialRequest,
   parseRequiredId,
   parseSandboxAutomationEnvironmentId,
@@ -130,15 +126,13 @@ import {
   parseSlackAppBotId,
   parseSlackAppDmsRequest,
   parseSlackAppRegisterRequest,
-  parseStoredAuthTokens,
-  parseStoredCredentialsIdentity,
-  parseTokenRotateExpected,
   parseUpdateHostVersionPolicyInput,
-  readSenderWebContentsId,
 } from "./ipc-parsers";
 import type { RunnerIpcBridge } from "./runner-ipc-bridge";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { registerLocalAuthSessionRestore } from "./local-auth-session";
+import { registerAuthTokenStoreIpc } from "./auth-token-store-ipc";
+import { registerAuthSessionIpc } from "./auth-session-ipc";
 
 const STEP_UP_EXPIRY_SKEW_MS = 5_000;
 
@@ -195,8 +189,31 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
   const tokens = bridge.hostTokens;
   const readSignedInUser = async (): Promise<string | null> =>
     (await bridge.authTokenStore.get())?.user.id ?? null;
-  let confirmedChanges = 0;
-  let confirmSignedInUser: (userId: string | null) => void = () => undefined;
+  let revision = 0;
+  let observed: {
+    readonly userId: string;
+    readonly familyId: string | null;
+  } | null = null;
+  const observeSession = async (): Promise<void> => {
+    const started = ++revision;
+    const store = bridge.authTokenStore;
+    const credentials = await (store.getSettledSignIn?.() ?? store.get());
+    if (started !== revision || credentials === undefined) return;
+    const previous = observed;
+    observed =
+      credentials === null
+        ? null
+        : {
+            userId: credentials.user.id,
+            familyId: readAccessTokenFamilyId(credentials.token),
+          };
+    if (
+      previous !== null &&
+      (previous.userId !== observed?.userId ||
+        previous.familyId !== observed.familyId)
+    )
+      await tokens.forgetSession?.(previous.userId, previous.familyId);
+  };
   // A window may ask before its refreshed sign-in reaches main: the ask then waits for
   // main's next sign-in change, one per person, a newer one answering the older
   // `already-current`. One from before a sign-out answers `superseded` and never mints.
@@ -232,6 +249,31 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
   bridge.disposeFns.push(() => {
     for (const stop of Array.from(waitingRenewals.values())) stop();
   });
+  // Main's streams (the jar, the local inventory, native capture) outlive
+  // every window, so main renews their tokens itself.
+  bridge.disposeFns.push(
+    startHostTokenRenewals({
+      tokens,
+      userId: () => {
+        const session = bridge.authSession.get();
+        return session.verified ? (session.profile?.userId ?? null) : null;
+      },
+      localHostId: () => bridge.options.host.getSnapshot()?.hostId ?? null,
+      onAuthChanged: (listener) => {
+        bridge.authSession.on("change", listener);
+        return () => {
+          bridge.authSession.off("change", listener);
+        };
+      },
+      onLocalHostChanged: (listener) => {
+        bridge.options.host.on("change", listener);
+        return () => {
+          bridge.options.host.off("change", listener);
+        };
+      },
+      onSystemResumed: (listener) => bridge.onSystemResumed(listener),
+    }),
+  );
   // Each handler compares the era a window names and starts the source's work in one
   // step, so nothing begun in an earlier era is kept.
   bridge.handleSync(RunnerHostSync.hostTokensEra, (_event, userId: unknown) => {
@@ -245,6 +287,13 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
       return tokens.signInKey(userId);
     },
   );
+  bridge.handleSync(
+    RunnerHostSync.hostTokensSignInEndsAt,
+    (_event, userId: unknown) => {
+      assertString(userId, "hostTokensSignInEndsAt.userId");
+      return tokens.signInEndsAt(userId);
+    },
+  );
   bridge.handleInvoke(
     RunnerHostInvoke.hostTokensObtain,
     async (
@@ -254,34 +303,53 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
       fresh: unknown,
       expectedEra: unknown,
       owner: unknown,
+      replaces: unknown,
     ): Promise<HostTokenObtainReply> => {
       assertString(userId, "hostTokensObtain.userId");
       assertString(hostId, "hostTokensObtain.hostId");
       assertBoolean(fresh, "hostTokensObtain.fresh");
       assertNumber(expectedEra, "hostTokensObtain.expectedEra");
+      // Absent from a caller that held nothing to replace.
+      const replacing = replaces === undefined ? null : replaces;
+      if (replacing !== null)
+        assertString(replacing, "hostTokensObtain.replaces");
       const asked = obtainOwnerOf(owner);
+      // A renewal (fresh, no owner) of a token main has since replaced, by
+      // its own renewal or another window's: the newer one is the answer, and
+      // nothing is minted again for a token no longer held.
+      const holding = tokens.current(userId, hostId);
+      const replacedBy =
+        fresh &&
+        asked === null &&
+        replacing !== null &&
+        holding !== null &&
+        holding.token !== replacing
+          ? holding
+          : null;
       // This ask's own: nothing else records under it.
       const mintOwner =
         asked === null ? null : { hostId, observed: asked.observed };
       let outcome: HostTokenMintOutcome;
       try {
         outcome =
-          tokens.era(userId) === expectedEra
-            ? await tokens.obtain(
-                userId,
-                hostId,
-                fresh,
-                mintOwner === null
-                  ? { signal: null, owner: null }
-                  : {
-                      signal: null,
-                      owner: mintOwner,
-                      // Main's own observation, read at the write.
-                      observedNow: () =>
-                        processReleasedHosts.currentInstance(hostId).observed,
-                    },
-              )
-            : { kind: "superseded" };
+          tokens.era(userId) !== expectedEra
+            ? { kind: "superseded" }
+            : replacedBy !== null
+              ? { kind: "ok", token: replacedBy }
+              : await tokens.obtain(
+                  userId,
+                  hostId,
+                  fresh,
+                  mintOwner === null
+                    ? { signal: null, owner: null }
+                    : {
+                        signal: null,
+                        owner: mintOwner,
+                        // Main's own observation, read at the write.
+                        observedNow: () =>
+                          processReleasedHosts.currentInstance(hostId).observed,
+                      },
+                );
       } catch (cause) {
         // A mint main's source failed and recorded as unavailable (a token it
         // could not save): the window is told what main recorded, so an
@@ -376,13 +444,8 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
     RunnerHostInvoke.hostTokensForgetUser,
     async (_event, userId: unknown): Promise<HostTokenEraReply> => {
       assertString(userId, "hostTokensForgetUser.userId");
-      if (tokens.hasAuthoritativeUserRead === true) {
-        // A renderer can observe the same departure as main, or report it
-        // after the account has returned. Only main's confirmed transition
-        // advances the era. Discard any read overtaken by its watcher.
-        const startedAt = confirmedChanges;
-        const current = await readSignedInUser();
-        if (confirmedChanges === startedAt) confirmSignedInUser(current);
+      if (tokens.sessionScoped === true) {
+        await observeSession().catch(() => undefined);
       } else {
         await tokens.forgetUser(userId);
       }
@@ -419,23 +482,32 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
       });
     }),
   );
-  bridge.disposeFns.push(
-    forgetHostTokensOnSignOut(
-      {
-        current: readSignedInUser,
-        onChange: (listener) => {
-          confirmSignedInUser = (userId) => {
-            confirmedChanges += 1;
-            listener(userId);
-          };
-          return bridge.authTokenStore.subscribe((change) => {
-            confirmSignedInUser(change.present ? change.userId : null);
-          });
+  if (tokens.sessionScoped === true && tokens.forgetSession !== undefined) {
+    const observeChange = (): void => {
+      void observeSession().catch(() => undefined);
+    };
+    const stop = bridge.authTokenStore.subscribe(observeChange);
+    bridge.authSession.on("change", observeChange);
+    bridge.disposeFns.push(() => {
+      revision += 1;
+      bridge.authSession.off("change", observeChange);
+      stop();
+    });
+    observeChange();
+  } else {
+    bridge.disposeFns.push(
+      forgetHostTokensOnSignOut(
+        {
+          current: readSignedInUser,
+          onChange: (listener) =>
+            bridge.authTokenStore.subscribe((change) => {
+              listener(change.present ? change.userId : null);
+            }),
         },
-      },
-      tokens,
-    ),
-  );
+        tokens,
+      ),
+    );
+  }
 }
 
 /** The renderer's attachment request, checked field by field before it is sent. */
@@ -500,11 +572,6 @@ function voiceSessionIndicatorOf(value: unknown): VoiceSessionIndicator {
  * session names one: `signing-in` and `signed-out` both collapse to null, so a
  * sign-out clears the memo and a sign-in as the same user restores it.
  */
-function signedInUserId(snapshot: DesktopAuthSessionSnapshot): string | null {
-  return snapshot.status === "signed-in"
-    ? (snapshot.profile?.userId ?? null)
-    : null;
-}
 
 /**
  * Auth IPC handlers: token *validation* against the authn service, plus the
@@ -694,6 +761,20 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
       assertString(bearerToken, "getSandboxCost.bearerToken");
       assertString(sandboxId, "getSandboxCost.sandboxId");
       return fetchSandboxCostViaHttp(
+        config.serverBaseUrl,
+        bearerToken,
+        await iapProxyToken(),
+        sandboxId,
+      );
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.getSandbox,
+    async (_event, bearerToken: unknown, sandboxId: unknown) => {
+      assertString(bearerToken, "getSandbox.bearerToken");
+      assertString(sandboxId, "getSandbox.sandboxId");
+      return fetchSandboxViaHttp(
         config.serverBaseUrl,
         bearerToken,
         await iapProxyToken(),
@@ -1126,6 +1207,11 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
         typeof request.key !== "string"
       )
         return { kind: "failed" };
+      // An older renderer names no computer, which authn answers as before.
+      const expectedHostId =
+        "expectedHostId" in request ? request.expectedHostId : null;
+      if (expectedHostId !== null && typeof expectedHostId !== "string")
+        return { kind: "failed" };
       return replaceEnvironmentApiKeyViaHttp(
         bridge.options.authnBaseUrl,
         bearerToken,
@@ -1134,6 +1220,7 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
           profileId: request.profileId,
           harnessId: request.harnessId,
           key: request.key,
+          expectedHostId,
         },
       );
     },
@@ -1213,61 +1300,7 @@ export function registerAuthIpc(bridge: RunnerIpcBridge): void {
     },
   );
 
-  // Credentials-file token store (tech plan §3). The renderer's `ITokenStore` is
-  // an IPC client of the main `FileTokenStore`; `rotate` performs the refresh
-  // spend in main, inside the file lock.
-  bridge.handleInvoke(RunnerHostInvoke.authTokenStoreGet, () => {
-    return bridge.authTokenStore.get();
-  });
-
-  bridge.handleInvoke(
-    RunnerHostInvoke.authTokenStoreGetSignInStorageLow,
-    () => {
-      return bridge.authTokenStore.getSignInStorageLow();
-    },
-  );
-
-  bridge.handleInvoke(
-    RunnerHostInvoke.authTokenStoreSignIn,
-    (_event, tokens: unknown, identity: unknown) => {
-      return bridge.authTokenStore.signIn(
-        parseStoredAuthTokens(tokens),
-        parseStoredCredentialsIdentity(identity),
-      );
-    },
-  );
-
-  bridge.handleInvoke(
-    RunnerHostInvoke.authTokenStoreRotate,
-    (_event, expected: unknown) => {
-      return bridge.authTokenStore.rotate(parseTokenRotateExpected(expected));
-    },
-  );
-
-  bridge.handleInvoke(RunnerHostInvoke.authTokenStoreDelete, () => {
-    return bridge.authTokenStore.delete();
-  });
-  // One IPC call for the whole conditional delete: the comparison and the
-  // delete run inside a single locked FileTokenStore mutation, never composed
-  // from separate get/delete invokes in a renderer.
-  bridge.handleInvoke(
-    RunnerHostInvoke.authTokenStoreDeleteIfToken,
-    (_event, expectedToken: unknown) => {
-      assertString(expectedToken, "authTokenStoreDeleteIfToken");
-      return bridge.authTokenStore.deleteIfToken(expectedToken);
-    },
-  );
-  // §6 one-time legacy→file migration. The renderer decrypts its legacy
-  // localStorage token pair and hands it over; main single-flights the reconcile
-  // across windows. Same fail-closed `{ token, refreshToken }` parse as signIn.
-  bridge.handleInvoke(
-    RunnerHostInvoke.authTokenStoreMigrateLegacy,
-    (_event, legacy: unknown) => {
-      return bridge.authTokenStore.migrateLegacyCredentials(
-        parseStoredAuthTokens(legacy),
-      );
-    },
-  );
+  registerAuthTokenStoreIpc(bridge);
 
   bridge.handleInvoke(
     RunnerHostInvoke.listRegisteredHosts,
@@ -1498,92 +1531,7 @@ export function registerAuthIpc(bridge: RunnerIpcBridge): void {
     },
   );
 
-  bridge.handleInvoke(RunnerHostInvoke.authSessionGet, () => {
-    return bridge.authSession.get();
-  });
-
-  // Verification happens HERE, at the set, and not at the reads: main derives
-  // the jar plane's bearer and userId from this session, so a shape-only parse
-  // would let any renderer name the account main then speaks for.
-  const bearerVerifier = createDesktopBearerVerifier({
-    authnBaseUrl: bridge.options.authnBaseUrl,
-    fetchImpl: (input, init) => fetch(input, init),
-    now: () => Date.now(),
-  });
-
-  bridge.handleInvoke(
-    RunnerHostInvoke.authSessionSet,
-    async (_event, snapshot: unknown): Promise<DesktopAuthSessionSetResult> => {
-      const parsed = parseDesktopAuthSession(snapshot);
-      if (parsed.token === null || parsed.profile === null) {
-        // No bearer to verify: signing-in and signed-out are the renderer's
-        // own UX states and carry nothing main can be made to speak for.
-        bridge.authSession.set(parsed);
-        return { outcome: "accepted" };
-      }
-      // Taken before the await: this set is the newest intent from here until
-      // another begins, and the JWKS round-trip is where a sibling window's
-      // set (or sign-out) can overtake it. The commit below is dropped if a
-      // newer one COMMITTED meanwhile - a newer set that was refused, or is
-      // still verifying, supersedes nothing (`DesktopAuthSession.setVerified`).
-      const generation = bridge.authSession.beginSet();
-      const reason = await bearerVerifier.verify(
-        parsed.token,
-        parsed.profile.userId,
-      );
-      if (reason !== null) {
-        // The previous session - possibly a verified one - stays exactly as it
-        // was. The reason is a statement about the token, never about who sent
-        // it, so it is the whole of what this line may carry.
-        log.warn("[auth] refused an unverifiable auth session", { reason });
-        return { outcome: "refused", reason };
-      }
-      // Reported, not swallowed: an `accepted` for a set main did not install
-      // would leave the sender believing main holds what it sent.
-      return bridge.authSession.setVerified(parsed, generation)
-        ? { outcome: "accepted" }
-        : { outcome: "superseded" };
-    },
-  );
-
-  // The renderer's terminal verdict loss. Not a session transition - the
-  // session main holds stays as it is and fans out unchanged - only the
-  // verification behind it goes, which is what the jar plane reads. The
-  // revoke names the bearer it is about: windows' IPC is unordered, so one
-  // that arrives after a sibling's fresh sign-in must not strip THAT session
-  // (`DesktopAuthSession.revokeVerification`). A revoke without a bearer
-  // names nothing and is dropped. The revocation scope rides along for the
-  // other windows only; main's own withdrawal does not depend on it.
-  bridge.handleInvoke(
-    RunnerHostInvoke.authSessionRevoke,
-    (_event, rejectedToken: unknown, revocation: unknown) => {
-      if (typeof rejectedToken !== "string") return;
-      bridge.authSession.revokeVerification(rejectedToken);
-      // Withdrawing main's verification protects what MAIN speaks for. It
-      // does nothing for the other renderers: the fan-out above republishes
-      // the same snapshot, every window's latch discards it as an echo, and
-      // their auth stores keep reading `signed-in` and dispatching cloud work
-      // on the bearer authn has already refused - until each happens to
-      // revalidate on its own. This is the edge that tells them, on its own
-      // channel and naming the bearer so each can fence it. The originating
-      // window included: its own demotion has already run, and re-ingesting a
-      // bearer it no longer holds verified is a no-op there.
-      const revoked: DesktopAuthVerificationRevoked = {
-        token: rejectedToken,
-        revocation: revocation === "user-epoch" ? "user-epoch" : null,
-      };
-      bridge.fanOut(RunnerHostEvent.authVerificationRevoked, revoked);
-    },
-  );
-
-  const onAuthSessionChange = (snapshot: DesktopAuthSessionSnapshot): void => {
+  registerAuthSessionIpc(bridge, () => {
     retainedStepUpCredential = null;
-    bridge.fanOut(RunnerHostEvent.authSessionChange, snapshot);
-  };
-  bridge.authSession.on("change", onAuthSessionChange);
-  bridge.disposeFns.push(() => {
-    bridge.authSession.off("change", onAuthSessionChange);
   });
-
-  bridge.fanOut(RunnerHostEvent.authSessionChange, bridge.authSession.get());
 }

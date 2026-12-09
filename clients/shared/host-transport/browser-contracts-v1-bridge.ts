@@ -1,9 +1,11 @@
-import type {
-  BrowserScreencastOpenRequest,
-  BrowserSessionInfo,
-  BrowserSessionsClientFrame,
-  BrowserSessionsServerFrame,
-  BrowserTabInfo,
+import {
+  projectBrowserCdpResultToV20,
+  projectElectronTabStateToV20,
+  type BrowserScreencastOpenRequest,
+  type BrowserSessionInfo,
+  type BrowserSessionsClientFrame,
+  type BrowserSessionsServerFrame,
+  type BrowserTabInfo,
 } from "@traycer/protocol/host/browser/contracts";
 import type {
   BrowserScreencastOpenRequestV10,
@@ -64,10 +66,28 @@ type PassedThroughClientFrameKind = Exclude<
   | "moveTab"
   | "electronTabLifecycleReady"
   | "electronTabLifecycleReadyOnDemand"
+  | "cdpResult"
   | "requestSnapshot"
   | "setViewport"
   | "reportViewport"
   | "electronViewportResult"
+  | "desktopDevToolsPort"
+  | "nativeCaptureRouteCapability"
+  | "nativeCaptureBindingCapability"
+  | "nativeCaptureStopped"
+  | "electronTabTakeover"
+  | "electronDialogOpened"
+  | "electronDialogClosed"
+  | "nativeGuestReleaseRouteCapability"
+  | "electronTabState"
+  | "remoteDesktopLifecycleReady"
+  | "openTabOnWindow"
+  | "reopenTabHere"
+  | "remotePartitionCookiesSnapshot"
+  | "remotePartitionCookiesDelta"
+  | "forgetRemotePartitionCookies"
+  | "remotePartitionReleaseFlushed"
+  | "electronTabGuestClosed"
 >;
 
 /**
@@ -162,6 +182,8 @@ function liftSessionInfoFromV10(
     ...rest,
     scope: { kind: "epic", epicId },
     tabs: tabs.map(liftTabInfoFromV10),
+    // `@1` records no opener; read as an agent's, as the live line's default.
+    openedBy: "agent",
   };
 }
 
@@ -173,7 +195,7 @@ function liftSessionInfoFromV10(
  * other window to speak of.
  */
 function liftTabInfoFromV10(tab: BrowserTabInfoV10): BrowserTabInfo {
-  return { ...tab, boundWindowId: null };
+  return { ...tab, boundWindowId: null, nativePlacement: null };
 }
 
 /**
@@ -237,7 +259,7 @@ export function liftBrowserSessionsServerFrameFromV10(
 }
 
 /**
- * One live client frame in the `@1` shape, or a refusal for the two frames that
+ * One live client frame in the `@1` shape, or a refusal for the four frames that
  * line never had.
  *
  * The frozen schemas are `.strict()`, so a field the live line added is not a
@@ -260,10 +282,29 @@ export function projectBrowserSessionsClientFrameToV10(
     case "electronViewportResult":
     case "electronTabLifecycleReadyOnDemand":
     case "requestSnapshot":
+    // These exist from `browser.sessions@2.3`, and a `@1` host has a reader
+    // for none of them: it never starts a capture, and it learns no
+    // DevTools port.
+    case "desktopDevToolsPort":
+    case "nativeCaptureRouteCapability":
+    case "nativeCaptureBindingCapability":
+    case "nativeCaptureStopped":
+    case "electronTabTakeover":
+    case "electronDialogOpened":
+    case "electronDialogClosed":
+    case "nativeGuestReleaseRouteCapability":
+    case "remoteDesktopLifecycleReady":
+    case "remotePartitionCookiesSnapshot":
+    case "remotePartitionCookiesDelta":
+    case "forgetRemotePartitionCookies":
+    case "remotePartitionReleaseFlushed":
+    case "electronTabGuestClosed":
       return { kind: "ignored" };
     case "setViewport":
     case "attachTab":
     case "moveTab":
+    case "openTabOnWindow":
+    case "reopenTabHere":
       return { kind: "unsupported", requestId: frame.requestId };
     case "electronTabLifecycleReady":
       // `desktopWindowId` is the one field stripped here: this line's host
@@ -278,14 +319,30 @@ export function projectBrowserSessionsClientFrameToV10(
           coLocatedHostId: frame.coLocatedHostId,
         },
       };
+    case "cdpResult": {
+      // A `@1` host only ever asks for the 2.0 vocabulary, so a 2.3 result has
+      // no request to answer there.
+      const result = projectBrowserCdpResultToV20(frame.result);
+      return result === null
+        ? { kind: "ignored" }
+        : {
+            kind: "frame",
+            frame: {
+              kind: "cdpResult",
+              hasBinaryPayload: false,
+              requestId: frame.requestId,
+              result,
+            },
+          };
+    }
+    case "electronTabState":
+      return { kind: "frame", frame: projectElectronTabStateToV20(frame) };
     // Identical on both lines.
     case "openTab":
     case "closeTab":
     case "captureTabPreview":
-    case "cdpResult":
     case "electronTabProvisioned":
     case "electronTabCreateFailed":
-    case "electronTabState":
     case "primaryProfileCaptured":
     case "primaryProfileDelta":
     case "desktopIdentityAttest":

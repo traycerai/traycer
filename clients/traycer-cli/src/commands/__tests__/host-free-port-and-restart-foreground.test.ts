@@ -344,6 +344,32 @@ describe("host free-port-and-restart - foreground-run guard", () => {
     });
   });
 
+  it("refuses a live foreground supervisor before its host answers", async () => {
+    await writeLiveForegroundRun();
+    mocks.findLiveIncumbentHostMock.mockResolvedValue(null);
+
+    const { buildHostFreePortAndRestartCommand } =
+      await import("../host-free-port-and-restart");
+    const caught: unknown = await buildHostFreePortAndRestartCommand({
+      pid: null,
+      port: null,
+      deferIfParked: true,
+      lifecycleOrigin: "desktop",
+    } as Parameters<typeof buildHostFreePortAndRestartCommand>[0])(
+      fakeCtx(),
+    ).then(
+      () => null,
+      (err: unknown) => err,
+    );
+
+    expect(mocks.killCalls).toEqual([]);
+    expect(mocks.controllerCalls).toEqual([]);
+    expect(caught).toMatchObject({
+      code: CLI_ERROR_CODES.HOST_NOT_SERVICE_RUN,
+      details: { supervisorPid: process.pid, hostPid: null },
+    });
+  });
+
   // With no `lifecycleOrigin` field at all (the
   // only reachable shape on current `HostFreePortAndRestartArgs`), a bare
   // free-port-and-restart (no `--pid`/`--port`, so the argument-shape

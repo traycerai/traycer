@@ -19,7 +19,7 @@ const host = vi.hoisted(() => {
   return {
     available,
     harnesses: available(true, false),
-    offeredAgents: undefined as ReadonlyArray<string> | undefined,
+    sandboxCatalogueReady: false,
     /** The cloud's Traycer catalogue: `undefined` while it loads. */
     cloudTraycer: undefined as
       | ReadonlyArray<{ readonly slug: string }>
@@ -137,10 +137,7 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
 
 vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
   useSandboxCatalogue: () => ({
-    data:
-      host.offeredAgents === undefined
-        ? undefined
-        : { providers: [], offeredAgents: host.offeredAgents },
+    data: host.sandboxCatalogueReady ? { providers: [] } : undefined,
     isError: false,
     isFetching: false,
     refetch: vi.fn(),
@@ -180,7 +177,7 @@ import { fallbackSeedSource } from "@/lib/composer/composer-seed-source";
 import type { ModelOption } from "@/components/home/data/landing-options";
 import { useStagedSendSignInCheck } from "@/hooks/sandboxes/use-staged-send-sign-in-check";
 import { pickedRunSettings } from "@/lib/sandboxes/pending-sandbox-send";
-import { CHECKING_SANDBOX_AGENTS } from "@/lib/sandboxes/sandbox-strings";
+import { CHECKING_SANDBOX_MODELS } from "@/lib/sandboxes/sandbox-strings";
 import {
   chipModelName,
   type ComposerToolbarStoreState,
@@ -191,6 +188,13 @@ import {
   useStagedSandboxStore,
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
+
+import { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
+import {
+  bindAccountPreferences,
+  installedAccountPreferences,
+  openDesktopPreferences,
+} from "@/lib/persist/preference-storage";
 
 const HOST_ID = "laptop-host";
 const SURFACE = "landing:window-1";
@@ -293,7 +297,7 @@ beforeEach(() => {
   localStorage.clear();
   useStagedSandboxStore.setState({ bySurface: {} });
   host.harnesses = host.available(true, false);
-  host.offeredAgents = undefined;
+  host.sandboxCatalogueReady = false;
   host.cloudTraycer = undefined;
   host.cloudError = false;
   host.cloudFetchStatus = "fetching";
@@ -406,8 +410,8 @@ describe("a composer with a sandbox staged (E19)", () => {
     expect(store.getState().values.selection.harnessId).toBe("claude");
   });
 
-  it("refuses the shown pick at Send when the sandbox does not offer it", async () => {
-    host.offeredAgents = ["codex"];
+  it("leaves the shown pick for the destination host to check", async () => {
+    host.sandboxCatalogueReady = true;
     const { result } = renderLandingToolbar(null, PICK);
     const store = result.current;
     await waitFor(() => expect(chip(store.getState())).toEqual(CLAUDE_SHOWN));
@@ -431,12 +435,8 @@ describe("a composer with a sandbox staged (E19)", () => {
       }),
     ).result.current;
 
-    expect(gate.check(stage)?.message).toBe(
-      "Claude Code doesn't run on sandboxes. Choose a Traycer model to run agents here.",
-    );
-    expect((await gate.beforeSend(stage))?.message).toBe(
-      "Claude Code doesn't run on sandboxes. Choose a Traycer model to run agents here.",
-    );
+    expect(gate.check(stage)).toBeNull();
+    expect(await gate.beforeSend(stage)).toBeNull();
   });
 
   it("keeps the shown model when the saved one is not on the host, through the cloud catalogue loading and answering", async () => {
@@ -541,7 +541,7 @@ describe("a composer with a sandbox staged (E19)", () => {
 
 describe("the staged gate's model check against the sandbox's list read", () => {
   function stagedGate() {
-    host.offeredAgents = ["traycer"];
+    host.sandboxCatalogueReady = true;
     useStagedSandboxStore.getState().stage(SURFACE, newTarget("linux", 2));
     const stage = readStagedSandbox(SURFACE);
     if (stage === null) throw new Error("the stage was not recorded");
@@ -567,7 +567,7 @@ describe("the staged gate's model check against the sandbox's list read", () => 
     const checking = {
       kind: "mirror",
       pending: true,
-      message: CHECKING_SANDBOX_AGENTS,
+      message: CHECKING_SANDBOX_MODELS,
     };
     expect(gate.check(stage)).toMatchObject(checking);
     expect(await gate.beforeSend(stage)).toMatchObject(checking);
@@ -581,7 +581,7 @@ describe("the staged gate's model check against the sandbox's list read", () => 
     const checking = {
       kind: "mirror",
       pending: true,
-      message: CHECKING_SANDBOX_AGENTS,
+      message: CHECKING_SANDBOX_MODELS,
     };
     expect(gate.check(stage)).toMatchObject(checking);
     expect(await gate.beforeSend(stage)).toMatchObject(checking);
@@ -727,6 +727,56 @@ describe("a stage arriving on a sandbox host that already keeps picks", () => {
 });
 
 describe("a kept pick's draft write while the presented harness has no model", () => {
+  it("drops a kept pick still awaiting its catalog after the same account's clear", async () => {
+    const main = await DesktopStateTestMain.create();
+    try {
+      await openDesktopPreferences(main.bridge);
+      main.setSignedIn("alice", "alice@example.com");
+      bindAccountPreferences({
+        accountId: "alice",
+        legacyEmail: "alice@example.com",
+      });
+      await waitFor(() => expect(installedAccountPreferences()).toBe("alice"));
+      host.harnesses = host.available(false, false);
+      host.traycerHostLoaded = false;
+      const { result, rerender } = renderLandingToolbar(null, {
+        ...PICK,
+        harnessId: "claude",
+        model: "sonnet-5.5",
+      });
+      const store = result.current;
+      const kept = vi.fn<(settings: ChatRunSettings) => void>();
+      store.setState({ onShownPickKept: kept });
+      await waitFor(() =>
+        expect(store.getState().selection.harnessId).toBe("traycer"),
+      );
+      act(() => {
+        useStagedSandboxStore.getState().stage(SURFACE, newTarget("linux", 2));
+      });
+      await waitFor(() =>
+        expect(store.getState().keptPickUnwritten).toBe(true),
+      );
+
+      await act(async () => {
+        await main.bridge.clear({ requestId: "toolbar-clear" });
+      });
+      await waitFor(() => expect(installedAccountPreferences()).toBe("alice"));
+      host.cloudTraycer = [
+        { slug: "traycer-saved" },
+        { slug: "traycer-default" },
+      ];
+      rerender();
+      await waitFor(() =>
+        expect(store.getState().catalog.modelsLoaded).toBe(true),
+      );
+      expect(kept).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+      bindAccountPreferences(null);
+      await main.close();
+    }
+  });
+
   it("adopts the reroute and writes nothing while Traycer has no model", async () => {
     // Claude is unavailable, so the host reroutes to Traycer, whose model
     // has not resolved.

@@ -416,7 +416,6 @@ beforeEach(() => {
   queryClient = new QueryClient();
   answers.harnesses = [harnessRow("traycer", {})];
   answers.providers = [providerRow("traycer", null)];
-  answers.catalogue = { providers: [], offeredAgents: ["traycer"] };
   answers.sandboxes = [];
   answers.tabHostId = "host-local";
   answers.localHostId = null;
@@ -426,6 +425,7 @@ beforeEach(() => {
   host.requestWithOptions.mockResolvedValue({ ok: true });
   answers.client = {
     ...UNUSED_REQUESTER,
+    getActiveHostId: () => answers.tabHostId,
     requestWithOptions: host.requestWithOptions,
   };
   toasts.error.mockClear();
@@ -477,7 +477,6 @@ function composerElement(restingSandbox: RestingChatSandbox | null) {
       workspaceAvailability={{ status: "ready", disabledHint: null }}
       topSpacing="normal"
       topSlot={null}
-      suggestedPrompt={undefined}
       restingSandbox={restingSandbox}
     />
   );

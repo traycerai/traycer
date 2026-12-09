@@ -31,6 +31,7 @@ import {
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import { ChatMessages } from "@/components/chat/chat-messages";
+import { ElementHeightCapOverrideContext } from "@/components/chat/element-height-cap";
 import { buildPinnedTodoRenderState } from "@/components/chat/chat-pinned-todos";
 import { queuedPromptMessageIds } from "@/components/chat/chat-queue-utils";
 import { withholdUnpaintedRows } from "@/components/chat/chat-special-segment";
@@ -117,6 +118,14 @@ const TAIL_BYTES = Number(params.get("tailBytes") ?? 16 * 1024);
 /** The gap between two skeleton chunks; `?skeletonChunkMs=` slows the index
  *  stream down the way a slow link does. */
 const SKELETON_CHUNK_MS = Number(params.get("skeletonChunkMs") ?? 0);
+/**
+ * `?heightCap=`: the tallest element the transcript may assume, in px, in
+ * place of the browser's measured cap (about 16.7 million px). A cap of a few
+ * thousand px makes this fixture's few hundred rows a chat taller than it, so
+ * the list holds a slice of the chat (`transcript-row-slice.ts`).
+ */
+const HEIGHT_CAP_PARAM = params.get("heightCap");
+const HEIGHT_CAP = HEIGHT_CAP_PARAM === null ? null : Number(HEIGHT_CAP_PARAM);
 
 /**
  * The composer dock the transcript scrolls under (`composerOverlayHeight`,
@@ -451,7 +460,7 @@ interface PendingSend {
 class WindowedHostDouble {
   private records: Message[] = initialRecords();
   private callbacks: ChatStreamCallbacks | null = null;
-  private readonly epoch = 1;
+  private epoch = 1;
   /** This subscriber's index revision: `null` until the bootstrap stream. */
   private indexRevision: number | null = null;
   private skeleton: readonly RowSkeletonEntry[] = [];
@@ -600,14 +609,22 @@ class WindowedHostDouble {
     });
   }
 
-  /** Subscribe: the bounded snapshot, then the skeleton in chunks. */
+  /** Subscribe: the connection opens, then the index is streamed. */
   bootstrap(): void {
     this.cb().onConnectionStatus("open", null, null, null);
+    this.restream();
+  }
+
+  /** The bounded snapshot, then the skeleton in chunks. */
+  private restream(): void {
     this.indexRevision = null;
     this.sendSnapshot();
     this.skeleton = this.buildSkeleton();
     const skeleton = this.skeleton;
+    const epoch = this.epoch;
     const chunk = (fromOrdinal: number): void => {
+      // A later re-index superseded this stream; its own restream follows.
+      if (epoch !== this.epoch) return;
       const toOrdinal = Math.min(
         skeleton.length,
         fromOrdinal + SKELETON_CHUNK_ROWS,
@@ -705,7 +722,77 @@ class WindowedHostDouble {
 
   resnapshot(): void {
     this.note("resnapshot requested");
-    window.setTimeout(() => this.bootstrap(), this.latencyMs);
+    const answer = (): void => this.restream();
+    if (this.heldResnapshots !== null) {
+      this.heldResnapshots.push(answer);
+      return;
+    }
+    window.setTimeout(answer, this.latencyMs);
+  }
+
+  /** Resnapshots requested from now on wait for `releaseResnapshots`, so the
+   *  client's index stays void for as long as a caller wants. */
+  holdResnapshots(): void {
+    this.heldResnapshots ??= [];
+  }
+
+  releaseResnapshots(): void {
+    const held = this.heldResnapshots ?? [];
+    this.heldResnapshots = null;
+    this.note(`release ${String(held.length)} held resnapshots`);
+    for (const answer of held) answer();
+  }
+
+  private heldResnapshots: Array<() => void> | null = null;
+
+  /**
+   * The host's `reindexed`: an ordinal stopped naming its row, so the view
+   * takes a new epoch whose revision restarts, and the subscriber is told its
+   * index is void. The client answers with a resnapshot.
+   */
+  reindex(): void {
+    this.epoch += 1;
+    this.indexRevision = 0;
+    this.skeleton = this.buildSkeleton();
+    const rowCount = this.rows().length;
+    this.note(
+      `indexChanged rowCount=${String(rowCount)} epoch=${String(this.epoch)} reindexed`,
+    );
+    this.cb().onIndexChanged({
+      kind: "indexChanged",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: TASK_ID,
+      epoch: this.epoch,
+      rowCount,
+      indexRevision: 0,
+      changes: [{ type: "reindexed" }],
+    });
+  }
+
+  /**
+   * A turn this client did not send: the double accepts a user message,
+   * marks the turn running, and publishes a re-index.
+   */
+  startForeignTurn(): void {
+    const user = userRecord(
+      `message-${String(this.records.length)}`,
+      promptContent("A message from another agent."),
+      this.now(),
+    );
+    this.records.push(user);
+    this.activeTurnId = `turn-foreign-${user.messageId}`;
+    this.activeUserMessageId = user.messageId;
+    this.note(`messageAccepted ${user.messageId}`);
+    this.cb().onMessageAccepted({
+      kind: "messageAccepted",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: TASK_ID,
+      message: acceptedCopy(user),
+    });
+    this.sendTurnState();
+    this.reindex();
   }
 
   /**
@@ -885,7 +972,7 @@ class WindowedHostDouble {
 
   /** The turn completes: its blocks close, it goes idle, and its row's final
    *  size reaches the index with the completion snapshot. */
-  finishTurn(): void {
+  finishTurn(reindexes: boolean): void {
     const turnId = this.activeTurnId;
     if (turnId === null) return;
     if (this.unwritten !== null) this.assistantStarts();
@@ -921,7 +1008,11 @@ class WindowedHostDouble {
     this.activeTurnId = null;
     this.activeUserMessageId = null;
     this.sendTurnState();
-    this.broadcastAppend();
+    if (reindexes) {
+      this.reindex();
+    } else {
+      this.broadcastAppend();
+    }
   }
 
   /** A whole turn the host writes with no send from this client; with
@@ -1341,7 +1432,7 @@ export function WindowedFixture(): ReactElement {
       assistantStarts: () => host.assistantStarts(),
       finishTurn: () => {
         stopStream();
-        host.finishTurn();
+        host.finishTurn(false);
       },
     };
     // Production's other remount paths, as the legacy line has them: the tile
@@ -1434,6 +1525,14 @@ export function WindowedFixture(): ReactElement {
       holdOrdinal: (ordinal: number | null): void =>
         handle.store.getState().requestTranscriptOrdinal(ordinal),
       readerMovedReports: (): number => readerMovedReports,
+      reindex: (): void => host.reindex(),
+      startForeignTurn: (): void => host.startForeignTurn(),
+      finishTurnReindexed: (): void => {
+        stopStream();
+        host.finishTurn(true);
+      },
+      holdResnapshots: (): void => host.holdResnapshots(),
+      releaseResnapshots: (): void => host.releaseResnapshots(),
       // A row's drawn height, and whether a placeholder drew it.
       rowHeight: (rowId: string) => {
         const node = scrollNode();
@@ -1462,32 +1561,35 @@ export function WindowedFixture(): ReactElement {
       >
         {blank ? null : (
           <TileMinimapScope tileInstanceId={instance.id}>
-            <ChatMessages
-              key={`${instance.id}:${String(instance.mount)}`}
-              taskTitle="Chat scroll model"
-              taskId={TASK_ID}
-              epicId={EPIC_ID}
-              hostId={null}
-              payerHostId={null}
-              messages={messages}
-              transcriptWindow={transcriptWindow}
-              onVisibleOrdinalRangeChange={reportVisibleRange}
-              onFindReadOrdinalChange={reportFindReadOrdinal}
-              baselineEpoch={state.transcriptBaselineEpoch}
-              hydrationSequence={state.transcriptHydrationSequence}
-              coldRewrittenMessageIds={state.coldRewrittenMessageIds}
-              backgroundItems={state.backgroundItems}
-              getMessageActions={noMessageActions}
-              nextStepActions={null}
-              instanceId={instance.id}
-              visible={!hidden}
-              systemOverlayActive={false}
-              scrollRequest={null}
-              onScrollRequestSettled={null}
-              composerOverlayHeight={NO_DOCK ? 0 : dockHeightFor(draftLines)}
-              onReaderMoved={noteReaderMoved}
-              subagentDrillIn={subagentDrillIn}
-            />
+            <ElementHeightCapOverrideContext value={HEIGHT_CAP}>
+              <ChatMessages
+                key={`${instance.id}:${String(instance.mount)}`}
+                taskTitle="Chat scroll model"
+                taskId={TASK_ID}
+                epicId={EPIC_ID}
+                hostId={null}
+                payerHostId={null}
+                messages={messages}
+                transcriptWindow={transcriptWindow}
+                onVisibleOrdinalRangeChange={reportVisibleRange}
+                onFindReadOrdinalChange={reportFindReadOrdinal}
+                baselineEpoch={state.transcriptBaselineEpoch}
+                hydrationSequence={state.transcriptHydrationSequence}
+                coldRewrittenMessageIds={state.coldRewrittenMessageIds}
+                backgroundItems={state.backgroundItems}
+                getMessageActions={noMessageActions}
+                nextStepActions={null}
+                instanceId={instance.id}
+                visible={!hidden}
+                systemOverlayActive={false}
+                scrollRequest={null}
+                onScrollRequestSettled={null}
+                layoutHandleRef={null}
+                composerOverlayHeight={NO_DOCK ? 0 : dockHeightFor(draftLines)}
+                onReaderMoved={noteReaderMoved}
+                subagentDrillIn={subagentDrillIn}
+              />
+            </ElementHeightCapOverrideContext>
           </TileMinimapScope>
         )}
       </div>

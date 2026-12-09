@@ -24,13 +24,17 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useSandboxHostPayer } from "@/hooks/sandboxes/use-on-team-sandbox";
+import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
+import { useSandboxCostsObserver } from "@/hooks/sandboxes/use-refresh-sandbox-costs";
 import { useSandboxControlUnavailableReason } from "@/hooks/sandboxes/use-sandbox-control-unavailable-reason";
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import { useSandboxOperation } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useHostBinding } from "@/lib/host";
 import { sandboxMutationKeys } from "@/lib/query-keys";
+import { sandboxKeptFilesMc } from "@/lib/sandboxes/sandbox-balance";
 import { sandboxFrozenClock } from "@/lib/sandboxes/sandbox-row-lines";
+import { sandboxKeptFilesLine } from "@/lib/sandboxes/sandbox-strings";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import { TeamHostDisclosure } from "@/components/hosts/team-host-disclosure";
 import { TileDoorCoverLayer } from "@/components/hosts/tile-door-cover";
@@ -184,6 +188,17 @@ function SandboxTileOverlayLayer(props: {
   const frozenCause = frozenCauseFor(useSandboxHostPayer(props.hostId));
   const removal =
     summary === null ? null : sandboxFrozenClock(summary.frozenAt);
+  // Every overlay reads the cost list, not only a frozen one: a tile overlaid
+  // while asleep stays mounted when its sandbox freezes, and the observer
+  // refetches the list on that change, so the amount follows. The price: an
+  // asleep or moving tile keeps the list's minute poll running while any
+  // sandbox accrues or is frozen, even where nothing else on screen reads it.
+  useSandboxCostsObserver();
+  const costs = useSandboxCosts();
+  const keptFilesMc = sandboxKeptFilesMc(
+    costs.data?.sandboxes.find((row) => row.sandboxId === summary?.id) ?? null,
+    overlay.kind === "frozen",
+  );
   return (
     <div
       data-testid="sandbox-tile-overlay"
@@ -202,6 +217,14 @@ function SandboxTileOverlayLayer(props: {
                 : `${hostSandboxStateWord(props.state)} · `}
               {frozenCause}
             </p>
+            {keptFilesMc === null ? null : (
+              <p
+                className="text-muted-foreground"
+                data-testid="sandbox-tile-overlay-kept-files"
+              >
+                {sandboxKeptFilesLine(keptFilesMc)}
+              </p>
+            )}
             {removal === null ? null : (
               <p className="text-muted-foreground">{removal}</p>
             )}
@@ -289,6 +312,8 @@ function SandboxTileWakeButton(props: {
   const verb = useSandboxVerb(props.summary.id);
   const operation = useSandboxOperation(props.summary.id);
   const pending = operation?.kind === "pending";
+  const showPending =
+    pending && (operation.verb !== "resume" || props.verb === "resume");
   return (
     <>
       <Button
@@ -298,7 +323,7 @@ function SandboxTileWakeButton(props: {
         data-testid="sandbox-tile-overlay-wake"
         onClick={() => verb.mutate(props.verb)}
       >
-        {pending ? (
+        {showPending ? (
           <AgentSpinningDots
             className={undefined}
             testId={undefined}

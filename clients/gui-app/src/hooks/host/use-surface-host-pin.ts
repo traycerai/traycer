@@ -1,5 +1,10 @@
+import { fleetMembershipMatchesAccount } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useCallback, useEffect, useMemo } from "react";
-import { useEpicNodeHostIds } from "@/hooks/epic/use-epic-node-host-ids";
+import {
+  selectSoleEpicNodeHostId,
+  useEpicNodeHostIds,
+} from "@/hooks/epic/use-epic-node-host-ids";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostLeases } from "@/hooks/host/use-host-lease";
@@ -7,7 +12,7 @@ import { useSelectionAuthorityAttached } from "@/hooks/host/use-selection-author
 import {
   gitDiffPanelSurfaceKey,
   isSurfacePinDeposed,
-  isSurfacePinFleetKnown,
+  surfacePinFleetMissing,
   isTaskPanelSurfaceKey,
   resolvedSurfaceHostId,
   tabSurfaceKey,
@@ -18,6 +23,12 @@ import {
 } from "@/stores/host/surface-host-selection-store";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
+import {
+  accountWriteLifetimeCurrent,
+  captureAccountWriteLifetime,
+} from "@/lib/persist/preference-storage";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 
 export interface SurfaceHostPin {
   /**
@@ -43,6 +54,7 @@ export interface SurfaceHostPin {
    * surface must never be silent about which machine it is about to create on.
    */
   readonly resolvedHostId: string | null;
+  readonly readResolvedHostId: () => string | null;
   /**
    * Where this surface would resolve with NO pin - its default tier if it has
    * one, else `effective`. In other words, what clearing the pin would move it
@@ -119,13 +131,27 @@ function resolvedTier(
   return "effective";
 }
 
+function resolveDefault(
+  taskHostId: string | null,
+  defaultHostId: string | null,
+  fleet: SurfacePinFleetView,
+): string | null {
+  return (
+    [taskHostId, defaultHostId].find(
+      (hostId) => hostId !== null && !isSurfacePinDeposed(hostId, fleet),
+    ) ?? null
+  );
+}
+
 function useSurfaceHostPinResolved(
   surfaceKey: string,
   defaultHostId: string | null,
 ): SurfaceHostPinWithDefault {
   const nodeHostIds = useEpicNodeHostIds();
+  const epic = useMaybeOpenEpicHandle();
+  const isTaskPanel = isTaskPanelSurfaceKey(surfaceKey);
   const taskHostId =
-    isTaskPanelSurfaceKey(surfaceKey) && nodeHostIds.size === 1
+    isTaskPanel && nodeHostIds.size === 1
       ? (nodeHostIds.values().next().value ?? null)
       : null;
   const stored = useSurfaceHostSelectionStore(
@@ -144,9 +170,19 @@ function useSurfaceHostPinResolved(
   const effectiveHostId = useEffectiveHostId();
   const leases = useHostLeases();
   const authorityAttached = useSelectionAuthorityAttached();
+  const membership = useSelectionAuthorityStore(
+    (state) => state.fleetMembership,
+  );
+  const accountId = useAuthStore((state) => state.profile?.userId ?? null);
   const fleet = useMemo<SurfacePinFleetView>(
-    () => ({ authorityAttached, leases }),
-    [authorityAttached, leases],
+    () => ({
+      authorityAttached:
+        authorityAttached &&
+        fleetMembershipMatchesAccount(membership, accountId),
+      leases,
+      membership,
+    }),
+    [authorityAttached, leases, membership, accountId],
   );
   const honoredSelection: SurfaceHostSelection =
     selection !== null && isSurfacePinDeposed(selection, fleet)
@@ -155,10 +191,7 @@ function useSurfaceHostPinResolved(
   // A task's sole agent host precedes the caller's own fallback. Apply the
   // pin's lease rule to both, so a dead task host falls through while an
   // expected restart holds its selection.
-  const honoredDefaultHostId =
-    [taskHostId, defaultHostId].find(
-      (hostId) => hostId !== null && !isSurfacePinDeposed(hostId, fleet),
-    ) ?? null;
+  const honoredDefaultHostId = resolveDefault(taskHostId, defaultHostId, fleet);
   // ONE local, deliberately: `resolvedHostId` falls back to this exact value,
   // and consumers compare the two to ask "would unpinning move me?"
   // (`resolvedHostId !== followingHostId`). That question is only answerable
@@ -170,17 +203,41 @@ function useSurfaceHostPinResolved(
     fleet,
   );
   const resolvedFrom = resolvedTier(honoredSelection, honoredDefaultHostId);
+  const accountLifetime = captureAccountWriteLifetime();
 
   // Deregistration clears the pin; death never does. Runs as an effect rather
   // than at an app-wide mount so this stays out of the composition root - a
   // pin whose surface is unmounted is pruned the next time it mounts, and the
   // resolver's own absence arm means it is never SERVED in the meantime.
   useEffect(() => {
-    if (selection === null) return;
-    if (!isSurfacePinFleetKnown(fleet)) return;
-    if (fleet.leases.some((lease) => lease.hostId === selection)) return;
+    if (selection === null || !accountWriteLifetimeCurrent(accountLifetime))
+      return;
+    if (!surfacePinFleetMissing(fleet, selection)) return;
+    if (
+      useSurfaceHostSelectionStore.getState().selections[surfaceKey] !==
+      selection
+    )
+      return;
+    const {
+      attached,
+      leases: liveLeases,
+      fleetMembership,
+    } = useSelectionAuthorityStore.getState();
+    const live = {
+      authorityAttached: attached,
+      leases: liveLeases,
+      membership: fleetMembership,
+    };
+    if (
+      !fleetMembershipMatchesAccount(
+        fleetMembership,
+        useAuthStore.getState().profile?.userId ?? null,
+      ) ||
+      !surfacePinFleetMissing(live, selection)
+    )
+      return;
     clearPinsForHost(selection);
-  }, [clearPinsForHost, fleet, selection]);
+  }, [accountLifetime, clearPinsForHost, fleet, selection, surfaceKey]);
 
   const setSelection = useCallback(
     (next: SurfaceHostSelection) => {
@@ -197,6 +254,20 @@ function useSurfaceHostPinResolved(
     honoredSelection,
     setSelection,
     resolvedHostId,
+    readResolvedHostId: () => {
+      const { attached, leases, effectiveHostId } =
+        useSelectionAuthorityStore.getState();
+      const fleet = { authorityAttached: attached, leases };
+      const taskHostId =
+        isTaskPanel && epic !== null
+          ? selectSoleEpicNodeHostId(epic.store.getState())
+          : null;
+      return resolvedSurfaceHostId(
+        useSurfaceHostSelectionStore.getState().selections[surfaceKey] ?? null,
+        resolveDefault(taskHostId, defaultHostId, fleet) ?? effectiveHostId,
+        fleet,
+      );
+    },
     followingHostId,
     isPinned: selection !== null,
     latchOnFirstUse,

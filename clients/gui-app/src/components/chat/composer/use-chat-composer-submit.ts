@@ -28,7 +28,11 @@ import {
 import { containsFileAttachments } from "@/lib/composer/file-attachments";
 import { NO_HOST_HELD_HASHES } from "@/lib/composer/host-held-image-hashes";
 import { submitHostHeldImageHashes } from "@/lib/composer/submit-host-held-image-hashes";
-import { captureComposerSubmitGeneration } from "@/lib/composer/composer-submit-generation";
+import {
+  captureComposerSubmitGeneration,
+  submitAccountChangedOnHost,
+  type ComposerSubmitAccount,
+} from "@/lib/composer/composer-submit-generation";
 import { reinlineRefusedSendContent } from "@/lib/drafts/draft-image-retry-content";
 import { currentDraftBlobOwnerId } from "@/lib/drafts/draft-blob-transport";
 import {
@@ -77,6 +81,8 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatComposerSubmitInput } from "./chat-composer";
 import type { ComposerPromptEditorHandle } from "./composer-prompt-editor";
 import { clearChatComposerDraft } from "./clear-chat-composer-draft";
+import { captureComposerDraftDeliveries } from "@/lib/drafts/draft-mirror-coordinator";
+import type { DesktopDraftDelivery } from "@/lib/persist/landing-sends-port";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 
 interface UseChatComposerSubmitArgs {
@@ -191,6 +197,7 @@ export interface ChatComposerSideChatInput {
   /** The prompt with the command token stripped; may be empty (bare `/btw`). */
   readonly content: JsonContent;
   readonly settings: ChatRunSettings;
+  readonly draftDeliveries?: readonly DesktopDraftDelivery[];
 }
 
 interface PendingSteerConflict {
@@ -392,15 +399,37 @@ export function useChatComposerSubmit(
    * what the ref was for. The tick is consumed by a ref rather than cleared,
    * because clearing state inside an effect body is its own rule.
    */
-  const submitReentrySource = useRef<ChatComposerSubmitSource | null>(null);
+  const submitReentry = useRef<{
+    readonly source: ChatComposerSubmitSource;
+    readonly account: ComposerSubmitAccount | null;
+  } | null>(null);
   const [submitReentryTick, setSubmitReentryTick] = useState(0);
   const handledSubmitReentryTick = useRef(0);
 
   // Shared by the send and the side-chat paths so a refused one leaves the
   // text in place on both.
-  const clearAcceptedDraft = useCallback((): void => {
-    clearChatComposerDraft({ taskId, draftAddress, pickerStore, editorRef });
-  }, [draftAddress, editorRef, pickerStore, taskId]);
+  const clearAcceptedDraft = useCallback(
+    (deferHostDelete: boolean): void => {
+      clearChatComposerDraft({
+        taskId,
+        draftAddress,
+        pickerStore,
+        editorRef,
+        deferHostDelete,
+      });
+    },
+    [draftAddress, editorRef, pickerStore, taskId],
+  );
+  const submitSideChat = useCallback(
+    (
+      submit: (input: ChatComposerSideChatInput) => boolean,
+      input: ChatComposerSideChatInput,
+    ): void => {
+      if (submit(input) && input.draftDeliveries === undefined)
+        clearAcceptedDraft(false);
+    },
+    [clearAcceptedDraft],
+  );
 
   const finalizeSend = useCallback(
     (input: ChatComposerSubmitInput): boolean => {
@@ -416,8 +445,9 @@ export function useChatComposerSubmit(
             }),
             true);
       if (accepted === false) return false;
+      const deferHostDelete = (input.restore.draftDeliveries?.length ?? 0) > 0;
       if (accepted === true) {
-        clearAcceptedDraft();
+        clearAcceptedDraft(deferHostDelete);
         return true;
       }
       // Deferred behind the tile's consent dialog. The text stays in place
@@ -436,7 +466,7 @@ export function useChatComposerSubmit(
         if (!confirmed) return;
         if (readComposerDraftSnapshot(draftAddress).revision !== sentRevision)
           return;
-        clearAcceptedDraft();
+        clearAcceptedDraft(deferHostDelete);
       });
       return true;
     },
@@ -611,13 +641,7 @@ export function useChatComposerSubmit(
         // lets `appendImageAttachmentAtoms` pair each record with its crop.
         const { annotationRecords: liveAnnotationRecords } =
           readDraftSidecars(draftAddress);
-        const settings = buildChatRunSettings({
-          selection: toolbar.selection,
-          permission: toolbar.permission,
-          reasoning: toolbar.reasoning,
-          serviceTier: toolbar.serviceTier,
-          ultracode: toolbar.ultracode,
-        });
+        const settings = buildChatRunSettings(toolbar);
         const submittedContent = appendImageAttachmentAtoms(
           buildSubmittedChatJSONContent(
             sendableContent,
@@ -629,6 +653,15 @@ export function useChatComposerSubmit(
           ...buildAttachmentsFromJSONContent(submittedContent),
           ...liveAnnotationRecords,
         ];
+        const custody = captureComposerDraftDeliveries(
+          draftAddress,
+          targetHostId,
+        );
+        const restore: ChatSendRestore = {
+          content: liveContent,
+          browserAnnotations: liveAnnotationRecords,
+          ...custody,
+        };
 
         // A `/btw` prompt never reaches this chat: the remainder is asked in a
         // fork instead. Decided AFTER chip conversion (so a typed `/btw` and a
@@ -698,15 +731,12 @@ export function useChatComposerSubmit(
               );
               return;
             }
-            if (
-              onSideChat({
-                command: sideChat.command,
-                content: sideChat.rest,
-                settings,
-              })
-            ) {
-              clearAcceptedDraft();
-            }
+            submitSideChat(onSideChat, {
+              command: sideChat.command,
+              content: sideChat.rest,
+              settings,
+              ...custody,
+            });
             return;
           }
         }
@@ -731,10 +761,7 @@ export function useChatComposerSubmit(
           attachments,
           settings,
           deliveryPolicy,
-          restore: {
-            content: liveContent,
-            browserAnnotations: liveAnnotationRecords,
-          },
+          restore,
           restartConfirmed: false,
         };
         if (
@@ -752,10 +779,7 @@ export function useChatComposerSubmit(
               content: submittedContent,
               contentText: liveContentText,
               attachments,
-              restore: {
-                content: liveContent,
-                browserAnnotations: liveAnnotationRecords,
-              },
+              restore,
               settings: decision.newSettings,
               changed: decision.changed,
               originTurnId: originTurn?.turnId ?? null,
@@ -869,6 +893,10 @@ export function useChatComposerSubmit(
         return;
       }
 
+      const submittedAccount =
+        toolbar.catalog.defaultsSignedOutAccount === true
+          ? { ...toolbar.selection, hostId: targetHostId }
+          : null;
       annotationPrepFlight.current = true;
       setAnnotationPreparationPending(true);
       // The captured document is the only thing still naming these bytes if the
@@ -895,6 +923,19 @@ export function useChatComposerSubmit(
             annotationRecords.length === 0
               ? EMPTY_ANNOTATION_IMAGES
               : await resolveAnnotationImageAtoms(annotationRecords);
+          if (annotationImages === "timed-out") {
+            reportableErrorToast(
+              "The capture's image didn't load in time.",
+              { description: "The capture is kept. Try sending again." },
+              {
+                title: "Annotation image read timed out",
+                message: null,
+                code: null,
+                source: "Chat composer",
+              },
+            );
+            return;
+          }
           if (annotationImages === null) {
             reportableErrorToast(
               "Couldn't attach the annotation image.",
@@ -1003,7 +1044,7 @@ export function useChatComposerSubmit(
             // is written down: it holds by ARGUMENT about today's control flow,
             // not by construction, and the argument dies the day someone adds
             // an await to the fast path.
-            if (submitReentrySource.current === null) {
+            if (submitReentry.current === null) {
               submitReentryAttempt.current = 0;
             }
             return;
@@ -1026,7 +1067,7 @@ export function useChatComposerSubmit(
           // existed to produce - one send, current text. Recorded because the
           // direct call this replaced could not be dropped, so the property is
           // new.
-          submitReentrySource.current = source;
+          submitReentry.current = { source, account: submittedAccount };
           setSubmitReentryTick((tick) => tick + 1);
         },
       ).catch((error: unknown) => {
@@ -1052,7 +1093,7 @@ export function useChatComposerSubmit(
       // captured at this render is stale by the time an awaited image read
       // returns. Listing them would rebuild the callback for values it no
       // longer reads.
-      clearAcceptedDraft,
+      submitSideChat,
       draftAddress,
       editorRef,
       finalizeSend,
@@ -1099,11 +1140,21 @@ export function useChatComposerSubmit(
   useLayoutEffect(() => {
     if (submitReentryTick === handledSubmitReentryTick.current) return;
     handledSubmitReentryTick.current = submitReentryTick;
-    const source = submitReentrySource.current;
-    if (source === null) return;
-    submitReentrySource.current = null;
-    submitDraft(source);
-  }, [submitReentryTick, submitDraft]);
+    const reentry = submitReentry.current;
+    if (reentry === null) return;
+    submitReentry.current = null;
+    if (
+      reentry.account !== null &&
+      submitAccountChangedOnHost(reentry.account, {
+        ...toolbarStore.getState().selection,
+        hostId: targetHostId,
+      })
+    ) {
+      submitReentryAttempt.current = 0;
+      return;
+    }
+    submitDraft(reentry.source);
+  }, [submitReentryTick, submitDraft, targetHostId, toolbarStore]);
 
   const restartStagedConflict = useCallback(
     (pendingConflict: PendingSteerConflict): void => {

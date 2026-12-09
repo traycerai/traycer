@@ -18,7 +18,12 @@
  * regression back to calling them directly throws instead of silently
  * passing.
  */
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { Profiler } from "react";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  forgetUnrestorableTileInstances,
+  markTileInstancesUnrestorable,
+} from "@/lib/canvas/unrestorable-tile-instances";
 import {
   act,
   cleanup,
@@ -2739,6 +2744,115 @@ describe("ResourceMonitorPopover", () => {
     );
   });
 
+  describe("a closed chat tile's preserved payload", () => {
+    const CLOSED_CHAT = {
+      id: "chat-closed",
+      instanceId: "tile-chat-closed",
+      type: "chat" as const,
+      name: "Closed chat",
+      hostId: "host-1",
+    };
+
+    /** The popover open on the chat owner's row, its closed tile preserved. */
+    async function renderClosedChatOwnerRow(): Promise<HTMLButtonElement> {
+      routerMock.pathname = "/epics/epic-1/tab-1";
+      canvasMock.state.closedTilePayloadsByTabId["tab-closed"] = {
+        [CLOSED_CHAT.instanceId]: { node: CLOSED_CHAT, pendingCreate: false },
+      };
+      const stub = installStubFactory();
+      renderPopover();
+      act(() => {
+        stub.emit().onSnapshot(
+          projection({
+            owners: [
+              owner({
+                owner: {
+                  kind: "chat",
+                  hostId: "host-1",
+                  epicId: "epic-2",
+                  ownerId: CLOSED_CHAT.id,
+                },
+                harnessId: null,
+                activeProcessName: null,
+              }),
+            ],
+          }),
+        );
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Resources" }));
+      const rows = await screen.findAllByRole<HTMLButtonElement>("button", {
+        name: /Closed chat|Agent Chat/,
+      });
+      const row = rows.find(
+        (candidate) =>
+          candidate.dataset.resourceNavigationKey ===
+          "epic-2\u001fchat\u001fchat-closed",
+      );
+      if (row === undefined) throw new Error("the chat owner has no row");
+      return row;
+    }
+
+    /** The resource row of the chat owner, clicked, with its closed tile preserved. */
+    async function clickClosedChatOwner(): Promise<void> {
+      fireEvent.click(await renderClosedChatOwnerRow());
+    }
+
+    function openedTile(): { tabId: unknown; instanceId: unknown } {
+      expect(tabNavigationMock.resourceEpicTabIntent).toHaveBeenCalledTimes(1);
+      const input = tabNavigationMock.resourceEpicTabIntent.mock.calls[0]?.[0];
+      if (!isRecord(input) || !isRecord(input.preparation)) {
+        throw new Error("expected a resource intent with a preparation");
+      }
+      const node = input.preparation.node;
+      if (!isRecord(node)) throw new Error("expected a tile to open");
+      return { tabId: input.tabId, instanceId: node.instanceId };
+    }
+
+    it("reopens that instance in its tab when it is restorable", async () => {
+      await clickClosedChatOwner();
+
+      expect(openedTile()).toEqual({
+        tabId: "tab-closed",
+        instanceId: CLOSED_CHAT.instanceId,
+      });
+    });
+
+    it("opens nothing from a row drawn before the instance was retired: the click reads the payload as the store holds it then", async () => {
+      const row = await renderClosedChatOwnerRow();
+      // The retirement runs after the row was committed and before it is
+      // clicked: the mark is set, the prune removes the payload, the mark is
+      // forgotten. The row still holds the tile it was drawn with, and
+      // nothing rerenders it.
+      markTileInstancesUnrestorable([CLOSED_CHAT.instanceId]);
+      Reflect.deleteProperty(
+        canvasMock.state.closedTilePayloadsByTabId["tab-closed"] ?? {},
+        CLOSED_CHAT.instanceId,
+      );
+      forgetUnrestorableTileInstances([CLOSED_CHAT.instanceId]);
+
+      fireEvent.click(row);
+
+      expect(tabNavigationMock.resourceEpicTabIntent).not.toHaveBeenCalled();
+      expect(tabNavigationMock.activateTabIntent).not.toHaveBeenCalled();
+      expect(
+        canvasMock.prepareOpenTileInTabFocusTargetFromSource,
+      ).not.toHaveBeenCalled();
+      expect(navigateNestedMock).not.toHaveBeenCalled();
+    });
+
+    it("opens nothing when that instance has been ruled unrestorable and its payload is still held: the row's tile is not enough", async () => {
+      markTileInstancesUnrestorable([CLOSED_CHAT.instanceId]);
+      onTestFinished(() => {
+        forgetUnrestorableTileInstances([CLOSED_CHAT.instanceId]);
+      });
+
+      await clickClosedChatOwner();
+
+      expect(tabNavigationMock.resourceEpicTabIntent).not.toHaveBeenCalled();
+      expect(tabNavigationMock.activateTabIntent).not.toHaveBeenCalled();
+    });
+  });
+
   it("cannot reopen a resource owner after terminal invalidation prunes its closed payload", async () => {
     routerMock.pathname = "/epics/epic-1/tab-1";
     // The canvas store is mocked here, so the real invalidation fanout cannot
@@ -4809,6 +4923,7 @@ describe("ResourceMonitorPopover · stopping a shell rather than killing it", ()
       hostId: "host-1",
       epicId: "epic-1",
       commandId: "cmd-1",
+      chat: null,
     });
     expect(resourcesKillMock.mutate).not.toHaveBeenCalled();
   });
@@ -4926,6 +5041,7 @@ describe("ResourceMonitorPopover · stopping a shell rather than killing it", ()
       hostId: "host-1",
       epicId: "epic-1",
       commandId: "cmd-1",
+      chat: null,
     });
     // The shell's pids are NOT folded into the kill: the chat's are the only
     // ones signalled.
@@ -4952,6 +5068,7 @@ describe("ResourceMonitorPopover · stopping a shell rather than killing it", ()
       hostId: "host-1",
       epicId: "epic-1",
       commandId: "cmd-1",
+      chat: null,
     });
     expect(resourcesKillMock.mutate).not.toHaveBeenCalled();
   });
@@ -5625,6 +5742,54 @@ describe("ResourceMonitorPopover · custom trigger", () => {
     expect(screen.getByRole("dialog").getAttribute("data-side")).toBe("top");
   });
 
+  it("does not re-render the wrapper when a new resource sample lands", () => {
+    const stub = installStubFactory();
+    const commits = vi.fn();
+    render(
+      <TooltipProvider>
+        <EpicLease epicId="epic-1" />
+        <Profiler id="resource-monitor" onRender={commits}>
+          <ResourceMonitorPopover
+            trigger="custom"
+            claimsOpenAction
+            contentSide="top"
+            triggerNode={
+              <button type="button" data-testid="status-bar-trigger">
+                cpu
+              </button>
+            }
+          />
+        </Profiler>
+        {/* A reading outside the profiled wrapper: it must redraw, or the
+            sample never reached the store and the silence proves nothing. */}
+        <ResourceMonitorPopover
+          trigger="header-button"
+          form="inline"
+          claimsOpenAction={false}
+        />
+      </TooltipProvider>,
+    );
+    act(() => {
+      stub.emit().onSnapshot(projection({ app: app(), owners: [owner({})] }));
+    });
+    const reading = screen.getByTestId("resource-monitor-header-button");
+    const before = reading.getAttribute("aria-label");
+    commits.mockClear();
+
+    act(() => {
+      stub.emit().onUpdate(
+        projection({
+          sampledAt: 2_000,
+          app: { ...app(), sampledAt: 2_000, cpuPercent: 80 },
+          owners: [owner({ sampledAt: 2_000, cpuPercent: 40 })],
+        }),
+      );
+    });
+
+    expect(reading.getAttribute("aria-label")).not.toBe(before);
+    expect(commits).not.toHaveBeenCalled();
+  });
+
   it("leaves the header's own panel opening downward", () => {
     installStubFactory();
     renderPopover();
@@ -5705,6 +5870,28 @@ describe("ResourceMonitorPopover · header-button forms (G6)", () => {
     expect(button.getAttribute("aria-label")).toBe(
       "Resources: mem 20.0 MB, procs 1",
     );
+  });
+
+  it("redraws the header button's reading when a new sample lands", () => {
+    const stub = renderPopoverForm("inline");
+    act(() => {
+      stub.emit().onSnapshot(projection({ app: app(), owners: [owner({})] }));
+    });
+    const button = screen.getByTestId("resource-monitor-header-button");
+    const before = button.getAttribute("aria-label");
+
+    act(() => {
+      stub.emit().onUpdate(
+        projection({
+          sampledAt: 2_000,
+          app: { ...app(), sampledAt: 2_000, cpuPercent: 160 },
+          owners: [owner({})],
+        }),
+      );
+    });
+
+    expect(button.getAttribute("aria-label")).not.toBe(before);
+    expect(button.getAttribute("aria-label")).toContain("cpu 10");
   });
 
   it("is not w-full in the header's own form, unlike the strip's readout", () => {

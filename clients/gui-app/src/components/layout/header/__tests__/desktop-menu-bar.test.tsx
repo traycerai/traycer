@@ -126,14 +126,29 @@ function createSnapshot(
           }),
         ],
       },
-      { id: "view", label: "View", items: [] },
+      {
+        id: "view",
+        label: "View",
+        items: [
+          entry("view/0", "normal", "Reload", {
+            enabled: true,
+            checked: false,
+            children: [],
+          }),
+          entry("view/1", "normal", "Force Reload", {
+            enabled: true,
+            checked: false,
+            children: [],
+          }),
+        ],
+      },
       { id: "window", label: "Window", items: [] },
       { id: "help", label: "Help", items: [] },
     ],
   };
 }
 
-function buildHost(platform: DesktopPlatform) {
+function buildHost(platform: DesktopPlatform, withMenuSession: boolean) {
   const host = new MockRunnerHost({
     signInUrl: "https://auth.traycer.invalid/sign-in",
     authnBaseUrl: "http://localhost:5005",
@@ -148,6 +163,7 @@ function buildHost(platform: DesktopPlatform) {
   const openTopLevel = vi.fn(() => Promise.resolve());
   const getSnapshot = vi.fn(() => Promise.resolve(snapshot));
   const executeItem = vi.fn(() => Promise.resolve());
+  const reportMenuSession = vi.fn();
   Object.assign(host, {
     menu: {
       platform,
@@ -156,6 +172,7 @@ function buildHost(platform: DesktopPlatform) {
       }),
       getSnapshot,
       executeItem,
+      ...(withMenuSession ? { reportMenuSession } : {}),
       onChange: (handler: () => void) => {
         changeListeners.add(handler);
         return { dispose: () => changeListeners.delete(handler) };
@@ -168,6 +185,7 @@ function buildHost(platform: DesktopPlatform) {
     openTopLevel,
     getSnapshot,
     executeItem,
+    reportMenuSession,
     updateSnapshot: (next: MenuSnapshot): void => {
       snapshot = next;
     },
@@ -204,6 +222,16 @@ async function openMenu(
   return menu;
 }
 
+async function openViewMenu(user: UserActions): Promise<HTMLElement> {
+  const trigger = within(applicationMenubar()).getByRole("menuitem", {
+    name: "View",
+  });
+  await user.click(trigger);
+  const menu = await screen.findByRole("menu");
+  await within(menu).findByRole("menuitem", { name: "Reload" });
+  return menu;
+}
+
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
@@ -212,7 +240,7 @@ afterEach(() => {
 for (const platform of ["win32", "linux"] as const) {
   describe(`<DesktopMenuBar /> on ${platform}`, () => {
     it("renders the snapshot labels and menu item state", async () => {
-      const fixture = buildHost(platform);
+      const fixture = buildHost(platform, false);
       renderMenuBar(fixture.host);
 
       const menubar = applicationMenubar();
@@ -240,7 +268,7 @@ for (const platform of ["win32", "linux"] as const) {
     });
 
     it("does not open a menu from idle hover", async () => {
-      const fixture = buildHost(platform);
+      const fixture = buildHost(platform, false);
       renderMenuBar(fixture.host);
       const user = userEvent.setup();
       const edit = within(applicationMenubar()).getByRole("menuitem", {
@@ -254,7 +282,7 @@ for (const platform of ["win32", "linux"] as const) {
     });
 
     it("opens on click and switches to an adjacent menu by hover", async () => {
-      const fixture = buildHost(platform);
+      const fixture = buildHost(platform, false);
       renderMenuBar(fixture.host);
       const user = userEvent.setup();
       await openMenu(user, "File");
@@ -271,7 +299,7 @@ for (const platform of ["win32", "linux"] as const) {
     });
 
     it("refreshes an open menu before executing an item after menu change", async () => {
-      const fixture = buildHost(platform);
+      const fixture = buildHost(platform, false);
       const user = userEvent.setup();
       renderMenuBar(fixture.host);
       const menu = await openMenu(user, "File");
@@ -292,11 +320,15 @@ for (const platform of ["win32", "linux"] as const) {
       await waitFor(() => {
         expect(fixture.executeItem).toHaveBeenCalledOnce();
       });
-      expect(fixture.executeItem).toHaveBeenCalledWith(18, "file.updated");
+      expect(fixture.executeItem).toHaveBeenCalledWith(
+        18,
+        "file.updated",
+        "mouse",
+      );
     });
 
     it("does not run an item from the old projection while the refresh after a menu change is pending", async () => {
-      const fixture = buildHost(platform);
+      const fixture = buildHost(platform, false);
       const user = userEvent.setup();
       renderMenuBar(fixture.host);
       const menu = await openMenu(user, "File");
@@ -327,7 +359,7 @@ for (const platform of ["win32", "linux"] as const) {
     });
 
     it("starts a session from an Alt mnemonic", async () => {
-      const fixture = buildHost(platform);
+      const fixture = buildHost(platform, false);
       renderMenuBar(fixture.host);
 
       fireEvent.keyDown(document.body, { key: "f", altKey: true });
@@ -338,7 +370,7 @@ for (const platform of ["win32", "linux"] as const) {
     });
 
     it("ends the session on Escape and requires a new click before hover reopens it", async () => {
-      const fixture = buildHost(platform);
+      const fixture = buildHost(platform, false);
       renderMenuBar(fixture.host);
       const user = userEvent.setup();
       const menu = await openMenu(user, "File");
@@ -353,7 +385,7 @@ for (const platform of ["win32", "linux"] as const) {
     });
 
     it("ends on outside pointer, blur, and action completion", async () => {
-      const fixture = buildHost(platform);
+      const fixture = buildHost(platform, false);
       renderMenuBar(fixture.host);
       const user = userEvent.setup();
       await openMenu(user, "File");
@@ -373,11 +405,11 @@ for (const platform of ["win32", "linux"] as const) {
       await waitFor(() => {
         expect(fixture.executeItem).toHaveBeenCalledOnce();
       });
-      expect(fixture.executeItem).toHaveBeenCalledWith(17, "file.new");
+      expect(fixture.executeItem).toHaveBeenCalledWith(17, "file.new", "mouse");
     });
 
     it("executes an enabled action once, preserves the original focus, and ignores disabled items", async () => {
-      const fixture = buildHost(platform);
+      const fixture = buildHost(platform, false);
       const user = userEvent.setup();
       render(
         <QueryClientProvider client={new QueryClient()}>
@@ -399,15 +431,61 @@ for (const platform of ["win32", "linux"] as const) {
       await waitFor(() => {
         expect(fixture.executeItem).toHaveBeenCalledOnce();
       });
-      expect(fixture.executeItem).toHaveBeenCalledWith(17, "file.new");
+      expect(fixture.executeItem).toHaveBeenCalledWith(17, "file.new", "mouse");
       expect(document.activeElement).toBe(editor);
+    });
+
+    it("uses keyboard execution after a mouse-open menu receives keyboard selection", async () => {
+      const fixture = buildHost(platform, true);
+      const user = userEvent.setup();
+      renderMenuBar(fixture.host);
+      const menu = await openViewMenu(user);
+
+      await user.hover(within(menu).getByRole("menuitem", { name: "Reload" }));
+      await user.keyboard("{Enter}");
+
+      await waitFor(() => {
+        expect(fixture.executeItem).toHaveBeenCalledOnce();
+      });
+      expect(fixture.executeItem).toHaveBeenCalledWith(
+        17,
+        "view/0",
+        "keyboard",
+      );
+      expect(fixture.reportMenuSession).toHaveBeenCalledWith("open", "mouse");
+    });
+
+    it("keeps keyboard-open Reload asynchronous when Enter opens the primitive", async () => {
+      const fixture = buildHost(platform, true);
+      const user = userEvent.setup();
+      renderMenuBar(fixture.host);
+      const viewTrigger = within(applicationMenubar()).getByRole("menuitem", {
+        name: "View",
+      });
+      viewTrigger.focus();
+      await user.keyboard("{Enter}");
+      const menu = await screen.findByRole("menu");
+      fireEvent.click(within(menu).getByRole("menuitem", { name: "Reload" }));
+
+      await waitFor(() => {
+        expect(fixture.executeItem).toHaveBeenCalledOnce();
+      });
+      expect(fixture.reportMenuSession).toHaveBeenCalledWith(
+        "open",
+        "keyboard",
+      );
+      expect(fixture.executeItem).toHaveBeenCalledWith(
+        17,
+        "view/0",
+        "keyboard",
+      );
     });
   });
 }
 
 describe("<DesktopMenuBar /> platform gating", () => {
   it("stays absent for macOS and browser hosts", () => {
-    const macHost = buildHost("darwin");
+    const macHost = buildHost("darwin", false);
     render(
       <RunnerHostProvider runnerHost={macHost.host}>
         <DesktopMenuBar />

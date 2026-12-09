@@ -4,9 +4,7 @@
  * That copy is bound to the tab's SERVING host (the person's own machine), not
  * to the sandbox, so every host read here answers for the serving host. The
  * send wakes the sandbox and runs there, so none of those answers may decide
- * it: the pick stays the chat's own, a provider signed out on the serving host
- * never blocks, and an agent sandboxes don't offer is refused from the cloud
- * catalogue before anything is sent.
+ * it: the pick stays the chat's own and readiness comes from the destination.
  *
  * The real `ChatComposer`, toolbar store and run gates; only the host and
  * cloud reads are answered, and the submit hook records what the composer
@@ -16,7 +14,6 @@
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
-  act,
   cleanup,
   fireEvent,
   render,
@@ -121,7 +118,6 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
 vi.mock("@/hooks/providers/use-tab-providers-list-query", () => ({
   useTabProvidersList: () => ({ data: { providers: answers.providers } }),
 }));
-// The cloud catalogue: which agents sandboxes run.
 vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
   useSandboxCatalogue: () => ({
     data: answers.catalogue,
@@ -222,7 +218,7 @@ vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({ fileDrops: {} }),
 }));
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
-  useTabHostClient: () => ({}),
+  useTabHostClient: () => ({ getActiveHostId: () => answers.tabHostId }),
 }));
 vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
   useTabHostId: () => answers.tabHostId,
@@ -333,19 +329,11 @@ import { registerChatCloneOpener } from "@/lib/chats/chat-clone-registry";
 import { registerActiveModelPicker } from "@/lib/commands/active-model-picker-registry";
 import { queryKeys } from "@/lib/query-keys";
 import {
-  bindComposerDraftHost,
-  resetDraftMirrorCoordinatorForTests,
-} from "@/lib/drafts/draft-mirror-coordinator";
-import type { JsonContent } from "@traycer/protocol/common/registry";
-import {
   installHostDirectoryRows,
   resetHostDirectoryRows,
   sandboxHostEntry,
 } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
-import {
-  readComposerDraftSnapshot,
-  useComposerDraftStore,
-} from "@/stores/composer/composer-draft-store";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useSandboxDetailsStore } from "@/stores/sandboxes/sandbox-details-store";
 import { ChatComposer } from "../chat-composer";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
@@ -392,22 +380,7 @@ const CLOUD_TRAYCER_MODELS: ReadonlyArray<unknown> = [
 
 const OFFERS_TRAYCER: SandboxCatalogue = {
   providers: [],
-  offeredAgents: ["traycer"],
 };
-
-function signedOut(
-  providerId: ProviderCliState["providerId"],
-): ProviderCliState {
-  return {
-    ...providerRow(providerId, null),
-    auth: {
-      status: "unauthenticated",
-      badgeText: null,
-      label: null,
-      detail: null,
-    },
-  };
-}
 
 let queryClient = new QueryClient();
 
@@ -469,16 +442,8 @@ function mountChatTileCloneFlow(): Mock<() => void> {
 }
 
 /** The focused composer's picker, which a refusal's Choose a model opens. */
-function mountModelPicker(): Mock<
-  (harnessId: GuiHarnessId, offeredAgents: ReadonlyArray<string> | null) => void
-> {
-  const openForHarness =
-    vi.fn<
-      (
-        harnessId: GuiHarnessId,
-        offeredAgents: ReadonlyArray<string> | null,
-      ) => void
-    >();
+function mountModelPicker(): Mock<(harnessId: GuiHarnessId) => void> {
+  const openForHarness = vi.fn<(harnessId: GuiHarnessId) => void>();
   const unregister = registerActiveModelPicker({
     toggle: vi.fn(),
     openForHarness,
@@ -538,15 +503,13 @@ function mountComposerOn(
         workspaceAvailability={{ status: "ready", disabledHint: null }}
         topSpacing="normal"
         topSlot={null}
-        suggestedPrompt={undefined}
         restingSandbox={restingSandbox}
       />
     </QueryClientProvider>,
   );
 }
 
-const TRAYCER_OFF_LINE =
-  "Traycer Inference is off on this sandbox, so agents can't run on it.";
+const TRAYCER_OFF_LINE = "Traycer Inference is off on this sandbox.";
 
 /** A providers list with Traycer Inference switched off on that host. */
 const TRAYCER_OFF_PROVIDERS: ReadonlyArray<ProviderCliState> = [
@@ -580,125 +543,10 @@ describe("the composer of a resting sandbox's chat, served by another host", () 
     expect(submitted().sendDisabled).toBe(false);
   });
 
-  it("refuses an agent sandboxes don't offer at Send, from the catalogue", () => {
-    mountComposer(seed("codex"));
-
-    expect(
-      screen.getByText(
-        "Codex doesn't run on sandboxes. Choose a Traycer model to run agents here.",
-      ),
-    ).toBeTruthy();
-    expect(submitted()).toMatchObject({
-      sendDisabled: true,
-      sendDisabledHint:
-        "Codex doesn't run on sandboxes. Choose a Traycer model to run agents here.",
+  it("lets Codex send when the resting sandbox's Traycer provider is off", () => {
+    queryClient.setQueryData(RESTING_PROVIDERS_KEY, {
+      providers: TRAYCER_OFF_PROVIDERS,
     });
-  });
-
-  it("refuses with the full list at Send, in order, and Details opens the chat's own sandbox", () => {
-    const openClone = mountChatTileCloneFlow();
-    mountComposer(seed("codex"));
-
-    expect(noticeButtons()).toEqual(REFUSAL_LIST);
-    clickNoticeButton("Details");
-    expect(useSandboxDetailsStore.getState().sandboxId).toBe("sbx-p3");
-    clickNoticeButton("Choose another host");
-    expect(openClone).toHaveBeenCalledOnce();
-  });
-
-  it("offers no other host where no tile of the chat can open its clone flow", () => {
-    mountComposer(seed("codex"));
-
-    expect(noticeButtons()).not.toContain("Choose another host");
-  });
-
-  it("opens a folderless terminal on the chat's own sandbox, in this task's view", () => {
-    mountComposer(seed("codex"));
-
-    clickNoticeButton("Open terminal instead");
-
-    expect(answers.openedTiles).toHaveLength(1);
-    expect(answers.openedTiles[0]).toMatchObject({
-      node: {
-        type: "terminal",
-        hostId: "p3-host",
-        legacyFallback: { cwd: "" },
-      },
-      target: { tabId: "tab-1" },
-      gesture: "explicit",
-    });
-  });
-
-  it("cancels the message: the refusal closes, nothing is sent, and the text stays in the composer", () => {
-    const sent = vi.fn(() => true);
-    // What the composer's draft hook does on mount: the chat's draft row is
-    // the tab host's, where a retired draft would be deleted.
-    bindComposerDraftHost(epic1Chat("chat-p3"), "serving-host");
-    onTestFinished(resetDraftMirrorCoordinatorForTests);
-    const typed: JsonContent = {
-      type: "doc",
-      content: [{ type: "paragraph", content: [{ type: "text", text: "go" }] }],
-    };
-    useComposerDraftStore
-      .getState()
-      .replaceDraft(epic1Chat("chat-p3"), typed, null);
-    mountComposerWith(seed("codex"), sent);
-
-    clickNoticeButton("Cancel the message");
-
-    expect(readComposerDraftSnapshot(epic1Chat("chat-p3")).content).toEqual(
-      typed,
-    );
-    expect(sent).not.toHaveBeenCalled();
-    expect(screen.queryByTestId("composer-host-notice")).toBeNull();
-    // Still refused: the text waits for a pick the sandbox runs.
-    expect(submitted().sendDisabled).toBe(true);
-  });
-
-  it("never blocks on a provider signed out on the serving host: the sandbox's own refusal stands", () => {
-    answers.providers = [signedOut("claude-code")];
-
-    mountComposer(seed("claude"));
-
-    expect(screen.queryByTestId("provider-reauth-banner")).toBeNull();
-    expect(
-      screen.getByText(
-        "Claude Code doesn't run on sandboxes. Choose a Traycer model to run agents here.",
-      ),
-    ).toBeTruthy();
-  });
-
-  it("holds Send while the catalogue says which agents run on sandboxes", () => {
-    answers.catalogue = undefined;
-    answers.catalogueFetching = true;
-
-    mountComposer(seed("traycer"));
-
-    expect(
-      screen.getByText("Checking which agents run on sandboxes."),
-    ).toBeTruthy();
-    expect(submitted().sendDisabled).toBe(true);
-  });
-
-  it("holds Send when the catalogue couldn't be read, and Retry reads it again", () => {
-    answers.catalogue = undefined;
-    answers.catalogueFetching = false;
-
-    mountComposer(seed("codex"));
-
-    expect(
-      screen.getByText("Couldn't check which agents run on sandboxes."),
-    ).toBeTruthy();
-    expect(submitted()).toMatchObject({
-      sendDisabled: true,
-      sendDisabledHint: "Couldn't check which agents run on sandboxes.",
-    });
-    fireEvent.click(screen.getByTestId("composer-host-notice-action"));
-    expect(answers.refetchCatalogue).toHaveBeenCalledOnce();
-  });
-
-  it("lets the pick send when an older server's catalogue names no agents", () => {
-    answers.catalogue = { providers: [] };
 
     mountComposer(seed("codex"));
 
@@ -708,29 +556,26 @@ describe("the composer of a resting sandbox's chat, served by another host", () 
 
   // Off is refused before anything wakes, whatever the pick, with the full
   // list: Choose a model still opens on what sandboxes run.
-  it.each(["traycer", "codex"] as const)(
-    "refuses a %s pick before any wake when the sandbox's Traycer Inference was last read off",
-    (harnessId) => {
-      queryClient.setQueryData(RESTING_PROVIDERS_KEY, {
-        providers: TRAYCER_OFF_PROVIDERS,
-      });
-      mountChatTileCloneFlow();
-      const openForHarness = mountModelPicker();
-      const sent = vi.fn(() => true);
+  it("holds a Traycer send if its provider was switched off before the sandbox rested", () => {
+    queryClient.setQueryData(RESTING_PROVIDERS_KEY, {
+      providers: TRAYCER_OFF_PROVIDERS,
+    });
+    mountChatTileCloneFlow();
+    const openForHarness = mountModelPicker();
+    const sent = vi.fn(() => true);
 
-      mountComposerWith(seed(harnessId), sent);
+    mountComposerWith(seed("traycer"), sent);
 
-      expect(screen.getByText(TRAYCER_OFF_LINE)).toBeTruthy();
-      expect(noticeButtons()).toEqual(REFUSAL_LIST);
-      expect(submitted()).toMatchObject({
-        sendDisabled: true,
-        sendDisabledHint: TRAYCER_OFF_LINE,
-      });
-      clickNoticeButton("Choose a model");
-      expect(openForHarness).toHaveBeenCalledWith("traycer", ["traycer"]);
-      expect(sent).not.toHaveBeenCalled();
-    },
-  );
+    expect(screen.getByText(TRAYCER_OFF_LINE)).toBeTruthy();
+    expect(noticeButtons()).toEqual(REFUSAL_LIST);
+    expect(submitted()).toMatchObject({
+      sendDisabled: true,
+      sendDisabledHint: TRAYCER_OFF_LINE,
+    });
+    clickNoticeButton("Choose a model");
+    expect(openForHarness).toHaveBeenCalledWith("traycer");
+    expect(sent).not.toHaveBeenCalled();
+  });
 
   it("lets Traycer send when nothing is known of the sandbox's switch, and asks the sandbox nothing", () => {
     mountComposer(seed("traycer"));
@@ -740,22 +585,6 @@ describe("the composer of a resting sandbox's chat, served by another host", () 
     const read = queryClient.getQueryState(RESTING_PROVIDERS_KEY);
     expect(read?.fetchStatus ?? "idle").toBe("idle");
     expect(read?.dataUpdatedAt ?? 0).toBe(0);
-  });
-
-  it("clears the refusal as soon as the pick moves to an offered agent", () => {
-    mountComposer(seed("codex"));
-    expect(screen.getByTestId("composer-host-notice")).toBeTruthy();
-
-    act(() => {
-      submitted().toolbarStore.getState().setSelection({
-        harnessId: "traycer",
-        modelSlug: "claude-sonnet-5.5",
-        profileId: null,
-      });
-    });
-
-    expect(screen.queryByTestId("composer-host-notice")).toBeNull();
-    expect(submitted().sendDisabled).toBe(false);
   });
 });
 
@@ -789,11 +618,13 @@ describe("the composer of a resting sandbox's chat, on a tab bound to that sandb
 });
 
 describe("the composer of an awake sandbox's chat, served by the sandbox", () => {
-  it("refuses with the same list, on the tab host's own sandbox", () => {
+  it("offers remedies when the sandbox reports that the selected provider cannot run", () => {
     answers.tabHostId = "sbx-awake-host";
     answers.sandboxes = [
       sandboxSummaryFixture({ id: "sbx-awake", hostId: "sbx-awake-host" }),
     ];
+    answers.harnesses = [harnessRow("codex", { available: false })];
+    answers.providers = [providerRow("codex", null)];
     installHostDirectoryRows([sandboxHostEntry("sbx-awake-host", null)]);
     mountChatTileCloneFlow();
 
@@ -828,7 +659,7 @@ describe("the composer of an awake sandbox's chat, served by the sandbox", () =>
       sendDisabledHint: TRAYCER_OFF_LINE,
     });
     clickNoticeButton("Choose a model");
-    expect(openForHarness).toHaveBeenCalledWith("traycer", ["traycer"]);
+    expect(openForHarness).toHaveBeenCalledWith("traycer");
   });
 });
 

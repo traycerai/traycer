@@ -1,0 +1,353 @@
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { act, cleanup, render } from "@testing-library/react";
+import { createElement } from "react";
+import { AllSelection, TextSelection } from "@tiptap/pm/state";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import { afterEach, expect, it } from "vitest";
+import { z } from "zod";
+import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/schemas";
+import { editorOf } from "@/components/bots/__tests__/bot-box-test-support";
+import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
+import {
+  DesktopStateTestAuthSession,
+  DesktopStateTestMain,
+} from "./desktop-state-test-bridge";
+import { LandingSendsTestMain } from "./landing-sends-test-main";
+import { ManualSendsClock } from "./undelivered-sends-test-main";
+import {
+  address,
+  createMirroredDraftDeliveryHarness,
+  identity,
+  type Renderer,
+} from "./mirrored-draft-delivery-test-support";
+import { openChatWithMainAuth } from "./chat-draft-send-recovery.fixture";
+
+const COMPOSER_KEY = "traycer-gui-app:composer-drafts-by-task";
+const COMPOSER_FILE = "composer-drafts-by-task.json";
+
+const harness = createMirroredDraftDeliveryHarness();
+
+afterEach(() => {
+  cleanup();
+});
+
+const EMPTY_DOCUMENT: JsonContent = {
+  type: "doc",
+  content: [{ type: "paragraph" }],
+};
+
+function typedDocument(text: string): JsonContent {
+  return {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+  };
+}
+
+function key(chatId: string): string {
+  return chatDraftKey({ epicId: address.epicId, chatId });
+}
+
+/**
+ * A row as an earlier build saved a caret placed in an empty composer, with
+ * `changes` laid over it.
+ */
+function caretOnlyRow(
+  chatId: string,
+  changes: Readonly<Record<string, unknown>>,
+): string {
+  return JSON.stringify({
+    content: EMPTY_DOCUMENT,
+    selection: { from: 1, to: 1 },
+    browserAnnotations: [],
+    resetEpoch: 0,
+    revision: 0,
+    draftId: `draft-${chatId}`,
+    hostRevision: 0,
+    lastTouchedAt: 1_700_000_000_000,
+    generation: 1,
+    syncedGeneration: 0,
+    ownerHostId: null,
+    origin: null,
+    supersedes: null,
+    publication: null,
+    chatTitle: `Chat ${chatId}`,
+    epicTitle: "Epic",
+    ...changes,
+  });
+}
+
+function typedRow(chatId: string, text: string): string {
+  return caretOnlyRow(chatId, {
+    content: typedDocument(text),
+    selection: { from: text.length + 1, to: text.length + 1 },
+    revision: 1,
+  });
+}
+
+/** A type, not an interface, so it reads as the JSON value a write takes. */
+type Seed = {
+  readonly drafts: Readonly<Record<string, string>>;
+  readonly pendingSubmittedDraftDeletes: Readonly<
+    Record<string, { readonly hostId: string; readonly retract: boolean }>
+  >;
+  readonly draftSlotsByAddress: Readonly<
+    Record<string, { readonly draftId: string; readonly used: boolean }>
+  >;
+};
+
+/**
+ * Main over a folder an earlier launch left holding `seed`, written through
+ * the real record writer. `ledgerFile` is what the ledger's file holds when
+ * the ledger opens, or null for none.
+ */
+async function launchOverSeededFile(seed: Seed, ledgerFile: string | null) {
+  window.localStorage.clear();
+  const earlier = await DesktopStateTestMain.create();
+  await earlier.service.setItem({
+    requestId: "seed-composer-drafts",
+    id: { key: COMPOSER_KEY, accountId: null },
+    value: { version: 1, state: structuredClone(seed) },
+  });
+  await earlier.flush();
+  await earlier.quit();
+  if (ledgerFile !== null)
+    await writeFile(join(earlier.directory, "landing-sends.json"), ledgerFile);
+  const session = new DesktopStateTestAuthSession();
+  const main = await DesktopStateTestMain.createIn(
+    earlier.directory,
+    session,
+    nodeDesktopStateFs,
+  );
+  harness.preferences = main;
+  const ledger = await LandingSendsTestMain.attachWithDraftAccount(
+    main.service,
+    main.directory,
+    new ManualSendsClock(),
+    session,
+  );
+  harness.retirements = ledger;
+  main.setSignedIn("account-a", "a@example.test");
+  return { main, ledger };
+}
+
+const SAVED_FILE = z.object({
+  body: z.object({
+    state: z.object({ drafts: z.record(z.string(), z.string()) }),
+  }),
+});
+
+/** The chat keys main's composer file holds, once main has written. */
+async function savedKeys(main: DesktopStateTestMain): Promise<string[]> {
+  await main.flush();
+  const text = await readFile(join(main.directory, COMPOSER_FILE), "utf8");
+  const saved = SAVED_FILE.parse(JSON.parse(text));
+  return Object.keys(saved.body.state.drafts).sort();
+}
+
+function windowKeys(renderer: Renderer): string[] {
+  return Object.keys(
+    renderer.composer.useComposerDraftStore.getState().drafts,
+  ).sort();
+}
+
+const NO_FENCES = {};
+
+it("saves no row for a caret placed in a chat with no row, and saves the typed text once typed", async () => {
+  const { main, renderer } = await openChatWithMainAuth(harness);
+  const { ComposerDraftEditorHarness } =
+    await import("@/components/chat/composer/__tests__/composer-draft-test-support");
+  const editorRef: { current: ComposerPromptEditorHandle | null } = {
+    current: null,
+  };
+  const ready = Promise.withResolvers<void>();
+  const { container } = render(
+    createElement(ComposerDraftEditorHarness, {
+      chatId: identity.chatId,
+      epicId: identity.epicId,
+      hostId: identity.hostId,
+      editorRef,
+      selectionRef: { current: null },
+      isActive: false,
+      onReady: ready.resolve,
+    }),
+  );
+  await ready.promise;
+  const input = container.querySelector<HTMLElement>("[contenteditable]");
+  if (input === null) throw new Error("editor view missing");
+  const { view } = editorOf(input);
+
+  act(() => {
+    view.focus();
+    // The editor reports only a selection that changed: select the empty
+    // paragraph's span, then place the caret back in it.
+    view.dispatch(view.state.tr.setSelection(new AllSelection(view.state.doc)));
+    view.dispatch(
+      view.state.tr.setSelection(TextSelection.create(view.state.doc, 1, 1)),
+    );
+  });
+  await main.flush();
+
+  expect(windowKeys(renderer)).toEqual([]);
+  expect(await savedKeys(main).catch(() => [])).toEqual([]);
+
+  act(() => {
+    view.dispatch(view.state.tr.insertText("typed"));
+  });
+  await main.flush();
+
+  const row = renderer.composer.readComposerDraftSnapshot(address);
+  expect(JSON.stringify(row.content)).toContain("typed");
+  expect(await savedKeys(main)).toEqual([key(identity.chatId)]);
+  const text = await readFile(join(main.directory, COMPOSER_FILE), "utf8");
+  expect(text).toContain("typed");
+});
+
+it("drops rows an earlier build saved for a caret alone from what two windows hold and from the file, and keeps every typed row", async () => {
+  const typed = ["t1", "t2", "t3"];
+  const idle = ["i1", "i2", "i3"];
+  const { main, ledger } = await launchOverSeededFile(
+    {
+      drafts: {
+        ...Object.fromEntries(
+          [...typed, ...idle].map((chatId) => [
+            key(chatId),
+            chatId.startsWith("t")
+              ? typedRow(chatId, `text ${chatId}`)
+              : caretOnlyRow(chatId, {}),
+          ]),
+        ),
+      },
+      pendingSubmittedDraftDeletes: NO_FENCES,
+      draftSlotsByAddress: NO_FENCES,
+    },
+    null,
+  );
+  const first = await harness.openRenderer(main, ledger, "w2");
+  const second = await harness.openRenderer(main, ledger, "w3");
+  const typedKeys = typed.map(key).sort();
+
+  expect(windowKeys(first)).toEqual(typedKeys);
+  expect(windowKeys(second)).toEqual(typedKeys);
+  const before = { ...second.composer.useComposerDraftStore.getState().drafts };
+
+  first.composer.useComposerDraftStore
+    .getState()
+    .setSnapshot(
+      { epicId: address.epicId, chatId: "t1" },
+      typedDocument("t1+"),
+      null,
+    );
+  first.composer.recordComposerAuthoredEdit({
+    epicId: address.epicId,
+    chatId: "t1",
+  });
+  await main.flush();
+
+  expect(await savedKeys(main)).toEqual(typedKeys);
+  const after = second.composer.useComposerDraftStore.getState().drafts;
+  expect(Object.keys(after).sort()).toEqual(typedKeys);
+  for (const chatId of ["t2", "t3"])
+    expect(after[key(chatId)]).toEqual(before[key(chatId)]);
+});
+
+const ANNOTATION = canvasAnnotationRecordSchema.parse({
+  kind: "browser-annotation",
+  annotationId: "canvas-note",
+  source: {
+    kind: "canvas",
+    artifactId: "artifact-1",
+    boardPath: "boards/home.html",
+    canvasPage: null,
+    artifactTitle: "Study",
+  },
+  capturedAt: 1,
+  comment: "canvas note",
+  counts: { elements: 1, regions: 0, strokes: 0 },
+  elements: [],
+  imageFileName: null,
+  imageHash: null,
+});
+
+const NEGATIVES: ReadonlyArray<{
+  readonly name: string;
+  readonly changes: Readonly<Record<string, unknown>>;
+}> = [
+  { name: "revision", changes: { revision: 1 } },
+  { name: "hostRevision", changes: { hostRevision: 1 } },
+  {
+    name: "content",
+    changes: { content: typedDocument(" ") },
+  },
+  { name: "annotation", changes: { browserAnnotations: [ANNOTATION] } },
+  { name: "edit", changes: { draftEditId: "edit:1" } },
+  {
+    name: "delivery",
+    changes: {
+      returnedDraftDeliveries: [
+        {
+          draftId: "returned",
+          target: { hostId: "host-a", accountId: "account-a" },
+        },
+      ],
+    },
+  },
+  {
+    name: "publication",
+    changes: {
+      publication: {
+        status: "current",
+        lastPublishedAt: null,
+        publishedRevision: null,
+        halted: null,
+      },
+    },
+  },
+  { name: "origin", changes: { origin: "replica" } },
+  { name: "supersedes", changes: { supersedes: "older" } },
+  { name: "owner", changes: { ownerHostId: "host-a" } },
+  { name: "fence", changes: {} },
+  { name: "lease", changes: {} },
+];
+
+it("keeps a row that differs from a never-typed row in one condition, and drops the one that matches", async () => {
+  const drafts: Record<string, string> = {
+    [key("positive")]: caretOnlyRow("positive", {}),
+  };
+  for (const { name, changes } of NEGATIVES)
+    drafts[key(name)] = caretOnlyRow(name, changes);
+  const { main, ledger } = await launchOverSeededFile(
+    {
+      drafts,
+      pendingSubmittedDraftDeletes: {
+        "draft-fence": { hostId: "host-a", retract: false },
+      },
+      draftSlotsByAddress: {
+        [key("lease")]: { draftId: "draft-lease", used: false },
+      },
+    },
+    null,
+  );
+  const renderer = await harness.openRenderer(main, ledger, "w2");
+  await main.flush();
+  const negatives = NEGATIVES.map(({ name }) => key(name)).sort();
+
+  expect(windowKeys(renderer)).toEqual(negatives);
+  expect(await savedKeys(main)).toEqual(negatives);
+});
+
+it("keeps a never-typed row on disk while the ledger cannot say its id is live", async () => {
+  const { main, ledger } = await launchOverSeededFile(
+    {
+      drafts: { [key("idle")]: caretOnlyRow("idle", {}) },
+      pendingSubmittedDraftDeletes: NO_FENCES,
+      draftSlotsByAddress: NO_FENCES,
+    },
+    "not a ledger file",
+  );
+  await harness.openRenderer(main, ledger, "w2");
+
+  expect(await savedKeys(main)).toEqual([key("idle")]);
+});

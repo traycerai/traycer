@@ -142,9 +142,13 @@ export interface RequestContextProvider {
    * the context reference is unchanged. Subscribers that must propagate a fresh
    * bearer to already-open connections (the stream transport's in-place
    * `credentialUpdate`) listen here; everything that keys on identity keeps
-   * using `onChange`. Carries no value: listeners re-read the live lease.
+   * using `onChange`. The listener receives whether the held bearer changed.
+   * A repeated projection still advances the credential generation and
+   * notifies listeners that track the session's rotation.
    */
-  onBearerRotated(listener: () => void): RequestContextSubscription;
+  onBearerRotated(
+    listener: (bearerChanged: boolean) => void,
+  ): RequestContextSubscription;
   /**
    * Fires when the live session has just been CONFIRMED by the account's
    * servers, after the auth boundary has committed that verdict everywhere it
@@ -194,6 +198,12 @@ export interface RequestContextProvider {
    * onto a socket that was about to be replaced anyway.
    */
   onCloudVerdictChanged(listener: () => void): RequestContextSubscription;
+  /**
+   * Fires each time a due renewal of the live bearer could not reach the
+   * sign-in service. The bearer is untouched and the auth boundary keeps
+   * retrying; the retry that succeeds is an `onBearerRotated`.
+   */
+  onBearerRenewalDelayed(listener: () => void): RequestContextSubscription;
 }
 
 export interface MintRequestContextOptions {
@@ -285,9 +295,12 @@ export class DefaultRequestContextProvider implements RequestContextProvider {
   >;
   private currentContext: RequestContext | null = null;
   private readonly listeners = new Set<RequestContextListener>();
-  private readonly bearerRotationListeners = new Set<() => void>();
+  private readonly bearerRotationListeners = new Set<
+    (bearerChanged: boolean) => void
+  >();
   private readonly sessionVerifiedListeners = new Set<(era: AuthEra) => void>();
   private readonly cloudVerdictListeners = new Set<() => void>();
+  private readonly bearerRenewalDelayedListeners = new Set<() => void>();
   /**
    * Bumped by every method below that changes the live credential, ALWAYS
    * before that change is announced — see `emitContextChange` /
@@ -319,7 +332,9 @@ export class DefaultRequestContextProvider implements RequestContextProvider {
     };
   }
 
-  onBearerRotated(listener: () => void): RequestContextSubscription {
+  onBearerRotated(
+    listener: (bearerChanged: boolean) => void,
+  ): RequestContextSubscription {
     if (this.disposed) {
       return () => {};
     }
@@ -349,6 +364,31 @@ export class DefaultRequestContextProvider implements RequestContextProvider {
     return () => {
       this.cloudVerdictListeners.delete(listener);
     };
+  }
+
+  onBearerRenewalDelayed(listener: () => void): RequestContextSubscription {
+    if (this.disposed) {
+      return () => {};
+    }
+    this.bearerRenewalDelayedListeners.add(listener);
+    return () => {
+      this.bearerRenewalDelayedListeners.delete(listener);
+    };
+  }
+
+  /**
+   * See {@link RequestContextProvider.onBearerRenewalDelayed}. Driven by the
+   * auth boundary, which alone knows a renewal was tried. A no-op while signed
+   * out.
+   */
+  announceBearerRenewalDelayed(): void {
+    this.assertNotDisposed();
+    if (this.currentContext === null) {
+      return;
+    }
+    for (const listener of [...this.bearerRenewalDelayedListeners]) {
+      listener();
+    }
   }
 
   /**
@@ -513,7 +553,7 @@ export class DefaultRequestContextProvider implements RequestContextProvider {
         "Cannot rotate bearer: no current request context to rotate",
       );
     }
-    ctx.credentials.rotateBearerToken({
+    const bearerChanged = ctx.credentials.rotateBearerToken({
       userId: options.userId,
       bearerToken: options.bearerToken,
     });
@@ -523,7 +563,7 @@ export class DefaultRequestContextProvider implements RequestContextProvider {
     // reacting to a rotation must read the POST-rotation value.
     this.credentialGeneration += 1;
     for (const listener of [...this.bearerRotationListeners]) {
-      listener();
+      listener(bearerChanged !== false);
     }
   }
 
@@ -567,6 +607,7 @@ export class DefaultRequestContextProvider implements RequestContextProvider {
     this.bearerRotationListeners.clear();
     this.sessionVerifiedListeners.clear();
     this.cloudVerdictListeners.clear();
+    this.bearerRenewalDelayedListeners.clear();
   }
 
   private assertNotDisposed(): void {

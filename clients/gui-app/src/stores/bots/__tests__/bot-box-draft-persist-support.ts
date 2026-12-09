@@ -48,6 +48,11 @@ export interface App {
 
 let running: App | null = null;
 
+export function stopRunningApp(): void {
+  running?.close();
+  running = null;
+}
+
 /**
  * The app starts over what is stored, with modules of its own; the previous
  * run, if any, has ended, and the account {@link TEST_USER_ID} is signed in.
@@ -65,7 +70,7 @@ export async function startApp(): Promise<App> {
  * signed in: the store reads nothing until an account signs in.
  */
 export async function startSignedOutApp(): Promise<App> {
-  running?.close();
+  stopRunningApp();
   const app = await loadApp();
   running = app;
   return app;
@@ -152,7 +157,7 @@ export async function hydrationAfter(
 
 /** The first start of the app on a device holding nothing. */
 export async function startFresh(): Promise<App> {
-  running?.close();
+  stopRunningApp();
   localStorage.clear();
   installFreshIndexedDb();
   return hydrated(await startApp());
@@ -165,11 +170,12 @@ export async function restart(): Promise<App> {
 
 /** The bytes of `IMAGE_B64` stored in the image store as a draft's write leaves them; their hash. */
 export async function storeImageBytes(): Promise<string> {
-  const { putImage } = await import("@/lib/composer/landing-image-store");
+  const { startImageWrite } =
+    await import("@/lib/composer/landing-image-store");
   const { base64ToBytes } = await import("@/lib/composer/image-base64");
   const bytes = base64ToBytes(IMAGE_B64);
   if (bytes === null) throw new Error("the fixture image decodes");
-  return putImage(bytes);
+  return startImageWrite().put(bytes);
 }
 
 /** A paragraph of `text`, then `extras`. */

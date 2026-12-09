@@ -133,7 +133,6 @@ import {
   DESKTOP_LOCK_WAIT_MS,
   HostController,
   type HostControllerHostLifecycle,
-  type HostControllerSupervisorRun,
 } from "../host-controller";
 import {
   AUTOMATIC_INTENTS_HELD_MESSAGE,
@@ -164,6 +163,7 @@ import {
   type HostUpdateAttemptRecord,
 } from "@traycer-clients/shared/host-update";
 import { readHostInstallRecordAtPath } from "@traycer/protocol/config/installation";
+import { NO_SUPERVISOR_RUN } from "./fixtures/no-supervisor-run";
 
 const ORIGINAL_HOME = process.env.HOME;
 const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
@@ -310,15 +310,6 @@ function fakeHostLifecycle(): HostControllerHostLifecycle {
     })),
   };
 }
-
-const NO_SUPERVISOR_RUN: HostControllerSupervisorRun = {
-  readSupervisorRun: async () => ({
-    state: "not-running",
-    supervisorPid: null,
-    admittedAs: null,
-    cliVersion: null,
-  }),
-};
 
 function newController(
   reachabilityProbe: (websocketUrl: string) => Promise<boolean>,
@@ -562,7 +553,13 @@ describe("stopHost outcome mapping", () => {
         code: "E_HOST_NOT_SERVICE_RUN",
       },
     );
-    expect(log.info).toHaveBeenCalledTimes(1);
+    expect(
+      vi
+        .mocked(log.info)
+        .mock.calls.filter(
+          ([message]) => message === "[host-controller] host stop refused",
+        ),
+    ).toHaveLength(1);
     expect(log.warn).not.toHaveBeenCalled();
   });
 });

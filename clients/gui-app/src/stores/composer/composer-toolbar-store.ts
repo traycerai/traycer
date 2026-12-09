@@ -1,3 +1,8 @@
+import {
+  applyAccountWrite,
+  captureAccountWriteLifetime,
+  type AccountWriteLifetime,
+} from "@/lib/persist/preference-storage";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
@@ -25,7 +30,9 @@ import {
   type ServiceTier,
 } from "@/components/home/data/landing-options";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
+import type { AccountOnList } from "@/lib/composer/resolve-seeded-profile-id";
 import { sortGuiHarnessesByProviderOrder } from "@/lib/provider-ordering";
+import { isHarnessRowSignedOut } from "@/lib/providers/provider-ambient-auth";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 
 /**
@@ -171,6 +178,9 @@ interface ComposerToolbarDerived {
 export interface ComposerToolbarState extends ComposerToolbarDerived {
   readonly onUserSettingsChange?: (settings: ChatRunSettings) => void;
   readonly seedKey: string;
+  /** Destination for the carried account validation and whether it awaits a list. */
+  readonly accountValidationHostId: string | null;
+  readonly accountValidationPending: boolean;
   readonly values: ComposerToolbarValues;
   readonly catalog: ComposerToolbarCatalog;
   readonly onSettingsChange: ((settings: ChatRunSettings) => void) | null;
@@ -216,8 +226,9 @@ export interface ComposerToolbarState extends ComposerToolbarDerived {
 }
 
 export interface DefaultAccount {
+  readonly hostId: string;
   readonly harnessId: ProviderId;
-  readonly profileId: string;
+  readonly profileId: string | null;
 }
 
 /**
@@ -250,6 +261,31 @@ export interface ComposerToolbarActions {
    * Never emits.
    */
   readonly applySeed: (seedKey: string, values: ComposerToolbarValues) => void;
+  /**
+   * The seed's account as `hostId`'s list resolves it (an alias folded into
+   * another row, or an account the list no longer has). The selection follows
+   * it while it is still on the seed's account and the person did not pick
+   * that account (`recordAccountPick`); every other edit stays.
+   *
+   * A new `hostId` is a new destination. An account the selection holds off
+   * the seed's is checked once that computer's list answers for it
+   * (`selection`: the selection's account and what the list says about it):
+   * one it keeps stays, a pick included, as the id the list gives it; one it
+   * does not list gives way to the seed's account there, or the Terminal
+   * login on another provider, and the pick ends. Never emits.
+   */
+  readonly followSeedProfile: (
+    seedKey: string,
+    hostId: string | null,
+    profileId: string | null,
+    selection: SelectionOnList,
+  ) => void;
+  /**
+   * The person picked the selection's account. A list correction of the
+   * seed's account never replaces it while this seed and destination last.
+   * Never emits.
+   */
+  readonly recordAccountPick: () => void;
   /** Push fresh catalog data; flushes a deferred emit once the model resolves. */
   readonly setCatalog: (catalog: ComposerToolbarCatalog) => void;
   readonly setOnSettingsChange: (
@@ -300,6 +336,7 @@ export interface CreateComposerToolbarStoreInput {
   readonly ultracodeCarried: boolean;
   /** Seeds `catalog.hostId`; kept in sync at runtime via `setCatalog`. */
   readonly hostId: string | null;
+  readonly defaultsSignedOutAccount?: boolean;
   /**
    * What an effort the selected model does not advertise clamps to, for
    * display and emit alike (`normalizeReasoningForModel`). Composer surfaces
@@ -338,15 +375,18 @@ export function createComposerToolbarStore(
     purpose,
     reasoningFallback: input.reasoningFallback,
     staged: false,
+    account: null,
   };
   const policyFor = (state: ComposerToolbarState): ToolbarSurfacePolicy => ({
     ...policy,
     staged: state.sandboxRunTarget === "staged",
+    account: presentedAccount(state),
   });
   const initialCatalog: ComposerToolbarCatalog = {
     hostId: input.hostId,
     chatLineCarriesAutoMode: input.chatLineCarriesAutoMode,
     ultracodeCarried: input.ultracodeCarried,
+    defaultsSignedOutAccount: input.defaultsSignedOutAccount,
     harnesses: undefined,
     modelsHarnessId: input.values.selection.harnessId,
     modelsProfileId: input.values.selection.profileId,
@@ -357,11 +397,71 @@ export function createComposerToolbarStore(
     keepsUnavailablePick: false,
   };
   return createStore<ComposerToolbarStoreState>((set, get) => {
+    let pendingSettingsLifetime: AccountWriteLifetime | null = null;
+    let keptPickLifetime: AccountWriteLifetime | null = null;
+    // The account the current seed carries, as last corrected by
+    // `followSeedProfile`. A selection still on it is following the seed.
+    let seedAccount: SelectionAccount = accountOf(input.values);
+    // The computer that correction was for.
+    let seedAccountHostId = input.hostId;
+    let accountPick: SelectionAccount | null = null;
+    // The selection holds an account off the seed's that the current
+    // destination's list has not answered for yet.
+    let accountUnchecked = false;
+    const settleKeptPick = (
+      state: ComposerToolbarStoreState,
+      input: {
+        readonly pickedNow: boolean;
+        readonly keepsUnavailablePick: boolean;
+        readonly values: ComposerToolbarValues;
+        readonly derived: ComposerToolbarDerived;
+      },
+    ): { readonly pending: boolean; readonly publish: () => void } => {
+      if (input.pickedNow) {
+        keptPickLifetime =
+          pendingSettingsLifetime ?? captureAccountWriteLifetime();
+      }
+      const lifetime = keptPickLifetime;
+      const owed =
+        input.pickedNow ||
+        (state.keptPickUnwritten && input.keepsUnavailablePick);
+      const settings = owed
+        ? keptPickSettings(input.values, input.derived)
+        : null;
+      const pending = owed && settings === null;
+      if (!pending) keptPickLifetime = null;
+      return {
+        pending,
+        publish: () => {
+          if (settings !== null && lifetime !== null) {
+            applyAccountWrite(lifetime, () =>
+              state.onShownPickKept?.(settings),
+            );
+          }
+        },
+      };
+    };
+    const publishDeferredSettings = (
+      state: ComposerToolbarStoreState,
+      derived: ComposerToolbarDerived,
+      lifetime: AccountWriteLifetime | null,
+    ): void => {
+      const publish = (): void => {
+        const settings = withoutDefaultAccount(
+          settingsFromDerived(derived),
+          get(),
+        );
+        state.onSettingsChange?.(settings);
+        state.onUserSettingsChange?.(settings);
+      };
+      if (purpose === "setting") publish();
+      else if (lifetime !== null) applyAccountWrite(lifetime, publish);
+    };
     const update = (patch: Partial<ComposerToolbarValues>): void => {
       const state = get();
       const values = { ...state.values, ...patch };
       const derived = deriveToolbarState(
-        presentedValues(values, state),
+        values,
         state.catalog,
         state,
         policyFor(state),
@@ -404,6 +504,7 @@ export function createComposerToolbarStore(
               !state.catalog.modelsLoaded &&
               (purpose === "setting" || !state.catalog.modelsFailed))))
       ) {
+        pendingSettingsLifetime = captureAccountWriteLifetime();
         set({ values, ...derived, pendingSettingsEmit: true });
         return;
       }
@@ -415,8 +516,8 @@ export function createComposerToolbarStore(
           previous: state,
           policy: policyFor(state),
           release: state.pendingSettingsEmit,
-          account: presentedAccount(state),
         });
+      pendingSettingsLifetime = null;
       set({
         values: releasedValues,
         ...releasedDerived,
@@ -432,6 +533,8 @@ export function createComposerToolbarStore(
 
     return {
       seedKey: input.seedKey,
+      accountValidationHostId: input.hostId,
+      accountValidationPending: false,
       values: input.values,
       catalog: initialCatalog,
       ...deriveToolbarState(input.values, initialCatalog, null, policy),
@@ -519,13 +622,19 @@ export function createComposerToolbarStore(
         const state = get();
         if (state.seedKey === seedKey) return;
         const derived = deriveToolbarState(
-          presentedValues(values, state),
+          values,
           state.catalog,
           state,
           policyFor(state),
         );
+        pendingSettingsLifetime = null;
+        keptPickLifetime = null;
+        seedAccount = accountOf(values);
+        accountPick = null;
+        accountUnchecked = false;
         set({
           seedKey,
+          accountValidationPending: false,
           values,
           ...derived,
           // A new seed supersedes any edit queued under the previous one.
@@ -534,12 +643,74 @@ export function createComposerToolbarStore(
         });
       },
 
+      followSeedProfile: (seedKey, hostId, profileId, selection) => {
+        const state = get();
+        if (state.seedKey !== seedKey) return;
+        const current = state.values.selection;
+        const picked =
+          accountPick !== null && sameAccount(current, accountPick);
+        const following = sameAccount(current, seedAccount) && !picked;
+        if (hostId !== seedAccountHostId) {
+          seedAccountHostId = hostId;
+          accountUnchecked = !following;
+        }
+        const seedHarness = current.harnessId === seedAccount.harnessId;
+        seedAccount = { harnessId: seedAccount.harnessId, profileId };
+        // An answer read for another account than the one held now says
+        // nothing about it.
+        const onList: AccountOnList = sameAccount(current, selection.account)
+          ? selection.onList
+          : { kind: "unanswered" };
+        let nextProfileId = current.profileId;
+        if (accountUnchecked && onList.kind !== "unanswered") {
+          accountUnchecked = false;
+          if (onList.kind === "kept") {
+            nextProfileId = onList.profileId;
+            if (picked)
+              accountPick = {
+                harnessId: current.harnessId,
+                profileId: nextProfileId,
+              };
+          } else {
+            nextProfileId = seedHarness ? profileId : null;
+            accountPick = null;
+          }
+        } else if (following) {
+          nextProfileId = profileId;
+        }
+        const validationChanged =
+          state.accountValidationHostId !== seedAccountHostId ||
+          state.accountValidationPending !== accountUnchecked;
+        if (nextProfileId === current.profileId) {
+          if (validationChanged)
+            set({
+              accountValidationHostId: seedAccountHostId,
+              accountValidationPending: accountUnchecked,
+            });
+          return;
+        }
+        const values = {
+          ...state.values,
+          selection: { ...current, profileId: nextProfileId },
+        };
+        set({
+          values,
+          accountValidationHostId: seedAccountHostId,
+          accountValidationPending: accountUnchecked,
+          ...deriveToolbarState(values, state.catalog, state, policyFor(state)),
+        });
+      },
+
+      recordAccountPick: () => {
+        accountPick = accountOf(get().values);
+      },
+
       setCatalog: (catalog) => {
         const state = get();
         const { staged } = policyFor(state);
         if (settledOn(state, catalog, staged)) return;
         const keptDerived = deriveToolbarState(
-          presentedValues(state.values, state),
+          state.values,
           catalog,
           state,
           policyFor(state),
@@ -550,12 +721,7 @@ export function createComposerToolbarStore(
         const derived =
           kept === null
             ? keptDerived
-            : deriveToolbarState(
-                presentedValues(kept, state),
-                catalog,
-                state,
-                policyFor(state),
-              );
+            : deriveToolbarState(kept, catalog, state, policyFor(state));
         // The emit decision lives in one named, testable place. A kept pick
         // takes any deferred edit with it to the draft: its emit would carry
         // the kept pick to the host's settings too.
@@ -570,16 +736,15 @@ export function createComposerToolbarStore(
             previous: state,
             policy: policyFor(state),
             release: emit,
-            account: presentedAccount(state),
           });
-        // Owed only while a stage keeps it: once one leaves, this host presents
-        // the pick again and nothing here is the person's to write.
-        const keptPickOwed =
-          kept !== null ||
-          (state.keptPickUnwritten && catalog.keepsUnavailablePick);
-        const keptSettings = keptPickOwed
-          ? keptPickSettings(releasedValues, releasedDerived)
-          : null;
+        const keptWrite = settleKeptPick(state, {
+          pickedNow: kept !== null,
+          keepsUnavailablePick: catalog.keepsUnavailablePick,
+          values: releasedValues,
+          derived: releasedDerived,
+        });
+        const lifetime = pendingSettingsLifetime;
+        if (emit || kept !== null) pendingSettingsLifetime = null;
         set({
           catalog,
           values: releasedValues,
@@ -588,17 +753,10 @@ export function createComposerToolbarStore(
           // Only an emit clears the deferred flag; a silent push leaves it as-is.
           pendingSettingsEmit:
             emit || kept !== null ? false : state.pendingSettingsEmit,
-          keptPickUnwritten: keptPickOwed && keptSettings === null,
+          keptPickUnwritten: keptWrite.pending,
         });
-        if (emit) {
-          const settings = withoutDefaultAccount(
-            settingsFromDerived(releasedDerived),
-            get(),
-          );
-          state.onSettingsChange?.(settings);
-          state.onUserSettingsChange?.(settings);
-        }
-        if (keptSettings !== null) state.onShownPickKept?.(keptSettings);
+        if (emit) publishDeferredSettings(state, releasedDerived, lifetime);
+        keptWrite.publish();
       },
 
       setOnSettingsChange: (onSettingsChange) => {
@@ -613,10 +771,10 @@ export function createComposerToolbarStore(
         set({
           defaultAccount: account,
           ...deriveToolbarState(
-            presentedValues(state.values, next),
+            state.values,
             state.catalog,
             state,
-            policyFor(state),
+            policyFor(next),
           ),
         });
       },
@@ -628,10 +786,10 @@ export function createComposerToolbarStore(
         set({
           accountChosen: chosen,
           ...deriveToolbarState(
-            presentedValues(state.values, next),
+            state.values,
             state.catalog,
             state,
-            policyFor(state),
+            policyFor(next),
           ),
         });
       },
@@ -647,7 +805,6 @@ function resolveReleasedToolbarState(input: {
   readonly previous: ComposerToolbarDerived;
   readonly policy: ToolbarSurfacePolicy;
   readonly release: boolean;
-  readonly account: DefaultAccount | null;
 }): {
   readonly values: ComposerToolbarValues;
   readonly derived: ComposerToolbarDerived;
@@ -664,7 +821,7 @@ function resolveReleasedToolbarState(input: {
   return {
     values,
     derived: deriveToolbarState(
-      withDefaultAccount(values, input.account),
+      values,
       input.catalog,
       input.previous,
       input.policy,
@@ -682,34 +839,30 @@ function catalogMatchesSelection(
   );
 }
 
+export type SelectionAccount = Pick<
+  HarnessModelSelection,
+  "harnessId" | "profileId"
+>;
+
+/** The selection's account, and what the destination's list says about it. */
+export interface SelectionOnList {
+  readonly account: SelectionAccount;
+  readonly onList: AccountOnList;
+}
+
+function accountOf(values: ComposerToolbarValues): SelectionAccount {
+  const { harnessId, profileId } = values.selection;
+  return { harnessId, profileId };
+}
+
+function sameAccount(a: SelectionAccount, b: SelectionAccount): boolean {
+  return a.harnessId === b.harnessId && a.profileId === b.profileId;
+}
+
 function presentedAccount(
   state: Pick<ComposerToolbarState, "defaultAccount" | "accountChosen">,
 ): DefaultAccount | null {
   return state.accountChosen ? null : state.defaultAccount;
-}
-
-function presentedValues(
-  values: ComposerToolbarValues,
-  state: Pick<ComposerToolbarState, "defaultAccount" | "accountChosen">,
-): ComposerToolbarValues {
-  return withDefaultAccount(values, presentedAccount(state));
-}
-
-function withDefaultAccount(
-  values: ComposerToolbarValues,
-  account: DefaultAccount | null,
-): ComposerToolbarValues {
-  if (
-    account === null ||
-    values.selection.harnessId !== account.harnessId ||
-    values.selection.profileId === account.profileId
-  ) {
-    return values;
-  }
-  return {
-    ...values,
-    selection: { ...values.selection, profileId: account.profileId },
-  };
 }
 
 function sameDefaultAccount(
@@ -717,36 +870,44 @@ function sameDefaultAccount(
   b: DefaultAccount | null,
 ): boolean {
   if (a === null || b === null) return a === b;
-  return a.harnessId === b.harnessId && a.profileId === b.profileId;
-}
-
-export function showsDefaultAccount(
-  state: Pick<
-    ComposerToolbarState,
-    "values" | "selection" | "defaultAccount" | "accountChosen"
-  >,
-): boolean {
-  const account = presentedAccount(state);
   return (
-    account !== null &&
-    state.values.selection.harnessId === account.harnessId &&
-    state.selection.profileId === account.profileId
+    a.hostId === b.hostId &&
+    a.harnessId === b.harnessId &&
+    a.profileId === b.profileId
   );
 }
 
-/**
- * Record the underlying pick without carrying a temporary default to other chats.
- */
+/** The underlying profile for history when an automatic account is shown. */
+export function profileIdForRunHistory(
+  state: Pick<
+    ComposerToolbarState,
+    "values" | "selection" | "defaultAccount" | "accountChosen" | "catalog"
+  >,
+): string | null | undefined {
+  const account = presentedAccount(state);
+  if (
+    account === null ||
+    state.catalog.hostId !== account.hostId ||
+    state.catalog.defaultsSignedOutAccount !== true ||
+    state.selection.harnessId !== account.harnessId ||
+    state.selection.profileId !== account.profileId
+  ) {
+    return undefined;
+  }
+  return state.values.selection.harnessId === state.selection.harnessId
+    ? state.values.selection.profileId
+    : null;
+}
+
 export function withoutDefaultAccount(
   settings: ChatRunSettings,
   state: Pick<
     ComposerToolbarState,
-    "values" | "selection" | "defaultAccount" | "accountChosen"
+    "values" | "selection" | "defaultAccount" | "accountChosen" | "catalog"
   >,
 ): ChatRunSettings {
-  return showsDefaultAccount(state)
-    ? { ...settings, profileId: state.values.selection.profileId }
-    : settings;
+  const profileId = profileIdForRunHistory(state);
+  return profileId === undefined ? settings : { ...settings, profileId };
 }
 
 /** The model's name as the toolbar's chip shows it. */
@@ -781,6 +942,7 @@ interface ToolbarSurfacePolicy {
    * sandbox does not run is refused at Send.
    */
   readonly staged: boolean;
+  readonly account: DefaultAccount | null;
 }
 
 function deriveToolbarState(
@@ -789,11 +951,11 @@ function deriveToolbarState(
   previous: ComposerToolbarDerived | null,
   policy: ToolbarSurfacePolicy,
 ): ComposerToolbarDerived {
-  const { purpose, reasoningFallback, staged } = policy;
+  const { reasoningFallback, staged } = policy;
   const availabilitySelection = presentedHarnessSelection(
     values.selection,
     catalog,
-    purpose,
+    policy,
   );
   // Resolve only against the presented harness and account's catalog.
   const catalogBelongsToSelection = catalogMatchesSelection(
@@ -977,12 +1139,10 @@ function shownPickValues(
     sameShownPick(shown, kept.selection)
   )
     return null;
+  const profileId = profileIdForRunHistory(state);
   return {
     ...state.values,
-    // A default account shown is still nobody's pick.
-    selection: showsDefaultAccount(state)
-      ? { ...shown, profileId: state.values.selection.profileId }
-      : shown,
+    selection: profileId === undefined ? shown : { ...shown, profileId },
     reasoning: state.reasoning,
     serviceTier: state.serviceTier,
   };
@@ -1213,13 +1373,27 @@ function presentedModelSlug(
 function presentedHarnessSelection(
   selection: HarnessModelSelection,
   catalog: ComposerToolbarCatalog,
-  purpose: ComposerToolbarPurpose,
+  { purpose, account }: ToolbarSurfacePolicy,
 ): HarnessModelSelection {
   if (purpose === "setting") return selection;
-  return effectiveSelectionFromHarnesses(
+  const available = effectiveSelectionFromHarnesses(
     selection,
     catalog.harnesses,
     catalog.keepsUnavailablePick,
+  );
+  return account !== null &&
+    catalog.defaultsSignedOutAccount === true &&
+    catalog.hostId === account.hostId &&
+    available.harnessId === account.harnessId &&
+    available.profileId !== account.profileId
+    ? { ...available, profileId: account.profileId }
+    : available;
+}
+
+function hasReadyAuthStatus(harness: HarnessOption): boolean {
+  return (
+    harness.authStatus === "authenticated" ||
+    harness.authStatus === "configured"
   );
 }
 
@@ -1230,6 +1404,8 @@ function effectiveSelectionFromHarnesses(
 ): HarnessModelSelection {
   if (harnesses === undefined) return selection;
   if (keepsUnavailablePick) return selection;
+  let firstReadyAuth: HarnessOption | null = null;
+  let firstNotSignedOut: HarnessOption | null = null;
   let firstEligible: HarnessOption | null = null;
   for (const harness of sortGuiHarnessesByProviderOrder(harnesses)) {
     // A harness whose availability probe is still in flight is NOT yet known to
@@ -1243,12 +1419,19 @@ function effectiveSelectionFromHarnesses(
       return selection;
     }
     if (!harness.available) continue;
+    if (hasReadyAuthStatus(harness)) {
+      firstReadyAuth ??= harness;
+    }
+    if (!isHarnessRowSignedOut(harness)) {
+      firstNotSignedOut ??= harness;
+    }
     firstEligible ??= harness;
     if (harness.id === selection.harnessId) return selection;
   }
-  if (firstEligible === null) return selection;
+  const fallback = firstReadyAuth ?? firstNotSignedOut ?? firstEligible;
+  if (fallback === null) return selection;
   // A forced surface reroute switches provider entirely - the old selection's
   // profile belongs to the harness being rerouted OFF of, so it never carries
   // over onto the new one.
-  return { harnessId: firstEligible.id, modelSlug: "", profileId: null };
+  return { harnessId: fallback.id, modelSlug: "", profileId: null };
 }

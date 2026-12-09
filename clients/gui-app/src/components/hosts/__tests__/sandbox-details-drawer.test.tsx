@@ -128,6 +128,7 @@ function sandboxCostFixture(
     todayMillicredits: 0,
     todayAwakeMs: null,
     history: [],
+    keptFilesMillicredits: null,
     ...overrides,
   };
 }
@@ -520,7 +521,7 @@ describe("<SandboxDetailsDrawerHost />", () => {
     expect(within(status).getByText("State")).toBeTruthy();
     expect(within(status).getByText("Awake")).toBeTruthy();
     expect(
-      within(status).getByText("destroys itself after 30 idle min"),
+      within(status).getByText("destroys itself after 10 idle min"),
     ).toBeTruthy();
     const history = screen.getByTestId("sandbox-details-history");
     expect(history.textContent).toContain("Created");

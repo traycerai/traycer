@@ -132,6 +132,7 @@ describe("AgentDefinitionsTab on a team", () => {
         os: null,
         value: { text: "Mine" },
         revision: 7,
+        from: null,
       },
     ]);
     expect(
@@ -182,6 +183,7 @@ describe("BrowserAgentAccessGroup on a team", () => {
           os: null,
           value: { enabled: false },
           revision: 4,
+          from: null,
         },
       ]);
       expect(harness.paramsOf("config.browser.get")).toHaveLength(0);

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -18,7 +18,6 @@ import {
 } from "lucide-react";
 import type { TileController } from "@/components/epic-canvas/renderers/tile-controller";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import { Badge } from "@/components/ui/badge";
 import type { BrowserAnnotationSessionController } from "@/hooks/browser/use-browser-annotation-session";
 import { Button } from "@/components/ui/button";
 import {
@@ -94,6 +93,7 @@ export function BrowserTileToolbar(props: {
       {showAddress ? (
         <BrowserTileToolbarAddress controller={controller} />
       ) : null}
+      <BrowserTileComputerName name={controller.computerName} />
       {showTrailing ? (
         <BrowserTileToolbarTrailing
           controller={controller}
@@ -112,8 +112,8 @@ export function BrowserTileToolbar(props: {
 export function BrowserTileToolbarCompact(props: {
   readonly controller: TileController;
   readonly loading: boolean;
-  /** A read-only tier says so here: a finger cannot reach a tooltip (H12). */
-  readonly readOnly: boolean;
+  /** "Open on this phone", where the page and the device allow it. */
+  readonly openOnPhone: ReactNode;
 }) {
   const url = props.controller.url;
   return (
@@ -132,12 +132,9 @@ export function BrowserTileToolbarCompact(props: {
           {url === "" ? "New tab" : url}
         </div>
       )}
+      <BrowserTileComputerName name={props.controller.computerName} />
       <BrowserResponsiveToggle controller={props.controller} />
-      {props.readOnly ? (
-        <Badge variant="outline" className="shrink-0">
-          View only
-        </Badge>
-      ) : null}
+      {props.openOnPhone}
       {props.loading && !props.controller.capabilities.reload ? (
         <span role="status" aria-label="Page loading" className="shrink-0">
           <AgentSpinningDots
@@ -149,6 +146,27 @@ export function BrowserTileToolbarCompact(props: {
         </span>
       ) : null}
     </div>
+  );
+}
+
+export function BrowserTileComputerName(props: {
+  readonly name: string | null;
+}) {
+  if (props.name === null) return null;
+  return (
+    <TooltipWrapper label={props.name} side="top" sideOffset={6} align="center">
+      {/* A real button, not `tabIndex` on a span
+          (jsx-a11y/no-noninteractive-tabindex), so a keyboard can reach the
+          full name of a truncated computer. No `onClick`: focus is its job. */}
+      <button
+        type="button"
+        data-testid="browser-tile-computer-name"
+        aria-label={props.name}
+        className="min-w-0 max-w-[30%] shrink cursor-default truncate rounded-sm bg-transparent text-left text-ui-xs text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      >
+        {props.name}
+      </button>
+    </TooltipWrapper>
   );
 }
 
@@ -274,9 +292,9 @@ function BrowserTileToolbarAddress(props: {
         <InputGroupInput
           ref={setAddressInput}
           // The rest of the toolbar already honours `disabled`; the address
-          // field is where a `viewer` (H12), a peek tile with no host client,
-          // or any other clientless tile would otherwise submit a nav frame
-          // nothing can carry.
+          // field is where a peek tile with no host client, or any other
+          // clientless tile, would otherwise submit a nav frame nothing can
+          // carry.
           disabled={disabled}
           aria-label="Browser address"
           placeholder="Search or enter a website address"

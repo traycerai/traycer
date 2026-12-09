@@ -44,6 +44,9 @@ import {
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-transports";
 import {
   RUNTIME_BRIDGE_PROTOCOL_VERSION,
+  type AttachmentId,
+  type BodyCutCoverage,
+  type BodyOffered,
   type LaneUnaryOutcome,
   type LaneUnaryRequest,
   type WriteCommandOutcome,
@@ -61,6 +64,10 @@ import {
   takeBytesForTransfer,
 } from "@traycer-clients/shared/replica-runtime/worker/transferable-bytes";
 import { createMainAccountingBridge } from "./main-accounting-bridge";
+import {
+  enrollWorkerForErrorReports,
+  reportRuntimeWorkerFatal,
+} from "./worker-error-reports";
 import type { EpicRuntimeAccountingPort } from "../epic-runtime-accounting-port";
 
 /** The part of `Worker` this module uses. */
@@ -143,8 +150,21 @@ export interface RuntimeWorkerLogRelay {
  * named contract rather than an inline shape.
  */
 export interface EpicRuntimeBodyReturnTarget {
-  applyDocUpdate(docKey: string, update: Uint8Array): void;
-  applyAwareness(docKey: string, frame: Uint8Array): void;
+  readonly onWorkerLost?: () => void;
+  readonly onBodyCutCoverage?: (coverage: BodyCutCoverage) => void;
+  readonly onBodyOffered?: (offered: BodyOffered) => void;
+  applyDocUpdate(
+    docKey: string,
+    update: Uint8Array,
+    docGuid: string | null,
+    attachment: AttachmentId | undefined,
+  ): void;
+  applyAwareness(
+    docKey: string,
+    frame: Uint8Array,
+    docGuid: string | null,
+    attachment: AttachmentId | undefined,
+  ): void;
 }
 
 export interface SpawnEpicRuntimeWorkerOptions<TProjection> {
@@ -278,7 +298,12 @@ export interface EpicRuntimeWorkerHandle {
    * per-keystroke-rate channel through a vocabulary whose members are user
    * gestures and record pushes.
    */
-  awarenessOut(docKey: string, frame: Uint8Array, localClientId: number): void;
+  awarenessOut(
+    docKey: string,
+    frame: Uint8Array,
+    localClientId: number,
+    docGuid: string | null,
+  ): void;
   /**
    * Tell the worker who is signed in.
    *
@@ -429,6 +454,7 @@ export function spawnEpicRuntimeWorker<TProjection>(
     // explains why. Idempotent, so the `dispose()` below is not a second
     // deregistration.
     accounting.dispose();
+    options.body.onWorkerLost?.();
     options.relay.fatal(message, stack);
     // A fatal before the handshake is the handshake's answer. After it, the
     // promise has already settled and this is a no-op - the relay is what
@@ -515,10 +541,26 @@ export function spawnEpicRuntimeWorker<TProjection>(
       case "body/doc-in":
         // The return leg. Main stamps these with its own private origin on
         // apply, which is what stops its observer sending them straight back.
-        options.body.applyDocUpdate(event.docKey, event.update);
+        options.body.applyDocUpdate(
+          event.docKey,
+          event.update,
+          event.docGuid,
+          event.attachment,
+        );
+        return;
+      case "body/cuts-covered":
+        options.body.onBodyCutCoverage?.(event);
+        return;
+      case "body/offered":
+        options.body.onBodyOffered?.(event);
         return;
       case "body/awareness-in":
-        options.body.applyAwareness(event.docKey, event.frame);
+        options.body.applyAwareness(
+          event.docKey,
+          event.frame,
+          event.docGuid,
+          event.attachment,
+        );
         return;
       case "accounting/books":
       case "accounting/settle":
@@ -526,6 +568,10 @@ export function spawnEpicRuntimeWorker<TProjection>(
         return;
       case "fatal":
         surfaceFatal(event.message, event.stack);
+        // After the teardown, and here rather than in the relay: only this
+        // path is a throw the worker caught, and a worker fault already
+        // reaches the page's `onerror`.
+        reportRuntimeWorkerFatal(event.message, event.stack);
         return;
       default:
         assertNever(event);
@@ -723,13 +769,14 @@ export function spawnEpicRuntimeWorker<TProjection>(
       if (disposed) return;
       bridge.emit({ kind: "current-user", userId }, NO_TRANSFER);
     },
-    awarenessOut(docKey, frame, localClientId): void {
+    awarenessOut(docKey, frame, localClientId, docGuid): void {
       if (disposed) return;
       const encoded = takeBytesForTransfer(frame);
       bridge.emit(
         {
           kind: "body/awareness-out",
           docKey,
+          docGuid,
           frame: encoded.bytes,
           localClientId,
         },
@@ -773,6 +820,10 @@ export function createEpicRuntimeWorker(): RuntimeWorkerLike {
       name: "traycer-epic-runtime",
     },
   );
+  // Before anything else listens or is posted: on a shell that reports worker
+  // failures this opts the worker in, and claims its reports before the
+  // bridge sees them.
+  enrollWorkerForErrorReports(worker);
   // Forwarded rather than returned directly, and this is the ONE place the
   // DOM-event shape of a worker fault is known. Both events land on the same
   // listener because both mean the same thing to the spawner - no further

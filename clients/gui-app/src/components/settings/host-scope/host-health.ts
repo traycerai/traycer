@@ -71,13 +71,6 @@ export interface HostHealth {
   /** The nuance — a fragment, or `null` when the label already says it all. */
   readonly detail: string | null;
   readonly tone: HostHealthTone;
-  /**
-   * A live dot renders ONLY when live evidence backs it — a lease this window
-   * is actually serving through, an open session, or the process running on
-   * this very machine. Never a cloud lease: that clause is what made the same
-   * invariant vacuous where it was first written (`deriveHostPresence`).
-   */
-  readonly live: boolean;
 }
 
 export const HOST_HEALTH_TONE: Record<HostHealthState, HostHealthTone> = {
@@ -219,7 +212,6 @@ function localServiceHealth(
       label: "Not installed",
       detail: "No Traycer host is installed on this computer yet.",
       tone: HOST_HEALTH_TONE["not-installed"],
-      live: false,
     };
   }
   if (service.state === "stopped") {
@@ -228,7 +220,6 @@ function localServiceHealth(
       label: "Stopped",
       detail: "Installed, but the host process isn't running.",
       tone: HOST_HEALTH_TONE.stopped,
-      live: false,
     };
   }
   // Running. The process is right here, so this is firsthand and outranks
@@ -252,7 +243,6 @@ function localServiceHealth(
     label: "Online",
     detail: "Running on this computer.",
     tone: HOST_HEALTH_TONE.online,
-    live: true,
   };
 }
 
@@ -280,14 +270,12 @@ const DEAD_HEALTH: Record<
       formatLastSeen(context.item?.status.lastSeenAt ?? null, context.nowMs),
     ),
     tone: HOST_HEALTH_TONE.offline,
-    live: false,
   }),
   removed: () => ({
     state: "removed",
     label: "Removed",
     detail: "This host was removed from your account.",
     tone: HOST_HEALTH_TONE.removed,
-    live: false,
   }),
   incompatible: () => ({
     state: "update-required",
@@ -298,7 +286,6 @@ const DEAD_HEALTH: Record<
     // from the lease directly — see `host-update-required-action.tsx`.
     detail: HOST_UPDATE_REQUIRED_DETAIL,
     tone: HOST_HEALTH_TONE["update-required"],
-    live: false,
   }),
 };
 
@@ -334,7 +321,6 @@ function leaseHealth(options: DeriveHostHealthOptions): HostHealth | null {
         label: "Online",
         detail: null,
         tone: HOST_HEALTH_TONE.online,
-        live: true,
       };
     case "degraded":
       return {
@@ -342,7 +328,6 @@ function leaseHealth(options: DeriveHostHealthOptions): HostHealth | null {
         label: "Online",
         detail: "Connection is unstable.",
         tone: HOST_HEALTH_TONE.online,
-        live: true,
       };
     case "restarting-expected":
       return {
@@ -350,7 +335,6 @@ function leaseHealth(options: DeriveHostHealthOptions): HostHealth | null {
         label: "Restarting…",
         detail: "Expected restart — reconnecting.",
         tone: HOST_HEALTH_TONE.restarting,
-        live: false,
       };
     case "dead":
       return DEAD_HEALTH[lease.dead.reason]({
@@ -378,7 +362,6 @@ function registryHealth(
       label: "Status unknown",
       detail: "This host hasn't reported to your account yet.",
       tone: HOST_HEALTH_TONE.unknown,
-      live: false,
     };
   }
   const presence = deriveHostPresence({
@@ -393,15 +376,14 @@ function registryHealth(
         label: "Online",
         detail: null,
         tone: HOST_HEALTH_TONE.online,
-        live: presence.showLiveDot,
       };
     case "reported-reachable":
       // The account heard from this host within the lease TTL and this app has
       // reached no verdict of its own, so the row says what is true — that the
       // report exists — instead of asserting a liveness no layer here has
-      // observed. The label, the idle tone and the absent dot are what carry
-      // "not verified from here"; that is the whole reason this state was
-      // coined instead of Online or Offline.
+      // observed. The label and the idle tone are what carry "not verified
+      // from here"; that is the whole reason this state was coined instead of
+      // Online or Offline.
       //
       // It asserts nothing about whether anything has DIALLED the host, in
       // either direction, because the three ways `leaseHealth` declines are
@@ -414,7 +396,6 @@ function registryHealth(
         label: "Reported reachable",
         detail: "Your account last heard from this host.",
         tone: HOST_HEALTH_TONE["reported-reachable"],
-        live: false,
       };
     case "unknown":
       return {
@@ -422,7 +403,6 @@ function registryHealth(
         label: "Status unknown",
         detail: "Live status is unavailable right now — this may be stale.",
         tone: HOST_HEALTH_TONE.unknown,
-        live: false,
       };
     case "client-offline":
       return {
@@ -430,7 +410,6 @@ function registryHealth(
         label: "You're offline",
         detail: "Reconnect to see this host's status.",
         tone: HOST_HEALTH_TONE["viewer-offline"],
-        live: false,
       };
     case "offline":
       return DEAD_HEALTH.offline({ item, nowMs });

@@ -1,0 +1,403 @@
+import type {
+  BrowserDialogAnsweredBy,
+  NativeCaptureParams,
+} from "@traycer/protocol/host/browser/contracts";
+import type { BrowserViewNativeTabCapability } from "@traycer-clients/shared/platform/browser-view";
+import {
+  CdpScreencastSource,
+  type NativeCaptureDrawSignal,
+} from "../capture/cdp-screencast-source";
+import type {
+  NativeCaptureNavigationEvent,
+  NativeCaptureSource,
+  NativeCaptureSourceSink,
+} from "../capture/native-capture-source";
+import {
+  NativeDialogRelay,
+  isDialogEventSource,
+  type DialogAnswer,
+  type RelayedDialog,
+} from "../capture/native-dialog-relay";
+import type { BrowserViewDebugSessions } from "./debug-session-for";
+import type { BrowserViewEntry } from "./browser-view-entry";
+import type { BrowserViewGuestDrawingHolds } from "./browser-view-guest-drawing";
+
+/**
+ * One report per gesture is enough, for the host's takeover and the tile's
+ * claim alike; a burst of presses or keys is one gesture.
+ */
+const INTERACTION_MIN_INTERVAL_MS = 500;
+
+export type BrowserViewTakeoverTrigger = "pointer" | "keyboard" | "wheel";
+
+export interface BrowserViewNativeTakeover {
+  readonly key: BrowserViewNativeTabCapability;
+  readonly trigger: BrowserViewTakeoverTrigger;
+}
+
+export type BrowserViewNativeDialogEvent =
+  | {
+      readonly kind: "opened";
+      readonly key: BrowserViewNativeTabCapability;
+      readonly dialog: RelayedDialog;
+    }
+  | {
+      readonly kind: "closed";
+      readonly key: BrowserViewNativeTabCapability;
+      readonly dialogId: string;
+      readonly accepted: boolean;
+      readonly answeredBy: BrowserDialogAnsweredBy;
+    };
+
+export interface BrowserViewNativeCaptureOptions {
+  readonly debugSessions: BrowserViewDebugSessions;
+  /** Keeps the guest producing frames for as long as a capture runs. */
+  readonly drawing: BrowserViewGuestDrawingHolds;
+  readonly drawSignal: NativeCaptureDrawSignal;
+  /** The desktop's own box for a dialog, over the guest's window. */
+  readonly presentDialog: (
+    entry: BrowserViewEntry,
+    dialog: RelayedDialog,
+    signal: AbortSignal,
+  ) => Promise<DialogAnswer>;
+  /**
+   * A remote dialog or its desktop prompt card keeps input in the app.
+   * Chromium drops keys and scrolls at the guest while the dialog is open.
+   */
+  readonly dialogInputHeldChanged: (
+    entry: BrowserViewEntry,
+    held: boolean,
+  ) => void;
+  readonly devicePixelRatio: (entry: BrowserViewEntry) => number;
+  readonly now: () => number;
+}
+
+interface NavigationState {
+  /** Cross-document navigations started and neither committed nor stopped. */
+  outstanding: number;
+  /** When (monotonic) the latest document committed. */
+  committedAtMs: number | null;
+  readonly listeners: Set<(event: NativeCaptureNavigationEvent) => void>;
+}
+
+interface InputState {
+  lastInteractionAt: number | null;
+  /** The last takeover reported since the guest's captures began. */
+  lastTakeoverAt: number | null;
+}
+
+/** Where a scroll or pinch gesture the guest received stands. */
+export type BrowserViewGuestScrollPhase = "begin" | "update" | "end";
+
+/**
+ * What a remote capture of a native guest needs from the guest itself: the
+ * pixels, the page's dialogs, and the desktop person's input.
+ *
+ * While at least one capture runs on a guest, its dialogs go through the
+ * {@link NativeDialogRelay}, and a deliberate desktop gesture on it (a press,
+ * a key, a wheel) is reported as a takeover. The guest seam decides which
+ * gestures are the person's, from each event.
+ */
+export class BrowserViewNativeCapture {
+  private readonly options: BrowserViewNativeCaptureOptions;
+  // Per guest, held weakly: a guest's events can still arrive after `forget`.
+  private readonly inputs = new WeakMap<BrowserViewEntry, InputState>();
+  /** Each guest's captures that have started and not stopped. */
+  private readonly captures = new WeakMap<
+    BrowserViewEntry,
+    Set<CdpScreencastSource>
+  >();
+  private readonly navigations = new WeakMap<
+    BrowserViewEntry,
+    NavigationState
+  >();
+  private readonly relays = new WeakMap<BrowserViewEntry, NativeDialogRelay>();
+  private readonly dialogListeners = new Set<
+    (event: BrowserViewNativeDialogEvent) => void
+  >();
+  private readonly takeoverListeners = new Set<
+    (takeover: BrowserViewNativeTakeover) => void
+  >();
+  private readonly interactionListeners = new Set<
+    (entry: BrowserViewEntry) => void
+  >();
+
+  constructor(options: BrowserViewNativeCaptureOptions) {
+    this.options = options;
+  }
+
+  onDialog(
+    listener: (event: BrowserViewNativeDialogEvent) => void,
+  ): () => void {
+    this.dialogListeners.add(listener);
+    return () => {
+      this.dialogListeners.delete(listener);
+    };
+  }
+
+  onTakeover(
+    listener: (takeover: BrowserViewNativeTakeover) => void,
+  ): () => void {
+    this.takeoverListeners.add(listener);
+    return () => {
+      this.takeoverListeners.delete(listener);
+    };
+  }
+
+  /** The person used the guest; fenced and paced like a takeover. */
+  onInteraction(listener: (entry: BrowserViewEntry) => void): () => void {
+    this.interactionListeners.add(listener);
+    return () => {
+      this.interactionListeners.delete(listener);
+    };
+  }
+
+  createSource(entry: BrowserViewEntry): NativeCaptureSource {
+    const source = new CdpScreencastSource({
+      debugger: () =>
+        entry.webContents.isDestroyed() ? null : entry.webContents.debugger,
+      acquireDebugger: () =>
+        this.options.debugSessions.ensure(entry).acquireBare(),
+      holdDrawn: () => this.options.drawing.hold(entry),
+      drawSignal: this.options.drawSignal,
+      devicePixelRatio: () => this.options.devicePixelRatio(entry),
+      pageZoom: () =>
+        entry.webContents.isDestroyed() ? 1 : entry.webContents.getZoomFactor(),
+      dialogsUnrelayed: () => {
+        const relay = this.relays.get(entry);
+        return relay?.isEngaged !== true || !relay.ownsOpenDialogs;
+      },
+      monotonicMs: () => performance.now(),
+      renewals: {
+        isRenewing: () =>
+          entry.debugSession !== null && entry.debugSession.isRenewing(),
+        onRenewed: (listener) =>
+          this.options.debugSessions.ensure(entry).onRenewed(listener),
+      },
+      claimSession: (sessionId) => {
+        this.options.debugSessions.ensure(entry).claimSession(sessionId);
+      },
+      navigations: {
+        current: () => {
+          const state = this.navigations.get(entry);
+          return {
+            outstanding: state?.outstanding ?? 0,
+            committedAtMs: state?.committedAtMs ?? null,
+          };
+        },
+        subscribe: (listener) => {
+          const { listeners } = this.navigationFor(entry);
+          listeners.add(listener);
+          return () => {
+            listeners.delete(listener);
+          };
+        },
+      },
+    });
+    let started = false;
+    let stopped = false;
+    return {
+      enableTextFocus: (report, ready) => source.enableTextFocus(report, ready),
+      start: (params: NativeCaptureParams, sink: NativeCaptureSourceSink) => {
+        if (started || stopped) return;
+        started = true;
+        // Engaged before the source starts: it reads whether dialogs relay.
+        this.captureBegan(entry, source);
+        source.start(params, sink);
+      },
+      configure: (params: NativeCaptureParams) => {
+        source.configure(params);
+      },
+      stop: () => {
+        if (stopped) return;
+        stopped = true;
+        source.stop();
+        if (started) this.captureEnded(entry, source);
+      },
+      settledNavigationGeneration: () => source.settledNavigationGeneration(),
+      newestViewGeneration: () => source.newestViewGeneration(),
+    };
+  }
+
+  setDialogOwner(
+    entry: BrowserViewEntry,
+    dialogId: string,
+    owner: "desktop" | "remote",
+  ): void {
+    this.relays.get(entry)?.setOwner(dialogId, owner);
+  }
+
+  answerDialog(
+    entry: BrowserViewEntry,
+    dialogId: string,
+    accept: boolean,
+    promptText: string | null,
+  ): boolean {
+    return (
+      this.relays.get(entry)?.answer(dialogId, accept, promptText) ?? false
+    );
+  }
+
+  /**
+   * The guest received a scroll or pinch gesture event. Whoever made it, the
+   * content moves under the newest frame. Takes nothing over: the gesture
+   * does not say who made it, and the wheel that starts it does.
+   */
+  observeGuestScroll(
+    entry: BrowserViewEntry,
+    phase: BrowserViewGuestScrollPhase,
+  ): void {
+    for (const source of this.captures.get(entry) ?? []) {
+      source.guestScrolled(phase === "end");
+    }
+  }
+
+  /** The person at this desktop gave the guest input. */
+  observeDesktopInput(
+    entry: BrowserViewEntry,
+    trigger: BrowserViewTakeoverTrigger,
+  ): void {
+    const state = this.inputFor(entry);
+    const now = this.options.now();
+    const paced = (at: number | null): boolean =>
+      at !== null && now - at < INTERACTION_MIN_INTERVAL_MS;
+    if (!paced(state.lastInteractionAt)) {
+      state.lastInteractionAt = now;
+      for (const listener of Array.from(this.interactionListeners)) {
+        listener(entry);
+      }
+    }
+    // Paced on its own: input before any capture ran took nothing over.
+    if (!this.captures.has(entry) || paced(state.lastTakeoverAt)) {
+      return;
+    }
+    state.lastTakeoverAt = now;
+    const key = captureKey(entry);
+    for (const listener of Array.from(this.takeoverListeners)) {
+      listener({ key, trigger });
+    }
+  }
+
+  /** The guest's top frame started, committed or stopped loading. */
+  observeNavigation(
+    entry: BrowserViewEntry,
+    event: NativeCaptureNavigationEvent,
+  ): void {
+    const state = this.navigationFor(entry);
+    if (event === "start") state.outstanding += 1;
+    if (event === "commit") {
+      state.outstanding = Math.max(0, state.outstanding - 1);
+      state.committedAtMs = performance.now();
+    }
+    if (event === "stop") state.outstanding = 0;
+    for (const listener of Array.from(state.listeners)) listener(event);
+  }
+
+  /** A guest's dialogs are the relay's from its first document on. */
+  adopt(entry: BrowserViewEntry): void {
+    this.relayFor(entry)?.install();
+  }
+
+  /** The guest is gone. */
+  forget(entry: BrowserViewEntry): void {
+    this.inputs.delete(entry);
+    this.navigations.delete(entry);
+    this.captures.delete(entry);
+    this.relays.get(entry)?.dispose();
+    this.relays.delete(entry);
+  }
+
+  private navigationFor(entry: BrowserViewEntry): NavigationState {
+    const existing = this.navigations.get(entry);
+    if (existing !== undefined) return existing;
+    const state: NavigationState = {
+      outstanding: 0,
+      committedAtMs: null,
+      listeners: new Set(),
+    };
+    this.navigations.set(entry, state);
+    return state;
+  }
+
+  private inputFor(entry: BrowserViewEntry): InputState {
+    const existing = this.inputs.get(entry);
+    if (existing !== undefined) return existing;
+    const state: InputState = {
+      lastInteractionAt: null,
+      lastTakeoverAt: null,
+    };
+    this.inputs.set(entry, state);
+    return state;
+  }
+
+  private captureBegan(
+    entry: BrowserViewEntry,
+    source: CdpScreencastSource,
+  ): void {
+    const captures = this.captures.get(entry);
+    if (captures !== undefined) {
+      captures.add(source);
+    } else {
+      this.captures.set(entry, new Set([source]));
+      this.inputFor(entry).lastTakeoverAt = null;
+    }
+    this.relayFor(entry)?.engage();
+  }
+
+  private captureEnded(
+    entry: BrowserViewEntry,
+    source: CdpScreencastSource,
+  ): void {
+    const captures = this.captures.get(entry);
+    captures?.delete(source);
+    if (captures !== undefined && captures.size > 0) return;
+    this.captures.delete(entry);
+    this.relays.get(entry)?.disengage();
+  }
+
+  private relayFor(entry: BrowserViewEntry): NativeDialogRelay | null {
+    const existing = this.relays.get(entry);
+    if (existing !== undefined) return existing;
+    const source = entry.webContents;
+    if (!isDialogEventSource(source)) return null;
+    const key = captureKey(entry);
+    const relay = new NativeDialogRelay(
+      source,
+      {
+        opened: (dialog) => {
+          this.emitDialog({ kind: "opened", key, dialog });
+        },
+        closed: (dialogId, accepted, answeredBy) => {
+          this.emitDialog({
+            kind: "closed",
+            key,
+            dialogId,
+            accepted,
+            answeredBy,
+          });
+        },
+        present: (dialog, signal) =>
+          this.options.presentDialog(entry, dialog, signal),
+        inputHeldChanged: (held) => {
+          this.options.dialogInputHeldChanged(entry, held);
+        },
+      },
+      () => entry.currentUrl,
+    );
+    this.relays.set(entry, relay);
+    return relay;
+  }
+
+  private emitDialog(event: BrowserViewNativeDialogEvent): void {
+    for (const listener of Array.from(this.dialogListeners)) listener(event);
+  }
+}
+
+function captureKey(entry: BrowserViewEntry): BrowserViewNativeTabCapability {
+  return {
+    hostId: entry.identity.key.hostId,
+    sessionId: entry.identity.key.sessionId,
+    tabId: entry.identity.key.tabId,
+    registrationId: entry.identity.registrationId,
+  };
+}

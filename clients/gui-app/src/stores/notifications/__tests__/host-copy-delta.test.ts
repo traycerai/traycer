@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { HostNotificationsCloudFeedRowV18 } from "@traycer/protocol/host/notifications/contracts";
+import type { HostNotificationsCloudFeedRowV19 } from "@traycer/protocol/host/notifications/contracts";
 import type { HostNotificationFeedEntry } from "@/stores/notifications/host-notifications-store";
 import {
   EVERY_SEVERITY_COUNTED,
@@ -42,7 +42,7 @@ function prompt(
   };
 }
 
-function copyRow(entryId: string): HostNotificationsCloudFeedRowV18 {
+function copyRow(entryId: string): HostNotificationsCloudFeedRowV19 {
   return {
     entryId,
     originHostId: "host-1",
@@ -80,7 +80,7 @@ function failure(id: string, readAt: number | null): HostNotificationFeedEntry {
   };
 }
 
-function failureCopyRow(entryId: string): HostNotificationsCloudFeedRowV18 {
+function failureCopyRow(entryId: string): HostNotificationsCloudFeedRowV19 {
   return {
     ...copyRow(entryId),
     coalesceKey: `agent.stopped:${entryId}`,

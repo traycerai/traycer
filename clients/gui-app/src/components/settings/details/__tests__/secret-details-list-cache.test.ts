@@ -22,10 +22,12 @@ import {
 import { loadSecretDetails } from "@/components/settings/details/secret-details-status";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type { DetailsStatus } from "@/lib/settings-details-entry";
 import {
+  beginEnvironmentCloudAnswers,
   beginEnvironmentCloudOperation,
-  environmentCloudQueryKey,
+  environmentCloudQuery,
 } from "@/hooks/environment/use-environment-cloud";
 
 type SecretsList = ResponseOfMethod<
@@ -67,14 +69,17 @@ const STATUS: DetailsStatus = {
   hosts: [],
 };
 
+const teamCloud = (): EnvironmentCloud =>
+  requireTeamEnvironmentAuthnBinding().auth.environmentCloud();
+
 /** The scope the page's own read of the list files its answer under. */
 const listScope = (): readonly unknown[] =>
-  environmentCloudQueryKey(
+  environmentCloudQuery(
     "environment.secrets.list",
     { environmentId: ENVIRONMENT },
     VIEWER,
     [],
-  ).slice(0, 3);
+  ).queryKey.slice(0, 3);
 
 /**
  * The whole key the page's own read files its answer under: the viewer is
@@ -82,12 +87,12 @@ const listScope = (): readonly unknown[] =>
  * configuration-scoped list is one viewer's answer.
  */
 const listKey = (): readonly unknown[] =>
-  environmentCloudQueryKey(
+  environmentCloudQuery(
     "environment.secrets.list",
     { environmentId: ENVIRONMENT },
     VIEWER,
     [],
-  );
+  ).queryKey;
 
 const mountDetails = (onList: (() => void) | null): TeamPageHarness =>
   mountTeamPage(poolSource("editor"), {
@@ -136,9 +141,10 @@ describe("loadSecretDetails for a removed secret whose host failed", () => {
       { environmentId: ENVIRONMENT, kind: "secret", key: SECRET },
       {
         auth: null,
-        environmentCloud: beginEnvironmentCloudOperation(() =>
-          requireTeamEnvironmentAuthnBinding().auth.environmentCloud(),
+        environmentCloud: beginEnvironmentCloudOperation(teamCloud, () =>
+          Promise.resolve(),
         ),
+        environmentAnswers: beginEnvironmentCloudAnswers(teamCloud),
         queryClient: harness.queryClient,
       },
       STATUS,
@@ -178,9 +184,10 @@ describe("loadSecretDetails for a removed secret whose host failed", () => {
       { environmentId: ENVIRONMENT, kind: "secret", key: SECRET },
       {
         auth: null,
-        environmentCloud: beginEnvironmentCloudOperation(() =>
-          requireTeamEnvironmentAuthnBinding().auth.environmentCloud(),
+        environmentCloud: beginEnvironmentCloudOperation(teamCloud, () =>
+          Promise.resolve(),
         ),
+        environmentAnswers: beginEnvironmentCloudAnswers(teamCloud),
         queryClient: harness.queryClient,
       },
       STATUS,
@@ -200,14 +207,19 @@ describe("loadSecretDetails for a removed secret whose host failed", () => {
     const baseCloud =
       requireTeamEnvironmentAuthnBinding().auth.environmentCloud();
 
+    const signInMoves = (): EnvironmentCloud => ({
+      ...baseCloud,
+      onOriginSignIn: () => onOriginSignIn,
+    });
+
     const loaded = loadSecretDetails(
       { environmentId: ENVIRONMENT, kind: "secret", key: SECRET },
       {
         auth: null,
-        environmentCloud: beginEnvironmentCloudOperation(() => ({
-          ...baseCloud,
-          onOriginSignIn: () => onOriginSignIn,
-        })),
+        environmentCloud: beginEnvironmentCloudOperation(signInMoves, () =>
+          Promise.resolve(),
+        ),
+        environmentAnswers: beginEnvironmentCloudAnswers(signInMoves),
         queryClient: harness.queryClient,
       },
       STATUS,

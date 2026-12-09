@@ -32,6 +32,7 @@ import { FakeRelayHost } from "@traycer-clients/shared/host-transport/remote/__t
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import {
   CLIENT_CAPABILITY_NOBODY_SIGNED_IN_V1,
+  CLIENT_CAPABILITY_PROFILE_REFUSAL_CODES_V1,
   defineRpcContract,
   defineVersionedRpcRegistry,
   type FatalErrorDetails,
@@ -231,6 +232,7 @@ function callThroughMessenger(input: {
       signIn: null,
       now: () => Date.now(),
     }),
+    credentialRenewal: null,
     requestId: () => "req-1",
     onRemoteAvailabilityRecovered: () => undefined,
     onRemoteSessionTerminal: () => undefined,
@@ -593,6 +595,17 @@ describe("a window's remote sign-in with the real host directory", () => {
     await until(() => expect(run.relay.openCapabilities).not.toHaveLength(0));
     expect(run.relay.openCapabilities[0]).toEqual(
       expect.arrayContaining([CLIENT_CAPABILITY_NOBODY_SIGNED_IN_V1]),
+    );
+  });
+
+  it("lists the profile-refusal-codes capability on the open the runtime messenger's remote session sends", async () => {
+    const run = await startWithDirectory("push");
+
+    run.call(() => Promise.resolve(true));
+
+    await until(() => expect(run.relay.openCapabilities).not.toHaveLength(0));
+    expect(run.relay.openCapabilities[0]).toEqual(
+      expect.arrayContaining([CLIENT_CAPABILITY_PROFILE_REFUSAL_CODES_V1]),
     );
   });
 });

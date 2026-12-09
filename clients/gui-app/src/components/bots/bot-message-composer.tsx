@@ -93,6 +93,8 @@ import {
   EMPTY_BOT_BOX,
 } from "@/lib/bots/bot-box-content";
 import type { ComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
+import { appliedClearCount } from "@/lib/persist/preference-storage";
+import { useAppliedClearCount } from "@/lib/persist/use-applied-clear-count";
 import {
   collectImageAtoms,
   type ComposerImageAtom,
@@ -308,6 +310,16 @@ const BOX_ONE_ROW = {
  * it; the draft is kept and comes back with the field. The composer
  * microphone's chord starts and ends that call.
  */
+function takeKeptBotDraftForSend(
+  keptDraft: BotKeptDraft | null,
+  unsent: BotUnsentMessage,
+): void {
+  if (keptDraft === null) return;
+  if (unsent.replyTo !== null) keptDraft.setReplyTo(null);
+  // The box can unmount before the editor's ordinary keep effect runs.
+  if (unsent.supersedes === null) keptDraft.keep("", null, NO_MOVES);
+}
+
 export function BotMessageComposer(props: {
   readonly botId: string;
   /** The bot's name, as Call says it. */
@@ -442,6 +454,7 @@ export function BotMessageComposer(props: {
     editorRef.current?.focusAtEnd("reveal-caret");
     quote.taken();
   }, [quote, takenQuoteId]);
+  useLetGoOnClear(edit, onEditEnd, failure.clear);
   const replying = useBoxReply(keptDraft, edit, reply, editorRef);
   const emptyRef = useBoxEmptyRef(text, imageCount, edit, replying.kept);
   // Whether the box is still there to say anything.
@@ -513,13 +526,14 @@ export function BotMessageComposer(props: {
       replyTo: edit === null ? replying.kept : null,
     };
     const replyTo = replying.sentTo;
+    const clearAtSend = appliedClearCount();
     // The send carries the moves the box holds: the store keeps them, added
     // to no box, until the send went or failed.
     keptDraft?.carry(held, "out");
     // The box empties as the send starts, which drops the draft kept outside
     // it and the message it replies to, and the edit it held ends: the row
     // the host writes reaches the list before the host answers.
-    if (unsent.replyTo !== null) keptDraft?.setReplyTo(null);
+    takeKeptBotDraftForSend(keptDraft, unsent);
     loadBox(EMPTY_BOT_BOX, NO_MOVES);
     setLastDelivery(null);
     if (unsent.supersedes !== null) onEditEnd();
@@ -550,6 +564,14 @@ export function BotMessageComposer(props: {
           setLastDelivery(deliverySaid ? null : response.delivery);
         },
         () => {
+          // A clear in any window since the send began removed the draft it
+          // carried: none of it comes back, to the box, offered or kept, and
+          // the moves it held go with it. The failure is still said.
+          if (appliedClearCount() !== clearAtSend) {
+            keptDraft?.carry(unsent.held, "went");
+            if (mountedRef.current) failure.fail(null);
+            return;
+          }
           // Back where the draft is, while nothing newer is there: the box,
           // or the draft kept outside a box that is gone. Else offered back,
           // beside the draft kept outside the box where there is one. A box
@@ -740,7 +762,6 @@ export function BotMessageComposer(props: {
               onDragOver={noop}
               onDrop={noop}
               onKeyDown={replying.onKeyDown}
-              interceptKeyDown={null}
               onFocus={() => setFocused(true)}
               onBlur={() => setFocused(false)}
               onEditorReady={onEditorReady}
@@ -1113,7 +1134,7 @@ function useBotBoxDocument(
     setContent(next);
     // Each load must trigger the editor sync, including repeated clears with
     // EMPTY_BOT_BOX after consecutive sends on one mounted composer.
-    setLoaded({ content: next, belowDraft: false });
+    setLoaded({ content: next, belowDraft: false, fresh: false });
     setHeld(contentHeld);
   };
   // One document per render, from what this render brings: an edit or seed
@@ -1122,6 +1143,7 @@ function useBotBoxDocument(
   // stays an edit.
   let next = content;
   let nextHeld = held;
+  const clearArrived = useClearArrived();
   const [loadedEdit, setLoadedEdit] = useState<BotComposerEdit | null>(null);
   if (edit !== loadedEdit) {
     setLoadedEdit(edit);
@@ -1156,13 +1178,13 @@ function useBotBoxDocument(
     );
   }
   const box = withWaitingMoves(
-    { content: next, held: nextHeld },
+    boxAfterClear({ content: next, held: nextHeld }, clearArrived),
     moved,
     contentOf,
   );
-  if (box.content !== content) {
+  if (boxNeedsLoad(box.content, content, clearArrived)) {
     setContent(box.content);
-    setLoaded({ content: box.content, belowDraft: next === content });
+    setLoaded(boxLoadOf(box.content, next === content, clearArrived));
   }
   if (box.held !== held) setHeld(box.held);
   useEffect(() => {
@@ -1176,7 +1198,8 @@ function useBotBoxDocument(
       return;
     }
     const hadFocus = editor.hasFocus();
-    editor.syncContent(loaded.content, START_OF_BOX);
+    if (loaded.fresh) editor.resetContent(loaded.content, START_OF_BOX);
+    else editor.syncContent(loaded.content, START_OF_BOX);
     if (hadFocus) editor.focusAtEnd("reveal-caret");
   }, [editorRef, loaded]);
   const contentRef = useRef(content);
@@ -1216,6 +1239,81 @@ function useBotBoxDocument(
   };
 }
 
+/**
+ * Lets go of what the box showed of the cleared drafts when its window
+ * applies a clear, as the window that ran it shows after its reload: an edit
+ * of a failed message ends, since the box is empty then (`boxAfterClear`) and
+ * the failed message stays where it was posted, to edit again; the line
+ * saying a send failed goes, with any Restore of it.
+ */
+function useLetGoOnClear(
+  edit: BotComposerEdit | null,
+  onEditEnd: () => void,
+  clearFailure: () => void,
+): void {
+  const applied = useAppliedClearCount();
+  const endedRef = useRef(applied);
+  useEffect(() => {
+    if (applied === endedRef.current) return;
+    endedRef.current = applied;
+    clearFailure();
+    if (edit !== null) onEditEnd();
+  }, [applied, clearFailure, edit, onEditEnd]);
+}
+
+/**
+ * Whether this render is the first since its window applied a clear. A clear
+ * in any window removed the box's kept draft (the store is empty by the time
+ * the window applies it, so the seed already loads the empty box): what the
+ * box shows then starts a new editor history, so no undo brings the cleared
+ * draft back.
+ */
+function useClearArrived(): boolean {
+  const applied = useAppliedClearCount();
+  const [loaded, setLoaded] = useState(applied);
+  if (applied === loaded) return false;
+  setLoaded(applied);
+  return true;
+}
+
+/**
+ * What the box holds once a clear arrived: nothing, an edit of a failed
+ * message included (its owner ends the edit), so no unsent change to it
+ * stays. Else `box` as it is.
+ */
+function boxAfterClear(
+  box: { readonly content: JsonContent; readonly held: ReadonlyArray<number> },
+  clearArrived: boolean,
+): { readonly content: JsonContent; readonly held: ReadonlyArray<number> } {
+  if (!clearArrived) return box;
+  return { content: EMPTY_BOT_BOX, held: NO_MOVES };
+}
+
+/** Whether the box loads `next` into its editor: a new document, or anything after a clear. */
+function boxNeedsLoad(
+  next: JsonContent,
+  shown: JsonContent,
+  clearArrived: boolean,
+): boolean {
+  return clearArrived || next !== shown;
+}
+
+/**
+ * The load of `content`: moved answers only (`onlyMoves`) go below the draft,
+ * unless a clear arrived, which starts the editor afresh.
+ */
+function boxLoadOf(
+  content: JsonContent,
+  onlyMoves: boolean,
+  clearArrived: boolean,
+): BoxLoad {
+  return {
+    content,
+    belowDraft: onlyMoves && !clearArrived,
+    fresh: clearArrived,
+  };
+}
+
 /** A selection in the box's document, as the editor reports it. */
 interface BoxSelection {
   readonly from: number;
@@ -1227,11 +1325,13 @@ const START_OF_BOX: BoxSelection = { from: 1, to: 1 };
 /**
  * A document the box puts in its editor, and whether it is only moved answers
  * added below what the editor holds (`belowDraft`), which leaves the person's
- * selection, focus and scroll as they are.
+ * selection, focus and scroll as they are, or what the box shows after a
+ * clear (`fresh`), which starts the editor's undo history again.
  */
 interface BoxLoad {
   readonly content: JsonContent;
   readonly belowDraft: boolean;
+  readonly fresh: boolean;
 }
 
 /**

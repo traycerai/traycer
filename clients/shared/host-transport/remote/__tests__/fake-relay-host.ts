@@ -49,7 +49,7 @@ const EMPTY_AD = new Uint8Array(0);
 export const emptyStreamRegistry: VersionedStreamRpcRegistry =
   defineVersionedStreamRpcRegistry({});
 
-type OpenDecision =
+export type OpenDecision =
   | { readonly kind: "ack" }
   | { readonly kind: "fatal"; readonly details: FatalErrorDetails };
 export class FakeSocket implements StreamWebSocketLike {
@@ -96,7 +96,8 @@ interface FakeConnection {
   closed: boolean;
 }
 
-function presentedGrant(authz: unknown): string {
+/** The host-only token an open's `authz` presents, or `""`. */
+export function presentedGrant(authz: unknown): string {
   if (authz === null || typeof authz !== "object") return "";
   const grant: unknown = Reflect.get(authz, "grant");
   return typeof grant === "string" ? grant : "";
@@ -109,6 +110,13 @@ type FakeUnaryError = {
   readonly retryable?: boolean;
   readonly doorReason?: string;
 };
+
+export interface ObservedRemoteOpen {
+  readonly bearer: string;
+  readonly authz: unknown;
+  readonly clientIdentity: unknown;
+  readonly windowLineageId?: string;
+}
 
 /** Barriers on what a fake host receives from its client. */
 export class ReceivedMessages {
@@ -156,14 +164,19 @@ export class FakeRelayHost {
   readonly received = new ReceivedMessages();
   private readonly hostKeys: NoiseKeyPair = generateStaticKeyPair();
   private readonly connections: FakeConnection[] = [];
+  readonly attachGrants: string[] = [];
+  readonly relayControlFrames: string[] = [];
   readonly openBearers: string[] = [];
   /** A client open's bearer is empty; this is the credential. */
   readonly openGrants: string[] = [];
   /** Raw: an absent field must read as a missing key, not a shape mismatch. */
   readonly openIdentities: unknown[] = [];
+  readonly openLineageIds: Array<string | undefined> = [];
   readonly openAuthz: unknown[] = [];
+  readonly openDecisions: OpenDecision[] = [];
   /** Raw, as `openIdentities` is: each open's `capabilities` field. */
   readonly openCapabilities: unknown[] = [];
+  private readonly openCountWaiters = new Map<number, Array<() => void>>();
   readonly subscribeParams: unknown[] = [];
   readonly subscribeSchemaVersions: unknown[] = [];
   readonly subscribeStreamIds: number[] = [];
@@ -182,8 +195,10 @@ export class FakeRelayHost {
    */
   sendOptionalRpc = true;
   openAckCapabilities: string[] = [];
+  openAckHostInstanceId: string | null = null;
   readonly clientFrames: MuxFrame[] = [];
   readonly unaryRequests: {
+    requestId: string;
     method: string;
     schemaVersion: unknown;
     params: unknown;
@@ -230,7 +245,12 @@ export class FakeRelayHost {
   decideOpen: (bearer: string, openIndex: number) => OpenDecision = () => ({
     kind: "ack",
   });
+  admitOpen:
+    | ((open: ObservedRemoteOpen, openIndex: number) => OpenDecision)
+    | null = null;
   pingCount = 0;
+  /** Whether the relay currently has a host leg to attach to. */
+  hostAvailable = true;
   /** False: the half-open socket an OS suspend leaves, for the wake-probe tests. */
   answerPings = true;
 
@@ -239,7 +259,8 @@ export class FakeRelayHost {
   }
 
   readonly factory: IStreamWebSocketFactory = {
-    create: (): StreamWebSocketLike => {
+    create: (url): StreamWebSocketLike => {
+      this.attachGrants.push(new URL(url).searchParams.get("grant") ?? "");
       const connection: FakeConnection = {
         socket: new FakeSocket(
           (data) => this.enqueue(connection, data),
@@ -267,6 +288,12 @@ export class FakeRelayHost {
           type: "text",
           data: JSON.stringify({ type: "attach_ack", role: "client", sid }),
         });
+        if (!this.hostAvailable) {
+          connection.socket.onmessage?.({
+            type: "text",
+            data: JSON.stringify({ type: "host_detached" }),
+          });
+        }
       });
       return connection.socket;
     },
@@ -358,6 +385,25 @@ export class FakeRelayHost {
     });
   }
 
+  async sendSessionFatal(details: FatalErrorDetails): Promise<void> {
+    await this.sendMux(this.liveConnection(), {
+      type: MuxFrameType.FATAL,
+      streamId: SESSION_CONTROL_STREAM_ID,
+      qos: QosClass.INTERACTIVE,
+      json: { details: { ...details } },
+      binary: null,
+    });
+  }
+
+  waitForOpenCount(count: number): Promise<void> {
+    if (this.openBearers.length >= count) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      const waiters = this.openCountWaiters.get(count) ?? [];
+      waiters.push(resolve);
+      this.openCountWaiters.set(count, waiters);
+    });
+  }
+
   /**
    * A `REAUTH_NOTICE` on the session control stream: the host speaking in the
    * channel with nothing to say, which keeps a long-lived session's standing
@@ -415,6 +461,7 @@ export class FakeRelayHost {
       });
       return;
     }
+    if (typeof data === "string") this.relayControlFrames.push(data);
     connection.queue = connection.queue
       .then(() => this.handleClientSend(connection, data))
       .catch((error: unknown) => {
@@ -528,8 +575,12 @@ export class FakeRelayHost {
     }
     if (message.type === MuxFrameType.REQUEST) {
       const json = message.json ?? {};
+      const requestId =
+        typeof json.requestId === "string" ? json.requestId : "";
+      const method = typeof json.method === "string" ? json.method : "";
       this.unaryRequests.push({
-        method: typeof json.method === "string" ? json.method : "",
+        requestId,
+        method,
         schemaVersion: json.schemaVersion,
         params: json.params,
         idempotencyKey:
@@ -539,7 +590,6 @@ export class FakeRelayHost {
         streamId: message.streamId,
       });
       this.unaryRequestConnectionIds.push(this.connections.indexOf(connection));
-      const method = typeof json.method === "string" ? json.method : "";
       const queuedResponse = this.unaryResponseQueue.shift();
       if (
         this.skipUnaryAutoRespond ||
@@ -569,7 +619,7 @@ export class FakeRelayHost {
           streamId: message.streamId,
           qos: QosClass.INTERACTIVE,
           json: {
-            requestId: typeof json.requestId === "string" ? json.requestId : "",
+            requestId,
             method,
             result: response.result,
             error: response.error,
@@ -608,39 +658,56 @@ export class FakeRelayHost {
         : "";
     const grant = presentedGrant(message.json?.authz);
     const openIndex = this.openBearers.length;
+    const open: ObservedRemoteOpen = {
+      bearer,
+      authz: message.json?.authz,
+      clientIdentity: message.json?.clientIdentity,
+      ...(typeof message.json?.windowLineageId === "string"
+        ? { windowLineageId: message.json.windowLineageId }
+        : {}),
+    };
     this.openBearers.push(bearer);
     this.openGrants.push(grant);
-    this.openIdentities.push(message.json?.clientIdentity);
-    this.openAuthz.push(message.json?.authz);
+    this.openIdentities.push(open.clientIdentity);
+    this.openLineageIds.push(open.windowLineageId);
+    this.openAuthz.push(open.authz);
     this.openCapabilities.push(message.json?.capabilities);
+    for (const [count, waiters] of this.openCountWaiters) {
+      if (this.openBearers.length < count) continue;
+      this.openCountWaiters.delete(count);
+      for (const resolve of waiters) resolve();
+    }
     if (this.stallOpens || this.stallOpenIndex === openIndex) {
       // The host decides on the token in `authz`.
-      this.stalledOpens.push({ connection, bearer: grant, openIndex });
+      this.stalledOpens.push({ connection, open, openIndex });
       return;
     }
-    await this.respondToOpen(connection, grant, openIndex);
+    await this.respondToOpen(connection, open, openIndex);
   }
 
   stallOpens = false;
   private readonly stalledOpens: Array<{
     connection: FakeConnection;
-    bearer: string;
+    open: ObservedRemoteOpen;
     openIndex: number;
   }> = [];
 
   async releaseStalledOpens(): Promise<void> {
     const stalled = this.stalledOpens.splice(0);
     for (const open of stalled) {
-      await this.respondToOpen(open.connection, open.bearer, open.openIndex);
+      await this.respondToOpen(open.connection, open.open, open.openIndex);
     }
   }
 
   private async respondToOpen(
     connection: FakeConnection,
-    bearer: string,
+    open: ObservedRemoteOpen,
     openIndex: number,
   ): Promise<void> {
-    const decision = this.decideOpen(bearer, openIndex);
+    const decision =
+      this.admitOpen?.(open, openIndex) ??
+      this.decideOpen(presentedGrant(open.authz), openIndex);
+    this.openDecisions.push(decision);
     if (decision.kind === "ack") {
       await this.sendMux(connection, {
         type: MuxFrameType.OPEN_ACK,
@@ -655,6 +722,9 @@ export class FakeRelayHost {
               }
             : { rpc: this.floorRpcManifest, stream: this.streamManifest },
           capabilities: this.openAckCapabilities,
+          ...(this.openAckHostInstanceId === null
+            ? {}
+            : { hostInstanceId: this.openAckHostInstanceId }),
         },
         binary: null,
       });

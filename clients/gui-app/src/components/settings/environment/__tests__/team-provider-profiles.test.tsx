@@ -23,6 +23,7 @@ import {
   teamProfileRecordsBody,
   teamProfileRecordHttpBoundary,
   teamProfileRecordReadCount,
+  type TeamProfileRecordWireRow,
 } from "./team-configuration-test-support";
 import {
   negotiateMethods,
@@ -115,6 +116,18 @@ describe("TeamProviders profiles", () => {
     expect(screen.getByText("Not ready yet")).toBeTruthy();
     expect(screen.getByText("Team API key")).toBeTruthy();
     expect(screen.queryByText("Future provider only")).toBeNull();
+    await userEvent.click(
+      screen.getByRole("menuitem", { name: /Team waiting/ }),
+    );
+    expect(screen.getByText("Not ready yet")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Sign in again" })).toBeNull();
+    await userEvent.click(
+      screen.getByRole("button", { name: /Claude Code profile: Team waiting/ }),
+    );
+    await userEvent.click(
+      screen.getByRole("menuitem", { name: /Team needs sign-in/ }),
+    );
+    expect(screen.getByRole("button", { name: "Sign in again" })).toBeTruthy();
 
     const profileReads = teamProfileRecordHttpBoundary.calls.filter((call) =>
       call.url.endsWith("/api/v3/environments/env-a/profile-records"),
@@ -324,6 +337,115 @@ describe("TeamProviders profiles", () => {
         ),
       ).toHaveLength(1);
     });
+  });
+
+  it("keeps a team's picker on the account it first showed when an account arrives ahead of it, and forgets it once an answered read has none", async () => {
+    const record = (profileId: string, name: string) =>
+      teamProfileRecord({
+        profileId,
+        harnessId: "claude",
+        name,
+        readerLabel: "live",
+        kind: "oauth_code",
+      });
+    const company = record("7e7f75f1-8360-43ac-80e3-37369fb74b15", "Company");
+    const pranshu = record("89b17a8a-58b7-4554-9dfc-d14a997ac7b6", "Pranshu");
+    const arrival = record("04d1acb2-97d2-442f-9ef6-260f1ddbe0f1", "Arrival");
+    const listRecords = (records: readonly TeamProfileRecordWireRow[]) => {
+      teamProfileRecordHttpBoundary.list = {
+        status: 200,
+        body: teamProfileRecordsBody(records),
+      };
+    };
+    listRecords([company, pranshu]);
+    const harness = mountTeamPageThroughBoundary(
+      "editor",
+      {
+        ...handlers(() => []),
+        "environment.host.list": () => ({ hosts: [reachableHost] }),
+      },
+      "providers",
+    );
+    await waitFor(() => {
+      expect(useAuthStore.getState().contextMetadata?.userId).toBe(
+        "team-test-user",
+      );
+    });
+    admitCurrentUserToTeamWindow();
+    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    await screen.findByRole("button", { name: "Claude Code profile: Company" });
+
+    listRecords([arrival, company, pranshu]);
+    await harness.queryClient.invalidateQueries();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Claude Code profile: Company" }),
+    );
+    expect(
+      await screen.findByRole("menuitem", { name: /^Arrival/ }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Claude Code profile: Company" }),
+    ).toBeTruthy();
+    await userEvent.keyboard("{Escape}");
+
+    listRecords([]);
+    await harness.queryClient.invalidateQueries();
+    expect(await screen.findByText("No profiles yet")).toBeTruthy();
+    listRecords([arrival, company]);
+    await harness.queryClient.invalidateQueries();
+    expect(
+      await screen.findByRole("button", {
+        name: "Claude Code profile: Arrival",
+      }),
+    ).toBeTruthy();
+  });
+
+  it("keeps Personal's picker on the account it first showed when an account arrives ahead of it in the list, until that account is gone", async () => {
+    const personalProfile = (key: string, name: string) =>
+      teamProfile({
+        key,
+        name,
+        revision: 1,
+        enabled: true,
+        mergedInto: key,
+        accountIdentity: null,
+      });
+    const company = personalProfile("claude:7e7f75f1", "Company");
+    const pranshu = personalProfile("claude:89b17a8a", "Pranshu");
+    const arrival = personalProfile("claude:04d1acb2", "Arrival");
+    let current = [company, pranshu];
+    const harness = mountPersonalProvidersThroughBoundary({
+      ...handlers(() => current),
+    });
+    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    expect(
+      await screen.findByRole("button", {
+        name: profileTriggerName("Company", false),
+      }),
+    ).toBeTruthy();
+
+    current = [arrival, company, pranshu];
+    await harness.queryClient.invalidateQueries();
+    openProfileMenu(profileTriggerName("Company", false));
+    expect(
+      await screen.findByRole("menuitem", { name: /^Arrival/ }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", {
+        name: profileTriggerName("Company", false),
+      }),
+    ).toBeTruthy();
+
+    fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: "Escape",
+    });
+    current = [arrival, pranshu];
+    await harness.queryClient.invalidateQueries();
+    expect(
+      await screen.findByRole("button", {
+        name: profileTriggerName("Arrival", false),
+      }),
+    ).toBeTruthy();
   });
 
   it("shows the existing write-refusal line for an admin colour change through the real boundary", async () => {
@@ -904,6 +1026,7 @@ describe("TeamProviders profiles", () => {
           os: null,
           value: { ...homeValue, enabled: false },
           revision: 9,
+          from: null,
         },
       ]);
     });
@@ -917,6 +1040,7 @@ describe("TeamProviders profiles", () => {
           os: null,
           value: { ...homeValue, enabled: false },
           revision: 9,
+          from: null,
         },
         {
           environmentId: "env-a",
@@ -925,6 +1049,7 @@ describe("TeamProviders profiles", () => {
           os: null,
           value: { ...workValue, enabled: false },
           revision: 4,
+          from: null,
         },
       ]);
     });
@@ -981,6 +1106,7 @@ describe("TeamProviders profiles", () => {
           mergedInto: "kept-work",
         },
         revision: 4,
+        from: null,
       },
     ]);
     expect(
@@ -1156,6 +1282,7 @@ describe("TeamProviders profiles", () => {
             mergedInto: "kept-work",
           },
           revision: 4,
+          from: null,
         },
       ]);
     });
@@ -1224,6 +1351,7 @@ describe("TeamProviders profiles", () => {
             mergedInto: "kept-work",
           },
           revision: 6,
+          from: null,
         },
       ]);
     });
@@ -1337,6 +1465,7 @@ describe("TeamProviders profiles", () => {
             mergedInto: "kept-work",
           },
           revision: 3,
+          from: null,
         },
       ]);
     });
@@ -1395,6 +1524,7 @@ describe("TeamProviders profiles", () => {
           mergedInto: "kept-work",
         },
         revision: 4,
+        from: null,
       },
     ]);
     expect(harness.paramsOf("environment.configuration.items.delete")).toEqual(
@@ -1464,6 +1594,7 @@ describe("TeamProviders profiles", () => {
           mergedInto: "kept-work",
         },
         revision: 4,
+        from: null,
       },
     ]);
     expect(harness.paramsOf("environment.configuration.items.delete")).toEqual(
@@ -1534,6 +1665,7 @@ describe("TeamProviders profiles", () => {
           mergedInto: "kept-work",
         },
         revision: 4,
+        from: null,
       },
     ]);
     expect(harness.paramsOf("environment.configuration.items.delete")).toEqual(
@@ -1615,6 +1747,7 @@ describe("TeamProviders profiles", () => {
           os: null,
           value: { ...stored, name: "Desk" },
           revision: 4,
+          from: null,
         },
         {
           environmentId: "env-a",
@@ -1623,6 +1756,7 @@ describe("TeamProviders profiles", () => {
           os: null,
           value: { ...reread, name: "Desk" },
           revision: 5,
+          from: null,
         },
       ]);
     });
@@ -1702,6 +1836,7 @@ describe("TeamProviders profiles", () => {
           os: null,
           value: { ...stored, color: pickedColor },
           revision: 4,
+          from: null,
         },
         {
           environmentId: "env-a",
@@ -1710,6 +1845,7 @@ describe("TeamProviders profiles", () => {
           os: null,
           value: { ...reread, color: pickedColor },
           revision: 5,
+          from: null,
         },
       ]);
     });

@@ -6,7 +6,7 @@ import {
   createComposerImagePreparationSession,
   prepareComposerImageBytesOrRefuse,
 } from "@/lib/composer/composer-image-preparation";
-import { putImage } from "@/lib/composer/landing-image-store";
+import { startImageWrite } from "@/lib/composer/landing-image-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 
 type AttachBrowserAnnotationResult =
@@ -31,6 +31,7 @@ export async function attachBrowserAnnotation(input: {
   readonly payload: BrowserAnnotationAttachPayload;
   readonly png: ImageBytes;
 }): Promise<AttachBrowserAnnotationResult> {
+  const write = startImageWrite();
   const session = createComposerImagePreparationSession();
   const prepared = await prepareComposerImageBytesOrRefuse(
     session,
@@ -44,7 +45,7 @@ export async function attachBrowserAnnotation(input: {
   if (prepared.kind === "refused") return { status: "store-failed" };
   let imageHash: string;
   try {
-    imageHash = await putImage(prepared.image.bytes);
+    imageHash = await write.put(prepared.image.bytes);
   } catch {
     return { status: "store-failed" };
   }

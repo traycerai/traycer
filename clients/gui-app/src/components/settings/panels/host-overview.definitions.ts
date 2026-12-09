@@ -143,72 +143,6 @@ export const HOST_OVERVIEW = defineSettingsSection("host", {
       "phone",
     ],
   },
-  accessTab: {
-    kind: "group",
-    search: { anchor: "host-overview-tab-access" },
-    label: "Access and setup",
-    description:
-      "Whether other devices and agents can reach this computer, finishing setup, this computer's own sign-ins, and the values kept on this host only.",
-    breadcrumb: "Overview",
-    availableWhen: alwaysAvailable,
-    keywords: [
-      "remote access",
-      "reach this computer",
-      "other devices",
-      "setup",
-      "finishing setup",
-      "terminal account",
-      "sign-in",
-      "this host's own values",
-      "keep value",
-      "local value",
-    ],
-  },
-  remoteAccess: {
-    kind: "group",
-    search: { contributesTo: "page" },
-    label: "Remote access",
-    description: null,
-    breadcrumb: null,
-    availableWhen: alwaysAvailable,
-    keywords: [],
-  },
-  remoteAccessRow: {
-    kind: "row",
-    group: "remoteAccess",
-    search: { contributesTo: "page" },
-    label: "Remote access",
-    description: null,
-    availableWhen: alwaysAvailable,
-    keywords: [],
-  },
-  hostSetup: {
-    kind: "group",
-    search: { contributesTo: "page" },
-    label: "Finishing setup",
-    description: null,
-    breadcrumb: null,
-    availableWhen: alwaysAvailable,
-    keywords: [],
-  },
-  terminalAccounts: {
-    kind: "group",
-    search: { contributesTo: "page" },
-    label: "Terminal account",
-    description: null,
-    breadcrumb: null,
-    availableWhen: alwaysAvailable,
-    keywords: [],
-  },
-  localValues: {
-    kind: "group",
-    search: { contributesTo: "page" },
-    label: "This host's own values",
-    description: null,
-    breadcrumb: null,
-    availableWhen: alwaysAvailable,
-    keywords: [],
-  },
   dataTab: {
     kind: "group",
     search: { anchor: "host-overview-tab-data" },
@@ -475,6 +409,15 @@ export const HOST_OVERVIEW = defineSettingsSection("host", {
     availableWhen: alwaysAvailable,
     keywords: [],
   },
+  destroySandbox: {
+    kind: "row",
+    group: "dangerZone",
+    search: { contributesTo: "page" },
+    label: "Destroy sandbox",
+    description: null,
+    availableWhen: alwaysAvailable,
+    keywords: [],
+  },
   removeFromAccount: {
     kind: "row",
     group: "dangerZone",
@@ -535,7 +478,6 @@ export const HOST_OVERVIEW = defineSettingsSection("host", {
 export const HOST_OVERVIEW_TABS = [
   "installation",
   "updates",
-  "access",
   "data",
   "ports",
   "secrets",
@@ -561,11 +503,14 @@ export function isHostOverviewTab(
  * still names it asked for the version and the update, so it lands on Updates
  * rather than being ignored. Sandbox was folded into Installation: its facts
  * are the first group there, and its grants and ledger are Secrets and Costs.
+ * Access and setup is gone: its setup progress and Retry sit on the Overview
+ * row, and a link to it lands on Installation.
  */
 const RETIRED_HOST_OVERVIEW_TABS: ReadonlyMap<string, HostOverviewTab> =
   new Map([
     ["status", "updates"],
     ["sandbox", "installation"],
+    ["access", "installation"],
   ]);
 
 /**
@@ -584,7 +529,6 @@ export function hostOverviewTabForIntent(
 export const HOST_OVERVIEW_TAB_GROUPS = {
   installation: HOST_OVERVIEW.definitions.installationTab,
   updates: HOST_OVERVIEW.definitions.updatesTab,
-  access: HOST_OVERVIEW.definitions.accessTab,
   data: HOST_OVERVIEW.definitions.dataTab,
   ports: HOST_OVERVIEW.definitions.portsTab,
   secrets: HOST_OVERVIEW.definitions.secretsTab,

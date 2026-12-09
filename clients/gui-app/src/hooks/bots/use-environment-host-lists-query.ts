@@ -1,5 +1,4 @@
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
-import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useCallback, useMemo } from "react";
 import {
   queryOptions,
@@ -12,8 +11,8 @@ import type {
   EnvironmentHostRecordV11,
 } from "@traycer/protocol/host/environment/contracts";
 import {
-  beginEnvironmentCloudOperation,
-  environmentCloudQueryKey,
+  beginEnvironmentCloudAnswers,
+  environmentCloudQuery,
   useEnvironmentCloud,
 } from "@/hooks/environment/use-environment-cloud";
 import {
@@ -104,19 +103,16 @@ export function useEnvironmentHostLists(
   );
   return useQueries({
     queries: ids.map((environmentId) =>
-      // `cloud` is the sign-in of the viewer the key already names; adding it
-      // would refetch on its identity alone.
-      // eslint-disable-next-line @tanstack/query/exhaustive-deps
-      queryOptions<EnvironmentHostListResponseV12, HostRpcError>({
-        queryKey: environmentCloudQueryKey(
-          METHOD,
-          { environmentId },
-          viewerUserId,
-          [],
-        ),
-        meta: signInReadMeta(viewerUserId, null),
+      queryOptions<
+        EnvironmentHostListResponseV12,
+        HostRpcError
+        // `cloud` is the sign-in of the viewer the key already names; adding
+        // it would refetch on its identity alone.
+        // eslint-disable-next-line @tanstack/query/exhaustive-deps
+      >({
+        ...environmentCloudQuery(METHOD, { environmentId }, viewerUserId, []),
         queryFn: () =>
-          beginEnvironmentCloudOperation(cloud)(METHOD, { environmentId }),
+          beginEnvironmentCloudAnswers(cloud).hostList(environmentId),
         enabled:
           enabled && cloud !== null && viewerUserId.length > 0 && authorized,
         refetchOnWindowFocus: false,

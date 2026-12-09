@@ -485,7 +485,7 @@ import {
   commitProfileSelection,
   commitSelection,
 } from "@/stores/composer/commit-selection";
-import { CHECKING_SANDBOX_AGENTS } from "@/lib/sandboxes/sandbox-strings";
+import { CHECKING_SANDBOX_MODELS } from "@/lib/sandboxes/sandbox-strings";
 import { chipModelName } from "@/stores/composer/composer-toolbar-store";
 import {
   pendingSendSurfaceKey,
@@ -630,6 +630,7 @@ function editorHandle(): ComposerPromptEditorHandle {
     clear: host.clearEditor,
     setContent: () => undefined,
     syncContent: () => undefined,
+    resetContent: () => undefined,
     insertFileAttachment: () => false,
     settleFileAttachment: () => false,
     insertImageAttachments: () => undefined,
@@ -1139,7 +1140,7 @@ describe("a landing composer with a sandbox staged", () => {
     it("holds Send behind the checking notice while the sandbox's list loads, and refuses nothing", async () => {
       await stageAndPressSend(undefined, true);
 
-      expect(screen.getByText(CHECKING_SANDBOX_AGENTS)).toBeDefined();
+      expect(screen.getByText(CHECKING_SANDBOX_MODELS)).toBeDefined();
       expect(
         screen.getByRole("button", { name: "Submit landing" }),
       ).toHaveProperty("disabled", true);
@@ -1343,60 +1344,30 @@ describe("a signed-out Terminal login on the landing composer", () => {
     expect(toolbar().getState().selection.profileId).toBeNull();
   });
 
-  it("stays on Terminal when the provider read failed and kept its previous data", async () => {
-    host.providersStatus = "error";
-    publishSignedOutTerminal([WORK_PROFILE], false);
-    seedSignedOutTerminal();
-    mount(null, null);
+  it.each([
+    ["fetching", { status: "success", stale: false, fetchStatus: "fetching" }],
+    ["stale", { status: "success", stale: true, fetchStatus: "idle" }],
+    [
+      "error with cached data",
+      { status: "error", stale: false, fetchStatus: "idle" },
+    ],
+  ] as const)(
+    "keeps the cached signed-in profile as the default while provider data is %s",
+    async (_state, options) => {
+      host.providersStatus = options.status;
+      host.providersStale = options.stale;
+      host.providersFetchStatus = options.fetchStatus;
+      publishSignedOutTerminal([WORK_PROFILE], false);
+      seedSignedOutTerminal();
+      mount(null, null);
 
-    await waitFor(() =>
-      expect(toolbar().getState().selection.harnessId).toBe("claude"),
-    );
-    expect(toolbar().getState().selection.profileId).toBeNull();
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(toolbar().getState().selection.profileId).toBeNull();
-  });
-
-  it("stays on Terminal while a fresh provider list is still fetching, then shows the profile", async () => {
-    host.providersFetchStatus = "fetching";
-    publishSignedOutTerminal([WORK_PROFILE], false);
-    seedSignedOutTerminal();
-    const view = mount(null, null);
-
-    await waitFor(() =>
-      expect(toolbar().getState().selection.harnessId).toBe("claude"),
-    );
-    expect(toolbar().getState().selection.profileId).toBeNull();
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(toolbar().getState().selection.profileId).toBeNull();
-
-    host.providersFetchStatus = "idle";
-    view.rerender(composer(null, null));
-    await waitFor(() =>
-      expect(toolbar().getState().selection.profileId).toBe(WORK_PROFILE),
-    );
-    expect(toolbar().getState().values.selection.profileId).toBeNull();
-  });
-
-  it("stays on Terminal when the provider read is stale", async () => {
-    host.providersStale = true;
-    publishSignedOutTerminal([WORK_PROFILE], false);
-    seedSignedOutTerminal();
-    mount(null, null);
-
-    await waitFor(() =>
-      expect(toolbar().getState().selection.harnessId).toBe("claude"),
-    );
-    expect(toolbar().getState().selection.profileId).toBeNull();
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(toolbar().getState().selection.profileId).toBeNull();
-  });
+      await waitFor(() =>
+        expect(toolbar().getState().selection.profileId).toBe(WORK_PROFILE),
+      );
+      expect(toolbar().getState().values.selection.profileId).toBeNull();
+      expect(toolbar().getState().accountChosen).toBe(false);
+    },
+  );
 
   it("shows the remembered one of two signed-in profiles, and mints Terminal with the default bit", async () => {
     publishSignedOutTerminal([WORK_PROFILE, HOME_PROFILE], false);

@@ -78,8 +78,20 @@ vi.mock("@/hooks/auth/use-revoke-all-sessions-mutation", () => ({
 
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
-  useAuthService: () => ({ signOut: signOutMock }),
-  useHostBinding: () => ({ auth: { signOut: signOutMock } }),
+  useAuthService: () => ({
+    prepareSessionRevocation: () => ({
+      isCurrent: () => true,
+      finishSignOut: signOutMock,
+    }),
+  }),
+  useHostBinding: () => ({
+    auth: {
+      prepareSessionRevocation: () => ({
+        isCurrent: () => true,
+        finishSignOut: signOutMock,
+      }),
+    },
+  }),
 }));
 
 vi.mock("@/hooks/runner/use-desktop-zoom-bridge", () => ({
@@ -123,6 +135,12 @@ vi.mock("@/components/settings/host-scope/use-host-scope", () => {
 // History content is outside this regression's modal-lock boundary and needs
 // the full host runtime. Keep the actual system modal shell while isolating
 // that unrelated surface.
+vi.mock("@/components/settings/host-scope/use-host-options", async () => {
+  const { hostOptionsFixture } =
+    await import("@/components/settings/host-scope/host-scope-fixture");
+  const options = hostOptionsFixture({});
+  return { useHostOptions: () => options };
+});
 vi.mock("@/components/epics/history-modal-content", () => ({
   HistoryModalContent: () => null,
 }));

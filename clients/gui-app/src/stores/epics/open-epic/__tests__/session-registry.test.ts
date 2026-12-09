@@ -1,4 +1,8 @@
 import * as Y from "yjs";
+import { createMainBridgeEndpoint } from "@traycer-clients/shared/replica-runtime/worker/bridge-endpoint";
+import { createFakeBridgePair } from "@traycer-clients/shared/replica-runtime/worker/test-support/fake-bridge-pair";
+import { stubMainCallHandlers } from "@traycer-clients/shared/replica-runtime/worker/test-support/stub-main-call-handlers";
+import { isMainToWorkerFrame } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { INERT_ROOT_STATE_PORT } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import {
   afterEach,
@@ -29,7 +33,13 @@ import {
   trackEpicSessionTransportCloseAttribution,
   type EpicSessionTransportCloseTrigger,
 } from "@/stores/epics/open-epic/session-registry";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import {
+  createOpenEpicStore,
+  type EpicRuntimeBinding,
+  type EpicStreamClientFactory,
+} from "@/stores/epics/open-epic/store";
+import { createProcessBackedAccountingPort } from "@/stores/epics/open-epic/runtime/process-backed-accounting-port";
+import { createRendererRuntimeEnvironment } from "@/stores/epics/open-epic/runtime/runtime-environment";
 import type { EpicWriteCommandIntent } from "@/stores/epics/open-epic/runtime/epic-write-command";
 import { appLogger } from "@/lib/logger";
 import {
@@ -613,6 +623,78 @@ describe("OpenEpicSessionRegistry", () => {
     expect(pendingWrite.disposed).toBe(false);
     expect(clean.disposed).toBe(true);
   });
+
+  // A command the host has answered, or one dropped before dispatch, owes
+  // nothing: it stays listed only until the person dismisses it. A command
+  // still waiting on an answer, or one whose refusal the person has not
+  // seen, is work the session would lose.
+  it.each([
+    {
+      label: "committed",
+      evicted: true,
+      state: "committed",
+      delivery: "settled",
+      resolution: { kind: "committed", hostId: "pool", entityVersion: null },
+    },
+    {
+      label: "abandoned",
+      evicted: true,
+      state: "abandoned",
+      delivery: "settled",
+      resolution: { kind: "abandoned" },
+    },
+    {
+      label: "rejected",
+      evicted: false,
+      state: "rejected",
+      delivery: "settled",
+      resolution: {
+        kind: "rejected",
+        code: "conflict",
+        reason: "Refused",
+        retryable: true,
+      },
+    },
+    {
+      label: "superseded",
+      evicted: false,
+      state: "superseded",
+      delivery: "settled",
+      resolution: { kind: "superseded", observedAtMs: 0, via: "merge" },
+    },
+    {
+      label: "pending with an unknown outcome",
+      evicted: false,
+      state: "pending",
+      delivery: "unknown-outcome",
+      resolution: null,
+    },
+  ] as const)(
+    "evicts a session whose only write command is $label: $evicted",
+    ({ evicted, state, delivery, resolution }) => {
+      const registry = new OpenEpicSessionRegistry({ maxLive: 1 });
+      const written = buildTestHandle("written", false);
+      const record: CommandRecord<EpicWriteCommandIntent> = {
+        commandId: "cmd-written",
+        intent: { kind: "update-epic-title", title: "Written", updatedAt: 0 },
+        state,
+        delivery,
+        issuedAtMs: 0,
+        attempts: 1,
+        expectedEntityVersion: null,
+        resolution,
+      };
+      written.handle.store.setState({ writeCommands: [record] });
+      const clean = buildTestHandle("clean", false);
+
+      registry.acquire("written", () => h(written));
+      registry.acquire("clean", () => h(clean));
+
+      expect(registry.size()).toBe(1);
+      expect(written.disposed).toBe(evicted);
+      expect(clean.disposed).toBe(!evicted);
+    },
+  );
 
   it("evicts a never-loaded, unmounted, empty session", () => {
     // `snapshotLoaded` defaults to false and is deliberately not part of
@@ -2414,6 +2496,71 @@ function encodeBase64ForTests(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes));
 }
 
+async function openRecordedBody(epicId: string) {
+  const pair = createFakeBridgePair("sync");
+  pair.worker.subscribe((message) => {
+    if (!isMainToWorkerFrame(message) || message.frame !== "call") return;
+    if (message.call.kind !== "body/materialize") return;
+    const seed = new Y.Doc();
+    const update = Y.encodeStateAsUpdate(seed);
+    seed.destroy();
+    pair.worker.post(
+      {
+        frame: "result",
+        callId: message.callId,
+        result: {
+          outcome: "ok",
+          value: {
+            docKey: message.call.request.artifactId,
+            update,
+            docGuid: `guid-${epicId}`,
+            hold: `hold-${epicId}`,
+            attachment: `attachment-${epicId}`,
+            seedMode: "full",
+            hostStateVector: null,
+            awarenessFrames: [],
+          },
+        },
+      },
+      [],
+    );
+  });
+  const binding: EpicRuntimeBinding = {
+    port: createMainBridgeEndpoint(pair.main, stubMainCallHandlers({})),
+    command: () => undefined,
+    awarenessOut: () => undefined,
+    currentUser: () => undefined,
+    detach: () => undefined,
+    dispose: () => undefined,
+  };
+  const handle = createOpenEpicStore({
+    epicId,
+    userId: "test-user",
+    hostId: "test-host",
+    onWakeTransport: () => undefined,
+    runtime: binding,
+    accounting: createProcessBackedAccountingPort({
+      hostId: "test-host",
+      epicId,
+      environment: createRendererRuntimeEnvironment(),
+    }),
+  });
+  handle.projection.apply({ installedArm: "lanes" }, 1);
+  const lease = handle.store
+    .getState()
+    .acquireResidentArtifactBodyLease("artifact", "linger");
+  await lease.resident;
+  const fragment = handle.store.getState().getArtifactFragment("artifact");
+  if (fragment === null) throw new Error("body was not resident");
+  const paragraph = new Y.XmlElement("paragraph");
+  paragraph.insert(0, [new Y.XmlText("synthetic custody")]);
+  fragment.insert(0, [paragraph]);
+  const cuts = handle.readOwedBodyCuts?.("artifact") ?? [];
+  if (cuts.length !== 1)
+    throw new Error("real store did not record its body edit");
+  return { handle, lease, cut: cuts[0] };
+}
+
 /** The exact shape `write-command-delivery.test.ts` uses to open the write gate. */
 function writeGateOpenSnapshotMeta(epicId: string): SnapshotMetaEpic {
   return {
@@ -3123,6 +3270,156 @@ describe("a re-point whose edits were MERGED into the replacement", () => {
 
     expect(registry.retainedCountForTests(EPIC)).toBe(1);
     expect(registry.getUnsyncedEdits()).toHaveLength(1);
+  });
+});
+
+describe("held body publication is synchronous and retains real store cuts", () => {
+  const EPIC = "epic-body-publication";
+  const ARTIFACT = "artifact";
+
+  async function replaceWithHeldCut(registry: OpenEpicSessionRegistry) {
+    const outgoing = await openRecordedBody(EPIC);
+    const successor = await openRecordedBody(EPIC);
+    registry.acquireMounted(EPIC, () => outgoing.handle);
+    let releases = 0;
+    const held = {
+      artifactId: ARTIFACT,
+      source: outgoing.handle,
+      binding: outgoing.cut.binding,
+      ownsBinding: () => true,
+      release: () => {
+        releases += 1;
+      },
+    };
+    expect(outgoing.handle.readOwedBodyCuts?.(ARTIFACT)).toContain(
+      outgoing.cut,
+    );
+    expect(
+      registry.replaceMounted(EPIC, outgoing.handle, successor.handle, {
+        hostStamp: "host-a",
+        ownerIdentityKey: "owner-a",
+        editsTransferredToReplacement: false,
+        heldBodies: [held],
+      }),
+    ).toBe(true);
+    return { outgoing, successor, held, releases: () => releases };
+  }
+
+  it("rejects a reentrant replacement during publish while the source cut remains owed", async () => {
+    const registry = new OpenEpicSessionRegistry({ maxLive: 5 });
+    const third = buildTestHandle(EPIC, false);
+    const { outgoing, successor, held, releases } =
+      await replaceWithHeldCut(registry);
+    let nestedReplacement = true;
+    let releasesObserved = 0;
+    let cancelledObserved = 0;
+    const cancelQueued: { current: (() => void) | null } = { current: null };
+    let observeRelease: () => void = () => {};
+    const released = new Promise<void>((resolve) => {
+      observeRelease = resolve;
+    });
+
+    const adopted = registry.releaseHeldArtifactBody(
+      held,
+      successor.handle,
+      () => {
+        const stop = registry.onBodyHandoffReleased(EPIC, () => {
+          releasesObserved += 1;
+          observeRelease();
+        });
+        expect(stop).not.toBeNull();
+        cancelQueued.current = registry.onBodyHandoffReleased(EPIC, () => {
+          cancelledObserved += 1;
+        });
+        nestedReplacement = registry.replaceMounted(
+          EPIC,
+          successor.handle,
+          h(third),
+          {
+            hostStamp: "host-a",
+            ownerIdentityKey: "owner-a",
+            editsTransferredToReplacement: false,
+          },
+        );
+        expect(releasesObserved).toBe(0);
+        expect(outgoing.handle.readOwedBodyCuts?.(ARTIFACT)).toContain(
+          outgoing.cut,
+        );
+      },
+      undefined,
+    );
+
+    expect(adopted).toBe(true);
+    expect(nestedReplacement).toBe(false);
+    expect(releasesObserved).toBe(0);
+    cancelQueued.current?.();
+    await released;
+    expect(releasesObserved).toBe(1);
+    expect(cancelledObserved).toBe(0);
+    expect(registry.onBodyHandoffReleased(EPIC, () => {})).toBeNull();
+    expect(registry.get(EPIC)).toBe(successor.handle);
+    expect(outgoing.cut.isOwed()).toBe(true);
+    expect(releases()).toBe(1);
+    outgoing.handle.dispose();
+    successor.handle.dispose();
+    third.handle.dispose();
+  });
+
+  it("keeps the hold and recorded cut when resident acceptance refuses", async () => {
+    const registry = new OpenEpicSessionRegistry({ maxLive: 5 });
+    const { outgoing, successor, held, releases } =
+      await replaceWithHeldCut(registry);
+    let published = false;
+
+    const adopted = registry.releaseHeldArtifactBody(
+      held,
+      successor.handle,
+      () => {
+        published = true;
+      },
+      () => false,
+    );
+
+    expect(adopted).toBe(false);
+    expect(published).toBe(false);
+    expect(registry.heldArtifactBody(EPIC, ARTIFACT)).toBe(held);
+    expect(outgoing.cut.isOwed()).toBe(true);
+    expect(releases()).toBe(0);
+    outgoing.handle.dispose();
+    successor.handle.dispose();
+  });
+
+  it("keeps the recorded edit available when publish throws after observing custody", async () => {
+    const registry = new OpenEpicSessionRegistry({ maxLive: 5 });
+    const { outgoing, successor, held, releases } =
+      await replaceWithHeldCut(registry);
+    let custodyObserved = false;
+
+    expect(() =>
+      registry.releaseHeldArtifactBody(
+        held,
+        successor.handle,
+        () => {
+          const cuts = outgoing.handle.readOwedBodyCuts?.(ARTIFACT) ?? [];
+          custodyObserved = cuts.some(
+            (cut) => cut === outgoing.cut && cut.capture() !== null,
+          );
+          if (!custodyObserved)
+            throw new Error("recorded edit custody was absent");
+          throw new Error("synthetic publication fault after custody");
+        },
+        undefined,
+      ),
+    ).toThrow("synthetic publication fault after custody");
+
+    expect(custodyObserved).toBe(true);
+    expect(outgoing.handle.readOwedBodyCuts?.(ARTIFACT)).toContain(
+      outgoing.cut,
+    );
+    expect(outgoing.cut.isOwed()).toBe(true);
+    expect(releases()).toBe(1);
+    outgoing.handle.dispose();
+    successor.handle.dispose();
   });
 });
 

@@ -59,6 +59,7 @@ import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-con
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { SubagentContinueAsChatContext } from "@/components/chat/segments/subagent-continue-as-chat";
+import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
 
 const EMPTY_BACKGROUND_STOP_TASK_IDS: ReadonlySet<string> = new Set();
 
@@ -98,6 +99,7 @@ function render(ui: ReactElement) {
         <LazyMotion features={domAnimation}>{ui}</LazyMotion>
       </TooltipProvider>
     </TabHostProvider>,
+    { wrapper: WithTestQueryClient },
   );
 }
 
@@ -113,6 +115,7 @@ function props(
     runtime: { snapshotLoaded: true },
     access: {
       isViewer: false,
+      sandboxesReadOnly: false,
       isCopy: false,
       canAct,
       readOnlyNotice: null,
@@ -181,7 +184,6 @@ function props(
       workspaceAvailability: WORKSPACE_COMPOSER_READY,
       onClone: () => undefined,
       onContinueOnTeamHosts: () => undefined,
-      suggestedPrompt: undefined,
     },
     todo: null,
     restoreContext: RESTORE_CONTEXT,
@@ -459,6 +461,7 @@ describe("subagent view lower surface", () => {
         {...base}
         access={{
           isViewer: true,
+          sandboxesReadOnly: true,
           isCopy: false,
           canAct: false,
           readOnlyNotice: null,

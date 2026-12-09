@@ -1,4 +1,7 @@
+import { signOutSessionViaHttp } from "@traycer-clients/shared/auth/devices-sessions-fetcher";
+import { sameSignInSession } from "@traycer-clients/shared/auth/jwt-exp";
 import type {
+  AccountCredentialDeletion,
   CredentialsMigrationOutcome,
   ITokenStore,
   StoredAuthTokens,
@@ -78,9 +81,25 @@ export class AuthTokenStore {
     return this.enqueue(() => this.tokenStore.rotate(expected));
   }
 
-  /** Sign-out delete — the only file-destroying path from the app. */
-  delete(): Promise<void> {
-    return this.enqueue(() => this.tokenStore.delete());
+  /** Sign-out owns the captured pair across server revocation and local deletion. */
+  delete(
+    authnBaseUrl: string | null,
+    expectedToken: string | null | undefined,
+  ): Promise<"kept" | void> {
+    return this.enqueue(async () => {
+      if (authnBaseUrl === null && expectedToken !== undefined)
+        return this.tokenStore.delete(expectedToken);
+      const stored = await this.tokenStore.get();
+      const token = stored?.token ?? null;
+      if (
+        expectedToken !== undefined &&
+        !sameSignInSession(expectedToken, token)
+      )
+        return "kept";
+      if (authnBaseUrl !== null && stored !== null)
+        await signOutSessionViaHttp(authnBaseUrl, stored.refreshToken);
+      return this.tokenStore.delete(token);
+    });
   }
 
   /**
@@ -94,6 +113,89 @@ export class AuthTokenStore {
    */
   deleteIfToken(expectedToken: string): Promise<"deleted" | "kept"> {
     return this.enqueue(() => this.tokenStore.deleteIfToken(expectedToken));
+  }
+
+  /**
+   * Sign out the captured account and session. The final backing operation
+   * compares both the account and the exact token under the lock.
+   */
+  deleteIfAccount(
+    accountId: string,
+    pendingToken: string | null,
+    authnBaseUrl: string | null,
+    expectedToken: string | null | undefined,
+  ): Promise<AccountCredentialDeletion> {
+    return this.enqueue(async () => {
+      let removed: AccountCredentialDeletion;
+      if (pendingToken === null) {
+        return this.deleteCapturedAccount(
+          accountId,
+          authnBaseUrl,
+          expectedToken,
+        );
+      }
+      if (this.tokenStore.cancelPendingSignIn !== undefined) {
+        removed = await this.tokenStore.cancelPendingSignIn(
+          accountId,
+          pendingToken,
+        );
+      } else {
+        await this.tokenStore.deleteIfToken(pendingToken);
+        const credentials = await this.tokenStore.get();
+        return credentials === null
+          ? { kind: "absent" }
+          : { kind: "kept", credentials };
+      }
+      if (removed.kind === "deleted" && authnBaseUrl !== null) {
+        await signOutSessionViaHttp(authnBaseUrl, removed.refreshToken);
+      }
+      return removed;
+    });
+  }
+
+  private async deleteCapturedAccount(
+    accountId: string,
+    authnBaseUrl: string | null,
+    expectedToken: string | null | undefined,
+  ): Promise<AccountCredentialDeletion> {
+    let capturedToken = expectedToken ?? null;
+    if (authnBaseUrl !== null || expectedToken === undefined) {
+      const stored = await this.tokenStore.get();
+      if (
+        stored !== null &&
+        stored.user.id === accountId &&
+        (expectedToken === undefined ||
+          sameSignInSession(expectedToken, stored.token))
+      ) {
+        capturedToken = stored.token;
+      }
+    }
+    const removed = await this.tokenStore.deleteIfAccount(
+      accountId,
+      capturedToken,
+    );
+    if (authnBaseUrl === null) return removed;
+    if (removed.kind === "deleted") {
+      await signOutSessionViaHttp(authnBaseUrl, removed.refreshToken);
+    } else if (
+      removed.kind === "kept" &&
+      removed.blockedByPendingSignIn !== true &&
+      capturedToken !== null &&
+      removed.credentials?.user.id === accountId &&
+      sameSignInSession(capturedToken, removed.credentials.token)
+    ) {
+      // A refresh won the local compare, but the server sign-in is still the
+      // one this request intended to end.
+      await signOutSessionViaHttp(
+        authnBaseUrl,
+        removed.credentials.refreshToken,
+      );
+    }
+    return removed;
+  }
+
+  get retiresAccountsInMain(): boolean {
+    return this.tokenStore.retiresAccountsInMain === true;
   }
 
   /** Owned-watcher change subscription. */

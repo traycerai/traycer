@@ -72,11 +72,10 @@ import {
   buildOverviewManagement,
   selectHostOverviewTab,
 } from "@/components/settings/panels/__tests__/host-overview-test-support";
-import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 
 afterEach(() => {
   cleanup();
-  useSelectionAuthorityStore.getState().reset();
   resetNegotiatedManifests();
   scopeOverrides.current = {};
   hostBindingMock.current = null;
@@ -112,7 +111,6 @@ function renderLocalDown(options: {
               label: "Update required",
               detail: null,
               tone: "warn" as const,
-              live: false,
             },
           }
         : {}),
@@ -169,27 +167,18 @@ describe("Overview — this machine's own host, down (LocalHostDownActions)", ()
   });
 
   it("this computer shown from its account row with an incompatible lease offers Update host and no down actions", async () => {
-    useSelectionAuthorityStore.getState().applyKernelSnapshot({
-      attached: true,
-      preferredHostId: "host-local-down",
-      targetHostId: "host-local-down",
-      effectiveHostId: "host-local-down",
-      leases: [
-        {
-          hostId: "host-local-down",
-          status: "dead",
-          dead: {
-            reason: "incompatible",
-            detail: {
-              code: "PROTOCOL_MAJOR_MISMATCH",
-              hostVersion: "1.1.4",
-              minSupportedVersion: "1.2.0",
-              clientCompatibility: null,
-            },
-          },
-        },
+    const hostId = "host-local-down";
+    mountTestSelectionAuthority({
+      hosts: [
+        { hostId, kind: "local", teamOwned: false, route: "relay" as const },
       ],
-      selectionRevision: 1,
+      localHostId: hostId,
+      pool: "disabled",
+    }).reportIncompatible(hostId, {
+      code: "PROTOCOL_MAJOR_MISMATCH",
+      hostVersion: "1.1.4",
+      minSupportedVersion: "1.2.0",
+      clientCompatibility: null,
     });
     const management = buildOverviewManagement({
       getRemovalState: vi.fn(() => Promise.resolve({ removedByUser: true })),

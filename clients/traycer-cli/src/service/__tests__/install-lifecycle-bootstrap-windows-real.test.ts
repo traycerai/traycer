@@ -5,6 +5,18 @@ import { dirname, join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import type { ServiceController, ServiceLabel } from "../index";
 
+vi.mock("../home-binding", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../home-binding")>();
+  const os = await import("node:os");
+  return {
+    ...actual,
+    OS_HOME_PROBE: {
+      ...actual.OS_HOME_PROBE,
+      accountHome: () => os.homedir(),
+    },
+  };
+});
+
 // Test 31b's bootstrap half (T08 ruling 11), where finding 4 lived: the
 // lifecycle's `not-installed` branch with a bootstrap (`host install`, and
 // ensure's register, on a machine read as not installed) registers through
@@ -246,6 +258,7 @@ it.each([
       },
     };
     const handle = createServiceInstallLifecycle({
+      command: "host install",
       environment: "production",
       bootstrap: null,
       force: false,
@@ -310,6 +323,7 @@ it("a running host stays up when both definition reads fail during pre-swap repa
   };
 
   const handle = createServiceInstallLifecycle({
+    command: "host install",
     environment: "production",
     bootstrap: null,
     force: false,
@@ -382,6 +396,7 @@ describe("31b (bootstrap): the lifecycle's not-installed branch over the real Wi
     };
 
     const handle = createServiceInstallLifecycle({
+      command: "host install",
       environment: "production",
       bootstrap: { enableLinger: false, allowSelfInvocation: true },
       force: false,

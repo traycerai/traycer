@@ -205,6 +205,7 @@ describe("composer path paste/drop integration (real editor)", () => {
     });
 
     it("inserts a single path span on drop when dataTransfer also carries text/html and text/plain", async () => {
+      const authored = vi.fn();
       const file = new File(["notes"], "notes.txt", { type: "text/plain" });
       const resolveDroppedFilePaths = vi.fn(() =>
         Promise.resolve(["/repo/notes.txt"]),
@@ -217,6 +218,7 @@ describe("composer path paste/drop integration (real editor)", () => {
         mentionRoots: ["/repo"],
         initialContent: paragraphText("AAAABBBB"),
         initialSelection: { from: 5, to: 5 },
+        onAuthoredDocumentChange: authored,
       });
 
       vi.spyOn(EditorView.prototype, "posAtCoords").mockReturnValue({
@@ -234,6 +236,7 @@ describe("composer path paste/drop integration (real editor)", () => {
       await flushMicrotasks();
 
       expect(resolveDroppedFilePaths).toHaveBeenCalledOnce();
+      expect(authored).toHaveBeenCalledOnce();
       expect(textRuns(handleRef.current)).toEqual([
         { text: "AAAA", code: false },
         { text: "notes.txt", code: true },
@@ -623,6 +626,7 @@ interface MountOptions {
     readonly to: number;
   } | null;
   readonly fileRoute: ComposerFileRoute | null;
+  readonly onAuthoredDocumentChange: (() => void) | undefined;
 }
 
 const DEFAULT_MOUNT: MountOptions = {
@@ -630,6 +634,7 @@ const DEFAULT_MOUNT: MountOptions = {
   initialContent: { type: "doc", content: [{ type: "paragraph" }] },
   initialSelection: null,
   fileRoute: null,
+  onAuthoredDocumentChange: undefined,
 };
 
 async function mountedHandle(
@@ -690,6 +695,7 @@ async function mountedComposer(
       initialSelection={opts.initialSelection}
       fileRoute={target.fileRoute}
       pathsReachTarget={target.pathsReachTarget}
+      onAuthoredDocumentChange={opts.onAuthoredDocumentChange}
     />
   );
   const view = render(harness());
@@ -735,6 +741,7 @@ function Harness({
   initialSelection,
   fileRoute,
   pathsReachTarget,
+  onAuthoredDocumentChange,
 }: {
   readonly handleRef: { current: ComposerPromptEditorHandle | null };
   readonly fileDrops: IFileDropHost;
@@ -746,6 +753,7 @@ function Harness({
   } | null;
   readonly fileRoute: ComposerFileRoute | null;
   readonly pathsReachTarget: boolean;
+  readonly onAuthoredDocumentChange: (() => void) | undefined;
 }) {
   const [pickerStore] = useState<ComposerPickerStore>(() =>
     createComposerPickerStore(),
@@ -783,13 +791,13 @@ function Harness({
         ingestPastedComposerImages={null}
         stabilizeImageAttachmentCaret={false}
         onDocumentChange={() => undefined}
+        onAuthoredDocumentChange={onAuthoredDocumentChange}
         onSelectionChange={() => undefined}
         onSubmit={() => undefined}
         onPaste={paste.onPaste}
         onDragOver={paste.onDragOver}
         onDrop={paste.onDrop}
         onKeyDown={undefined}
-        interceptKeyDown={null}
         onFocus={() => undefined}
         onBlur={() => undefined}
         onEditorReady={null}

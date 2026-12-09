@@ -9,44 +9,44 @@
 
 /* Respect the platform preference without adding an application setting. */
 @media (prefers-reduced-transparency: reduce) {
-  :is(
-    [data-slot="dialog-overlay"],
-    [data-slot="sheet-overlay"],
-    [data-slot="drawer-overlay"],
-    [data-slot="mobile-nav-overlay"]
-  ) {
+  [data-slot="dialog-overlay"],
+  [data-slot="sheet-overlay"],
+  [data-slot="drawer-overlay"],
+  [data-slot="mobile-nav-overlay"] {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
 }
 
 /* Shared surface fills; embedded command lists inherit transparency.
-   Tooltip appearances retain their inverted foreground/background tokens. */
-:is(
-  [data-slot="dialog-content"],
-  [data-slot="alert-dialog-content"],
-  [data-slot="popover-content"]:not(:where([data-appearance="tooltip"])),
-  [data-slot="dropdown-menu-content"],
-  [data-slot="dropdown-menu-sub-content"],
-  [data-slot="context-menu-content"],
-  [data-slot="context-menu-sub-content"],
-  [data-slot="select-content"],
-  [data-slot="hover-card-content"]:not(:where([data-appearance="tooltip"])),
-  [data-slot="sheet-content"],
-  [data-slot="drawer-content"],
-  [data-slot="composer-menu"],
-  [data-slot="mention-preview-panel"],
-  [data-slot="artifact-link-popover"],
-  [data-slot="floating-draft-popover"],
-  [data-slot="thread-hover-popover"],
-  [data-slot="mention-suggestion"],
-  [data-slot="quote-selection-popover"],
-  [data-slot="office-legend-popover"],
-  [data-profile-usage-sidecar],
-  [data-minimap-list-card],
-  .tc-editor-bubble-menu,
-  .tc-node-block-toolbar
-) {
+   Tooltip appearances retain their inverted foreground/background tokens.
+   The surface lists in this file are plain selector lists, not `:is()`: the
+   style engine files each selector under its attribute or class and tries it
+   only on elements carrying one, where it tries an `:is()` list on every
+   element. */
+[data-slot="dialog-content"],
+[data-slot="alert-dialog-content"],
+[data-slot="popover-content"]:not(:where([data-appearance="tooltip"])),
+[data-slot="dropdown-menu-content"],
+[data-slot="dropdown-menu-sub-content"],
+[data-slot="context-menu-content"],
+[data-slot="context-menu-sub-content"],
+[data-slot="select-content"],
+[data-slot="hover-card-content"]:not(:where([data-appearance="tooltip"])),
+[data-slot="sheet-content"],
+[data-slot="drawer-content"],
+[data-slot="composer-menu"],
+[data-slot="mention-preview-panel"],
+[data-slot="artifact-link-popover"],
+[data-slot="floating-draft-popover"],
+[data-slot="thread-hover-popover"],
+[data-slot="mention-suggestion"],
+[data-slot="quote-selection-popover"],
+[data-slot="office-legend-popover"],
+[data-profile-usage-sidecar],
+[data-minimap-list-card],
+.tc-editor-bubble-menu,
+.tc-node-block-toolbar {
   --command-surface-background: transparent;
   background-color: var(--popover);
 }
@@ -75,48 +75,45 @@ code,
     --panel-motion-duration: 0ms;
   }
 }
-:root
-  :is(
-    [data-slot="dialog-content"],
-    [data-slot="dialog-overlay"],
-    [data-slot="alert-dialog-content"],
-    [data-slot="alert-dialog-overlay"],
-    [data-slot="sheet-content"],
-    [data-slot="sheet-overlay"],
-    [data-slot="drawer-content"],
-    [data-slot="drawer-overlay"],
-    [data-slot="popover-content"],
-    [data-slot="dropdown-menu-content"],
-    [data-slot="dropdown-menu-sub-content"],
-    [data-slot="context-menu-content"],
-    [data-slot="context-menu-sub-content"],
-    [data-slot="select-content"],
-    [data-slot="hover-card-content"],
-    [data-slot="tooltip-content"],
-    [data-slot="collapsible-content"],
-    [data-slot="tabs-content"],
-    [data-slot="sidebar-gap"],
-    [data-slot="sidebar-container"],
-    [data-slot="sidebar-rail"],
-    [data-slot="sidebar-group-label"],
-    [data-slot="sidebar-group-action"],
-    [data-slot="sidebar-menu-button"],
-    [data-slot="sidebar-menu-action"],
-    [data-slot="composer-menu"],
-    [data-slot="mention-preview-panel"],
-    [data-slot="artifact-link-popover"],
-    [data-slot="floating-draft-popover"],
-    [data-slot="thread-hover-popover"],
-    [data-slot="mention-suggestion"],
-    [data-slot="quote-selection-popover"],
-    [data-slot="office-legend-popover"],
-    [data-slot="collapsible-trigger"] svg,
-    [data-profile-usage-sidecar],
-    [data-minimap-list-card],
-    [data-landing-terminal-panel],
-    .tc-editor-bubble-menu,
-    .tc-node-block-toolbar
-  ) {
+:root [data-slot="dialog-content"],
+:root [data-slot="dialog-overlay"],
+:root [data-slot="alert-dialog-content"],
+:root [data-slot="alert-dialog-overlay"],
+:root [data-slot="sheet-content"],
+:root [data-slot="sheet-overlay"],
+:root [data-slot="drawer-content"],
+:root [data-slot="drawer-overlay"],
+:root [data-slot="popover-content"],
+:root [data-slot="dropdown-menu-content"],
+:root [data-slot="dropdown-menu-sub-content"],
+:root [data-slot="context-menu-content"],
+:root [data-slot="context-menu-sub-content"],
+:root [data-slot="select-content"],
+:root [data-slot="hover-card-content"],
+:root [data-slot="tooltip-content"],
+:root [data-slot="collapsible-content"],
+:root [data-slot="tabs-content"],
+:root [data-slot="sidebar-gap"],
+:root [data-slot="sidebar-container"],
+:root [data-slot="sidebar-rail"],
+:root [data-slot="sidebar-group-label"],
+:root [data-slot="sidebar-group-action"],
+:root [data-slot="sidebar-menu-button"],
+:root [data-slot="sidebar-menu-action"],
+:root [data-slot="composer-menu"],
+:root [data-slot="mention-preview-panel"],
+:root [data-slot="artifact-link-popover"],
+:root [data-slot="floating-draft-popover"],
+:root [data-slot="thread-hover-popover"],
+:root [data-slot="mention-suggestion"],
+:root [data-slot="quote-selection-popover"],
+:root [data-slot="office-legend-popover"],
+:root [data-slot="collapsible-trigger"] svg,
+:root [data-profile-usage-sidecar],
+:root [data-minimap-list-card],
+:root [data-landing-terminal-panel],
+:root .tc-editor-bubble-menu,
+:root .tc-node-block-toolbar {
   animation-duration: var(--panel-motion-duration);
 }
 /*
@@ -125,34 +122,29 @@ code,
  * animates Floating UI's first transform from (0, 0), and lags every re-anchor.
  * Keyframe timing above is independent of positioning and remains shared.
  */
-:root
-  :is(
-    [data-slot="sheet-content"],
-    [data-slot="sidebar-gap"],
-    [data-slot="sidebar-container"],
-    [data-slot="sidebar-rail"],
-    [data-slot="sidebar-group-label"],
-    [data-slot="sidebar-group-action"],
-    [data-slot="sidebar-menu-button"],
-    [data-slot="sidebar-menu-action"],
-    [data-slot="collapsible-trigger"] svg,
-    [data-landing-terminal-panel],
-    .tc-node-block-toolbar
-  ) {
+:root [data-slot="sheet-content"],
+:root [data-slot="sidebar-gap"],
+:root [data-slot="sidebar-container"],
+:root [data-slot="sidebar-rail"],
+:root [data-slot="sidebar-group-label"],
+:root [data-slot="sidebar-group-action"],
+:root [data-slot="sidebar-menu-button"],
+:root [data-slot="sidebar-menu-action"],
+:root [data-slot="collapsible-trigger"] svg,
+:root [data-landing-terminal-panel],
+:root .tc-node-block-toolbar {
   transition-duration: var(--panel-motion-duration);
 }
 /* Vaul writes inline settle durations; preserve its transition-property: none while dragging. */
-:root :is([data-slot="drawer-content"], [data-slot="drawer-overlay"]) {
+:root [data-slot="drawer-content"],
+:root [data-slot="drawer-overlay"] {
   animation-duration: var(--panel-motion-duration) !important;
   transition-duration: var(--panel-motion-duration) !important;
 }
 
-:root[data-theme-sidebar-artwork]
-  :is(
-    [data-epic-sidebar-panel],
-    [data-slot="sidebar-inner"],
-    [data-settings-sidebar]
-  ) {
+:root[data-theme-sidebar-artwork] [data-epic-sidebar-panel],
+:root[data-theme-sidebar-artwork] [data-slot="sidebar-inner"],
+:root[data-theme-sidebar-artwork] [data-settings-sidebar] {
   background-image:
     linear-gradient(
       color-mix(in srgb, var(--sidebar) 92%, transparent),
@@ -166,24 +158,27 @@ code,
 /* The column paints one continuous image behind its rail and panel body. */
 :root[data-theme-sidebar-artwork]
   [data-epic-sidebar-panel]
-  :is(
-    [data-slot="sidebar"],
-    [data-slot="sidebar-inner"],
-    [data-epic-sidebar-rail]
-  ) {
+  [data-slot="sidebar"],
+:root[data-theme-sidebar-artwork]
+  [data-epic-sidebar-panel]
+  [data-slot="sidebar-inner"],
+:root[data-theme-sidebar-artwork]
+  [data-epic-sidebar-panel]
+  [data-epic-sidebar-rail] {
   background-color: transparent;
   background-image: none;
 }
 
-:is([data-epic-sidebar-panel], [data-settings-sidebar]) {
+[data-epic-sidebar-panel],
+[data-settings-sidebar] {
   position: relative;
   isolation: isolate;
 }
 
 :root[data-theme-sidebar-artwork]
-  :is([data-epic-sidebar-panel], [data-settings-sidebar]):has(
-    > .sidebar-artwork .appearance-wallpaper
-  ) {
+  [data-epic-sidebar-panel]:has(> .sidebar-artwork .appearance-wallpaper),
+:root[data-theme-sidebar-artwork]
+  [data-settings-sidebar]:has(> .sidebar-artwork .appearance-wallpaper) {
   background-image: none;
 }
 

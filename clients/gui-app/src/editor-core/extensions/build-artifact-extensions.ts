@@ -1,5 +1,17 @@
-import { Extension, type AnyExtension, type Editor } from "@tiptap/core";
-import { Plugin } from "@tiptap/pm/state";
+import {
+  Extension,
+  type AnyExtension,
+  type Editor,
+  type NodeViewRenderer,
+} from "@tiptap/core";
+import { ReactNodeViewRenderer } from "@tiptap/react";
+import { Plugin, PluginKey } from "@tiptap/pm/state";
+import {
+  yCursorPlugin,
+  ySyncPluginKey,
+  yUndoPluginKey,
+} from "@tiptap/y-tiptap";
+import { rebindableCollaborationPlugin } from "../artifact-collaboration-rebind";
 import {
   canApplyBodyEdit,
   isUnsyncedExitFenceHeld,
@@ -8,7 +20,7 @@ import Collaboration, { isChangeOrigin } from "@tiptap/extension-collaboration";
 import CollaborationCaret from "@tiptap/extension-collaboration-caret";
 import { Placeholder } from "@tiptap/extensions";
 import * as Y from "yjs";
-import type { Awareness } from "y-protocols/awareness";
+import { Awareness } from "y-protocols/awareness";
 import type { CollabUser } from "../awareness/derive-collab-user";
 import { holdEditorPresence } from "../awareness/editor-presence";
 import { FencePromotionExtension } from "../nodes/shared/fence-promotion-extension";
@@ -20,6 +32,32 @@ import { CommentDecorationsExtension } from "./comment-decorations-extension";
 import { CommentShortcutExtension } from "./comment-shortcut-extension";
 import { MarkdownClipboard } from "./markdown-clipboard-extension";
 import { ArtifactFindExtension } from "./artifact-find-extension";
+import { MermaidNodeView } from "../nodes/mermaid/mermaid-node-view";
+import { WireframeNodeView } from "../nodes/wireframe/wireframe-node-view";
+import { ArtifactImageNodeView } from "../nodes/image/artifact-image-node-view";
+import { ArtifactCodeBlockNodeView } from "../nodes/code-block/artifact-code-block-node-view";
+
+const artifactNodeViews = new Map<string, () => NodeViewRenderer>([
+  [
+    "mermaidBlock",
+    () =>
+      ReactNodeViewRenderer(MermaidNodeView, {
+        // The embedded source editor owns events and DOM updates inside the atom.
+        stopEvent: () => true,
+        ignoreMutation: () => true,
+      }),
+  ],
+  [
+    "uiPreviewBlock",
+    () =>
+      ReactNodeViewRenderer(WireframeNodeView, {
+        stopEvent: () => true,
+        ignoreMutation: () => true,
+      }),
+  ],
+  ["image", () => ReactNodeViewRenderer(ArtifactImageNodeView)],
+  ["codeBlock", () => ReactNodeViewRenderer(ArtifactCodeBlockNodeView)],
+]);
 
 const ArtifactCollaboration = Collaboration.extend({
   addCommands() {
@@ -34,8 +72,15 @@ const ArtifactCollaboration = Collaboration.extend({
     };
   },
   addProseMirrorPlugins() {
+    const plugins = this.parent?.() ?? [];
     return [
-      ...(this.parent?.() ?? []),
+      ...plugins.map((plugin) => {
+        if (plugin.spec.key === ySyncPluginKey)
+          return rebindableCollaborationPlugin(plugin, "sync");
+        if (plugin.spec.key === yUndoPluginKey)
+          return rebindableCollaborationPlugin(plugin, "undo");
+        return plugin;
+      }),
       new Plugin({
         filterTransaction: (transaction) =>
           !transaction.docChanged ||
@@ -53,8 +98,109 @@ const ArtifactCollaboration = Collaboration.extend({
  * the host stream.
  */
 export interface ArtifactAwarenessProvider {
-  readonly awareness: Awareness;
+  awareness: Awareness;
 }
+
+interface EditorPresenceLease {
+  release: () => void;
+  readonly provider: ArtifactAwarenessProvider;
+}
+
+const presenceLeases = new WeakMap<Editor, EditorPresenceLease>();
+
+/** Transfer this editor's presence after its successor binding is installed. */
+export function transferArtifactEditorPresence(
+  editor: Editor,
+  awareness: Awareness,
+  user: CollabUser,
+): void {
+  const lease = presenceLeases.get(editor);
+  if (lease === undefined) return;
+  const release = holdEditorPresence(awareness, user);
+  const releasePrevious = lease.release;
+  lease.release = release;
+  lease.provider.awareness = awareness;
+  releasePrevious();
+}
+
+interface CaretStorage {
+  users: Array<{ clientId: number; [key: string]: unknown }>;
+}
+
+export const artifactCaretAwarenessKey = new PluginKey<Awareness>(
+  "artifactCaretAwareness",
+);
+
+export function createArtifactCaretAwarenessPlugin(
+  awareness: Awareness,
+  user: object,
+  storage: CaretStorage,
+): Plugin {
+  return new Plugin({
+    key: artifactCaretAwarenessKey,
+    state: {
+      init: () => awareness,
+      apply: (_transaction, value) => value,
+    },
+    view: () => {
+      const update = () => {
+        storage.users = Array.from(
+          awareness.getStates(),
+          ([clientId, state]) => {
+            const value: unknown = state.user;
+            return typeof value === "object" && value !== null
+              ? { ...value, clientId }
+              : { clientId };
+          },
+        );
+      };
+      awareness.setLocalStateField("user", user);
+      update();
+      awareness.on("update", update);
+      return {
+        destroy: () => {
+          awareness.off("update", update);
+          storage.users = [];
+        },
+      };
+    },
+  });
+}
+
+const ArtifactCollaborationCaret = CollaborationCaret.extend({
+  addProseMirrorPlugins() {
+    const provider: unknown = this.options.provider;
+    const user: unknown = this.options.user;
+    if (
+      typeof provider !== "object" ||
+      provider === null ||
+      !("awareness" in provider) ||
+      !(provider.awareness instanceof Awareness) ||
+      typeof user !== "object" ||
+      user === null
+    )
+      throw new Error("Invalid artifact collaboration caret configuration");
+    const options = this.options;
+    const cursor: unknown = yCursorPlugin(provider.awareness, {
+      cursorBuilder: (value: Record<string, unknown>) => options.render(value),
+      selectionBuilder: (value: Record<string, unknown>) =>
+        options.selectionRender(value),
+    });
+    if (!(cursor instanceof Plugin))
+      throw new Error("Invalid collaboration cursor plugin");
+    return [
+      rebindableCollaborationPlugin(
+        createArtifactCaretAwarenessPlugin(
+          provider.awareness,
+          user,
+          this.storage,
+        ),
+        "awareness",
+      ),
+      rebindableCollaborationPlugin(cursor, "cursor"),
+    ];
+  },
+});
 
 export interface BuildArtifactExtensionsParams {
   readonly doc: Y.Doc;
@@ -73,14 +219,14 @@ export interface BuildArtifactExtensionsParams {
    * viewers and streamed agent docs never see it. The visual comes from the
    * `.tc-editor-prose .is-editor-empty::before` rule in `styles/editor.css`.
    */
-  readonly placeholderText: string;
+  readonly placeholderText: string | (() => string);
   /**
    * Hint rendered inside an empty leading level-1 heading - the Notion-style
    * "title line" a hand-created artifact opens on (see
    * `seedArtifactTitleHeading`). Distinct from `placeholderText` (the body
    * hint) so the title line prompts for a title, not a description.
    */
-  readonly titlePlaceholderText: string;
+  readonly titlePlaceholderText: string | (() => string);
 }
 
 /**
@@ -128,20 +274,23 @@ export function buildArtifactExtensions(
     titlePlaceholderText,
   } = params;
   const provider: ArtifactAwarenessProvider = { awareness };
-  let releasePresence: (() => void) | null = null;
   // The caret publishes `user` but never withdraws it; this editor's share of
   // the body's presence ends when it is destroyed.
   const EditorPresence = Extension.create({
     name: "editorPresence",
     onBeforeCreate() {
-      releasePresence = holdEditorPresence(awareness, {
-        name: user.name,
-        color: user.color,
+      presenceLeases.set(this.editor, {
+        release: holdEditorPresence(awareness, user),
+        provider,
       });
     },
     onDestroy() {
-      releasePresence?.();
-      releasePresence = null;
+      try {
+        presenceLeases.get(this.editor)?.release();
+      } catch {
+        // Presence observers must not prevent the editor view from closing.
+      }
+      presenceLeases.delete(this.editor);
     },
   });
 
@@ -152,7 +301,7 @@ export function buildArtifactExtensions(
     // manager its serializer reads is already in storage.
     MarkdownClipboard,
     ArtifactCollaboration.configure({ document: doc, fragment }),
-    CollaborationCaret.configure({
+    ArtifactCollaborationCaret.configure({
       provider,
       user: { name: user.name, color: user.color },
     }),
@@ -180,8 +329,14 @@ export function buildArtifactExtensions(
           headingLevel:
             typeof node.attrs.level === "number" ? node.attrs.level : null,
           pos,
-          titlePlaceholderText,
-          placeholderText,
+          titlePlaceholderText:
+            typeof titlePlaceholderText === "function"
+              ? titlePlaceholderText()
+              : titlePlaceholderText,
+          placeholderText:
+            typeof placeholderText === "function"
+              ? placeholderText()
+              : placeholderText,
         }),
     }),
   ];
@@ -190,11 +345,17 @@ export function buildArtifactExtensions(
   // private `marked`: this function runs once per editor, so each editor's
   // tokenizer registrations live and die with it instead of accumulating on
   // the module singleton (see `createArtifactMarkdownExtension`).
-  return artifactDocumentBundle.extensions.flatMap((extension) =>
-    extension.name === "markdown"
-      ? [createArtifactMarkdownExtension(), ...editorOnlyExtensions]
-      : [extension],
-  );
+  return artifactDocumentBundle.extensions.flatMap((extension) => {
+    if (extension.name === "markdown") {
+      return [createArtifactMarkdownExtension(), ...editorOnlyExtensions];
+    }
+    // Body replay uses the same document schema without loading the
+    // interactive node views or their application dependencies.
+    const addNodeView = artifactNodeViews.get(extension.name);
+    return [
+      addNodeView === undefined ? extension : extension.extend({ addNodeView }),
+    ];
+  });
 }
 
 /**

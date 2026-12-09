@@ -48,6 +48,8 @@ export interface BrowserViewEntry {
    * by then the host frame that named the profile is long gone.
    */
   readonly profile: BrowserSessionProfile;
+  /** Resolved Electron session partition for this guest (`releaseIsolatedSessionStorage`). */
+  readonly partition: string;
   /** The guest itself. Capability code talks only to this. */
   readonly webContents: BrowserViewWebContents;
   readonly listeners: BrowserViewListenerMap;
@@ -128,6 +130,12 @@ export interface BrowserViewNativeIdentity {
   readonly registrationId: string;
   /** Current renderer connection that owns this guest's lifecycle stream. */
   lifecycleWindowId: string;
+  /**
+   * The stream connection that last ensured this guest, by birth or restore.
+   * A release that names no registration never closes a guest that
+   * connection still holds.
+   */
+  ensuredOnConnectionId: string | null;
   readonly lifecycle: NativeBrowserViewLifecycle;
 }
 

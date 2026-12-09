@@ -14,7 +14,10 @@ import {
   type HostProfile,
   type HostSandboxState,
 } from "@traycer/protocol/host/host-status";
-import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import type {
+  SandboxCost,
+  SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
 import {
   hostListItemToDirectoryEntry,
   type RemoteHostDirectoryEntry,
@@ -27,7 +30,10 @@ import {
   installHostConnectionRegistrySource,
   resetHostConnectionRegistryForTest,
 } from "@traycer-clients/shared/host-client/host-connection-registry";
-import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import {
+  sandboxCostFixture,
+  sandboxSummaryFixture,
+} from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 const HOST_ID = "host-sbx-1";
@@ -39,6 +45,7 @@ const mocks = vi.hoisted(() => ({
   binding: null as FakeSandboxBinding | null,
   entry: null as RemoteHostDirectoryEntry | null,
   list: null as { sandboxes: readonly SandboxSummary[] } | null,
+  costs: null as { sandboxes: readonly SandboxCost[] } | null,
 }));
 
 vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
@@ -54,6 +61,10 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
     isFetching: false,
     refetch: vi.fn(),
   }),
+}));
+vi.mock("@/hooks/sandboxes/use-sandbox-costs-query", () => ({
+  useSandboxCosts: () => ({ data: mocks.costs }),
+  useCachedSandboxCosts: () => mocks.costs ?? null,
 }));
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
@@ -151,6 +162,7 @@ beforeEach(() => {
   mocks.binding = createFakeSandboxBinding();
   mocks.entry = null;
   mocks.list = null;
+  mocks.costs = null;
   installHostConnectionRegistrySource({
     directory: {
       findById: (hostId) => (hostId === HOST_ID ? mocks.entry : null),
@@ -261,6 +273,32 @@ describe("<SandboxTileStateFrame /> frozen team sandbox", () => {
     const clock = sandboxFrozenClock(frozenAt);
     if (clock === null) throw new Error("expected a removal clock");
     expect(overlayParagraph(overlay, 1).textContent).toBe(clock);
+  });
+
+  it("names the kept files between the team's line and the destroy day", () => {
+    const frozenAt = new Date(2026, 8, 1, 12).getTime();
+    setEntry({
+      state: "suspended",
+      frozen: true,
+      owner: TEAM,
+      profile: "agent",
+      summary: { wakePayer: ADA, frozenAt },
+    });
+    mocks.costs = {
+      sandboxes: [sandboxCostFixture({ keptFilesMillicredits: 1_221 })],
+    };
+    renderFrame();
+
+    expect(
+      Array.from(
+        screen.getByTestId("sandbox-tile-overlay").querySelectorAll("p"),
+        (paragraph) => paragraph.textContent,
+      ),
+    ).toEqual([
+      `${hostSandboxStateWord("suspended")} · ${sandboxTeamFrozenLine("Alpha")}`,
+      "Kept files $1.23.",
+      sandboxFrozenClock(frozenAt),
+    ]);
   });
 
   it("names the team when the sandbox list has no row for the host", () => {

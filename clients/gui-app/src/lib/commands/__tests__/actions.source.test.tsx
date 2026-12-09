@@ -1,15 +1,46 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { cleanup, render } from "@testing-library/react";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import type { ReactNode } from "react";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import {
+  CommandPaletteShell,
+  RootView,
+  type PaletteRootListProps,
+} from "@/components/command-palette/command-palette-shell";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  HostReadinessControllerContext,
+  useHostReadinessController,
+} from "@/components/layout/host-readiness-controller-context";
 import { MobileStripFormScope } from "@/components/layout/tabs/mobile-strip-form-scope";
 import { actionsSource } from "@/lib/commands/sources/actions.source";
+import { useLandingNewTabAvailability } from "@/components/home/terminal-panel/landing-new-tab-availability";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import type { CommandContext, CommandItem } from "@/lib/commands/types";
 import { ACTION_META, getDefaultBindings } from "@/lib/keybindings/actions";
+import { registerDynamicActionHandler } from "@/lib/keybindings/dispatch";
+import { useCommandPaletteStore } from "@/stores/command-palette/command-palette-store";
 import { setMobileApp, setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
+import { useTabsStore } from "@/stores/tabs/store";
 
 function ctx(): CommandContext {
   return {
@@ -46,6 +77,11 @@ function captureItems(): ReadonlyArray<CommandItem> {
   return captured;
 }
 
+function LandingActionsRoot(props: PaletteRootListProps) {
+  const items = actionsSource.useItems(props.ctx);
+  return <RootView {...props} items={items} loading={false} />;
+}
+
 /** The real scope and width rule, in the installed app, at a `#root` width. */
 function captureItemsInInstalledApp(
   contentWidthPx: number,
@@ -74,15 +110,177 @@ describe("actionsSource", () => {
     useKeybindingStore.setState({ bindings: getDefaultBindings() });
     useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
     useLayoutStore.getState().setRegionValues("homeTab", { shown: "hidden" });
+    useSelectionAuthorityStore.getState().reset();
+    useLandingNewTabAvailability.setState(null);
+    useTabsStore.setState(useTabsStore.getInitialState(), true);
   });
 
   afterEach(() => {
     cleanup();
+    useCommandPaletteStore.setState({
+      open: false,
+      query: "",
+      pinnedIds: [],
+      recentIds: [],
+    });
     setMobileApp(false);
     setPhoneLayoutOnly(false);
     useKeybindingStore.setState({ bindings: getDefaultBindings() });
     useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
     useLayoutStore.getState().setRegionValues("homeTab", { shown: "hidden" });
+    useSelectionAuthorityStore.getState().reset();
+    useLandingNewTabAvailability.setState(null);
+    useTabsStore.setState(useTabsStore.getInitialState(), true);
+  });
+
+  it.each([
+    { id: "app.terminal.new", label: "New terminal" },
+    { id: "app.browser.new", label: "New browser tab" },
+  ] as const)(
+    "ignores click and Enter on the rendered landing $label action with zero ready leases",
+    ({ id, label }) => {
+      const dispatched = vi.fn();
+      onTestFinished(registerDynamicActionHandler(id, dispatched));
+      mountTestSelectionAuthority({ hosts: [] });
+      useLandingNewTabAvailability.setState({
+        terminalDisabled: true,
+        browserDisabled: true,
+      });
+      useCommandPaletteStore.setState({
+        open: true,
+        query: label,
+        pinnedIds: [],
+        recentIds: [],
+      });
+      render(
+        <TooltipProvider>
+          <CommandPaletteShell ctx={ctx()} RootList={LandingActionsRoot} />
+        </TooltipProvider>,
+      );
+
+      const option = screen.getByRole("option", { name: new RegExp(label) });
+      expect(option.getAttribute("aria-disabled")).toBe("true");
+      fireEvent.click(option);
+      fireEvent.keyDown(
+        screen.getByRole("combobox", { name: "Search commands" }),
+        {
+          key: "Enter",
+          code: "Enter",
+        },
+      );
+      expect(dispatched).not.toHaveBeenCalled();
+      expect(useCommandPaletteStore.getState().recentIds).toEqual([]);
+      expect(useCommandPaletteStore.getState().open).toBe(true);
+    },
+  );
+
+  it("updates the open palette's terminal action as a staged terminal becomes unavailable", () => {
+    mountTestSelectionAuthority({ hosts: [] });
+    useLandingNewTabAvailability.setState({
+      terminalDisabled: false,
+      browserDisabled: true,
+    });
+    let captured: ReadonlyArray<CommandItem> = [];
+    function PaletteItems() {
+      captured = actionsSource.useItems(ctx());
+      return null;
+    }
+    render(<PaletteItems />);
+
+    const terminalAction = () =>
+      captured.find((item) => item.actionId === "app.terminal.new");
+    expect(terminalAction()?.disabled).toBeUndefined();
+
+    act(() => {
+      useLandingNewTabAvailability.setState({
+        terminalDisabled: true,
+        browserDisabled: true,
+      });
+    });
+
+    expect(terminalAction()?.disabled).toBe(true);
+  });
+
+  it("disables app.terminal.new and app.browser.new (including readDisabled) only on the Start page while startPageAwaitingHost is true", () => {
+    mountTestSelectionAuthority({
+      hosts: [
+        { hostId: "h1", kind: "local", teamOwned: false, route: "relay" },
+      ],
+      savedPick: "h1",
+      readyComputers: ["h1"],
+    });
+    useLandingNewTabAvailability.setState({
+      terminalDisabled: false,
+      browserDisabled: false,
+    });
+    let captured: ReadonlyArray<CommandItem> = [];
+
+    function ActionsHostLatches(props: {
+      readonly startPageAwaitingHost: boolean;
+      readonly children: ReactNode;
+    }): ReactNode {
+      const base = useHostReadinessController();
+      return (
+        <HostReadinessControllerContext.Provider
+          value={{
+            ...base,
+            startPageAwaitingHost: props.startPageAwaitingHost,
+            hasBeenDefaultHostReady: !props.startPageAwaitingHost,
+          }}
+        >
+          {props.children}
+        </HostReadinessControllerContext.Provider>
+      );
+    }
+
+    function PaletteItems(): ReactNode {
+      captured = actionsSource.useItems(ctx());
+      return null;
+    }
+
+    const view = render(
+      <ActionsHostLatches startPageAwaitingHost>
+        <PaletteItems />
+      </ActionsHostLatches>,
+    );
+
+    const terminalItem = () =>
+      captured.find((item) => item.id === "action:app.terminal.new");
+    const browserItem = () =>
+      captured.find((item) => item.id === "action:app.browser.new");
+    const newTabStates = () =>
+      [terminalItem(), browserItem()].map((item) => ({
+        disabled: item?.disabled,
+        read: item?.readDisabled?.(),
+      }));
+    const blocked = { disabled: true, read: true };
+    const offered = { disabled: undefined, read: false };
+
+    expect(newTabStates()).toStrictEqual([blocked, blocked]);
+
+    const epicTab = { kind: "epic", id: "epic-tab-1" } as const;
+    act(() => {
+      useTabsStore.getState().ensurePresent(epicTab);
+      useTabsStore.getState().focusRef(epicTab);
+    });
+
+    expect(newTabStates()).toStrictEqual([offered, offered]);
+
+    const draftTab = { kind: "draft", id: "draft-tab-1" } as const;
+    act(() => {
+      useTabsStore.getState().ensurePresent(draftTab);
+      useTabsStore.getState().focusRef(draftTab);
+    });
+
+    expect(newTabStates()).toStrictEqual([blocked, blocked]);
+
+    view.rerender(
+      <ActionsHostLatches startPageAwaitingHost={false}>
+        <PaletteItems />
+      </ActionsHostLatches>,
+    );
+
+    expect(newTabStates()).toStrictEqual([offered, offered]);
   });
 
   it("emits one item per chord-kind action and skips digit-kind ones", () => {
@@ -107,11 +305,6 @@ describe("actionsSource", () => {
   it("skips composer.drafts (owned by the context-gated composer source)", () => {
     const ids = captureItems().map((item) => item.id);
     expect(ids).not.toContain("action:composer.drafts");
-  });
-
-  it("skips composer.suggestion.accept (matched by the composer's own editor)", () => {
-    const ids = captureItems().map((item) => item.id);
-    expect(ids).not.toContain("action:composer.suggestion.accept");
   });
 
   it("lists the desktop-only status-bar toggle on desktop", () => {

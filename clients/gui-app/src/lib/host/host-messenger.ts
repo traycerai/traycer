@@ -5,6 +5,7 @@ import {
 } from "@traycer-clients/shared/host-client/minimum-host-version";
 import type { HostTokenSource } from "@traycer-clients/shared/auth/host-token-source";
 import {
+  heldHostTokenBearerFor,
   hostTokenBearerFor,
   trackHostTokenMints,
   type HostTokenAccess,
@@ -56,12 +57,17 @@ import { transportEvidenceRelay } from "@/lib/host/transport-evidence";
 import { appServerClock } from "@/lib/clock/app-server-clock";
 import { getGuiClientIdentity } from "@/lib/host/client-identity";
 import {
+  getWindowLineageId,
+  nextPoolConnectionLineageId,
+} from "@/lib/host/window-lineage";
+import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import {
   HOST_POST_OPEN_ATTESTATION_WINDOW_MS,
   WsRpcClient,
+  type CredentialRenewalProbe,
   type RequestIdProvider,
   type WsRpcClientOptions,
 } from "@traycer-clients/shared/host-transport/ws-rpc-client";
@@ -71,10 +77,20 @@ import type {
 } from "@traycer/protocol/framework/index";
 import {
   hostStreamRpcRegistry,
+  type HostRpcRegistry,
   type HostStreamRpcRegistry,
 } from "@traycer/protocol/host/registry";
 
 const DEFAULT_HOST_RPC_FRAME_TIMEOUT_MS = 30_000;
+
+/**
+ * The app's {@link CredentialRenewal.probe}: a released floor method every
+ * host answers, with no effect.
+ */
+export const HOST_STATUS_CREDENTIAL_RENEWAL_PROBE: CredentialRenewalProbe<
+  HostRpcRegistry
+> = (send) => send("host.status", {});
+
 const TRANSPORT_KEY_SEPARATOR = "\u0000";
 
 /**
@@ -178,6 +194,7 @@ export function buildRawHostMessengerForTarget<
       webSocketFactory: browserStreamWebSocketFactory,
       requestId: params.requestId,
       clientIdentity: getGuiClientIdentity(),
+      windowLineageId: nextPoolConnectionLineageId,
       proactiveWakeEligible: true,
     });
     if (poolTransport === null) return null;
@@ -215,8 +232,11 @@ export function buildRawHostMessengerForTarget<
       confirmRowBeforeSignIn: params.confirmRowBeforeSignIn,
       door: appHostDoorObserver(params.target.hostId),
       // The same as `buildHostStreamClient`: the first builder of this
-      // `(hostId, userId)` session sets it for every consumer.
+      // `(hostId, userId)` session sets these for every consumer.
       showsNobodySignedIn: true,
+      showsLocalRecordStalled: true,
+      takesOwnDeleteVerdict: true,
+      readsProfileRefusalCodes: true,
       onState: noteHostTokenRefusal,
       cloudAuthorized: params.cloudAuthorized,
       auth: params.auth,
@@ -233,6 +253,7 @@ export function buildRawHostMessengerForTarget<
       requestId: params.requestId,
       evidence: transportEvidenceRelay,
       clientIdentity: getGuiClientIdentity(),
+      windowLineageId: getWindowLineageId,
       // A messenger binding carries unary RPCs (and, if a stream client is
       // built over the same session, snapshot-shaped streams): nothing a
       // reconnect replay could double-execute. Messenger-only bindings are in
@@ -269,10 +290,12 @@ export function buildRawHostMessengerForTarget<
       hostAttestationWindowMs: HOST_POST_OPEN_ATTESTATION_WINDOW_MS,
       clientIdentity: getGuiClientIdentity(),
       doorFor: appHostDoorObserver,
+      showsLocalRecordStalled: true,
       ...localDoorBearers(
         localDoorHostTokens(params.hostTokens),
-        () => params.target,
+        params.resolveTarget,
         params.auth,
+        params.authnBaseUrl,
       ),
     }),
     remoteTransport: null,
@@ -318,6 +341,12 @@ export interface BuildRuntimeHostMessengerParams<
   readonly auth: StreamAuthRevalidator | null;
   readonly authnBaseUrl: string;
   readonly hostTokens: HostTokenSource;
+  /**
+   * Moves this computer's open session onto a renewed host-only token before
+   * the old one ends. `null`: nothing is sent, and an idle session meets the
+   * old token's end.
+   */
+  readonly credentialRenewal: CredentialRenewal<Registry> | null;
   readonly requestId: RequestIdProvider;
   /**
    * Ready-boundary evidence for the runtime binding's remote session, keyed
@@ -342,6 +371,12 @@ export interface BuildRuntimeHostMessengerParams<
     hostId: string,
     fatal: FatalErrorDetails,
   ) => void;
+}
+
+export interface CredentialRenewal<Registry extends VersionedRpcRegistry> {
+  readonly probe: CredentialRenewalProbe<Registry>;
+  /** The person signed in now, read live at each renewal. */
+  readonly signIn: () => OpenFrameBearerSource | null;
 }
 
 export function buildRuntimeHostMessenger<
@@ -429,6 +464,8 @@ class RuntimeHostMessenger<
     fatal: FatalErrorDetails,
   ) => void;
   private localMessenger: WsRpcClient<Registry> | null = null;
+  private readonly credentialRenewal: CredentialRenewal<Registry> | null;
+  private readonly stopRenewalWatch: () => void;
   private readonly belowMinimumHostIds = new Set<string>();
   /**
    * The remote bindings, keyed by the host they serve. Two slots: the server
@@ -514,6 +551,25 @@ class RuntimeHostMessenger<
     this.requestId = params.requestId;
     this.onRemoteAvailabilityRecovered = params.onRemoteAvailabilityRecovered;
     this.onRemoteSessionTerminal = params.onRemoteSessionTerminal;
+    this.credentialRenewal = params.credentialRenewal;
+    // A renewed token, not a first one or a removal: the open session still
+    // holds the token it replaced.
+    const renewal = params.credentialRenewal;
+    this.stopRenewalWatch =
+      renewal === null
+        ? () => undefined
+        : params.hostTokens.subscribe((change) => {
+            if (
+              change.replaced === null ||
+              params.hostTokens.current(change.userId, change.hostId) ===
+                null ||
+              renewal.signIn()?.identity.userId !== change.userId
+            )
+              return;
+            void this.localMessenger
+              ?.renewSessionCredentials(change.hostId, renewal.signIn)
+              .catch(() => undefined);
+          });
   }
 
   private localMessengerForRequest(): WsRpcClient<Registry> {
@@ -528,11 +584,14 @@ class RuntimeHostMessenger<
       hostAttestationWindowMs: HOST_POST_OPEN_ATTESTATION_WINDOW_MS,
       clientIdentity: getGuiClientIdentity(),
       doorFor: appHostDoorObserver,
+      showsLocalRecordStalled: true,
       ...localDoorBearers(
         localDoorHostTokens(this.hostTokens),
         this.resolveTarget,
         this.auth,
+        this.authnBaseUrl,
       ),
+      credentialRenewalProbe: this.credentialRenewal?.probe,
     });
     return this.localMessenger;
   }
@@ -658,6 +717,7 @@ class RuntimeHostMessenger<
    */
   dispose(): void {
     this.disposed = true;
+    this.stopRenewalWatch();
     this.belowMinimumHostIds.clear();
     this.currentBearer = null;
     this.detachOrphanAvailability();
@@ -1123,9 +1183,12 @@ function localDoorBearers(
   tokens: HostTokenAccess,
   resolveRow: (hostId: string) => HostDirectoryEntry | null,
   recovery: StreamAuthRevalidator | null,
+  authnBaseUrl: string,
 ): Pick<
   WsRpcClientOptions<VersionedRpcRegistry>,
   | "hostBearerFor"
+  | "previousAccountAuth"
+  | "heldHostBearerFor"
   | "releasedSignOnFor"
   | "releasedHosts"
   | "heldTokenRefusedFor"
@@ -1133,7 +1196,16 @@ function localDoorBearers(
 > {
   const tracked = trackHostTokenMints(tokens, processReleasedHosts);
   return {
+    previousAccountAuth: ({ endpoint, bearer }) => {
+      const row = resolveRow(endpoint.hostId);
+      return row?.kind === "local" &&
+        endpoint.websocketUrl !== null &&
+        row.websocketUrl === endpoint.websocketUrl
+        ? { authnBaseUrl, bearer }
+        : null;
+    },
     hostBearerFor: hostTokenBearerFor(tracked, noteHostTokenRefusal),
+    heldHostBearerFor: heldHostTokenBearerFor(tracked),
     releasedSignOnFor: signInForLocalRow(resolveRow, recovery, tracked),
     releasedHosts: processReleasedHosts,
     heldTokenRefusedFor: (authority, presented, instance) =>

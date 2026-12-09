@@ -229,6 +229,7 @@ export interface ChatMessageActionsInput {
   readonly slashCatalog: SlashCommandCatalog | null;
   readonly mentionRoots: ReadonlyArray<string>;
   readonly fallbackToGlobalMentionRoots: boolean;
+  readonly isActive: boolean;
   readonly currentEpicId: string;
   readonly node: ChatSurfaceNode;
   readonly chatTitle: string | null;
@@ -423,6 +424,7 @@ export function useChatMessageActions(
     slashCatalog,
     mentionRoots,
     fallbackToGlobalMentionRoots,
+    isActive,
     currentEpicId,
     node,
     chatTitle,
@@ -1061,6 +1063,8 @@ export function useChatMessageActions(
           interviewDeliveryRetry,
         };
       }
+      if (message.statusLabel === "Pending")
+        return DELIVERING_USER_MESSAGE_ACTIONS.pending;
       const persistentMessageId = editablePersistentMessageId(message);
       if (persistentMessageId === null) return null;
       // Ahead of every gate below: the status shows whatever else is going on,
@@ -1096,6 +1100,7 @@ export function useChatMessageActions(
         confirmingDelete: confirmingDeleteMessageId === persistentMessageId,
         editing: chatMessageEditingForInlineEdit({
           editing,
+          isActive,
           canModifyMessages,
           editSettings,
           mentionRoots,
@@ -1141,6 +1146,7 @@ export function useChatMessageActions(
       editSettings,
       fallbackToGlobalMentionRoots,
       forkAtAssistantMessage,
+      isActive,
       interviewDeliveryRetryProtocolSupported,
       mentionRoots,
       messageDelivery,

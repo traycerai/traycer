@@ -212,12 +212,17 @@ function readySession(): FakeSession {
     subscribeWithParamsProvider: vi.fn(() => {
       throw new Error("not exercised by this test");
     }),
+    subscribeWithParamsProviderAtVersion: vi.fn(() => {
+      throw new Error("not exercised by this test");
+    }),
     notifyBearerRotated: vi.fn(),
     notifyCloudVerdictChanged: vi.fn(),
     wake: vi.fn(),
     onClosed: () => () => undefined,
     subscribeAvailabilityRecovered: () => () => undefined,
     subscribeReadinessLost: () => () => undefined,
+    isHostAttached: () => true,
+    subscribeHostAttached: () => () => undefined,
     // The gate under test never negotiates a method; these answer inert
     // defaults so the fake satisfies the session interface.
     getMethodSupport: () => "supported",

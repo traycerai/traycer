@@ -7,6 +7,7 @@ import type {
   SandboxAutomationOpenFetchResult,
   SandboxControlFailure,
   SandboxCreateFetchResult,
+  SandboxFetchResult,
   SandboxListFetchResult,
   SandboxLifecycleVerbFetchResult,
   SandboxVerbFetchResult,
@@ -20,6 +21,7 @@ import type {
 } from "@traycer/protocol/host/sandbox-control";
 
 type ListSandboxes = () => Promise<SandboxListFetchResult>;
+type GetSandbox = (sandboxId: string) => Promise<SandboxFetchResult>;
 type CreateSandbox = (
   request: SandboxCreateRequest,
 ) => Promise<SandboxCreateFetchResult>;
@@ -55,6 +57,7 @@ export interface FakeSandboxAuth extends StagedSandboxAuth {
     (teamId: string) => Promise<TeamEnvironmentFetchResult>
   >;
   readonly listSandboxes: Mock<ListSandboxes>;
+  readonly getSandbox: Mock<GetSandbox>;
   readonly createSandbox: Mock<CreateSandbox>;
   readonly runSandboxVerb: Mock<RunSandboxVerb>;
   readonly destroySandbox: Mock<DestroySandbox>;
@@ -85,6 +88,11 @@ export function createFakeSandboxBinding(): FakeSandboxBinding {
       >(() => Promise.resolve({ kind: "not-a-member" })),
       listSandboxes: vi.fn<ListSandboxes>(() =>
         Promise.resolve({ kind: "ok", response: { sandboxes: [] } }),
+      ),
+      // A fake that holds no such row: the server's answer for one the
+      // viewer cannot read, which is also its answer for one that never existed.
+      getSandbox: vi.fn<GetSandbox>(() =>
+        Promise.resolve(refusal(404, "sandbox_not_found")),
       ),
       createSandbox: vi.fn<CreateSandbox>(() =>
         Promise.resolve({

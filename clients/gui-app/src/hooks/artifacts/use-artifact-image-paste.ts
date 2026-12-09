@@ -1,9 +1,16 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import type { Editor } from "@tiptap/core";
 import type { Transaction } from "@tiptap/pm/state";
 import { Mapping } from "@tiptap/pm/transform";
 import { MAX_ARTIFACT_IMAGE_BYTES } from "@traycer/protocol/host/epic/unary-schemas";
 import * as Y from "yjs";
+import { yUndoPluginKey } from "@tiptap/y-tiptap";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
+import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
+import { toastIndeterminateHostWrite } from "@/lib/owner-host-write-error-toast";
 import { useComposerPasteEvents } from "@/hooks/composer/use-composer-paste";
 import type {
   ComposerImageConversionResult,
@@ -18,8 +25,14 @@ import {
   runEpicWrite,
 } from "@/lib/windows/unsynced-exit-fence";
 import { useRunnerHost } from "@/providers/use-runner-host";
+import {
+  authorizesCloudCapability,
+  useAuthStore,
+} from "@/stores/auth/auth-store";
 import { commitArtifactImageWithRetry } from "./commit-artifact-image-with-retry";
 import { useArtifactImageOperations } from "./use-artifact-image-operations";
+import { beginArtifactImageSettlement } from "./artifact-image-settlement-barrier";
+import { editorYjsBinding } from "@/editor-core/yjs-editor-positions";
 
 export interface PreparedArtifactImage {
   readonly operationId: string;
@@ -35,19 +48,138 @@ export interface ArtifactImagePasteResult {
   readonly paste: UseComposerPasteResult;
 }
 
+function requireImageAdmission(ready: boolean): void {
+  if (!ready) throw new DOMException("Image admission closed", "AbortError");
+}
+
 const insertedArtifactImages = new WeakMap<
   PreparedArtifactImage,
-  Y.XmlElement
+  {
+    readonly position: Y.RelativePosition;
+    readonly doc: Y.Doc;
+    readonly undo: Y.UndoManager | null;
+  }
 >();
+const pendingImageSettlements = new WeakMap<
+  PreparedArtifactImage,
+  () => void
+>();
+const bodyUndoManagers = new WeakMap<Y.Doc, Set<Y.UndoManager>>();
+const pendingBodyImages = new WeakMap<Y.Doc, Set<PreparedArtifactImage>>();
+
+function beginBodyImageSettlement(
+  editor: Editor,
+  images: ReadonlyArray<PreparedArtifactImage>,
+): () => void {
+  const releaseEditor = beginArtifactImageSettlement(editor);
+  const doc = collaborationFragment(editor)?.doc;
+  if (doc === null || doc === undefined) return releaseEditor;
+  let pending = pendingBodyImages.get(doc);
+  if (pending === undefined) {
+    pending = new Set();
+    pendingBodyImages.set(doc, pending);
+  }
+  for (const image of images) pending.add(image);
+  return () => {
+    for (const image of images) pending.delete(image);
+    if (pending.size === 0) pendingBodyImages.delete(doc);
+    releaseEditor();
+  };
+}
+
+function preventPendingImageDrag(editor: Editor): () => void {
+  const dom = editor.view.dom;
+  const prevent = (event: DragEvent): void => {
+    const binding = editorYjsBinding(editor);
+    if (binding === null) return;
+    const pending = pendingBodyImages.get(binding.doc);
+    if (pending === undefined) return;
+    const nodes = new Set<unknown>();
+    for (const image of pending) {
+      const inserted = insertedArtifactImages.get(image);
+      if (inserted === undefined) continue;
+      const current: unknown = Y.createAbsolutePositionFromRelativePosition(
+        inserted.position,
+        inserted.doc,
+      )?.type;
+      if (current instanceof Y.XmlElement)
+        nodes.add(binding.mapping.get(current));
+    }
+    const { from, to } = editor.state.selection;
+    const result = { blocked: false };
+    editor.state.doc.descendants((node, pos) => {
+      if (!nodes.has(node)) return true;
+      const nodeDom = editor.view.nodeDOM(pos);
+      const target = event.target;
+      if (
+        (from < pos + node.nodeSize && pos < to) ||
+        (nodeDom !== null && target instanceof Node && nodeDom.contains(target))
+      )
+        result.blocked = true;
+      return !result.blocked;
+    });
+    if (result.blocked) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  };
+  dom.addEventListener("dragstart", prevent, true);
+  return () => {
+    dom.removeEventListener("dragstart", prevent, true);
+  };
+}
+
+function editorUndoManager(editor: Editor): Y.UndoManager | null {
+  return (
+    (
+      yUndoPluginKey.getState(editor.state) as
+        | { undoManager: Y.UndoManager }
+        | undefined
+    )?.undoManager ?? null
+  );
+}
+
+function registerBodyUndoManager(editor: Editor): () => void {
+  const doc = collaborationFragment(editor)?.doc;
+  const undo = editorUndoManager(editor);
+  if (doc === null || doc === undefined || undo === null) return () => {};
+  let managers = bodyUndoManagers.get(doc);
+  if (managers === undefined) {
+    managers = new Set();
+    bodyUndoManagers.set(doc, managers);
+  }
+  managers.add(undo);
+  return () => {
+    managers.delete(undo);
+    if (managers.size === 0) bodyUndoManagers.delete(doc);
+  };
+}
+
+function releaseImageSettlement(image: PreparedArtifactImage): void {
+  const release = pendingImageSettlements.get(image);
+  if (release === undefined) return;
+  pendingImageSettlements.delete(image);
+  release();
+}
+
+function insertWithImageSettlement(
+  editor: Editor,
+  images: ReadonlyArray<PreparedArtifactImage>,
+  insert: () => boolean,
+): boolean {
+  const image = images[0];
+  pendingImageSettlements.set(image, beginBodyImageSettlement(editor, images));
+  let inserted = false;
+  try {
+    inserted = insert();
+    return inserted;
+  } finally {
+    if (!inserted) releaseImageSettlement(image);
+  }
+}
 
 function collaborationFragment(editor: Editor): Y.XmlFragment | null {
-  const collaboration = editor.extensionManager.extensions.find(
-    (extension) => extension.name === "collaboration",
-  );
-  const options: unknown = collaboration?.options;
-  if (typeof options !== "object" || options === null) return null;
-  if (!("fragment" in options)) return null;
-  const fragment: unknown = options.fragment;
+  const fragment: unknown = editorYjsBinding(editor)?.type;
   return fragment instanceof Y.XmlFragment ? fragment : null;
 }
 
@@ -72,6 +204,33 @@ function removeYImage(image: Y.XmlElement): boolean {
   return true;
 }
 
+// A failed insert which is currently absent must not be restored by undo or
+// redo. Remove only its Yjs item from restoration ranges, preserving other
+// edits in those same history entries.
+function forgetImageRestoration(
+  undo: Y.UndoManager | null,
+  image: Y.XmlElement,
+): void {
+  const id = image._item?.id;
+  if (undo === null || id === undefined) return;
+  for (const entry of [...undo.undoStack, ...undo.redoStack]) {
+    const ranges = entry.deletions.clients.get(id.client);
+    if (ranges === undefined) continue;
+    const remaining = ranges.flatMap((range) => {
+      const end = range.clock + range.len;
+      if (id.clock < range.clock || id.clock >= end) return [range];
+      const parts = [];
+      if (range.clock < id.clock)
+        parts.push({ clock: range.clock, len: id.clock - range.clock });
+      if (id.clock + 1 < end)
+        parts.push({ clock: id.clock + 1, len: end - id.clock - 1 });
+      return parts;
+    });
+    if (remaining.length === 0) entry.deletions.clients.delete(id.client);
+    else entry.deletions.clients.set(id.client, remaining);
+  }
+}
+
 function removeArtifactImage(
   editor: Editor | null,
   image: PreparedArtifactImage,
@@ -79,7 +238,20 @@ function removeArtifactImage(
   const inserted = insertedArtifactImages.get(image);
   if (inserted !== undefined) {
     insertedArtifactImages.delete(image);
-    removeYImage(inserted);
+    // A relative position inside the image follows its Yjs redo lineage,
+    // unlike the original XmlElement object which undo/redo replaces.
+    const current: unknown = Y.createAbsolutePositionFromRelativePosition(
+      inserted.position,
+      inserted.doc,
+    )?.type;
+    if (current instanceof Y.XmlElement) {
+      const node = current as Y.XmlElement;
+      if (!removeYImage(node)) {
+        forgetImageRestoration(inserted.undo, node);
+        for (const undo of bodyUndoManagers.get(inserted.doc) ?? [])
+          forgetImageRestoration(undo, node);
+      }
+    }
     return;
   }
   if (editor === null || editor.isDestroyed) return;
@@ -104,9 +276,38 @@ export function useArtifactImagePaste(
   editor: Editor | null,
   epicId: string,
   artifactId: string,
+  readiness: {
+    readonly canInsert: () => boolean;
+    readonly subscribe: (listener: () => void) => () => void;
+  },
 ): ArtifactImagePasteResult {
+  const { canInsert, subscribe: subscribeReadiness } = readiness;
+  useLayoutEffect(() => {
+    if (editor === null || editor.isDestroyed) return;
+    const unregister = registerBodyUndoManager(editor);
+    const removeDragGuard = preventPendingImageDrag(editor);
+    return () => {
+      unregister();
+      removeDragGuard();
+    };
+  });
+  const admission = useRef({ ready: false, epoch: 0 });
+  const updateAdmission = useCallback(() => {
+    const ready = canInsert();
+    if (admission.current.ready && !ready) admission.current.epoch += 1;
+    admission.current.ready = ready;
+  }, [canInsert]);
+  useLayoutEffect(() => {
+    updateAdmission();
+  });
+  useLayoutEffect(
+    () => subscribeReadiness(updateAdmission),
+    [subscribeReadiness, updateAdmission],
+  );
   const runnerHost = useRunnerHost();
   const operations = useArtifactImageOperations(epicId);
+  const client = useEpicSessionHostClient();
+  const hostId = useEpicSessionHostId();
 
   const commitOperation = useCallback(
     (operationId: string) =>
@@ -117,6 +318,28 @@ export function useArtifactImagePaste(
     (operationId: string) => operations.abort(artifactId, operationId),
     [artifactId, operations],
   );
+  const verifyPoolAttachment = useCallback(
+    async (hash: string, userId: string | null): Promise<boolean> => {
+      if (
+        userId === null ||
+        !authorizesCloudCapability(useAuthStore.getState().status) ||
+        client?.getActiveHostId() !== POOL_HOST_ID ||
+        client.getRequestContextUserId() !== userId
+      )
+        return false;
+      return client
+        .request("epic.fetchArtifactAttachment", {
+          epicId,
+          artifactId,
+          hash,
+        })
+        .then(
+          (response) => response.ok,
+          () => false,
+        );
+    },
+    [artifactId, client, epicId],
+  );
 
   const imageIngest = useMemo(
     (): ComposerImageIngest<PreparedArtifactImage> => ({
@@ -125,6 +348,8 @@ export function useArtifactImagePaste(
         signal,
       ): Promise<ComposerImageConversionResult<PreparedArtifactImage>> => {
         const prepared: PreparedArtifactImage[] = [];
+        if (!canInsert()) return { attrs: [], release: () => undefined };
+        const admissionEpoch = admission.current.epoch;
         try {
           for (const file of files) {
             if (!file.type.startsWith("image/")) continue;
@@ -134,9 +359,12 @@ export function useArtifactImagePaste(
               );
             }
             signal.throwIfAborted();
-            const response = await operations.prepareBytes(
-              new Uint8Array(await file.arrayBuffer()),
+            const bytes = new Uint8Array(await file.arrayBuffer());
+            signal.throwIfAborted();
+            requireImageAdmission(
+              canInsert() && admission.current.epoch === admissionEpoch,
             );
+            const response = await operations.prepareBytes(bytes);
             prepared.push({
               operationId: response.operationId,
               src: response.src,
@@ -189,29 +417,58 @@ export function useArtifactImagePaste(
         // dependent commit and any rollback before a seal can be requested.
         await runEpicWrite(async () => {
           await abortUninserted;
+          const userId = client?.getRequestContextUserId() ?? null;
           const results = await Promise.allSettled(
             accepted.map((image) => commitOperation(image.operationId)),
           );
-          let failure: Error | null = null;
-          for (const [index, result] of results.entries()) {
-            const image = accepted[index];
-            if (result.status === "fulfilled") {
+          const failures = await Promise.all(
+            results.map(async (result, index): Promise<Error | null> => {
+              const image = accepted[index];
               image.abortPending = false;
-              continue;
-            }
-            void abortOperation(image.operationId).catch(() => {});
-            image.abortPending = false;
-            failure ??=
-              result.reason instanceof Error
-                ? result.reason
+              if (result.status === "fulfilled") return null;
+
+              const cause: unknown = result.reason;
+              if (
+                hostId === POOL_HOST_ID &&
+                cause instanceof HostRpcError &&
+                hostWriteFailureOutcome(cause, hostId) === "unknown"
+              ) {
+                // Verify the bytes through the requester that sent Finish.
+                if (await verifyPoolAttachment(image.attachmentHash, userId))
+                  return null;
+                rollbackAdmittedBodyWrite(() =>
+                  removeArtifactImage(editor, image),
+                );
+                return new Error("The artifact image could not be committed.");
+              }
+
+              void abortOperation(image.operationId).catch(() => {});
+              rollbackAdmittedBodyWrite(() =>
+                removeArtifactImage(editor, image),
+              );
+              return cause instanceof Error
+                ? cause
                 : new Error("The artifact image could not be committed.");
-            rollbackAdmittedBodyWrite(() => removeArtifactImage(editor, image));
-          }
-          if (failure !== null) throw failure;
-        });
+            }),
+          );
+          const failure = failures.find((error) => error !== null);
+          if (failure !== undefined) throw failure;
+        }).finally(() => releaseImageSettlement(accepted[0]));
       },
       onRejected: (error, aborted) => {
-        if (aborted) return;
+        if (
+          hostId === POOL_HOST_ID &&
+          error instanceof HostRpcError &&
+          hostWriteFailureOutcome(error, hostId) === "unknown"
+        ) {
+          toastIndeterminateHostWrite();
+          return;
+        }
+        if (
+          aborted ||
+          (error instanceof DOMException && error.name === "AbortError")
+        )
+          return;
         reportableErrorToast(
           "Couldn't add the image to this artifact.",
           {
@@ -227,13 +484,23 @@ export function useArtifactImagePaste(
         );
       },
     }),
-    [abortOperation, commitOperation, editor, operations],
+    [
+      abortOperation,
+      canInsert,
+      client,
+      commitOperation,
+      editor,
+      hostId,
+      operations,
+      verifyPoolAttachment,
+    ],
   );
 
   const insertAttrs = useCallback(
     (images: ReadonlyArray<PreparedArtifactImage>): number => {
       if (
         isUnsyncedExitFenceHeld() ||
+        !canInsert() ||
         editor === null ||
         editor.isDestroyed ||
         !editor.isEditable
@@ -258,33 +525,48 @@ export function useArtifactImagePaste(
         editor.state.selection.empty &&
         selectionParent.isTextblock &&
         selectionParent.content.size === 0;
-      const inserted = editor
-        .chain()
-        .focus()
-        .insertContent(
-          replacesEmptyTextblock
-            ? [...imageContent, { type: "paragraph" }]
-            : imageContent,
-        )
-        .run();
+      const inserted = insertWithImageSettlement(editor, images, () =>
+        editor
+          .chain()
+          .focus()
+          .insertContent(
+            replacesEmptyTextblock
+              ? [...imageContent, { type: "paragraph" }]
+              : imageContent,
+          )
+          .run(),
+      );
       if (inserted && fragment !== null) {
         imageElements(fragment)
           .filter((image) => !existingImages.has(image))
           .slice(0, images.length)
           .forEach((image, index) => {
             const prepared = images[index];
-            insertedArtifactImages.set(prepared, image);
+            if (image.doc !== null)
+              insertedArtifactImages.set(prepared, {
+                doc: image.doc,
+                position: Y.createRelativePositionFromTypeIndex(image, 0),
+                undo: editorUndoManager(editor),
+              });
           });
       }
       return inserted ? images.length : 0;
     },
-    [editor],
+    [editor, canInsert],
   );
+  // Prepared bytes that have not yet entered the document are aborted if a
+  // move intervenes. Once inserted, their existing commit/rollback settles.
   const captureImageInsertion =
     useCallback((): ComposerImageInsertion<PreparedArtifactImage> | null => {
-      if (editor === null || editor.isDestroyed || !editor.isEditable) {
-        return null;
+      if (
+        editor === null ||
+        editor.isDestroyed ||
+        !editor.isEditable ||
+        !canInsert()
+      ) {
+        return { insert: () => 0, release: () => undefined };
       }
+      const epoch = admission.current.epoch;
       const bookmark = editor.state.selection.getBookmark();
       let mapping = new Mapping();
       let released = false;
@@ -305,6 +587,8 @@ export function useArtifactImagePaste(
         insert: (images) => {
           if (
             isUnsyncedExitFenceHeld() ||
+            !canInsert() ||
+            admission.current.epoch !== epoch ||
             editor.isDestroyed ||
             !editor.isEditable
           ) {
@@ -331,7 +615,7 @@ export function useArtifactImagePaste(
         },
         release,
       };
-    }, [editor, insertAttrs]);
+    }, [editor, insertAttrs, canInsert]);
   const beginPathInsertion = useCallback((): null => null, []);
   const filePaths = useMemo(
     () => ({
@@ -350,6 +634,7 @@ export function useArtifactImagePaste(
     filePaths,
     captureImageInsertion,
     fileAttach: null,
+    hostStarting: false,
   });
   return { supported: operations.supported, paste };
 }

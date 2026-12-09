@@ -1,12 +1,27 @@
-import { appendFile, mkdir, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { startMigration } from "../../engine/migration-engine";
+import {
+  sha256DigestSchema,
+  type MigrationId,
+} from "@traycer/protocol/config/data-migration-contracts";
+import type { EngineResult } from "../../engine/engine-types";
+import {
+  recoverAutomatic,
+  resumeMigration,
+  startMigration,
+} from "../../engine/migration-engine";
 import { underRoot } from "../../engine/content-inventory";
+import { readMoveReason } from "../../engine/move-reason";
 import {
   crashAtCheckpoint,
-  CrashError,
+  expectCrash,
+  assertStopped,
+  STATE_DISABLED,
+  FakeMoveTask,
+  assertDone,
   FakeProcessProbe,
+  freshContextImpact,
   harnessScope,
   NOTES_FILE,
   pathExists,
@@ -59,6 +74,14 @@ function okData(outcome: DataCommandOutcome): {
   if (outcome.status !== "ok")
     throw new Error(`expected ok, got ${outcome.code}: ${outcome.message}`);
   return { data: outcome.data, text: outcome.text.join("\n") };
+}
+
+function startWithoutReview(harness: EngineHarness): Promise<EngineResult> {
+  return startMigration(harness.makeDeps({}), {
+    destination: harness.destinationRoot,
+    acceptedSessionImpactDigest: null,
+    reviewImpact: false,
+  });
 }
 
 function statusDeps(harness: EngineHarness): DataCommandDeps {
@@ -157,13 +180,15 @@ describe.skipIf(process.platform === "win32")(
         occurrence: 1,
         normalize: harness.normalizeCheckpoint,
       });
-      await expect(
+      await expectCrash(
+        harness,
         startMigration(harness.makeDeps({ checkpoint: crash.checkpoint }), {
           destination: harness.destinationRoot,
           acceptedSessionImpactDigest: null,
           reviewImpact: false,
         }),
-      ).rejects.toBeInstanceOf(CrashError);
+        crash,
+      );
       const journal = readActiveJournal(harness.bootstrapDir);
       expect(journal.phase).toBe("copying");
       const before = await tree(harness);
@@ -182,6 +207,260 @@ describe.skipIf(process.platform === "win32")(
       expect(text).toContain("traycer data recover");
       expect(text).toContain("--rollback");
       expect(await tree(harness)).toEqual(before);
+    });
+
+    describe("a move that stopped and was put back", () => {
+      function cleanupLines(harness: EngineHarness, id: string): string[] {
+        return [
+          "Next:",
+          `  traycer data cleanup ${id}   delete the unused copy in ${harness.destinationRoot} (your data stays in ${harness.sourceRoot})`,
+        ];
+      }
+
+      /** The exact text for a rolled-back move that status lists. */
+      function rolledBackText(
+        harness: EngineHarness,
+        id: string,
+        after: readonly string[],
+      ): string[] {
+        return [
+          `Data folder: ${harness.sourceRoot} (default)`,
+          `Location record folder: ${harness.bootstrapDir}`,
+          "Traycer can start: yes",
+          `Migration ${id}: rolled-back`,
+          `  from ${harness.sourceRoot}`,
+          `  to   ${harness.destinationRoot}`,
+          ...after,
+        ];
+      }
+
+      function rolledBackEntry(
+        harness: EngineHarness,
+        id: string,
+      ): Record<string, unknown> {
+        return {
+          id,
+          kind: "valid",
+          phase: "rolled-back",
+          active: true,
+          source: harness.sourceRoot,
+          destination: harness.destinationRoot,
+          rollbackAllowed: false,
+          destinationLeftover: "present",
+          pointer: "previous",
+        };
+      }
+
+      async function refusedAtRepair(): Promise<{
+        readonly harness: EngineHarness;
+        readonly id: MigrationId;
+      }> {
+        const harness = await scope.create();
+        harness.maintenance.blockers = {
+          "repair-copy": [
+            {
+              code: "busy-source",
+              storeKey: "host/db",
+              message: "a store is busy",
+            },
+          ],
+        };
+        assertStopped(await startWithoutReview(harness));
+        return { harness, id: readActiveJournal(harness.bootstrapDir).id };
+      }
+
+      it("shows the kept reason in text and JSON, writing nothing", async () => {
+        const { harness, id } = await refusedAtRepair();
+        const before = await tree(harness);
+
+        const { data, text } = okData(await dataStatus(statusDeps(harness)));
+
+        expect(text.split("\n")).toEqual(
+          rolledBackText(harness, id, [
+            "  a store is busy",
+            ...cleanupLines(harness, id),
+          ]),
+        );
+        expect(migrationsOf(data)).toEqual([
+          {
+            ...rolledBackEntry(harness, id),
+            stopReason: {
+              code: "busy-source",
+              message: "a store is busy",
+              digest: null,
+            },
+          },
+        ]);
+        expect(await tree(harness)).toEqual(before);
+      });
+
+      it("shows the new session impact digest, offering no cleanup when nothing was copied", async () => {
+        const harness = await scope.create();
+        harness.maintenance.impacts = ({ phase }) =>
+          phase === "planned" ? [] : [freshContextImpact("s1")];
+        const stopped = assertStopped(await startWithoutReview(harness));
+        const digest = sha256DigestSchema.parse(stopped.blockers[0]?.object);
+        const id = readActiveJournal(harness.bootstrapDir).id;
+
+        const { data, text } = okData(await dataStatus(statusDeps(harness)));
+
+        expect(text.split("\n")).toEqual(
+          rolledBackText(harness, id, [
+            "  The sessions affected by the move changed while Traycer was stopping.",
+            `  Session impact digest: ${digest}`,
+          ]),
+        );
+        expect(migrationsOf(data)).toEqual([
+          {
+            ...rolledBackEntry(harness, id),
+            stopReason: {
+              code: "session-impact-changed",
+              message:
+                "The sessions affected by the move changed while Traycer was stopping.",
+              digest,
+            },
+          },
+        ]);
+      });
+
+      it("still shows the reason, but offers no cleanup, once the unused copy folder is gone", async () => {
+        const { harness, id } = await refusedAtRepair();
+        await rm(harness.destinationRoot, { recursive: true });
+
+        const { data, text } = okData(await dataStatus(statusDeps(harness)));
+
+        expect(text.split("\n")).toEqual(
+          rolledBackText(harness, id, ["  a store is busy"]),
+        );
+        expect(migrationsOf(data)[0]).toMatchObject({
+          destinationLeftover: "missing",
+          stopReason: { code: "busy-source" },
+        });
+      });
+
+      it("offers no cleanup when the folder there cannot be confirmed as the move's copy", async () => {
+        const { harness, id } = await refusedAtRepair();
+        await rename(
+          harness.destinationRoot,
+          join(harness.destinationParent, "moved-away"),
+        );
+        await mkdir(harness.destinationRoot);
+        await writeFile(join(harness.destinationRoot, "theirs"), "not ours");
+
+        const { data, text } = okData(await dataStatus(statusDeps(harness)));
+
+        expect(text.split("\n")).toEqual(
+          rolledBackText(harness, id, ["  a store is busy"]),
+        );
+        expect(migrationsOf(data)[0]).toMatchObject({
+          destinationLeftover: "changed",
+        });
+      });
+
+      it("still shows the phase when the reason record is missing", async () => {
+        const { harness, id } = await refusedAtRepair();
+        await rm(join(harness.bootstrapDir, `move-reason-${id}.json`));
+
+        const { data, text } = okData(await dataStatus(statusDeps(harness)));
+
+        expect(text.split("\n")).toEqual(
+          rolledBackText(harness, id, cleanupLines(harness, id)),
+        );
+        expect(migrationsOf(data)).toEqual([rolledBackEntry(harness, id)]);
+      });
+
+      it("lists a rolled-back move with neither reason nor copy folder in JSON only", async () => {
+        const { harness, id } = await refusedAtRepair();
+        await rm(join(harness.bootstrapDir, `move-reason-${id}.json`));
+        await rm(harness.destinationRoot, { recursive: true });
+
+        const { data, text } = okData(await dataStatus(statusDeps(harness)));
+
+        expect(text).not.toContain(id);
+        expect(migrationsOf(data)).toEqual([
+          {
+            id,
+            kind: "valid",
+            phase: "rolled-back",
+            active: true,
+            source: harness.sourceRoot,
+            destination: harness.destinationRoot,
+            rollbackAllowed: false,
+            destinationLeftover: "missing",
+          },
+        ]);
+      });
+    });
+
+    it("shows no reason under a move that was refused at activation and then completed", async () => {
+      const harness = await scope.create();
+      const moveTask = new FakeMoveTask(harness.services);
+      const refused = assertStopped(
+        await startMigration(
+          harness.makeDeps({
+            moveTask,
+            checkpoint: async (point) => {
+              if (point === "after-journal:activated")
+                await writeFile(harness.services.statePath, "replaced\n");
+            },
+          }),
+          {
+            destination: harness.destinationRoot,
+            acceptedSessionImpactDigest: null,
+            reviewImpact: false,
+          },
+        ),
+      );
+      const { id } = readActiveJournal(harness.bootstrapDir);
+      const why = refused.blockers[0]?.message;
+      const stuck = okData(await dataStatus(statusDeps(harness)));
+      expect(migrationsOf(stuck.data)[0]).toMatchObject({
+        stopReason: { code: "external-conflict", message: why },
+      });
+      await writeFile(harness.services.statePath, STATE_DISABLED);
+
+      assertDone(
+        await resumeMigration(harness.makeDeps({ moveTask }), {
+          acceptedSessionImpactDigest: null,
+          reviewImpact: false,
+        }),
+      );
+      const { data, text } = okData(await dataStatus(statusDeps(harness)));
+
+      expect([...moveTask.armed]).toEqual([]);
+      expect(migrationsOf(data)[0]).toMatchObject({ id, phase: "complete" });
+      expect(migrationsOf(data)[0]).not.toHaveProperty("stopReason");
+      expect(text).not.toContain(why);
+      expect(readMoveReason(harness.bootstrapDir, id)).toBeNull();
+    });
+
+    it("keeps the reason under a move that recovery landed rolled back", async () => {
+      const harness = await scope.create();
+      const crash = crashAtCheckpoint({
+        target: "after-journal:copying",
+        occurrence: 1,
+        normalize: harness.normalizeCheckpoint,
+      });
+      await expectCrash(
+        harness,
+        startMigration(harness.makeDeps({ checkpoint: crash.checkpoint }), {
+          destination: harness.destinationRoot,
+          acceptedSessionImpactDigest: null,
+          reviewImpact: false,
+        }),
+        crash,
+      );
+      const { id } = readActiveJournal(harness.bootstrapDir);
+
+      assertDone(await recoverAutomatic(harness.makeDeps({}), id));
+      const { data, text } = okData(await dataStatus(statusDeps(harness)));
+
+      expect(migrationsOf(data)[0]).toMatchObject({
+        id,
+        phase: "rolled-back",
+        stopReason: { code: "interrupted" },
+      });
+      expect(text.split("\n")).toContain("  The move was interrupted.");
     });
 
     it("reports an unchanged backup after a completed migration, with the cleanup step naming the migration id", async () => {

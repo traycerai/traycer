@@ -644,7 +644,7 @@ function TrailingContent(props: {
       {close === null ? null : (
         <span
           className={cn(
-            "grid shrink-0 items-center justify-items-end",
+            "grid shrink-0 grid-cols-1 items-center justify-items-end",
             // The close of a stayed status takes no room until revealed; every
             // other close has its own 20px cell, empty or holding the glyph.
             status !== null && !shared && !active

@@ -6,6 +6,7 @@ import {
 import { acquireHostConnection } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { isReopenableHostStreamClose } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import {
+  readStreamClientViewer,
   useStreamHostId,
   useStreamMethodSupport,
   useWsStreamClient,
@@ -128,6 +129,7 @@ export function ChatRecordsStreamMount(): ReactNode {
       // The stream also carries own-row changes for closed tasks. History
       // needs that edge even when there is no epic session to route into.
       const userId = useAuthStore.getState().contextMetadata?.userId;
+      if ((userId ?? null) !== answeredForViewer) return;
       if (userId !== undefined) {
         if (delta.kind === "upsert") {
           // The one helper, so a team host's environment-owned `own` row
@@ -161,6 +163,7 @@ export function ChatRecordsStreamMount(): ReactNode {
       // The session's host, not just its epic - see the doc above.
       if (getEpicSessionHandleHostId(handle) !== hostId) return;
       handle.store.getState().applyChatRecordDelta(delta);
+      handle.store.getState().applyChatRecordRefDelta(delta, answeredForViewer);
       // AFTER the rows are dispatched, and only on the paths that dispatched
       // them: the stamp announces "this client now holds the list at that
       // revision", and announcing it for a delta that was dropped above - no
@@ -168,6 +171,17 @@ export function ChatRecordsStreamMount(): ReactNode {
       // no store received. Both drops are early returns for exactly that
       // reason. One composite revision covers both record lists - see
       // `record-list-delta-stamps.ts`.
+      // The one place a frame reaches the shared stamp: a frame answered for
+      // an unknown viewer, or for one who is no longer signed in, announces
+      // nothing, since the held revision may only advance past rows answered
+      // for this viewer.
+      if (
+        answeredForViewer === null ||
+        answeredForViewer !==
+          (useAuthStore.getState().contextMetadata?.userId ?? null)
+      ) {
+        return;
+      }
       publishRecordListDeltaStamp(delta.epicId, listRevision);
     };
     const hostConnection = acquireHostConnection(hostId);
@@ -184,9 +198,9 @@ export function ChatRecordsStreamMount(): ReactNode {
       if (disposed) return;
       let client: ChatRecordsStreamClient | null = null;
       let openedAtMs = 0;
-      // The identity this session subscribes as: whom its frames answer for.
-      const answeredForViewer =
-        useAuthStore.getState().contextMetadata?.userId ?? null;
+      // The identity this session subscribes as: whom its frames answer for,
+      // taken from the client instance that answers them.
+      const answeredForViewer = readStreamClientViewer(streamClient);
       client = new ChatRecordsStreamClient({
         wsStreamClient: streamClient,
         callbacks: {

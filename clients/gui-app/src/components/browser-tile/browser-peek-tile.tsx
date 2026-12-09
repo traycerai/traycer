@@ -2,22 +2,43 @@ import { useBrowserViewport } from "./use-browser-viewport";
 import { BrowserViewportToolbar } from "./browser-viewport-toolbar";
 import { BrowserViewportFrame } from "./browser-viewport-frame";
 import {
+  useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
-  type ReactElement,
+  type ReactNode,
+  type RefObject,
+  type SyntheticEvent,
 } from "react";
+import {
+  isDocumentVisible,
+  subscribeDocumentVisibility,
+} from "@/lib/dom/document-visibility";
+import { backoffFor } from "@traycer/protocol/host-transport/backoff";
 import { AlertTriangle, Monitor, Pause, Radio, WifiOff } from "lucide-react";
 import type { HostResourceScope } from "@traycer/protocol/host/resource-scope";
+import { BROWSER_DIALOG_MESSAGE_MAX_CHARS } from "@traycer/protocol/host/browser/contracts";
 import {
   BrowserTileToolbar,
   BrowserTileToolbarCompact,
   type BrowserPictureInPictureControl,
 } from "@/components/epic-canvas/renderers/browser-tile-toolbar";
+import { BrowserDialogOverlay } from "./browser-dialog-overlay";
+import {
+  BrowserContinueHereButton,
+  BrowserNativeElsewhereSurface,
+} from "./browser-native-elsewhere-surface";
+import {
+  offersContinueHere,
+  openNativelyElsewhereSentence,
+} from "./browser-native-elsewhere";
 import { BrowserStartPage } from "./browser-start-page";
+import { OpenOnThisPhoneButton } from "./open-on-this-phone-button";
 import { useBrowserAddressShortcut } from "@/lib/browser-view/tiles/browser-address-shortcut";
+import { useRemoteBrowserComputerName } from "@/hooks/browser/use-remote-browser-computer-name";
 import type { BrowserTileNode } from "./browser-tile-placement";
 import { useMaybeBrowserSessionsContext } from "@/components/epic-canvas/renderers/browser-sessions-context";
 import type { TileController } from "@/components/epic-canvas/renderers/tile-controller";
@@ -25,19 +46,15 @@ import { ScreencastSurface } from "@/components/epic-canvas/renderers/screencast
 import { useScreencastTileChrome } from "@/components/epic-canvas/renderers/use-screencast-tile-chrome";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetFooter,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostStreamClientFor } from "@/hooks/host/use-host-stream-client-for";
 import { useRegisterVisibleBrowserTile } from "@/lib/browser-view/tiles/visible-tile-registry";
+import {
+  isWindowBackWithoutInput,
+  isWindowFocusRestore,
+} from "@/lib/browser-view/tiles/window-focus-restore";
 import { compositeKey } from "@/lib/browser-view/tiles/browser-view-keys";
 import {
   browserPeekFrameKey,
@@ -46,19 +63,17 @@ import {
 } from "@/lib/browser-view/sessions/peek-frame-cache";
 import {
   useScreencastSession,
-  type ScreencastDialog,
   type ScreencastLifecycle,
   type ScreencastSession,
 } from "@/lib/browser-view/sessions/use-screencast-session";
 import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
 import { cn } from "@/lib/utils";
-import { useScreencastArmedStore } from "@/stores/screencast-armed-store";
+import {
+  screencastArmedInputAttributes,
+  useScreencastArmedStore,
+} from "@/stores/screencast-armed-store";
 import { DEFAULT_BROWSER_TILE_URL } from "@/lib/browser-view/browser-tile-defaults";
 import { toast } from "sonner";
-import {
-  CREDENTIALED_URL_REFUSAL_DESCRIPTION,
-  credentialedUrlRefusal,
-} from "@/hooks/host/use-host-credential-refusal";
 import { hostNameFromLabel } from "@/hooks/agent/use-host-reachability";
 
 /**
@@ -82,6 +97,7 @@ export type BrowserPeekNode = Pick<
   "instanceId" | "hostId" | "sessionId" | "tabId"
 > & {
   readonly initialUrl: string;
+  readonly runtimeRevision: number;
 };
 
 /**
@@ -139,6 +155,218 @@ interface BrowserPeekTileProps {
   readonly completeMeans: BrowserPeekCompleteMeaning;
 }
 
+// The application stream reports only a reason string. These reasons are
+// emitted by native open failures and the CDP capture pump's deadlines.
+const RETRYABLE_CAPTURE_FAILURES = new Set([
+  "Couldn't open the tab. Try again.",
+  "Screencast CDP session did not open in time",
+  "Screencast CDP command timed out",
+]);
+
+interface BrowserPeekViewerState {
+  readonly generation: number;
+  readonly openedAtRevision: number;
+  readonly observedRevision: number;
+  readonly end: "stopped" | "waiting" | "retrying" | "resuming" | null;
+  readonly attempt: number;
+}
+
+function reconcileViewer(
+  viewer: BrowserPeekViewerState,
+  revision: number,
+  visible: boolean,
+): BrowserPeekViewerState {
+  // The runtime can change before or after the stream ends.
+  if (viewer.end !== null && viewer.openedAtRevision !== revision) {
+    return {
+      generation: viewer.generation + 1,
+      openedAtRevision: revision,
+      observedRevision: revision,
+      end: viewer.end === "stopped" ? null : "resuming",
+      attempt: 0,
+    };
+  }
+  const current =
+    viewer.observedRevision === revision
+      ? viewer
+      : { ...viewer, observedRevision: revision, attempt: 0 };
+  if (!visible && (current.end === "waiting" || current.end === "retrying")) {
+    return { ...current, end: "resuming" };
+  }
+  return current;
+}
+
+export function BrowserPeekTile(props: BrowserPeekTileProps) {
+  const { runtimeRevision } = props.node;
+  const { visible } = props;
+  const [viewer, setViewer] = useState<BrowserPeekViewerState>({
+    generation: 0,
+    openedAtRevision: runtimeRevision,
+    observedRevision: runtimeRevision,
+    end: null,
+    attempt: 0,
+  });
+
+  const currentViewer = reconcileViewer(viewer, runtimeRevision, visible);
+  if (currentViewer !== viewer) setViewer(currentViewer);
+
+  const { generation, attempt } = viewer;
+  const waitingToRetry = viewer.end === "waiting";
+  const streamVisible = visible && !waitingToRetry;
+  const retryDelay = waitingToRetry ? backoffFor(attempt, 2_000, 30_000) : null;
+
+  const onRetry = (): void => {
+    setViewer((current) =>
+      current.generation === generation && current.end === "waiting"
+        ? { ...current, end: "retrying" }
+        : current,
+    );
+  };
+  const deferRetryOpen = (owner: Document): boolean => {
+    if (retryDocumentVisible(owner)) return false;
+    setViewer((current) =>
+      current.generation === generation
+        ? { ...current, end: "waiting" }
+        : current,
+    );
+    return true;
+  };
+  const onStreamStarted = (): void => {
+    setViewer((current) =>
+      current.generation !== generation ||
+      (current.end === null && current.openedAtRevision === runtimeRevision)
+        ? current
+        : {
+            ...current,
+            openedAtRevision: runtimeRevision,
+            end: null,
+            attempt: current.attempt + (current.end === "retrying" ? 1 : 0),
+          },
+    );
+  };
+  const onStreamStopped = (failure: string | null): boolean => {
+    const retry =
+      visible && failure !== null && RETRYABLE_CAPTURE_FAILURES.has(failure);
+    setViewer((current) => {
+      if (
+        current.generation !== generation ||
+        current.end === "waiting" ||
+        (!visible && current.end === "resuming")
+      ) {
+        return current;
+      }
+      if (retry) return { ...current, end: "waiting" };
+      return current.end === "stopped"
+        ? current
+        : { ...current, end: "stopped" };
+    });
+    return retry;
+  };
+  const resetRetryDelay = useCallback(() => {
+    setViewer((current) =>
+      current.end === null && current.attempt !== 0
+        ? { ...current, attempt: 0 }
+        : current,
+    );
+  }, []);
+  const onFreshPixels =
+    !waitingToRetry && (attempt !== 0 || viewer.end === "retrying")
+      ? resetRetryDelay
+      : undefined;
+  const guardRetryOpen =
+    viewer.end === "retrying" || viewer.end === "resuming"
+      ? deferRetryOpen
+      : undefined;
+
+  return (
+    <BrowserPeekViewer
+      key={generation}
+      {...props}
+      streamVisible={streamVisible}
+      retryDelay={retryDelay}
+      onRetry={onRetry}
+      deferRetryOpen={guardRetryOpen}
+      onStreamStarted={onStreamStarted}
+      onStreamStopped={onStreamStopped}
+      onFreshPixels={onFreshPixels}
+    />
+  );
+}
+
+interface BrowserPeekViewerProps extends BrowserPeekTileProps {
+  readonly streamVisible: boolean;
+  readonly retryDelay: number | null;
+  readonly onRetry: () => void;
+  readonly deferRetryOpen: ((owner: Document) => boolean) | undefined;
+  readonly onStreamStarted: () => void;
+  readonly onStreamStopped: (failure: string | null) => boolean;
+  readonly onFreshPixels: (() => void) | undefined;
+}
+
+/** A press on the streamed page itself, which the screencast takes as input. */
+function isScreencastSurfacePress(event: SyntheticEvent): boolean {
+  return (
+    event.target instanceof Element &&
+    event.target.closest("[data-screencast-surface]") !== null
+  );
+}
+
+function retryDocumentVisible(owner: Document): boolean {
+  return owner === document
+    ? isDocumentVisible()
+    : owner.visibilityState !== "hidden";
+}
+
+function scheduleBrowserPeekRetry(
+  owner: Document,
+  delay: number,
+  retry: () => void,
+): () => void {
+  let timer: number | null = null;
+  const cancel = (): void => {
+    if (timer === null) return;
+    window.clearTimeout(timer);
+    timer = null;
+  };
+  const schedule = (): void => {
+    if (!retryDocumentVisible(owner)) {
+      cancel();
+    } else if (timer === null) {
+      timer = window.setTimeout(() => {
+        timer = null;
+        if (retryDocumentVisible(owner)) retry();
+      }, delay);
+    }
+  };
+  const unsubscribe =
+    owner === document ? subscribeDocumentVisibility(schedule) : null;
+  if (unsubscribe === null)
+    owner.addEventListener("visibilitychange", schedule);
+  schedule();
+  return () => {
+    if (unsubscribe === null)
+      owner.removeEventListener("visibilitychange", schedule);
+    else unsubscribe();
+    cancel();
+  };
+}
+
+function useBrowserPeekRetryTimer(
+  tileRef: RefObject<HTMLDivElement | null>,
+  visible: boolean,
+  delay: number | null,
+  onRetry: () => void,
+): void {
+  const retryIfSelected = useEffectEvent(() => {
+    if (visible && delay !== null) onRetry();
+  });
+  useEffect(() => {
+    const owner = tileRef.current?.ownerDocument;
+    if (owner === undefined || !visible || delay === null) return;
+    return scheduleBrowserPeekRetry(owner, delay, () => retryIfSelected());
+  }, [delay, tileRef, visible]);
+}
+
 /**
  * The streamed browser viewer, for both pointer grades.
  *
@@ -148,7 +376,7 @@ interface BrowserPeekTileProps {
  * `useCoarsePointer()` picks is the chrome and the dialog containers a finger
  * can actually reach.
  */
-export function BrowserPeekTile(props: BrowserPeekTileProps) {
+function BrowserPeekViewer(props: BrowserPeekViewerProps) {
   const { node, visible } = props;
   const coarsePointer = useCoarsePointer();
   const hostEntry = useHostDirectoryEntry(node.hostId);
@@ -169,30 +397,44 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
     hostId: node.hostId,
     sessionId: node.sessionId,
     tabId: node.tabId,
-    visible,
+    visible: props.streamVisible,
     captureDormantSnapshot: (video, wasActivePlane) => {
       snapshotVideoFrameIntoPeekCache(frameCacheKey, video, wasActivePlane);
     },
+    onStreamStarted: props.onStreamStarted,
+    onStreamStopped: props.onStreamStopped,
+    onFreshPixels: props.onFreshPixels,
+    deferRetryOpen: props.deferRetryOpen,
   });
   // A peeked session can be isolated too; the toolbar has to say so rather
   // than describe saved logins that this session never had.
   const browserSessions = useMaybeBrowserSessionsContext();
-  const sessionProfile =
-    browserSessions?.items.find((item) => item.sessionId === node.sessionId)
-      ?.profile ?? "primary";
-  const { image, navState, armedEpoch, dialog, readOnly } = session;
+  const peekedSession = browserSessions?.items.find(
+    (item) => item.sessionId === node.sessionId,
+  );
+  const sessionProfile = peekedSession?.profile ?? "primary";
+  // A desktop window's native route answers this tab's dialogs, and that
+  // route refuses a prompt answer past the protocol's bound: the dialog then
+  // moves to the desktop unanswered. A headless tab's host takes any length.
+  const promptAnswerMaxChars =
+    (peekedSession?.tabs.find((tab) => tab.tabId === node.tabId)
+      ?.boundWindowId ?? null) === null
+      ? null
+      : BROWSER_DIALOG_MESSAGE_MAX_CHARS;
+  const { image, navState, armedEpoch, dialog } = session;
   const viewport = useBrowserViewport({
     hostId: node.hostId,
     sessionId: node.sessionId,
     tabId: node.tabId,
     instanceId: node.instanceId,
     visible,
-    disabled: client === null || readOnly,
+    disabled: client === null,
     pageZoom: 1,
     native: false,
     registrationId: null,
   });
   const { tileRef, viewportRef } = session.refs;
+  useBrowserPeekRetryTimer(tileRef, visible, props.retryDelay, props.onRetry);
   useRetainLastBrowserPeekFrame(frameCacheKey, image);
   const inputOwnerId =
     armedEpoch === null
@@ -222,6 +464,13 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
         details: session.details,
         completeMeans: props.completeMeans,
         hostLabel,
+        canReopenTabHere:
+          (browserSessions?.reopenTabHere ?? null) !== null &&
+          offersContinueHere(
+            browserSessions?.items.find(
+              (item) => item.sessionId === node.sessionId,
+            ),
+          ),
       }),
     [
       session.details,
@@ -229,9 +478,20 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
       visible,
       props.completeMeans,
       hostLabel,
+      browserSessions,
+      node.sessionId,
     ],
   );
 
+  const { hasTextFocusSupport } = session;
+  // A touch viewer that follows page focus hands nothing on from the bar: an
+  // accepted address only dismisses its keyboard.
+  const blurAddress = useCallback(() => {
+    const tile = tileRef.current;
+    const focused = tile?.ownerDocument.activeElement;
+    if (focused instanceof HTMLInputElement && tile?.contains(focused))
+      focused.blur();
+  }, [tileRef]);
   // `navigationsEnded` when Enter on the start page asked for the keyboard.
   const pageFocusOwedAtEndCountRef = useRef<number | null>(null);
   const chrome = useScreencastTileChrome({
@@ -239,19 +499,8 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
     navState,
     navigationsEnded: session.navigationsEnded,
     initialUrl: node.initialUrl,
-    // A `viewer` subscription is refused every nav frame too (H07's
-    // `viewer-passive` list is the whole client-frame set), so the toolbar
-    // reads as the read-only chrome it is instead of silently dropping clicks.
-    disabled: readOnly || client === null,
+    disabled: client === null,
     onNavigateUrl: (url) => {
-      // A sandbox's browser is not sent a URL carrying a sign-in.
-      const refusal = credentialedUrlRefusal(hostEntry, url);
-      if (refusal !== null) {
-        toast.warning(refusal, {
-          description: CREDENTIALED_URL_REFUSAL_DESCRIPTION,
-        });
-        return false;
-      }
       session.requestNav({ kind: "navigate", url });
       return true;
     },
@@ -264,9 +513,11 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
     onReload: () => {
       session.requestNav({ kind: "reload" });
     },
-    // Focusing the stream's key input arms it, as a click into the page does.
-    // A viewer renders no such input, so this does nothing there.
     focusPage: () => {
+      if (coarsePointer && hasTextFocusSupport()) {
+        blurAddress();
+        return;
+      }
       const keyInput = session.refs.imeInputRef.current;
       if (keyInput === null) return;
       if (keyInput.disabled) {
@@ -279,8 +530,10 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
 
   // Focus in the address field must also drop any page keys still forwarded to
   // the screencast, so typing a URL does not reach the remote page.
+  const remoteComputerName = useRemoteBrowserComputerName(node.hostId);
   const controller: TileController = {
     ...chrome.controller,
+    computerName: remoteComputerName,
     viewport: viewport.controller,
     onAddressFocusChange: (focused: boolean) => {
       if (focused) session.releaseForwardedPageKeys();
@@ -290,41 +543,74 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
       chrome.onAddressFocusChange(focused);
     },
   };
-  // The start page is a launcher - pure navigation, which a viewer cannot do.
-  const showStartPage =
-    !readOnly && chrome.controller.url === DEFAULT_BROWSER_TILE_URL;
+  const showStartPage = chrome.controller.url === DEFAULT_BROWSER_TILE_URL;
   // Enter on the start page owes the page the keyboard: the key input is
   // disabled there, and the stream briefly reports the start page again as a
   // load begins. The debt is paid once the navigation it started ends on a
   // page. It is dropped if that navigation ends back on the start page, or if
-  // the person leaves the bar first, so focus never moves under them.
+  // the person leaves the bar first, so focus never moves under them. Support
+  // is read when it is paid: Enter can come before the stream says.
   const navigationsEnded = session.navigationsEnded;
   useEffect(() => {
     const owedAt = pageFocusOwedAtEndCountRef.current;
     if (owedAt === null || owedAt === navigationsEnded) return;
     pageFocusOwedAtEndCountRef.current = null;
-    if (!showStartPage) session.refs.imeInputRef.current?.focus();
-  }, [navigationsEnded, showStartPage, session.refs]);
+    if (coarsePointer && hasTextFocusSupport()) blurAddress();
+    else if (!showStartPage) session.refs.imeInputRef.current?.focus();
+  }, [
+    navigationsEnded,
+    showStartPage,
+    session.refs,
+    hasTextFocusSupport,
+    coarsePointer,
+    blurAddress,
+  ]);
   useBrowserAddressShortcut({
-    enabled: visible && !readOnly && !chrome.controller.disabled,
+    enabled: visible && !chrome.controller.disabled,
     tileRef,
     focusAddress: chrome.controller.focusAddress,
   });
+  // Taking Fit re-lays the page out. A press still on its way to the host
+  // would then land on a layout that is gone, and the host refuses it, so the
+  // claim waits for that press.
+  const claimFitOn = (event: SyntheticEvent): void => {
+    session.afterPressReachesHost(() => viewport.onInteraction(event));
+  };
 
   return (
     <div
       ref={tileRef}
       className="flex h-full w-full flex-col bg-canvas text-foreground"
-      onPointerDownCapture={viewport.onInteraction}
-      onFocusCapture={viewport.onInteraction}
-      onKeyDownCapture={viewport.onInteraction}
+      onPointerDownCapture={(event) => {
+        // A press on the page claims once the surface has taken it
+        // (`onPointerDown`), so that the claim waits for that press too.
+        if (!isScreencastSurfacePress(event)) claimFitOn(event);
+      }}
+      onPointerDown={(event) => {
+        if (isScreencastSurfacePress(event)) claimFitOn(event);
+      }}
+      onFocusCapture={(event) => {
+        // Focus the window hands around on its way back is nobody using the
+        // tile; only a press or a key is.
+        if (isWindowFocusRestore(event.target) || isWindowBackWithoutInput())
+          return;
+        claimFitOn(event);
+      }}
+      onKeyDownCapture={claimFitOn}
       data-testid={`browser-peek-tile-${node.instanceId}`}
     >
       {coarsePointer ? (
         <BrowserTileToolbarCompact
           controller={controller}
           loading={navState.loading}
-          readOnly={readOnly}
+          openOnPhone={
+            <OpenOnThisPhoneButton
+              scope={props.scope}
+              hostId={node.hostId}
+              url={chrome.controller.url}
+              streamClient={client}
+            />
+          }
         />
       ) : (
         <ScreencastPeekChromeBar
@@ -338,9 +624,14 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
           }}
           loading={navState.loading}
           armed={armedEpoch !== null}
-          readOnly={readOnly}
           status={status}
           onRelease={session.disarm}
+          continueHere={
+            <HeadlessContinueHere
+              sessionId={node.sessionId}
+              tabId={node.tabId}
+            />
+          }
         />
       )}
       <BrowserViewportToolbar controller={viewport.controller} />
@@ -352,28 +643,42 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
             armedEpoch !== null && "ring-2 ring-primary ring-inset",
           )}
         >
-          {showStartPage ? (
-            <BrowserStartPage
-              scope={props.scope}
-              hostId={node.hostId}
-              browserRunsOnHost
-              visible={visible}
-              onNavigate={chrome.navigateToUrl}
+          <PeekNativeElsewhereGate
+            sessionId={node.sessionId}
+            tabId={node.tabId}
+            streamComplete={session.lifecycle === "complete"}
+            completeMeans={props.completeMeans}
+          >
+            {showStartPage ? (
+              <BrowserStartPage
+                scope={props.scope}
+                hostId={node.hostId}
+                browserRunsOnHost
+                visible={visible}
+                onNavigate={chrome.navigateToUrl}
+              />
+            ) : null}
+            <ScreencastPeekSurface
+              session={session}
+              overlay={status.overlay}
+              showStartPage={showStartPage}
+              inputOwnerId={inputOwnerId}
             />
-          ) : null}
-          <ScreencastPeekSurface
-            session={session}
-            overlay={status.overlay}
-            showStartPage={showStartPage}
-          />
-          {showStartPage || dialog === null ? null : (
-            <BrowserDialogOverlay
-              key={dialog.generation}
-              dialog={dialog}
-              sheet={coarsePointer}
-              onRespond={session.respondToDialog}
-            />
-          )}
+            {showStartPage || dialog === null ? null : (
+              <BrowserDialogOverlay
+                key={dialog.generation}
+                dialog={dialog}
+                sheet={coarsePointer}
+                acceptOnEnter={false}
+                promptAnswerMaxChars={promptAnswerMaxChars}
+                onRespond={session.respondToDialog}
+                onCloseAutoFocus={(event) => {
+                  // The key input is the page's only by a tap's answer.
+                  if (hasTextFocusSupport()) event.preventDefault();
+                }}
+              />
+            )}
+          </PeekNativeElsewhereGate>
         </div>
       </BrowserViewportFrame>
     </div>
@@ -381,50 +686,75 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
 }
 
 /**
- * The pixels and everything that reaches them. A `viewer` subscription gets
- * the pixels alone (H12): the host refuses its every claim and input frame,
- * so an overlay button and an IME input here would be controls that start a
- * gesture nothing finishes - which is what reads as a broken tab.
+ * The stream's children, or Continue here in their place once the host has
+ * answered that this tab is drawn in a desktop app elsewhere and offers to
+ * reopen it here, on a session the person opened.
  */
+function PeekNativeElsewhereGate(props: {
+  readonly sessionId: string;
+  readonly tabId: string;
+  readonly streamComplete: boolean;
+  readonly completeMeans: BrowserPeekCompleteMeaning;
+  readonly children: ReactNode;
+}) {
+  const browserSessions = useMaybeBrowserSessionsContext();
+  const reopenTabHere = browserSessions?.reopenTabHere ?? null;
+  const session = browserSessions?.items.find(
+    (item) => item.sessionId === props.sessionId,
+  );
+  if (
+    !props.streamComplete ||
+    props.completeMeans !== "native-elsewhere" ||
+    reopenTabHere === null ||
+    !offersContinueHere(session)
+  ) {
+    return props.children;
+  }
+  const tab = session?.tabs.find(
+    (candidate) => candidate.tabId === props.tabId,
+  );
+  // A dormant sibling shares the live Electron runtime of whatever tab holds
+  // another device's window, so fall back to that sibling's placement label.
+  const nativePlacement =
+    tab?.nativePlacement ??
+    session?.tabs.find((candidate) => candidate.nativePlacement !== null)
+      ?.nativePlacement ??
+    null;
+  return (
+    <BrowserNativeElsewhereSurface
+      sessionId={props.sessionId}
+      tabId={props.tabId}
+      nativePlacement={nativePlacement}
+      targetWindowId={null}
+      reopenTabHere={reopenTabHere}
+    />
+  );
+}
+
+/** The pixels and everything that reaches them. */
 function ScreencastPeekSurface(props: {
   readonly session: ScreencastSession;
   readonly overlay: string | null;
   readonly showStartPage: boolean;
+  /** The armed tile's owner id, `null` while unarmed. */
+  readonly inputOwnerId: string | null;
 }) {
   const session = props.session;
-  const { overlayButtonRef, imeInputRef } = session.refs;
+  const inputOwnerId = props.inputOwnerId;
+  const { overlayButtonRef, imeInputRef, imeSpareInputRef } = session.refs;
   const frameSize = session.frameSize;
-  const pixels = (
-    <>
-      <ScreencastSurface session={session} />
-      {props.overlay === null ? null : (
-        <div className="pointer-events-none absolute inset-x-3 bottom-3 rounded border border-border bg-popover/95 px-3 py-2 text-ui-sm text-popover-foreground shadow-sm">
-          {props.overlay}
-        </div>
-      )}
-      {import.meta.env.DEV && frameSize !== null ? (
-        <div className="pointer-events-none absolute left-3 top-3 rounded-sm bg-background/80 px-2 py-1 font-mono text-ui-xs text-muted-foreground">
-          {frameSize.width} x {frameSize.height}
-        </div>
-      ) : null}
-    </>
-  );
-
-  if (session.readOnly) {
-    return (
-      // `role="img"`: the `<img alt>` underneath is hidden while the video
-      // plane paints, so the surface itself has to carry the label.
-      <div
-        role="img"
-        aria-label="Browser screencast, view only"
-        data-testid="browser-screencast-view"
-        data-history-gesture-owner=""
-        className={SCREENCAST_SURFACE_CLASS}
-      >
-        {pixels}
-      </div>
-    );
-  }
+  const keyInputProps = {
+    ...(inputOwnerId === null
+      ? {}
+      : screencastArmedInputAttributes(inputOwnerId)),
+    autoComplete: "off",
+    // Without a hint the soft keyboard's action key can be "Next", which moves
+    // focus to the app's next field instead of sending Enter to the page.
+    enterKeyHint: "enter" as const,
+    disabled: props.showStartPage,
+    className: "pointer-events-none absolute left-0 top-0 size-px opacity-0",
+    ...session.imeHandlers,
+  };
   return (
     <>
       <button
@@ -434,17 +764,31 @@ function ScreencastPeekSurface(props: {
         className={SCREENCAST_SURFACE_CLASS}
         aria-label="Browser screencast controls"
         data-history-gesture-owner=""
+        data-screencast-surface=""
         {...session.overlayHandlers}
       >
-        {pixels}
+        <ScreencastSurface session={session} />
+        {props.overlay === null ? null : (
+          <div className="pointer-events-none absolute inset-x-3 bottom-3 rounded border border-border bg-popover/95 px-3 py-2 text-ui-sm text-popover-foreground shadow-sm">
+            {props.overlay}
+          </div>
+        )}
+        {import.meta.env.DEV && frameSize !== null ? (
+          <div className="pointer-events-none absolute left-3 top-3 rounded-sm bg-background/80 px-2 py-1 font-mono text-ui-xs text-muted-foreground">
+            {frameSize.width} x {frameSize.height}
+          </div>
+        ) : null}
       </button>
       <input
         ref={imeInputRef}
         aria-label="Browser IME input"
-        autoComplete="off"
-        disabled={props.showStartPage}
-        className="pointer-events-none absolute left-0 top-0 size-px opacity-0"
-        {...session.imeHandlers}
+        {...keyInputProps}
+      />
+      <input
+        ref={imeSpareInputRef}
+        aria-label="Browser IME input 2"
+        tabIndex={-1}
+        {...keyInputProps}
       />
       {!props.showStartPage && session.composing ? (
         <div
@@ -463,9 +807,9 @@ function ScreencastPeekChromeBar(props: {
   readonly pictureInPicture: BrowserPictureInPictureControl;
   readonly loading: boolean;
   readonly armed: boolean;
-  readonly readOnly: boolean;
   readonly status: BrowserPeekStatus;
   readonly onRelease: () => void;
+  readonly continueHere: ReactNode;
 }) {
   return (
     <div className="flex min-h-0 flex-col border-b border-border">
@@ -478,7 +822,7 @@ function ScreencastPeekChromeBar(props: {
           />
         </div>
         <div className="flex shrink-0 items-center gap-2 pr-2">
-          {props.readOnly ? <Badge variant="outline">View only</Badge> : null}
+          {props.continueHere}
           {props.armed ? (
             <div className="flex shrink-0 items-center gap-1">
               <Badge variant="outline">Controlling</Badge>
@@ -508,105 +852,6 @@ function ScreencastPeekChromeBar(props: {
   );
 }
 
-/**
- * One dialog body, two containers: a bottom sheet where a finger has to reach
- * the buttons, the tile-local `<dialog>` otherwise. A backdrop dismiss has no
- * button to read intent from - an alert has only one action (OK), so the
- * dismiss is that; confirm/prompt read it as Cancel, exactly as Escape does
- * for `window.confirm()`/`window.prompt()` on a real page.
- */
-function BrowserDialogOverlay(props: {
-  readonly dialog: ScreencastDialog;
-  readonly sheet: boolean;
-  readonly onRespond: (
-    generation: number,
-    accept: boolean,
-    promptText: string | null,
-  ) => void;
-}) {
-  const [promptText, setPromptText] = useState(props.dialog.defaultValue);
-  const isAlert = props.dialog.type === "alert";
-  const isPrompt = props.dialog.type === "prompt";
-  let title = "Confirm";
-  if (isAlert) title = "Alert";
-  else if (isPrompt) title = "Prompt";
-  const respond = (accept: boolean): void => {
-    props.onRespond(
-      props.dialog.generation,
-      accept,
-      accept && isPrompt ? promptText : null,
-    );
-  };
-  const promptInput = (className: string): ReactElement | null =>
-    isPrompt ? (
-      <input
-        aria-label="Prompt response"
-        className={cn(
-          "rounded border border-input bg-background px-3 py-2 text-ui-sm outline-none focus-visible:ring-2 focus-visible:ring-ring",
-          className,
-        )}
-        value={promptText}
-        onChange={(event) => setPromptText(event.currentTarget.value)}
-      />
-    ) : null;
-  const actions = (
-    <>
-      {isAlert ? null : (
-        <Button type="button" variant="ghost" onClick={() => respond(false)}>
-          Cancel
-        </Button>
-      )}
-      <Button type="button" onClick={() => respond(true)}>
-        OK
-      </Button>
-    </>
-  );
-
-  if (props.sheet) {
-    return (
-      <Sheet
-        open
-        onOpenChange={(open) => {
-          if (open) return;
-          respond(isAlert);
-        }}
-      >
-        <SheetContent
-          side="bottom"
-          showCloseButton={false}
-          className="pb-safe-bottom"
-        >
-          <SheetHeader>
-            <SheetTitle>{title}</SheetTitle>
-            <SheetDescription className="whitespace-pre-wrap break-words text-foreground">
-              {props.dialog.message}
-            </SheetDescription>
-          </SheetHeader>
-          {promptInput("mx-4 w-auto")}
-          <SheetFooter className="flex-row justify-end">{actions}</SheetFooter>
-        </SheetContent>
-      </Sheet>
-    );
-  }
-  return (
-    <dialog
-      open
-      aria-label={`${props.dialog.type} dialog`}
-      aria-modal="true"
-      className="absolute inset-0 z-10 m-0 flex h-full max-h-none w-full max-w-none items-center justify-center border-0 bg-background/60 p-4 text-foreground"
-    >
-      <div className="w-full max-w-md rounded-md border border-border bg-popover p-4 text-popover-foreground shadow-lg">
-        <div className="text-ui-base font-medium">{title}</div>
-        <div className="mt-2 whitespace-pre-wrap break-words text-ui-sm">
-          {props.dialog.message}
-        </div>
-        {promptInput("mt-3 w-full")}
-        <div className="mt-4 flex justify-end gap-2">{actions}</div>
-      </div>
-    </dialog>
-  );
-}
-
 function peekStatusToneClass(tone: BrowserPeekStatus["tone"]): string {
   if (tone === "live") {
     return "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300";
@@ -630,14 +875,68 @@ function peekHostLabel(
   return hostNameFromLabel(hostEntry?.label ?? null, hostId);
 }
 
+/**
+ * Continue here for a streamed tab on a desktop the session's host accepted
+ * as a place for its tabs, while the session runs headless at home: the page
+ * comes back as a real tab in this window. Never below browser.sessions@2.5,
+ * and never on a desktop the host has not accepted. Every session listed here
+ * is the reader's own: the host lists no other, and refuses one with
+ * `not_owner`. Only on a session the person opened: an agent's pages stay on
+ * the computer (owner, 8 Dec).
+ */
+function HeadlessContinueHere(props: {
+  readonly sessionId: string;
+  readonly tabId: string;
+}) {
+  const browserSessions = useMaybeBrowserSessionsContext();
+  if (browserSessions === null) return null;
+  const { remoteDesktopAcceptance, reopenTabHere } = browserSessions;
+  const session = browserSessions.items.find(
+    (item) => item.sessionId === props.sessionId,
+  );
+  if (
+    session?.runtime.kind !== "headless" ||
+    !offersContinueHere(session) ||
+    reopenTabHere === null ||
+    !browserSessions.canMaterializeElectron ||
+    remoteDesktopAcceptance === null ||
+    !remoteDesktopAcceptance.accepted
+  ) {
+    return null;
+  }
+  return (
+    <BrowserContinueHereButton
+      sessionId={props.sessionId}
+      tabId={props.tabId}
+      targetWindowId={remoteDesktopAcceptance.desktopWindowId}
+      reopenTabHere={reopenTabHere}
+      size="xs"
+      onFailure={toastContinueHereFailure}
+    />
+  );
+}
+
+/** The chrome bar has no room for a line of its own, so a refusal is toasted. */
+function toastContinueHereFailure(message: string | null): void {
+  if (message !== null) toast.error(message);
+}
+
 function browserPeekStatus(args: {
   readonly lifecycle: ScreencastLifecycle;
   readonly visible: boolean;
   readonly details: string | null;
   readonly completeMeans: BrowserPeekCompleteMeaning;
   readonly hostLabel: string;
+  readonly canReopenTabHere: boolean;
 }): BrowserPeekStatus {
-  const { lifecycle, visible, details, completeMeans, hostLabel } = args;
+  const {
+    lifecycle,
+    visible,
+    details,
+    completeMeans,
+    hostLabel,
+    canReopenTabHere,
+  } = args;
   if (!visible) {
     return {
       label: "Paused off-screen",
@@ -648,14 +947,6 @@ function browserPeekStatus(args: {
   }
   if (lifecycle === "live") {
     return { label: "Live", overlay: null, tone: "live", Icon: Radio };
-  }
-  if (lifecycle === "idle") {
-    return {
-      label: "Live idle",
-      overlay: details,
-      tone: "muted",
-      Icon: Radio,
-    };
   }
   if (lifecycle === "failed" || lifecycle === "disconnected") {
     return {
@@ -690,9 +981,17 @@ function browserPeekStatus(args: {
     // its chat's - "that host" points at something the reader has no way to
     // resolve from what is on screen.
     if (completeMeans === "native-elsewhere") {
+      if (canReopenTabHere) {
+        return {
+          label: "Open elsewhere",
+          overlay: null,
+          tone: "muted",
+          Icon: Monitor,
+        };
+      }
       return {
         label: "Open natively",
-        overlay: `This tab is open in the Traycer desktop app on ${hostLabel}, so it can't be streamed here.`,
+        overlay: openNativelyElsewhereSentence(hostLabel),
         tone: "muted",
         Icon: Monitor,
       };

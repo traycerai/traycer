@@ -1,3 +1,4 @@
+import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import {
   BrowserWindow,
   type Event,
@@ -44,6 +45,8 @@ import {
 import { windowsTitleBarOverlayHeight } from "./windows-title-bar-overlay";
 
 const STRUCTURED_RENDERER_LOG_PREFIX = "[traycer-gui]";
+
+let firstWindowShownLogged = false;
 
 export interface MainWindowOptions {
   readonly devWindowTitle: string | null;
@@ -197,23 +200,21 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
     }
     window.show();
     appIconBadgeWindows.shown(options.windowId);
+    // The first window's first paint, for a packaged build's cold-start
+    // timeline (it logs at INFO). Only a time: ms since this process started.
+    if (!firstWindowShownLogged) {
+      firstWindowShownLogged = true;
+      log.info("[window] shown", {
+        msSinceStart: Math.round(performance.now()),
+      });
+    }
   });
 
-  window.webContents.on(
-    "did-fail-load",
-    (_event, errorCode, errorDescription, validatedURL) => {
-      log.error("[window] did-fail-load", {
-        errorCode,
-        errorDescription,
-        validatedURL,
-      });
-    },
-  );
-  window.webContents.on("preload-error", (_event, preloadPath, error) => {
-    log.error("[window] preload-error", {
-      preloadPath,
-      error,
-    });
+  window.webContents.on("did-fail-load", (_event, errorCode) => {
+    log.error("[window] did-fail-load", { errorCode });
+  });
+  window.webContents.on("preload-error", (_event, _preloadPath, error) => {
+    log.error("[window] preload-error", { error: loggableError(error) });
   });
 
   // Pipe the renderer (web) console into the desktop log. The renderer console

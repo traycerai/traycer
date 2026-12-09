@@ -40,13 +40,35 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 export const HOST_TUNNEL_OPEN_METHOD = "host.tunnel.open";
 
 /**
+ * The loopback stream of the phone's "Open on this phone" and a desktop's
+ * real tabs (`loopback-tunnel.ts`), admitted by the session it rides.
+ * Declared here rather than there because it rides these frames and this
+ * window: every predicate below that names `host.tunnel.open` names it too.
+ */
+export const LOOPBACK_SESSION_TUNNEL_OPEN_METHOD =
+  "loopbackTunnel.openForSession";
+
+/**
+ * Whether a stream of `method` is a byte tunnel: it carries these frames and
+ * runs the per-stream window of `host-transport/remote/tunnel-stream.ts`, so
+ * a dialer must not open one against a host that did not advertise
+ * `SESSION_CAPABILITY_TUNNEL_STREAMS`.
+ */
+export function streamMethodIsTunnel(method: string): boolean {
+  return (
+    method === HOST_TUNNEL_OPEN_METHOD ||
+    method === LOOPBACK_SESSION_TUNNEL_OPEN_METHOD
+  );
+}
+
+/**
  * Whether NO frame on a stream of `method` may be chunked or exceed one
  * chunk - its data, and its CLOSE / FATAL alike. Both peers check this before
  * reassembly (`unchunkedStreamFrameViolation` in `chunking.ts`) and reset the
  * STREAM, never the session, on a violation.
  */
 export function streamMethodForbidsChunking(method: string): boolean {
-  return method === HOST_TUNNEL_OPEN_METHOD;
+  return streamMethodIsTunnel(method);
 }
 
 export const hostTunnelOpenRequestSchema = lazySchema(() =>

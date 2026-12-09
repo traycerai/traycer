@@ -1,0 +1,762 @@
+import type { Fragment, Node as ProseMirrorNode } from "@tiptap/pm/model";
+import {
+  canonicalJsonStringify,
+  isJsonValue,
+} from "@traycer/protocol/persistence/chat-sync/json";
+import * as Y from "yjs";
+
+type BodyChild = Y.XmlElement | Y.XmlText;
+
+export interface ReplayBody {
+  readonly doc: ProseMirrorNode;
+  readonly fragment: Y.XmlFragment;
+  readonly values: ReadonlyMap<BodyChild, ProseMirrorNode | Fragment>;
+}
+
+export interface BodyBlockTarget {
+  readonly id: string;
+  readonly kind: "write" | "peer-match";
+}
+
+export type BodyBlockTargets = ReadonlyMap<string, BodyBlockTarget>;
+
+export type ChildPlacement =
+  | {
+      readonly kind: "keep";
+      readonly seed: BodyChild;
+      readonly coalesced?: BodyChild;
+    }
+  | { readonly kind: "insert"; readonly local: BodyChild }
+  | {
+      readonly kind: "text";
+      readonly base: Y.XmlText;
+      readonly local: Y.XmlText;
+      readonly seed: Y.XmlText;
+    }
+  | {
+      readonly kind: "text-run";
+      readonly seed: Y.XmlText;
+      readonly leaves: readonly Y.XmlText[];
+      readonly base: readonly Y.XmlText[];
+      readonly local: readonly Y.XmlText[];
+    }
+  | {
+      readonly kind: "element";
+      readonly base: Y.XmlElement;
+      readonly local: Y.XmlElement;
+      readonly seed: Y.XmlElement;
+      readonly children: readonly ChildPlacement[];
+    };
+
+function children(parent: Y.XmlFragment): BodyChild[] {
+  return parent.toArray().map((child) => {
+    if (child instanceof Y.XmlElement || child instanceof Y.XmlText)
+      return child;
+    throw new Error("Unreadable body child");
+  });
+}
+
+export function bodyChildIdentity(child: BodyChild): string {
+  const id = Y.createRelativePositionFromTypeIndex(child, 0, -1).type;
+  if (id === null) throw new Error("Missing body element identity");
+  return `${String(id.client)}:${String(id.clock)}`;
+}
+
+interface Block {
+  readonly child: BodyChild;
+  readonly key: string;
+  readonly id: string;
+  readonly body: ReplayBody;
+  readonly placement?: ChildPlacement;
+}
+
+function contentKey(body: ReplayBody, child: BodyChild): string {
+  const json: unknown = body.values.get(child)?.toJSON();
+  if (!isJsonValue(json)) throw new Error("Unreadable body value");
+  return canonicalJsonStringify(json);
+}
+
+function blocks(body: ReplayBody, parent: Y.XmlFragment): Block[] {
+  return children(parent).map((child) => ({
+    child,
+    key: contentKey(body, child),
+    id: bodyChildIdentity(child),
+    body,
+  }));
+}
+
+/** The content key of every block element in `body`, by Yjs identity. */
+export function bodyBlockKeys(body: ReplayBody): Map<string, string> {
+  const keys = new Map<string, string>();
+  for (const [child, value] of body.values)
+    if (child instanceof Y.XmlElement && "isBlock" in value && value.isBlock)
+      keys.set(bodyChildIdentity(child), contentKey(body, child));
+  return keys;
+}
+
+/**
+ * Whether the seed's block is the authored block, named by its Yjs identity,
+ * as the writer held it after the edit being placed or a later one.
+ */
+export type HeldLaterState = (
+  block: string,
+  seed: { readonly key: string; readonly child: Y.XmlElement | Y.XmlText },
+) => boolean;
+
+interface Placing {
+  readonly previous: BodyBlockTargets | undefined;
+  readonly later: HeldLaterState | undefined;
+}
+
+type Match = readonly [number, number];
+type Matches = (base: Block, side: Block) => boolean;
+const equalContent: Matches = (a, b) => a.key === b.key;
+
+/** Hirschberg's LCS uses one row per pass. The primary score counts exact
+ * content matches. Ties favor positional replacements
+ * over a spurious delete and insert on opposite sides of an equal twin. */
+function scores(
+  base: readonly Block[],
+  side: readonly Block[],
+  weight: number,
+  matches: Matches,
+) {
+  const row = new Float64Array(side.length + 1);
+  for (const block of base) {
+    let diagonal = 0;
+    for (let index = 0; index < side.length; index++) {
+      const other = side[index];
+      const above = row[index + 1];
+      const exact = matches(block, other);
+      const match = diagonal + 1 + (exact ? weight : 0);
+      row[index + 1] = Math.max(above, row[index], match);
+      diagonal = above;
+    }
+  }
+  return row;
+}
+
+function align(
+  base: readonly Block[],
+  side: readonly Block[],
+  isMatch: Matches,
+): Match[] {
+  const weight = Math.min(base.length, side.length) + 1;
+  const matches: Match[] = [];
+  function visit(
+    left: readonly Block[],
+    right: readonly Block[],
+    i: number,
+    j: number,
+  ): void {
+    if (!left.length || !right.length) return;
+    if (left.length === 1) {
+      const index = right.findIndex((block) => isMatch(left[0], block));
+      if (index >= 0) matches.push([i, j + index]);
+      return;
+    }
+    const middle = Math.floor(left.length / 2);
+    const first = left.slice(0, middle);
+    const last = left.slice(middle);
+    const prefix = scores(first, right, weight, isMatch);
+    const suffix = scores(
+      last.toReversed(),
+      right.toReversed(),
+      weight,
+      isMatch,
+    );
+    let split = 0;
+    let best = -1;
+    for (let k = 0; k <= right.length; k++) {
+      const score = prefix[k] + suffix[right.length - k];
+      if (score > best) {
+        best = score;
+        split = k;
+      }
+    }
+    visit(first, right.slice(0, split), i, j);
+    visit(last, right.slice(split), i + middle, j + split);
+  }
+  visit(base, side, 0, 0);
+  return matches;
+}
+
+/** A recreated equal block may be an LCS match across an edited survivor.
+ * A shared source item identifies the survivor exactly. Use the content
+ * alignment between those items, without assigning the moved copy its ID. */
+function authoredMatches(
+  base: readonly Block[],
+  side: readonly Block[],
+): Match[] {
+  const source = new Map(base.map((block, index) => [block.id, index]));
+  const shared: Match[] = [];
+  for (const [j, block] of side.entries()) {
+    const i = source.get(block.id);
+    if (i !== undefined) shared.push([i, j]);
+  }
+  return alignRegions(base, side, shared, (before, after) =>
+    align(before, after, equalContent),
+  );
+}
+
+function alignRegions(
+  base: readonly Block[],
+  side: readonly Block[],
+  boundaries: readonly Match[],
+  alignRegion: (base: readonly Block[], side: readonly Block[]) => Match[],
+): Match[] {
+  const matches: Match[] = [];
+  let start = 0;
+  let otherStart = 0;
+  for (const [end, otherEnd] of [...boundaries, [base.length, side.length]]) {
+    if (end > start && otherEnd > otherStart) {
+      for (const [i, j] of alignRegion(
+        base.slice(start, end),
+        side.slice(otherStart, otherEnd),
+      ))
+        matches.push([start + i, otherStart + j]);
+    }
+    if (end < base.length) matches.push([end, otherEnd]);
+    start = end + 1;
+    otherStart = otherEnd + 1;
+  }
+  return matches;
+}
+
+function paragraphText(block: Block): string | undefined {
+  const value = block.body.values.get(block.child);
+  return value && "type" in value && value.type.name === "paragraph"
+    ? value.textContent
+    : undefined;
+}
+
+function sharedEdges(
+  left: readonly string[],
+  right: readonly string[],
+): number {
+  const limit = Math.min(left.length, right.length);
+  let prefix = 0;
+  while (prefix < limit && left[prefix] === right[prefix]) prefix++;
+  let suffix = 0;
+  while (
+    prefix + suffix < limit &&
+    left[left.length - 1 - suffix] === right[right.length - 1 - suffix]
+  )
+    suffix++;
+  return prefix + suffix;
+}
+
+/** Each slot on the shorter side must be paired. Skipping on the longer
+ * side leaves enough slots for the rest. Taking the first optimal pair in
+ * each suffix gives the lexicographically first optimal alignment. */
+function orderedGapMatches(
+  baseCount: number,
+  peerCount: number,
+  similarity: (base: number, peer: number) => number,
+): Match[] {
+  const short = Math.min(baseCount, peerCount);
+  const long = Math.max(baseCount, peerCount);
+  if (short === 0) return [];
+  if (short === long) return Array.from({ length: short }, (_, i) => [i, i]);
+  const baseIsShort = baseCount < peerCount;
+  const pair = (i: number, j: number): Match => (baseIsShort ? [i, j] : [j, i]);
+  const slack = long - short;
+  const scores = Array.from(
+    { length: short + 1 },
+    () => new Float64Array(slack + 1),
+  );
+  for (let i = short - 1; i >= 0; i--) {
+    for (let skipped = slack; skipped >= 0; skipped--) {
+      const take = similarity(...pair(i, i + skipped)) + scores[i + 1][skipped];
+      scores[i][skipped] =
+        skipped === slack ? take : Math.max(take, scores[i][skipped + 1]);
+    }
+  }
+  let skipped = 0;
+  const result: Match[] = [];
+  for (let i = 0; i < short; i++) {
+    while (
+      skipped < slack &&
+      similarity(...pair(i, i + skipped)) + scores[i + 1][skipped] <
+        scores[i][skipped]
+    )
+      skipped++;
+    result.push(pair(i, i + skipped));
+  }
+  return result;
+}
+
+function paragraphCharacters(block: Block): string[] | undefined {
+  const text = paragraphText(block);
+  return text === undefined ? undefined : Array.from(text);
+}
+
+function gapMatches(
+  base: readonly Block[],
+  side: readonly Block[],
+  missing: ReadonlySet<Block> | undefined,
+): Match[] {
+  const positions = base.flatMap((block, i) =>
+    missing?.has(block) ? [] : [i],
+  );
+  if (missing === undefined || positions.length === side.length)
+    return positions.slice(0, side.length).map((i, j) => [i, j]);
+  const basis = positions.map((i) => paragraphCharacters(base[i]));
+  if (basis.every((text) => text === undefined))
+    return positions.slice(0, side.length).map((i, j) => [i, j]);
+  const peer = side.map(paragraphCharacters);
+  // A nonexact edge score cannot exceed its base paragraph's length.
+  // One exact pair must outweigh every possible nonexact edge-score gain.
+  const exactWeight = basis.reduce(
+    (total, text) => total + (text?.length ?? 0),
+    1,
+  );
+  return orderedGapMatches(positions.length, side.length, (i, j) => {
+    const left = basis[i];
+    const right = peer[j];
+    if (left === undefined || right === undefined) return 0;
+    return equalContent(base[positions[i]], side[j])
+      ? exactWeight
+      : sharedEdges(left, right);
+  }).map(([i, j]) => [positions[i], j]);
+}
+
+/** Project each anchored gap in order, leaving skipped peer paragraphs in
+ * front of the edited paragraph they precede. */
+function project(
+  base: readonly Block[],
+  side: readonly Block[],
+  matches: Match[],
+  missing: ReadonlySet<Block> | undefined,
+) {
+  const slots = new Map<number, Block>();
+  const inserts = new Map<number, readonly Block[]>();
+  let i = 0;
+  let j = 0;
+  for (const [end, otherEnd] of [...matches, [base.length, side.length]]) {
+    const start = j;
+    for (const [baseOffset, peerOffset] of gapMatches(
+      base.slice(i, end),
+      side.slice(start, otherEnd),
+      missing,
+    )) {
+      const selected = start + peerOffset;
+      const slot = i + baseOffset;
+      if (selected > j) inserts.set(slot, side.slice(j, selected));
+      slots.set(slot, side[selected]);
+      j = selected + 1;
+    }
+    if (j < otherEnd) inserts.set(end, side.slice(j, otherEnd));
+    if (end < base.length) slots.set(end, side[otherEnd]);
+    i = end + 1;
+    j = otherEnd + 1;
+  }
+  return { slots, inserts };
+}
+
+/** The seed subtree equals the authored basis. Replay only the real source
+ * operations, leaving the destination character and element IDs live. */
+function editEqualSeed(
+  base: BodyChild,
+  local: BodyChild,
+  seed: BodyChild,
+): ChildPlacement {
+  if (
+    base instanceof Y.XmlText &&
+    local instanceof Y.XmlText &&
+    seed instanceof Y.XmlText
+  )
+    return { kind: "text", base, local, seed };
+  if (
+    !(
+      base instanceof Y.XmlElement &&
+      local instanceof Y.XmlElement &&
+      seed instanceof Y.XmlElement
+    )
+  )
+    throw new Error("Incompatible body counterpart");
+  const seeded = children(seed);
+  const before = children(base);
+  const after = children(local);
+  const partitionChanged =
+    before.length !== seeded.length ||
+    before.some(
+      (child, index) =>
+        child instanceof Y.XmlText &&
+        (!(seeded[index] instanceof Y.XmlText) ||
+          child.length !== seeded[index].length),
+    );
+  if (partitionChanged) {
+    const parts = partitionedChildren(before, after, seeded);
+    return { kind: "element", base, local, seed, children: parts };
+  }
+  const source = new Map(
+    before.map((child, index) => [bodyChildIdentity(child), index]),
+  );
+  const parts = after.map((child): ChildPlacement => {
+    const index = source.get(bodyChildIdentity(child));
+    return index === undefined
+      ? { kind: "insert", local: child }
+      : editEqualSeed(before[index], child, seeded[index]);
+  });
+  return { kind: "element", base, local, seed, children: parts };
+}
+
+/** Text runs can have different leaf boundaries on either side of a mention,
+ * hard break or other inline element in two otherwise equal paragraphs. */
+function inlineRuns(parts: BodyChild[]) {
+  const runs: Y.XmlText[][] = [[]];
+  const elements: Y.XmlElement[] = [];
+  for (const child of parts) {
+    if (child instanceof Y.XmlText) runs[elements.length].push(child);
+    else {
+      elements.push(child);
+      runs.push([]);
+    }
+  }
+  return { runs, elements };
+}
+
+class StraddledTextRun extends Error {}
+
+function partitionedChildren(
+  before: BodyChild[],
+  after: BodyChild[],
+  seeded: BodyChild[],
+): ChildPlacement[] {
+  const base = inlineRuns(before);
+  const seed = inlineRuns(seeded);
+  const local = inlineRuns(after);
+  if (base.elements.length !== seed.elements.length)
+    throw new Error("Incompatible inline elements");
+  const elementSlots = new Map(
+    base.elements.map((child, i) => [bodyChildIdentity(child), i]),
+  );
+  const textSlots = new Map(
+    base.runs.flatMap((run, i) =>
+      run.map((child) => [bodyChildIdentity(child), i] as const),
+    ),
+  );
+  const claimed = new Set<number>();
+  const parts: ChildPlacement[] = [];
+  for (const [i, run] of local.runs.entries()) {
+    const slots = new Set(
+      run.flatMap((child) => {
+        const slot = textSlots.get(bodyChildIdentity(child));
+        return slot === undefined ? [] : [slot];
+      }),
+    );
+    const leaves: Y.XmlText[] = [];
+    const original: Y.XmlText[] = [];
+    for (const slot of slots) {
+      if (claimed.has(slot))
+        throw new StraddledTextRun(
+          "Cannot split an independently partitioned text run",
+        );
+      claimed.add(slot);
+      leaves.push(...seed.runs[slot]);
+      original.push(...base.runs[slot]);
+    }
+    if (leaves.length) {
+      parts.push({
+        kind: "text-run",
+        seed: leaves[0],
+        leaves,
+        base: original,
+        local: run,
+      });
+      for (const leaf of leaves.slice(1))
+        parts.push({ kind: "keep", seed: leaf });
+    } else {
+      for (const child of run) parts.push({ kind: "insert", local: child });
+    }
+    const element = local.elements.at(i);
+    if (element) {
+      const slot = elementSlots.get(bodyChildIdentity(element));
+      parts.push(
+        slot === undefined
+          ? { kind: "insert", local: element }
+          : editEqualSeed(base.elements[slot], element, seed.elements[slot]),
+      );
+    }
+  }
+  return parts;
+}
+
+function asBlocks(block: Block | undefined): Block[] {
+  return block === undefined ? [] : [block];
+}
+
+function coalesce(
+  authored: Block | undefined,
+  seed: Block | undefined,
+): Block[] {
+  if (authored === undefined || seed === undefined) return asBlocks(seed);
+  return [
+    {
+      ...seed,
+      placement: { kind: "keep", seed: seed.child, coalesced: authored.child },
+    },
+  ];
+}
+
+function mergeSlot(
+  base: Block | undefined,
+  authored: Block | undefined,
+  seed: Block | undefined,
+  placing: Placing,
+): Block[] {
+  const theirs = asBlocks(seed);
+  const ours = asBlocks(authored);
+  const theirKey = seed?.key;
+  const ourKey = authored?.key;
+  const baseKey = base?.key;
+  const sameBasis = theirKey === baseKey;
+  if (ourKey === theirKey) {
+    if (!sameBasis) return coalesce(authored, seed);
+    if (authored?.id === base?.id) return theirs;
+  }
+  if (sameBasis) return ours;
+  if (ourKey === baseKey) return theirs;
+  const merged =
+    base && authored && seed && mergeContainer(base, authored, seed, placing);
+  if (merged) return [merged];
+  return theirsThenOurs(authored, seed, placing);
+}
+
+/** Both stay, unless the seed already holds the writer's own later words. */
+function theirsThenOurs(
+  authored: Block | undefined,
+  seed: Block | undefined,
+  { later }: Placing,
+): Block[] {
+  if (authored && seed && later?.(authored.id, seed))
+    return coalesce(authored, seed);
+  return [...asBlocks(seed), ...asBlocks(authored)];
+}
+
+function container(block: Block) {
+  if (!(block.child instanceof Y.XmlElement)) return null;
+  const value = block.body.values.get(block.child);
+  if (
+    !value ||
+    !("isBlock" in value) ||
+    !value.isBlock ||
+    value.isLeaf ||
+    value.isTextblock
+  )
+    return null;
+  return { value, element: block.child };
+}
+
+function validContainerChildren(
+  value: ProseMirrorNode,
+  parts: ChildPlacement[],
+  authored: ReplayBody,
+  seed: ReplayBody,
+) {
+  let match = value.type.contentMatch;
+  for (const part of parts) {
+    const child =
+      part.kind === "insert"
+        ? authored.values.get(part.local)
+        : seed.values.get(part.seed);
+    if (!child || !("type" in child)) return false;
+    const next = match.matchType(child.type);
+    if (!next) return false;
+    match = next;
+  }
+  return match.validEnd;
+}
+
+function mergeContainer(
+  base: Block,
+  authored: Block,
+  seed: Block,
+  placing: Placing,
+): Block | null {
+  const original = container(base);
+  const edited = container(authored);
+  const peer = container(seed);
+  if (
+    !original ||
+    !edited ||
+    !peer ||
+    !original.value.sameMarkup(edited.value) ||
+    !original.value.sameMarkup(peer.value)
+  )
+    return null;
+  const before = original.element;
+  const local = edited.element;
+  const fresh = peer.element;
+  const parts = mergeBlocks(
+    blocks(base.body, before),
+    blocks(authored.body, local),
+    blocks(seed.body, fresh),
+    placing,
+  );
+  if (!validContainerChildren(peer.value, parts, authored.body, seed.body))
+    return null;
+  return {
+    ...seed,
+    placement: {
+      kind: "element",
+      base: before,
+      local,
+      seed: fresh,
+      children: parts,
+    },
+  };
+}
+
+export function placeAuthoredBodyChanges(
+  original: ReplayBody,
+  local: ReplayBody,
+  fresh: ReplayBody,
+  placing: Placing,
+): readonly ChildPlacement[] {
+  return mergeBlocks(
+    blocks(original, original.fragment),
+    blocks(local, local.fragment),
+    blocks(fresh, fresh.fragment),
+    placing,
+  );
+}
+
+function mergeBlocks(
+  base: Block[],
+  edited: Block[],
+  seed: Block[],
+  placing: Placing,
+): ChildPlacement[] {
+  const { previous } = placing;
+  const authored = project(
+    base,
+    edited,
+    authoredMatches(base, edited),
+    undefined,
+  );
+  const eligible = new Set(
+    base.filter((block, i) => authored.slots.get(i)?.key === block.key),
+  );
+  const missing = new Set<Block>();
+  const boundaries: Match[] = [];
+  if (previous?.size) {
+    // A previously written block keeps its correspondence even when the
+    // next authored cut changes its content or the successor has a lookalike.
+    const positions = new Map(seed.map((block, index) => [block.id, index]));
+    for (const [i, block] of base.entries()) {
+      const placed = previous.get(block.id);
+      if (placed === undefined) continue;
+      const j = positions.get(placed.id);
+      if (j === undefined) missing.add(block);
+      else {
+        if (j <= (boundaries.at(-1)?.[1] ?? -1))
+          throw new Error("Body placements cross in the successor");
+        boundaries.push([i, j]);
+      }
+    }
+  }
+  const common = alignRegions(base, seed, boundaries, (before, after) =>
+    commonMatches(before, after, eligible, missing),
+  );
+  const peer = project(base, seed, common, missing);
+  const merged: Block[] = [];
+  for (let index = 0; index <= base.length; index++) {
+    const localInsert = authored.inserts.get(index) ?? [];
+    const peerInsert = peer.inserts.get(index) ?? [];
+    for (let k = 0; k < Math.max(localInsert.length, peerInsert.length); k++)
+      merged.push(
+        ...mergeSlot(undefined, localInsert[k], peerInsert[k], placing),
+      );
+    merged.push(
+      ...mergeSlot(
+        base[index],
+        authored.slots.get(index),
+        peer.slots.get(index),
+        placing,
+      ),
+    );
+  }
+  return writePlan(base, seed, peer.slots, merged);
+}
+
+function commonMatches(
+  base: readonly Block[],
+  seed: readonly Block[],
+  eligible: ReadonlySet<Block>,
+  missing: ReadonlySet<Block>,
+): Match[] {
+  // A pairwise content match is a region boundary only when the author
+  // also retained that content. A changed block can have an exact lookalike
+  // elsewhere in the successor, which must remain at its own position.
+  const exact = align(
+    base,
+    seed,
+    (block, other) => !missing.has(block) && equalContent(block, other),
+  );
+  const occurrences = new Map(exact.map(([i, j]) => [seed[j], base[i]]));
+  // A paired occurrence cannot become a different twin just because that
+  // twin was unchanged locally. Other exact matches can still establish a
+  // common boundary where the pairwise alignment crossed an authored edit.
+  return exact.every(([i]) => eligible.has(base[i]))
+    ? exact
+    : align(
+        base,
+        seed,
+        (block, other) =>
+          eligible.has(block) &&
+          !missing.has(block) &&
+          equalContent(block, other) &&
+          (occurrences.get(other) ?? block) === block,
+      );
+}
+
+function writePlan(
+  base: Block[],
+  seed: Block[],
+  slots: Map<number, Block>,
+  merged: Block[],
+): ChildPlacement[] {
+  const indices = new Map(seed.map((block, index) => [block.child, index]));
+  const explicit = merged.flatMap((block) => {
+    const i = indices.get(block.child);
+    return i === undefined ? [] : [i];
+  });
+  const sources = new Map(base.map((block, index) => [block.id, index]));
+  let previous = -1;
+  let next = 0;
+  return merged.flatMap((block): ChildPlacement[] => {
+    const kept = indices.get(block.child);
+    if (kept !== undefined) {
+      previous = kept;
+      next++;
+      return [block.placement ?? { kind: "keep", seed: block.child }];
+    }
+    const index = sources.get(block.id);
+    if (index !== undefined) {
+      const target = slots.get(index);
+      const position = target && indices.get(target.child);
+      if (
+        target?.key === base[index].key &&
+        position !== undefined &&
+        position > previous &&
+        position < (explicit.at(next) ?? seed.length)
+      ) {
+        previous = position;
+        try {
+          return [editEqualSeed(base[index].child, block.child, target.child)];
+        } catch (error) {
+          if (!(error instanceof StraddledTextRun)) throw error;
+          // A new inline element cuts through a destination leaf. Keep the
+          // peer's addressable text and place the whole authored variant.
+          return [
+            { kind: "keep", seed: target.child },
+            { kind: "insert", local: block.child },
+          ];
+        }
+      }
+    }
+    return [{ kind: "insert", local: block.child }];
+  });
+}

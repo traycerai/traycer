@@ -1,4 +1,4 @@
-import { ipcRenderer } from "electron";
+import { invokeRunnerHost } from "./runner-host-invoke";
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
@@ -22,6 +22,9 @@ import type {
   BrowserViewGuestViewportRequested,
   BrowserViewGuestDrawHoldRequested,
   BrowserViewGuestDrawHoldReleased,
+  BrowserViewGuestFrameRehideRequested,
+  BrowserViewGuestInputHeld,
+  BrowserViewPagePromptChange,
   LoginImportResult,
   LoginImportScan,
   LoginImportSource,
@@ -38,17 +41,17 @@ export function buildBrowserViewBridge(): { browserView: BrowserViewBridge } {
   return {
     browserView: {
       openSessionsStream: (input) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.browserViewSessionsOpen,
           input,
         ) as Promise<void>,
       closeSessionsStream: (key) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.browserViewSessionsClose,
           key,
         ) as Promise<void>,
       sendSessionsFrame: (input) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.browserViewSessionsSend,
           input,
         ) as Promise<void>,
@@ -58,111 +61,114 @@ export function buildBrowserViewBridge(): { browserView: BrowserViewBridge } {
           handler,
         ),
       attachSurface: (input) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.browserViewAttachSurface,
           input,
         ) as Promise<void>,
       detachSurface: (input) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.browserViewDetachSurface,
           input,
         ) as Promise<void>,
       controlElectronTab: (input) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.browserViewControlElectronTab,
           input,
         ) as Promise<void>,
       setReservedChords: async (chords) => {
-        await ipcRenderer.invoke(
-          RunnerHostInvoke.browserViewSetReservedChords,
-          { chords },
-        );
+        await invokeRunnerHost(RunnerHostInvoke.browserViewSetReservedChords, {
+          chords,
+        });
       },
       findInPage: (input) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.browserViewFindInPage,
           input,
         ) as Promise<void>,
       stopFindInPage: (input) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.browserViewStopFindInPage,
           input,
         ) as Promise<void>,
       cancelDownload: (input) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.browserViewCancelDownload,
           input,
         ) as Promise<void>,
       trustCertificate: (input) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.browserViewTrustCertificate,
           input,
         ) as Promise<void>,
       capturePage: (input) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.browserViewCapturePage,
           input,
         ) as Promise<BrowserViewCapturePageResult>,
       startAnnotation: (input) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.browserViewStartAnnotation,
           input,
         ) as Promise<BrowserAnnotationStartResult>,
       cancelAnnotation: (input) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.browserViewCancelAnnotation,
           input,
         ) as Promise<void>,
       setAnnotationTargetChatLabel: (input) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.browserViewSetAnnotationTargetChatLabel,
           input,
         ) as Promise<void>,
       reportAnnotationAttachResult: (input) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.browserViewAnnotationAttachResult,
           input,
         ) as Promise<void>,
       getSaveLogins: () =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.browserViewSaveLoginsGet,
         ) as Promise<boolean>,
       setSaveLogins: (enabled) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.browserViewSaveLoginsSet,
           enabled,
         ) as Promise<boolean>,
       forgetLogins: () =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.browserViewForgetLogins,
         ) as Promise<boolean>,
+      closeRealTabsOfTask: (epicId) =>
+        invokeRunnerHost(RunnerHostInvoke.browserViewCloseRealTabsOfTask, {
+          epicId,
+        }) as Promise<void>,
       // A domain, and main confirms it before a single frame leaves: the
       // renderer may ask for one row to be cleared, and may not perform it.
       clearSavedLoginSite: (domain) =>
-        ipcRenderer.invoke(RunnerHostInvoke.browserViewClearSavedLoginSite, {
+        invokeRunnerHost(RunnerHostInvoke.browserViewClearSavedLoginSite, {
           domain,
         }) as Promise<boolean>,
       // The tile key, not a domain: main derives the site from that tile's own
       // URL, so no renderer can name a site it is not looking at.
       clearSite: (input) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.browserViewClearSite,
           input,
         ) as Promise<void>,
       listLoginImportSources: () =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.browserViewLoginImportListSources,
         ) as Promise<readonly LoginImportSource[]>,
       pickLoginImportFile: () =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.browserViewLoginImportPickFile,
         ) as Promise<LoginImportSource | null>,
       scanLoginImportSource: (sourceId) =>
-        ipcRenderer.invoke(RunnerHostInvoke.browserViewLoginImportScan, {
+        invokeRunnerHost(RunnerHostInvoke.browserViewLoginImportScan, {
           sourceId,
         }) as Promise<LoginImportScan>,
       importLogins: (input) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.browserViewLoginImportRun,
           input,
         ) as Promise<LoginImportResult>,
@@ -196,6 +202,11 @@ export function buildBrowserViewBridge(): { browserView: BrowserViewBridge } {
           RunnerHostEvent.browserViewTileFocused,
           handler,
         ),
+      onTileInteracted: (handler) =>
+        subscribe<BrowserViewTileKey>(
+          RunnerHostEvent.browserViewTileInteracted,
+          handler,
+        ),
       onSnapshotInvalidated: (handler) =>
         subscribe<BrowserViewSnapshotInvalidatedChange>(
           RunnerHostEvent.browserViewSnapshotInvalidated,
@@ -217,12 +228,12 @@ export function buildBrowserViewBridge(): { browserView: BrowserViewBridge } {
           handler,
         ),
       startPipCapture: (input) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.pipCaptureStart,
           input,
         ) as Promise<void>,
       stopPipCapture: () =>
-        ipcRenderer.invoke(RunnerHostInvoke.pipCaptureStop) as Promise<void>,
+        invokeRunnerHost(RunnerHostInvoke.pipCaptureStop) as Promise<void>,
       onPipCaptureFrame: (handler) =>
         subscribe<PipCaptureIpcPayload>(
           RunnerHostEvent.pipCaptureFrame,
@@ -251,7 +262,7 @@ export function buildBrowserViewBridge(): { browserView: BrowserViewBridge } {
           handler,
         ),
       reportGuestViewportResult: (input) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.browserViewGuestViewportResult,
           input,
         ) as Promise<void>,
@@ -266,8 +277,38 @@ export function buildBrowserViewBridge(): { browserView: BrowserViewBridge } {
           handler,
         ),
       reportGuestDrawHoldApplied: (input) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.browserViewGuestDrawHoldApplied,
+          input,
+        ) as Promise<void>,
+      onGuestFrameRehideRequested: (handler) =>
+        subscribe<BrowserViewGuestFrameRehideRequested>(
+          RunnerHostEvent.browserViewGuestFrameRehideRequested,
+          handler,
+        ),
+      reportGuestFrameRehide: (input) =>
+        invokeRunnerHost(
+          RunnerHostInvoke.browserViewGuestFrameRehideResult,
+          input,
+        ) as Promise<void>,
+      onPagePromptChange: (handler) =>
+        subscribe<BrowserViewPagePromptChange>(
+          RunnerHostEvent.browserViewPagePromptChange,
+          handler,
+        ),
+      answerPagePrompt: (input) =>
+        invokeRunnerHost(
+          RunnerHostInvoke.browserViewPagePromptAnswer,
+          input,
+        ) as Promise<void>,
+      onGuestInputHeld: (handler) =>
+        subscribe<BrowserViewGuestInputHeld>(
+          RunnerHostEvent.browserViewGuestInputHeld,
+          handler,
+        ),
+      reportGuestHeldInput: (input) =>
+        invokeRunnerHost(
+          RunnerHostInvoke.browserViewGuestHeldInputReport,
           input,
         ) as Promise<void>,
       onAgentFocusSignal: (handler) =>
@@ -276,7 +317,7 @@ export function buildBrowserViewBridge(): { browserView: BrowserViewBridge } {
           handler,
         ),
       reportAgentFocus: (input) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.browserViewAgentFocusReport,
           input,
         ) as Promise<void>,

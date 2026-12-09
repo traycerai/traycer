@@ -1,5 +1,7 @@
-import { localTeamAdmissionCliError } from "../internal/local-open-auth";
-import { hostTokenFailureCliError } from "../internal/host-door-words";
+import {
+  isNamedTeamMembershipRefusal,
+  localTeamAdmissionCliError,
+} from "../internal/local-open-auth";
 import {
   acquireCliSignIn,
   cliReleasedSignOn,
@@ -18,6 +20,7 @@ import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol"
 import {
   processReleasedHosts,
   type HostInstance,
+  type ReleasedSignOn,
 } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { readLeaseBearer } from "../../../shared/auth/bearer-source";
 import type {
@@ -29,7 +32,7 @@ import type {
   HostTokenRecoveryOutcome,
 } from "../../../shared/auth/host-token-lease";
 import type { HostCredentialMintOutcome } from "../../../shared/host-transport/host-credential-mint-flow";
-import { createWhatwgStreamWebSocketFactory } from "../../../shared/host-transport/whatwg-stream-ws-factory";
+import { createCliLocalStreamWebSocketFactory } from "../internal/cli-websocket";
 import type {
   IStreamSession,
   StreamCloseReason,
@@ -42,11 +45,23 @@ import { createCliHostCredentialMintFlow } from "../auth/host-credential-mint";
 import type { HostAuth } from "../internal/host-auth";
 import { errorFromUnknown, type ILogger } from "../logger";
 import type { Environment } from "../runner/environment";
+import { readCredentials } from "../store/credentials";
 import {
   isValidLocalHostWebsocketUrl,
   readHostPidMetadata,
+  samePublishedHostProcess,
+  type HostPidMetadata,
 } from "./pid-metadata";
 import { CLI_CLIENT_IDENTITY } from "../cli-version";
+import { generationsAgree } from "@traycer-clients/shared/host-client/host-ownership";
+import {
+  callHostRpcAtResolvedEndpoint,
+  PLAIN_DISPATCH,
+} from "../internal/host-rpc";
+import {
+  hostFloorRefusal,
+  isHostBelowCompatibilityFloor,
+} from "./compat-recovery";
 
 // Post-install host-credential provisioning: the short-lived stream
 // connection that leaves a freshly-installed host holding its own
@@ -66,19 +81,9 @@ import { CLI_CLIENT_IDENTITY } from "../cli-version";
 // which keeps the session alive across the mint's HTTP round trip so the push
 // lands on a live socket.
 //
-// The credential STATE rides the handshake and is observed before this
-// method's version is even checked, so a host this build cannot subscribe to
-// still reports whether it holds a credential. The HANDOVER does not: pushing
-// a provision frame needs a live session, and this method's compatibility is
-// what grants one. A mismatch is therefore reported as `unsupported` - we
-// reached the host and learned its state, but this CLI build cannot carry the
-// credential to it - rather than as an unreachable host. The signal for that
-// is a WITHHELD mint: a non-active state after which the client never invoked
-// the mint hook, which happens exactly when the client decided it cannot
-// deliver (version mismatch tore the session down first, or the host's id
-// predates the UUID format authn requires). Both are deterministic for this
-// client, so a withheld mint also ends the laps - re-dialing cannot change
-// the answer.
+// Credential state is observed before method compatibility is checked.
+// A non-active state without a delegated mint can also mean the host owns
+// recovery, so only an explicit compatibility refusal proves a mismatch.
 //
 // Every outcome here is advisory: the calling command (`host install`,
 // `host service install`, `host ensure`, `login`) already did its own work,
@@ -97,13 +102,10 @@ export type HostCredentialProvisionOutcome =
   // No `openAck` arrived inside the deadline - the host never came up (or
   // never became reachable) while we watched.
   | { readonly kind: "unreachable" }
-  // The host was reached but this client cannot credential it: it never
-  // reported a credential state (an older host without the provision
-  // capability), the probe's method failed version negotiation (the state
-  // rides the handshake, but the handover needs a live session), or the
-  // host's id predates the UUID format authn requires - no client can mint
-  // for that last one.
+  // The host explicitly refused the probe as incompatible.
   | { readonly kind: "unsupported" }
+  | { readonly kind: "host-update-required" }
+  | { readonly kind: "recovery-pending" }
   // The host asked, this run did not hand it a credential - authn
   // unreachable, mint rejected, another client superseded us, or the mint
   // simply never settled inside the budget - AND no later ack reported
@@ -121,8 +123,22 @@ export type HostCredentialProvisionOutcome =
   // disappeared between its pre-flight and this probe (a concurrent sign-out
   // or an unreadable credentials file) - same remedy, same line.
   | { readonly kind: "unauthorized" }
+  // The computer is a team's and the stored sign-in is not a member of it:
+  // authn refused the host-only token for that reason, or the host's own door
+  // refused the session and named its reason.
+  | { readonly kind: "not-a-member" }
   // Unexpected throw; the message is diagnostic only.
   | { readonly kind: "error"; readonly message: string };
+
+export interface ClaimedHostHandoff {
+  readonly endpoint: HostTransportEndpoint;
+  readonly beforeRelease: HostPidMetadata | null;
+  readonly claimantUserId: string;
+  /** A repeated claim may confirm the already running personal process. */
+  readonly allowCurrentProcess: boolean;
+  /** The ownership the claim ended, `null` when the computer cannot name it. */
+  readonly endedGeneration: number | null;
+}
 
 export interface ProvisionHostCredentialOptions {
   readonly environment: Environment;
@@ -132,6 +148,8 @@ export interface ProvisionHostCredentialOptions {
   // Human-facing phase lines; the caller routes them to its progress channel.
   readonly progress: (message: string) => void;
   readonly logger: ILogger;
+  /** Verify the claimant's next process. Enrollment belongs to the host. */
+  readonly afterClaim?: ClaimedHostHandoff;
 }
 
 const ENDPOINT_POLL_MS = 300;
@@ -170,21 +188,16 @@ const SILENT_ACK_GRACE_MS = 100;
 // the single stop condition.
 const VERIFY_BACKOFF_INITIAL_MS = 250;
 const VERIFY_BACKOFF_MAX_MS = 2_000;
-// ...with one exception, because the deadline is only the right bound for a
-// question whose answer can still CHANGE. Waiting for a host to adopt a
-// credential is such a question. A connection that opens without the ack
-// ever carrying a credential state is not: that is a property of the host's
-// build, and re-dialing cannot alter it - the same reasoning that already
-// ends the laps on a withheld mint. A single silent open is not conclusive
-// (a state-carrying ack can lose the race with the grace timer), so this
-// takes consecutive ones - reset by any ack that does carry a state - and
-// then stops rather than spending the rest of the budget re-confirming a
-// constant. Without it, `host install` against an older host would sit for
-// the full deadline before printing that it cannot be credentialed.
+// A few consecutive silent opens distinguish an absent state from an ack
+// that raced the grace timer, without repeatedly opening a silent host.
 const SILENT_OPEN_CONFIRMATIONS = 3;
 
 type AckObservation =
-  | { readonly kind: "state"; readonly state: HostCredentialState }
+  | {
+      readonly kind: "state";
+      readonly state: HostCredentialState;
+      readonly invitedOwner: HostInstance | null;
+    }
   | { readonly kind: "opened-silent" }
   | { readonly kind: "fatal"; readonly reason: StreamCloseReason | null }
   | { readonly kind: "timeout" }
@@ -225,6 +238,15 @@ export async function provisionInstalledHostCredential(
   // `null` until it appears. A good endpoint is never overwritten with null -
   // a momentarily-absent pid file keeps the last-known URL.
   let endpoint: HostTransportEndpoint | null = null;
+  const afterClaim = options.afterClaim;
+  let claimProcess: HostPidMetadata | null = null;
+  const hostVersions = new WeakMap<HostInstance, string>();
+  let acknowledgedHost: HostInstance | null = null;
+  const acknowledgedHostVersion = (): string | undefined =>
+    acknowledgedHost === null ||
+    !processReleasedHosts.isCurrent(acknowledgedHost)
+      ? undefined
+      : hostVersions.get(acknowledgedHost);
   let pollInFlight = false;
   const refreshEndpoint = async (): Promise<void> => {
     if (pollInFlight) return;
@@ -235,15 +257,31 @@ export async function provisionInstalledHostCredential(
       // neither observed nor accepted, so the endpoint and the observed
       // process always come from one validated row.
       if (
-        metadata !== null &&
-        isValidLocalHostWebsocketUrl(metadata.websocketUrl)
-      ) {
-        observeHostInstance(metadata);
-        endpoint = {
-          hostId: metadata.hostId,
-          websocketUrl: metadata.websocketUrl,
-        };
+        metadata === null ||
+        !isValidLocalHostWebsocketUrl(metadata.websocketUrl)
+      )
+        return;
+      if (afterClaim !== undefined) {
+        if (metadata.hostId !== afterClaim.endpoint.hostId) return;
+        const previous = afterClaim.beforeRelease;
+        if (
+          !afterClaim.allowCurrentProcess &&
+          (previous === null
+            ? metadata.websocketUrl === afterClaim.endpoint.websocketUrl
+            : samePublishedHostProcess(previous, metadata))
+        )
+          return;
+        claimProcess = metadata;
       }
+      observeHostInstance(metadata);
+      hostVersions.set(
+        processReleasedHosts.currentInstance(metadata.hostId),
+        metadata.version,
+      );
+      endpoint = {
+        hostId: metadata.hostId,
+        websocketUrl: metadata.websocketUrl,
+      };
     } catch (err) {
       options.logger.warn("Host credential provisioning endpoint poll failed", {
         kind: "error",
@@ -261,7 +299,9 @@ export async function provisionInstalledHostCredential(
   };
   // Routes each session's ack observation to the attempt currently waiting on
   // it; the client-level observer outlives individual sessions.
-  let observeState: ((state: HostCredentialState) => void) | null = null;
+  let observeState:
+    | ((state: HostCredentialState, invitedOwner: HostInstance | null) => void)
+    | null = null;
   let mintInvoked = false;
   let mintSettled: Promise<HostCredentialMintOutcome> | null = null;
   // Our mint definitively returned a credential / definitively did not
@@ -271,10 +311,8 @@ export async function provisionInstalledHostCredential(
   // actually happened rather than what the deadline happened to see.
   let mintProvisioned = false;
   let mintUnavailable = false;
-  // A non-active state after which the client never invoked the mint hook:
-  // it decided it cannot deliver (version-incompatible ack, or a non-UUID
-  // host id). Deterministic per client - ends the laps.
-  let mintWithheld = false;
+  // A non-active host can own its credential recovery without a delegated mint.
+  let recoveryPending = false;
   // Authn answered the mint with 401/403. Unlike every other mint failure
   // this one is NOT client-local - the same stored bearer fails for every
   // client - so it is confirmed via a rotation below before the probe
@@ -341,43 +379,75 @@ export async function provisionInstalledHostCredential(
     signIn = await acquireCliSignIn(options.auth, probeAbort.signal);
     const { lease, revalidator, tokens } = signIn;
 
-    const innerMint = createCliHostCredentialMintFlow({
-      authnBaseUrl: options.auth.authnBaseUrl,
-      // The LIVE lease, not the token this call was handed: a revalidation
-      // below can rotate the bearer mid-probe, and minting on the snapshot
-      // would spend a token authn has already retired.
-      bearer: () => {
-        mintSentWith = readLeaseBearer(lease);
-        return mintSentWith;
-      },
-      diag: (message) => options.progress(message),
-      signal: probeAbort.signal,
-      // The install's consequence, not the connection-lease one: this probe
-      // closes its connection on purpose, and the install already succeeded.
-      unavailableNote: "continuing - the host is not authorized yet.",
-      onUnauthorized: () => {
-        mintUnauthorized = true;
-        mintRefusedSignIn = mintSentWith;
-      },
-    });
+    const innerMint =
+      afterClaim === undefined
+        ? createCliHostCredentialMintFlow({
+            authnBaseUrl: options.auth.authnBaseUrl,
+            // The LIVE lease, not the token this call was handed: a revalidation
+            // below can rotate the bearer mid-probe, and minting on the snapshot
+            // would spend a token authn has already retired.
+            bearer: () => {
+              mintSentWith = readLeaseBearer(lease);
+              return mintSentWith;
+            },
+            diag: (message) => options.progress(message),
+            signal: probeAbort.signal,
+            // The install's consequence, not the connection-lease one: this probe
+            // closes its connection on purpose, and the install already succeeded.
+            unavailableNote: "continuing - the host is not authorized yet.",
+            onUnauthorized: () => {
+              mintUnauthorized = true;
+              mintRefusedSignIn = mintSentWith;
+            },
+          })
+        : null;
     // The stored sign-in is spent at authn; the host sees this CLI's host-only
     // token, or the sign-in only as `cliReleasedSignOn` allows.
-    const releasedSignOn = cliReleasedSignOn(lease, tokens);
+    const scopedSignOn = cliReleasedSignOn(lease, tokens);
+    const noteCredentialState = (
+      hostId: string,
+      state: HostCredentialState,
+      invitedOwner: HostInstance | null,
+    ): void => {
+      options.logger.debug("Host credential provisioning observed ack state", {
+        environment: options.environment,
+        hostId,
+        state,
+      });
+      observeState?.(state, invitedOwner);
+    };
+    const releasedSignOn: ReleasedSignOn =
+      afterClaim === undefined
+        ? scopedSignOn
+        : {
+            ...scopedSignOn,
+            ownerInvitation: { onCredentialState: noteCredentialState },
+            hostTokenUnobtainable: (hostId: string) =>
+              hostId === afterClaim.endpoint.hostId,
+            ownerSignInEligible: (hostId: string) =>
+              hostId === afterClaim.endpoint.hostId,
+            heldTokenRefused: () => false,
+            forgetHeldRefusal: () => undefined,
+          };
     // A refusal no token or sign-in can follow ends the probe at once rather
     // than waiting out its budget. A `not-admitted` (a computer with no row
     // answers a bare 404) a sign-in may still follow is left to the stream,
     // and explains the end only if that does not provision the host.
-    stopMintRefusals = tokens.onRefusalEndingCommand((evidence) => {
-      if (endpoint?.hostId !== evidence.hostId) return;
-      options.logger.warn("Host credential provisioning token mint refused", {
-        environment: options.environment,
-        failure: evidence.failure.kind,
+    if (afterClaim === undefined) {
+      stopMintRefusals = tokens.onRefusalEndingCommand((evidence) => {
+        if (endpoint?.hostId !== evidence.hostId) return;
+        options.logger.warn("Host credential provisioning token mint refused", {
+          environment: options.environment,
+          failure: evidence.failure.kind,
+        });
+        reportedRefusal = evidence;
+        if (wakeOnMintRefusal !== null) wakeOnMintRefusal();
       });
-      reportedRefusal = evidence;
-      if (wakeOnMintRefusal !== null) wakeOnMintRefusal();
-    });
+    }
     const deferredNotAdmitted = (): CliHostRefusal | null =>
-      endpoint === null ? null : tokens.deferredNotAdmitted(endpoint.hostId);
+      endpoint === null || afterClaim !== undefined
+        ? null
+        : tokens.deferredNotAdmitted(endpoint.hostId);
     // Recovery of a refused token, as on every other CLI open: one fresh
     // token and one more open, and a second refusal is final. A refusal is
     // read by the recovery of the host process the door named for that very
@@ -464,10 +534,13 @@ export async function provisionInstalledHostCredential(
       // `null` while no host-only token can be presented for the host the
       // socket was selected for: the stream then probes while authn has not
       // answered. Never the token of whatever `endpoint` names by then.
-      bearer: (hostId) => tokens.streamBearerForOwnRecovery(hostId)(),
+      bearer: (hostId) =>
+        afterClaim === undefined
+          ? tokens.streamBearerForOwnRecovery(hostId)()
+          : null,
       userId: lease.identity.userId,
       releasedSignOn,
-      auth: streamAuth,
+      auth: afterClaim === undefined ? streamAuth : null,
       // Each admitted open resets the host's recovery, so the one fresh token
       // is earned again after a good open, and fences off a `not-admitted` of
       // a mint begun before it.
@@ -476,8 +549,11 @@ export async function provisionInstalledHostCredential(
           refusedBy.set(details, instance);
         },
         admitted: (instance) => {
+          acknowledgedHost = instance;
           doorRetried = false;
-          return tokens.admitted(instance);
+          return afterClaim === undefined
+            ? tokens.admitted(instance)
+            : () => undefined;
         },
       },
       // No tracker wired yet on the CLI side: this is a short-lived
@@ -485,23 +561,21 @@ export async function provisionInstalledHostCredential(
       // fixing their clock mid-run, and nothing here yet feeds server-time
       // samples. `null` keeps the pre-existing behaviour exactly.
       clock: null,
-      hostCredentialMint: (request) => {
-        mintInvoked = true;
-        const settled = innerMint(request);
-        mintSettled = settled;
-        return settled;
-      },
-      onHostCredentialState: (hostId, state) => {
-        options.logger.debug(
-          "Host credential provisioning observed ack state",
-          { environment: options.environment, hostId, state },
-        );
-        if (observeState !== null) {
-          observeState(state);
-        }
-      },
+      hostCredentialMint:
+        innerMint === null
+          ? null
+          : (request) => {
+              mintInvoked = true;
+              const settled = innerMint(request);
+              mintSettled = settled;
+              return settled;
+            },
+      onHostCredentialState:
+        afterClaim === undefined
+          ? (hostId, state) => noteCredentialState(hostId, state, null)
+          : null,
       evidence: NO_TRANSPORT_EVIDENCE,
-      webSocketFactory: createWhatwgStreamWebSocketFactory(),
+      webSocketFactory: createCliLocalStreamWebSocketFactory(),
       dialTimeoutMs: DEFAULT_DIAL_TIMEOUT_MS,
       openAckTimeoutMs: OPEN_ACK_TIMEOUT_MS,
       pingIntervalMs: PING_INTERVAL_MS,
@@ -551,6 +625,7 @@ export async function provisionInstalledHostCredential(
       async (): Promise<HostCredentialProvisionOutcome | null> => {
         if ((await tokens.signInRejectionNow(null)) !== null)
           return { kind: "unauthorized" };
+        if (afterClaim !== undefined) return null;
         const ending =
           endpoint === null
             ? null
@@ -587,7 +662,6 @@ export async function provisionInstalledHostCredential(
         !mintUnavailable &&
         !mintProvisioned &&
         !mintInvoked &&
-        !mintWithheld &&
         !sawSilentOpen
       ) {
         return {
@@ -610,13 +684,8 @@ export async function provisionInstalledHostCredential(
       if (mintInvoked) {
         return { kind: "mint-unavailable" };
       }
-      // Both mean the host WAS reached and cannot be credentialed by this
-      // client: it opened without ever reporting a state, or it reported a
-      // non-active state whose mint the client withheld (version mismatch or
-      // a non-UUID host id).
-      if (mintWithheld || sawSilentOpen) {
-        return { kind: "unsupported" };
-      }
+      if (recoveryPending) return { kind: "recovery-pending" };
+      if (sawSilentOpen) return { kind: "mint-unavailable" };
       // The door refused with its reason (a claimed host that has not read
       // its owner yet) and has admitted no open since: the host answered and
       // did not take the credential in time.
@@ -644,6 +713,81 @@ export async function provisionInstalledHostCredential(
         await waitForInFlightRevalidation();
         return await settledOutcome(false);
       };
+    const confirmClaimEnrollment = async (
+      invitedOwner: HostInstance | null,
+    ): Promise<HostCredentialProvisionOutcome | null> => {
+      const observed = claimProcess;
+      if (
+        afterClaim === undefined ||
+        invitedOwner === null ||
+        invitedOwner.hostId !== afterClaim.endpoint.hostId ||
+        !processReleasedHosts.isCurrent(invitedOwner) ||
+        observed === null
+      )
+        return null;
+      // A separate CLI can sign out or switch accounts while the ack is in
+      // flight or the process is read. The live lease only knows which account
+      // this process admitted.
+      const claimantUserId = afterClaim.claimantUserId;
+      const claimantStored = async (): Promise<boolean> => {
+        const stored = await readCredentials();
+        return (
+          stored !== null &&
+          stored.user.id === claimantUserId &&
+          stored.token.length > 0
+        );
+      };
+      if (!(await claimantStored())) return { kind: "unauthorized" };
+      if (afterClaim.allowCurrentProcess) {
+        const remainingMs = remaining();
+        try {
+          const binding = await callHostRpcAtResolvedEndpoint(
+            "environment.host.read",
+            {},
+            { hostId: observed.hostId, websocketUrl: observed.websocketUrl },
+            options.auth,
+            {
+              ...PLAIN_DISPATCH,
+              signal: AbortSignal.any([
+                probeAbort.signal,
+                AbortSignal.timeout(remainingMs),
+              ]),
+              responseTimeoutMs: Math.min(2_000, remainingMs),
+            },
+          );
+          // A personal binding at another generation than the claim's is an
+          // earlier tenure's process, not the one this claim brought back.
+          if (
+            binding.explicit ||
+            binding.environment.ownerKind !== "user" ||
+            binding.environment.ownerId !== claimantUserId ||
+            !generationsAgree(
+              binding.sharingGeneration,
+              afterClaim.endedGeneration === null
+                ? null
+                : afterClaim.endedGeneration + 1,
+            )
+          )
+            return null;
+        } catch {
+          return null;
+        }
+      }
+      // The owner invite is tied to the /stream open. Check the process again
+      // after its ack, including a restart the endpoint poll has not seen yet.
+      const current = await readHostPidMetadata(options.environment);
+      if (
+        current === null ||
+        !samePublishedHostProcess(observed, current) ||
+        !processReleasedHosts.isCurrent(invitedOwner) ||
+        remaining() <= 0 ||
+        !releasedSignOn.mayPresentSignIn()
+      )
+        return null;
+      return (await claimantStored())
+        ? { kind: "active", minted: false }
+        : { kind: "unauthorized" };
+    };
     let verifyBackoffMs = VERIFY_BACKOFF_INITIAL_MS;
     for (;;) {
       const remainingMs = remaining();
@@ -659,6 +803,7 @@ export async function provisionInstalledHostCredential(
         if (ended !== null) return ended;
         continue;
       }
+      acknowledgedHost = null;
       const { observation, session } = await observeNextAck(
         activeClient,
         (resolver) => {
@@ -681,9 +826,16 @@ export async function provisionInstalledHostCredential(
           // This ack carried a state, so any silent-open streak was a race
           // with the grace timer, not a capability gap - start it over.
           consecutiveSilentOpens = 0;
-          if (observation.state === "team-unavailable") {
+          if (afterClaim !== undefined) {
+            hostAnswered = true;
             session.close();
-            return { kind: "team-unavailable" };
+            if (observation.state === "active") {
+              const confirmed = await confirmClaimEnrollment(
+                observation.invitedOwner,
+              );
+              if (confirmed !== null) return confirmed;
+            }
+            break;
           }
           if (observation.state === "active") {
             session.close();
@@ -699,18 +851,22 @@ export async function provisionInstalledHostCredential(
               minted: mintProvisioned,
             };
           }
-          // Non-active with the mint hook never invoked: the client decided
-          // it cannot deliver - the ack failed this method's version check
-          // (the session is already torn down by the time this continuation
-          // runs; the fatal close raced this state observation and lost), or
-          // the host's id predates the UUID format. Both are deterministic
-          // for this client, so further laps cannot change the answer - stop
-          // burning the budget on them. (On a lap AFTER a mint,
-          // `mintInvoked` is true and a quiet ack is the normal
-          // re-verification path, not a withheld mint.)
-          if (!mintInvoked) {
-            mintWithheld = true;
+          if (observation.state === "team-unavailable") {
             session.close();
+            return { kind: "team-unavailable" };
+          }
+          // An enrolled host may recover its own credential without offering
+          // delegated provisioning. Recheck until the shared deadline.
+          if (!mintInvoked) {
+            const methodUnsupported =
+              activeClient.getMethodSupport("host.notifications.subscribe") ===
+              "unsupported";
+            session.close();
+            if (isHostBelowCompatibilityFloor(acknowledgedHostVersion())) {
+              return { kind: "host-update-required" };
+            }
+            if (methodUnsupported) return { kind: "unsupported" };
+            recoveryPending = true;
             break;
           }
           // Non-active: the client is minting (first time) or re-delivering a
@@ -789,6 +945,13 @@ export async function provisionInstalledHostCredential(
           // determinism exit).
           sawSilentOpen = true;
           consecutiveSilentOpens += 1;
+          if (
+            !recoveryPending &&
+            consecutiveSilentOpens >= SILENT_OPEN_CONFIRMATIONS &&
+            isHostBelowCompatibilityFloor(acknowledgedHostVersion())
+          ) {
+            return { kind: "host-update-required" };
+          }
           break;
         case "fatal": {
           options.logger.warn(
@@ -802,16 +965,22 @@ export async function provisionInstalledHostCredential(
                   : null,
             },
           );
-          // A version mismatch on the probe's own transport method is NOT an
-          // unreachable host - we reached it, and it may well advertise the
-          // credential capability. Retrying cannot help (the mismatch is a
-          // property of this CLI build against this host), so report it as
-          // the capability gap it is. (This
-          // arm only fires for an ack that carried NO state - a state-carrying
-          // incompatible ack settles the lap as `state` first, and lands in
-          // `unsupported` through the withheld-mint path instead.)
+          // An explicit compatibility refusal identifies an unsupported host.
           const reason = observation.reason;
           if (reason !== null && reason.kind === "fatalError") {
+            const owner = refusedBy.get(reason.details);
+            if (
+              hostFloorRefusal(
+                reason.details.code,
+                owner === undefined
+                  ? acknowledgedHostVersion()
+                  : hostVersions.get(owner),
+              ) !== null
+            ) {
+              return { kind: "host-update-required" };
+            }
+            if (isNamedTeamMembershipRefusal(reason.details))
+              return { kind: "not-a-member" };
             const admissionError = localTeamAdmissionCliError(reason.details);
             if (admissionError !== null)
               return { kind: "error", message: admissionError.message };
@@ -830,13 +999,10 @@ export async function provisionInstalledHostCredential(
         case "timeout":
           return await settleAfterRecovery();
       }
-      // Both exits here are the same idea: the answer is a constant for this
-      // client, so the remaining laps would spend the budget re-measuring it.
-      // A withheld mint is deterministic on the first observation (the
-      // version mismatch and the id format do not change between dials); a
-      // silent open needs a few consecutive ones to rule out an ack that
-      // simply lost the race with the grace timer.
-      if (mintWithheld || consecutiveSilentOpens >= SILENT_OPEN_CONFIRMATIONS) {
+      if (
+        !recoveryPending &&
+        consecutiveSilentOpens >= SILENT_OPEN_CONFIRMATIONS
+      ) {
         break;
       }
       // Pace the re-dial. Without this the loop is bounded only by the
@@ -890,18 +1056,14 @@ export async function provisionInstalledHostCredential(
 }
 
 /**
- * A rejected or missing sign-in needs `traycer login`; a non-member reads the door's
- * membership refusal; anything else is a handoff that did not complete.
+ * A rejected or missing sign-in needs `traycer login`; a non-member is named as
+ * one; anything else is a handoff that did not complete.
  */
 function mintRefusalOutcome(
   failure: CliHostRefusal,
 ): HostCredentialProvisionOutcome {
   if (failure.kind === "no-sign-in") return { kind: "unauthorized" };
-  if (failure.kind === "not-a-member")
-    return {
-      kind: "error",
-      message: hostTokenFailureCliError(failure).message,
-    };
+  if (failure.kind === "not-a-member") return { kind: "not-a-member" };
   return { kind: "mint-unavailable" };
 }
 
@@ -914,7 +1076,12 @@ function mintRefusalOutcome(
  */
 function observeNextAck(
   client: WsStreamClient<HostStreamRpcRegistry>,
-  bindObserver: (resolver: (state: HostCredentialState) => void) => void,
+  bindObserver: (
+    resolver: (
+      state: HostCredentialState,
+      invitedOwner: HostInstance | null,
+    ) => void,
+  ) => void,
   bindMintRefusal: (wake: () => void) => void,
   onDoorRetry: () => void,
   timeoutMs: number,
@@ -946,10 +1113,10 @@ function observeNextAck(
     const bound = setTimeout(() => {
       finish({ kind: "timeout" }, true);
     }, timeoutMs);
-    bindObserver((state) => {
+    bindObserver((state, invitedOwner) => {
       // Leave the session open: a non-active state is followed by the mint
       // handoff on this very session.
-      finish({ kind: "state", state }, false);
+      finish({ kind: "state", state, invitedOwner }, false);
     });
     bindMintRefusal(() => {
       finish({ kind: "token-refused" }, true);

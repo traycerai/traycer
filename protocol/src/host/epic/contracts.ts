@@ -206,6 +206,7 @@ import {
 import {
   listChatRecordsRequestV13Schema,
   listChatRecordsResponseV17Schema,
+  listChatRecordsResponseV18Schema,
   getChatRunSettingsRequestSchema,
   getChatRunSettingsResponseSchema,
   getChatRunSettingsResponseSchemaV10,
@@ -1799,6 +1800,24 @@ export const epicListCloudChatsV11 = defineRpcContract({
   responseSchema: listCloudChatsResponseSchema,
 });
 
+// The viewer can re-evaluate creator-scoped ownership after an account change.
+export const epicListCloudChatsV12 = defineRpcContract({
+  method: "epic.listCloudChats",
+  schemaVersion: { major: 1, minor: 2 } as const,
+  requestSchema: listCloudChatsRequestSchema,
+  responseSchema: listCloudChatsResponseSchema,
+});
+
+export const epicListCloudChatsUpgradeV11ToV12 = defineUpgradePath<
+  typeof epicListCloudChatsV11,
+  typeof epicListCloudChatsV12
+>({
+  from: epicListCloudChatsV11.schemaVersion,
+  to: epicListCloudChatsV12.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
 export const epicListCloudChatsUpgradeV10ToV11 = defineUpgradePath<
   typeof epicListCloudChatsV10,
   typeof epicListCloudChatsV11
@@ -1821,6 +1840,24 @@ export const epicResolveCloudChatHeadV11 = defineRpcContract({
   schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: resolveCloudChatHeadRequestSchema,
   responseSchema: resolveCloudChatHeadResponseSchema,
+});
+
+// The viewer can re-evaluate creator-scoped ownership after an account change.
+export const epicResolveCloudChatHeadV12 = defineRpcContract({
+  method: "epic.resolveCloudChatHead",
+  schemaVersion: { major: 1, minor: 2 } as const,
+  requestSchema: resolveCloudChatHeadRequestSchema,
+  responseSchema: resolveCloudChatHeadResponseSchema,
+});
+
+export const epicResolveCloudChatHeadUpgradeV11ToV12 = defineUpgradePath<
+  typeof epicResolveCloudChatHeadV11,
+  typeof epicResolveCloudChatHeadV12
+>({
+  from: epicResolveCloudChatHeadV11.schemaVersion,
+  to: epicResolveCloudChatHeadV12.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 export const epicResolveCloudChatHeadUpgradeV10ToV11 = defineUpgradePath<
@@ -1876,6 +1913,23 @@ export const epicSetCloudChatVisibilityV10 = defineRpcContract({
   responseSchema: setCloudChatVisibilityResponseSchema,
 });
 
+// Same shape as 1.0; the client handles creator ownership on viewer changes.
+export const epicSetCloudChatVisibilityV11 = defineRpcContract({
+  method: "epic.setCloudChatVisibility",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: setCloudChatVisibilityRequestSchema,
+  responseSchema: setCloudChatVisibilityResponseSchema,
+});
+export const epicSetCloudChatVisibilityUpgradeV10ToV11 = defineUpgradePath<
+  typeof epicSetCloudChatVisibilityV10,
+  typeof epicSetCloudChatVisibilityV11
+>({
+  from: epicSetCloudChatVisibilityV10.schemaVersion,
+  to: epicSetCloudChatVisibilityV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
 export const epicSetChatSharingDefaultV10 = defineRpcContract({
   method: "epic.setChatSharingDefault",
   schemaVersion: { major: 1, minor: 0 } as const,
@@ -1927,6 +1981,54 @@ export const epicListChatRecordsV17 = defineRpcContract({
   schemaVersion: { major: 1, minor: 7 } as const,
   requestSchema: listChatRecordsRequestV13Schema,
   responseSchema: listChatRecordsResponseV17Schema,
+});
+
+// `@1.8` says on each row the chat's public id when the host knows it. Request
+// unchanged from `@1.3`; the row gains one required key, which an older peer's
+// schema strips.
+export const epicListChatRecordsV18 = defineRpcContract({
+  method: "epic.listChatRecords",
+  schemaVersion: { major: 1, minor: 8 } as const,
+  requestSchema: listChatRecordsRequestV13Schema,
+  responseSchema: listChatRecordsResponseV18Schema,
+});
+
+// Same shape as 1.8; the client re-evaluates creator-scoped origin on viewer changes.
+export const epicListChatRecordsV19 = defineRpcContract({
+  method: "epic.listChatRecords",
+  schemaVersion: { major: 1, minor: 9 } as const,
+  requestSchema: listChatRecordsRequestV13Schema,
+  responseSchema: listChatRecordsResponseV18Schema,
+});
+export const epicListChatRecordsUpgradeV18ToV19 = defineUpgradePath<
+  typeof epicListChatRecordsV18,
+  typeof epicListChatRecordsV19
+>({
+  from: epicListChatRecordsV18.schemaVersion,
+  to: epicListChatRecordsV19.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+/**
+ * A `@1.7` host's rows carry no `publicId`. The upgraded row states `null`,
+ * the row having none to match; a client that keeps "an older host" apart from
+ * "no known public id" reads the negotiated minor, not this value.
+ */
+export const epicListChatRecordsUpgradeV17ToV18 = defineUpgradePath<
+  typeof epicListChatRecordsV17,
+  typeof epicListChatRecordsV18
+>({
+  from: epicListChatRecordsV17.schemaVersion,
+  to: epicListChatRecordsV18.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) =>
+    response.kind === "unchanged"
+      ? response
+      : {
+          ...response,
+          chats: response.chats.map((row) => ({ ...row, publicId: null })),
+        },
 });
 
 // Brings an evicted chat's records back onto its host before a message is

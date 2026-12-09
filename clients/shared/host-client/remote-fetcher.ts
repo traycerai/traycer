@@ -48,7 +48,7 @@ const HOST_LIST_FETCH_TIMEOUT_MS = 10_000;
  */
 export type HostListFetchResult =
   | { readonly kind: "ok"; readonly response: HostListResponse }
-  | { readonly kind: "unauthorized" }
+  | { readonly kind: "unauthorized"; readonly status?: 401 | 403 }
   | { readonly kind: "network-error" };
 
 /**
@@ -80,10 +80,18 @@ export async function fetchRegisteredHostsViaHttp(
   authnBaseUrl: string,
   bearerToken: string,
 ): Promise<HostListFetchResult> {
+  return fetchRegisteredHostsViaHttpWithSignal(authnBaseUrl, bearerToken, null);
+}
+
+export async function fetchRegisteredHostsViaHttpWithSignal(
+  authnBaseUrl: string,
+  bearerToken: string,
+  signal: AbortSignal | null,
+): Promise<HostListFetchResult> {
   // Not `AbortSignal.timeout`, which the iOS WebView floor lacks; see
   // `request-abort.ts`. Cleared once the body is read, which the timeout also
   // bounds.
-  const abort = composeRequestAbort(null, HOST_LIST_FETCH_TIMEOUT_MS);
+  const abort = composeRequestAbort(signal, HOST_LIST_FETCH_TIMEOUT_MS);
   try {
     return await fetchRegisteredHostsWithSignal(
       authnBaseUrl,
@@ -118,9 +126,11 @@ async function fetchRegisteredHostsWithSignal(
   }
 
   if (response.status === 401 || response.status === 403) {
-    return { kind: "unauthorized" };
+    void response.body?.cancel().catch(() => undefined);
+    return { kind: "unauthorized", status: response.status };
   }
   if (response.status < 200 || response.status >= 300) {
+    void response.body?.cancel().catch(() => undefined);
     return { kind: "network-error" };
   }
 
@@ -600,6 +610,12 @@ export type RemoteHostFetcher = (
  * (possibly empty) hosts result apart from a legitimate sign-out clear and a
  * transient failure instead of collapsing all three into an empty list:
  *  - `hosts`      — a genuine registry result; replaces `remoteEntries`.
+ *  - `hosts-in-fleet` — the same, for a listing the runner host acknowledged
+ *                   its selection fleet already stands on
+ *                   (`IRunnerHost.fleetHoldsListing`): the directory concludes
+ *                   on it without asking the fleet to read the registry
+ *                   again. The acknowledgement is THIS listing's; the next
+ *                   listing carries its own or none.
  *  - `signed-out` — no bearer (or one the registry rejected); a legitimate
  *                   clear, same as today.
  *  - `failed`     — transport/timeout/non-ok/parse failure; the directory
@@ -614,6 +630,10 @@ export type RemoteHostFetcher = (
  */
 export type RemoteHostFetchOutcome =
   | { readonly kind: "hosts"; readonly entries: readonly HostDirectoryEntry[] }
+  | {
+      readonly kind: "hosts-in-fleet";
+      readonly entries: readonly HostDirectoryEntry[];
+    }
   | { readonly kind: "signed-out" }
   | { readonly kind: "failed" }
   | { readonly kind: "not-asked" };

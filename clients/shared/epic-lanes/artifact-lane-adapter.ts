@@ -84,6 +84,7 @@ import { artifactLaneId, type ArtifactLaneRequest } from "./lane-events";
 export interface ArtifactLaneStreamClient {
   applyUpdate(docGuid: string, updateBytes: Uint8Array): void;
   awareness(awarenessBytes: Uint8Array): void;
+  needPublishedSeq?(docGuid: string, minPublishedSeq: number): boolean;
   close(): void;
 }
 
@@ -153,6 +154,7 @@ export interface ArtifactLaneAdapter
    * change which generation this body belongs to.
    */
   openTransport(): void;
+  needPublishedSeq(docGuid: string, minPublishedSeq: number): boolean;
 }
 
 /**
@@ -246,8 +248,18 @@ export function createArtifactLaneAdapter(
           authorityEpoch: frame.authorityEpoch,
           docId: artifactId,
           docGuid: frame.docGuid,
+          ...(frame.readOnly === true ? { readOnly: true } : {}),
           update: bytes,
           hostStateVectorBase64: frame.stateVectorBase64,
+          ...(frame.seedCoverage === undefined
+            ? {}
+            : { seedCoverage: frame.seedCoverage }),
+          ...(frame.publishedSeq === undefined
+            ? {}
+            : { publishedSeq: frame.publishedSeq }),
+          ...(frame.servedMinor === undefined
+            ? {}
+            : { servedMinor: frame.servedMinor }),
           // LOAD-BEARING. `seededFromOffer` present means these bytes are a
           // DELTA against the offer this client sent, so they must be merged
           // into the very replica that produced it; installing them wholesale
@@ -270,6 +282,9 @@ export function createArtifactLaneAdapter(
           docId: artifactId,
           docGuid: frame.docGuid,
           update: bytes,
+          ...(frame.publishedSeq === undefined
+            ? {}
+            : { publishedSeq: frame.publishedSeq }),
         });
       },
       onDocAck: (frame: ArtifactDocAckFrame) => {
@@ -279,6 +294,9 @@ export function createArtifactLaneAdapter(
           docId: artifactId,
           docGuid: frame.docGuid,
           coverageStateVectorBase64: frame.coverageStateVectorBase64,
+          ...(frame.publishedSeq === undefined
+            ? {}
+            : { publishedSeq: frame.publishedSeq }),
         });
       },
       onAwareness: (frame: ArtifactAwarenessFrame, bytes: Uint8Array) => {
@@ -318,9 +336,8 @@ export function createArtifactLaneAdapter(
       },
       onBodySync: (frame: ArtifactBodySyncFrame) => {
         // Forwarded as the wire states it. Pairing it with the body it
-        // describes is the consumer's job, and the ordering makes that cheap:
-        // the host sends it only after the `doc` frame it describes, and the
-        // consumer forgets it on every `doc` and `unavailable`.
+        // describes is the consumer's job. The host re-states it after the
+        // doc even when it also sends an early syncing frame.
         emit({
           kind: "doc-body-sync",
           authorityEpoch: frame.authorityEpoch,
@@ -404,6 +421,13 @@ export function createArtifactLaneAdapter(
 
     openTransport(): void {
       openStreamClient();
+    },
+
+    needPublishedSeq(docGuid, minPublishedSeq): boolean {
+      return (
+        !finished &&
+        client?.needPublishedSeq?.(docGuid, minPublishedSeq) === true
+      );
     },
 
     send(request: ArtifactLaneRequest): SendOutcome {

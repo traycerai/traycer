@@ -16,12 +16,107 @@ import {
   type BrowserCdpFrameInfo,
   type BrowserCdpResult,
 } from "@traycer/protocol/host/browser/contracts";
+import type { BrowserCompositionOperation } from "./composition";
 
 /** One raw CDP call: method, params, and the transport's unvalidated reply. */
 export type CuratedCdpSend = (
   method: string,
   params: Record<string, unknown>,
 ) => Promise<unknown>;
+
+export const BROWSER_TEXT_INPUT_TYPES = [
+  "text",
+  "search",
+  "url",
+  "tel",
+  "email",
+  "password",
+  "number",
+];
+
+/**
+ * Isolated-world source for the shared expected-empty and focused-resume policy.
+ * Each observer owns its own document identity, watch and report ordering.
+ */
+export const MARKED_COMPOSITION_WATCH_POLICY_SOURCE = `(() => {
+  function isEditable(active, keyboard) {
+    if (!active?.isConnected) return false;
+    const realm = active.ownerDocument.defaultView;
+    if (!realm) return false;
+    if (active instanceof realm.HTMLInputElement) {
+      if (!${JSON.stringify(BROWSER_TEXT_INPUT_TYPES)}.includes(active.type) ||
+          (!keyboard && active.type === "number")) return false;
+    } else if (!(active instanceof realm.HTMLTextAreaElement)) {
+      return active instanceof realm.HTMLElement && active.isContentEditable;
+    }
+    return !active.readOnly && !active.matches(":disabled");
+  }
+  function activeEditable() {
+    const active = document.activeElement;
+    return isEditable(active, false) ? active : null;
+  }
+  function readTextFocus() {
+    const roots = [];
+    const frames = [];
+    let active = document.activeElement;
+    while (active) {
+      const shadow = active.shadowRoot;
+      if (shadow?.activeElement) {
+        roots.push(shadow);
+        active = shadow.activeElement;
+        continue;
+      }
+      if (active.localName !== "iframe" && active.localName !== "frame") break;
+      frames.push(active);
+      const child = active.contentDocument;
+      if (!child) return { editable: true, roots, frames };
+      if (child.defaultView) roots.push(child.defaultView);
+      active = child.activeElement;
+    }
+    return { editable: isEditable(active, true), roots, frames };
+  }
+  // One frame's part of a tap's read: the frame element focus continues into,
+  // which the caller reads next inside that frame, or whether the focused
+  // element takes text.
+  function focusStep() {
+    let active = document.activeElement;
+    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+    if (active?.localName === "iframe" || active?.localName === "frame") return active;
+    return isEditable(active, true);
+  }
+  return {
+    activeEditable,
+    readTextFocus,
+    focusStep,
+    canResume: (target) => activeEditable() === target,
+    observesEnd: (target, paused, event) =>
+      !paused && target.isConnected && target.ownerDocument === document &&
+      event.composedPath()[0] === target,
+  };
+})()`;
+
+/**
+ * Send a validated operation to Chromium's focused widget on the caller's
+ * ordered input lane. An empty snapshot and cancellation use the same command.
+ */
+export async function dispatchMarkedComposition(
+  send: CuratedCdpSend,
+  operation: BrowserCompositionOperation,
+): Promise<void> {
+  if (operation.kind === "commit") {
+    await send("Input.insertText", { text: operation.text });
+    return;
+  }
+  const params =
+    operation.kind === "update"
+      ? {
+          text: operation.text,
+          selectionStart: operation.selectionStart,
+          selectionEnd: operation.selectionEnd,
+        }
+      : { text: "", selectionStart: 0, selectionEnd: 0 };
+  await send("Input.imeSetComposition", params);
+}
 
 /**
  * Rejects (never resolves `ok: false`) when the transport rejects or the reply
@@ -85,11 +180,47 @@ export async function dispatchCuratedCdp(
     case "cdpEvaluate":
     case "cdpCallFunctionOn":
       return remoteObjectResult(command.kind, await sendCommand(send, command));
+    case "cdpGetNavigationHistory": {
+      const response = requireRecord(
+        await sendCommand(send, command),
+        "Page.getNavigationHistory",
+      );
+      if (!Array.isArray(response.entries)) {
+        throw invalidResponse("Page.getNavigationHistory.entries");
+      }
+      return {
+        kind: command.kind,
+        ok: true,
+        currentIndex: requireSafeInteger(
+          response.currentIndex,
+          "Page.getNavigationHistory.currentIndex",
+        ),
+        entries: response.entries.map((value: unknown) => {
+          const entry = requireRecord(value, "Page.getNavigationHistory.entry");
+          return {
+            id: requireSafeInteger(
+              entry.id,
+              "Page.getNavigationHistory.entry.id",
+            ),
+            url: requireString(
+              entry.url,
+              "Page.getNavigationHistory.entry.url",
+            ),
+            title: nullableString(entry.title) ?? "",
+          };
+        }),
+      };
+    }
     case "cdpReleaseObject":
     case "cdpDispatchMouseEvent":
+    case "cdpDispatchPointerEvent":
     case "cdpInsertText":
+    case "cdpInsertNativeText":
     case "cdpDispatchKeyEvent":
+    case "cdpDispatchNativeKeyEvent":
     case "cdpSetDeviceMetricsOverride":
+    case "cdpNavigateToHistoryEntry":
+    case "cdpReload":
       await sendCommand(send, command);
       return { kind: command.kind, ok: true };
     case "cdpDescribeNode": {
@@ -136,7 +267,15 @@ function encodeCdpParams(command: BrowserCdpCommand): Record<string, unknown> {
   const params: Record<string, unknown> = {};
   for (const field of Object.keys(fields)) {
     const value = fields[field];
-    if (field === "kind" || field === "target" || value === null) continue;
+    // A native input's frame document is the desktop's check, not a CDP param.
+    if (
+      field === "kind" ||
+      field === "target" ||
+      field === "frameDocument" ||
+      value === null
+    ) {
+      continue;
+    }
     params[field] = value;
   }
   if (command.kind === "cdpCallFunctionOn") {
@@ -243,6 +382,14 @@ function requireString(value: unknown, field: string): string {
 
 function requireNumber(value: unknown, field: string): number {
   if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw invalidResponse(field);
+  }
+  return value;
+}
+
+/** For a field the result schema types `.int()`: a fractional id would pass decode here and fail the frame's parse instead. */
+function requireSafeInteger(value: unknown, field: string): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value)) {
     throw invalidResponse(field);
   }
   return value;

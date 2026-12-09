@@ -33,7 +33,10 @@ import {
   isDiffsEditorEvent,
   isEditableEventTarget,
 } from "@/lib/keybindings/editable-target";
-import { useScreencastArmedStore } from "@/stores/screencast-armed-store";
+import {
+  armedScreencastInputOwner,
+  useScreencastArmedStore,
+} from "@/stores/screencast-armed-store";
 import {
   isNativeOnlyBrowserAction,
   streamedBrowserChordsFor,
@@ -43,6 +46,7 @@ import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { isTextHistoryShortcut } from "@traycer-clients/shared/keybindings/text-history-shortcut";
 import { focusBrowserAddressForShortcut } from "@/lib/browser-view/tiles/browser-address-shortcut";
+import { openDialogSurfaces } from "@/components/ui/dialog-surfaces";
 
 interface KeybindingProviderProps {
   readonly router: KeybindingRouterSource;
@@ -99,12 +103,6 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
 
   useEffect(() => {
     const adapter = routerAdapterFor(router);
-    const armedRef = {
-      current: useScreencastArmedStore.getState().ownerId !== null,
-    };
-    const unsubscribeArmed = useScreencastArmedStore.subscribe((state) => {
-      armedRef.current = state.ownerId !== null;
-    });
 
     /**
      * The chords a focused browser tile hands BACK to the app, as tokens.
@@ -373,7 +371,8 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
         event.stopPropagation();
         return true;
       }
-      if (!armedRef.current) return false;
+      const armedOwner = armedScreencastInputOwner(event.target);
+      if (armedOwner === null) return false;
       // The one exemption, and it is the streamed half of the reserved-chord
       // policy rather than a new rule: a native tile's app-forwarded chords
       // reach these handlers because main replays them into this renderer,
@@ -407,7 +406,7 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
           !isNativeOnlyBrowserAction(match.actionId) ||
           matchDigitAction(event) !== null
         ) {
-          useScreencastArmedStore.getState().releasePageKeys?.();
+          useScreencastArmedStore.getState().owners.get(armedOwner)?.();
           return false;
         }
       }
@@ -572,7 +571,6 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
     return () => {
       clearHintTimer();
       resetDigitSequence(digitSequenceRef, digitSequenceTimerRef);
-      unsubscribeArmed();
       unsubscribeHistory();
       unsubscribeScopes();
       unregisterBaseScope();
@@ -760,18 +758,13 @@ function handleDigitKeyDown(
   return true;
 }
 
+/**
+ * Asks the dialog surfaces the overlay primitives registered
+ * (`components/ui/dialog-surfaces.ts`), never the document: this runs on
+ * every keydown, typing included.
+ */
 function isAnyDialogOpen(): boolean {
-  if (typeof document === "undefined") return false;
-  const dialogs = document.querySelectorAll(
-    // A NATIVE modal `<dialog>` is the second kind, and it carries no `role`
-    // for this to match - the element's own semantics are the dialog
-    // (`components/artifacts/artifact-expansion.tsx`). It is asked for by the
-    // same `data-state` the selector beside it uses, which is what excludes a
-    // surface that stays open while collapsed so it can lay out in place; and
-    // `:modal`, the browser's own answer, is not in jsdom, where the barrier's
-    // regression has to run.
-    '[role="dialog"][data-state="open"], dialog[data-state="open"]',
-  );
+  const dialogs = openDialogSurfaces();
   // A dialog that hosts a leader scope (the system-tab modal, the model picker
   // popover, …) opts out of the block via `data-leader-scope`: it's the
   // intended target of the leader shortcuts, so treat it as transparent to

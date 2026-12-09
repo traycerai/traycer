@@ -254,6 +254,7 @@ function baseInput(
     slashCatalog: null,
     mentionRoots: [],
     fallbackToGlobalMentionRoots: false,
+    isActive: true,
     currentEpicId: "epic-1",
     node: { id: "chat-1", instanceId: "tile-1", name: "Chat" },
     chatTitle: null,
@@ -1003,6 +1004,20 @@ describe("opening prompt delivery status beside the setup card or working row", 
 
   it("pending beside a setup card still shows 'Sending'", () => {
     expect(deliveryPhaseFor("pending", true, false)).toBe("pending");
+  });
+
+  it("shows the Sending state for a local pending row before it has a host record", () => {
+    const { result } = renderHook(
+      () => useChatMessageActions(baseInput({ messageDelivery: null })),
+      { wrapper },
+    );
+    expect(
+      result.current.messageActionsFor({
+        ...baseMessage(),
+        persistentMessageId: null,
+        statusLabel: "Pending",
+      }),
+    ).toMatchObject({ type: "user", enabled: false, deliveryPhase: "pending" });
   });
 
   it("drops the status when the working row appears on a later render", () => {

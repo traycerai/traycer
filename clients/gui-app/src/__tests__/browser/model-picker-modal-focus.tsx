@@ -87,7 +87,6 @@ export function FixtureEditor(props: { readonly placeholder: string }) {
       onDragOver={() => undefined}
       onDrop={() => undefined}
       onKeyDown={undefined}
-      interceptKeyDown={null}
       onFocus={() => undefined}
       onBlur={() => undefined}
       onEditorReady={null}
@@ -155,7 +154,6 @@ export function ModalFixture() {
               }
               catalogHarnesses={[HARNESS]}
               fallbackHarnesses={[HARNESS]}
-              offeredAgents={null}
               profilesByHarnessId={new Map()}
               removedProfilesByHarnessId={EMPTY_REMOVED_PROFILES_BY_HARNESS_ID}
               resolvedActiveProviderId="claude"
@@ -175,6 +173,8 @@ export function ModalFixture() {
               onOpenProviderSettings={() => undefined}
               onOpenHostUpdates={() => undefined}
               onClosePicker={() => setOpen(false)}
+              onSignInProfile={null}
+              onRetryModels={null}
               listRef={listRef}
               listKey="fixture"
               visibleRows={ROWS}

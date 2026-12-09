@@ -45,7 +45,7 @@ import {
   requireTeamHostClient,
   resetTeamPageHarness,
 } from "./team-configuration-test-support";
-import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
@@ -66,9 +66,6 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (hostId: string | null) =>
     hostId === null ? null : requireTeamHostClient(),
-}));
-vi.mock("@/hooks/host/use-host-credential-refusal", () => ({
-  useHostCredentialRefusal: () => null,
 }));
 const redialRemoteSessionsFor = vi.hoisted(() => vi.fn());
 vi.mock(
@@ -126,7 +123,6 @@ afterEach(() => {
   navigation.opened = [];
   nativeScopeTargets.current = [];
   redialRemoteSessionsFor.mockReset();
-  useSelectionAuthorityStore.setState({ effectiveHostId: null });
 });
 
 /** The providers of the viewing host that list skills, in rail order. */
@@ -409,8 +405,14 @@ describe("The Skills page", () => {
     });
 
     it("redials the computer the skill's files were read from when that read never reached it", async () => {
-      useSelectionAuthorityStore.setState({
-        effectiveHostId: mockLocalHostEntry.hostId,
+      const hostId = mockLocalHostEntry.hostId;
+      mountTestSelectionAuthority({
+        hosts: [
+          { hostId, kind: "local", teamOwned: false, route: "relay" as const },
+        ],
+        localHostId: hostId,
+        readyComputers: [hostId],
+        pool: "disabled",
       });
       await openReview(() => {
         throw new RetryableTransportError({

@@ -1,8 +1,6 @@
+import type { ProviderRateLimits as ProviderRateLimitSnapshot } from "@traycer/protocol/host";
 import { describe, expect, it } from "vitest";
-import {
-  NO_EPISODE,
-  type ProviderRateLimitSnapshot,
-} from "@/lib/rate-limits/rate-limit-envelope";
+import { NO_EPISODE } from "@/lib/rate-limits/rate-limit-envelope";
 import type { RateLimitChatCredential } from "@traycer/protocol/host";
 import { envelopeFromRateLimits } from "@/lib/rate-limits/__tests__/rate-limit-envelope-fixtures";
 import {

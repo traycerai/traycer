@@ -1,3 +1,4 @@
+import { restoreRunnerHostErrors } from "../../renderer-shell/restore-runner-host-errors";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   RunnerHostEvent,
@@ -131,6 +132,7 @@ interface PreloadBridge {
     handler: (snapshot: PreloadLocalHostSnapshot | null) => void,
   ): { dispose: () => void };
   readonly authnBaseUrl: string;
+  readonly poolBaseUrl: string;
   readonly initialRoute: string | null;
   readonly windows: {
     readonly windowId: string;
@@ -228,7 +230,11 @@ interface PreloadBridge {
     };
     onChange(handler: () => void): { dispose: () => void };
     getSnapshot(): Promise<DesktopMenuSnapshot>;
-    executeItem(revision: number, itemId: string): Promise<void>;
+    executeItem(
+      revision: number,
+      itemId: string,
+      modality: "mouse" | "keyboard",
+    ): Promise<void>;
     requestWindowReload(ignoreCache: boolean): Promise<void>;
     setWindowReloadDirty(dirty: boolean): void;
     setWindowReloadDialogAvailable(available: boolean): void;
@@ -325,9 +331,9 @@ async function loadPreload(
     process.env.TRAYCER_DESKTOP_DEV = previousDesktopDev;
   }
   process.argv = previousArgv;
-  const bridge = fakeElectron.exposed.get("runnerHost");
+  const bridge = fakeElectron.exposed.get("runnerHostTransport");
   if (bridge === undefined) {
-    throw new Error("preload did not expose runnerHost");
+    throw new Error("preload did not expose runnerHostTransport");
   }
   return bridge as PreloadBridge;
 }
@@ -847,7 +853,7 @@ describe("preload new-capability wiring", () => {
       revision: 8,
       menus: [],
     });
-    await bridge.menu.executeItem(8, "file/0");
+    await bridge.menu.executeItem(8, "file/0", "keyboard");
     bridge.menu.setWindowReloadDirty(true);
     bridge.menu.setWindowReloadDialogAvailable(true);
     await bridge.menu.requestWindowReload(false);
@@ -987,7 +993,12 @@ describe("preload new-capability wiring", () => {
         };
       }
       if (channel === RunnerHostInvoke.authSessionGet) {
-        return { status: "signed-out", token: null, profile: null };
+        return {
+          status: "signed-out",
+          token: null,
+          profile: null,
+          credentialVersion: 0,
+        };
       }
       if (channel === RunnerHostInvoke.authSessionRestoreLocal) {
         return "restored";
@@ -1034,6 +1045,7 @@ describe("preload new-capability wiring", () => {
       status: "signed-out",
       token: null,
       profile: null,
+      credentialVersion: 0,
     });
     await expect(
       bridge.windows.authSession.restoreLocal({
@@ -1049,6 +1061,7 @@ describe("preload new-capability wiring", () => {
         userName: "User",
         email: "user@example.com",
       },
+      credentialVersion: 0,
     });
 
     const observed: unknown[] = [];
@@ -1070,6 +1083,7 @@ describe("preload new-capability wiring", () => {
         userName: "User",
         email: "user@example.com",
       },
+      credentialVersion: 0,
     });
 
     expect(observed).toEqual([
@@ -1081,6 +1095,7 @@ describe("preload new-capability wiring", () => {
           userName: "User",
           email: "user@example.com",
         },
+        credentialVersion: 0,
       },
     ]);
     expect(ownershipObserved).toEqual([
@@ -1118,10 +1133,55 @@ describe("preload new-capability wiring", () => {
         userName: "User",
         email: "user@example.com",
       },
+      credentialVersion: 0,
     });
     expect(invokeFn).toHaveBeenCalledWith(
       RunnerHostInvoke.authSessionRestoreLocal,
       { userId: "test-user", token: "jwt" },
+    );
+  });
+
+  it.each([
+    {
+      kind: "unwritten window-state reply",
+      reply: {
+        unwritten: true,
+        reason: "Desktop state fault: DesktopStateFileUnreadableError (EACCES)",
+      },
+      message: "Desktop state fault: DesktopStateFileUnreadableError (EACCES)",
+    },
+    {
+      kind: "legacy unwritten window-state reply",
+      reply: {
+        unwritten: true,
+        reason:
+          "EACCES: permission denied, open '/home/alice/.traycer/desktop-windows.json'",
+      },
+      message: "Desktop state fault: UnknownError",
+    },
+    {
+      kind: "resolved invoke fault",
+      reply: { runnerHostFault: { code: "EIO", name: "Error" } },
+      message: "Runner host fault: Error (EIO)",
+    },
+  ])("rejects a $kind with safe details", async ({ reply, message }) => {
+    const invokeFn = vi.fn(async () => reply);
+    const bridge = await loadPreload({
+      authnApiUrl: undefined,
+      desktopDev: undefined,
+      initialRouteArg: undefined,
+      invokeFn,
+      sendSyncFn: undefined,
+    });
+
+    const consumer = restoreRunnerHostErrors(bridge);
+    await expect(
+      consumer.windows.perWindowState.update({ activeTabId: "tab-a" }),
+    ).rejects.toMatchObject({ message });
+    await expect(consumer.windows.perWindowState.clear()).rejects.toMatchObject(
+      {
+        message,
+      },
     );
   });
 
@@ -1613,6 +1673,25 @@ describe("preload host-token era reads", () => {
     vi.unstubAllGlobals();
   });
 
+  it("reads when the sign-in main holds ends from main, for the person asked, and nothing for an answer that is not one", async () => {
+    const endsAt = 1_900_000_600_000;
+    const bridge = await loadPreload({
+      authnApiUrl: undefined,
+      desktopDev: undefined,
+      initialRouteArg: undefined,
+      invokeFn: undefined,
+      sendSyncFn: (channel, userId) =>
+        channel !== RunnerHostSync.hostTokensSignInEndsAt
+          ? null
+          : userId === "user-a"
+            ? endsAt
+            : "not an end",
+    });
+
+    expect(bridge.hostTokens.signInEndsAt("user-a")).toBe(endsAt);
+    expect(bridge.hostTokens.signInEndsAt("user-b")).toBeNull();
+  });
+
   it("uses the main-era sync read once and keeps current and bearer reads local", async () => {
     const bridge = await loadPreload({
       authnApiUrl: undefined,
@@ -1701,4 +1780,26 @@ describe("preload host-token era reads", () => {
       expect(fakeElectron.syncCalls).toHaveLength(2);
     },
   );
+});
+
+describe("preload pool address", () => {
+  afterEach(() => {
+    fakeElectron.reset();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  it("exposes an empty poolBaseUrl member in the released no-pool configuration", async () => {
+    vi.stubEnv("TRAYCER_DEV_POOL_BASE_URL", "");
+    const bridge = await loadPreload({
+      authnApiUrl: undefined,
+      desktopDev: undefined,
+      initialRouteArg: undefined,
+      invokeFn: undefined,
+      sendSyncFn: undefined,
+    });
+
+    expect(Object.hasOwn(bridge, "poolBaseUrl")).toBe(true);
+    expect(bridge.poolBaseUrl).toBe("");
+  });
 });

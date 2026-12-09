@@ -1,15 +1,14 @@
+import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
+import { scrubSupportText } from "@traycer/protocol/utils/text/support-scrub";
 import log from "electron-log";
 import { app } from "electron";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { isDevBuild } from "../../config";
 import {
   applyDesktopLogLevel,
   readDesktopLogLevelSync,
 } from "./desktop-log-level";
-import {
-  redactSensitiveText,
-  SENSITIVE_KEY_PATTERN,
-} from "@traycer/protocol/utils/text/redaction";
+import { SENSITIVE_KEY_PATTERN } from "@traycer/protocol/utils/text/redaction";
 
 export type SafeLogValue =
   | string
@@ -59,7 +58,7 @@ export function initLogger(): void {
   // user's system console; the dev slot keeps `debug`.
   log.transports.console.level = isDevBuild ? "debug" : "info";
   installSanitizingHook();
-  log.info("[desktop] logger initialised", { logPath });
+  log.info("[desktop] logger initialised", { file: basename(logPath) });
 }
 
 /**
@@ -71,7 +70,7 @@ export function initLogger(): void {
  * carries a token is written by the site that did NOT remember. A hook is
  * the only version of this that a new call site inherits.
  *
- * Strings go through the shared leaf's `redactSensitiveText` and NOT the
+ * Strings go through the shared leaf's `scrubSupportText` and NOT the
  * capped {@link redactLogText}: a template-literal log line is the most common leak
  * shape there is (`log.info(\`… ${cookieHeader}\`)`), so leaving strings alone
  * would exempt exactly the argument that leaks most - while truncating the
@@ -108,7 +107,7 @@ function renderLogString(value: string): string {
 
 function sanitizeLogArgument(value: unknown): unknown {
   if (typeof value === "string")
-    return renderLogString(redactSensitiveText(value));
+    return renderLogString(scrubSupportText(value));
   if (value === null || typeof value !== "object") return value;
   return sanitizeLogValue(value, 0);
 }
@@ -118,7 +117,7 @@ export function resolveDesktopLogPath(): string {
 }
 
 /**
- * The shared credential-detection leaf plus the single-log-line length cap.
+ * The shared path and credential scrubber plus the single-log-line length cap.
  * The cap is a log-line policy and lives here, not in the leaf: folding it in
  * is what made the previous copy of this function unusable anywhere else.
  */
@@ -131,7 +130,7 @@ export function redactCrashComponentStack(value: string): string {
 }
 
 function redactLogTextWithLimit(value: string, maxLength: number): string {
-  const redacted = redactSensitiveText(value);
+  const redacted = scrubSupportText(value);
   return redacted.length > maxLength
     ? `${redacted.slice(0, maxLength)}...<truncated>`
     : redacted;
@@ -166,8 +165,9 @@ export function sanitizeLogValue(value: unknown, depth: number): SafeLogValue {
 
 export function describeLogError(error: unknown): SafeLogFields {
   if (error instanceof Error) {
+    if ("path" in error || "dest" in error) return loggableError(error);
     return {
-      name: error.name,
+      name: scrubSupportText(error.name),
       message: redactLogText(error.message),
       stack:
         typeof error.stack === "string" ? redactLogText(error.stack) : null,
@@ -193,7 +193,7 @@ function sanitizeLogRecord(
     0,
     MAX_LOG_OBJECT_KEYS,
   )) {
-    sanitized[key] = SENSITIVE_KEY_PATTERN.test(key)
+    sanitized[scrubSupportText(key)] = SENSITIVE_KEY_PATTERN.test(key)
       ? "<redacted>"
       : sanitizeLogValue(entry, depth + 1);
   }

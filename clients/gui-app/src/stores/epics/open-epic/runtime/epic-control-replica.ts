@@ -359,6 +359,7 @@ export function createEpicControlReplica(
     EpicControlProjection,
     | "connectionStatus"
     | "hostTransportStatus"
+    | "controlTransportStatus"
     | "recordsTransportStatus"
     | "cloudSyncStatus"
     | "durabilityStatus"
@@ -377,6 +378,7 @@ export function createEpicControlReplica(
     return {
       connectionStatus: currentStatus,
       hostTransportStatus: transportStatus,
+      controlTransportStatus,
       recordsTransportStatus,
       cloudSyncStatus,
       durabilityStatus,
@@ -718,7 +720,7 @@ export function createEpicControlReplica(
     // keeps every local write path valid. Losing the role entirely is the only
     // downgrade left, and it returned above.
     currentRole = role;
-    publish({ permissionRole: role });
+    publish({ permissionRole: role, accessLost: false });
   }
 
   /**
@@ -1049,6 +1051,7 @@ export function createEpicControlReplica(
       // takes no further input.
       publish({
         hostTransportStatus: "closed",
+        controlTransportStatus: "closed",
         recordsTransportStatus: "closed",
       });
     },

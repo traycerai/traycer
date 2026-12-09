@@ -1,0 +1,1013 @@
+import "../../../../__tests__/test-browser-apis";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  screen,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { toast } from "sonner";
+import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import type {
+  BrowserSessionInfo,
+  BrowserSessionOpener,
+  BrowserTabInfo,
+} from "@traycer/protocol/host/browser/contracts";
+import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
+import {
+  CURRENT_SCREENCAST_LINE,
+  emitDialogOpened,
+  hostDirectoryEntryModule,
+  liveStream,
+  runnerOpenExternalLinkModule,
+  ScreencastLineStreamClient,
+  streamAuthRevalidatorModule,
+  tabHostIdModule,
+  type FakeStreamSession,
+} from "./browser-peek-tile-stream-fixture";
+import {
+  completeHandshake,
+  makeStubSocketFactory,
+  makeStubSocketStreamClient,
+  subscribeFrame,
+} from "@traycer-clients/shared/host-transport/__testing__/stub-stream-socket";
+import { BrowserSessionsContext } from "@/components/epic-canvas/renderers/browser-sessions-context";
+import type {
+  BrowserReopenTabHere,
+  BrowserReopenTabHereOutcome,
+  BrowserSessionsState,
+  RemoteDesktopAcceptance,
+} from "@/lib/browser-view/sessions/browser-sessions-coordinator";
+import type { ElectronTabBinding } from "@/lib/browser-view/sessions/electron-tab-directory";
+import { setMobileApp } from "@/lib/mobile-app";
+import { browserMutationKeys } from "@/lib/query-keys";
+import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
+import {
+  sessionInfo,
+  tabInfo,
+} from "@/lib/browser-view/sessions/__tests__/browser-session-test-kit";
+import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { installHostRow } from "@/hooks/host/__tests__/installed-host-row";
+import { BrowserTabTile } from "../browser-tab-tile";
+import { renderPeekTile } from "./browser-peek-tile-render";
+
+const hooks = vi.hoisted(() => ({
+  client: null as IHostStreamClient<HostStreamRpcRegistry> | null,
+}));
+
+vi.mock("@/hooks/host/use-host-stream-client-for", () => ({
+  useHostStreamClientFor: () => hooks.client,
+}));
+vi.mock("@/hooks/runner/use-open-external-link-mutation", () =>
+  runnerOpenExternalLinkModule(),
+);
+vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () =>
+  tabHostIdModule(),
+);
+vi.mock("@/hooks/host/use-host-directory-entry", () =>
+  hostDirectoryEntryModule(),
+);
+vi.mock("@/lib/host/stream-auth-revalidator", () =>
+  streamAuthRevalidatorModule(),
+);
+vi.mock(
+  import("@/hooks/agent/use-host-reachability"),
+  async (importOriginal) => ({
+    ...(await importOriginal()),
+    useHostReachability: () => ({
+      status: "reachable",
+      hostLabel: "Studio Mac",
+      unavailability: null,
+      basis: "directory",
+      hostKind: "unknown",
+    }),
+  }),
+);
+/** This renderer's desktop window and its native binding, where a test is a desktop. */
+const desk = vi.hoisted(() => ({
+  windowId: null as string | null,
+  binding: null as ElectronTabBinding | null,
+}));
+
+vi.mock("@/lib/windows/desktop-window-id", () => ({
+  useDesktopWindowId: () => desk.windowId,
+}));
+vi.mock("@/lib/browser-view/sessions/electron-tab-directory", () => ({
+  useElectronTabBindingOnHost: () => desk.binding,
+}));
+vi.mock("../agent-browser-tile", () => ({
+  ElectronTabSurface: () => <div data-testid="native-tab" />,
+}));
+
+const PAGE = "http://localhost:3000";
+const DORMANT = { kind: "dormant", revision: 1 } as const;
+const AWAKE = { kind: "headless", revision: 2 } as const;
+
+interface TileExtras {
+  readonly reopenTabHere: BrowserReopenTabHere | null;
+  readonly nativePlacement: BrowserTabInfo["nativePlacement"];
+  readonly openedBy: BrowserSessionOpener;
+}
+
+const NO_EXTRAS: TileExtras = {
+  reopenTabHere: null,
+  nativePlacement: null,
+  openedBy: "agent",
+};
+
+/** What the tile's client may do with a native tab on this host. */
+interface TileClient {
+  readonly canMaterializeElectron: boolean;
+  readonly remoteDesktopAcceptance: RemoteDesktopAcceptance | null;
+}
+
+const VIEWER: TileClient = {
+  canMaterializeElectron: false,
+  remoteDesktopAcceptance: null,
+};
+
+function tile(runtime: BrowserSessionInfo["runtime"]) {
+  return tileWith(runtime, NO_EXTRAS);
+}
+
+function sessionTile(
+  session: BrowserSessionInfo,
+  tabId: string,
+  reopenTabHere: BrowserReopenTabHere | null,
+  client: TileClient,
+) {
+  const sessions: BrowserSessionsState = {
+    hostId: session.hostId,
+    lifecycle: "live",
+    inventoryReady: true,
+    canMaterializeElectron: client.canMaterializeElectron,
+    remoteDesktopAcceptance: client.remoteDesktopAcceptance,
+    remoteDesktopPlacementPending: false,
+    reopenTabHere,
+    openTabOnWindow: () => Promise.reject(new Error("not used")),
+    prepareOpenTabOnWindow: () => {
+      throw new Error("not used");
+    },
+    connectionGeneration: 1,
+    items: [session],
+    viewports: {},
+    errorMessage: null,
+    retry: vi.fn(),
+    openTab: vi.fn(),
+    prepareOpenTab: vi.fn(),
+    closeTab: vi.fn(),
+    attachTab: vi.fn(),
+    moveTab: vi.fn(),
+    setViewport: vi.fn(),
+    reportViewport: vi.fn(),
+  };
+  return (
+    <BrowserSessionsContext.Provider value={sessions}>
+      <BrowserTabTile
+        placement={{
+          kind: "canvas",
+          epicId: "epic-1",
+          viewTabId: "view-1",
+          paneId: "pane-1",
+        }}
+        node={{
+          hostId: session.hostId,
+          sessionId: session.sessionId,
+          tabId,
+          instanceId: "instance-1",
+          viewportPreset: "responsive",
+        }}
+        visible
+        pageSessionId="page-1"
+        onRequestClose={vi.fn()}
+        persistViewportPreset={null}
+        onOpenLinkInNewTile={null}
+        onRequestNewTab={null}
+        onNativeTileFocused={null}
+        onConvertToPip={null}
+      />
+    </BrowserSessionsContext.Provider>
+  );
+}
+
+function tileWith(runtime: BrowserSessionInfo["runtime"], extras: TileExtras) {
+  const session = sessionInfo({
+    hostId: "host-test",
+    runtime,
+    openedBy: extras.openedBy,
+    tabs: [
+      tabInfo({
+        url: PAGE,
+        status: runtime.kind === "dormant" ? "dormant" : "ready",
+        nativePlacement: extras.nativePlacement,
+      }),
+    ],
+  });
+  return sessionTile(session, "tab-1", extras.reopenTabHere, VIEWER);
+}
+
+function overlay(): HTMLElement {
+  return screen.getByRole("button", { name: "Browser screencast controls" });
+}
+
+function tap(): void {
+  const point = {
+    clientX: 200,
+    clientY: 300,
+    pointerId: 3,
+    pointerType: "touch",
+    button: 0,
+  };
+  fireEvent.pointerDown(overlay(), { ...point, buttons: 1 });
+  fireEvent.pointerUp(overlay(), { ...point, buttons: 0 });
+}
+
+function typeText(): void {
+  const ime = screen.getByRole("textbox", { name: "Browser IME input" });
+  act(() => ime.focus());
+  fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+  fireEvent(
+    ime,
+    new InputEvent("input", {
+      bubbles: true,
+      inputType: "insertText",
+      data: "a",
+    }),
+  );
+  fireEvent.keyUp(ime, { key: "a", code: "KeyA" });
+}
+
+function grant(stream: FakeStreamSession): void {
+  const claim = stream.sentFrames.findLast(
+    ({ kind }) => kind === "arm" || kind === "preArm",
+  );
+  expect(claim?.armEpoch).toEqual(expect.any(Number));
+  act(() => {
+    stream.emit(
+      { kind: "armed", hasBinaryPayload: false, armEpoch: claim?.armEpoch },
+      null,
+    );
+  });
+}
+
+function open(stream: FakeStreamSession): void {
+  act(() => {
+    stream.emitStatus("open");
+    stream.emit(
+      {
+        kind: "navState",
+        hasBinaryPayload: false,
+        url: PAGE,
+        canGoBack: false,
+        canGoForward: false,
+        loading: false,
+      },
+      null,
+    );
+  });
+}
+
+function end(stream: FakeStreamSession): void {
+  act(() => stream.emit({ kind: "complete", hasBinaryPayload: false }, null));
+}
+
+function mountFake(runtime: BrowserSessionInfo["runtime"], autoOpen: boolean) {
+  const streamClient = new ScreencastLineStreamClient(
+    autoOpen,
+    CURRENT_SCREENCAST_LINE,
+  );
+  hooks.client = streamClient;
+  const view = renderPeekTile(tile(runtime));
+  return { view, streamClient, stream: liveStream({ streamClient }) };
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+
+afterEach(() => {
+  cleanup();
+  setMobileApp(false);
+  hooks.client = null;
+  desk.windowId = null;
+  desk.binding = null;
+  resetHostConnectionRegistryForTest();
+  vi.useRealTimers();
+});
+
+it("keeps the live subscription, control and open dialog when the tab wakes", () => {
+  const { view, streamClient, stream } = mountFake(DORMANT, true);
+  tap();
+  grant(stream);
+  emitDialogOpened(stream, 1);
+  const dialog = screen.getByText("Page dialog");
+  const release = screen.getByRole("button", { name: "Release control" });
+
+  view.rerender(tile(AWAKE));
+
+  expect(streamClient.sessions).toEqual([stream]);
+  expect(stream.closed).toBe(false);
+  expect(screen.getByText("Page dialog")).toBe(dialog);
+  expect(screen.getByRole("button", { name: "Release control" })).toBe(release);
+});
+
+it("replays a tap and typing held during wake with the same outcome as after open", () => {
+  function inputAtHost(client: ScreencastLineStreamClient) {
+    return client.sessions
+      .flatMap((stream) => stream.sentFrames)
+      .filter(
+        ({ kind }) =>
+          kind === "pointer" || kind === "keyboard" || kind === "insertText",
+      )
+      .map(({ armEpoch: _armEpoch, seq: _seq, ...input }) => input);
+  }
+
+  for (const action of [
+    {
+      perform: tap,
+      outcome: ["down", "up"].map((type) => ({
+        kind: "pointer",
+        type,
+        castSequence: null,
+        viewportEpoch: null,
+      })),
+    },
+    { perform: typeText, outcome: [{ kind: "insertText", text: "a" }] },
+  ]) {
+    const opened = mountFake(DORMANT, false);
+    open(opened.stream);
+    action.perform();
+    grant(opened.stream);
+    const afterOpen = inputAtHost(opened.streamClient);
+    expect(afterOpen).toMatchObject(action.outcome);
+    opened.view.unmount();
+
+    for (const whileConnecting of [true, false]) {
+      const waking = mountFake(DORMANT, false);
+      if (!whileConnecting) open(waking.stream);
+      action.perform();
+      waking.view.rerender(tile(AWAKE));
+      const active = liveStream(waking);
+      if (whileConnecting || active !== waking.stream) open(active);
+      if (
+        active.sentFrames.some(
+          ({ kind }) => kind === "arm" || kind === "preArm",
+        )
+      ) {
+        grant(active);
+      }
+
+      expect.soft(inputAtHost(waking.streamClient)).toEqual(afterOpen);
+      waking.view.unmount();
+    }
+  }
+});
+
+it("replaces a stopped viewer once and resets its state in either order", () => {
+  const running = { kind: "headless", revision: 1 } as const;
+  const sleeping = { kind: "dormant", revision: 2 } as const;
+  for (const revisionFirst of [true, false]) {
+    const { view, streamClient, stream } = mountFake(running, true);
+    tap();
+    grant(stream);
+    emitDialogOpened(stream, 1);
+    const controls = overlay();
+    const changeRevision = () => view.rerender(tile(sleeping));
+
+    if (revisionFirst) changeRevision();
+    else end(stream);
+
+    expect(streamClient.sessions).toEqual([stream]);
+    expect(overlay()).toBe(controls);
+    if (revisionFirst) end(stream);
+    else changeRevision();
+
+    expect(streamClient.sessions).toHaveLength(2);
+    expect(stream.closed).toBe(true);
+    expect(overlay()).not.toBe(controls);
+    expect(screen.queryByText("Page dialog")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Release control" }),
+    ).toBeNull();
+    view.unmount();
+  }
+});
+
+it("does not retry a viewer that ends under the same revision it reopened under", () => {
+  const { view, streamClient, stream } = mountFake(DORMANT, true);
+  act(() => stream.emitStatus("reconnecting"));
+
+  view.rerender(tile(AWAKE));
+  open(stream);
+  end(stream);
+
+  expect(streamClient.sessions).toEqual([stream]);
+});
+
+it("sends no WebSocket close during a wake", async () => {
+  const { factory, sockets } = makeStubSocketFactory();
+  hooks.client = makeStubSocketStreamClient(factory);
+  const view = renderPeekTile(tile(DORMANT));
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(sockets).toHaveLength(1);
+  const socket = sockets[0];
+  const close = vi.spyOn(socket, "close");
+  act(() => completeHandshake(socket));
+  expect(subscribeFrame(socket)).toMatchObject({
+    kind: "subscribe",
+    method: "browser.screencast",
+  });
+
+  view.rerender(tile(AWAKE));
+
+  expect(close).not.toHaveBeenCalled();
+  view.unmount();
+  expect(close).toHaveBeenCalledWith(1000, "closed-by-caller");
+});
+
+it.each(["batched", "version first", "stop first"])(
+  "retries the same tile when the stream stops and the host version changes (%s)",
+  (order) => {
+    const row = {
+      ...mockLocalHostEntry,
+      hostId: "host-test",
+      version: "1.0.0",
+    };
+    const host = installHostRow(row);
+    const { streamClient, stream } = mountFake(AWAKE, true);
+    const reportVersion = (): void => host.report({ ...row, version: "2.0.0" });
+
+    if (order === "batched") {
+      act(() => {
+        stream.emit({ kind: "complete", hasBinaryPayload: false }, null);
+        reportVersion();
+      });
+    } else {
+      if (order === "version first") act(reportVersion);
+      else end(stream);
+      expect(streamClient.sessions).toEqual([stream]);
+      if (order === "version first") end(stream);
+      else act(reportVersion);
+    }
+
+    expect(streamClient.sessions).toHaveLength(2);
+    const next = liveStream({ streamClient });
+    end(next);
+    act(reportVersion);
+    expect(streamClient.sessions).toHaveLength(2);
+  },
+);
+
+const ELECTRON = { kind: "electron", revision: 1 } as const;
+const SESSION_ID = "session-1";
+
+function elsewhereTileOpenedBy(
+  openedBy: BrowserSessionOpener,
+  reopenTabHere: BrowserReopenTabHere | null,
+  deviceLabel: string | null,
+) {
+  return tileWith(ELECTRON, {
+    reopenTabHere,
+    nativePlacement: { locality: "remote", deviceLabel },
+    openedBy,
+  });
+}
+
+/** A session the person opened: the only kind Continue is offered on. */
+function elsewhereTile(
+  reopenTabHere: BrowserReopenTabHere | null,
+  deviceLabel: string | null,
+) {
+  return elsewhereTileOpenedBy("user", reopenTabHere, deviceLabel);
+}
+
+function mountElsewhereOpenedBy(
+  openedBy: BrowserSessionOpener,
+  reopenTabHere: BrowserReopenTabHere | null,
+  deviceLabel: string | null,
+) {
+  const mounted = mountFake(ELECTRON, true);
+  mounted.view.rerender(
+    elsewhereTileOpenedBy(openedBy, reopenTabHere, deviceLabel),
+  );
+  end(mounted.stream);
+  return mounted;
+}
+
+function mountElsewhere(
+  reopenTabHere: BrowserReopenTabHere | null,
+  deviceLabel: string | null,
+) {
+  return mountElsewhereOpenedBy("user", reopenTabHere, deviceLabel);
+}
+
+/** A `reopenTabHere` whose answer the test settles itself. */
+function pendingReopen() {
+  const calls: Array<readonly [string, string, string | null]> = [];
+  const settle: {
+    resolve: (outcome: BrowserReopenTabHereOutcome) => void;
+    reject: (error: Error) => void;
+  } = {
+    resolve: () => undefined,
+    reject: () => undefined,
+  };
+  const reopenTabHere: BrowserReopenTabHere = (sessionId, tabId, window) => {
+    calls.push([sessionId, tabId, window]);
+    return new Promise<BrowserReopenTabHereOutcome>((resolve, reject) => {
+      settle.resolve = resolve;
+      settle.reject = reject;
+    });
+  };
+  return { calls, settle, reopenTabHere };
+}
+
+function pressContinue(label: string): void {
+  fireEvent.click(screen.getByRole("button", { name: label }));
+}
+
+async function confirmReload(): Promise<void> {
+  fireEvent.click(screen.getByRole("button", { name: "Reload and continue" }));
+  await act(() => Promise.resolve());
+}
+
+it("names the device a tab is open on and offers Continue here only when the host offers it", () => {
+  mountElsewhere(pendingReopen().reopenTabHere, "Studio Mac");
+
+  expect(screen.getByText("Open on Studio Mac")).toBeTruthy();
+  expect(screen.getByText("Continuing reloads the page.")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Continue here" })).toBeTruthy();
+});
+
+it.each([null, "   "])(
+  "uses neutral wording and never the host's name for device label %j",
+  (deviceLabel) => {
+    mountElsewhere(pendingReopen().reopenTabHere, deviceLabel);
+
+    expect(
+      screen.getByText("Open in the desktop app on another device"),
+    ).toBeTruthy();
+    const surface = screen.getByTestId("browser-native-elsewhere");
+    expect(within(surface).queryByText(/Studio Mac/)).toBeNull();
+  },
+);
+
+it.each([false, true])(
+  "offers no Continue on a session an agent opened and keeps today's explanation (phone app: %s)",
+  (phone) => {
+    setMobileApp(phone);
+    const { calls, reopenTabHere } = pendingReopen();
+    mountElsewhereOpenedBy("agent", reopenTabHere, "Studio Mac");
+
+    expect(screen.queryByTestId("browser-native-elsewhere")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Continue/ })).toBeNull();
+    expect(screen.getByText("Open natively")).toBeTruthy();
+    expect(
+      screen.getByText(
+        /^This tab is open in the Traycer desktop app on .+, so it can't be streamed here\.$/,
+      ),
+    ).toBeTruthy();
+    expect(calls).toEqual([]);
+  },
+);
+
+it("keeps today's text and shows no button when the host does not offer reopenTabHere", () => {
+  mountElsewhere(null, "Studio Mac");
+
+  expect(screen.getByText("Open natively")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Continue/ })).toBeNull();
+  expect(screen.queryByText("Open on Studio Mac")).toBeNull();
+});
+
+it("shows no Open on until the stream has answered complete", () => {
+  const { view } = mountFake(ELECTRON, true);
+
+  view.rerender(elsewhereTile(pendingReopen().reopenTabHere, "Studio Mac"));
+
+  expect(screen.queryByTestId("browser-native-elsewhere")).toBeNull();
+});
+
+it("says Continue on phone in the phone app", () => {
+  setMobileApp(true);
+  mountElsewhere(pendingReopen().reopenTabHere, "Studio Mac");
+
+  expect(
+    screen.getByRole("button", { name: "Continue on phone" }),
+  ).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Continue here" })).toBeNull();
+  pressContinue("Continue on phone");
+  expect(screen.getByText("Continue on phone?")).toBeTruthy();
+});
+
+it("asks first, says the page reloads, and sends nothing on Cancel", () => {
+  const { calls, reopenTabHere } = pendingReopen();
+  mountElsewhere(reopenTabHere, "Studio Mac");
+
+  pressContinue("Continue here");
+
+  expect(calls).toEqual([]);
+  expect(screen.getByText("Continue here?")).toBeTruthy();
+  expect(
+    screen.getByText(
+      "The page reloads here and stays here. Anything not saved on it is lost.",
+    ),
+  ).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(calls).toEqual([]);
+  expect(screen.queryByText("Continue here?")).toBeNull();
+});
+
+it("sends one reopenTabHere with a null window for a viewer, spinning and disabled while pending", async () => {
+  const { calls, settle, reopenTabHere } = pendingReopen();
+  mountElsewhere(reopenTabHere, "Studio Mac");
+  pressContinue("Continue here");
+
+  await confirmReload();
+
+  expect(calls).toEqual([[SESSION_ID, "tab-1", null]]);
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(screen.getByRole("button", { name: "Continue here" })).toHaveProperty(
+    "disabled",
+    true,
+  );
+  expect(screen.getByTestId("browser-continue-here-spinner")).toBeTruthy();
+  await act(() => {
+    settle.resolve({
+      ok: true,
+      sessionId: SESSION_ID,
+      tabId: "tab-1",
+      runtimeKind: "electron",
+      alreadyReachable: true,
+    });
+    return Promise.resolve();
+  });
+  expect(screen.queryByRole("alert")).toBeNull();
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(screen.queryByTestId("browser-continue-here-spinner")).toBeNull();
+  expect(screen.getByRole("button", { name: "Continue here" })).toHaveProperty(
+    "disabled",
+    false,
+  );
+});
+
+it.each([
+  ["not_owner", "Only the person who owns this browser can continue it here."],
+  ["tab_not_found", "This tab is no longer open."],
+  [
+    "agent_busy_timeout",
+    "An agent is still using this tab. Try again in a moment.",
+  ],
+  ["no_runtime", "This tab can't open here right now. Try again in a moment."],
+] as const)(
+  "shows its own message for the refusal %s",
+  async (reason, text) => {
+    const { settle, reopenTabHere } = pendingReopen();
+    mountElsewhere(reopenTabHere, "Studio Mac");
+    pressContinue("Continue here");
+    await confirmReload();
+
+    await act(() => {
+      settle.resolve({ ok: false, reason });
+      return Promise.resolve();
+    });
+
+    expect(screen.getByRole("alert").textContent).toBe(text);
+    expect(screen.queryByTestId("browser-continue-here-spinner")).toBeNull();
+  },
+);
+
+function ReopenInFlight() {
+  const count = useIsMutatingOf({
+    mutationKey: browserMutationKeys.reopenTabHere(SESSION_ID, "tab-1"),
+  });
+  return <div data-testid="reopen-in-flight">{count}</div>;
+}
+
+it("runs Continue here as the tab's reopen mutation, in flight until the host answers", async () => {
+  const { settle, reopenTabHere } = pendingReopen();
+  const mounted = mountElsewhere(reopenTabHere, "Studio Mac");
+  mounted.view.rerender(
+    <>
+      {elsewhereTile(reopenTabHere, "Studio Mac")}
+      <ReopenInFlight />
+    </>,
+  );
+  expect(screen.getByTestId("reopen-in-flight").textContent).toBe("0");
+
+  pressContinue("Continue here");
+  await confirmReload();
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(screen.getByTestId("reopen-in-flight").textContent).toBe("1");
+
+  await act(async () => {
+    settle.resolve({ ok: false, reason: "tab_not_found" });
+    await Promise.resolve();
+  });
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(screen.getByTestId("reopen-in-flight").textContent).toBe("0");
+  expect(screen.getByText("This tab is no longer open.")).toBeTruthy();
+});
+
+it("tells the reader to try again once reconnected when the request is rejected", async () => {
+  const { settle, reopenTabHere } = pendingReopen();
+  mountElsewhere(reopenTabHere, "Studio Mac");
+  pressContinue("Continue here");
+  await confirmReload();
+
+  await act(() => {
+    settle.reject(new Error("Browser sessions stream closed."));
+    return Promise.resolve();
+  });
+
+  expect(screen.getByRole("alert").textContent).toBe(
+    "Connection lost. Try again once reconnected.",
+  );
+  expect(screen.queryByTestId("browser-continue-here-spinner")).toBeNull();
+});
+
+it("streams the page again, not Open on, once the session's runtime moves to headless", () => {
+  const { stream, streamClient, view } = mountElsewhere(
+    pendingReopen().reopenTabHere,
+    "Studio Mac",
+  );
+  expect(screen.getByText("Open on Studio Mac")).toBeTruthy();
+
+  view.rerender(
+    tileWith(
+      { kind: "headless", revision: 2 },
+      {
+        reopenTabHere: pendingReopen().reopenTabHere,
+        nativePlacement: null,
+        openedBy: "user",
+      },
+    ),
+  );
+
+  expect(streamClient.sessions).toHaveLength(2);
+  expect(stream.closed).toBe(true);
+  expect(screen.queryByText("Open on Studio Mac")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Continue here" })).toBeNull();
+  expect(overlay()).toBeTruthy();
+});
+
+it("resolves a dormant sibling tab's Open on label from its holding sibling when complete", () => {
+  setMobileApp(true);
+  const streamClient = new ScreencastLineStreamClient(
+    true,
+    CURRENT_SCREENCAST_LINE,
+  );
+  hooks.client = streamClient;
+  const session = sessionInfo({
+    hostId: "host-test",
+    runtime: ELECTRON,
+    openedBy: "user",
+    tabs: [
+      tabInfo({
+        tabId: "tab-1",
+        url: PAGE,
+        status: "ready",
+        boundWindowId: "window-b",
+        nativePlacement: { locality: "remote", deviceLabel: "Studio Mac" },
+      }),
+      tabInfo({
+        tabId: "tab-2",
+        url: PAGE,
+        status: "dormant",
+        boundWindowId: null,
+        nativePlacement: null,
+      }),
+    ],
+  });
+  renderPeekTile(
+    sessionTile(session, "tab-2", pendingReopen().reopenTabHere, VIEWER),
+  );
+  end(liveStream({ streamClient }));
+
+  expect(screen.getByText("Open on Studio Mac")).toBeTruthy();
+  expect(
+    screen.queryByText("Open in the desktop app on another device"),
+  ).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "Continue on phone" }),
+  ).toBeTruthy();
+});
+
+it("shows Open elsewhere in desktop chrome when reopenTabHere is offered and Open natively when it is not", () => {
+  setMobileApp(false);
+  mountElsewhere(pendingReopen().reopenTabHere, "Studio Mac");
+  expect(screen.getByTestId("browser-native-elsewhere")).toBeTruthy();
+  expect(screen.getByText("Open elsewhere")).toBeTruthy();
+  expect(screen.queryByText("Open natively")).toBeNull();
+
+  cleanup();
+  mountElsewhere(null, "Studio Mac");
+  expect(screen.queryByTestId("browser-native-elsewhere")).toBeNull();
+  expect(screen.getByText("Open natively")).toBeTruthy();
+  expect(screen.queryByText("Open elsewhere")).toBeNull();
+});
+
+const ACCEPTED_WINDOW = "window-remote";
+const ACCEPTED_DESKTOP: TileClient = {
+  canMaterializeElectron: true,
+  remoteDesktopAcceptance: {
+    desktopWindowId: ACCEPTED_WINDOW,
+    accepted: true,
+    refusalReason: null,
+  },
+};
+
+/** The streamed tile of a one-tab session, on `client` in window `windowId`. */
+function mountStreamedOn({
+  windowId,
+  client,
+  runtime,
+  openedBy,
+  reopenTabHere,
+}: {
+  readonly windowId: string | null;
+  readonly client: TileClient;
+  readonly runtime: BrowserSessionInfo["runtime"];
+  readonly openedBy: BrowserSessionOpener;
+  readonly reopenTabHere: BrowserReopenTabHere | null;
+}) {
+  desk.windowId = windowId;
+  hooks.client = new ScreencastLineStreamClient(true, CURRENT_SCREENCAST_LINE);
+  const session = sessionInfo({
+    hostId: "host-test",
+    runtime,
+    openedBy,
+    tabs: [
+      tabInfo({
+        url: PAGE,
+        status: runtime.kind === "dormant" ? "dormant" : "ready",
+      }),
+    ],
+  });
+  return renderPeekTile(sessionTile(session, "tab-1", reopenTabHere, client));
+}
+
+it("offers Continue here on a tab streamed from home to a desktop the host accepted, and brings the page back as a real tab here", async () => {
+  const { calls, settle, reopenTabHere } = pendingReopen();
+  const view = mountStreamedOn({
+    windowId: ACCEPTED_WINDOW,
+    client: ACCEPTED_DESKTOP,
+    runtime: AWAKE,
+    openedBy: "user",
+    reopenTabHere,
+  });
+  expect(overlay()).toBeTruthy();
+
+  pressContinue("Continue here");
+  expect(calls).toEqual([]);
+  expect(
+    screen.getByText(
+      "The page reloads here and stays here. Anything not saved on it is lost.",
+    ),
+  ).toBeTruthy();
+  await confirmReload();
+
+  expect(calls).toEqual([[SESSION_ID, "tab-1", ACCEPTED_WINDOW]]);
+  expect(screen.getByRole("button", { name: "Continue here" })).toHaveProperty(
+    "disabled",
+    true,
+  );
+  expect(screen.getByTestId("browser-continue-here-spinner")).toBeTruthy();
+
+  await act(() => {
+    settle.resolve({
+      ok: true,
+      sessionId: SESSION_ID,
+      tabId: "tab-1",
+      runtimeKind: "electron",
+      alreadyReachable: false,
+    });
+    return Promise.resolve();
+  });
+  desk.binding = {
+    hostId: "host-test",
+    sessionId: SESSION_ID,
+    tabId: "tab-1",
+    registrationId: "native-1",
+    control: vi.fn(async () => {}),
+    bindSurface: vi.fn(),
+  };
+  view.rerender(
+    sessionTile(
+      sessionInfo({
+        hostId: "host-test",
+        runtime: { kind: "electron", revision: 3 },
+        openedBy: "user",
+        tabs: [
+          tabInfo({
+            url: PAGE,
+            status: "ready",
+            boundWindowId: ACCEPTED_WINDOW,
+          }),
+        ],
+      }),
+      "tab-1",
+      reopenTabHere,
+      ACCEPTED_DESKTOP,
+    ),
+  );
+
+  expect(screen.getByTestId("native-tab")).toBeTruthy();
+  expect(
+    screen.queryByRole("button", { name: "Browser screencast controls" }),
+  ).toBeNull();
+  expect(screen.queryByRole("button", { name: "Continue here" })).toBeNull();
+});
+
+it("never offers it on a session an agent opened, below 2.5, on a desktop the host has not accepted, on the home computer's own desktop, or for a session not running headless", async () => {
+  const offered = pendingReopen().reopenTabHere;
+  const cases: ReadonlyArray<
+    readonly [
+      string | null,
+      TileClient,
+      BrowserSessionInfo["runtime"],
+      BrowserSessionOpener,
+      BrowserReopenTabHere | null,
+    ]
+  > = [
+    [ACCEPTED_WINDOW, ACCEPTED_DESKTOP, AWAKE, "user", null],
+    [ACCEPTED_WINDOW, ACCEPTED_DESKTOP, AWAKE, "agent", offered],
+    [
+      ACCEPTED_WINDOW,
+      {
+        canMaterializeElectron: false,
+        remoteDesktopAcceptance: {
+          desktopWindowId: ACCEPTED_WINDOW,
+          accepted: false,
+          refusalReason: "host_disallows_remote_runtime",
+        },
+      },
+      AWAKE,
+      "user",
+      offered,
+    ],
+    [
+      ACCEPTED_WINDOW,
+      { ...ACCEPTED_DESKTOP, canMaterializeElectron: false },
+      AWAKE,
+      "user",
+      offered,
+    ],
+    [
+      "window-a",
+      { canMaterializeElectron: true, remoteDesktopAcceptance: null },
+      AWAKE,
+      "user",
+      offered,
+    ],
+    [
+      ACCEPTED_WINDOW,
+      {
+        canMaterializeElectron: true,
+        remoteDesktopAcceptance: {
+          desktopWindowId: ACCEPTED_WINDOW,
+          accepted: false,
+          refusalReason: "host_disallows_remote_runtime",
+        },
+      },
+      AWAKE,
+      "user",
+      offered,
+    ],
+    [ACCEPTED_WINDOW, ACCEPTED_DESKTOP, DORMANT, "user", offered],
+  ];
+  for (const [windowId, client, runtime, openedBy, reopenTabHere] of cases) {
+    cleanup();
+    mountStreamedOn({ windowId, client, runtime, openedBy, reopenTabHere });
+    await act(() => Promise.resolve());
+
+    expect(overlay()).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Continue here" })).toBeNull();
+  }
+});
+
+it("toasts a refused Continue here from the streamed tile and stops spinning", async () => {
+  const toastError = vi.spyOn(toast, "error");
+  const { settle, reopenTabHere } = pendingReopen();
+  mountStreamedOn({
+    windowId: ACCEPTED_WINDOW,
+    client: ACCEPTED_DESKTOP,
+    runtime: AWAKE,
+    openedBy: "user",
+    reopenTabHere,
+  });
+  pressContinue("Continue here");
+  await confirmReload();
+
+  await act(() => {
+    settle.resolve({ ok: false, reason: "agent_busy_timeout" });
+    return Promise.resolve();
+  });
+
+  expect(toastError).toHaveBeenCalledWith(
+    "An agent is still using this tab. Try again in a moment.",
+  );
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(screen.queryByTestId("browser-continue-here-spinner")).toBeNull();
+  toastError.mockRestore();
+});

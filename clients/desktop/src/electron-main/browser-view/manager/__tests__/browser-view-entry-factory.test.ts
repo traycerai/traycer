@@ -1,5 +1,6 @@
+import { tabForReloadKey } from "../../../menu/tab-reload-key";
 import { describe, expect, it, vi } from "vitest";
-import type { MouseInputEvent } from "electron";
+import type { Input, InputEvent, MouseInputEvent } from "electron";
 import { BrowserViewDrawHolds } from "../browser-view-draw-holds";
 import {
   BrowserViewAgentFocus,
@@ -13,11 +14,13 @@ import type {
 } from "../browser-view-entry";
 import { BrowserViewEntryFactory } from "../browser-view-entry-factory";
 import { BrowserViewEntryRegistry } from "../browser-view-entry-registry";
+import { BrowserViewUserActivation } from "../browser-view-user-activation";
 import { BrowserViewFind } from "../browser-view-find";
 import { NativeBrowserViewLifecycle } from "../native-browser-view-lifecycle";
 import { BrowserViewPopups } from "../browser-view-popups";
 import { BrowserViewDebugSessions } from "../debug-session-for";
 import { FakeWebContents } from "../../debug/__tests__/browser-debug-session-test-support";
+import { debuggerKey, FROM_DEBUGGER, personKey } from "./input-event-fixtures";
 
 function identity(registrationId: string): BrowserViewNativeIdentity {
   const lifecycle = new NativeBrowserViewLifecycle();
@@ -32,17 +35,24 @@ function identity(registrationId: string): BrowserViewNativeIdentity {
     key,
     registrationId,
     lifecycleWindowId: "window-1",
+    ensuredOnConnectionId: null,
     lifecycle,
   };
 }
 
-function mouseDown(): MouseInputEvent {
+function mouseDown(button: string): MouseInputEvent {
   const mouse: MouseInputEvent = { type: "mouseDown", x: 1, y: 2 };
-  Reflect.set(mouse, "button", "left");
+  Reflect.set(mouse, "button", button);
   return mouse;
 }
 
-function deliver(contents: FakeWebContents): number {
+function guestInput(type: InputEvent["type"], modifiers: number): InputEvent {
+  const input: InputEvent = { type, modifiers: [] };
+  Reflect.set(input, "_modifiers", modifiers);
+  return input;
+}
+
+function deliver(contents: FakeWebContents, mouse: MouseInputEvent): number {
   let prevented = 0;
   contents.emit(
     "before-mouse-event",
@@ -51,70 +61,210 @@ function deliver(contents: FakeWebContents): number {
         prevented += 1;
       },
     },
-    mouseDown(),
+    mouse,
   );
   return prevented;
 }
 
-describe("BrowserViewEntryFactory", () => {
-  it("calls preventDefault exactly when handleGuestMouse drops the press", () => {
-    const entries = new BrowserViewEntryRegistry<BrowserViewEntry>();
-    const send = (): boolean => false;
-    const debugSessions = new BrowserViewDebugSessions({
-      onDetached: () => undefined,
-      isOnScreen: () => false,
-    });
-    const agentFocus = new BrowserViewAgentFocus({
+interface HarnessClock {
+  now: number;
+}
+
+function createHarness(clock: HarnessClock, remoteDebuggingOn: boolean) {
+  const isRemoteDebuggingOn = (): boolean => remoteDebuggingOn;
+  const entries = new BrowserViewEntryRegistry<BrowserViewEntry>();
+  const send = (): boolean => false;
+  const debugSessions = new BrowserViewDebugSessions({
+    onDetached: () => undefined,
+    isOnScreen: () => false,
+  });
+  const agentFocus = new BrowserViewAgentFocus({
+    entries,
+    debugSessions,
+    getWindow: () => null,
+    isRemoteDebuggingOn,
+    send,
+  });
+  const observed: string[] = [];
+  const navigations: string[] = [];
+  const userActivation = new BrowserViewUserActivation(
+    () => clock.now,
+    isRemoteDebuggingOn,
+  );
+  // `userActivated` of each status report, as the manager reads it.
+  const reports: boolean[] = [];
+  const report = (entry: BrowserViewEntry): void => {
+    reports.push(userActivation.isReportingActivatedCommit(entry));
+  };
+  const factory = new BrowserViewEntryFactory({
+    entries,
+    annotations: new BrowserViewAnnotationHost({
       entries,
-      debugSessions,
-      getWindow: () => null,
       send,
+      debugSessions,
+      drawHolds: new BrowserViewDrawHolds(send),
+    }),
+    find: new BrowserViewFind({ entries, send }),
+    popups: new BrowserViewPopups({
+      createPopupWindowOptions: () => ({}),
+      createPopupWindow: () => {
+        throw new Error("popup windows are not created in this test");
+      },
+      registerPopupWebContents: () => undefined,
+      send,
+    }),
+    chords: new BrowserViewChords({
+      getWindow: () => null,
+      hostPlatform: "darwin",
+      send,
+    }),
+    observePrimaryProfileOrigin: () => undefined,
+    setStatus: report,
+    emitStatus: report,
+    requestZoom: () => undefined,
+    refreshViewport: () => undefined,
+    agentFocus,
+    emitFocus: () => undefined,
+    closeEntry: () => undefined,
+    noteCrashedGuest: () => undefined,
+    observeDesktopInput: (_entry, trigger) => observed.push(trigger),
+    observeGuestScroll: () => observed.push("scroll"),
+    isRemoteDebuggingOn,
+    observeNavigation: (_entry, event) => navigations.push(event),
+    userActivation,
+  });
+  const contents = new FakeWebContents();
+  const entry = factory.createFromWebContents(
+    "https://example.test",
+    identity("agent"),
+    "primary",
+    "persist:traycer-browser",
+    contents,
+  );
+  return { agentFocus, contents, entry, observed, navigations, reports };
+}
+
+describe("BrowserViewEntryFactory", () => {
+  it("passes each key on to the page as the person's, or a DevTools client's as an agent's", () => {
+    const { contents } = createHarness({ now: 0 }, false);
+    const pass = { preventDefault: vi.fn() };
+
+    contents.emit("before-input-event", pass, {
+      ...personKey("r", "KeyR"),
+      control: true,
     });
-    const factory = new BrowserViewEntryFactory({
-      entries,
-      annotations: new BrowserViewAnnotationHost({
-        entries,
-        send,
-        debugSessions,
-        drawHolds: new BrowserViewDrawHolds(send),
-      }),
-      find: new BrowserViewFind({ entries, send }),
-      popups: new BrowserViewPopups({
-        createPopupWindowOptions: () => ({}),
-        createPopupWindow: () => {
-          throw new Error("popup windows are not created in this test");
-        },
-        registerPopupWebContents: () => undefined,
-        send,
-      }),
-      chords: new BrowserViewChords({
-        getWindow: () => null,
-        hostPlatform: "darwin",
-        send,
-      }),
-      observePrimaryProfileOrigin: () => undefined,
-      setStatus: () => undefined,
-      emitStatus: () => undefined,
-      requestZoom: () => undefined,
-      refreshViewport: () => undefined,
-      agentFocus,
-      emitFocus: () => undefined,
-      closeEntry: () => undefined,
+    contents.emit("before-input-event", pass, {
+      ...debuggerKey("r", "KeyR"),
+      control: true,
     });
-    const contents = new FakeWebContents();
-    factory.createFromWebContents(
-      "https://example.test",
-      identity("agent"),
-      "primary",
-      contents,
+
+    expect(contents.menuShortcutsIgnored).toEqual([false, true]);
+    expect(pass.preventDefault).not.toHaveBeenCalled();
+  });
+
+  it("records the person's Force Reload for its receiving tab off macOS", () => {
+    const { contents } = createHarness({ now: 0 }, false);
+    const event = { preventDefault: vi.fn() };
+    const modifiers = { control: true, shift: true };
+
+    contents.emit("before-input-event", event, {
+      ...debuggerKey("R", "KeyR"),
+      ...modifiers,
+    });
+    expect(tabForReloadKey("view.forceReload")).toBeUndefined();
+
+    contents.emit("before-input-event", event, {
+      ...personKey("R", "KeyR"),
+      ...modifiers,
+    });
+    expect(tabForReloadKey("view.forceReload")).toBe(
+      process.platform === "darwin" ? undefined : contents.id,
     );
+  });
+
+  it("passes on as the person's a marked key the agent focus guard vouches it is sending on for them", () => {
+    const { agentFocus, contents } = createHarness({ now: 0 }, false);
+    const sentOn = { ...debuggerKey("r", "KeyR"), control: true };
+    // The guard's own vouching, through `sendHeldKeys`, is
+    // `browser-view-agent-focus.test.ts`'s.
+    const vouches = vi
+      .spyOn(agentFocus, "takePersonsKey")
+      .mockReturnValueOnce(true);
+
+    contents.emit("before-input-event", { preventDefault: vi.fn() }, sentOn);
+
+    expect(vouches).toHaveBeenCalledWith(contents, sentOn);
+    expect(contents.menuShortcutsIgnored).toEqual([false]);
+  });
+
+  it("calls preventDefault exactly when handleGuestMouse drops the press", () => {
+    const { agentFocus, contents, observed } = createHarness({ now: 0 }, false);
     const handleGuestMouse = vi.spyOn(agentFocus, "handleGuestMouse");
     handleGuestMouse.mockReturnValueOnce(true);
     handleGuestMouse.mockReturnValueOnce(false);
 
-    expect(deliver(contents)).toBe(1);
-    expect(deliver(contents)).toBe(0);
+    expect(deliver(contents, mouseDown("left"))).toBe(1);
+    expect(deliver(contents, mouseDown("left"))).toBe(0);
     expect(handleGuestMouse).toHaveBeenCalledTimes(2);
+    expect(observed).toEqual(["pointer"]);
+  });
+
+  it("does not observe an injected press as desktop input", () => {
+    const { agentFocus, contents, observed } = createHarness({ now: 0 }, false);
+    vi.spyOn(agentFocus, "takeInjectedPress").mockReturnValueOnce(true);
+
+    expect(deliver(contents, mouseDown("left"))).toBe(0);
+    expect(observed).toEqual([]);
+
+    deliver(contents, mouseDown("left"));
+    expect(observed).toEqual(["pointer"]);
+  });
+
+  it("observes no press, wheel or touch as desktop input while the run has a DevTools port open, and still a key", () => {
+    const { contents, observed } = createHarness({ now: 0 }, true);
+
+    deliver(contents, mouseDown("left"));
+    // `Input.synthesizeScrollGesture` there sends a wheel or a touch unmarked.
+    contents.emit("input-event", {}, guestInput("mouseWheel", 0));
+    contents.emit("input-event", {}, guestInput("touchStart", 0));
+    expect(observed).toEqual([]);
+
+    contents.emit(
+      "before-input-event",
+      { preventDefault: () => undefined },
+      personKey("a", "KeyA"),
+    );
+    expect(observed).toEqual(["keyboard"]);
+  });
+
+  it("observes a wheel the person made as desktop input, and none a debugger sent", () => {
+    const { contents, observed } = createHarness({ now: 0 }, false);
+
+    contents.emit("input-event", {}, guestInput("mouseWheel", FROM_DEBUGGER));
+    contents.emit("input-event", {}, guestInput("gestureScrollBegin", 0));
+    expect(observed).toEqual(["scroll"]);
+
+    contents.emit("input-event", {}, guestInput("mouseWheel", 0));
+    expect(observed).toEqual(["scroll", "wheel"]);
+  });
+
+  it("observes a touch the person made as desktop input, and none a debugger sent", () => {
+    const { contents, observed } = createHarness({ now: 0 }, false);
+
+    contents.emit("input-event", {}, guestInput("touchStart", FROM_DEBUGGER));
+    contents.emit("input-event", {}, guestInput("touchMove", FROM_DEBUGGER));
+    contents.emit("input-event", {}, guestInput("gestureScrollBegin", 0));
+    expect(observed).toEqual(["scroll"]);
+
+    contents.emit("input-event", {}, guestInput("touchStart", 0));
+    expect(observed).toEqual(["scroll", "pointer"]);
+  });
+
+  it("does not observe a buttonless press as desktop input", () => {
+    const { contents, observed } = createHarness({ now: 0 }, false);
+
+    expect(deliver(contents, mouseDown("none"))).toBe(0);
+    expect(observed).toEqual([]);
   });
 
   it("reports a guest frame navigation, and skips an in-place start", () => {
@@ -128,6 +278,7 @@ describe("BrowserViewEntryFactory", () => {
       entries,
       debugSessions,
       getWindow: () => null,
+      isRemoteDebuggingOn: () => false,
       send,
     });
     const annotations = new BrowserViewAnnotationHost({
@@ -161,17 +312,28 @@ describe("BrowserViewEntryFactory", () => {
       agentFocus,
       emitFocus: () => undefined,
       closeEntry: () => undefined,
+      noteCrashedGuest: () => undefined,
+      observeDesktopInput: () => undefined,
+      observeGuestScroll: () => undefined,
+      isRemoteDebuggingOn: () => false,
+      observeNavigation: () => undefined,
+      userActivation: new BrowserViewUserActivation(
+        () => 0,
+        () => false,
+      ),
     });
     const contents = new FakeWebContents();
     const entry = factory.createFromWebContents(
       "https://example.test",
       identity("agent"),
       "primary",
+      "persist:traycer-browser",
       contents,
     );
     const navigationEnded = vi.spyOn(annotations, "end");
     const frameReadyToCommit = vi.spyOn(agentFocus, "frameReadyToCommit");
     const frameCommitted = vi.spyOn(agentFocus, "frameCommitted");
+    const navigationStarted = vi.spyOn(agentFocus, "navigationStarted");
     const loadingStopped = vi.spyOn(agentFocus, "loadingStopped");
     contents.emit(
       "did-start-navigation",
@@ -181,6 +343,15 @@ describe("BrowserViewEntryFactory", () => {
       true,
       4,
       5,
+    );
+    contents.emit(
+      "did-start-navigation",
+      {},
+      "https://example.test/frame",
+      false,
+      false,
+      6,
+      7,
     );
     contents.emit(
       READY_TO_COMMIT_EVENT,
@@ -194,6 +365,7 @@ describe("BrowserViewEntryFactory", () => {
     expect(navigationEnded).not.toHaveBeenCalled();
     expect(frameReadyToCommit).not.toHaveBeenCalled();
     expect(frameCommitted).not.toHaveBeenCalled();
+    expect(navigationStarted).not.toHaveBeenCalled();
     expect(loadingStopped).not.toHaveBeenCalled();
     contents.emit(
       READY_TO_COMMIT_EVENT,
@@ -239,9 +411,242 @@ describe("BrowserViewEntryFactory", () => {
       [entry, { processId: 3, routingId: 4 }],
     ]);
     expect(frameCommitted.mock.calls).toEqual([
-      [entry, { processId: 6, routingId: 7 }],
-      [entry, { processId: 8, routingId: 9 }],
+      [entry, { processId: 6, routingId: 7 }, true],
+      [entry, { processId: 8, routingId: 9 }, true],
     ]);
+    expect(navigationStarted.mock.calls).toEqual([[entry]]);
     expect(loadingStopped.mock.calls).toEqual([[entry]]);
+  });
+
+  it("reports the top frame's cross-document starts, reloads and commits for its captures, and nothing for a hash change or a subframe", () => {
+    const { contents, navigations } = createHarness({ now: 0 }, false);
+    const url = "https://example.test/";
+    // A hash change: a same-document start, then an in-page commit.
+    contents.emit("did-start-navigation", {}, `${url}#b`, true, true, 1, 2);
+    contents.emit("did-navigate-in-page", {}, `${url}#b`, true, 1, 2);
+    // A subframe changing documents.
+    contents.emit("did-start-navigation", {}, url, false, false, 3, 4);
+    contents.emit("did-frame-navigate", {}, url, 200, "OK", false, 3, 4);
+    contents.emit(
+      "did-fail-provisional-load",
+      {},
+      -105,
+      "name not resolved",
+      url,
+      false,
+      3,
+      4,
+    );
+    expect(navigations).toEqual([]);
+
+    // A navigation, then a reload of the same URL.
+    for (let load = 0; load < 2; load += 1) {
+      contents.emit("did-start-navigation", {}, url, false, true, 1, 2);
+      contents.emit("did-frame-navigate", {}, url, 200, "OK", true, 1, 2);
+      contents.emit("did-stop-loading");
+    }
+    // An error page committing.
+    contents.emit("did-start-navigation", {}, url, false, true, 1, 2);
+    contents.emit(
+      "did-fail-provisional-load",
+      {},
+      -105,
+      "name not resolved",
+      url,
+      true,
+      1,
+      2,
+    );
+    expect(navigations).toEqual([
+      "start",
+      "commit",
+      "stop",
+      "start",
+      "commit",
+      "stop",
+      "start",
+      "commit",
+    ]);
+  });
+});
+
+function keyInput(type: "keyDown" | "keyUp", key: string): Input {
+  return {
+    type,
+    key,
+    code: key,
+    isAutoRepeat: false,
+    isComposing: false,
+    shift: false,
+    control: false,
+    alt: false,
+    meta: false,
+    location: 0,
+    modifiers: [],
+  };
+}
+
+/** Chromium's mark on a key a debugger sent, as Electron passes it on. */
+function debuggerKeyDown(key: string): Input {
+  const input = keyInput("keyDown", key);
+  Reflect.set(input, "_modifiers", 1 << 23);
+  return input;
+}
+
+describe("BrowserViewEntryFactory userActivated", () => {
+  const prevent = { preventDefault: (): void => undefined };
+
+  function activationHarness(remoteDebuggingOn: boolean) {
+    const clock: HarnessClock = { now: 1_000 };
+    const harness = createHarness(clock, remoteDebuggingOn);
+    const { agentFocus, contents, reports } = harness;
+    return {
+      clock,
+      reports,
+      /** A press read, one event at a time, as `takePress` reads it. */
+      press(reading: { injected: boolean; person: boolean }): void {
+        vi.spyOn(agentFocus, "takePress").mockReturnValueOnce(reading);
+        deliver(contents, mouseDown("left"));
+      },
+      key(input: Input): void {
+        contents.emit("before-input-event", prevent, input);
+      },
+      emit(event: string, ...args: unknown[]): void {
+        contents.emit(event, prevent, ...args);
+      },
+      /** A main-frame, cross-document navigation, started then committed. */
+      navigate(url: string): void {
+        contents.emit("did-start-navigation", {}, url, false, true, 1, 2);
+        contents.emit("did-navigate", {}, url, 200, "OK");
+      },
+    };
+  }
+
+  const LOCAL = { injected: false, person: true };
+  const DISPATCHED = { injected: true, person: false };
+
+  it("marks the commit of a navigation that follows the person's local press", () => {
+    const h = activationHarness(false);
+    h.press(LOCAL);
+    h.clock.now += 400;
+    h.navigate("https://example.test/next");
+
+    expect(h.reports).toEqual([true]);
+  });
+
+  it("marks only the commit after the local press when dispatched presses interleave", () => {
+    const h = activationHarness(false);
+    h.press(DISPATCHED);
+    h.navigate("https://example.test/agent");
+    h.clock.now += 5_000;
+    h.press(LOCAL);
+    h.navigate("https://example.test/person");
+    h.clock.now += 5_000;
+    h.press(DISPATCHED);
+    h.navigate("https://example.test/viewer");
+
+    expect(h.reports).toEqual([false, true, false]);
+  });
+
+  it("never marks a navigation after a dispatched press, key or text", () => {
+    const h = activationHarness(false);
+    h.press(DISPATCHED);
+    h.navigate("https://example.test/press");
+    // `Input.dispatchKeyEvent` reaches the guest marked as a debugger's.
+    h.key(debuggerKeyDown("Enter"));
+    h.navigate("https://example.test/key");
+    // `Input.insertText` raises no input event the guest seam reads, so the
+    // navigation after it has nothing to follow.
+    h.navigate("https://example.test/text");
+
+    expect(h.reports).toEqual([false, false, false]);
+  });
+
+  it("never marks a navigation after a press with no exact reading", () => {
+    const h = activationHarness(false);
+    // An unguarded window, or an unmarked press still in flight to the guest.
+    h.press({ injected: false, person: false });
+    h.navigate("https://example.test/next");
+
+    expect(h.reports).toEqual([false]);
+  });
+
+  it("marks nothing while remote debugging is on, a press or a key", () => {
+    const h = activationHarness(true);
+    h.press(LOCAL);
+    h.navigate("https://example.test/press");
+    h.key(keyInput("keyDown", "Enter"));
+    h.navigate("https://example.test/key");
+
+    expect(h.reports).toEqual([false, false]);
+  });
+
+  it("marks a navigation after a key-down, but not after Escape, a lone modifier or a key-up", () => {
+    const h = activationHarness(false);
+    h.key(keyInput("keyDown", "Escape"));
+    h.navigate("https://example.test/escape");
+    h.key(keyInput("keyDown", "Shift"));
+    h.navigate("https://example.test/modifier");
+    h.key(keyInput("keyUp", "Enter"));
+    h.navigate("https://example.test/key-up");
+    h.key(keyInput("keyDown", "Enter"));
+    h.navigate("https://example.test/enter");
+
+    expect(h.reports).toEqual([false, false, false, true]);
+  });
+
+  it("never marks a navigation after a wheel, a move or a release", () => {
+    const h = activationHarness(false);
+    h.emit("input-event", { type: "mouseWheel" });
+    h.emit("input-event", { type: "gestureScrollBegin" });
+    h.emit("before-mouse-event", { type: "mouseMove", x: 1, y: 2 });
+    h.emit("before-mouse-event", {
+      type: "mouseUp",
+      x: 1,
+      y: 2,
+      button: "left",
+    });
+    h.navigate("https://example.test/next");
+
+    expect(h.reports).toEqual([false]);
+  });
+
+  it("never marks a navigation that starts after the window", () => {
+    const h = activationHarness(false);
+    h.press(LOCAL);
+    h.clock.now += 1_001;
+    h.navigate("https://example.test/late");
+
+    expect(h.reports).toEqual([false]);
+  });
+
+  it("never marks a subframe or a same-document navigation", () => {
+    const h = activationHarness(false);
+    h.press(LOCAL);
+    h.emit("did-start-navigation", "https://example.test/frame", false, false);
+    h.emit("did-navigate-in-page", "https://example.test/#hash", true);
+    h.emit("did-start-navigation", "https://example.test/#two", true, true);
+    h.emit("did-navigate-in-page", "https://example.test/#two", true);
+
+    expect(h.reports).toEqual([false, false]);
+  });
+
+  it("marks only the first of two navigations one press is followed by", () => {
+    const h = activationHarness(false);
+    h.press(LOCAL);
+    h.navigate("https://example.test/first");
+    h.clock.now += 200;
+    h.navigate("https://example.test/second");
+
+    expect(h.reports).toEqual([true, false]);
+  });
+
+  it("marks one commit for each activated start, and no later report", () => {
+    const h = activationHarness(false);
+    h.press(LOCAL);
+    h.navigate("https://example.test/next");
+    h.emit("did-navigate", "https://example.test/again", 200, "OK");
+
+    expect(h.reports).toEqual([true, false]);
   });
 });

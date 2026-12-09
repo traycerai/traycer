@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { recordComposerAuthoredEdit } from "@/stores/composer/composer-draft-store";
 import { useChatComposerDraft } from "../use-chat-composer-draft";
 import { ComposerPromptEditor } from "../composer-prompt-editor";
 import type { ComposerPromptEditorHandle } from "../composer-prompt-editor";
@@ -14,12 +15,16 @@ export interface ComposerDraftEditorHarnessProps {
   readonly hostId: string;
   readonly editorRef: { current: ComposerPromptEditorHandle | null };
   readonly selectionRef: ComposerDraftSelectionRef;
+  readonly isActive: boolean;
+  /** Called each time the editor reports it is ready; null when unobserved. */
+  readonly onReady: (() => void) | null;
 }
 
 export function ComposerDraftEditorHarness(
   props: ComposerDraftEditorHarnessProps,
 ) {
-  const { chatId, epicId, hostId, editorRef, selectionRef } = props;
+  const { chatId, epicId, hostId, editorRef, selectionRef, isActive, onReady } =
+    props;
   const [editorReadyTick, setEditorReadyTick] = useState(0);
   const draft = useChatComposerDraft({
     address: { epicId, chatId },
@@ -41,26 +46,31 @@ export function ComposerDraftEditorHarness(
       pickerStore={pickerStore}
       placeholder="test"
       editorClassName={undefined}
-      isActive={false}
+      isActive={isActive}
       disabled={false}
       slashProviderId="claude"
       hasPastedImageBytes={null}
       ingestPastedComposerImages={null}
       stabilizeImageAttachmentCaret={false}
       onDocumentChange={draft.handleDocumentChange}
-      onSelectionChange={(selection) => {
+      onAuthoredDocumentChange={() => {
+        recordComposerAuthoredEdit({ epicId, chatId });
+      }}
+      onSelectionChange={(selection, documentChanged) => {
         selectionRef.current = selection;
-        draft.handleSelectionChange(selection);
+        draft.handleSelectionChange(selection, documentChanged);
       }}
       onSubmit={() => undefined}
       onPaste={() => undefined}
       onDragOver={() => undefined}
       onDrop={() => undefined}
       onKeyDown={undefined}
-      interceptKeyDown={null}
       onFocus={() => undefined}
       onBlur={() => undefined}
-      onEditorReady={() => setEditorReadyTick((tick) => tick + 1)}
+      onEditorReady={() => {
+        setEditorReadyTick((tick) => tick + 1);
+        onReady?.();
+      }}
     />
   );
 }

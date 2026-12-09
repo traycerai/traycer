@@ -48,14 +48,22 @@ export interface EnvironmentArmScope {
   readonly supported: ReadonlySet<EnvironmentArmMethod>;
 }
 
-let publishedScope: EnvironmentArmScope | null = null;
+let publishedArmState: {
+  readonly scope: EnvironmentArmScope | null;
+  readonly chatsPending: boolean;
+} = { scope: null, chatsPending: false };
 const scopeListeners = new Set<() => void>();
 
 export function publishEnvironmentArmScope(
   scope: EnvironmentArmScope | null,
+  chatsPending: boolean,
 ): void {
-  if (publishedScope === scope) return;
-  publishedScope = scope;
+  if (
+    publishedArmState.scope === scope &&
+    publishedArmState.chatsPending === chatsPending
+  )
+    return;
+  publishedArmState = { scope, chatsPending };
   for (const listener of [...scopeListeners]) listener();
 }
 
@@ -67,7 +75,11 @@ function subscribeEnvironmentArmScope(listener: () => void): () => void {
 }
 
 function readEnvironmentArmScope(): EnvironmentArmScope | null {
-  return publishedScope;
+  return publishedArmState.scope;
+}
+
+function readEnvironmentArmState(): typeof publishedArmState {
+  return publishedArmState;
 }
 
 /**
@@ -155,7 +167,7 @@ function laneKey(
  * it ended until they remount.
  */
 export function reopenEnvironmentArms(teamId: string, taskId: string): void {
-  const scope = publishedScope;
+  const { scope } = publishedArmState;
   if (scope === null) return;
   const environmentId = scope.environmentIdByTeamId.get(teamId);
   if (environmentId === undefined) return;
@@ -206,7 +218,18 @@ const chatLanes = createEnvironmentArmLanes<ChatsState, ChatsFrame>();
 export function useEnvironmentArmChats(
   taskId: string,
 ): readonly CloudChatSummary[] {
-  const scope = useEnvironmentArmScope("environment.chats.subscribe");
+  return useEnvironmentArmChatState(taskId).chats;
+}
+
+export function useEnvironmentArmChatState(taskId: string): ChatsState {
+  const { scope: publishedScope, chatsPending } = useSyncExternalStore(
+    subscribeEnvironmentArmScope,
+    readEnvironmentArmState,
+    readEnvironmentArmState,
+  );
+  const scope = publishedScope?.supported.has("environment.chats.subscribe")
+    ? publishedScope
+    : null;
   const specs = useMemo(
     () =>
       scope === null || taskId.length === 0
@@ -251,7 +274,15 @@ export function useEnvironmentArmChats(
     [scope, taskId],
   );
   const states = useEnvironmentArmStates(chatLanes, specs, NO_CHATS);
-  return useMemo(() => states.flatMap((state) => state.chats), [states]);
+  return useMemo(
+    () => ({
+      settled:
+        taskId.length === 0 ||
+        (!chatsPending && states.every((state) => state.settled)),
+      chats: states.flatMap((state) => state.chats),
+    }),
+    [chatsPending, states, taskId],
+  );
 }
 
 // ---- plain terminals ------------------------------------------------------ //

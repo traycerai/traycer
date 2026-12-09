@@ -1,12 +1,5 @@
+import { NO_SERVING_PEER_DECISION } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { ModelOption } from "@/components/home/data/landing-options";
-/**
- * On a team's sandbox host only a harness whose credential stays a
- * placeholder may run. The in-task New conversation modal must hold its
- * create to that rule: a Send with the selected chat harness blocked
- * creates nothing, leaves the draft and the modal as the user left them, and
- * says why in the composer's refused notice. The gate is mocked as a per-test
- * predicate, so the suite decides which harness ids are blocked.
- */
 
 import { useRef, useState, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -46,7 +39,10 @@ import type { SandboxStagingSurface } from "@/components/composer/use-sandbox-st
 import { HostRuntime } from "@traycer-clients/shared/host-client/host-runtime";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
-import type { TaskEnvironmentAttachmentResult } from "@traycer-clients/shared/host-client/task-environment-attachment";
+import {
+  TEAM_PLAN_REQUIRED_MESSAGE,
+  type TaskEnvironmentAttachmentResult,
+} from "@traycer-clients/shared/host-client/task-environment-attachment";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import { AuthService } from "@/lib/auth/auth-service";
 import * as environmentArms from "@/hooks/environment/use-environment-arms";
@@ -56,7 +52,6 @@ import { HostRuntimeContext } from "@/lib/host/runtime";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
-import { TEAM_SANDBOX_HARNESS_UNAVAILABLE } from "@/lib/sandboxes/team-sandbox-harness";
 import {
   HostRequestAbortedError,
   HostRpcError,
@@ -69,6 +64,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   readStagedSandbox,
   useStagedSandboxStore,
+  type StagedChatLaunch,
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
 import {
@@ -83,21 +79,20 @@ import {
   NewConversationModalBody,
   NewConversationModalHost,
 } from "../new-conversation-modal";
+import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
+import {
+  readNewConversationAnnotations,
+  setNewConversationAnnotations,
+} from "@/stores/epics/new-conversation-modal-store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import { expectFocusRingInset } from "@/components/ui/__tests__/dialog-scroll-layout-assertions";
 import { newConversationSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import { NewConversationTransientContext } from "../new-conversation-transient-context";
 
-const UNAVAILABLE_COPY = "Not available on team sandboxes.";
-
 const DIRTY_CONTENT: JsonContent = {
   type: "doc",
   content: [{ type: "paragraph", content: [{ type: "text", text: "dirty" }] }],
 };
-
-const gateState = vi.hoisted(() => ({
-  blockedIds: new Set<string>(),
-}));
 
 // The image's bytes come from the composer's image store, read per test.
 const imageStore = vi.hoisted(() => ({
@@ -163,6 +158,16 @@ function attachRefusal(code: HostRpcError["code"]): HostRpcError {
   });
 }
 
+function teamPlanRequiredRefusal(): HostRpcError {
+  return new HostRpcError({
+    code: "FORBIDDEN",
+    message: TEAM_PLAN_REQUIRED_MESSAGE,
+    requestId: "request-attach-plan-required",
+    method: "epic.attachEnvironment",
+    fatalDetails: null,
+  });
+}
+
 vi.mock("@/lib/composer/landing-image-store", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/lib/composer/landing-image-store")
@@ -188,17 +193,6 @@ vi.mock("@/hooks/sandboxes/use-staged-send-sign-in-check", () => ({
     beforeSend: testState.beforeStagedSend,
   }),
 }));
-
-vi.mock("@/hooks/sandboxes/use-team-sandbox-harness-blocked", () => {
-  const isBlocked = (harnessId: string): boolean =>
-    gateState.blockedIds.has(harnessId);
-  return {
-    useTeamSandboxHarnessGate: () => isBlocked,
-    useTeamSandboxHarnessBlocked: (input: {
-      readonly harnessId: string | null;
-    }): boolean => input.harnessId !== null && isBlocked(input.harnessId),
-  };
-});
 
 interface PlacementTargetShape {
   readonly resolvedHostId: string | null;
@@ -351,6 +345,7 @@ function editorHandle(): ComposerPromptEditorHandle {
     clear: () => undefined,
     setContent: () => undefined,
     syncContent: () => undefined,
+    resetContent: () => undefined,
     insertFileAttachment: () => false,
     settleFileAttachment: () => false,
     insertImageAttachments: () => undefined,
@@ -642,7 +637,7 @@ vi.mock(
       useStagedSandboxSend: (input: StagedSendInput) => {
         testState.stagedSendInput = input;
         return {
-          intercept: (): boolean => {
+          intercept: (chatLaunch: StagedChatLaunch | null): boolean => {
             testState.intercepts += 1;
             if (!testState.staged || input.surfaceKey === null) return false;
             const store = useStagedSandboxStore.getState();
@@ -652,6 +647,7 @@ vi.mock(
             }
             store.report(input.surfaceKey, {
               ownerId: input.ownerId,
+              chatLaunch,
               sendTaken: true,
             });
             store.begin(input.surfaceKey, false, Date.now(), false);
@@ -681,7 +677,7 @@ vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
   useHostDirectoryList: () => ({ data: [] }),
 }));
 vi.mock("@/hooks/worktree/use-latest-conversation-workspace-seed", () => ({
-  useLatestConversationWorkspaceSeed: () => null,
+  useLatestConversationWorkspaceSeed: () => ({ seed: null, pending: false }),
   latestCreatedConversationOwner: () => null,
 }));
 vi.mock("@/hooks/worktree/use-owner-workspace-inheritance-seed", () => ({
@@ -774,6 +770,9 @@ vi.mock("@/stores/epics/canvas/store", () => ({
   },
 }));
 vi.mock("@/stores/epics/initial-chat-handoff-store", () => ({
+  // Saved, as the web always answers when the write does not throw.
+  registerInitialChatHandoff: () => true,
+  registerFirstMessageHandoff: () => true,
   useInitialChatHandoffStore: {
     getState: () => ({
       register: vi.fn(),
@@ -952,6 +951,7 @@ async function createAttachmentAuthBinding(
     requestCoordinator: null,
     connectionRegistry: null,
     selectedHostId: () => "host-modal",
+    servingDecision: () => NO_SERVING_PEER_DECISION,
     singleAttemptMessenger: null,
   });
   const fixture: AttachmentAuthFixture = {
@@ -1040,12 +1040,6 @@ function draftSurvived(): boolean {
   return patch?.content !== undefined && patch.content !== null;
 }
 
-function expectUnavailableNotice(): void {
-  const notice = screen.getByTestId("composer-host-notice");
-  expect(notice.getAttribute("data-notice-kind")).toBe("refused");
-  expect(notice.textContent).toBe(UNAVAILABLE_COPY);
-}
-
 beforeEach(() => {
   testState.beforeStagedSend.mockReset();
   testState.beforeStagedSend.mockImplementation(() =>
@@ -1054,7 +1048,6 @@ beforeEach(() => {
   useNewConversationModalStore.getState().resetForTests();
   useNewConversationModalStore.getState().setContent("epic-1", DIRTY_CONTENT);
   testState.placement.current = usablePlacement();
-  gateState.blockedIds.clear();
 });
 
 afterEach(() => {
@@ -1091,6 +1084,8 @@ afterEach(() => {
   // A case's answer stays on the shared toolbar store until it is unset.
   testState.toolbarStore?.setState({
     catalog: { hostId: null, harnesses: undefined, modelsLoaded: false },
+    selection: { harnessId: "claude", modelSlug: "sonnet", profileId: null },
+    reasoning: "medium",
     values: {
       ultracode: false,
       selection: {
@@ -1103,37 +1098,7 @@ afterEach(() => {
       serviceTier: "",
     },
   });
-  gateState.blockedIds.clear();
   useNewConversationModalStore.getState().resetForTests();
-});
-
-describe("new-conversation modal holds its creates to the team-sandbox harness rule", () => {
-  it("carries the agreed refusal copy", () => {
-    expect(TEAM_SANDBOX_HARNESS_UNAVAILABLE).toBe(UNAVAILABLE_COPY);
-  });
-
-  it("creates once when the selected chat harness is not blocked (control)", () => {
-    renderModal(null);
-    act(() => {
-      testState.bodySubmit?.();
-    });
-
-    expect(testState.createChat).toHaveBeenCalledTimes(1);
-    expect(screen.queryByTestId("composer-host-notice")).toBeNull();
-  });
-
-  it("creates no chat, shows the refused notice and keeps the draft when the selected chat harness is blocked", () => {
-    gateState.blockedIds.add("claude");
-    renderModal(null);
-    act(() => {
-      testState.bodySubmit?.();
-    });
-
-    expect(testState.createChat).not.toHaveBeenCalled();
-    expectUnavailableNotice();
-    expect(draftSurvived()).toBe(true);
-    expect(testState.onSubmitted).not.toHaveBeenCalled();
-  });
 });
 
 const SANDBOX_SURFACE = newConversationSurfaceKey("epic-1");
@@ -1212,79 +1177,6 @@ describe("new-conversation modal refusals at Send", () => {
 
     fireEvent.click(screen.getByTestId("composer-host-notice-action"));
     expect(openProviders).toHaveBeenCalledTimes(1);
-  });
-
-  it("refuses a staged send when its requested agent is not offered, before any create or wake", async () => {
-    const chooseModel = vi.fn();
-    testState.stagedNotice = refusal(
-      chooseModel,
-      "Codex doesn't run on sandboxes. Choose a Traycer model to run agents here.",
-      "Choose a model",
-    );
-    renderModal(null);
-    act(() => {
-      useStagedSandboxStore.getState().stage(SANDBOX_SURFACE, NEW_SANDBOX);
-    });
-
-    act(() => {
-      testState.bodySubmit?.();
-    });
-
-    expect(
-      (await screen.findByTestId("composer-host-notice")).textContent,
-    ).toContain(
-      "Codex doesn't run on sandboxes. Choose a Traycer model to run agents here.",
-    );
-    expect(testState.createChat).not.toHaveBeenCalled();
-    expect(Object.keys(usePendingSandboxSendStore.getState().sends)).toEqual(
-      [],
-    );
-    expect(readStagedSandbox(SANDBOX_SURFACE)).toMatchObject({
-      phase: "staged",
-      clientRequestId: null,
-    });
-    expect(draftSurvived()).toBe(true);
-    expect(testState.onSubmitted).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByRole("button", { name: "Choose a model" }));
-    expect(chooseModel).toHaveBeenCalledTimes(1);
-  });
-
-  it("clears a staged refusal once the pick can run, without another Send", async () => {
-    testState.stagedNotice = refusal(
-      vi.fn(),
-      "Codex doesn't run on sandboxes. Choose a Traycer model to run agents here.",
-      "Choose a model",
-    );
-    renderModal(null);
-    act(() => {
-      useStagedSandboxStore.getState().stage(SANDBOX_SURFACE, NEW_SANDBOX);
-    });
-    act(() => {
-      testState.bodySubmit?.();
-    });
-    await screen.findByTestId("composer-host-notice");
-
-    // The person picks a Traycer model: the stage's check no longer refuses.
-    testState.stagedNotice = null;
-    act(() =>
-      testState.toolbarStore?.setState({
-        values: {
-          ultracode: false,
-          selection: {
-            harnessId: "traycer",
-            modelSlug: "claude-sonnet-5.5",
-            profileId: null,
-          },
-          permission: "supervised",
-          reasoning: "high",
-          serviceTier: "",
-        },
-      }),
-    );
-
-    expect(screen.queryByTestId("composer-host-notice")).toBeNull();
-    expect(testState.beforeStagedSend).toHaveBeenCalledOnce();
   });
 
   it("hands the same staged send over when the agent is signed in", async () => {
@@ -1509,6 +1401,16 @@ describe("new-conversation modal's send on a staged sandbox", () => {
       ],
     ],
     [
+      "a team's missing plan",
+      teamPlanRequiredRefusal(),
+      [
+        {
+          via: "error",
+          message: "This team needs the Sync plan before it can share tasks.",
+        },
+      ],
+    ],
+    [
       "a host out of disk space",
       attachRefusal("E_HOST_STORAGE_FULL"),
       [
@@ -1722,6 +1624,43 @@ describe("new-conversation modal's send on a staged sandbox", () => {
     expect(reopenArms).toHaveBeenCalledOnce();
   });
 
+  it("keeps a capture card in the queued first message for a new sandbox", async () => {
+    const capture: BrowserAnnotationRecord = {
+      kind: "browser-annotation",
+      annotationId: "capture-1",
+      source: {
+        kind: "canvas",
+        artifactId: "artifact-1",
+        artifactTitle: "Wiring",
+        boardPath: "start.html",
+        canvasPage: null,
+      },
+      capturedAt: 1,
+      comment: "Check this region",
+      counts: { elements: 0, regions: 1, strokes: 0 },
+      elements: [],
+      imageFileName: null,
+      imageHash: null,
+      droppedElementCount: 0,
+    };
+    await renderSignedInModal(null);
+    act(() => {
+      setNewConversationAnnotations("epic-1", "modal-user", [capture]);
+      useStagedSandboxStore.getState().stage(SANDBOX_SURFACE, NEW_SANDBOX);
+    });
+    act(() => {
+      testState.bodySubmit?.();
+    });
+
+    await waitFor(() => expect(testState.onSubmitted).toHaveBeenCalledOnce());
+    expect(onlyPendingSend().request).toMatchObject({
+      kind: "chat",
+      browserAnnotations: [capture],
+    });
+    expect(readNewConversationAnnotations("epic-1")).toEqual([]);
+    expect(testState.createChat).not.toHaveBeenCalled();
+  });
+
   it("hands the send to this task and closes, though this host's workspace folder is unresolved", async () => {
     // The sandbox starts empty: the chip reads Empty sandbox and the
     // workspace controls are hidden.
@@ -1749,7 +1688,6 @@ describe("new-conversation modal's send on a staged sandbox", () => {
     ).not.toBeNull();
   });
 
-  // The toolbar shows Claude here: the pick is Codex · GPT-6.1-Sol · High.
   it.each([
     [
       "a suspended sandbox",
@@ -1775,8 +1713,16 @@ describe("new-conversation modal's send on a staged sandbox", () => {
     ],
     ["a new sandbox", NEW_SANDBOX],
   ] as const)(
-    "sends to %s on the model the person picked, not the one the toolbar shows",
+    "sends to %s on the displayed Codex model",
     async (_label, target) => {
+      testState.toolbarStore?.setState({
+        selection: {
+          harnessId: "codex",
+          modelSlug: "gpt-6.1-sol",
+          profileId: null,
+        },
+        reasoning: "high",
+      });
       renderModal(null);
       act(() => {
         useStagedSandboxStore.getState().stage(SANDBOX_SURFACE, target);

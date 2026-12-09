@@ -4,7 +4,6 @@ import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type { EnvironmentStatusResponseV12 } from "@traycer/protocol/host/environment-schemas";
 import type {
   SandboxCatalogue,
-  SandboxGrowth,
   UserSandboxCost,
 } from "@traycer/protocol/host/sandbox-control";
 import type {
@@ -26,8 +25,12 @@ import type {
   HostScopeSandbox,
 } from "@/components/settings/host-scope/host-scope-model";
 import type { HostSwitcherComposerMode } from "@/components/settings/host-scope/host-switcher";
-import type { HostSwitcherNewRow } from "@/components/settings/host-scope/host-switcher-new-rows";
-import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
+import {
+  newRowFacts,
+  newRowPresentation,
+  useNewSandboxRowInputs,
+  type NewRowFacts,
+} from "@/components/composer/new-sandbox-rows";
 import { useTeamBundleBalances } from "@/hooks/sandboxes/use-team-bundle-balances";
 import { useRegisteredHostEnvironmentStatuses } from "@/hooks/environment/use-registered-host-environment-statuses";
 import {
@@ -46,7 +49,6 @@ import {
   restingVerb,
 } from "@/hooks/sandboxes/use-task-sandbox-placement";
 import { useStageFallbackHostLine } from "@/hooks/sandboxes/use-stage-fallback-host-line";
-import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useSampledNow } from "@/lib/relative-time";
@@ -59,47 +61,35 @@ import {
   sandboxShapeAndCostLine,
   sandboxTodayCost,
 } from "@/lib/sandboxes/sandbox-row-lines";
-import { useSandboxDefaultsLookup } from "@/hooks/sandboxes/use-sandbox-defaults";
 import {
-  configurationStageShape,
   stageBalanceMc,
   stageConfigurationCopy,
   stageConfigurationKey,
-  stageConfigurations,
   stageCreditShortfallMc,
   stageGrowth,
   stageNeedsCredits,
   stagePrice,
   stageProviderForShape,
   type ConsequencesInput,
-  type SandboxConfigurationDefaults,
   type TeamBalanceMc,
   type StageAudience,
   type StageConfiguration,
   type StagePrice,
-  type StageShape,
 } from "@/lib/sandboxes/sandbox-stage-model";
 import {
   AGENT_SANDBOX,
   agentSandboxCreatedByLine,
   burstIdleShortLine,
-  SANDBOXES_CANT_BE_CREATED,
   LOCAL_SUB_LINE,
-  NEEDS_CREDITS,
-  fundedRowPrice,
-  needsCreditsRow,
-  newSandboxRowLabel,
   reachRemedyLine,
   reachSentence,
-  sandboxOsLabel,
-  sandboxSizeLabel,
   stagedChipLabel,
   stoppedPickLabel,
   suspendedPickLabel,
   awakePickLabel,
-  usesCreditsClause,
   wakeString,
 } from "@/lib/sandboxes/sandbox-strings";
+import { sandboxIdleClockRuns } from "@/lib/sandboxes/sandbox-status-row";
 import {
   rememberedSandboxShape,
   useSandboxShapeMemoryStore,
@@ -235,18 +225,6 @@ export type NewStagedSandboxTarget = Extract<
   { readonly kind: "new" }
 >;
 
-interface NewRowFacts {
-  readonly configuration: StageConfiguration;
-  /** `null` before the catalogue answers, or when it offers no shape. */
-  readonly shape: StageShape | null;
-  /** What the shape grows to; `null` for a fixed shape. */
-  readonly grows: SandboxGrowth | null;
-  /** The catalogue answered with nothing this account can create. */
-  readonly uncreatable: boolean;
-  readonly price: StagePrice | null;
-  readonly needsCredits: boolean;
-}
-
 /**
  * The composer and new-terminal pickers' staging (the sandboxes redesign): the
  * New rows, what a pick stages, the staged chip's label, the consequences
@@ -276,22 +254,20 @@ export function useSandboxStaging(input: {
   const surfaceKey = surface === null ? "" : surface.surfaceKey;
   const task = surface === null ? null : surface.task;
   const viewerUserId = useCloudChatViewerId();
-  const user = useAuthUser().data ?? null;
   const teamBalanceMc = useTeamBundleBalances();
   // Neither read without a surface: nothing prices or shapes a stage.
   const reads = surface !== null;
-  const catalogueQuery = useSandboxCatalogue(reads);
-  const catalogue = catalogueQuery.data ?? null;
-  let catalogueState: "loading" | "error" | null = null;
-  if (catalogue === null) {
-    catalogueState = catalogueQuery.isError ? "error" : "loading";
-  }
+  const {
+    user,
+    catalogue,
+    catalogueState,
+    defaults: defaultsFor,
+  } = useNewSandboxRowInputs(reads);
   const computers = useMemo(
     () => (reads ? input.hosts.filter(isEnvironmentComputer) : []),
     [input.hosts, reads],
   );
   const computerStatuses = useRegisteredHostEnvironmentStatuses(computers);
-  const defaultsFor = useSandboxDefaultsLookup(reads);
   const remembered = useSandboxShapeMemoryStore((s) => s.byHost);
   const lastConfigurationByHost = useSandboxShapeMemoryStore(
     (s) => s.lastConfigurationByHost,
@@ -693,43 +669,6 @@ function computerSettingsLine(
     : null;
 }
 
-function newRowFacts(input: {
-  readonly user: AuthenticatedUser | null;
-  readonly teamBalanceMc: TeamBalanceMc;
-  readonly catalogue: SandboxCatalogue | null;
-  readonly defaults: (
-    configurationKey: string,
-  ) => SandboxConfigurationDefaults | null;
-}): readonly NewRowFacts[] {
-  return stageConfigurations(input.user).map((configuration) => {
-    const shape =
-      input.catalogue === null
-        ? null
-        : configurationStageShape(
-            input.catalogue,
-            input.defaults(stageConfigurationKey(configuration)),
-          );
-    const price =
-      input.catalogue === null || shape === null
-        ? null
-        : stagePrice(input.catalogue, shape);
-    return {
-      configuration,
-      shape,
-      grows:
-        input.catalogue === null || shape === null
-          ? null
-          : stageGrowth(input.catalogue, shape),
-      uncreatable: input.catalogue !== null && shape === null,
-      price,
-      needsCredits: stageNeedsCredits(
-        stageBalanceMc(input.user, configuration, input.teamBalanceMc),
-        price,
-      ),
-    };
-  });
-}
-
 function stagedNewFacts(
   user: AuthenticatedUser | null,
   teamBalanceMc: TeamBalanceMc,
@@ -748,65 +687,6 @@ function stagedNewFacts(
       price,
     ),
   };
-}
-
-/**
- * `New Acme sandbox` over `Linux · 2 vCPU · 4 GB · $0.12 an hour while awake ·
- * uses Acme's credits`; at a short balance `New Acme sandbox · needs
- * credits` over `Linux · 2 vCPU · 4 GB · from $0.12 an hour · uses Acme's
- * credits`.
- */
-function newRowPresentation(
-  facts: NewRowFacts,
-  catalogueState: "loading" | "error" | null,
-): HostSwitcherNewRow {
-  const copy = stageConfigurationCopy(facts.configuration);
-  const head = newSandboxRowLabel(copy);
-  if (catalogueState !== null) {
-    return {
-      configurationKey: stageConfigurationKey(facts.configuration),
-      label: head,
-      subLine:
-        catalogueState === "loading"
-          ? "Loading sizes and regions…"
-          : "Sizes and regions couldn't be loaded.",
-      configuration: copy,
-      disabled: catalogueState === "loading",
-    };
-  }
-  if (facts.uncreatable) {
-    return {
-      configurationKey: stageConfigurationKey(facts.configuration),
-      label: head,
-      subLine: SANDBOXES_CANT_BE_CREATED,
-      configuration: copy,
-      disabled: true,
-    };
-  }
-  const parts: string[] = [];
-  if (facts.shape !== null) {
-    parts.push(
-      sandboxOsLabel(facts.shape.os),
-      sandboxSizeLabel(facts.shape.cpus, facts.shape.memoryMb, facts.grows),
-    );
-  }
-  if (facts.price !== null) {
-    parts.push(newRowPrice(facts.price, facts.needsCredits));
-  }
-  parts.push(usesCreditsClause(copy));
-  return {
-    configurationKey: stageConfigurationKey(facts.configuration),
-    label: facts.needsCredits ? `${head} · ${NEEDS_CREDITS}` : head,
-    subLine: parts.join(" · "),
-    configuration: copy,
-    disabled: false,
-  };
-}
-
-function newRowPrice(price: StagePrice, needsCredits: boolean): string {
-  return needsCredits
-    ? needsCreditsRow(price.awakeMcPerHour, price.offer)
-    : fundedRowPrice(price.awakeMcPerHour, price.offer, price.exact);
 }
 
 function stagedLabel(
@@ -953,9 +833,10 @@ function agentTitleIn(state: OpenEpicState, agentId: string): string {
 }
 
 /**
- * A sandbox row's own line: an agent sandbox says who created it and when it
- * goes (`Agent sandbox · created by Planner · destroys itself after 30 idle
- * min`); one the person started says whose it is and what it cost today
+ * A sandbox row's own line: an agent sandbox says who created it and, while
+ * its idle clock runs, when it goes (`Agent sandbox · created by Planner ·
+ * destroys itself after 10 idle min`); one the person started says whose it
+ * is and what it cost today
  * (`Personal · $0.03 today`). A computer has none here.
  */
 function sandboxRowLines(
@@ -976,8 +857,12 @@ function sandboxRowLines(
       summary.createdByTaskId !== context.epicId
         ? null
         : context.creatorName(summary.createdByAgentId);
+    const made =
+      creator === null ? AGENT_SANDBOX : agentSandboxCreatedByLine(creator);
     return [
-      `${creator === null ? AGENT_SANDBOX : agentSandboxCreatedByLine(creator)} · ${burstIdleShortLine(summary.idleMinutes ?? SANDBOX_DEFAULT_IDLE_MINUTES)}`,
+      sandboxIdleClockRuns(summary)
+        ? `${made} · ${burstIdleShortLine(summary.idleMinutes ?? SANDBOX_DEFAULT_IDLE_MINUTES)}`
+        : made,
     ];
   }
   const cost =
@@ -1033,7 +918,6 @@ function stagedSandboxBillingStarted(
     case "settings":
     case "no-provider":
     case "traycer-off":
-    case "agent-not-offered":
     case "agent-setup-failed":
     case "not-sent":
       return true;

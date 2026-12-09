@@ -32,6 +32,19 @@ import {
   HostDangerZone,
   LocalRecoveryDangerZone,
 } from "@/components/settings/host-scope/host-danger-zone";
+import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+
+const destroySandbox = vi.hoisted(() => vi.fn());
+vi.mock("@/hooks/sandboxes/use-sandbox-destroy-mutation", () => ({
+  useSandboxDestroy: () => ({ mutate: destroySandbox }),
+}));
+vi.mock("@/hooks/sandboxes/use-sandbox-operation", () => ({
+  useSandboxOperation: () => null,
+}));
+vi.mock("@/hooks/sandboxes/use-sandbox-session-report", () => ({
+  useSandboxSessionReport: () => ({ report: { kind: "unknown" } }),
+}));
+
 import { isConcealed } from "@/components/settings/host-scope/concealment-test-helpers";
 
 /**
@@ -480,40 +493,46 @@ describe("HostDangerZone", () => {
     ).toBeNull();
   });
 
-  it("points sandbox destruction to the header menu without a removal control", () => {
-    // The server refuses to deregister a sandbox; its lifecycle belongs to the
-    // header menu, so the instruction names where to go instead of a button
-    // that could only fail.
+  it("destroys the scoped sandbox after typing its name in the lifecycle confirmation", () => {
+    const sandbox = sandboxSummaryFixture({
+      hostId: "host-sbx",
+      displayName: "Build box",
+      state: "stopped",
+    });
     render(
       <HostDangerZone
         scope={hostScopeFixture({
           host: hostScopeOptionFixture({
-            hostId: "host-sbx",
-            name: "host-sbx",
+            hostId: sandbox.hostId,
             isLocalMachine: false,
             sandbox: {
-              state: "awake",
+              state: sandbox.state,
               frozen: false,
-              summary: null,
-              ownerKind: "unknown",
+              summary: sandbox,
+              ownerKind: "user",
               teamOwned: false,
             },
           }),
-          status: "ready",
-          client: SOME_CLIENT,
+          status: "unreachable",
         })}
       />,
     );
-    expect(
-      screen.queryByTestId("settings-remove-host-from-account"),
-    ).toBeNull();
-    expect(
-      screen.getByTestId("settings-remove-host-sandbox-managed").textContent,
-    ).toBe("To destroy this sandbox, use More in the header.");
-    expect(removeFromAccountHostIds).not.toContain("host-sbx");
-    expect(screen.getByTestId("host-danger-zone").textContent).not.toContain(
-      "This host is a sandbox",
+    fireEvent.click(screen.getByRole("button", { name: "Destroy" }));
+    const dialog = within(
+      screen.getByRole("dialog", { name: "Destroy Build box?" }),
     );
+    const confirm = dialog.getByRole<HTMLButtonElement>("button", {
+      name: "Destroy",
+    });
+
+    expect(confirm.disabled).toBe(true);
+    fireEvent.change(dialog.getByLabelText("Type the name to confirm"), {
+      target: { value: sandbox.displayName },
+    });
+    fireEvent.click(confirm);
+
+    expect(destroySandbox).toHaveBeenCalledTimes(1);
+    expect(removeFromAccountSpy).not.toHaveBeenCalled();
   });
 
   it("tells the truth in the confirmation: nothing is uninstalled, and the host does NOT come back on its own", () => {

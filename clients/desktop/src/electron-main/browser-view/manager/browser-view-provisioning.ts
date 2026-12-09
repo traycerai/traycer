@@ -1,8 +1,10 @@
-import type { BrowserViewNativeTabCapability } from "@traycer-clients/shared/platform/browser-view";
+import type {
+  BrowserViewNativeTabCapability,
+  BrowserViewNativeTabKey,
+} from "@traycer-clients/shared/platform/browser-view";
 import type { BrowserStorageState } from "@traycer/protocol/host/browser/contracts";
 import { describeLogError, log } from "../../app/logger";
 import {
-  partitionForProfile,
   pendingBrowserViewPartitionRelease,
   type BrowserSessionProfile,
 } from "../browser-session";
@@ -31,10 +33,14 @@ interface BrowserViewProvisioningOptions {
   readonly entries: BrowserViewEntryRegistry<BrowserViewEntry>;
   readonly windows: BrowserViewWindowAttachment;
   readonly debugSessions: BrowserViewDebugSessions;
+  readonly resolvePartition: (
+    input: BrowserViewEnsureTab,
+  ) => string | Promise<string>;
   readonly createEntryFromWebContents: (
     requestedUrl: string,
     identity: BrowserViewNativeIdentity,
     profile: BrowserSessionProfile,
+    partition: string,
     webContents: BrowserViewWebContents,
   ) => BrowserViewEntry;
   readonly attachRendererGuest: (
@@ -80,10 +86,14 @@ export class BrowserViewProvisioning {
   private readonly entries: BrowserViewEntryRegistry<BrowserViewEntry>;
   private readonly windows: BrowserViewWindowAttachment;
   private readonly debugSessions: BrowserViewDebugSessions;
+  private readonly resolvePartition: (
+    input: BrowserViewEnsureTab,
+  ) => string | Promise<string>;
   private readonly createEntryFromWebContents: (
     requestedUrl: string,
     identity: BrowserViewNativeIdentity,
     profile: BrowserSessionProfile,
+    partition: string,
     webContents: BrowserViewWebContents,
   ) => BrowserViewEntry;
   private readonly attachRendererGuest: (
@@ -142,6 +152,7 @@ export class BrowserViewProvisioning {
     this.entries = options.entries;
     this.windows = options.windows;
     this.debugSessions = options.debugSessions;
+    this.resolvePartition = options.resolvePartition;
     this.createEntryFromWebContents = options.createEntryFromWebContents;
     this.attachRendererGuest = options.attachRendererGuest;
     this.releaseRendererGuest = options.releaseRendererGuest;
@@ -213,25 +224,109 @@ export class BrowserViewProvisioning {
         this.settleOwedIsolatedRelease(record.sessionKey);
       })
       .catch(() => undefined);
-    const partition = partitionForProfile(input.profile, input.sessionId);
+    try {
+      const resolved = this.resolvePartition(input);
+      if (typeof resolved === "string") {
+        this.scheduleGuestBirthWithPartition(
+          guestKey,
+          windowId,
+          input,
+          resolved,
+          startedAt,
+          record,
+        );
+      } else {
+        void this.resolveAndBeginGuestBirth(
+          guestKey,
+          windowId,
+          input,
+          resolved,
+          startedAt,
+          record,
+        );
+      }
+    } catch (error) {
+      record.lifecycle.failProvisioning(error);
+    }
+    return record.promise;
+  }
+
+  private scheduleGuestBirthWithPartition(
+    guestKey: string,
+    windowId: string,
+    input: BrowserViewEnsureTab,
+    partition: string,
+    startedAt: number,
+    record: InFlightEnsure,
+  ): void {
     if (pendingBrowserViewPartitionRelease(partition) === null) {
-      this.beginGuestBirth(guestKey, windowId, input, startedAt, record);
-    } else {
+      this.beginGuestBirth(
+        guestKey,
+        windowId,
+        input,
+        partition,
+        startedAt,
+        record,
+      );
+      return;
+    }
+    log.info("[browser-view] native tab ensure awaiting partition release", {
+      kind: "electron_tab_create",
+      hostId: input.hostId,
+      sessionId: input.sessionId,
+      tabId: input.tabId,
+    });
+    void this.beginGuestBirthAfterRelease(
+      guestKey,
+      windowId,
+      input,
+      partition,
+      startedAt,
+      record,
+    );
+  }
+
+  private async resolveAndBeginGuestBirth(
+    guestKey: string,
+    windowId: string,
+    input: BrowserViewEnsureTab,
+    resolved: Promise<string>,
+    startedAt: number,
+    record: InFlightEnsure,
+  ): Promise<void> {
+    try {
+      const partition = await resolved;
+      if (this.inFlightEnsures.get(guestKey) !== record) return;
+      if (pendingBrowserViewPartitionRelease(partition) === null) {
+        this.beginGuestBirth(
+          guestKey,
+          windowId,
+          input,
+          partition,
+          startedAt,
+          record,
+        );
+        return;
+      }
       log.info("[browser-view] native tab ensure awaiting partition release", {
         kind: "electron_tab_create",
         hostId: input.hostId,
         sessionId: input.sessionId,
         tabId: input.tabId,
       });
-      void this.beginGuestBirthAfterRelease(
+      await this.beginGuestBirthAfterRelease(
         guestKey,
         windowId,
         input,
+        partition,
         startedAt,
         record,
       );
+    } catch (error) {
+      if (this.inFlightEnsures.get(guestKey) === record) {
+        record.lifecycle.failProvisioning(error);
+      }
     }
-    return record.promise;
   }
 
   /**
@@ -248,6 +343,7 @@ export class BrowserViewProvisioning {
     guestKey: string,
     windowId: string,
     input: BrowserViewEnsureTab,
+    partition: string,
     startedAt: number,
     record: InFlightEnsure,
   ): void {
@@ -256,6 +352,7 @@ export class BrowserViewProvisioning {
       this.ensureAttachedGuestTab(
         windowId,
         input,
+        partition,
         record.lifecycle,
         startedAt,
         record,
@@ -288,10 +385,10 @@ export class BrowserViewProvisioning {
     guestKey: string,
     windowId: string,
     input: BrowserViewEnsureTab,
+    partition: string,
     startedAt: number,
     record: InFlightEnsure,
   ): Promise<void> {
-    const partition = partitionForProfile(input.profile, input.sessionId);
     let pending = pendingBrowserViewPartitionRelease(partition);
     while (pending !== null) {
       const awaited = pending;
@@ -304,7 +401,14 @@ export class BrowserViewProvisioning {
       // settled promise twice can only mean the release has not got there yet.
       pending = next === awaited ? null : next;
     }
-    this.beginGuestBirth(guestKey, windowId, input, startedAt, record);
+    this.beginGuestBirth(
+      guestKey,
+      windowId,
+      input,
+      partition,
+      startedAt,
+      record,
+    );
   }
 
   /**
@@ -353,6 +457,11 @@ export class BrowserViewProvisioning {
     return true;
   }
 
+  /** Is a guest for this tab being ensured, in any window? */
+  hasEnsureInFlight(key: BrowserViewNativeTabKey): boolean {
+    return this.inFlightEnsures.has(nativeGuestKey(key));
+  }
+
   /** Is any guest of this session still being born? */
   private hasEnsureForSession(sessionKey: string): boolean {
     for (const record of this.inFlightEnsures.values()) {
@@ -399,6 +508,7 @@ export class BrowserViewProvisioning {
   private ensureAttachedGuestTab(
     windowId: string,
     input: BrowserViewEnsureTab,
+    partition: string,
     lifecycle: NativeBrowserViewLifecycle,
     startedAt: number,
     record: InFlightEnsure,
@@ -413,18 +523,20 @@ export class BrowserViewProvisioning {
       readonly seedScriptId: string | null;
     } | null = null;
     const mount = this.attachRendererGuest(windowId, {
-      partition: partitionForProfile(input.profile, input.sessionId),
+      partition,
       onAttached: async (guest) => {
         const identity: BrowserViewNativeIdentity = {
           key,
           registrationId: mount.registrationId,
           lifecycleWindowId: windowId,
+          ensuredOnConnectionId: input.connectionId,
           lifecycle,
         };
         const entry = this.createEntryFromWebContents(
           input.requestedUrl,
           identity,
           input.profile,
+          partition,
           guest,
         );
         record.entry = entry;
@@ -517,6 +629,9 @@ export class BrowserViewProvisioning {
     input: BrowserViewEnsureTab,
     entry: BrowserViewEntry,
   ): Promise<BrowserViewNativeTabCapability> {
+    // Before the first await: a key-scoped release handled right behind this
+    // create must already see the guest as this connection's.
+    entry.identity.ensuredOnConnectionId = input.connectionId;
     await entry.identity.lifecycle.provisioned;
     if (!isNativeTabAvailable(this.entries, entry)) {
       await this.closeEntry(entry);

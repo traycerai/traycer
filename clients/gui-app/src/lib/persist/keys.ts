@@ -91,14 +91,26 @@ export const openEpicKey = (identity: string | null, epicId: string): string =>
 // stored repository selection names a GitHub host, owner and repo - private
 // coordinates for a private repository - so an identity-free bucket would
 // leave them readable after sign-out and hand them to the next account on
-// this profile. The lifecycle bridge retargets on sign-in and wipes the
-// bucket on sign-out, same as composer run settings.
+// this profile. The account preference edge retargets on sign-in and wipes
+// the bucket on sign-out, same as composer run settings.
 export const githubMentionFiltersKey = (identity: string | null): string =>
   scopedPersistKey(STORE_KEYS.githubMentionFilters, scopeBucket(identity));
 
 // Identity-scoped, so this account applies only its own holds; wiped on sign-out.
 export const settingsSaveMemoryKey = (identity: string | null): string =>
   scopedPersistKey(STORE_KEYS.settingsSaveMemory, scopeBucket(identity));
+
+// The configuration Settings ▸ Environment shows in one window, for one
+// account: a pick names that account's computers and teams. Wiped on sign-out.
+export const settingsEnvironmentPickKey = (
+  identity: string | null,
+  windowId: string,
+): string =>
+  scopedPersistKey(
+    STORE_KEYS.settingsEnvironmentPick,
+    scopeBucket(identity),
+    encodeURIComponent(windowId),
+  );
 
 // What each bot channel's and thread's box holds unsent, by account. A box can
 // hold a member's private answer to a team bot's question, moved there when a
@@ -305,6 +317,11 @@ export const PERSIST_STORES = [
     leaf: "settings-save-memory",
     kind: "scoped",
   },
+  {
+    camelName: "settingsEnvironmentPick",
+    leaf: "settings-environment-pick",
+    kind: "scoped",
+  },
   // What each bot channel's and thread's message box holds unsent, by
   // account (`botBoxDraftsKey`), kept on this device across closing Tracy and
   // restarting (`bot-drafts-store.ts`). Image bytes live in the composer image
@@ -497,11 +514,6 @@ export const PERSIST_STORES = [
   {
     camelName: "providersWorkspaceSelection",
     leaf: "providers-workspace-selection",
-    kind: "static",
-  },
-  {
-    camelName: "hostAccessPrompts",
-    leaf: "host-access-prompts",
     kind: "static",
   },
   {

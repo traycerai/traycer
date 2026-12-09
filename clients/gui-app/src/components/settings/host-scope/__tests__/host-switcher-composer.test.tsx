@@ -188,6 +188,7 @@ function renderPicker(input: {
         disabled={false}
         isLoading={false}
         listsFailed={false}
+        accountHasHost={false}
         onRetryLists={() => undefined}
         updateViewForHost={null}
         environmentLabelForHost={null}
@@ -634,6 +635,7 @@ describe("<HostSwitcher /> composer mode New rows", () => {
             disabled={false}
             isLoading={false}
             listsFailed={false}
+            accountHasHost={false}
             onRetryLists={() => undefined}
             updateViewForHost={null}
             environmentLabelForHost={null}
@@ -945,7 +947,6 @@ describe("<HostSwitcher /> composer mode computers", () => {
         label: "Offline",
         detail: null,
         tone: "idle",
-        live: false,
       },
       item: {
         hostId,
@@ -1111,7 +1112,6 @@ describe("<HostSwitcher /> composer mode computers", () => {
         label: "Offline",
         detail: null,
         tone: "idle" as const,
-        live: false,
       },
     }));
     renderSwitcher({
@@ -1268,7 +1268,6 @@ describe("<HostSwitcher /> composer mode computers", () => {
         label: "Offline",
         detail: null,
         tone: "idle",
-        live: false,
       },
       item: {
         hostId: "remote-mac",
@@ -1315,7 +1314,6 @@ describe("<HostSwitcher /> composer mode computers", () => {
         label: "Offline",
         detail: null,
         tone: "idle",
-        live: false,
       },
       item: {
         hostId: "remote-mac",

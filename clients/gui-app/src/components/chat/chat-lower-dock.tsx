@@ -7,10 +7,12 @@ import type {
   OpenChatQueuedItem,
   OpenChatQueuedPromptItem,
 } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { PinnedTodoPanel } from "@/components/chat/chat-pinned-stack";
 import { ChatAccumulatedChangesPanel } from "@/components/chat/chat-accumulated-changes-panel";
 import { ActiveAgentsPanel } from "@/components/chat/chat-active-agents-panel";
 import { BackgroundItemsPanel } from "@/components/chat/chat-background-items-panel";
+import { ChatSandboxesPanel } from "@/components/chat/chat-sandboxes-panel";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
 import type { PinnedTodoSnapshot } from "@/components/chat/chat-pinned-todos";
 import type { ChatDockSection } from "@/lib/chat/chat-dock-sections";
@@ -118,6 +120,14 @@ export interface ChatLowerDockProps {
   /** This tile's Customize hotspot for each dock member. */
   readonly hotspots: Readonly<Record<ChatDockSection, DockRowHotspot>>;
   readonly backgroundItems: ReadonlyArray<BackgroundItem> | undefined;
+  /** The sandboxes this chat's agent created, oldest first. */
+  readonly sandboxes: ReadonlyArray<SandboxSummary>;
+  /**
+   * One sandbox's row in the Sandboxes panel. The surface's own, because a
+   * row's Open and Stop act on a real sandbox in a chat and on nothing in the
+   * sample workspace.
+   */
+  readonly sandboxRow: (sandbox: SandboxSummary) => ReactNode;
   /**
    * This chat's running managed commands, counted by the parent because the
    * surfaces around the dock size themselves from the same number - see
@@ -316,8 +326,8 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
               not belong to a control with a menu of its own - its header, its
               empty space - offers that member's verbs; the cluster resolves
               which member from the element under the pointer, exactly as the
-              composer's toolbar clusters do, so five dock members cost one
-              Radix root rather than five. */}
+              composer's toolbar clusters do, so the dock's members cost one
+              Radix root between them. */}
             <LayoutClusterContextMenu>
               <div
                 {...{ [LAYOUT_CLUSTER_ATTRIBUTE]: "" }}
@@ -472,6 +482,18 @@ function dockPanelContent(
     return (
       <PinnedTodoPanel
         todo={dock.todo}
+        turnRunning={dock.activeTurnStatus !== null}
+        scrollRegionMaxHeightClass={dock.scrollRegionMaxHeightClass}
+        separated={separated}
+      />
+    );
+  }
+  if (section === "sandboxes") {
+    if (dock.sandboxes.length === 0) return null;
+    return (
+      <ChatSandboxesPanel
+        sandboxes={dock.sandboxes}
+        row={dock.sandboxRow}
         scrollRegionMaxHeightClass={dock.scrollRegionMaxHeightClass}
         separated={separated}
       />

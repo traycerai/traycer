@@ -32,6 +32,7 @@ import type { SupervisorRecord } from "@traycer/protocol/config/supervisor-recor
 const homeRef = vi.hoisted(() => ({ current: "" }));
 vi.mock("../../store/paths", () => ({
   hostHomeDir: () => homeRef.current,
+  hostPidMetadataPath: () => join(homeRef.current, "pid.json"),
 }));
 
 // The `store/paths` mock above covers only paths built through that module
@@ -289,6 +290,7 @@ function makeOpts(
     adoption: undefined,
     lifecycleOrigin: "terminal",
     beforeMutate: null,
+    beforeLifecycleMutation: null,
     supervisorRelaunchWait: null,
     ...overrides,
   };

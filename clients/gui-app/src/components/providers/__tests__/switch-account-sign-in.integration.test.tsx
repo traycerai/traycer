@@ -229,6 +229,7 @@ function startBody(profileId: string): StartResponse {
     pending: null,
     pack: null,
     targetRefusal: null,
+    acceptsCode: null,
   };
 }
 
@@ -528,6 +529,8 @@ describe("Switch account sign-in", () => {
         hostId={HOST_ID}
         editorRef={editorRef}
         selectionRef={selectionRef}
+        isActive={false}
+        onReady={null}
       />
     );
     const harness = renderSwitchHarness({

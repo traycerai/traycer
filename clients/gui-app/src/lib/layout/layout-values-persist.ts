@@ -82,6 +82,7 @@ function resolveOverrides(
     runningAgents: sizedPatch(stored.runningAgents),
     changedFiles: sizedPatch(stored.changedFiles),
     background: sizedPatch(stored.background),
+    sandboxes: sizedPatch(stored.sandboxes),
     todo: sizedPatch(stored.todo),
     attachImage: shownPatch(stored.attachImage),
     access: accessPatch(stored.access),

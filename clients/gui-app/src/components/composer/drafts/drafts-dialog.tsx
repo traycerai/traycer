@@ -1,6 +1,11 @@
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { useServingPeerHostId } from "@/lib/host/serving-decision";
+import { canDeleteLandingDraft } from "@/lib/drafts/draft-inventory-actions";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ListFilter } from "lucide-react";
 import { DraftRow } from "@/components/composer/drafts/draft-row";
+import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
+import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -68,11 +73,17 @@ export function DraftsDialog(props: {
   readonly onClose: () => void;
 }): ReactNode {
   const { activeEpicId } = props;
+  const onPool = useServingPeerHostId() === POOL_HOST_ID;
+  // While this machine's host starts, a Start page draft only a host can
+  // delete (one a host holds, or one from another device) waits for it, as it
+  // does on the Start page's own list.
+  const hostStarting = useHostReadinessController().startPageAwaitingHost;
+  const hostId = hostStarting ? null : props.hostId;
   const rows = useDraftInventory(
     { surface: "landing", activeDraftId: null },
     "all",
   );
-  const actions = useDraftInventoryActions(props.hostId, "avatar_menu");
+  const actions = useDraftInventoryActions(hostId, "avatar_menu");
   const openingRow = useRef(false);
   const recordedOpen = useRef(false);
   const [search, setSearch] = useState("");
@@ -234,10 +245,24 @@ export function DraftsDialog(props: {
                     onHighlight={() => setHighlightedId(row.id)}
                     onOpen={(input) => openRow(row, input)}
                     onCopy={(input) => actions.copyRow(row, input)}
-                    onDelete={(input) => {
-                      setHighlightedId(neighbourRowId(visibleRows, row.id));
-                      actions.deleteRow(row, input);
-                    }}
+                    onDelete={
+                      (onPool || hostStarting) &&
+                      row.kind === "landing" &&
+                      !canDeleteLandingDraft(
+                        row.ownerHostId !== null || row.foreign,
+                        hostId,
+                      )
+                        ? null
+                        : (input) => {
+                            setHighlightedId(
+                              neighbourRowId(visibleRows, row.id),
+                            );
+                            actions.deleteRow(row, input);
+                          }
+                    }
+                    deleteDisabledReason={
+                      hostStarting ? HOST_PROGRESS_IDLE_HEADING : null
+                    }
                   />
                 ))}
               </CommandGroup>

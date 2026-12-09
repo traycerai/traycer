@@ -33,6 +33,7 @@ import { NotificationsMobileSheet } from "@/components/notifications/notificatio
 import { WindowHostModalHost } from "@/components/layout/dialogs/window-host-modal-host";
 import { LocalStoreRepairDialogHost } from "@/components/local-store/local-store-repair-dialog-host";
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
+import { StartupKeysBridge } from "@/components/layout/bridges/startup-keys-bridge";
 import { TrayOpenEpicBridge } from "@/components/layout/bridges/tray-open-epic-bridge";
 import { ProviderProfileAddFlowHost } from "@/components/providers/provider-profile-add-flow-host";
 import { EpicAccessCoordinator } from "@/providers/epic-access-coordinator";
@@ -49,6 +50,8 @@ import {
 } from "@/hooks/auth/use-shell-local-plane-admission";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
+import { VisibleScreenPublisher } from "@/components/layout/bridges/visible-screen-publisher";
+import { standaloneScreenOf } from "@/lib/visible-screen";
 
 export function RootComponent() {
   const authStatus = useAuthStore((state) => state.status);
@@ -121,6 +124,12 @@ export function RootComponent() {
       <HostLifecycleAnalyticsBridge />
       <NotificationEmissionController />
       <AppIconBadgePublisher />
+      <VisibleScreenPublisher
+        standalone={standaloneScreenOf(
+          showOnboarding || isOnboardingRoute,
+          admission.admitted,
+        )}
+      />
       <DeliveredNotificationsFeedTrigger />
       {/* This is the permanent route -> layout authority. It must observe
           commits while HostReadyGate swaps its children; only materialization
@@ -137,6 +146,7 @@ export function RootComponent() {
           launch redirects ITSELF to (`requireSignedIn` fires while stored
           tokens are still validating), which is not user intent. */}
       {admission.admitted ? <TabNavigationRouteBridge /> : null}
+      <StartupKeysBridge admitted={admission.admitted} />
       {/* The window narrator (D10). It MUST be outside HostReadyGate: the gate
           replaces its children during cold start, so a modal mounted inside it
           could never narrate the cold start it exists for. Signed-in only -

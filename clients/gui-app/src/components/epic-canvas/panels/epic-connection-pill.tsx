@@ -19,6 +19,7 @@ import type {
   EpicSyncPillState,
   EpicWriteCommandAlert,
 } from "@/lib/epic-sync-pill-state";
+import { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host-error-toast";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   useEpicChatBackupStatus,
@@ -38,6 +39,8 @@ import { useHostPlainTerminalAuthority } from "@/hooks/terminal/use-plain-termin
 import { useDelayedTerminalFleetWarning } from "@/hooks/terminal/use-delayed-terminal-fleet-warning";
 import { plainTerminalCapabilityTopology } from "@/lib/terminals/plain-terminal-authority";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 
 /**
  * Small inline status pill that the active Epic header renders. It selects the
@@ -132,6 +135,7 @@ export function EpicConnectionPill(props: EpicConnectionPillProps) {
   // this Epic's activity itself - passing the canvas host here would amber
   // permanently on any remote-bound canvas.
   const presenceDegraded = useAgentActivityPresenceDegraded();
+  const servedByPool = useMaybeOpenEpicHandle()?.hostId === POOL_HOST_ID;
   // Input (v), read as its own plane. It bypasses `useSyncPillDisplayState`
   // entirely: the settle hold exists to stop routine save churn from strobing,
   // and a terminal write outcome is neither routine nor transient.
@@ -147,6 +151,7 @@ export function EpicConnectionPill(props: EpicConnectionPillProps) {
     terminalCatalogUnavailable,
     commGraphFeedHealth,
     presenceDegraded,
+    presenceMayLead: !servedByPool || presenceDegraded !== "stream-down",
   };
   const selected = highestSeverityIndicator({
     artifactIndicator: indicatorFor(state, linkDownTooLong),
@@ -297,7 +302,7 @@ interface PillIndicator {
   readonly dotClassName: string;
   readonly label: string | null;
   readonly showAgentSpinner: boolean;
-  readonly pulse: "active" | "idle" | null;
+  readonly dotTone: "active" | "idle" | null;
   readonly tooltip: string | null;
   readonly ariaLabel: string;
 }
@@ -389,11 +394,14 @@ function ConnectionPillDot(props: { indicator: PillIndicator }) {
       />
     );
   }
-  if (indicator.pulse !== null) {
+  if (indicator.dotTone !== null) {
+    // Still in every state: the states this dot reads last as long as a task
+    // stays open, so a ring here would redraw the window the whole time.
     return (
       <LivePulse
         size="xs"
-        tone={indicator.pulse}
+        tone={indicator.dotTone}
+        running={false}
         ariaLabel={indicator.ariaLabel}
         className={cn("shrink-0", indicator.dotClassName)}
       />
@@ -460,7 +468,7 @@ function linkDownIndicator(
     dotClassName: "text-amber-500",
     label: linkDownTooLong ? copy.stalledLabel : copy.label,
     showAgentSpinner: true,
-    pulse: null,
+    dotTone: null,
     tooltip: message,
     ariaLabel: message,
   };
@@ -488,11 +496,30 @@ interface PillSignals {
   readonly terminalCatalogUnavailable: boolean;
   readonly commGraphFeedHealth: CommGraphFeedHealth | null;
   readonly presenceDegraded: AgentActivityPresenceDegradedReason | null;
+  readonly presenceMayLead: boolean;
 }
 
 interface PillCandidate {
   readonly source: PillSource;
   readonly indicator: PillIndicator;
+}
+
+function outranksIndicator(
+  candidate: PillCandidate,
+  selected: PillCandidate,
+): boolean {
+  const candidateRank = SEVERITY_RANK[candidate.indicator.severity];
+  const selectedRank = SEVERITY_RANK[selected.indicator.severity];
+  // Rooms still retrying share ordinary saving's activity rank. They take
+  // that unlabeled light so the hover says what is waiting. A warning or
+  // danger artifact leg keeps the row, and so does every real warning.
+  const retryingTakesSavingLight =
+    candidate.source === "artifact-sync" &&
+    candidate.indicator.severity === "activity" &&
+    selected.source === "artifact" &&
+    selected.indicator.severity === "activity" &&
+    selected.indicator.label === null;
+  return candidateRank > selectedRank || retryingTakesSavingLight;
 }
 
 function highestSeverityIndicator(signals: PillSignals): SelectedIndicator {
@@ -558,18 +585,9 @@ function highestSeverityIndicator(signals: PillSignals): SelectedIndicator {
   }
   let selected = artifact;
   for (const candidate of secondary) {
-    const candidateRank = SEVERITY_RANK[candidate.indicator.severity];
-    const selectedRank = SEVERITY_RANK[selected.indicator.severity];
-    // Rooms still retrying share ordinary saving's activity rank. They take
-    // that unlabeled light so the hover says what is waiting. A warning or
-    // danger artifact leg keeps the row, and so does every real warning.
-    const retryingTakesSavingLight =
-      candidate.source === "artifact-sync" &&
-      candidate.indicator.severity === "activity" &&
-      selected.source === "artifact" &&
-      selected.indicator.severity === "activity" &&
-      selected.indicator.label === null;
-    if (candidateRank > selectedRank || retryingTakesSavingLight) {
+    if (candidate.source === "agent-activity" && !signals.presenceMayLead)
+      continue;
+    if (outranksIndicator(candidate, selected)) {
       selected = candidate;
     }
   }
@@ -622,6 +640,11 @@ const WRITE_COMMAND_ALERT_COPY: Record<
     message:
       "A newer change from another device replaced a recent change of yours. Make it again if you still want it.",
   },
+  expiredOutcomeUnknown: {
+    severity: "warning",
+    label: "Change may not be saved",
+    message: HOST_UNKNOWN_OUTCOME_NOTICE,
+  },
   outcomeUnknown: {
     severity: "warning",
     label: "Change may not be saved",
@@ -641,7 +664,7 @@ function indicatorForWriteCommandAlert(
     dotClassName: copy.severity === "danger" ? "bg-red-500" : "bg-amber-500",
     label: copy.label,
     showAgentSpinner: false,
-    pulse: null,
+    dotTone: null,
     tooltip: copy.message,
     ariaLabel: copy.message,
   };
@@ -649,7 +672,7 @@ function indicatorForWriteCommandAlert(
 
 /**
  * Dot only. Rooms still catching up render as ordinary saving: the quiet
- * container, the neutral dot, the idle pulse, severity `activity`. The
+ * container, the grey dot, severity `activity`. The
  * sentence is the hover and the accessible name. There is no label, so text
  * in the status row cannot read as a lasting fault. When the host has
  * stopped retrying, the dot is amber and the severity is `warning`, still
@@ -665,7 +688,7 @@ function indicatorForArtifactSync(
       dotClassName: "",
       label: null,
       showAgentSpinner: false,
-      pulse: "idle",
+      dotTone: "idle",
       tooltip: status.sentence,
       ariaLabel: status.sentence,
     };
@@ -676,7 +699,7 @@ function indicatorForArtifactSync(
     dotClassName: "bg-warning",
     label: null,
     showAgentSpinner: false,
-    pulse: null,
+    dotTone: null,
     tooltip: status.sentence,
     ariaLabel: status.sentence,
   };
@@ -687,7 +710,7 @@ function indicatorForArtifactSync(
  * this one and said its whole three-clause reading inline for the length of
  * an outage. The sentence is the hover and the accessible name now, and the
  * dot keeps the pill's palette - red for a stated loss, amber for doubt, the
- * idle pulse for a promotion or reconciliation in flight. A steady reading
+ * grey dot for a promotion or reconciliation in flight. A steady reading
  * ("Not synced yet") is never selected over the artifact leg's own steady
  * verdict, which already says the same thing in its tooltip.
  */
@@ -700,8 +723,8 @@ const DURABILITY_DOT_CLASS: Readonly<
   danger: "bg-red-500",
 };
 
-const DURABILITY_PULSE: Readonly<
-  Record<EpicDurabilityPlane["severity"], PillIndicator["pulse"]>
+const DURABILITY_DOT_TONE: Readonly<
+  Record<EpicDurabilityPlane["severity"], PillIndicator["dotTone"]>
 > = {
   steady: "active",
   activity: "idle",
@@ -716,7 +739,7 @@ function indicatorForDurability(plane: EpicDurabilityPlane): PillIndicator {
     dotClassName: DURABILITY_DOT_CLASS[plane.severity],
     label: null,
     showAgentSpinner: false,
-    pulse: DURABILITY_PULSE[plane.severity],
+    dotTone: DURABILITY_DOT_TONE[plane.severity],
     tooltip: plane.sentence,
     ariaLabel: plane.sentence,
   };
@@ -737,7 +760,7 @@ function indicatorForTerminalCatalogUnavailable(): PillIndicator {
     dotClassName: "bg-amber-500",
     label: null,
     showAgentSpinner: false,
-    pulse: null,
+    dotTone: null,
     tooltip: message,
     ariaLabel: message,
   };
@@ -779,7 +802,7 @@ function indicatorForPresenceDegraded(
     dotClassName: "bg-amber-500",
     label: copy.label,
     showAgentSpinner: false,
-    pulse: null,
+    dotTone: null,
     tooltip: copy.message,
     ariaLabel: copy.message,
   };
@@ -793,7 +816,7 @@ function indicatorForChatBackup(status: EpicChatBackupStatus): PillIndicator {
       status.severity === "warning" ? "bg-amber-500" : "bg-muted-foreground",
     label: null,
     showAgentSpinner: false,
-    pulse: null,
+    dotTone: null,
     tooltip: status.tooltip,
     ariaLabel: status.ariaLabel,
   };
@@ -811,7 +834,7 @@ function indicatorForCommGraphFeed(health: CommGraphFeedHealth): PillIndicator {
     dotClassName: "bg-amber-500",
     label: null,
     showAgentSpinner: false,
-    pulse: null,
+    dotTone: null,
     tooltip: health.tooltip,
     ariaLabel: health.ariaLabel,
   };
@@ -823,7 +846,7 @@ function indicatorFor(
 ): PillIndicator {
   switch (state) {
     // Icon-only: the steady state is the one users see ~always, so it earns no
-    // permanent copy in the status row - the pulse plus its tooltip say it.
+    // permanent copy in the status row - the green dot plus its tooltip say it.
     // Every OTHER state keeps its label: they are transient or alerting, and
     // the amber/red ones are precisely the ones that must not be reduced to a
     // glyph the user has to hover to read.
@@ -834,7 +857,7 @@ function indicatorFor(
         dotClassName: "",
         label: null,
         showAgentSpinner: false,
-        pulse: "active",
+        dotTone: "active",
         tooltip: "All changes synced",
         ariaLabel: "All changes synced",
       };
@@ -849,7 +872,7 @@ function indicatorFor(
         dotClassName: "",
         label: null,
         showAgentSpinner: false,
-        pulse: "idle",
+        dotTone: "idle",
         tooltip: "Saving changes",
         ariaLabel: "Saving changes",
       };
@@ -860,7 +883,7 @@ function indicatorFor(
         dotClassName: "text-amber-500",
         label: "Offline — saving changes…",
         showAgentSpinner: true,
-        pulse: null,
+        dotTone: null,
         tooltip:
           "Offline, and some recent changes are still being saved. Keep this window open.",
         ariaLabel:
@@ -873,7 +896,7 @@ function indicatorFor(
         dotClassName: "bg-amber-500",
         label: "Offline — changes pending",
         showAgentSpinner: false,
-        pulse: null,
+        dotTone: null,
         // Names the SERVING HOST, not "Traycer": in this state the window is
         // no longer the last holder and it is the host's flush that is still
         // unknown (`use-cloud-link-grace.ts`), so from a phone or a browser
@@ -895,7 +918,7 @@ function indicatorFor(
         dotClassName: "bg-amber-500",
         label: "Offline — changes saved",
         showAgentSpinner: false,
-        pulse: null,
+        dotTone: null,
         tooltip:
           "Offline. Your changes are saved and sync when the connection is back.",
         ariaLabel:
@@ -914,7 +937,7 @@ function indicatorFor(
         dotClassName: "",
         label: null,
         showAgentSpinner: false,
-        pulse: "active",
+        dotTone: "active",
         tooltip: "Saved. Not synced yet.",
         ariaLabel: "Saved. Not synced yet.",
       };
@@ -939,7 +962,7 @@ function indicatorFor(
         // claim the task's durable copy does not exist either.
         label: "Offline — new edits not backed up",
         showAgentSpinner: false,
-        pulse: null,
+        dotTone: null,
         tooltip:
           "Offline. Anything you edit now is not backed up and exists only in this window. Reconnect, or copy anything you cannot lose.",
         ariaLabel:
@@ -956,7 +979,7 @@ function indicatorFor(
         dotClassName: "bg-muted-foreground",
         label: "Connected",
         showAgentSpinner: false,
-        pulse: null,
+        dotTone: null,
         tooltip: "Connected",
         ariaLabel: "Connected",
       };
@@ -976,7 +999,7 @@ function indicatorFor(
         dotClassName: "bg-red-500",
         label: "Offline",
         showAgentSpinner: false,
-        pulse: null,
+        dotTone: null,
         // No "changes will sync when reconnected" here. This is the one state
         // where an unsent edit exists only in this window's memory, so a
         // durability promise is exactly backwards: closing the window is what

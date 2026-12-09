@@ -383,7 +383,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  publishEnvironmentArmScope(null);
+  publishEnvironmentArmScope(null, false);
   useAuthStore.getState().setSignedOut();
   __setCommGraphCloudSubscriptionOpenerForTests(null);
   __resetCommGraphCloudRegistryForTests();
@@ -547,14 +547,17 @@ describe("a bot's channel with its messages to other bots", () => {
 
   it("draws no line while a team environment's arm has not answered, though the graph's own readiness is the viewer feed's", async () => {
     const pool = new PoolArmClient();
-    publishEnvironmentArmScope({
-      poolHostId: "pool-host-id",
-      client: pool,
-      viewerId: "viewer-1",
-      environmentIds: ["env-team"],
-      environmentIdByTeamId: new Map(),
-      supported: new Set(["environment.communicationGraph.subscribe"]),
-    });
+    publishEnvironmentArmScope(
+      {
+        poolHostId: "pool-host-id",
+        client: pool,
+        viewerId: "viewer-1",
+        environmentIds: ["env-team"],
+        environmentIdByTeamId: new Map(),
+        supported: new Set(["environment.communicationGraph.subscribe"]),
+      },
+      false,
+    );
     mount(NO_EXCHANGE_OPEN);
     // What the office canvas and the detail panel read, over the same feed.
     const graph = renderHook(() =>

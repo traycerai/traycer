@@ -89,6 +89,7 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
+  NO_SERVING_PEER_DECISION,
   hostRpcServingTierHostId,
   readProcessHostRpcTierPlan,
 } from "@traycer-clients/shared/host-client/host-rpc-routing";
@@ -494,7 +495,7 @@ describe("a key-shaped variable on a Personal page (ready status)", () => {
 });
 
 describe("a saved key-shaped variable on a Personal page", () => {
-  it("shows the saved variable masked and leaves it saved", async () => {
+  it("shows the saved variable in its field, leaves it saved, and saves an edit", async () => {
     const { cli, set } = renderShellPage(
       {
         ...READY_HOST,
@@ -504,23 +505,26 @@ describe("a saved key-shaped variable on a Personal page", () => {
     );
     await pageIsReady();
 
-    const row = await screen.findByTestId("env-masked-row");
-    expect(row.textContent).toContain("API_TOKEN");
-    expect(within(row).getByTestId("env-masked-value").textContent).toBe(
-      "••••••••",
-    );
-    expect(screen.queryByLabelText("Value for API_TOKEN")).toBeNull();
-    expect(screen.queryByDisplayValue(API_KEY_VALUE)).toBeNull();
-    expect(document.body.textContent).not.toContain(API_KEY_VALUE);
-    expect(within(row).queryByTestId("env-key-refusal")).toBeNull();
+    const field = await screen.findByLabelText("Value for API_TOKEN");
+    expect(field).toHaveProperty("value", API_KEY_VALUE);
     expect(screen.queryByTestId("add-secret-dialog")).toBeNull();
     expect(set).not.toHaveBeenCalled();
     expect(cli.envOverrides).toEqual([
       { key: "API_TOKEN", value: API_KEY_VALUE },
     ]);
+
+    fireEvent.change(field, { target: { value: "sk-replacement-value" } });
+    fireEvent.blur(field);
+
+    await waitFor(() => expect(set).toHaveBeenCalledTimes(1));
+    expect(set).toHaveBeenCalledWith({
+      key: "API_TOKEN",
+      value: "sk-replacement-value",
+      executableWriteGrant: null,
+    });
   });
 
-  it("removes the masked variable by its name", async () => {
+  it("removes a saved key-shaped variable by its name", async () => {
     const { cli } = renderShellPage(
       {
         ...READY_HOST,
@@ -551,7 +555,6 @@ describe("a saved key-shaped variable on a Personal page", () => {
       (await screen.findByLabelText<HTMLInputElement>("Value for EDITOR"))
         .value,
     ).toBe("vim");
-    expect(screen.queryByTestId("env-masked-row")).toBeNull();
   });
 });
 
@@ -575,7 +578,7 @@ describe("a key-shaped variable when the page is not on a ready Personal host", 
     expect(screen.queryByTestId("env-key-refusal")).toBeNull();
   });
 
-  it("still masks a saved key-shaped variable there, with no key line", async () => {
+  it("still shows a saved key-shaped variable in its field there, with no key line", async () => {
     const { statusCalls } = renderShellPage(
       {
         ...READY_HOST,
@@ -589,8 +592,10 @@ describe("a key-shaped variable when the page is not on a ready Personal host", 
       await new Promise((resolve) => setTimeout(resolve, 25));
     });
 
-    expect(await screen.findByTestId("env-masked-row")).toBeTruthy();
-    expect(screen.queryByDisplayValue(API_KEY_VALUE)).toBeNull();
+    expect(await screen.findByLabelText("Value for API_TOKEN")).toHaveProperty(
+      "value",
+      API_KEY_VALUE,
+    );
     expect(screen.queryByTestId("env-key-refusal")).toBeNull();
   });
 });
@@ -734,78 +739,41 @@ function variableOverride(key: string, value: string): LocalOverride {
   };
 }
 
-describe("a variable this computer keeps its own value for", () => {
+describe("a variable this computer still lists an older own value for", () => {
   const OWN_VALUE_HOST = {
     ...READY_HOST,
     existingVariables: [{ key: "LOG_LEVEL", value: "info" }],
-    localOverrides: [variableOverride("LOG_LEVEL", "error")],
+    localOverrides: [variableOverride("LOG_LEVEL", API_KEY_VALUE)],
   };
 
-  it("reads what the host uses and offers Use everywhere", async () => {
-    renderShellPage(OWN_VALUE_HOST, undefined);
-    await pageIsReady();
-
-    const note = await screen.findByTestId("env-row-own-value");
-    expect(note.textContent).toBe("host-a uses: error · Use everywhere");
-  });
-
-  it("saves the host's value for everyone, and stops the host keeping its own only after the save landed", async () => {
+  it("shows no own value and offers no Use everywhere", async () => {
     const { set, clear } = renderShellPage(OWN_VALUE_HOST, undefined);
-    let finishSave: () => void = () => {};
-    set.mockImplementationOnce(async (request) => {
-      await new Promise<void>((resolve) => {
-        finishSave = resolve;
-      });
-      return { key: request.key, value: request.value };
-    });
     await pageIsReady();
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Use everywhere" }),
-    );
-
-    await waitFor(() => expect(set).toHaveBeenCalledTimes(1));
-    expect(set).toHaveBeenCalledWith({
-      key: "LOG_LEVEL",
-      value: "error",
-      executableWriteGrant: null,
-    });
+    expect(await screen.findByLabelText("Name for LOG_LEVEL")).toBeTruthy();
+    expect(screen.queryByTestId("env-row-own-value")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Use everywhere" })).toBeNull();
+    expect(set).not.toHaveBeenCalled();
     expect(clear).not.toHaveBeenCalled();
-
-    finishSave();
-
-    await waitFor(() => expect(clear).toHaveBeenCalledTimes(1));
-    expect(clear).toHaveBeenCalledWith({
-      target: { kind: "variable", key: "LOG_LEVEL" },
-    });
   });
 
-  it("shows dots and Use everywhere for a value that looks like a key, and the click saves that value", async () => {
-    const { set, clear } = renderShellPage(
+  it("shows only Pending on a row whose edit waits for its receipt", async () => {
+    renderShellPage(
       {
         ...OWN_VALUE_HOST,
-        localOverrides: [variableOverride("LOG_LEVEL", API_KEY_VALUE)],
+        status: environmentStatusFixture({
+          pendingUploads: [
+            pendingUploadFixture({ kind: "variable", key: "LOG_LEVEL" }),
+          ],
+        }),
       },
       undefined,
     );
     await pageIsReady();
 
-    const note = await screen.findByTestId("env-row-own-value");
-    expect(note.textContent).toBe("host-a uses: •••••••• · Use everywhere");
-    expect(document.body.textContent).not.toContain(API_KEY_VALUE);
-
-    fireEvent.click(screen.getByRole("button", { name: "Use everywhere" }));
-
-    await waitFor(() => expect(set).toHaveBeenCalledTimes(1));
-    expect(set).toHaveBeenCalledWith({
-      key: "LOG_LEVEL",
-      value: API_KEY_VALUE,
-      executableWriteGrant: null,
-    });
-    await waitFor(() => expect(clear).toHaveBeenCalledTimes(1));
-    expect(clear).toHaveBeenCalledWith({
-      target: { kind: "variable", key: "LOG_LEVEL" },
-    });
+    const note = await screen.findByTestId("env-row-note");
+    expect(note.textContent).toBe("Pending");
+    expect(screen.queryByTestId("env-row-own-value")).toBeNull();
   });
 });
 
@@ -838,6 +806,8 @@ describe("a variable name a cloud secret declares on Personal", () => {
       "environment.secrets.list",
       HOST_ID,
       readProcessHostRpcTierPlan(),
+      null,
+      NO_SERVING_PEER_DECISION,
       null,
     );
     const secretsListOptions = queryOptions({
@@ -882,17 +852,15 @@ describe("a variable name a cloud secret declares on Personal", () => {
     expect(screen.queryByTestId("env-claimed-row")).toBeNull();
   });
 
-  it("control: with no secret declaring the name, the saved key-shaped value is masked", async () => {
+  it("control: with no secret declaring the name, the saved key-shaped value is in its field", async () => {
     useSettingsEnvironmentPickStore.setState({ pick: PERSONAL_PICK });
     renderShellPage({ ...withKeyShapedValue, secrets: [] }, undefined);
     await pageIsReady();
 
-    const row = await screen.findByTestId("env-masked-row");
-    expect(within(row).getByTestId("env-masked-value").textContent).toBe(
-      "••••••••",
+    expect(await screen.findByLabelText(`Value for ${NAME}`)).toHaveProperty(
+      "value",
+      API_KEY_VALUE,
     );
-    expect(within(row).queryByTestId("env-key-refusal")).toBeNull();
     expect(screen.queryByTestId("env-claimed-row")).toBeNull();
-    expect(document.body.textContent).not.toContain(API_KEY_VALUE);
   });
 });

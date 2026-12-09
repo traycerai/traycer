@@ -49,14 +49,14 @@ describe("usePanelAnimationDuration", () => {
     expect(result.current).toBe(350);
 
     act(() => {
-      useThemeLibraryStore.getState().setAppearancePreference({
+      useThemeLibraryStore.setState({
         panelAnimations: false,
       });
     });
     expect(result.current).toBe(0);
 
     act(() => {
-      useThemeLibraryStore.getState().setAppearancePreference({
+      useThemeLibraryStore.setState({
         panelAnimations: true,
         panelAnimationDuration: 0,
       });
@@ -64,7 +64,7 @@ describe("usePanelAnimationDuration", () => {
     expect(result.current).toBe(0);
 
     act(() => {
-      useThemeLibraryStore.getState().setAppearancePreference({
+      useThemeLibraryStore.setState({
         panelAnimationDuration: 350,
       });
       reducedMotion = true;

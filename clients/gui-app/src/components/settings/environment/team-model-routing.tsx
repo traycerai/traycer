@@ -255,6 +255,7 @@ function TeamRoutingEditor(props: {
         os: null,
         value: { document: z.json().parse(policy) },
         revision: props.snapshot.revision,
+        from: null,
       },
       { onSuccess: (result) => props.onIssue(configurationWriteIssue(result)) },
     );

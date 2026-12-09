@@ -25,6 +25,7 @@ import type { BrowserSessionsHostTransport } from "../browser-sessions-transport
 import type {
   BrowserViewEnsureTab,
   BrowserViewNativeTabTransfer,
+  BrowserViewOrphanTabRelease,
 } from "../../browser-view/browser-view-port";
 
 export interface JarRecorder {
@@ -245,6 +246,12 @@ export interface TabRecorder {
   }>;
   readonly accepted: BrowserViewNativeTabCapability[];
   readonly released: BrowserViewNativeTabCapability[];
+  readonly orphanReleases: Array<{
+    readonly windowId: string;
+    readonly input: BrowserViewOrphanTabRelease;
+  }>;
+  /** What `releaseOrphanTab` answers: the registration it closed, or null. */
+  orphanAnswer: string | null;
   readonly cdp: Array<{ readonly tabId: string }>;
   emitStatus: (change: BrowserViewNativeTabStatusChange) => void;
   emitTransferred: (transfer: BrowserViewNativeTabTransfer) => void;
@@ -262,6 +269,8 @@ export function createTabRecorder(): TabRecorder {
     ensured: [],
     accepted: [],
     released: [],
+    orphanReleases: [],
+    orphanAnswer: null,
     cdp: [],
     emitStatus: (change) => {
       for (const listener of statusListeners) listener(change);
@@ -281,11 +290,15 @@ export function createTabRecorder(): TabRecorder {
       },
       acceptTab: (input) => {
         recorder.accepted.push(input);
-        return Promise.resolve();
+        return Promise.resolve("activated");
       },
       releaseTab: (input) => {
         recorder.released.push(input);
         return Promise.resolve(true);
+      },
+      releaseOrphanTab: (windowId, input) => {
+        recorder.orphanReleases.push({ windowId, input });
+        return Promise.resolve(recorder.orphanAnswer);
       },
       dispatchElectronTabCdp: (input) => {
         recorder.cdp.push({ tabId: input.tabId });
@@ -355,12 +368,14 @@ export function hostListResultForOwner(
 }
 
 export interface RegistryHarness {
-  readonly deps: BrowserSessionsRegistryDeps;
+  deps: BrowserSessionsRegistryDeps;
   rotateBearer: () => void;
   /** This machine's host id, as main reads it; null before a host publishes. */
   localHostId: string | null;
   /** The signed-in user main reads for itself; null while signed out. */
   userId: string | null;
+  /** What every transport answers for `isHostAttached`; false is the resume mask. */
+  hostAttached: boolean;
   publishLocalHost: (hostId: string) => void;
   /**
    * What the directory answers for a host id. Replaceable so a suite can hold
@@ -371,6 +386,8 @@ export interface RegistryHarness {
   resolveHost: (hostId: string) => Promise<HostDirectoryEntry | null>;
   /** How many times a fresh identity dropped the whole cached registry. */
   readonly directoryResets: { count: number };
+  /** Each time the registry closed what a departed account left in main. */
+  readonly departedAccountCloses: { count: number };
   readonly jar: JarRecorder;
   readonly tabs: TabRecorder;
   readonly clients: FakeStreamClient[];
@@ -412,6 +429,7 @@ export function createRegistryHarness(): RegistryHarness {
     else waiter(client);
     return {
       wsStreamClient: client,
+      isHostAttached: () => harness.hostAttached,
       close: () => {
         closedTransports.push(index);
       },
@@ -439,8 +457,10 @@ export function createRegistryHarness(): RegistryHarness {
     invalidated,
     localHostId: "host-1",
     userId: "user-1",
+    hostAttached: true,
     resolveHost: () => Promise.resolve(LOCAL_HOST_ENTRY),
     directoryResets: { count: 0 },
+    departedAccountCloses: { count: 0 },
     rotateBearer: () => {
       for (const listener of bearerListeners) listener();
     },
@@ -480,7 +500,17 @@ export function createRegistryHarness(): RegistryHarness {
       },
       openTransport,
       jar: jar.port,
+      remotePartitions: {
+        flushPartition: async () => undefined,
+        forgetEpoch: () => 0,
+        captureCookies: async () => null,
+        flushPendingWriteBack: async () => true,
+        recordPendingRemovals: async () => undefined,
+        acknowledgeForget: async () => undefined,
+      },
       tabs: tabs.port,
+      nativeCapture: null,
+      readDevToolsPort: async () => null,
       userId: () => harness.userId,
       localHostId: () => harness.localHostId,
       subscribeLocalHostChange: (listener) => {
@@ -495,6 +525,10 @@ export function createRegistryHarness(): RegistryHarness {
           bearerListeners.delete(listener);
         };
       },
+      closeDepartedAccountGuests: () => {
+        harness.departedAccountCloses.count += 1;
+      },
+      readDeviceLabel: async () => null,
       emit: (windowId, envelope) => {
         emitted.push({ windowId, envelope });
       },

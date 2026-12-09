@@ -6,6 +6,20 @@ const boot = vi.hoisted(() => ({
   request: vi.fn(),
   onRender: null as (() => void) | null,
 }));
+const sentrySdk = vi.hoisted(() => {
+  const workerIntegration = { name: "WebWorker" };
+  return {
+    workerIntegration,
+    init: vi.fn(),
+    addIntegration: vi.fn(),
+    makeFetchTransport: vi.fn(),
+    webWorkerIntegration: vi.fn(() => workerIntegration),
+  };
+});
+const shellSentry = vi.hoisted(() => ({
+  sentryInitOptions: vi.fn(() => ({ dsn: "https://public@sentry.invalid/1" })),
+}));
+const WINDOW_LINEAGE_KEY = "traycer-gui-app:window-lineage";
 
 vi.mock("react-dom/client", () => ({
   createRoot: () => ({ render: () => boot.onRender?.() }),
@@ -25,7 +39,21 @@ vi.mock("@capacitor/core", () => ({
 }));
 vi.mock("@capacitor/keyboard", () => ({ Keyboard: {} }));
 vi.mock("@capacitor/push-notifications", () => ({ PushNotifications: {} }));
-vi.mock("@sentry/browser", () => ({ init: vi.fn() }));
+vi.mock("@sentry/browser", async (importOriginal) => {
+  // The native entry forwards these two scopes to the crash-context plugin,
+  // which wraps their methods, so they are real scopes.
+  const { Scope } = await importOriginal<typeof import("@sentry/browser")>();
+  const isolationScope = new Scope();
+  const globalScope = new Scope();
+  return {
+    init: sentrySdk.init,
+    addIntegration: sentrySdk.addIntegration,
+    makeFetchTransport: sentrySdk.makeFetchTransport,
+    webWorkerIntegration: sentrySdk.webWorkerIntegration,
+    getIsolationScope: () => isolationScope,
+    getGlobalScope: () => globalScope,
+  };
+});
 vi.mock("capacitor-native-settings", () => ({
   AndroidSettings: {
     AppNotification: "notifications",
@@ -34,13 +62,37 @@ vi.mock("capacitor-native-settings", () => ({
   IOSSettings: { AppNotification: "notifications", App: "app" },
   NativeSettings: { openAndroid: vi.fn(), openIOS: vi.fn() },
 }));
+async function mockGuiAppWithRealWindowLineage(): Promise<{
+  readonly getWindowLineageId: () => string;
+}> {
+  const lineage = await vi.importActual<
+    typeof import("@/lib/host/window-lineage")
+  >("@/lib/host/window-lineage");
+  vi.doMock("@traycer-clients/gui-app", () => ({
+    DESKTOP_RETENTION_PROFILE: {},
+    MOBILE_RETENTION_PROFILE: {},
+    TraycerApp: () => null,
+    hostRpcRegistry: {},
+    initializeWindowLineage: lineage.initializeWindowLineage,
+    setCanvasPageOpener: vi.fn(),
+    setMobileApp: vi.fn(),
+    setMobileAppPlatform: vi.fn(),
+    setNativeCompositionEnd: vi.fn(),
+    setPhoneLayoutOnly: vi.fn(),
+    setRetentionProfile: vi.fn(),
+  }));
+  return lineage;
+}
+
 vi.mock("@traycer-clients/gui-app", () => ({
   DESKTOP_RETENTION_PROFILE: {},
   MOBILE_RETENTION_PROFILE: {},
   TraycerApp: () => null,
   hostRpcRegistry: {},
+  setCanvasPageOpener: vi.fn(),
   setMobileApp: vi.fn(),
   setMobileAppPlatform: vi.fn(),
+  setNativeCompositionEnd: vi.fn(),
   setPhoneLayoutOnly: vi.fn(),
   setRetentionProfile: vi.fn(),
 }));
@@ -78,7 +130,10 @@ vi.mock("../src/mobile-runner-host", () => ({
     readonly listRegisteredHosts = vi.fn();
   },
 }));
-vi.mock("../src/sentry", () => ({ sentryInitOptions: () => null }));
+vi.mock("../src/sentry", () => ({
+  sentryInitOptions: shellSentry.sentryInitOptions,
+  attachBuildAndPhoneDetails: vi.fn(),
+}));
 vi.mock("../src/device-describer", () => ({ MobileDeviceDescriber: class {} }));
 vi.mock("../src/file-save", () => ({
   MobileFileSave: class {},
@@ -125,6 +180,8 @@ afterEach(() => {
   boot.platform = "web";
   boot.onRender = null;
   boot.request.mockReset();
+  window.sessionStorage.removeItem(WINDOW_LINEAGE_KEY);
+  window.name = "";
   document.head.replaceChildren();
   document.body.replaceChildren();
 });
@@ -160,7 +217,22 @@ describe("mobile entry fetch installation", () => {
       window.fetch = nativePlatformFetch;
       const nativeRender = renderSignal();
 
+      const firstLineage = await mockGuiAppWithRealWindowLineage();
       await import("../src/web/main");
+      // The SDK's own network transport is what the closed projection wraps,
+      // and on iOS the page counts app runs: the native SDK there cannot.
+      expect(shellSentry.sentryInitOptions).toHaveBeenCalledWith(
+        expect.anything(),
+        sentrySdk.makeFetchTransport,
+        true,
+      );
+      expect(sentrySdk.webWorkerIntegration).toHaveBeenCalledWith({
+        worker: [],
+      });
+      expect(sentrySdk.addIntegration).toHaveBeenCalledTimes(1);
+      expect(sentrySdk.addIntegration).toHaveBeenCalledWith(
+        sentrySdk.workerIntegration,
+      );
       const installedFetch = window.fetch;
       expect(installedFetch).not.toBe(nativePlatformFetch);
       const response = await installedFetch("https://authn.example.invalid/", {
@@ -183,6 +255,31 @@ describe("mobile entry fetch installation", () => {
       );
       await nativeRender.rendered;
 
+      const firstOpenLineageId = firstLineage.getWindowLineageId();
+      expect(firstOpenLineageId).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.1$/,
+      );
+      expect(window.sessionStorage.getItem(WINDOW_LINEAGE_KEY)).toBe(
+        firstOpenLineageId,
+      );
+
+      vi.resetModules();
+      const secondLineage = await mockGuiAppWithRealWindowLineage();
+      const secondNativePlatformFetch = vi.fn<typeof fetch>(
+        async () => new Response("platform"),
+      );
+      globalThis.fetch = secondNativePlatformFetch;
+      window.fetch = secondNativePlatformFetch;
+      const secondNativeRender = renderSignal();
+      await import("../src/web/main");
+
+      const secondOpenLineageId = secondLineage.getWindowLineageId();
+      expect(secondOpenLineageId).toBe(`${firstOpenLineageId.slice(0, 36)}.2`);
+      expect(window.sessionStorage.getItem(WINDOW_LINEAGE_KEY)).toBe(
+        secondOpenLineageId,
+      );
+      await secondNativeRender.rendered;
+
       vi.resetModules();
       boot.native = false;
       boot.platform = "web";
@@ -193,7 +290,10 @@ describe("mobile entry fetch installation", () => {
       window.fetch = webPlatformFetch;
       const webRender = renderSignal();
 
+      await mockGuiAppWithRealWindowLineage();
+      const integrationCalls = sentrySdk.addIntegration.mock.calls.length;
       await import("../src/web/main");
+      expect(sentrySdk.addIntegration.mock.calls.length).toBe(integrationCalls);
       expect(window.fetch).toBe(webPlatformFetch);
       await webRender.rendered;
     } finally {

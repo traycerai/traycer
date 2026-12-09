@@ -1,3 +1,5 @@
+import { use } from "react";
+import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 // TODO: extract a shared `<StatusBarTile>` between this file and
 // `./ticket-tile.tsx` - the two implementations only differ in
 // `artifactType` ("story" vs. "ticket"), the test-id, and the props
@@ -24,8 +26,8 @@ import {
   useEpicArtifact,
   useEpicConnectionStatus,
   useEpicPermissionRole,
-  useEpicSnapshotMeta,
 } from "@/lib/epic-selectors";
+import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { cn } from "@/lib/utils";
@@ -55,8 +57,10 @@ function StatusPill(props: {
   artifactType: "ticket" | "story";
 }) {
   const { artifactId, artifactType } = props;
-  const meta = useEpicSnapshotMeta();
-  const epicId = meta?.epicLight?.id ?? "";
+  const presentation = use(EpicSessionPresentationContext);
+  const readOnly =
+    presentation?.kind === "establishing" || presentation?.kind === "failed";
+  const { epicId } = useOpenEpicHandle();
   const liveArtifact = useEpicArtifact(artifactId);
   const role = useEpicPermissionRole();
   const canEdit = isEditableRole(role);
@@ -103,10 +107,10 @@ function StatusPill(props: {
 
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
+      <DropdownMenuTrigger asChild disabled={updateStatus.isPending}>
         <button
           type="button"
-          disabled={updateStatus.isPending || !epicId}
+          disabled={updateStatus.isPending}
           data-testid="status-pill"
           // muted-fill-ok: tile chrome on bg-canvas, no bg-card ancestor; --canvas never equals --muted
           className="inline-flex items-center gap-1.5 rounded-md border border-border/50 bg-muted/30 px-2.5 py-1 text-ui-xs text-muted-foreground transition-colors hover:bg-muted/60 disabled:opacity-50"
@@ -123,13 +127,19 @@ function StatusPill(props: {
           {current.label}
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" data-testid="status-pill-menu">
+      <DropdownMenuContent
+        inert={readOnly}
+        align="start"
+        data-testid="status-pill-menu"
+      >
         {STATUS_OPTIONS.map((option) => (
           <DropdownMenuItem
             key={option.value}
             data-testid={`status-option-${option.value}`}
+            disabled={updateStatus.isPending}
             onSelect={() => {
-              if (option.value === currentStatus) return;
+              if (updateStatus.isPending || option.value === currentStatus)
+                return;
               updateStatus.mutate({
                 epicId,
                 artifactId,
@@ -148,9 +158,15 @@ function StatusPill(props: {
 }
 
 export function StoryTile(props: StoryTileProps) {
+  const presentation = use(EpicSessionPresentationContext);
+  const readOnly =
+    presentation?.kind === "establishing" || presentation?.kind === "failed";
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex items-center gap-2 border-b border-canvas-border/40 px-6 py-2">
+      <div
+        inert={readOnly}
+        className="flex items-center gap-2 border-b border-canvas-border/40 px-6 py-2"
+      >
         <StatusPill artifactId={props.node.id} artifactType="story" />
       </div>
       <div className="relative flex min-h-0 flex-1">

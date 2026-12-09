@@ -17,7 +17,7 @@ import type {
   SandboxListResponse,
   UserSandboxCost,
 } from "@traycer/protocol/host/sandbox-control";
-import { sandboxSummaryFixture } from "./sandbox-fixtures";
+import { sandboxCostFixture, sandboxSummaryFixture } from "./sandbox-fixtures";
 
 interface TurnCompletion {
   readonly harnessId: GuiHarnessId;
@@ -67,6 +67,7 @@ vi.mock(
       typeof import("@/hooks/sandboxes/use-sandbox-costs-query")
     >()),
     useSandboxCosts: () => ({ data: costs.current, isError: costs.failed }),
+    useCachedSandboxCosts: () => costs.current ?? null,
   }),
 );
 
@@ -114,6 +115,7 @@ function costRow(
     todayMillicredits: 0,
     todayAwakeMs: null,
     history: [],
+    keptFilesMillicredits: null,
   };
 }
 
@@ -264,6 +266,61 @@ describe("useRefreshSandboxCosts", () => {
 
     second.unmount();
     expect(turns.handlers.size).toBe(0);
+  });
+
+  describe("a cost answer that disagrees with the list about being frozen", () => {
+    /** The list's one sandbox and its cost row, each with its own flag. */
+    function answer(listFrozen: boolean, costFrozen: boolean): void {
+      list.current = listOf({ id: "sbx_1", frozen: listFrozen });
+      costs.current = costsOf(0, sandboxCostFixture({ frozen: costFrozen }));
+    }
+
+    it.each([
+      ["a freeze", true],
+      ["a thaw", false],
+    ])(
+      "refreshes the costs and the balance for %s that landed before its first look",
+      (_label, frozen) => {
+        answer(frozen, !frozen);
+        const { invalidate, wrapper } = setup();
+        renderHook(() => useRefreshSandboxCosts(), { wrapper });
+
+        expect(keysInvalidated(invalidate)).toEqual([COSTS_KEY, USER_KEY]);
+      },
+    );
+
+    it("refreshes nothing when the first answer already agrees the row is frozen", () => {
+      answer(true, true);
+      const { invalidate, wrapper } = setup();
+      renderHook(() => useRefreshSandboxCosts(), { wrapper });
+
+      expect(invalidate).not.toHaveBeenCalled();
+    });
+
+    it("asks once per disagreement, and again only after the answers have agreed", () => {
+      answer(true, false);
+      const { invalidate, wrapper } = setup();
+      const view = renderHook(() => useRefreshSandboxCosts(), { wrapper });
+      expect(invalidate).toHaveBeenCalledTimes(2);
+
+      // The refetched answer is still behind the list.
+      answer(true, false);
+      view.rerender();
+      expect(invalidate).toHaveBeenCalledTimes(2);
+
+      answer(true, true);
+      view.rerender();
+      expect(invalidate).toHaveBeenCalledTimes(2);
+
+      answer(true, false);
+      view.rerender();
+      expect(keysInvalidated(invalidate)).toEqual([
+        COSTS_KEY,
+        USER_KEY,
+        COSTS_KEY,
+        USER_KEY,
+      ]);
+    });
   });
 
   describe("the balance poll", () => {

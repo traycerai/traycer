@@ -336,6 +336,8 @@ export interface StagedHostInstallSource {
   readonly executablePath: string;
   readonly version: string;
   readonly runtimeVersion: string | null;
+  // A signed bundle and a download have the same record provenance.
+  readonly acquiredFromLocalSource: boolean;
   readonly source: HostInstallSource;
   readonly archiveSha256: string | null;
   readonly signatureVerifiedAt: string;
@@ -459,6 +461,7 @@ export async function stageHostInstallSource(
       executablePath,
       version: staging.version,
       runtimeVersion,
+      acquiredFromLocalSource: plan.kind !== "registry",
       source: staging.recordSource,
       archiveSha256: staging.archiveSha256,
       signatureVerifiedAt: staging.signatureVerifiedAt,
@@ -666,6 +669,7 @@ export async function commitHostInstallSource(
       executablePath: opts.staged.executablePath,
       version: opts.staged.version,
       runtimeVersion: opts.staged.runtimeVersion,
+      acquiredFromLocalSource: opts.staged.acquiredFromLocalSource,
       source: opts.staged.source,
       archiveSha256: opts.staged.archiveSha256,
       signatureVerifiedAt: opts.staged.signatureVerifiedAt,
@@ -818,6 +822,7 @@ export interface CommitInstallFromSourceOptions {
   readonly executablePath: string;
   readonly version: string;
   readonly runtimeVersion: string | null;
+  readonly acquiredFromLocalSource: boolean;
   readonly source: HostInstallSource;
   readonly archiveSha256: string | null;
   readonly signatureVerifiedAt: string;
@@ -922,7 +927,7 @@ async function confirmSwapAfterStopOrRestore(
 ): Promise<void> {
   const observeQuiescence =
     opts.storeFormatFloor.site === "host install" &&
-    opts.source.kind === "local-file" &&
+    opts.acquiredFromLocalSource &&
     opts.lifecycle?.bytesOnly === true &&
     operands.provenance.installed === null
       ? observeLocalArchiveInstallQuiescence

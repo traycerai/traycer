@@ -1,3 +1,4 @@
+import { clearHostDoorStateOfKind } from "@/stores/host/host-door-state-store";
 import type { AuthEra } from "@traycer-clients/shared/auth/request-context-provider";
 import {
   isHostReachable,
@@ -51,6 +52,9 @@ import { startVisibleInterval } from "@/lib/dom/visible-interval";
  */
 const HOST_DIRECTORY_REFRESH_POLL_MS = 60_000;
 const LAST_LOCAL_HOST_ID_STORAGE_KEY = lastLocalHostIdKey();
+
+/** What one listing commit asks of the fleet; see `fleetStepFor`. */
+type FleetStep = "none" | "request" | "hold-conclusion" | "held";
 
 export interface HostDirectoryServiceOptions {
   readonly runnerHost: IRunnerHost;
@@ -196,6 +200,13 @@ export class HostDirectoryService implements IHostDirectoryService {
   /** `IRunnerHost.hasLocalHost`, fixed for the life of the shell. */
   private readonly hasLocalHost: boolean;
   private remoteEntries: readonly HostDirectoryEntry[] = [];
+  private snapshotCache: {
+    readonly local: LocalHostDirectoryEntry | null;
+    readonly remote: readonly HostDirectoryEntry[];
+    readonly lastKnownLocalHostId: string | null;
+    readonly entries: readonly HostDirectoryEntry[];
+    readonly byId: ReadonlyMap<string, HostDirectoryEntry>;
+  } | null = null;
   /**
    * The snapshot most recently fanned out through `emit()`, kept so the poll
    * path (`emitIfSnapshotChanged`) can suppress no-change re-emits. `null`
@@ -505,11 +516,15 @@ export class HostDirectoryService implements IHostDirectoryService {
     // flight on its sockets. An absent host is not an instance. The snapshot
     // carries no start time, so a pid that the same host id reuses goes unseen.
     this.localSubscription = this.runnerHost.onLocalHostChange((snapshot) => {
-      if (snapshot !== null)
+      if (snapshot !== null) {
+        const previous = processReleasedHosts.currentInstance(snapshot.hostId);
         processReleasedHosts.observeInstance(
           snapshot.hostId,
           String(snapshot.pid),
         );
+        if (!processReleasedHosts.isCurrent(previous))
+          clearHostDoorStateOfKind(snapshot.hostId, "local-record-stalled");
+      }
       // A shell with no local host has no local ENTRY either, whatever a
       // snapshot says: the directory answers for this launch's capability.
       this.localEntry = this.hasLocalHost ? toLocalEntry(snapshot) : null;
@@ -831,12 +846,7 @@ export class HostDirectoryService implements IHostDirectoryService {
     if (hostId === POOL_HOST_ID) {
       return this.poolEntry;
     }
-    for (const entry of this.snapshot()) {
-      if (entry.hostId === hostId) {
-        return entry;
-      }
-    }
-    return null;
+    return this.currentSnapshot().byId.get(hostId) ?? null;
   }
 
   getLocalEntry(): LocalHostDirectoryEntry | null {
@@ -1193,7 +1203,9 @@ export class HostDirectoryService implements IHostDirectoryService {
     const previousRemoteIds = new Set(
       this.remoteEntries.map((entry) => entry.hostId),
     );
-    this.remoteEntries = outcome.kind === "hosts" ? outcome.entries : [];
+    const listed =
+      outcome.kind === "hosts" || outcome.kind === "hosts-in-fleet";
+    this.remoteEntries = listed ? [...outcome.entries] : [];
     // Tracks BOTH directions. `signed-out` un-observes the listing it once
     // saw: it clears `remoteEntries` without the registry having said a word,
     // so a bearer that rotates out from under a directory holding host A left
@@ -1206,7 +1218,7 @@ export class HostDirectoryService implements IHostDirectoryService {
     // sit at `true` across a transition this commit is the conclusion of.
     const concludedBefore = this.hasConcludedDiscovery();
     const failedBefore = this.hasFailedDiscovery();
-    this.hasObservedRemoteListing = outcome.kind === "hosts";
+    this.hasObservedRemoteListing = listed;
     const fleetStep = this.fleetStepFor(
       outcome,
       previousRemoteIds,
@@ -1217,14 +1229,15 @@ export class HostDirectoryService implements IHostDirectoryService {
     // `signed-out` is the fetcher saying it had no bearer to ask WITH, so
     // nothing was asked and nothing concluded. Only the `failed` arm below
     // makes the two disagree.
-    this.hasConcludedRemoteAttempt =
-      outcome.kind === "hosts" && fleetStep !== "hold-conclusion";
+    this.hasConcludedRemoteAttempt = listed && fleetStep !== "hold-conclusion";
     this.concludedUnderIdentity = this.hasConcludedRemoteAttempt
       ? era.identity
       : null;
     // A known failure stands until a fleet refresh publishes: a listing alone
-    // does not put its hosts in front of the authority.
-    this.concludedAsFailure = this.hasConcludedRemoteAttempt && failedBefore;
+    // does not put its hosts in front of the authority. A listing the fleet
+    // already holds does, so it ends the failure itself.
+    this.concludedAsFailure =
+      this.hasConcludedRemoteAttempt && failedBefore && fleetStep !== "held";
     const observedChanged = observedBefore !== this.hasObservedRemoteListing;
     // A host registered late - from the CLI, or from another machine - reaches
     // this directory through its own poll, while the selection authority's
@@ -1244,11 +1257,7 @@ export class HostDirectoryService implements IHostDirectoryService {
     // noise - main's fleet can be exactly as stale at cold start as at any
     // other moment.
     //
-    if (fleetStep === "hold-conclusion") {
-      await this.requestFleet(era, true);
-    } else if (fleetStep === "request") {
-      void this.requestFleet(era, false);
-    }
+    await this.takeFleetStep(era, fleetStep);
     // The conclusion flag crosses on its own schedule, and the snapshot compare
     // cannot see it. Two empty listings either side of an account switch are
     // byte-identical rows with an identical observed flag, while the SCOPED
@@ -1258,8 +1267,13 @@ export class HostDirectoryService implements IHostDirectoryService {
     // arm's emit: a flag nobody is told about is a flag no subscriber can act
     // on.
     const concludedChanged = concludedBefore !== this.hasConcludedDiscovery();
+    // The failure flag crosses at commit too when a held listing ends it, and
+    // over unchanged rows the snapshot compare would swallow that as well:
+    // the card reads the flag on emit, so it would stay up over a list that
+    // loaded.
+    const failedChanged = failedBefore !== this.hasFailedDiscovery();
     await this.reseedLocalHostIdIfUnknown();
-    if (observedChanged || concludedChanged) {
+    if (observedChanged || concludedChanged || failedChanged) {
       // Crossing between "unknown" and "zero" changes `getCardinality()`'s
       // answer while an EMPTY directory stays byte-for-byte identical either
       // way - so the snapshot compare below would swallow the one emit that
@@ -1390,6 +1404,12 @@ export class HostDirectoryService implements IHostDirectoryService {
    * older era's held refresh does not conclude for it (see
    * {@link concludeAfterFleetRefresh}).
    *
+   * A `hosts-in-fleet` listing is `held`: the runner host acknowledged that
+   * the fleet already stands on this very listing, which is the answer a
+   * refresh would bring, so none is asked for and the listing concludes on
+   * its own (see {@link settleFleetOnListing}). The acknowledgement is this
+   * commit's alone; the next listing brings its own or none.
+   *
    * Otherwise a listing requests a refresh when it moves membership, when the
    * last fleet refresh for this identity was `unavailable`, or when discovery
    * stands on a known failure - the last two are what let the 60 s poll and
@@ -1403,7 +1423,8 @@ export class HostDirectoryService implements IHostDirectoryService {
     previousRemoteIds: ReadonlySet<string>,
     concludedBefore: boolean,
     failedBefore: boolean,
-  ): "none" | "request" | "hold-conclusion" {
+  ): FleetStep {
+    if (outcome.kind === "hosts-in-fleet") return "held";
     if (outcome.kind !== "hosts") return "none";
     if (!concludedBefore && !this.hasLocalHost) return "hold-conclusion";
     const fleetStale =
@@ -1414,6 +1435,33 @@ export class HostDirectoryService implements IHostDirectoryService {
       listingMovesMembership(previousRemoteIds, outcome.entries)
       ? "request"
       : "none";
+  }
+
+  /**
+   * Carries out {@link fleetStepFor}'s answer: a held conclusion awaits its
+   * refresh, a plain request runs behind the commit, and a `held` listing
+   * settles the fleet marks on itself.
+   */
+  private async takeFleetStep(era: AuthEra, step: FleetStep): Promise<void> {
+    if (step === "held") {
+      this.settleFleetOnListing();
+    } else if (step === "hold-conclusion") {
+      await this.requestFleet(era, true);
+    } else if (step === "request") {
+      void this.requestFleet(era, false);
+    }
+  }
+
+  /**
+   * What a `held` listing does to the fleet marks, in place of the refresh it
+   * did not need: the fleet is not stale, and any refresh still in flight is
+   * retired, because whatever it brings back - an `unavailable` from a read
+   * that failed included - describes the fleet no better than this listing
+   * already proved it. The conclusion and failure flags are the caller's.
+   */
+  private settleFleetOnListing(): void {
+    this.fleetRequestSequence += 1;
+    this.staleFleet = null;
   }
 
   /**
@@ -1741,16 +1789,33 @@ export class HostDirectoryService implements IHostDirectoryService {
     });
   }
 
-  private snapshot(): readonly HostDirectoryEntry[] {
+  /** The currently published entries, for synchronous action guards. */
+  snapshot(): readonly HostDirectoryEntry[] {
+    return this.currentSnapshot().entries;
+  }
+
+  private currentSnapshot(): {
+    readonly entries: readonly HostDirectoryEntry[];
+    readonly byId: ReadonlyMap<string, HostDirectoryEntry>;
+  } {
+    const cached = this.snapshotCache;
+    if (
+      cached !== null &&
+      cached.local === this.localEntry &&
+      cached.remote === this.remoteEntries &&
+      cached.lastKnownLocalHostId === this.lastKnownLocalHostId
+    ) {
+      return cached;
+    }
     const entries: HostDirectoryEntry[] = [];
-    const seenHostIds = new Set<string>();
+    const byId = new Map<string, HostDirectoryEntry>();
     const local = this.getLocalEntry();
     if (local !== null) {
       entries.push(local);
-      seenHostIds.add(local.hostId);
+      byId.set(local.hostId, local);
     }
     for (const entry of this.remoteEntries) {
-      if (seenHostIds.has(entry.hostId)) {
+      if (byId.has(entry.hostId)) {
         continue;
       }
       // This machine's own host id is served exclusively by the local arm.
@@ -1759,14 +1824,22 @@ export class HostDirectoryService implements IHostDirectoryService {
       // as a non-dialable LOCAL entry instead of dropping it, so the id stays
       // resolvable for selection while nothing can dial it through the relay
       // (see `lastKnownLocalHostId`).
-      entries.push(
+      const projected =
         entry.hostId === this.lastKnownLocalHostId
           ? bootingLocalEntry(entry)
-          : entry,
-      );
-      seenHostIds.add(entry.hostId);
+          : entry;
+      entries.push(projected);
+      byId.set(entry.hostId, projected);
     }
-    return entries;
+    const snapshot = {
+      local: this.localEntry,
+      remote: this.remoteEntries,
+      lastKnownLocalHostId: this.lastKnownLocalHostId,
+      entries,
+      byId,
+    };
+    this.snapshotCache = snapshot;
+    return snapshot;
   }
 
   private emit(): void {

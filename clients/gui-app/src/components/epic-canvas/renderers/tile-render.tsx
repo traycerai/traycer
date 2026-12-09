@@ -21,7 +21,7 @@ import {
 import type { TileKindId } from "@/stores/epics/canvas/tile-kinds";
 import type { TileKindToRefMap } from "@/stores/epics/canvas/tile-kind-types";
 import { LinkTargetProvider } from "@/lib/links/link-target-provider";
-import { TileErrorBoundary } from "./tile-error-boundary";
+import { CanvasTileErrorBoundary } from "./tile-error-boundary";
 import { BrowserSessionsHostBoundary } from "./browser-sessions-provider";
 import { BrowserSessionTile } from "./browser-session-tile";
 import { ChatTile } from "./chat-tile";
@@ -222,18 +222,13 @@ function tileWakeGesture(node: EpicCanvasTileRef): SandboxVerbGesture | null {
 
 /**
  * Render any canvas tile. Wraps the kind-specific body in
- * `<TabHostProvider>` so every tile reads its bound host via
- * `useTabHostId()`, in `<LinkTargetProvider>` so an in-app link opens on this
- * tile's own canvas tab, and in `<BrowserSessionsHostBoundary>` so everything
- * inside the tile - link opening, terminal OSC-8 links, the browser tile
- * itself - reads the sessions stream of the TILE's host rather than the
- * canvas host's. Without it a tile on a remote host sees the canvas host's
- * stream, and every consumer that compares the two has to fall back; the
- * boundary makes that mismatch impossible instead of handled per surface.
- * A link opens on the tile's host only when neither a Browsers panel pin nor
- * a local host picks another (`BrowserOpenSessionsProvider`).
- * It is a no-op when the tile is on the canvas host, and coordinators are
- * refcounted, so N tiles on one host share one stream.
+ * <TabHostProvider> so every tile reads its bound host via
+ * useTabHostId(), in <LinkTargetProvider> so an in-app link opens on this
+ * tile's own canvas tab, and in <BrowserSessionsHostBoundary> so tile
+ * consumers read the tile host's sessions. Links use the Browsers panel pin
+ * or serving local host first (BrowserOpenSessionsProvider), falling back
+ * to the tile host. The boundary stays mounted across canvas host changes;
+ * providers with the same coordinator key share one stream.
  *
  * `<SandboxTileStateFrame>` carries the bound host's team disclosure. On a
  * sandbox host it greys a non-chat tile's last screen under the sandbox's
@@ -267,10 +262,7 @@ export function renderTile(args: TileRenderArgs<EpicCanvasTileRef>): ReactNode {
             isActive={args.isActive}
           >
             <TileMinimapScope tileInstanceId={args.node.instanceId}>
-              <TileErrorBoundary
-                instanceId={args.node.instanceId}
-                resetKey={args.node.instanceId}
-              >
+              <CanvasTileErrorBoundary node={args.node}>
                 <SandboxTileStateFrame
                   chat={
                     args.node.type === "chat"
@@ -282,7 +274,7 @@ export function renderTile(args: TileRenderArgs<EpicCanvasTileRef>): ReactNode {
                     {tileRenderer(args.node.type)(args)}
                   </HostTeamPeopleProvider>
                 </SandboxTileStateFrame>
-              </TileErrorBoundary>
+              </CanvasTileErrorBoundary>
             </TileMinimapScope>
           </TileFindScope>
         </LinkTargetProvider>

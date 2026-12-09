@@ -240,6 +240,8 @@ function setEffectiveHost(hostId: string, revision: number): void {
     preferredHostId: hostId,
     targetHostId: hostId,
     effectiveHostId: hostId,
+    servingPeer: { kind: "computer", hostId },
+    noPeerPresentation: null,
     leases: [],
     selectionRevision: revision,
   });
@@ -313,6 +315,7 @@ describe("the app stays mounted across an effective-host switch", () => {
               <HostReadinessControllerProvider
                 onConfigureShell={() => undefined}
                 onOpenSettings={() => undefined}
+                startPageShown={false}
               >
                 <DefaultHostReadyGate>
                   <TargetKindReadout />

@@ -194,85 +194,120 @@ const artifactSubscribeUnavailableFrameSchemaV10 = lazySchema(() =>
   }),
 );
 
+export const MAX_ARTIFACT_SEED_SNAPSHOT_BASE64_CHARS = 4096;
+
+/** The producing editor's coverage at the exact revision fold. */
+export const artifactSeedCoverageSchema = lazySchema(() =>
+  z.strictObject({
+    docGuid: z
+      .string()
+      .min(1)
+      .max(128)
+      .regex(/^[\x20-\x7e]+$/u),
+    snapshotBase64: z
+      .base64()
+      .min(4)
+      .max(MAX_ARTIFACT_SEED_SNAPSHOT_BASE64_CHARS)
+      .refine((value) => {
+        if (value.endsWith("==")) return /[AQgw]==$/u.test(value);
+        if (value.endsWith("=")) return /[AEIMQUYcgkosw048]=$/u.test(value);
+        return true;
+      }),
+  }),
+);
+export type ArtifactSeedCoverage = z.infer<typeof artifactSeedCoverageSchema>;
+
+/**
+ * The body seed. Binary payload is either a full
+ * `Y.encodeStateAsUpdate` over the host's doc, or a DELTA against the
+ * client's offer - `seededFromOffer` is the only thing that distinguishes
+ * them, and it is load-bearing.
+ */
+const artifactSubscribeDocFrameSchemaV10 = lazySchema(() =>
+  z.object({
+    kind: z.literal("doc"),
+    ...epicLaneEpochFrameFields,
+    ...artifactSubscribeAddressFields,
+    /**
+     * The identity of the document these bytes belong to. A client whose
+     * offer named a DIFFERENT guid must discard its replica and install this
+     * one wholesale - that is the reseed, and it is how a deleted-and-
+     * recreated artifact can never splice histories.
+     */
+    docGuid: z.string().min(1),
+    /**
+     * Base64 `Y.encodeStateVector` of the host's doc AFTER the bytes carried
+     * here. The client's coverage watermark for this body: compare it against
+     * the local replica to decide whether the body is converged or still owes
+     * the host an update.
+     */
+    stateVectorBase64: z.string(),
+    /**
+     * Present ONLY when the payload is a delta against the offer this client
+     * sent - i.e. the bytes are NOT self-sufficient and MUST be merged into
+     * the very replica that produced the offer.
+     *
+     * Absence means a full seed, and every non-delta case is deliberately
+     * indistinguishable: a cold attach, an offer whose `knownDocGuid` did not
+     * match, an unparseable state vector, and any host-side fallback all look
+     * identical. A full seed is always safe to install, so collapsing them
+     * removes every branch where a client could mistake one for the other.
+     *
+     * `z.literal(true)` rather than `z.boolean()`, on the
+     * `seededFromOffer` precedent: the fact is two-state, so this leaves
+     * exactly ONE representation of "full seed" (absence) instead of two, and
+     * no consumer can branch on `=== false` where it meant `!== true`.
+     *
+     * LOAD-BEARING, not cosmetic. Both forms apply through `Y.applyUpdate`,
+     * so this does not select an apply function - it FORBIDS the client's
+     * swap-in-a-fresh-doc path, which would drop every byte a delta
+     * legitimately omitted.
+     */
+    seededFromOffer: z.literal(true).optional(),
+    hasBinaryPayload: z.literal(true),
+  }),
+);
+
+/**
+ * An incremental update to the body identified by `docGuid`. A client that
+ * holds a different guid must DROP these rather than apply them: they describe
+ * a document it does not have.
+ */
+const artifactSubscribeDocUpdateFrameSchemaV10 = lazySchema(() =>
+  z.object({
+    kind: z.literal("docUpdate"),
+    ...epicLaneEpochFrameFields,
+    ...artifactSubscribeAddressFields,
+    docGuid: z.string().min(1),
+    hasBinaryPayload: z.literal(true),
+  }),
+);
+
+/**
+ * Coverage acknowledgement for updates the CLIENT pushed: the host's state
+ * vector after applying them.
+ *
+ * Text-only and separate from `docUpdate` because it carries no bytes - it
+ * answers "how much of what I sent have you got", which is what lets a client
+ * retire its unsynced watermark without waiting for its own edit to echo back
+ * through the room.
+ */
+const artifactSubscribeDocAckFrameSchemaV10 = lazySchema(() =>
+  z.object({
+    kind: z.literal("docAck"),
+    ...epicLaneEpochFrameFields,
+    ...artifactSubscribeAddressFields,
+    docGuid: z.string().min(1),
+    coverageStateVectorBase64: z.string(),
+    hasBinaryPayload: z.literal(false),
+  }),
+);
+
 export const artifactSubscribeServerFrameSchemaV10 = lazySchema(() =>
   z.discriminatedUnion("kind", [
-    /**
-     * The body seed. Binary payload is either a full
-     * `Y.encodeStateAsUpdate` over the host's doc, or a DELTA against the
-     * client's offer - `seededFromOffer` is the only thing that distinguishes
-     * them, and it is load-bearing.
-     */
-    z.object({
-      kind: z.literal("doc"),
-      ...epicLaneEpochFrameFields,
-      ...artifactSubscribeAddressFields,
-      /**
-       * The identity of the document these bytes belong to. A client whose
-       * offer named a DIFFERENT guid must discard its replica and install this
-       * one wholesale - that is the reseed, and it is how a deleted-and-
-       * recreated artifact can never splice histories.
-       */
-      docGuid: z.string().min(1),
-      /**
-       * Base64 `Y.encodeStateVector` of the host's doc AFTER the bytes carried
-       * here. The client's coverage watermark for this body: compare it against
-       * the local replica to decide whether the body is converged or still owes
-       * the host an update.
-       */
-      stateVectorBase64: z.string(),
-      /**
-       * Present ONLY when the payload is a delta against the offer this client
-       * sent - i.e. the bytes are NOT self-sufficient and MUST be merged into
-       * the very replica that produced the offer.
-       *
-       * Absence means a full seed, and every non-delta case is deliberately
-       * indistinguishable: a cold attach, an offer whose `knownDocGuid` did not
-       * match, an unparseable state vector, and any host-side fallback all look
-       * identical. A full seed is always safe to install, so collapsing them
-       * removes every branch where a client could mistake one for the other.
-       *
-       * `z.literal(true)` rather than `z.boolean()`, on the
-       * `seededFromOffer` precedent: the fact is two-state, so this leaves
-       * exactly ONE representation of "full seed" (absence) instead of two, and
-       * no consumer can branch on `=== false` where it meant `!== true`.
-       *
-       * LOAD-BEARING, not cosmetic. Both forms apply through `Y.applyUpdate`,
-       * so this does not select an apply function - it FORBIDS the client's
-       * swap-in-a-fresh-doc path, which would drop every byte a delta
-       * legitimately omitted.
-       */
-      seededFromOffer: z.literal(true).optional(),
-      hasBinaryPayload: z.literal(true),
-    }),
-    /**
-     * An incremental update to the body identified by `docGuid`. A client that
-     * holds a different guid must DROP these rather than apply them: they
-     * describe a document it does not have.
-     */
-    z.object({
-      kind: z.literal("docUpdate"),
-      ...epicLaneEpochFrameFields,
-      ...artifactSubscribeAddressFields,
-      docGuid: z.string().min(1),
-      hasBinaryPayload: z.literal(true),
-    }),
-    /**
-     * Coverage acknowledgement for updates the CLIENT pushed: the host's state
-     * vector after applying them.
-     *
-     * Text-only and separate from `docUpdate` because it carries no bytes -
-     * it answers "how much of what I sent have you got", which is what lets a
-     * client retire its unsynced watermark without waiting for its own edit to
-     * echo back through the room.
-     */
-    z.object({
-      kind: z.literal("docAck"),
-      ...epicLaneEpochFrameFields,
-      ...artifactSubscribeAddressFields,
-      docGuid: z.string().min(1),
-      coverageStateVectorBase64: z.string(),
-      hasBinaryPayload: z.literal(false),
-    }),
+    artifactSubscribeDocFrameSchemaV10,
+    artifactSubscribeDocUpdateFrameSchemaV10,
+    artifactSubscribeDocAckFrameSchemaV10,
     /**
      * Awareness (carets, selections, presence) for this body.
      *
@@ -371,9 +406,10 @@ export type ArtifactBodySyncState = z.infer<typeof artifactBodySyncStateSchema>;
 
 /**
  * The body's sync state, sent after each `doc` frame and again whenever it
- * changes. It describes the body the most recent `doc` frame seeded: a client
- * forgets it on every `doc` and every `unavailable` frame, and the host
- * re-sends it after the next `doc`.
+ * changes. A pool host may also send `syncing` before the first `doc`. Keep
+ * that state across a pool seed until the host restates it, so the seed
+ * does not briefly appear current. For other hosts, the doc frame clears
+ * the previous sync state. Discard the state when the body becomes unavailable.
  */
 const artifactSubscribeBodySyncFrameSchemaV11 = lazySchema(() =>
   z.object({
@@ -470,4 +506,202 @@ export const artifactSubscribeV12 = defineStreamRpcContract({
   openRequestSchema: artifactSubscribeOpenRequestSchemaV10,
   serverFrameSchema: artifactSubscribeServerFrameSchemaV12,
   clientFrameSchema: artifactSubscribeClientFrameSchemaV10,
+});
+
+export const ARTIFACT_SUBSCRIBE_READ_ONLY_BODY_MINOR = 3;
+
+const artifactSubscribeDocFrameSchemaV13 = lazySchema(() =>
+  artifactSubscribeDocFrameSchemaV10.extend({
+    /** The authority serves this body without accepting edits to it. */
+    readOnly: z.literal(true).optional(),
+  }),
+);
+
+export const artifactSubscribeServerFrameSchemaV13 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    artifactSubscribeDocFrameSchemaV13,
+    ...artifactSubscribeServerFrameSchemaV12.options.filter(
+      (
+        option,
+      ): option is Exclude<
+        typeof option,
+        typeof artifactSubscribeDocFrameSchemaV10
+      > => option !== artifactSubscribeDocFrameSchemaV10,
+    ),
+  ]),
+);
+export type ArtifactSubscribeServerFrameV13 = z.infer<
+  typeof artifactSubscribeServerFrameSchemaV13
+>;
+
+export const artifactSubscribeV13 = defineStreamRpcContract({
+  method: "artifact.subscribe",
+  schemaVersion: { major: 1, minor: 3 } as const,
+  openRequestSchema: artifactSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: artifactSubscribeServerFrameSchemaV13,
+  clientFrameSchema: artifactSubscribeClientFrameSchemaV10,
+});
+
+export const ARTIFACT_SUBSCRIBE_SEED_COVERAGE_MINOR = 4;
+
+const artifactSubscribeDocFrameSchemaV14 = lazySchema(() =>
+  artifactSubscribeDocFrameSchemaV13.extend({
+    /** The selected revision's producer coverage, when it can be proved. */
+    seedCoverage: artifactSeedCoverageSchema.optional().catch(undefined),
+  }),
+);
+
+export const artifactSubscribeServerFrameSchemaV14 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    artifactSubscribeDocFrameSchemaV14,
+    ...artifactSubscribeServerFrameSchemaV13.options.filter(
+      (
+        option,
+      ): option is Exclude<
+        typeof option,
+        typeof artifactSubscribeDocFrameSchemaV13
+      > => option !== artifactSubscribeDocFrameSchemaV13,
+    ),
+  ]),
+);
+export type ArtifactSubscribeServerFrameV14 = z.infer<
+  typeof artifactSubscribeServerFrameSchemaV14
+>;
+
+export const artifactSubscribeV14 = defineStreamRpcContract({
+  method: "artifact.subscribe",
+  schemaVersion: { major: 1, minor: ARTIFACT_SUBSCRIBE_SEED_COVERAGE_MINOR },
+  openRequestSchema: artifactSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: artifactSubscribeServerFrameSchemaV14,
+  clientFrameSchema: artifactSubscribeClientFrameSchemaV10,
+});
+
+// ─── `artifact.subscribe@1.5` - additive: the published position ──────────
+//
+// A server's copy of a markdown body derives from a revision on the artifact's
+// chain. A revision lands only on the chain's current head and takes that
+// head's position plus one, so a copy derived from position `s` holds every
+// revision at or below `s`. `@1.5` lets a server say so: the position its
+// copy derives from, on the seed and again on a refresh when the copy
+// advances, and the position of the revision an acknowledged update landed
+// in. Each is optional. A server that cannot state one omits it, and a client
+// then proves the body as below `@1.5`.
+//
+// @1.0-@1.4 stay installed and FROZEN: a producer gates the field on the
+// negotiated minor, and an earlier minor's schema drops it.
+
+/**
+ * The minor at which `publishedSeq` exists on `doc`, `docUpdate` and `docAck`.
+ * A producer gates on it per subscription; a consumer on a lower minor never
+ * sees it.
+ */
+export const ARTIFACT_SUBSCRIBE_PUBLISHED_POSITION_MINOR = 5;
+
+/**
+ * A position on the artifact's revision chain. A malformed value reads as
+ * absent, never as a parse failure: the frame stays usable and the position
+ * unknown.
+ */
+const publishedSeqSchema = lazySchema(() =>
+  z
+    .number()
+    .int()
+    .positive()
+    .max(Number.MAX_SAFE_INTEGER)
+    .optional()
+    .catch(undefined),
+);
+
+const artifactSubscribeDocFrameSchemaV15 = lazySchema(() =>
+  artifactSubscribeDocFrameSchemaV14.extend({
+    /**
+     * The chain position the seeded copy derives from: the copy holds every
+     * revision at or below it. Absent when the server cannot state one.
+     */
+    publishedSeq: publishedSeqSchema,
+  }),
+);
+
+const artifactSubscribeDocUpdateFrameSchemaV15 = lazySchema(() =>
+  artifactSubscribeDocUpdateFrameSchemaV10.extend({
+    /**
+     * The chain position the server's copy derives from after this update,
+     * sent when the copy advances. Absent when the server cannot state one.
+     */
+    publishedSeq: publishedSeqSchema,
+  }),
+);
+
+const artifactSubscribeDocAckFrameSchemaV15 = lazySchema(() =>
+  artifactSubscribeDocAckFrameSchemaV10.extend({
+    /**
+     * The chain position of the revision the acknowledged updates landed in.
+     * Absent when the server cannot state one.
+     */
+    publishedSeq: publishedSeqSchema,
+  }),
+);
+
+export const artifactSubscribeServerFrameSchemaV15 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    artifactSubscribeDocFrameSchemaV15,
+    artifactSubscribeDocUpdateFrameSchemaV15,
+    artifactSubscribeDocAckFrameSchemaV15,
+    ...artifactSubscribeServerFrameSchemaV14.options.filter(
+      (
+        option,
+      ): option is Exclude<
+        typeof option,
+        | typeof artifactSubscribeDocFrameSchemaV14
+        | typeof artifactSubscribeDocUpdateFrameSchemaV10
+        | typeof artifactSubscribeDocAckFrameSchemaV10
+      > =>
+        option !== artifactSubscribeDocFrameSchemaV14 &&
+        option !== artifactSubscribeDocUpdateFrameSchemaV10 &&
+        option !== artifactSubscribeDocAckFrameSchemaV10,
+    ),
+  ]),
+);
+export type ArtifactSubscribeServerFrameV15 = z.infer<
+  typeof artifactSubscribeServerFrameSchemaV15
+>;
+
+export const artifactSubscribeV15 = defineStreamRpcContract({
+  method: "artifact.subscribe",
+  schemaVersion: {
+    major: 1,
+    minor: ARTIFACT_SUBSCRIBE_PUBLISHED_POSITION_MINOR,
+  },
+  openRequestSchema: artifactSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: artifactSubscribeServerFrameSchemaV15,
+  clientFrameSchema: artifactSubscribeClientFrameSchemaV10,
+});
+
+export const ARTIFACT_SUBSCRIBE_MIN_PUBLISHED_SEQ_MINOR = 6;
+
+export const artifactSubscribeClientFrameSchemaV16 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...artifactSubscribeClientFrameSchemaV10.options,
+    z.object({
+      kind: z.literal("needPublishedSeq"),
+      ...artifactSubscribeAddressFields,
+      docGuid: z.string().min(1),
+      minPublishedSeq: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+      ...epicLaneTextFrameFields,
+    }),
+  ]),
+);
+export type ArtifactSubscribeClientFrameV16 = z.infer<
+  typeof artifactSubscribeClientFrameSchemaV16
+>;
+
+export const artifactSubscribeV16 = defineStreamRpcContract({
+  method: "artifact.subscribe",
+  schemaVersion: {
+    major: 1,
+    minor: ARTIFACT_SUBSCRIBE_MIN_PUBLISHED_SEQ_MINOR,
+  },
+  openRequestSchema: artifactSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: artifactSubscribeServerFrameSchemaV15,
+  clientFrameSchema: artifactSubscribeClientFrameSchemaV16,
 });

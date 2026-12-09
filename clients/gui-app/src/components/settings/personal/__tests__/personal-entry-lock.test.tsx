@@ -1,6 +1,6 @@
 // A Personal MCP server or skill is one of the person's settings: the host
 // forwards only Remove and an MCP server's tool switches for it, and refuses
-// the rest with "Change this in the dashboard." The rows say so up front and
+// the rest with "Change this in Settings ▸ Personal." The rows say so up front and
 // hold those controls off. Rendered inside a real Personal page frame over a
 // fake host whose `environment.status` carries the items with `appliedAs`.
 
@@ -117,9 +117,6 @@ vi.mock("@/hooks/providers/use-providers-mcp-discover-mutation", () => ({
 vi.mock("@/hooks/providers/use-providers-mcp-auth-mutation", () => ({
   useProvidersMcpAuth: () => ({ mutate: () => undefined, isPending: false }),
 }));
-vi.mock("@/hooks/host/use-host-credential-refusal", () => ({
-  useHostCredentialRefusal: () => null,
-}));
 vi.mock("@/lib/links/open-link", () => ({
   useOpenLink: () => () => undefined,
 }));
@@ -156,7 +153,6 @@ import { ProviderMcpTab } from "@/components/settings/panels/provider-mcp-tab";
 import { ProviderSkillsTab } from "@/components/settings/panels/provider-skills-tab";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
-import { PERSONAL_ENTRY_LOCKED_TEXT } from "@/components/settings/personal/personal-page-context";
 import {
   buildEnvironmentClient,
   environmentStatusFixture,
@@ -425,9 +421,8 @@ describe("A Personal MCP server row", () => {
 
     const row = await mcpRow("github");
     const locked = await within(row).findByTestId(LOCKED_TESTID);
-    expect(PERSONAL_ENTRY_LOCKED_TEXT).toBe("Change this in the dashboard.");
     const toggle = within(locked).getByRole("switch", {
-      name: "github: Change this in the dashboard.",
+      name: "github: Change this in Settings ▸ Personal.",
     });
     expect(toggle.hasAttribute("disabled")).toBe(true);
     // It still shows the server's state.
@@ -455,7 +450,9 @@ describe("A Personal MCP server row", () => {
     const tooltip = await screen.findByRole("tooltip", undefined, {
       timeout: 3000,
     });
-    expect(tooltip.textContent).toContain("Change this in the dashboard.");
+    expect(tooltip.textContent).toContain(
+      "Change this in Settings ▸ Personal.",
+    );
   });
 
   it("still toggles a tool, with a request for exactly that tool", async () => {
@@ -639,7 +636,7 @@ describe("A Personal skill", () => {
 
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByTestId(SKILL_NOTE).textContent).toBe(
-      "Change this in the dashboard.",
+      "Change this in Settings ▸ Personal.",
     );
     expect(within(dialog).queryByRole("button", { name: "Edit" })).toBeNull();
     expect(

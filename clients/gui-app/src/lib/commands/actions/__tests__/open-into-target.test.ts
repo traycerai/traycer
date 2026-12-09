@@ -2,14 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { openTileIntoTargetGroup } from "@/lib/commands/actions/open-into-target";
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
 import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
-import type { PaneTileOpenOptions } from "@/lib/canvas/tile-open/intent";
 import { paneTabRefs } from "@/stores/epics/canvas/actions";
 import { findPaneById } from "@/stores/epics/canvas/tile-tree";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import type {
-  EpicCanvasTileRef,
-  EpicNodeRef,
-} from "@/stores/epics/canvas/types";
+import type { EpicNodeRef } from "@/stores/epics/canvas/types";
 
 const REF: EpicNodeRef = {
   id: "art-a",
@@ -24,18 +20,8 @@ function resetCanvasStore(): void {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
 }
 
-function installOpenTileInGroupMock() {
-  const mock =
-    vi.fn<
-      (
-        tabId: string,
-        groupId: string,
-        ref: EpicCanvasTileRef,
-        options: PaneTileOpenOptions,
-      ) => void
-    >();
-  useEpicCanvasStore.setState({ openTileInPane: mock });
-  return mock;
+function spyOnPanePlacement() {
+  return vi.spyOn(useEpicCanvasStore.getState(), "placeTileInPaneFromSource");
 }
 
 /**
@@ -90,12 +76,13 @@ function nestedFocusRecorder(): {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   resetCanvasStore();
 });
 
 describe("openTileIntoTargetGroup", () => {
-  it("routes to canvas openTileInPane with the bound tab + group", () => {
-    const mock = installOpenTileInGroupMock();
+  it("routes to canvas placement with the bound tab and group", () => {
+    const mock = spyOnPanePlacement();
     openTileIntoTargetGroup({
       tabId: "tab-1",
       groupId: "group-1",
@@ -107,11 +94,12 @@ describe("openTileIntoTargetGroup", () => {
       mode: "permanent",
       index: null,
       source: "command_palette",
+      authority: undefined,
     });
   });
 
   it("no-ops when the tab id is missing", () => {
-    const mock = installOpenTileInGroupMock();
+    const mock = spyOnPanePlacement();
     openTileIntoTargetGroup({
       tabId: null,
       groupId: "group-1",
@@ -123,7 +111,7 @@ describe("openTileIntoTargetGroup", () => {
   });
 
   it("no-ops when the target group id is missing", () => {
-    const mock = installOpenTileInGroupMock();
+    const mock = spyOnPanePlacement();
     openTileIntoTargetGroup({
       tabId: "tab-1",
       groupId: null,
@@ -166,7 +154,7 @@ describe("openTileIntoTargetGroup", () => {
 
   it("falls back to a raw canvas mutation without navigating when no navigation seam is available", () => {
     const { tabId, targetGroupId } = seedTabWithEmptyTargetGroup();
-    const mock = installOpenTileInGroupMock();
+    const mock = spyOnPanePlacement();
 
     openTileIntoTargetGroup({
       tabId,
@@ -180,6 +168,7 @@ describe("openTileIntoTargetGroup", () => {
       mode: "permanent",
       index: null,
       source: "command_palette",
+      authority: undefined,
     });
   });
 
@@ -232,7 +221,7 @@ describe("openTileIntoTargetGroup", () => {
   });
 
   it("falls back to a raw canvas mutation without navigating when the tab has no resolvable epic", () => {
-    const mock = installOpenTileInGroupMock();
+    const mock = spyOnPanePlacement();
     const navigation = nestedFocusRecorder();
 
     openTileIntoTargetGroup({
@@ -248,6 +237,7 @@ describe("openTileIntoTargetGroup", () => {
       mode: "permanent",
       index: null,
       source: "command_palette",
+      authority: undefined,
     });
   });
 });

@@ -13,7 +13,10 @@ import type {
   StepUpChallengeFetchResult,
 } from "@traycer-clients/shared/auth/devices-sessions-fetcher";
 import type { StepUpCredential } from "@/lib/auth/step-up-flow";
-import type { StepUpPromptRequest } from "@/lib/auth/step-up-prompt";
+import type {
+  StepUpPromptPurpose,
+  StepUpPromptRequest,
+} from "@/lib/auth/step-up-prompt";
 
 // The REAL mutation stack: `useMutation`'s observers and the dialog on top of
 // them. Only the auth transport under `useHostBinding()` is faked, because the
@@ -38,11 +41,10 @@ const SENT: StepUpChallengeFetchResult = {
   response: { ok: true, expires_in: 600 },
 };
 
-function prompt(): StepUpPromptRequest {
+function prompt(purpose: StepUpPromptPurpose): StepUpPromptRequest {
   return {
     id: 1,
-    purpose: "session-revoke",
-    subjectLabel: null,
+    purpose,
     resolve: () => undefined,
     reject: () => undefined,
   };
@@ -56,10 +58,24 @@ const MOUNT_MODES = [
   { name: "without StrictMode", Wrapper: Fragment },
 ] as const;
 
+interface DialogOptions {
+  readonly onVerified: (credential: StepUpCredential) => void;
+  readonly hasSavedEmail: boolean;
+  readonly purpose: StepUpPromptPurpose;
+  readonly onSignInAgain: () => void;
+}
+
 function renderDialog(
   Wrapper: (props: { readonly children: ReactNode }) => ReactNode,
-  onVerified: (credential: StepUpCredential) => void,
+  overrides: Partial<DialogOptions>,
 ) {
+  const options: DialogOptions = {
+    onVerified: () => undefined,
+    hasSavedEmail: true,
+    purpose: "session-revoke",
+    onSignInAgain: () => undefined,
+    ...overrides,
+  };
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false } },
   });
@@ -67,9 +83,11 @@ function renderDialog(
     <Wrapper>
       <QueryClientProvider client={queryClient}>
         <StepUpChallengeDialog
-          request={prompt()}
-          onVerified={onVerified}
+          request={prompt(options.purpose)}
+          hasSavedEmail={options.hasSavedEmail}
+          onVerified={options.onVerified}
           onCancel={() => undefined}
+          onSignInAgain={options.onSignInAgain}
         />
       </QueryClientProvider>
     </Wrapper>,
@@ -95,7 +113,7 @@ afterEach(() => {
 
 describe.each(MOUNT_MODES)("<StepUpChallengeDialog /> $name", ({ Wrapper }) => {
   it("sends one code on open, then leaves 'Sending code' for the code field", async () => {
-    renderDialog(Wrapper, vi.fn());
+    renderDialog(Wrapper, {});
 
     expect(
       await screen.findByText("Check your email for the verification code."),
@@ -113,7 +131,7 @@ describe.each(MOUNT_MODES)("<StepUpChallengeDialog /> $name", ({ Wrapper }) => {
 
   it("hands the verified credential back once the code is accepted", async () => {
     const onVerified = vi.fn<(credential: StepUpCredential) => void>();
-    renderDialog(Wrapper, onVerified);
+    renderDialog(Wrapper, { onVerified });
     await screen.findByText("Check your email for the verification code.");
 
     fireEvent.change(codeField(), { target: { value: "123456" } });
@@ -130,12 +148,17 @@ describe.each(MOUNT_MODES)("<StepUpChallengeDialog /> $name", ({ Wrapper }) => {
     auth.requestStepUpChallenge.mockResolvedValueOnce({
       kind: "network-error",
     });
-    renderDialog(Wrapper, vi.fn());
+    renderDialog(Wrapper, {});
 
     expect((await screen.findByRole("alert")).textContent).toBe(
       "Couldn't send a verification code. Try again.",
     );
     expect(screen.queryByText("Sending code")).toBeNull();
+    expect(screen.getByText("Couldn't send a code.")).toBeTruthy();
+    expect(
+      screen.queryByText("Check your email for the verification code."),
+    ).toBeNull();
+    expect(screen.queryByText(/Enter the code sent to your email/)).toBeNull();
     const resend = screen.getByRole("button", { name: "Resend code" });
     expect(resend.hasAttribute("disabled")).toBe(false);
 
@@ -160,7 +183,7 @@ describe.each(MOUNT_MODES)("<StepUpChallengeDialog /> $name", ({ Wrapper }) => {
     const unhandled = vi.fn();
     process.on("unhandledRejection", unhandled);
     try {
-      const { unmount } = renderDialog(Wrapper, vi.fn());
+      const { unmount } = renderDialog(Wrapper, {});
       await waitFor(() =>
         expect(auth.requestStepUpChallenge).toHaveBeenCalledTimes(1),
       );
@@ -177,4 +200,74 @@ describe.each(MOUNT_MODES)("<StepUpChallengeDialog /> $name", ({ Wrapper }) => {
       process.off("unhandledRejection", unhandled);
     }
   });
+});
+
+describe("<StepUpChallengeDialog /> code copy", () => {
+  it("describes the code as sent only once the request has succeeded", async () => {
+    const challenge = Promise.withResolvers<StepUpChallengeFetchResult>();
+    auth.requestStepUpChallenge.mockReturnValue(challenge.promise);
+    renderDialog(Fragment, {});
+
+    expect(await screen.findByText("Sending code")).toBeTruthy();
+    expect(screen.queryByText(/Enter the code sent to your email/)).toBeNull();
+    // One live region spans sending and sent, so the change is announced.
+    const status = screen.getByRole("status");
+    expect(status.textContent).not.toContain("Check your email");
+
+    challenge.resolve(SENT);
+
+    expect(
+      await screen.findByText(
+        "Enter the code sent to your email to continue signing out sessions.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText("Sending code")).toBeNull();
+    expect(screen.getByRole("status")).toBe(status);
+    expect(status.textContent).toBe(
+      "Check your email for the verification code.",
+    );
+  });
+
+  it("words a sent code for signing out every session", async () => {
+    renderDialog(Fragment, { purpose: "global-revoke" });
+
+    expect(
+      await screen.findByText(
+        "Enter the code sent to your email before signing out every session.",
+      ),
+    ).toBeTruthy();
+  });
+});
+
+describe("<StepUpChallengeDialog /> with no saved address", () => {
+  it.each<{
+    readonly purpose: StepUpPromptPurpose;
+    readonly title: string;
+  }>([
+    {
+      purpose: "session-revoke",
+      title: "Verify session sign-out",
+    },
+    {
+      purpose: "global-revoke",
+      title: "Verify sign out everywhere",
+    },
+  ])(
+    "asks to sign in again for $title, with no code request",
+    ({ purpose, title }) => {
+      const onSignInAgain = vi.fn();
+      renderDialog(Fragment, { hasSavedEmail: false, purpose, onSignInAgain });
+
+      expect(screen.getByText(title)).toBeTruthy();
+      expect(
+        screen.getByRole("dialog").getAttribute("aria-describedby"),
+      ).toBeNull();
+      expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
+
+      expect(onSignInAgain).toHaveBeenCalledTimes(1);
+      expect(auth.requestStepUpChallenge).not.toHaveBeenCalled();
+      expect(screen.queryByLabelText("Email code")).toBeNull();
+    },
+  );
 });

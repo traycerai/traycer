@@ -11,6 +11,7 @@ import type { StreamMethodSupport } from "../../ws-stream-client";
 import { RemoteStreamClient } from "../remote-stream-client";
 import {
   acquireRemoteSession,
+  refreshReturnParks,
   hasReadyRemoteSession,
   remoteSessionCacheKey,
   remoteSessionRefCountForTest,
@@ -113,6 +114,9 @@ function fakeSession(): FakeSession {
     subscribeWithParamsProvider: vi.fn(() => {
       throw new Error("not exercised by these tests");
     }),
+    subscribeWithParamsProviderAtVersion: vi.fn(() => {
+      throw new Error("not exercised by these tests");
+    }),
     notifyBearerRotated: vi.fn(),
     notifyCloudVerdictChanged: vi.fn(),
     wake: (reason, probe) => {
@@ -133,6 +137,8 @@ function fakeSession(): FakeSession {
     },
     subscribeAvailabilityRecovered: () => () => undefined,
     subscribeReadinessLost: () => () => undefined,
+    isHostAttached: () => session.ready,
+    subscribeHostAttached: () => () => undefined,
     getMethodSupport: () => methodSupport,
     getMethodSchemaVersion: () => methodSchemaVersion,
     subscribeMethodSupport: (listener) => {
@@ -247,6 +253,42 @@ describe("acquireRemoteSession", () => {
     vi.advanceTimersByTime(1);
     expect(session.closeCalls).toBe(1);
   });
+
+  it.each(["relay loss", "handoff"])(
+    "extends linger only while the matching park survives %s",
+    (outcome) => {
+      const identity = freshIdentity();
+      const session = fakeSession();
+      const observers = new Set<(parked: boolean) => void>();
+      session.observeRelayPark = (listener) => {
+        observers.add(listener);
+        return () => {
+          observers.delete(listener);
+        };
+      };
+      const factory = vi.fn(() => session);
+      const view = acquireRemoteSession(identity, ELIGIBLE_POLICY, factory);
+      refreshReturnParks((id) => (id === identity ? "departed" : null));
+      view.close();
+      for (const notify of observers) notify(true);
+      vi.advanceTimersByTime(REMOTE_SESSION_LINGER_MS + 1);
+      expect(session.closeCalls).toBe(0);
+      if (outcome === "relay loss") {
+        for (const notify of observers) notify(false);
+        expect(session.closeCalls).toBe(1);
+      } else {
+        session.ready = true;
+        refreshReturnParks((id) => (id === identity ? "serving" : null));
+        const active = acquireRemoteSession(identity, ELIGIBLE_POLICY, factory);
+        expect(active.isReady()).toBe(true);
+        expect(factory).toHaveBeenCalledTimes(1);
+        refreshReturnParks(() => null);
+        active.close();
+        vi.advanceTimersByTime(REMOTE_SESSION_LINGER_MS);
+        expect(session.closeCalls).toBe(1);
+      }
+    },
+  );
 
   it("a re-acquire within the linger window adopts the warm session and cancels the teardown", () => {
     const identity = freshIdentity();

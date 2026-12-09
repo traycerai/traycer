@@ -6,6 +6,7 @@ import {
   type WebPreferences,
 } from "electron";
 import { randomUUID } from "node:crypto";
+import { join } from "node:path";
 import type {
   BrowserCookieKey,
   BrowserPrimaryProfileDelta,
@@ -106,6 +107,10 @@ interface BrowserViewPolicySession {
     handler: BrowserDisplayMediaRequestHandler | null,
   ): void;
   on(event: "will-download", listener: BrowserDownloadListener): void;
+  registerPreloadScript(script: {
+    readonly type: "frame";
+    readonly filePath: string;
+  }): string;
   readonly webRequest: {
     onBeforeRequest(listener: BrowserViewBeforeRequestListener): void;
   };
@@ -266,6 +271,7 @@ function observePrimaryProfileCookieChanges(
     now: () => Date.now(),
     monotonicNow: () => performance.now(),
     coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
+    includeSessionCookieRemovals: false,
     // The handler is synchronous, so the promise cannot be awaited here. It
     // is not dropped work: the transfer is in memory the moment the call
     // returns, the file write behind it is queued on the ledger's own write
@@ -431,6 +437,12 @@ function installBrowserViewSessionPolicy(
 ): void {
   if (installedPolicySessions.has(target)) return;
   installedPolicySessions.add(target);
+
+  // `dist/main/index.js` → `dist/preload/guest-prompt.js`.
+  target.registerPreloadScript({
+    type: "frame",
+    filePath: join(__dirname, "..", "preload", "guest-prompt.js"),
+  });
 
   target.setPermissionRequestHandler(
     (_webContents, permission, callback, _details) => {

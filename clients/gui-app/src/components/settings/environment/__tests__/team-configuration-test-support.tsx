@@ -1,3 +1,4 @@
+import { NO_SERVING_PEER_DECISION } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { vi } from "vitest";
@@ -94,6 +95,26 @@ export interface DeferredTeamProfileRecordAnswer {
   readonly resolve: (answer: TeamProfileRecordHttpAnswer) => void;
 }
 
+export interface DeferredTeamProfileItemWrite {
+  readonly promise: Promise<number>;
+  readonly resolve: (status: number) => void;
+}
+
+export function deferTeamProfileItemWrite(): DeferredTeamProfileItemWrite {
+  let resolveWrite: ((status: number) => void) | null = null;
+  const promise = new Promise<number>((resolve) => {
+    resolveWrite = resolve;
+  });
+  return {
+    promise,
+    resolve: (status) => {
+      if (resolveWrite === null)
+        throw new Error("item write was not initialized");
+      resolveWrite(status);
+    },
+  };
+}
+
 export function deferTeamProfileRecordAnswer(): DeferredTeamProfileRecordAnswer {
   let resolveAnswer: ((answer: TeamProfileRecordHttpAnswer) => void) | null =
     null;
@@ -139,14 +160,28 @@ export interface TeamProfileRecordWireRow {
   readonly otherNames: readonly string[];
 }
 
+export interface TeamProfileRecordRemovedRow {
+  readonly profileId: string;
+  readonly harnessId: string;
+  readonly removedAt: number;
+  readonly personIntentNumber: string;
+}
+
+export interface TeamProfileRecordAliasRow {
+  readonly harnessId: string;
+  readonly sourceScope: "environment";
+  readonly oldProfileId: string;
+  readonly profileId: string;
+}
+
 export type TeamProfileRecordListBody =
   | { readonly enabled: false }
   | {
       readonly enabled: true;
       readonly environmentRevision: string;
       readonly records: readonly TeamProfileRecordWireRow[];
-      readonly removed: readonly [];
-      readonly aliases: readonly [];
+      readonly removed: readonly TeamProfileRecordRemovedRow[];
+      readonly aliases: readonly TeamProfileRecordAliasRow[];
       readonly providerKeys: readonly [];
     };
 
@@ -171,6 +206,7 @@ export function teamLoginStartedAnswer(): TeamStartLoginWireAnswer {
     pending: null,
     pack: null,
     targetRefusal: null,
+    acceptsCode: null,
   };
 }
 
@@ -246,6 +282,24 @@ export function teamProfileRecordsBody(
   };
 }
 
+/** The authn list with the ids it records as removed and as folded into another row. */
+export function teamProfileRecordsBodyWithHistory(
+  records: readonly TeamProfileRecordWireRow[],
+  history: {
+    readonly removed: readonly TeamProfileRecordRemovedRow[];
+    readonly aliases: readonly TeamProfileRecordAliasRow[];
+  },
+): TeamProfileRecordListBody {
+  return {
+    enabled: true,
+    environmentRevision: "1",
+    records,
+    removed: history.removed,
+    aliases: history.aliases,
+    providerKeys: [],
+  };
+}
+
 const DEFAULT_TEAM_PROFILE_ITEMS: TeamProfileRecordHttpAnswer = {
   status: 200,
   body: { items: [] },
@@ -254,6 +308,7 @@ const DEFAULT_TEAM_PROFILE_ITEMS: TeamProfileRecordHttpAnswer = {
 export const teamProfileRecordHttpBoundary: {
   list: TeamProfileRecordHttpAnswer;
   nextListAnswer: DeferredTeamProfileRecordAnswer | null;
+  nextActionAnswer: DeferredTeamProfileRecordAnswer | null;
   items: TeamProfileRecordHttpAnswer;
   action: TeamProfileRecordHttpAnswer;
   keyAction: TeamProfileRecordHttpAnswer;
@@ -261,11 +316,13 @@ export const teamProfileRecordHttpBoundary: {
   replaceKey: TeamProfileRecordHttpAnswer;
   signInIntent: TeamProfileRecordHttpAnswer;
   itemWriteStatus: number;
+  deferredItemWrite: DeferredTeamProfileItemWrite | null;
   keyCanaryForwarded: boolean;
   calls: TeamProfileRecordHttpRequest[];
 } = {
   list: { status: 200, body: { enabled: false } },
   nextListAnswer: null,
+  nextActionAnswer: null,
   items: DEFAULT_TEAM_PROFILE_ITEMS,
   action: {
     status: 200,
@@ -306,6 +363,7 @@ export const teamProfileRecordHttpBoundary: {
     body: { operationId: TEAM_SIGN_IN_OPERATION_ID, endsAt: 1 },
   },
   itemWriteStatus: 200,
+  deferredItemWrite: null,
   keyCanaryForwarded: false,
   calls: [],
 };
@@ -847,8 +905,13 @@ function teamAuthnResponse(url: URL): Promise<Response> | null {
   }
   if (url.pathname.endsWith("/profile-records/intents"))
     return teamHttpResponse(teamProfileRecordHttpBoundary.signInIntent);
-  if (url.pathname.includes("/profile-records/"))
+  if (url.pathname.includes("/profile-records/")) {
+    const nextActionAnswer = teamProfileRecordHttpBoundary.nextActionAnswer;
+    teamProfileRecordHttpBoundary.nextActionAnswer = null;
+    if (nextActionAnswer !== null)
+      return nextActionAnswer.promise.then(teamHttpResponse);
     return teamHttpResponse(teamProfileRecordHttpBoundary.action);
+  }
   if (url.pathname.endsWith("/provider-keys/cursor"))
     return teamHttpResponse(teamProfileRecordHttpBoundary.keyAction);
   if (
@@ -865,6 +928,11 @@ function teamAuthnResponse(url: URL): Promise<Response> | null {
 }
 
 function teamItemsResponse(url: URL): Promise<Response> | null {
+  const deferred = teamProfileRecordHttpBoundary.deferredItemWrite;
+  if (url.pathname.endsWith("/items/managed_profile") && deferred !== null) {
+    teamProfileRecordHttpBoundary.deferredItemWrite = null;
+    return deferred.promise.then((status) => new Response(null, { status }));
+  }
   if (
     url.pathname.endsWith("/items/managed_profile") &&
     (verifiedSettingsTransport === null ||
@@ -1094,6 +1162,7 @@ function buildTeamAuthRuntime(queryClient: QueryClient): TeamAuthRuntime {
     authorityRegistry: null,
     requestCoordinator: null,
     selectedHostId: () => null,
+    servingDecision: () => NO_SERVING_PEER_DECISION,
     connectionRegistry: null,
   });
   const binding: HostRuntimeBinding<HostRpcRegistry> = {
@@ -1498,6 +1567,7 @@ function buildLegacyTeamPage(
     requestCoordinator: null,
     connectionRegistry: null,
     selectedHostId: () => null,
+    servingDecision: () => NO_SERVING_PEER_DECISION,
     onHostTokenRenewal: () => undefined,
   });
   const spine = runtime.hostClient;
@@ -1653,6 +1723,7 @@ function assembleTeamPage(
     requestCoordinator: null,
     connectionRegistry: null,
     selectedHostId: () => null,
+    servingDecision: () => NO_SERVING_PEER_DECISION,
     onHostTokenRenewal: () => undefined,
   });
   activeTeamPageRuntimes.push({ runtime, directory, auth: null });
@@ -1806,6 +1877,8 @@ export function resetTeamPageHarness(): void {
     body: { operationId: TEAM_SIGN_IN_OPERATION_ID, endsAt: 1 },
   };
   teamProfileRecordHttpBoundary.itemWriteStatus = 200;
+  teamProfileRecordHttpBoundary.deferredItemWrite = null;
+  teamProfileRecordHttpBoundary.nextActionAnswer = null;
   teamProfileRecordHttpBoundary.keyCanaryForwarded = false;
   teamProfileRecordHttpBoundary.calls.length = 0;
   teamProviderKeyHttpBoundary.status = 200;

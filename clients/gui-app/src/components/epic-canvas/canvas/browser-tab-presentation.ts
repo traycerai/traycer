@@ -3,7 +3,6 @@ import type { BrowserTabInfo } from "@traycer/protocol/host/browser/contracts";
 import { useBrowserSessionsForHost } from "@/components/epic-canvas/renderers/use-browser-sessions";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import {
-  browserTabOrigin,
   nextSettledTabIdentity,
   type SettledTabIdentity,
 } from "@/lib/browser-view/browser-tab-display";
@@ -20,10 +19,6 @@ function settleBrowserTabPresentation(
   const identity = nextSettledTabIdentity(previous, tab);
   return {
     ...identity,
-    faviconUrl:
-      browserTabOrigin(tab.url) === browserTabOrigin(identity.url)
-        ? identity.faviconUrl
-        : null,
     isolated,
   };
 }

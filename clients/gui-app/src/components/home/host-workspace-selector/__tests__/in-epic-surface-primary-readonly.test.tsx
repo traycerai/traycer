@@ -50,6 +50,9 @@ import {
   userWith,
 } from "@/lib/sandboxes/__tests__/auth-user-fixture";
 import { wakeSandboxOnPick } from "@/lib/sandboxes/sandbox-wake";
+import { worktreeIntentStagingKey } from "@/lib/persist/keys";
+import { bindAccountPreferences } from "@/lib/persist/preference-storage";
+import { releaseRetiredAccountLocally } from "@/providers/account-preference-edge";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-memory-store";
 import { QUEUE_EDIT_FOLDERS_FIXED_NOTE } from "@/components/home/host-workspace-selector/workspace-run-item";
@@ -492,27 +495,36 @@ function renderBoundSurface(
   bindingResolved: boolean,
   onBindingCommitted: ((paths: ReadonlyArray<string>) => void) | null,
   binding: WorktreeBinding,
-): { rerenderSurface: () => void } {
+): {
+  rerenderSurface: () => void;
+  rerenderWithBinding: (next: WorktreeBinding) => void;
+} {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   let nonce = 0;
+  let shownBinding = binding;
   const tree = (nextNonce: number) => (
     <QueryClientProvider client={queryClient}>
       <BoundSurfaceTree
         kind={kind}
         bindingResolved={bindingResolved}
         onBindingCommitted={onBindingCommitted}
-        binding={binding}
+        binding={shownBinding}
         nonce={nextNonce}
       />
     </QueryClientProvider>
   );
   const view = render(tree(nonce));
+  const rerenderSurface = (): void => {
+    nonce += 1;
+    view.rerender(tree(nonce));
+  };
   return {
-    rerenderSurface: () => {
-      nonce += 1;
-      view.rerender(tree(nonce));
+    rerenderSurface,
+    rerenderWithBinding: (next) => {
+      shownBinding = next;
+      rerenderSurface();
     },
   };
 }
@@ -1157,6 +1169,149 @@ it("adds a Recent folder through the chat owner binding", async () => {
   });
 });
 
+/** Signs `accountId` in with its own staged folders, until the test ends. */
+function signInStagingAccount(accountId: string): void {
+  const staging = useWorktreeIntentStagingStore;
+  useAuthStore.setState({
+    status: "signed-in",
+    profile: {
+      userId: accountId,
+      userName: "Alice",
+      email: "alice@example.com",
+    },
+  });
+  bindAccountPreferences({ accountId, legacyEmail: null });
+  staging.persist.setOptions({ name: worktreeIntentStagingKey(accountId) });
+  onTestFinished(() => {
+    bindAccountPreferences(null);
+    useAuthStore.setState(useAuthStore.getInitialState());
+    staging.persist.setOptions({ name: worktreeIntentStagingKey(null) });
+    localStorage.removeItem(worktreeIntentStagingKey(accountId));
+  });
+}
+
+it("drops the default from an in-epic folder summary held across retirement", async () => {
+  const accountId = "user-1";
+  const staging = useWorktreeIntentStagingStore;
+  const binding = { entries: [...BINDING.entries] };
+  signInStagingAccount(accountId);
+  mutationMocks.addBindingFolder.mockResolvedValue({});
+  const committed = vi.fn<(paths: ReadonlyArray<string>) => void>();
+  const view = renderBoundSurface("chat", true, committed, binding);
+  fireEvent.click(screen.getByRole("button", { name: /^beta/ }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Recent folders, 1" }),
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Add recent to context" }),
+  );
+  await waitFor(() =>
+    expect(committed).toHaveBeenCalledWith([RECENT_FOLDER.workspacePath]),
+  );
+
+  act(() => {
+    releaseRetiredAccountLocally({ accountId, legacyEmail: null });
+    binding.entries.push(
+      bindingEntry({
+        workspacePath: RECENT_FOLDER.workspacePath,
+        isPrimary: false,
+      }),
+    );
+    const summary = resolvedSummary(RECENT_FOLDER.workspacePath);
+    listByPathsMocks.workspaces = [
+      {
+        ...summary,
+        worktrees: summary.worktrees.map((entry) => ({
+          ...entry,
+          head: "recent-head",
+        })),
+      },
+    ];
+    view.rerenderSurface();
+  });
+  expect(staging.getState().intentByKey).toEqual({});
+  // The account is still signed in, so its record may exist; it holds no pick.
+  expect(
+    localStorage.getItem(worktreeIntentStagingKey(accountId)) ?? "",
+  ).not.toContain(RECENT_FOLDER.workspacePath);
+});
+
+it("keeps the default of a folder added back after a Clear when an older Locate's removal lands", async () => {
+  const accountId = "user-1";
+  const path = RECENT_FOLDER.workspacePath;
+  signInStagingAccount(accountId);
+  mutationMocks.addBindingFolder.mockResolvedValue({});
+  const removal = Promise.withResolvers<object>();
+  mutationMocks.removeBindingFolder.mockReturnValueOnce(removal.promise);
+  folderActionsMocks.pickAndPrepareFolders.mockResolvedValueOnce({
+    folders: [{ ...RECENT_FOLDER, workspacePath: "/repo/gamma" }],
+  });
+  listByPathsMocks.workspaces = [
+    { ...resolvedSummary(path), presence: "absent" },
+    resolvedSummary("/repo/beta"),
+  ];
+  const committed = vi.fn<(paths: ReadonlyArray<string>) => void>();
+  const view = renderBoundSurface("chat", true, committed, {
+    entries: [
+      bindingEntry({ workspacePath: path, isPrimary: false }),
+      bindingEntry({ workspacePath: "/repo/beta", isPrimary: true }),
+    ],
+  });
+  fireEvent.click(screen.getByRole("button", { name: /^beta/ }));
+  fireEvent.click(await screen.findByTestId("folder-row-locate"));
+  await waitFor(() =>
+    expect(mutationMocks.removeBindingFolder).toHaveBeenCalledTimes(1),
+  );
+
+  act(() => {
+    releaseRetiredAccountLocally({ accountId, legacyEmail: null });
+    listByPathsMocks.workspaces = [resolvedSummary("/repo/beta")];
+    view.rerenderWithBinding({
+      entries: [bindingEntry({ workspacePath: "/repo/beta", isPrimary: true })],
+    });
+  });
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Recent folders, 1" }),
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Add recent to context" }),
+  );
+  await waitFor(() => expect(committed).toHaveBeenCalledWith([path]));
+
+  await act(async () => {
+    removal.resolve({});
+    await removal.promise;
+  });
+  await waitFor(() => expect(committed).toHaveBeenCalledTimes(2));
+  act(() => {
+    const summary = resolvedSummary(path);
+    listByPathsMocks.workspaces = [
+      {
+        ...summary,
+        worktrees: summary.worktrees.map((entry) => ({
+          ...entry,
+          head: "recent-head",
+        })),
+      },
+      resolvedSummary("/repo/beta"),
+    ];
+    view.rerenderWithBinding({
+      entries: [
+        bindingEntry({ workspacePath: path, isPrimary: false }),
+        bindingEntry({ workspacePath: "/repo/beta", isPrimary: true }),
+      ],
+    });
+  });
+
+  await waitFor(() =>
+    expect(
+      useWorktreeIntentStagingStore.getState().intentByKey[
+        worktreeStagingKeyString(CHAT_STAGING_KEY)
+      ]?.entries,
+    ).toMatchObject([{ kind: "worktree", workspacePath: path }]),
+  );
+});
+
 it("removes a chat folder only after moving it to Recent succeeds", async () => {
   renderBoundSurface("chat", true, null, BINDING);
   fireEvent.click(screen.getByRole("button", { name: /^beta/ }));
@@ -1795,6 +1950,7 @@ describe("the chat chip is the composer's picker", () => {
           todayMillicredits: 30,
           todayAwakeMs: null,
           history: [],
+          keptFilesMillicredits: null,
         },
       ],
       awakeBurnMillicreditsPerHour: 120,
@@ -1830,7 +1986,7 @@ describe("the chat chip is the composer's picker", () => {
         memoryMb: 4096,
         diskMb: 20_480,
         region: "us-east",
-        idleMinutes: 30,
+        idleMinutes: 10,
         destroyAfterRestingMinutes: 10_080,
       },
       wakeString: "Suspend keeps memory",

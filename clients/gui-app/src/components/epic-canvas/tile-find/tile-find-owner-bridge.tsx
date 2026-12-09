@@ -16,6 +16,10 @@ import {
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import { useTileFindStore } from "@/stores/tile-find";
 import { resolveTileFindOwnerBlocker } from "@/components/epic-canvas/tile-find/tile-find-owner-blocker";
+import {
+  openDialogSurfaces,
+  subscribeDialogSurfaces,
+} from "@/components/ui/dialog-surfaces";
 
 export function TileFindOwnerBridge(): ReactNode {
   const pathname = useRouterState({
@@ -86,33 +90,17 @@ export function TileFindOwnerBridge(): ReactNode {
 
 function useBlockingDomDialogActive(): boolean {
   return useSyncExternalStore(
-    subscribeBlockingDomDialog,
+    subscribeDialogSurfaces,
     hasBlockingDomDialog,
     () => false,
   );
 }
 
-function subscribeBlockingDomDialog(listener: () => void): () => void {
-  if (typeof MutationObserver === "undefined") return () => undefined;
-  const observer = new MutationObserver(listener);
-  observer.observe(document.body, {
-    subtree: true,
-    childList: true,
-    attributes: true,
-    attributeFilter: ["data-state", "role"],
-  });
-  return () => {
-    observer.disconnect();
-  };
-}
-
+/** An open `role="dialog"` outside a find scope; the native `<dialog>` is not one. */
 function hasBlockingDomDialog(): boolean {
-  if (typeof document === "undefined") return false;
-  const dialogs = document.querySelectorAll(
-    '[role="dialog"][data-state="open"]',
+  return openDialogSurfaces().some(
+    (dialog) =>
+      dialog.getAttribute("role") === "dialog" &&
+      dialog.closest("[data-tile-find-scope]") === null,
   );
-  return Array.from(dialogs).some((dialog) => {
-    if (!(dialog instanceof HTMLElement)) return true;
-    return dialog.closest("[data-tile-find-scope]") === null;
-  });
 }

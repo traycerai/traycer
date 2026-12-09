@@ -4,11 +4,28 @@
  * is still importing, and must not import the tree back.
  */
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type { HostReachabilityStatus } from "@/hooks/agent/use-host-reachability";
+import type { HostKind } from "@traycer-clients/shared/host-client/host-directory";
 
 const USER_ID = "user-1";
 
 const EMPTY_CLOUD_LIST = { chats: [] as readonly CloudChatSummary[] };
 const cloudList = { current: EMPTY_CLOUD_LIST };
+const ownerReachability: {
+  status: HostReachabilityStatus;
+  hostLabel: string;
+  hostKind: HostKind;
+} = { status: "reachable", hostLabel: "This machine", hostKind: "local" };
+
+export function setOwnerReachability(
+  status: HostReachabilityStatus,
+  hostLabel: string | undefined,
+  hostKind: HostKind | undefined,
+): void {
+  ownerReachability.status = status;
+  ownerReachability.hostLabel = hostLabel ?? "This machine";
+  ownerReachability.hostKind = hostKind ?? "local";
+}
 
 /**
  * The cloud chats `useCloudChatList` answers with. The answer keeps its
@@ -47,21 +64,11 @@ export const ownerPrReferencesMock = {
 
 export async function notificationIndicatorsMock(
   importOriginal: Importer<
-    typeof import("@/hooks/notifications/use-host-notification-indicators-query")
+    typeof import("@/hooks/notifications/use-fleet-notification-indicators")
   >,
 ) {
   const actual = await importOriginal();
-  const { EMPTY_INDICATOR_STATE_RESPONSE } =
-    await import("@/stores/notifications/notification-indicator-state");
-  const frozen = {
-    data: EMPTY_INDICATOR_STATE_RESPONSE,
-    copy: { kind: "released" as const },
-    isPending: false,
-    isFetching: false,
-    error: null,
-    refetch: (): Promise<void> => Promise.resolve(),
-  } as const;
-  return { ...actual, useHostNotificationIndicators: () => frozen };
+  return { ...actual, useFleetNotificationIndicators: () => [] };
 }
 
 export async function hostReachabilityMock(
@@ -73,11 +80,11 @@ export async function hostReachabilityMock(
   return {
     ...actual,
     useHostReachability: () => ({
-      status: "reachable" as const,
-      hostLabel: "This machine",
+      status: ownerReachability.status,
+      hostLabel: ownerReachability.hostLabel,
       unavailability: null,
       basis: "directory" as const,
-      hostKind: "local" as const,
+      hostKind: ownerReachability.hostKind,
     }),
   };
 }

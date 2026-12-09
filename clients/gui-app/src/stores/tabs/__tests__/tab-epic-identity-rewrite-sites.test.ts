@@ -11,7 +11,7 @@ import { describe, expect, it } from "vitest";
  *
  * Two things hold that line. The scans below: only the two sites named rewrite
  * a tab's task through `resolveTabEpicIdentity`, the raw setter that skips the
- * canvas guard is called only in the guarded public `setState` and in
+ * canvas guard is called only in `setGuardedCanvasState` and in
  * `resolveTabEpicIdentity`, and the epic-migration intent that would carry a
  * rewrite to a tab already open has no caller. And the guard itself: every
  * other write goes through `guardCanvasMutation`, which refuses a change of a
@@ -158,7 +158,7 @@ describe("where a mounted tab's task is rewritten in place", () => {
     expect([...producers], REMOUNT_RULE).toEqual([INTENTS]);
   });
 
-  it("calls rawPublicSetState only in the guarded public setState and in resolveTabEpicIdentity", () => {
+  it("calls rawPublicSetState only in setGuardedCanvasState and resolveTabEpicIdentity", () => {
     const calls = linesMatching(/\brawPublicSetState\(/).map(
       (line) =>
         `${line.file} ${enclosingDeclaration(line.file, line.number) ?? "?"}`,
@@ -166,8 +166,8 @@ describe("where a mounted tab's task is rewritten in place", () => {
 
     expect(calls.sort(), REMOUNT_RULE).toEqual([
       `${CANVAS_STORE} resolveTabEpicIdentity`,
-      `${CANVAS_STORE} useEpicCanvasStore.setState`,
-      `${CANVAS_STORE} useEpicCanvasStore.setState`,
+      `${CANVAS_STORE} setGuardedCanvasState`,
+      `${CANVAS_STORE} setGuardedCanvasState`,
     ]);
   });
 

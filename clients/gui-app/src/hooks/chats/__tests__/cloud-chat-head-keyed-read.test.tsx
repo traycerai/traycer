@@ -15,6 +15,7 @@ import {
   servingBehaviour,
   type PortBehaviour,
 } from "@traycer-clients/shared/cloud-chat/__tests__/__fixtures__/published-cloud-chat";
+import type { CloudChatIdentity } from "@traycer/protocol/host/epic/cloud-chat";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
@@ -54,6 +55,7 @@ type Fixture = {
   readonly Wrapper: (props: { readonly children: ReactNode }) => ReactNode;
   /** Every `epic.resolveCloudChatHead` that reached the messenger. */
   readonly headRequests: { value: number };
+  readonly headIdentities: { value: CloudChatIdentity[] };
   /** Every `epic.readCloudChatPart` that reached the messenger. */
   readonly partRequests: { value: number };
   /** Swapped between publications so a republish changes what the host serves. */
@@ -62,6 +64,7 @@ type Fixture = {
 
 function createFixture(initial: PortBehaviour): Fixture {
   const headRequests = { value: 0 };
+  const headIdentities = { value: [] as CloudChatIdentity[] };
   const partRequests = { value: 0 };
   const behaviour: { current: PortBehaviour } = { current: initial };
   const queryClient = createAppQueryClient();
@@ -75,8 +78,9 @@ function createFixture(initial: PortBehaviour): Fixture {
       requestId: () =>
         `req-head-keyed-${String(headRequests.value + partRequests.value)}`,
       handlers: {
-        "epic.resolveCloudChatHead": () => {
+        "epic.resolveCloudChatHead": (params) => {
           headRequests.value += 1;
+          headIdentities.value.push(params);
           return Promise.resolve(behaviour.current.resolve());
         },
         "epic.readCloudChatPart": (params) => {
@@ -97,6 +101,7 @@ function createFixture(initial: PortBehaviour): Fixture {
     queryClient,
     Wrapper,
     headRequests,
+    headIdentities,
     partRequests,
     behaviour,
   };
@@ -120,6 +125,53 @@ describe("useCloudChatRead - head-keyed refresh", () => {
     // a stale entry from one test would silently change another test's
     // request count. Cleared both sides of every test for that reason.
     await clearChatPartCache(browserChatPartCacheStorage());
+  });
+
+  it("qualifies a retained publication by the current owner host after transfer", async () => {
+    const published = await publishCloudChat(DEFAULT_PUBLISH);
+    const captureHost = published.head.core.originHostId;
+    const transferredHost = "destination-host";
+    const oldResolved = servingBehaviour(published).resolve();
+    const row = oldResolved.chat;
+    if (row === null) throw new Error("missing published row");
+    expect(row.ownerHostId).toBe(captureHost);
+    const transferred = {
+      ...oldResolved,
+      chat: { ...row, ownerHostId: transferredHost },
+    };
+    const fixture = createFixture({
+      ...servingBehaviour(published),
+      resolve: () => transferred,
+    });
+
+    const renderReader = (expectedOwnerHostId: string) =>
+      renderHook(
+        () =>
+          useCloudChatRead({
+            client: fixture.client,
+            identity: IDENTITY,
+            enabled: true,
+            recordHeadSha256: published.headSha256,
+            expectedOwnerHostId,
+          }),
+        { wrapper: fixture.Wrapper },
+      );
+    const old = renderReader(captureHost);
+    await waitFor(() =>
+      expect(old.result.current.data?.outcome.kind).toBe("ambiguous-identity"),
+    );
+    expect(fixture.partRequests.value).toBe(0);
+    old.unmount();
+
+    const current = renderReader(transferredHost);
+    await waitFor(() =>
+      expect(current.result.current.data?.outcome.kind).toBe("ok"),
+    );
+    expect(current.result.current.data?.chat).toMatchObject({
+      ownerHostId: transferredHost,
+      headSha256: published.headSha256,
+    });
+    expect(fixture.partRequests.value).toBeGreaterThan(0);
   });
 
   it("re-resolves on a head EDGE, fetching only the tail shard a republish adds - the unchanged cohort's shard is served from the part cache", async () => {
@@ -214,5 +266,44 @@ describe("useCloudChatRead - head-keyed refresh", () => {
     rendered.rerender({ recordHeadSha256: null });
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(fixture.headRequests.value).toBe(1);
+  });
+
+  it("sends the clicked owner identity and refuses the other row before reading its parts", async () => {
+    const published = await publishCloudChat(DEFAULT_PUBLISH);
+    const clickedIdentity: CloudChatIdentity = {
+      ...IDENTITY,
+      ownerUserId: "clicked-owner",
+    };
+    const otherOwnerSummary = {
+      ...published.summary,
+      identity: { ...published.summary.identity, ownerUserId: "other-owner" },
+    };
+    const serving = servingBehaviour(published);
+    const fixture = createFixture({
+      ...serving,
+      resolve: () => ({
+        ...serving.resolve(),
+        chat: otherOwnerSummary,
+      }),
+    });
+
+    const rendered = renderHook(
+      () =>
+        useCloudChatRead({
+          client: fixture.client,
+          identity: clickedIdentity,
+          enabled: true,
+          recordHeadSha256: null,
+        }),
+      { wrapper: fixture.Wrapper },
+    );
+
+    await waitFor(() => {
+      expect(rendered.result.current.data?.outcome.kind).toBe(
+        "ambiguous-identity",
+      );
+    });
+    expect(fixture.headIdentities.value).toEqual([clickedIdentity]);
+    expect(fixture.partRequests.value).toBe(0);
   });
 });

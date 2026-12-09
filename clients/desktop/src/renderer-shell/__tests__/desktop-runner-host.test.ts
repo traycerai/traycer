@@ -172,6 +172,7 @@ function buildFakeBridge(
     attachTaskEnvironment: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCost: () => Promise.resolve({ kind: "unauthorized" as const }),
+    getSandbox: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCosts: async () => ({
       kind: "network-error" as const,
       detail: "test",
@@ -291,7 +292,12 @@ function buildFakeBridge(
           diskPressure: null,
           rejection: null,
         }),
-        delete: async () => {
+        delete: async (expectedToken) => {
+          if (
+            expectedToken !== undefined &&
+            (stored?.token ?? null) !== expectedToken
+          )
+            return "kept";
           stored = null;
         },
         deleteIfToken: async (expectedToken: string) => {
@@ -301,6 +307,20 @@ function buildFakeBridge(
           stored = null;
           return "deleted" as const;
         },
+        deleteIfAccount: async (accountId: string) => {
+          if (stored === null) return { kind: "absent" as const };
+          if (stored.user.id !== accountId) {
+            return { kind: "kept" as const, credentials: stored };
+          }
+          const removed = stored;
+          stored = null;
+          return {
+            kind: "deleted" as const,
+            accountId: removed.user.id,
+            token: removed.token,
+            refreshToken: removed.refreshToken,
+          };
+        },
         subscribe: () => ({ dispose: () => undefined }),
         migrateLegacyCredentials: async () => "identity-unknown" as const,
       };
@@ -308,6 +328,7 @@ function buildFakeBridge(
     hostTokens: {
       era: (_userId: string) => 0,
       signIn: (_userId: string) => FIXED_SIGN_IN_KEY,
+      signInEndsAt: (_userId: string) => null,
       obtain: async () => ({
         outcome: { kind: "no-sign-in" },
         era: 0,
@@ -448,7 +469,15 @@ function buildFakeBridge(
       platform: "darwin",
       onCommand: (_handler) => ({ dispose: () => undefined }),
       getSnapshot: async () => ({ revision: 0, menus: [] }),
-      executeItem: async (_revision: number, _itemId: string) => undefined,
+      executeItem: async (
+        _revision: number,
+        _itemId: string,
+        _modality: "mouse" | "keyboard",
+      ) => undefined,
+      reportMenuSession: (
+        _phase: "open" | "close",
+        _modality: "mouse" | "keyboard",
+      ) => undefined,
       onChange: (_handler: () => void) => ({ dispose: () => undefined }),
       openTopLevel: async () => undefined,
     },
@@ -558,6 +587,61 @@ function buildFakeBridge(
       }),
       onChange: (_handler) => ({ dispose: () => undefined }),
     },
+    desktopState: {
+      noticeFrom: 0,
+      currentClearRevision: () => 0,
+      open: async () => {
+        throw new Error("not used by the runner host");
+      },
+      importLegacy: async () => {
+        throw new Error("not used by the runner host");
+      },
+      awaitDurable: async () => {
+        throw new Error("not used by the runner host");
+      },
+      setItem: async () => {
+        throw new Error("not used by the runner host");
+      },
+      removeItem: async () => {
+        throw new Error("not used by the runner host");
+      },
+      saveConfirmed: async () => {
+        throw new Error("not used by the runner host");
+      },
+      setPins: async () => {
+        throw new Error("not used by the runner host");
+      },
+      setClearTime: async () => {
+        throw new Error("not used by the runner host");
+      },
+      markSeen: async () => {
+        throw new Error("not used by the runner host");
+      },
+      clear: async () => {
+        throw new Error("not used by the runner host");
+      },
+      admission: async () => {
+        throw new Error("not used by the runner host");
+      },
+      loadAccount: async () => {
+        throw new Error("not used by the runner host");
+      },
+      onChange: (_handler) => ({ dispose: () => undefined }),
+      onAdmission: (_handler) => ({ dispose: () => undefined }),
+    },
+    undeliveredSends: {
+      call: () => {
+        throw new Error("not used by the runner host");
+      },
+      onChange: (_handler) => ({ dispose: () => undefined }),
+    },
+    landingSends: {
+      call: () => {
+        throw new Error("not used by the runner host");
+      },
+      onRetirementsChange: (_handler) => ({ dispose: () => undefined }),
+      onChange: (_handler) => ({ dispose: () => undefined }),
+    },
     support: {
       getSnapshot: async () => ({
         appName: "Traycer",
@@ -634,10 +718,24 @@ function buildFakeBridge(
           status: "signed-out",
           token: null,
           profile: null,
+          credentialVersion: 0,
         }),
-        set: async () => ({ outcome: "accepted" as const }),
+        set: async () => ({
+          outcome: "accepted" as const,
+          credentialVersion: 0,
+        }),
         revoke: async () => undefined,
         onChange: (_handler) => ({ dispose: () => undefined }),
+        accountCaches: {
+          lease: async () => ({ kind: "held" as const }),
+          release: async () => undefined,
+          retiredBuckets: async () => [],
+          readIdentity: async () => null,
+          identityFence: async () => null,
+          writeIdentity: async () => undefined,
+          onRevoked: () => () => undefined,
+          onAuthorityChanged: () => () => undefined,
+        },
       },
     },
     service: {
@@ -825,6 +923,7 @@ function buildFakeBridge(
       getSaveLogins: async () => true,
       setSaveLogins: async (enabled) => enabled,
       forgetLogins: async () => true,
+      closeRealTabsOfTask: async () => undefined,
       clearSavedLoginSite: async () => true,
       onFindChange: (_handler) => ({ dispose: () => undefined }),
       onDownloadChange: (_handler) => ({ dispose: () => undefined }),
@@ -832,6 +931,7 @@ function buildFakeBridge(
       onOpenTileRequest: (_handler) => ({ dispose: () => undefined }),
       onTileCommand: (_handler) => ({ dispose: () => undefined }),
       onTileFocused: (_handler) => ({ dispose: () => undefined }),
+      onTileInteracted: (_handler) => ({ dispose: () => undefined }),
       onSnapshotInvalidated: (_handler) => ({ dispose: () => undefined }),
       onOverlayTileRestored: (_handler) => ({ dispose: () => undefined }),
       onAnnotationEvent: (_handler) => ({ dispose: () => undefined }),
@@ -847,6 +947,12 @@ function buildFakeBridge(
       onGuestDrawHoldRequested: (_handler) => ({ dispose: () => undefined }),
       onGuestDrawHoldReleased: (_handler) => ({ dispose: () => undefined }),
       reportGuestDrawHoldApplied: async () => undefined,
+      onGuestFrameRehideRequested: (_handler) => ({ dispose: () => undefined }),
+      reportGuestFrameRehide: async () => undefined,
+      onPagePromptChange: (_handler) => ({ dispose: () => undefined }),
+      answerPagePrompt: async () => undefined,
+      onGuestInputHeld: (_handler) => ({ dispose: () => undefined }),
+      reportGuestHeldInput: async () => undefined,
       onAgentFocusSignal: (_handler) => ({ dispose: () => undefined }),
       reportAgentFocus: async () => undefined,
       reportAnnotationAttachResult: async () => undefined,
@@ -1290,6 +1396,7 @@ describe("DesktopRunnerHost.replaceEnvironmentApiKey", () => {
       profileId: "profile-1",
       harnessId: "claude",
       key: "fixture-key",
+      expectedHostId: null,
     };
 
     await expect(
@@ -1517,7 +1624,8 @@ describe("DesktopRunnerHost.onLocalHostChange", () => {
       savedAt: expect.any(String),
       user: { id: "u1", email: "u1@example.com", name: "U One" },
     });
-    await host.tokenStore.delete();
+    await expect(host.tokenStore.delete("departed")).resolves.toBe("kept");
+    await host.tokenStore.delete("jwt-1");
     expect(await host.tokenStore.get()).toBeNull();
   });
 
@@ -1823,6 +1931,20 @@ describe("DesktopRunnerHost.onLocalHostChange", () => {
       late.push(snapshot);
     });
     expect(late).toEqual([validSnapshot]);
+  });
+});
+
+describe("DesktopRunnerHost pool address", () => {
+  it("normalizes a missing poolBaseUrl from a legacy preload bridge", () => {
+    const fake = buildFakeBridge(null);
+    expect(Reflect.deleteProperty(fake.bridge, "poolBaseUrl")).toBe(true);
+    expect("poolBaseUrl" in fake.bridge).toBe(false);
+    const host = new DesktopRunnerHost({
+      bridge: fake.bridge,
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+
+    expect(host.poolBaseUrl).toBe("");
   });
 });
 

@@ -12,7 +12,11 @@ import type {
   AttachGrantProvider,
   AttachGrantProvision,
 } from "@traycer/protocol/host-transport/remote/grant";
-import { composeRequestAbort, untilAborted } from "../../auth/request-abort";
+import {
+  abortCauseOf,
+  composeRequestAbort,
+  untilAborted,
+} from "../../auth/request-abort";
 import type { HostTokenMintOutcome } from "../../auth/host-token-source";
 import type { HostToken } from "../../auth/host-token-store";
 import { readHostDirectoryEntry } from "../../host-client/host-connection-registry";
@@ -360,10 +364,10 @@ async function mintAttachGrantWithSignal(
   let body: unknown;
   try {
     body = await untilAborted(response.json(), signal);
-  } catch {
+  } catch (error) {
     return {
       kind: "network-error",
-      detail: `authn answered HTTP ${response.status} with a body that is not valid JSON`,
+      detail: unreadBodyDetail(response.status, error),
       context: "",
     };
   }
@@ -383,6 +387,21 @@ async function mintAttachGrantWithSignal(
     },
     sessionGrant: parsed.data.session_grant ?? null,
   };
+}
+
+/**
+ * Why a 2xx body yielded no JSON: each cause points somewhere else - a slow or
+ * stalled reader, a retired attach, authn itself.
+ */
+function unreadBodyDetail(status: number, error: unknown): string {
+  switch (abortCauseOf(error)) {
+    case "timeout":
+      return `authn answered HTTP ${status} but its body did not arrive within ${GRANT_FETCH_TIMEOUT_MS / 1000} s`;
+    case "cancelled":
+      return `the mint was cancelled before authn's HTTP ${status} body arrived`;
+    case null:
+      return `authn answered HTTP ${status} with a body that is not valid JSON`;
+  }
 }
 
 function membershipRefusalCode(bodyText: string): string | null {
@@ -699,10 +718,10 @@ async function postHostRoute(
         kind: "answered",
         body: await untilAborted(response.json(), abort.signal),
       };
-    } catch {
+    } catch (error) {
       return {
         kind: "unavailable",
-        detail: `authn answered HTTP ${response.status} with a body that is not valid JSON`,
+        detail: unreadBodyDetail(response.status, error),
       };
     }
   } finally {
@@ -794,20 +813,31 @@ const MEMBERSHIP_REFUSED: AttachGrantProvision = {
   context: "",
 };
 
-/**
- * Never sends `purpose`. A revoked computer (403) and remote access off
- * (403 `remote_access_off`) keep their own answers.
- */
+/** Never sends `purpose`. A revoked computer (403) keeps its own answer. */
 export async function mintRelayPassWithHostTokenViaHttp(
   authnBaseUrl: string,
   hostId: string,
   signInToken: string,
 ): Promise<RelayPassMintOutcome> {
+  return mintRelayPassWithHostTokenViaHttpWithSignal(
+    authnBaseUrl,
+    hostId,
+    signInToken,
+    null,
+  );
+}
+
+export async function mintRelayPassWithHostTokenViaHttpWithSignal(
+  authnBaseUrl: string,
+  hostId: string,
+  signInToken: string,
+  signal: AbortSignal | null,
+): Promise<RelayPassMintOutcome> {
   const answer = await postHostRoute(
     hostRouteUrl(authnBaseUrl, hostId, "attach-grant"),
     signInToken,
     JSON.stringify({ role: "client", session_grant_version: 2 }),
-    null,
+    signal,
   );
   if (answer.kind === "unavailable")
     return {

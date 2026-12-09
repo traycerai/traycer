@@ -39,6 +39,24 @@ function targetKey(target: PrimaryFocusTarget): string {
   }
 }
 
+/**
+ * Terminals relocate across React portals and retained xterm hosts, and the
+ * landing directory picker queries `hasPrimaryFocusIntent` while its async
+ * reconciliation settles. Composers and one-shot buttons do neither, so once
+ * focus lands on them the intent is retired and the provider disconnects its
+ * body-wide `MutationObserver`.
+ */
+function intentPersistsAcrossRelocation(target: PrimaryFocusTarget): boolean {
+  switch (target.kind) {
+    case "terminal":
+    case "landing-terminal-directory":
+      return true;
+    case "composer":
+    case "landing-terminal-new-tab":
+      return false;
+  }
+}
+
 export class PrimaryFocusCoordinator {
   private readonly endpoints = new Map<string, PrimaryFocusEndpoint>();
   private readonly intentListeners = new Set<PrimaryFocusIntentListener>();
@@ -57,6 +75,18 @@ export class PrimaryFocusCoordinator {
     this.fulfilledEndpoint = null;
     if (!wasPending) return;
     this.intentListeners.forEach((listener) => listener(false));
+  }
+
+  private markFulfilled(
+    intent: PrimaryFocusIntent,
+    endpoint: PrimaryFocusEndpoint,
+  ): void {
+    if (!intentPersistsAcrossRelocation(intent.target)) {
+      this.clearIntent();
+      return;
+    }
+    this.fulfilledEpoch = intent.epoch;
+    this.fulfilledEndpoint = endpoint;
   }
 
   subscribeToIntent(listener: PrimaryFocusIntentListener): () => void {
@@ -124,6 +154,10 @@ export class PrimaryFocusCoordinator {
     return this.intent !== null && predicate(this.intent.target);
   }
 
+  pendingTarget(): PrimaryFocusTarget | null {
+    return this.intent?.target ?? null;
+  }
+
   setInteractionActive(active: boolean): void {
     if (this.interactionActive === active) return;
     this.interactionActive = active;
@@ -169,8 +203,7 @@ export class PrimaryFocusCoordinator {
     if (!endpoint.containsActiveElement(this.environment.activeElement())) {
       return false;
     }
-    this.fulfilledEpoch = intent.epoch;
-    this.fulfilledEndpoint = endpoint;
+    this.markFulfilled(intent, endpoint);
     return true;
   }
 
@@ -179,12 +212,7 @@ export class PrimaryFocusCoordinator {
     if (intent === null) return;
     const endpoint = this.endpoints.get(targetKey(intent.target));
     if (endpoint?.containsActiveElement(target) === true) {
-      this.fulfilledEpoch = intent.epoch;
-      this.fulfilledEndpoint = endpoint;
-      return;
-    }
-    if (this.interactionActive) {
-      this.clearIntent();
+      this.markFulfilled(intent, endpoint);
       return;
     }
     this.clearIntent();
@@ -231,6 +259,14 @@ export function hasPrimaryFocusIntent(
   predicate: (target: PrimaryFocusTarget) => boolean,
 ): boolean {
   return coordinator.hasIntent(predicate);
+}
+
+/**
+ * The current request's target, whether it is still waiting for its endpoint
+ * or already holds focus; null with none.
+ */
+export function pendingPrimaryFocusTarget(): PrimaryFocusTarget | null {
+  return coordinator.pendingTarget();
 }
 
 export function subscribeToPrimaryFocusIntent(

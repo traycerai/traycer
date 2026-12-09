@@ -1,3 +1,4 @@
+import { recordTabReloadKey } from "../../menu/tab-reload-key";
 import type {
   Event,
   Input,
@@ -6,17 +7,26 @@ import type {
   RenderProcessGoneDetails,
   Result,
 } from "electron";
-import type { BrowserViewStatus } from "@traycer-clients/shared/platform/browser-view";
+import {
+  browserZoomStepForKey,
+  type BrowserViewStatus,
+} from "@traycer-clients/shared/platform/browser-view";
 import { log } from "../../app/logger";
 import { guestNavigationGuards } from "../browser-guest-navigation";
 import type { BrowserViewWebContents } from "../browser-view-port";
 import type { BrowserSessionProfile } from "../browser-session";
 import {
   type BrowserViewAgentFocus,
+  isButtonless,
+  isFromDebugger,
   READY_TO_COMMIT_EVENT,
 } from "./browser-view-agent-focus";
 import type { BrowserViewAnnotationHost } from "./browser-view-annotation-host";
-import type { BrowserViewChords } from "./browser-view-chords";
+import {
+  isBareModifierKey,
+  type BrowserViewChords,
+  type BrowserViewKeyInput,
+} from "./browser-view-chords";
 import type {
   BrowserViewEntry,
   BrowserViewNativeIdentity,
@@ -25,8 +35,17 @@ import {
   nativeBrowserViewGuestKey as nativeGuestKey,
   type BrowserViewEntryRegistry,
 } from "./browser-view-entry-registry";
+import type { NativeCaptureNavigationEvent } from "../capture/native-capture-source";
 import type { BrowserViewFind } from "./browser-view-find";
+import type {
+  BrowserViewGuestScrollPhase,
+  BrowserViewTakeoverTrigger,
+} from "./browser-view-native-capture";
 import type { BrowserViewPopups } from "./browser-view-popups";
+import {
+  isActivationKey,
+  type BrowserViewUserActivation,
+} from "./browser-view-user-activation";
 
 /** Chromium's `net::ERR_ABORTED`: the navigation was cancelled, not refused. */
 const ERR_ABORTED = -3;
@@ -60,6 +79,26 @@ interface BrowserViewEntryFactoryOptions {
   readonly agentFocus: BrowserViewAgentFocus;
   readonly emitFocus: (entry: BrowserViewEntry) => void;
   readonly closeEntry: (entry: BrowserViewEntry) => void;
+  /** Remembers a guest whose page crashed, for a later Reload to bring back. */
+  readonly noteCrashedGuest: (entry: BrowserViewEntry) => void;
+  /** The person pressed or typed in the guest. */
+  readonly observeDesktopInput: (
+    entry: BrowserViewEntry,
+    trigger: BrowserViewTakeoverTrigger,
+  ) => void;
+  /** The guest started to scroll, for the person or an injected command. */
+  readonly observeGuestScroll: (
+    entry: BrowserViewEntry,
+    phase: BrowserViewGuestScrollPhase,
+  ) => void;
+  /** `isRemoteDebuggingOn` in `app/remote-debugging-port.ts`. */
+  readonly isRemoteDebuggingOn: () => boolean;
+  /** The guest's top frame changing documents, for its captures. */
+  readonly observeNavigation: (
+    entry: BrowserViewEntry,
+    event: NativeCaptureNavigationEvent,
+  ) => void;
+  readonly userActivation: BrowserViewUserActivation;
 }
 
 /**
@@ -93,6 +132,21 @@ export class BrowserViewEntryFactory {
   private readonly agentFocus: BrowserViewAgentFocus;
   private readonly emitFocus: (entry: BrowserViewEntry) => void;
   private readonly closeEntry: (entry: BrowserViewEntry) => void;
+  private readonly noteCrashedGuest: (entry: BrowserViewEntry) => void;
+  private readonly observeDesktopInput: (
+    entry: BrowserViewEntry,
+    trigger: BrowserViewTakeoverTrigger,
+  ) => void;
+  private readonly observeGuestScroll: (
+    entry: BrowserViewEntry,
+    phase: BrowserViewGuestScrollPhase,
+  ) => void;
+  private readonly isRemoteDebuggingOn: () => boolean;
+  private readonly observeNavigation: (
+    entry: BrowserViewEntry,
+    event: NativeCaptureNavigationEvent,
+  ) => void;
+  private readonly userActivation: BrowserViewUserActivation;
 
   constructor(options: BrowserViewEntryFactoryOptions) {
     this.entries = options.entries;
@@ -108,12 +162,19 @@ export class BrowserViewEntryFactory {
     this.agentFocus = options.agentFocus;
     this.emitFocus = options.emitFocus;
     this.closeEntry = options.closeEntry;
+    this.noteCrashedGuest = options.noteCrashedGuest;
+    this.observeDesktopInput = options.observeDesktopInput;
+    this.observeGuestScroll = options.observeGuestScroll;
+    this.observeNavigation = options.observeNavigation;
+    this.isRemoteDebuggingOn = options.isRemoteDebuggingOn;
+    this.userActivation = options.userActivation;
   }
 
   createFromWebContents(
     requestedUrl: string,
     identity: BrowserViewNativeIdentity,
     profile: BrowserSessionProfile,
+    partition: string,
     webContents: BrowserViewWebContents,
   ): BrowserViewEntry {
     const entry: BrowserViewEntry = {
@@ -122,6 +183,7 @@ export class BrowserViewEntryFactory {
       guestKey: nativeGuestKey(identity.key),
       identity,
       profile,
+      partition,
       webContents,
       listeners: {
         "before-input-event": (event: Event, input: Input): void => {
@@ -130,10 +192,20 @@ export class BrowserViewEntryFactory {
         "before-mouse-event": (event: Event, mouse: MouseInputEvent): void => {
           if (this.agentFocus.handleGuestMouse(entry, mouse)) {
             event.preventDefault();
+            return;
           }
+          if (mouse.type !== "mouseDown" || isButtonless(mouse)) return;
+          const press = this.agentFocus.takePress(entry);
+          if (press.person) this.userActivation.activated(entry);
+          else this.userActivation.driven(entry);
+          if (!press.injected) this.observeDesktopInput(entry, "pointer");
         },
         "input-event": (_event: Event, input: InputEvent): void => {
           this.agentFocus.handleGuestInput(entry, input);
+          const trigger = personGesture(input);
+          if (trigger !== null) this.observeUnmarkedInput(entry, trigger);
+          const phase = scrollPhase(input.type);
+          if (phase !== null) this.observeGuestScroll(entry, phase);
         },
         "did-navigate": (_event: Event, url: string): void => {
           this.handleCommittedNavigation(entry, url);
@@ -143,14 +215,20 @@ export class BrowserViewEntryFactory {
           _url: string,
           _httpResponseCode: number,
           _httpStatusText: string,
-          _isMainFrame: boolean,
+          isMainFrame: boolean,
           processId: number,
           routingId: number,
         ): void => {
-          this.agentFocus.frameCommitted(entry, { processId, routingId });
+          this.agentFocus.frameCommitted(
+            entry,
+            { processId, routingId },
+            isMainFrame,
+          );
+          if (isMainFrame) this.observeNavigation(entry, "commit");
         },
         "did-stop-loading": (): void => {
           this.agentFocus.loadingStopped(entry);
+          this.observeNavigation(entry, "stop");
         },
         [READY_TO_COMMIT_EVENT]: (
           _event: Event,
@@ -177,7 +255,14 @@ export class BrowserViewEntryFactory {
           isInPlace: boolean,
           isMainFrame: boolean,
         ): void => {
+          if (isMainFrame && !isInPlace) {
+            this.agentFocus.navigationStarted(entry);
+            if (!entry.internalNavigation) {
+              this.userActivation.navigationStarted(entry);
+            }
+          }
           this.handleViewStartNavigation(entry, isInPlace, isMainFrame);
+          if (isMainFrame && !isInPlace) this.observeNavigation(entry, "start");
         },
         // Deliberately NOT `did-fail-load` - see `handleFailedLoad`. Electron
         // reports this only for an error page that committed.
@@ -190,7 +275,12 @@ export class BrowserViewEntryFactory {
           processId: number,
           routingId: number,
         ): void => {
-          this.agentFocus.frameCommitted(entry, { processId, routingId });
+          this.agentFocus.frameCommitted(
+            entry,
+            { processId, routingId },
+            isMainFrame,
+          );
+          if (isMainFrame) this.observeNavigation(entry, "commit");
           this.handleFailedLoad(
             entry,
             errorCode,
@@ -354,11 +444,13 @@ export class BrowserViewEntryFactory {
     // Agent/CDP navigation does not pass through navigate(), so the entry may
     // already be ready. Publish the committed URL even without a later title
     // event (an untitled page may never emit one).
-    if (entry.status === "ready" && entry.statusReason === null) {
-      this.emitStatus(entry);
-    } else {
-      this.setStatus(entry, "ready", null);
-    }
+    this.userActivation.reportCommit(entry, () => {
+      if (entry.status === "ready" && entry.statusReason === null) {
+        this.emitStatus(entry);
+      } else {
+        this.setStatus(entry, "ready", null);
+      }
+    });
     this.refreshViewport(entry);
     // Recovery for a tab something is driving - never an attach of its own.
     void entry.debugSession?.enableWhileLeased().catch(() => undefined);
@@ -401,9 +493,11 @@ export class BrowserViewEntryFactory {
     this.annotations.end(entry, "crash");
     // A crashed guest is reported as a plain `dead` tab status and its
     // renderer guest is released. There is nothing to capture from a gone
-    // renderer and nothing to hand off - the host re-materializes the durable
-    // tab later.
+    // renderer and nothing to hand off. Its home is not told now - a page
+    // that keeps crashing would be placed again and again - but the crash is
+    // remembered, so Reload or an address brings the tab back, as in Chrome.
     this.setStatus(entry, "dead", detail);
+    this.noteCrashedGuest(entry);
     this.closeEntry(entry);
   }
 
@@ -418,6 +512,10 @@ export class BrowserViewEntryFactory {
       return;
     }
     if (input.type !== "keyDown") return;
+    if (!isFromDebugger(input)) {
+      if (!input.isAutoRepeat) this.observeDesktopInput(entry, "keyboard");
+      if (isActivationKey(input)) this.userActivation.activated(entry);
+    }
     // The guest seam runs BEFORE the macOS app-menu accelerator and is the
     // only place in the chain that knows a browser tile has focus, so the
     // whole focus-scoped input policy is decided here. `preventDefault` is
@@ -435,12 +533,62 @@ export class BrowserViewEntryFactory {
       if (!input.isAutoRepeat) this.chords.dispatch(entry.surface, reserved);
       return;
     }
-    if (!(input.control || input.meta || input.shift || input.alt)) return;
+    if (this.zoomForKey(entry, input)) {
+      event.preventDefault();
+      return;
+    }
+    // The person's own, or one a DevTools client sent (an agent's), which
+    // runs no menu item.
+    const persons = this.agentFocus.takePersonsKey(entry.webContents, input);
+    entry.webContents.setIgnoreMenuShortcuts(!persons);
+    if (persons)
+      recordTabReloadKey(input, entry.webContents.id, process.platform);
+  }
+
+  /**
+   * A key of the person's that the app page took for a guest that gets none.
+   * The app runs its own chords there, so only the browser's are run here.
+   * A modifier alone takes nothing over: the dialog box the desktop shows on a
+   * takeover would get the rest of its chord.
+   */
+  handleHeldKey(entry: BrowserViewEntry, input: BrowserViewKeyInput): void {
+    if (isBareModifierKey(input.key)) return;
+    if (!input.isAutoRepeat) this.observeUnmarkedInput(entry, "keyboard");
+    const reserved = this.chords.match(entry.surface?.windowId ?? null, input);
+    if (reserved === null) {
+      this.zoomForKey(entry, input);
+      return;
+    }
+    if (reserved.command === null || input.isAutoRepeat) return;
+    this.chords.dispatch(entry.surface, reserved);
+  }
+
+  /**
+   * Input with no debugger mark to tell who made it: a guest's unmarked wheel
+   * or touch, or what the app page took for a held guest. A tool on an open
+   * DevTools port or pipe can synthesize the first and drive the page that
+   * reports the second, so with one open it takes nothing over.
+   */
+  observeUnmarkedInput(
+    entry: BrowserViewEntry,
+    trigger: BrowserViewTakeoverTrigger,
+  ): void {
+    if (!this.isRemoteDebuggingOn()) this.observeDesktopInput(entry, trigger);
+  }
+
+  /** Zooms the guest for its zoom keys; false for any other key. */
+  private zoomForKey(
+    entry: BrowserViewEntry,
+    input: BrowserViewKeyInput,
+  ): boolean {
+    if (!(input.control || input.meta || input.shift || input.alt)) {
+      return false;
+    }
     const step = browserZoomStepForKey(input.key);
-    if (step === null) return;
-    event.preventDefault();
+    if (step === null) return false;
     const factor = step === 0 ? 1 : steppedEntryZoom(entry, step);
     this.requestZoom(entry, factor);
+    return true;
   }
 }
 
@@ -475,13 +623,39 @@ export function steppedEntryZoom(
   return previous ?? BROWSER_ZOOM_FACTORS[0];
 }
 
-function browserZoomStepForKey(key: string): 1 | -1 | 0 | null {
-  if (key === "+" || key === "=") return 1;
-  if (key === "-" || key === "_") return -1;
-  if (key === "0" || key === ")") return 0;
-  return null;
-}
-
 const BROWSER_ZOOM_FACTORS: readonly number[] = [
   0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2,
 ];
+
+/**
+ * The takeover an unmarked wheel or touch begins (`isFromDebugger`). A touch
+ * is a contact, as a press is.
+ */
+function personGesture(input: InputEvent): BrowserViewTakeoverTrigger | null {
+  const trigger =
+    input.type === "mouseWheel"
+      ? "wheel"
+      : input.type === "touchStart"
+        ? "pointer"
+        : null;
+  return trigger === null || isFromDebugger(input) ? null : trigger;
+}
+
+/** A pinch moves the guest's content as a scroll does. */
+function scrollPhase(
+  type: InputEvent["type"],
+): BrowserViewGuestScrollPhase | null {
+  switch (type) {
+    case "gestureScrollBegin":
+      return "begin";
+    case "gestureScrollUpdate":
+    case "gesturePinchBegin":
+    case "gesturePinchUpdate":
+      return "update";
+    case "gestureScrollEnd":
+    case "gesturePinchEnd":
+      return "end";
+    default:
+      return null;
+  }
+}

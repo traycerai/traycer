@@ -2,6 +2,10 @@ import { isAbsolute } from "node:path";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import type { CommandFn, CommandResult } from "../runner/runner";
 import { addShell, probeShellPath } from "../store/config-store";
+import {
+  saveConfig,
+  saveEnvironmentShellEntry,
+} from "../internal/config-env-direct";
 import { writeConfigViaRunningHost } from "../internal/config-host-write";
 
 // Runner-aware `traycer config shell add`. Unlike the permissive
@@ -35,12 +39,29 @@ export function buildConfigShellAddCommand(args: {
         exitCode: 1,
       });
     }
-    const response = await writeConfigViaRunningHost("config.shell.add", {
-      path: args.path,
-      selection: { kind: "not_stated" },
-      executableWriteGrant: null,
+    const next = await saveConfig({
+      refuseWhenPlacementUnread: false,
+      inEnvironment: async (target) => {
+        const effect = await saveEnvironmentShellEntry(target, {
+          op: "add",
+          path: args.path,
+        });
+        return effect === null
+          ? addShell(args.path)
+          : { path: args.path, entries: effect.entries };
+      },
+      viaHost: (signIn) =>
+        writeConfigViaRunningHost(
+          "config.shell.add",
+          {
+            path: args.path,
+            selection: { kind: "not_stated" },
+            executableWriteGrant: null,
+          },
+          signIn,
+        ),
+      toFile: () => addShell(args.path),
     });
-    const next = response ?? (await addShell(args.path));
     return {
       data: { path: next.path, entries: next.entries },
       human: ctx.runtime.json

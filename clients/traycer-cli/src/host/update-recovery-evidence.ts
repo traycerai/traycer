@@ -14,7 +14,7 @@ import type { InstallGenerationIdentity } from "@traycer-clients/shared/host-ver
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { finalRefusalOf } from "@traycer-clients/shared/host-transport/retrying-messenger";
 import {
-  callHostRpcAtEndpoint,
+  callHostUpdateRpcAtEndpoint,
   hostRpcGateEndingOf,
 } from "../internal/host-rpc";
 import { isRefusalAfterRejectedSignIn } from "../internal/sign-in-rejection";
@@ -524,10 +524,15 @@ async function readRunningObservation(
 
   let status;
   try {
-    status = await callHostRpcAtEndpoint(
+    status = await callHostUpdateRpcAtEndpoint(
       "host.status",
       {},
-      { hostId: metadata.hostId, websocketUrl: metadata.websocketUrl },
+      {
+        hostId: metadata.hostId,
+        websocketUrl: metadata.websocketUrl,
+        hostVersion: metadata.version,
+      },
+      null,
     );
   } catch (err) {
     // An RPC ERROR FRAME is the discriminator, and it is a strong one: to

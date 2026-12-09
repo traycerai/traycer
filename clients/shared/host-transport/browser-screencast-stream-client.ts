@@ -1,5 +1,7 @@
 import {
   browserScreencastServerFrameSchema,
+  browserScreencastServerFrameV22Schema,
+  projectBrowserScreencastClientFrameToV21,
   type BrowserScreencastClientFrame,
   type BrowserScreencastOpenRequest,
   type BrowserScreencastServerFrame,
@@ -72,13 +74,37 @@ export class BrowserScreencastStreamClient {
   sendClientFrame(frame: BrowserScreencastClientFrame): void {
     if (this.closed) return;
     const version = this.session.getNegotiatedSchemaVersion();
+    if (frame.kind === "composition" && !this.servesComposition()) return;
     if (
       frame.kind === "viewport" &&
       version !== null &&
       (version.major > 2 || (version.major === 2 && version.minor >= 1))
     )
       return;
-    this.session.sendClientFrame(frame, null);
+    this.session.sendClientFrame(
+      this.servesPresentedInput()
+        ? frame
+        : projectBrowserScreencastClientFrameToV21(frame),
+      null,
+    );
+  }
+
+  /**
+   * Whether the host serves `@2.2` or later: it judges typed input against the
+   * JPEG the viewer presented, and refuses a press naming a frame or epoch it
+   * no longer presents. `false` until a version is negotiated.
+   */
+  servesPresentedInput(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version !== null &&
+      (version.major > 2 || (version.major === 2 && version.minor >= 2))
+    );
+  }
+
+  private servesComposition(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return version !== null && version.major === 2 && version.minor >= 3;
   }
 
   close(): void {
@@ -91,7 +117,10 @@ export class BrowserScreencastStreamClient {
     envelope: StreamFrameEnvelope,
     binaryPayload: Uint8Array | null,
   ): void {
-    const parsed = browserScreencastServerFrameSchema.safeParse(envelope);
+    const schema = this.servesComposition()
+      ? browserScreencastServerFrameSchema
+      : browserScreencastServerFrameV22Schema;
+    const parsed = schema.safeParse(envelope);
     if (!parsed.success) {
       // Issue paths only - a `dialogOpened` frame carries page-authored text
       // and `navState` carries the visited URL.

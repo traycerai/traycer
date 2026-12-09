@@ -1,3 +1,5 @@
+import { use } from "react";
+import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import {
   ContextMenuContent,
   ContextMenuItem,
@@ -47,7 +49,7 @@ export interface TabStripContextMenuProps {
   /** Whether this tab kind can be renamed (chat / artifact / terminal). */
   readonly canRename: boolean;
   /** Switches the tab title into the inline editable input. */
-  readonly onEditTitle: () => void;
+  readonly onEditTitle: (() => void) | null;
   /**
    * The chat cost line - opens the chat's usage/drill-down dialog.
    * `null` for every non-chat tab and for a chat whose host has not
@@ -74,6 +76,9 @@ export interface TabStripContextMenuProps {
  * artifact and scrolls the tree to highlight it.
  */
 export function TabStripContextMenu(props: TabStripContextMenuProps) {
+  const presentation = use(EpicSessionPresentationContext);
+  const readOnly =
+    presentation?.kind === "establishing" || presentation?.kind === "failed";
   const {
     groupId,
     tabId,
@@ -94,6 +99,7 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
 
   return (
     <ContextMenuContent
+      inert={readOnly}
       className="w-56"
       onCloseAutoFocus={(event) => event.preventDefault()}
     >
@@ -115,7 +121,10 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
       {canRename ? (
         <>
           <ContextMenuSeparator />
-          <ContextMenuItem onSelect={onEditTitle}>
+          <ContextMenuItem
+            disabled={onEditTitle === null}
+            onSelect={onEditTitle ?? undefined}
+          >
             <Pencil className="size-4" />
             Edit Title
           </ContextMenuItem>

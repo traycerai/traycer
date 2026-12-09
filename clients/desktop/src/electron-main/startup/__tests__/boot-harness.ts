@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { rmSync } from "node:fs";
-import { afterAll, afterEach, beforeEach, expect, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
 import { RunnerHostInvoke } from "../../../ipc-contracts/ipc-channels";
 import type { UnsyncedEditsSnapshotEntry } from "../../../ipc-contracts/app-lifecycle-types";
 import { FakeRenderer, type BootWindow } from "./boot-fixtures";
@@ -43,11 +43,10 @@ const shell = vi.hoisted(() => ({
   // The host's quit policy and whether a local host is running.
   quitMode: "none",
   hostRunning: false,
-  // Windows that own embedded browser guests, and the capture that tears them
-  // down (held open while `captureHeld` is set).
+  // Windows that own embedded browser guests, and how often a close tore a
+  // window's guests down.
   nativeTabWindows: new Set<string>(),
   captureStarted: 0,
-  captureHeld: null as Promise<void> | null,
   // What a quit that goes ahead does to the world, in the order it does it: a
   // presence verdict written for the host, a stop asked of the host, the
   // "Remember" policy saved, the service definition refreshed, the soundtrack
@@ -59,6 +58,10 @@ const shell = vi.hoisted(() => ({
   serviceRefreshes: 0,
   soundtrackFinishes: 0,
   profileCaptures: [] as Array<string | null>,
+  // Holds an exit's last captures open, before the exit is final.
+  profileCaptureHeld: null as Promise<void> | null,
+  // Runs in place of a window's page load, which fails when it rejects.
+  pageLoad: null as (() => Promise<void>) | null,
   // Electron's `app.quit()`: `before-quit` runs, and the app is gone unless a
   // listener called `preventDefault()`.
   quit: (): void => {
@@ -129,6 +132,7 @@ vi.mock("electron", () => ({
     fromWebContents: () => null,
     getAllWindows: () => shell.windows,
   },
+  webContents: { fromId: () => undefined },
   shell: {
     openExternal: () => Promise.resolve(),
     openPath: () => Promise.resolve(""),
@@ -162,7 +166,7 @@ vi.mock("../../windows/window-factory", async () => {
       shell.windows.push(window);
       return window;
     },
-    loadMainWindow: () => Promise.resolve(),
+    loadMainWindow: () => shell.pageLoad?.() ?? Promise.resolve(),
   };
 });
 
@@ -269,8 +273,8 @@ vi.mock("../../host/host-lifecycle-transitions", () => ({
     currentRunAdmission(): null {
       return null;
     }
-    readRunAdmission(): Promise<null> {
-      return Promise.resolve(null);
+    readRunIsTerminal(): Promise<boolean> {
+      return Promise.resolve(false);
     }
     readQuitPolicy(): Promise<{ mode: string; rev: number }> {
       return Promise.resolve({ mode: shell.quitMode, rev: 1 });
@@ -495,18 +499,19 @@ vi.mock("../../ipc/browser-view-ipc", () => ({
         shell.nativeTabWindows.has(windowId),
       closeNativeSessionsForWindow: () => {
         shell.captureStarted += 1;
-        return shell.captureHeld ?? Promise.resolve();
+        return Promise.resolve();
       },
     },
     sessions: {
       captureFinalPrimaryProfiles: (windowId: string | null) => {
         shell.profileCaptures.push(windowId);
-        return Promise.resolve();
+        return shell.profileCaptureHeld ?? Promise.resolve();
       },
       retainWindows: () => undefined,
       notifySystemResumed: () => undefined,
     },
     preparation: null,
+    flushRemotePartitions: async () => undefined,
   }),
 }));
 vi.mock("../../ipc/soundtrack-recording-ipc", () => ({
@@ -627,6 +632,30 @@ export async function bootOneWindow(
   return renderer;
 }
 
+/** Saves a new landing draft in the window, as its renderer does. */
+export async function writeDraft(
+  renderer: FakeRenderer,
+  id: string,
+): Promise<void> {
+  await invoke(RunnerHostInvoke.perWindowStateUpdate, renderer.window, {
+    landingDraftEdits: [
+      {
+        kind: "create",
+        clearRevision: 0,
+        draft: {
+          id,
+          content: { type: "doc" },
+          selection: null,
+          lastTouchedAt: 1,
+          settings: null,
+          workspace: null,
+          closed: false,
+        },
+      },
+    ],
+  });
+}
+
 /** What the person ends up with once the quit has been decided. */
 export async function quitOutcome(): Promise<"app quit" | "app stayed open"> {
   await vi.waitFor(
@@ -643,6 +672,11 @@ export async function quitOutcome(): Promise<"app quit" | "app stayed open"> {
  * `shell` before each case, the original process fields restored after.
  */
 export function useBootHarness(): void {
+  // The first import of the whole app is the slow part, and no case's to time.
+  beforeAll(async () => {
+    await import("../desktop-startup");
+  }, 60_000);
+
   beforeEach(() => {
     vi.resetModules();
     shell.windows.length = 0;
@@ -662,13 +696,14 @@ export function useBootHarness(): void {
     shell.hostRunning = false;
     shell.nativeTabWindows.clear();
     shell.captureStarted = 0;
-    shell.captureHeld = null;
     shell.verdicts.length = 0;
     shell.stopRequests.length = 0;
     shell.modeWrites.length = 0;
     shell.serviceRefreshes = 0;
     shell.soundtrackFinishes = 0;
     shell.profileCaptures.length = 0;
+    shell.profileCaptureHeld = null;
+    shell.pageLoad = null;
   });
 
   afterEach(() => {

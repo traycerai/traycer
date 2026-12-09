@@ -3,10 +3,12 @@ import {
   act,
   cleanup,
   fireEvent,
-  render,
+  render as renderBare,
   screen,
   waitFor,
+  type RenderResult,
 } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import {
   afterEach,
@@ -17,10 +19,11 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
-import type { ReactElement } from "react";
+import type { ReactElement, ReactNode } from "react";
 import type {
   BrowserOpenedTab,
   BrowserSessionInfo,
+  BrowserTabInfo,
 } from "@traycer/protocol/host/browser/contracts";
 import {
   sessionInfo,
@@ -42,6 +45,8 @@ import {
   acquireBrowserSessionsCoordinator,
   browserSessionsCoordinatorKey,
   browserSessionsCoordinatorState,
+  type BrowserOpenTabOnWindowOutcome,
+  type BrowserReopenTabHere,
   type PendingBrowserTabRequest,
 } from "@/lib/browser-view/sessions/browser-sessions-coordinator";
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
@@ -56,6 +61,24 @@ const harness = vi.hoisted(() => ({
   // desktop co-located with the tile's host. A viewer-only client sets it
   // false, and then never reaches the native or rebind branches at all.
   canMaterializeElectron: true,
+  remoteDesktopAcceptance: null as {
+    readonly desktopWindowId: string;
+    readonly accepted: boolean;
+    readonly refusalReason: "host_disallows_remote_runtime" | null;
+  } | null,
+  remoteDesktopPlacementPending: false,
+  reopenTabHere: null as BrowserReopenTabHere | null,
+  openTabOnWindow: vi.fn<
+    (
+      sessionId: string | null,
+      tabId: string | null,
+      url: string,
+      desktopWindowId: string,
+    ) => Promise<BrowserOpenTabOnWindowOutcome>
+  >(() => Promise.reject(new Error("not used"))),
+  prepareOpenTabOnWindow: () => {
+    throw new Error("not used");
+  },
   /**
    * Which (re)negotiated connection the coordinator is on. Bumping it is how
    * this suite spells "the host was upgraded and the stream came back" without
@@ -185,6 +208,13 @@ function sessionsContextValue() {
     lifecycle: harness.lifecycle,
     inventoryReady: harness.inventoryReady,
     canMaterializeElectron: harness.canMaterializeElectron,
+    remoteDesktopAcceptance: harness.remoteDesktopAcceptance,
+    remoteDesktopPlacementPending: harness.remoteDesktopPlacementPending,
+    reopenTabHere: harness.reopenTabHere,
+    openTabOnWindow: harness.openTabOnWindow,
+    prepareOpenTabOnWindow: () => {
+      throw new Error("not used");
+    },
     connectionGeneration: harness.connectionGeneration,
     items: harness.items,
     viewports: {},
@@ -344,7 +374,9 @@ vi.mock("@/components/browser-tile/browser-peek-tile", async () => {
           data-session={props.node.sessionId}
           data-tab={props.node.tabId}
           data-complete-means={props.completeMeans}
-        />
+        >
+          {props.completeMeans === "native-handoff" ? "Going native" : null}
+        </button>
       );
     },
   };
@@ -432,6 +464,20 @@ function binding(): ElectronTabBinding {
     control: vi.fn(async () => {}),
     bindSurface: vi.fn(),
   };
+}
+
+/** Every tile renders under a QueryClient: Continue here's request is a mutation. */
+function render(ui: ReactElement): RenderResult {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+      mutations: { retry: false },
+    },
+  });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+  );
+  return renderBare(ui, { wrapper });
 }
 
 function tileElement(paneId: string): ReactElement {
@@ -2233,5 +2279,758 @@ describe("BrowserSessionTile attention consumption wiring", () => {
       expect.anything(),
       false,
     );
+  });
+});
+
+describe("BrowserSessionTile remote dormant session wake and refusal fallback", () => {
+  beforeEach(() => {
+    cleanup();
+    harness.binding = null;
+    harness.items = [session("dormant", "dormant")];
+    harness.lifecycle = "live";
+    harness.inventoryReady = true;
+    harness.canMaterializeElectron = true;
+    harness.remoteDesktopAcceptance = {
+      desktopWindowId: "window-a",
+      accepted: true,
+      refusalReason: null,
+    };
+    harness.remoteDesktopPlacementPending = false;
+    harness.connectionGeneration = 0;
+    harness.attachTab.mockReset();
+    harness.openTabOnWindow.mockReset();
+    harness.openTabOnWindow.mockImplementation(() =>
+      Promise.reject(new Error("not stubbed")),
+    );
+    reachabilityHarness.status = "reachable";
+    desktopWindowIdHarness.windowId = "window-a";
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("wakes a dormant remote session once via openTabOnWindow and never calls attachTab", async () => {
+    const wake = Promise.withResolvers<{
+      readonly ok: true;
+      readonly placement: "placed";
+      readonly sessionId: string;
+      readonly tabId: string;
+      readonly handoffToken: null;
+    }>();
+    harness.openTabOnWindow.mockImplementation(() => wake.promise);
+
+    const { rerender } = render(tileElement("pane-1"));
+    await waitFor(() => {
+      expect(harness.openTabOnWindow).toHaveBeenCalledTimes(1);
+    });
+    expect(harness.openTabOnWindow).toHaveBeenCalledWith(
+      "sess-1",
+      "tab-1",
+      "https://example.com/page",
+      "window-a",
+    );
+    expect(harness.attachTab).not.toHaveBeenCalled();
+    expect(screen.getByText("Loading browser session…")).toBeTruthy();
+    expect(screen.queryByTestId("headless-browser-tab")).toBeNull();
+
+    await act(async () => {
+      wake.resolve({
+        ok: true,
+        placement: "placed",
+        sessionId: "sess-1",
+        tabId: "tab-1",
+        handoffToken: null,
+      });
+      await Promise.resolve();
+    });
+
+    // Re-rendering does not trigger a second openTabOnWindow on the same connection.
+    rerender(tileElement("pane-1"));
+    expect(harness.openTabOnWindow).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("headless-browser-tab")).toBeNull();
+
+    harness.binding = binding();
+    harness.items = [session("ready", "electron")];
+    rerender(tileElement("pane-1"));
+    expect(screen.getByTestId("managed-electron-tab")).toBeTruthy();
+  });
+
+  it.each([
+    ["live headless session", session("ready", "headless")],
+    [
+      "dormant tab inside a live headless session",
+      session("dormant", "headless"),
+    ],
+  ])(
+    "never calls openTabOnWindow or attachTab for a %s and renders BrowserPeekTile",
+    async (_label, targetSession) => {
+      harness.items = [targetSession];
+      render(tileElement("pane-1"));
+
+      await Promise.resolve();
+      expect(harness.openTabOnWindow).not.toHaveBeenCalled();
+      expect(harness.attachTab).not.toHaveBeenCalled();
+      expect(screen.getByTestId("headless-browser-tab")).toBeTruthy();
+      expect(screen.queryByTestId("managed-electron-tab")).toBeNull();
+    },
+  );
+
+  it("renders BrowserPeekTile instead of the real branch when openTabOnWindow is not accepted or remote window is not accepted", async () => {
+    harness.openTabOnWindow.mockResolvedValue({
+      ok: false,
+      placement: "not_accepted",
+      reason: "Remote window refused.",
+    });
+
+    const { rerender } = render(tileElement("pane-1"));
+    await waitFor(() => {
+      expect(screen.getByTestId("headless-browser-tab")).toBeTruthy();
+    });
+    expect(screen.queryByTestId("managed-electron-tab")).toBeNull();
+
+    harness.openTabOnWindow.mockReset();
+    harness.canMaterializeElectron = false;
+    harness.remoteDesktopAcceptance = {
+      desktopWindowId: "window-a",
+      accepted: false,
+      refusalReason: "host_disallows_remote_runtime",
+    };
+    rerender(tileElement("pane-1"));
+    expect(harness.openTabOnWindow).not.toHaveBeenCalled();
+    expect(screen.getByTestId("headless-browser-tab")).toBeTruthy();
+    expect(screen.queryByTestId("managed-electron-tab")).toBeNull();
+  });
+
+  it("wakes non-primary dormant tab with its own tabId and falls back cleanly on mismatched outcome.tabId", async () => {
+    const multiTabSession = sessionInfo({
+      sessionId: "sess-1",
+      hostId: "host-test",
+      lastActivityAt: 2,
+      runtime: { kind: "dormant", revision: 1 },
+      tabs: [
+        tabInfo({
+          tabId: "tab-1",
+          url: "https://example.com/first",
+          status: "dormant",
+          title: "First",
+        }),
+        tabInfo({
+          tabId: "tab-2",
+          url: "https://example.com/second",
+          status: "dormant",
+          title: "Second",
+        }),
+      ],
+    });
+    const tab2Node: BrowserSessionTileRef = {
+      ...NODE,
+      id: "browser-session:sess-1:tab-2",
+      tabId: "tab-2",
+    };
+    harness.items = [multiTabSession];
+    harness.openTabOnWindow.mockResolvedValue({
+      ok: true,
+      placement: "placed",
+      sessionId: "sess-1",
+      tabId: "other-tab",
+      handoffToken: null,
+    });
+
+    render(
+      <BrowserSessionTile
+        node={tab2Node}
+        viewTabId="view-1"
+        paneId="pane-1"
+        epicId="epic-1"
+        isActive
+      />,
+    );
+    await waitFor(() => {
+      expect(harness.openTabOnWindow).toHaveBeenCalledWith(
+        "sess-1",
+        "tab-2",
+        "https://example.com/second",
+        "window-a",
+      );
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("headless-browser-tab")).toBeTruthy();
+    });
+    expect(screen.queryByTestId("managed-electron-tab")).toBeNull();
+  });
+
+  it("holds dormant remote tile on Loading browser session while remoteDesktopPlacementPending is true, but mounts live headless immediately", () => {
+    harness.canMaterializeElectron = false;
+    harness.remoteDesktopAcceptance = null;
+    harness.remoteDesktopPlacementPending = true;
+    harness.items = [session("dormant", "dormant")];
+
+    const { rerender } = render(tileElement("pane-1"));
+    expect(screen.getByText("Loading browser session…")).toBeTruthy();
+    expect(screen.queryByTestId("headless-browser-tab")).toBeNull();
+    expect(harness.openTabOnWindow).not.toHaveBeenCalled();
+    expect(harness.attachTab).not.toHaveBeenCalled();
+
+    harness.items = [session("ready", "headless")];
+    rerender(tileElement("pane-1"));
+    expect(screen.getByTestId("headless-browser-tab")).toBeTruthy();
+    expect(screen.queryByText("Loading browser session…")).toBeNull();
+  });
+
+  it("recovers back to BrowserPeekTile when a placed dormant wake fails to bind before the deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      harness.openTabOnWindow.mockResolvedValue({
+        ok: true,
+        placement: "placed",
+        sessionId: "sess-1",
+        tabId: "tab-1",
+        handoffToken: null,
+      });
+
+      render(tileElement("pane-1"));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(harness.openTabOnWindow).toHaveBeenCalledTimes(1);
+      expect(screen.getByText("Reconnecting browser tab…")).toBeTruthy();
+      expect(screen.queryByTestId("headless-browser-tab")).toBeNull();
+
+      await act(async () => {
+        vi.advanceTimersByTime(10_000);
+        await Promise.resolve();
+      });
+      expect(screen.getByTestId("headless-browser-tab")).toBeTruthy();
+      expect(screen.queryByTestId("managed-electron-tab")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("re-wakes natively via a second openTabOnWindow when a session sleeps back to dormant at a new revision", async () => {
+    harness.openTabOnWindow
+      .mockResolvedValueOnce({
+        ok: true,
+        placement: "placed",
+        sessionId: "sess-1",
+        tabId: "tab-1",
+        handoffToken: null,
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        placement: "placed",
+        sessionId: "sess-1",
+        tabId: "tab-1",
+        handoffToken: null,
+      });
+
+    const { rerender } = render(tileElement("pane-1"));
+    await waitFor(() => {
+      expect(harness.openTabOnWindow).toHaveBeenCalledTimes(1);
+    });
+
+    harness.binding = binding();
+    harness.items = [session("ready", "electron")];
+    rerender(tileElement("pane-1"));
+    expect(screen.getByTestId("managed-electron-tab")).toBeTruthy();
+
+    harness.binding = null;
+    harness.items = [
+      sessionInfo({
+        sessionId: "sess-1",
+        hostId: "host-test",
+        lastActivityAt: 3,
+        runtime: { kind: "dormant", revision: 2 },
+        tabs: [
+          tabInfo({
+            tabId: "tab-1",
+            url: "https://example.com/page",
+            status: "dormant",
+            title: "Example",
+          }),
+        ],
+      }),
+    ];
+    rerender(tileElement("pane-1"));
+
+    await waitFor(() => {
+      expect(harness.openTabOnWindow).toHaveBeenCalledTimes(2);
+    });
+    expect(screen.queryByTestId("headless-browser-tab")).toBeNull();
+    expect(screen.getByText("Reconnecting browser tab…")).toBeTruthy();
+  });
+
+  it("resets a transient stream fallback at revision 1 once the dormant session advances to revision 2", async () => {
+    harness.openTabOnWindow
+      .mockResolvedValueOnce({
+        ok: false,
+        placement: "not_accepted",
+        reason: "Transient refusal at revision 1.",
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        placement: "placed",
+        sessionId: "sess-1",
+        tabId: "tab-1",
+        handoffToken: null,
+      });
+
+    const { rerender } = render(tileElement("pane-1"));
+    await waitFor(() => {
+      expect(screen.getByTestId("headless-browser-tab")).toBeTruthy();
+    });
+    expect(harness.openTabOnWindow).toHaveBeenCalledTimes(1);
+
+    harness.items = [
+      sessionInfo({
+        sessionId: "sess-1",
+        hostId: "host-test",
+        lastActivityAt: 3,
+        runtime: { kind: "dormant", revision: 2 },
+        tabs: [
+          tabInfo({
+            tabId: "tab-1",
+            url: "https://example.com/page",
+            status: "dormant",
+            title: "Example",
+          }),
+        ],
+      }),
+    ];
+    rerender(tileElement("pane-1"));
+
+    await waitFor(() => {
+      expect(harness.openTabOnWindow).toHaveBeenCalledTimes(2);
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("headless-browser-tab")).toBeNull();
+    });
+    expect(screen.getByText("Reconnecting browser tab…")).toBeTruthy();
+  });
+
+  it("asks once when the tile is hidden and shown again while the wake is unanswered", async () => {
+    const wake = Promise.withResolvers<BrowserOpenTabOnWindowOutcome>();
+    harness.openTabOnWindow.mockImplementation(() => wake.promise);
+    const shown = (visible: boolean): ReactElement => (
+      <TabBodySelectedContext.Provider value={visible}>
+        {tileElement("pane-1")}
+      </TabBodySelectedContext.Provider>
+    );
+
+    const { rerender } = render(shown(true));
+    await waitFor(() => {
+      expect(harness.openTabOnWindow).toHaveBeenCalledTimes(1);
+    });
+    rerender(shown(false));
+    rerender(shown(true));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(harness.openTabOnWindow).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      wake.resolve({
+        ok: true,
+        placement: "placed",
+        sessionId: "sess-1",
+        tabId: "tab-1",
+        handoffToken: null,
+      });
+      await Promise.resolve();
+    });
+    rerender(shown(false));
+    rerender(shown(true));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(harness.openTabOnWindow).toHaveBeenCalledTimes(1);
+  });
+
+  it("wakes a dormant sibling tab inside a live remote electron session via openTabOnWindow and falls back on not_accepted", async () => {
+    const wake = Promise.withResolvers<BrowserOpenTabOnWindowOutcome>();
+    harness.openTabOnWindow.mockImplementationOnce(() => wake.promise);
+    harness.items = [session("dormant", "electron")];
+
+    const { rerender } = render(tileElement("pane-1"));
+    await waitFor(() => {
+      expect(harness.openTabOnWindow).toHaveBeenCalledTimes(1);
+    });
+    expect(harness.openTabOnWindow).toHaveBeenCalledWith(
+      "sess-1",
+      "tab-1",
+      "https://example.com/page",
+      "window-a",
+    );
+    expect(harness.attachTab).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("headless-browser-tab")).toBeNull();
+    expect(screen.getByText("Loading browser session…")).toBeTruthy();
+
+    await act(async () => {
+      wake.resolve({
+        ok: true,
+        placement: "placed",
+        sessionId: "sess-1",
+        tabId: "tab-1",
+        handoffToken: null,
+      });
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId("headless-browser-tab")).toBeNull();
+    expect(screen.getByText("Reconnecting browser tab…")).toBeTruthy();
+
+    // New dormant revision whose openTabOnWindow answers not_accepted falls back to BrowserPeekTile.
+    harness.openTabOnWindow.mockResolvedValueOnce({
+      ok: false,
+      placement: "not_accepted",
+      reason: "Remote window refused.",
+    });
+    harness.connectionGeneration = 1;
+    rerender(tileElement("pane-1"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("headless-browser-tab")).toBeTruthy();
+    });
+    expect(harness.attachTab).not.toHaveBeenCalled();
+  });
+});
+
+describe("BrowserSessionTile a tab drawn on another device", () => {
+  const REMOTE_PLACEMENT = {
+    locality: "remote",
+    deviceLabel: "Studio Mac",
+  } as const;
+  const reopenTabHere = vi.fn<BrowserReopenTabHere>(() =>
+    Promise.reject(new Error("not stubbed")),
+  );
+
+  /** A ready electron session whose tabs are the given [tabId, status, bound window] rows. */
+  function electronSession(
+    nativePlacement: BrowserTabInfo["nativePlacement"],
+    rows: ReadonlyArray<readonly [string, "ready" | "dormant", string | null]>,
+  ): BrowserSessionInfo {
+    return {
+      ...session("ready", "electron"),
+      openedBy: "user",
+      tabs: rows.map(([tabId, status, boundWindowId]) =>
+        tabInfo({
+          tabId,
+          url: "https://example.com/page",
+          status,
+          boundWindowId,
+          nativePlacement,
+        }),
+      ),
+    };
+  }
+
+  beforeEach(() => {
+    cleanup();
+    harness.binding = null;
+    harness.lifecycle = "live";
+    harness.inventoryReady = true;
+    harness.canMaterializeElectron = true;
+    harness.remoteDesktopAcceptance = null;
+    harness.remoteDesktopPlacementPending = false;
+    harness.connectionGeneration = 0;
+    harness.attachTab.mockReset();
+    harness.attachTab.mockImplementation(() => Promise.resolve());
+    harness.openTabOnWindow.mockReset();
+    harness.openTabOnWindow.mockImplementation(() =>
+      Promise.reject(new Error("not stubbed")),
+    );
+    harness.frameOrder.length = 0;
+    reopenTabHere.mockReset();
+    reopenTabHere.mockImplementation(() =>
+      Promise.reject(new Error("not stubbed")),
+    );
+    harness.reopenTabHere = reopenTabHere;
+    reachabilityHarness.status = "reachable";
+    desktopWindowIdHarness.windowId = "window-a";
+  });
+
+  afterEach(() => {
+    cleanup();
+    harness.reopenTabHere = null;
+    harness.remoteDesktopAcceptance = null;
+  });
+
+  async function confirmContinue(): Promise<void> {
+    fireEvent.click(screen.getByRole("button", { name: "Continue here" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Reload and continue" }),
+    );
+    await act(() => Promise.resolve());
+  }
+
+  it("on a co-located desktop shows where the tab is open and continues it into this window", async () => {
+    harness.items = [
+      electronSession(REMOTE_PLACEMENT, [["tab-1", "ready", "window-b"]]),
+    ];
+
+    renderTile();
+
+    expect(screen.getByText("Open on Studio Mac")).toBeTruthy();
+    expect(screen.queryByTestId("browser-tab-other-window")).toBeNull();
+    expect(reopenTabHere).not.toHaveBeenCalled();
+    await confirmContinue();
+    expect(reopenTabHere).toHaveBeenCalledTimes(1);
+    expect(reopenTabHere).toHaveBeenCalledWith("sess-1", "tab-1", "window-a");
+  });
+
+  it("on an accepted remote desktop treats any other window as another device and targets the accepted window", async () => {
+    harness.remoteDesktopAcceptance = {
+      desktopWindowId: "window-remote",
+      accepted: true,
+      refusalReason: null,
+    };
+    harness.items = [electronSession(null, [["tab-1", "ready", "window-b"]])];
+
+    renderTile();
+
+    expect(
+      screen.getByText("Open in the desktop app on another device"),
+    ).toBeTruthy();
+    await confirmContinue();
+    expect(reopenTabHere).toHaveBeenCalledWith(
+      "sess-1",
+      "tab-1",
+      "window-remote",
+    );
+  });
+
+  it("keeps Open in your other window for a co-located desktop's own other window", () => {
+    harness.items = [
+      electronSession({ locality: "home", deviceLabel: null }, [
+        ["tab-1", "ready", "window-b"],
+      ]),
+    ];
+
+    renderTile();
+
+    expect(screen.getByTestId("browser-tab-other-window").textContent).toBe(
+      "Open in your other window",
+    );
+    expect(screen.getByRole("button", { name: "Show here" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Continue here" })).toBeNull();
+  });
+
+  it("keeps today's other-window states when the host does not offer reopenTabHere", () => {
+    harness.reopenTabHere = null;
+    harness.items = [
+      electronSession(REMOTE_PLACEMENT, [["tab-1", "ready", "window-b"]]),
+    ];
+
+    renderTile();
+
+    expect(screen.getByTestId("browser-tab-other-window")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Continue here" })).toBeNull();
+    expect(screen.queryByText("Open on Studio Mac")).toBeNull();
+  });
+
+  it("never asks the host to attach a tab whose session is live on another device", async () => {
+    harness.items = [
+      electronSession(REMOTE_PLACEMENT, [["tab-1", "ready", "window-b"]]),
+    ];
+
+    renderTile();
+    await act(() => Promise.resolve());
+
+    expect(harness.attachTab).not.toHaveBeenCalled();
+  });
+
+  it("never wakes a dormant sibling tab here while its session is live on another device", async () => {
+    for (const [siblingPlacement, expectedHeading] of [
+      [REMOTE_PLACEMENT, "Open on Studio Mac"],
+      [null, "Open in the desktop app on another device"],
+    ] as const) {
+      cleanup();
+      harness.frameOrder.length = 0;
+      harness.openTabOnWindow.mockClear();
+      harness.attachTab.mockClear();
+      reopenTabHere.mockReset();
+      reopenTabHere.mockResolvedValue({
+        ok: true,
+        sessionId: "sess-1",
+        tabId: "tab-1",
+        runtimeKind: "electron",
+        alreadyReachable: false,
+      });
+      harness.remoteDesktopAcceptance = {
+        desktopWindowId: "window-a",
+        accepted: true,
+        refusalReason: null,
+      };
+      harness.items = [
+        {
+          ...session("ready", "electron"),
+          openedBy: "user",
+          tabs: [
+            tabInfo({
+              tabId: "tab-1",
+              url: "https://example.com/page",
+              status: "dormant",
+              boundWindowId: null,
+              nativePlacement: null,
+            }),
+            tabInfo({
+              tabId: "tab-2",
+              url: "https://example.com/page",
+              status: "ready",
+              boundWindowId: "window-b",
+              nativePlacement: siblingPlacement,
+            }),
+          ],
+        },
+      ];
+
+      renderTile();
+      await act(() => Promise.resolve());
+
+      expect(screen.getByText(expectedHeading)).toBeTruthy();
+      expect(
+        screen.getByRole("button", { name: "Continue here" }),
+      ).toBeTruthy();
+      expect(screen.queryByText("Going native")).toBeNull();
+      expect(screen.queryByTestId("headless-browser-tab")).toBeNull();
+      expect(harness.frameOrder).not.toContain("screencastSubscribe");
+      expect(harness.openTabOnWindow).not.toHaveBeenCalled();
+      expect(harness.attachTab).not.toHaveBeenCalled();
+
+      await confirmContinue();
+      expect(reopenTabHere).toHaveBeenCalledTimes(1);
+      expect(reopenTabHere).toHaveBeenCalledWith("sess-1", "tab-1", "window-a");
+    }
+  });
+
+  it("offers no Continue here on a session an agent opened, says where it is open, and neither moves nor wakes it", async () => {
+    harness.remoteDesktopAcceptance = {
+      desktopWindowId: "window-a",
+      accepted: true,
+      refusalReason: null,
+    };
+    const live = electronSession(REMOTE_PLACEMENT, [
+      ["tab-1", "ready", "window-b"],
+    ]);
+    const dormantSibling = electronSession(null, [
+      ["tab-1", "dormant", null],
+      ["tab-2", "ready", "window-b"],
+    ]);
+    for (const [agentSession, place] of [
+      [live, "Studio Mac"],
+      [dormantSibling, "another device"],
+    ] as const) {
+      cleanup();
+      harness.items = [{ ...agentSession, openedBy: "agent" }];
+
+      renderTile();
+      await act(() => Promise.resolve());
+
+      expect(
+        screen.getByText(
+          `This tab is open in the Traycer desktop app on ${place}, so it can't be streamed here.`,
+        ),
+      ).toBeTruthy();
+      expect(screen.queryByRole("button", { name: /Continue/ })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Show here" })).toBeNull();
+      expect(screen.queryByText("Going native")).toBeNull();
+      expect(harness.frameOrder).not.toContain("screencastSubscribe");
+      expect(harness.openTabOnWindow).not.toHaveBeenCalled();
+      expect(harness.attachTab).not.toHaveBeenCalled();
+      expect(reopenTabHere).not.toHaveBeenCalled();
+    }
+  });
+
+  type RuntimeKind = BrowserSessionInfo["runtime"]["kind"];
+
+  function showRuntime(kind: RuntimeKind, revision: number): void {
+    harness.binding = kind === "electron" ? binding() : null;
+    harness.items = [
+      {
+        ...session(kind === "dormant" ? "dormant" : "ready", kind),
+        runtime: { kind, revision },
+      },
+    ];
+  }
+
+  function demotionNoteShown(): boolean {
+    return screen.queryByTestId("browser-runtime-demotion-note") !== null;
+  }
+
+  /**
+   * Whether the note is up after each runtime frame the host sends, starting
+   * from a live Electron tab and bumping the revision on every frame.
+   */
+  function noteAfterElectron(next: readonly RuntimeKind[]): boolean[] {
+    showRuntime("electron", 1);
+    const view = render(tileElement("pane-1"));
+    const shown = [demotionNoteShown()];
+    next.forEach((kind, index) => {
+      showRuntime(kind, index + 2);
+      view.rerender(tileElement("pane-1"));
+      shown.push(demotionNoteShown());
+    });
+    return shown;
+  }
+
+  it("shows Continuing streamed from on a co-located desktop when a released phone's open demotes its tab, as today", () => {
+    expect(noteAfterElectron(["headless"])).toEqual([false, true]);
+    expect(
+      screen.getByTestId("browser-runtime-demotion-note").textContent,
+    ).toContain("Continuing streamed from");
+  });
+
+  it("shows it on the headless frame of a 2.5 Continue on phone from a co-located desktop, not on the dormant one", () => {
+    expect(noteAfterElectron(["dormant", "headless"])).toEqual([
+      false,
+      false,
+      true,
+    ]);
+  });
+
+  it("never shows it on a remote desktop, accepted or not", () => {
+    for (const remote of [
+      {
+        canMaterializeElectron: true,
+        acceptance: {
+          desktopWindowId: "window-remote",
+          accepted: true,
+          refusalReason: null,
+        },
+      },
+      {
+        canMaterializeElectron: false,
+        acceptance: {
+          desktopWindowId: "window-remote",
+          accepted: false,
+          refusalReason: "host_disallows_remote_runtime",
+        },
+      },
+    ] as const) {
+      for (const next of [["headless"], ["dormant", "headless"]] as const) {
+        cleanup();
+        desktopWindowIdHarness.windowId = "window-remote";
+        harness.canMaterializeElectron = remote.canMaterializeElectron;
+        harness.remoteDesktopAcceptance = remote.acceptance;
+        expect(noteAfterElectron(next)).not.toContain(true);
+      }
+    }
+  });
+
+  it("keeps today's note on a phone", () => {
+    desktopWindowIdHarness.windowId = null;
+    harness.canMaterializeElectron = false;
+
+    expect(noteAfterElectron(["headless"])).toEqual([false, true]);
+  });
+
+  it("never shows it for a dormant frame alone", () => {
+    expect(noteAfterElectron(["dormant"])).toEqual([false, false]);
+    cleanup();
+    expect(noteAfterElectron(["dormant", "electron"])).toEqual([
+      false,
+      false,
+      false,
+    ]);
   });
 });

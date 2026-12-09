@@ -1,3 +1,4 @@
+import { HOST_LOGIN_ITEM_APPROVAL_REQUIRED } from "@traycer-clients/shared/platform/runner-host";
 import { randomUUID } from "node:crypto";
 import { app } from "electron";
 import { constants } from "node:fs";
@@ -13,6 +14,7 @@ import {
   hasUnappliedPendingLoginItemRevision,
   hostManagesHostLoginItem,
   readHostLaunchdJobs,
+  readHostLaunchdJobTarget,
   readHostLoginItemStatus,
   readParkedRegistrationTakeover,
   type HostLoginItemStatus,
@@ -75,6 +77,10 @@ import {
 import type { HostUpdateAttemptPhase } from "@traycer/protocol/config/host-update-attempt";
 import { hostUpdateFailureMessage } from "@traycer-clients/shared/host-update/store-format-refusal-copy";
 import { HOST_UPDATE_SERVICE_UNSTARTABLE_EXIT_CODE } from "@traycer/protocol/host/lifecycle-constants";
+import {
+  isHostVersionBelow,
+  MINIMUM_HOST_VERSION,
+} from "@traycer/protocol/host/minimum-host-version";
 import { readHostServiceOwner } from "./host-owner";
 import {
   runDesktopActivationSegment,
@@ -136,6 +142,8 @@ import {
   AUTOMATIC_INTENTS_QUIESCED_MESSAGE,
   HOST_NOT_SERVICE_RUN_MESSAGE,
   HOST_REMOVED_BY_USER_MESSAGE,
+  HOST_RUN_UNCONFIRMED_DETAIL,
+  HOST_RUN_UNCONFIRMED_MESSAGE,
   HOST_RESTART_TARGET_CHANGED_MESSAGE,
   HOST_STARTUP_TURNED_OFF_NOTE,
   HOST_UNINSTALL_HOST_BUSY_MESSAGE,
@@ -233,8 +241,13 @@ export const DESKTOP_LOCK_WAIT_MS = 30_000;
 export const DESKTOP_LOCK_POLL_INTERVAL_MS = 100;
 const CLI_LOCK_BUSY_CODE = "E_CLI_LOCK_BUSY";
 const HOST_BUSY_CODE = "E_HOST_BUSY";
+const HOST_UPDATE_SHUTDOWN_DEFERRED = {
+  kind: "deferred",
+  message: "The host isn't ready to restart. The update is still waiting.",
+} as const;
 const HOST_UPDATE_ATTEMPT_ACTIVE_CODE = "E_HOST_UPDATE_ATTEMPT_ACTIVE";
 const HOST_NOT_SERVICE_RUN_CODE = "E_HOST_NOT_SERVICE_RUN";
+const HOST_RUN_UNCONFIRMED_CODE = "E_HOST_RUN_UNCONFIRMED";
 const HOST_UNINSTALL_HOST_RUNNING_CODE = "E_HOST_UNINSTALL_HOST_RUNNING";
 const HOST_RESTART_TARGET_CHANGED_CODE = "E_HOST_RESTART_TARGET_CHANGED";
 
@@ -315,6 +328,13 @@ export interface AutomaticIntentHold {
   release(): void;
 }
 
+/**
+ * Why a teardown left the login item alone on packaged macOS: the running
+ * host is a terminal run (Uninstall and Remove), or the supervisor record was
+ * in a writer's hand, so it could not be told (all three, Disable included).
+ */
+type LoginItemTeardownOverRun = "terminal-run" | "run-unconfirmed";
+
 /** What a host start resolves while host starts are suspended. */
 interface HostStartSuspended {
   readonly kind: "deferred";
@@ -394,23 +414,10 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-// Single user-visible message for the SMAppService approval state. The sole
-// canonical copy (Tech Plan judgment call 3): every caller that used to
-// import this from the now-deleted `app/host-respawn.ts` - the ensure fast
-// path, IPC respawn, menu/tray respawn - now gets it from here, so the
-// actionable copy can never drift into two texts that quietly diverge.
-function approvalRequiredMessage(): string {
-  return (
-    "Traycer's background host is registered but disabled by macOS. " +
-    "Open System Settings → General → Login Items & Extensions and turn on " +
-    'Traycer under "Allow in the Background", then click Retry.'
-  );
-}
-
 /**
  * Single user-visible message for the one park `traycer host doctor` cannot
  * clear: a Background Task Management record still registered under the legacy
- * CLI label (`legacy-registered`). Sibling of {@link approvalRequiredMessage},
+ * CLI label (`legacy-registered`). Sibling of {@link HOST_LOGIN_ITEM_APPROVAL_REQUIRED},
  * here for the same reason - the actionable copy stays canonical.
  *
  * Routing a person to `doctor` here is worse than saying nothing, because
@@ -489,7 +496,7 @@ function parkedWithNoHostMessage(args: {
   readonly doctorMessage: string;
 }): string {
   if (args.loginItemStatus === "requires-approval") {
-    return approvalRequiredMessage();
+    return HOST_LOGIN_ITEM_APPROVAL_REQUIRED.message;
   }
   return args.refusal === "legacy-registered"
     ? staleLoginItemMessage()
@@ -1088,6 +1095,7 @@ export interface HostControllerHostLifecycle {
  */
 export interface HostControllerSupervisorRun {
   readSupervisorRun(): Promise<SupervisorRunRead>;
+  readSupervisorRunProvingAbsence(): Promise<SupervisorRunRead | "in-motion">;
 }
 
 export interface HostControllerOptions {
@@ -1778,6 +1786,11 @@ export class HostController {
           startedAt: new Date().toISOString(),
         };
         this.publishMutationStatus();
+        const jobStartedMs = performance.now();
+        log.info("[host-controller] job started", {
+          kind,
+          msSinceStart: Math.round(jobStartedMs),
+        });
         try {
           return await fn();
         } catch (err) {
@@ -1789,6 +1802,10 @@ export class HostController {
             errorCode,
           };
         } finally {
+          log.info("[host-controller] job ended", {
+            kind,
+            ms: Math.round(performance.now() - jobStartedMs),
+          });
           this.mutationEpoch += 1;
           this.mutationStatus = null;
           this.publishMutationStatus();
@@ -2572,7 +2589,7 @@ export class HostController {
         phase: "terminal",
         outcome: {
           kind: "failed",
-          message: approvalRequiredMessage(),
+          message: HOST_LOGIN_ITEM_APPROVAL_REQUIRED.message,
           errorCode: null,
         },
       };
@@ -2583,12 +2600,17 @@ export class HostController {
         : null;
     let targetChanged = false;
     const confirmTarget =
-      target === null
+      force && target === null
         ? null
         : async (): Promise<boolean> => {
-            const current = await this.restartTargetIsCurrent(target);
-            if (!current) targetChanged = true;
-            return current;
+            if (
+              target !== null &&
+              !(await this.restartTargetIsCurrent(target))
+            ) {
+              targetChanged = true;
+              return false;
+            }
+            return force || !(await this.hasPublishedBelowFloorHost());
           };
     const registerResult: RegisterHostLoginItemResult = publishStartGrant
       ? await registerHostLoginItemWithStartGrant(
@@ -2674,6 +2696,21 @@ export class HostController {
     };
   }
 
+  private async hasPublishedBelowFloorHost(): Promise<boolean> {
+    const published = await readPidMetadataState(this.layout.pidMetadataFile);
+    if (
+      published.kind !== "parsed" ||
+      !isHostVersionBelow(published.snapshot.version, MINIMUM_HOST_VERSION)
+    ) {
+      return false;
+    }
+    const verdict = await getPublishedProcessIdentityVerdict(
+      published.snapshot.pid,
+      published.startIdentity,
+    );
+    return verdict !== "dead" && verdict !== "mismatch";
+  }
+
   private async runLockedMacActivationCycle(
     force: boolean,
     postCommitContinuation: BusyContinuation,
@@ -2682,6 +2719,16 @@ export class HostController {
     /** The host process a force restart was confirmed for, or null. */
     target: RestartTargetHost | null,
   ): Promise<MutationOutcome<{ readonly activated: boolean }>> {
+    if (
+      !force &&
+      target === null &&
+      (await this.hasPublishedBelowFloorHost())
+    ) {
+      const installed = await readDesktopHostInstallRecord(this.layout);
+      return installed === null
+        ? HOST_UPDATE_SHUTDOWN_DEFERRED
+        : this.activatePackagedMacFromReleasedHost(installed);
+    }
     const first = await this.runLockedMacActivationCycleOnce(
       force,
       postCommitContinuation,
@@ -2803,7 +2850,9 @@ export class HostController {
         log.warn(
           "[host-controller] login-item registration parked with no running host - login item requires approval in System Settings",
         );
-        return this.failedAfterServiceCycle(approvalRequiredMessage());
+        return this.failedAfterServiceCycle(
+          HOST_LOGIN_ITEM_APPROVAL_REQUIRED.message,
+        );
       }
       if (loginItemStatus !== "enabled") {
         const takeover = await this.takeOverParkedRegistrationIfDown(
@@ -3044,6 +3093,7 @@ export class HostController {
     publishStartGrant: boolean,
     target: RestartTargetHost | null,
   ): Promise<MacActivationCycleAttempt> {
+    const lockRequestedMs = performance.now();
     const outcome = await withDesktopUpdateContender(
       {
         hostHomeDir: this.layout.rootDir,
@@ -3053,14 +3103,24 @@ export class HostController {
         pollIntervalMs: this.desktopLockPollIntervalMs,
         admission: "desktop-activation-maintenance",
       },
-      async (capability): Promise<LockedMacActivationStep> =>
-        this.runMacActivationStepWithCapability(
+      async (capability): Promise<LockedMacActivationStep> => {
+        const stepStartedMs = performance.now();
+        log.info("[host-controller] activation lock held", {
+          waitMs: Math.round(stepStartedMs - lockRequestedMs),
+        });
+        const step = await this.runMacActivationStepWithCapability(
           capability,
           force,
           postCommitContinuation,
           publishStartGrant,
           target,
-        ),
+        );
+        log.info("[host-controller] activation register step done", {
+          phase: step.phase,
+          ms: Math.round(performance.now() - stepStartedMs),
+        });
+        return step;
+      },
     );
     if (outcome.kind !== "acquired") {
       if (isConvergeReady && outcome.kind === "nonterminal-attempt") {
@@ -3124,12 +3184,17 @@ export class HostController {
     // wait for readiness (it may already be approved from a prior cycle)
     // but the activation-failure semantics classify a timeout as the
     // approval message rather than a generic readiness failure.
+    const readyWaitStartedMs = performance.now();
     const readiness = await waitForHostReady(
       HOST_READY_TIMEOUT_MS,
       this.layout.pidMetadataFile,
       HOST_READY_POLL_MS,
       prePid,
     );
+    log.info("[host-controller] host ready wait ended", {
+      ready: readiness.ready,
+      ms: Math.round(performance.now() - readyWaitStartedMs),
+    });
     if (!readiness.ready) {
       // Fixup C6: re-read the login-item status HERE rather than trusting
       // the pre-wait `registerResult` - macOS can flip the agent to
@@ -3143,7 +3208,9 @@ export class HostController {
         loginItemStatus: postWaitStatus,
       });
       if (postWaitStatus === "requires-approval") {
-        return this.failedAfterServiceCycle(approvalRequiredMessage());
+        return this.failedAfterServiceCycle(
+          HOST_LOGIN_ITEM_APPROVAL_REQUIRED.message,
+        );
       }
       // Not a terminal failure yet: the wrapper retries the full cycle
       // once before building the gate card from this message.
@@ -3407,7 +3474,9 @@ export class HostController {
       this.layout,
       this.reachabilityProbe,
     );
-    if (currentVersion === null) return null;
+    if (currentVersion === null || (await this.hasPublishedBelowFloorHost())) {
+      return null;
+    }
     const cause = await this.owedLaunchAgentRefresh();
     if (cause === null) return null;
     if ((await probeHostBusyVerdict(this.layout)) !== "idle") {
@@ -3604,7 +3673,7 @@ export class HostController {
           capability,
           this.layout.rootDir,
           async () => (await probeHostBusyVerdict(this.layout)) === "idle",
-          null,
+          async () => !(await this.hasPublishedBelowFloorHost()),
         );
         return {
           status,
@@ -3682,7 +3751,7 @@ export class HostController {
       this.pendingRevisionRefreshQuarantined = true;
       return {
         kind: "failed",
-        message: approvalRequiredMessage(),
+        message: HOST_LOGIN_ITEM_APPROVAL_REQUIRED.message,
         errorCode: null,
       };
     }
@@ -3996,6 +4065,13 @@ export class HostController {
           code,
         });
         return { kind: "not-service-run", message };
+      case HOST_RUN_UNCONFIRMED_CODE:
+        log.info("[host-controller] host stop refused", {
+          mode: request.mode,
+          reason: "run-unconfirmed",
+          code,
+        });
+        return { kind: "failed", message: HOST_RUN_UNCONFIRMED_MESSAGE };
       default:
         log.warn("[host-controller] host stop failed", {
           mode: request.mode,
@@ -4306,6 +4382,7 @@ export class HostController {
     keepInstalled: boolean,
   ): Promise<MutationOutcome<ConvergeReadyOk>> {
     let raw: unknown;
+    const ensureStartedMs = performance.now();
     try {
       raw = await this.streamBundled<unknown>([
         "host",
@@ -4318,6 +4395,10 @@ export class HostController {
       return this.classifyEnsureLikeError(err);
     }
     const result = parseEnsureResult(raw);
+    log.info("[host-controller] host ensure ran", {
+      action: result.action,
+      ms: Math.round(performance.now() - ensureStartedMs),
+    });
     // Bytes-only ensure never starts the service itself - skip the
     // activation cycle ONLY when nothing changed (`action === "noop"`), the
     // caller didn't force it, AND the host is already reachable, modulo one
@@ -4332,7 +4413,11 @@ export class HostController {
     // override "already reachable"; otherwise drive the same locked
     // register cycle `activateInstalled` uses so SMAppService (re-)starts
     // it and picks up the plist revision.
-    if (result.action === "noop" && !force) {
+    if (
+      result.action === "noop" &&
+      !force &&
+      !(await this.hasPublishedBelowFloorHost())
+    ) {
       const runningRuntimeVersion = await readRunningRuntimeVersion(
         this.layout,
         this.reachabilityProbe,
@@ -4404,6 +4489,17 @@ export class HostController {
           code: err.code,
         });
         return { kind: "deferred", message: HOST_NOT_SERVICE_RUN_MESSAGE };
+      }
+      if (err.code === HOST_RUN_UNCONFIRMED_CODE) {
+        // The CLI found a supervisor record in a writer's hand and could not
+        // tell a terminal run from the service's, so it touched nothing. A
+        // moment later the record reads again.
+        log.info("[host-controller] host mutation refused", {
+          kind: this.mutationStatus?.kind ?? null,
+          reason: "run-unconfirmed",
+          code: err.code,
+        });
+        return { kind: "deferred", message: HOST_RUN_UNCONFIRMED_MESSAGE };
       }
       if (err.code === HOST_RESTART_TARGET_CHANGED_CODE) {
         // A restart bound to one host process found another published in its
@@ -4982,6 +5078,33 @@ export class HostController {
           }
           if (eligibleStage === null) {
             if (staged === null) {
+              if (
+                trigger === "manual" &&
+                !force &&
+                installed !== null &&
+                !isHostVersionBelow(installed.version, MINIMUM_HOST_VERSION) &&
+                (await this.isPackagedMacOwned()) &&
+                (await this.hasPublishedBelowFloorHost())
+              ) {
+                // A previous apply placed the bytes and deferred the stop.
+                // Retry activation even though there is no stage to apply now.
+                const activation = await this.activateInstalled(false, false);
+                if (activation.kind !== "ok") return activation;
+                if (
+                  !activation.value.activated &&
+                  (await this.hasPublishedBelowFloorHost())
+                ) {
+                  return HOST_UPDATE_SHUTDOWN_DEFERRED;
+                }
+                return {
+                  kind: "ok",
+                  value: {
+                    appliedVersion: installed.version,
+                    runningActivated: activation.value.activated,
+                    applied: false,
+                  },
+                };
+              }
               return this.noOpApplyOutcome(installed?.version ?? "");
             }
             return {
@@ -5050,7 +5173,7 @@ export class HostController {
     let outcome: StagedApplyCommandOutcome;
     try {
       outcome = (await this.isPackagedMacOwned())
-        ? await this.applyStagedPackagedMac(stage, respectHold)
+        ? await this.applyStagedPackagedMac(force, stage, respectHold)
         : await this.applyStagedCliOwned(force, stage, respectHold);
     } catch (err) {
       // The lane turns this into `failed` only after it has left here.
@@ -5291,6 +5414,7 @@ export class HostController {
   }
 
   private async applyStagedPackagedMac(
+    force: boolean,
     stage: { readonly version: string; readonly fingerprint: string },
     respectHold: boolean,
   ): Promise<StagedApplyCommandOutcome> {
@@ -5319,6 +5443,39 @@ export class HostController {
       };
     }
     if (result.outcome === "no-op") {
+      if (!force && !respectHold && (await this.hasPublishedBelowFloorHost())) {
+        // The stage may have been consumed while the child waited for its lock.
+        // The old host answering a probe does not activate the placed bytes.
+        const installed = await readDesktopHostInstallRecord(this.layout);
+        if (
+          installed !== null &&
+          !isHostVersionBelow(installed.version, MINIMUM_HOST_VERSION)
+        ) {
+          const activation =
+            await this.activatePackagedMacFromReleasedHost(installed);
+          if (activation.kind !== "ok") return activation;
+          if (
+            waitingApply(
+              await readHostUpdateLastAttempt(this.layout.rootDir),
+              installed.version,
+            ) !== null
+          ) {
+            await this.concludeLastAttempt(
+              installed.version,
+              activation,
+              activation.value.activated,
+            );
+          }
+          return {
+            kind: "ok",
+            value: {
+              appliedVersion: installed.version,
+              applied: false,
+              runningActivated: activation.value.activated,
+            },
+          };
+        }
+      }
       return this.noOpApplyOutcome(result.installedVersion ?? "");
     }
     if (isPlainObject(raw)) {
@@ -5583,6 +5740,21 @@ export class HostController {
         );
       },
     ).then((result) => (result === unsupported ? null : result));
+  }
+
+  private async activatePackagedMacFromReleasedHost(
+    installed: DesktopHostInstallRecord,
+  ): Promise<IdleHandoffOutcome> {
+    // The handoff takes the mutation lock and owns the stop through relaunch.
+    // A refused handoff leaves launchd alone.
+    const handoff = await this.activatePackagedMacUnattended(
+      installed.version,
+      attestedInstallGenerationFromDisk(installed),
+    );
+    return handoff !== null &&
+      (handoff.kind !== "ok" || handoff.value.activated)
+      ? handoff
+      : HOST_UPDATE_SHUTDOWN_DEFERRED;
   }
 
   private async activatePackagedMacUnattended(
@@ -6190,7 +6362,7 @@ export class HostController {
             capability,
             this.layout.rootDir,
             async () => true,
-            null,
+            async () => !(await this.hasPublishedBelowFloorHost()),
           );
           return {
             status,
@@ -6211,10 +6383,13 @@ export class HostController {
           errorCode: null,
         };
       }
+      if (registration.status === "deferred-busy") {
+        return this.hostBusyOutcome<ServiceRegistrationOk>("activate");
+      }
       if (registration.status === "requires-approval") {
         return {
           kind: "failed",
-          message: approvalRequiredMessage(),
+          message: HOST_LOGIN_ITEM_APPROVAL_REQUIRED.message,
           errorCode: null,
         };
       }
@@ -6356,11 +6531,8 @@ export class HostController {
           if (outcome.kind !== "acquired") {
             return this.desktopContenderRefusal(outcome);
           }
-          if (outcome.result === "terminal-run") {
-            return {
-              kind: "deferred",
-              message: HOST_NOT_SERVICE_RUN_MESSAGE,
-            };
+          if (outcome.result === "run-unconfirmed") {
+            return this.terminalRunRefusal("deregister", outcome.result);
           }
           if (outcome.result !== "unregistered") {
             return this.loginItemTeardownRefusal(outcome.result, false);
@@ -7274,7 +7446,9 @@ export class HostController {
       log.warn(
         "[host-controller] restart found no host label loaded in launchd and the login item requires approval in System Settings - not registering it",
       );
-      return this.failedAfterServiceCycle(approvalRequiredMessage());
+      return this.failedAfterServiceCycle(
+        HOST_LOGIN_ITEM_APPROVAL_REQUIRED.message,
+      );
     }
     log.warn(
       "[host-controller] restart found no host running and no host label loaded in launchd - registering the login item again instead of restarting through the CLI",
@@ -7373,30 +7547,62 @@ export class HostController {
     return run.admittedAs === "foreground";
   }
 
-  /** The refusal a teardown route answers over a terminal run. */
+  /**
+   * The refusal a teardown route answers over a terminal run, or over a
+   * supervisor record it could not read.
+   */
   private terminalRunRefusal<T>(
-    kind: "uninstallHost" | "removeTraycer",
+    kind: "deregister" | "uninstallHost" | "removeTraycer",
+    over: LoginItemTeardownOverRun,
   ): MutationOutcome<T> {
     log.info("[host-controller] host mutation refused", {
       kind,
-      reason: "not-service-run",
+      reason: over === "terminal-run" ? "not-service-run" : "run-unconfirmed",
     });
-    return { kind: "deferred", message: HOST_NOT_SERVICE_RUN_MESSAGE };
+    return {
+      kind: "deferred",
+      message:
+        over === "terminal-run"
+          ? HOST_NOT_SERVICE_RUN_MESSAGE
+          : HOST_RUN_UNCONFIRMED_MESSAGE,
+    };
   }
 
   /**
    * Packaged macOS login-item teardown. Disable leaves a terminal run in
-   * place. Uninstall and Remove refuse it before touching the registration.
-   * Read under the update lock, so a terminal run cannot begin between the
-   * check and unregistering the login item.
+   * place, keeping the launchd job's own process as exit evidence
+   * (`LoginItemTeardownTarget`). Uninstall and Remove refuse a terminal run
+   * before touching the registration. Read under the update lock, so a
+   * terminal run cannot begin between the check and unregistering the login
+   * item.
+   *
+   * The run is classified from one proving read of `supervisor.json`
+   * (`readSupervisorRunProvingAbsence`). A record a writer has in hand -
+   * claimed aside, or appearing at the read - may be a terminal run's, so
+   * all three refuse (`run-unconfirmed`). A record unreadable for a lasting
+   * reason reads as no record, as it always has.
    */
+  private async teardownMacLoginItem(
+    reason: "host-controller-deregister",
+  ): Promise<
+    DesktopUpdateContenderOutcome<LoginItemTeardownOutcome | "run-unconfirmed">
+  >;
+  private async teardownMacLoginItem(
+    reason: "host-controller-uninstall" | "host-controller-remove",
+  ): Promise<
+    DesktopUpdateContenderOutcome<
+      LoginItemTeardownOutcome | LoginItemTeardownOverRun
+    >
+  >;
   private async teardownMacLoginItem(
     reason:
       | "host-controller-deregister"
       | "host-controller-uninstall"
       | "host-controller-remove",
   ): Promise<
-    DesktopUpdateContenderOutcome<LoginItemTeardownOutcome | "terminal-run">
+    DesktopUpdateContenderOutcome<
+      LoginItemTeardownOutcome | LoginItemTeardownOverRun
+    >
   > {
     return withDesktopLifecycleTeardownContender(
       {
@@ -7409,15 +7615,19 @@ export class HostController {
       },
       async (
         capability,
-      ): Promise<LoginItemTeardownOutcome | "terminal-run"> => {
-        const terminalRun = await this.isTerminalHostRun();
+      ): Promise<LoginItemTeardownOutcome | LoginItemTeardownOverRun> => {
+        const run = await this.supervisorRun.readSupervisorRunProvingAbsence();
+        if (run === "in-motion") return "run-unconfirmed";
+        const terminalRun = run.admittedAs === "foreground";
         if (terminalRun && reason !== "host-controller-deregister") {
           return "terminal-run";
         }
         return unregisterHostLoginItemWithAttempt(
           capability,
           this.layout.rootDir,
-          terminalRun ? null : this.layout.pidMetadataFile,
+          terminalRun
+            ? { kind: "launchd-job", read: readHostLaunchdJobTarget }
+            : { kind: "pid-file", path: this.layout.pidMetadataFile },
           this.environment,
         );
       },
@@ -7470,8 +7680,11 @@ export class HostController {
           if (outcome.kind !== "acquired") {
             return this.desktopContenderRefusal(outcome);
           }
-          if (outcome.result === "terminal-run") {
-            return this.terminalRunRefusal("uninstallHost");
+          if (
+            outcome.result === "terminal-run" ||
+            outcome.result === "run-unconfirmed"
+          ) {
+            return this.terminalRunRefusal("uninstallHost", outcome.result);
           }
           if (outcome.result !== "unregistered") {
             return this.loginItemTeardownRefusal(outcome.result, true);
@@ -7520,7 +7733,7 @@ export class HostController {
   async removeTraycer(): Promise<MutationOutcome<RemoveTraycerOk>> {
     // Over a terminal run the removal is refused before any step below.
     if (await this.isTerminalHostRun()) {
-      return this.terminalRunRefusal("removeTraycer");
+      return this.terminalRunRefusal("removeTraycer", "terminal-run");
     }
     // Persist the sentinel FIRST, before entering the lane, so any
     // already-queued automatic intent that hasn't executed yet observes it
@@ -7547,8 +7760,11 @@ export class HostController {
         if (unregistered.kind !== "acquired") {
           return this.desktopContenderRefusal(unregistered);
         }
-        if (unregistered.result === "terminal-run") {
-          return this.terminalRunRefusal("removeTraycer");
+        if (
+          unregistered.result === "terminal-run" ||
+          unregistered.result === "run-unconfirmed"
+        ) {
+          return this.terminalRunRefusal("removeTraycer", unregistered.result);
         }
         startupTurnedOff = unregistered.result !== "exit-evidence-unavailable";
         if (unregistered.result !== "unregistered") {
@@ -7684,8 +7900,13 @@ function withStartupTurnedOff<T>(
   ) {
     return outcome;
   }
+  // Automatic start was turned off, so "Nothing changed." would be false.
+  const reason =
+    outcome.message === HOST_RUN_UNCONFIRMED_MESSAGE
+      ? HOST_RUN_UNCONFIRMED_DETAIL
+      : outcome.message;
   return {
     ...outcome,
-    message: `${HOST_STARTUP_TURNED_OFF_NOTE} ${outcome.message}`,
+    message: `${HOST_STARTUP_TURNED_OFF_NOTE} ${reason}`,
   };
 }

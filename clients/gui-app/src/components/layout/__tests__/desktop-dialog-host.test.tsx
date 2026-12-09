@@ -1,4 +1,6 @@
+import { EMPTY_CHAT_RECORD_REFS } from "@/stores/epics/open-epic/chat-record-refs";
 import { INERT_ROOT_STATE_PORT } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
+import { idleWriteAdmission } from "@/stores/epics/open-epic/test-support/write-admission-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fetchEnvironmentTransport } from "@traycer-clients/shared/environment/environment-cloud";
 import {
@@ -55,6 +57,7 @@ import {
   EMPTY_CHATS_SLICE,
   EMPTY_COMMENT_THREADS_SLICE,
   EMPTY_PROJECTED_SLICES,
+  EMPTY_RECORD_STAND_INS,
 } from "@/stores/epics/open-epic/types";
 import { createReportIssueContext } from "@/lib/report-issue-context";
 import {
@@ -307,8 +310,10 @@ function createBaseRunnerHost(): IRunnerHost {
   return {
     browserView: null,
     sandboxArtifacts: null,
+    hostPageView: null,
     selectionAuthority: createInertSelectionAuthorityClient(),
     refreshHostFleet: () => Promise.resolve({ kind: "published" as const }),
+    fleetHoldsListing: () => false,
     onRegisteredHostsChange: () => null,
     signInUrl: "https://auth.example.invalid/sign-in",
     authnBaseUrl: "https://auth.example.invalid",
@@ -365,6 +370,7 @@ function createBaseRunnerHost(): IRunnerHost {
     attachTaskEnvironment: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCost: () => Promise.resolve({ kind: "unauthorized" as const }),
+    getSandbox: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCosts: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCatalogue: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
@@ -411,6 +417,7 @@ function createBaseRunnerHost(): IRunnerHost {
     beginAuthAttempt: () => undefined,
     onAuthCallback: () => ({ dispose: () => undefined }),
     deviceFlow: { start: () => Promise.resolve(null) },
+    accountCaches: null,
     secureStorage: {
       get: () => Promise.resolve(null),
       set: () => Promise.resolve(),
@@ -452,6 +459,7 @@ function createBaseRunnerHost(): IRunnerHost {
         }),
       delete: () => Promise.resolve(),
       deleteIfToken: () => Promise.resolve("kept" as const),
+      deleteIfAccount: () => Promise.resolve({ kind: "absent" as const }),
       subscribe: () => ({ dispose: () => undefined }),
       migrateLegacyCredentials: () =>
         Promise.resolve("identity-unknown" as const),
@@ -473,6 +481,7 @@ function createBaseRunnerHost(): IRunnerHost {
       Promise.resolve({ kind: "ok" as const, closedAt: null }),
     setVoiceSessionLive: () => Promise.resolve(),
     setVoiceSessionIndicator: () => Promise.resolve(),
+    reportVisibleScreen: () => undefined,
     requestHostRespawn: () => Promise.resolve({ kind: "restarted" as const }),
     forceRestartUnresponsiveHost: () =>
       Promise.resolve({ kind: "restarted" as const }),
@@ -538,8 +547,10 @@ function createDesktopWindowsBridgeForTests(calls: {
           status: "signed-out" as const,
           token: null,
           profile: null,
+          credentialVersion: 0,
         }),
-      set: () => Promise.resolve({ outcome: "accepted" as const }),
+      set: () =>
+        Promise.resolve({ outcome: "accepted" as const, credentialVersion: 0 }),
       onChange: () => ({ dispose: () => undefined }),
     },
   };
@@ -552,11 +563,16 @@ function createDirtyEpicHandle(
   const doc = new Y.Doc();
   const awareness = new Awareness(doc);
   const store = create<OpenEpicState>()((set, get) => ({
+    ...idleWriteAdmission,
+    displayedWriterByArtifactId: {},
     epicId,
     doc,
     awareness,
     bindingVersion: 0,
     installedArm: null,
+    poolTaskStatus: null,
+    poolReplacementWriteEvidence: null,
+    poolReplacementReparentFailures: [],
     chatIngestSeq: 0,
     chatSnapshotIncompleteSeq: 0,
     chatDeltaIncompleteSeq: 0,
@@ -564,6 +580,7 @@ function createDirtyEpicHandle(
     chatRecords: EMPTY_CHATS_SLICE,
     chatRecordHeads: {},
     chatRecordStarters: {},
+    chatRecordRefs: EMPTY_CHAT_RECORD_REFS,
     chatRecordInitialPermissionModes: {},
     evictedChatIds: new Set(),
     chatRecordListAuthoritative: true,
@@ -573,6 +590,8 @@ function createDirtyEpicHandle(
     chatPublicationTargetCoverage: [],
     chatRecordListAnswerSequence: 0,
     chatRetractions: {},
+    holdsPendingChatCreations: false,
+    recordStandIns: EMPTY_RECORD_STAND_INS,
     // Empty is this field's TRUE value on a legacy connection - the `@1` wire
     // carries no comment records at all - so the poll remains the source there.
     commentThreads: EMPTY_COMMENT_THREADS_SLICE,
@@ -581,6 +600,8 @@ function createDirtyEpicHandle(
     // Keyed by ARTIFACT id since the cutover - a room hosts many bodies, and
     // `artifact.subscribe` has no rooms at all.
     artifactRooms: { stateByArtifactId: {}, bodySyncingByArtifactId: {} },
+    isArtifactBodyReconnecting: () => false,
+    retryArtifactBody: () => undefined,
     artifactRoomDirtyByArtifactRoomId: {},
     rootDirty: false,
     hasDirtySnapshotForOpenCycle: true,
@@ -589,6 +610,7 @@ function createDirtyEpicHandle(
     connectionStatus: "open",
     hostTransportStatus: "open",
     recordsTransportStatus: "open",
+    controlTransportStatus: "open",
     cloudSyncStatus: "connected",
     durabilityStatus: null,
     durabilityPauseReason: null,
@@ -613,12 +635,15 @@ function createDirtyEpicHandle(
       chunksTotal: 0,
     },
     isDirty: true,
+    retainedUnsyncedEdits: null,
     localRootEditRevision: 0,
     localBodyEditRevision: 0,
     dirtyWatermarkStateVectorBase64: null,
     latestHostStateVectorBase64: null,
     unsyncedQueueSize,
     writeCommands: [],
+    poolCommentWrites: new Set(),
+    beginPoolCommentWrite: () => null,
     lastFocusedArtifactId: null,
     lastFocusedThreadId: null,
     setLastFocusedArtifactId: (artifactId) => {
@@ -640,12 +665,17 @@ function createDirtyEpicHandle(
     // answers over the bridge. The stub keeps its verdicts and only changes
     // shape.
     enqueueWriteCommand: () => Promise.resolve(null),
+    submitWriteCommand: (intent) => get().enqueueWriteCommand(intent),
     waitForWriteCommand: () => Promise.reject(new Error("unused in this test")),
+    preparePoolReplacementWrites: () => new Map(),
+    pendingPoolReplacementAdoptions: () => [],
+    followReplacementWrites: () => undefined,
     retryWriteCommand: () => undefined,
     discardWriteCommand: () => undefined,
     applyChatRecords: () => undefined,
     applyChatRecordTouches: () => undefined,
     applyChatRecordEvictions: () => undefined,
+    applyChatRecordRefs: () => undefined,
     peekChatIngestSeq: () => 0,
     markChatRecordListAuthoritative: () => undefined,
     setChatRecordListFailed: (failed) => {
@@ -672,9 +702,13 @@ function createDirtyEpicHandle(
       });
     },
     applyChatRecordDelta: () => undefined,
+    applyChatRecordRefDelta: () => undefined,
     applyConfirmedChatMutation: () => undefined,
     republishChatRecordsForCurrentUser: () => undefined,
     beginPendingChatCreation: () => undefined,
+    carryPendingChatCreations: () => undefined,
+    carryProvisionalRecords: () => undefined,
+    readPendingChatCreations: () => Promise.resolve(null),
     clearPendingChatCreation: () => undefined,
     expirePendingChatCreationForCloudRow: () => undefined,
     dispose: () => undefined,

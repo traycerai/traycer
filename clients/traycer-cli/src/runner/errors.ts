@@ -71,10 +71,19 @@ export const CLI_ERROR_CODES = {
   ENVIRONMENT_SEAT_WITHOUT_WRITE: "E_ENVIRONMENT_SEAT_WITHOUT_WRITE",
   HOST_IS_SANDBOX: "E_HOST_IS_SANDBOX",
   HOST_IN_ANOTHER_TEAM: "E_HOST_IN_ANOTHER_TEAM",
+  // The computer answered that it did not make the give it was asked for, and
+  // the cloud's directory does not show it as the team's. Nothing moved, so
+  // running the command again is safe. Deliberately not
+  // HOST_REQUEST_OUTCOME_UNKNOWN, which is a give that may have landed.
+  HOST_NOT_GIVEN: "E_HOST_NOT_GIVEN",
   // The host refused a run or launch on a provider the person turned off in
   // Settings -> Providers (HTTP 403, typed `PROVIDER_DISABLED`). Their own
   // setting stops the request and the message names the remedy.
   PROVIDER_DISABLED: "E_PROVIDER_DISABLED",
+  PROVIDER_CREDENTIAL_REQUIRED: "E_PROVIDER_CREDENTIAL_REQUIRED",
+  // The account the request names is still being set up on the host
+  // (typed `PROFILE_NOT_READY`). Running the command again shortly is safe.
+  PROFILE_NOT_READY: "E_PROFILE_NOT_READY",
 
   // --- Auth ---
   AUTH_NO_CREDENTIALS: "E_AUTH_NO_CREDENTIALS",
@@ -158,6 +167,11 @@ export const CLI_ERROR_CODES = {
   // the two ways that do end it (Ctrl-C there, or `--force`). Expected: it
   // describes where the host came from, not a broken machine.
   HOST_NOT_SERVICE_RUN: "E_HOST_NOT_SERVICE_RUN",
+  // A command that refuses over a terminal run found a host running while a
+  // supervisor record was in a writer's hand, so whether that host is a
+  // terminal run could not be told. Nothing was touched; a moment later the
+  // record is readable again.
+  HOST_RUN_UNCONFIRMED: "E_HOST_RUN_UNCONFIRMED",
   // `host uninstall --all` asked the host to stop and it is still running (a
   // host whose event loop is wedged ignores the request). The install is kept,
   // because deleting it would leave that host running from removed bytes and
@@ -258,6 +272,9 @@ export const CLI_ERROR_CODES = {
   SERVICE_INSTALL_FAILED: "E_SERVICE_INSTALL_FAILED",
   SERVICE_UNINSTALL_FAILED: "E_SERVICE_UNINSTALL_FAILED",
   SERVICE_CONTROL_FAILED: "E_SERVICE_CONTROL_FAILED",
+  // The service under this environment's label runs another home's host, so
+  // a CLI acting for this home refuses to register, start or restart it.
+  SERVICE_RUNS_ANOTHER_HOME: "E_SERVICE_RUNS_ANOTHER_HOME",
   SERVICE_CLI_PATH_UNRESOLVED: "E_SERVICE_CLI_PATH_UNRESOLVED",
   // The registered definition could not be brought to the current launcher
   // form (`host service refresh`, or the lifecycle mode change that runs it).
@@ -333,7 +350,11 @@ export const EXPECTED_CLI_ERROR_CODES: ReadonlySet<CliErrorCode> =
     CLI_ERROR_CODES.CLOUD_UNREACHABLE,
     CLI_ERROR_CODES.HOST_BUSY,
     CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+    // A second home on one machine: a state the person chose, refused with
+    // its own sentence, not a broken service.
+    CLI_ERROR_CODES.SERVICE_RUNS_ANOTHER_HOME,
     CLI_ERROR_CODES.HOST_NOT_SERVICE_RUN,
+    CLI_ERROR_CODES.HOST_RUN_UNCONFIRMED,
     CLI_ERROR_CODES.HOST_HOME_UNUSABLE,
     CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
     CLI_ERROR_CODES.HOST_RESTART_TARGET_CHANGED,
@@ -395,7 +416,10 @@ export const EXPECTED_CLI_ERROR_CODES: ReadonlySet<CliErrorCode> =
     CLI_ERROR_CODES.ENVIRONMENT_SEAT_WITHOUT_WRITE,
     CLI_ERROR_CODES.HOST_IS_SANDBOX,
     CLI_ERROR_CODES.HOST_IN_ANOTHER_TEAM,
+    CLI_ERROR_CODES.HOST_NOT_GIVEN,
     CLI_ERROR_CODES.PROVIDER_DISABLED,
+    CLI_ERROR_CODES.PROVIDER_CREDENTIAL_REQUIRED,
+    CLI_ERROR_CODES.PROFILE_NOT_READY,
     CLI_ERROR_CODES.CONFIG_INVALID,
     CLI_ERROR_CODES.CONFIG_INVALID_VALUE,
     CLI_ERROR_CODES.CONFIG_MISSING_KEY,
@@ -432,6 +456,20 @@ export class CliError extends Error {
 
 export function cliError(init: CliErrorInit): CliError {
   return new CliError(init);
+}
+
+export type CancelSignal = "SIGINT" | "SIGTERM" | "SIGHUP";
+
+/**
+ * A cancel signal a command took while it could still be cancelled. The
+ * command has finished its own cleanup and removed its listeners by the time
+ * this reaches the runner, which ends the process by that signal.
+ */
+export class CommandCancelled extends Error {
+  constructor(readonly signal: CancelSignal) {
+    super(`cancelled by ${signal}`);
+    this.name = "CommandCancelled";
+  }
 }
 
 // Narrow an unknown thrown value to a NodeJS.ErrnoException. Centralised

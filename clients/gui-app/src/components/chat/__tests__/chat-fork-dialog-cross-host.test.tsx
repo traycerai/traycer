@@ -8,6 +8,7 @@ import {
   waitFor,
   type RenderResult,
 } from "@testing-library/react";
+import { useSyncExternalStore } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -130,6 +131,10 @@ const dialogMocks = vi.hoisted(() => ({
   /** Last `boundaryMessageId` the mocked `epic.chatPublicationState` read was
    *  issued with; `undefined` until a read has fired. */
   publicationQueryLastBoundaryMessageId: undefined as string | null | undefined,
+  /** What the mocked query's subscribers hear, as a real query's observers
+   *  do: a change to the result re-renders the dialog on its own. */
+  publicationQueryVersion: 0,
+  publicationQueryListeners: new Set<() => void>(),
   selectById: vi.fn<(hostId: string) => void>(),
   clientsByHostId: new Map<string, unknown>(),
   directoryHosts: [] as HostDirectoryEntry[],
@@ -193,6 +198,28 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   },
 }));
 
+function subscribePublicationQuery(listener: () => void): () => void {
+  dialogMocks.publicationQueryListeners.add(listener);
+  return () => {
+    dialogMocks.publicationQueryListeners.delete(listener);
+  };
+}
+
+function getPublicationVersion(): number {
+  return dialogMocks.publicationQueryVersion;
+}
+
+/** Changes the mocked query's result and re-renders its subscribers. */
+function changePublicationQuery(update: () => void): void {
+  act(() => {
+    update();
+    dialogMocks.publicationQueryVersion += 1;
+    for (const listener of [...dialogMocks.publicationQueryListeners]) {
+      listener();
+    }
+  });
+}
+
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
   return {
@@ -250,6 +277,9 @@ vi.mock("@/hooks/host/use-host-query", () => ({
       | { readonly boundaryMessageId: string | null | undefined }
       | undefined;
   }) => {
+    // Every call subscribes, so a change to the publication result re-renders
+    // the dialog as a real query's observer does.
+    useSyncExternalStore(subscribePublicationQuery, getPublicationVersion);
     if (args.method === "host.status") {
       const enabled = args.options?.enabled ?? false;
       // Reverse the client back to its host so the set says WHICH rows are
@@ -489,6 +519,8 @@ import {
   readComposerDraftSnapshot,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 
 function buildHostClient(hostId: string): HostClient<HostRpcRegistry> {
   const entry = directoryEntry(hostId, hostId);
@@ -752,6 +784,7 @@ describe("ChatForkDialog cross-host routing", () => {
     dialogMocks.publicationQueryIsError = false;
     dialogMocks.publicationQueryIsFetching = false;
     dialogMocks.publicationQueryLastBoundaryMessageId = undefined;
+    dialogMocks.publicationQueryListeners.clear();
     dialogMocks.lastWorkspace = null;
     dialogMocks.cloneOwnerCalls = [];
     dialogMocks.cloneOwnerReturn = null;
@@ -785,6 +818,7 @@ describe("ChatForkDialog cross-host routing", () => {
     resetNegotiatedManifests();
     useWorktreeIntentStagingStore.getState().resetForTests();
     useSeededWorkspaceSnapshotStore.getState().resetForTests();
+    useSelectionAuthorityStore.getState().reset();
     cleanup();
   });
 
@@ -1560,14 +1594,13 @@ describe("ChatForkDialog cross-host routing", () => {
       },
     };
     const target = forkTarget({});
-    const view = renderDialog(target, ignoreOpenChange);
+    renderDialog(target, ignoreOpenChange);
     expect(screen.getByTestId("chat-fork-publication-notice")).not.toBeNull();
     expect(selectedUnselectableExceptHostId()).toBe(TAB_HOST_ID);
 
-    dialogMocks.publicationQueryIsError = true;
-    view.rerender(
-      <ChatForkDialog {...dialogProps(target, ignoreOpenChange, true)} />,
-    );
+    changePublicationQuery(() => {
+      dialogMocks.publicationQueryIsError = true;
+    });
 
     expect(dialogMocks.publicationQuery.data?.published).toBe(false);
     expect(screen.queryByTestId("chat-fork-publication-notice")).toBeNull();
@@ -1581,22 +1614,21 @@ describe("ChatForkDialog cross-host routing", () => {
   it("selecting a remote then learning unpublished disables Fork", () => {
     advertiseSourcePublication();
     const target = forkTarget({});
-    const view = renderDialog(target, ignoreOpenChange);
+    renderDialog(target, ignoreOpenChange);
 
     fireEvent.click(screen.getByTestId(`fork-host-${OTHER_HOST_ID}`));
     fillTitle();
     expect(forkButton().disabled).toBe(false);
 
-    dialogMocks.publicationQuery = {
-      data: {
-        published: false,
-        boundaryCovered: null,
-        publishedThroughTs: null,
-      },
-    };
-    view.rerender(
-      <ChatForkDialog {...dialogProps(target, ignoreOpenChange, true)} />,
-    );
+    changePublicationQuery(() => {
+      dialogMocks.publicationQuery = {
+        data: {
+          published: false,
+          boundaryCovered: null,
+          publishedThroughTs: null,
+        },
+      };
+    });
 
     expect(forkButton().disabled).toBe(true);
     const scope = dialogMocks.lastWorkspace?.hostScope;
@@ -1930,6 +1962,120 @@ describe("ChatForkDialog cross-host routing", () => {
           }).content,
         ),
       ).toBe(false);
+    });
+
+    it("retires a pooled read-only source draft only after the other-host fork succeeds", async () => {
+      mountTestSelectionAuthority({
+        hosts: [
+          {
+            hostId: TAB_HOST_ID,
+            kind: "remote",
+            teamOwned: false,
+            route: "relay" as const,
+          },
+          {
+            hostId: OTHER_HOST_ID,
+            kind: "remote",
+            teamOwned: true,
+            route: "relay" as const,
+          },
+        ],
+        savedPick: TAB_HOST_ID,
+        readyComputers: [OTHER_HOST_ID],
+      });
+      renderDialog(
+        forkTarget({ assistantMessageId: null, carriesComposerDraft: true }),
+        ignoreOpenChange,
+      );
+      fireEvent.click(screen.getByTestId(`fork-host-${OTHER_HOST_ID}`));
+
+      await submitFork();
+      expect(
+        readComposerDraftSnapshot({
+          epicId: "epic-test",
+          chatId: "source-chat",
+        }).content,
+      ).toEqual(REFUSED);
+
+      cloneCreated("clone-chat");
+
+      expect(
+        readComposerDraftSnapshot({ epicId: "epic-test", chatId: "clone-chat" })
+          .content,
+      ).toEqual(REFUSED);
+      expect(
+        contentIsSubmittable(
+          readComposerDraftSnapshot({
+            epicId: "epic-test",
+            chatId: "source-chat",
+          }).content,
+        ),
+      ).toBe(false);
+      expect(dialogMocks.createVariables).toMatchObject({
+        hostId: OTHER_HOST_ID,
+        forkSource: { sourceChatId: "source-chat" },
+      });
+    });
+
+    it("keeps the pooled read-only source draft when the real Fork action fails", async () => {
+      mountTestSelectionAuthority({
+        hosts: [
+          {
+            hostId: TAB_HOST_ID,
+            kind: "remote",
+            teamOwned: false,
+            route: "relay" as const,
+          },
+          {
+            hostId: OTHER_HOST_ID,
+            kind: "remote",
+            teamOwned: true,
+            route: "relay" as const,
+          },
+        ],
+        savedPick: TAB_HOST_ID,
+        readyComputers: [OTHER_HOST_ID],
+      });
+      const target = forkTarget({
+        assistantMessageId: null,
+        carriesComposerDraft: true,
+      });
+      const onOpenChange = vi.fn<(open: boolean) => void>();
+      const view = renderDialog(target, onOpenChange);
+      fireEvent.click(screen.getByTestId(`fork-host-${OTHER_HOST_ID}`));
+
+      await submitFork();
+      expect(
+        readComposerDraftSnapshot({
+          epicId: "epic-test",
+          chatId: "source-chat",
+        }).content,
+      ).toEqual(REFUSED);
+
+      dialogMocks.createError = { code: "RPC_ERROR" };
+      view.rerender(
+        <ChatForkDialog {...dialogProps(target, onOpenChange, true)} />,
+      );
+
+      expect(onOpenChange).not.toHaveBeenCalled();
+      expect(
+        readComposerDraftSnapshot({
+          epicId: "epic-test",
+          chatId: "source-chat",
+        }).content,
+      ).toEqual(REFUSED);
+      expect(
+        contentIsSubmittable(
+          readComposerDraftSnapshot({
+            epicId: "epic-test",
+            chatId: "clone-chat",
+          }).content,
+        ),
+      ).toBe(false);
+      expect(dialogMocks.createVariables).toMatchObject({
+        hostId: OTHER_HOST_ID,
+        forkSource: { sourceChatId: "source-chat" },
+      });
     });
 
     it("leaves the draft where it is when the fork fails or is cancelled", async () => {

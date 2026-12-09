@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
 import { ChatComposer } from "../chat-composer";
+import { MISSING_PROFILE_MESSAGE } from "@traycer-clients/shared/host-transport/profile-lifecycle-rejection";
 import type { ProviderReauthReason } from "../use-provider-reauth-gate";
 
 /**
@@ -140,9 +141,10 @@ vi.mock("../use-chat-composer-draft", () => ({
   useChatComposerDraft: () => ({
     initialContent: null,
     initialSelection: null,
-    draftContent: { type: "doc", content: [{ type: "paragraph" }] },
     draftHasText: captured.reason !== null,
     draftHasImages: false,
+    draftHasFiles: false,
+    draftHasPendingFile: false,
     handleDocumentChange: () => undefined,
     handleSelectionChange: () => undefined,
   }),
@@ -317,13 +319,18 @@ vi.mock("../chat-composer-toolbar-slot", () => ({
   ChatComposerToolbarSlot: ({
     canSubmit,
     onSubmit,
+    composerDisabledHint,
   }: {
     readonly canSubmit: boolean;
     readonly onSubmit: () => void;
+    readonly composerDisabledHint: string | null;
   }) => (
-    <button type="button" onClick={onSubmit} disabled={!canSubmit}>
-      Send
-    </button>
+    <>
+      <button type="button" onClick={onSubmit} disabled={!canSubmit}>
+        Send
+      </button>
+      <span data-testid="send-hint">{composerDisabledHint}</span>
+    </>
   ),
 }));
 vi.mock("@/components/chat/segments/steer-settings-conflict-dialog", () => ({
@@ -375,7 +382,6 @@ function mountComposer() {
         workspaceAvailability={{ status: "ready", disabledHint: null }}
         topSpacing="normal"
         topSlot={null}
-        suggestedPrompt={undefined}
         restingSandbox={null}
       />
     </QueryClientProvider>,
@@ -440,5 +446,13 @@ describe("ChatComposer signed-out send", () => {
     const send = screen.getByRole("button", { name: "Send" });
     fireEvent.click(send);
     expect(captured.sent).not.toHaveBeenCalled();
+  });
+
+  it("names a removed profile on the refused Send, never a sign-in", () => {
+    captured.reason = "profile_missing";
+    mountComposer();
+    expect(screen.getByTestId("send-hint").textContent).toBe(
+      MISSING_PROFILE_MESSAGE,
+    );
   });
 });

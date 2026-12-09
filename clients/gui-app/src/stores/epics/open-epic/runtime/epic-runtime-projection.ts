@@ -14,6 +14,10 @@
  * names these fields, and the store shape follows. Nothing here imports the
  * store, which is what finally breaks the projector's circular import.
  */
+import {
+  EMPTY_OCCUPIED_WRITE_FIELDS,
+  type OccupiedWriteFields,
+} from "../write-field-key";
 import type { EpicAdapterArm } from "./epic-adapter-selection";
 import type { EpicArtifactSync } from "@traycer/protocol/host/epic/status-subscribe";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
@@ -37,15 +41,24 @@ import type {
   ChatsSlice,
   CommentThreadsSlice,
   EpicProjectedSlices,
+  RecordStandIns,
 } from "../types";
 import type { EpicWriteCommandIntent } from "./epic-write-command";
+import type { EpicWriteAdoptionProof } from "./epic-write-adoption-baseline";
 import {
   EMPTY_ARTIFACT_ROOM_DIRTY,
   EMPTY_ARTIFACT_ROOMS_SLICE,
   EMPTY_CHATS_SLICE,
   EMPTY_COMMENT_THREADS_SLICE,
   EMPTY_PROJECTED_SLICES,
+  EMPTY_RECORD_STAND_INS,
 } from "../types";
+
+export interface PoolReplacementWriteEvidence {
+  readonly commandId: string;
+  readonly dispatch: "not-sent" | "sent-or-possibly-sent";
+  readonly baseline: EpicWriteAdoptionProof | null;
+}
 
 export interface SnapshotFetchError {
   readonly code: FatalErrorDetails["code"];
@@ -177,6 +190,14 @@ export interface EpicRecordsProjection extends EpicProjectedSlices {
   /** Chats the record plane RETRACTED while this session was open, and why. */
   readonly chatRetractions: Readonly<Record<string, ChatRecordRemovalReason>>;
   /**
+   * Whether this session's chat table holds any creation open. A swap reads
+   * the creations themselves from the worker only when this is true, so a swap
+   * with nothing pending waits for nothing.
+   */
+  readonly holdsPendingChatCreations: boolean;
+  /** The rows the record slices show that are not records - see `RecordStandIns`. */
+  readonly recordStandIns: RecordStandIns;
+  /**
    * Comment threads as the RECORDS LANE serves them, grouped by artifact.
    *
    * Empty on every legacy connection, and that is this arm's true value rather
@@ -202,6 +223,7 @@ export interface EpicRecordsProjection extends EpicProjectedSlices {
   readonly unsyncedQueueSize: number;
   /** Pending and terminal-unacknowledged write commands, in issue order. */
   readonly writeCommands: readonly CommandRecord<EpicWriteCommandIntent>[];
+  readonly occupiedWriteFields: OccupiedWriteFields;
 }
 
 export const EMPTY_RECORDS_PROJECTION: EpicRecordsProjection = Object.freeze({
@@ -212,6 +234,8 @@ export const EMPTY_RECORDS_PROJECTION: EpicRecordsProjection = Object.freeze({
   chatSnapshotIncompleteSeq: 0,
   chatDeltaIncompleteSeq: 0,
   chatRetractions: EMPTY_CHAT_RETRACTIONS,
+  holdsPendingChatCreations: false,
+  recordStandIns: EMPTY_RECORD_STAND_INS,
   commentThreads: EMPTY_COMMENT_THREADS_SLICE,
   snapshotMeta: null,
   snapshotLoaded: false,
@@ -221,6 +245,7 @@ export const EMPTY_RECORDS_PROJECTION: EpicRecordsProjection = Object.freeze({
   latestHostStateVectorBase64: null,
   unsyncedQueueSize: 0,
   writeCommands: Object.freeze([]),
+  occupiedWriteFields: EMPTY_OCCUPIED_WRITE_FIELDS,
 });
 
 // ─── Artifact-body doc plane ──────────────────────────────────────────────
@@ -282,6 +307,7 @@ export interface EpicControlProjection {
    * rows are arriving; read the blended one for session-level connectivity.
    */
   readonly recordsTransportStatus: StreamConnectionStatus;
+  readonly controlTransportStatus: StreamConnectionStatus;
   /**
    * Host-observed state of the host↔cloud link for this Epic. It remains
    * optimistically `connected` for compatibility with functional connection
@@ -410,6 +436,7 @@ export const INITIAL_CONTROL_PROJECTION: EpicControlProjection = Object.freeze({
   connectionStatus: "connecting",
   hostTransportStatus: "connecting",
   recordsTransportStatus: "connecting",
+  controlTransportStatus: "connecting",
   cloudSyncStatus: "connected",
   durabilityStatus: null,
   durabilityPauseReason: null,
@@ -443,6 +470,15 @@ export const INITIAL_CONTROL_PROJECTION: EpicControlProjection = Object.freeze({
  */
 export interface EpicRuntimeProjection
   extends EpicRecordsProjection, EpicRoomsProjection, EpicControlProjection {
+  readonly poolTaskStatus:
+    | "status-ready"
+    | "failed"
+    | "refused"
+    | "replace"
+    | null;
+  readonly poolReplacementWriteEvidence:
+    | readonly PoolReplacementWriteEvidence[]
+    | null;
   /**
    * Every content-addressed attachment hash the root replica currently holds.
    *
