@@ -1,8 +1,8 @@
-// The two servers a task can be on, as real transports: computer "A" and
-// Traycer cloud (the pool). The REAL `HostClient` dispatches through
-// `decideHostRpcDispatch`, so a call lands on the peer the routing table
-// names; each peer is a recording `MockHostMessenger` that answers in its own
-// words, so a read shows who it hit.
+// A computer and Traycer cloud (the pool) as real transports behind one REAL
+// `HostClient`: dispatch goes through `decideHostRpcDispatch`, so a call lands
+// on the peer the routing table names and a refused one never leaves. Each
+// peer is a recording `MockHostMessenger`, so a test reads which peer a call
+// reached.
 import type { QueryClient } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
@@ -11,35 +11,51 @@ import {
 } from "@traycer-clients/shared/host-client/host-directory";
 import { createHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
-import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
   MockHostMessenger,
   type MockHandlerMap,
 } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import type { IHostMessenger } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  RetryableTransportError,
+  type IHostMessenger,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { readHostServingDecision } from "@/lib/host/serving-decision";
-import { taskHostState } from "./task-host-state";
 
-export const COMPUTER_A: HostDirectoryEntry = {
-  ...mockLocalHostEntry,
-  hostId: "host-a",
-  label: "Studio Mac",
-};
-
-export interface TaskHostPeers {
+export interface TwoPeerHostClient {
+  readonly spine: HostClient<HostRpcRegistry>;
+  readonly computer: MockHostMessenger<HostRpcRegistry>;
+  readonly pool: MockHostMessenger<HostRpcRegistry>;
   /** The methods that reached `peer`, in order. */
   readonly methodsSentTo: (peer: "computer" | "pool") => string[];
 }
 
-export function startTaskHostPeers(input: {
+/** A computer that is off: every frame to it fails the way a dropped transport does. */
+export function offlineComputerHandlers(): MockHandlerMap<HostRpcRegistry> {
+  const refuse = (method: string) => (): never => {
+    throw new RetryableTransportError({
+      replaySafetyFromKey: false,
+      code: "RPC_ERROR",
+      message: "The computer is offline.",
+      requestId: "req-offline",
+      method,
+      fatalDetails: null,
+    });
+  };
+  return Object.fromEntries(
+    Object.keys(hostRpcRegistry).map((method) => [method, refuse(method)]),
+  );
+}
+
+export function createTwoPeerHostClient(input: {
   readonly queryClient: QueryClient;
+  readonly computer: HostDirectoryEntry;
   readonly computerHandlers: MockHandlerMap<HostRpcRegistry>;
   readonly poolHandlers: MockHandlerMap<HostRpcRegistry>;
-}): TaskHostPeers {
+}): TwoPeerHostClient {
   const computer = new MockHostMessenger<HostRpcRegistry>({
     registry: hostRpcRegistry,
     requestId: () => "req-computer",
@@ -68,7 +84,7 @@ export function startTaskHostPeers(input: {
       ),
   };
   const findHostById = (hostId: string): HostDirectoryEntry | null => {
-    if (hostId === COMPUTER_A.hostId) return COMPUTER_A;
+    if (hostId === input.computer.hostId) return input.computer;
     return hostId === poolEntry.hostId ? poolEntry : null;
   };
   const spine = new HostClient<HostRpcRegistry>({
@@ -86,8 +102,10 @@ export function startTaskHostPeers(input: {
   spine.setRequestContext(
     createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
   );
-  taskHostState.spine = spine;
   return {
+    spine,
+    computer,
+    pool,
     methodsSentTo: (peer) =>
       (peer === "pool" ? pool : computer).calls.map((call) => call.method),
   };
