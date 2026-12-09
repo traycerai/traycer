@@ -20,9 +20,14 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
 import androidx.activity.ComponentActivity;
+import androidx.activity.EdgeToEdge;
 import androidx.activity.OnBackPressedCallback;
 import androidx.core.content.ContextCompat;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.webkit.ProxyConfig;
 import androidx.webkit.ProxyController;
 
@@ -49,6 +54,11 @@ public class HostPageActivity extends ComponentActivity {
     static final String EXTRA_REALM = "realm";
     static final String EXTRA_USER = "user";
     static final String EXTRA_PASSWORD = "password";
+    /** What the page is kept clear of: the bars, the camera cutout and the keyboard. */
+    private static final int PAGE_INSETS =
+        WindowInsetsCompat.Type.systemBars()
+            | WindowInsetsCompat.Type.displayCutout()
+            | WindowInsetsCompat.Type.ime();
 
     private WebView webView;
     private String viewId;
@@ -81,6 +91,9 @@ public class HostPageActivity extends ComponentActivity {
             end("failed");
             return;
         }
+        // Android 15 draws every app edge to edge, so the bars are laid the
+        // same way on every version and the page is inset from them below.
+        EdgeToEdge.enable(this);
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
@@ -162,8 +175,26 @@ public class HostPageActivity extends ComponentActivity {
                 firstLoadSettled = true;
             }
         });
-        setContentView(webView);
+        FrameLayout frame = pageFrame(this);
+        frame.addView(webView, new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        setContentView(frame);
         webView.loadUrl(intent.getStringExtra(EXTRA_URL));
+    }
+
+    /**
+     * The view the page sits in, padded by whatever the system draws over the
+     * window, so the page's first line is below the status bar and its last
+     * above the navigation bar or the keyboard.
+     */
+    static FrameLayout pageFrame(Context context) {
+        FrameLayout frame = new FrameLayout(context);
+        ViewCompat.setOnApplyWindowInsetsListener(frame, (view, insets) -> {
+            Insets covered = insets.getInsets(PAGE_INSETS);
+            view.setPadding(covered.left, covered.top, covered.right, covered.bottom);
+            return WindowInsetsCompat.CONSUMED;
+        });
+        return frame;
     }
 
     /** Finishes with why, which the plugin hands back to the app. */
