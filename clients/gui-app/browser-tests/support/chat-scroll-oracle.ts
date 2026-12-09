@@ -12,6 +12,11 @@ import { nextFrames } from "./fixtures";
 /** `window.__chatScrollProbe`, as the fixture writes it. Declared here once
  *  for every spec in this project: import this module, do not redeclare it. */
 export interface ChatScrollProbe {
+  watchSliceIntegrity?: () => () => {
+    readonly frames: number;
+    readonly emptyHydratedRows: readonly string[];
+    readonly followWithZeroRows: readonly string[];
+  };
   readonly grow: () => void;
   readonly startStream: (intervalMs: number) => void;
   /** Grows the last reply by a whole paragraph each tick. */
