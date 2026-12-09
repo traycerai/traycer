@@ -119,6 +119,11 @@ import {
   withoutUnclearedForgets,
 } from "../browser-view/storage/browser-forget-ledger";
 import {
+  recordUnansweredPrimaryRemoval,
+  retireUnansweredPrimaryRemoval,
+  unansweredPrimaryRemovals,
+} from "../browser-view/storage/browser-primary-unanswered-removals";
+import {
   legacyForgetsForHost,
   recordLegacyForgetAck,
   selectLegacyForgetsAccount,
@@ -1140,6 +1145,9 @@ export function registerBrowserViewIpc(
       readForgetLedger: browserForgetLedgerDigestForHost,
       readForgetLedgerAck: browserForgetLedgerConnectionAck,
       readRemovalGeneration: browserPrimaryRemovalGeneration,
+      recordUnansweredPrimaryRemoval,
+      unansweredPrimaryRemovals,
+      retireUnansweredPrimaryRemoval,
       recordForgetLedgerAck,
       releaseForgetLedgerConnection: releaseBrowserForgetLedgerConnection,
       onForgetLedgerChanged: onBrowserForgetLedgerChanged,

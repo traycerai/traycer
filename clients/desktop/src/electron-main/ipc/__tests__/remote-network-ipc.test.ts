@@ -579,6 +579,12 @@ import {
   remotePartitionsOfUser,
   removeRemotePartitions,
 } from "../../browser-view/remote-network/remote-partition-store";
+import {
+  browserPrimaryUnansweredRemovalsFilePath,
+  initBrowserPrimaryUnansweredRemovals,
+  recordUnansweredPrimaryRemoval,
+  unansweredPrimaryRemovals,
+} from "../../browser-view/storage/browser-primary-unanswered-removals";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { BrowserSessionsClientFrame } from "@traycer/protocol/host/browser/contracts";
 import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
@@ -715,6 +721,9 @@ describe("remote-network IPC wiring", () => {
     state.reported.length = 0;
     await initBrowserSavedLogins(join(state.userDataDir, "logins.json"));
     await initRemotePartitionStore(browserRemotePartitionsFilePath());
+    await initBrowserPrimaryUnansweredRemovals(
+      browserPrimaryUnansweredRemovalsFilePath(),
+    );
   });
 
   afterEach(async () => {
@@ -1597,7 +1606,7 @@ describe("remote-network IPC wiring", () => {
     expect(reportedGuests()).toEqual([]);
   });
 
-  it("removes all remote partitions and disk index entries after the accepted clear and before desktopStateClear resolves, without touching primary jar", async () => {
+  it("removes all remote partitions and disk index entries after the accepted clear and before desktopStateClear resolves, and forgets the unanswered sign-outs of the primary jar without touching it", async () => {
     const pA = remotePartitionFor("user-a", "host-1");
     await writeFile(
       browserRemotePartitionsFilePath(),
@@ -1657,6 +1666,19 @@ describe("remote-network IPC wiring", () => {
     if (clearHandler === undefined)
       throw new Error("missing desktopStateClear");
 
+    await recordUnansweredPrimaryRemoval({
+      userId: "user-a",
+      hostId: "host-1",
+      removal: {
+        removalId: "primary-removal-1",
+        delta: {
+          domain: "example.com",
+          cookies: [],
+          removedKeys: [],
+          issuedAt: 1,
+        },
+      },
+    });
     state.deferClearPartition = pA;
     let resolved = false;
     const pending = clearHandler({}, { requestId: "req-1" }).then(() => {
@@ -1688,5 +1710,9 @@ describe("remote-network IPC wiring", () => {
       await readFile(browserRemotePartitionsFilePath(), "utf8"),
     ) as { readonly entries: readonly unknown[] };
     expect(onDisk.entries).toEqual([]);
+    await initBrowserPrimaryUnansweredRemovals(
+      browserPrimaryUnansweredRemovalsFilePath(),
+    );
+    expect(unansweredPrimaryRemovals("user-a", "host-1")).toEqual([]);
   });
 });

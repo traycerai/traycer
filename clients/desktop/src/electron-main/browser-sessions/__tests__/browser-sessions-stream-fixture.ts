@@ -15,6 +15,7 @@ import type {
   BrowserSessionsJarPort,
   BrowserSessionsRegistryDeps,
 } from "../browser-sessions-owner";
+import type { BrowserPrimaryUnansweredRemoval } from "../../browser-view/storage/browser-primary-unanswered-removals";
 import type { BrowserPrimaryProfileCaptureResult } from "../../browser-view/storage/browser-storage-state";
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 export {
@@ -51,6 +52,8 @@ export interface JarRecorder {
   captures: number;
   /** What `readRemovalGeneration` answers: the primary jar's removal count. */
   removalGeneration: number;
+  /** The primary jar's unanswered removals the port keeps, oldest first. */
+  readonly primaryRemovals: BrowserPrimaryUnansweredRemoval[];
   ledger: BrowserForgetLedger;
   emitLedgerChange: () => void;
   emitDelta: (delta: BrowserPrimaryProfileDelta) => void;
@@ -128,6 +131,7 @@ export function createJarRecorder(): JarRecorder {
     attested: [],
     captures: 0,
     removalGeneration: 0,
+    primaryRemovals: [],
     deferCaptures: false,
     failNextCapture: null,
     deferBarrier: false,
@@ -229,6 +233,30 @@ export function createJarRecorder(): JarRecorder {
             .map((ack) => Math.min(ack.revision, ack.sentRevision)),
         ),
       readRemovalGeneration: () => recorder.removalGeneration,
+      recordUnansweredPrimaryRemoval: (sent) => {
+        const held = recorder.primaryRemovals.some(
+          (kept) =>
+            kept.userId === sent.userId &&
+            kept.hostId === sent.hostId &&
+            kept.removal.removalId === sent.removal.removalId,
+        );
+        if (!held) recorder.primaryRemovals.push(sent);
+        return Promise.resolve();
+      },
+      unansweredPrimaryRemovals: (userId, hostId) =>
+        recorder.primaryRemovals
+          .filter((kept) => kept.userId === userId && kept.hostId === hostId)
+          .map((kept) => kept.removal),
+      retireUnansweredPrimaryRemoval: (userId, hostId, removalId) => {
+        const index = recorder.primaryRemovals.findIndex(
+          (kept) =>
+            kept.userId === userId &&
+            kept.hostId === hostId &&
+            kept.removal.removalId === removalId,
+        );
+        if (index >= 0) recorder.primaryRemovals.splice(index, 1);
+        return Promise.resolve();
+      },
       recordForgetLedgerAck: (ack) => {
         recorder.acks.push(ack);
         return Promise.resolve();

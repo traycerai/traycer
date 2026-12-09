@@ -6,6 +6,7 @@ import {
   removeRemotePartitions,
   renewRemotePartitionWriterId,
 } from "../browser-view/remote-network/remote-partition-store";
+import { clearUnansweredPrimaryRemovals } from "../browser-view/storage/browser-primary-unanswered-removals";
 import { reconcileLandingPlacement } from "../windows/landing-staging-shown";
 import type { SelectionAuthoritySnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { accountPreferenceOperationSchema } from "@traycer-clients/shared/account-preference-operations";
@@ -485,12 +486,14 @@ export function registerDesktopStateIpc(
       // The clear is accepted and proven first, so a refused clear deletes
       // nothing. Real tabs' remote partitions go next, guests closed, data and
       // index rows proven on disk, before the reply, so a reply still means
-      // they are gone too. Then this desktop names itself anew to every home.
-      // The primary jar is not touched here.
+      // they are gone too. Then this desktop names itself anew to every home,
+      // and its homes' unanswered sign-outs go. The primary jar is not
+      // touched here.
       const done = await service.clear({ requestId: request.requestId });
       const reply = { ...done, admission: accounts.current() };
       await removeRemotePartitions(() => true);
       await renewRemotePartitionWriterId();
+      await clearUnansweredPrimaryRemovals();
       return reply;
     },
   );

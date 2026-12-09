@@ -46,6 +46,10 @@ import type {
   BrowserViewHomePartitionGate,
   BrowserViewPrimaryJarGate,
 } from "../browser-view/browser-view-port";
+import type {
+  BrowserPrimaryNamedRemoval,
+  BrowserPrimaryUnansweredRemoval,
+} from "../browser-view/storage/browser-primary-unanswered-removals";
 import type { BrowserPrimaryProfileCaptureResult } from "../browser-view/storage/browser-storage-state";
 import type { DesktopIdentityAttestation } from "../browser-view/storage/browser-desktop-identity";
 import {
@@ -205,6 +209,24 @@ export interface BrowserSessionsJarPort {
    * frame that writes to the jar arrives, and carried with that write.
    */
   readRemovalGeneration(): number;
+  /**
+   * A removal from the durable `primary` jar named to a home, kept until that
+   * home answers it, across restarts. Held at once; on disk once this
+   * resolves.
+   */
+  recordUnansweredPrimaryRemoval(
+    sent: BrowserPrimaryUnansweredRemoval,
+  ): Promise<void>;
+  /** The removals `(userId, hostId)` has not answered, oldest first. */
+  unansweredPrimaryRemovals(
+    userId: string,
+    hostId: string,
+  ): readonly BrowserPrimaryNamedRemoval[];
+  retireUnansweredPrimaryRemoval(
+    userId: string,
+    hostId: string,
+    removalId: string,
+  ): Promise<void>;
   recordForgetLedgerAck(input: {
     readonly hostId: string;
     readonly connectionId: string;
@@ -383,7 +405,6 @@ export class BrowserSessionsRegistry {
   private signedInUserId: string | null;
   private readonly stopDirectoryChanges: () => void;
   private readonly primaryProfileDeltas: { dispose: () => void };
-  private readonly unansweredPrimaryRemovals = new UnansweredPrimaryRemovals();
   private forgetLedgerAckOrder = 0;
   private disposed = false;
   private cachedDeviceLabel: {
@@ -498,7 +519,6 @@ export class BrowserSessionsRegistry {
           candidate.noteUnansweredRemoval(removal);
         }
       },
-      this.unansweredPrimaryRemovals,
       () => {
         // A stream that will never reach a socket stops holding a place under
         // the cap: it is dropped from the map by the same edge that reported
@@ -797,7 +817,7 @@ export class BrowserSessionsRegistry {
     }
     // One id for the delta's removals, the same at every home it reaches.
     const removalId = delta.removedKeys.length > 0 ? randomUUID() : null;
-    const named: SentPrimaryRemoval[] = [];
+    const named: BrowserPrimaryUnansweredRemoval[] = [];
     for (const stream of this.streams.values()) {
       const carrier = carriers.get(stream.hostId);
       // Until an ack proves authorization, preserve delivery on every ready stream.
@@ -808,7 +828,14 @@ export class BrowserSessionsRegistry {
     // A home answers on every connection it holds, and another window's
     // connection may carry a sign-in the home built before it applied this.
     for (const sent of named) {
-      this.unansweredPrimaryRemovals.record(sent);
+      void this.deps.jar
+        .recordUnansweredPrimaryRemoval(sent)
+        .catch((error: unknown) => {
+          log.warn("[browser-sessions] keeping a primary removal failed", {
+            hostId: sent.hostId,
+            error: describeLogError(error),
+          });
+        });
       for (const stream of this.streams.values()) {
         stream.holdPrimaryRemoval(sent);
       }
@@ -841,51 +868,6 @@ interface SentRemotePartitionRemoval {
   readonly removal: BrowserRemotePartitionNamedRemoval;
 }
 
-/** A removal from this desktop's own jar, named to a home. */
-interface PrimaryNamedRemoval {
-  readonly removalId: string;
-  /** With no cookies, as it is sent again. */
-  readonly delta: BrowserPrimaryProfileDelta;
-}
-
-interface SentPrimaryRemoval {
-  readonly userId: string;
-  readonly hostId: string;
-  readonly removal: PrimaryNamedRemoval;
-}
-
-/**
- * The removals from this desktop's own jar each home has not answered, by
- * account and home, oldest first. Every connection to that home holds them
- * from its open and sends them again at its attach, and the first answer on
- * any connection retires one. Kept for this run only.
- */
-class UnansweredPrimaryRemovals {
-  private readonly byHome = new Map<string, Map<string, PrimaryNamedRemoval>>();
-
-  record(sent: SentPrimaryRemoval): void {
-    const key = homeKey(sent.userId, sent.hostId);
-    const home = this.byHome.get(key) ?? new Map<string, PrimaryNamedRemoval>();
-    home.set(sent.removal.removalId, sent.removal);
-    this.byHome.set(key, home);
-  }
-
-  list(userId: string, hostId: string): readonly PrimaryNamedRemoval[] {
-    return [...(this.byHome.get(homeKey(userId, hostId))?.values() ?? [])];
-  }
-
-  retire(userId: string, hostId: string, removalId: string): void {
-    const key = homeKey(userId, hostId);
-    const home = this.byHome.get(key);
-    home?.delete(removalId);
-    if (home?.size === 0) this.byHome.delete(key);
-  }
-}
-
-function homeKey(userId: string, hostId: string): string {
-  return JSON.stringify([userId, hostId]);
-}
-
 function removalSiteOf(domain: string): string {
   return registrableDomain(domain) ?? domain;
 }
@@ -911,8 +893,6 @@ class BrowserSessionsStream {
   private readonly nextForgetLedgerAckOrder: () => number;
   /** Tells every stream to the same home, this one too. */
   private readonly onRemovalSent: (removal: SentRemotePartitionRemoval) => void;
-  /** The registry's, shared by every stream. */
-  private readonly homesUnansweredPrimaryRemovals: UnansweredPrimaryRemovals;
   private readonly onReleaseRequested: () => void;
   /**
    * The removals from this home's partition the home has not answered on
@@ -943,7 +923,7 @@ class BrowserSessionsStream {
    */
   private readonly unansweredPrimaryRemovals = new Map<
     string,
-    PrimaryNamedRemoval
+    BrowserPrimaryNamedRemoval
   >();
   /** The connection the held removals were last sent again on. */
   private primaryRemovalsResentConnectionId: string | null = null;
@@ -1121,7 +1101,6 @@ class BrowserSessionsStream {
     readCachedDeviceLabel: () => string | null | Promise<string | null>,
     nextForgetLedgerAckOrder: () => number,
     onRemovalSent: (removal: SentRemotePartitionRemoval) => void,
-    homesUnansweredPrimaryRemovals: UnansweredPrimaryRemovals,
     onReleaseRequested: () => void,
   ) {
     this.windowId = windowId;
@@ -1132,7 +1111,6 @@ class BrowserSessionsStream {
     this.readCachedDeviceLabel = readCachedDeviceLabel;
     this.nextForgetLedgerAckOrder = nextForgetLedgerAckOrder;
     this.onRemovalSent = onRemovalSent;
-    this.homesUnansweredPrimaryRemovals = homesUnansweredPrimaryRemovals;
     this.onReleaseRequested = onReleaseRequested;
   }
 
@@ -1492,7 +1470,7 @@ class BrowserSessionsStream {
    * A removal from this desktop's own jar reached `sent`'s home under its
    * id: a connection to that home holds its site until it hears it answered.
    */
-  holdPrimaryRemoval(sent: SentPrimaryRemoval): void {
+  holdPrimaryRemoval(sent: BrowserPrimaryUnansweredRemoval): void {
     if (!this.isLiveConnectionTo(sent.userId, sent.hostId)) return;
     this.unansweredPrimaryRemovals.set(sent.removal.removalId, sent.removal);
   }
@@ -1664,7 +1642,7 @@ class BrowserSessionsStream {
   sendPrimaryProfileDelta(
     delta: BrowserPrimaryProfileDelta,
     removalId: string | null,
-  ): SentPrimaryRemoval | null {
+  ): BrowserPrimaryUnansweredRemoval | null {
     if (!this.primaryProfileReady) return null;
     this.sendClientFrame({
       kind: "primaryProfileDelta",
@@ -2112,7 +2090,7 @@ class BrowserSessionsStream {
     this.unansweredPrimaryRemovals.clear();
     const userId = this.openedUserId;
     if (userId === null) return;
-    for (const removal of this.homesUnansweredPrimaryRemovals.list(
+    for (const removal of this.deps.jar.unansweredPrimaryRemovals(
       userId,
       this.hostId,
     )) {
@@ -2202,11 +2180,18 @@ class BrowserSessionsStream {
           userId !== null &&
           this.unansweredPrimaryRemovals.delete(frame.removalId)
         ) {
-          this.homesUnansweredPrimaryRemovals.retire(
-            userId,
-            this.hostId,
-            frame.removalId,
-          );
+          void this.deps.jar
+            .retireUnansweredPrimaryRemoval(
+              userId,
+              this.hostId,
+              frame.removalId,
+            )
+            .catch((error: unknown) => {
+              log.warn("[browser-sessions] retiring a primary removal failed", {
+                hostId: this.hostId,
+                error: describeLogError(error),
+              });
+            });
         }
         return;
       }

@@ -52,6 +52,7 @@ import {
   remotePartitionWriterId,
   removeRemotePartitions,
 } from "../../browser-view/remote-network/remote-partition-store";
+import { initBrowserPrimaryUnansweredRemovals } from "../../browser-view/storage/browser-primary-unanswered-removals";
 
 vi.mock(
   "../../browser-view/remote-network/remote-partition-store",
@@ -300,6 +301,9 @@ async function withHarnessUsingRoutes(
   );
   await initRemotePartitionStore(
     join(directory, "browser-remote-partitions.json"),
+  );
+  await initBrowserPrimaryUnansweredRemovals(
+    join(directory, "browser-primary-unanswered-removals.json"),
   );
   const clock = new FakeClock(START_MS);
   const fs = createTrackedFs(control);
