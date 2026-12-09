@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
   ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
+  hostRpcRegistry,
 } from "@traycer/protocol/host";
 import {
   harnessIdOfProvider,
@@ -252,6 +253,28 @@ describe("providers.list V1016 / V1015 Antigravity account and readOnly schemas"
       DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
     );
     expect(stripped[1]?.nativeCapabilities.supportedTabs).toContain("mcp");
+  });
+
+  it("keeps skills.readOnly through the registered 10.16 to 10.18 response upgrades", () => {
+    const versions = hostRpcRegistry["providers.list"][10].versions;
+    const upgradeFrom1016 = (readOnly: boolean | undefined) => {
+      const response1016 = versions[16].contract.responseSchema.parse({
+        providers: [],
+        native: {
+          ok: true,
+          kind: "skills",
+          skills: [],
+          ...(readOnly === undefined ? {} : { readOnly }),
+        },
+      });
+      const response1017 =
+        versions[17].upgradeFromPreviousVersion.upgradeResponse(response1016);
+      return providersListResponseSchema.parse(
+        versions[18].upgradeFromPreviousVersion.upgradeResponse(response1017),
+      ).native;
+    };
+    expect(upgradeFrom1016(true)).toMatchObject({ readOnly: true });
+    expect(upgradeFrom1016(undefined)).not.toHaveProperty("readOnly");
   });
 });
 
