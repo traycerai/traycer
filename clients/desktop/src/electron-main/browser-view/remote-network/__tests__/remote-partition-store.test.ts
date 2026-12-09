@@ -79,7 +79,9 @@ import {
   remotePartitionEntryFor,
   remotePartitionFor,
   remotePartitionsOfUser,
+  remotePartitionWriterId,
   removeRemotePartitions,
+  renewRemotePartitionWriterId,
   retireRemotePartitionRemoval,
   setRemotePartitionRemovalHook,
   setRemotePartitionsWipedHook,
@@ -690,6 +692,19 @@ describe("remote-partition-store", () => {
     expect(await removedKeysSent()).toEqual([
       [{ ...named, valueDigest: null }, unnamed],
     ]);
+  });
+
+  it("names this desktop with one id across restarts, and with a new one, kept from then on, once local app state is cleared", async () => {
+    const first = remotePartitionWriterId();
+
+    await initRemotePartitionStore(browserRemotePartitionsFilePath());
+    expect(remotePartitionWriterId()).toBe(first);
+
+    await renewRemotePartitionWriterId();
+    const renewed = remotePartitionWriterId();
+    expect(renewed).not.toBe(first);
+    await initRemotePartitionStore(browserRemotePartitionsFilePath());
+    expect(remotePartitionWriterId()).toBe(renewed);
   });
 
   it("persists pendingForgetAt across restart, supersedes earlier removals, keeps it through a sent flush, and retires it only on the home's answer", async () => {

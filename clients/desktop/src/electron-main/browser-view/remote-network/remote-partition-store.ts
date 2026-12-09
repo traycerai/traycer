@@ -1,5 +1,5 @@
 import { app, session } from "electron";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readdir, readFile, rename } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
@@ -111,6 +111,21 @@ const unansweredRemovalsSchema = z.strictObject({
 type UnansweredRemovals = z.infer<typeof unansweredRemovalsSchema>;
 const EMPTY_UNANSWERED_REMOVALS: UnansweredRemovals = { removals: [] };
 
+/**
+ * This desktop install's id, named on every Remove all it sends a home on
+ * `browser.sessions@2.7` (`writerId`), so the home keeps each desktop's
+ * Remove all apart. Minted once, the same for every home and window, and
+ * kept across restarts; Clear local app state mints a new one. A lost or
+ * unreadable file mints a new one too, which can only make a Remove all sent
+ * again apply again.
+ */
+const WRITER_FILE_NAME = "browser-remote-partition-writer.json";
+const writerSchema = z.strictObject({
+  writerId: z.string().min(1).nullable(),
+});
+type Writer = z.infer<typeof writerSchema>;
+const NO_WRITER: Writer = { writerId: null };
+
 const indexEntrySchema = z.strictObject({
   userId: z.string().min(1),
   hostId: z.string().min(1),
@@ -155,6 +170,8 @@ let removalDigests: ReadonlyMap<string, string> = new Map();
 let unansweredStore: StrictJsonFileStore<UnansweredRemovals> | null = null;
 /** Oldest first, as {@link UNANSWERED_REMOVALS_FILE_NAME} holds them. */
 let unanswered: readonly UnansweredRemoval[] = [];
+let writerStore: StrictJsonFileStore<Writer> | null = null;
+let writerId: string | null = null;
 /** In-memory partitions opened this run: nothing on disk, so no index row. */
 const inMemory = new Map<string, RemotePartitionEntry>();
 /**
@@ -215,6 +232,13 @@ export async function initRemotePartitionStore(
       EMPTY_UNANSWERED_REMOVALS,
   );
   unanswered = (await unansweredStore.load()).removals;
+  writerStore = createJsonFileStore<Writer>(
+    join(dirname(filePath), WRITER_FILE_NAME),
+    NO_WRITER,
+    (value) => writerSchema.safeParse(value).data ?? NO_WRITER,
+  );
+  writerId =
+    (await writerStore.load()).writerId ?? (await mintWriterId(writerStore));
   const read = await readIndexRows(filePath);
   persisted = read.entries;
   if (read.damaged && (await setDamagedIndexAside(filePath))) {
@@ -271,6 +295,37 @@ async function readIndexRows(filePath: string): Promise<{
     });
   }
   return { entries, damaged: dropped > 0 };
+}
+
+/** Kept in memory when it cannot be written, so this run still names one desktop. */
+async function mintWriterId(
+  target: StrictJsonFileStore<Writer>,
+): Promise<string> {
+  const minted = randomUUID();
+  try {
+    await target.saveStrict({ writerId: minted });
+  } catch (error) {
+    log.warn("[remote-network] desktop writer id not written", {
+      error: describeLogError(error),
+    });
+  }
+  return minted;
+}
+
+/** This desktop install's id, named on every Remove all it sends a home. */
+export function remotePartitionWriterId(): string {
+  if (writerId === null) {
+    throw new Error("remote partition store is not initialised");
+  }
+  return writerId;
+}
+
+/** Clear local app state: this desktop names itself anew to every home. */
+export async function renewRemotePartitionWriterId(): Promise<void> {
+  if (writerStore === null) {
+    throw new Error("remote partition store is not initialised");
+  }
+  writerId = await mintWriterId(writerStore);
 }
 
 /** Keeps the damaged index for diagnosis; answers whether it was moved. */

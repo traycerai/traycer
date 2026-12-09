@@ -282,6 +282,8 @@ export interface BrowserSessionsRemotePartitionPort {
     hostId: string,
     removalId: string,
   ): Promise<void>;
+  /** This desktop install's id, the same for every home and window. */
+  writerId(): string;
 }
 
 export interface BrowserSessionsRegistryDeps {
@@ -1522,7 +1524,7 @@ class BrowserSessionsStream {
   ): boolean {
     return client.sendForgetRemotePartitionCookies({
       forgottenAt,
-      writerId: null,
+      writerId: this.deps.remotePartitions.writerId(),
     });
   }
 
