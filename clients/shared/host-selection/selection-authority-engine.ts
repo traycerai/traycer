@@ -251,14 +251,6 @@ export const COLD_START_LOCAL_RESTART_HOLD_CEILING_MS =
 export const FAILOVER_CANDIDATE_STABILITY_MS = 5_000;
 
 /**
- * Whether a computer that serves only as the person's pick (a sandbox) goes on
- * serving while a new pick connects, once the person picked away from it. An
- * open question for the owner; either way it never serves once the new pick is
- * gone, nor in place of a ready computer that may serve by fallback.
- */
-const PICKED_AWAY_SANDBOX_SERVES_WHILE_PICK_CONNECTS: boolean = true;
-
-/**
  * How long a FAILED local `ensure` holds the local lease `dead` before the
  * engine may ask again.
  *
@@ -1082,6 +1074,14 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    */
   private activatedHostId: string | null = null;
   /**
+   * Whether a dial of {@link activatedHostId} has failed since it was
+   * activated: refused, timed out, or abandoned. It ends the window in which
+   * a sandbox the person picked away from goes on serving (see
+   * {@link mayKeepServing}), so a pick that stays `connecting` without ever
+   * answering holds that window for one dial at most.
+   */
+  private activatedPickFailedDial = false;
+  /**
    * When the current no-peer episode's connecting card gives way to the
    * offline card, or null while a peer serves or a hold is waiting. Fixed at
    * the episode's first pass, so a retry, a repeated refusal or another
@@ -1371,6 +1371,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       this.failoverRemoteOrder = [...this.mruEffectiveHostIds];
     }
     this.activatedHostId = hostId;
+    this.activatedPickFailedDial = false;
     this.commit("activate");
     return Promise.resolve({ ok: true });
   }
@@ -1809,6 +1810,9 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return;
     }
     attachment.seenAttemptIds.add(key);
+    if (report.outcome !== "success" && hostId === this.activatedHostId) {
+      this.activatedPickFailedDial = true;
+    }
     if (report.outcome === "success") {
       const accepted = this.onHostProvedAlive(
         hostId,
@@ -2711,7 +2715,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     if (this.activatedHostId !== effective?.hostId) this.activatedHostId = null;
     const incumbent =
       incumbentReadyHostId !== null &&
-      this.mayKeepServing(incumbentReadyHostId, targetHostId, leases)
+      this.mayKeepServing(incumbentReadyHostId, effective, targetHostId, leases)
         ? incumbentReadyHostId
         : null;
     if (effective?.status === "ready") {
@@ -2739,11 +2743,14 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   /**
    * Whether the ready computer serving now may go on serving while it is not
    * the target. Any may that is allowed as a fallback. One that serves only as
-   * the pick (a sandbox) may only while a new pick connects, and only while no
-   * ready computer that is allowed as a fallback could serve instead.
+   * the pick (a sandbox) may only while the computer the person picked instead
+   * connects (owner: "The sandbox, until the pick connects"): that pick is the
+   * effective computer, its lease is `connecting`, no dial of it has failed
+   * since, and no computer that may serve by fallback is ready.
    */
   private mayKeepServing(
     hostId: string,
+    effective: HostLeaseSnapshot | null,
     targetHostId: string | null,
     leases: readonly HostLeaseSnapshot[],
   ): boolean {
@@ -2751,8 +2758,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return true;
     }
     return (
-      PICKED_AWAY_SANDBOX_SERVES_WHILE_PICK_CONNECTS &&
-      this.leaseFor(targetHostId, leases)?.status === "connecting" &&
+      effective !== null &&
+      effective.hostId === this.activatedHostId &&
+      effective.status === "connecting" &&
+      !this.activatedPickFailedDial &&
       this.firstReadyComputer(
         targetHostId,
         leases,

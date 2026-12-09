@@ -9919,6 +9919,47 @@ describe("SelectionAuthorityEngineImpl - a ready computer serves", () => {
     authority.dispose();
   });
 
+  it.each(["timeout", "indeterminate"] as const)(
+    "ends a picked-away sandbox's window at the new pick's first failed dial (%s), though the pick still reads connecting",
+    async (outcome) => {
+      const clock = createFakeAuthorityClock(0);
+      const authority = createTestAuthority({
+        initialFleet: {
+          identityGeneration: 0,
+          localHostId: null,
+          hosts: [sandboxHost("S"), fleetHost("P", "remote")],
+        },
+        initialIdentityKey: "account",
+        clock,
+        seedPreferred: "S",
+        poolConfigured: true,
+      });
+      const { engine } = authority;
+      const window = attachReporter(engine, "window");
+      poolOpen(authority, window);
+      establish(authority, window, "S", "s-1");
+      expect(await engine.activate("window", window, "P")).toEqual({
+        ok: true,
+      });
+      expect(engine.snapshot().servingPeer).toEqual({
+        kind: "computer",
+        hostId: "S",
+      });
+
+      engine.ingestEvidence(
+        "window",
+        window,
+        dialOutcome("P", "p-dial-1", outcome, clock.now()),
+      );
+
+      expect(findLease(engine.snapshot().leases, "P")?.status).toBe(
+        "connecting",
+      );
+      expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+      authority.dispose();
+    },
+  );
+
   it("keeps a sandbox the person picked away from serving while the new pick connects and no other computer is ready, then moves once", async () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
