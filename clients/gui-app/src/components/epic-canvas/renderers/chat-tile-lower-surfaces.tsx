@@ -28,6 +28,10 @@ import {
 import { HostUpdateAction } from "@/components/settings/host-scope/host-update-required-action";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { olderComputerNotice } from "@/lib/bots-in-tasks/older-computer";
+import {
+  OlderComputerCloneAction,
+  type NoticeChat,
+} from "./older-computer-clone-action";
 import { useHostReportsOlderTraycer } from "@/lib/bots-in-tasks/older-computer-version";
 import { useChatTileHostLabel } from "./use-chat-tile-host-label";
 import {
@@ -1172,7 +1176,11 @@ function composerStandIn(
     return (
       <>
         {explained ? (
-          <AgentChatNotice topSpacing={layout.topSpacing} turn={model.turn} />
+          <AgentChatNotice
+            topSpacing={layout.topSpacing}
+            turn={model.turn}
+            chat={noticeChatOf(model)}
+          />
         ) : null}
         <ComposerSlotShell
           topSpacing={explained ? "connected" : layout.topSpacing}
@@ -1271,7 +1279,11 @@ function ComposerSurface(props: {
             hasPendingApprovals={model.hasPendingApprovals}
           />
         ) : (
-          <AgentChatNotice topSpacing="connected" turn={model.turn} />
+          <AgentChatNotice
+            topSpacing="connected"
+            turn={model.turn}
+            chat={noticeChatOf(model)}
+          />
         )}
       </>
     );
@@ -1287,7 +1299,11 @@ function ComposerSurface(props: {
       <>
         {escapeHatch}
         {explained ? (
-          <AgentChatNotice topSpacing={belowSpacing} turn={model.turn} />
+          <AgentChatNotice
+            topSpacing={belowSpacing}
+            turn={model.turn}
+            chat={noticeChatOf(model)}
+          />
         ) : null}
         <ComposerSlotShell
           topSpacing={explained ? "connected" : belowSpacing}
@@ -1336,7 +1352,11 @@ function ComposerSurface(props: {
     return (
       <>
         {escapeHatch}
-        <AgentChatNotice topSpacing={belowSpacing} turn={model.turn} />
+        <AgentChatNotice
+          topSpacing={belowSpacing}
+          turn={model.turn}
+          chat={noticeChatOf(model)}
+        />
       </>
     );
   }
@@ -1395,6 +1415,8 @@ function useStartupKeysDropUnlessComposer(
 function AgentChatNotice(props: {
   readonly topSpacing: ChatLowerSurfaceTopSpacing;
   readonly turn: ChatLowerTurnState | null;
+  /** The chat the notice stands for, which an older computer's Clone copies. */
+  readonly chat: NoticeChat;
 }): ReactNode {
   const { turn } = props;
   const status = turn?.activeTurnStatus ?? null;
@@ -1440,6 +1462,10 @@ function AgentChatNotice(props: {
                 buttonVariant="outline"
               />
             )}
+            <OlderComputerClone
+              chat={props.chat}
+              hostId={olderNoticeHostId(migrationReason, olderElsewhereHostId)}
+            />
           </>
         }
       />
@@ -1459,6 +1485,39 @@ function useOlderElsewhereHostId(
   const tabHostId = useTabHostId();
   const reportsOlder = useHostReportsOlderTraycer(tabHostId);
   return reason === "unknown-elsewhere" && reportsOlder ? tabHostId : null;
+}
+
+/** The chat a composer surface's notice stands for. */
+function noticeChatOf(model: ComposerSurfaceModel): NoticeChat {
+  return {
+    epicId: model.composer.currentEpicId,
+    tabId: model.viewTabId,
+    chatId: model.composer.nodeId,
+  };
+}
+
+/**
+ * The computer the notice says runs an older Traycer, or `null` when it says
+ * no such thing: a computer this app reached, or one the directory reports.
+ */
+function olderNoticeHostId(
+  reason: ChatReadOnlyReason | null,
+  olderElsewhereHostId: string | null,
+): string | null {
+  if (olderElsewhereHostId !== null) return olderElsewhereHostId;
+  if (reason === null || typeof reason === "string") return null;
+  return reason.hostId;
+}
+
+/** Clone beside an older-computer notice; nothing where there is none. */
+function OlderComputerClone(props: {
+  readonly chat: NoticeChat;
+  readonly hostId: string | null;
+}): ReactNode {
+  if (props.hostId === null) return null;
+  return (
+    <OlderComputerCloneAction chat={props.chat} sourceHostId={props.hostId} />
+  );
 }
 
 /** What stands in place of the message box, for `reason`. */
@@ -1592,7 +1651,13 @@ function ViewerComposerSurface(props: {
   // An agent's chat has no message box for anyone, its owner included: a
   // viewer gets the same notice, not the viewer's.
   if (!model.access.messageInput) {
-    return <AgentChatNotice topSpacing={layout.topSpacing} turn={null} />;
+    return (
+      <AgentChatNotice
+        topSpacing={layout.topSpacing}
+        turn={null}
+        chat={noticeChatOf(model)}
+      />
+    );
   }
   if (model.subagentView !== null) {
     return (
