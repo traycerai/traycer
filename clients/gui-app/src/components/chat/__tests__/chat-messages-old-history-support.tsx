@@ -35,6 +35,7 @@ import {
   useLayoutStore,
 } from "@/stores/layout/layout-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 import type { ChatMessage, ToolSegment } from "@/stores/composer/chat-store";
 import {
   advanceLegendListFrames,
@@ -101,6 +102,7 @@ export function sendTool(id: string, message: string): ToolSegment {
  */
 
 export interface SceneProps {
+  readonly transcriptWindow: TranscriptWindow | null;
   readonly scrollRequest: ChatMessageScrollRequest | null;
   readonly oldHistory: ChatOldHistory | null;
   readonly messages: readonly ChatMessage[];
@@ -108,6 +110,8 @@ export interface SceneProps {
 
 export function Scene(props: SceneProps): ReactElement {
   const drillIn = useSubagentDrillIn(true);
+  // The windowed line reads a host connection these tests do not provide.
+  const windowed = props.transcriptWindow !== null;
   return (
     <CourierSkinContext value>
       <CourierOldHistoryContext value={props.oldHistory}>
@@ -118,7 +122,7 @@ export function Scene(props: SceneProps): ReactElement {
           messageInput
           loaded
           messages={props.messages}
-          transcriptWindow={null}
+          transcriptWindow={props.transcriptWindow}
         >
           <div
             data-chat-keyboard-scroll-scope
@@ -130,10 +134,10 @@ export function Scene(props: SceneProps): ReactElement {
               taskTitle="Old bot"
               taskId={BOT}
               epicId={EPIC_ID}
-              hostId={HOST}
-              payerHostId={HOST}
+              hostId={windowed ? null : HOST}
+              payerHostId={windowed ? null : HOST}
               messages={props.messages}
-              transcriptWindow={null}
+              transcriptWindow={props.transcriptWindow}
               onVisibleOrdinalRangeChange={() => undefined}
               onFindReadOrdinalChange={() => undefined}
               baselineEpoch={0}
@@ -263,7 +267,7 @@ export function scene(
   oldHistory: ChatOldHistory | null,
   messages: readonly ChatMessage[],
 ): SceneProps {
-  return { oldHistory, messages, scrollRequest: null };
+  return { oldHistory, messages, scrollRequest: null, transcriptWindow: null };
 }
 
 export function rowOf(messageId: string): HTMLElement | null {
