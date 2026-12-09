@@ -3214,6 +3214,80 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     },
   );
 
+  const NO_ROOM =
+    "No room to start this sandbox right now. Try again in a few minutes.";
+  const NOT_SENT = "Couldn't resume this sandbox.";
+
+  /**
+   * Retry wakes the resting sandbox of an uncertain claim, and that wake
+   * fails; answers the dispatch line once the wake remedy is latched.
+   */
+  async function failClaimedWake(
+    row: SandboxSummary,
+    failureCode: string | undefined,
+  ): Promise<HTMLElement> {
+    await seedClaim("chat", "uncertain", SANDBOX_ID);
+    answerSandboxRows([row], FRESH);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mocks.wake.mockResolvedValue({
+      kind: "failed",
+      detail: "the wake failed",
+      ...(failureCode === undefined ? {} : { failureCode }),
+    });
+    mount();
+    fireEvent.click(
+      await screen.findByTestId("pending-sandbox-dispatch-retry"),
+    );
+    await waitFor(() => {
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
+      ).toMatchObject({ blocker: "wake" });
+    });
+    return screen.getByTestId("pending-sandbox-dispatch");
+  }
+
+  it.each([
+    ["stopped", "start:firecracker-node-slot-unavailable"],
+    ["suspended", "resume:firecracker-node-slot-unavailable"],
+  ] as const)(
+    "says there is no room when the claim's own wake of a %s sandbox is refused with %s",
+    async (state, code) => {
+      const line = await failClaimedWake(
+        { ...rowIn(state), failureCode: code },
+        code,
+      );
+
+      expect(within(line).getByText(NO_ROOM)).toBeTruthy();
+      expect(within(line).queryByText(NOT_SENT)).toBeNull();
+    },
+  );
+
+  it.each(["start:provider-error", undefined])(
+    "keeps Couldn't resume when the claim's own wake fails with failure code %s",
+    async (code) => {
+      const line = await failClaimedWake(
+        { ...rowIn("stopped"), failureCode: code ?? null },
+        code,
+      );
+
+      expect(within(line).getByText(NOT_SENT)).toBeTruthy();
+      expect(within(line).queryByText(NO_ROOM)).toBeNull();
+    },
+  );
+
+  it("keeps Couldn't resume when only the row still carries an earlier no-room code", async () => {
+    const line = await failClaimedWake(
+      {
+        ...rowIn("stopped"),
+        failureCode: "start:firecracker-node-slot-unavailable",
+      },
+      undefined,
+    );
+
+    expect(within(line).getByText(NOT_SENT)).toBeTruthy();
+    expect(within(line).queryByText(NO_ROOM)).toBeNull();
+  });
+
   /** A different claim now holds the record; the captured one belongs to an older request. */
   async function seedCurrentClaimOther(kind: Kind): Promise<{
     readonly captured: PendingSandboxSendDispatch;
