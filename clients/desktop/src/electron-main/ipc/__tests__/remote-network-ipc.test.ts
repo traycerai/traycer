@@ -249,6 +249,7 @@ vi.mock("../../browser-view/browser-session", () => ({
   isBrowserPrimaryProfileClearInProgress: vi.fn(() => false),
   onBrowserPrimaryProfileDelta: vi.fn(() => () => undefined),
   onBrowserViewCertificateError: vi.fn(),
+  onBrowserViewPasskeyRequest: vi.fn(),
   onBrowserViewDownloadChange: vi.fn(),
   partitionForProfile: vi.fn(() => "persist:traycer-browser"),
   readBrowserViewPendingCertificateError: vi.fn(() => null),
