@@ -105,7 +105,6 @@ function mountLocalVariablesPage(options: {
     isLocalMachine: true,
     overrideHandlers: {
       "environment.status": () => options.status(),
-      "environment.localOverrides": () => ({ overrides: [] }),
       "environment.review": () => ({
         shownAt: null,
         acknowledgedAt: null,
@@ -130,7 +129,6 @@ function mountLocalVariablesPage(options: {
       [
         ...CONFIG_SHELL_METHODS,
         "environment.status",
-        "environment.localOverrides",
         "environment.review",
         "environment.move.stop",
       ].map((method) => [

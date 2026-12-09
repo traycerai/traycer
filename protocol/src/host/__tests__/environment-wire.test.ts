@@ -66,7 +66,7 @@ import { supportMatrix } from "./__fixtures__/support-matrix";
 import { RETIRED_SECRET_CREATE_FIELDS } from "@traycer/protocol/host/released-wire-rows";
 
 /**
- * The wire of the environment family: the 27 environment methods, the
+ * The wire of the environment family: the 24 environment methods, the
  * released request bridges, the
  * `providers.list@10.5` envelope keys, `providers.nativeMutate@1.3`'s
  * `promoteToPersonal`, and the five secret shapes, field for field.
@@ -211,9 +211,9 @@ function expectDowngradeUnsupported(thrown: unknown): void {
 // ── (a) ─────────────────────────────────────────────────────────────────────
 
 describe("new methods are off every released floor", () => {
-  it("registers exactly 27 environment methods", () => {
-    expect(ENVIRONMENT_METHOD_NAMES).toHaveLength(27);
-    expect(Object.keys(ENVIRONMENT_RPC_METHODS)).toHaveLength(27);
+  it("registers exactly 24 environment methods", () => {
+    expect(ENVIRONMENT_METHOD_NAMES).toHaveLength(24);
+    expect(Object.keys(ENVIRONMENT_RPC_METHODS)).toHaveLength(24);
   });
 
   it("keeps all of them out of RELEASED_FLOOR_METHOD_NAMES", () => {

@@ -584,7 +584,8 @@ export const environmentMoveStopPreviewV10 = defineRpcContract({
  *
  * - `from_this_computer`: its value was on this computer before Personal
  *   wrote it there, or the host cannot tell where it came from;
- * - `changed_here`: this computer holds its own value over it;
+ * - `changed_here`: a value Personal wrote was edited on this computer since.
+ *   An older host also answers it for a value this computer held as its own;
  * - `depended_on`: other items depend on it, named in `usedBy` (empty for
  *   every other origin).
  *

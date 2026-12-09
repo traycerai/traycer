@@ -14,7 +14,6 @@ import type {
   EnvironmentReviewEntry,
   EnvironmentStatusResponseV13,
   EnvironmentWriteOutcome,
-  LocalOverride,
 } from "@traycer/protocol/host/environment-schemas";
 import type { ConfigEnvEntry } from "@traycer/protocol/host/config/schemas";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
@@ -48,10 +47,7 @@ export const ACCESS_METHODS: readonly string[] = [
   "environment.notices",
   "environment.review",
   "environment.undo",
-  "environment.localOverrides",
   "environment.setup.retry",
-  "config.env.localOverride.set",
-  "config.env.localOverride.clear",
   "config.env.list",
   "host.status.refresh",
   "environment.host.read",
@@ -65,15 +61,12 @@ export interface AccessHostState {
   failStatus: boolean;
   notices: EnvironmentNotice[];
   review: EnvironmentReviewEntry[];
-  overrides: LocalOverride[];
   providers: ProviderCliState[];
   envEntries: ConfigEnvEntry[];
   statusRefreshError: Error | null;
   binding: EnvironmentHostBinding | null;
   /** What `environment.undo` answers. */
   undoAnswer: EnvironmentWriteOutcome;
-  /** `config.env.localOverride.set` answers `needs_grant` instead of saving. */
-  localOverrideNeedsGrant: boolean;
 }
 
 export interface RecordedRequest {
@@ -85,7 +78,6 @@ export interface AccessHostReads {
   status: number;
   notices: number;
   review: number;
-  localOverrides: number;
 }
 
 export interface AccessHost {
@@ -95,6 +87,8 @@ export interface AccessHost {
   /** Every recorded write, in arrival order. */
   readonly requests: RecordedRequest[];
   readonly client: HostClient<HostRpcRegistry>;
+  /** Every method the host was asked, reads included, in arrival order. */
+  requestedMethods(): string[];
   /** The params of every recorded request to `method`. */
   paramsOf(method: string): unknown[];
 }
@@ -107,13 +101,11 @@ export function accessHostState(
     failStatus: false,
     notices: [],
     review: [],
-    overrides: [],
     providers: [],
     envEntries: [],
     statusRefreshError: null,
     binding: null,
     undoAnswer: { outcome: "saved", revision: 2 },
-    localOverrideNeedsGrant: false,
     ...overrides,
   };
 }
@@ -150,9 +142,8 @@ function buildAccessHostCore(
     status: 0,
     notices: 0,
     review: 0,
-    localOverrides: 0,
   };
-  const { client } = buildEnvironmentClient({
+  const { client, messenger } = buildEnvironmentClient({
     hostId,
     wrapMessenger,
     handlers: {
@@ -186,10 +177,6 @@ function buildAccessHostCore(
           evidence: { version: null, at: null },
         };
       },
-      "environment.localOverrides": () => {
-        reads.localOverrides += 1;
-        return { overrides: [...state.overrides] };
-      },
       "providers.list": () => ({
         providers: [...state.providers],
         native: null,
@@ -208,21 +195,6 @@ function buildAccessHostCore(
         requests.push({ method: "environment.undo", params: request });
         return state.undoAnswer;
       },
-      "config.env.localOverride.set": (request) => {
-        requests.push({
-          method: "config.env.localOverride.set",
-          params: request,
-        });
-        if (state.localOverrideNeedsGrant) return { outcome: "needs_grant" };
-        return { outcome: "saved", overrides: [...state.overrides] };
-      },
-      "config.env.localOverride.clear": (request) => {
-        requests.push({
-          method: "config.env.localOverride.clear",
-          params: request,
-        });
-        return { outcome: "saved", overrides: [] };
-      },
       "providers.setProfileEnabled": (request) => {
         requests.push({
           method: "providers.setProfileEnabled",
@@ -237,6 +209,7 @@ function buildAccessHostCore(
     reads,
     requests,
     client,
+    requestedMethods: () => messenger.calls.map((call) => call.method),
     paramsOf: (method) =>
       requests
         .filter((request) => request.method === method)
