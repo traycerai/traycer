@@ -168,7 +168,11 @@ vi.mock("@/lib/host", () => {
   const reads = {
     findById: () => null,
     onChange: () => ({ dispose: () => undefined }),
-  } satisfies Pick<HostDirectoryService, "findById" | "onChange">;
+    getLocalHostId: () => null,
+  } satisfies Pick<
+    HostDirectoryService,
+    "findById" | "onChange" | "getLocalHostId"
+  >;
   return {
     useHostBinding: () => ({
       directory: { selectById: vi.fn(), ...reads },

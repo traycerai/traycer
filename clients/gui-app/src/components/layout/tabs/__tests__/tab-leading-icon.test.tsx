@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { resetStatusAnimationClockForTests } from "@/lib/animation/status-animation-clock";
+import { visibleSpinnerFrames } from "@/components/ui/__tests__/visible-spinner-frames";
 import { TabLeadingIcon } from "../tab-leading-icon";
 import type { NotificationIndicatorState } from "@/stores/notifications/notification-indicator-state";
 import type { HeaderTabAppearance, TabIcon } from "@/stores/tabs/types";
@@ -263,6 +264,13 @@ function renderRunningTab(): void {
   );
 }
 
+/** The one frame the glyph is showing. */
+function shownFrame(glyph: HTMLElement): string {
+  const [frame, ...others] = visibleSpinnerFrames(glyph);
+  expect(others).toEqual([]);
+  return frame;
+}
+
 function advanceClock(ms: number): void {
   act(() => {
     vi.advanceTimersByTime(ms);
@@ -296,7 +304,7 @@ describe("a running turn's status glyph", () => {
     const frames: string[] = [];
     const names: Array<string | null> = [];
     for (let step = 0; step < RUNNING_DOTS_FRAMES.length; step += 1) {
-      frames.push(glyph.textContent);
+      frames.push(shownFrame(glyph));
       names.push(statusNameOf(glyph));
       advanceClock(80);
     }
@@ -316,13 +324,13 @@ describe("a running turn's status glyph", () => {
     const preference = stubReducedMotion(true);
     renderRunningTab();
     const glyph = runningGlyph();
-    const held = glyph.textContent;
+    const held = shownFrame(glyph);
     // A real frame, not a blank: the held glyph is still a drawn cell.
     expect(RUNNING_DOTS_FRAMES).toContain(held);
 
     advanceClock(1000);
 
-    expect(glyph.textContent).toBe(held);
+    expect(shownFrame(glyph)).toBe(held);
     expect(glyph.querySelector("svg")).toBeNull();
     expect(statusNameOf(glyph)).toBe(RUNNING_STATUS_NAME);
 
@@ -334,8 +342,8 @@ describe("a running turn's status glyph", () => {
     });
     advanceClock(400);
 
-    expect(RUNNING_DOTS_FRAMES).toContain(glyph.textContent);
-    expect(glyph.textContent).not.toBe(held);
+    expect(RUNNING_DOTS_FRAMES).toContain(shownFrame(glyph));
+    expect(shownFrame(glyph)).not.toBe(held);
     expect(statusNameOf(glyph)).toBe(RUNNING_STATUS_NAME);
   });
 });

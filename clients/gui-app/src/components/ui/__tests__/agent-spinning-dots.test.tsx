@@ -4,6 +4,7 @@ import { resetStatusAnimationClockForTests } from "@/lib/animation/status-animat
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { visibleSpinnerFrames } from "./visible-spinner-frames";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -16,8 +17,20 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+function advanceClock(ms: number): void {
+  act(() => {
+    vi.advanceTimersByTime(ms);
+  });
+}
+
+/**
+ * Which frame shows, and when, is what a box writing each glyph into one text
+ * node did too: those cases hold the spinner to that. "changes frames by
+ * restyling alone" is the one that tells the two apart. Layout, painted pixels
+ * and copied text are `browser-tests/agent-spinner-frames.spec.ts`'s.
+ */
 describe("AgentSpinningDots", () => {
-  it("renders the first frame immediately and advances to the second frame after one clock tick", () => {
+  it("shows the first frame on mount and the second once 80 ms have passed", () => {
     render(
       <AgentSpinningDots
         className={undefined}
@@ -27,15 +40,16 @@ describe("AgentSpinningDots", () => {
     );
     const node = screen.getByTestId("spinner");
     // AGENT_SPINNER_PRESETS.dots.frames[0], intervalMs 80.
-    expect(node.textContent).toBe("⠋");
+    expect(visibleSpinnerFrames(node)).toEqual(["⠋"]);
 
-    act(() => {
-      vi.advanceTimersByTime(80);
-    });
-    expect(node.textContent).toBe("⠙");
+    advanceClock(79);
+    expect(visibleSpinnerFrames(node)).toEqual(["⠋"]);
+
+    advanceClock(1);
+    expect(visibleSpinnerFrames(node)).toEqual(["⠙"]);
   });
 
-  it("renders the static preset's one glyph, which has no frame interval", () => {
+  it("shows the static preset's one glyph, which has no frame interval", () => {
     render(
       <AgentSpinningDots
         className={undefined}
@@ -44,10 +58,10 @@ describe("AgentSpinningDots", () => {
       />,
     );
     // AGENT_SPINNER_PRESETS.static.frames[0], intervalMs 0.
-    expect(screen.getByTestId("spinner").textContent).toBe("⠿");
+    expect(visibleSpinnerFrames(screen.getByTestId("spinner"))).toEqual(["⠿"]);
   });
 
-  it("keeps one stable text node across ticks instead of replacing it", () => {
+  it("changes frames by restyling alone: no node or text changes under the box, and one frame visible at every step", () => {
     render(
       <AgentSpinningDots
         className={undefined}
@@ -56,23 +70,38 @@ describe("AgentSpinningDots", () => {
       />,
     );
     const node = screen.getByTestId("spinner");
-    const initialTextNode = node.firstChild;
-    expect(node.childNodes.length).toBe(1);
-    expect(initialTextNode).not.toBeNull();
+    const observer = new MutationObserver(() => undefined);
+    observer.observe(node, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+    });
 
-    for (let index = 0; index < 5; index += 1) {
-      act(() => {
-        vi.advanceTimersByTime(80);
-      });
+    const seen: string[][] = [];
+    const mutations: MutationRecord[] = [];
+    // Eleven frame changes: the whole cycle and the wrap back to its start.
+    for (let step = 0; step < 11; step += 1) {
+      advanceClock(80);
+      mutations.push(...observer.takeRecords());
+      // Read after taking the records: the read adds nothing under the box.
+      seen.push(visibleSpinnerFrames(node));
     }
+    observer.disconnect();
 
-    // Same node identity and still exactly one child: a `:has()` subject
-    // above this element never re-triggers a childList invalidation.
-    expect(node.childNodes.length).toBe(1);
-    expect(node.firstChild).toBe(initialTextNode);
+    expect(seen).toEqual(
+      ["⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏", "⠋", "⠙"].map((frame) => [
+        frame,
+      ]),
+    );
+    expect(
+      new Set(
+        mutations.map((record) => `${record.type}:${record.attributeName}`),
+      ),
+    ).toEqual(new Set(["attributes:style"]));
   });
 
-  it("keeps a slow preset's frame steady inside its interval and advances once the interval elapses", () => {
+  it("holds a slow preset's frame until the first clock tick at or after each multiple of its interval", () => {
     render(
       <AgentSpinningDots
         className={undefined}
@@ -81,25 +110,66 @@ describe("AgentSpinningDots", () => {
       />,
     );
     const node = screen.getByTestId("spinner");
-    const initialFrame = node.textContent;
-    expect(initialFrame).not.toBeNull();
+    expect(visibleSpinnerFrames(node)).toEqual(["⢕⢕⢕"]);
 
-    // checkerboard's intervalMs is 250: neither 80ms nor 160ms should move it.
-    act(() => {
-      vi.advanceTimersByTime(80);
-    });
-    expect(node.textContent).toBe(initialFrame);
+    // checkerboard's intervalMs is 250 and the clock ticks every 40 ms, so its
+    // frames change at 280 and 520.
+    advanceClock(279);
+    expect(visibleSpinnerFrames(node)).toEqual(["⢕⢕⢕"]);
+    advanceClock(1);
+    expect(visibleSpinnerFrames(node)).toEqual(["⡪⡪⡪"]);
+    advanceClock(239);
+    expect(visibleSpinnerFrames(node)).toEqual(["⡪⡪⡪"]);
+    advanceClock(1);
+    expect(visibleSpinnerFrames(node)).toEqual(["⢊⠔⡡"]);
+  });
 
-    act(() => {
-      vi.advanceTimersByTime(80);
-    });
-    expect(node.textContent).toBe(initialFrame);
+  it("shows exactly the new preset's current frame after the variant changes", () => {
+    const { rerender } = render(
+      <AgentSpinningDots
+        className={undefined}
+        testId="spinner"
+        variant="dots"
+      />,
+    );
+    const node = screen.getByTestId("spinner");
+    advanceClock(400);
+    expect(visibleSpinnerFrames(node)).toEqual(["⠴"]);
 
-    // 320ms total has crossed the 250ms interval once.
-    act(() => {
-      vi.advanceTimersByTime(160);
-    });
-    expect(node.textContent).not.toBe(initialFrame);
+    rerender(
+      <AgentSpinningDots
+        className={undefined}
+        testId="spinner"
+        variant="checkerboard"
+      />,
+    );
+    // 400 ms is one 250 ms interval in.
+    expect(visibleSpinnerFrames(node)).toEqual(["⡪⡪⡪"]);
+
+    advanceClock(120);
+    expect(visibleSpinnerFrames(node)).toEqual(["⢊⠔⡡"]);
+  });
+
+  it("stays hidden under an ancestor with visibility: hidden, through frame changes, and shows its current frame once the ancestor does", () => {
+    function Wrapped(props: { readonly hidden: boolean }) {
+      return (
+        <div style={{ visibility: props.hidden ? "hidden" : "visible" }}>
+          <AgentSpinningDots
+            className={undefined}
+            testId="spinner"
+            variant="dots"
+          />
+        </div>
+      );
+    }
+    const { rerender } = render(<Wrapped hidden />);
+    const node = screen.getByTestId("spinner");
+    expect(visibleSpinnerFrames(node)).toEqual([]);
+    advanceClock(80);
+    expect(visibleSpinnerFrames(node)).toEqual([]);
+
+    rerender(<Wrapped hidden={false} />);
+    expect(visibleSpinnerFrames(node)).toEqual(["⠙"]);
   });
 
   it("renders WorkingDots for the typing variant, with inline opacity written pre-paint", () => {
@@ -118,7 +188,7 @@ describe("AgentSpinningDots", () => {
     });
   });
 
-  it("shares one interval across multiple spinners on screen", () => {
+  it("shares one timer across multiple spinners on screen", () => {
     render(
       <>
         <AgentSpinningDots
@@ -136,7 +206,7 @@ describe("AgentSpinningDots", () => {
     expect(vi.getTimerCount()).toBe(1);
   });
 
-  it("holds the first frame with no interval inside a hidden keep-alive pane, and starts ticking once the pane shows", () => {
+  it("holds the first frame with no timer inside a hidden keep-alive pane, and starts ticking once the pane shows", () => {
     const { rerender } = render(
       <PaneVisibilityContext.Provider value={false}>
         <AgentSpinningDots
@@ -147,12 +217,10 @@ describe("AgentSpinningDots", () => {
       </PaneVisibilityContext.Provider>,
     );
     const node = screen.getByTestId("spinner");
-    expect(node.textContent).toBe("⠋");
+    expect(visibleSpinnerFrames(node)).toEqual(["⠋"]);
     expect(vi.getTimerCount()).toBe(0);
-    act(() => {
-      vi.advanceTimersByTime(160);
-    });
-    expect(node.textContent).toBe("⠋");
+    advanceClock(160);
+    expect(visibleSpinnerFrames(node)).toEqual(["⠋"]);
 
     rerender(
       <PaneVisibilityContext.Provider value>
@@ -164,10 +232,8 @@ describe("AgentSpinningDots", () => {
       </PaneVisibilityContext.Provider>,
     );
     expect(vi.getTimerCount()).toBe(1);
-    act(() => {
-      vi.advanceTimersByTime(80);
-    });
-    expect(node.textContent).not.toBe("⠋");
+    advanceClock(80);
+    expect(visibleSpinnerFrames(node)).toEqual(["⠙"]);
   });
 
   it("holds its glyph with no ticks in an unselected tab body, and resumes on the shared clock's current frame when selected", () => {
@@ -192,24 +258,20 @@ describe("AgentSpinningDots", () => {
     const { rerender } = render(<Pair lateSelected={false} />);
     const always = screen.getByTestId("always");
     const late = screen.getByTestId("late");
-    expect(late.textContent).toBe("⠋");
+    expect(visibleSpinnerFrames(late)).toEqual(["⠋"]);
 
     // The selected spinner keeps the shared clock moving: 240 ms is three
     // 80 ms frames in.
-    act(() => {
-      vi.advanceTimersByTime(240);
-    });
-    expect(always.textContent).toBe("⠸");
-    expect(late.textContent).toBe("⠋");
+    advanceClock(240);
+    expect(visibleSpinnerFrames(always)).toEqual(["⠸"]);
+    expect(visibleSpinnerFrames(late)).toEqual(["⠋"]);
 
     rerender(<Pair lateSelected />);
     // Resumes in phase at once, not from its first frame.
-    expect(late.textContent).toBe("⠸");
-    act(() => {
-      vi.advanceTimersByTime(80);
-    });
-    expect(late.textContent).toBe(always.textContent);
-    expect(late.textContent).toBe("⠼");
+    expect(visibleSpinnerFrames(late)).toEqual(["⠸"]);
+    advanceClock(80);
+    expect(visibleSpinnerFrames(always)).toEqual(["⠼"]);
+    expect(visibleSpinnerFrames(late)).toEqual(["⠼"]);
   });
 
   it("takes no timer at all when its only spinner sits in an unselected tab body", () => {
@@ -223,9 +285,7 @@ describe("AgentSpinningDots", () => {
       </TabBodySelectedContext.Provider>,
     );
     expect(vi.getTimerCount()).toBe(0);
-    act(() => {
-      vi.advanceTimersByTime(240);
-    });
-    expect(screen.getByTestId("spinner").textContent).toBe("⠋");
+    advanceClock(240);
+    expect(visibleSpinnerFrames(screen.getByTestId("spinner"))).toEqual(["⠋"]);
   });
 });

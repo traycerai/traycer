@@ -19,17 +19,26 @@ import {
  * pooled, and V8's memory reducer never runs while the allocation rate stays
  * that high - the renderer ratcheted to 1.5 GB and stayed there.
  *
- * Writing inline styles from one `setInterval` keeps the visuals, costs a
- * fraction of the recalcs, batches every indicator on screen into ONE
- * style/layout/paint pass per tick instead of one per indicator, and stops
- * while the document is hidden.
+ * Writing inline styles from one timer keeps the visuals, costs a fraction of
+ * the recalcs, batches every indicator on screen into ONE style/layout/paint
+ * pass per tick instead of one per indicator, and stops while the document is
+ * hidden.
  *
- * The interval ticks at 25 Hz and each writer picks its cadence as a multiple
- * of that. A sweeping highlight band is motion the eye tracks continuously,
- * and at 12.5 Hz it visibly steps (~7% of a title per frame); its writes
- * measured in the noise, so it runs every tick. A 1 s ping ring or a 1.4 s
- * dot bounce reads fine at 12.5 Hz, and the rings were the one writer with a
- * measurable cost, so they take every second tick.
+ * Ticks fall on a 25 Hz grid, and each writer picks its cadence: it is due at
+ * the first tick at or after every multiple of its cadence. A sweeping
+ * highlight band is motion the eye tracks continuously, and at 12.5 Hz it
+ * visibly steps (~7% of a title per frame); its writes measured in the noise,
+ * so it runs every tick. A 1 s ping ring or a 1.4 s dot bounce reads fine at
+ * 12.5 Hz, and the rings were the one writer with a measurable cost, so they
+ * take every second tick. A spinner's cadence is its frame length, so it is
+ * due exactly at the ticks where its glyph changes.
+ *
+ * The clock wakes only at a tick where some on-screen writer is due: a lone
+ * 80 ms spinner costs 12.5 wakeups a second, not 25. A skipped tick is one
+ * where every writer would have written nothing, so each write lands on the
+ * tick it always did. The grid is anchored the way a repeating timer is: a
+ * tick that runs late moves the anchor to the grid slot it ran in and never
+ * catches up with a burst.
  *
  * Reduced motion is honoured live: the clock does not tick while
  * `prefers-reduced-motion` matches, and `useStatusAnimation` clears its
@@ -39,7 +48,8 @@ import {
  *
  * `elapsedMs` is a logical clock (ticks x tick length), not wall time: it
  * freezes while hidden - like a CSS animation would - and is deterministic
- * under fake timers.
+ * under fake timers. A skipped tick still counts: between wakeups the clock
+ * reads the grid slot the wall clock has reached.
  */
 export const STATUS_ANIMATION_TICK_MS = 40;
 
@@ -63,16 +73,24 @@ interface WriterRegistration {
   readonly cadenceMs: number;
   readonly element: Element | null;
   onScreen: boolean;
+  /** The logical time of the next tick at which this writer is due. */
+  dueMs: number;
 }
 
 const writers = new Map<StatusAnimationWriter, WriterRegistration>();
 const writersByElement = new Map<Element, Set<StatusAnimationWriter>>();
 let intersectionObserver: IntersectionObserver | null = null;
-/** Writers whose element is on screen (or untracked): the interval runs only while this is > 0. */
+/** Writers whose element is on screen (or untracked): the clock runs only while this is > 0. */
 let onScreenWriters = 0;
 const reducedMotionSubscribers = new Set<() => void>();
-let intervalHandle: number | null = null;
+let running = false;
+let timerHandle: number | null = null;
+/** The logical time the pending timer stands for. */
+let timerDueMs = 0;
+/** The logical time of the last tick that ran, or the frozen time while stopped. */
 let elapsedMs = 0;
+/** The wall-clock instant (`performance.now()`) of the grid slot `elapsedMs` names, while running. */
+let gridWallMs = 0;
 let listenersAttached = false;
 let stopVisibility: (() => void) | null = null;
 let reducedMotionList: MediaQueryList | null = null;
@@ -92,13 +110,68 @@ function documentHidden(): boolean {
   return !isDocumentVisible();
 }
 
+/** The first tick at which a writer with `cadenceMs` is due after `afterMs`. */
+function nextDueMs(afterMs: number, cadenceMs: number): number {
+  const boundary = (Math.floor(afterMs / cadenceMs) + 1) * cadenceMs;
+  return (
+    Math.ceil(boundary / STATUS_ANIMATION_TICK_MS) * STATUS_ANIMATION_TICK_MS
+  );
+}
+
+/**
+ * The logical time now: the last tick that ran, advanced over the skipped
+ * ticks the wall clock has since passed, but never onto a due tick that has
+ * not run yet.
+ */
+function currentElapsedMs(): number {
+  if (!running) return elapsedMs;
+  const passedTicks = Math.floor(
+    (performance.now() - gridWallMs) / STATUS_ANIMATION_TICK_MS,
+  );
+  const gridMs = elapsedMs + passedTicks * STATUS_ANIMATION_TICK_MS;
+  const ceilingMs =
+    timerHandle === null ? gridMs : timerDueMs - STATUS_ANIMATION_TICK_MS;
+  return Math.max(elapsedMs, Math.min(gridMs, ceilingMs));
+}
+
 function tick(): void {
-  elapsedMs += STATUS_ANIMATION_TICK_MS;
-  for (const [writer, registration] of writers) {
-    if (!registration.onScreen) continue;
-    if (elapsedMs % registration.cadenceMs !== 0) continue;
-    writer(elapsedMs);
+  timerHandle = null;
+  const scheduledWallMs = gridWallMs + (timerDueMs - elapsedMs);
+  const lateTicks = Math.max(
+    0,
+    Math.floor(
+      (performance.now() - scheduledWallMs) / STATUS_ANIMATION_TICK_MS,
+    ),
+  );
+  gridWallMs = scheduledWallMs + lateTicks * STATUS_ANIMATION_TICK_MS;
+  elapsedMs = timerDueMs;
+  try {
+    for (const [writer, registration] of writers) {
+      if (!registration.onScreen || registration.dueMs > elapsedMs) continue;
+      registration.dueMs = nextDueMs(elapsedMs, registration.cadenceMs);
+      writer(elapsedMs);
+    }
+  } finally {
+    schedule();
   }
+}
+
+/** Arms the timer for the earliest due on-screen writer, keeping one that is already armed for it. */
+function schedule(): void {
+  if (!running) return;
+  let earliestDueMs = Number.POSITIVE_INFINITY;
+  for (const registration of writers.values()) {
+    if (registration.onScreen && registration.dueMs < earliestDueMs)
+      earliestDueMs = registration.dueMs;
+  }
+  if (earliestDueMs === Number.POSITIVE_INFINITY) return;
+  if (timerHandle !== null) {
+    if (timerDueMs === earliestDueMs) return;
+    window.clearTimeout(timerHandle);
+  }
+  timerDueMs = earliestDueMs;
+  const delayMs = gridWallMs + (earliestDueMs - elapsedMs) - performance.now();
+  timerHandle = window.setTimeout(tick, Math.max(0, delayMs));
 }
 
 function sharedIntersectionObserver(): IntersectionObserver | null {
@@ -158,8 +231,8 @@ function unobserveWriter(
 /**
  * A writer coming back on screen is written at once at the SHARED logical
  * time, so it resumes in phase with every other indicator instead of showing
- * the frame it was left at; the interval starts with the first on-screen
- * writer and stops with the last.
+ * the frame it was left at; the clock starts with the first on-screen writer
+ * and stops with the last.
  */
 function setWriterOnScreen(
   writer: StatusAnimationWriter,
@@ -171,34 +244,43 @@ function setWriterOnScreen(
   if (!onScreen) {
     onScreenWriters -= 1;
     if (onScreenWriters === 0) stop();
+    else schedule();
     return;
   }
   onScreenWriters += 1;
-  writer(elapsedMs);
+  const nowMs = currentElapsedMs();
+  registration.dueMs = nextDueMs(nowMs, registration.cadenceMs);
+  writer(nowMs);
   start();
 }
 
-/** Snaps a requested cadence to a positive multiple of the tick. */
-function normalizeCadence(cadenceMs: number): number {
-  const ticks = Math.max(1, Math.round(cadenceMs / STATUS_ANIMATION_TICK_MS));
-  return ticks * STATUS_ANIMATION_TICK_MS;
-}
-
+/**
+ * Runs the clock while a writer is on screen, the document is visible and
+ * reduced motion is off; a running clock re-arms for its earliest due writer.
+ * A start lays the grid from now, as a fresh repeating timer would, and moves
+ * every writer whose due tick passed while stopped to its next one.
+ */
 function start(): void {
-  if (
-    intervalHandle !== null ||
-    onScreenWriters === 0 ||
-    documentHidden() ||
-    prefersReducedMotion()
-  )
+  if (onScreenWriters === 0 || documentHidden() || prefersReducedMotion())
     return;
-  intervalHandle = window.setInterval(tick, STATUS_ANIMATION_TICK_MS);
+  if (!running) {
+    running = true;
+    gridWallMs = performance.now();
+    for (const registration of writers.values()) {
+      if (registration.dueMs <= elapsedMs)
+        registration.dueMs = nextDueMs(elapsedMs, registration.cadenceMs);
+    }
+  }
+  schedule();
 }
 
 function stop(): void {
-  if (intervalHandle === null) return;
-  window.clearInterval(intervalHandle);
-  intervalHandle = null;
+  if (!running) return;
+  elapsedMs = currentElapsedMs();
+  running = false;
+  if (timerHandle === null) return;
+  window.clearTimeout(timerHandle);
+  timerHandle = null;
 }
 
 function handleVisibilityChange(): void {
@@ -231,18 +313,19 @@ function detachListeners(): void {
 
 /** The clock's current logical elapsed time, for a first frame drawn before the next tick. */
 export function statusAnimationElapsedMs(): number {
-  return elapsedMs;
+  return currentElapsedMs();
 }
 
 /**
- * Subscribes a writer to the shared clock at `cadenceMs` (snapped to a
- * multiple of the tick); returns the unsubscribe. `element` is the node the
+ * Subscribes a writer to the shared clock at `cadenceMs`; returns the
+ * unsubscribe. The writer is ticked at the first tick at or after every
+ * multiple of `cadenceMs` on the logical clock. `element` is the node the
  * writer animates: the writer is ticked only while that node is on screen
  * (`null` for a writer tied to no node, which always ticks). A writer whose
- * node is replaced resubscribes with the new one. The interval exists only
- * while at least one subscribed writer is on screen, the document is visible
- * and reduced motion is off; a writer subscribed under reduced motion is
- * simply never ticked until the preference turns off.
+ * node is replaced resubscribes with the new one. The clock runs only while
+ * at least one subscribed writer is on screen, the document is visible and
+ * reduced motion is off; a writer subscribed under reduced motion is simply
+ * never ticked until the preference turns off.
  */
 export function subscribeStatusAnimation(
   writer: StatusAnimationWriter,
@@ -251,10 +334,14 @@ export function subscribeStatusAnimation(
 ): () => void {
   const previous = writers.get(writer);
   if (previous !== undefined) removeWriter(writer, previous);
+  // A cadence that is not a positive number of milliseconds (0, negative,
+  // NaN) has no multiples to be due at: the writer runs every tick.
+  const cadence = cadenceMs > 0 ? cadenceMs : STATUS_ANIMATION_TICK_MS;
   const registration: WriterRegistration = {
-    cadenceMs: normalizeCadence(cadenceMs),
+    cadenceMs: cadence,
     element,
     onScreen: true,
+    dueMs: nextDueMs(currentElapsedMs(), cadence),
   };
   writers.set(writer, registration);
   onScreenWriters += 1;
@@ -275,6 +362,7 @@ function removeWriter(
   unobserveWriter(writer, registration.element);
   if (registration.onScreen) onScreenWriters -= 1;
   if (onScreenWriters === 0) stop();
+  else schedule();
 }
 
 function subscribeReducedMotion(notify: () => void): () => void {
@@ -334,7 +422,7 @@ export function useStatusAnimation<T extends HTMLElement | SVGElement>(
   return useCallback(
     (element: T | null) => {
       if (element === null || reducedMotion || !bodyVisible) return undefined;
-      write(element, elapsedMs);
+      write(element, currentElapsedMs());
       const unsubscribe = subscribeStatusAnimation(
         (elapsed) => {
           write(element, elapsed);
@@ -351,7 +439,7 @@ export function useStatusAnimation<T extends HTMLElement | SVGElement>(
   );
 }
 
-/** Test seam: drops every writer and listener, stops the interval and rewinds the clock. */
+/** Test seam: drops every writer and listener, stops the clock and rewinds it. */
 export function resetStatusAnimationClockForTests(): void {
   writers.clear();
   writersByElement.clear();
@@ -362,4 +450,6 @@ export function resetStatusAnimationClockForTests(): void {
   stop();
   detachListeners();
   elapsedMs = 0;
+  gridWallMs = 0;
+  timerDueMs = 0;
 }

@@ -111,6 +111,7 @@ vi.mock("../../browser-view/browser-session", () => ({
   BROWSER_VIEW_EPHEMERAL_PARTITION: "traycer-browser-ephemeral",
   onBrowserPrimaryProfileDelta: vi.fn(() => () => undefined),
   onBrowserViewCertificateError: vi.fn(() => () => undefined),
+  onBrowserViewPasskeyRequest: vi.fn(() => () => undefined),
   onBrowserViewDownloadChange: vi.fn(() => () => undefined),
   readBrowserViewPendingCertificateError: vi.fn(() => null),
   registerBrowserViewWebContents: vi.fn(),
