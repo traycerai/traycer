@@ -11,6 +11,7 @@ import {
   openLoadedEpicSession,
   replaceMountedEpicSession,
 } from "@/lib/registries/test-support/epic-session-swap-test-support";
+import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 
 const HOLDER: WorktreeBusyHolder = {
   ownerRef: {
@@ -32,9 +33,12 @@ function seedOpenEpicWithChatTitle(title: string): {
   > = {
     "chat-1": { id: "chat-1", title },
   };
-  const listeners = new Set<() => void>();
+  const listeners = new Set<(state: unknown, prior: unknown) => void>();
   const stateOf = () => ({
     chats: { allIds: ["chat-1"] as const, byId: chatsById },
+    // A store always carries the task's chat migration; the chat-session
+    // registry watches it for every open task.
+    chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
     snapshotMeta: null,
     isDirty: false,
     unsyncedQueueSize: 0,
@@ -46,7 +50,8 @@ function seedOpenEpicWithChatTitle(title: string): {
   const storeCallable = (_selector: unknown): unknown => stateOf();
   const storeBase: unknown = Object.assign(storeCallable, {
     getState: () => stateOf() as never,
-    subscribe: (listener: () => void) => {
+    // As zustand calls a listener: with the state now and the state before.
+    subscribe: (listener: (state: unknown, prior: unknown) => void) => {
       listeners.add(listener);
       return () => {
         listeners.delete(listener);
@@ -77,8 +82,10 @@ function seedOpenEpicWithChatTitle(title: string): {
   __getOpenEpicRegistryForTests().acquire("epic-1", () => handle);
   return {
     rename: (next: string) => {
+      const prior = stateOf();
       chatsById = { "chat-1": { id: "chat-1", title: next } };
-      for (const listener of listeners) listener();
+      const state = stateOf();
+      for (const listener of listeners) listener(state, prior);
     },
   };
 }
