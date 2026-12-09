@@ -221,6 +221,7 @@ import {
   trimUnusedChromiumFeatures,
 } from "../app/lifecycle";
 import {
+  acceptKeyringlessKeystore,
   browserSavedLoginsFilePath,
   initBrowserSavedLogins,
 } from "../browser-view/storage/browser-saved-logins";
@@ -685,6 +686,9 @@ async function runOnReady(state: BootState): Promise<void> {
     timed("on-ready", "user-agent", () => configureUserAgent()),
     timed("on-ready", "host-resolver-doh", () => configureHostResolverDoH()),
     timed("on-ready", "harden-session", () => hardenDefaultSession()),
+    // Before anything is wrapped: a Linux desktop with no keyring keeps keys
+    // under safeStorage's fixed key, as Chrome does there.
+    timed("on-ready", "browser-keystore", () => acceptKeyringlessKeystore()),
     // One file read: whether this machine saves browser logins. On by default.
     timed("on-ready", "browser-saved-logins", () =>
       initBrowserSavedLogins(browserSavedLoginsFilePath()),
