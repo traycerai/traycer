@@ -9,7 +9,12 @@ export type PendingSandboxObservation =
       readonly missingSandboxId?: string;
     }
   | { readonly kind: "stop-result"; readonly requestedAt: number | null }
-  | { readonly kind: "wake-result"; readonly requestedAt: number | null }
+  | {
+      readonly kind: "wake-result";
+      readonly requestedAt: number | null;
+      /** The server's failure code when it refused the wake. */
+      readonly failureCode?: string;
+    }
   | {
       readonly kind: "dispatch-result";
       readonly chatId: string;

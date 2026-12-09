@@ -14,6 +14,7 @@ import {
 import {
   SANDBOX_VERB_FETCH_TIMEOUT_MS,
   createAnswerNeedsFreshKey,
+  sandboxWakeCapacityRefusalMessage,
   type SandboxControlFailure,
   type SandboxLifecycleVerbFetchResult,
   type SandboxWakeOutcome,
@@ -153,6 +154,36 @@ export interface StagedSandboxRunDeps {
  * old run sees it is no longer current and stops).
  */
 const running = new Map<string, string>();
+
+/**
+ * The no-room sentence for an attempt's own refused wake, while its sandbox
+ * still rests with that refusal's code. A code the row kept from an earlier
+ * attempt does not speak for this one.
+ */
+export function wakeRefusalMessage(
+  attemptFailureCode: string | undefined,
+  row: SandboxSummary | null | undefined,
+): string | null {
+  if (
+    attemptFailureCode === undefined ||
+    (row?.state !== "stopped" && row?.state !== "suspended") ||
+    row.failureCode !== attemptFailureCode
+  ) {
+    return null;
+  }
+  return sandboxWakeCapacityRefusalMessage(attemptFailureCode);
+}
+
+export function stagedWakeRefusalMessage(
+  stage: StagedSandbox | null,
+  row: SandboxSummary | null | undefined,
+): string | null {
+  const failure = stage?.failure;
+  return wakeRefusalMessage(
+    failure?.kind === "failed" ? failure.failureCode : undefined,
+    row,
+  );
+}
 
 interface SandboxSession {
   readonly userId: string | null;
@@ -472,6 +503,13 @@ function stagedWakeFailure(
       };
     if (answered.kind === "refused")
       return { kind: "credits", shortfallMc: null };
+    if (answered.kind === "failed" && answered.failureCode !== undefined)
+      return {
+        kind: "failed",
+        code: "wake",
+        step: "booting",
+        failureCode: answered.failureCode,
+      };
   }
   return { kind: "failed", code: "wake", step: "booting" };
 }
