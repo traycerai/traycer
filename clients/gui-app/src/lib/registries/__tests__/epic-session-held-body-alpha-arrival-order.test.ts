@@ -46,7 +46,7 @@ it.each(["after ACK", "during parked prepare"] as const)(
             makeBody: (artifactId, paragraphs, clientId) => {
               const worker = rig.transportSpy.workers[2];
               assertTestFixture(worker, "expected successor worker");
-              gate.release = worker.holdNextMainFrame((message) => {
+              gate.release = worker.holdMainFramesFrom((message) => {
                 if (
                   !isMainToWorkerFrame(message) ||
                   message.frame !== "call" ||
