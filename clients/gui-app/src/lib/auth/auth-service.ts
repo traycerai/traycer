@@ -319,6 +319,9 @@ const LINK_LOGIN_APPROVAL_TIMEOUT_MS = 120_000;
 /** So a write sent later can tell an ended sign-in from a refreshed token. */
 export interface ChosenSignIn {
   readonly identityGeneration: number;
+  readonly accountGeneration: number;
+  /** The live token's session family; null for a token that names none. */
+  readonly sessionFamily: string | null;
   readonly userId: string | null;
 }
 
@@ -995,7 +998,9 @@ export class AuthService
   // newer `signIn()` that lands inside that window - the newer transition
   // always wins over the already-started finalization.
   private identityGeneration: number = 0;
-  private sandboxSessionGeneration = 0;
+  // Advances at the one commit site whenever the live account changes, local,
+  // projected or reconciled, signed out included; a token rotation leaves it.
+  private accountGeneration = 0;
   // The single in-flight sign-in attempt, or null when no attempt is live. Holds
   // the main-process device poll handle so superseding the attempt cancels it.
   // Set before the shell is asked to start the device poll; cleared by a
@@ -4100,14 +4105,43 @@ export class AuthService
   chosenSignIn(): ChosenSignIn {
     return {
       identityGeneration: this.identityGeneration,
+      accountGeneration: this.accountGeneration,
+      sessionFamily: this.liveSessionFamily(),
       userId: this.currentProfile?.userId ?? null,
     };
   }
 
   /**
+   * Whether `chosen` is still the sign-in this window sends on. A local sign-in
+   * or sign-out ends it when it starts; an account change from anywhere,
+   * another window's included, ends it when it lands; the same account signed
+   * in again elsewhere ends it once the tokens name different session
+   * families. A token rotation within the session keeps it.
+   */
+  signInCurrent(chosen: ChosenSignIn): boolean {
+    if (
+      this.disposed ||
+      chosen.identityGeneration !== this.identityGeneration ||
+      chosen.accountGeneration !== this.accountGeneration
+    )
+      return false;
+    const live = this.liveSessionFamily();
+    return (
+      chosen.sessionFamily === null ||
+      live === null ||
+      live === chosen.sessionFamily
+    );
+  }
+
+  private liveSessionFamily(): string | null {
+    return this.currentBearer === null
+      ? null
+      : readAccessTokenFamilyId(this.currentBearer);
+  }
+
+  /**
    * A sign-in that has ended throws instead of sending as someone else; a same-user
-   * refresh has not. The user check covers a switch projected from another window,
-   * which leaves the identity generation unchanged.
+   * refresh has not.
    */
   async setTeamChatAutoArchive(
     teamId: string,
@@ -4116,11 +4150,7 @@ export class AuthService
   ): Promise<TeamChatAutoArchiveWriteResult> {
     if (this.sandboxControlUnavailableReason() !== null)
       return { kind: "failed" };
-    if (
-      !this.isIdentityCurrent(chosenBy.identityGeneration) ||
-      (this.currentProfile?.userId ?? null) !== chosenBy.userId
-    )
-      throw new SupersededAuthEraError();
+    if (!this.signInCurrent(chosenBy)) throw new SupersededAuthEraError();
     const bearer = this.cloudBearer();
     if (bearer === null) return { kind: "unauthorized" };
     return this.runnerHost.setTeamChatAutoArchive(bearer, teamId, request);
@@ -4311,8 +4341,8 @@ export class AuthService
   }
 
   /** Advances when the live account leaves, independently of sign-out attempts. */
-  getSandboxSessionGeneration(): number {
-    return this.sandboxSessionGeneration;
+  getAccountGeneration(): number {
+    return this.accountGeneration;
   }
 
   async createSandbox(
@@ -6799,7 +6829,7 @@ export class AuthService
       ) {
         retireStagedCreatesBeforeSignOut();
       }
-      this.sandboxSessionGeneration += 1;
+      this.accountGeneration += 1;
     }
     this.currentBearer = bearer;
     this.currentProfile = profile;
@@ -7607,16 +7637,12 @@ export class AuthService
    * operation sends nothing more. A same-user refresh keeps it.
    */
   environmentCloud(): EnvironmentCloud {
-    const userId = this.currentProfile?.userId ?? null;
-    const generation = this.identityGeneration;
+    const chosen = this.chosenSignIn();
     return {
       authnBaseUrl: this.runnerHost.authnBaseUrl,
       bearer: { kind: "cloud", getBearerToken: () => this.cloudBearer() },
       transport: this.runnerHost.environmentTransport,
-      onOriginSignIn: () =>
-        userId !== null &&
-        this.currentProfile?.userId === userId &&
-        this.identityGeneration === generation,
+      onOriginSignIn: () => chosen.userId !== null && this.signInCurrent(chosen),
     };
   }
 }

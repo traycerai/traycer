@@ -3,7 +3,10 @@ import {
   mayChangeConfiguration,
 } from "@/components/settings/environment/configuration-source";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
-import { useTeamComputerClaim } from "@/hooks/auth/use-team-computers";
+import {
+  claimFailureText,
+  useTeamComputerClaim,
+} from "@/hooks/auth/use-team-computers";
 import {
   TeamGiveDialog,
   type GiveAnswer,
@@ -507,11 +510,11 @@ function ClaimLocalTeamComputer(props: {
             hostId={props.hostId}
             environmentId={props.environmentId}
           />
-          {mutation.isError ? (
+          {claimFailureText(mutation.error) === null ? null : (
             <p role="alert" className="text-ui-sm text-destructive">
-              {mutation.error.message}
+              {claimFailureText(mutation.error)}
             </p>
-          ) : null}
+          )}
           <div className="flex flex-wrap justify-end gap-2">
             <Button
               type="button"

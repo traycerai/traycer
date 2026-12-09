@@ -15,7 +15,6 @@ import {
   SupersededAuthEraError,
   type ChosenSignIn,
 } from "@/lib/auth/auth-service";
-import { chosenSignInCurrent } from "@/lib/auth/press-sign-in";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { useSaveNotice } from "@/hooks/environment/use-save-notice";
 import {
@@ -106,7 +105,7 @@ export function useTeamChatAutoArchiveSetMutation(
     onError: (error, save, ctx) => {
       if (
         error instanceof SupersededAuthEraError ||
-        (auth !== null && !chosenSignInCurrent(auth, save.chosenBy))
+        (auth !== null && !auth.signInCurrent(save.chosenBy))
       ) {
         // Failed, sent or not, once the sign-in it was chosen on ended. Said
         // only where its notice shows.
@@ -115,6 +114,7 @@ export function useTeamChatAutoArchiveSetMutation(
             new SettingsSaveSignInEndedError(
               "teamChatAutoArchive.set",
               ctx.notice,
+              null,
               null,
             ),
             "Couldn't save the auto-archive setting.",

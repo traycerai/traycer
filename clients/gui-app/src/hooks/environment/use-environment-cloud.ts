@@ -1,3 +1,7 @@
+import {
+  markMayHaveReachedHost,
+  markRequestNotSent,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
 import { useCallback, useMemo } from "react";
 import {
   queryOptions,
@@ -423,13 +427,23 @@ export async function onPressedSignIn<T>(
 ): Promise<T> {
   const ended = (): boolean => pressedSignInEnded(pressed);
   if (ended()) {
-    throw new SettingsSaveSignInEndedError(method, pressed.notice, pageText);
+    throw markRequestNotSent(
+      new SettingsSaveSignInEndedError(method, pressed.notice, pageText, null),
+    );
   }
   try {
     return await run(pressed.cloud);
   } catch (error) {
     if (ended()) {
-      throw new SettingsSaveSignInEndedError(method, pressed.notice, pageText);
+      // The run's requests are its own; any of them may have gone out.
+      const failure = new SettingsSaveSignInEndedError(
+        method,
+        pressed.notice,
+        pageText,
+        null,
+      );
+      markMayHaveReachedHost(failure);
+      throw failure;
     }
     throw error;
   }

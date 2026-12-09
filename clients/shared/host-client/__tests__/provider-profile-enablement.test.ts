@@ -51,6 +51,7 @@ describe("setProfileRecordEnabledViaHttp", () => {
     const result = await setProfileRecordEnabledViaHttp(
       AUTHN,
       "session-token",
+      () => true,
       ENVIRONMENT_ID,
       HARNESS_ID,
       PROFILE_ID,
@@ -111,6 +112,7 @@ describe("setProfileRecordEnabledViaHttp", () => {
     const result = await setProfileRecordEnabledViaHttp(
       AUTHN,
       "session-token",
+      () => true,
       ENVIRONMENT_ID,
       HARNESS_ID,
       PROFILE_ID,
@@ -157,6 +159,7 @@ describe("setProfileRecordEnabledViaHttp", () => {
       const result = await setProfileRecordEnabledViaHttp(
         AUTHN,
         "session-token",
+        () => true,
         ENVIRONMENT_ID,
         HARNESS_ID,
         PROFILE_ID,
@@ -179,6 +182,7 @@ describe("setProfileRecordEnabledViaHttp", () => {
     const result = await setProfileRecordEnabledViaHttp(
       AUTHN,
       "session-token",
+      () => true,
       ENVIRONMENT_ID,
       HARNESS_ID,
       PROFILE_ID,
@@ -205,6 +209,7 @@ describe("setProfileRecordEnabledViaHttp", () => {
     const result = await setProfileRecordEnabledViaHttp(
       AUTHN,
       "session-token",
+      () => true,
       ENVIRONMENT_ID,
       HARNESS_ID,
       PROFILE_ID,
@@ -245,6 +250,7 @@ describe("setProfileRecordEnabledViaHttp", () => {
     const result = await setProfileRecordEnabledViaHttp(
       AUTHN,
       "session-token",
+      () => true,
       ENVIRONMENT_ID,
       HARNESS_ID,
       PROFILE_ID,
@@ -277,6 +283,7 @@ describe("setProfileRecordEnabledViaHttp", () => {
     const malformed = await setProfileRecordEnabledViaHttp(
       AUTHN,
       "session-token",
+      () => true,
       ENVIRONMENT_ID,
       HARNESS_ID,
       PROFILE_ID,
@@ -294,6 +301,7 @@ describe("setProfileRecordEnabledViaHttp", () => {
     const rejected = await setProfileRecordEnabledViaHttp(
       AUTHN,
       "session-token",
+      () => true,
       ENVIRONMENT_ID,
       HARNESS_ID,
       PROFILE_ID,
@@ -325,6 +333,7 @@ describe("setProfileRecordEnabledViaHttp", () => {
     const pending = setProfileRecordEnabledViaHttp(
       AUTHN,
       "session-token",
+      () => true,
       ENVIRONMENT_ID,
       HARNESS_ID,
       PROFILE_ID,

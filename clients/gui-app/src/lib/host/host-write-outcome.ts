@@ -9,6 +9,7 @@ import {
   wasRequestNotSent,
 } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { HostBelowMinimumError } from "@/lib/host/host-below-minimum-error";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 
 export const HOST_UNKNOWN_OUTCOME_NOTICE =
@@ -24,6 +25,9 @@ export function hostWriteFailureOutcome(
   if (wasRequestNotSent(error)) return "not-sent";
   // A retry can reuse the last refusal's request ID after an earlier send.
   if (mayHaveReachedHost(error)) return "unknown";
+  // A press whose sign-in ended after the host answered it ends as that answer.
+  if (error instanceof SettingsSaveSignInEndedError && error.answer !== null)
+    return hostWriteFailureOutcome(error.answer, hostId);
   if (
     localRefusalIds.has(error.requestId) ||
     error instanceof HostBelowMinimumError ||

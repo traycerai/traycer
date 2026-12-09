@@ -289,7 +289,7 @@ export function useAutoPolicySetMutation(): UseMutationResult<
         toastFromHostError(
           // Failed, sent or not, once its sign-in ended: said only where its press's notice shows.
           ctx !== undefined && !variables.operation.onOriginSignIn()
-            ? new SettingsSaveSignInEndedError(METHOD, ctx.notice, null)
+            ? new SettingsSaveSignInEndedError(METHOD, ctx.notice, null, null)
             : error,
           "Couldn't save the Auto mode policy.",
         ),

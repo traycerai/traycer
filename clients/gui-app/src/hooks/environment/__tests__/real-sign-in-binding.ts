@@ -24,10 +24,10 @@ export interface RealSignInBinding {
   readonly auth: AuthService;
   readonly runnerHost: MockRunnerHost;
   readonly binding: HostRuntimeBinding<HostRpcRegistry>;
-  readonly switchTo: (userId: "user-b") => Promise<void>;
+  readonly switchTo: (userId: "user-a" | "user-b") => Promise<void>;
   readonly reenter: () => Promise<void>;
   /** Another window's switch to `user-b`: the identity generation stays put. */
-  readonly projectSwitchTo: (userId: "user-b") => Promise<void>;
+  readonly projectSwitchTo: (userId: "user-a" | "user-b") => Promise<void>;
   readonly dispose: () => void;
 }
 

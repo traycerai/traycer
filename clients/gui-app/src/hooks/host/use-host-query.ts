@@ -1,6 +1,7 @@
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
   failedOnPress,
+  pendingOnPress,
   sendOnPress,
   useWritePress,
   type WritePress,
@@ -669,6 +670,8 @@ export interface UseHostMutationOptions<
     response: ResponseOfMethod<Registry, Method>,
     variables: TVariables,
     redispatch: () => Promise<ResponseOfMethod<Registry, Method>>,
+    // Any other leg it sends goes out on this press (`sendOnPress`).
+    press: WritePress,
   ) => Promise<ResponseOfMethod<Registry, Method>>;
   /**
    * Re-shapes an error thrown by the DISPATCH before the boundary normalizes
@@ -896,7 +899,10 @@ function dispatchOnPress<
       settings === null
         ? await send()
         : await sendFollowedSave(
-            await settings.follow.follow(params, client, settings.origin),
+            pendingOnPress(
+              write,
+              await settings.follow.follow(params, client, settings.origin),
+            ),
             send,
             settings.follow.proposes,
             (saved) =>
@@ -914,7 +920,7 @@ function dispatchOnPress<
     const response =
       resolveResponse === undefined
         ? dispatched
-        : await resolveResponse(dispatched, variables, send);
+        : await resolveResponse(dispatched, variables, send, write);
     args.onResponse?.(response, variables);
     return response;
   });

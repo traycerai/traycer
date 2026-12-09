@@ -23,6 +23,7 @@ import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import { useCallback } from "react";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { toastIndeterminateHostWrite } from "@/lib/owner-host-write-error-toast";
+import { isUntoldSaveFailure } from "@/lib/environment/settings-save-follow";
 import {
   cloudEpicTasksQueryKeyMatchesScope,
   type CloudEpicTasksCacheScope,
@@ -285,11 +286,15 @@ export function useEpicSetPinned() {
           toast.error(historyPinUnavailableTooltip("unverified-session"));
           return;
         }
+        // A pin refused before it was sent, or answered by the host, rolls
+        // back below; one that may have reached the pool reconciles here.
+        // Either way its toast is said only where its press may be told, and
+        // the cache work runs regardless.
         if (
           ctx?.hostId === POOL_HOST_ID &&
           hostWriteFailureOutcome(error, ctx.hostId) === "unknown"
         ) {
-          toastIndeterminateHostWrite();
+          if (!isUntoldSaveFailure(error)) toastIndeterminateHostWrite();
           if (ctx.userId === null) return;
           const scope = { hostId: ctx.hostId, userId: ctx.userId };
           const contexts = windowComputerPinContexts(

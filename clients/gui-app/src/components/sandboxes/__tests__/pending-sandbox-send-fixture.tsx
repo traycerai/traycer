@@ -797,7 +797,7 @@ const hostBinding = vi.hoisted(() => {
     createSandbox: mocks.createSandbox,
     getSandboxCatalogue: () =>
       Promise.resolve({ kind: "ok", catalogue: { providers: [] } }),
-    getSandboxSessionGeneration: () => sandboxSession.generation,
+    getAccountGeneration: () => sandboxSession.generation,
     getTeamEnvironment: () =>
       Promise.resolve<TeamEnvironmentFetchResult>({
         kind: "ok",

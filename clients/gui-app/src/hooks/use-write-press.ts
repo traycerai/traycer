@@ -1,8 +1,17 @@
 import { useCallback } from "react";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  isTargetAnswer,
+  markMayHaveReachedHost,
+  markNeverSent,
+  wasRequestNotSent,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
 import { useSaveNotice } from "@/hooks/environment/use-save-notice";
+import type { DraftBlobClient } from "@/lib/drafts/draft-blob-transport";
 import { pressSignIn, type PressSignIn } from "@/lib/auth/press-sign-in";
 import {
   SettingsSaveSignInEndedError,
+  type PendingSettingsSave,
   type SaveNotice,
 } from "@/lib/environment/settings-save-follow";
 import { useHostBinding } from "@/lib/host/runtime";
@@ -16,6 +25,31 @@ export interface WritePress {
    */
   readonly signIn: PressSignIn | null;
   readonly notice: SaveNotice;
+  readonly legs: PressLegs;
+}
+
+/**
+ * Whether any leg of a press may have left: each send handed to the
+ * transport, less those the transport attests never left. A press can send
+ * again after an answer, so this is the press's, not its last leg's.
+ */
+export class PressLegs {
+  private sent = 0;
+
+  mayHaveSent(): boolean {
+    return this.sent > 0;
+  }
+
+  /** Calls `leg` with no await first, so its credential is the one checked. */
+  send<T>(leg: () => Promise<T>): Promise<T> {
+    this.sent += 1;
+    const unsent = (error: unknown): never => {
+      if (error instanceof HostRpcError && wasRequestNotSent(error))
+        this.sent -= 1;
+      throw error;
+    };
+    return leg().catch(unsent);
+  }
 }
 
 /** Takes a write's sign-in at its press, before TanStack can hold it. */
@@ -26,13 +60,46 @@ export function useWritePress(): () => WritePress {
     () => ({
       signIn: auth === null ? null : pressSignIn(auth),
       notice: notice(),
+      legs: new PressLegs(),
     }),
     [auth, notice],
   );
 }
 
-function writePressEnded(press: WritePress): boolean {
+/** Whether the press's sign-in has ended, so none of its legs may go out. */
+export function writePressEnded(press: WritePress): boolean {
   return press.signIn !== null && !press.signIn.isCurrent();
+}
+
+/**
+ * Whether a press may still be told its outcome: while its sign-in holds, and
+ * once that ended, only where its notice shows.
+ */
+export function writePressTold(press: WritePress): boolean {
+  return !writePressEnded(press) || press.notice.shows();
+}
+
+/**
+ * A press's failure once its sign-in ended, marked for what the press sent:
+ * never sent when none of its legs left, the host's own answer when that is
+ * what the last leg got, and may have reached the host otherwise.
+ */
+export function pressEndedError(
+  press: WritePress,
+  method: string,
+  failure: unknown,
+): SettingsSaveSignInEndedError {
+  const answer =
+    failure instanceof HostRpcError && isTargetAnswer(failure) ? failure : null;
+  const ended = new SettingsSaveSignInEndedError(
+    method,
+    press.notice,
+    null,
+    answer,
+  );
+  if (!press.legs.mayHaveSent()) markNeverSent(ended);
+  else if (answer === null) markMayHaveReachedHost(ended);
+  return ended;
 }
 
 /**
@@ -48,16 +115,39 @@ export function sendOnPress<T>(
   send: () => Promise<T>,
 ): Promise<T> {
   return writePressEnded(press)
-    ? Promise.reject(
-        new SettingsSaveSignInEndedError(method, press.notice, null),
-      )
-    : send();
+    ? Promise.reject(pressEndedError(press, method, null))
+    : press.legs.send(send);
+}
+
+/** A save the service takes is one of the press's legs. */
+export function pendingOnPress(
+  press: WritePress,
+  pending: PendingSettingsSave,
+): PendingSettingsSave {
+  if (pending.kind !== "service") return pending;
+  return { kind: "service", write: () => press.legs.send(pending.write) };
+}
+
+/** Uploads a press's images as its own legs, each sent only while it is current. */
+export function blobClientOnPress(
+  press: WritePress,
+  client: DraftBlobClient,
+): DraftBlobClient {
+  return {
+    request: (method, params) =>
+      sendOnPress(press, method, () => client.request(method, params)),
+    requestWithOptions: (method, params, options) =>
+      sendOnPress(press, method, () =>
+        client.requestWithOptions(method, params, options),
+      ),
+  };
 }
 
 /**
  * A write that failed, sent or not, once its press's sign-in ended fails as
  * that press: the caller's own fallback (`toastFromHostError`), said only
- * where the press's notice shows. A write that succeeded stays a success.
+ * where the press's notice shows, and judged by what the press sent. A write
+ * that succeeded stays a success.
  */
 export function failedOnPress<T>(
   press: WritePress,
@@ -69,7 +159,7 @@ export function failedOnPress<T>(
       !(error instanceof SettingsSaveSignInEndedError) &&
       writePressEnded(press)
     )
-      throw new SettingsSaveSignInEndedError(method, press.notice, null);
+      throw pressEndedError(press, method, error);
     throw error;
   });
 }

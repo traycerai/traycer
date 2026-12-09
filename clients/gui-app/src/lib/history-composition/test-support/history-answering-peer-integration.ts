@@ -108,7 +108,7 @@ import {
 import { type SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 
 vi.mock("@/lib/host/use-worktree-delete-stream-transport", () => ({
-  useWorktreeDeleteStreamTransportFactory: () => () => {
+  useWorktreeDeleteStreamTransportFactory: () => () => () => {
     throw new Error("unexpected worktree cleanup in History routing test");
   },
 }));

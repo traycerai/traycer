@@ -131,6 +131,7 @@ function useSaveRecolorPress(): {
           "profile-records.color",
           pressed.notice,
           null,
+          null,
         ),
       );
       return false;

@@ -15,6 +15,10 @@ import type {
   SettingsProposalReceipt,
 } from "@traycer/protocol/host/environment/settings-proposals";
 import type { SettingsSaveMapping } from "@traycer/protocol/host/environment/settings-save-mapping";
+import {
+  cloudWriteSender,
+  sendsAsQueueOwner,
+} from "@/lib/auth/queued-write-owner";
 import { settingsSaveMemoryKey } from "@/lib/persist";
 import {
   SETTINGS_SAVE_MEMORY_TTL_MS,
@@ -76,9 +80,15 @@ export interface SettingsSaveContext {
   readonly expectedLiveRevision: number | null;
 }
 
+/** A service operation and the account its sign-in was chosen with, read in one tick. */
+export interface SettingsSaveCloud {
+  readonly cloud: EnvironmentCloud;
+  readonly accountId: string | null;
+}
+
 export interface SettingsSaveCoordinatorPorts {
   readonly accountId: () => string | null;
-  readonly cloud: () => EnvironmentCloud | null;
+  readonly cloud: () => SettingsSaveCloud | null;
   /** Never opens or dials a connection: a remote host only through a borrowed ready session. */
   readonly readProposals: (
     hostId: string,
@@ -145,6 +155,24 @@ function holdMatches(
     hold.op === record.operation &&
     hold.valueDigest === record.valueDigest
   );
+}
+
+/**
+ * A remembered save finishes for the account that made it, on a later sign-in
+ * of that account or a reload within its TTL, and never goes out under
+ * another (`sendsAsQueueOwner`). Asked at each request's bearer read, every
+ * apply and retry included: a request whose operation's account is not the
+ * memory's sends nothing, and the save stays remembered for its account.
+ */
+function cloudForOwner(
+  sending: SettingsSaveCloud,
+  owner: string,
+): EnvironmentCloud {
+  const sender = cloudWriteSender(sending.cloud, sending.accountId);
+  return {
+    ...sending.cloud,
+    onOriginSignIn: () => sendsAsQueueOwner(sender, owner),
+  };
 }
 
 function isCurrent(id: string): boolean {
@@ -278,9 +306,11 @@ export function createSettingsSaveCoordinator(
     // account's, and they wait for that account.
     const account = memoryAccount();
     if (account === null) return;
-    // Once the run's sign-in ends, the run stops even where the account is the
-    // same; a follow-up also stops once `stop()` has run since it was armed.
-    const cloud = ports.cloud();
+    // Once the run's sign-in ends, or its operation's account is not the
+    // memory's, the run stops even where the account is the same; a follow-up
+    // also stops once `stop()` has run since it was armed.
+    const sending = ports.cloud();
+    const cloud = sending === null ? null : cloudForOwner(sending, account);
     const mayAct = (): boolean =>
       current() &&
       memoryAccount() === account &&

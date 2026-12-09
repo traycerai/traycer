@@ -342,7 +342,7 @@ function createWorld(item: Item, receipt: Receipt): World {
 
   const coordinator = createSettingsSaveCoordinator({
     accountId: () => ACCOUNT_ID,
-    cloud: () => cloud,
+    cloud: () => ({ cloud, accountId: ACCOUNT_ID }),
     readProposals: async () => {
       reads.push(Date.now());
       if (outside.readGate !== null) await outside.readGate;

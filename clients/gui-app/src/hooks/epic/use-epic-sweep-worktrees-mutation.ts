@@ -4,16 +4,18 @@ import {
   type AccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
 import { useMemo } from "react";
-import {
-  useMutation,
-  useQueryClient,
-  type UseMutationResult,
-} from "@tanstack/react-query";
+import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
   useMutationStateOf,
   selectMutationVariables,
 } from "@/hooks/use-mutation-state-of";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import {
+  useWritePress,
+  writePressTold,
+  type WritePress,
+} from "@/hooks/use-write-press";
 import { epicMutationKeys } from "@/lib/query-keys";
 import { invalidateWorktreeListingAndBindingCaches } from "@/hooks/worktree/invalidations";
 import { useWorktreeDeleteStreamTransportFactory } from "@/lib/host/use-worktree-delete-stream-transport";
@@ -64,15 +66,28 @@ export interface SweepWorktreesResult {
   readonly hostId: string;
 }
 
+/** Each dispatch's press, which alone decides who may still be told of it. */
+const sweepPresses = new WeakMap<SweepWorktreesVariables, WritePress>();
+
+/** Whether a sweep's outcome may be said: always for one that never ran. */
+function sweepTold(variables: SweepWorktreesVariables): boolean {
+  const press = sweepPresses.get(variables);
+  return press === undefined || writePressTold(press);
+}
+
 /**
  * The Sweep action: streams one host-owned batch command for every approved
  * path via the shared cleanup runner (host-side busy-check intact, headless
  * teardown best-effort), then refreshes the worktree listing/binding caches so the
- * history PR pills, task rollups, and the task-status strip converge. A bare
- * `useMutation` rather than `useHostMutation`: there is no single host RPC
- * here - the whole mutation is the streamed multi-path run. `hostId` comes
- * from the candidate query's settled act-time proof, so a host swap between
- * proof and confirm cannot redirect the command or its cache invalidation.
+ * history PR pills, task rollups, and the task-status strip converge. Not
+ * `useHostMutation`: there is no single host RPC here - the whole mutation is
+ * the streamed multi-path run. `hostId` comes from the candidate query's
+ * settled act-time proof, so a host swap between proof and confirm cannot
+ * redirect the command or its cache invalidation.
+ *
+ * Every stream opens on the confirm's press: once its sign-in ended none
+ * opens, and those worktrees settle as not removed. Its toasts are said only
+ * where that press may still be told, and the caches refresh either way.
  *
  * Runs in the BACKGROUND (matching Settings worktree deletion): the dialog
  * closes at confirm, the kickoff is acknowledged once the host-connection
@@ -87,28 +102,33 @@ export function useEpicSweepWorktrees(): UseMutationResult<
 > {
   const queryClient = useQueryClient();
   const openStreamTransport = useWorktreeDeleteStreamTransportFactory();
-  return useMutation<
+  const press = useWritePress();
+  return usePressCapturedMutation<
     SweepWorktreesResult,
     Error,
     SweepWorktreesVariables,
+    WritePress,
     AccountWriteLifetime
-  >({
+  >(press, {
     mutationKey: epicMutationKeys.sweepWorktrees(),
     onMutate: captureAccountWriteLifetime,
-    mutationFn: async (variables) => {
+    mutationFn: async (variables, write) => {
+      sweepPresses.set(variables, write);
       // Acknowledged here rather than in `onMutate`: the proof's host identity
       // is already frozen in the variables, so the command cannot move onto
       // whichever host happens to be active now.
       const count = variables.worktrees.length;
-      toast.info(
-        `Sweeping ${count} worktree${count === 1 ? "" : "s"} in the background…`,
-      );
+      if (writePressTold(write)) {
+        toast.info(
+          `Sweeping ${count} worktree${count === 1 ? "" : "s"} in the background…`,
+        );
+      }
       const stopOwnersPaths = new Set(
         variables.worktrees.flatMap((target) =>
           target.stopOwners ? [target.worktreePath] : [],
         ),
       );
-      const outcome = await runWorktreeCleanup(openStreamTransport, {
+      const outcome = await runWorktreeCleanup(openStreamTransport(write), {
         hostId: variables.hostId,
         paths: variables.worktrees.map((target) => target.worktreePath),
         source: "task_sweep",
@@ -122,7 +142,7 @@ export function useEpicSweepWorktrees(): UseMutationResult<
         result.removed.length > 0 ||
         result.failed.length > 0 ||
         result.uncertain.length > 0;
-      emitSweepSummaryToast(result);
+      if (sweepTold(variables)) emitSweepSummaryToast(result);
       if (settled) {
         purgeIntentsForRemovedWorktrees(
           result.hostId,
@@ -133,8 +153,8 @@ export function useEpicSweepWorktrees(): UseMutationResult<
         invalidateWorktreeListingAndBindingCaches(queryClient, result.hostId);
       }
     },
-    onError: (error) => {
-      toast.error(error.message);
+    onError: (error, variables) => {
+      if (sweepTold(variables)) toast.error(error.message);
     },
   });
 }

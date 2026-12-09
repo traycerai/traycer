@@ -86,8 +86,15 @@ export interface SaveNotice {
  */
 export class SettingsSaveSignInEndedError extends HostRpcError {
   readonly notice: SaveNotice;
+  /** The host's own answer to the press's last leg, which is then its outcome. */
+  readonly answer: HostRpcError | null;
 
-  constructor(method: string, notice: SaveNotice, pageText: string | null) {
+  constructor(
+    method: string,
+    notice: SaveNotice,
+    pageText: string | null,
+    answer: HostRpcError | null,
+  ) {
     super({
       code: "RPC_ERROR",
       message: pageText ?? "The sign-in ended before the save was sent",
@@ -96,6 +103,7 @@ export class SettingsSaveSignInEndedError extends HostRpcError {
       fatalDetails: null,
     });
     this.notice = notice;
+    this.answer = answer;
   }
 }
 
