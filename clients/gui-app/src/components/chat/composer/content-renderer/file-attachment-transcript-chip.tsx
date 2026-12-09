@@ -48,7 +48,7 @@ export function FileAttachmentTranscriptChip(
       attrs={props.attrs}
       epicId={scope.epicId}
       chatId={scope.chatId}
-      hostId={scope.hostId}
+      hostId={scope.servingHostId}
       classNames={props.classNames}
       clipboardTwin={props.clipboardTwin}
     />

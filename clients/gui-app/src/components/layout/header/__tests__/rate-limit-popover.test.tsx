@@ -4835,9 +4835,12 @@ describe("<RateLimitPopover /> host picker", () => {
 describe("<RateLimitPopover /> unusable explicit host pick", () => {
   it("shows the vanished notice and returns to the active host from it", () => {
     const returnToActive = vi.fn();
+    const active = hostScopeOptionFixture({ hostId: "host-a", isActive: true });
     const scope = hostScopeFixture({
       host: null,
-      hosts: [hostScopeOptionFixture({ hostId: "host-a" })],
+      hosts: [active],
+      activeHostId: active.hostId,
+      activeHost: active,
       vanishedHostId: "host-gone",
       hostLabel: "Old Laptop",
       status: "vanished",
@@ -4853,6 +4856,23 @@ describe("<RateLimitPopover /> unusable explicit host pick", () => {
 
     fireEvent.click(screen.getByTestId("rate-limit-host-return-to-active"));
     expect(returnToActive).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers no way back to an active host when the app has none", () => {
+    const scope = hostScopeFixture({
+      host: null,
+      hosts: [],
+      activeHostId: null,
+      activeHost: null,
+      vanishedHostId: "host-gone",
+      hostLabel: "Old Laptop",
+      status: "vanished",
+      isViewingActive: false,
+    });
+    renderPopoverWithScope(scope, true);
+
+    expect(screen.getByTestId("rate-limit-host-unavailable")).not.toBeNull();
+    expect(screen.queryByTestId("rate-limit-host-return-to-active")).toBeNull();
   });
 
   it("keeps account usage based on the unavailable selected host state", () => {

@@ -191,6 +191,8 @@ vi.mock("@/lib/host", async () => ({
     directory: {
       refresh: () => Promise.resolve([]),
       selectById: () => undefined,
+      onChange: () => ({ dispose() {} }),
+      getLocalHostId: () => null,
     },
   }),
   useAuthService: () => null,

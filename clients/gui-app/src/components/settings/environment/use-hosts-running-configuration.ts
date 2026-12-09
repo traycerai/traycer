@@ -136,7 +136,9 @@ export function useHostsRunningConfigurationRead(
     firsthand: scope.hosts.map(firsthandHost),
   });
   let state: HostsRunningConfiguration["state"] = "loading";
-  if (data !== undefined) state = "ready";
+  // A Personal the account has never used is an answered, empty list.
+  if (data !== undefined || (personalTarget && personal.absent))
+    state = "ready";
   else if (
     list.isError ||
     (personalTarget && personal.resolved && environmentId === null)

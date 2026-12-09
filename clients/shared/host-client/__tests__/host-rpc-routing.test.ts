@@ -982,6 +982,44 @@ describe("decideHostRpcDispatch", () => {
     }
   });
 
+  it.each(["epic.readChatAttachment", "epic.readChatFile"] as const)(
+    "dispatches %s to the pool for a pool requester, and to a computer for a computer requester",
+    (method) => {
+      const route = hostRpcRouteOf(method);
+      expect(route).toBe("target-host-live-pool-at-rest");
+      if (route === null) throw new Error("expected a route");
+      const serving = {
+        servingPeer: null,
+        servingPeerMethods: null,
+        servingPeerEnvironmentId: null,
+      };
+      expect(
+        decideHostRpcDispatch(
+          method,
+          route,
+          poolEntry,
+          new Set([method]),
+          POOL_PLAN,
+          null,
+          serving,
+          null,
+        ),
+      ).toEqual({ kind: "dispatch", entry: poolEntry });
+      expect(
+        decideHostRpcDispatch(
+          method,
+          route,
+          personalRemoteEntry,
+          new Set([method]),
+          POOL_PLAN,
+          null,
+          serving,
+          null,
+        ),
+      ).toEqual({ kind: "dispatch", entry: personalRemoteEntry });
+    },
+  );
+
   it.each(["addressed-peer", "target-host-live-pool-at-rest"] as const)(
     "accepts the pool for %s",
     (route) => {

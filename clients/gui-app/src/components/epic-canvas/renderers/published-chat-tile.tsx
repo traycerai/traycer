@@ -6,6 +6,7 @@ import {
 } from "@/lib/sandboxes/chat-sandbox-state";
 import { PendingSandboxSendForChat } from "@/components/sandboxes/pending-sandbox-sends";
 import { ChatSandboxFooter } from "@/components/chat/chat-sandbox-footer";
+import { PublishedFeedbackDraftContext } from "@/components/chat/segments/published-feedback-draft-context";
 import { useChatSandboxState } from "@/hooks/sandboxes/use-chat-sandbox-state";
 import { use, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
@@ -665,30 +666,36 @@ export function PublishedChatTile(props: PublishedChatTileProps): ReactNode {
           tabId={props.viewTabId}
           owner={owner}
         >
-          <ChatTileSessionView
-            cloudChat={matchingCloudChat ?? undefined}
-            ownerHostId={node.ownerHostId}
-            isLiveSession={false}
-            preContent={null}
-            handle={replicaHandle}
-            node={{
-              id: node.chatId,
-              instanceId: node.instanceId,
-              name: node.name,
-            }}
-            viewTabId={props.viewTabId}
-            tileId={props.tileId}
-            isActive={props.isActive}
-            currentEpicId={props.epicId}
-            restingSandbox={wakeOf(owner.sandbox)}
-            readOnlyNotice={copyReadOnlyNotice(
-              owner,
-              replicaChatLockReason({
-                ...owner.lockFacts,
-                unreadableCount: replicaConversion.unreadableCount,
-              }),
-            )}
-          />
+          <PublishedFeedbackDraftContext
+            value={
+              owner.sandbox.composer.kind === "wake" ? "held" : "read-only"
+            }
+          >
+            <ChatTileSessionView
+              cloudChat={matchingCloudChat ?? undefined}
+              ownerHostId={node.ownerHostId}
+              isLiveSession={false}
+              preContent={null}
+              handle={replicaHandle}
+              node={{
+                id: node.chatId,
+                instanceId: node.instanceId,
+                name: node.name,
+              }}
+              viewTabId={props.viewTabId}
+              tileId={props.tileId}
+              isActive={props.isActive}
+              currentEpicId={props.epicId}
+              restingSandbox={wakeOf(owner.sandbox)}
+              readOnlyNotice={copyReadOnlyNotice(
+                owner,
+                replicaChatLockReason({
+                  ...owner.lockFacts,
+                  unreadableCount: replicaConversion.unreadableCount,
+                }),
+              )}
+            />
+          </PublishedFeedbackDraftContext>
         </PublishedSandboxStateLine>
         <ChatSandboxFooter line={owner.sandbox.line} />
       </div>
@@ -736,34 +743,40 @@ export function PublishedChatTile(props: PublishedChatTileProps): ReactNode {
           tabId={props.viewTabId}
           owner={owner}
         >
-          <ChatTileSessionView
-            cloudChat={matchingCloudChat ?? undefined}
-            ownerHostId={node.ownerHostId}
-            isLiveSession={false}
-            preContent={null}
-            handle={applied.handle}
-            node={{
-              id: node.chatId,
-              instanceId: node.instanceId,
-              name: node.name,
-            }}
-            viewTabId={props.viewTabId}
-            tileId={props.tileId}
-            isActive={props.isActive}
-            currentEpicId={props.epicId}
-            restingSandbox={wakeOf(owner.sandbox)}
-            readOnlyNotice={copyReadOnlyNotice(
-              owner,
-              publishedChatLockReason({
-                ...owner.lockFacts,
-                unreadableCount: applied.unreadableCount,
-                fidelityNotice: applied.fidelityNotice,
-                // A refresh has not changed the copy currently on screen.
-                publishedAt: applied.publishedAt,
-                refresh: publishedCopyRefresh(state),
-              }),
-            )}
-          />
+          <PublishedFeedbackDraftContext
+            value={
+              owner.sandbox.composer.kind === "wake" ? "held" : "read-only"
+            }
+          >
+            <ChatTileSessionView
+              cloudChat={matchingCloudChat ?? undefined}
+              ownerHostId={node.ownerHostId}
+              isLiveSession={false}
+              preContent={null}
+              handle={applied.handle}
+              node={{
+                id: node.chatId,
+                instanceId: node.instanceId,
+                name: node.name,
+              }}
+              viewTabId={props.viewTabId}
+              tileId={props.tileId}
+              isActive={props.isActive}
+              currentEpicId={props.epicId}
+              restingSandbox={wakeOf(owner.sandbox)}
+              readOnlyNotice={copyReadOnlyNotice(
+                owner,
+                publishedChatLockReason({
+                  ...owner.lockFacts,
+                  unreadableCount: applied.unreadableCount,
+                  fidelityNotice: applied.fidelityNotice,
+                  // A refresh has not changed the copy currently on screen.
+                  publishedAt: applied.publishedAt,
+                  refresh: publishedCopyRefresh(state),
+                }),
+              )}
+            />
+          </PublishedFeedbackDraftContext>
         </PublishedSandboxStateLine>
       </PublishedChatSourceProvider>
       <ChatSandboxFooter line={owner.sandbox.line} />

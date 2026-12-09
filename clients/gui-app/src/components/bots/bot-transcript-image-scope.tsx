@@ -20,7 +20,17 @@ export function BotTranscriptImageScope(props: {
   const client = useTabHostClient();
   const hostVersion = useHostDirectoryEntry(hostId)?.version ?? null;
   const scope = useMemo<ChatAttachmentScopeValue>(
-    () => ({ epicId: botId, chatId, hostId, hostVersion, client }),
+    () => ({
+      epicId: botId,
+      chatId,
+      hostId,
+      servingHostId: hostId,
+      // Read through the tab's host like the rest of the bot view, which has
+      // no out-of-reach state of its own to agree with.
+      computerOutOfReach: false,
+      hostVersion,
+      client,
+    }),
     [botId, chatId, client, hostId, hostVersion],
   );
   return (

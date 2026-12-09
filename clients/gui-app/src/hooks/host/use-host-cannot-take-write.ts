@@ -1,3 +1,4 @@
+import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { poolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
 import {
   useSelectionAuthorityStore,
@@ -21,9 +22,10 @@ function hostCannotTakeWrite(
     "servingPeer" | "leases" | "returnWatchHostIds"
   >,
   hostId: string | null,
+  readLocalHostId: () => string | null,
 ): boolean {
   if (state.servingPeer?.kind === "pool") {
-    return poolComputerUnavailable(state, hostId);
+    return poolComputerUnavailable(state, hostId, readLocalHostId);
   }
   return (
     state.leases.find((candidate) => candidate.hostId === hostId)?.status ===
@@ -33,12 +35,24 @@ function hostCannotTakeWrite(
 
 /** {@link hostCannotTakeWrite} as a reactive read. */
 export function useHostCannotTakeWrite(hostId: string | null): boolean {
+  const localHostId = useReactiveLocalHostId();
   return useSelectionAuthorityStore((state) =>
-    hostCannotTakeWrite(state, hostId),
+    hostCannotTakeWrite(state, hostId, () => localHostId),
   );
 }
 
-/** {@link hostCannotTakeWrite} now, for a store snapshot that derives it. */
-export function readHostCannotTakeWrite(hostId: string | null): boolean {
-  return hostCannotTakeWrite(useSelectionAuthorityStore.getState(), hostId);
+/**
+ * {@link hostCannotTakeWrite} now. A reactive caller passes this machine's
+ * host id from `useReactiveLocalHostId`; an event handler passes
+ * `readLocalHostIdSnapshot`.
+ */
+export function readHostCannotTakeWrite(
+  hostId: string | null,
+  readLocalHostId: () => string | null,
+): boolean {
+  return hostCannotTakeWrite(
+    useSelectionAuthorityStore.getState(),
+    hostId,
+    readLocalHostId,
+  );
 }
