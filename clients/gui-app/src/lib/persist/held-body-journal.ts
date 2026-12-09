@@ -148,7 +148,10 @@ export interface TakenPendingImage {
   readonly image: PendingArtifactImage;
   /** Committed, refused or gone: the record goes. */
   forget(): void;
-  /** Not finished this time; a later open takes it again. */
+  /**
+   * Not finished this time: a later take here, or another window after a
+   * hand-off, takes it again.
+   */
   abandon(): void;
 }
 
@@ -1307,7 +1310,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
               enqueueDelete([owned]);
             },
             abandon() {
-              takenImages.delete(id);
+              if (takenImages.delete(id)) giveBack(owned);
             },
           };
         });
