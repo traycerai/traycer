@@ -15,7 +15,8 @@ import {
 // would inherit the answer of the one before it. Every such store in the
 // sources a host or mint answer reaches is either keyed by the process
 // instance (an owner key, or a WeakMap on the instance, which this scan does
-// not match) or listed below with the reason that its life may be the host id.
+// not match) or listed below with the reason that its life may be the host id,
+// or that it lives no longer than the session that gave the answer.
 //
 // The scan is the AST rule of the round V inventory (section 6): a `new Map`,
 // `Set`, `WeakMap` or `WeakSet` declared as a variable or a class property,
@@ -49,6 +50,17 @@ type BaselineEntry =
       readonly reason: string;
     }
   | { readonly class: "RULING"; readonly ruling: "G1" | "G3" | "G4" }
+  | {
+      /**
+       * An answer whose entry lives no longer than the current session-cache
+       * entry for its host and user. The reason names the clearing path
+       * through the session cache (`liveRemoteSessionHostIds`) and the fence
+       * that keeps an earlier connection's answer out (the session
+       * generation). Never for a store that survives its session.
+       */
+      readonly class: "SESSION-LIFETIME";
+      readonly reason: string;
+    }
   | {
       /** No production caller of `constructor` exists; one that appears must key by owner first. */
       readonly class: "DORMANT";
@@ -278,6 +290,16 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     reason:
       "The ids of the viewer's already-connected streams, rebuilt from the stream cache on each read",
   },
+  "gui-app/src/lib/host/return-watch.ts::held": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The remote sessions this window's return watch holds, one per computer the selection names, each with the owner identity and auth epoch it was built for: an entry is closed and dropped when its computer leaves the selection's return-watch list or the directory's dialable rows, when that identity or epoch changes, and on dispose. The one fact it acts on, a held session's terminal fatal, is read from the session and is replaced when the directory moves",
+  },
+  "gui-app/src/lib/host/return-watch.ts::wanted": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The computers to watch, rebuilt on every reconcile from the selection's return-watch ids and the directory rows, and never kept",
+  },
   "gui-app/src/stores/host/host-door-state-store.ts::byHost": {
     class: "RULING",
     ruling: "G1",
@@ -502,6 +524,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       "Pool presence tombstones per host id; a restart is an evidence event",
     ref: "desktop-v1.5.4:clients/shared/host-transport/remote/pool-session-presence.ts:30",
   },
+  "shared/host-transport/remote/pool-session-presence.ts::versionRefusals": {
+    class: "SESSION-LIFETIME",
+    reason:
+      "Traycer cloud's refusal of this app's version, one entry per pool host id, kept with the user its session was for. Fenced by the session generation: the protocol session drops an earlier connection's frames after decrypt, before any FATAL reaches the door, so only the current connection's refusal is kept. Cleared by any admission, and through `liveRemoteSessionHostIds(userId)` on every session-cache readiness change: sign-out, an account change and the session's teardown each leave no current session for that host and user",
+  },
   "shared/host-transport/stream-method-support-registry.ts::supportByHostId": {
     class: "HOST-ID-LIFETIME",
     reason:
@@ -653,6 +680,20 @@ describe("host-id-keyed stores of host and mint answers", () => {
         ([, entry]) =>
           entry.class === "HOST-ID-LIFETIME" &&
           !HOST_ID_LIFETIME_REF.test(entry.ref),
+      )
+      .map(([key]) => key);
+    expect(bad).toEqual([]);
+  });
+
+  it("gives every session-lifetime entry its clearing path through the session cache and its fence", () => {
+    const bad = Object.entries(BASELINE)
+      .filter(
+        ([, entry]) =>
+          entry.class === "SESSION-LIFETIME" &&
+          !(
+            entry.reason.includes("liveRemoteSessionHostIds") &&
+            entry.reason.includes("session generation")
+          ),
       )
       .map(([key]) => key);
     expect(bad).toEqual([]);
