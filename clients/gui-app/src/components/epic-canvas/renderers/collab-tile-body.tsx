@@ -31,9 +31,9 @@ import {
   useEpicLaneCommentThreadsDroppedAt,
   type ArtifactCommentThreads,
 } from "@/hooks/comments/use-lane-comment-threads";
-import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
-import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useHostQueryEntryHash } from "@/hooks/host/use-host-query";
+import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
+import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { ArtifactAttachmentScopeContext } from "@/lib/attachments/artifact-attachment-scope-context";
 import { ArtifactImageRetryProvider } from "@/lib/attachments/artifact-image-retry-provider";
 import { useArtifactAttachmentScopeValue } from "@/lib/attachments/use-artifact-attachment-scope-value";
@@ -893,9 +893,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   const activeThreadId = useActiveThreadId(epicId);
   const hoverThreadId = useHoverThreadId(epicId);
   const flashThread = useFlashThread(epicId);
-  // Comments and attachment bytes belong to the body session. The tile's
-  // lifetime host stamp can still name the previous peer after a handover.
-  const sessionHostClient = useEpicSessionHostClient();
+  const tabHostClient = useTabHostClient();
   // The byte scope for images inside THIS artifact's body. On the lane arm the
   // root doc is never seeded, so its `attachments` map cannot answer and the
   // node view asks the host instead; the id pair is the authorization subject
@@ -905,8 +903,8 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   const artifactAttachmentScope = useArtifactAttachmentScopeValue(
     epicId,
     node.id,
-    useEpicSessionHostId(),
-    sessionHostClient,
+    useTabHostId(),
+    tabHostClient,
   );
   // Read BEFORE the query below, which now takes it: the poll has to know
   // whether the lane is still pushing to decide its cadence.
@@ -917,7 +915,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     artifactId: node.id,
   };
   const threadsQuery = useEpicCommentThreadsForClient({
-    client: sessionHostClient,
+    client: tabHostClient,
     ...commentThreadAddress,
     options: { enabled: commentsSupported, laneDroppedAt },
   });
@@ -1043,18 +1041,18 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   });
   const bodySyncing = useEpicArtifactBodySyncing(node.id);
   const { cacheKeyIdentity } = useCommentThreadsReadScope(
-    sessionHostClient,
+    tabHostClient,
     epicId,
   );
   const commentThreadReadHash = useHostQueryEntryHash({
-    client: sessionHostClient,
+    client: tabHostClient,
     method: "epic.listCommentThreads",
     params: commentThreadAddress,
     cacheKeyIdentity,
   });
   const repairReadScope = useMemo(
-    () => ({ sessionHostClient, commentThreadReadHash }),
-    [sessionHostClient, commentThreadReadHash],
+    () => ({ hostClient: tabHostClient, commentThreadReadHash }),
+    [tabHostClient, commentThreadReadHash],
   );
   useRepairCommentHighlights({
     editor,
@@ -1382,7 +1380,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
           preserveDraft={preserveDraftDuringMove}
           draft={{
             epicId,
-            hostClient: sessionHostClient,
+            hostClient: tabHostClient,
             artifactId: node.id,
             tileId,
             onCreated: activateThread,
@@ -1393,7 +1391,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
             blocked: !canNavigate,
             canInteract: canNavigateNow,
             epicId,
-            hostClient: sessionHostClient,
+            hostClient: tabHostClient,
             artifactId: node.id,
             laneThreads,
             laneDroppedAt,

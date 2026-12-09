@@ -2,21 +2,32 @@ import { Trash2 } from "lucide-react";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { useDeletedArtifactsAvailable } from "@/hooks/epic/use-deleted-artifacts-available";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { useComputerNeededFor } from "@/hooks/host/use-computer-needed";
 import { useEpicOpenDeletedArtifacts } from "./use-epic-open-deleted-artifacts";
 
+/**
+ * The task ⋯ menu's "Deleted artifacts". Deleted artifacts live on a
+ * computer, so while Traycer cloud holds the task the item is shown but not
+ * pressable; a computer that predates the recovery methods omits it.
+ */
 export function DeletedArtifactsOpenMenuItem(props: {
   readonly epicId: string;
 }) {
   const hostId = useEpicSessionHostId();
   const available = useDeletedArtifactsAvailable(hostId);
+  const computerNeeded = useComputerNeededFor(
+    hostId,
+    "epic.deletedArtifacts.list",
+  );
   const openDeletedArtifacts = useEpicOpenDeletedArtifacts(
     props.epicId,
     hostId,
   );
 
-  if (!available) return null;
+  if (!available && !computerNeeded) return null;
   return (
     <DropdownMenuItem
+      disabled={computerNeeded}
       onSelect={openDeletedArtifacts}
       data-testid="epic-sidebar-more-open-deleted-artifacts"
     >

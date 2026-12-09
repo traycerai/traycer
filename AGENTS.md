@@ -119,9 +119,13 @@ See `protocol/README.md`.
 **Host identity** (GUI):
 
 1. `hostId` is canonical; "device" is UI copy — no parallel `deviceId` field.
-2. Tabs bind a `hostId` for life (`<TabHostProvider>` → `useTabHostId()`). Never
-   use `useAddressableHostId()` inside a tab. Cross-host = **clone-not-migrate**.
-   Reachability checked at tab-open only.
+2. A tile reads its host from `<TabHostProvider>` → `useTabHostId()`, resolved
+   once in `renderTile`. Never use `useAddressableHostId()` inside a tab. Chat,
+   terminal and machine-content tiles (workspace files, diffs, browsers, pull
+   requests) bind the host stamped at open for life: cross-host =
+   **clone-not-migrate**, and reachability is checked at tab-open only.
+   Task-record tiles (artifacts and Deleted artifacts) follow the server that
+   holds the task, a computer or Traycer cloud.
 
 **Shared code** — transport/auth in `clients/shared/`; wire contract in
 `protocol/`. Don't duplicate. One exception: the remote session core
