@@ -7,6 +7,7 @@ import type {
   ChatMcpAppUpdateModelContextRequest,
   ChatMcpAppUpdateModelContextResponse,
 } from "@traycer/protocol/host/chat/mcp-app";
+import { useChatReadAtRest } from "@/components/chat/chat-attachment-scope-context";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { useHostBinding } from "@/lib/host";
@@ -21,6 +22,12 @@ import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
  * to. A host
  * without the methods answers `E_HOST_UNSUPPORTED` itself, and the row shows
  * the app read-only from its stored result.
+ *
+ * While Traycer cloud serves the chat (read at rest, or its computer offline)
+ * the app's session is on that computer, which this device cannot reach, so
+ * nothing is sent: every call is answered at once with the bridge's own
+ * `session-unavailable` refusal, and the row says the app cannot reach its
+ * server over the app's last result.
  */
 export interface McpAppRpc {
   readonly callTool: (
@@ -36,12 +43,26 @@ export interface McpAppRpc {
 
 export const McpAppRpcContext = createContext<McpAppRpc | null>(null);
 
+const SESSION_UNAVAILABLE = {
+  kind: "error",
+  code: "session-unavailable",
+  message: null,
+} as const;
+
+const CHAT_READ_AT_REST_RPC: McpAppRpc = {
+  callTool: () => Promise.resolve(SESSION_UNAVAILABLE),
+  readResource: () => Promise.resolve(SESSION_UNAVAILABLE),
+  updateModelContext: () => Promise.resolve(SESSION_UNAVAILABLE),
+};
+
 export function useMcpAppRpc(): McpAppRpc {
   const override = use(McpAppRpcContext);
   const hostId = use(TabHostContext);
   const binding = useHostBinding();
+  const readAtRest = useChatReadAtRest();
   return useMemo<McpAppRpc>(() => {
     if (override !== null) return override;
+    if (readAtRest) return CHAT_READ_AT_REST_RPC;
     const client =
       hostId === null ? null : resolveNamedHostClient(binding, hostId);
     if (client === null) {
@@ -60,5 +81,5 @@ export function useMcpAppRpc(): McpAppRpc {
       updateModelContext: (params) =>
         client.request("chat.mcpApp.updateModelContext", params),
     };
-  }, [override, hostId, binding]);
+  }, [override, readAtRest, hostId, binding]);
 }

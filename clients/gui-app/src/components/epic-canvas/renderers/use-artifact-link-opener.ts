@@ -297,6 +297,9 @@ function useTreeLinkRuntime(args: {
       queryClient,
       client: tabHostClient,
       workspaceClient: tabHostClient,
+      // An artifact page's links are in no chat, so no chat's serving peer
+      // applies.
+      readAtRest: false,
       navigate,
       // An artifact tile is a task's own, never a Tracy transcript.
       tracyOrigin: null,

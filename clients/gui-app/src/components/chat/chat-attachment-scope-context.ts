@@ -1,5 +1,6 @@
 import { createContext, use } from "react";
 
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type {
   RequestOfMethod,
   ResponseOfMethod,
@@ -59,10 +60,9 @@ export interface ChatAttachmentReadClient {
  * Because resolving it is a `useHostDirectoryList()` query subscription, and a
  * transcript can hold a hundred image thumbnails. Resolving per thumbnail would
  * put a query observer behind every image and force every surface that renders
- * a chat message into a `QueryClientProvider`. The tile already knows its host -
- * it is `<TabHostProvider>`-bound for life - so it resolves the client once and
- * hands it down. `null` is the ordinary "not ready / signed out" value that
- * `useTabHostClient` already returns.
+ * a chat message into a `QueryClientProvider`. The tile already knows which
+ * peer serves its transcript, so it resolves that peer's client once and hands
+ * it down. `null` is the ordinary "not ready / signed out" value.
  *
  * Deliberately its own context rather than fields borrowed off
  * `ChatPlanActionsContext` (which happens to carry the same epic/chat pair): a
@@ -76,7 +76,13 @@ export interface ChatAttachmentReadClient {
 export interface ChatAttachmentScopeValue {
   readonly epicId: string;
   readonly chatId: string;
-  /** The tile's bound host - the one asked for chat-plane bytes. */
+  /**
+   * The peer asked for chat-plane bytes: the one serving the chat's
+   * transcript. The chat's computer while the chat is live on it, Traycer
+   * cloud (`POOL_HOST_ID`) while the chat is read at rest or its computer is
+   * offline. Not the tile's bound host, which a reader of the session itself
+   * takes from the tile.
+   */
   readonly hostId: string;
   /**
    * That host's BUILD, from its directory entry; `null` while the directory
@@ -98,4 +104,13 @@ export const ChatAttachmentScopeContext =
 
 export function useChatAttachmentScope(): ChatAttachmentScopeValue | null {
   return use(ChatAttachmentScopeContext);
+}
+
+/**
+ * Whether Traycer cloud serves the chat this surface is in: read at rest, or
+ * its computer offline. What lives only on the chat's computer (snapshot
+ * diffs, an MCP App's session, the workspace) cannot be asked then.
+ */
+export function useChatReadAtRest(): boolean {
+  return useChatAttachmentScope()?.hostId === POOL_HOST_ID;
 }

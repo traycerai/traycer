@@ -339,6 +339,32 @@ export function SnapshotDiffSourceUnavailableBanner(
   );
 }
 
+export interface SnapshotDiffOnComputerBannerProps {
+  readonly hostLabel: string;
+  readonly testId: string;
+}
+
+/**
+ * A snapshot diff whose chat Traycer cloud serves (read at rest, or its
+ * computer offline): the snapshot blobs live only on the chat's computer, so
+ * the tile names it rather than reporting the change as gone.
+ */
+export function SnapshotDiffOnComputerBanner(
+  props: SnapshotDiffOnComputerBannerProps,
+): ReactNode {
+  return (
+    <div
+      className="flex h-full w-full flex-col items-center justify-center gap-3 bg-canvas px-6 text-center text-ui-sm text-muted-foreground"
+      data-testid={props.testId}
+    >
+      <p className="max-w-md">
+        This change is on {quotedHostReference(props.hostLabel, false)}, which
+        is currently unreachable. The diff will load once that host is back.
+      </p>
+    </div>
+  );
+}
+
 export interface ChatHostStartingBannerProps {
   readonly className: string | undefined;
   readonly testId: string;

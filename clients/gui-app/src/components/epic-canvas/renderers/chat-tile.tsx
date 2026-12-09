@@ -281,6 +281,9 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import type { ChatServingKey } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { describeCloudChatRefusal } from "@/lib/chats/cloud-chat-refusal";
 import { useHostBinding, useOptionalHostClient } from "@/lib/host";
+import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import {
@@ -1767,6 +1770,43 @@ function checkedHostLocatedOrdinal(
     : null;
 }
 
+/**
+ * Chat image and file byte reads are scoped once per tile, rather than per
+ * rendered image: resolving the routed client is a directory-query
+ * subscription, and a transcript can hold a hundred thumbnails. The scope
+ * covers the transcript AND the composer/lower surfaces below it.
+ *
+ * Its peer is the one serving this session's transcript, so text and
+ * attachments come from one peer: the chat's computer while it is live,
+ * Traycer cloud while the chat is read at rest or its computer is offline.
+ * Its BUILD, not just its id, goes with it: a peer can be upgraded in place
+ * under the same id, and the attachment fetcher remembers its "predates
+ * `epic.readChatAttachment`" verdict per build so the upgrade re-probes.
+ */
+function useChatTileAttachmentScope(input: {
+  readonly servingHostId: string | undefined;
+  readonly tabHostId: string;
+  readonly tabHostClient: HostClient<HostRpcRegistry> | null;
+  readonly epicId: string;
+  readonly chatId: string;
+}): ChatAttachmentScopeValue {
+  const { tabHostId, tabHostClient, epicId, chatId } = input;
+  const hostId = input.servingHostId ?? tabHostId;
+  const binding = useHostBinding();
+  const client = useMemo(
+    () =>
+      hostId === tabHostId
+        ? tabHostClient
+        : resolveNamedHostClient(binding, hostId),
+    [binding, hostId, tabHostClient, tabHostId],
+  );
+  const hostVersion = useHostDirectoryEntry(hostId)?.version ?? null;
+  return useMemo(
+    () => ({ epicId, chatId, hostId, hostVersion, client }),
+    [chatId, client, epicId, hostId, hostVersion],
+  );
+}
+
 function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   const {
     blockId: composerHighlightBlockId,
@@ -1805,16 +1845,9 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     (s) => s.queuePauseReasonProtocolSupported,
   );
   const hostId = useTabHostId();
-  // Chat image byte reads are scoped here, once per tile, rather than per
-  // rendered image: resolving the routed client is a directory-query
-  // subscription, and a transcript can hold a hundred thumbnails. Covers the
-  // transcript AND the composer/lower surfaces below.
-  const attachmentHostClient = useTabHostClient();
   // The BUILD, not just the id: a host can be upgraded in place under the same
-  // `hostId`, and the attachment fetcher remembers its "predates
-  // `epic.readChatAttachment`" verdict per build so the upgrade re-probes.
-  const attachmentHostEntry = useHostDirectoryEntry(hostId);
-  const attachmentHostVersion = attachmentHostEntry?.version ?? null;
+  // `hostId`, and a verdict keyed by it retires on the upgrade.
+  const hostVersion = useHostDirectoryEntry(hostId)?.version ?? null;
   // What this live open learned about its host, for the sidebar's and the
   // canvas's NEXT open decision: a `HOST_OLDER_THAN_DATA` close means every
   // chat in this epic is unreadable on this host build, so their rows route
@@ -1823,29 +1856,23 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   useRecordHostOlderThanDataRefusal({
     hostId,
     epicId: view.currentEpicId,
-    hostVersion: attachmentHostVersion,
+    hostVersion,
     fatalCloseCode: view.fatalClose?.code ?? null,
     snapshotLoaded: view.snapshotLoaded,
     isLiveSession: props.isLiveSession,
     servingHostId: viewHandle.servingHostId,
     retry: view.onChatRetry,
   });
-  const attachmentScope = useMemo<ChatAttachmentScopeValue>(
-    () => ({
-      epicId: view.currentEpicId,
-      chatId: view.node.id,
-      hostId,
-      hostVersion: attachmentHostVersion,
-      client: attachmentHostClient,
-    }),
-    [
-      attachmentHostClient,
-      attachmentHostVersion,
-      hostId,
-      view.currentEpicId,
-      view.node.id,
-    ],
-  );
+  // The tile's one routed client, resolved once: resolving it is a
+  // directory-query subscription.
+  const tabHostClient = useTabHostClient();
+  const attachmentScope = useChatTileAttachmentScope({
+    servingHostId: viewHandle.servingHostId,
+    tabHostId: hostId,
+    tabHostClient,
+    epicId: view.currentEpicId,
+    chatId: view.node.id,
+  });
   const systemOverlayActive = useAnySystemOverlayActive();
   const { openTile } = useEpicTileNavigation();
   const [backgroundScrollRequest, setBackgroundScrollRequest] =
@@ -2092,7 +2119,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   const { ordinal: hostLocatedOrdinal, poolStream } = useChatTileLocate({
     handle: viewHandle,
     tileInstanceId: view.node.instanceId,
-    ownerClient: attachmentHostClient,
+    ownerClient: tabHostClient,
     target: hostLocatorTarget,
     epoch: view.transcriptWindow?.epoch ?? 0,
   });
@@ -2554,10 +2581,10 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                          */}
                         <FallbackRetryRow
                           pending={view.lower.fallback.pending}
-                          // The tile's one routed client, already resolved above
-                          // for attachments. Re-resolving it would add a second
-                          // directory-query subscription for the same answer.
-                          client={attachmentHostClient}
+                          // The tile's one routed client, already resolved above.
+                          // Re-resolving it would add a second directory-query
+                          // subscription for the same answer.
+                          client={tabHostClient}
                         />
                         <QueuedMessageStagesContext
                           value={view.lower.queueStages}

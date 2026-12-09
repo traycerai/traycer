@@ -197,6 +197,7 @@ function makeDeps(overrides: Partial<ChatLinkPolicyDeps>): ChatLinkPolicyDeps {
     queryClient: {} as never,
     client: DEFAULT_CLIENT,
     workspaceClient: WORKSPACE_CLIENT,
+    readAtRest: false,
     navigate: (() => undefined) as never,
     tracyOrigin: null,
     openTile,

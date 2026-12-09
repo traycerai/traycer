@@ -74,7 +74,9 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   choice ({@link chatServingHostId}); both are allowed here. The
  *   whole-download pair (`epic.resolveCloudChatHead`,
  *   `epic.readCloudChatPart`) too: the pool serves it for a chat at rest that
- *   its index cannot open.
+ *   its index cannot open. And a chat's image and file reads
+ *   (`epic.readChatAttachment`, `epic.readChatFile`), which follow the peer
+ *   serving the chat's transcript.
  *
  * A `target-host` or `sender-host` method is never sent to the pool:
  * dispatching one on a pool requester is refused before anything leaves.
@@ -891,8 +893,8 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.mentionTickets": "target-host",
   "epic.prepareArtifactImage": "addressed-peer",
   "epic.readArtifactObject": "addressed-peer",
-  "epic.readChatAttachment": "target-host",
-  "epic.readChatFile": "target-host",
+  "epic.readChatAttachment": "target-host-live-pool-at-rest",
+  "epic.readChatFile": "target-host-live-pool-at-rest",
   // The whole-download pair: a host the device holds reads them as a byte
   // pipe, and the pool serves them for a chat its index cannot open
   // (`CHAT_INDEX_UNAVAILABLE` on `chat.subscribe`).
