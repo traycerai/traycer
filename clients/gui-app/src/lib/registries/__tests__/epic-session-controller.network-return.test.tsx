@@ -20,6 +20,7 @@ import {
 } from "@/lib/registries/test-support/epic-session-wait-rig";
 import { HOST_STARTING_BUDGET_MS } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { setEpicSurfaceVisibility } from "@/lib/browser-view/tiles/surface-host-opened-tab";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { openTestEpicTab } from "@/lib/registries/test-support/epic-session-controller-test-support";
@@ -370,5 +371,49 @@ describe("a window on a computer that loses its serving peer", () => {
       targetHostId: POOL_HOST_ID,
     });
     expect(presentation).not.toMatchObject({ successorPending: true });
+  });
+});
+
+describe("a task moves once when the person picks another computer", () => {
+  useWaitRigHooks();
+
+  it("goes from the own computer to the pick, with no session on the pool in between", async () => {
+    const epicId = "pick-while-serving";
+    const tabId = "pick-while-serving-tab";
+    const own = "host-l";
+    const pick = "host-q";
+    const controller = getEpicSessionController();
+    const registry = __getOpenEpicRegistryForTests();
+    const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
+    const authority = mountTestSelectionAuthority({
+      hosts: [
+        { hostId: own, kind: "local", teamOwned: false, route: "direct" },
+        { hostId: pick, kind: "remote", teamOwned: false, route: "relay" },
+      ],
+      localHostId: own,
+      readyComputers: [own],
+      authenticatedSessions: true,
+    });
+    openTestEpicTab(tabId, epicId, "Pick task");
+    controller.attachSurface(epicId, tabId);
+    setEpicSurfaceVisibility(epicId, tabId, true);
+    await waitFor(() => expect(spy.sessions).toHaveLength(1));
+    expect(registry.peek(epicId)?.hostId).toBe(own);
+
+    await authority.activate(pick);
+    expect(
+      authority.snapshot().servingPeer,
+      "the own computer serves while the pick connects",
+    ).toEqual({ kind: "computer", hostId: own });
+    expect(spy.sessions).toHaveLength(1);
+    authority.connectComputer(pick);
+    await waitFor(() => expect(spy.sessions).toHaveLength(2));
+
+    expect(authority.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: pick,
+    });
+    expect(spy.sessions, "one move, and none through the pool").toHaveLength(2);
+    setEpicSurfaceVisibility(epicId, tabId, false);
   });
 });
