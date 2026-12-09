@@ -74,11 +74,13 @@ function tab(tabId: string, title: string): BrowserTabInfo {
     viewed: false,
     drivenBy: [],
     boundWindowId: null,
+    nativePlacement: null,
   };
 }
 
 function sessionInfo(): BrowserSessionInfo {
   return {
+    openedBy: "agent",
     sessionId: "sess-a",
     scope: { kind: "epic", epicId: BOT_ID },
     hostId: HOST_ID,
@@ -98,6 +100,13 @@ function liveInventory(): BrowserSessionsState {
     lifecycle: "live",
     inventoryReady: true,
     canMaterializeElectron: false,
+    remoteDesktopAcceptance: null,
+    remoteDesktopPlacementPending: false,
+    reopenTabHere: null,
+    openTabOnWindow: () => Promise.reject(new Error("not used")),
+    prepareOpenTabOnWindow: () => {
+      throw new Error("not used");
+    },
     connectionGeneration: 1,
     items: [sessionInfo()],
     errorMessage: null,

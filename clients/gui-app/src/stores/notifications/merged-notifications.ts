@@ -132,7 +132,7 @@ import {
   type HostNotificationSeverity,
   type HostNotificationsAttentionCursor,
   type HostNotificationsChronologicalCursor,
-  type HostNotificationsCloudFeedRowV18,
+  type HostNotificationsCloudFeedRowV19,
   type HostNotificationsCloudFeedEntryRequest,
   type HostNotificationsEntityRef,
   HOST_NOTIFICATIONS_HOME_ORDER,
@@ -383,7 +383,7 @@ function selectFallbackCloudUnreadEntryIds(
       : Object.values(cloudState.rows);
   return authoritativeRows
     .filter(
-      (row): row is HostNotificationsCloudFeedRowV18 =>
+      (row): row is HostNotificationsCloudFeedRowV19 =>
         row !== undefined &&
         row.entry.readAt === null &&
         !isCloudEntryClearedInOverlay(
@@ -524,7 +524,7 @@ export function useMergedNotificationRows(): ReadonlyArray<MergedNotificationRow
         ...orderedGlobalEntries.map((entry) => rowFromGlobalEntry(entry)),
         ...Object.values(plane.copyRows)
           .filter(
-            (row): row is HostNotificationsCloudFeedRowV18 => row !== undefined,
+            (row): row is HostNotificationsCloudFeedRowV19 => row !== undefined,
           )
           .filter((row) => !isAutomaticAgentRecovery(row.entry))
           .map(rowFromCloudFeedRow),
@@ -796,7 +796,7 @@ function otherOriginsContribution(
 
 function rowFromCloudFeedId(input: {
   readonly feedMode: "local" | "cloud" | "upgrade-required";
-  readonly cloudRow: HostNotificationsCloudFeedRowV18 | undefined;
+  readonly cloudRow: HostNotificationsCloudFeedRowV19 | undefined;
 }): MergedNotificationRow | null {
   if (
     input.feedMode !== "cloud" ||
@@ -3011,7 +3011,7 @@ export function rowFromGlobalEntry(
 }
 
 export function rowFromCloudFeedRow(
-  row: HostNotificationsCloudFeedRowV18,
+  row: HostNotificationsCloudFeedRowV19,
 ): MergedNotificationRow {
   const fallback = formatHostNotificationPresentation(row.entry);
   const title =
@@ -3268,12 +3268,13 @@ function navigationPayloadFromKnown(
   if (isRowCompletePayload(known) || isUnshownPayload(known)) return null;
   // A bot's row opens the bot's tab on it, as its push does.
   if (isBotRowPayload(known)) return navigationPayloadForBotRow(known);
+  if (isCollabRowPayload(known)) return navigationPayloadForCollabRow(known);
   switch (known.kind) {
     case "chat":
       return navigationPayloadForChatStopped(known);
     case "agent_stalled":
-      return { kind: "chat", epicId: known.epicId, chatId: known.chatId };
     case "workspace_operation_failed":
+    case "managed_command_delivery_parked":
       return { kind: "chat", epicId: known.epicId, chatId: known.chatId };
     case "epic":
       // Old terminal-agent-stopped rows use the persisted `epic` payload
@@ -3314,15 +3315,10 @@ function navigationPayloadFromKnown(
         sessionId: known.sessionId,
         tabId: known.tabId,
       };
-    // The chat's queue is paused and its remedy lives in that chat.
-    case "managed_command_delivery_parked":
-      return { kind: "chat", epicId: known.epicId, chatId: known.chatId };
     // A chat's recovery opens that chat. A row naming no chat opens its task:
     // the detached folder is a fact about the task's workspace.
     case "workspace_recovery":
-      return known.chatId === null
-        ? { kind: "epic", epicId: known.epicId }
-        : { kind: "chat", epicId: known.epicId, chatId: known.chatId };
+      return navigationPayloadForWorkspaceRecovery(known.epicId, known.chatId);
     // A grant request is about a sandbox agent's chat when the host could name
     // one, and about nothing navigable otherwise: the decision is complete on
     // the row itself.
@@ -3356,6 +3352,61 @@ function navigationPayloadForBotRow(known: BotRowPayload): NotificationPayload {
       messageId: verdict ? known.replyMessageId : known.messageId,
     },
   };
+}
+
+const COLLAB_ROW_PAYLOAD_KINDS = [
+  "collab_invited",
+  "collab_role_changed",
+  "collab_revoked",
+  "collab_thread_created",
+  "collab_comment_added",
+  "collab_thread_resolved",
+  "collab_thread_deleted",
+] as const satisfies readonly HostNotificationKnownPayload["kind"][];
+
+type CollabRowPayload = Extract<
+  HostNotificationKnownPayload,
+  { readonly kind: (typeof COLLAB_ROW_PAYLOAD_KINDS)[number] }
+>;
+
+const COLLAB_ROW_PAYLOAD_KIND_SET: ReadonlySet<
+  HostNotificationKnownPayload["kind"]
+> = new Set(COLLAB_ROW_PAYLOAD_KINDS);
+
+function isCollabRowPayload(
+  known: HostNotificationKnownPayload,
+): known is CollabRowPayload {
+  return COLLAB_ROW_PAYLOAD_KIND_SET.has(known.kind);
+}
+
+function navigationPayloadForWorkspaceRecovery(
+  epicId: string,
+  chatId: string | null,
+): NotificationPayload {
+  return chatId === null
+    ? { kind: "epic", epicId }
+    : { kind: "chat", epicId, chatId };
+}
+
+function navigationPayloadForCollabRow(
+  known: CollabRowPayload,
+): NotificationPayload {
+  switch (known.kind) {
+    case "collab_invited":
+    case "collab_role_changed":
+    case "collab_revoked":
+      return { kind: "epic", epicId: known.epicId };
+    case "collab_thread_created":
+    case "collab_comment_added":
+    case "collab_thread_resolved":
+    case "collab_thread_deleted":
+      return {
+        kind: "artifact",
+        epicId: known.epicId,
+        artifactId: known.artifactId,
+        threadId: known.threadId,
+      };
+  }
 }
 
 function navigationPayloadForSecretsRow(

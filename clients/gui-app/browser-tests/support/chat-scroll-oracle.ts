@@ -24,6 +24,10 @@ export interface ChatScrollProbe {
   readonly appendTallCardTurn: () => void;
   /** Prepends `paragraphs` paragraphs to the first text of a reply; legacy line only. */
   readonly insertAboveInRow: (messageId: string, paragraphs: number) => void;
+  /** Moves the view up by `delta` and commits an appended turn before the
+   *  browser reports that scroll; returns where the view was moved to. Legacy
+   *  line only. */
+  readonly scrollUpThenCommit: (delta: number) => number;
   readonly hide: (kind: "intact" | "collapse") => void;
   readonly show: () => void;
   /** `true`: the same tab instance mounts again (eviction). `false`: the tab

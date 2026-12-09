@@ -305,6 +305,14 @@ export function Fixture() {
             };
           }),
         ),
+      scrollUpThenCommit: (delta) => {
+        const node = scrollNode();
+        if (node === null) throw new Error("no scroll node");
+        node.scrollTop -= delta;
+        const moved = node.scrollTop;
+        flushSync(() => window.__chatScrollProbe.appendTurn());
+        return moved;
+      },
       // Commit in the oracle's live-read task: a later commit lets a pending
       // wheel move the transcript between that reading and the actual hide.
       hide: (kind) => flushSync(() => setHideKind(kind)),
@@ -481,6 +489,7 @@ export function Fixture() {
                 scrollRequest={null}
                 onScrollRequestSettled={null}
                 onReaderMoved={null}
+                layoutHandleRef={null}
                 composerOverlayHeight={0}
                 subagentDrillIn={subagentDrillIn}
               />

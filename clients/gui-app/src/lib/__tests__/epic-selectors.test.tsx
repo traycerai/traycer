@@ -22,7 +22,9 @@ import {
   useEpicAgentRoleClaimsByAgentId,
   useEpicAgentReference,
   useEpicCommentsHaveNoUsableRoom,
+  useEpicFileArtifactViewer,
   useEpicSyncPillState,
+  useRegisteredEpicFileArtifactViewer,
   useRegisteredEpicLiveAgents,
 } from "@/lib/epic-selectors";
 
@@ -1012,5 +1014,86 @@ describe("epicNodeRecency", () => {
     });
 
     expect(recency).toEqual({});
+  });
+});
+
+describe("useEpicFileArtifactViewer", () => {
+  it("resolves extension-based viewers from relativePath when folderName holds only the stem", () => {
+    const registry = __getOpenEpicRegistryForTests();
+    const handle = openStoreForTest({
+      epicId: "epic-file-viewer",
+      userId: null,
+      factories: {
+        streamClientFactory: fakeStreamClientFactory,
+        laneSelection: null,
+      },
+      writeCommand: null,
+    });
+    handle.store.setState({
+      artifacts: {
+        allIds: ["docx-1", "fallback-1"],
+        byId: {
+          "docx-1": {
+            id: "docx-1",
+            kind: "file",
+            layout: "file",
+            title: "proposal.docx",
+            folderName: "proposal",
+            relativePath: "docs/proposal.docx",
+            parentId: null,
+            artifactRoomId: null,
+            createdAt: 0,
+            updatedAt: 0,
+            status: null,
+            createdManually: false,
+            object: {
+              sha256: "a".repeat(64),
+              byteLength: 100,
+              mediaType: "application/octet-stream",
+              status: "published",
+            },
+          },
+          "fallback-1": {
+            id: "fallback-1",
+            kind: "file",
+            layout: "file",
+            title: "report.pdf",
+            folderName: "report.pdf",
+            parentId: null,
+            artifactRoomId: null,
+            createdAt: 0,
+            updatedAt: 0,
+            status: null,
+            createdManually: false,
+            object: {
+              sha256: "b".repeat(64),
+              byteLength: 100,
+              mediaType: "application/octet-stream",
+              status: "published",
+            },
+          },
+        },
+      },
+    });
+    registry.acquire("epic-file-viewer", () => handle);
+    const wrapper = ({ children }: { readonly children: ReactNode }) => (
+      <EpicSessionContext.Provider value={handle}>
+        {children}
+      </EpicSessionContext.Provider>
+    );
+
+    const { result: direct } = renderHook(
+      () => ({
+        docx: useEpicFileArtifactViewer("docx-1"),
+        fallback: useEpicFileArtifactViewer("fallback-1"),
+      }),
+      { wrapper },
+    );
+    expect(direct.current).toEqual({ docx: "docx", fallback: "pdf" });
+
+    const { result: registered } = renderHook(() =>
+      useRegisteredEpicFileArtifactViewer("epic-file-viewer", "docx-1"),
+    );
+    expect(registered.current).toBe("docx");
   });
 });

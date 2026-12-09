@@ -130,6 +130,35 @@ export const managedCommandSchema = lazySchema(() =>
 export type ManagedCommand = z.infer<typeof managedCommandSchema>;
 
 /**
+ * A managed command as `chat.subscribe@1.51`+ reports it in a chat's open-shell
+ * list (snapshot and `managedCommandsChanged`). Extends {@link managedCommandSchema}
+ * with what a chat's host tracks for a shell running on another host:
+ *
+ * - `hostId`: the host running the shell. Present ONLY for a shell on another
+ *   host; a shell on the chat's own host carries null or omits it. The
+ *   projection for apps below 1.51 drops every row that names a host, so a
+ *   producer that stamped the chat's own host here would hide local shells
+ *   from them.
+ * - `stopPending`: true while the chat's host owes that host a stop it has not
+ *   confirmed.
+ * - `starting`: true while the create is in flight and has returned no
+ *   command id.
+ * - `statusUnknown`: true when the shell's host sends no lifecycle updates, so
+ *   the status after start is not known.
+ *
+ * Every added field is optional, so a row from an older host parses as it is.
+ */
+export const chatManagedCommandSchema = lazySchema(() =>
+  managedCommandSchema.extend({
+    hostId: z.string().nullable().optional(),
+    stopPending: z.boolean().optional(),
+    starting: z.boolean().optional(),
+    statusUnknown: z.boolean().optional(),
+  }),
+);
+export type ChatManagedCommand = z.infer<typeof chatManagedCommandSchema>;
+
+/**
  * The command shape as it SHIPPED (cli-v1.2.0): everything above except
  * `relaunchOnHostRestart`. A hand-written literal, not `.omit()` over the live
  * schema, so a future addition to the live shape cannot leak onto the released
@@ -310,6 +339,38 @@ export type ManagedCommandCreateResponse = z.infer<
   typeof managedCommandCreateResponseSchema
 >;
 
+/**
+ * `managedCommand.create@1.1` request: adds idempotent `startKey`, the caller's
+ * `lifecycleSupported` declaration, and the chat's monotonic `stopGeneration`
+ * fence so an in-flight create behind an agent stop is refused.
+ */
+export const managedCommandCreateRequestSchemaV11 = lazySchema(() =>
+  managedCommandCreateRequestSchema.extend({
+    startKey: z.string().min(1).nullable().default(null),
+    lifecycleSupported: z.boolean().default(false),
+    stopGeneration: z.number().int().nonnegative().nullable().default(null),
+  }),
+);
+export type ManagedCommandCreateRequestV11 = z.infer<
+  typeof managedCommandCreateRequestSchemaV11
+>;
+
+/**
+ * `managedCommand.create@1.1` response: adds the shell host's id and the
+ * monotonic `(runNumber, revision)` ordering tuple alongside the agent view.
+ * All three are null in a reply upgraded from a 1.0 host, which orders nothing.
+ */
+export const managedCommandCreateResponseSchemaV11 = lazySchema(() =>
+  managedCommandCreateResponseSchema.extend({
+    hostId: z.string().min(1).nullable().default(null),
+    runNumber: z.number().int().nonnegative().nullable().default(null),
+    revision: z.number().int().nonnegative().nullable().default(null),
+  }),
+);
+export type ManagedCommandCreateResponseV11 = z.infer<
+  typeof managedCommandCreateResponseSchemaV11
+>;
+
 export const managedCommandListRequestSchema = lazySchema(() =>
   z.object({
     epicId: z.string().min(1),
@@ -399,6 +460,214 @@ export const managedCommandRestartResponseSchema = lazySchema(() =>
 );
 export type ManagedCommandRestartResponse = z.infer<
   typeof managedCommandRestartResponseSchema
+>;
+
+/**
+ * `managedCommand.restart@1.1` request: adds the chat's monotonic
+ * `stopGeneration` fence so an in-flight restart behind an agent stop is refused.
+ */
+export const managedCommandRestartRequestSchemaV11 = lazySchema(() =>
+  managedCommandRestartRequestSchema.extend({
+    stopGeneration: z.number().int().nonnegative().nullable().default(null),
+  }),
+);
+export type ManagedCommandRestartRequestV11 = z.infer<
+  typeof managedCommandRestartRequestSchemaV11
+>;
+
+/**
+ * `managedCommand.restart@1.1` response: adds the shell host's id and the
+ * updated `(runNumber, revision)` ordering tuple alongside the agent view.
+ * All three are null in a reply upgraded from a 1.0 host.
+ */
+export const managedCommandRestartResponseSchemaV11 = lazySchema(() =>
+  managedCommandRestartResponseSchema.extend({
+    hostId: z.string().min(1).nullable().default(null),
+    runNumber: z.number().int().nonnegative().nullable().default(null),
+    revision: z.number().int().nonnegative().nullable().default(null),
+  }),
+);
+export type ManagedCommandRestartResponseV11 = z.infer<
+  typeof managedCommandRestartResponseSchemaV11
+>;
+
+/**
+ * Host-to-host settle-by-agent RPC (`managedCommand.stopForAgent@1.0`). Raises
+ * the `(originHostId, epicId, agentId)` stop-generation fence first, so a
+ * create or restart sent before this call is refused, then stops and deletes
+ * the named shells that `agentId` created from the calling host.
+ *
+ * Every named id and start key is answered once, by outcome: the caller acts
+ * on an answer and never on an id's absence.
+ */
+export const managedCommandStopForAgentRequestSchema = lazySchema(() =>
+  z.object({
+    epicId: z.string().min(1),
+    agentId: z.string().min(1),
+    /** Shells to stop. */
+    commandIds: z.array(z.string().min(1)).max(500),
+    /**
+     * Also stop every other running shell of the agent, each answered like a
+     * named one. Set while a create whose id the caller never learned may
+     * have started a shell.
+     */
+    sweepOpen: z.boolean(),
+    /** Shells to delete, with their logs. */
+    deleteCommandIds: z.array(z.string().min(1)).max(500),
+    /**
+     * Start keys of creates whose reply the caller never got: whatever shell
+     * was made under each is deleted. `not-found` proves none was made and,
+     * with the fence raised, none will be.
+     */
+    deleteStartKeys: z.array(z.string().min(1)).max(500),
+    stopGeneration: z.number().int().nonnegative(),
+    cause: z.string().min(1),
+  }),
+);
+export type ManagedCommandStopForAgentRequest = z.infer<
+  typeof managedCommandStopForAgentRequestSchema
+>;
+
+/**
+ * One shell's answer. `unavailable` is a shell this call may not act on or
+ * could not read; it says nothing about whether the shell exists.
+ */
+export const managedCommandStopForAgentResultSchema = lazySchema(() =>
+  z.discriminatedUnion("outcome", [
+    z.object({
+      outcome: z.literal("stopped"),
+      commandId: z.string(),
+      status: managedCommandStatusSchema,
+      runNumber: z.number().int().nonnegative(),
+      revision: z.number().int().nonnegative(),
+    }),
+    z.object({
+      outcome: z.literal("already-ended"),
+      commandId: z.string(),
+      status: managedCommandStatusSchema,
+      runNumber: z.number().int().nonnegative(),
+      revision: z.number().int().nonnegative(),
+    }),
+    z.object({ outcome: z.literal("deleted"), commandId: z.string() }),
+    z.object({ outcome: z.literal("not-found"), commandId: z.string() }),
+    z.object({ outcome: z.literal("unavailable"), commandId: z.string() }),
+  ]),
+);
+export type ManagedCommandStopForAgentResult = z.infer<
+  typeof managedCommandStopForAgentResultSchema
+>;
+
+export const managedCommandStopForAgentStartKeyResultSchema = lazySchema(() =>
+  z.object({
+    startKey: z.string(),
+    outcome: z.enum(["deleted", "not-found", "unavailable"]),
+  }),
+);
+export type ManagedCommandStopForAgentStartKeyResult = z.infer<
+  typeof managedCommandStopForAgentStartKeyResultSchema
+>;
+
+export const managedCommandStopForAgentResponseSchema = lazySchema(() =>
+  z.object({
+    results: z.array(managedCommandStopForAgentResultSchema),
+    startKeyResults: z.array(managedCommandStopForAgentStartKeyResultSchema),
+  }),
+);
+export type ManagedCommandStopForAgentResponse = z.infer<
+  typeof managedCommandStopForAgentResponseSchema
+>;
+
+/**
+ * Host-to-host batched read-back RPC (`managedCommand.readBack@1.0`). A chat's
+ * host asks a shell host for the current status and ordering tuple of its open
+ * remote shell references in a single call per host.
+ */
+export const managedCommandReadBackItemRequestSchema = lazySchema(() =>
+  z.object({
+    epicId: z.string().min(1),
+    commandId: z.string().min(1),
+  }),
+);
+export type ManagedCommandReadBackItemRequest = z.infer<
+  typeof managedCommandReadBackItemRequestSchema
+>;
+
+export const managedCommandReadBackRequestSchema = lazySchema(() =>
+  z.object({
+    items: z.array(managedCommandReadBackItemRequestSchema).min(1).max(500),
+  }),
+);
+export type ManagedCommandReadBackRequest = z.infer<
+  typeof managedCommandReadBackRequestSchema
+>;
+
+/**
+ * `not-found` is the shell host's word that the shell is gone. `unavailable`
+ * is a shell the caller may not read here; it says nothing about the shell.
+ */
+export const managedCommandReadBackItemResultSchema = lazySchema(() =>
+  z.discriminatedUnion("state", [
+    z.object({
+      state: z.literal("found"),
+      epicId: z.string(),
+      commandId: z.string(),
+      command: managedCommandSchema,
+      runNumber: z.number().int().nonnegative(),
+      revision: z.number().int().nonnegative(),
+    }),
+    z.object({
+      state: z.literal("not-found"),
+      epicId: z.string(),
+      commandId: z.string(),
+    }),
+    z.object({
+      state: z.literal("unavailable"),
+      epicId: z.string(),
+      commandId: z.string(),
+    }),
+  ]),
+);
+export type ManagedCommandReadBackItemResult = z.infer<
+  typeof managedCommandReadBackItemResultSchema
+>;
+
+export const managedCommandReadBackResponseSchema = lazySchema(() =>
+  z.object({
+    results: z.array(managedCommandReadBackItemResultSchema),
+  }),
+);
+export type ManagedCommandReadBackResponse = z.infer<
+  typeof managedCommandReadBackResponseSchema
+>;
+
+/**
+ * `managedCommand.stopRemote@1.0`, served by the CHAT's host. The app sends it
+ * for a shell on another host that it could not reach: the chat's host records
+ * the stop as owed on its reference and sends it when that host answers.
+ */
+export const managedCommandStopRemoteRequestSchema = lazySchema(() =>
+  z.object({
+    epicId: z.string().min(1),
+    chatId: z.string().min(1),
+    commandId: z.string().min(1),
+  }),
+);
+export type ManagedCommandStopRemoteRequest = z.infer<
+  typeof managedCommandStopRemoteRequestSchema
+>;
+
+/**
+ * `stopped`: the shell's host confirmed the stop. `pending`: the stop is owed
+ * and will be sent. `not-found`: this host holds no reference to that shell
+ * for the chat.
+ */
+export const managedCommandStopRemoteResponseSchema = lazySchema(() =>
+  z.object({
+    status: z.enum(["stopped", "pending", "not-found"]),
+  }),
+);
+export type ManagedCommandStopRemoteResponse = z.infer<
+  typeof managedCommandStopRemoteResponseSchema
 >;
 
 /**

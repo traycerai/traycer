@@ -1311,6 +1311,9 @@ export function WindowedFixture(): ReactElement {
       appendTurn: () => host.appendTurn(false, false),
       appendCardTurn: () => host.appendTurn(true, false),
       appendTallCardTurn: () => host.appendTurn(true, true),
+      scrollUpThenCommit: () => {
+        throw new Error("scrollUpThenCommit is legacy line only");
+      },
       insertAboveInRow: () => {
         throw new Error("legacy line only");
       },
@@ -1584,6 +1587,7 @@ export function WindowedFixture(): ReactElement {
                 systemOverlayActive={false}
                 scrollRequest={null}
                 onScrollRequestSettled={null}
+                layoutHandleRef={null}
                 composerOverlayHeight={NO_DOCK ? 0 : dockHeightFor(draftLines)}
                 onReaderMoved={noteReaderMoved}
                 subagentDrillIn={subagentDrillIn}

@@ -1681,8 +1681,7 @@ refusal streak short of `CONFIRMED_DEATH_REFUSAL_STREAK`, so the lease rests at
 `connecting`); "Connecting to it now." would be false for the resting case
 instead, and that one is the common one, since every registered host holds a
 `connecting` lease until something reports. What carries "not verified from
-here" is the label, the idle tone and the absent dot - the reason this state
-exists at all.
+here" is the label and the idle tone - the reason this state exists at all.
 
 The precedence across the two is one chain, and each step outranks the next for
 a stated reason: **local process read** (a direct read of the service on this

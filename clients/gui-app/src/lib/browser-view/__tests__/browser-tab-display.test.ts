@@ -19,6 +19,7 @@ function tab(
     viewed: false,
     drivenBy: [],
     boundWindowId: null,
+    nativePlacement: null,
     ...overrides,
   };
 }

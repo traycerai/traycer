@@ -1,4 +1,5 @@
 import { app, session, type AuthInfo, type ProxyConfig } from "electron";
+import { answerRemoteProxyChallenge } from "../browser-view/remote-network/remote-networks";
 import { log } from "./logger";
 
 interface InMemoryCredential {
@@ -70,6 +71,15 @@ export function listKnownProxyCredentials(): ReadonlyArray<{
  */
 export function installProductionProxyAuthHandler(): void {
   app.on("login", (event, _webContents, request, authInfo, callback) => {
+    // A remote partition's own proxy is answered first, by its port alone:
+    // a worker's request has no `webContents`, and no dialog may show for it.
+    const remote = answerRemoteProxyChallenge(authInfo);
+    if (remote !== null) {
+      event.preventDefault();
+      if (remote === "cancel") callback();
+      else callback(remote.user, remote.secret);
+      return;
+    }
     const entry = memoryStore.get(keyOfChallenge(authInfo));
     if (entry === undefined) {
       log.warn("[proxy-auth] no cached credentials; system dialog fallback", {

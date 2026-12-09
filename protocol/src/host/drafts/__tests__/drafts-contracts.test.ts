@@ -4,19 +4,28 @@ import {
   checkStreamMethodCompatibility,
 } from "@traycer/protocol/framework/stream-compat";
 import { SERVES_EVERY_INSTALLED_MAJOR } from "@traycer/protocol/framework/capability-manifest";
-import { splitConnectionManifest } from "@traycer/protocol/framework/index";
+import {
+  downgradeRequestAcrossMajors,
+  splitConnectionManifest,
+  upgradeRequestToVersion,
+} from "@traycer/protocol/framework/index";
+import { prepareRequestPayload } from "@traycer/protocol/host-transport/remote/rpc-codec";
 import {
   hostRpcRegistry,
   hostStreamRpcRegistry,
 } from "@traycer/protocol/host/index";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
+  DRAFTS_LIST_NAMED_IDS_MAX,
   draftDialectKindOf,
   draftDocumentSchema,
   draftsDeleteV10,
   draftsListRequestSchema,
+  draftsListRequestSchemaV21,
   draftsListResponseSchema,
   draftsListV10,
+  draftsListV20,
+  draftsListV21,
   draftsPutBlobRequestSchema,
   draftsPutBlobResponseSchema,
   draftsPutBlobV10,
@@ -210,7 +219,7 @@ describe("drafts unary contracts", () => {
     > = {
       "drafts.upsert": { major: 2, minor: 0 },
       "drafts.delete": { major: 1, minor: 0 },
-      "drafts.list": { major: 2, minor: 0 },
+      "drafts.list": { major: 2, minor: 1 },
       "drafts.retract": { major: 1, minor: 0 },
       "drafts.putBlob": { major: 1, minor: 2 },
       "drafts.readBlob": { major: 1, minor: 1 },
@@ -267,6 +276,73 @@ describe("drafts wire documents", () => {
         snapshotSeq: 10,
       }).success,
     ).toBe(false);
+  });
+
+  it("handles drafts.list@2.1 optional draftIds, cap, upgrades, and downgrades", () => {
+    const registry = hostRpcRegistry["drafts.list"];
+    expect(registry[2].latestMinor).toBe(1);
+    expect(registry[2].versions[0].contract).toBe(draftsListV20);
+    expect(registry[2].versions[1].contract).toBe(draftsListV21);
+
+    expect(draftsListRequestSchemaV21.parse({})).toEqual({});
+    expect(
+      draftsListRequestSchemaV21.parse({ draftIds: ["draft-1", "draft-2"] }),
+    ).toEqual({ draftIds: ["draft-1", "draft-2"] });
+    expect(
+      draftsListRequestSchemaV21.safeParse({ draftIds: [""] }).success,
+    ).toBe(false);
+
+    const atCap = Array.from(
+      { length: DRAFTS_LIST_NAMED_IDS_MAX },
+      (_, index) => `draft-${index}`,
+    );
+    expect(
+      draftsListRequestSchemaV21.safeParse({ draftIds: atCap }).success,
+    ).toBe(true);
+    expect(
+      draftsListRequestSchemaV21.safeParse({
+        draftIds: [...atCap, "draft-over-cap"],
+      }).success,
+    ).toBe(false);
+
+    const upgradedFrom20 = upgradeRequestToVersion(
+      registry,
+      { major: 2, minor: 0 },
+      { major: 2, minor: 1 },
+      {},
+    );
+    expect(upgradedFrom20).toEqual({});
+
+    const preparedFor20 = prepareRequestPayload(
+      registry,
+      { major: 2, minor: 1 },
+      { major: 2, minor: 0 },
+      { draftIds: ["draft-1"] },
+      "req-20",
+      "drafts.list",
+    );
+    expect(preparedFor20).toEqual({
+      onWireVersion: { major: 2, minor: 0 },
+      onWirePayload: {},
+    });
+
+    const downgradedTo10 = downgradeRequestAcrossMajors(registry, 2, 1, {
+      draftIds: ["draft-1"],
+    });
+    expect(downgradedTo10).toEqual({ ok: true, value: {} });
+
+    const preparedFor10 = prepareRequestPayload(
+      registry,
+      { major: 2, minor: 1 },
+      { major: 1, minor: 0 },
+      { draftIds: ["draft-1"] },
+      "req-10",
+      "drafts.list",
+    );
+    expect(preparedFor10).toEqual({
+      onWireVersion: { major: 1, minor: 0 },
+      onWirePayload: {},
+    });
   });
 
   it("accepts putBlob and readBlob round-trip shapes and refuses a digest mismatch / missing", () => {

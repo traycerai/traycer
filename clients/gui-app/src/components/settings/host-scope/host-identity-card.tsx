@@ -276,11 +276,7 @@ function HostIdentityHealth(props: {
   const { host } = props;
   return (
     <span className="flex items-center gap-1.5 text-ui-sm">
-      <HostPresenceDot
-        tone={host.health.tone}
-        animate={host.health.live}
-        className={undefined}
-      />
+      <HostPresenceDot tone={host.health.tone} className={undefined} />
       <span
         className={cn(
           "font-medium",

@@ -255,6 +255,7 @@ function statusWith(
     sessions: null,
     updatesExternallyManaged: null,
     previousExit: null,
+    recordsHub: false,
   };
 }
 
@@ -328,6 +329,7 @@ function statusWithBusy(
     sessions: null,
     updatesExternallyManaged: null,
     previousExit: null,
+    recordsHub: false,
   };
 }
 
@@ -354,6 +356,7 @@ function statusOperationNull(
     sessions: null,
     updatesExternallyManaged: null,
     previousExit: null,
+    recordsHub: false,
   };
 }
 

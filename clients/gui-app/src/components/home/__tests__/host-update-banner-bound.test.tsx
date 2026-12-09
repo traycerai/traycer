@@ -319,6 +319,7 @@ function attemptStatus(
     sessions: null,
     updatesExternallyManaged: null,
     previousExit: null,
+    recordsHub: false,
   };
 }
 
@@ -1138,6 +1139,7 @@ describe("HostUpdateBanner — bound arm (Ticket 06 subject E)", () => {
                 sessions: null,
                 updatesExternallyManaged: null,
                 previousExit: null,
+                recordsHub: false,
               }
             : { ...attemptStatus(operation), updateProgress },
       });

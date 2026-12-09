@@ -10,6 +10,7 @@ import {
   authorDesktopDraft,
   desktopLandingSends,
   occupyDesktopDraftSlot,
+  releaseDesktopDraftSlot,
 } from "./landing-sends-port";
 import { preferenceStorage } from "./preference-storage";
 
@@ -21,13 +22,91 @@ interface LatestEdit {
   readonly baseEditId: string | null;
 }
 
+export interface DraftProjectionIdentity {
+  readonly draftId: string | null;
+  readonly draftEditId?: string | undefined;
+}
+
+export interface StaleOwnDraftProjection {
+  readonly draftId: string;
+  readonly draftEditId: string | undefined;
+}
+
 const lastEdits = new Map<string, LatestEdit>();
+
+function isEarlierOwnEdit(
+  projectedEditId: string,
+  edit: AuthoredDraftEdit,
+): boolean {
+  const prefix = `${edit.editorId}:`;
+  if (!projectedEditId.startsWith(prefix)) return false;
+  const rawSequence = projectedEditId.slice(prefix.length);
+  if (!/^\d+$/.test(rawSequence)) return false;
+  const sequence = Number(rawSequence);
+  return sequence > 0 && sequence < edit.sequence;
+}
+
+/**
+ * Recognizes a delayed projection of an earlier edit from this window while
+ * this window still holds its newer authored edit for the same slot, so
+ * rehydration keeps the newer content instead of rolling the editor back.
+ */
+export function staleOwnDraftProjection(
+  address: DraftTakeAddress,
+  current: DraftProjectionIdentity,
+  projected: DraftProjectionIdentity,
+): StaleOwnDraftProjection | null {
+  if (
+    current.draftId === null ||
+    projected.draftId === null ||
+    projected.draftEditId === undefined
+  )
+    return null;
+  const latest = lastEdits.get(JSON.stringify(address));
+  if (
+    latest === undefined ||
+    latest.edit.clearRevision !== preferenceStorage.editClearRevision()
+  )
+    return null;
+  const targetDraftId = latest.admittedId ?? latest.edit.draftId;
+  if (projected.draftId !== targetDraftId) return null;
+  const latestEditId = authoredDraftEditId(latest.edit);
+  const currentHoldsLatest =
+    (latest.admittedId !== null &&
+      current.draftId === latest.admittedId &&
+      current.draftEditId === latestEditId) ||
+    (current.draftId === latest.edit.draftId &&
+      (current.draftEditId ?? null) === latest.baseEditId);
+  if (!currentHoldsLatest) return null;
+  if (!isEarlierOwnEdit(projected.draftEditId, latest.edit)) return null;
+  return latest.admittedId === null
+    ? { draftId: current.draftId, draftEditId: current.draftEditId }
+    : { draftId: latest.admittedId, draftEditId: latestEditId };
+}
 
 export function occupyComposerDraft(address: DraftTakeAddress): void {
   const accountId = useAuthStore.getState().profile?.userId;
   if (accountId !== undefined)
     occupyDesktopDraftSlot(
       address,
+      preferenceStorage.editClearRevision(),
+      accountId,
+    );
+}
+
+/**
+ * A host delete took `draftId` off the address's row: main stops resolving
+ * the address's edits onto it before this window's next edit asks.
+ */
+export function releaseDeletedDraftSlot(
+  address: DraftTakeAddress,
+  draftId: string,
+): void {
+  const accountId = useAuthStore.getState().profile?.userId;
+  if (accountId !== undefined)
+    releaseDesktopDraftSlot(
+      address,
+      draftId,
       preferenceStorage.editClearRevision(),
       accountId,
     );
@@ -74,6 +153,7 @@ export function desktopDraftTakeSource(
     typeof row.draftEditId === "string" ? row.draftEditId : null;
   if (
     latest !== undefined &&
+    latest.admittedId !== latest.edit.draftId &&
     latest.edit.draftId === draftId &&
     latest.edit.clearRevision === clearRevision &&
     latest.baseEditId === projectedEditId

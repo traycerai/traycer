@@ -28,6 +28,7 @@ import { v4 as uuidv4 } from "uuid";
 import * as Y from "yjs";
 import type { Awareness } from "y-protocols/awareness";
 import { artifactFolderChain } from "@/lib/artifacts/artifact-folder-chain";
+import { artifactFileName } from "@/lib/artifacts/artifact-object-paths";
 import {
   artifactFileViewer,
   type ArtifactFileViewer,
@@ -2901,7 +2902,10 @@ function fileArtifactViewerFromState(
     return null;
   const artifact = state.artifacts.byId[artifactId];
   if (artifact.kind !== "file" || artifact.object === undefined) return null;
-  return artifactFileViewer(artifact.folderName, artifact.object.mediaType);
+  return artifactFileViewer(
+    artifactFileName(artifact),
+    artifact.object.mediaType,
+  );
 }
 
 /**

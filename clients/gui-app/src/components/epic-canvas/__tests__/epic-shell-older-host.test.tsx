@@ -728,6 +728,7 @@ const READY_CONTROLLER: HostReadinessController = {
   readinessFor: () => ({ kind: "ready" }),
   defaultHostPresentation: EMPTY_PRESENTATION,
   hasBeenDefaultHostReady: true,
+  startPageAwaitingHost: false,
 };
 
 function renderTabOnTheWindowsComputer(): void {

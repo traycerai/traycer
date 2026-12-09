@@ -1,11 +1,15 @@
 import { refreshSandboxCostQueries } from "@/hooks/sandboxes/refresh-sandbox-cost-queries";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control";
+import type {
+  SandboxListResponse,
+  UserSandboxCost,
+} from "@traycer/protocol/host/sandbox-control";
 import { subscribeChatTurnCompletions } from "@/lib/chats/chat-turn-completions";
 import { authUserQueryOptions } from "@/hooks/auth/use-auth-user-query";
 import {
   sandboxCostsRefetchInterval,
+  useCachedSandboxCosts,
   useSandboxCosts,
 } from "@/hooks/sandboxes/use-sandbox-costs-query";
 import { useSandboxControlUnavailableReason } from "@/hooks/sandboxes/use-sandbox-control-unavailable-reason";
@@ -24,6 +28,29 @@ function burnSignature(list: SandboxListResponse | null | undefined): string {
   if (list === null || list === undefined) return "";
   return list.sandboxes
     .map((s) => `${s.id}:${s.state}:${s.frozen ? "f" : "t"}`)
+    .sort()
+    .join("|");
+}
+
+/**
+ * The listed sandboxes whose cost row disagrees about being frozen, or "" when
+ * none does. The cost answer carries each row's `frozen` as it was when it
+ * was read, so a disagreement means the answer predates a freeze or a thaw.
+ */
+function frozenDisagreement(
+  list: SandboxListResponse | null | undefined,
+  costs: UserSandboxCost | null,
+): string {
+  if (list === null || list === undefined || costs === null) return "";
+  const costFrozen = new Map(
+    costs.sandboxes.map((row) => [row.sandboxId, row.frozen]),
+  );
+  return list.sandboxes
+    .filter((s) => {
+      const frozen = costFrozen.get(s.id);
+      return frozen !== undefined && frozen !== s.frozen;
+    })
+    .map((s) => s.id)
     .sort()
     .join("|");
 }
@@ -55,8 +82,17 @@ function createOwnerRegistry(onEmptied: (() => void) | null): OwnerRegistry {
  */
 let lastObservedSignature: string | null = null;
 
+/**
+ * The frozen disagreement the observer's owner last saw. A refresh is asked
+ * for only when a non-empty one differs from it, so a cost answer that still
+ * disagrees once refetched (the cost route behind the list) is not asked for
+ * again until the disagreement changes. Reset with the signature.
+ */
+let lastObservedDisagreement = "";
+
 const observerOwners = createOwnerRegistry(() => {
   lastObservedSignature = null;
+  lastObservedDisagreement = "";
 });
 const pollOwners = createOwnerRegistry(null);
 
@@ -100,10 +136,16 @@ function notifyOwnerChanged(registry: OwnerRegistry): void {
  * seen through the sandbox list, which the directory's existing liveness
  * tick already refreshes.
  *
- * It reads no cost itself, so it is mounted where the row set is watched
- * whatever its size: the host list's banner wrapper, which stays mounted
- * when the last sandbox goes, and the card. The cost view and the balance
- * otherwise refetch on window focus, like the credits card.
+ * A freeze or a thaw is judged against the cost answer itself, not only
+ * against the list this watcher saw before: a row set seen for the first
+ * time is a baseline, yet the cost answer may already be older than a freeze
+ * in it.
+ *
+ * It fetches no cost itself, only reads the last answer, so it is mounted
+ * where the row set is watched whatever its size: the host list's banner
+ * wrapper, which stays mounted when the last sandbox goes, and the card. The
+ * cost view and the balance otherwise refetch on window focus, like the
+ * credits card.
  */
 export function useSandboxCostsObserver(): void {
   const isOwner = useIsOwner(observerOwners, "sandbox-costs-observer");
@@ -113,7 +155,9 @@ export function useSandboxCostsObserver(): void {
   // no host runtime, where no list can load and there is nothing to observe.
   const binding = useHostBinding();
   const auth = binding === null ? null : binding.auth;
-  const signature = burnSignature(useSandboxList().data);
+  const list = useSandboxList().data;
+  const signature = burnSignature(list);
+  const disagreement = frozenDisagreement(list, useCachedSandboxCosts());
 
   useEffect(() => {
     if (!isOwner || auth === null) return undefined;
@@ -129,24 +173,28 @@ export function useSandboxCostsObserver(): void {
     if (!isOwner || auth === null) return;
     const previous = lastObservedSignature;
     lastObservedSignature = signature;
+    const previousDisagreement = lastObservedDisagreement;
+    lastObservedDisagreement = disagreement;
     // The first answer is the queries' own first fetch, not a change; nor is
     // the first sandbox appearing, whose cost view mounts and fetches then.
     // The last one going (non-empty to empty) IS a change.
-    if (previous === null || previous === "" || previous === signature) {
-      return;
-    }
+    const rowsChanged =
+      previous !== null && previous !== "" && previous !== signature;
+    const costsBehind =
+      disagreement !== "" && disagreement !== previousDisagreement;
+    if (!rowsChanged && !costsBehind) return;
     refreshSandboxCostQueries(queryClient, sandboxQueryKeys.costsAll());
     void queryClient.invalidateQueries({ queryKey: authQueryKeys.user(auth) });
-  }, [isOwner, signature, queryClient, auth]);
+  }, [isOwner, signature, disagreement, queryClient, auth]);
 }
 
 /**
  * The poll half: the balance polls on the cost view's rule
  * (`sandboxCostsRefetchInterval`), every minute while any sandbox accrues
- * (awake or only its storage) or while the cost read is failing. With
- * nothing changing state and no turn completing, no event would refresh it.
- * An observer of the shared credits query, from the owner only, so there is
- * one poll however many surfaces mount this.
+ * (awake or only its storage), while a row is frozen, or while the cost read
+ * is failing. With nothing changing state and no turn completing, no event
+ * would refresh it. An observer of the shared credits query, from the owner
+ * only, so there is one poll however many surfaces mount this.
  *
  * It reads the cost view, so it is mounted only where a sandbox exists: a
  * user with no sandboxes reads no cost.

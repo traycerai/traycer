@@ -9,6 +9,7 @@ import {
   type HostStreamRpcRegistry,
 } from "@traycer/protocol/host/registry";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
+import { LOOPBACK_SESSION_TUNNEL_OPEN_METHOD } from "@traycer/protocol/host/tunnel-stream";
 import type { BearerSourceProvider } from "@traycer-clients/shared/auth/bearer-source";
 import {
   hostTokenBearer,
@@ -34,7 +35,10 @@ import {
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
-import { createRemoteHostTransport } from "@traycer-clients/shared/host-transport/remote/index";
+import {
+  createRemoteHostTransport,
+  type RemoteHostTransport,
+} from "@traycer-clients/shared/host-transport/remote/index";
 import { isPersonalRemoteHost } from "@traycer-clients/shared/host-client/personal-remote-host";
 import {
   opensReleasedWay,
@@ -53,11 +57,19 @@ import {
 import { createWhatwgStreamWebSocketFactory } from "@traycer-clients/shared/host-transport/whatwg-stream-ws-factory";
 import { WsStreamClient } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import { describeLogError, log } from "../app/logger";
+import type { TunnelSessionPort } from "../browser-view/remote-network/remote-host-link";
 
 const streamWebSocketFactory = createWhatwgStreamWebSocketFactory();
 
 export interface BrowserSessionsHostTransport {
   readonly wsStreamClient: IHostStreamClient<HostStreamRpcRegistry>;
+  /**
+   * Whether the host is attached right now. `false` inside a relay session's
+   * resume mask: the stream still reads `open`, but a frame sent there only
+   * queues, and a relink that finds a fresh session discards the queue. A
+   * direct stream has no mask, so it always answers `true`.
+   */
+  readonly isHostAttached: () => boolean;
   readonly close: () => void;
 }
 
@@ -411,44 +423,17 @@ export function openBrowserSessionsTransport(
     return null;
   }
   if (lane.kind === "personal-remote") {
-    const remote = createRemoteHostTransport<
-      HostRpcRegistry,
-      HostStreamRpcRegistry
-    >({
-      hostId: target.hostId,
+    const remote = acquirePersonalRemoteTransport(
+      lane.entry,
       userId,
-      relayAttachUrl: target.websocketUrl,
-      authnBaseUrl: deps.authnBaseUrl(),
-      hostPublicKey: lane.entry.publicKey,
-      bearer: deps.bearer,
-      hostTokens: deps.hostTokens,
-      opensReleasedWay: () => {
-        const row = deps.liveRow();
-        return row !== null && opensReleasedWay(row, userId);
-      },
-      // A read that committed has moved the row `liveRow` reads; a failed
-      // read, or none by the ceiling, leaves the row last read.
-      confirmRowBeforeSignIn: (attach) =>
-        confirmRowWithin(deps.confirmRow, attach),
-      door: null,
-      showsNobodySignedIn: false,
-      onState: ignoreHostTokenState,
-      cloudAuthorized: deps.cloudAuthorized,
-      auth: null,
-      clock: null,
-      rpcRegistry: hostRpcRegistry,
-      streamRegistry: hostStreamRpcRegistry,
-      webSocketFactory: streamWebSocketFactory,
-      requestId: () => randomUUID(),
-      evidence: NO_TRANSPORT_EVIDENCE,
+      deps,
       clientIdentity,
-      // The jar stream re-snapshots on replay, so the wake sweep may probe it.
-      proactiveWakeEligible: true,
-    });
+    );
     if (remote === null) return null;
     remote.session.start();
     return {
       wsStreamClient: remote.streamClient,
+      isHostAttached: () => remote.session.isHostAttached(),
       close: () => {
         remote.session.close();
       },
@@ -508,9 +493,100 @@ export function openBrowserSessionsTransport(
   });
   return {
     wsStreamClient: client,
+    isHostAttached: () => true,
     close: () => {
       stopRenewals();
       client.close("browser-sessions-stream-closed");
+    },
+  };
+}
+
+/**
+ * A view onto main's one relay session to a personal remote computer for one
+ * account. The session itself is shared per `(host, account)` by the remote
+ * session cache, so every main-process consumer of that computer - the jar
+ * stream and the real tabs' tunnels - rides the same connection; `close()`
+ * releases only the caller's view.
+ */
+function acquirePersonalRemoteTransport(
+  target: RemoteHostDirectoryEntry,
+  userId: string,
+  deps: BrowserSessionsTransportDeps,
+  clientIdentity: FirstPartyClientIdentity,
+): RemoteHostTransport<HostRpcRegistry, HostStreamRpcRegistry> | null {
+  if (target.websocketUrl === null) return null;
+  return createRemoteHostTransport<HostRpcRegistry, HostStreamRpcRegistry>({
+    hostId: target.hostId,
+    userId,
+    relayAttachUrl: target.websocketUrl,
+    authnBaseUrl: deps.authnBaseUrl(),
+    hostPublicKey: target.publicKey,
+    bearer: deps.bearer,
+    hostTokens: deps.hostTokens,
+    opensReleasedWay: () => {
+      const row = deps.liveRow();
+      return row !== null && opensReleasedWay(row, userId);
+    },
+    // A read that committed has moved the row `liveRow` reads; a failed
+    // read, or none by the ceiling, leaves the row last read.
+    confirmRowBeforeSignIn: (attach) =>
+      confirmRowWithin(deps.confirmRow, attach),
+    door: null,
+    showsNobodySignedIn: false,
+    onState: ignoreHostTokenState,
+    cloudAuthorized: deps.cloudAuthorized,
+    auth: null,
+    clock: null,
+    rpcRegistry: hostRpcRegistry,
+    streamRegistry: hostStreamRpcRegistry,
+    webSocketFactory: streamWebSocketFactory,
+    requestId: () => randomUUID(),
+    evidence: NO_TRANSPORT_EVIDENCE,
+    clientIdentity,
+    // The jar stream re-snapshots on replay, and a tunnel closes itself on a
+    // reconnect, so the wake sweep may probe it.
+    proactiveWakeEligible: true,
+  });
+}
+
+/**
+ * Main's relay session to `target`, as the real tabs' tunnel network uses it,
+ * or `null` for a computer main builds no session to: today a personal remote
+ * computer only, the same allowlist as the jar stream (a sandbox's or team's
+ * connection is `rt-4c`'s).
+ */
+export function openRemoteTunnelSession(
+  target: HostDirectoryEntry,
+  userId: string,
+  deps: BrowserSessionsTransportDeps,
+): TunnelSessionPort | null {
+  if (hostDirectoryEntryNeedsUpdate(target, MINIMUM_HOST_VERSION)) return null;
+  const lane = jarTransportLane(target);
+  if (lane?.kind !== "personal-remote") return null;
+  const remote = acquirePersonalRemoteTransport(lane.entry, userId, deps, {
+    kind: "desktop",
+    compatibilityEpoch: CURRENT_CLIENT_COMPATIBILITY_EPOCH,
+    appVersion: deps.appVersion,
+  });
+  if (remote === null) return null;
+  const session = remote.session;
+  session.start();
+  return {
+    isReady: () => session.isReady(),
+    isHostAttached: () => session.isHostAttached(),
+    isClosed: () => session.isClosed(),
+    tunnelSupport: () =>
+      session.getMethodSupport(LOOPBACK_SESSION_TUNNEL_OPEN_METHOD),
+    openTunnelStream: (request) =>
+      session.subscribe(LOOPBACK_SESSION_TUNNEL_OPEN_METHOD, request),
+    onReady: (listener) => session.subscribeHostAttached(listener),
+    onSupportChange: (listener) => session.subscribeMethodSupport(listener),
+    onClosed: (listener) =>
+      session.onClosed(() => {
+        listener(session.terminalFatal() !== null);
+      }),
+    close: () => {
+      session.close();
     },
   };
 }

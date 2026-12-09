@@ -1697,6 +1697,7 @@ describe("useSandboxStaging sandbox rows' lines", () => {
       todayMillicredits,
       todayAwakeMs: null,
       history: [],
+      keptFilesMillicredits: null,
     };
   }
 

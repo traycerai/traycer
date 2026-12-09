@@ -218,7 +218,7 @@ describe("withSkippedWorktreeCleanup", () => {
     );
 
     expect(parts.level).toBe("warning");
-    expect(parts.message).toBe("Epic was deleted · 1 worktree not removed");
+    expect(parts.message).toBe("Task was deleted · 1 worktree not removed");
     expect(parts.detail).toBe(WORKTREE_CLEANUP_SKIPPED_DETAIL);
   });
 
@@ -228,7 +228,7 @@ describe("withSkippedWorktreeCleanup", () => {
       2,
     );
 
-    expect(parts.message).toBe("2 epics deleted · 2 worktrees not removed");
+    expect(parts.message).toBe("2 tasks deleted · 2 worktrees not removed");
   });
 
   it("puts the skipped-cleanup reason after a refusal's reason", () => {

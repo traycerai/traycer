@@ -202,11 +202,12 @@ function useTestPlacementTargetFor(
   };
 }
 
+// `toast` is itself callable (a lost create answer toasts through it).
 vi.mock("sonner", () => ({
-  toast: {
+  toast: Object.assign(vi.fn(), {
     error: vi.fn(),
     info: vi.fn(),
-  },
+  }),
 }));
 
 // Every other rejection settles immediately through `settleUnlandedLandingEpic`

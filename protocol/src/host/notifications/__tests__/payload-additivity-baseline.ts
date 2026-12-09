@@ -1172,4 +1172,218 @@ export const PAYLOAD_FINGERPRINT_BASELINE = {
     ],
     discriminator: "scope",
   },
+  collab_invited: {
+    type: "object",
+    properties: {
+      kind: {
+        type: "string",
+        const: "collab_invited",
+      },
+      epicId: {
+        type: "string",
+        minLength: 1,
+      },
+      actorName: {
+        type: "string",
+        minLength: 1,
+        maxLength: 200,
+      },
+    },
+    required: ["kind", "epicId", "actorName"],
+  },
+  collab_role_changed: {
+    type: "object",
+    properties: {
+      kind: {
+        type: "string",
+        const: "collab_role_changed",
+      },
+      epicId: {
+        type: "string",
+        minLength: 1,
+      },
+      actorName: {
+        type: "string",
+        minLength: 1,
+        maxLength: 200,
+      },
+      newRole: {
+        type: "string",
+        minLength: 1,
+        maxLength: 100,
+      },
+    },
+    required: ["kind", "epicId", "actorName", "newRole"],
+  },
+  collab_revoked: {
+    type: "object",
+    properties: {
+      kind: {
+        type: "string",
+        const: "collab_revoked",
+      },
+      epicId: {
+        type: "string",
+        minLength: 1,
+      },
+      actorName: {
+        type: "string",
+        minLength: 1,
+        maxLength: 200,
+      },
+    },
+    required: ["kind", "epicId", "actorName"],
+  },
+  collab_thread_created: {
+    type: "object",
+    properties: {
+      kind: {
+        type: "string",
+        const: "collab_thread_created",
+      },
+      epicId: {
+        type: "string",
+        minLength: 1,
+      },
+      artifactType: {
+        type: "string",
+        enum: ["spec", "ticket", "story", "review"],
+      },
+      artifactId: {
+        type: "string",
+        minLength: 1,
+      },
+      threadId: {
+        type: "string",
+        minLength: 1,
+      },
+      actorName: {
+        type: "string",
+        minLength: 1,
+        maxLength: 200,
+      },
+    },
+    required: [
+      "kind",
+      "epicId",
+      "artifactType",
+      "artifactId",
+      "threadId",
+      "actorName",
+    ],
+  },
+  collab_comment_added: {
+    type: "object",
+    properties: {
+      kind: {
+        type: "string",
+        const: "collab_comment_added",
+      },
+      epicId: {
+        type: "string",
+        minLength: 1,
+      },
+      artifactType: {
+        type: "string",
+        enum: ["spec", "ticket", "story", "review"],
+      },
+      artifactId: {
+        type: "string",
+        minLength: 1,
+      },
+      threadId: {
+        type: "string",
+        minLength: 1,
+      },
+      actorName: {
+        type: "string",
+        minLength: 1,
+        maxLength: 200,
+      },
+    },
+    required: [
+      "kind",
+      "epicId",
+      "artifactType",
+      "artifactId",
+      "threadId",
+      "actorName",
+    ],
+  },
+  collab_thread_resolved: {
+    type: "object",
+    properties: {
+      kind: {
+        type: "string",
+        const: "collab_thread_resolved",
+      },
+      epicId: {
+        type: "string",
+        minLength: 1,
+      },
+      artifactType: {
+        type: "string",
+        enum: ["spec", "ticket", "story", "review"],
+      },
+      artifactId: {
+        type: "string",
+        minLength: 1,
+      },
+      threadId: {
+        type: "string",
+        minLength: 1,
+      },
+      actorName: {
+        type: "string",
+        minLength: 1,
+        maxLength: 200,
+      },
+    },
+    required: [
+      "kind",
+      "epicId",
+      "artifactType",
+      "artifactId",
+      "threadId",
+      "actorName",
+    ],
+  },
+  collab_thread_deleted: {
+    type: "object",
+    properties: {
+      kind: {
+        type: "string",
+        const: "collab_thread_deleted",
+      },
+      epicId: {
+        type: "string",
+        minLength: 1,
+      },
+      artifactType: {
+        type: "string",
+        enum: ["spec", "ticket", "story", "review"],
+      },
+      artifactId: {
+        type: "string",
+        minLength: 1,
+      },
+      threadId: {
+        type: "string",
+        minLength: 1,
+      },
+      actorName: {
+        type: "string",
+        minLength: 1,
+        maxLength: 200,
+      },
+    },
+    required: [
+      "kind",
+      "epicId",
+      "artifactType",
+      "artifactId",
+      "threadId",
+      "actorName",
+    ],
+  },
 } satisfies Record<HostNotificationKnownPayloadKind, JsonSchemaFingerprint>;

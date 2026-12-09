@@ -1236,6 +1236,9 @@ export async function runHostStart(
 
   logger.info("Host supervisor starting", {
     environment: opts.environment,
+    // ms since this CLI process started: with the host's `host boot
+    // timeline`, a packaged start's launcher and host stages line up.
+    msSinceStart: Math.round(performance.now()),
     hasCwdOverride: opts.cwd !== null,
     attemptId,
     supervisorPid,
@@ -2038,6 +2041,7 @@ export async function runHostStart(
 
     logger.info("Host supervisor target resolved", {
       environment: opts.environment,
+      msSinceStart: Math.round(performance.now()),
       version: target.record.version,
       argCount: target.args.length,
       hasCwdOverride: opts.cwd !== null,
@@ -2668,6 +2672,12 @@ export async function runHostStart(
         );
       }
       child = admission.result;
+      logger.info("Host supervisor spawned the host", {
+        environment: opts.environment,
+        attemptId,
+        attemptNumber,
+        msSinceStart: Math.round(childSpawnedMonoMs),
+      });
     } catch (cause) {
       // FIRST, ahead of the `CliError` arm: a stop that landed during the
       // admission wait is not a spawn failure. It is the answer this

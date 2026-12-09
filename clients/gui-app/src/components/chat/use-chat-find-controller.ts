@@ -1,3 +1,4 @@
+import { announceChatTimelineReveal } from "@/components/chat/chat-timeline-follow-latch";
 import {
   buildChatFindRows,
   buildSubagentChatFindRows,
@@ -588,6 +589,7 @@ export function useChatFindController(
         // unit re-center and let the active-match paint scroll only the inner
         // scroll container to the next occurrence.
         if (!skipUnitScroll) {
+          announceChatTimelineReveal(unitRoot);
           unitRoot.scrollIntoView({
             block: "center",
             inline: "nearest",

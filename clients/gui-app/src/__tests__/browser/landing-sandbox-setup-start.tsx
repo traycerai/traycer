@@ -51,7 +51,10 @@ import {
   PICKED_SETTINGS,
   providerRow,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
-import { environmentStatusResponseSchemaV13 } from "@traycer/protocol/host/environment-schemas";
+import {
+  sendableCodexHandlers,
+  sendableCodexModel,
+} from "./landing-sendable-host";
 import { sha256Hex } from "@/lib/composer/landing-image-store";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { readEffectiveHostIdSnapshot } from "@/stores/host/selection-authority-store";
@@ -167,25 +170,6 @@ const queryClient = new QueryClient({
     mutations: { retry: false },
   },
 });
-const readyStatus = environmentStatusResponseSchemaV13.parse({
-  principal: { kind: "personal" },
-  reachability: "connected",
-  bindingGeneration: 1,
-  desiredRevision: 1,
-  receivedRevision: 1,
-  appliedRevision: 1,
-  receiptAgeMs: 0,
-  items: [],
-  pendingUploads: [],
-  setup: { stage: "done", state: "done" },
-  remoteAccess: "off",
-  sandboxSettingsOperationId: "setup-operation",
-  consent: null,
-  planes: { records: "moved", broker: "moved", room: "moved" },
-  returnedFromTeam: null,
-  stoppedAt: null,
-});
-
 const localHost = {
   hostId: HOST_A,
   websocketUrl: "ws://127.0.0.1:9/host-a",
@@ -311,29 +295,12 @@ function hostStatus() {
     sessions: null,
     updatesExternallyManaged: null,
     previousExit: null,
+    recordsHub: false,
   };
 }
 
-const model: GuiAgentModelOption = {
-  harnessId: "codex",
-  slug: "gpt-6.1-sol",
-  label: "GPT-6.1-Sol",
-  description: null,
-  contextWindow: null,
-  maxOutputTokens: null,
-  defaultReasoningEffort: "medium",
-  supportedReasoningEfforts: [
-    { id: "low", label: "Low", description: null },
-    { id: "medium", label: "Medium", description: null },
-    { id: "high", label: "High", description: null },
-  ],
-  defaultServiceTier: null,
-  supportedServiceTiers: [],
-  metadata: {},
-};
-
 const traycerModel: GuiAgentModelOption = {
-  ...model,
+  ...sendableCodexModel,
   harnessId: "traycer",
   slug: TRAYCER_MODEL_SLUG,
   label: "Landing fixture model",
@@ -346,6 +313,7 @@ const resubmitSettings = {
 } as const;
 
 const handlers: MockHandlerMap<HostRpcRegistry> = {
+  ...sendableCodexHandlers,
   "host.status": hostStatus,
   "host.notifications.indicatorState": () => ({
     epics: {},
@@ -357,11 +325,7 @@ const handlers: MockHandlerMap<HostRpcRegistry> = {
   }),
   "agent.gui.listModels": ({ harnessId }) => ({
     harnessId,
-    models: [harnessId === "traycer" ? traycerModel : model],
-  }),
-  "agent.gui.listCommands": ({ harnessId }) => ({
-    harnessId,
-    commands: [],
+    models: [harnessId === "traycer" ? traycerModel : sendableCodexModel],
   }),
   "providers.list": () => ({
     providers:
@@ -373,8 +337,6 @@ const handlers: MockHandlerMap<HostRpcRegistry> = {
         : [providerRow("codex", { status: "installed" })],
     native: null,
   }),
-  "environment.status": () => readyStatus,
-  "drafts.putBlob": () => ({ ok: true }),
   "epic.create": (params) => ({
     roomInfo: null,
     initialTurnStarted: params.chat !== undefined && params.chat !== null,

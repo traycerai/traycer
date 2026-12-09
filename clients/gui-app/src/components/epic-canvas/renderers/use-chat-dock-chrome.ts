@@ -2,8 +2,8 @@ import { useCallback, useEffect, useId, useMemo } from "react";
 import type { BackgroundItem } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type {
+  ChatManagedCommand,
   HeldManagedCommandUpdate,
-  ManagedCommand,
   ManagedCommandStatus,
 } from "@traycer/protocol/host/managed-command/unary-schemas";
 import type { DockRowHotspot } from "@/components/chat/chat-lower-dock";
@@ -65,7 +65,7 @@ interface ChatDockChromeInput {
   readonly activeAgentsVisible: boolean;
   readonly backgroundVisible: boolean;
   readonly backgroundItems: ReadonlyArray<BackgroundItem> | undefined;
-  readonly runningManagedCommands: ReadonlyArray<ManagedCommand>;
+  readonly runningManagedCommands: ReadonlyArray<ChatManagedCommand>;
   readonly heldManagedCommands: ReadonlyArray<HeldManagedCommandUpdate>;
   /**
    * The Background pill's failure-flavoured pulse token, or `null` when the
@@ -93,11 +93,18 @@ const NO_BACKGROUND_ITEMS: ReadonlyArray<BackgroundItem> = [];
  * re-render of the same one does not.
  */
 export function failedManagedCommandPulseToken(
-  commands: ReadonlyArray<ManagedCommand>,
+  commands: ReadonlyArray<ChatManagedCommand>,
 ): string | null {
-  let latest: ManagedCommand | null = null;
+  let latest: ChatManagedCommand | null = null;
   for (const command of commands) {
-    if (command.status.state === "running") return null;
+    if (
+      command.status.state === "running" ||
+      command.starting === true ||
+      command.stopPending === true
+    ) {
+      return null;
+    }
+    if (command.statusUnknown === true) continue;
     if (latest === null || command.updatedAtMs > latest.updatedAtMs) {
       latest = command;
     }
@@ -258,7 +265,7 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
       input.portForwardCount,
     ],
   );
-  const backgroundRunning = backgroundCounts.runningCount;
+  const backgroundWorking = backgroundCounts.working;
   const backgroundTotal = backgroundCounts.total;
   const backgroundSummary = useMemo(
     () => backgroundHeaderSummary(backgroundCounts),
@@ -435,11 +442,12 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
         // rather than replacing it, and the kinds are the panel's to draw.
         glyph: "background",
         hotspotRef: backgroundHotspot.ref,
-        // Only running work lights the chip, so a pending wake or a held
-        // shell rests it - and a shell whose process is alive is running
-        // whether or not it is monitoring, since the host reports it as
-        // `running` either way (`managedCommandStatusSchema`).
-        working: backgroundRunning > 0,
+        // Only running work lights the chip, so a pending wake, a rate-limit
+        // wait or a held shell rests it - and a shell whose process is alive
+        // is running whether or not it is monitoring, since the host reports
+        // it as `running` either way (`managedCommandStatusSchema`). The
+        // panel's header dot reads the same `working`.
+        working: backgroundWorking,
         lineDeltas: null,
         awake: false,
         // Everything the panel lists, not just the running part: a chip that
@@ -453,7 +461,7 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
         // only channel it has while the row is folded into a pill.
         pulseToken:
           input.backgroundFailureToken ??
-          (backgroundRunning > 0 ? "running" : null),
+          (backgroundWorking ? "running" : null),
       });
     }
     if (sandboxesChip) {
@@ -517,7 +525,7 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
     agentsRunningCount,
     agentsWorking,
     agentsRoster,
-    backgroundRunning,
+    backgroundWorking,
     backgroundTotal,
     input.backgroundFailureToken,
     filesChangedHotspot.ref,

@@ -52,8 +52,13 @@ it("drops the queued modal write even while both notifications of an accepted Cl
       retract: () => Promise.resolve({ retracted: false }),
     },
     sink: {
+      heldDraftIds: () => new Set(),
       applyUpsert: () => Promise.resolve(),
-      queueUpsert: () => Promise.resolve({ installed: Promise.resolve() }),
+      openListing: () => ({
+        queueUpsert: () => Promise.resolve({ installed: Promise.resolve() }),
+        install: () => undefined,
+        rememberSynced: () => undefined,
+      }),
       applyDelete: () => undefined,
       applyCloudScope: () => undefined,
       rememberSynced: () => undefined,

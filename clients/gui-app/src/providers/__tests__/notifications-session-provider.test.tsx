@@ -93,6 +93,7 @@ interface HostState {
 interface StreamState {
   client: WsStreamClient<HostStreamRpcRegistry> | null;
   cloudFeedSupport: StreamMethodSupport | null;
+  notificationsRoomSupport: StreamMethodSupport | null;
   useClientSupport: boolean;
 }
 
@@ -118,6 +119,7 @@ const hostState = vi.hoisted<HostState>(() => ({
 const streamState = vi.hoisted<StreamState>(() => ({
   client: null,
   cloudFeedSupport: null,
+  notificationsRoomSupport: "supported",
   useClientSupport: false,
 }));
 const servingHostFallbackState = vi.hoisted<ServingHostFallbackState>(() => ({
@@ -185,10 +187,15 @@ vi.mock("@/hooks/bots/use-bot-list-changed-subscription", () => ({
 // reaching for the app-wide binding. The app-wide pair is still exported for
 // the surfaces that legitimately use it, so both stay mocked here.
 vi.mock("@/lib/host/stream-runtime-context", () => ({
-  useStreamMethodSupport: (method: keyof HostStreamRpcRegistry & string) =>
-    streamState.useClientSupport
-      ? (streamState.client?.getMethodSupport(method) ?? null)
-      : streamState.cloudFeedSupport,
+  useStreamMethodSupport: (method: keyof HostStreamRpcRegistry & string) => {
+    if (streamState.useClientSupport) {
+      return streamState.client?.getMethodSupport(method) ?? null;
+    }
+    if (method === "notifications.subscribe") {
+      return streamState.notificationsRoomSupport;
+    }
+    return streamState.cloudFeedSupport;
+  },
   useStreamMethodSchemaVersion: (
     method: keyof HostStreamRpcRegistry & string,
   ) => {
@@ -202,10 +209,15 @@ vi.mock("@/lib/host/stream-runtime-context", () => ({
   useStreamMethodSupportFor: (
     client: WsStreamClient<HostStreamRpcRegistry> | null,
     method: keyof HostStreamRpcRegistry & string,
-  ) =>
-    streamState.useClientSupport
-      ? (client?.getMethodSupport(method) ?? null)
-      : streamState.cloudFeedSupport,
+  ) => {
+    if (streamState.useClientSupport) {
+      return client?.getMethodSupport(method) ?? null;
+    }
+    if (method === "notifications.subscribe") {
+      return streamState.notificationsRoomSupport;
+    }
+    return streamState.cloudFeedSupport;
+  },
   useStreamMethodSchemaVersionFor: (
     client: WsStreamClient<HostStreamRpcRegistry> | null,
     method: keyof HostStreamRpcRegistry & string,
@@ -1671,6 +1683,7 @@ describe("<NotificationsSessionProvider />", () => {
     hostState.clientsById.clear();
     streamState.client = null;
     streamState.cloudFeedSupport = "unsupported";
+    streamState.notificationsRoomSupport = "supported";
     streamState.useClientSupport = false;
     servingHostFallbackState.hasLocalHost = null;
     servingHostFallbackState.boundHostId = null;
@@ -5296,6 +5309,7 @@ describe("<NotificationsSessionProvider />", () => {
       cloudSyncStatus: null,
       byEpic: new Map(),
       stateFrameSeenThisEpoch: false,
+      settled: false,
     });
     const reopenedLocalActivitySession = streamClient.sessionFor(
       "agent.activity.subscribe",
@@ -6668,6 +6682,158 @@ describe("<NotificationsSessionProvider />", () => {
       expect(streamClient.sessionFor("host.notifications.feed.subscribe")).toBe(
         hostFeedSession,
       );
+    });
+  });
+
+  describe("legacy notifications.subscribe capability gate", () => {
+    it("skips opening notifications.subscribe in cloud mode when the serving host declares it unsupported", async () => {
+      const queryClient = new QueryClient();
+      const streamClient = new MockWsStreamClient();
+      hostState.id = mockLocalHostEntry.hostId;
+      streamState.client = streamClient;
+      streamState.cloudFeedSupport = "supported";
+      streamState.notificationsRoomSupport = "unsupported";
+
+      render(
+        <QueryClientProvider client={queryClient}>
+          <NotificationsSessionProvider>
+            <div />
+          </NotificationsSessionProvider>
+        </QueryClientProvider>,
+      );
+
+      act(() => {
+        resetAuth("signed-in", "alice@example.com", "alice@example.com");
+      });
+
+      await waitFor(() => {
+        expect([...streamClient.subscribedMethods].sort()).toEqual([
+          "agent.activity.subscribe",
+          "host.notifications.cloudFeed.subscribe",
+          "host.notifications.feed.subscribe",
+        ]);
+      });
+      expect(streamClient.subscribedMethods).not.toContain(
+        "notifications.subscribe",
+      );
+    });
+
+    it("disposes an already-open notifications.subscribe lane when support settles to unsupported", async () => {
+      const queryClient = new QueryClient();
+      const streamClient = new MockWsStreamClient();
+      hostState.id = mockLocalHostEntry.hostId;
+      streamState.client = streamClient;
+      streamState.cloudFeedSupport = "supported";
+      streamState.notificationsRoomSupport = "unknown";
+
+      const view = render(
+        <QueryClientProvider client={queryClient}>
+          <NotificationsSessionProvider>
+            <div />
+          </NotificationsSessionProvider>
+        </QueryClientProvider>,
+      );
+
+      act(() => {
+        resetAuth("signed-in", "alice@example.com", "alice@example.com");
+      });
+
+      await waitFor(() => {
+        expect(streamClient.subscribedMethods).toContain(
+          "notifications.subscribe",
+        );
+      });
+      const legacySession = streamClient.sessionFor("notifications.subscribe");
+      expect(legacySession.closeCount).toBe(0);
+
+      act(() => {
+        streamState.notificationsRoomSupport = "unsupported";
+        view.rerender(
+          <QueryClientProvider client={queryClient}>
+            <NotificationsSessionProvider>
+              <div />
+            </NotificationsSessionProvider>
+          </QueryClientProvider>,
+        );
+      });
+
+      await waitFor(() => {
+        expect(legacySession.closeCount).toBe(1);
+      });
+    });
+
+    it("reopens notifications.subscribe if host support returns while sibling lanes stay open", async () => {
+      const queryClient = new QueryClient();
+      const streamClient = new MockWsStreamClient();
+      hostState.id = mockLocalHostEntry.hostId;
+      streamState.client = streamClient;
+      streamState.cloudFeedSupport = "supported";
+      streamState.notificationsRoomSupport = "unknown";
+
+      const view = render(
+        <QueryClientProvider client={queryClient}>
+          <NotificationsSessionProvider>
+            <div />
+          </NotificationsSessionProvider>
+        </QueryClientProvider>,
+      );
+
+      act(() => {
+        resetAuth("signed-in", "alice@example.com", "alice@example.com");
+      });
+
+      await waitFor(() => {
+        expect(streamClient.subscribedMethods).toContain(
+          "notifications.subscribe",
+        );
+      });
+      const firstLegacySession = streamClient.sessionFor(
+        "notifications.subscribe",
+      );
+      const hostFeedSession = streamClient.sessionFor(
+        "host.notifications.feed.subscribe",
+      );
+      const cloudFeedSession = streamClient.sessionFor(
+        "host.notifications.cloudFeed.subscribe",
+      );
+
+      act(() => {
+        streamState.notificationsRoomSupport = "unsupported";
+        view.rerender(
+          <QueryClientProvider client={queryClient}>
+            <NotificationsSessionProvider>
+              <div />
+            </NotificationsSessionProvider>
+          </QueryClientProvider>,
+        );
+      });
+
+      await waitFor(() => {
+        expect(firstLegacySession.closeCount).toBe(1);
+      });
+      expect(hostFeedSession.closeCount).toBe(0);
+      expect(cloudFeedSession.closeCount).toBe(0);
+
+      act(() => {
+        streamState.notificationsRoomSupport = "supported";
+        view.rerender(
+          <QueryClientProvider client={queryClient}>
+            <NotificationsSessionProvider>
+              <div />
+            </NotificationsSessionProvider>
+          </QueryClientProvider>,
+        );
+      });
+
+      await waitFor(() => {
+        expect(
+          streamClient.subscribedMethods.filter(
+            (method) => method === "notifications.subscribe",
+          ),
+        ).toHaveLength(2);
+      });
+      expect(hostFeedSession.closeCount).toBe(0);
+      expect(cloudFeedSession.closeCount).toBe(0);
     });
   });
 });

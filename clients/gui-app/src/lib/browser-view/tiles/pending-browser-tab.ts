@@ -1,10 +1,32 @@
+import type { BrowserOpenedTab } from "@traycer/protocol/host/browser/contracts";
 import type {
   BrowserSessionsState,
+  PendingBrowserTabPresentation,
   PreparedBrowserTabOpen,
 } from "../sessions/browser-sessions-coordinator";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { makePendingBrowserSessionTileRef } from "@/stores/epics/canvas/tile-schema/browser-tile";
+
+/** Opens a tab directly, asking for native placement on an accepted remote window. */
+export async function openBrowserTabFromSessions(
+  sessions: BrowserSessionsState,
+  sessionId: string | null,
+  url: string,
+): Promise<BrowserOpenedTab> {
+  const acceptance = sessions.remoteDesktopAcceptance ?? null;
+  if (acceptance?.accepted === true) {
+    const outcome = await sessions.openTabOnWindow(
+      sessionId,
+      null,
+      url,
+      acceptance.desktopWindowId,
+    );
+    if (!outcome.ok) throw new Error(outcome.reason);
+    return outcome;
+  }
+  return sessions.openTab(sessionId, url);
+}
 
 /** Observe the canvas, not component unmount: panes can move or be retained. */
 export function preparePendingBrowserTile(
@@ -16,7 +38,7 @@ export function preparePendingBrowserTile(
     unsubscribe?.();
     unsubscribe = null;
   };
-  const request: PreparedBrowserTabOpen = sessions.prepareOpenTab(url, {
+  const presentation: PendingBrowserTabPresentation = {
     rebind: (opened) => {
       stopObserving();
       return useEpicCanvasStore
@@ -41,7 +63,17 @@ export function preparePendingBrowserTile(
         }
       }
     },
-  });
+  };
+  const acceptance = sessions.remoteDesktopAcceptance ?? null;
+  const request: PreparedBrowserTabOpen =
+    acceptance?.accepted === true
+      ? sessions.prepareOpenTabOnWindow(
+          null,
+          url,
+          acceptance.desktopWindowId,
+          presentation,
+        )
+      : sessions.prepareOpenTab(url, presentation);
   const node = makePendingBrowserSessionTileRef(request);
   const observe = () => {
     const check = () => {

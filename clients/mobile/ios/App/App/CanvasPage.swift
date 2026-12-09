@@ -108,9 +108,15 @@ final class CanvasPage: NSObject, WKUIDelegate {
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
         // Only the app's own document opens the canvas page: a sandboxed frame
-        // has no `allow-popups`, and every other window stays Capacitor's.
+        // has no `allow-popups`, and every other window stays Capacitor's. The
+        // address is compared with its percent-encoding taken off: iOS 26's
+        // WebKit hands this request over as `about:blank%23traycer-canvas-page`
+        // (iOS 27's as written), though the window it opens is `about:blank`
+        // with the fragment, scriptable by the app's page, on both. Compared as
+        // written, the page never opened on iOS 26, and the canvas was drawn in
+        // the app's page.
         guard webView === app, navigationAction.sourceFrame.isMainFrame,
-              navigationAction.request.url?.absoluteString == Self.address
+              navigationAction.request.url?.absoluteString.removingPercentEncoding == Self.address
         else {
             return inner?.webView?(webView, createWebViewWith: configuration, for: navigationAction, windowFeatures: windowFeatures)
         }
