@@ -46,6 +46,8 @@ export interface WorldOptions {
   readonly onEditorHandoff?: (editor: RecordingBodyEditorHandoff) => void;
   /** The computer's body is not served until this settles: its first install waits. */
   readonly seedGate?: Promise<void>;
+  /** The rig reports the runtime workers' fatals. */
+  readonly tapWorkerFatals?: true;
 }
 
 type RigModule =
@@ -70,6 +72,8 @@ export interface World {
   readonly peekHandle: () => OpenEpicStoreHandle | null;
   /** The tab leaves the strip, as when a draft takes its place. */
   readonly closeTab: () => void;
+  /** The controller's Retry for the task, in this world. */
+  readonly retryTask: () => void;
   readonly bindAccount: (accountId: string | null) => void;
   readonly Bridge: BridgeModule["EpicSessionLifecycleBridge"];
   readonly authStore: AuthModule["useAuthStore"];
@@ -85,6 +89,8 @@ export async function startWorld(options: WorldOptions): Promise<World> {
   const authModule = await import("@/stores/auth/auth-store");
   const tabsModule =
     await import("@/lib/registries/test-support/epic-session-controller-test-support");
+  const controllerModule =
+    await import("@/lib/registries/epic-session-controller");
   const preferencesModule = await import("@/lib/persist/preference-storage");
   restoreWorld = rigModule.prepareHeldBodyReleaseWorld();
   const open = () =>
@@ -105,6 +111,9 @@ export async function startWorld(options: WorldOptions): Promise<World> {
         ? {}
         : { onEditorHandoff: options.onEditorHandoff }),
       ...(options.seedGate === undefined ? {} : { seedGate: options.seedGate }),
+      ...(options.tapWorkerFatals === undefined
+        ? {}
+        : { tapWorkerFatals: options.tapWorkerFatals }),
     });
   const rig = await open();
   return {
@@ -123,6 +132,8 @@ export async function startWorld(options: WorldOptions): Promise<World> {
         .peek(`epic-${options.name}`),
     peekSession: (epicId) =>
       registryModule.__getOpenEpicRegistryForTests().peek(epicId),
+    retryTask: () =>
+      controllerModule.getEpicSessionController().retry(`epic-${options.name}`),
     closeTab: () => tabsModule.closeTestEpicTab(`tab-${options.name}`),
     bindAccount: (accountId) =>
       preferencesModule.bindAccountPreferences(

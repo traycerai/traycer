@@ -357,9 +357,14 @@ export interface OpenEpicSessionRegistryOptions {
  */
 interface HeldBodyRestoreState {
   readonly userId: string;
-  /** Settles when the take answers, or at the window's bound. */
-  readonly installsHeld: Promise<void>;
-  readonly openInstalls: () => void;
+  /**
+   * A first open's sessions hold their body installs until its take answers,
+   * or until the window's bound; a retake's bodies are already installing.
+   */
+  readonly installs: {
+    readonly held: Promise<void>;
+    readonly open: () => void;
+  } | null;
   /** Starts a bound for this take, unless one is running. */
   readonly startBound: () => void;
   readonly endBound: () => void;
@@ -1742,35 +1747,38 @@ export class OpenEpicSessionRegistry {
     const current = this.heldBodyRestores.get(epicId);
     const retake = this.heldBodyRetakes.delete(epicId);
     if (current?.userId === userId) {
-      if (!current.settled)
-        handle.holdBodyInstallsUntil?.(current.installsHeld);
+      if (!current.settled && current.installs !== null)
+        handle.holdBodyInstallsUntil?.(current.installs.held);
       // Records given back when the session this one replaced ended.
       if (retake) this.retakeHeldBodies(userId, epicId);
       return;
     }
-    const state = this.heldBodyRestoreState(userId);
+    const installs = Promise.withResolvers<void>();
+    const state = this.heldBodyRestoreState(userId, {
+      held: installs.promise,
+      open: () => {
+        installs.resolve();
+      },
+    });
     this.heldBodyRestores.set(epicId, state);
-    handle.holdBodyInstallsUntil?.(state.installsHeld);
+    handle.holdBodyInstallsUntil?.(installs.promise);
     this.takeHeldBodies(handle, state);
   }
 
-  private heldBodyRestoreState(userId: string): HeldBodyRestoreState {
-    let openInstalls = (): void => {};
+  private heldBodyRestoreState(
+    userId: string,
+    installs: HeldBodyRestoreState["installs"],
+  ): HeldBodyRestoreState {
     let bound: { cancel(): void } | null = null;
     const state: HeldBodyRestoreState = {
       userId,
-      installsHeld: new Promise<void>((resolve) => {
-        openInstalls = resolve;
-      }),
-      openInstalls: () => {
-        openInstalls();
-      },
+      installs,
       startBound: () => {
         bound ??= this.environment.scheduler.schedule(
           HELD_BODY_RESTORE_HOLD_MS,
           () => {
             state.expired = true;
-            openInstalls();
+            installs?.open();
             for (const giveBack of [...state.unplaced]) giveBack();
           },
         );
@@ -1814,7 +1822,7 @@ export class OpenEpicSessionRegistry {
           if (state.expired) this.retakeHeldBodies(state.userId, epicId);
           else this.takeWhenNotComposing(this.peek(epicId) ?? handle, state);
         });
-        state.openInstalls();
+        state.installs?.open();
       },
       (cause: unknown) => {
         state.settled = true;
@@ -1822,7 +1830,7 @@ export class OpenEpicSessionRegistry {
           "[open-epic-session-registry] kept edits could not be read",
           { epicId, error: describeLogError(cause) },
         );
-        state.openInstalls();
+        state.installs?.open();
         this.endHeldBodyWindow(state);
       },
     );
@@ -1859,10 +1867,9 @@ export class OpenEpicSessionRegistry {
   }
 
   private startRetake(live: OpenEpicStoreHandle, accountSubject: string) {
-    const state = this.heldBodyRestoreState(accountSubject);
+    const state = this.heldBodyRestoreState(accountSubject, null);
     // Its take waits for any composition to end: offers meanwhile join it.
     this.heldBodyRestores.set(live.epicId, state);
-    state.openInstalls();
     this.takeWhenNotComposing(live, state);
   }
 
@@ -1971,8 +1978,9 @@ export class OpenEpicSessionRegistry {
   /**
    * Taken records not placed go back to the journal. `ended` is the session
    * they were restored into when it ended before placing them (a move to
-   * another server, a lost worker): the session that replaced it, if any,
-   * takes them now. If this registry no longer has the task open for the
+   * another server): the session that replaced it, if any, takes them now. A
+   * session whose worker was lost stays live until the next acquire retires
+   * it, and its replacement then takes them as a first open does. If this registry no longer has the task open for the
    * account, they are handed off at once, so a window that has it open takes
    * them now rather than when this one ends. The task's other records are
    * handed off only on the terms of `release`: while this window still holds
@@ -2370,6 +2378,10 @@ export class OpenEpicSessionRegistry {
     // test would answer "the only copy" about a document nothing can read.
     entry.session.pendingRetention = null;
     attributeEpicSessionTransportClose(entry.session.handle, "retry-rebuild");
+    // Its restores ended with the worker and gave their records back: the
+    // session that replaces it takes them as a first open does.
+    this.heldBodyRestores.delete(epicId);
+    this.heldBodyRetakes.delete(epicId);
     this.sessions.discard(epicId, "released");
   }
 

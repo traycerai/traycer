@@ -42,6 +42,7 @@ import {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { tapRuntimeWorkerFatals } from "@/lib/registries/test-support/runtime-worker-fatal-tap";
 import { setDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
 import {
   fakeDurableStreamTransports,
@@ -410,6 +411,17 @@ export interface ReleaseRig {
     seed: readonly string[] | Pick<SeedOptions, "paragraphs" | "makeBody">,
     position: number | undefined,
   ) => Promise<void>;
+  /** One trigger per spawned runtime worker, in spawn order; empty without `tapWorkerFatals`. */
+  readonly workerFatals: readonly (() => void)[];
+  /**
+   * The pool serves a session that replaced the window's, opened after
+   * `sessionsBefore` sessions existed: its seed is `paragraphs` at `position`.
+   */
+  readonly replacementPoolSeeds: (
+    sessionsBefore: number,
+    paragraphs: readonly string[],
+    position: number | undefined,
+  ) => Promise<void>;
   readonly holdSecondPoolAnswer: () => void;
   readonly answerCurrentServer: () => Promise<void>;
   /** The computer takes in the pool's saved revision of w2's word. */
@@ -465,6 +477,8 @@ export interface ReleaseRigOptions {
   readonly onEditorHandoff?: (editor: RecordingBodyEditorHandoff) => void;
   /** The computer's body is not served until this settles: its first install waits. */
   readonly seedGate?: Promise<void>;
+  /** The rig reports the `fatal` of each runtime worker it spawns, as `workerFatals`. */
+  readonly tapWorkerFatals?: true;
 }
 
 /** Reset what the registry, workers and stores keep between tests. */
@@ -528,6 +542,8 @@ export async function openReleaseRig(
   const controller = getEpicSessionController();
   const registry = __getOpenEpicRegistryForTests();
   const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
+  const workerFatals =
+    options.tapWorkerFatals === true ? tapRuntimeWorkerFatals() : [];
   const statusSnapshot = (epoch: string) => {
     const frame = poolStatusLaneSnapshot(epoch);
     return options.cloudDurability === true
@@ -1267,6 +1283,19 @@ export async function openReleaseRig(
     secondPoolSeeds: async (seed, position) => {
       const next = await openHost(POOL_HOST_ID, 3, `${name}-pool-2`);
       await seedSecondPool(next, seed, position);
+    },
+    workerFatals,
+    replacementPoolSeeds: async (sessionsBefore, paragraphs, position) => {
+      await waitFor(() =>
+        expect(spy.sessions.length).toBeGreaterThan(sessionsBefore),
+      );
+      const index = spy.sessions.length - 1;
+      const next = await openHost(
+        POOL_HOST_ID,
+        index,
+        `${name}-pool-${String(index)}`,
+      );
+      await seedSecondPool(next, paragraphs, position);
     },
     holdSecondPoolAnswer: () => {
       secondPoolAnswers = false;
