@@ -1697,11 +1697,7 @@ describe("the environments redesign's new @1.0 methods", () => {
     expect(REDESIGN_WIRE_CASES.map((wire) => wire.method).sort()).toEqual(
       Object.keys(ENVIRONMENT_REDESIGN_RPC_METHODS)
         .sort()
-        .filter(
-          (method) =>
-            method !== "environment.review.heldApply" &&
-            method !== "environment.review.record",
-        ),
+        .filter((method) => method !== "environment.review.record"),
     );
   });
 

@@ -648,11 +648,13 @@ describe("<MoveSheet />", () => {
     expect(screen.queryByTestId("move-sheet-moves-summary")).toBeNull();
 
     const target = { kind: "personal", environmentId: ENVIRONMENT_ID } as const;
-    expect(harness.plans).toEqual([{ target, personal: null }]);
+    expect(harness.plans).toEqual([
+      { target, personal: null, savesExecutables: true },
+    ]);
     fireEvent.click(screen.getByTestId("move-sheet-accept"));
     await waitFor(() => expect(useMoveSheetStore.getState().target).toBeNull());
     expect(harness.stages).toEqual([
-      { target, keyChoices: [], personal: null },
+      { target, keyChoices: [], personal: null, savesExecutables: true },
     ]);
     expect(harness.stageEvidence).toEqual([
       { planHash: "hash-n", planRevision: 1 },
@@ -865,12 +867,14 @@ describe("<MoveSheet />", () => {
     await settle();
 
     const target = { kind: "personal", environmentId: ENVIRONMENT_ID } as const;
-    expect(harness.plans).toEqual([{ target, personal: null }]);
+    expect(harness.plans).toEqual([
+      { target, personal: null, savesExecutables: true },
+    ]);
     fireEvent.click(screen.getByTestId("move-sheet-accept"));
     await waitFor(() => expect(useMoveSheetStore.getState().target).toBeNull());
 
     expect(harness.stages).toEqual([
-      { target, keyChoices: [], personal: null },
+      { target, keyChoices: [], personal: null, savesExecutables: true },
     ]);
     expect(harness.stageEvidence).toEqual([
       { planHash: "hash-1", planRevision: 1 },
@@ -969,6 +973,7 @@ describe("<MoveSheet />", () => {
       {
         target: { kind: "personal", environmentId: ENVIRONMENT_ID },
         personal: null,
+        savesExecutables: true,
       },
     ]);
 
@@ -980,6 +985,7 @@ describe("<MoveSheet />", () => {
       {
         target: { kind: "personal", environmentId: ENVIRONMENT_ID },
         personal: null,
+        savesExecutables: true,
       },
       {
         target: { kind: "personal", environmentId: ENVIRONMENT_ID },
@@ -987,6 +993,7 @@ describe("<MoveSheet />", () => {
           items: [{ kind: "variable", key: "EDITOR", os: null, value: "zed" }],
           holdsSecrets: false,
         },
+        savesExecutables: true,
       },
     ]);
     expect(
@@ -1097,11 +1104,13 @@ describe("<MoveSheet />", () => {
         target: { kind: "personal", environmentId: ENVIRONMENT_ID },
         keyChoices: [{ key: "item:variable:EDITOR", choice: "stays" }],
         personal: null,
+        savesExecutables: true,
       },
       {
         target: { kind: "personal", environmentId: ENVIRONMENT_ID },
         keyChoices: [],
         personal: null,
+        savesExecutables: true,
       },
     ]);
     expect(harness.starts).toEqual([
@@ -1172,6 +1181,7 @@ describe("<MoveSheet />", () => {
         target: { kind: "personal", environmentId: ENVIRONMENT_ID },
         keyChoices: [],
         personal: null,
+        savesExecutables: true,
       },
     ]);
     expect(harness.starts).toEqual([]);
@@ -1277,6 +1287,7 @@ describe("<MoveSheet />", () => {
           target: { kind: "personal", environmentId: ENVIRONMENT_ID },
           keyChoices: [{ key: "item:variable:EDITOR", choice: "stays" }],
           personal: null,
+          savesExecutables: true,
         },
       ]);
     });
@@ -1360,6 +1371,7 @@ describe("<MoveSheet />", () => {
           target: { kind: "personal", environmentId: ENVIRONMENT_ID },
           keyChoices: [],
           personal: null,
+          savesExecutables: true,
         },
       ]);
     });

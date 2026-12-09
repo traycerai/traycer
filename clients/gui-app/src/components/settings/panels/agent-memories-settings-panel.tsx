@@ -209,7 +209,6 @@ function AgentMemoriesRow(): ReactNode {
           sentOn.getActiveHostId(),
           pressedOn,
         ),
-      proposes: (answer) => answer.state !== "local_only",
       // The row confirms the save as it confirms one the host sent on.
       answerSaved: ({ request, saved }) =>
         Promise.resolve({

@@ -158,6 +158,7 @@ function MoveSheetBody(props: {
     params: {
       target: { kind: "personal", environmentId: personal.environmentId ?? "" },
       ...comparison,
+      savesExecutables: true,
     },
     options: {
       enabled:
@@ -206,6 +207,7 @@ function MoveSheetBody(props: {
         planHash: data.planHash,
         keyChoices: moveKeyChoices(data, choices),
         ...comparison,
+        savesExecutables: true,
         ownExecutables: ownExecutablesToSave(data.rows.moves),
       },
       {

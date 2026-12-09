@@ -123,7 +123,6 @@ const ROUTE_TEMPLATE_LABELS: Readonly<
   "/onboarding": "Onboarding",
   "/settings": "Settings",
   "/settings/": "Settings",
-  "/settings/agent-definitions": "Settings - Agent definitions",
   "/settings/agent-memories": "Settings - Memories",
   "/settings/agents": "Settings - Agents",
   "/settings/alerts": "Settings - Alerts",

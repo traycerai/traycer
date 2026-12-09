@@ -15,7 +15,6 @@ import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id
 import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
 import { useRetrospectiveSheetStore } from "@/stores/settings/retrospective-sheet-store";
 import type { RetrospectiveSheetTarget } from "@/stores/settings/retrospective-sheet-store";
-import { TeamEnvironmentReviewSession } from "@/components/settings/move/team-environment-review-session";
 
 /**
  * The environment sheets, mounted once for the whole app rather than inside
@@ -97,16 +96,6 @@ function RetrospectiveSheetFromStore(): ReactNode {
   const onOpenChange = (next: boolean): void => {
     if (!next) closeSheet();
   };
-  if ("environmentId" in target) {
-    return (
-      <TeamEnvironmentReviewSession
-        key={target.opening}
-        target={target}
-        open={open}
-        onOpenChange={onOpenChange}
-      />
-    );
-  }
   return (
     <HostRetrospectiveSheet
       target={target}
@@ -129,12 +118,9 @@ function HostRetrospectiveSheet(props: {
     <RetrospectiveSession
       key={target.hostId}
       client={client}
-      reviewHostId={target.hostId}
-      stopClient={client}
-      stopHostId={target.hostId}
+      hostId={target.hostId}
       hostName={target.hostName}
       open={props.open}
-      held={null}
       onOpenChange={props.onOpenChange}
     />
   );

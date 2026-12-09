@@ -51,14 +51,10 @@ export const CONFIGURATION_ITEM_READS = [
   "environment.plans.list",
 ] as const;
 
-/**
- * authn moves the revision on every committed change, a secret's and an applied
- * hold's included; a hold proposed or discarded commits nothing.
- */
+/** authn moves the revision on every committed change, a secret's included. */
 export const REVISION_MOVED_READS = [
   ...CONFIGURATION_ITEM_READS,
   ...SECRET_READS,
-  "environment.review",
   "environment.notices",
 ] as const;
 
@@ -70,7 +66,6 @@ export const CONFIGURATION_READS = [
   "environment.configuration.guide.get",
   "environment.secrets.list",
   "environment.secrets.versions",
-  "environment.review",
   "environment.notices",
 ] as const;
 

@@ -149,7 +149,6 @@ describe("personalPageItemKinds", () => {
     );
     expect(personalPageItemKinds("providers")?.has("env_override")).toBe(true);
     expect([...(personalPageItemKinds("agents") ?? [])].sort()).toEqual([
-      "agent_definition",
       "agent_selection_guide",
     ]);
     expect(personalPageItemKinds("browser-agent-access")).toBeNull();

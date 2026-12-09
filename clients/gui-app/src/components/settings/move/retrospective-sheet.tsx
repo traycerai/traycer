@@ -10,24 +10,17 @@ import {
   RETROSPECTIVE_APPLIED_ON,
   RETROSPECTIVE_DISCLOSURE,
   RETROSPECTIVE_GOT_IT,
-  RETROSPECTIVE_HELD_COMMANDS,
   RETROSPECTIVE_MOVE_TO_PERSONAL,
   RETROSPECTIVE_RECORD_LINE,
   RETROSPECTIVE_SHARED_FROM_ROOM,
   RETROSPECTIVE_SHARED_IN_USE,
   RETROSPECTIVE_STILL_ON_THIS_COMPUTER,
   RETROSPECTIVE_STOP_SHARING,
-  HELD_COMMAND_CHOICES,
   NO_MOVE_SHEET_ACCEPTANCE,
   retrospectiveEvidenceLine,
   retrospectiveTitle,
-  type HeldApplyChoice,
-  type HeldChoiceAction,
   type ReviewEvidence,
 } from "@/components/settings/move/retrospective-copy";
-import { ConfigurationWriteFeedback } from "@/components/settings/environment/configuration-write-feedback";
-import type { ConfigurationWriteIssue } from "@/components/settings/environment/configuration-write-issue";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -63,12 +56,6 @@ export interface SharedInUseItem {
   readonly page: RetrospectivePageId;
 }
 
-export interface HeldRow {
-  readonly heldId: string;
-  readonly name: string;
-  readonly detail: string;
-}
-
 export interface StillLocalRow {
   readonly id: string;
   readonly summary: string;
@@ -82,19 +69,12 @@ export function RetrospectiveSheet(props: {
   readonly sharedInUse: readonly SharedInUseItem[];
   readonly roomShared: string | null;
   readonly appliedOn: readonly string[];
-  readonly held: readonly HeldRow[];
   readonly stillLocal: readonly StillLocalRow[];
-  readonly heldPendingId: string | null;
-  /** Held rows whose Approve is unavailable: the live value moved under it. */
-  readonly heldApproveRefused: ReadonlySet<string>;
-  /** A held-row choice the configuration refused, said under the rows. */
-  readonly heldIssue: ConfigurationWriteIssue;
   /** Where the inventory's read is while it is read or once it fails. */
   readonly inventoryRead: ReactNode;
   readonly onOpenChange: (open: boolean) => void;
   readonly onShown: () => void;
   readonly onAcknowledged: () => void;
-  readonly onHeldApply: (heldId: string, choice: HeldApplyChoice) => void;
   /**
    * `Move to Personal` under what is still on this computer; `null` hides it
    * on a computer that runs a team's settings, which has nothing of the
@@ -172,21 +152,6 @@ export function RetrospectiveSheet(props: {
                 {props.appliedOn.join(" · ")}
               </InventoryRow>
             ) : null}
-            {props.held.length > 0 ? (
-              <InventoryRow
-                term={RETROSPECTIVE_HELD_COMMANDS}
-                testId="retrospective-held-commands"
-              >
-                <HeldList
-                  rows={props.held}
-                  actions={HELD_COMMAND_CHOICES}
-                  pendingId={props.heldPendingId}
-                  approveRefused={props.heldApproveRefused}
-                  onHeldApply={props.onHeldApply}
-                  renderDetails={null}
-                />
-              </InventoryRow>
-            ) : null}
             {props.stillLocal.length > 0 ? (
               <InventoryRow
                 term={RETROSPECTIVE_STILL_ON_THIS_COMPUTER}
@@ -213,7 +178,6 @@ export function RetrospectiveSheet(props: {
               </InventoryRow>
             ) : null}
           </dl>
-          <ConfigurationWriteFeedback issue={props.heldIssue} />
           <p className="max-w-[72ch] text-ui-xs text-muted-foreground">
             {RETROSPECTIVE_DISCLOSURE}
           </p>
@@ -309,63 +273,5 @@ function SharedInUseLink(props: {
         {props.item.label}
       </Button>
     </TooltipWrapper>
-  );
-}
-
-export function HeldList(props: {
-  readonly rows: readonly HeldRow[];
-  readonly actions: readonly HeldChoiceAction[];
-  readonly pendingId: string | null;
-  readonly approveRefused: ReadonlySet<string>;
-  readonly onHeldApply: (heldId: string, choice: HeldApplyChoice) => void;
-  readonly renderDetails: ((heldId: string) => ReactNode) | null;
-}): ReactNode {
-  return (
-    <ul className="flex flex-col gap-3">
-      {props.rows.map((row) => {
-        const pending = props.pendingId === row.heldId;
-        return (
-          <li
-            key={row.heldId}
-            className="flex flex-col gap-1.5"
-            data-testid={`retrospective-held-${row.heldId}`}
-          >
-            <p>
-              <span className="font-mono">{row.name}</span> {row.detail}
-              {pending ? (
-                <AgentSpinningDots
-                  className={undefined}
-                  testId={undefined}
-                  variant={undefined}
-                  tone="muted"
-                />
-              ) : null}
-            </p>
-            {props.renderDetails === null
-              ? null
-              : props.renderDetails(row.heldId)}
-            <div className="flex flex-wrap gap-1.5">
-              {props.actions.map((action) => (
-                <Button
-                  key={action.choice}
-                  type="button"
-                  size="xs"
-                  variant={action.choice === "discard" ? "muted" : "outline"}
-                  disabled={
-                    props.pendingId !== null ||
-                    (action.choice === "approve" &&
-                      props.approveRefused.has(row.heldId))
-                  }
-                  data-testid={`retrospective-held-${row.heldId}-${action.choice}`}
-                  onClick={() => props.onHeldApply(row.heldId, action.choice)}
-                >
-                  {action.label}
-                </Button>
-              ))}
-            </div>
-          </li>
-        );
-      })}
-    </ul>
   );
 }

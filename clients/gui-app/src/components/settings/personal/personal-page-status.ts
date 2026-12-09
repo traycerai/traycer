@@ -10,7 +10,7 @@ const PAGE_ITEM_KINDS: Readonly<
   providers: new Set(["managed_profile", "env_override", "pack_policy"]),
   fallback: new Set(["fallback_policy"]),
   shell: new Set(["variable", "shell"]),
-  agents: new Set(["agent_selection_guide", "agent_definition"]),
+  agents: new Set(["agent_selection_guide"]),
   "mcp-servers": new Set(["mcp_server"]),
   skills: new Set(["skill"]),
   "machine-setup": new Set(["setup_script"]),
@@ -25,21 +25,9 @@ export function personalPageItemKinds(
 }
 
 /** Browser agent access is the Browser tab of Permissions, which edits no other item. */
-export const PERMISSIONS_HELD_KINDS: ReadonlySet<string> = new Set([
+export const PERMISSIONS_ITEM_KINDS: ReadonlySet<string> = new Set([
   "browser_agent_access",
 ]);
-
-/**
- * The kinds whose holds `section` lists: the kinds it edits, and on
- * Permissions its Browser tab's. `null` for a page that lists none.
- */
-export function personalPageHeldKinds(
-  section: SettingsSectionId,
-): ReadonlySet<string> | null {
-  return section === "permissions"
-    ? PERMISSIONS_HELD_KINDS
-    : personalPageItemKinds(section);
-}
 
 /**
  * The window host as a Personal page sees it:

@@ -1,4 +1,3 @@
-import { everyAnswerProposes } from "@/lib/environment/settings-save-follow";
 import type { UseMutationResult } from "@tanstack/react-query";
 import { useQueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -85,7 +84,6 @@ export function useProvidersUsePackVersionForClient(
           sentOn.getActiveHostId(),
           pressedOn,
         ),
-      proposes: everyAnswerProposes,
       // The service took the pin; it stands only once a row that reads the
       // pack on this computer shows it. A pin or clear no row confirms is
       // refused as `projectUsePackVersionResultToV10` refuses one: not kept.

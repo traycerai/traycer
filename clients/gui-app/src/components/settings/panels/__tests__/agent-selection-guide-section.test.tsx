@@ -552,7 +552,7 @@ describe("AgentSelectionGuideSection", () => {
 
     expect(
       screen.getByText(
-        "How agents are picked, and the agents each coding agent can start.",
+        "How agents are picked.",
       ),
     ).toBeTruthy();
     expect(screen.getByTestId("agents-guide-caption").textContent).toBe(

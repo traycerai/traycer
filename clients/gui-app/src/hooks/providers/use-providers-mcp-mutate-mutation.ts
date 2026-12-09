@@ -24,7 +24,6 @@ import {
 } from "@/hooks/environment/use-settings-save";
 import {
   answeredByTheComputer,
-  everyAnswerProposes,
   sendFollowedSave,
 } from "@/lib/environment/settings-save-follow";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
@@ -197,7 +196,6 @@ export function useProvidersMcpMutate(
         const response = await sendFollowedSave(
           await pressed.prepare(save, hostId, pressed.origin),
           () => pressedClient.request("providers.nativeMutate", request),
-          everyAnswerProposes,
           answeredByTheComputer,
         );
         return { data: mapNativeMutateToMcpMutate({ response }), snapshot };

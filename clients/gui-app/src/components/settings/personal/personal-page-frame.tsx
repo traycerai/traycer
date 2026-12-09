@@ -1,4 +1,3 @@
-import type { ReviewHeldEntry } from "@traycer-clients/shared/environment/environment-review";
 import { useContext, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
@@ -8,7 +7,6 @@ import type {
 import {
   NO_NOTICES,
   NO_OVERRIDES,
-  NO_REVIEW,
   PersonalPageContext,
 } from "@/components/settings/personal/personal-page-context";
 import { PersonalPageNotices } from "@/components/settings/personal/personal-page-notices";
@@ -18,8 +16,7 @@ import { TeamOwnedLine } from "@/components/settings/host-scope/team-owned-line"
 import { usePersonalHostScope } from "@/components/settings/host-scope/use-host-scope";
 import { HostMinimumVersionGate } from "@/components/settings/host-scope/host-scope-gate";
 import {
-  PERMISSIONS_HELD_KINDS,
-  personalPageHeldKinds,
+  PERMISSIONS_ITEM_KINDS,
   personalPageItemKinds,
   personalHostStateOf,
   personalSaveRefusedHere,
@@ -29,7 +26,6 @@ import {
 import {
   useEnvironmentLocalOverridesRead,
   useEnvironmentNoticesRead,
-  useEnvironmentReviewRead,
   useEnvironmentStatusRead,
 } from "@/hooks/environment/use-environment-reads";
 import { useRereadConfigurationOnFocus } from "@/hooks/environment/use-reread-configuration-on-focus";
@@ -52,8 +48,6 @@ import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-ho
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 import { UnresolvedEnvironmentPage } from "@/components/settings/environment/unresolved-environment-page";
 import { GoneTeamPickUpkeep } from "@/components/settings/environment/configuration-source-boundary";
-import { useTeamEnvironmentReviewRead } from "@/hooks/environment/use-team-environment-review";
-import { environmentReadData } from "@/hooks/environment/environment-read-data";
 
 interface WindowHostEnvironment {
   readonly state: PersonalHostState;
@@ -62,7 +56,6 @@ interface WindowHostEnvironment {
   readonly hostName: string;
   readonly localOverrides: readonly LocalOverride[];
   readonly notices: readonly EnvironmentNotice[];
-  readonly review: readonly ReviewHeldEntry[];
 }
 
 /**
@@ -81,12 +74,11 @@ function useWindowHostEnvironmentState(
     readsLocalOverrides,
   );
   const state = personalHostStateOf(status);
-  // Notices and "needs you" rows are the person's own settings' facts: none
-  // on a host without them, or on a team's host.
+  // Notices are the person's own settings' facts: none on a host without
+  // them, or on a team's host.
   const personal =
     state.kind === "ready" && state.status.principal?.kind === "personal";
   const notices = useEnvironmentNoticesRead(personal);
-  const review = useEnvironmentReviewRead(scope.client, scope.hostId, personal);
   return {
     state,
     hostId: scope.hostId,
@@ -96,9 +88,6 @@ function useWindowHostEnvironmentState(
     notices: personal
       ? ofKinds(notices.data?.notices ?? NO_NOTICES, kinds)
       : NO_NOTICES,
-    review: personal
-      ? ofKinds(review.data?.entries ?? NO_REVIEW, kinds)
-      : NO_REVIEW,
   };
 }
 
@@ -308,9 +297,9 @@ function HostPageContents(props: {
     return props.children;
   if (kinds === null && props.section === "permissions")
     return (
-      <PermissionsHeldFrame section={props.section}>
+      <PermissionsFrame section={props.section}>
         {props.children}
-      </PermissionsHeldFrame>
+      </PermissionsFrame>
     );
   if (kinds === null)
     return (
@@ -324,7 +313,6 @@ function HostPageContents(props: {
           client: null,
           localOverrides: NO_OVERRIDES,
           notices: NO_NOTICES,
-          review: NO_REVIEW,
         }}
       >
         {props.children}
@@ -340,16 +328,16 @@ function HostPageContents(props: {
 /**
  * Permissions through the window's host. The page is not one item kind's, so
  * the page stays editable; its Browser tab saves `browser_agent_access`, and
- * `PersonalReadOnlyRegion` locks that tab as the frame locks a page. Its holds
- * and notices are listed as any page's.
+ * `PersonalReadOnlyRegion` locks that tab as the frame locks a page. Its
+ * notices are listed as any page's.
  */
-function PermissionsHeldFrame(props: {
+function PermissionsFrame(props: {
   readonly section: SettingsSectionId;
   readonly children: ReactNode;
 }): ReactNode {
   const pick = useEnvironmentPick();
   const environment = useWindowHostEnvironmentState(
-    PERMISSIONS_HELD_KINDS,
+    PERMISSIONS_ITEM_KINDS,
     false,
   );
   return (
@@ -391,15 +379,6 @@ function TeamPageFrame(props: {
   const scope = useTeamViewingHost();
   const source = useConfigurationSource();
   const environmentId = source.kind === "pool" ? source.environmentId : null;
-  const kinds = personalPageHeldKinds(props.section);
-  // Personal's holds as a team's: a page read from the cloud shows every hold
-  // of its configuration, whichever computer proposed it.
-  const review = useTeamEnvironmentReviewRead(
-    environmentId,
-    props.section === "secrets" ||
-      (kinds !== null && props.section !== "skills"),
-  );
-  const entries = environmentReadData(review) ?? [];
   useRereadOnStaleWrite(null, environmentId);
   useRereadConfigurationOnFocus(environmentId);
   return (
@@ -413,11 +392,6 @@ function TeamPageFrame(props: {
         client: scope.client,
         localOverrides: NO_OVERRIDES,
         notices: NO_NOTICES,
-        review: entries.flatMap((row) =>
-          props.section === "secrets" || kinds?.has(row.entry.kind) === true
-            ? [row.entry]
-            : [],
-        ),
       }}
     >
       {props.children}

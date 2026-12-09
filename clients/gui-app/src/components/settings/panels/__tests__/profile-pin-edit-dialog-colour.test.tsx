@@ -307,9 +307,6 @@ describe("ProfileEditDialog colour", () => {
     expect(host.rpcCalls.map((call) => call.method)).not.toContain(
       "environment.status",
     );
-    expect(host.rpcCalls.map((call) => call.method)).not.toContain(
-      "environment.host.read",
-    );
   });
 
   it("shows the existing refusal after one record write and refresh", async () => {

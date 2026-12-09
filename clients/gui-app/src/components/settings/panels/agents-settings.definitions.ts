@@ -6,7 +6,7 @@ export const AGENT_SELECTION = defineSettingsSection("agents", {
     availableWhen: alwaysAvailable,
     label: "Agents",
     description:
-      "How agents are picked, and the agents each coding agent can start.",
+      "How agents are picked.",
     keywords: [
       "agents",
       "guide",

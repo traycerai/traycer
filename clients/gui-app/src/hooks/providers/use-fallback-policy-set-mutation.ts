@@ -1,4 +1,3 @@
-import { everyAnswerProposes } from "@/lib/environment/settings-save-follow";
 import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import type {
   ProvidersFallbackPolicyGetResponse,
@@ -64,7 +63,6 @@ export function useFallbackPolicySetMutation(): UseMutationResult<
           sentOn.getActiveHostId(),
           pressedOn,
         ),
-      proposes: everyAnswerProposes,
       // The policy as this computer holds it once it has the service's.
       answerSaved: async ({ client: savedOn }) => {
         const { policy } = await savedOn.request(

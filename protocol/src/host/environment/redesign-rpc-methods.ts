@@ -38,8 +38,6 @@ import {
   environmentPlansUnlinkUpgradeV10ToV11,
 } from "@traycer/protocol/host/environment/configuration-contracts";
 import {
-  environmentReviewHeldApplyRequestSchema,
-  environmentReviewHeldApplyResponseSchema,
   environmentReviewRecordRequestSchema,
   environmentReviewRecordResponseSchema,
 } from "@traycer/protocol/host/environment-schemas";
@@ -81,17 +79,6 @@ import {
   environmentMoveStopV12,
   environmentMoveStopV13,
 } from "@traycer/protocol/host/environment/move-contracts";
-
-/**
- * `environment.review.heldApply@1.0`: the retrospective sheet's choice for one
- * held entry. Shapes in `environment-schemas.ts`.
- */
-export const environmentReviewHeldApplyV10 = defineRpcContract({
-  method: "environment.review.heldApply",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: environmentReviewHeldApplyRequestSchema,
-  responseSchema: environmentReviewHeldApplyResponseSchema,
-});
 
 /**
  * `environment.review.record@1.0`: the retrospective sheet shown, or
@@ -631,19 +618,6 @@ export const ENVIRONMENT_REDESIGN_RPC_METHODS = {
       versions: {
         0: {
           contract: environmentMembersNoticeSeenV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "environment.review.heldApply": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: environmentReviewHeldApplyV10,
           upgradeFromPreviousVersion: null,
         },
       },

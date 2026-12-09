@@ -19,7 +19,6 @@ const STEP_LABELS: Readonly<Record<string, string>> = {
   fallback_policy: "Providers",
   mcp_server: "MCP servers",
   skill: "Skills",
-  agent_definition: "Agent definitions",
   setup_script: "Setup script",
   variable: "Variables",
   shell: "Shell",

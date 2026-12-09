@@ -87,9 +87,6 @@ const REGION_MANIFEST = {
   ...DEVELOPMENT_MANIFEST,
   ...Object.fromEntries(
     [
-      "environment.agentDefinitions.list",
-      "environment.agentDefinitions.put",
-      "environment.agentDefinitions.delete",
       "config.browser.get",
       "config.browser.set",
       "config.agentMemories.get",

@@ -9,10 +9,8 @@ import {
  * It judges no variable a person adds: a variable is stored and delivered as
  * typed. Its callers are the host's: the migrator's test for a literal
  * credential in a hook or an MCP server (which keeps that entry on its
- * computer), the differing rows of a move plan, which the host writes to disk,
- * and the held change lines of its `environment.review` answer
- * (`heldFactsOf`), which the app does not draw. The last two show such a value
- * as dots. It lives here because `@traycer/protocol` is the package the host
+ * computer), and the differing rows of a move plan, which the host writes to
+ * disk and which show such a value as dots. It lives here because `@traycer/protocol` is the package the host
  * imports it from; it is pure and browser-safe (no Node imports), like the
  * rest of it.
  *
@@ -31,6 +29,9 @@ import {
  * It is a heuristic: a credential it does not recognise is shown and kept
  * like any other value.
  */
+
+/** Splits a value into the pieces the rule also judges one by one. */
+export const PIECE_SEPARATORS = /[\s=&?:,;"']+/;
 
 export interface CredentialRuleInput {
   readonly name: string;

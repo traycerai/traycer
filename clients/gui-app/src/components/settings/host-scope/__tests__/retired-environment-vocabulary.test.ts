@@ -172,11 +172,6 @@ const ALLOWED_COPY: ReadonlyArray<VocabularyAllowance> = [
       "is set to Auto-update or Frozen, so it can't be replaced. Switch it to Evolve first.",
     ],
   },
-  // The window's own host inside a sentence is not a primary label.
-  {
-    file: "components/settings/move/held-items-line-copy.ts",
-    texts: ["this computer"],
-  },
 ];
 
 const ALL_MATCHES = [

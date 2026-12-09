@@ -10,7 +10,8 @@
  * sharing from this computer touches, and stopping it.
  *
  * A row names an item; only a differing row's `detail` names values, both of
- * them, a value that reads like a key as `•••`. Optional capabilities with
+ * them, a value that reads like a key as `•••`, and so does a moving
+ * executable's, which names the command or address it runs. Optional capabilities with
  * `degrade: { kind: "unsupported" }`, off the released floor, like every
  * environment method (`environment/contracts.ts`).
  */
@@ -258,6 +259,61 @@ const providerKeysInUseSchema = lazySchema(() =>
 );
 
 /**
+ * Whether the app saves this computer's own MCP servers, shell, and
+ * launch-sensitive variables and overrides into Personal at Accept, from the
+ * stage answer's `executables`. With it the sheet lists them under Moves, and
+ * the host copies the computer's own skills into Personal once it runs
+ * Personal. Absent or false, they stay on this computer, as an older host
+ * (which strips the field) keeps them.
+ */
+const savesExecutablesSchema = lazySchema(() => z.boolean().optional());
+
+/**
+ * A moving executable's value, from the staged plan the hash covers: an MCP
+ * server by its definition, or a shell, variable or override item's value.
+ */
+export const environmentMoveExecutableSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("mcp_server"),
+      name: z.string().min(1).max(128),
+      server: z.discriminatedUnion("transport", [
+        z.object({
+          transport: z.literal("stdio"),
+          command: z.string().min(1).max(1024),
+          args: z.array(z.string().max(4096)).max(64),
+        }),
+        z.object({
+          transport: z.literal("http"),
+          url: z.string().min(1).max(2048),
+        }),
+      ]),
+    }),
+    z.object({
+      kind: z.literal("shell"),
+      key: z.literal("shell"),
+      value: z.object({
+        path: z.string().min(1).max(4096),
+        args: z.array(z.string().max(4096)).max(64),
+      }),
+    }),
+    z.object({
+      kind: z.literal("variable"),
+      key: z.string().min(1).max(3072),
+      value: z.object({ value: z.string().max(64 * 1024) }),
+    }),
+    z.object({
+      kind: z.literal("env_override"),
+      key: z.string().min(1).max(3072),
+      value: z.object({ value: z.string().max(64 * 1024) }),
+    }),
+  ]),
+);
+export type EnvironmentMoveExecutable = z.infer<
+  typeof environmentMoveExecutableSchema
+>;
+
+/**
  * The host draws and stages for the `target` it is given, without comparing it
  * with the waiting move's own; authn validates the target at acceptance.
  */
@@ -266,6 +322,7 @@ export const environmentMovePlanRequestSchemaV20 = lazySchema(() =>
     target: environmentOperationTargetSchema,
     personal: environmentMovePersonalSchema,
     providerKeysInUse: providerKeysInUseSchema,
+    savesExecutables: savesExecutablesSchema,
   }),
 );
 export type EnvironmentMovePlanRequestV20 = z.infer<
@@ -428,6 +485,7 @@ export const environmentMoveStageRequestSchema = lazySchema(() =>
     keyChoices: environmentMoveStaysChoicesSchema,
     personal: environmentMovePersonalSchema,
     providerKeysInUse: providerKeysInUseSchema,
+    savesExecutables: savesExecutablesSchema,
   }),
 );
 export type EnvironmentMoveStageRequest = z.infer<
@@ -466,6 +524,15 @@ export const environmentMoveStageResponseSchema = lazySchema(() =>
         disclosureVersion: z.number().int().nonnegative(),
       }),
       authorization: z.object({ manifestHash: sha256HexSchema }),
+      /**
+       * Each moving executable the app saves into Personal before it posts
+       * the acceptance. Absent from an older host, and from a stage that
+       * does not save them.
+       */
+      executables: z
+        .array(environmentMoveExecutableSchema)
+        .max(1024)
+        .optional(),
     }),
     z.object({
       evidence: z.object({

@@ -1,5 +1,4 @@
 import { useState, type ReactNode } from "react";
-import { useQueryClient } from "@tanstack/react-query";
 import type {
   EnvironmentOs,
   SetupAttempt,
@@ -12,7 +11,6 @@ import { Textarea } from "@/components/ui/textarea";
 import { EnvironmentHostBinding } from "@/components/settings/environment/environment-host-binding";
 import { MACHINE_SETUP } from "@/components/settings/panels/machine-setup.definitions";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
-import { invalidateEnvironmentReads } from "@/hooks/environment/use-environment-cloud";
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useHostQuery } from "@/hooks/host/use-host-query";
@@ -154,7 +152,6 @@ function SetupScriptEditor(props: {
 }): ReactNode {
   const saved = props.script?.text ?? "";
   const [text, setText] = useState(saved);
-  const queryClient = useQueryClient();
   const client = useHostClient();
   const prepareSave = useSettingsSave(client, SAVED_KINDS);
   const cloudSource = useEnvironmentCloud();
@@ -168,7 +165,6 @@ function SetupScriptEditor(props: {
           sentOn.getActiveHostId(),
           pressedOn,
         ),
-      proposes: (answer) => answer.outcome !== "local_only",
       answerSaved: ({ saved }) =>
         Promise.resolve(
           servicePutOutcome(saved.revision, "environment.setup.put"),
@@ -180,12 +176,8 @@ function SetupScriptEditor(props: {
       "environment.setup.get",
       "environment.setup.attempts",
       "environment.status",
-      "environment.review",
     ],
     onSuccess: noticeWriteOutcome,
-    // A script authn holds shows in the review the app reads from authn.
-    onSettled: () =>
-      void invalidateEnvironmentReads(queryClient, ["environment.review"]),
   });
   return (
     <div className="flex flex-col gap-2 pt-2">
