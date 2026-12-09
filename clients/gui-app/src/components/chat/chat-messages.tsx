@@ -2843,6 +2843,20 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     return () => observer.disconnect();
   }, [rowHeightMemory, uiFontSize]);
   const messagesRef = useRef(messages);
+  // Whether a closed fold holds the row with this id, held or known only by
+  // the skeleton.
+  const foldHoldsRow = useCallback(
+    (rowId: string): boolean => {
+      const held = messagesRef.current.find((message) => message.id === rowId);
+      if (held !== undefined) return hiddenByFold(held);
+      if (oldHistoryCutNow?.kind !== "fold" || oldHistoryOpen) return false;
+      const placed = transcriptWindow?.skeleton.find(
+        (entry) => entry?.rowId === rowId,
+      );
+      return placed !== undefined && placed.createdAt < oldHistoryCutNow.before;
+    },
+    [hiddenByFold, oldHistoryCutNow, oldHistoryOpen, transcriptWindow],
+  );
   const listRowsRef = useRef(listRows);
   const chatRowsRef = useRef(chatRows);
   // Where `listRows` stands in `chatRows`. Refreshed with `listRowsRef`, in the
@@ -5731,22 +5745,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       blockId: string | null,
     ) => void
   >(() => undefined);
-  const pendingFoldNavigation = useRef<{
-    readonly messageId: string;
-    readonly highlight: boolean;
-    readonly blockId: string | null;
-  } | null>(null);
-  useLayoutEffect(() => {
-    const pending = pendingFoldNavigation.current;
-    if (pending === null || !oldHistoryOpen) return;
-    pendingFoldNavigation.current = null;
-    navigateToMessageRef.current(
-      pending.messageId,
-      pending.highlight,
-      false,
-      pending.blockId,
-    );
-  }, [oldHistoryOpen]);
   const navigateToMessage = useCallback(
     (
       messageId: string,
@@ -5754,16 +5752,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       animated: boolean,
       blockId: string | null,
     ): void => {
-      // A row the closed fold holds is not listed: open the fold, and
-      // navigate once its rows are.
-      const target = messagesRef.current.find(
-        (message) => message.id === messageId,
-      );
-      if (target !== undefined && hiddenByFold(target)) {
-        pendingFoldNavigation.current = { messageId, highlight, blockId };
-        setOldHistoryOpen(true);
-        return;
-      }
       releaseForExplicitNavigation();
       setScrolledActiveUserMessageIdIfChanged(messageId);
       // The PART that draws the named card, which is the row the reveal below
@@ -5812,7 +5800,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     },
     [
       blockReveal,
-      hiddenByFold,
       issueFreeTimelineNavigation,
       releaseForExplicitNavigation,
       revealRowInSlice,
@@ -6268,6 +6255,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       // it added a warning without actually closing the race.
       activityGroupOpenStore.getState().setOpen(activityGroupId, true);
     }
+    // A row a closed old-history fold holds is not listed: open the fold, and
+    // the landing below lands once its rows are.
+    if (foldHoldsRow(messageId)) setOldHistoryOpen(true);
     // A newer request supersedes whatever the previous one was still doing.
     const superseded = pendingScrollRequestLandingRef.current;
     if (superseded !== null)
@@ -6303,6 +6293,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     activityGroupOpenStore,
     closeSubagentDrillIn,
     clearNavigationHighlight,
+    foldHoldsRow,
     releaseForExplicitNavigation,
     scrollRequest?.requestId,
     scrollToEnd,
