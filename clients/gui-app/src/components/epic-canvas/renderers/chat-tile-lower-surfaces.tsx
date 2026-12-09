@@ -28,8 +28,12 @@ import {
 import { HostUpdateAction } from "@/components/settings/host-scope/host-update-required-action";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { olderComputerNotice } from "@/lib/bots-in-tasks/older-computer";
+import { useHostReportsOlderTraycer } from "@/lib/bots-in-tasks/older-computer-version";
 import { useChatTileHostLabel } from "./use-chat-tile-host-label";
-import { ChatReadOnlyReasonContext } from "./chat-read-only-reason-context";
+import {
+  ChatReadOnlyReasonContext,
+  type ChatReadOnlyReason,
+} from "./chat-read-only-reason-context";
 import {
   ChatSandboxFooterBlocksComposerContext,
   ChatSandboxLineContext,
@@ -1395,16 +1399,8 @@ function AgentChatNotice(props: {
   const { turn } = props;
   const status = turn?.activeTurnStatus ?? null;
   const migrationReason = useContext(ChatReadOnlyReasonContext);
-  let notice: ReactNode = AGENT_CHAT_NOTICE;
-  if (migrationReason === "unknown-elsewhere") {
-    notice = CHAT_POWERS_NOTICE.unknown;
-  } else if (migrationReason === "unchecked-elsewhere") {
-    notice = CHAT_POWERS_NOTICE.unchecked;
-  } else if (typeof migrationReason === "string") {
-    notice = CHAT_POWERS_NOTICE[migrationReason];
-  } else if (migrationReason !== null) {
-    notice = <OlderComputerNotice hostId={migrationReason.hostId} />;
-  }
+  const olderElsewhereHostId = useOlderElsewhereHostId(migrationReason);
+  const notice = readOnlyChatNotice(migrationReason, olderElsewhereHostId);
   return (
     <ComposerSlotShell topSpacing={props.topSpacing} bottomSpacing="normal">
       <ReadOnlyComposerNotice
@@ -1437,11 +1433,47 @@ function AgentChatNotice(props: {
                 buttonVariant="outline"
               />
             ) : null}
+            {olderElsewhereHostId === null ? null : (
+              <HostUpdateAction
+                hostId={olderElsewhereHostId}
+                testId="chat-older-computer-update"
+                buttonVariant="outline"
+              />
+            )}
           </>
         }
       />
     </ComposerSlotShell>
   );
+}
+
+/**
+ * The host of a chat nothing has said is open, on a computer this app has not
+ * reached in this run, when the host directory says that computer runs an
+ * older Traycer; else `null`. Its notice then says so and offers its update,
+ * as for an older computer this app has reached.
+ */
+function useOlderElsewhereHostId(
+  reason: ChatReadOnlyReason | null,
+): string | null {
+  const tabHostId = useTabHostId();
+  const reportsOlder = useHostReportsOlderTraycer(tabHostId);
+  return reason === "unknown-elsewhere" && reportsOlder ? tabHostId : null;
+}
+
+/** What stands in place of the message box, for `reason`. */
+function readOnlyChatNotice(
+  reason: ChatReadOnlyReason | null,
+  olderElsewhereHostId: string | null,
+): ReactNode {
+  if (olderElsewhereHostId !== null) {
+    return <OlderComputerNotice hostId={olderElsewhereHostId} />;
+  }
+  if (reason === null) return AGENT_CHAT_NOTICE;
+  if (reason === "unknown-elsewhere") return CHAT_POWERS_NOTICE.unknown;
+  if (reason === "unchecked-elsewhere") return CHAT_POWERS_NOTICE.unchecked;
+  if (typeof reason === "string") return CHAT_POWERS_NOTICE[reason];
+  return <OlderComputerNotice hostId={reason.hostId} />;
 }
 
 /**
