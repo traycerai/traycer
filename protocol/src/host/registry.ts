@@ -3509,7 +3509,18 @@ export const providersListUpgradeV1016ToV1017 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
-/** Observed Antigravity CLI on the row and the stored sign-in method on each profile. */
+/**
+ * Observed Antigravity CLI on the row and the stored sign-in method on each
+ * profile.
+ *
+ * RELEASED: the 1.5.x release (`host-v1.5.6`) ships this line and every earlier
+ * `providers.list` line at these numbers. The `providers.list` rows of
+ * `frozen-catalog-lines.ts` pin each one's request and response (10.17 and
+ * below through their frozen preimages), and
+ * `released-1-5-provider-lines.test.ts` checks the registry still binds those
+ * rows. On the first change to any of them, freeze that line under its
+ * versioned names and open the next minor; never regenerate the pin.
+ */
 export const providersListV1018 = defineRpcContract({
   method: "providers.list",
   schemaVersion: { major: 10, minor: 18 } as const,
@@ -4778,6 +4789,12 @@ export const providersSetSelectionUpgradeV22ToV23 = defineUpgradePath<
  * `providerId === "antigravity"` updates `antigravityCli.selected` (Managed,
  * PATH `agy`, or a verified custom `agy` binary) without touching the legacy
  * `agy_acp_server` selection.
+ *
+ * RELEASED: the 1.5.x release (`host-v1.5.6`) ships this line and every earlier
+ * `providers.setSelection` line at these numbers.
+ * `released-1-5-provider-lines.test.ts` pins each one's request and response.
+ * On the first change to any of them, freeze that line under its versioned
+ * names and open the next minor; never regenerate the pin.
  */
 export const providersSetSelectionV24 = defineRpcContract({
   method: "providers.setSelection",
@@ -4903,6 +4920,12 @@ export const providersAddCustomPathDowngradeV21ToV20 = defineDowngradePath<
  * (`--version` + `acp --help` `--gemini-dir`) and records it under
  * `antigravityCli.customPaths`. Callers below the floor continue to receive
  * the legacy `agy_acp_server` custom-path refusal.
+ *
+ * RELEASED: the 1.5.x release (`host-v1.5.6`) ships this line and every earlier
+ * `providers.addCustomPath` line at these numbers.
+ * `released-1-5-provider-lines.test.ts` pins each one's request and response.
+ * On the first change to any of them, freeze that line under its versioned
+ * names and open the next minor; never regenerate the pin.
  */
 export const providersAddCustomPathV22 = defineRpcContract({
   method: "providers.addCustomPath",
@@ -5019,6 +5042,12 @@ export const providersRemoveCustomPathDowngradeV21ToV20 = defineDowngradePath<
  * `providers.removeCustomPath@2.2`: semantic minor with 2.1's request and
  * response, removing custom `agy` paths from `antigravityCli.customPaths` for
  * callers satisfying {@link ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS}.
+ *
+ * RELEASED: the 1.5.x release (`host-v1.5.6`) ships this line and every earlier
+ * `providers.removeCustomPath` line at these numbers.
+ * `released-1-5-provider-lines.test.ts` pins each one's request and response.
+ * On the first change to any of them, freeze that line under its versioned
+ * names and open the next minor; never regenerate the pin.
  */
 export const providersRemoveCustomPathV22 = defineRpcContract({
   method: "providers.removeCustomPath",
@@ -5070,6 +5099,12 @@ export const providersDetectVersionV10 = defineRpcContract({
 // v1.1 names the provider so a path its save would refuse previews with the
 // save's own refusal. A 1.0 caller names none and keeps the plain probe; a 1.0
 // host's answer has no refusal to report.
+//
+// RELEASED: the 1.5.x release (`host-v1.5.6`) ships this line and every earlier
+// `providers.detectVersion` line at these numbers.
+// `released-1-5-provider-lines.test.ts` pins each one's request and response.
+// On the first change to any of them, freeze that line under its versioned
+// names and open the next minor; never regenerate the pin.
 export const providersDetectVersionV11 = defineRpcContract({
   method: "providers.detectVersion",
   schemaVersion: { major: 1, minor: 1 } as const,
@@ -5255,6 +5290,12 @@ export const providersStartLoginUpgradeV16ToV17 = defineUpgradePath<
 });
 
 // v1.8 selects an explicit Antigravity CLI sign-in method.
+//
+// RELEASED: the 1.5.x release (`host-v1.5.6`) ships this line and every earlier
+// `providers.startLogin` line at these numbers.
+// `released-1-5-provider-lines.test.ts` pins each one's request and response.
+// On the first change to any of them, freeze that line under its versioned
+// names and open the next minor; never regenerate the pin.
 export const providersStartLoginV18 = defineRpcContract({
   method: "providers.startLogin",
   schemaVersion: { major: 1, minor: 8 } as const,
@@ -5435,6 +5476,11 @@ export const providersAwaitLoginUpgradeV25ToV26 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
+// RELEASED: the 1.5.x release (`host-v1.5.6`) ships this line and every earlier
+// `providers.awaitLogin` line at these numbers.
+// `released-1-5-provider-lines.test.ts` pins each one's request and response.
+// On the first change to any of them, freeze that line under its versioned
+// names and open the next minor; never regenerate the pin.
 export const providersAwaitLoginV27 = defineRpcContract({
   method: "providers.awaitLogin",
   schemaVersion: { major: 2, minor: 7 } as const,
@@ -5800,6 +5846,12 @@ export const providersNativeMutateUpgradeV14ToV15 = defineUpgradePath<
  * `providers.nativeMutate@1.6`: adds optional per-account targeting so
  * account-scoped providers (Antigravity) never fall through to an implicit
  * Terminal account.
+ *
+ * RELEASED: the 1.5.x release (`host-v1.5.6`) ships this line and every earlier
+ * `providers.nativeMutate` line at these numbers.
+ * `released-1-5-provider-lines.test.ts` pins each one's request and response.
+ * On the first change to any of them, freeze that line under its versioned
+ * names and open the next minor; never regenerate the pin.
  */
 export const providersNativeMutateV16 = defineRpcContract({
   method: "providers.nativeMutate",
@@ -6308,6 +6360,11 @@ export const providersEnsurePackV10 = defineRpcContract({
   responseSchema: providersEnsurePackResponseSchema,
 });
 
+// RELEASED: the 1.5.x release (`host-v1.5.6`) ships this line and every earlier
+// `providers.ensurePack` line at these numbers.
+// `released-1-5-provider-lines.test.ts` pins each one's request and response.
+// On the first change to any of them, freeze that line under its versioned
+// names and open the next minor; never regenerate the pin.
 export const providersEnsurePackV11 = defineRpcContract({
   method: "providers.ensurePack",
   schemaVersion: { major: 1, minor: 1 } as const,

@@ -269,6 +269,9 @@ const FIXTURES = {
   "providers.list@10.16": dump(providersListResponseSchemaV1016Preimage),
   // 10.17 froze when the row began carrying the observed Antigravity CLI.
   "providers.list@10.17": dump(providersListResponseSchemaV1017Preimage),
+  // 10.18 is the head and dumps LIVE. It and every row above it are RELEASED:
+  // the 1.5.x release (`host-v1.5.6`) ships them. On the first growth, freeze
+  // 10.18 under its `V1018` names and open 10.19; never regenerate these rows.
   "providers.list@10.18": dump(providersListResponseSchema),
   "providers.usePackVersion@1.0": dump(providersUsePackVersionResponseSchemaV10),
   "providers.usePackVersion@1.1": dump(providersUsePackVersionResponseSchema),

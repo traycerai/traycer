@@ -339,6 +339,9 @@ const LIVE_FROZEN_EXPORTS = {
   "providers.list@10.16": providersListResponseSchemaV1016Preimage,
   // 10.17 froze when the row began carrying the observed Antigravity CLI.
   "providers.list@10.17": providersListResponseSchemaV1017Preimage,
+  // 10.18 is the head and dumps LIVE. It and every row above it are RELEASED:
+  // the 1.5.x release (`host-v1.5.6`) ships them. On the first growth, freeze
+  // 10.18 under its `V1018` names and open 10.19; never regenerate these rows.
   "providers.list@10.18": providersListResponseSchema,
   // 1.0 is hand-frozen at the three-code failure arm when `macos-ineligible`
   // opened 1.1; its dump did not change by the freeze.

@@ -1433,6 +1433,12 @@ export const agentGuiListModelsUpgradeV10ToV11 = defineUpgradePath<
  * `agent.gui.listModels@1.2`: the account whose models are listed, like
  * `agent.gui.listCommands@1.1`'s. A 1.1 request is the ambient account's; a
  * host below 1.2 lists the ambient account's whatever the client asked.
+ *
+ * RELEASED: the 1.5.x release (`host-v1.5.6`) ships this line and every
+ * earlier `agent.gui.listModels` line at these numbers.
+ * `released-1-5-provider-lines.test.ts` pins each one's request and response.
+ * On the first change to any of them, freeze that line under its versioned
+ * names and open the next minor; never regenerate the pin.
  */
 export const agentGuiListModelsV12 = defineRpcContract({
   method: "agent.gui.listModels",

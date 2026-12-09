@@ -854,6 +854,12 @@ export const hostGetRateLimitUsageV60 = defineRpcContract({
 
 // 6.1 advertises that Antigravity usage is read by the CLI. Clients must
 // require this version at dispatch before requesting Antigravity usage.
+//
+// RELEASED: the 1.5.x release (`host-v1.5.6`) ships this line and every earlier
+// `host.getRateLimitUsage` line at these numbers.
+// `released-1-5-provider-lines.test.ts` pins each one's request and response.
+// On the first change to any of them, freeze that line under its versioned
+// names and open the next minor; never regenerate the pin.
 export const hostGetRateLimitUsageV61 = defineRpcContract({
   method: "host.getRateLimitUsage",
   schemaVersion: { major: 6, minor: 1 } as const,
