@@ -10,6 +10,7 @@ import type {
 import {
   cookieDomainInScope,
   cookieJarHost,
+  registrableDomain,
 } from "@traycer/protocol/host/browser/registrable-domain";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { isPersonalRemoteHost } from "@traycer-clients/shared/host-client/personal-remote-host";
@@ -194,6 +195,10 @@ function hostKeyOf(userId: string, hostId: string): string {
   return `${userId}\u0000${hostId}`;
 }
 
+function siteRemovalKey(userId: string, hostId: string, site: string): string {
+  return `${hostKeyOf(userId, hostId)}\u0000${registrableDomain(site) ?? site}`;
+}
+
 let active: RemoteNetworks | null = null;
 
 /**
@@ -237,6 +242,13 @@ export class RemoteNetworks {
    */
   private readonly removingPartitions = new Map<string, number>();
   private readonly forgetEpochs = new Map<string, number>();
+  /** The latest Remove all made this run, by home. */
+  private readonly forgetsMade = new Map<string, number>();
+  /** The latest Remove all each home answered this run. */
+  private readonly forgetsAnswered = new Map<string, number>();
+  private removalCount = 0;
+  /** The {@link removalCount} at each (home, site)'s latest removal. */
+  private readonly siteRemovals = new Map<string, number>();
   /**
    * The origins each remote partition's pages showed this run. localStorage
    * is not enumerable, so these are the only names a site clear has for the
@@ -694,9 +706,63 @@ export class RemoteNetworks {
     return this.forgetEpochs.get(hostKeyOf(userId, hostId)) ?? 0;
   }
 
-  bumpForgetEpoch(userId: string, hostId: string): void {
+  /** A Remove all of this home's partition, made at `forgottenAt`, starts now. */
+  bumpForgetEpoch(userId: string, hostId: string, forgottenAt: number): void {
     const key = hostKeyOf(userId, hostId);
     this.forgetEpochs.set(key, (this.forgetEpochs.get(key) ?? 0) + 1);
+    this.forgetsMade.set(
+      key,
+      Math.max(this.forgetsMade.get(key) ?? forgottenAt, forgottenAt),
+    );
+  }
+
+  /** The home answered `remotePartitionForgetApplied` for `forgottenAt`. */
+  noteForgetAnswered(
+    userId: string,
+    hostId: string,
+    forgottenAt: number,
+  ): void {
+    const key = hostKeyOf(userId, hostId);
+    this.forgetsAnswered.set(
+      key,
+      Math.max(this.forgetsAnswered.get(key) ?? forgottenAt, forgottenAt),
+    );
+  }
+
+  /**
+   * The latest Remove all of this home's partition that no connection has
+   * heard answered, or `null`: one made this run from the moment it starts,
+   * or one an earlier run left pending.
+   */
+  pendingForgetAt(userId: string, hostId: string): number | null {
+    const key = hostKeyOf(userId, hostId);
+    const latestMade = Math.max(
+      this.forgetsMade.get(key) ?? Number.NEGATIVE_INFINITY,
+      remotePartitionEntryFor(userId, hostId)?.pendingForgetAt ??
+        Number.NEGATIVE_INFINITY,
+    );
+    return latestMade >
+      (this.forgetsAnswered.get(key) ?? Number.NEGATIVE_INFINITY)
+      ? latestMade
+      : null;
+  }
+
+  /** Counts every one-site removal from a remote partition, of any home. */
+  removalGeneration(): number {
+    return this.removalCount;
+  }
+
+  /** Whether `site` was removed from this home's partition after `generation`. */
+  siteRemovedSince(
+    userId: string,
+    hostId: string,
+    site: string,
+    generation: number,
+  ): boolean {
+    return (
+      (this.siteRemovals.get(siteRemovalKey(userId, hostId, site)) ?? 0) >
+      generation
+    );
   }
 
   async flushPartition(partition: string): Promise<void> {
@@ -763,6 +829,15 @@ export class RemoteNetworks {
     partition: string,
     delta: BrowserRemotePartitionCookiesDelta,
   ): Promise<void> {
+    // Marked whether or not it can go home: a seed older than it, waiting in
+    // the site's queue behind the clear that carries it, sees it.
+    if (delta.removedKeys.length > 0) {
+      this.removalCount += 1;
+      this.siteRemovals.set(
+        siteRemovalKey(userId, hostId, delta.domain),
+        this.removalCount,
+      );
+    }
     if (this.disposed || this.isKnownTeamHost(hostId)) return Promise.resolve();
     if (this.deps.userId() !== userId) return Promise.resolve();
     const sent = this.deps.onPartitionDelta({
@@ -1090,6 +1165,7 @@ export class RemoteNetworks {
             }),
           ),
           capturedAt: delta.issuedAt,
+          removalId: null,
         });
       },
     });
@@ -1201,6 +1277,7 @@ async function clearSiteCarryingRemovals(
     cookies: after,
     removedKeys,
     capturedAt: Date.now(),
+    removalId: null,
   });
 }
 
@@ -1268,6 +1345,8 @@ export async function clearRemoteSiteForUser(
  * forget is recorded as pending first and stays pending until that home
  * answers `remotePartitionForgetApplied`, so one lost with a held stream that
  * is rebuilt, or written while offline, is sent again at the next attach.
+ * `holdForgetOnHost` is told as each home's forget starts, before its
+ * partition is touched.
  */
 export async function forgetRemoteLoginsForUser(
   userId: string,
@@ -1275,10 +1354,12 @@ export async function forgetRemoteLoginsForUser(
     hostId: string,
     forget: BrowserForgetRemotePartitionCookies,
   ) => boolean,
+  holdForgetOnHost: (hostId: string, forgottenAt: number) => void,
 ): Promise<void> {
   const forgottenAt = Date.now();
   await everyPartitionOf(userId, async (entry, partitionSession) => {
-    active?.bumpForgetEpoch(userId, entry.hostId);
+    active?.bumpForgetEpoch(userId, entry.hostId, forgottenAt);
+    holdForgetOnHost(entry.hostId, forgottenAt);
     const observer = active?.observerForPartition(entry.partition) ?? null;
     if (observer !== null) {
       await observer.suppressAll(() => partitionSession.clearStorageData());

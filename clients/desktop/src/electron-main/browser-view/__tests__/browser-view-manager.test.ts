@@ -2655,6 +2655,8 @@ describe("BrowserViewManager native tab lifecycle", () => {
             localStorage: [{ name: "token", value: "carried" }],
           },
         ],
+        forgetLedgerAcked: 0,
+        homePartition: null,
       },
       connectionId: null,
     });
@@ -4115,6 +4117,8 @@ describe("BrowserViewManager native tab lifecycle", () => {
             localStorage: [{ name: "token", value: "carried" }],
           },
         ],
+        forgetLedgerAcked: 0,
+        homePartition: null,
       },
       connectionId: null,
     } satisfies BrowserViewEnsureTab;
@@ -6640,6 +6644,8 @@ describe("BrowserViewManager renderer guest capability", () => {
             localStorage: [{ name: "token", value: "carried" }],
           },
         ],
+        forgetLedgerAcked: 0,
+        homePartition: null,
       },
       connectionId: null,
     });
@@ -9567,6 +9573,8 @@ describe("BrowserViewManager orphan release", () => {
             localStorage: [{ name: "token", value: "carried" }],
           },
         ],
+        forgetLedgerAcked: 0,
+        homePartition: null,
       },
     });
     const view = harness.guests[0];

@@ -35,7 +35,7 @@ export interface BrowserViewEnsureTab extends BrowserViewNativeTabKey {
    * `rt-1`'s remote partition rather than local `primary`/`isolated`.
    */
   readonly remoteRoute: boolean;
-  readonly seedStorageState: BrowserStorageState | null;
+  readonly seedStorageState: BrowserViewSeed | null;
   /**
    * The live stream incarnation the `createElectronTab` frame arrived on - the
    * SAME provenance `primaryProfileObserved` carries, and for the same reason:
@@ -45,6 +45,38 @@ export interface BrowserViewEnsureTab extends BrowserViewNativeTabKey {
    * gate closed.
    */
   readonly connectionId: string | null;
+}
+
+/**
+ * A home's sign-ins for one tab, and the forget-ledger revision the
+ * connection it came on had acked when the `createElectronTab` frame
+ * arrived. The home built the seed before it pruned anything above that, so
+ * the seed lands nothing for a site forgotten above it, whatever that
+ * connection acks while the tab is being placed.
+ */
+export interface BrowserViewSeed extends BrowserStorageState {
+  readonly forgetLedgerAcked: number;
+  /** `null` for a seed bound anywhere but a personal home's partition. */
+  readonly homePartition: BrowserViewHomePartitionGate | null;
+}
+
+/**
+ * What this desktop had removed from a home's partition, as the create for a
+ * tab drawn in it arrived. The seed is what the home's slice held when it
+ * built the create, so it lands nothing for a site removed above this.
+ */
+export interface BrowserViewHomePartitionGate {
+  readonly userId: string;
+  /** A Remove all the home had not answered. */
+  readonly forgetUnanswered: boolean;
+  readonly forgetEpoch: number;
+  /**
+   * The sites with a removal the home had not answered on this connection.
+   * `null` from a home below `browser.sessions@2.7`, which answers none.
+   */
+  readonly unansweredRemovalSites: readonly string[] | null;
+  /** The count of one-site removals, so a later one is seen. */
+  readonly removalGeneration: number;
 }
 
 /**

@@ -16,6 +16,7 @@ import {
   browserSessionsClientFrameV25Schema,
   browserSessionsClientFrameV26Schema,
   browserSessionsServerFrameSchema,
+  browserSessionsServerFrameV26Schema,
   browserSessionsServerFrameV21Schema,
   browserSessionsServerFrameV23Schema,
   browserSessionsServerFrameV24Schema,
@@ -99,7 +100,7 @@ describe("browser.sessions@2.6 contract", () => {
     expect(browserSessionsLine.versions[6].contract).toBe(browserSessionsV26);
 
     expect(browserSessionsV26.serverFrameSchema).toBe(
-      browserSessionsServerFrameSchema,
+      browserSessionsServerFrameV26Schema,
     );
     expect(browserSessionsV26.clientFrameSchema).toBe(
       browserSessionsClientFrameV26Schema,

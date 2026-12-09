@@ -245,6 +245,8 @@ function setup(
     canAcceptCreate: () => true,
     tabs,
     connectionId,
+    forgetLedgerAcked: () => 0,
+    homePartitionGate: () => null,
     sendFrame: (frame) => sent.push(frame),
     onTabBound: (capability) => bound.push(capability),
     onTabReleased: (capability) => released.push(capability),
@@ -318,6 +320,8 @@ function setupWithNativeCapture(
     canAcceptCreate: () => true,
     tabs,
     connectionId,
+    forgetLedgerAcked: () => 0,
+    homePartitionGate: () => null,
     sendFrame: (frame) => sent.push(frame),
     onTabBound: (capability) => bound.push(capability),
     onTabReleased: (capability) => released.push(capability),
@@ -670,7 +674,7 @@ describe("createElectronTabs", () => {
     ]);
   });
 
-  it("forwards a non-null seed verbatim to ensureTab", async () => {
+  it("forwards a non-null seed to ensureTab with the ack its connection had made", async () => {
     const recorder = createTabRecorder();
     const { sent, electronTabs } = setup(recorder.port, () => "connection-1");
     const seed: BrowserStorageState = {
@@ -693,7 +697,11 @@ describe("createElectronTabs", () => {
     electronTabs.handleFrame({ ...CREATE, seedStorageState: seed });
     await vi.waitFor(() => expect(recorder.ensured).toHaveLength(1));
 
-    expect(recorder.ensured[0]?.input.seedStorageState).toBe(seed);
+    expect(recorder.ensured[0]?.input.seedStorageState).toEqual({
+      ...seed,
+      forgetLedgerAcked: 0,
+      homePartition: null,
+    });
     expect(sent).toHaveLength(1);
   });
 
@@ -2150,6 +2158,8 @@ describe("remote route placement, seed stripping, and home-computer ownership", 
       canAcceptCreate: () => true,
       tabs: recorder.port,
       connectionId: () => "connection-1",
+      forgetLedgerAcked: () => 0,
+      homePartitionGate: () => null,
       sendFrame: (frame) => sent.push(frame),
       onTabBound: () => undefined,
       onTabReleased: () => undefined,
@@ -2219,6 +2229,8 @@ describe("remote route placement, seed stripping, and home-computer ownership", 
       canAcceptCreate: () => false,
       tabs: recorder.port,
       connectionId: () => "connection-1",
+      forgetLedgerAcked: () => 0,
+      homePartitionGate: () => null,
       sendFrame: (frame) => sent.push(frame),
       onTabBound: () => undefined,
       onTabReleased: () => undefined,
@@ -2256,6 +2268,8 @@ describe("remote route placement, seed stripping, and home-computer ownership", 
       canAcceptCreate: () => true,
       tabs,
       connectionId: () => "conn-a",
+      forgetLedgerAcked: () => 0,
+      homePartitionGate: () => null,
       sendFrame: (frame) => homeSent.push(frame),
       onTabBound: () => undefined,
       onTabReleased: () => undefined,
@@ -2271,6 +2285,8 @@ describe("remote route placement, seed stripping, and home-computer ownership", 
       canAcceptCreate: () => true,
       tabs,
       connectionId: () => "conn-b",
+      forgetLedgerAcked: () => 0,
+      homePartitionGate: () => null,
       sendFrame: (frame) => otherSent.push(frame),
       onTabBound: () => undefined,
       onTabReleased: () => undefined,

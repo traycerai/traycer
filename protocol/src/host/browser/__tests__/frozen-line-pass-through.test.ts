@@ -11,6 +11,7 @@ import type {
   BrowserSessionsServerFrameV23,
   BrowserSessionsServerFrameV24,
   BrowserSessionsServerFrameV25,
+  BrowserSessionsServerFrameV26,
 } from "@traycer/protocol/host/browser/contracts";
 import type { LiveOnlyKeyPathsOfFrames } from "@traycer/protocol/host/browser/frozen-line-keys";
 
@@ -68,9 +69,17 @@ type KeysPassedToAFrozenLineThatItLacks =
     >
   | LiveOnlyKeyPathsOfFrames<
       BrowserSessionsServerFrame,
-      BrowserSessionsServerFrameV25,
+      BrowserSessionsServerFrameV26,
       Extract<
         BrowserSessionsServerFrame["kind"],
+        BrowserSessionsServerFrameV26["kind"]
+      >
+    >
+  | LiveOnlyKeyPathsOfFrames<
+      BrowserSessionsServerFrameV26,
+      BrowserSessionsServerFrameV25,
+      Extract<
+        BrowserSessionsServerFrameV26["kind"],
         BrowserSessionsServerFrameV25["kind"]
       >
     >

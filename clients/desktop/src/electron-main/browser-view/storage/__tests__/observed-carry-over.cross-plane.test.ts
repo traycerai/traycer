@@ -31,6 +31,7 @@ import {
   BrowserCookieChangeObserver,
 } from "../browser-cookie-change-observer";
 import {
+  browserForgetLedgerConnectionAck,
   browserForgetLedgerDigestForHost,
   initBrowserForgetLedger,
   isBrowserForgetLedgerPendingAck,
@@ -164,11 +165,13 @@ class DesktopReceiveHarness {
     connectionId: string,
   ): Promise<BrowserObservedProfileOutcome> {
     // The stream owner adds the connection provenance the frame never
-    // carries - `frame` itself already came through the real server-frame
-    // union, the only narrowing layer left on this side of the wire.
+    // carries, and what that connection has acked as the frame arrives -
+    // `frame` itself already came through the real server-frame union, the
+    // only narrowing layer left on this side of the wire.
     const observed = {
       source: "observed" as const,
       connectionId,
+      forgetLedgerAcked: browserForgetLedgerConnectionAck(connectionId),
       hostId: HOST_ID,
       domain: frame.domain,
       cookies: frame.cookies,
@@ -176,6 +179,7 @@ class DesktopReceiveHarness {
     const result = await applyBrowserObservedProfile(observed, {
       now: () => Date.now(),
       isForgottenPendingAck: isBrowserForgetLedgerPendingAck,
+      isRemovalUnanswered: () => false,
       isHeadlessOriginKey: isHeadlessOriginCookieKey,
       // Wired exactly as `browser-view-ipc.ts` wires it, observer half
       // included - the half `ObservedApplyHarness` has no observer for.

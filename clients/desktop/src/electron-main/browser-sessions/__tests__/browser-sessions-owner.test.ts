@@ -1135,7 +1135,11 @@ describe("the browser.sessions jar plane lives in main", () => {
     expect(harness.tabs.ensured).toHaveLength(1);
     // The seed reached the one validated write path with its provenance, and
     // never transited a renderer: the frame that carries it is not projected.
-    expect(harness.tabs.ensured[0]?.input.seedStorageState).toEqual(SEED);
+    expect(harness.tabs.ensured[0]?.input.seedStorageState).toEqual({
+      ...SEED,
+      forgetLedgerAcked: 0,
+      homePartition: null,
+    });
     expect(harness.tabs.ensured[0]?.input.connectionId).not.toBeNull();
     expect(harness.tabs.ensured[0]?.windowId).toBe("window-1");
     expect(renderedFrameKinds(harness.emitted)).toEqual(["snapshot"]);
@@ -1549,6 +1553,39 @@ describe("the browser.sessions jar plane lives in main", () => {
 
     expect(harness.jar.acks[1]?.sentRevision).toBe(0);
     expect(harness.jar.acks[1]?.connectionId).not.toBe(firstConnectionId);
+  });
+
+  it("carries on each jar write the ack its connection had made when the frame arrived", async () => {
+    harness.jar.ledger = { forgetAllAt: null, domains: [], revision: 4 };
+    const session = await openLiveStream(harness, registry, "window-1");
+    const ack: BrowserSessionsServerFrame = {
+      kind: "primaryProfileForgetLedgerAck",
+      hasBinaryPayload: false,
+      revision: 4,
+    };
+
+    // A create and a sign-in the home sent before it pruned, then its ack,
+    // then one of each it sent after.
+    session.emit(createTabFrame(), null);
+    session.emit(observedProfileFrame(), null);
+    session.emit(ack, null);
+    session.emit(
+      { ...createTabFrame(), requestId: "create-2", tabId: "tab-2" },
+      null,
+    );
+    session.emit(observedProfileFrame(), null);
+    await vi.waitFor(() => {
+      expect(harness.tabs.ensured).toHaveLength(2);
+    });
+
+    expect(
+      harness.tabs.ensured.map(
+        (entry) => entry.input.seedStorageState?.forgetLedgerAcked,
+      ),
+    ).toEqual([0, 4]);
+    expect(
+      harness.jar.observed.map((observed) => observed.forgetLedgerAcked),
+    ).toEqual([0, 4]);
   });
 
   it("re-pushes the digest to a live stream when a forget lands in another window", async () => {

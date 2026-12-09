@@ -3,7 +3,15 @@ import type {
   BrowserStorageCookie,
   BrowserStorageState,
 } from "@traycer/protocol/host/browser/contracts";
-import type { BrowserViewEnsureTab } from "../../browser-view/browser-view-port";
+import type {
+  BrowserViewEnsureTab,
+  BrowserViewHomePartitionGate,
+  BrowserViewSeed,
+} from "../../browser-view/browser-view-port";
+import type {
+  RemoteNetworks,
+  RemoteNetworksDeps,
+} from "../../browser-view/remote-network/remote-networks";
 
 /**
  * The `createElectronTab` storage seed, through the same lock as the observed
@@ -89,6 +97,28 @@ const managerOptions = vi.hoisted(() => ({
       ) => Promise<BrowserStorageState | null>)
     | null,
 }));
+
+/** The home networks the registered IPC built, which a seed is measured against. */
+const homeNetworks = vi.hoisted(() => ({
+  latest: null as RemoteNetworks | null,
+}));
+
+vi.mock(
+  "../../browser-view/remote-network/remote-networks",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("../../browser-view/remote-network/remote-networks")
+      >();
+    class RecordedRemoteNetworks extends actual.RemoteNetworks {
+      constructor(deps: RemoteNetworksDeps) {
+        super(deps);
+        homeNetworks.latest = this;
+      }
+    }
+    return { ...actual, RemoteNetworks: RecordedRemoteNetworks };
+  },
+);
 
 vi.mock("../../browser-view/browser-view-manager", () => ({
   BrowserViewManager: class {
@@ -261,22 +291,105 @@ async function seedInto(
     localStorage: { name: string; value: string }[];
   }[],
 ): Promise<BrowserStorageState | null> {
+  return await applySeed(session, {
+    cookies,
+    origins,
+    forgetLedgerAcked: await ackedOnArrival(),
+    homePartition: null,
+  });
+}
+
+/**
+ * What the create's connection has acked as the frame arrives now, which the
+ * stream owner carries on its seed.
+ */
+async function ackedOnArrival(): Promise<number> {
+  const ledger =
+    await import("../../browser-view/storage/browser-forget-ledger");
+  return fixture.connectionId === null
+    ? 0
+    : ledger.browserForgetLedgerConnectionAck(fixture.connectionId);
+}
+
+/** A freshly registered IPC's seed path, and the home networks it reads. */
+async function registerSeedPath(): Promise<{
+  readonly networks: RemoteNetworks;
+  readonly apply: (
+    session: object,
+    seedStorageState: BrowserViewSeed,
+  ) => Promise<BrowserStorageState | null>;
+}> {
   const { registerBrowserViewIpc } = await import("../browser-view-ipc");
   registerBrowserViewIpc(makeBridge() as never);
   const apply = managerOptions.seedStorageState;
-  if (apply === null) throw new Error("The manager was given no seed path");
-  return await apply(
+  const networks = homeNetworks.latest;
+  if (apply === null || networks === null) {
+    throw new Error("The manager was given no seed path");
+  }
+  return {
+    networks,
+    apply: (session, seedStorageState) =>
+      apply(
+        {
+          hostId: "host-1",
+          sessionId: "session-1",
+          tabId: "tab-1",
+          requestedUrl: "https://app.example.test/inbox",
+          profile: "primary",
+          remoteRoute: false,
+          seedStorageState,
+          connectionId: fixture.connectionId,
+        },
+        { session },
+      ),
+  };
+}
+
+/** A seed that already arrived, landing in `session` now. */
+async function applySeed(
+  session: object,
+  seedStorageState: BrowserViewSeed,
+): Promise<BrowserStorageState | null> {
+  return await (await registerSeedPath()).apply(session, seedStorageState);
+}
+
+/** A real tab's partition on `host-1`, which a home's seed lands in. */
+const HOME_PARTITION = { partition: "persist:traycer-remote-home" };
+
+/** What `host-1`'s partition held removed as a create arrives now. */
+function homePartitionOnArrival(
+  networks: RemoteNetworks,
+  overrides: Partial<BrowserViewHomePartitionGate>,
+): BrowserViewHomePartitionGate {
+  return {
+    userId: "user-1",
+    forgetUnanswered: networks.pendingForgetAt("user-1", "host-1") !== null,
+    forgetEpoch: networks.forgetEpoch("user-1", "host-1"),
+    unansweredRemovalSites: [],
+    removalGeneration: networks.removalGeneration(),
+    ...overrides,
+  };
+}
+
+/** Carries a removal of `site` home from `hostId`'s partition, as a clear does. */
+async function removeFromHomePartition(
+  networks: RemoteNetworks,
+  hostId: string,
+  site: string,
+): Promise<void> {
+  await networks.dispatchOrQueueDelta(
+    "user-1",
+    hostId,
+    HOME_PARTITION.partition,
     {
-      hostId: "host-1",
-      sessionId: "session-1",
-      tabId: "tab-1",
-      requestedUrl: "https://app.example.test/inbox",
-      profile: "primary",
-      remoteRoute: false,
-      seedStorageState: { cookies, origins },
-      connectionId: fixture.connectionId,
+      domain: site,
+      cookies: [],
+      removedKeys: [
+        { domain: site, name: "sid", path: "/", valueDigest: null },
+      ],
+      capturedAt: Date.now(),
+      removalId: null,
     },
-    { session },
   );
 }
 
@@ -356,7 +469,12 @@ describe("createElectronTab storage seed", () => {
         requestedUrl: "about:blank",
         profile: "primary",
         remoteRoute: false,
-        seedStorageState: { cookies: [seedCookie("sid", {})], origins: [] },
+        seedStorageState: {
+          cookies: [seedCookie("sid", {})],
+          origins: [],
+          forgetLedgerAcked: 0,
+          homePartition: null,
+        },
         connectionId: fixture.connectionId,
       },
       { session: { partition: fixture.durablePartition } },
@@ -414,7 +532,7 @@ describe("createElectronTab storage seed", () => {
       { name: "prefs", domain: "sub.example.test" },
     ]);
   });
-  it("refuses the whole seed for a site the user forgot until the sending connection acks", async () => {
+  it("refuses a seed for a site the user forgot until its home acks, then lands a later one for the site signed into again", async () => {
     const { registerBrowserViewIpc } = await import("../browser-view-ipc");
     const ledger =
       await import("../../browser-view/storage/browser-forget-ledger");
@@ -448,6 +566,48 @@ describe("createElectronTab storage seed", () => {
     expect(fixture.retained).toEqual([ORIGIN.origin]);
     expect(await seedRefusalLines()).toEqual([refusalLine("ledger-unacked")]);
   });
+
+  it.each([
+    {
+      forgot: "the site",
+      forget: (
+        ledger: typeof import("../../browser-view/storage/browser-forget-ledger"),
+      ) => ledger.recordForgottenBrowserSite("example.test"),
+    },
+    {
+      forgot: "every site",
+      forget: (
+        ledger: typeof import("../../browser-view/storage/browser-forget-ledger"),
+      ) => ledger.recordForgetAllBrowserLogins(),
+    },
+  ])(
+    "lands nothing from a create sent before its home heard the user forgot $forgot, though the ack lands first",
+    async ({ forget }) => {
+      const ledger =
+        await import("../../browser-view/storage/browser-forget-ledger");
+      const revision = await forget(ledger);
+      const arrived: BrowserViewSeed = {
+        cookies: [seedCookie("sid", {})],
+        origins: [ORIGIN],
+        forgetLedgerAcked: await ackedOnArrival(),
+        homePartition: null,
+      };
+      // The home prunes and acks while the tab is still being placed.
+      await ledger.recordForgetLedgerAck({
+        connectionId: "connection-1",
+        hostId: "host-1",
+        revision,
+        sentRevision: revision,
+      });
+
+      expect(
+        await applySeed({ partition: fixture.durablePartition }, arrived),
+      ).toBeNull();
+      expect(fixture.merged).toEqual([]);
+      expect(fixture.retained).toEqual([]);
+      expect(await seedRefusalLines()).toEqual([refusalLine("ledger-unacked")]);
+    },
+  );
 
   it("drops a seed over the shared per-frame cookie bound, whole", async () => {
     const { BROWSER_PRIMARY_PROFILE_OBSERVED_MAX_COOKIES } =
@@ -535,5 +695,82 @@ describe("createElectronTab storage seed", () => {
 
     expect(seeded?.origins).toEqual([ORIGIN]);
     expect(fixture.retained).toEqual([ORIGIN.origin]);
+  });
+
+  describe("into a home's partition", () => {
+    it.each([
+      {
+        removal:
+          "the site, made before the create arrived and not yet answered",
+        unanswered: { unansweredRemovalSites: ["example.test"] },
+        after: async (): Promise<void> => undefined,
+      },
+      {
+        removal:
+          "every site, made before the create arrived and not yet answered",
+        unanswered: { forgetUnanswered: true },
+        after: async (): Promise<void> => undefined,
+      },
+      {
+        removal: "the site, made after the create arrived",
+        unanswered: {},
+        after: (networks: RemoteNetworks) =>
+          removeFromHomePartition(networks, "host-1", "example.test"),
+      },
+      {
+        removal: "every site, made after the create arrived",
+        unanswered: {},
+        after: async (networks: RemoteNetworks): Promise<void> => {
+          networks.bumpForgetEpoch("user-1", "host-1", Date.now());
+        },
+      },
+    ])(
+      "lands nothing from a seed older than a removal there of $removal",
+      async ({ unanswered, after }) => {
+        fixture.connectionId = "home-connection";
+        const { networks, apply } = await registerSeedPath();
+        const arrived: BrowserViewSeed = {
+          cookies: [seedCookie("sid", {})],
+          origins: [ORIGIN],
+          forgetLedgerAcked: 0,
+          homePartition: homePartitionOnArrival(networks, unanswered),
+        };
+        await after(networks);
+
+        expect(await apply(HOME_PARTITION, arrived)).toBeNull();
+        expect(fixture.merged).toEqual([]);
+        expect(await seedRefusalLines()).toEqual([
+          refusalLine("removal-unanswered"),
+        ]);
+      },
+    );
+
+    it("lands a seed once no removal of its site there is outstanding, and from a 2.6 home whatever it removed", async () => {
+      fixture.connectionId = "home-connection";
+      const { networks, apply } = await registerSeedPath();
+      const answered = homePartitionOnArrival(networks, {
+        unansweredRemovalSites: ["other.test"],
+      });
+      const fromOlderHome = homePartitionOnArrival(networks, {
+        unansweredRemovalSites: null,
+      });
+      await removeFromHomePartition(networks, "host-1", "other.test");
+      await removeFromHomePartition(networks, "host-2", "example.test");
+
+      for (const homePartition of [answered, fromOlderHome]) {
+        await apply(HOME_PARTITION, {
+          cookies: [seedCookie("sid", {})],
+          origins: [],
+          forgetLedgerAcked: 0,
+          homePartition,
+        });
+      }
+
+      expect(fixture.merged).toEqual([
+        { name: "sid", domain: "example.test" },
+        { name: "sid", domain: "example.test" },
+      ]);
+      expect(await seedRefusalLines()).toEqual([]);
+    });
   });
 });

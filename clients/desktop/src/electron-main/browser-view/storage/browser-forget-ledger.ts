@@ -895,12 +895,21 @@ export function releaseBrowserForgetLedgerConnection(
 }
 
 /**
- * Is this observation for a site the user forgot at a revision this connection
- * has not confirmed pruning?
+ * The revision this connection has acked pruning through, 0 before its first
+ * ack. A write from a home reads it as the write ARRIVES, because a stream is
+ * ordered: what the home sent before this ack, it built before it pruned.
+ */
+export function browserForgetLedgerConnectionAck(connectionId: string): number {
+  return ackedByConnectionId.get(connectionId) ?? 0;
+}
+
+/**
+ * Is this write from a home for a site the user forgot at a revision above
+ * `acked`, what its connection had acked when the write arrived?
  *
  * This is the whole no-resurrection gate, and it answers on facts only: the
- * ledger says the site was forgotten at revision R, the connection has acked
- * through A, and an observation is refused exactly when R > A. Before a
+ * ledger says the site was forgotten at revision R, the write's connection had
+ * acked through A, and the write is refused exactly when R > A. Before a
  * connection's first ack, A is 0 and everything the ledger covers is refused -
  * which is right, because a host that has told this machine nothing has told it
  * nothing about the forget either.
@@ -909,10 +918,10 @@ export function releaseBrowserForgetLedgerConnection(
  * no per-domain row to stand on.
  */
 export function isBrowserForgetLedgerPendingAck(input: {
-  readonly connectionId: string;
+  readonly acked: number;
   readonly domain: string;
 }): boolean {
-  const acked = ackedByConnectionId.get(input.connectionId) ?? 0;
+  const { acked } = input;
   const forgetAll = ledger.forgetAll;
   if (forgetAll !== null && forgetAll.revision > acked) return true;
   // Collapsed the same way every other jar path collapses a domain, so a

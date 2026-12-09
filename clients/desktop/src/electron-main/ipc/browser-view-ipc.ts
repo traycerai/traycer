@@ -31,6 +31,7 @@ import { BrowserViewManager } from "../browser-view/browser-view-manager";
 import { observeNativeTabClosed } from "../browser-view/native-tab-close-observer";
 import type {
   BrowserViewGuestAttachResult,
+  BrowserViewHomePartitionGate,
   BrowserViewPopupCreateWindowOptions,
   BrowserViewPopupWindow,
   BrowserViewWindow,
@@ -96,6 +97,7 @@ import {
   BrowserJarSerializer,
 } from "../browser-view/storage/browser-jar-serializer";
 import {
+  browserForgetLedgerConnectionAck,
   browserForgetLedgerDigestForHost,
   browserForgetLedgerPendingClears,
   isBrowserForgetLedgerPendingAck,
@@ -148,10 +150,13 @@ import {
   isRemoteIsolatedPartition,
   isRemotePartition,
   recordPendingRemotePartitionRemovals,
+  recordUnansweredRemotePartitionRemoval,
   remotePartitionOwesClear,
   removeRemotePartitions,
+  retireRemotePartitionRemoval,
   setRemotePartitionRemovalHook,
   setRemotePartitionsWipedHook,
+  unansweredRemotePartitionRemovals,
 } from "../browser-view/remote-network/remote-partition-store";
 import {
   createBrowserSessionsHostDirectory,
@@ -431,6 +436,13 @@ export function registerBrowserViewIpc(
                     hostId,
                     forget,
                   ),
+                (hostId, forgottenAt) => {
+                  sessions.holdRemotePartitionForget(
+                    forgettingUserId,
+                    hostId,
+                    forgottenAt,
+                  );
+                },
               );
             } catch (error) {
               failure ??= { error };
@@ -465,15 +477,18 @@ export function registerBrowserViewIpc(
    * so there is exactly one place that decides what a host may write and one
    * set of traces to read afterwards. Only the jar the write targets differs,
    * which is why it is the argument: the observed frame always means the
-   * shared `primary` jar, while a seed means the guest's own.
+   * shared `primary` jar, while a seed means the guest's own, and only a
+   * seed can be bound for a home's partition.
    */
   const applyHostContributedCookies = async (
     observed: BrowserObservedProfile,
     getTargetJar: () => BrowserObservedProfileTarget,
+    isRemovalUnanswered: (domain: string) => boolean,
   ): Promise<BrowserObservedProfileResult> => {
     const result = await applyBrowserObservedProfile(observed, {
       now: () => Date.now(),
       isForgottenPendingAck: isBrowserForgetLedgerPendingAck,
+      isRemovalUnanswered,
       isHeadlessOriginKey: isHeadlessOriginCookieKey,
       // Durable ownership precedes the merge; insert marks precede only real
       // writes, so an unchanged replay cannot mask a later desktop edit.
@@ -513,6 +528,35 @@ export function registerBrowserViewIpc(
     () => powerMonitor,
   );
   let remoteNetworks: RemoteNetworks | null = null;
+  /**
+   * Whether a seed bound for a home's partition is older than a removal this
+   * desktop made there (see `BrowserViewHomePartitionGate`): a Remove all the
+   * home had not answered when the create arrived, or one made since, and
+   * the same for a removal of `site`.
+   */
+  const isHomePartitionSeedStale = (
+    gate: BrowserViewHomePartitionGate,
+    hostId: string,
+    site: string,
+  ): boolean => {
+    if (
+      gate.forgetUnanswered ||
+      gate.unansweredRemovalSites?.includes(site) === true
+    ) {
+      return true;
+    }
+    const networks = remoteNetworks;
+    if (networks === null) return false;
+    return (
+      networks.forgetEpoch(gate.userId, hostId) !== gate.forgetEpoch ||
+      networks.siteRemovedSince(
+        gate.userId,
+        hostId,
+        site,
+        gate.removalGeneration,
+      )
+    );
+  };
   const electronWindow = (windowId: string): BrowserWindow | null => {
     const window = bridge.windowRegistry.getRecordById(windowId)?.window;
     return isElectronBrowserWindow(window) ? window : null;
@@ -740,17 +784,15 @@ export function registerBrowserViewIpc(
             },
           })
         : webContents.session;
+      const homePartition = input.seedStorageState.homePartition;
       const result = await applyHostContributedCookies(
         {
           source: "seed",
           // The STREAM's connection, same provenance an observed frame
-          // carries, because both watermarks the applier reads are keyed by
-          // it: the forget ledger's per-connection ack (a synthetic id has
-          // acked nothing, so one forget would refuse every later seed
-          // forever) and the observed replay budget. Off-connection there is
-          // no ack to find, and the gate refusing is the safe direction.
+          // carries, which the trace and the observed replay budget key on.
           connectionId:
             input.connectionId ?? `seed:${input.hostId}:${input.sessionId}`,
+          forgetLedgerAcked: input.seedStorageState.forgetLedgerAcked,
           hostId: input.hostId,
           domain: scope,
           cookies: input.seedStorageState.cookies,
@@ -762,13 +804,16 @@ export function registerBrowserViewIpc(
           session: seedTargetSession,
           durableJar: isPrimaryDurable,
         }),
+        (site) =>
+          homePartition !== null &&
+          isHomePartitionSeedStale(homePartition, input.hostId, site),
       );
       // One verdict for the whole seed. The frame-level refusals are the ones
       // that mean "this write may not land at all" - above all `ledger-unacked`,
-      // where the user forgot this site and the sending connection has not
-      // acked pruning it. Seeding the localStorage of a site whose cookies were
-      // just refused would restore by another door exactly what the forget
-      // removed.
+      // where the user forgot this site and the sending connection had not
+      // acked pruning it when the create arrived. Seeding the localStorage of
+      // a site whose cookies were just refused would restore by another door
+      // exactly what the forget removed.
       if (result.outcome !== "applied") return refuseSeed(result.outcome);
       // The localStorage half has no per-key merge: installing it runs
       // `clear()` and rewrites the whole origin, which is a DESTRUCTIVE write
@@ -1067,12 +1112,14 @@ export function registerBrowserViewIpc(
         await applyHostContributedCookies(
           { source: "observed", ...observed },
           primaryProfileTarget,
+          () => false,
         );
       },
       wrapStoreKey,
       unwrapStoreKey,
       attestDesktopIdentity,
       readForgetLedger: browserForgetLedgerDigestForHost,
+      readForgetLedgerAck: browserForgetLedgerConnectionAck,
       recordForgetLedgerAck,
       releaseForgetLedgerConnection: releaseBrowserForgetLedgerConnection,
       onForgetLedgerChanged: onBrowserForgetLedgerChanged,
@@ -1106,8 +1153,16 @@ export function registerBrowserViewIpc(
           capturedAt: delta.capturedAt,
         });
       },
-      acknowledgeForget: (userId, hostId, forgottenAt) =>
-        acknowledgeRemotePartitionForget(userId, hostId, forgottenAt),
+      acknowledgeForget: (userId, hostId, forgottenAt) => {
+        remoteNetworks?.noteForgetAnswered(userId, hostId, forgottenAt);
+        return acknowledgeRemotePartitionForget(userId, hostId, forgottenAt);
+      },
+      pendingForgetAt: (userId, hostId) =>
+        remoteNetworks?.pendingForgetAt(userId, hostId) ?? null,
+      removalGeneration: () => remoteNetworks?.removalGeneration() ?? 0,
+      recordUnansweredRemoval: recordUnansweredRemotePartitionRemoval,
+      unansweredRemovals: unansweredRemotePartitionRemovals,
+      retireRemoval: retireRemotePartitionRemoval,
     },
     tabs: manager,
     nativeCapture: manager,
@@ -1620,9 +1675,13 @@ export function registerBrowserViewIpc(
           log.info("[browser-view] clearing one site was not confirmed");
           return;
         }
-        await createdRemoteNetworks.clearSiteInTab(
-          realTab.domain,
-          realTab.guestSession,
+        // In the site's queue, so a home's seed for the site lands wholly
+        // before the clear or is refused after it.
+        await jarSerializer.runOnDomain(realTab.domain, () =>
+          createdRemoteNetworks.clearSiteInTab(
+            realTab.domain,
+            realTab.guestSession,
+          ),
         );
         return;
       }
@@ -1816,7 +1875,9 @@ export function registerBrowserViewIpc(
       await clearOneSavedLoginSite(domain);
       const clearingUserId = jarPlanePrincipal()?.userId ?? null;
       if (clearingUserId !== null) {
-        await clearRemoteSiteForUser(clearingUserId, domain);
+        await jarSerializer.runOnDomain(domain, () =>
+          clearRemoteSiteForUser(clearingUserId, domain),
+        );
       }
       return true;
     },

@@ -220,6 +220,7 @@ import {
 import {
   browserRemotePartitionsFilePath,
   initRemotePartitionStore,
+  recordPendingRemotePartitionForget,
   recordRemotePartition,
   remotePartitionEntryFor,
   remotePartitionFor,
@@ -1139,15 +1140,36 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
       readonly forget: BrowserForgetRemotePartitionCookies;
       readonly pendingAtSend: number | null;
     }> = [];
-    await forgetRemoteLoginsForUser("user-a", (hostId, forget) => {
-      forgetCalls.push({
-        hostId,
-        forget,
-        pendingAtSend:
-          remotePartitionEntryFor("user-a", hostId)?.pendingForgetAt ?? null,
-      });
-      return hostId === "online-home";
-    });
+    const holds: Array<{
+      readonly hostId: string;
+      readonly forgottenAt: number;
+      readonly clearsBefore: number;
+    }> = [];
+    const partitionOf = new Map([
+      ["online-home", online.partition],
+      ["offline-sandbox", offline.partition],
+      ["team-home", team.partition],
+    ]);
+    await forgetRemoteLoginsForUser(
+      "user-a",
+      (hostId, forget) => {
+        forgetCalls.push({
+          hostId,
+          forget,
+          pendingAtSend:
+            remotePartitionEntryFor("user-a", hostId)?.pendingForgetAt ?? null,
+        });
+        return hostId === "online-home";
+      },
+      (hostId, forgottenAt) => {
+        holds.push({
+          hostId,
+          forgottenAt,
+          clearsBefore: getOrCreateSession(partitionOf.get(hostId) ?? "")
+            .clearStorageDataCalls,
+        });
+      },
+    );
     await networks.flushAllPartitions();
 
     // No per-key removal deltas emitted for the emptied partitions.
@@ -1168,6 +1190,107 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
       ).toBe(call.forget.forgottenAt);
     }
     expect(getOrCreateSession(team.partition).clearStorageDataCalls).toBe(1);
+    // Each home's live connections hold the forget from before its partition
+    // is touched.
+    const forgottenAt = forgetCalls[0]?.forget.forgottenAt;
+    expect(holds).toEqual(
+      ["online-home", "offline-sandbox", "team-home"].map((hostId) => ({
+        hostId,
+        forgottenAt,
+        clearsBefore: 0,
+      })),
+    );
+  });
+
+  it("marks a site removed from a home's partition as its removal is carried home, and no other site or home", async () => {
+    const entries = new Map<string, HostDirectoryEntry>([
+      [
+        "live-home",
+        makeRemoteEntry({
+          hostId: "live-home",
+          label: "Live Home",
+          kind: "personal",
+          ownerId: "user-a",
+          ownerKind: "user",
+        }),
+      ],
+    ]);
+    const networks = makeNetworks({
+      userId: () => "user-a",
+      entries,
+      delivered: [],
+      online: () => true,
+      onPortOpen: () => undefined,
+    });
+    const live = await networks.ensure("live-home");
+    if (live.kind !== "ready") throw new Error("expected ready");
+    const coldPartition = remotePartitionFor("user-a", "cold-home");
+    await recordRemotePartition({
+      userId: "user-a",
+      hostId: "cold-home",
+      partition: coldPartition,
+    });
+    getOrCreateSession(coldPartition).seed(
+      makeCookie({ name: "cold_sid", domain: "clear-me.test" }),
+    );
+    const liveSession = getOrCreateSession(live.partition);
+    liveSession.seed(
+      makeCookie({ name: "live_sid", domain: "tab-clear.test" }),
+    );
+    const before = networks.removalGeneration();
+
+    await networks.clearSiteInTab("tab-clear.test", liveSession);
+    await clearRemoteSiteForUser("user-a", "clear-me.test");
+
+    const removedSince = (hostId: string, site: string): boolean =>
+      networks.siteRemovedSince("user-a", hostId, site, before);
+    expect(removedSince("live-home", "tab-clear.test")).toBe(true);
+    expect(removedSince("cold-home", "clear-me.test")).toBe(true);
+    expect(removedSince("live-home", "clear-me.test")).toBe(false);
+    expect(removedSince("cold-home", "tab-clear.test")).toBe(false);
+    expect(
+      networks.siteRemovedSince(
+        "user-a",
+        "live-home",
+        "tab-clear.test",
+        networks.removalGeneration(),
+      ),
+    ).toBe(false);
+  });
+
+  it("reports a Remove all of a home's partition pending from its start until a connection hears it answered, and one an earlier run left pending", async () => {
+    const makeHomeNetworks = (): RemoteNetworks =>
+      makeNetworks({
+        userId: () => "user-a",
+        entries: new Map(),
+        delivered: [],
+        online: () => true,
+        onPortOpen: () => undefined,
+      });
+    const networks = makeHomeNetworks();
+    const pending = (): number | null =>
+      networks.pendingForgetAt("user-a", "home");
+
+    expect(pending()).toBeNull();
+    networks.bumpForgetEpoch("user-a", "home", 1_000);
+    expect(pending()).toBe(1_000);
+    networks.noteForgetAnswered("user-a", "home", 999);
+    expect(pending()).toBe(1_000);
+    networks.noteForgetAnswered("user-a", "home", 1_000);
+    expect(pending()).toBeNull();
+    networks.bumpForgetEpoch("user-a", "home", 2_000);
+    expect(pending()).toBe(2_000);
+
+    await recordRemotePartition({
+      userId: "user-a",
+      hostId: "cold-home",
+      partition: remotePartitionFor("user-a", "cold-home"),
+    });
+    await recordPendingRemotePartitionForget("user-a", "cold-home", 500);
+    const restarted = makeHomeNetworks();
+    expect(restarted.pendingForgetAt("user-a", "cold-home")).toBe(500);
+    restarted.noteForgetAnswered("user-a", "cold-home", 500);
+    expect(restarted.pendingForgetAt("user-a", "cold-home")).toBeNull();
   });
 
   it("disposes observers on removePartition, endNetworksExcept, retireListener, followDirectory (removed/owner/team), and dispose", async () => {
@@ -1395,7 +1518,11 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     });
     await networks.clearSiteInTab("secret-site.test", sess);
     await networks.flushPartition(answer.partition);
-    await forgetRemoteLoginsForUser("user-a", () => false);
+    await forgetRemoteLoginsForUser(
+      "user-a",
+      () => false,
+      () => undefined,
+    );
 
     const serializedLogs = JSON.stringify([
       ...vi.mocked(log.debug).mock.calls,

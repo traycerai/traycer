@@ -404,6 +404,7 @@ vi.mock("../../browser-sessions/browser-sessions-owner", () => ({
     sendForgetRemotePartitionCookies(): boolean {
       return false;
     }
+    holdRemotePartitionForget(): void {}
     reportGuestsClosed(
       capabilities: readonly BrowserViewNativeTabCapability[],
       reason: string,
@@ -1252,6 +1253,8 @@ describe("remote-network IPC wiring", () => {
       canAcceptCreate: () => true,
       tabs: port,
       connectionId: () => "connection-1",
+      forgetLedgerAcked: () => 0,
+      homePartitionGate: () => null,
       sendFrame: (frame) => sent.push(frame),
       onTabBound: () => undefined,
       onTabReleased: () => undefined,

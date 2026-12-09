@@ -314,6 +314,9 @@ export async function clearLegacyBrowserViewJar(): Promise<void> {
  * else: the ephemeral jar's logins are gone at quit, an isolated partition
  * shares nothing by construction (spec §6.1), and another account's jar is
  * not this account's to report.
+ *
+ * After an account switch, the first-minute mark starts at the new
+ * account's attach.
  */
 function observePrimaryProfileCookieChanges(
   partition: string,

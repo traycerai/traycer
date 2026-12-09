@@ -480,6 +480,8 @@ describe("native browser tab IPC", () => {
           localStorage: [{ name: "token", value: "carried" }],
         },
       ],
+      forgetLedgerAcked: 0,
+      homePartition: null,
     };
     const input: BrowserViewEnsureTab = {
       hostId: "host-1",

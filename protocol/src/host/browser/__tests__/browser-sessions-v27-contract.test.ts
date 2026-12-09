@@ -9,10 +9,14 @@ import {
   browserSessionsClientFrameV25Schema,
   browserSessionsClientFrameV26Schema,
   browserSessionsServerFrameSchema,
+  browserSessionsServerFrameV26Schema,
   browserSessionsV26,
   browserSessionsV27,
+  isBrowserSessionsJarServerFrame,
   projectBrowserSessionsClientFrameToV25,
   projectBrowserSessionsClientFrameToV26,
+  projectBrowserSessionsServerFrameToV25,
+  projectBrowserSessionsServerFrameToV26,
 } from "@traycer/protocol/host/browser/contracts";
 import { browserCookieValueDigest } from "@traycer/protocol/host/browser/cookie-value-digest";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
@@ -52,6 +56,7 @@ const remotePartitionDelta = {
   cookies: [sampleCookie],
   removedKeys: [removedWithDigest],
   capturedAt: 2_000,
+  removalId: "removal-1",
 } as const;
 
 describe("browser.sessions@2.7 contract", () => {
@@ -113,8 +118,13 @@ describe("browser.sessions@2.7 contract", () => {
     }
   });
 
-  it("keeps the digest off the frozen 2.6 and older lines, and projects it away for them", () => {
-    for (const frame of [primaryDelta, remotePartitionDelta]) {
+  it("keeps the digest and the removal id off the frozen 2.6 and older lines, and projects them away for them", () => {
+    const { removalId: _removalId, ...remotePartitionDeltaV26 } =
+      remotePartitionDelta;
+    for (const [frame, frozen] of [
+      [primaryDelta, primaryDelta],
+      [remotePartitionDelta, remotePartitionDeltaV26],
+    ] as const) {
       expect(browserSessionsClientFrameV26Schema.safeParse(frame).success).toBe(
         false,
       );
@@ -122,7 +132,7 @@ describe("browser.sessions@2.7 contract", () => {
         browserSessionsClientFrameSchema.parse(frame),
       );
       expect(browserSessionsClientFrameV26Schema.parse(projected)).toEqual({
-        ...frame,
+        ...frozen,
         removedKeys: [{ domain: "example.com", name: "sid", path: "/" }],
       });
     }
@@ -169,6 +179,45 @@ describe("browser.sessions@2.7 contract", () => {
         projectBrowserSessionsClientFrameToV25(frame),
       ),
     ).toEqual({ ...primaryDelta, removedKeys: bareKeys });
+  });
+
+  it("names a remote partition's removals, and reads a delta without a removal id as naming none", () => {
+    const { removalId: _removalId, ...unnamed } = remotePartitionDelta;
+
+    expect(
+      browserSessionsClientFrameSchema.parse(remotePartitionDelta),
+    ).toMatchObject({ removalId: "removal-1" });
+    expect(browserSessionsClientFrameSchema.parse(unnamed)).toMatchObject({
+      removalId: null,
+    });
+  });
+
+  it("answers a removal on the 2.7 server line only, as a frame main consumes", () => {
+    const answer = {
+      kind: "remotePartitionRemovalApplied",
+      hasBinaryPayload: false,
+      removalId: "removal-1",
+    } as const;
+    const forgetApplied = {
+      kind: "remotePartitionForgetApplied",
+      hasBinaryPayload: false,
+      forgottenAt: 3_000,
+    } as const;
+
+    const parsed = browserSessionsServerFrameSchema.parse(answer);
+    expect(parsed).toEqual(answer);
+    expect(browserSessionsServerFrameV26Schema.safeParse(answer).success).toBe(
+      false,
+    );
+    expect(projectBrowserSessionsServerFrameToV26(parsed)).toBeNull();
+    expect(projectBrowserSessionsServerFrameToV25(parsed)).toBeNull();
+    expect(isBrowserSessionsJarServerFrame(parsed)).toBe(true);
+    // A frame 2.6 already spoke reaches a 2.6 peer unchanged.
+    expect(
+      projectBrowserSessionsServerFrameToV26(
+        browserSessionsServerFrameSchema.parse(forgetApplied),
+      ),
+    ).toEqual(forgetApplied);
   });
 
   it("digests a value as the first 16 bytes of its SHA-256, base64url", () => {

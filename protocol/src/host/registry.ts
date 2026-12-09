@@ -16544,9 +16544,10 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
           contract: browserSessionsV26,
         },
         // A witnessed cookie removal carries the removed value's digest, so a
-        // home removes only the copy it ended. Emitted only at a negotiated
-        // 2.7; a sender projects for a 2.6 or older peer with
-        // `projectBrowserSessionsClientFrameToV26`.
+        // home removes only the copy it ended, and a remote partition's
+        // removal is answered once the home holds it. Emitted only at a
+        // negotiated 2.7; a sender projects for a 2.6 or older peer with
+        // `projectBrowserSessions*FrameToV26`.
         7: {
           contract: browserSessionsV27,
         },
