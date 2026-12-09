@@ -41,9 +41,11 @@ function keep(
     image.epicId,
     image.artifactId,
     {
-      bytes: image.bytes,
       src: image.src,
       attachmentHash: image.attachmentHash,
+      ...("bytes" in image
+        ? { bytes: image.bytes }
+        : { remoteUrl: image.remoteUrl }),
     },
   );
   kept.set(keptKey(image), record);

@@ -134,15 +134,18 @@ export interface HeldBodyRestore {
  * An image in an artifact's body whose bytes no server has committed: one per
  * picture, named by its content hash.
  */
-export interface PendingArtifactImage {
-  readonly bytes: Uint8Array;
+/**
+ * An owed image: its bytes, or for an image added from a web address the URL
+ * a server fetches them from again.
+ */
+export type PendingArtifactImage = {
   readonly src: string;
   readonly attachmentHash: string;
-}
+} & ({ readonly bytes: Uint8Array } | { readonly remoteUrl: string });
 
-interface PendingImageRecord extends PendingArtifactImage {
+type PendingImageRecord = PendingArtifactImage & {
   readonly version: typeof RECORD_VERSION;
-}
+};
 
 export interface KeptPendingImage {
   /** A server committed it, refused it, or no image shows it any more. */
@@ -258,6 +261,12 @@ type JournalOp =
   | { readonly kind: "put"; readonly entry: HeldEntry }
   | { readonly kind: "delete"; readonly refs: readonly RecordRef[] }
   | HandOffOp;
+
+/** What a flush handed off: tasks to announce, and image records it moved. */
+interface HandedOff {
+  readonly tasks: { accountSubject: string; epicId: string }[];
+  readonly images: JournalKey[];
+}
 
 /** An image's record, written in a transaction of its own. */
 interface ImagePut {
@@ -424,15 +433,17 @@ function requestDone(request: IDBRequest): Promise<void> {
 function readPendingImage(value: unknown): PendingArtifactImage | null {
   if (typeof value !== "object" || value === null) return null;
   const record: Record<string, unknown> = { ...value };
-  const bytes = readBytes(record.bytes);
   if (
     record.version !== RECORD_VERSION ||
-    bytes === null ||
     typeof record.src !== "string" ||
     typeof record.attachmentHash !== "string"
   )
     return null;
-  return { bytes, src: record.src, attachmentHash: record.attachmentHash };
+  const named = { src: record.src, attachmentHash: record.attachmentHash };
+  if (typeof record.remoteUrl === "string")
+    return { ...named, remoteUrl: record.remoteUrl };
+  const bytes = readBytes(record.bytes);
+  return bytes === null ? null : { ...named, bytes };
 }
 
 function requestValue(request: IDBRequest): Promise<unknown> {
@@ -542,6 +553,12 @@ export function createHeldBodyJournal(): HeldBodyJournal {
    */
   const heldImages = new Set<string>();
   const takenImages = new Set<string>();
+  /**
+   * Images whose record is on the device under this writer, by `refId`: a
+   * hand-off carries only these. One kept in memory only (no room, or a put
+   * still to land) stays owed here.
+   */
+  const imagesOnDevice = new Set<string>();
   let imagePuts: ImagePut[] = [];
   let imageFlushQueued = false;
   let imageRetryTimer: number | null = null;
@@ -672,6 +689,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
     handingOff.clear();
     heldImages.clear();
     takenImages.clear();
+    imagesOnDevice.clear();
     imagePuts = [];
   }
 
@@ -823,6 +841,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
           const reason: unknown = failed.reason;
           throw transaction.error ?? reason;
         }
+        imagesOnDevice.add(refId(put.ref));
       }
       imageRetryRound = 0;
     } catch (error: unknown) {
@@ -888,12 +907,24 @@ export function createHeldBodyJournal(): HeldBodyJournal {
     const transaction = await openTransaction("readwrite");
     if (transaction === null) return;
     const done = transactionDone(transaction);
-    const handedOff: { accountSubject: string; epicId: string }[] = [];
+    const handedOff: HandedOff = { tasks: [], images: [] };
     await Promise.all([
       applyOps(transaction, ops, currentClearRevision(), handedOff),
       done,
     ]);
-    for (const message of handedOff) handOffs?.postMessage(message);
+    for (const message of handedOff.tasks) handOffs?.postMessage(message);
+    // Another instance owes these images now: their owner entries here
+    // stand down.
+    for (const image of handedOff.images) {
+      heldImages.delete(refId({ store: PENDING_IMAGES_STORE, key: image }));
+      const handed: HandedOffImage = {
+        accountSubject: image[0],
+        epicId: image[1],
+        artifactId: image[2],
+        attachmentHash: image[4],
+      };
+      for (const listener of [...imageHandOffListeners]) listener(handed);
+    }
   }
 
   /** Makes `ops` in `transaction`, in the order they were issued. */
@@ -901,7 +932,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
     transaction: IDBTransaction,
     ops: readonly JournalOp[],
     clearRevision: number,
-    handedOff: { accountSubject: string; epicId: string }[],
+    handedOff: HandedOff,
   ): Promise<void> {
     for (const op of ops) {
       switch (op.kind) {
@@ -930,9 +961,10 @@ export function createHeldBodyJournal(): HeldBodyJournal {
             records.put(value, [...unownedKey(key)]);
             records.delete([...key]);
             moved += 1;
+            if (store === PENDING_IMAGES_STORE) handedOff.images.push(key);
           }
           if (moved > 0)
-            handedOff.push({
+            handedOff.tasks.push({
               accountSubject: op.accountSubject,
               epicId: op.epicId,
             });
@@ -947,6 +979,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
     for (const ref of refs) {
       known.delete(refId(ref));
       deleting.add(refId(ref));
+      imagesOnDevice.delete(refId(ref));
     }
     enqueue({ kind: "delete", refs });
   }
@@ -1224,31 +1257,25 @@ export function createHeldBodyJournal(): HeldBodyJournal {
       const scope = epicScope(accountSubject, epicId);
       forgetEpic(scope, false);
       ensureWriter();
+      // An image kept in memory only has no record to hand off: it stays
+      // owed here.
       const placed = recordsOf(scope).filter(
-        (ref) => ref.key[3] !== UNOWNED_WRITER,
+        (ref) =>
+          ref.key[3] !== UNOWNED_WRITER &&
+          (ref.store !== PENDING_IMAGES_STORE ||
+            imagesOnDevice.has(refId(ref))),
       );
       for (const ref of placed) {
         known.delete(refId(ref));
+        imagesOnDevice.delete(refId(ref));
         const handed: RecordRef = { ...ref, key: unownedKey(ref.key) };
         known.set(refId(handed), { ref: handed, epicScope: scope });
       }
+      // The owner entries of the images it moves stand down once it lands.
       enqueueHandOff(accountSubject, epicId, [
         ...placed,
         ...takeGivenBack(scope),
       ]);
-      // Another instance owes these images now: their owner entries here
-      // stand down.
-      for (const ref of placed) {
-        if (ref.store !== PENDING_IMAGES_STORE) continue;
-        heldImages.delete(refId(ref));
-        const handed: HandedOffImage = {
-          accountSubject,
-          epicId,
-          artifactId: ref.key[2],
-          attachmentHash: ref.key[4],
-        };
-        for (const listener of [...imageHandOffListeners]) listener(handed);
-      }
     },
 
     observeImagesHandedOff(listener) {
@@ -1423,12 +1450,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
       known.set(id, { ref, epicScope: epicScope(accountSubject, epicId) });
       imagePuts.push({
         ref,
-        record: {
-          version: RECORD_VERSION,
-          bytes: image.bytes,
-          src: image.src,
-          attachmentHash: image.attachmentHash,
-        },
+        record: { ...image, version: RECORD_VERSION },
         clearRevision: currentClearRevision(),
         generation,
       });
@@ -1524,6 +1546,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
           takeBack(owned, ref, undo);
           const id = refId(owned);
           markTaken(takenImages, id, undo);
+          if (!imagesOnDevice.has(id)) markTaken(imagesOnDevice, id, undo);
           return {
             artifactId: key[2],
             image,

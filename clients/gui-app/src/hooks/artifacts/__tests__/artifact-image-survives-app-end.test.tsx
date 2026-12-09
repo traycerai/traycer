@@ -60,6 +60,7 @@ import {
   neverAnswers,
   recordKeys,
   startOwedWorld,
+  startOwedWorldWith,
   waitForOneRecord,
 } from "@/lib/artifacts/test-support/owed-image-worlds";
 
@@ -95,7 +96,14 @@ vi.mock(
           mediaType: "image/png" as const,
           src: "images/shot.png",
         }),
-      prepareRemote: () => Promise.reject(new Error("no remote image")),
+      prepareRemote: () =>
+        Promise.resolve({
+          ok: true as const,
+          operationId: "op-tile-remote",
+          attachmentHash: "b".repeat(64),
+          mediaType: "image/png" as const,
+          src: "images/shot.png",
+        }),
       commit: tile.commit,
       abort: () => Promise.resolve(),
     }),
@@ -597,6 +605,118 @@ describe("an owed artifact image survives the app being ended", () => {
     expect(blocks(third.world)).toEqual([BASE, IMAGE]);
     await waitFor(async () => expect(await recordKeys()).toEqual([]));
     expect(callsOf(third.server, "prepare")).toBe(1);
+  }, 20_000);
+
+  describe("an image the button adds from a web address", () => {
+    /** The button adds the remote image to the world's task, and its commit never answers. */
+    async function addRemoteImage(name: string): Promise<void> {
+      const first = await startOwedWorld(name, FIRST_ACCOUNT, false);
+      tile.commit.mockImplementation(neverAnswers);
+      tile.handle = first.world.peekHandle();
+      tile.epicId = first.world.epicId;
+      tile.artifactId = first.world.artifactId;
+      const { AddImageToArtifactButton } =
+        await import("@/components/artifacts/add-image-to-artifact-button");
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <AddImageToArtifactButton
+            source={{ kind: "remote", url: "https://example.test/shot.png" }}
+            alt="shot"
+            className={undefined}
+          />
+        </QueryClientProvider>,
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: /add image to artifact/i }),
+      );
+      fireEvent.click(await screen.findByRole("button", { name: /spec a/i }));
+      await waitFor(async () => {
+        await first.world.rig.drive();
+        expect(tile.commit).toHaveBeenCalledTimes(1);
+      });
+      await waitForOneRecord();
+      endProcess();
+    }
+
+    it("the next open prepares it again from its address and commits once, with one node", async () => {
+      const name = nextName();
+      await addRemoteImage(name);
+
+      // The node is in the words kept for it, not in the published body.
+      const second = await startOwedWorld(name, FIRST_ACCOUNT, false);
+
+      await expectCommittedOnce(second);
+      expect(second.server.calls.map((call) => call.source)).toEqual([
+        "remote",
+        undefined,
+      ]);
+    }, 20_000);
+
+    it("the next open's prepare refused as a picture (the source is gone) follows the refused-picture path: the record is gone, and a further launch sends nothing", async () => {
+      const name = nextName();
+      await addRemoteImage(name);
+
+      const second = await startOwedWorldWith(
+        name,
+        FIRST_ACCOUNT,
+        false,
+        (server) => {
+          server.prepare = () => ({
+            ok: false,
+            state: "invalid-image",
+            message: "The image could not be read.",
+          });
+        },
+      );
+
+      await drivenUntil(second.world, () =>
+        expect(callsOf(second.server, "prepare")).toBe(1),
+      );
+      await waitFor(async () => expect(await recordKeys()).toEqual([]));
+      expectTodaysMessageOnce();
+      expect(callsOf(second.server, "commit")).toBe(0);
+      endProcess();
+
+      const further = await startOwedWorld(name, FIRST_ACCOUNT, false);
+      await further.world.rig.drive();
+      expect(further.server.calls).toEqual([]);
+    }, 20_000);
+  });
+
+  it("an image kept in memory only stays owed here through a hand-off: the window's owner commits it when the task reopens", async () => {
+    const name = nextName();
+    faulty = installFaultyIndexedDb("pending-images");
+    timeouts = captureTimeouts([RETRY_FIRST_DELAY_MS], "owed-artifact-images");
+    const first = await startOwedWorld(name, FIRST_ACCOUNT, true);
+    // The image's put ends with a full disk: only this window owes it.
+    faulty.armQuota((write) => write === 1);
+    const accepts = first.server.prepare;
+    let prepares = 0;
+    first.server.prepare = () => {
+      prepares += 1;
+      return prepares === 1
+        ? {
+            ok: false,
+            state: "io-error",
+            message: "The server could not take it.",
+          }
+        : accepts();
+    };
+    await first.owe();
+    await waitFor(() =>
+      expect(timeouts?.pending(RETRY_FIRST_DELAY_MS)).toBe(1),
+    );
+    expect(await recordKeys()).toEqual([]);
+
+    // The task's last tab closes: the hand-off has no record to carry.
+    first.world.registry.releaseOpenEpicSession(first.world.epicId);
+    await first.reopen();
+
+    await drivenUntil(first.world, () =>
+      expect(callsOf(first.server, "commit")).toBe(1),
+    );
+    await expect(first.outcome()).resolves.toBe("committed");
+    expect(callsOf(first.server, "prepare")).toBe(2);
   }, 20_000);
 
   it("an image whose put the device has no room for does not hold back the words, is not tried again, and is still committed by the owner", async () => {

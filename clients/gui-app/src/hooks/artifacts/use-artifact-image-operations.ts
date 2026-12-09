@@ -229,6 +229,24 @@ export function useArtifactImageOperations(
  * The same Prepare and Finish for a caller outside React: an image already in
  * a body whose bytes are owed after the task moved, which outlives its tile.
  */
+function prepareOutsideReact(
+  client: ArtifactImageClient,
+  epicId: string,
+  source: PrepareArtifactImageRequest["source"],
+): Promise<ArtifactImagePreparation> {
+  return withHostMutationErrorBoundary(PREPARE_ARTIFACT_IMAGE_METHOD, () =>
+    client === null
+      ? Promise.reject(
+          hostClientUnavailableError(PREPARE_ARTIFACT_IMAGE_METHOD),
+        )
+      : client.requestWithResponseTimeout(
+          PREPARE_ARTIFACT_IMAGE_METHOD,
+          { epicId, source },
+          ARTIFACT_IMAGE_PREPARE_RESPONSE_TIMEOUT_MS,
+        ),
+  ).then(preparedImage);
+}
+
 export const artifactImageOperationsOutsideReact = {
   /** On the extended Prepare budget: the bytes may take minutes to send. */
   prepareBytes: (
@@ -236,17 +254,17 @@ export const artifactImageOperationsOutsideReact = {
     epicId: string,
     bytes: Uint8Array,
   ): Promise<ArtifactImagePreparation> =>
-    withHostMutationErrorBoundary(PREPARE_ARTIFACT_IMAGE_METHOD, () =>
-      client === null
-        ? Promise.reject(
-            hostClientUnavailableError(PREPARE_ARTIFACT_IMAGE_METHOD),
-          )
-        : client.requestWithResponseTimeout(
-            PREPARE_ARTIFACT_IMAGE_METHOD,
-            { epicId, source: { kind: "bytes", base64: bytesToBase64(bytes) } },
-            ARTIFACT_IMAGE_PREPARE_RESPONSE_TIMEOUT_MS,
-          ),
-    ).then(preparedImage),
+    prepareOutsideReact(client, epicId, {
+      kind: "bytes",
+      base64: bytesToBase64(bytes),
+    }),
+  /** The server fetches the image from `url` again. */
+  prepareRemote: (
+    client: ArtifactImageClient,
+    epicId: string,
+    url: string,
+  ): Promise<ArtifactImagePreparation> =>
+    prepareOutsideReact(client, epicId, { kind: "remote", url }),
   commit: (
     client: ArtifactImageClient,
     request: { readonly epicId: string; readonly artifactId: string },

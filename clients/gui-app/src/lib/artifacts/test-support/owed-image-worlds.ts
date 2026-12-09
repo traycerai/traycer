@@ -73,18 +73,26 @@ export function clientOf(server: FakeImageServer): FakeImageServer["client"] {
   return servedClients.get(server) ?? server.client;
 }
 
+/** From now on the server answers every Prepare that its copy of the task cannot take a write. */
+export function answerReadOnly(server: FakeImageServer): Promise<void> {
+  return answerPrepareWith(server, "E_EPIC_READ_ONLY");
+}
+
 /**
- * From now on the server answers every Prepare that this account may not
- * write the task. The answer is made in the classes the owner reads it with,
- * and the session's client carries it, so it is not changed on its way.
+ * From now on the server answers every Prepare with the answer named by
+ * `code`. The answer is made in the classes the owner reads it with, and the
+ * session's client carries it, so it is not changed on its way.
  */
-export async function answerReadOnly(server: FakeImageServer): Promise<void> {
+export async function answerPrepareWith(
+  server: FakeImageServer,
+  code: string,
+): Promise<void> {
   const { HostRpcError } =
     await import("@traycer-clients/shared/host-transport/host-messenger");
   const { markTargetAnswer } =
     await import("@traycer/protocol/host-transport/remote/rpc-types");
   const answer = HostRpcError.fromWireEnvelope(
-    { code: "E_EPIC_READ_ONLY", message: "The server answered." },
+    { code, message: "The server answered." },
     "survival-answer",
     "epic.prepareArtifactImage",
   );

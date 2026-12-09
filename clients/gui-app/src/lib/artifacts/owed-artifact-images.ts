@@ -148,15 +148,25 @@ export function reportArtifactImageFailure(error: unknown): void {
  * body, and no server has committed them yet. One per picture: two pastes of
  * the same bytes into one artifact are one owed image.
  */
-export interface OwedArtifactImage {
+interface OwedArtifactImageFields {
   readonly epicId: string;
   readonly artifactId: string;
   /** The account that pasted it; only its own sessions commit it. */
   readonly userId: string | null;
-  readonly bytes: Uint8Array;
   readonly src: string;
   readonly attachmentHash: string;
 }
+
+/**
+ * Where the owed bytes come from: the bytes themselves, or the URL a server
+ * fetched them from, for an image added from a web address.
+ */
+export type OwedArtifactImageSource =
+  | { readonly bytes: Uint8Array }
+  | { readonly remoteUrl: string };
+
+export type OwedArtifactImage = OwedArtifactImageFields &
+  OwedArtifactImageSource;
 
 /**
  * `removed`: no image at its `src` is left in the body (the person deleted
@@ -280,9 +290,19 @@ function bodyVerdict(
  * change to the registry, the session controller or the session `watched`
  * names. No timer: an image waits for as long as nothing can take it.
  */
+/**
+ * An owed image's stand-down: set when another instance took it on, and the
+ * wakes of whatever wait its entry is parked in, so it ends at once.
+ */
+interface StandDown {
+  done: boolean;
+  readonly wakes: Set<() => void>;
+}
+
 function untilAnswer<T>(
   evaluate: () => T | null,
   watched: () => OpenEpicStoreHandle | null,
+  standDown: StandDown | null,
 ): Promise<T> {
   return new Promise((resolve) => {
     let store: OpenEpicStoreHandle | null = null;
@@ -305,10 +325,12 @@ function untilAnswer<T>(
       stopStore();
       stopRegistry();
       stopController();
+      standDown?.wakes.delete(check);
       resolve(answer);
     };
     stopRegistry = getOpenEpicRegistry().subscribe(check);
     stopController = getEpicSessionController().subscribe(check);
+    standDown?.wakes.add(check);
     check();
   });
 }
@@ -323,7 +345,8 @@ function untilAnswer<T>(
 function nextServingChange(
   serving: ServingSession,
   image: OwedArtifactImage,
-  delayMs: number,
+  delayMs: number | null,
+  standDown: StandDown,
 ): Promise<"changed" | "elapsed"> {
   return new Promise((resolve) => {
     let transportLeft = false;
@@ -345,9 +368,16 @@ function nextServingChange(
       if (!open) transportLeft = true;
       else if (transportLeft) settle("changed");
     };
-    const timer = setTimeout(() => settle("elapsed"), delayMs);
+    if (delayMs !== null) {
+      const timer = setTimeout(() => settle("elapsed"), delayMs);
+      stops.push(() => clearTimeout(timer));
+    }
+    const wake = (): void => {
+      settle("changed");
+    };
+    standDown.wakes.add(wake);
+    stops.push(() => standDown.wakes.delete(wake));
     stops.push(
-      () => clearTimeout(timer),
       getOpenEpicRegistry().subscribe(check),
       getEpicSessionController().subscribe(check),
       serving.handle.store.subscribe(check),
@@ -370,24 +400,27 @@ function holdsImage(
 /**
  * How one round ended. `moved`: the task left the server, or its transport
  * failed, before the bytes landed. `lost`: the server holds no operation
- * under the id it prepared, and no move explains it. `unavailable`: this
- * server cannot take the bytes now (it is out of memory for them, or its
- * storage failed), which says nothing about the picture.
+ * under the id it prepared, and no move explains it. `read-only`: this
+ * server's copy of the task cannot take a write now, which is a fact about
+ * that server, not about the account. `unavailable`: this server cannot take
+ * the bytes now (it is out of memory for them, its storage failed, it failed,
+ * or the commit did not converge in time), which says nothing about the
+ * picture.
  */
-type RoundOutcome = OwedArtifactImageOutcome | "moved" | "lost" | "unavailable";
+type RoundOutcome =
+  | OwedArtifactImageOutcome
+  | "moved"
+  | "lost"
+  | "read-only"
+  | "unavailable";
 
 interface RoundResult {
   readonly outcome: RoundOutcome;
   readonly error: unknown;
 }
 
-/** A server's answer to a Prepare or a commit; `read-only`: this server does not let this account write the task. */
-interface AnsweredRound {
-  readonly outcome: RoundOutcome | "read-only";
-  readonly error: unknown;
-}
-
-function isReadOnlyAnswer(cause: unknown): boolean {
+/** This server's copy of the task cannot take a write now. */
+export function isReadOnlyAnswer(cause: unknown): boolean {
   return cause instanceof HostRpcError && cause.code === "E_EPIC_READ_ONLY";
 }
 
@@ -441,28 +474,46 @@ function movedFrom(
   );
 }
 
-/** Sends the kept bytes to the serving client, or says why it took none. */
+/** Answers that refuse a picture whichever server gives them. */
+const PICTURE_REFUSAL_CODES: ReadonlySet<string> = new Set([
+  "FORBIDDEN",
+  "E_INVALID_ARGUMENT",
+]);
+
+/**
+ * Whether an answer refuses the picture: a Prepare refusal of the picture
+ * itself, this account no longer allowed to edit the task (`FORBIDDEN`), or a
+ * request the server rejects as invalid. Every other failure says the server
+ * cannot take it now, and the image stays owed. A task or artifact that is
+ * gone, or a task this account lost, refuses it at the next session check.
+ */
+export function refusesArtifactImage(cause: unknown): boolean {
+  if (cause instanceof ArtifactImagePrepareRefusal)
+    return !isServerUnavailableAnswer(cause);
+  return cause instanceof HostRpcError && PICTURE_REFUSAL_CODES.has(cause.code);
+}
+
+/** Sends the owed bytes to the serving client, or says why it took none. */
 async function prepareRound(
   image: OwedArtifactImage,
   serving: ServingSession,
-): Promise<ArtifactImagePreparation | AnsweredRound> {
+): Promise<ArtifactImagePreparation | RoundResult> {
   try {
-    return await operations.prepareBytes(
-      serving.client,
-      image.epicId,
-      image.bytes,
-    );
+    return await ("bytes" in image
+      ? operations.prepareBytes(serving.client, image.epicId, image.bytes)
+      : operations.prepareRemote(
+          serving.client,
+          image.epicId,
+          image.remoteUrl,
+        ));
   } catch (cause) {
     if (movedFrom(serving, image, cause))
       return { outcome: "moved", error: cause };
     if (isReadOnlyAnswer(cause)) return { outcome: "read-only", error: cause };
-    // Only the server refusing the picture or the task refuses it; a failure
-    // of this app's own says nothing about the picture.
-    const refusal =
-      (cause instanceof ArtifactImagePrepareRefusal &&
-        !isServerUnavailableAnswer(cause)) ||
-      cause instanceof HostRpcError;
-    return { outcome: refusal ? "refused" : "unavailable", error: cause };
+    return {
+      outcome: refusesArtifactImage(cause) ? "refused" : "unavailable",
+      error: cause,
+    };
   }
 }
 
@@ -472,7 +523,7 @@ async function commitPrepared(
   serving: ServingSession,
   fragment: Y.XmlFragment,
   preparation: ArtifactImagePreparation,
-): Promise<AnsweredRound> {
+): Promise<RoundResult> {
   const { client } = serving;
   const request = { epicId: image.epicId, artifactId: image.artifactId };
   const moved = (): boolean => !stillServes(serving, image);
@@ -500,7 +551,10 @@ async function commitPrepared(
     // Retries ran out because the image is gone, not because it was refused.
     if (!holdsImage(fragment, image))
       return { outcome: "removed", error: null };
-    return { outcome: "refused", error: cause };
+    return {
+      outcome: refusesArtifactImage(cause) ? "refused" : "unavailable",
+      error: cause,
+    };
   }
 }
 
@@ -518,18 +572,12 @@ async function settleRound(
   fragment: Y.XmlFragment,
 ): Promise<RoundResult> {
   const prepared = await prepareRound(image, serving);
-  const answered: AnsweredRound =
+  const result =
     "outcome" in prepared
       ? prepared
       : await runEpicWrite(() =>
           commitPrepared(image, serving, fragment, prepared),
         );
-  // A server that answers that this account can no longer write the task
-  // refuses the picture: its kept copy goes, as a refused picture's does.
-  const result: RoundResult =
-    answered.outcome === "read-only"
-      ? { outcome: "refused", error: answered.error }
-      : { outcome: answered.outcome, error: answered.error };
   const readOnlyBody =
     serving.handle.store.getState().artifactRooms.readOnlyByArtifactId?.[
       image.artifactId
@@ -568,6 +616,7 @@ async function roundOnHeldBody(
     const body = await untilAnswer(
       () => bodyVerdict(serving, image),
       () => serving.handle,
+      null,
     );
     if (body instanceof Error) return { outcome: "refused", error: body };
     if (body === "moved") return "again";
@@ -613,7 +662,7 @@ function owedImageKey(image: OwedArtifactImageKey): string {
 interface OwingEntry {
   readonly outcome: Promise<OwedArtifactImageResult>;
   /** Another instance took the image on: this one sends nothing more. */
-  readonly standDown: { done: boolean };
+  readonly standDown: StandDown;
 }
 
 const owing = new Map<string, OwingEntry>();
@@ -632,6 +681,7 @@ export function standDownOwedArtifactImage(image: OwedArtifactImageKey): void {
   if (entry === undefined) return;
   entry.standDown.done = true;
   owing.delete(key);
+  for (const wake of [...entry.standDown.wakes]) wake();
 }
 
 /**
@@ -641,18 +691,19 @@ export function standDownOwedArtifactImage(image: OwedArtifactImageKey): void {
  * already owed joins that one, since one commit serves every copy.
  *
  * Each round waits for a session of this account, holds the body, prepares
- * the kept bytes on the serving client and commits them; a commit changes no
- * document. A move goes to the next session at once. An operation the server
- * lost, a server that cannot take the bytes now, or a failure on a session
- * that still serves, sends again on that session after a wait that doubles
- * from 2 s to 5 min, or at once when the serving session changes. A server
- * that answers that this account can no longer write the task refuses the
- * picture, so the kept copy goes and nothing is sent again. A tile's own
- * read-only answer hands the image over: that server is left alone for one
- * retry wait, then asked again. Only a refusal settles it refused, with
- * today's message
- * once: a refusal of the picture or the body, which covers every copy,
- * removes every image at its `src` unless the server may hold those bytes.
+ * the owed bytes (or their source URL) on the serving client and commits
+ * them; a commit changes no document. A move goes to the next session at
+ * once. An operation the server lost, a server that cannot take the bytes now,
+ * or any other failure on a session that still serves, sends again on that
+ * session after a wait that doubles from 2 s to 5 min, or at once when the
+ * serving session changes. A server whose copy of the task is read-only is
+ * asked again only once the serving session changes or its transport
+ * reconnects, with no timer: one that stays read-only gets one Prepare per
+ * serving change or launch, and the image stays owed. Only a refusal
+ * (`refusesArtifactImage`, or the task gone or lost to this account) settles
+ * it refused, with today's message once: a refusal of the picture or the
+ * body, which covers every copy, removes every image at its `src` unless the
+ * server may hold those bytes.
  */
 export function finishOwedArtifactImage(
   image: OwedArtifactImage,
@@ -662,8 +713,8 @@ export function finishOwedArtifactImage(
 
 /**
  * {@link finishOwedArtifactImage} for an image whose first commit `client`
- * already answered read-only: that session is left alone for one retry wait,
- * in which another may take the task over, and only then asked again.
+ * already answered read-only: that session is asked again only once the
+ * serving session changes or its transport reconnects.
  */
 export function finishOwedArtifactImageAfterReadOnly(
   image: OwedArtifactImage,
@@ -687,7 +738,7 @@ function startOwedArtifactImage(
   const joined = owing.get(key);
   if (joined !== undefined) return joined.outcome;
   for (const observer of observers) observer.owed(image);
-  const standDown = { done: false };
+  const standDown: StandDown = { done: false, wakes: new Set() };
   const outcome = settleOwedArtifactImage(key, image, {
     readOnly,
     standDown,
@@ -712,6 +763,7 @@ function settledBy(round: RoundResult): OwedArtifactImageOutcome | null {
       return "refused";
     case "lost":
     case "moved":
+    case "read-only":
     case "unavailable":
       return null;
   }
@@ -746,7 +798,7 @@ async function settleOwedArtifactImage(
     standDown,
   }: {
     readonly readOnly: ReadOnlyServer | null;
-    readonly standDown: { readonly done: boolean };
+    readonly standDown: StandDown;
   },
 ): Promise<OwedArtifactImageResult> {
   const registry = getOpenEpicRegistry();
@@ -757,12 +809,10 @@ async function settleOwedArtifactImage(
     demand?.();
     demand = null;
   };
-  // A tile's own read-only answer leaves that server alone for one retry
-  // wait, in which another may take the task over. After it, this owner asks
-  // whichever server serves, and a read-only answer to its own round refuses
-  // the picture: no server is skipped for good.
+  // A tile's own read-only answer: that server is asked again only once the
+  // serving session changes or its transport reconnects.
   if (readOnly !== null && stillServes(readOnly, image))
-    await nextServingChange(readOnly, image, RETRY_FIRST_DELAY_MS);
+    await nextServingChange(readOnly, image, null, standDown);
   try {
     for (;;) {
       if (standDown.done) return "handed-off";
@@ -774,6 +824,7 @@ async function settleOwedArtifactImage(
           return sessionVerdict(registry.peek(image.epicId), image);
         },
         () => registry.peek(image.epicId),
+        standDown,
       );
       if (serving === STOOD_DOWN) return "handed-off";
       if (serving instanceof Error) {
@@ -786,11 +837,19 @@ async function settleOwedArtifactImage(
       if (round !== "unheld") {
         const settled = settledBy(round);
         if (settled !== null) return settled;
+        if (round.outcome === "read-only") {
+          // That server's copy cannot take the write: wait, with no timer and
+          // without keeping it resident, for the serving session to change or
+          // its transport to reconnect, then try whichever server serves.
+          releaseDemand();
+          await nextServingChange(serving, image, null, standDown);
+          continue;
+        }
       }
       const waits = waitsBeforeRetry(round, lostBefore);
       lostBefore = round !== "unheld" && round.outcome === "lost";
       if (!waits || !stillServes(serving, image)) continue;
-      const why = await nextServingChange(serving, image, delayMs);
+      const why = await nextServingChange(serving, image, delayMs, standDown);
       delayMs =
         why === "changed"
           ? RETRY_FIRST_DELAY_MS

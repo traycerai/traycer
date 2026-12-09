@@ -9,6 +9,8 @@ export const FAKE_IMAGE_HASH = "b".repeat(64);
 export interface FakeImageServerCall {
   readonly method: "prepare" | "commit" | "abort";
   readonly operationId: string | null;
+  /** What a Prepare was sent: the bytes, or the address of a remote image. */
+  readonly source?: "bytes" | "remote";
 }
 
 /** The calls of one method a server received. */

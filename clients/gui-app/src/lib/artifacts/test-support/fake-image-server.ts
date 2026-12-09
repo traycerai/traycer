@@ -54,8 +54,12 @@ export function createFakeImageServer(): FakeImageServer {
     registry: hostRpcRegistry,
     requestId: () => "fake-image-request",
     handlers: {
-      "epic.prepareArtifactImage": () => {
-        calls.push({ method: "prepare", operationId: null });
+      "epic.prepareArtifactImage": (request) => {
+        calls.push({
+          method: "prepare",
+          operationId: null,
+          source: request.source.kind,
+        });
         return server.prepare();
       },
       "epic.fetchArtifactAttachment": () => ({

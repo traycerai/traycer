@@ -1,12 +1,14 @@
 /**
- * An owed image the next launch finds on the device, and the serving server answers read-only.
+ * An owed image the next launch finds on the device, and the serving server's
+ * copy of the task is read-only. That is a fact about that server, not a
+ * refusal: the record stays, and each launch sends it one Prepare.
  *
  * Its own file: a world started after another in one process reads a
  * server's answers in other error classes than its owner does, so a test that
  * needs the owner to recognise a server's own answer must start the first
  * world of its process.
  */
-import { cleanup, waitFor } from "@testing-library/react";
+import { cleanup } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import {
@@ -28,9 +30,9 @@ import {
 } from "@/lib/artifacts/test-support/fake-image";
 import {
   answerReadOnly,
+  drivenUntil,
   IMAGE_BYTES,
   recordKeys,
-  startOwedWorld,
   startOwedWorldWith,
   waitForOneRecord,
 } from "@/lib/artifacts/test-support/owed-image-worlds";
@@ -38,7 +40,6 @@ import {
 const reportableErrorToast = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/reportable-error-toast", () => ({ reportableErrorToast }));
 
-const TODAYS_MESSAGE = "Couldn't add the image to this artifact.";
 /** The owner's first wait before it sends again on the same session. */
 const RETRY_FIRST_DELAY_MS = 2_000;
 
@@ -65,18 +66,9 @@ function endProcess(): void {
   locks.releaseAll();
 }
 
-function expectTodaysMessageOnce(): void {
-  expect(reportableErrorToast).toHaveBeenCalledTimes(1);
-  expect(reportableErrorToast).toHaveBeenCalledWith(
-    TODAYS_MESSAGE,
-    expect.anything(),
-    expect.anything(),
-  );
-}
-
 describe("a server's read-only answer to the owner", () => {
-  it("refuses the picture: the record is gone, today's message shows once, and a further launch sends nothing", async () => {
-    const name = "read-only-owner";
+  it("keeps the record with no message and no timer, and sends that server one Prepare per launch", async () => {
+    const name = "read-only-launch";
     // The record a window that was ended left on the device.
     const { createHeldBodyJournal } =
       await import("@/lib/persist/held-body-journal");
@@ -101,19 +93,27 @@ describe("a server's read-only answer to the owner", () => {
       answerReadOnly,
     );
 
-    // The owner's waits are held: each is ended when the owner reaches it.
-    await waitFor(async () => {
-      timeouts?.fire(RETRY_FIRST_DELAY_MS);
-      await next.world.rig.drive();
-      expect(await recordKeys()).toEqual([]);
-    });
+    await drivenUntil(next.world, () =>
+      expect(callsOf(next.server, "prepare")).toBe(1),
+    );
+    await next.world.rig.drive();
+    expect(callsOf(next.server, "prepare")).toBe(1);
     expect(callsOf(next.server, "commit")).toBe(0);
-    expect(callsOf(next.server, "prepare")).toBeGreaterThan(0);
-    expectTodaysMessageOnce();
+    expect(await recordKeys()).toHaveLength(1);
+    expect(timeouts.pending(RETRY_FIRST_DELAY_MS)).toBe(0);
+    expect(reportableErrorToast).not.toHaveBeenCalled();
     endProcess();
 
-    const further = await startOwedWorld(name, FIRST_ACCOUNT, true);
-    await further.world.rig.drive();
-    expect(further.server.calls).toEqual([]);
+    // Another launch asks again, and the record is still there.
+    const further = await startOwedWorldWith(
+      name,
+      FIRST_ACCOUNT,
+      true,
+      answerReadOnly,
+    );
+    await drivenUntil(further.world, () =>
+      expect(callsOf(further.server, "prepare")).toBe(1),
+    );
+    expect(await recordKeys()).toHaveLength(1);
   }, 20_000);
 });

@@ -18,6 +18,13 @@ import {
   type ArtifactImagePreparation,
 } from "@/hooks/artifacts/use-artifact-image-operations";
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
+import {
+  finishOwedArtifactImage,
+  finishOwedArtifactImageAfterReadOnly,
+  isReadOnlyAnswer,
+  refusesArtifactImage,
+  type OwedArtifactImage,
+} from "@/lib/artifacts/owed-artifact-images";
 import { keepCommittingImage } from "@/lib/artifacts/pending-artifact-images";
 import {
   ArtifactBodyUnavailableError,
@@ -125,8 +132,8 @@ export function AddImageToArtifactButton(props: {
       // `writeToMountedBody` refuses once the task has moved.
       const client = operations.client;
       let operationId: string | null = null;
-      // Bytes read here, which the device keeps while their commit runs; a
-      // remote image's bytes are only on the server that fetched them.
+      // Bytes read here, which the device keeps while their commit runs. A
+      // remote image is kept as its URL, which a server fetches again.
       const clientBytes: { value: Uint8Array | null } = { value: null };
       try {
         const prepared =
@@ -144,19 +151,19 @@ export function AddImageToArtifactButton(props: {
             attachmentHash: prepared.attachmentHash,
             mediaType: prepared.mediaType,
           });
+          const owed: OwedArtifactImage = {
+            epicId,
+            artifactId,
+            userId: handle.userId,
+            src: prepared.src,
+            attachmentHash: prepared.attachmentHash,
+            ...(clientBytes.value === null
+              ? { remoteUrl: props.source.url }
+              : { bytes: clientBytes.value }),
+          };
           // On the device from the moment its node is in the body, so ending
           // the app while the commit runs leaves it owed.
-          const forget =
-            clientBytes.value === null
-              ? () => {}
-              : keepCommittingImage({
-                  epicId,
-                  artifactId,
-                  userId: handle.userId,
-                  bytes: clientBytes.value,
-                  src: prepared.src,
-                  attachmentHash: prepared.attachmentHash,
-                });
+          const forget = keepCommittingImage(owed);
           try {
             await commitArtifactImageWithRetry((attempt) =>
               operations.commit(
@@ -168,9 +175,16 @@ export function AddImageToArtifactButton(props: {
             );
             forget();
           } catch (error) {
-            rollbackAdmittedBodyWrite(rollback);
-            forget();
-            throw error;
+            if (refusesArtifactImage(error)) {
+              rollbackAdmittedBodyWrite(rollback);
+              forget();
+              throw error;
+            }
+            // Not a refusal: the node stays, and the owner commits the bytes
+            // on this server or the next, as it does for a pasted image.
+            if (isReadOnlyAnswer(error))
+              void finishOwedArtifactImageAfterReadOnly(owed, client);
+            else void finishOwedArtifactImage(owed);
           }
         });
         operationId = null;

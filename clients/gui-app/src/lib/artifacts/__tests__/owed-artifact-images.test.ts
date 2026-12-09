@@ -599,22 +599,23 @@ describe("finishOwedArtifactImage", () => {
   });
 
   it.each(["prepare", "finish"] as const)(
-    "a read-only answer to the owner's own %s refuses the picture: today's message once, nothing sent again on any later session, and the image goes with the refused-picture rule",
+    "a read-only answer to %s is no refusal: no message, one prepare on that session however it changes, demand released, and a writable computer then commits",
     async (answeredBy) => {
       const readOnly = fakeServer(() => true);
+      const answered = Promise.withResolvers<void>();
       if (answeredBy === "prepare")
         readOnly.prepare = () => {
+          answered.resolve();
           throw readOnlyAnswer();
         };
       else
         readOnly.commit = () => {
+          answered.resolve();
           throw readOnlyAnswer();
         };
       const first = warmControllerSession(readOnly, [imageElement()]);
-
-      await expect(finishOwedArtifactImage(owedImage("alice"))).resolves.toBe(
-        "refused",
-      );
+      const finished = finishOwedArtifactImage(owedImage("alice"));
+      await answered.promise;
 
       await vi.waitFor(() => {
         expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(false);
@@ -623,24 +624,32 @@ describe("finishOwedArtifactImage", () => {
             ?.demandHeld,
         ).toBe(false);
       });
-      expectTodaysMessageOnce();
+      // The session changes without being replaced: it is still read-only.
+      first.handle.store.setState({ permissionRole: "owner" });
+      first.handle.store.setState({ permissionRole: "editor" });
+      await advanceWithoutAnyEvent(60_000);
+
       expect(readOnly.calls.filter((c) => c.method === "prepare")).toHaveLength(
         1,
       );
-      // The server holds none of the bytes, so the refused picture goes.
-      expect(srcsInBody(first.body)).toEqual([]);
+      expect(reportableErrorToast).not.toHaveBeenCalled();
+      expect(srcsInBody(first.body)).toEqual([SRC]);
 
-      // A later session of the same account is sent nothing.
+      // The task's tab closes, so no controller entry follows what mounts
+      // next: a computer's session of the same account.
       closeTestEpicTab("tab-owed-image");
       const computer = fakeServer(() => true);
       const successor = sessionOfWithBody([imageElement()], "alice");
       openedHandles.push(successor.handle);
       serve(successor.handle, computer);
       mountEpicSession(successor.handle);
-      await advanceWithoutAnyEvent(60_000);
 
-      expect(computer.calls).toEqual([]);
-      expectTodaysMessageOnce();
+      await expect(finished).resolves.toBe("committed");
+      expect(callMethods(computer)).toEqual(["prepare", "commit"]);
+      expect(readOnly.calls.filter((c) => c.method === "prepare")).toHaveLength(
+        1,
+      );
+      expect(reportableErrorToast).not.toHaveBeenCalled();
     },
   );
 
@@ -932,6 +941,54 @@ describe("an owed image the serving session cannot take now", () => {
       expect(reportableErrorToast).not.toHaveBeenCalled();
     },
   );
+
+  it("a 500 answer to Prepare is no refusal: the picture stays, no message, and the retry after 2 s commits", async () => {
+    vi.useFakeTimers();
+    const server = fakeServer(() => true);
+    const prepares = scriptPrepares(server, [
+      () => {
+        throw targetAnswer("RPC_ERROR");
+      },
+      prepareAccepted,
+    ]);
+    const { body } = mountServing(server, [imageElement()]);
+
+    const finished = finishOwedArtifactImage(owedImage(null));
+    await prepares.reached(1);
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(prepares.times).toHaveLength(1);
+    expect(srcsInBody(body)).toEqual([SRC]);
+    expect(reportableErrorToast).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+
+    await expect(finished).resolves.toBe("committed");
+    expect(prepares.times).toHaveLength(2);
+    expect(srcsInBody(body)).toEqual([SRC]);
+    expect(reportableErrorToast).not.toHaveBeenCalled();
+  });
+
+  it("a commit that does not converge in seven tries is no refusal: the picture stays, no message, and the next round after the backoff commits once", async () => {
+    vi.useFakeTimers();
+    const server = fakeServer(() => true);
+    let commits = 0;
+    server.commit = () => {
+      commits += 1;
+      return commits <= 7
+        ? artifactImageFinishResponseFixtures.commit.notYetConverged
+        : artifactImageFinishResponseFixtures.commit.committed;
+    };
+    const { body } = mountServing(server, [imageElement()]);
+
+    const finished = finishOwedArtifactImage(owedImage(null));
+    // The seven tries end, then the backoff before the next round.
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    await expect(finished).resolves.toBe("committed");
+    expect(commits).toBe(8);
+    expect(callMethods(server).filter((m) => m === "prepare")).toHaveLength(2);
+    expect(srcsInBody(body)).toEqual([SRC]);
+    expect(reportableErrorToast).not.toHaveBeenCalled();
+  });
 
   it.each([
     ["an unavailable server", "unavailable"],

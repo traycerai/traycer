@@ -91,16 +91,18 @@ describe("the held-body journal's take", () => {
       attachmentHash: "b".repeat(64),
     });
     await waitFor(async () => expect(await journalImages()).toHaveLength(1));
+    const [kept] = await journalImages();
 
-    // The task is handed off, which makes the image this window's own and no
-    // longer held; the hand-off's write fails, so its record is still here.
-    faulty.arm((write) => write === 1);
+    // The task is handed off: once it lands the record is nobody's, and this
+    // window may take it like any other.
     journal.handOff(FIRST_ACCOUNT, "epic-journal-unit");
-    await waitFor(() => expect(faulty?.writes()).toBe(1));
+    await waitFor(async () => {
+      const [now] = await journalImages();
+      expect(now.key).not.toEqual(kept.key);
+    });
 
-    // A take in the same window takes it back, and its transaction aborts
-    // after the read.
-    faulty.arm(() => false);
+    // A take in this window takes it, and its transaction aborts after the
+    // read.
     faulty.armAfterRead((write) => write === 1);
     await expect(
       journal.takeImages(FIRST_ACCOUNT, "epic-journal-unit"),
@@ -112,7 +114,7 @@ describe("the held-body journal's take", () => {
     const again = await journal.takeImages(FIRST_ACCOUNT, "epic-journal-unit");
     expect(again).toHaveLength(1);
     expect(again[0]?.artifactId).toBe("artifact-1");
-    expect(again[0]?.image.src).toBe("images/shot.png");
+    expect("bytes" in (again[0]?.image ?? {})).toBe(true);
   }, 20_000);
 
   it("a take leaves an owed image of an artifact whose kept words it holds, or gave back, for the take that places them", async () => {
