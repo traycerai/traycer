@@ -171,10 +171,6 @@ const PRIMARY_PROFILE_REQUEST: BrowserSessionProfileRequest = {
   sessionId: "primary",
 };
 
-/** Why a tab was refused a throwaway jar that still holds earlier sign-ins. */
-const EARLIER_SIGN_INS_NOT_CLEARED =
-  "Earlier sign-ins could not be cleared, so this tab was not opened.";
-
 export interface BrowserViewIpcRegistration {
   readonly manager: BrowserViewManager;
   readonly sessions: BrowserSessionsRegistry;
@@ -259,7 +255,7 @@ export function registerBrowserViewIpc(
     await clearThrowawayPrimaryJar((clear) => clear()).catch(
       (error: unknown) => {
         warnThrowawayJarClearFailed(error);
-        throw new Error(EARLIER_SIGN_INS_NOT_CLEARED);
+        throw error;
       },
     );
   };
@@ -634,23 +630,22 @@ export function registerBrowserViewIpc(
         ) {
           // An in-memory home jar whose clear failed is tried again before the
           // tab is placed, and the removal takes its network down with it.
+          // When the clear fails again, so does the tab.
           const owed = answer.partition;
-          await removeRemotePartitions(
-            (entry) => entry.partition === owed,
-          ).catch(() => {
-            throw new Error(EARLIER_SIGN_INS_NOT_CLEARED);
-          });
+          await removeRemotePartitions((entry) => entry.partition === owed);
           answer = await ensure();
         }
-        if (answer.kind !== "ready") {
+        if (answer.kind === "unsupported") {
           throw new Error(
-            answer.kind === "unsupported"
-              ? "This computer does not support remote browser tunnels."
-              : "The remote browser network is not ready.",
+            "This computer does not support remote browser tunnels.",
           );
         }
-        if (remotePartitionOwesClear(answer.partition)) {
-          throw new Error(EARLIER_SIGN_INS_NOT_CLEARED);
+        // A jar that owes a clear again by now takes no tab either.
+        if (
+          answer.kind !== "ready" ||
+          remotePartitionOwesClear(answer.partition)
+        ) {
+          throw new Error("The remote browser network is not ready.");
         }
         return answer.partition;
       };
