@@ -1295,6 +1295,11 @@ import {
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
 import { scopedChatOpenId } from "@/stores/chats/open-store-scope";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
+import {
+  reportChatTileComposing,
+  useChatTileComposing,
+} from "@/components/chat/composer/composer-composition";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
@@ -1506,6 +1511,16 @@ function loseComputerAndMoveTaskToPool(
     expect(snapshot.servingPeer).toEqual({ kind: "pool" });
     chatHarness.callbacksAt(0).onConnectionStatus("closed", null, null, null);
   });
+}
+
+/** The chat's draft as plain text, so a doubled or partial word fails. */
+function chatDraftPlainText(): string {
+  const content =
+    useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+      ?.content;
+  return content === undefined
+    ? ""
+    : extractPlainTextFromComposerJSONContent(content);
 }
 
 let pendingTabShellMounts = 0;
@@ -3832,6 +3847,7 @@ describe("<ChatTile />", () => {
 
   afterEach(() => {
     cleanup();
+    reportChatTileComposing(CHAT_ARTIFACT.instanceId, false);
     poolDirectoryListeners.clear();
     teamDirectoryPeople.clear();
     senderIdentityTestState.withholdResolvedIdentity = false;
@@ -12506,6 +12522,11 @@ describe("<ChatTile />", () => {
     const editor = screen.getByTestId("composer-editor");
     const paragraph = editor.querySelector("p");
     if (paragraph === null) throw new Error("expected the editor paragraph");
+    // What the tab body reads to hold its swap to the copy, by this tile's id.
+    const tabBodyReads = renderHook(() =>
+      useChatTileComposing(CHAT_ARTIFACT.instanceId),
+    );
+    expect(tabBodyReads.result.current).toBe(false);
 
     fireEvent.compositionStart(editor);
     paragraph.appendChild(document.createTextNode("composedword"));
@@ -12517,6 +12538,7 @@ describe("<ChatTile />", () => {
     await completePoolTask(poolTask);
 
     expect(screen.getByTestId("composer-editor")).toBe(editor);
+    expect(tabBodyReads.result.current).toBe(true);
 
     fireEvent.compositionEnd(editor);
     await waitFor(() => {
@@ -12529,12 +12551,8 @@ describe("<ChatTile />", () => {
     await waitFor(() => {
       expect(screen.queryByTestId("composer-editor")).toBeNull();
     });
-    expect(
-      JSON.stringify(
-        useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
-          ?.content,
-      ),
-    ).toContain("composedword");
+    expect(tabBodyReads.result.current).toBe(false);
+    expect(chatDraftPlainText()).toBe("composedword");
   });
 
   it("ends the hold on a composing word when the box loses focus, with the word in the draft", async () => {
@@ -12564,12 +12582,57 @@ describe("<ChatTile />", () => {
       await screen.findByRole("button", { name: "Connect a computer" }),
     ).toBeTruthy();
     expect(screen.queryByTestId("composer-editor")).toBeNull();
+    expect(chatDraftPlainText()).toBe("composedword");
+  });
+
+  it("reads a word being composed into the draft when a sandbox's end takes the message box's place", async () => {
+    directoryListTestState.entries = [
+      {
+        hostId: HOST_ID,
+        label: "e2e-sbx-p1",
+        kind: "remote",
+        websocketUrl: "wss://sbx.example.com/rpc",
+        version: "1.0.0",
+        transportDialability: "dialable",
+      },
+    ];
+    const authority = startChatTileLossAuthority(HOST_ID);
+    harness.install(seedDocWithChat, "editor");
+    chatHarness.install("owner", []);
+    useComposerDraftStore.setState({ drafts: {} });
+    renderChatTile();
+    await waitForChatTileLoaded();
+    const editor = screen.getByTestId("composer-editor");
+    const paragraph = editor.querySelector("p");
+    if (paragraph === null) throw new Error("expected the editor paragraph");
+    fireEvent.compositionStart(editor);
+    paragraph.appendChild(document.createTextNode("composedword"));
+
+    // The sandbox ends mid-word; its line does not wait for the word.
+    taskSandboxTestState.task = {
+      kind: "ended",
+      ended: {
+        name: "e2e-sbx-p1",
+        end: {
+          state: "destroyed",
+          destroyedAt: new Date(2026, 9, 28, 1, 27).getTime(),
+          cause: "verb",
+          actor: "you",
+          idleMinutes: null,
+        },
+      },
+    };
+    act(() => {
+      authority.goCold(HOST_ID);
+    });
+
     expect(
-      JSON.stringify(
-        useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
-          ?.content,
+      await screen.findByText(
+        "e2e-sbx-p1 was destroyed on Oct 28 at 01:27 by you. Its files are gone; this chat stays readable.",
       ),
-    ).toContain("composedword");
+    ).toBeTruthy();
+    expect(screen.queryByTestId("composer-editor")).toBeNull();
+    expect(chatDraftPlainText()).toBe("composedword");
   });
 
   it("keeps a real disabled Send inert after the chat stream closes without a pool address", async () => {

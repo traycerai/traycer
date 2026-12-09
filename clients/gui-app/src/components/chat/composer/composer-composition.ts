@@ -1,7 +1,7 @@
 import {
   createContext,
   use,
-  useEffect,
+  useLayoutEffect,
   useMemo,
   useState,
   useSyncExternalStore,
@@ -87,10 +87,14 @@ function subscribeComposingChatTiles(listener: () => void): () => void {
  *
  * A composition that never ends ends here when the editor loses focus, with
  * the DOM read in the same way: a keyboard that left the box holds nothing.
+ * A box removed mid-word by a swap that does not wait reads it in too, at
+ * this effect's cleanup. That is a layout cleanup because Tiptap's
+ * `EditorContent`, a child, redraws the view from the document as it
+ * unmounts, wiping the composed text before any passive cleanup runs.
  */
 export function useComposerCompositionReport(editor: Editor | null): void {
   const report = use(ComposerCompositionContext);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (editor === null || report === null) return;
     const dom = editor.view.dom;
     let composing = false;
@@ -130,6 +134,9 @@ export function useComposerCompositionReport(editor: Editor | null): void {
       dom.removeEventListener("compositionend", end);
       dom.removeEventListener("blur", leave);
       cancelEnding();
+      // Any other swap that removes the box mid-word: the editor and its DOM
+      // still hold the word here.
+      if (composing && !editor.isDestroyed) flushEditorDOM(editor.view);
       report(false);
     };
   }, [editor, report]);
