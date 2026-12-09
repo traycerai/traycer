@@ -84,6 +84,7 @@ vi.mock("@/lib/host", async (importActual) => {
 // activation.
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => activeHostIdRef.value,
+  useDerivedEffectiveHostId: () => activeHostIdRef.value,
 }));
 
 // The notification centre reads its host from `useNotificationResolveHost` (the local

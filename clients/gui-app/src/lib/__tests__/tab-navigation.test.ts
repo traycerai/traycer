@@ -376,6 +376,7 @@ describe("a landing draft minted by navigation on a pinned surface", () => {
     useSelectionAuthorityStore.setState({
       attached: true,
       effectiveHostId: EFFECTIVE_HOST,
+      servingPeer: { kind: "computer", hostId: EFFECTIVE_HOST },
       leases: [
         { hostId: EFFECTIVE_HOST, status: "ready", dead: null },
         { hostId: PINNED_HOST, status: "ready", dead: null },
@@ -393,6 +394,7 @@ describe("a landing draft minted by navigation on a pinned surface", () => {
     useSelectionAuthorityStore.setState({
       attached: false,
       effectiveHostId: null,
+      servingPeer: null,
       leases: [],
     });
     useSurfaceHostSelectionStore.getState().resetForTests();

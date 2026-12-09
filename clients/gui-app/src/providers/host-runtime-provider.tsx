@@ -62,7 +62,10 @@ import { buildHostKeyRotationSweep } from "@/lib/host/host-key-rotation-sweep";
 import { buildRuntimeChangeScopeHandler } from "@/lib/host/runtime-change-scope";
 import { appLogger } from "@/lib/logger";
 import { readHostServingDecision } from "@/lib/host/serving-decision";
-import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import {
+  readEffectiveHostIdSnapshot,
+  useSelectionAuthorityStore,
+} from "@/stores/host/selection-authority-store";
 import { authQueryKeys } from "@/lib/query-keys";
 import { refreshHostListOnSandboxFrozen } from "@/lib/sandboxes/sandbox-frozen-terminal";
 import {
@@ -468,10 +471,10 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
         authorityRegistry,
         schedulingPolicy,
         requestCoordinator,
-        // The selection authority's derived host: the only host the person's
-        // input devices are served by (`selected-host` in the routing table).
-        selectedHostId: () =>
-          useSelectionAuthorityStore.getState().effectiveHostId,
+        // The computer that serves the app: the only host the person's input
+        // devices are served by (`selected-host` in the routing table), the
+        // same one dictation reads its availability from.
+        selectedHostId: readEffectiveHostIdSnapshot,
         // Where an account-wide call goes: the serving peer when it negotiated
         // the method and may answer it for this caller, the pool otherwise.
         servingDecision: () =>

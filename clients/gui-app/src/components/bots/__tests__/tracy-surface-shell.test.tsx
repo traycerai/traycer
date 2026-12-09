@@ -715,6 +715,7 @@ function resetStores(): void {
   useSelectionAuthorityStore.setState({
     attached: true,
     effectiveHostId: WINDOW_HOST,
+    servingPeer: { kind: "computer", hostId: WINDOW_HOST },
   });
   useTabsStore.setState({ ...emptyTabStripLayout(), stripOrder: [] });
   tabCommandCoordinator.resetReconciliationForTesting();

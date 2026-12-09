@@ -276,6 +276,7 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => seams.effectiveHostId,
+  useDerivedEffectiveHostId: () => seams.effectiveHostId,
 }));
 
 vi.mock("@/hooks/host/use-selection-authority-attached", () => ({

@@ -1351,7 +1351,10 @@ describe("PublishedChatTile - footer ownership", () => {
   });
 
   it("names the host a clone lands on when the active host has a name", async () => {
-    useSelectionAuthorityStore.setState({ effectiveHostId: "host-1" });
+    useSelectionAuthorityStore.setState({
+      effectiveHostId: "host-1",
+      servingPeer: { kind: "computer", hostId: "host-1" },
+    });
     await renderCollaboratorTile(
       [collaboratorRow("user-1", { displayName: "Ada Lovelace", email: "" })],
       "published",

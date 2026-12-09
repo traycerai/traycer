@@ -572,21 +572,26 @@ describe("decideHostRpcDispatch", () => {
                   break;
                 case "target-host":
                 case "sender-host":
-                  expected =
-                    target === null
-                      ? {
-                          kind: "refuse",
-                          code: "RPC_ERROR",
-                          message:
-                            "Cannot call host RPC without an active host",
-                        }
-                      : target === poolEntry
-                        ? {
-                            kind: "refuse",
-                            code: "E_COMPUTER_NEEDED",
-                            message: "This needs one of your computers",
-                          }
-                        : { kind: "dispatch", entry: target };
+                  if (
+                    target === poolEntry ||
+                    (target === null &&
+                      plan.pool !== null &&
+                      servingCase.peer === poolEntry)
+                  ) {
+                    expected = {
+                      kind: "refuse",
+                      code: "E_COMPUTER_NEEDED",
+                      message: "This needs one of your computers",
+                    };
+                  } else if (target === null) {
+                    expected = {
+                      kind: "refuse",
+                      code: "RPC_ERROR",
+                      message: "Cannot call host RPC without an active host",
+                    };
+                  } else {
+                    expected = { kind: "dispatch", entry: target };
+                  }
                   break;
                 case "selected-host":
                   expected = { kind: "dispatch", entry: localEntry };

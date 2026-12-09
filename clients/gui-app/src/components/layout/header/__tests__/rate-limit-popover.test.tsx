@@ -8,6 +8,7 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
   type Mock,
 } from "vitest";
@@ -60,6 +61,7 @@ import {
   isCreditBasedPricing,
 } from "@/lib/auth/traycer-subscription-content";
 import { setMobileApp } from "@/lib/mobile-app";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { queryKeys } from "@/lib/query-keys";
 import {
   PROVIDER_RATE_LIMITS_STALE_TIME_MS,
@@ -1155,6 +1157,43 @@ afterEach(() => {
     activeDialog: null,
     reportIssueAvailable: false,
     reportIssueContext: null,
+  });
+});
+
+describe("<RateLimitPopover /> Traycer cloud with no computer", () => {
+  it("offers one Connect a computer, names no computer in its header, and never the provider prompt", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    mountTestSelectionAuthority({ hosts: [] });
+    mocks.configured = [];
+    // The scope `useWatchHostScope` gives on the cloud: a registered computer
+    // is listed (offline) and none is shown.
+    const offline = hostScopeOptionFixture({
+      hostId: "host-offline",
+      name: "Offline laptop",
+      connectable: false,
+    });
+    renderPopoverWithScope(
+      hostScopeFixture({ host: null, hosts: [offline] }),
+      false,
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+
+    expect(screen.getByTestId("rate-limit-computer-needed").textContent).toBe(
+      "Connect a computer",
+    );
+    expect(screen.getAllByText("Connect a computer")).toHaveLength(1);
+    expect(
+      screen.queryByText("Connect a supported provider to see usage here."),
+    ).toBeNull();
+    expect(screen.getByTestId("rate-limit-host-identity").textContent).toBe(
+      "No host",
+    );
+    expect(screen.queryByText("Offline laptop")).toBeNull();
   });
 });
 

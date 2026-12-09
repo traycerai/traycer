@@ -369,7 +369,15 @@ export function decideHostRpcDispatch(
       return { kind: "dispatch", entry: selectedHost };
     case "target-host":
     case "sender-host":
-      if (target !== null && isPoolHostDirectoryEntry(target)) {
+      // A requester bound to no host while Traycer cloud serves has no
+      // computer to send this to, the same answer as one naming the cloud.
+      if (
+        target === null
+          ? plan.pool !== null &&
+            serving.servingPeer !== null &&
+            isPoolHostDirectoryEntry(serving.servingPeer)
+          : isPoolHostDirectoryEntry(target)
+      ) {
         return {
           kind: "refuse",
           code: "E_COMPUTER_NEEDED",

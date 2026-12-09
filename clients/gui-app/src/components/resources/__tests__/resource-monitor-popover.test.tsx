@@ -77,6 +77,7 @@ import {
 } from "@/lib/keybindings/dispatch";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import { setMobileApp } from "@/lib/mobile-app";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 
 const DYNAMIC_ACTION_ROUTER: KeybindingRouter = {
   getPathname: () => "/",
@@ -6119,3 +6120,26 @@ describe.each([false, true])(
     });
   },
 );
+
+describe("ResourceMonitorPopover · Traycer cloud with no computer", () => {
+  it("offers one Connect a computer in place of the wait, and never Waiting for resource data", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    mountTestSelectionAuthority({ hosts: [] });
+    hostScopeMock.scope = SINGLE_HOST_SCOPE;
+    renderPopover();
+
+    fireEvent.click(screen.getByRole("button", { name: "Resources" }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+
+    expect(
+      screen.getByTestId("resource-monitor-computer-needed").textContent,
+    ).toBe("Connect a computer");
+    expect(screen.getAllByText("Connect a computer")).toHaveLength(1);
+    expect(screen.queryByText("Waiting for resource data.")).toBeNull();
+  });
+});

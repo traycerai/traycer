@@ -176,7 +176,10 @@ beforeEach(async () => {
   installTabSyncCoordinator({ readyPromise: coordinatorReady });
   await coordinatorReady;
   useTracySurfaceStore.setState(useTracySurfaceStore.getInitialState(), true);
-  useSelectionAuthorityStore.setState({ effectiveHostId: HOST_ID });
+  useSelectionAuthorityStore.setState({
+    effectiveHostId: HOST_ID,
+    servingPeer: { kind: "computer", hostId: HOST_ID },
+  });
   useBotTabLandingStore.setState({ byBotId: {} });
   navigateSpy.mockReset();
   landingAtNavigation.seen = [];
@@ -270,7 +273,10 @@ describe("a bot notification activated while the tabs are still hydrating", () =
       expect(useBotTabLandingStore.getState().byBotId).toEqual({});
       expect(onResult.mock.calls).toEqual([["success"]]);
 
-      useSelectionAuthorityStore.setState({ effectiveHostId: HOST_ID });
+      useSelectionAuthorityStore.setState({
+        effectiveHostId: HOST_ID,
+        servingPeer: { kind: "computer", hostId: HOST_ID },
+      });
       const later = vi.fn();
       activate("reply-2", later);
 
@@ -679,7 +685,10 @@ describe("a bot notification that names the host it came from", () => {
   });
 
   it("is refused when the named host is the effective host but the surface is bound to a third host whose list lacks the bot", () => {
-    useSelectionAuthorityStore.setState({ effectiveHostId: NAMED_HOST });
+    useSelectionAuthorityStore.setState({
+      effectiveHostId: NAMED_HOST,
+      servingPeer: { kind: "computer", hostId: NAMED_HOST },
+    });
     surfaceBoundTo(SURFACE_HOST);
     listAnswered(SURFACE_HOST, ["bot-other"]);
     const onResult = vi.fn<(outcome: "success" | "failure") => void>();
@@ -690,7 +699,10 @@ describe("a bot notification that names the host it came from", () => {
   });
 
   it("is refused, leaving the surface closed, when it is closed and the host it would bind to has a list without the bot", () => {
-    useSelectionAuthorityStore.setState({ effectiveHostId: "host-effective" });
+    useSelectionAuthorityStore.setState({
+      effectiveHostId: "host-effective",
+      servingPeer: { kind: "computer", hostId: "host-effective" },
+    });
     listAnswered("host-effective", ["bot-other"]);
     const onResult = vi.fn<(outcome: "success" | "failure") => void>();
 

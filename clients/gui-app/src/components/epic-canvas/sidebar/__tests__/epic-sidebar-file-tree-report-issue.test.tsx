@@ -11,6 +11,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useFileTreeStore } from "@/stores/file-tree/file-tree-store";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import {
   HostRpcError,
   HostTransportFailureError,
@@ -124,8 +125,12 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
 
 // The surface pin (`useSurfaceHostPin` -> `useEffectiveHostId`)
 // resolves against this, not the directory's active-host hook.
+const effectiveHost = vi.hoisted(() => ({
+  current: "host-1" as string | null,
+}));
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
-  useEffectiveHostId: () => "host-1",
+  useEffectiveHostId: () => effectiveHost.current,
+  useDerivedEffectiveHostId: () => effectiveHost.current,
 }));
 
 // `usePinnedSurfaceDead`/its dead-state screen are gone (a pinned host
@@ -191,6 +196,8 @@ vi.mock("@/lib/host/runtime", () => ({
   useHostClient: () => ({ getActiveHostId: () => "host-1" }),
   // The SPINE, a separate export.
   useHostRuntimeClient: () => ({ getActiveHostId: () => "host-1" }),
+  // The computer-needed state's Connect action reads the binding.
+  useHostBinding: () => null,
 }));
 
 vi.mock("@/hooks/host/use-host-client-for", () => ({
@@ -580,6 +587,7 @@ describe("epic sidebar file-tree workspace picker persistence", () => {
     // this the second test inherits whatever the first resolved and the order
     // of these cases becomes load-bearing.
     useFileTreeStore.setState({ selectedWorkspaceByEpicAndHost: {} });
+    effectiveHost.current = "host-1";
   });
 
   afterEach(() => {
@@ -731,5 +739,28 @@ describe("epic sidebar file-tree workspace picker persistence", () => {
         .getByTestId("mock-file-tree-workspace-picker")
         .getAttribute("data-selected-path"),
     ).toBe("/work/repo");
+  });
+
+  it("draws one Connect a computer on Traycer cloud with no computer, never 'No folder linked.'", async () => {
+    mountTestSelectionAuthority({ hosts: [] });
+    effectiveHost.current = null;
+    fileTreeBindingsState.rows = [];
+    vi.useFakeTimers();
+    try {
+      renderPanel();
+      await act(async () => {
+        vi.advanceTimersByTime(60_000);
+        await Promise.resolve();
+      });
+
+      expect(
+        screen.getAllByTestId("epic-file-tree-computer-needed"),
+      ).toHaveLength(1);
+      expect(screen.getByText("Connect a computer")).toBeDefined();
+      expect(screen.queryByText("No folder linked.")).toBeNull();
+      expect(screen.queryByTestId("epic-file-tree-empty")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

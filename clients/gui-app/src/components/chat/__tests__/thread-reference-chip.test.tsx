@@ -60,7 +60,10 @@ beforeEach(() => {
   queryClient = new QueryClient();
   vi.clearAllMocks();
   useBotTabLandingStore.setState({ byBotId: {} });
-  useSelectionAuthorityStore.setState({ effectiveHostId: HOST_ID });
+  useSelectionAuthorityStore.setState({
+    effectiveHostId: HOST_ID,
+    servingPeer: { kind: "computer", hostId: HOST_ID },
+  });
   useTracySurfaceStore.setState({
     open: false,
     hostId: null,

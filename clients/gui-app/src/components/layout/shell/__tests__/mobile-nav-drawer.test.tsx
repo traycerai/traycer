@@ -169,6 +169,7 @@ vi.mock("@/lib/host", () => ({
 // not mount. It draws no row here: no bot tab is the entry.
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => null,
+  useDerivedEffectiveHostId: () => null,
 }));
 // The Notifications row's mark and open path read the notification center's
 // host state, which needs a host runtime this suite does not mount.
