@@ -25,7 +25,9 @@ import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/hos
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import {
   hostListItemToDirectoryEntry,
+  isRemoteHostDirectoryEntry,
   type HostListFetchResult,
+  type RemoteHostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { log } from "../../app/logger";
 import { createBrowserSessionsHostDirectory } from "../browser-sessions-transport";
@@ -3204,6 +3206,26 @@ function personalRemoteEntry(hostId: string): HostDirectoryEntry {
   return remoteEntryOwnedBy(hostId, PERSONAL_OWNER);
 }
 
+/** A cloud sandbox owned by `owner`, and by its team when `owner` is one. */
+function sandboxEntryOwnedBy(
+  hostId: string,
+  owner: HostOwnerPrincipal,
+): RemoteHostDirectoryEntry {
+  const entry = remoteEntryOwnedBy(hostId, owner);
+  if (!isRemoteHostDirectoryEntry(entry))
+    throw new Error("expected a remote row");
+  return {
+    ...entry,
+    sandbox: {
+      state: null,
+      frozen: false,
+      profile: null,
+      ownerTeamName: owner.kind === "team" ? owner.name : null,
+      ownerTeamId: owner.kind === "team" ? owner.id : null,
+    },
+  };
+}
+
 function acceptanceFrame(
   desktopWindowId: string,
   accepted: boolean,
@@ -3360,6 +3382,51 @@ describe("remote desktop lifecycle readiness, capability gating, and acceptance"
     });
     expect(team.framesOfKind("primaryProfileForgetLedger")).toEqual([]);
     expect(collaborator.framesOfKind("primaryProfileForgetLedger")).toEqual([]);
+    registry.dispose();
+  });
+
+  it("tells a personal sandbox no team owns a Remove all made while it was away when a hostless desktop reconnects, and a team's sandbox nothing", async () => {
+    const harness = createRegistryHarness();
+    const sandboxId = "remote-sandbox";
+    const teamSandboxId = "remote-team-sandbox";
+    const entries = new Map([
+      [sandboxId, sandboxEntryOwnedBy(sandboxId, PERSONAL_OWNER)],
+      [teamSandboxId, sandboxEntryOwnedBy(teamSandboxId, TEAM_OWNER)],
+    ]);
+    harness.localHostId = null;
+    for (const [hostId, entry] of entries) {
+      harness.publishDirectoryEntry(hostId, entry);
+    }
+    harness.resolveHost = async (hostId) => entries.get(hostId) ?? null;
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    const sandbox = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-sandbox",
+      sandboxId,
+      4,
+    );
+    const teamSandbox = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-team-sandbox",
+      teamSandboxId,
+      4,
+    );
+
+    sandbox.emitStatus("reconnecting");
+    harness.jar.ledger = { forgetAllAt: 99, domains: [], revision: 3 };
+    harness.jar.emitLedgerChange();
+    sandbox.emitStatus("open");
+
+    expect(sandbox.framesOfKind("primaryProfileForgetLedger").at(-1)).toEqual({
+      kind: "primaryProfileForgetLedger",
+      hasBinaryPayload: false,
+      forgetAllAt: 99,
+      domains: [],
+      revision: 3,
+    });
+    expect(teamSandbox.framesOfKind("primaryProfileForgetLedger")).toEqual([]);
     registry.dispose();
   });
 

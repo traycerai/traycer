@@ -1197,6 +1197,9 @@ class BrowserSessionsStream {
       .then((target) => {
         if (this.disposed || generation !== this.generation) return;
         if (target === null) {
+          log.info("[browser-sessions] host not in the directory", {
+            hostId: this.hostId,
+          });
           this.failToOpen("This host is not in the directory.");
           return;
         }
@@ -1628,6 +1631,20 @@ class BrowserSessionsStream {
   private get jarRouteOpen(): boolean {
     return (
       this.openedJarAuthorized &&
+      this.ownerIsCurrent() &&
+      (this.connectionStatus === "open" || this.streamHeld)
+    );
+  }
+
+  /**
+   * An open or held route to a home that hears this person's forget ledger:
+   * the jar plane's, and every other personal home, a sandbox no team owns
+   * included. A forget can only remove, so a home the jar is not authorized
+   * for still hears it.
+   */
+  private get forgetLedgerRouteOpen(): boolean {
+    return (
+      (this.openedJarAuthorized || this.openedPersonalRemote) &&
       this.ownerIsCurrent() &&
       (this.connectionStatus === "open" || this.streamHeld)
     );
@@ -2806,15 +2823,16 @@ class BrowserSessionsStream {
    * and the revision only - never a domain, which would put the user's sites
    * in a log that gets pasted into support threads.
    *
-   * Pushed on any jar-plane route, ready or not: an erase discloses nothing
-   * and unseals nothing, and a home this desktop never enrolled still keeps a
-   * copy of the person's sign-ins. A team host is never told: the digest
-   * names sites. Nor, before its jar plane is ready, is another person's
-   * host: it would refuse a digest from a desktop it never granted, so
-   * sending one would only show it this user's sites.
+   * Pushed on any route to a personal home, ready or not (see
+   * {@link forgetLedgerRouteOpen}): an erase discloses nothing and unseals
+   * nothing, and a home this desktop never enrolled still keeps a copy of the
+   * person's sign-ins. A team host is never told: the digest names sites.
+   * Nor, before its jar plane is ready, is another person's host: it would
+   * refuse a digest from a desktop it never granted, so sending one would
+   * only show it this user's sites.
    */
   private pushForgetLedger(stage: "attach" | "forget"): void {
-    if (!this.jarRouteOpen) return;
+    if (!this.forgetLedgerRouteOpen) return;
     if (!this.primaryProfileReady && !this.openedOwnedByUser) return;
     const ledger = this.forgetLedgerDigest(stage);
     this.sendClientFrame({
