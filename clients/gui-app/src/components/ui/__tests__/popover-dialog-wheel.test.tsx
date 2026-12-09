@@ -68,6 +68,38 @@ function wheelOver(element: HTMLElement): WheelEvent {
   return event;
 }
 
+/**
+ * A popover whose content holds a second popover, under a published dialog
+ * boundary: the outer one portals into the boundary, so the inner one must
+ * land beside it.
+ */
+function NestedPopovers(props: {
+  readonly boundary: HTMLElement | null;
+}): ReactNode {
+  return (
+    <DialogOverlayBoundaryContext.Provider value={props.boundary}>
+      <Popover open>
+        <PopoverTrigger>Outer</PopoverTrigger>
+        <PopoverContent data-testid="outer-popover">
+          <Popover open>
+            <PopoverTrigger>Inner</PopoverTrigger>
+            <PopoverContent data-testid="inner-popover">Inner</PopoverContent>
+          </Popover>
+        </PopoverContent>
+      </Popover>
+    </DialogOverlayBoundaryContext.Provider>
+  );
+}
+
+function NestedInBoundary(): ReactNode {
+  const [boundary, setBoundary] = useState<HTMLDivElement | null>(null);
+  return (
+    <div ref={setBoundary} data-testid="dialog-boundary">
+      <NestedPopovers boundary={boundary} />
+    </div>
+  );
+}
+
 afterEach(cleanup);
 
 describe("PopoverContent inside a modal dialog", () => {
@@ -81,5 +113,16 @@ describe("PopoverContent inside a modal dialog", () => {
     // The lock is live: the same wheel outside the dialog is cancelled.
     expect(wheelOver(outside).defaultPrevented).toBe(true);
     expect(wheelOver(list).defaultPrevented).toBe(false);
+  });
+
+  it("lands a popover opened from inside a boundary-portalled popover in the boundary too", async () => {
+    render(<NestedInBoundary />);
+
+    const inner = await screen.findByTestId("inner-popover");
+    const boundary = screen.getByTestId("dialog-boundary");
+    const outer = screen.getByTestId("outer-popover");
+    expect(boundary.contains(outer)).toBe(true);
+    expect(boundary.contains(inner)).toBe(true);
+    expect(outer.contains(inner)).toBe(false);
   });
 });

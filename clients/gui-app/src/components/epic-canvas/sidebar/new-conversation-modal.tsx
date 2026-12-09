@@ -819,9 +819,9 @@ export function NewConversationModalHost(props: {
   // sees the body's events. React still routes events from the body's DOM
   // (nested inside the dialog's node) through the dialog's React capture, so
   // plain clicks in the body are fine - but an overlay the body opens that
-  // portals to `document.body`, such as the permissions menu, is neither in the
-  // dialog's DOM nor in its React tree, and the dialog dismissed itself on
-  // every click in it. The body's React capture sees those (React capture
+  // portals to `document.body`, such as the @/slash menu or the non-modal speed
+  // menu, is neither in the dialog's DOM nor in its React tree, and the dialog
+  // dismissed itself on every click in it. The body's React capture sees those (React capture
   // follows portals), so it records the pointer-down here and the dialog
   // declines to treat that same event as an outside interaction.
   const bodyPointerDownRef = useRef<Event | null>(null);
@@ -968,9 +968,9 @@ function NewConversationModalDialog(props: {
         data-leader-scope={LEADER_SCOPE_NEW_CONVERSATION_MODAL}
         // A pointer-down the body's React tree already saw is the body's own
         // (the body's menus portal to `document.body` and would otherwise read
-        // as outside; see `bodyPointerDownRef`). The
-        // host switcher's list mounts outside the body's tree as well as this
-        // dialog, so it keeps its own check. Dismissing on either would throw
+        // as outside; see `bodyPointerDownRef`). The host switcher's list
+        // carries its own marker, so it reads as inside wherever it portalled
+        // (see `host-switcher-portal.ts`). Dismissing on either would throw
         // away the form someone is in the middle of filling, for the crime of
         // choosing a model or a host in it.
         onInteractOutside={(event) => {

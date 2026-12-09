@@ -7,7 +7,11 @@ import { usePaneAwareContentGuard } from "@/components/epic-tabs/pane-visibility
 import { usePortalConcealed } from "@/components/ui/portal-concealment-context";
 import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
 import { declineListSearchAutoFocus } from "@/hooks/ui/decline-list-search-autofocus";
-import { useDialogOverlayBoundaryEl } from "@/providers/dialog-overlay-boundary-context";
+import {
+  DialogOverlayBoundaryContext,
+  nestedOverlayBoundary,
+  useDialogOverlayBoundaryEl,
+} from "@/providers/dialog-overlay-boundary-context";
 import { useSurfaceOverlayContainerEl } from "@/providers/surface-overlay-container-context";
 import { cn } from "@/lib/utils";
 import { useOverlayDragSuppressionRef } from "@/stores/layout/title-bar-drag-store";
@@ -70,6 +74,7 @@ function PopoverContent({
   layout = "padded",
   appearance = "popover",
   onCloseAutoFocus,
+  children,
   ...props
 }: PopoverContentProps) {
   // Keep a pane's controlled root open state intact while its document portal is
@@ -87,19 +92,19 @@ function PopoverContent({
   // default width cap; both are displaceable by a caller (see
   // `safe-area-collision-padding.ts` and `dropdown-menu.tsx`).
   const safeAreaInsets = useSafeAreaCollisionPadding();
-  // A non-modal popover runs no scroll-lock of its own, so inside a modal
-  // dialog it must portal into the dialog or the dialog's lock swallows wheel
-  // input over it (see `DialogOverlayBoundaryContext`).
+  // Inside a modal dialog a popover portals into the dialog: it runs no
+  // scroll-lock of its own, so the dialog's lock would swallow wheel input
+  // over it anywhere else (see `DialogOverlayBoundaryContext`).
   const dialogBoundary = useDialogOverlayBoundaryEl();
   // A popover opened inside a top-layer surface must portal into it or it
   // paints beneath it (see `surface-overlay-container-context`).
   const surfaceContainer = useSurfaceOverlayContainerEl();
   const contentRef = useDialogSurfaceRef(useOverlayDragSuppressionRef(ref));
   if (!paneFocused || concealed) return null;
+  const portalContainer =
+    container ?? dialogBoundary ?? surfaceContainer ?? null;
   return (
-    <PopoverPrimitive.Portal
-      container={container ?? dialogBoundary ?? surfaceContainer ?? undefined}
-    >
+    <PopoverPrimitive.Portal container={portalContainer ?? undefined}>
       <PopoverPrimitive.Content
         ref={contentRef}
         data-slot="popover-content"
@@ -125,7 +130,13 @@ function PopoverContent({
         onOpenAutoFocus={declineListSearchAutoFocus}
         onCloseAutoFocus={handleCloseAutoFocus}
         {...props}
-      />
+      >
+        <DialogOverlayBoundaryContext.Provider
+          value={nestedOverlayBoundary(portalContainer)}
+        >
+          {children}
+        </DialogOverlayBoundaryContext.Provider>
+      </PopoverPrimitive.Content>
     </PopoverPrimitive.Portal>
   );
 }
