@@ -123,6 +123,7 @@ function startedAnswer(): StartLoginResponse {
     failure: null,
     pending: null,
     pack: null,
+    acceptsCode: null,
   };
 }
 
@@ -220,6 +221,7 @@ function LoginFlowHarness(props: {
 
   const flow = useProviderProfileLoginFlow({
     supportsLoginOwnership: false,
+    startLoginHostId: null,
     mode: props.mode,
     providerId: PROVIDER_ID,
     existingProfileId: props.existingProfileId,

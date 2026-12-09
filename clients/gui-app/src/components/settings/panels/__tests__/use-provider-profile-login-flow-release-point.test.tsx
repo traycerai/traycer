@@ -139,6 +139,7 @@ function startLoginAnswer(
     failure: null,
     pending: null,
     pack: null,
+    acceptsCode: null,
     ...overrides,
   };
 }
@@ -318,6 +319,7 @@ function LoginFlowHarness(props: {
     },
     onFailed: () => undefined,
     supportsLoginOwnership: props.supportsLoginOwnership,
+    startLoginHostId: null,
   };
   const flow = useProviderProfileLoginFlow(input);
 
