@@ -105424,6 +105424,563 @@ export const FROZEN_CATALOG_LINE_SNAPSHOTS = {
         "native"
       ],
       "additionalProperties": false
+    },
+    "providers.list@10.16..10.18 request": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "forceAuthRefresh": {
+          "type": "boolean"
+        },
+        "native": {
+          "default": null,
+          "anyOf": [
+            {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "const": "mcp"
+                    },
+                    "providerId": {
+                      "type": "string",
+                      "enum": [
+                        "claude-code",
+                        "codex",
+                        "opencode",
+                        "cursor",
+                        "traycer",
+                        "grok",
+                        "qwen",
+                        "kiro",
+                        "droid",
+                        "kimi",
+                        "copilot",
+                        "kilocode",
+                        "openrouter",
+                        "amp",
+                        "devin",
+                        "pi",
+                        "hermes",
+                        "omp",
+                        "huggingface",
+                        "reasonix",
+                        "antigravity",
+                        "commandcode"
+                      ]
+                    },
+                    "scope": {
+                      "type": "string",
+                      "enum": [
+                        "global",
+                        "project"
+                      ]
+                    },
+                    "workspaceRoot": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "account": {
+                      "anyOf": [
+                        {
+                          "oneOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "const": "terminal"
+                                }
+                              },
+                              "required": [
+                                "kind"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "const": "managed"
+                                },
+                                "profileId": {
+                                  "type": "string",
+                                  "minLength": 1
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "profileId"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "providerId",
+                    "scope",
+                    "workspaceRoot"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "const": "plugins"
+                    },
+                    "providerId": {
+                      "type": "string",
+                      "enum": [
+                        "claude-code",
+                        "codex",
+                        "opencode",
+                        "cursor",
+                        "traycer",
+                        "grok",
+                        "qwen",
+                        "kiro",
+                        "droid",
+                        "kimi",
+                        "copilot",
+                        "kilocode",
+                        "openrouter",
+                        "amp",
+                        "devin",
+                        "pi",
+                        "hermes",
+                        "omp",
+                        "huggingface",
+                        "reasonix",
+                        "antigravity",
+                        "commandcode"
+                      ]
+                    },
+                    "scope": {
+                      "type": "string",
+                      "enum": [
+                        "global",
+                        "project"
+                      ]
+                    },
+                    "workspaceRoot": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "account": {
+                      "anyOf": [
+                        {
+                          "oneOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "const": "terminal"
+                                }
+                              },
+                              "required": [
+                                "kind"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "const": "managed"
+                                },
+                                "profileId": {
+                                  "type": "string",
+                                  "minLength": 1
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "profileId"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "providerId",
+                    "scope",
+                    "workspaceRoot"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "const": "skills"
+                    },
+                    "providerId": {
+                      "type": "string",
+                      "enum": [
+                        "claude-code",
+                        "codex",
+                        "opencode",
+                        "cursor",
+                        "traycer",
+                        "grok",
+                        "qwen",
+                        "kiro",
+                        "droid",
+                        "kimi",
+                        "copilot",
+                        "kilocode",
+                        "openrouter",
+                        "amp",
+                        "devin",
+                        "pi",
+                        "hermes",
+                        "omp",
+                        "huggingface",
+                        "reasonix",
+                        "antigravity",
+                        "commandcode"
+                      ]
+                    },
+                    "scope": {
+                      "type": "string",
+                      "enum": [
+                        "global",
+                        "project"
+                      ]
+                    },
+                    "workspaceRoot": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "account": {
+                      "anyOf": [
+                        {
+                          "oneOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "const": "terminal"
+                                }
+                              },
+                              "required": [
+                                "kind"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "const": "managed"
+                                },
+                                "profileId": {
+                                  "type": "string",
+                                  "minLength": 1
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "profileId"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "providerId",
+                    "scope",
+                    "workspaceRoot"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "const": "mcpDiscover"
+                    },
+                    "providerId": {
+                      "type": "string",
+                      "enum": [
+                        "claude-code",
+                        "codex",
+                        "opencode",
+                        "cursor",
+                        "traycer",
+                        "grok",
+                        "qwen",
+                        "kiro",
+                        "droid",
+                        "kimi",
+                        "copilot",
+                        "kilocode",
+                        "openrouter",
+                        "amp",
+                        "devin",
+                        "pi",
+                        "hermes",
+                        "omp",
+                        "huggingface",
+                        "reasonix",
+                        "antigravity",
+                        "commandcode"
+                      ]
+                    },
+                    "scope": {
+                      "type": "string",
+                      "enum": [
+                        "global",
+                        "project"
+                      ]
+                    },
+                    "workspaceRoot": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "serverName": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "forceRefresh": {
+                      "type": "boolean"
+                    },
+                    "account": {
+                      "anyOf": [
+                        {
+                          "oneOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "const": "terminal"
+                                }
+                              },
+                              "required": [
+                                "kind"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "const": "managed"
+                                },
+                                "profileId": {
+                                  "type": "string",
+                                  "minLength": 1
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "profileId"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "providerId",
+                    "scope",
+                    "workspaceRoot",
+                    "serverName",
+                    "forceRefresh"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "const": "pluginIcon"
+                    },
+                    "providerId": {
+                      "type": "string",
+                      "enum": [
+                        "claude-code",
+                        "codex",
+                        "opencode",
+                        "cursor",
+                        "traycer",
+                        "grok",
+                        "qwen",
+                        "kiro",
+                        "droid",
+                        "kimi",
+                        "copilot",
+                        "kilocode",
+                        "openrouter",
+                        "amp",
+                        "devin",
+                        "pi",
+                        "hermes",
+                        "omp",
+                        "huggingface",
+                        "reasonix",
+                        "antigravity",
+                        "commandcode"
+                      ]
+                    },
+                    "scope": {
+                      "type": "string",
+                      "enum": [
+                        "global",
+                        "project"
+                      ]
+                    },
+                    "workspaceRoot": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "pluginId": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "theme": {
+                      "type": "string",
+                      "enum": [
+                        "light",
+                        "dark"
+                      ]
+                    },
+                    "account": {
+                      "anyOf": [
+                        {
+                          "oneOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "const": "terminal"
+                                }
+                              },
+                              "required": [
+                                "kind"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "const": "managed"
+                                },
+                                "profileId": {
+                                  "type": "string",
+                                  "minLength": 1
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "profileId"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "providerId",
+                    "scope",
+                    "workspaceRoot",
+                    "pluginId",
+                    "theme"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "native"
+      ],
+      "additionalProperties": false
     }
   }
 } as const;

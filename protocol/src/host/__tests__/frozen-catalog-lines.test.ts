@@ -36,6 +36,7 @@ import {
 import {
   providersListRequestSchema,
   providersListRequestSchemaBeforeV70,
+  providersListRequestSchemaV1016,
   providersListResponseSchema,
   providersListResponseSchemaV1013Preimage,
   providersListResponseSchemaV1014Preimage,
@@ -379,6 +380,7 @@ const LIVE_FROZEN_EXPORTS = {
   "epic.getChatRunSettingsBatch@2.1": getChatRunSettingsBatchResponseSchemaV21,
   "providers.list@1.0..6.0 request": providersListRequestSchemaBeforeV70,
   "providers.list@7.0 request": providersListRequestSchema,
+  "providers.list@10.16..10.18 request": providersListRequestSchemaV1016,
 } as const;
 
 describe("frozen catalog line snapshots", () => {
