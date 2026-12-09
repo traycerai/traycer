@@ -814,8 +814,8 @@ interface ActiveHostRows {
  * once the engine gives up (a `dead` lease) the fallback readings stand.
  *
  * A following composer with no host yet shows this machine while its window
- * waits for it (`awaitedLocalHostId`), and only while it is starting; nothing
- * else about the composer's host changes.
+ * waits for it (`awaitedLocalHostId`), and only while it is starting or being
+ * set up; nothing else about the composer's host changes.
  */
 function activeHostRows(args: {
   readonly activeHostId: string | null;
@@ -830,10 +830,11 @@ function activeHostRows(args: {
   const { activeHostId, hosts } = args;
   const shownHostId = activeHostId ?? args.awaitedLocalHostId;
   const listed = findHostOption(hosts, shownHostId);
-  if (
-    shownHostId !== null &&
-    localHostStarting({ ...args, shownHostId, listed })
-  ) {
+  const phase =
+    shownHostId === null
+      ? null
+      : localHostPhase({ ...args, shownHostId, listed });
+  if (shownHostId !== null && phase === "starting") {
     const starting = connectingHostOption(shownHostId, listed);
     if (listed === null) {
       return { shownHostId, selected: starting, listed: null, hosts };
@@ -849,6 +850,9 @@ function activeHostRows(args: {
   }
   const activeListed = findHostOption(hosts, activeHostId);
   if (activeHostId === null) {
+    if (phase === "setting-up") {
+      return { shownHostId, selected: listed, listed, hosts };
+    }
     return { shownHostId: null, selected: null, listed: null, hosts };
   }
   const selected =
@@ -859,28 +863,33 @@ function activeHostRows(args: {
   return { shownHostId: activeHostId, selected, listed: activeListed, hosts };
 }
 
-function localHostStarting(args: {
+/**
+ * Where this machine's host is in coming up, while the engine has not given up
+ * on it and the controller is not taking it down: `starting` with no reading
+ * from the host itself, `setting-up` while the controller brings it up, or
+ * `null` (another host, or a verdict the row already states).
+ */
+function localHostPhase(args: {
   readonly shownHostId: string;
   readonly localHostId: string | null;
   readonly lease: HostLeaseSnapshot | null;
   readonly takingHostDown: boolean;
   readonly listed: HostScopeOption | null;
-}): boolean {
+}): "starting" | "setting-up" | null {
   const { listed, lease } = args;
   if (args.shownHostId !== args.localHostId || args.takingHostDown) {
-    return false;
+    return null;
   }
   if (
     lease !== null &&
     lease.status !== "connecting" &&
     lease.status !== "restarting-expected"
   ) {
-    return false;
+    return null;
   }
-  return (
-    listed === null ||
-    (!listed.settingUp && UNANSWERED_HEALTH_STATES.has(listed.health.state))
-  );
+  if (listed === null) return "starting";
+  if (listed.settingUp) return "setting-up";
+  return UNANSWERED_HEALTH_STATES.has(listed.health.state) ? "starting" : null;
 }
 
 function inertWorkspaceSourceWhenDisabled(

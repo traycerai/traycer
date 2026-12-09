@@ -822,6 +822,20 @@ describe("composer host chip while this machine's host starts", () => {
       expect(chipText()).toBe(`${LOCAL_NAME} · Connecting…`);
     });
 
+    it("keeps this machine's row once the lane reports setting it up", () => {
+      const rig = buildRig();
+      mountAuthorityUnderOutage([LOCAL_FLEET_ENTRY], []);
+      expect(useSelectionAuthorityStore.getState().attached).toBe(true);
+      expectNoEffectiveHost();
+      renderChip(rig, ACTIVE_SCOPE, true);
+
+      listLocalRow("offline");
+      expect(chipText()).toBe(`${LOCAL_NAME} · Connecting…`);
+
+      rig.arriveStatus(SETTING_UP_STATUS);
+      expect(chipText()).toBe(`${LOCAL_NAME} setting up`);
+    });
+
     it("asks for a host when this machine's host already runs but is not listed", () => {
       const rig = buildRig();
       mountAuthorityUnderOutage([LOCAL_FLEET_ENTRY], []);
