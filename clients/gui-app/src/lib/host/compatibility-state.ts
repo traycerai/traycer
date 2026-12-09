@@ -266,20 +266,7 @@ export function useHostCompatibility(): HostCompatibility {
   return compatibility;
 }
 
-/**
- * One read of the compatibility probe: the verdict, and when the probe last
- * answered. The verdict keeps its identity while nothing in it changes, so the
- * context its provider passes down re-renders no consumer on a poll that
- * repeats the last answer. `answeredAt` moves with every answer, repeated or
- * not, which is what `useHostCompatibilityAuthorityReport` needs: the same
- * verdict produced on a newer session is new evidence for the authority.
- */
-export interface HostCompatibilityProbe {
-  readonly verdict: HostCompatibility;
-  readonly answeredAt: number;
-}
-
-export function useHostCompatibilityProbe(): HostCompatibilityProbe {
+export function useHostCompatibilityProbe(): HostCompatibility {
   const client = useHostClient();
   // The same host id the query key is built from, read the same way
   // `useHostQuery` reads it, so the anchor can never be recorded against a
@@ -299,7 +286,7 @@ export function useHostCompatibilityProbe(): HostCompatibilityProbe {
 export function useHostCompatibilityProbeForClient(
   client: HostRequester<HostRpcRegistry> | null,
   probedHostId: string | null,
-): HostCompatibilityProbe {
+): HostCompatibility {
   const probe = useHostQueryWithResponseMap<
     HostRpcRegistry,
     "host.status",
@@ -397,14 +384,15 @@ export function useHostCompatibilityProbeForClient(
       gcTime: Infinity,
     },
   });
-  const { data, error, isError, isFetching, refetch } = probe;
+  const { data, error, isError, refetch } = probe;
   // The verdict is rebuilt only when something it carries changes. It carries
   // four fields of the answer, and the answer itself moves on every poll
-  // (update progress, store counters), so it depends on those four alone: a
-  // fetch starting, or an answer whose four fields repeat, leaves it - and
-  // every `useHostCompatibility()` consumer - as it was. `retrying` is the one
-  // fetch-state field a verdict carries, and only the failed verdict carries
-  // it.
+  // (update progress, store counters), so it depends on those four rather than
+  // on the answer object, and on the error: a fetch starting, or an answer
+  // whose four fields repeat, leaves it - and every `useHostCompatibility()`
+  // consumer - as it was. `retrying` is the one fetch-state field a verdict
+  // carries, and only the failed verdict: `isFetching` is read there alone so
+  // the query does not re-render this hook when a healthy poll starts.
   const busy = data?.busy;
   const busySessionCount = data?.busySessionCount;
   const busyBreakdown = data?.busyBreakdown;
@@ -414,8 +402,8 @@ export function useHostCompatibilityProbeForClient(
       hostStatusSnapshot(busy, busySessionCount, busyBreakdown, hostVersion),
     [busy, busySessionCount, busyBreakdown, hostVersion],
   );
-  const retrying = data === undefined && isError && isFetching;
-  const verdict = useMemo(
+  const retrying = data === undefined && isError && probe.isFetching;
+  return useMemo(
     () =>
       compatibilityVerdict({
         hostStatus,
@@ -426,10 +414,6 @@ export function useHostCompatibilityProbeForClient(
       }),
     [hostStatus, error, isError, retrying, refetch],
   );
-  return {
-    verdict,
-    answeredAt: Math.max(probe.dataUpdatedAt, probe.errorUpdatedAt),
-  };
 }
 
 /** The four answer fields a compatible verdict carries; `null` with no answer. */
@@ -528,8 +512,10 @@ function compatibilityVerdict(answer: ProbeAnswer): HostCompatibility {
  * An EFFECT, not a report from the state machine above, which is a render
  * function: reporting from render is a side effect React is free to run twice
  * (StrictMode does), and the double report would be indistinguishable from two
- * genuine probes. It runs on each new verdict and each probe answer
- * (`answeredAt`) rather than on mount count, and the key below dedupes, so a
+ * genuine probes. It runs after every render of its caller, not only when the
+ * verdict changes: the verdict keeps its identity across answers that repeat
+ * it, but an answer can carry a newer session anchor, captured as it resolves,
+ * and the caller's next render reports it. The key below dedupes, so a
  * re-render, a remount, or a second StrictMode pass with the same (host,
  * verdict, session) reports once.
  *
@@ -555,13 +541,9 @@ function compatibilityVerdict(answer: ProbeAnswer): HostCompatibility {
  * session's verdict forever. Same verdict on a new session IS new information.
  */
 export function useHostCompatibilityAuthorityReport(
-  probe: HostCompatibilityProbe,
+  compatibility: HostCompatibility,
   hostId: string | null,
 ): void {
-  // Runs on every probe ANSWER (`answeredAt`), not only when the verdict
-  // changes: the session anchor below is captured as each answer resolves, so
-  // a repeated verdict can still carry a newer session.
-  const { verdict: compatibility, answeredAt } = probe;
   const reportedRef = useRef<string | null>(null);
   useEffect(() => {
     if (hostId === null) {
@@ -639,7 +621,7 @@ export function useHostCompatibilityAuthorityReport(
               clientCompatibility: verdict.clientCompatibility,
             },
     });
-  }, [compatibility, answeredAt, hostId]);
+  });
 }
 
 /**
