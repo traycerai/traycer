@@ -34,10 +34,7 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
-import {
-  ArtifactImageOperationUnknownError,
-  commitArtifactImageWithRetry,
-} from "./commit-artifact-image-with-retry";
+import { commitArtifactImageWithRetry } from "./commit-artifact-image-with-retry";
 import {
   useArtifactImageOperations,
   type ArtifactImageClient,
@@ -48,6 +45,7 @@ import { beginArtifactImageSettlement } from "./artifact-image-settlement-barrie
 import { editorYjsBinding } from "@/editor-core/yjs-editor-positions";
 import {
   artifactImageElements,
+  artifactImageRefusal,
   attachmentHeldBy,
   finishOwedArtifactImage,
   finishOwedArtifactImageAfterReadOnly,
@@ -282,15 +280,6 @@ function removeFromEditor(editor: Editor, src: string): void {
  * and a server that does not let this account write the task all leave the
  * bytes owed instead.
  */
-function isRefusal(cause: unknown, hostId: string | null): boolean {
-  if (cause instanceof ArtifactImageOperationUnknownError) return false;
-  if (!(cause instanceof HostRpcError)) return true;
-  return (
-    cause.code !== "E_EPIC_READ_ONLY" &&
-    hostWriteFailureOutcome(cause, hostId) === "refused"
-  );
-}
-
 /** Images whose first commit their tile gave up to the owner when it closed. */
 const handedOverImages = new WeakSet<PreparedArtifactImage>();
 
@@ -569,9 +558,10 @@ export function useArtifactImagePaste(
           void abortImage(image).catch(() => {});
           return READ_ONLY;
         }
-        if (!isRefusal(cause, sentHostId)) {
-          // The answer was lost, or the server lost the operation: the bytes
-          // may be there. Verify through the requester that sent Finish;
+        if (artifactImageRefusal({ error: cause }) === null) {
+          // Not a refusal: the answer was lost, the server lost the operation
+          // or failed, or the commit did not converge in time. The bytes may
+          // be there. Verify through the requester that sent Finish;
           // otherwise the owner commits them, which is harmless if they
           // landed.
           const unknownOnPool =

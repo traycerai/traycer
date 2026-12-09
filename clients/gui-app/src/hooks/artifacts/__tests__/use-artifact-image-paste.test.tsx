@@ -346,10 +346,10 @@ beforeEach(() => {
 });
 const noReadinessSubscription = (_listener: () => void) => () => undefined;
 
-/** A server's refusal of the image itself (read-only, lost access, invalid). */
+/** A server's refusal of the image itself: the account may no longer edit the task. */
 function imageRefusal(): HostRpcError {
   const error = HostRpcError.fromWireEnvelope(
-    { code: "E_READ_ONLY", message: "This artifact is read-only." },
+    { code: "FORBIDDEN", message: "This account may not edit this artifact." },
     "finish-image-refused",
     "epic.finishArtifactImage",
   );
@@ -673,7 +673,7 @@ describe("useArtifactImagePaste", () => {
     expect(artifactImagesSettled(editor)).toBe(false);
     expect(settled).not.toHaveBeenCalled();
     act(() => {
-      rejectFinish(new Error("synthetic failure"));
+      rejectFinish(imageRefusal());
     });
     await waitFor(() => expect(artifactImagesSettled(editor)).toBe(true));
     expect(settled).toHaveBeenCalledTimes(1);
@@ -732,7 +732,7 @@ describe("useArtifactImagePaste", () => {
     expect(artifactImagesSettled(sibling)).toBe(false);
     expect(siblingSettled).not.toHaveBeenCalled();
 
-    act(() => rejectFinish(new Error("synthetic failure")));
+    act(() => rejectFinish(imageRefusal()));
     await waitFor(() => expect(artifactImagesSettled(sibling)).toBe(true));
     expect(siblingSettled).toHaveBeenCalledTimes(1);
     // The tile ignores its own commit's answer: the owner owns the image.
@@ -835,7 +835,7 @@ describe("useArtifactImagePaste", () => {
     expect(artifactImagesSettled(editor)).toBe(false);
     expect(settled).not.toHaveBeenCalled();
 
-    act(() => rejectFinish(new Error("synthetic failure")));
+    act(() => rejectFinish(imageRefusal()));
     await waitFor(() => expect(artifactImagesSettled(editor)).toBe(true));
     expect(settled).toHaveBeenCalledTimes(1);
     expect(countImages(editor)).toBe(1);
@@ -902,7 +902,7 @@ describe("useArtifactImagePaste", () => {
     await waitFor(() => expect(countImages(editor)).toBe(1));
     expect(editor.getText()).toContain("unrelated edit");
 
-    act(() => rejectFinish(new Error("synthetic failure")));
+    act(() => rejectFinish(imageRefusal()));
     await waitFor(() => expect(artifactImagesSettled(editor)).toBe(true));
     expect(countImages(editor)).toBe(1);
     expect(fragmentImageElements(fragment)).toEqual([unrelatedImage]);
@@ -1012,7 +1012,7 @@ describe("useArtifactImagePaste", () => {
       expect(countImages(editorB)).toBe(1);
     });
 
-    act(() => rejectFinish(new Error("synthetic failure")));
+    act(() => rejectFinish(imageRefusal()));
     await waitFor(() => expect(artifactImagesSettled(editorA)).toBe(true));
     expect(settled).toHaveBeenCalledTimes(1);
     act(() => {
@@ -1143,7 +1143,7 @@ describe("useArtifactImagePaste", () => {
       });
       expect(editor.getText()).toContain("unrelated delete history");
 
-      act(() => rejectFinish(new Error("synthetic failure")));
+      act(() => rejectFinish(imageRefusal()));
       await waitFor(() => expect(artifactImagesSettled(editor)).toBe(true));
       expect(countImages(editor)).toBe(1);
       expect(fragmentImageElements(fragment)).toEqual([unrelatedImage]);
@@ -1234,10 +1234,8 @@ describe("useArtifactImagePaste", () => {
     editor.destroy();
   });
 
-  it("removes the inserted node and surfaces when finish commit rejects", async () => {
-    commit.mockRejectedValueOnce(
-      new Error("The artifact image could not be committed."),
-    );
+  it("removes the inserted node and surfaces when finish commit is refused", async () => {
+    commit.mockRejectedValueOnce(imageRefusal());
     const editor = makeEditor();
     const { result } = renderHook(() =>
       useArtifactImagePaste(editor, "epic-1", "artifact-1", {
@@ -1721,10 +1719,23 @@ describe("useArtifactImagePaste", () => {
     editor.destroy();
   });
 
-  it("removes the inserted node after bounded not-yet-converged retries", async () => {
+  it("keeps the inserted node after bounded not-yet-converged retries and hands the image to the owner", async () => {
     commit.mockResolvedValue(
       artifactImageFinishResponseFixtures.commit.notYetConverged,
     );
+    // A picture of its own: the owner joins an image an earlier case owes.
+    prepareBytes.mockResolvedValueOnce({
+      ok: true as const,
+      operationId: "op-unconverged",
+      attachmentHash: "hash-unconverged",
+      mediaType: "image/png" as const,
+      src: "images/hash-unconverged.png",
+    });
+    const heard: string[] = [];
+    const stop = observeOwedArtifactImages({
+      owed: (image) => heard.push(`owed:${image.attachmentHash}`),
+      settled: () => undefined,
+    });
     const editor = makeEditor();
     const { result } = renderHook(() =>
       useArtifactImagePaste(editor, "epic-1", "artifact-1", {
@@ -1737,16 +1748,15 @@ describe("useArtifactImagePaste", () => {
       result.current.paste.attachImageFiles([tinyPngFile("shot.png")]);
     });
 
-    await waitFor(
-      () => {
-        expect(reportableErrorToast).toHaveBeenCalled();
-      },
-      { timeout: 3_000 },
-    );
+    await waitFor(() => expect(heard).toEqual(["owed:hash-unconverged"]), {
+      timeout: 5_000,
+    });
     expect(commit).toHaveBeenCalledTimes(7);
-    expect(countImages(editor)).toBe(0);
+    expect(countImages(editor)).toBe(1);
+    expect(reportableErrorToast).not.toHaveBeenCalled();
+    stop();
     editor.destroy();
-  });
+  }, 10_000);
 
   it("settles multi-image paste: removes only failed nodes and retains successful commits", async () => {
     let prepareCount = 0;

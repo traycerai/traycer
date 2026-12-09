@@ -677,16 +677,6 @@ describe("finishOwedArtifactImage", () => {
           },
         }),
     ],
-    [
-      "the body is refused for good",
-      (handle: OpenEpicStoreHandle) =>
-        handle.store.setState({
-          artifactRooms: {
-            ...handle.store.getState().artifactRooms,
-            terminalRefusalByArtifactId: { [ARTIFACT_ID]: true },
-          },
-        }),
-    ],
   ] as const)(
     "settles refused with today's message once, and sends nothing, when %s",
     async (_name, makeTerminal) => {
@@ -703,6 +693,74 @@ describe("finishOwedArtifactImage", () => {
       expectTodaysMessageOnce();
     },
   );
+
+  it("waits, with no message and nothing removed or sent, while the body's lane is refused for good, and a later serving change commits it once", async () => {
+    const server = fakeServer(() => true);
+    const { handle, body } = mountServing(server, [imageElement()]);
+    handle.store.setState({
+      artifactRooms: {
+        ...handle.store.getState().artifactRooms,
+        terminalRefusalByArtifactId: { [ARTIFACT_ID]: true },
+      },
+    });
+
+    const finished = finishOwedArtifactImage(owedImage(null));
+    await advanceWithoutAnyEvent(60_000);
+
+    expect(await Promise.race([finished, Promise.resolve("waiting")])).toBe(
+      "waiting",
+    );
+    expect(server.calls).toEqual([]);
+    expect(reportableErrorToast).not.toHaveBeenCalled();
+    expect(srcsInBody(body)).toEqual([SRC]);
+
+    // The lane serves again, from another client.
+    const second = fakeServer(() => true);
+    handle.store.setState({
+      artifactRooms: {
+        ...handle.store.getState().artifactRooms,
+        terminalRefusalByArtifactId: {},
+      },
+    });
+    handleHostClients.set(handle, second.client);
+    handle.store.setState({ hostTransportStatus: "open" });
+
+    await expect(finished).resolves.toBe("committed");
+    expect(callMethods(second)).toEqual(["prepare", "commit"]);
+    expect(server.calls).toEqual([]);
+    expect(reportableErrorToast).not.toHaveBeenCalled();
+    expect(srcsInBody(body)).toEqual([SRC]);
+  });
+
+  it("a server whose copy is read-only keeps the image with no message, is asked nothing more and no timer ends the wait; a transport reconnect then sends exactly one Prepare", async () => {
+    const server = fakeServer(() => true);
+    let prepares = 0;
+    server.prepare = () => {
+      prepares += 1;
+      throw readOnlyAnswer();
+    };
+    const { handle, body } = mountServing(server, [imageElement()]);
+
+    const finished = finishOwedArtifactImage(owedImage(null));
+    await vi.waitFor(() => expect(prepares).toBe(1));
+    await advanceWithoutAnyEvent(10 * 60_000);
+
+    expect(prepares).toBe(1);
+    expect(await Promise.race([finished, Promise.resolve("waiting")])).toBe(
+      "waiting",
+    );
+    expect(reportableErrorToast).not.toHaveBeenCalled();
+    expect(srcsInBody(body)).toEqual([SRC]);
+
+    handle.store.setState({ hostTransportStatus: "reconnecting" });
+    handle.store.setState({ hostTransportStatus: "open" });
+
+    await vi.waitFor(() => expect(prepares).toBe(2));
+    await advanceWithoutAnyEvent(10 * 60_000);
+    expect(prepares).toBe(2);
+    expect(reportableErrorToast).not.toHaveBeenCalled();
+    expect(srcsInBody(body)).toEqual([SRC]);
+  });
 
   it("holds the epic's demand and the park guard from the round's start until it settles", async () => {
     const commitStarted = Promise.withResolvers<void>();
@@ -941,6 +999,54 @@ describe("an owed image the serving session cannot take now", () => {
       expect(reportableErrorToast).not.toHaveBeenCalled();
     },
   );
+
+  it("a 500 answer to Prepare is no refusal: the picture stays, no message, and the retry after 2 s commits", async () => {
+    vi.useFakeTimers();
+    const server = fakeServer(() => true);
+    const prepares = scriptPrepares(server, [
+      () => {
+        throw targetAnswer("RPC_ERROR");
+      },
+      prepareAccepted,
+    ]);
+    const { body } = mountServing(server, [imageElement()]);
+
+    const finished = finishOwedArtifactImage(owedImage(null));
+    await prepares.reached(1);
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(prepares.times).toHaveLength(1);
+    expect(srcsInBody(body)).toEqual([SRC]);
+    expect(reportableErrorToast).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+
+    await expect(finished).resolves.toBe("committed");
+    expect(prepares.times).toHaveLength(2);
+    expect(srcsInBody(body)).toEqual([SRC]);
+    expect(reportableErrorToast).not.toHaveBeenCalled();
+  });
+
+  it("a commit that does not converge in seven tries is no refusal: the picture stays, no message, and the next round after the backoff commits once", async () => {
+    vi.useFakeTimers();
+    const server = fakeServer(() => true);
+    let commits = 0;
+    server.commit = () => {
+      commits += 1;
+      return commits <= 7
+        ? artifactImageFinishResponseFixtures.commit.notYetConverged
+        : artifactImageFinishResponseFixtures.commit.committed;
+    };
+    const { body } = mountServing(server, [imageElement()]);
+
+    const finished = finishOwedArtifactImage(owedImage(null));
+    // The seven tries end, then the backoff before the next round.
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    await expect(finished).resolves.toBe("committed");
+    expect(commits).toBe(8);
+    expect(callMethods(server).filter((m) => m === "prepare")).toHaveLength(2);
+    expect(srcsInBody(body)).toEqual([SRC]);
+    expect(reportableErrorToast).not.toHaveBeenCalled();
+  });
 
   it.each([
     ["an unavailable server", "unavailable"],

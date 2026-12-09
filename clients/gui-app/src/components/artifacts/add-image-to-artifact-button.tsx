@@ -19,6 +19,13 @@ import {
 } from "@/hooks/artifacts/use-artifact-image-operations";
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
 import {
+  artifactImageRefusal,
+  finishOwedArtifactImage,
+  finishOwedArtifactImageAfterReadOnly,
+  isReadOnlyAnswer,
+  type OwedArtifactImage,
+} from "@/lib/artifacts/owed-artifact-images";
+import {
   ArtifactBodyUnavailableError,
   holdArtifactBody,
   type ArtifactBodyHold,
@@ -124,13 +131,18 @@ export function AddImageToArtifactButton(props: {
       // `writeToMountedBody` refuses once the task has moved.
       const client = operations.client;
       let operationId: string | null = null;
+      // The bytes read here, which the owner can commit if this commit
+      // cannot; a remote image's bytes are only on the server that fetched
+      // them.
+      const clientBytes: { value: Uint8Array | null } = { value: null };
       try {
         const prepared =
           props.source.kind === "remote"
             ? await operations.prepareRemote(client, props.source.url)
-            : await prepareClientImage(props.source.url, (bytes) =>
-                operations.prepareBytes(client, bytes),
-              );
+            : await prepareClientImage(props.source.url, (bytes) => {
+                clientBytes.value = bytes;
+                return operations.prepareBytes(client, bytes);
+              });
         operationId = prepared.operationId;
         await writeToMountedBody(handle, artifactId, async (fragment) => {
           const rollback = appendArtifactImage(fragment, {
@@ -149,6 +161,24 @@ export function AddImageToArtifactButton(props: {
               ),
             );
           } catch (error) {
+            const bytes = clientBytes.value;
+            // Not a refusal: the node stays, and the owner commits the bytes
+            // on this server or the next, as it does for a pasted image. A
+            // remote image has no bytes here to hand over.
+            if (artifactImageRefusal({ error }) === null && bytes !== null) {
+              const owed: OwedArtifactImage = {
+                epicId,
+                artifactId,
+                userId: handle.userId,
+                bytes,
+                src: prepared.src,
+                attachmentHash: prepared.attachmentHash,
+              };
+              if (isReadOnlyAnswer(error))
+                void finishOwedArtifactImageAfterReadOnly(owed, client);
+              else void finishOwedArtifactImage(owed);
+              return;
+            }
             rollbackAdmittedBodyWrite(rollback);
             throw error;
           }

@@ -10,6 +10,18 @@ export class ArtifactImageOperationUnknownError extends Error {
   }
 }
 
+/**
+ * The server kept answering that the body has not yet converged with the
+ * image's node: it cannot take the commit now, which says nothing about the
+ * picture.
+ */
+export class ArtifactImageNotConvergedError extends Error {
+  constructor() {
+    super("The artifact image could not be committed yet.");
+    this.name = "ArtifactImageNotConvergedError";
+  }
+}
+
 /** Sends one operation's Commit, numbering each attempt, until it lands. */
 export async function commitArtifactImageWithRetry(
   commit: (attempt: number) => Promise<CommitArtifactImageResponse>,
@@ -30,5 +42,5 @@ export async function commitArtifactImageWithRetry(
       );
     }
   }
-  throw new Error("The artifact image could not be committed.");
+  throw new ArtifactImageNotConvergedError();
 }
