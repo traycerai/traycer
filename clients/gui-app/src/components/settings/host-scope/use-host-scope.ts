@@ -92,7 +92,7 @@ export interface HostScope {
    * `returnToActive` do nothing, so no notice offers them.
    */
   readonly readOnly: boolean;
-  /** The app-wide active host — where new work lands and the bell reads from. */
+  /** The computer that serves the app, or `null` while Traycer cloud serves. */
   readonly activeHostId: string | null;
   readonly activeHost: HostScopeOption | null;
   /** True when the administered host is also the active one. */
@@ -205,6 +205,7 @@ export interface SettingsHostScope extends HostScope {
  */
 export function useHostScope(): SettingsHostScope {
   const options = useHostOptions();
+  const servingHostId = useEffectiveHostId();
   const pick = useEnvironmentPick();
   const pendingHostId = useSettingsHostScopeStore((s) => s.pendingHostId);
   const pendingAct = useSettingsHostScopeStore((s) => s.pendingAct);
@@ -266,7 +267,7 @@ export function useHostScope(): SettingsHostScope {
       pinned: selection !== null,
       environmentPicked,
       pick,
-      activeHostId: options.activeHostId,
+      activeHostId: servingHostId,
     }),
   );
   const refusal = useHostReadRefusal(waited?.hostId ?? null);
@@ -336,7 +337,7 @@ export function useHostScope(): SettingsHostScope {
       refusal.retryStatus,
       entry.retryStatus,
     ),
-    activeHost: findHostOption(options.hosts, options.activeHostId),
+    activeHost: findHostOption(options.hosts, servingHostId),
     vanishedSelection:
       scope.vanishedHostId !== null && selection !== null
         ? { name: selection.name, forget: () => chooseHost(pick, null) }
@@ -627,11 +628,14 @@ function useHostScopeWithOptions(
 ): HostScope {
   const ambientClient = useHostClient();
   const runnerHost = useRunnerHost();
-  const { hosts, activeHostId, listsResolved, listsFailed, nowMs } = options;
+  const { hosts, listsResolved, listsFailed, nowMs } = options;
 
   const { setScopedHostId, defaultsToFirstHost } = selection;
   const pageHostId = useSettingsDefaultHostId(null);
-  const servingHostId = useEffectiveHostId();
+  // The scope's active host is the computer that SERVES, not the authority's
+  // pick: it is the unpicked default, the host the scope follows and the one
+  // its "Viewing" and "Back to" name. While Traycer cloud serves it is none.
+  const activeHostId = useEffectiveHostId();
   const scopedHostId = selection.scopedHostId ?? pageHostId;
   const { makeActive, isActivating } = useMakeActiveHost(hosts);
 
@@ -667,7 +671,7 @@ function useHostScopeWithOptions(
   const isFollowing =
     resolved.vanishedHostId === null &&
     host !== null &&
-    host.hostId === servingHostId;
+    host.hostId === activeHostId;
 
   // Gated on `connectable`, not on the entry's mere existence: an unavailable
   // entry can still carry a stale URL, so keying on the entry built a
