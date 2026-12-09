@@ -196,7 +196,16 @@ const rowSpies = vi.hoisted(() => ({
   openHistory: vi.fn(),
   openNotifications: vi.fn(),
   activateTabIntent: vi.fn<(navigate: unknown, intent: unknown) => void>(),
+  startNewTask: vi.fn<(options: { readonly replace: boolean }) => void>(),
 }));
+
+vi.mock(
+  "@/components/task-bots/new-conversation-actions",
+  async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    startNewTask: rowSpies.startNewTask,
+  }),
+);
 
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => ({
@@ -425,6 +434,7 @@ describe("MobileNavDrawer", () => {
     rowSpies.openHistory.mockClear();
     rowSpies.openNotifications.mockClear();
     rowSpies.activateTabIntent.mockClear();
+    rowSpies.startNewTask.mockClear();
     queryClient.clear();
   });
   afterEach(() => {
@@ -532,6 +542,18 @@ describe("MobileNavDrawer", () => {
       });
       expect(row.textContent).toBe("Notifications");
       expect(row.querySelectorAll("[aria-hidden]:not(svg)")).toHaveLength(0);
+    });
+
+    it("starts a new task from the New task row, as every New task control does, and closes the drawer", async () => {
+      renderDrawer();
+
+      fireEvent.click(await screen.findByTestId("mobile-nav-new-task"));
+
+      expect(rowSpies.startNewTask).toHaveBeenCalledTimes(1);
+      expect(rowSpies.startNewTask).toHaveBeenCalledWith({ replace: false });
+      // It does not open a plain draft of its own.
+      expect(rowSpies.activateTabIntent).not.toHaveBeenCalled();
+      expect(useMobileNavStore.getState().open).toBe(false);
     });
 
     it("opens History from the All tasks row and closes the drawer", async () => {

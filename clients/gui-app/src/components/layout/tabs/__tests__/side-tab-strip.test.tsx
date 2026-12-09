@@ -8,6 +8,7 @@
  * for tiles, a split is one joined pair, there is no hidden-tabs menu, and the
  * macOS title row appears only when the strip owns the title bar.
  */
+import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -26,6 +27,7 @@ import {
   createRoute,
   createRouter,
   RouterProvider,
+  useNavigate,
   type RouterHistory,
 } from "@tanstack/react-router";
 import { pointerEvent } from "@/components/epic-canvas/canvas/__tests__/test-pointer-events";
@@ -78,6 +80,7 @@ import {
   __resetHostNotificationsStoreForTests,
   useHostNotificationsStore,
 } from "@/stores/notifications/host-notifications-store";
+import { registerNewTaskTarget } from "@/components/task-bots/new-conversation-actions";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
 import { KeybindingProvider } from "@/providers/keybinding-provider";
@@ -400,6 +403,31 @@ const PHONE_RAIL_STRIP: StripOptions = { ...LEFT_STRIP, phoneForm: "rail" };
 /** Whether the strip is drawn as the phone's drawer draws the task list. */
 const drawer = { value: false };
 
+/** Where a new task starts, as the app shell's `NewTaskActionHost` publishes it. */
+function NewTaskTarget(): null {
+  const navigate = useNavigate();
+  useEffect(
+    () =>
+      registerNewTaskTarget({
+        spec: {
+          kind: "task",
+          environment: {
+            id: "personal",
+            bucket: "personal",
+            ownerId: null,
+            hostId: null,
+          },
+          badgeColor: null,
+        },
+        navigate,
+        ready: true,
+        answered: true,
+      }),
+    [navigate],
+  );
+  return null;
+}
+
 function buildRouter(
   initialPath: string,
   strip: StripOptions,
@@ -412,6 +440,7 @@ function buildRouter(
   const rootRoute = createRootRoute({
     component: () => (
       <QueryClientProvider client={queryClient}>
+        <NewTaskTarget />
         <TooltipProvider>
           <WindowsBridgeContext.Provider
             value={{ bridge: null, hasHydrated: strip.hydrated }}
@@ -4204,6 +4233,22 @@ describe("<SideTabStrip />", () => {
         expect(precedes(newTask, tasksLabel)).toBe(true);
         expect(titleRow.contains(newTask)).toBe(false);
       });
+    });
+
+    it("starts a new task from the task list's New task row, as every New task control does", async () => {
+      openEpicTabs(["Alpha"]);
+      const router = buildRouter("/elsewhere", LEFT_STRIP, undefined);
+      render(<RouterProvider router={router} />);
+      await screen.findByTestId("side-tab-strip");
+      const row = await screen.findByRole("button", { name: "New task" });
+
+      fireEvent.click(row);
+      await flushNav();
+
+      expect(router.state.location.pathname).toMatch(/^\/draft\//);
+      expect(
+        useLandingDraftStore.getState().drafts.map((draft) => draft.intro),
+      ).toMatchObject([{ kind: "task", environment: { id: "personal" } }]);
     });
 
     it("draws no history-nav arrows in the collapsed rail, even with a real history stack", async () => {

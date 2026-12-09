@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
   cleanup,
@@ -8,12 +8,23 @@ import {
   waitFor,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
+import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import { CommandPaletteRoot } from "@/providers/command-palette-provider";
 import { getDefaultBindings } from "@/lib/keybindings/actions";
 import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
 import { useCommandPaletteStore } from "@/stores/command-palette/command-palette-store";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+
+vi.mock(
+  "@/components/task-bots/new-conversation-actions",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/task-bots/new-conversation-actions")
+    >()),
+    startNewTask: vi.fn(),
+  }),
+);
 
 interface RouterCalls {
   settingsSection: Array<string>;
@@ -66,6 +77,29 @@ describe("CommandPalette dispatch", () => {
   afterEach(() => {
     cleanup();
     resetStores();
+  });
+
+  it("selecting New task starts a new task as the task list's New task does, with no plain draft opened", async () => {
+    vi.mocked(startNewTask).mockClear();
+    const navigated: unknown[] = [];
+    const router: KeybindingRouter = {
+      ...buildRouter({ settingsSection: [], epicList: 0 }),
+      navigateToTabIntent: (intent) => {
+        navigated.push(intent);
+      },
+    };
+    render(wrap(router, <div>app</div>));
+    act(() => {
+      useCommandPaletteStore.getState().setOpen(true);
+    });
+
+    fireEvent.click(await screen.findByText("New task"));
+
+    await waitFor(() => {
+      expect(startNewTask).toHaveBeenCalledTimes(1);
+    });
+    expect(startNewTask).toHaveBeenCalledWith({ replace: false });
+    expect(navigated).toEqual([]);
   });
 
   it("selecting a theme sub-page item flips the theme and records the use", async () => {

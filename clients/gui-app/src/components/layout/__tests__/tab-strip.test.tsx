@@ -2321,6 +2321,25 @@ describe("<TabStrip />", () => {
     expect(newTabButton.className).toContain("shrink-0");
   });
 
+  it("opens a new task from the trailing button, a draft marked as one under where the task list starts it", async () => {
+    openEpicFixture(EPIC_A);
+    const router = buildRouter("/epics/e-a/e-a");
+    render(<RouterProvider router={router} />);
+
+    fireEvent.click(await screen.findByTestId("tab-new"));
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toMatch(/^\/draft\//);
+    });
+    await waitFor(() => {
+      expect(
+        useLandingDraftStore.getState().drafts.map((draft) => draft.intro),
+      ).toMatchObject([
+        { kind: "task", environment: { id: "personal", bucket: "personal" } },
+      ]);
+    });
+  });
+
   it("shows the New task shortcut on the trailing button", async () => {
     openEpicFixture(EPIC_A);
     const router = buildRouter("/epics/e-a/e-a");
