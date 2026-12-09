@@ -1395,4 +1395,44 @@ describe("audit of the device copy", () => {
     expect(closed.occurrences(end.computer, WORDS)).toBe(1);
     expect(closed.occurrences(end.shown ?? [], WORDS)).toBe(1);
   }, 20_000);
+
+  it("kept words pending for a document whose tile is not open, when the runtime worker is lost, are taken by the session that replaces it and shown once", async () => {
+    const name = nextName();
+    const closed = await startWorld({
+      name,
+      userId: FIRST_ACCOUNT,
+      tapWorkerFatals: true,
+    });
+    closed.rig.closeTile();
+    // The first install of the handed-off words never lands.
+    holdInstalls(closed);
+    const sender = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await typeAndNeverConfirm(sender);
+    const senderWriters = new Set((await journalKeys()).map((key) => key[3]));
+    sender.registry.releaseOpenEpicSession(sender.epicId);
+    await waitFor(async () => {
+      const writers = (await journalKeys()).map((key) => key[3]);
+      expect(writers.some((writer) => !senderWriters.has(writer))).toBe(true);
+    });
+    await closed.rig.drive();
+
+    // The worker dies, and the task is acquired again.
+    const sessionsBefore = closed.rig.transportSpy.sessions.length;
+    const fatal = closed.rig.workerFatals.at(-1);
+    if (fatal === undefined) throw new Error("expected the window's worker");
+    act(() => fatal());
+    act(() => closed.retryTask());
+    await closed.rig.replacementPoolSeeds(sessionsBefore, line(), undefined);
+    await closed.rig.openTile();
+    await waitFor(() =>
+      expect(closed.rig.snapshot().shown).toEqual(line(WORDS)),
+    );
+    await closed.rig.answerCurrentServer();
+    await waitFor(() =>
+      expect(closed.rig.computerSaved()).toEqual(line(WORDS)),
+    );
+    const end = closed.rig.snapshot();
+    expect(closed.occurrences(end.computer, WORDS)).toBe(1);
+    expect(closed.occurrences(end.shown ?? [], WORDS)).toBe(1);
+  }, 20_000);
 });
