@@ -130,6 +130,7 @@ import {
   clearRemoteSiteForUser,
   forgetRemoteLoginsForUser,
   RemoteNetworks,
+  type RemoteNetworkAnswer,
 } from "../browser-view/remote-network/remote-networks";
 import { followRemoteAccount } from "../browser-view/remote-network/remote-account-departure";
 import {
@@ -138,6 +139,7 @@ import {
   isPersistedRemotePartition,
   isRemoteIsolatedPartition,
   recordPendingRemotePartitionRemovals,
+  remotePartitionOwesClear,
   removeRemotePartitions,
   setRemotePartitionRemovalHook,
   setRemotePartitionsWipedHook,
@@ -205,21 +207,57 @@ export function registerBrowserViewIpc(
   const rememberedClearSiteOrigins = (): readonly string[] =>
     primaryProfileSnapshots.clearableOrigins();
   /**
+   * The throwaway `primary` jar owes a clear from the moment one is asked for
+   * until a clear asked for no earlier succeeds, and no tab is placed on it
+   * meanwhile (see {@link throwawayJarEmptied}): a clear that fails never lets
+   * an earlier sign-in into the saving-off period or the account that follows.
+   */
+  let throwawayJarClearsAsked = 0;
+  let throwawayJarClearedThrough = 0;
+  let throwawayJarClearing: Promise<unknown> = Promise.resolve();
+  const throwawayJarOwesClear = (): boolean =>
+    throwawayJarClearedThrough < throwawayJarClearsAsked;
+  /**
    * Empties this computer's throwaway `primary` jar: when a saving-off period
    * starts, and when the account changes. No cookie observer watches this
-   * jar, so nothing of the clear reaches a host.
+   * jar, so nothing of the clear reaches a host. The clear is owed from this
+   * call, however much later `inOrder` starts it.
    */
-  const clearThrowawayPrimaryJar = async (): Promise<void> => {
-    const throwawayJar = ensureBrowserViewSessionForPartition(
-      BROWSER_VIEW_EPHEMERAL_PARTITION,
-    );
-    await throwawayJar.clearStorageData();
-    await throwawayJar.clearCache();
+  const clearThrowawayPrimaryJar = (
+    inOrder: (clear: () => Promise<void>) => Promise<void>,
+  ): Promise<void> => {
+    const asked = ++throwawayJarClearsAsked;
+    const clearing = inOrder(async () => {
+      const throwawayJar = ensureBrowserViewSessionForPartition(
+        BROWSER_VIEW_EPHEMERAL_PARTITION,
+      );
+      await throwawayJar.clearStorageData();
+      await throwawayJar.clearCache();
+      throwawayJarClearedThrough = Math.max(throwawayJarClearedThrough, asked);
+    });
+    throwawayJarClearing = clearing.catch(() => undefined);
+    return clearing;
   };
   const warnThrowawayJarClearFailed = (error: unknown): void => {
     log.warn("[browser-view] clearing the throwaway browser jar failed", {
       error: describeLogError(error),
     });
+  };
+  /**
+   * Settles once the throwaway jar owes no clear: after the clear in flight,
+   * and after one more try when that one failed. Rejects when the try fails
+   * too, so the tab waiting on it is refused rather than placed on sign-ins
+   * from before.
+   */
+  const throwawayJarEmptied = async (): Promise<void> => {
+    await throwawayJarClearing;
+    if (!throwawayJarOwesClear()) return;
+    await clearThrowawayPrimaryJar((clear) => clear()).catch(
+      (error: unknown) => {
+        warnThrowawayJarClearFailed(error);
+        throw error;
+      },
+    );
   };
   /**
    * The saved-logins toggle and the account-change clear of the throwaway jar,
@@ -567,25 +605,51 @@ export function registerBrowserViewIpc(
       bridge.safeSendToWindow(windowId, channel, payload),
     resolvePartition: (input) => {
       if (!input.remoteRoute) {
-        return partitionForProfile(input.profile, input.sessionId);
+        const partition = partitionForProfile(input.profile, input.sessionId);
+        if (
+          partition !== BROWSER_VIEW_EPHEMERAL_PARTITION ||
+          !throwawayJarOwesClear()
+        ) {
+          return partition;
+        }
+        return throwawayJarEmptied().then(() => partition);
       }
-      if (remoteNetworks === null) {
+      const networks = remoteNetworks;
+      if (networks === null) {
         throw new Error("The remote browser network is not ready.");
       }
-      const ensured =
+      const ensure = (): Promise<RemoteNetworkAnswer> =>
         input.profile === "isolated"
-          ? remoteNetworks.ensureIsolated(input.hostId, input.sessionId)
-          : remoteNetworks.ensure(input.hostId);
-      return ensured.then((answer) => {
-        if (answer.kind !== "ready") {
+          ? networks.ensureIsolated(input.hostId, input.sessionId)
+          : networks.ensure(input.hostId);
+      const resolveRemote = async (): Promise<string> => {
+        let answer = await ensure();
+        if (
+          answer.kind === "ready" &&
+          remotePartitionOwesClear(answer.partition)
+        ) {
+          // An in-memory home jar whose clear failed is tried again before the
+          // tab is placed, and the removal takes its network down with it.
+          // When the clear fails again, so does the tab.
+          const owed = answer.partition;
+          await removeRemotePartitions((entry) => entry.partition === owed);
+          answer = await ensure();
+        }
+        if (answer.kind === "unsupported") {
           throw new Error(
-            answer.kind === "unsupported"
-              ? "This computer does not support remote browser tunnels."
-              : "The remote browser network is not ready.",
+            "This computer does not support remote browser tunnels.",
           );
         }
+        // A jar that owes a clear again by now takes no tab either.
+        if (
+          answer.kind !== "ready" ||
+          remotePartitionOwesClear(answer.partition)
+        ) {
+          throw new Error("The remote browser network is not ready.");
+        }
         return answer.partition;
-      });
+      };
+      return resolveRemote();
     },
     seedStorageState: async (input, webContents) => {
       if (input.seedStorageState === null || input.profile === "isolated") {
@@ -1126,7 +1190,7 @@ export function registerBrowserViewIpc(
     const previous = throwawayJarAccountId;
     throwawayJarAccountId = accountId;
     if (previous === undefined || previous === accountId) return;
-    void inJarPeriodOrder(clearThrowawayPrimaryJar).catch(
+    void clearThrowawayPrimaryJar(inJarPeriodOrder).catch(
       warnThrowawayJarClearFailed,
     );
   };
@@ -1513,6 +1577,8 @@ export function registerBrowserViewIpc(
   // partition - keep one name for the whole run, so a saving-off period
   // starts by emptying them, before the pref flips and while no tab is on
   // them: it starts signed out, whatever an earlier period signed in there.
+  // A jar whose clear fails is cleared again before any tab is placed on it,
+  // and the tab is refused when that fails too (see `resolvePartition`).
   // Toggles run one at a time, each to its end, so where a tab lands never
   // depends on when the next toggle arrived.
   const setSaveLogins = async (enabled: boolean): Promise<boolean> => {
@@ -1524,7 +1590,9 @@ export function registerBrowserViewIpc(
           error: describeLogError(error),
         });
       });
-      await clearThrowawayPrimaryJar().catch(warnThrowawayJarClearFailed);
+      await clearThrowawayPrimaryJar((clear) => clear()).catch(
+        warnThrowawayJarClearFailed,
+      );
     }
     // The pref flip takes the whole-jar barrier: the login import writes
     // the durable jar only while saving is ON and re-reads the pref inside

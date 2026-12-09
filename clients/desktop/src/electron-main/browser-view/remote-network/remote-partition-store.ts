@@ -98,6 +98,11 @@ let persisted: readonly RemotePartitionEntry[] = [];
 /** In-memory partitions opened this run: nothing on disk, so no index row. */
 const inMemory = new Map<string, RemotePartitionEntry>();
 /**
+ * In-memory partitions whose clear has started and not yet succeeded: what
+ * they hold is from before the removal, so no tab may be placed on one.
+ */
+const inMemoryOwingClear = new Set<string>();
+/**
  * Runs before a partition's data is cleared: the network module closes its
  * guests, its sockets and its listener there, so nothing is still using the
  * partition when its storage goes.
@@ -267,6 +272,11 @@ export function isRemoteIsolatedPartition(partition: string): boolean {
 
 export function isPersistedRemotePartition(partition: string): boolean {
   return partition.startsWith(PERSISTED_PREFIX);
+}
+
+/** See {@link removeRemotePartitions}. */
+export function remotePartitionOwesClear(partition: string): boolean {
+  return inMemoryOwingClear.has(partition);
 }
 
 /**
@@ -651,7 +661,9 @@ export function flushPendingRemotePartitionWriteBack(
  *
  * Every selected partition is attempted, whatever the ones before it did, and
  * the first failure is re-thrown at the end; a partition whose clear failed
- * keeps its row, so the next removal tries it again.
+ * keeps its row, so the next removal tries it again. An in-memory one also
+ * owes that clear ({@link remotePartitionOwesClear}) from the moment its
+ * removal starts until one succeeds.
  */
 export function removeRemotePartitions(
   select: (entry: RemotePartitionEntry) => boolean,
@@ -672,12 +684,15 @@ async function removeNow(
   let failure: { readonly error: unknown } | null = null;
   const removed = new Set<string>();
   for (const entry of chosen) {
+    const inMemoryEntry = !isPersistedRemotePartition(entry.partition);
+    if (inMemoryEntry) inMemoryOwingClear.add(entry.partition);
     try {
       await beforeRemove(entry.partition);
       const partitionSession = session.fromPartition(entry.partition);
       await partitionSession.clearStorageData();
       await partitionSession.clearCache();
       removed.add(entry.partition);
+      if (inMemoryEntry) inMemoryOwingClear.delete(entry.partition);
     } catch (error) {
       failure ??= { error };
       log.warn("[remote-network] partition removal failed", {
