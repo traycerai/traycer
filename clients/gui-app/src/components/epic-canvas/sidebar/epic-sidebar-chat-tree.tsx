@@ -32,6 +32,8 @@ import {
   TaskHostReachContext,
   useOwnerHostNotReachable,
 } from "@/hooks/epic/use-task-host-reach";
+import { AgentPowersMark } from "@/components/epic-canvas/sidebar/agent-powers-mark";
+import { useAgentPowersMark } from "@/components/epic-canvas/sidebar/use-agent-powers-mark";
 import {
   AgentReachHoverLine,
   AgentReachRowMark,
@@ -2781,11 +2783,14 @@ function chatRowAriaLabel(input: {
   /** The owner sandbox's line, which replaces the offline wording. */
   readonly sandboxLine: string | null;
   readonly ownerNotReachable: boolean;
+  /** The Bots tab's row line for a chat read-only or set aside, if any. */
+  readonly powersLine: string | null;
 }): string {
   const stateSuffix = [
     input.isArchived ? "archived" : null,
     input.sharedWithTask ? "shared with task" : null,
     describeOfflineLockForAria(input.offlineLock, input.sandboxLine),
+    input.powersLine,
     input.ownerNotReachable ? TASK_HOST_UNREACHABLE_LINE : null,
   ]
     .filter((part): part is string => part !== null)
@@ -2975,6 +2980,15 @@ function ChatRowButton(props: ChatRowButtonProps) {
     ownerHostId,
     opensCopyWhileOwnerOffline(offlineLock),
   );
+  // Why the chat is read-only or set aside while the task's chats are
+  // updated, as the Bots tab says it. A row whose published copy opens keeps
+  // its own lock, which already says it opens read-only.
+  const powersMark = useAgentPowersMark(
+    nodeId,
+    ownerHostId,
+    artifactType,
+    offlineLock !== null,
+  );
   const dragData = useMemo<EpicCanvasSidebarNodeDragData | null>(
     () =>
       sourceHostId === null
@@ -3109,6 +3123,7 @@ function ChatRowButton(props: ChatRowButtonProps) {
         offlineLock,
         sandboxLine,
         ownerNotReachable,
+        powersLine: powersMark.line,
       })}
       data-testid={`epic-sidebar-item-${nodeId}`}
       data-sidebar-node-id={nodeId}
@@ -3175,6 +3190,10 @@ function ChatRowButton(props: ChatRowButtonProps) {
                 />
               </LazySidebarTooltipWrapper>
             ) : null}
+            <AgentPowersMark
+              powers={powersMark.powers}
+              testId={`epic-sidebar-tree-powers-${nodeId}`}
+            />
             <AgentReachRowMark
               ownerHostId={ownerHostId}
               testId={`epic-sidebar-tree-reach-${nodeId}`}
