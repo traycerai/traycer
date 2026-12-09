@@ -122,9 +122,15 @@ afterEach(() => {
   useSettingsHostScopeStore.getState().reset();
 });
 
-it.each([false, true])(
-  "ignores unused Personal membership failure while unresolved (environment read error: %s)",
-  (failedEnvironment) => {
+// An unused Personal is an answered, empty host list, and a list
+// whose environment read fails is a failure: neither surfaces while the pick
+// is unresolved.
+it.each([
+  { failedEnvironment: false, membership: "ready" },
+  { failedEnvironment: true, membership: "failed" },
+] as const)(
+  "ignores an unused Personal's membership while unresolved (environment read error: $failedEnvironment)",
+  ({ failedEnvironment, membership }) => {
     facts.failedEnvironment = failedEnvironment;
     useSettingsEnvironmentPickStore.setState({
       pick: null,
@@ -145,7 +151,8 @@ it.each([false, true])(
       }),
       { wrapper },
     );
-    expect(hook.result.current.membership.state).toBe("failed");
+    expect(hook.result.current.membership.state).toBe(membership);
+    expect(hook.result.current.membership.hosts).toEqual([]);
     expect(hook.result.current.scope.listsFailed).toBe(false);
     const view = render(
       <HostScopeGate scope={hook.result.current.scope} skeleton={null}>
