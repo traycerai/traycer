@@ -3190,25 +3190,26 @@ function statusesForHost(harness: RegistryHarness, hostId: string) {
     }));
 }
 
-describe("remote desktop lifecycle readiness, capability gating, and acceptance", () => {
-  async function openStreamWithVersion(
-    harness: RegistryHarness,
-    registry: BrowserSessionsRegistry,
-    windowId: string,
-    hostId: string,
-    minor: number,
-  ): Promise<FakeStreamSession> {
-    const nextClient = harness.nextClient();
-    registry.open(windowId, { ...OPEN_REQUEST, hostId });
-    const client = await nextClient;
-    const session = client.sessions[0];
-    if (session === undefined) throw new Error("expected session");
-    session.negotiatedSchemaVersion = { major: 2, minor };
-    session.emitStatus("open");
-    session.emit(snapshotFrame(), null);
-    return session;
-  }
+/** Opens a stream that negotiated `browser.sessions@2.<minor>`, open with its snapshot delivered. */
+async function openStreamWithVersion(
+  harness: RegistryHarness,
+  registry: BrowserSessionsRegistry,
+  windowId: string,
+  hostId: string,
+  minor: number,
+): Promise<FakeStreamSession> {
+  const nextClient = harness.nextClient();
+  registry.open(windowId, { ...OPEN_REQUEST, hostId });
+  const client = await nextClient;
+  const session = client.sessions[0];
+  if (session === undefined) throw new Error("expected session");
+  session.negotiatedSchemaVersion = { major: 2, minor };
+  session.emitStatus("open");
+  session.emit(snapshotFrame(), null);
+  return session;
+}
 
+describe("remote desktop lifecycle readiness, capability gating, and acceptance", () => {
   it("opens a personal remote stream and sends remoteDesktopLifecycleReady without a local host", async () => {
     const harness = createRegistryHarness();
     const remoteHostId = "remote-host-no-local";
@@ -4063,6 +4064,47 @@ describe("what the ledger every account shared still owes each home", () => {
       expect(legacyForgetsForHost("host-1")).not.toBeNull();
     },
   );
+
+  it("rides the digest a desktop with no host of its own pushes its own home on connect, and reaches no other person's home", async () => {
+    const homeEntry = personalRemoteEntry("host-3");
+    const collaboratorEntry = remoteEntryOwnedBy("host-4", {
+      kind: "user",
+      id: "user-2",
+    });
+    const entries = new Map([
+      ["host-3", homeEntry],
+      ["host-4", collaboratorEntry],
+    ]);
+    harness.localHostId = null;
+    for (const [hostId, entry] of entries) {
+      harness.publishDirectoryEntry(hostId, entry);
+    }
+    harness.resolveHost = async (hostId) => entries.get(hostId) ?? null;
+
+    const home = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-home",
+      "host-3",
+      4,
+    );
+    const collaborator = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-collaborator",
+      "host-4",
+      4,
+    );
+
+    // Neither home was ever named by the shared ledger, so it owes both all
+    // of it; only the person's own may hear it.
+    expect(grantJar(home)).toEqual({
+      forgetAllAt: 5,
+      domains: [{ domain: "example.com", forgottenAt: 10 }],
+      revision: 0,
+    });
+    expect(collaborator.framesOfKind("primaryProfileForgetLedger")).toEqual([]);
+  });
 
   it.each([
     {
