@@ -11,6 +11,7 @@ import {
   ChatReadOnlyReasonContext,
   answersAsAgent,
   chatReadOnlyReasonAnswered,
+  type ChatReadOnlyReason,
 } from "./chat-read-only-reason-context";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
@@ -558,6 +559,24 @@ const COMPACT_ACTION_LOCK_MS = 1500;
 const EMPTY_SETUP_CARD_WINDOWS: ReadonlyArray<SetupCardWindowIdentity> = [];
 const NO_PROVIDERS: ReadonlyArray<ProviderCliState> = [];
 const NO_REMOVED_PROFILES: readonly RemovedProviderProfile[] = [];
+
+/**
+ * The sentence a person's write to the chat is refused with, or `null` while
+ * it takes one: an agent's chat's, else its read-only reason's. Said as a
+ * write is refused; the notice in place of the box names the computer.
+ */
+function personWriteRefusalNotice(
+  agent: boolean,
+  reason: ChatReadOnlyReason | null,
+): string | null {
+  if (agent) return AGENT_CHAT_NOTICE;
+  if (reason === null) return null;
+  if (reason === "unknown-elsewhere") return CHAT_POWERS_NOTICE.unknown;
+  if (reason === "unchecked-elsewhere") return CHAT_POWERS_NOTICE.unchecked;
+  return typeof reason === "string"
+    ? CHAT_POWERS_NOTICE[reason]
+    : CHAT_POWERS_NOTICE.older;
+}
 
 function tombstonedProfileListProps(list: ProvidersListResponse | undefined): {
   readonly providers: ReadonlyArray<ProviderCliState>;
@@ -3160,17 +3179,21 @@ function useChatTileSessionViewModel(
       readOnlyReasonNow() !== null,
     [statedAgentNow, migrationPowersNow, readOnlyReasonNow],
   );
-  const personWriteRefusal = useCallback((): string | null => {
-    if (statedAgentNow()) return AGENT_CHAT_NOTICE;
-    const reason = readOnlyReasonNow();
-    if (reason === null) return null;
-    // Said as a write is refused; the notice in place of the box names the computer.
-    if (reason === "unknown-elsewhere") return CHAT_POWERS_NOTICE.unknown;
-    if (reason === "unchecked-elsewhere") return CHAT_POWERS_NOTICE.unchecked;
-    return typeof reason === "string"
-      ? CHAT_POWERS_NOTICE[reason]
-      : CHAT_POWERS_NOTICE.older;
-  }, [statedAgentNow, readOnlyReasonNow]);
+  const personWriteRefusal = useCallback(
+    (): string | null =>
+      personWriteRefusalNotice(statedAgentNow(), readOnlyReasonNow()),
+    [statedAgentNow, readOnlyReasonNow],
+  );
+  // The same sentence as the chat renders now, for the controls that restore
+  // a checkpoint or revert files: closed with it while the chat takes no
+  // person's write, a set-aside one included.
+  const restoreReadOnlyNotice = useMemo(
+    () =>
+      migrationPowers === "set-aside"
+        ? CHAT_POWERS_NOTICE["set-aside"]
+        : personWriteRefusalNotice(statedAgent, readOnlyReason),
+    [migrationPowers, readOnlyReason, statedAgent],
+  );
   // Surface visibility for the stream-flush coordinator's tiered flush rate:
   // on screen = the pane is shown AND this tab is the pane's front tab. Pane
   // focus (`isActive`'s `globallyActive` half) is deliberately excluded - an
@@ -3952,6 +3975,7 @@ function useChatTileSessionViewModel(
       localSnapshotsClearedAt: localSnapshotClearMarker,
       restore: state.restore,
       restoreActionPending,
+      readOnlyNotice: restoreReadOnlyNotice,
       restoreCheckpoint: chatActions.restoreCheckpoint,
       accumulatedFileChanges,
       undeliveredChangeCount,
@@ -3968,6 +3992,7 @@ function useChatTileSessionViewModel(
       chatActions.revertFileChanges,
       localSnapshotClearMarker,
       restoreActionPending,
+      restoreReadOnlyNotice,
       state.access?.role,
       state.restore,
     ],

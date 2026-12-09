@@ -837,6 +837,10 @@ function revertGate(restore: ChatRestoreContextValue): RevertGate {
       tooltip: "Only the agent owner can revert files.",
     };
   }
+  const readOnlyNotice = restore.readOnlyNotice ?? null;
+  if (readOnlyNotice !== null) {
+    return { enabled: false, tooltip: readOnlyNotice };
+  }
   if (restore.activeTurnStatus !== null) {
     return {
       enabled: false,
