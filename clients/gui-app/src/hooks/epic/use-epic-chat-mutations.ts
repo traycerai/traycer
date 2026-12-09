@@ -81,6 +81,8 @@ import {
 import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import { readCachedChatPublicationId } from "@/hooks/chats/use-chat-publication-targets";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
+import { blobClientOnPress } from "@/hooks/use-write-press";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
 /**
@@ -275,8 +277,11 @@ export function useEpicCreateChatForHostClient(
 }
 
 /**
- * A durable sandbox dispatch can settle after sign-out. Its caller records the
- * original account's receipt; these lifecycle effects belong only to that account.
+ * A durable sandbox dispatch finishes for the account that queued it and never
+ * goes out under another (`sendsAsQueueOwner`), each send asked on `client`:
+ * the create, and the resend after its images are uploaded again. It can
+ * settle after sign-out; its caller records the original account's receipt,
+ * and these lifecycle effects belong only to that account.
  */
 export function useEpicCreateChatForPendingSandbox(
   client: HostClient<HostRpcRegistry> | null,
@@ -290,6 +295,9 @@ function useCreateChatForClient(
   ownerFence: { readonly ownerUserId: string | null } | null,
 ) {
   const queryClient = useQueryClient();
+  // Read with no await before the send it guards takes its context.
+  const ownerAway = (): boolean =>
+    ownerFence !== null && !sendsAsQueueOwner(client, ownerFence.ownerUserId);
   return useHostMutation<
     HostRpcRegistry,
     "epic.createChat",
@@ -299,10 +307,7 @@ function useCreateChatForClient(
     client,
     method: "epic.createChat",
     mapVariables: (params) => {
-      if (
-        ownerFence !== null &&
-        ownerFence.ownerUserId !== currentProfileUserId()
-      ) {
+      if (ownerAway()) {
         throw new HostRpcError({
           code: "RPC_ERROR",
           message:
@@ -336,12 +341,8 @@ function useCreateChatForClient(
     // modal creates close on submit. This retry is different: the host already
     // said it created nothing because attachment bytes were missing. Repair
     // those bytes and send the identical request, with no new chat or message.
-    resolveResponse: async (response, variables, redispatch) => {
-      if (
-        ownerFence !== null &&
-        ownerFence.ownerUserId !== currentProfileUserId()
-      )
-        return response;
+    resolveResponse: async (response, variables, redispatch, press) => {
+      if (ownerAway()) return response;
       if (response.refusal?.kind !== "missing-attachment-bytes") {
         return response;
       }
@@ -356,12 +357,14 @@ function useCreateChatForClient(
       // wrong, and a hash whose re-upload fails here must not keep reading as
       // confirmed to the next message that carries it.
       invalidateDraftBlobConfirmations(hostId, hashes);
-      await putDraftBlobs(hostId, client, hashes, currentDraftBlobOwnerId());
-      if (
-        ownerFence !== null &&
-        ownerFence.ownerUserId !== currentProfileUserId()
-      )
-        return response;
+      // The press's own legs: once its sign-in ends, no image goes out.
+      await putDraftBlobs(
+        hostId,
+        blobClientOnPress(press, client),
+        hashes,
+        currentDraftBlobOwnerId(),
+      );
+      if (ownerAway()) return response;
       return redispatch();
     },
     options: {
@@ -371,11 +374,7 @@ function useCreateChatForClient(
         ownerUserId: currentProfileUserId(),
       }),
       onSuccess: (data, params, ctx) => {
-        if (
-          ownerFence !== null &&
-          ownerFence.ownerUserId !== currentProfileUserId()
-        )
-          return;
+        if (ownerAway()) return;
         // A REFUSAL ARRIVES HERE, not in `onError`, and it has to be read
         // BEFORE anything treats this body as a created chat. `@1.2` gave
         // `epic.createChat` a `refusal` key it has never had, and the released
@@ -419,11 +418,7 @@ function useCreateChatForClient(
         invalidateEpicChatRecords(queryClient, ctx.hostId);
       },
       onError: (error, variables) => {
-        if (
-          ownerFence !== null &&
-          ownerFence.ownerUserId !== currentProfileUserId()
-        )
-          return;
+        if (ownerAway()) return;
         releaseCreatedChat(variables);
         // Beside `releaseCreatedChat` and for the same reason: nothing else
         // would ever remove a deferred modal create's marker entry. No tile

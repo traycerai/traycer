@@ -14,7 +14,7 @@ import {
   createChatCalls,
 } from "./pending-sandbox-send-fixture";
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import type { CreateChatResponseV12 } from "@traycer/protocol/host/epic/unary-schemas";
 import { LandingSendsTestMain } from "@/lib/persist/__tests__/landing-sends-test-main";
 import { installDesktopLandingSends } from "@/lib/persist/landing-sends-port";
@@ -36,6 +36,14 @@ import {
   PICKED_SETTINGS,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { createMessageSessionHarness } from "./message-session-harness";
+
+// The handoff driver sends on the window's host client, as its owner.
+vi.mock("@/lib/host/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
+  useHostBinding: () => ({
+    hostClient: { getRequestContextUserId: () => "user-1" },
+  }),
+}));
 
 it("keeps the modal take through sandbox creation and owes deletion after the fallback is returned", async () => {
   const ledger = await LandingSendsTestMain.start(null);

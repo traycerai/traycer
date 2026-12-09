@@ -295,6 +295,7 @@ describe("toastFromHostError", () => {
           "providers.setEnabled",
           page.result.current(),
           null,
+          null,
         ),
         closePage: page.unmount,
       };

@@ -212,6 +212,7 @@ interface LandingAuthBinding {
   readonly auth: {
     currentAuthEra(): AuthEra;
     chosenSignIn(): ChosenSignIn;
+    signInCurrent(chosen: ChosenSignIn): boolean;
     isIdentityCurrent(generation: number): boolean;
     environmentCloud(): EnvironmentCloud;
     readHostOwnership(
@@ -262,7 +263,13 @@ function createPendingLocalOwnership(): PendingLocalOwnership {
     },
     auth: {
       currentAuthEra: () => LOCAL_OWNERSHIP_ERA,
-      chosenSignIn: () => ({ identityGeneration: 1, userId: "user-a" }),
+      chosenSignIn: () => ({
+        identityGeneration: 1,
+        accountGeneration: 0,
+        sessionFamily: null,
+        userId: "user-a",
+      }),
+      signInCurrent: () => true,
       isIdentityCurrent: () => true,
       environmentCloud: () => ({
         authnBaseUrl: "https://authn.traycer.invalid",

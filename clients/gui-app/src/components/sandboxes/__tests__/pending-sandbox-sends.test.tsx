@@ -3441,6 +3441,32 @@ describe("a message for an existing chat whose sandbox rests", () => {
       expect(sendFrames()).toHaveLength(1);
     });
 
+    it("sends nothing while the dispatch host's context is another account's, and sends once it is the owner's", async () => {
+      seedAwakeMessage();
+      mocks.requestContextUserId = "user-other";
+      session.openAsOwner();
+      mount();
+
+      // A refused dispatch does nothing observable after its check, so this
+      // bounded wait is the proof that nothing was sent.
+      await expect(
+        waitFor(() => {
+          expect(sendFrames()).toHaveLength(1);
+        }),
+      ).rejects.toThrow();
+      expect(
+        Object.hasOwn(usePendingSandboxSendStore.getState().sends, SEND_ID),
+      ).toBe(true);
+
+      mocks.requestContextUserId = "user-1";
+      cleanup();
+      mount();
+
+      await waitFor(() => {
+        expect(sendFrames()).toHaveLength(1);
+      });
+    });
+
     it("owns a rejection of its message: one staged Not sent, no automatic second send, and the composer is not restored behind it", async () => {
       seedAwakeMessage();
       session.openAsOwner();

@@ -831,6 +831,28 @@ describe("wakeSandboxOnPick across accounts", () => {
     expect(wakeMutations()).toBe(0);
   });
 
+  it("started as A, reports nothing when A is signed in again after B, and stops reading the list", async () => {
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    binding.auth.listSandboxes.mockImplementation(
+      listOf({ state: "suspended" }),
+    );
+
+    wakeSandboxOnPick(sandboxOption("suspended", false), null);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(1);
+
+    signInAs("user-b");
+    binding.signIn.accountGeneration += 1;
+    signInAs("user-a");
+    binding.signIn.accountGeneration += 1;
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(1);
+    expectNothingReported(binding);
+    expect(wakeMutations()).toBe(0);
+  });
+
   it("after a fenced wake, a pick under B for the same host starts fresh instead of joining it", async () => {
     const binding = createFakeSandboxBinding();
     mocks.binding = binding;

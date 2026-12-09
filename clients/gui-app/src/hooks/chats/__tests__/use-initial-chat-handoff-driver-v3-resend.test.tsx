@@ -46,6 +46,17 @@ vi.mock("sonner", () => ({
   }),
 }));
 
+const hostSpine = vi.hoisted(() => ({
+  contextUserId: null as string | null,
+}));
+
+vi.mock("@/lib/host/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
+  useHostBinding: () => ({
+    hostClient: { getRequestContextUserId: () => hostSpine.contextUserId },
+  }),
+}));
+
 const SETTINGS: ChatRunSettings = {
   ultracode: false,
   harnessId: "codex",
@@ -317,6 +328,7 @@ beforeEach(() => {
   // confirms nothing, which would make every by-hash assertion below pass
   // vacuously by inlining.
   signedInAs(USER_ID);
+  hostSpine.contextUserId = USER_ID;
 });
 
 afterEach(() => {
@@ -358,6 +370,26 @@ describe("initial-chat-handoff driver: legacy v3 (fully-inlined) resend", () => 
     const handoff = useInitialChatHandoffStore.getState().handoffs;
     const key = Object.keys(handoff)[0];
     expect(handoff[key]?.status).toBe("sending");
+  });
+});
+
+describe("initial-chat-handoff driver: a handoff finishes only as the account that registered it", () => {
+  it("does not send while the host's context is another account's, and sends as the owner under its own", () => {
+    registerWaitingChatHandoff(textDoc("hello"));
+    const handle = buildHandle(false);
+    handles.push(handle);
+    markSnapshotLoadedAndActable(handle, false);
+
+    hostSpine.contextUserId = "user-other";
+    mountDriver(handle, () => false);
+    expect(handle.store.getState().pendingUserMessages).toHaveLength(0);
+
+    hostSpine.contextUserId = USER_ID;
+    cleanup();
+    mountDriver(handle, () => false);
+    expect(
+      handle.store.getState().pendingUserMessages.map((m) => m.sender),
+    ).toEqual([{ type: "user", userId: USER_ID }]);
   });
 });
 

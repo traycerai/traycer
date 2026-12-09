@@ -374,6 +374,7 @@ const providerMocks = vi.hoisted(() => {
       auth: {
         setProfileRecordEnabled: SetProfileRecordEnabled;
         chosenSignIn: () => ChosenSignIn;
+        signInCurrent: (chosen: ChosenSignIn) => boolean;
         isIdentityCurrent: (generation: number) => boolean;
         environmentCloud: () => Pick<EnvironmentCloud, "onOriginSignIn">;
       };
@@ -1874,7 +1875,13 @@ function renderAccountEnablementPage(options: AccountEnablementPageOptions) {
     hostClient: client,
     auth: {
       setProfileRecordEnabled: providerMocks.setProfileRecordEnabled,
-      chosenSignIn: () => ({ identityGeneration: 1, userId: "user-1" }),
+      chosenSignIn: () => ({
+        identityGeneration: 1,
+        accountGeneration: 0,
+        sessionFamily: null,
+        userId: "user-1",
+      }),
+      signInCurrent: () => true,
       isIdentityCurrent: () => true,
       environmentCloud: () => ({ onOriginSignIn: () => true }),
     },

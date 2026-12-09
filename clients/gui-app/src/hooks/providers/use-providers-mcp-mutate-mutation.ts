@@ -1,5 +1,12 @@
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
+  failedOnPress,
+  pendingOnPress,
+  sendOnPress,
+  useWritePress,
+  type WritePress,
+} from "@/hooks/use-write-press";
+import {
   captureSettingsSaveOrigin,
   type SettingsSaveOrigin,
 } from "@/lib/environment/settings-save-origin";
@@ -91,6 +98,7 @@ interface McpMutateSnapshot {
 }
 
 interface PressedMcpMutation {
+  readonly write: WritePress;
   readonly prepare: PrepareSettingsSave;
   readonly origin: SettingsSaveOrigin;
   readonly client: HostClient<HostRpcRegistry>;
@@ -140,6 +148,7 @@ export function useProvidersMcpMutate(
   const queryClient = useQueryClient();
   const prepareSave = useSettingsSave(client, SAVED_KINDS);
   const cloudSource = useEnvironmentCloud();
+  const press = useWritePress();
   return usePressCapturedMutation<
     McpMutateResult,
     HostRpcError,
@@ -148,6 +157,7 @@ export function useProvidersMcpMutate(
     McpMutateContext
   >(
     () => ({
+      write: press(),
       prepare: prepareSave,
       origin: captureSettingsSaveOrigin(cloudSource),
       client,
@@ -159,7 +169,7 @@ export function useProvidersMcpMutate(
       mutationKey: providersMutationKeys.mcpMutate(),
       onMutate: () => ({ hostId: client.getActiveHostId() }),
       mutationFn: async (variables, pressed) => {
-        const { client: pressedClient, hostId } = pressed;
+        const { write, client: pressedClient, hostId } = pressed;
         const listParams = {
           providerId: variables.providerId,
           scope: variables.scope,
@@ -208,9 +218,8 @@ export function useProvidersMcpMutate(
         };
         const sendToComputer = async (): Promise<McpMutateAnswer> => ({
           kind: "host",
-          response: await pressedClient.request(
-            "providers.nativeMutate",
-            request,
+          response: await sendOnPress(write, "providers.nativeMutate", () =>
+            pressedClient.request("providers.nativeMutate", request),
           ),
         });
         // The list as this computer holds it once it has the service's value.
@@ -219,17 +228,27 @@ export function useProvidersMcpMutate(
         const savedByService = async (): Promise<McpMutateAnswer> => ({
           kind: "service",
           data: mapProvidersListToMcpServers({
-            response: await pressedClient.request(
-              "providers.list",
-              nativeMcpListParams(listParams),
+            response: await sendOnPress(write, "providers.list", () =>
+              pressedClient.request(
+                "providers.list",
+                nativeMcpListParams(listParams),
+              ),
             ),
           }),
         });
-        const answer = await sendFollowedSave<McpMutateAnswer>(
-          await pressed.prepare(save, hostId, pressed.origin),
-          sendToComputer,
-          everyAnswerProposes,
-          savedByService,
+        const answer = await failedOnPress(
+          write,
+          "providers.nativeMutate",
+          async () =>
+            sendFollowedSave<McpMutateAnswer>(
+              pendingOnPress(
+                write,
+                await pressed.prepare(save, hostId, pressed.origin),
+              ),
+              sendToComputer,
+              everyAnswerProposes,
+              savedByService,
+            ),
         );
         const data =
           answer.kind === "host"

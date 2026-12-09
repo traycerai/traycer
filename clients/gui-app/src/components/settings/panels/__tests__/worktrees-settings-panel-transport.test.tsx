@@ -166,7 +166,7 @@ vi.mock("@/components/settings/panels/worktrees-enrichment", () => ({
   }),
 }));
 vi.mock("@/lib/host/use-worktree-delete-stream-transport", () => ({
-  useWorktreeDeleteStreamTransportFactory: () => () => ({
+  useWorktreeDeleteStreamTransportFactory: () => () => () => ({
     wsStreamClient: {},
     close: () => {},
   }),

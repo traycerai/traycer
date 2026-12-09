@@ -10,6 +10,7 @@ import {
   poolHostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/host-directory";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import {
   epicStateSubscribeServerFrameSchemaV16,
   type EpicArtifactRecord,
@@ -512,7 +513,11 @@ it("keeps the affirmative Delete bit from the real dispatcher in a pool receipt"
   const requester = spine.createRequesterForHostId(POOL_HOST_ID);
   const rig = openRig(POOL_HOST_ID, (commandId, intent) =>
     dispatchEpicWriteCommand(
-      { epicId: epoch, requester: () => requester },
+      {
+        epicId: epoch,
+        requester: () => requester,
+        owner: AUTHENTICATED_USER_FIXTURE_ID,
+      },
       commandId,
       intent,
     ),

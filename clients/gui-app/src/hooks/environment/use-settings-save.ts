@@ -1,3 +1,4 @@
+import { markRequestNotSent } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { useCallback, useMemo } from "react";
 import {
   queryOptions,
@@ -549,10 +550,13 @@ async function writeToService(
         }
       : { method: "DELETE", request: address };
   const answer = await writeForExpectedHost(
-    environmentId,
-    expectedHostOf(scope.client, scope.hostId, queryClient),
+    {
+      environmentId,
+      expectedHost: expectedHostOf(scope.client, scope.hostId, queryClient),
+    },
     (hostId) => send(write, hostId),
     (written) => written.outcome === "host_not_bound",
+    () => operation.cloud.onOriginSignIn(),
   );
   invalidateConfigurationReads(queryClient, environmentId, [
     "environment.configuration.items",
@@ -719,10 +723,13 @@ export function useSettingsSave(
         pressNotice.shows()
           ? {
               kind: "refused",
-              error: new SettingsSaveSignInEndedError(
-                save.method,
-                pressNotice,
-                null,
+              error: markRequestNotSent(
+                new SettingsSaveSignInEndedError(
+                  save.method,
+                  pressNotice,
+                  null,
+                  null,
+                ),
               ),
             }
           : { kind: "abandoned", method: save.method };

@@ -65,6 +65,7 @@ import { useProvidersMcpMutate } from "@/hooks/providers/use-providers-mcp-mutat
 import { useRecolorProviderProfile } from "@/hooks/providers/use-recolor-provider-profile-mutation";
 import { useRpcShellConfigController } from "@/components/settings/panels/shell/use-rpc-shell-config-controller";
 import type { ShellConfigController } from "@/components/settings/panels/shell/shell-config-controller";
+import { wasRequestNotSent } from "@traycer/protocol/host-transport/remote/rpc-types";
 import {
   SettingsSaveSignInEndedError,
   everyAnswerProposes,
@@ -785,6 +786,12 @@ function makeSaveHarness(overrides: {
   const authService = new AuthService({ runnerHost });
   const auth = Object.assign(authService, {
     environmentCloud,
+    // The harness signs in through the auth store, so its press and its
+    // memory read the account from there.
+    chosenSignIn: () => ({
+      ...AuthService.prototype.chosenSignIn.call(authService),
+      userId: useAuthStore.getState().contextMetadata?.userId ?? null,
+    }),
   });
   const directoryService = createAuthBoundHostDirectory({
     auth: authService,
@@ -1783,14 +1790,20 @@ describe("settings-save callers", () => {
     });
     await waitFor(() => expect(addressSpy).toHaveBeenCalled());
     await signOutAndReenterSameAccount();
+    let refusal: unknown = null;
     await act(async () => {
       itemsGate.resolve(answer);
-      await expect(deleting).rejects.toBeInstanceOf(
-        SettingsSaveSignInEndedError,
+      refusal = await deleting.then(
+        () => null,
+        (error: unknown) => error,
       );
     });
     await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
 
+    if (!(refusal instanceof SettingsSaveSignInEndedError))
+      throw new Error("the delete was not refused as an ended sign-in");
+    // Nothing of the press left, so the refusal says it was never sent.
+    expect(wasRequestNotSent(refusal)).toBe(true);
     expect(harness.saveRequests).toEqual([]);
     expect(harness.recordsAtSend).toEqual([]);
     expect(records()).toEqual([]);
