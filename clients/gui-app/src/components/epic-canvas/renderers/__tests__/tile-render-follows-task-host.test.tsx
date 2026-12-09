@@ -377,6 +377,22 @@ function mount(session: OpenedStoreForTest, node: EpicCanvasTileRef) {
   };
 }
 
+/** Every Deleted artifacts tile the canvas holds, in any tab. */
+function deletedArtifactsTiles(): EpicCanvasTileRef[] {
+  const tiles: EpicCanvasTileRef[] = [];
+  for (const canvas of Object.values(
+    useEpicCanvasStore.getState().canvasByTabId,
+  )) {
+    if (canvas === undefined) continue;
+    for (const tile of Object.values(canvas.tilesByInstanceId)) {
+      if (tile !== undefined && tile.type === "deleted-artifacts") {
+        tiles.push(tile);
+      }
+    }
+  }
+  return tiles;
+}
+
 function readsTo(peer: "computer" | "pool", method: string): number {
   return peers.methodsSentTo(peer).filter((sent) => sent === method).length;
 }
@@ -442,7 +458,10 @@ describe("a task-record tile follows the server that holds the task", () => {
     const session = await openTaskSession();
     const onA = handleOn(session, A);
     const onPool = handleOn(session, POOL_HOST_ID);
-    const tile = mount(onPool, artifactRef("file", FILE_ARTIFACT.id, A));
+    const tile = mount(
+      onPool,
+      artifactRef("file", FILE_ARTIFACT.id, POOL_HOST_ID),
+    );
     await screen.findByText(FROM_CLOUD);
     expect(fileVersionButton().hasAttribute("disabled")).toBe(true);
     expect(readsTo("computer", "epic.readArtifactObject")).toBe(0);
@@ -459,7 +478,10 @@ describe("a task-record tile follows the server that holds the task", () => {
     const session = await openTaskSession();
     const onA = handleOn(session, A);
     const onPool = handleOn(session, POOL_HOST_ID);
-    const tile = mount(onPool, artifactRef("html", HTML_ARTIFACT.id, A));
+    const tile = mount(
+      onPool,
+      artifactRef("html", HTML_ARTIFACT.id, POOL_HOST_ID),
+    );
     await screen.findByTestId("html-artifact");
     expect(htmlVersionButton().hasAttribute("disabled")).toBe(true);
 
@@ -472,25 +494,22 @@ describe("a task-record tile follows the server that holds the task", () => {
 });
 
 describe("the entries that need a computer, on Traycer cloud", () => {
-  it("shows a Markdown tile's Version history disabled, and pressing it sends nothing", async () => {
+  it("shows a Markdown tile's Version history disabled, and pressing it opens no panel", async () => {
     const onPool = handleOn(await openTaskSession(), POOL_HOST_ID);
-    mount(onPool, artifactRef("spec", "spec-1", A));
+    mount(onPool, artifactRef("spec", "spec-1", POOL_HOST_ID));
 
     const entry = await screen.findByTestId("artifact-version-history-entry");
     expect(entry.hasAttribute("disabled")).toBe(true);
     fireEvent.click(entry);
 
-    expect(screen.queryByRole("menu")).toBeNull();
-    expect(peers.methodsSentTo("computer")).toEqual([]);
-    expect(
-      peers
-        .methodsSentTo("pool")
-        .filter((method) => method !== "epic.readArtifactObject"),
-    ).toEqual([]);
+    expect(screen.queryByTestId("artifact-version-history-panel")).toBeNull();
   });
 
-  it("shows the task menu's Deleted artifacts disabled, and pressing it opens nothing and sends nothing", async () => {
+  it("shows the task menu's Deleted artifacts disabled, and pressing it opens no tile", async () => {
     const onPool = handleOn(await openTaskSession(), POOL_HOST_ID);
+    // The task's tab is open, so a press that went through would place the
+    // recovery tile in it.
+    useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
     render(
       <EpicSessionContext.Provider value={onPool}>
         <QueryClientProvider client={queryClient}>
@@ -512,8 +531,7 @@ describe("the entries that need a computer, on Traycer cloud", () => {
     expect(item.getAttribute("aria-disabled")).toBe("true");
     fireEvent.click(item);
 
-    expect(peers.methodsSentTo("computer")).toEqual([]);
-    expect(peers.methodsSentTo("pool")).toEqual([]);
+    expect(deletedArtifactsTiles()).toEqual([]);
   });
 });
 

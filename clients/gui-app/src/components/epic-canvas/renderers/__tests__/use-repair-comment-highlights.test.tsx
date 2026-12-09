@@ -222,9 +222,12 @@ vi.mock("@/lib/attachments/use-artifact-attachment-scope-value", () => ({
 vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
   useTabHostId: () => "host-1",
 }));
-vi.mock("@/hooks/host/use-tab-host-client", () => ({
-  useTabHostClient: () => null,
-}));
+vi.mock("@/hooks/host/use-tab-host-client", async () => {
+  const { use } = await import("react");
+  const { EpicSessionHostClientContext: sessionClient } =
+    await import("@/lib/registries/epic-session-registry");
+  return { useTabHostClient: () => use(sessionClient) };
+});
 vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
   useIsMobileViewport: () => false,
 }));
