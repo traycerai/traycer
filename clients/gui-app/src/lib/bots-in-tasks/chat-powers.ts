@@ -3,6 +3,8 @@ import type { EpicChatMigrationChat } from "@traycer/protocol/host/epic/status-s
 import { olderComputerNotice } from "@/lib/bots-in-tasks/older-computer";
 import { createReportIssueContext } from "@/lib/report-issue-context";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { chatNoun } from "@/lib/display-title";
 
 /** What the app knows of a chat for its migration state. */
 export interface ChatPowersRecord {
@@ -65,16 +67,38 @@ function isEnvironmentOwner(ownerUserId: string | null): boolean {
   return ownerUserId !== null && ownerUserId.startsWith("env_");
 }
 
-/** What a chat that is not `full` says in place of its message box or body. */
+/**
+ * What a chat that is not `full` says in place of its message box or body,
+ * naming it by its kind ("This bot is read-only…").
+ */
+export function chatPowersNotice(
+  powers: Exclude<ChatPowers, "full">,
+  chatKind: ChatTitleKind,
+): string {
+  const noun = chatNoun(chatKind);
+  switch (powers) {
+    case "unknown":
+      return `This ${noun} is read-only until Traycer has checked it.`;
+    case "older":
+      return olderComputerNotice(null, chatKind);
+    case "unchecked":
+      return `We couldn't finish checking this ${noun}. It's read-only for now.`;
+    case "updating":
+      return `This ${noun} is read-only until its update finishes.`;
+    case "set-aside":
+      return `This ${noun} couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.`;
+  }
+}
+
+/** {@link chatPowersNotice} where the chat's kind is not known: "agent". */
 export const CHAT_POWERS_NOTICE: Readonly<
   Record<Exclude<ChatPowers, "full">, string>
 > = {
-  unknown: "This chat is read-only until Traycer has checked it.",
-  older: olderComputerNotice(null),
-  unchecked: "We couldn't finish checking this chat. It's read-only for now.",
-  updating: "This chat is read-only until its update finishes.",
-  "set-aside":
-    "This chat couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.",
+  unknown: chatPowersNotice("unknown", "chat"),
+  older: chatPowersNotice("older", "chat"),
+  unchecked: chatPowersNotice("unchecked", "chat"),
+  updating: chatPowersNotice("updating", "chat"),
+  "set-aside": chatPowersNotice("set-aside", "chat"),
 };
 
 /** What a panel row says of a chat that is not `full`, in its state line. */
@@ -90,7 +114,7 @@ export const CHAT_POWERS_ROW_LINE: Readonly<
 
 /** Report for a chat set aside, wherever it is shown. */
 export const SET_ASIDE_REPORT_CONTEXT = createReportIssueContext({
-  title: "This chat couldn't be updated",
+  title: "This agent couldn't be updated",
   message: CHAT_POWERS_NOTICE["set-aside"],
   code: "chat-migration:set-aside",
   source: "chat-migration",
@@ -98,7 +122,7 @@ export const SET_ASIDE_REPORT_CONTEXT = createReportIssueContext({
 
 /** Report for a chat that could not be checked. */
 export const UNCHECKED_REPORT_CONTEXT = createReportIssueContext({
-  title: "Couldn't finish checking this chat",
+  title: "Couldn't finish checking this agent",
   message: CHAT_POWERS_NOTICE.unchecked,
   code: "chat-migration:unchecked",
   source: "chat-migration",

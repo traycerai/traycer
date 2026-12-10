@@ -13,7 +13,7 @@ export interface NoticeChat {
 
 /**
  * The dead-tile banner's Clone, offered beside a chat's older-computer notice
- * while that computer answers: the same action and words ("Clone agent"),
+ * while that computer answers: the same action and words ("Clone"),
  * which make a new chat on the active computer from the chat's history and
  * leave the chat where it is. Only for a chat that states no kind, one its
  * computer has not labelled.
@@ -45,7 +45,7 @@ export function OlderComputerCloneAction(props: {
         }}
         data-testid="chat-older-computer-clone"
       >
-        Clone agent
+        Clone
       </Button>
       {offer.profileRecovery === null ? null : (
         <CloneProfileRecovery

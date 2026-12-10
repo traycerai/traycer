@@ -12,6 +12,8 @@ import {
   UNNAMED_HOST_LABEL,
 } from "@/hooks/agent/use-host-reachability";
 import { tileHostName } from "./tile-host-load-copy";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { chatNoun } from "@/lib/display-title";
 
 /**
  * Dead-tile banners surface the per-tile host binding (CLAUDE.md):
@@ -381,14 +383,25 @@ export function ChatHostStartingBanner(
 
 export interface ChatCatchingUpBannerProps {
   readonly reason: ChatCatchingUpReason;
+  /** The chat's kind, which the line names it by ("this bot"). */
+  readonly chatKind: ChatTitleKind;
   readonly testId: string;
 }
 
-const CATCHING_UP_LINES: Readonly<Record<ChatCatchingUpReason, string>> = {
-  transfer: "Moving this agent to its sandbox. It goes live here when ready.",
-  "final-publication": "Saving this agent's latest messages.",
-  indexing: "The latest messages appear here in a moment.",
-};
+function catchingUpLine(
+  reason: ChatCatchingUpReason,
+  chatKind: ChatTitleKind,
+): string {
+  const noun = chatNoun(chatKind);
+  switch (reason) {
+    case "transfer":
+      return `Moving this ${noun} to its sandbox. It goes live here when ready.`;
+    case "final-publication":
+      return `Saving this ${noun}'s latest messages.`;
+    case "indexing":
+      return "The latest messages appear here in a moment.";
+  }
+}
 
 /**
  * The server's `catching-up` state for a team sandbox's chat: a host is awake
@@ -415,7 +428,7 @@ export function ChatCatchingUpBanner(
       />
       <span className="min-w-0 flex-1">
         <span className="font-medium text-foreground">Catching up.</span>{" "}
-        {CATCHING_UP_LINES[props.reason]}
+        {catchingUpLine(props.reason, props.chatKind)}
       </span>
     </div>
   );
@@ -512,6 +525,8 @@ export interface ChatDeadTileBannerProps {
    * reads it.
    */
   readonly continueTargetLabel: string | null;
+  /** The chat's kind, which the sentence names it by ("this bot"). */
+  readonly chatKind: ChatTitleKind;
   readonly onClone: () => void;
   readonly cloning: boolean;
   readonly actionUnavailable?: boolean;
@@ -534,17 +549,25 @@ export interface ChatDeadTileBannerProps {
  */
 type ChatDeadTileBannerCopy =
   | {
-      readonly message: (host: string, target: string) => ReactNode;
+      readonly message: (
+        host: string,
+        target: string,
+        noun: string,
+      ) => ReactNode;
       readonly reportTitle: string;
       readonly reportMessage: string;
       readonly offersClone: false;
     }
   | {
-      readonly message: (host: string, target: string) => ReactNode;
+      readonly message: (
+        host: string,
+        target: string,
+        noun: string,
+      ) => ReactNode;
       readonly reportTitle: string;
       readonly reportMessage: string;
       readonly offersClone: true;
-      /** The button: "Clone agent", or where a removed sandbox's agent goes. */
+      /** The button: "Clone", or where a removed sandbox's chat goes. */
       readonly actionLabel: (target: string) => string;
     };
 
@@ -556,46 +579,46 @@ const CHAT_DEAD_TILE_BANNER_COPY: Record<
   // keeps the cause: over a loaded transcript there is no body below to say
   // the host is offline, so this sentence is the only one that does.
   "host-offline": {
-    message: (host) => (
+    message: (host, _target, noun) => (
       <>
-        Clone this agent to continue while {host} is offline; the original stays
-        there.
+        Clone this {noun} to continue while {host} is offline; the original
+        stays there.
       </>
     ),
     reportTitle: "Agent host is offline",
     reportMessage: "The agent's bound host is offline.",
     offersClone: true,
-    actionLabel: () => "Clone agent",
+    actionLabel: () => "Clone",
   },
   "chat-not-visible": {
-    message: (host) => (
+    message: (host, _target, noun) => (
       <>
-        This agent&apos;s history isn&apos;t available on {host}. Continuing
-        here creates a new agent on the active host; this one stays bound to{" "}
+        This {noun}&apos;s history isn&apos;t available on {host}. Continuing
+        here creates a new bot on the active host; this one stays bound to{" "}
         {host}.
       </>
     ),
     reportTitle: "Agent history unavailable",
     reportMessage: "The agent's history could not be found on its bound host.",
     offersClone: true,
-    actionLabel: () => "Clone agent",
+    actionLabel: () => "Clone",
   },
   // Deliberately names no host: the one it would name is the machine the
   // reader is looking at, and every label this device could print for it
   // ("mac-mini", the raw id) reads as somewhere else. Nor does it offer to
   // wait - the host already answered, so there is nothing to come back.
   "chat-not-on-this-host": {
-    message: () => (
+    message: (_host, _target, noun) => (
       <>
-        This agent&apos;s history is no longer on this host. Showing the last
-        published copy; cloning creates a new agent from it.
+        This {noun}&apos;s history is no longer on this host. Showing the last
+        published copy; cloning creates a new bot from it.
       </>
     ),
     reportTitle: "Agent history missing on this host",
     reportMessage:
       "The connected host answered that it no longer has this agent's history.",
     offersClone: true,
-    actionLabel: () => "Clone agent",
+    actionLabel: () => "Clone",
   },
   // Names no host on purpose, like the arm above it, but for the opposite
   // reason: there is nothing wrong with any host here. Saying "on <label>"
@@ -604,9 +627,9 @@ const CHAT_DEAD_TILE_BANNER_COPY: Record<
   // shared->private vs removed from the epic) - the feed does not tell this
   // client, and guessing would be worse than the fact itself.
   "chat-no-longer-shared": {
-    message: () => (
+    message: (_host, _target, noun) => (
       <>
-        This agent is no longer shared with you. Its transcript is no longer
+        This {noun} is no longer shared with you. Its transcript is no longer
         available here.
       </>
     ),
@@ -615,9 +638,9 @@ const CHAT_DEAD_TILE_BANNER_COPY: Record<
     offersClone: false,
   },
   "sandbox-removed": {
-    message: (host, target) => (
+    message: (host, target, noun) => (
       <>
-        {host} was removed. Continue this agent on {target}, with its history.
+        {host} was removed. Continue this {noun} on {target}, with its history.
       </>
     ),
     reportTitle: "Agent sandbox was removed",
@@ -667,27 +690,31 @@ function foreignOwnerMessage(input: {
   readonly ownerName: string | null;
   readonly cloneTargetLabel: string | null;
   readonly showsPublishedCopy: boolean;
+  readonly chatKind: ChatTitleKind;
 }): string {
   const owner = collaboratorReference(input.ownerName);
+  const noun = chatNoun(input.chatKind);
   const fact = hostAnsweredForReason(input.reason)
-    ? `This agent belongs to ${owner}, and its history isn't available here.`
-    : `This agent belongs to ${owner} and runs on their computer, which isn't connected here.`;
+    ? `This ${noun} belongs to ${owner}, and its history isn't available here.`
+    : `This ${noun} belongs to ${owner} and runs on their computer, which isn't connected here.`;
   return `${fact}${copyClauses(input)}`;
 }
 
 /**
  * Team ownership does not identify the host as a computer or a sandbox.
  * Keep the unavailability sentence kind-neutral and say whether this is the
- * last published copy. The clone clause's "your own agent" may be false when
+ * last published copy. The clone clause's "your own bot" may be false when
  * the active host is itself a team's.
  */
 function environmentOwnerMessage(input: {
   readonly reason: ChatDeadTileBannerReason;
   readonly showsPublishedCopy: boolean;
+  readonly chatKind: ChatTitleKind;
 }): string {
+  const noun = chatNoun(input.chatKind);
   const fact = hostAnsweredForReason(input.reason)
-    ? "This agent's history isn't available here."
-    : "This agent's host isn't available.";
+    ? `This ${noun}'s history isn't available here.`
+    : `This ${noun}'s host isn't available.`;
   const copyClause = input.showsPublishedCopy
     ? " Showing the last published copy."
     : "";
@@ -702,7 +729,7 @@ function copyClauses(input: {
   const copyClause = input.showsPublishedCopy
     ? " Showing the last published copy."
     : "";
-  const cloneClause = ` Cloning creates your own agent on ${input.cloneTargetLabel ?? "the active host"}.`;
+  const cloneClause = ` Cloning creates your own bot on ${input.cloneTargetLabel ?? "the active host"}.`;
   return `${copyClause}${cloneClause}`;
 }
 
@@ -741,9 +768,10 @@ function foreignOwnerReport(reason: ChatDeadTileBannerReason): {
 function bannerHostName(
   reason: ChatDeadTileBannerReason,
   hostLabel: string | null,
+  chatKind: ChatTitleKind,
 ): string {
   if (reason === "sandbox-removed" && hostLabel === null) {
-    return "This agent's sandbox";
+    return `This ${chatNoun(chatKind)}'s sandbox`;
   }
   return tileHostName(hostLabel);
 }
@@ -818,7 +846,11 @@ export function ChatDeadTileBanner(props: ChatDeadTileBannerProps): ReactNode {
     >
       <span className="min-w-0 flex-1">
         {swapped === null
-          ? copy.message(bannerHostName(props.reason, props.hostLabel), target)
+          ? copy.message(
+              bannerHostName(props.reason, props.hostLabel, props.chatKind),
+              target,
+              chatNoun(props.chatKind),
+            )
           : swapped.message}
       </span>
       {copy.offersClone ? (

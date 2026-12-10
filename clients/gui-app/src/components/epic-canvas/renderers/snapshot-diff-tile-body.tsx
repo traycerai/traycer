@@ -112,7 +112,10 @@ export function SnapshotDiffTileBody(
   if (setAside) {
     return (
       <SnapshotDiffTileShell node={node} viewTabId={viewTabId}>
-        <ChatTileSetAside testId={`snapshot-diff-tile-set-aside-${node.id}`} />
+        <ChatTileSetAside
+          chatId={node.diff.chatId}
+          testId={`snapshot-diff-tile-set-aside-${node.id}`}
+        />
       </SnapshotDiffTileShell>
     );
   }

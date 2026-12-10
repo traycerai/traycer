@@ -102,6 +102,8 @@ import {
   CHAT_DOCK_PANEL_ROW,
   CHAT_DOCK_PANEL_ROW_TEXT,
 } from "@/components/chat/chat-dock-panel-row";
+import { useTileChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind-context";
+import { chatNoun } from "@/lib/display-title";
 
 interface QueuedMessageRowActionState {
   readonly canReorder: boolean;
@@ -1195,16 +1197,20 @@ const QUEUE_WIDE_PAUSE_HOST_REASONS: ReadonlySet<string> = new Set([
 ]);
 
 // These reasons are stored verbatim so older hosts can resume the same queue.
-const QUEUE_ROW_REASON_LABELS: ReadonlyMap<string, string> = new Map([
-  [
-    "Queue paused: this message's settings are not supported on the provider the chat switched to, so it was left on the previous one. Resume it to run it anyway.",
-    "Queue paused: this message's settings are not supported on the provider the agent switched to, so it was left on the previous one. Resume it to run it anyway.",
-  ],
-  [
-    "This message was accepted but did not start before the chat closed. Resume the queue to send it.",
-    "This message was accepted but did not start before the agent closed. Resume the queue to send it.",
-  ],
-]);
+// Each label names the chat by its kind ("the bot closed").
+const QUEUE_ROW_REASON_LABELS: ReadonlyMap<string, (noun: string) => string> =
+  new Map([
+    [
+      "Queue paused: this message's settings are not supported on the provider the chat switched to, so it was left on the previous one. Resume it to run it anyway.",
+      (noun) =>
+        `Queue paused: this message's settings are not supported on the provider the ${noun} switched to, so it was left on the previous one. Resume it to run it anyway.`,
+    ],
+    [
+      "This message was accepted but did not start before the chat closed. Resume the queue to send it.",
+      (noun) =>
+        `This message was accepted but did not start before the ${noun} closed. Resume the queue to send it.`,
+    ],
+  ]);
 
 /**
  * The host's per-row note on why the row is held (`item.fallbackReason`).
@@ -1223,6 +1229,7 @@ function QueuedMessageFallbackReason(props: {
   readonly item: OpenChatQueuedItem;
   readonly pauseReasonInTooltip: boolean;
 }) {
+  const chatKind = useTileChatTitleKind();
   if (props.item.kind !== "prompt") return null;
   const reason = props.item.fallbackReason?.trim();
   if (!reason) return null;
@@ -1231,7 +1238,7 @@ function QueuedMessageFallbackReason(props: {
   }
   return (
     <p className="mt-1 text-ui-xs text-muted-foreground wrap-break-word">
-      {QUEUE_ROW_REASON_LABELS.get(reason) ?? reason}
+      {QUEUE_ROW_REASON_LABELS.get(reason)?.(chatNoun(chatKind)) ?? reason}
     </p>
   );
 }

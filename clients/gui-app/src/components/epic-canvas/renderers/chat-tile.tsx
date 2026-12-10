@@ -1,5 +1,5 @@
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
-import { CHAT_POWERS_NOTICE } from "@/lib/bots-in-tasks/chat-powers";
+import { chatPowersNotice } from "@/lib/bots-in-tasks/chat-powers";
 import {
   chatPowersWithNoTask,
   readChatPowers,
@@ -547,6 +547,10 @@ import { useChatTileHostLabel } from "./use-chat-tile-host-label";
 import { SurfaceActivityProvider } from "@/components/home/composer/surface-activity-context";
 import { chatTileCatalogActivity } from "./chat-tile-surface-activity";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { chatNoun } from "@/lib/display-title";
+import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
+import { ChatTitleKindContext } from "@/lib/bots-in-tasks/chat-title-kind-context";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 
 import type { UserMessageSender } from "@traycer/protocol/persistence/epic/schemas";
 
@@ -575,14 +579,18 @@ const NO_REMOVED_PROFILES: readonly RemovedProviderProfile[] = [];
 function personWriteRefusalNotice(
   agent: boolean,
   reason: ChatReadOnlyReason | null,
+  chatKind: ChatTitleKind,
 ): string | null {
   if (agent) return AGENT_CHAT_NOTICE;
   if (reason === null) return null;
-  if (reason === "unknown-elsewhere") return CHAT_POWERS_NOTICE.unknown;
-  if (reason === "unchecked-elsewhere") return CHAT_POWERS_NOTICE.unchecked;
-  return typeof reason === "string"
-    ? CHAT_POWERS_NOTICE[reason]
-    : CHAT_POWERS_NOTICE.older;
+  if (reason === "unknown-elsewhere")
+    return chatPowersNotice("unknown", chatKind);
+  if (reason === "unchecked-elsewhere")
+    return chatPowersNotice("unchecked", chatKind);
+  return chatPowersNotice(
+    typeof reason === "string" ? reason : "older",
+    chatKind,
+  );
 }
 
 function tombstonedProfileListProps(list: ProvidersListResponse | undefined): {
@@ -910,7 +918,10 @@ function ChatTileForChat(props: ChatTileProps) {
         data-node-id={props.node.id}
         className="flex h-full min-h-0 flex-col"
       >
-        <ChatTileSetAside testId={`chat-tile-set-aside-${props.node.id}`} />
+        <ChatTileSetAside
+          chatId={props.node.id}
+          testId={`chat-tile-set-aside-${props.node.id}`}
+        />
       </div>
     );
   }
@@ -979,6 +990,7 @@ function LiveChatTile(props: ChatTileProps) {
   );
   const { node, viewTabId, isActive } = props;
   const epicId = useOpenEpicId();
+  const chatKind = useChatTitleKind(node.id);
   const titleOwner = useChatTitleOwner(
     node.type === "chat"
       ? { epicId, chatId: node.id, hostId: node.hostId }
@@ -1222,7 +1234,8 @@ function LiveChatTile(props: ChatTileProps) {
       <PublishedChatNotice
         state={{ kind: "refused", read: { chat: null, outcome } }}
         ownerLabel={hostLabel ?? ""}
-        refusal={describeCloudChatRefusal(outcome)}
+        chatKind={chatKind}
+        refusal={describeCloudChatRefusal(outcome, chatKind)}
       />
     );
   }
@@ -1242,6 +1255,7 @@ function LiveChatTile(props: ChatTileProps) {
         />
         <ChatStateLineContext value={stateLine}>
           <ChatTilePreContent
+            chatId={node.id}
             testId={`chat-tile-pre-content-${node.id}`}
             frame={preContentFrame}
             session={null}
@@ -1323,6 +1337,7 @@ function ChatTileCatchingUpBanner(props: {
   readonly sandboxSays: boolean;
 }): ReactNode {
   const serving = useChatServing(props.chat);
+  const chatKind = useChatTitleKind(props.chat.chatId);
   if (
     props.sandboxSays ||
     serving?.state !== "catching-up" ||
@@ -1332,6 +1347,7 @@ function ChatTileCatchingUpBanner(props: {
   return (
     <ChatCatchingUpBanner
       reason={serving.catchingUp}
+      chatKind={chatKind}
       testId={`chat-catching-up-${props.chat.chatId}`}
     />
   );
@@ -1343,12 +1359,14 @@ function ChatTileCatchingUpBanner(props: {
  */
 export function SubstitutedCatchingUpBanner(props: {
   readonly epicId: string;
+  readonly chatId: string;
   readonly ownerHostId: string;
   readonly reason: ChatCatchingUpReason;
   readonly testId: string;
 }): ReactNode {
   const reachability = useHostReachability(props.ownerHostId);
   const reachable = reachability.status === "reachable";
+  const chatKind = useChatTitleKind(props.chatId);
   const state = useChatSandboxState(props.epicId, props.ownerHostId, reachable);
   const view = resolveChatSandbox(state, {
     reachable,
@@ -1356,7 +1374,13 @@ export function SubstitutedCatchingUpBanner(props: {
     environmentOwned: false,
   });
   if (view.line !== null) return null;
-  return <ChatCatchingUpBanner reason={props.reason} testId={props.testId} />;
+  return (
+    <ChatCatchingUpBanner
+      reason={props.reason}
+      chatKind={chatKind}
+      testId={props.testId}
+    />
+  );
 }
 
 /** The load body and composer yield to the same sandbox line. */
@@ -1397,6 +1421,7 @@ function useChatTileSandboxPresentation(input: {
   });
   const poolReadOnlyNotice = usePoolChatReadOnlyNotice({
     epicId,
+    chatId: node.id,
     ownerUserId: clickedPoolOwner,
     ownerHostId: tabHostId,
     ownerReachability,
@@ -1413,6 +1438,7 @@ function useChatTileSandboxPresentation(input: {
 
 function usePoolChatReadOnlyNotice(input: {
   readonly epicId: string;
+  readonly chatId: string;
   readonly ownerUserId: string | undefined;
   readonly ownerHostId: string;
   readonly ownerReachability: HostReachability;
@@ -1423,6 +1449,7 @@ function usePoolChatReadOnlyNotice(input: {
 }): string | null {
   const { epicId, ownerUserId, ownerHostId, ownerReachability, copyFacts } =
     input;
+  const chatKind = useChatTitleKind(input.chatId);
   const appHostId = useServingPeerHostId();
   const ownerName = useCollaboratorDisplayName(
     ownerUserId === undefined ? "" : epicId,
@@ -1445,6 +1472,7 @@ function usePoolChatReadOnlyNotice(input: {
     fidelityNotice: null,
     publishedAt: null,
     refresh: { kind: "idle" },
+    chatKind,
   });
 }
 
@@ -1556,6 +1584,7 @@ export function ChatDeadTileBannerContainer(
     environmentOwned,
     offer,
   } = useDeadTileCloneOffer(props);
+  const chatKind = useChatTitleKind(props.chatId);
   // A removed team sandbox's agent continues on another awake sandbox of its
   // team instead of being cloned; a refusal for another environment falls
   // back to the clone.
@@ -1618,6 +1647,7 @@ export function ChatDeadTileBannerContainer(
         environmentOwned={environmentOwned}
         showsPublishedCopy={props.showsPublishedCopy}
         continueTargetLabel={continueOffer.targetLabel}
+        chatKind={chatKind}
         onClone={() => {
           if (continues) continueOffer.continueHere();
           else if (!offer.readUnavailableOnPool()) offer.clone();
@@ -1809,6 +1839,7 @@ function useComposerNavigationHighlight(): {
  * why the host holds the chat on that line, for the composer's line.
  */
 export function ChatTileSessionView(props: ChatTileSessionViewProps) {
+  const tileChatKind = useChatTitleKind(props.node.id);
   const opencodeLine = useStore(props.handle.store, (s) =>
     s.chat === null ? null : chatOpencodeLine(s.chat),
   );
@@ -1819,7 +1850,9 @@ export function ChatTileSessionView(props: ChatTileSessionViewProps) {
   return (
     <ChatOpencodeLineContext.Provider value={opencodeLine}>
       <ChatOpencodeLineHeldContext.Provider value={opencodeLineHeld}>
-        <ChatTileSessionViewBody {...props} />
+        <ChatTitleKindContext value={tileChatKind}>
+          <ChatTileSessionViewBody {...props} />
+        </ChatTitleKindContext>
       </ChatOpencodeLineHeldContext.Provider>
     </ChatOpencodeLineContext.Provider>
   );
@@ -3084,6 +3117,7 @@ function useChatTileSessionViewModel(
 ) {
   const { handle, node, viewTabId, tileId, isActive, currentEpicId } = props;
   const isCopy = !props.isLiveSession;
+  const chatKind = useChatTitleKind(node.id);
   // The chat's own host, which a published copy names apart from the host
   // serving it: its row there says its kind, and its reasons are that host's.
   const viewModelHostId = useTabHostId();
@@ -3194,8 +3228,8 @@ function useChatTileSessionViewModel(
   );
   const personWriteRefusal = useCallback(
     (): string | null =>
-      personWriteRefusalNotice(statedAgentNow(), readOnlyReasonNow()),
-    [statedAgentNow, readOnlyReasonNow],
+      personWriteRefusalNotice(statedAgentNow(), readOnlyReasonNow(), chatKind),
+    [statedAgentNow, readOnlyReasonNow, chatKind],
   );
   // The same sentence as the chat renders now, for the controls that restore
   // a checkpoint or revert files: closed with it while the chat takes no
@@ -3203,9 +3237,9 @@ function useChatTileSessionViewModel(
   const restoreReadOnlyNotice = useMemo(
     () =>
       migrationPowers === "set-aside"
-        ? CHAT_POWERS_NOTICE["set-aside"]
-        : personWriteRefusalNotice(statedAgent, readOnlyReason),
-    [migrationPowers, readOnlyReason, statedAgent],
+        ? chatPowersNotice("set-aside", chatKind)
+        : personWriteRefusalNotice(statedAgent, readOnlyReason, chatKind),
+    [chatKind, migrationPowers, readOnlyReason, statedAgent],
   );
   // Surface visibility for the stream-flush coordinator's tiered flush rate:
   // on screen = the pane is shown AND this tab is the pane's front tab. Pane
@@ -5009,7 +5043,7 @@ function useChatTileSessionViewModel(
         onHistoryUnavailable: (reason) => {
           toast(
             reason === "no-checkpoint"
-              ? "This agent hasn't replied yet, so the side conversation starts without its history."
+              ? `This ${chatNoun(chatKind)} hasn't replied yet, so the side conversation starts without its history.`
               : "This host can't fork conversation history yet, so the side conversation starts without it.",
           );
         },
@@ -5030,6 +5064,7 @@ function useChatTileSessionViewModel(
       activeHostId,
       activeEditingQueueItemId,
       chatActions,
+      chatKind,
       createSideChat,
       currentEpicId,
       dispatchUi,
@@ -6181,6 +6216,7 @@ export function ChatSessionMessagesSurface(
     if (props.preContent === null) return null;
     const preContent = (
       <ChatTilePreContent
+        chatId={props.node.id}
         testId={`chat-tile-pre-content-${props.node.id}`}
         frame={props.preContent}
         session={{

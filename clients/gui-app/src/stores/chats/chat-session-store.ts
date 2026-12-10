@@ -254,6 +254,8 @@ import {
   worktreeStagingKeyString,
   type WorktreeStagingKey,
 } from "@/stores/worktree/worktree-intent-staging-store";
+import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
+import { chatNoun } from "@/lib/display-title";
 // Runtime import, and cycle-free: `setup-card-rows` reaches
 // `setup-card-segment` only through `import type`, which is erased, and nothing
 // in its graph imports this store back.
@@ -3883,6 +3885,10 @@ export function createChatSessionStoreWithNotificationDependencies(
   options: ChatSessionStoreOptions,
   notificationDependencies: ChatSessionNotificationDependencies,
 ): ChatSessionStoreHandle {
+  // What this chat is called in the sentences the store writes ("the bot
+  // closed"), read when each is written: its task's panel names it then.
+  const chatNounNow = (): string =>
+    chatNoun(chatTitleKindForTask(options.epicId, options.chatId));
   let sendTimingEnabled = false;
   try {
     sendTimingEnabled = localStorage.getItem("traycer:send-timing") === "1";
@@ -8123,6 +8129,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // exactly the prompt this handoff exists to save. One mechanism,
         // stated where it lives: the map holds what still needs stashing.
         lastCopies: Object.values(state.lastCopyPrompts),
+        chatNoun: chatNounNow(),
         // An edit to a queued prompt still in custody: not handed back, and
         // not yet answered for both frames, so this store is the only holder
         // of the submission.
@@ -13740,7 +13747,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // A recovery has exactly one terminal outcome. Anything still
         // recovering at teardown takes the hand-back one, now.
         abandonAllHashOnlyRecoveries(
-          "The agent closed before the image could be re-attached.",
+          `The ${chatNounNow()} closed before the image could be re-attached.`,
         );
         // DURABLE HANDOFF, after the abandonment above has put every recovery
         // into a restoration or a notice.
@@ -14270,11 +14277,11 @@ function requestedChangesClause(
  * for what else the submission carried, and sending it again would duplicate a
  * prompt the host already holds.
  */
-function queueEditHandoffReason(record: QueueEditRecord): string {
+function queueEditHandoffReason(record: QueueEditRecord, noun: string): string {
   if (record.edit === "accepted") {
-    return `Text saved; settings/steering were not confirmed before the agent closed${requestedChangesClause(record.requestedChanges)}. It is already saved on the queued message, so do not send it again.`;
+    return `Text saved; settings/steering were not confirmed before the ${noun} closed${requestedChangesClause(record.requestedChanges)}. It is already saved on the queued message, so do not send it again.`;
   }
-  return `The agent closed before the host confirmed your edit to a queued message. It may still have been saved - check the queued message before sending this again.${deadSendAccountClauses(queueEditFoldersAccount(record.worktreeIntent), false)}`;
+  return `The ${noun} closed before the host confirmed your edit to a queued message. It may still have been saved - check the queued message before sending this again.${deadSendAccountClauses(queueEditFoldersAccount(record.worktreeIntent), false)}`;
 }
 
 /**
@@ -15622,9 +15629,12 @@ function unrecordedPromptSources(sources: {
   readonly lastCopies: ReadonlyArray<UnrecoverableSendPrompt>;
   readonly queueEdits: ReadonlyArray<QueueEditRecord>;
   readonly accountForRetry: (action: PendingChatAction) => string;
+  /** What the chat is called: "bot", "thread" or "agent". */
+  readonly chatNoun: string;
 }): ReadonlyArray<UnrecordedPrompt> {
   const { restoration, actions, lastCopies, queueEdits, accountForRetry } =
     sources;
+  const noun = sources.chatNoun;
   const byAction = new Map<string, UnrecordedPrompt>();
   if (restoration !== null) {
     byAction.set(restoration.clientActionId, {
@@ -15648,7 +15658,7 @@ function unrecordedPromptSources(sources: {
       // Nothing composed an account for an in-flight retry, so one is built
       // here from the action's own frozen values - every staged entry, its
       // branch and its worktree ref, not just a primary workspace path.
-      reason: `The agent closed before the host confirmed this message.${accountForRetry(action)}`,
+      reason: `The ${noun} closed before the host confirmed this message.${accountForRetry(action)}`,
       reasonIsRemovedProfile: false,
     });
   }
@@ -15661,7 +15671,7 @@ function unrecordedPromptSources(sources: {
     byAction.set(record.editActionId, {
       clientActionId: record.editActionId,
       ...record.restore,
-      reason: queueEditHandoffReason(record),
+      reason: queueEditHandoffReason(record, noun),
       // The app's own sentence; it carries no computer reason.
       reasonIsRemovedProfile: false,
     });

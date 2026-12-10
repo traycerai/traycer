@@ -14,6 +14,7 @@ import { Selection } from "@tiptap/pm/state";
 import { v4 as uuidv4 } from "uuid";
 import type { IFileDropHost } from "@traycer-clients/shared/platform/runner-host";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { useTileChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind-context";
 
 import type { ImageAttachmentAttrs } from "@/components/chat/composer/editor/extensions/image-attachment-extension";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
@@ -958,6 +959,7 @@ export function useComposerPasteEvents<Attrs>(args: {
     fileAttach,
     hostStarting,
   } = args;
+  const chatKind = useTileChatTitleKind();
   const drag = useComposerDragAffordance();
   const { endDrag } = drag;
   const [pendingImageCount, setPendingImageCount] = useState(0);
@@ -1155,9 +1157,9 @@ export function useComposerPasteEvents<Attrs>(args: {
   const refuseUntypedEntries = useCallback(
     (names: ReadonlyArray<string>) => {
       if (fileAttach === null) showEditAttachRefusedToast(names);
-      else showRemoteAttachRefusedToast(names);
+      else showRemoteAttachRefusedToast(names, chatKind);
     },
-    [fileAttach],
+    [chatKind, fileAttach],
   );
 
   // A surface whose typed paths would name nothing: its files go through

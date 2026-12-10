@@ -135,6 +135,8 @@ import { useSandboxAgentGate } from "@/hooks/sandboxes/use-sandbox-agent-gate";
 import { useStagedSendSignInCheck } from "@/hooks/sandboxes/use-staged-send-sign-in-check";
 import { carryComposerDraft } from "@/lib/drafts/carry-composer-draft";
 import { PrimaryActionShortcutHint } from "@/components/ui/primary-action-shortcut-hint";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 
 const activeChatForkWorkspaceOwnerByKey = new Map<string, symbol>();
 
@@ -296,6 +298,7 @@ function ChatForkModelPicker(props: {
 // eslint-disable-next-line complexity
 function ChatForkDialogBody(props: ChatForkDialogProps) {
   const { epicId, onOpenChange, open, tabId, target } = props;
+  const sourceChatKind = useChatTitleKind(target?.sourceChatId ?? null);
   const activityEnabled = useSurfaceActivity();
   const titleInputId = useId();
   // The host the SOURCE chat lives on. It seeds the picker and is the one host
@@ -539,6 +542,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
           isCrossHost,
           version: destinationVersion,
           publication,
+          chatKind: sourceChatKind,
         })
       : {
           kind: "hostRefused",
@@ -551,7 +555,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
   // selected target is what made picking a host look like the thing that broke
   // the picker - the read was moved to dialog open, but the presentation was
   // still keyed to the selection.
-  const remoteClass = chatForkRemoteClassState(publication);
+  const remoteClass = chatForkRemoteClassState(publication, sourceChatKind);
   const publicationNotice = remoteClassNotice(remoteClass);
   // The remote CLASS goes unselectable on the DURABLE answers - a chat that has
   // never been published, and one the host has called definitively over - since
@@ -1334,6 +1338,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
           <ChatForkOpenDescription
             latest={target !== null && target.assistantMessageId === null}
             crossHost={isCrossHost}
+            chatKind={sourceChatKind}
           />
         </DialogHeader>
         <div
@@ -1450,6 +1455,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
 function ChatForkOpenDescription(props: {
   readonly latest: boolean;
   readonly crossHost: boolean;
+  readonly chatKind: ChatTitleKind;
 }) {
   if (!props.latest) {
     return (
@@ -1460,7 +1466,10 @@ function ChatForkOpenDescription(props: {
   }
   return (
     <DialogDescription className="min-w-0 break-words">
-      {chatForkLatestDescription({ crossHost: props.crossHost })}
+      {chatForkLatestDescription({
+        crossHost: props.crossHost,
+        chatKind: props.chatKind,
+      })}
     </DialogDescription>
   );
 }

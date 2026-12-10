@@ -22,6 +22,8 @@ import {
   type DraftsPutBlobRequestV12,
   type DraftsPutBlobResponseV12,
 } from "@traycer/protocol/host/drafts/schemas";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { chatNoun } from "@/lib/display-title";
 
 import type { HostRpcRegistry } from "@/lib/host";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
@@ -280,14 +282,14 @@ function couldNotAttachMessage(names: ReadonlyArray<string>): string | null {
  */
 export function showRemoteAttachRefusedToast(
   names: ReadonlyArray<string>,
+  chatKind: ChatTitleKind,
 ): void {
   const message = couldNotAttachMessage(names);
   if (message === null) return;
   reportableErrorToast(
     message,
     {
-      description:
-        "This agent runs on another computer. Use the attach button.",
+      description: `This ${chatNoun(chatKind)} runs on another computer. Use the attach button.`,
     },
     {
       title: "Could not attach to an agent on another computer",

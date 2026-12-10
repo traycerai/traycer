@@ -205,7 +205,7 @@ import {
   reportableWarningToast,
 } from "@/lib/reportable-error-toast";
 import {
-  CHAT_POWERS_NOTICE,
+  chatPowersNotice,
   UNCHECKED_REPORT_CONTEXT,
 } from "@/lib/bots-in-tasks/chat-powers";
 import { CHAT_NOT_CHECKED_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -265,6 +265,8 @@ import {
   pendingSandboxSendFacts,
   pendingSandboxDispatchCurrent,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
+import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 
 import {
   pendingSendState,
@@ -1461,7 +1463,12 @@ function prepareAndDeliverSend(input: {
       pendingSandboxSendFacts(send.id, UNKNOWN_PENDING_SEND_FACTS),
     );
     if (decision.effects.includes("report-not-sent")) notSent(surfaceKey);
-    toast(olderComputerNotice(stage?.target.name ?? null));
+    toast(
+      olderComputerNotice(
+        stage?.target.name ?? null,
+        pendingSendChatKind(send),
+      ),
+    );
     return;
   }
   deliveriesPreparing.add(send.id);
@@ -1535,6 +1542,16 @@ function prepareAndDeliverSend(input: {
  * reads it. With its task not open, no row says the chat's kind, and an older
  * Traycer states none: the host's version alone decides.
  */
+/**
+ * The kind of the chat a held message is for, as its tile names it; `chat`
+ * for a send that makes a new chat, which has no kind yet.
+ */
+function pendingSendChatKind(send: PendingSandboxSend): ChatTitleKind {
+  return send.request.kind === "message"
+    ? chatTitleKindForTask(send.epicId, send.request.chatId)
+    : "chat";
+}
+
 function olderComputerSend(
   epicId: string,
   chatId: string,
@@ -2048,7 +2065,7 @@ function settlePendingMessage(input: {
   }
   if (outcome !== "rejected" || !dispatchAllowed) return false;
   refusePendingDispatch(send, dispatch);
-  sayChatRefusal(state, message.clientActionId);
+  sayChatRefusal(state, message.clientActionId, pendingSendChatKind(send));
   state.ackRetainedRejectedSend(message.clientActionId);
   return true;
 }
@@ -2057,12 +2074,16 @@ function settlePendingMessage(input: {
  * A held message the chat's host refused for what the chat is, said as its
  * tile says it when no tile has said it yet. The pending line keeps the text.
  */
-function sayChatRefusal(state: ChatSessionState, clientActionId: string): void {
+function sayChatRefusal(
+  state: ChatSessionState,
+  clientActionId: string,
+  chatKind: ChatTitleKind,
+): void {
   if (state.deliveredNoticeActionIds.has(clientActionId)) return;
   const notice = state.errorNotices.find(
     (candidate) => candidate.clientActionId === clientActionId,
   );
-  if (notice !== undefined) sayChatClosed(notice.code);
+  if (notice !== undefined) sayChatClosed(notice.code, chatKind);
 }
 
 /**
@@ -2070,17 +2091,17 @@ function sayChatRefusal(state: ChatSessionState, clientActionId: string): void {
  * chat, one being updated, or one its host could not check, which also offers
  * Report.
  */
-function sayChatClosed(code: string): void {
+function sayChatClosed(code: string, chatKind: ChatTitleKind): void {
   switch (code) {
     case CHAT_NOT_CHECKED_CODE:
       reportableWarningToast(
-        CHAT_POWERS_NOTICE.unchecked,
+        chatPowersNotice("unchecked", chatKind),
         undefined,
         UNCHECKED_REPORT_CONTEXT,
       );
       return;
     case "CHAT_BEING_UPDATED":
-      toast.warning(CHAT_POWERS_NOTICE.updating);
+      toast.warning(chatPowersNotice("updating", chatKind));
       return;
     case "AGENT_CHAT_READ_ONLY":
       toast.warning(AGENT_CHAT_NOTICE);
@@ -2446,7 +2467,7 @@ async function runPendingDispatch(
       CHAT_CLOSED_CODES.has(error.code)
     ) {
       refusePendingDispatch(send, dispatch);
-      sayChatClosed(error.code);
+      sayChatClosed(error.code, pendingSendChatKind(send));
     } else if (
       error instanceof HostRpcError &&
       error.code === "E_FORK_BOUNDARY_NOT_PUBLISHED"

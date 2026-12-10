@@ -69,6 +69,15 @@ const UNTITLED_LABELS: Readonly<Record<DisplayTitleKind, string>> = {
   file: "Untitled file",
 };
 
+/**
+ * What a sentence calls one chat by its kind: "bot", "thread" or "agent". A
+ * chat whose kind is not settled (`chat`) keeps "agent", the word every other
+ * chat surface uses. Lower case, for the middle of a sentence ("this bot").
+ */
+export function chatNoun(kind: "bot" | "thread" | "agent" | "chat"): string {
+  return kind === "chat" ? "agent" : kind;
+}
+
 /** User-facing literal for an empty epic title. Single-sourced from the map. */
 export const UNTITLED_EPIC_TITLE = UNTITLED_LABELS.epic;
 

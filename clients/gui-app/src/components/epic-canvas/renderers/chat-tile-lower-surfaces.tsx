@@ -22,7 +22,7 @@ import { ReportIssueAction } from "@/components/report-issue/report-issue-action
 import { useChatMigrationRetry } from "@/components/epic-canvas/use-chat-migration-retry";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import {
-  CHAT_POWERS_NOTICE,
+  chatPowersNotice,
   UNCHECKED_REPORT_CONTEXT,
 } from "@/lib/bots-in-tasks/chat-powers";
 import { HostUpdateAction } from "@/components/settings/host-scope/host-update-required-action";
@@ -149,6 +149,9 @@ import {
   failedManagedCommandPulseToken,
   useChatDockChrome,
 } from "./use-chat-dock-chrome";
+import { useTileChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind-context";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { chatNoun } from "@/lib/display-title";
 
 type ComposerSlotBottomSpacing = "normal" | "none";
 
@@ -259,10 +262,14 @@ export const AGENT_CHAT_NOTICE =
  * `canAct === false` means the chat stream is not open (host reconnecting
  * after a drop / renderer resume).
  */
-function chatSendDisabledHint(access: ChatLowerAccessState): string | null {
+function chatSendDisabledHint(
+  access: ChatLowerAccessState,
+  chatKind: ChatTitleKind,
+): string | null {
   if (access.canAct) return null;
   if (access.readOnlyNotice !== null) return access.readOnlyNotice;
-  if (access.isViewer) return "You have view-only access to this agent";
+  if (access.isViewer)
+    return `You have view-only access to this ${chatNoun(chatKind)}`;
   return CHAT_STREAM_RECONNECTING_COPY;
 }
 
@@ -1422,7 +1429,12 @@ function AgentChatNotice(props: {
   const status = turn?.activeTurnStatus ?? null;
   const migrationReason = useContext(ChatReadOnlyReasonContext);
   const olderElsewhereHostId = useOlderElsewhereHostId(migrationReason);
-  const notice = readOnlyChatNotice(migrationReason, olderElsewhereHostId);
+  const chatKind = useTileChatTitleKind();
+  const notice = readOnlyChatNotice(
+    migrationReason,
+    olderElsewhereHostId,
+    chatKind,
+  );
   return (
     <ComposerSlotShell topSpacing={props.topSpacing} bottomSpacing="normal">
       <ReadOnlyComposerNotice
@@ -1524,14 +1536,17 @@ function OlderComputerClone(props: {
 function readOnlyChatNotice(
   reason: ChatReadOnlyReason | null,
   olderElsewhereHostId: string | null,
+  chatKind: ChatTitleKind,
 ): ReactNode {
   if (olderElsewhereHostId !== null) {
     return <OlderComputerNotice hostId={olderElsewhereHostId} />;
   }
   if (reason === null) return AGENT_CHAT_NOTICE;
-  if (reason === "unknown-elsewhere") return CHAT_POWERS_NOTICE.unknown;
-  if (reason === "unchecked-elsewhere") return CHAT_POWERS_NOTICE.unchecked;
-  if (typeof reason === "string") return CHAT_POWERS_NOTICE[reason];
+  if (reason === "unknown-elsewhere")
+    return chatPowersNotice("unknown", chatKind);
+  if (reason === "unchecked-elsewhere")
+    return chatPowersNotice("unchecked", chatKind);
+  if (typeof reason === "string") return chatPowersNotice(reason, chatKind);
   return <OlderComputerNotice hostId={reason.hostId} />;
 }
 
@@ -1541,7 +1556,11 @@ function readOnlyChatNotice(
  */
 function OlderComputerNotice(props: { readonly hostId: string }): ReactNode {
   const reachability = useHostReachability(props.hostId);
-  return olderComputerNotice(useChatTileHostLabel(reachability, props.hostId));
+  const chatKind = useTileChatTitleKind();
+  return olderComputerNotice(
+    useChatTileHostLabel(reachability, props.hostId),
+    chatKind,
+  );
 }
 
 /** A chat that could not be checked: Try again where the host serves it, and Report. */
@@ -1680,7 +1699,7 @@ function ViewerComposerSurface(props: {
               size="xs"
               onClick={model.composer.onClone}
             >
-              Clone agent
+              Clone
             </Button>
           }
         />
@@ -1699,7 +1718,10 @@ function ViewerComposerSurface(props: {
  * resting sandbox's message and an evicted chat's parked one are taken even
  * though the serving session cannot act.
  */
-function composerSendGate(model: ComposerSurfaceModel): {
+function composerSendGate(
+  model: ComposerSurfaceModel,
+  chatKind: ChatTitleKind,
+): {
   readonly disabled: boolean;
   readonly hint: string | null;
 } {
@@ -1713,7 +1735,7 @@ function composerSendGate(model: ComposerSurfaceModel): {
     hint:
       restingMessage || evictedMessage
         ? null
-        : chatSendDisabledHint(model.access),
+        : chatSendDisabledHint(model.access, chatKind),
   };
 }
 
@@ -1726,7 +1748,7 @@ function LiveChatComposer(props: {
   const tabHostId = useTabHostId();
   const sandboxSays = useContext(ChatSandboxLineContext);
   const focusLayout = useContext(ComposerFocusLayoutContext);
-  const sendGate = composerSendGate(model);
+  const sendGate = composerSendGate(model, useTileChatTitleKind());
   const chatId = model.composer.nodeId;
   const editingQueuedMessage = model.queue.editingItem !== null;
   const replyKey = useMemo(

@@ -61,9 +61,10 @@ import {
   OlderComputerError,
   refuseChatOnOlderComputer,
 } from "./older-computer";
-import { CHAT_POWERS_NOTICE } from "./chat-powers";
+import { chatPowersNotice } from "./chat-powers";
 import { readChatPowers } from "./use-chat-powers";
 import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
+import { chatTitleKindIn } from "./chat-title-kind";
 
 /** The bot message a thread is branched from. */
 export interface BotThreadAnchor {
@@ -220,7 +221,12 @@ export function createBotThread(
   const onOlderTaskComputer =
     powers === "older" && hostId === getEpicSessionHandleHostId(handle);
   if (powers !== "full" && !onOlderTaskComputer) {
-    toast.error(CHAT_POWERS_NOTICE[powers]);
+    toast.error(
+      chatPowersNotice(
+        powers,
+        chatTitleKindIn(handle.store.getState(), botChatId),
+      ),
+    );
     return;
   }
   const name = anchor === null ? "" : threadNameFromAnchor(anchor.text);

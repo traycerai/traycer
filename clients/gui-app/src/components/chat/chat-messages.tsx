@@ -255,6 +255,9 @@ import {
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from "react";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
+import { chatNoun } from "@/lib/display-title";
 
 interface ChatMessagesProps {
   /** Thread side panes use normal scrolling without a minimap rail. */
@@ -1756,6 +1759,8 @@ interface ManualObservation {
   readonly lastSequence: number;
   readonly resolvers: ManualAnnouncementResolvers;
   readonly hold: ManualHoldClock;
+  /** The chat's kind, which the sentence names it by ("this bot"). */
+  readonly chatKind: ChatTitleKind;
 }
 
 function observeManualFallbackAction({
@@ -1764,6 +1769,7 @@ function observeManualFallbackAction({
   lastSequence,
   resolvers,
   hold,
+  chatKind,
 }: ManualObservation): ManualFallbackAnnouncementObservation {
   const { labelFor, modelLabelFor, modelCatalogueSettledFor } = resolvers;
   // Every exit that is not a hold clears the hold. A held record outliving the
@@ -1814,7 +1820,7 @@ function observeManualFallbackAction({
           manual.turnId,
           manual.sequence,
         ]),
-        text: `Switched this agent to ${fallbackDestinationSentence(
+        text: `Switched this ${chatNoun(chatKind)} to ${fallbackDestinationSentence(
           fallbackDestinationOfTuple(target, labelFor, modelLabelFor),
           true,
         )}.`,
@@ -2111,6 +2117,7 @@ function ChatFallbackAnnouncementSource(
 ) {
   const { handle, enqueue, reset } = props;
   const client = useHostClientForHostId(props.hostId);
+  const chatKind = useChatTitleKind(props.chatId);
   const hasFallback = useStore(
     handle.store,
     (state) =>
@@ -2245,6 +2252,7 @@ function ChatFallbackAnnouncementSource(
       lastSequence: lastManualSequence.current,
       resolvers: { labelFor, modelLabelFor, modelCatalogueSettledFor },
       hold: holdClock,
+      chatKind,
     });
     lastManualSequence.current = manual.sequence;
     manualHold.current = holdClock.held;
@@ -2294,6 +2302,7 @@ function ChatFallbackAnnouncementSource(
               ),
         targetIdentity,
         now: Date.now(),
+        chatKind,
       }),
       returnOffer:
         preferredIdentity === null

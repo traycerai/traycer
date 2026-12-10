@@ -3,6 +3,9 @@ import { usePoolSidebarReparentBlocked } from "@/components/epic-canvas/dnd/side
 import { useNavigatorResourceMetrics } from "@/hooks/resources/use-navigator-resource-metrics";
 import { useSidebarCopyIdMenuEntry } from "@/components/epic-canvas/sidebar/use-sidebar-copy-id-menu-entry";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
+import { chatNoun } from "@/lib/display-title";
 /**
  * Chat tree body for the sidebar. Renders the tree of chat nodes
  * with expansion, rename, delete, and drag-drop behaviors.
@@ -2277,10 +2280,12 @@ function ChatNodeShellArchivable(props: ChatNodeShellProps) {
     ownerHostId: props.ownerHostId,
     artifactType: props.artifactType,
   });
+  const chatKind = useChatTitleKind(props.nodeId);
   return (
     <ChatNodeShellBody
       {...props}
       decision={chatRowArchiveState({
+        chatKind,
         canMutate: props.canMutate,
         isArchived: props.archive.isArchived,
         archivePending: props.archive.pending,
@@ -2834,11 +2839,12 @@ function opensCopyWhileOwnerOffline(lock: OfflineRowLock | null): boolean {
 function offlineRowLockTooltip(
   lock: OfflineRowLock,
   sandboxLine: string | null,
+  chatKind: ChatTitleKind,
 ): string {
   if (sandboxLine !== null)
     return `${sandboxLine} Opens read-only from the last published copy.`;
   if (lock.reason === "host-older-than-data") {
-    return `Lives on ${lock.hostLabel}, which needs a host update to read this agent. Opens read-only from the last published copy.`;
+    return `Lives on ${lock.hostLabel}, which needs a host update to read this ${chatNoun(chatKind)}. Opens read-only from the last published copy.`;
   }
   return `Lives on ${lock.hostLabel}, which is offline. Opens read-only from the last published copy.`;
 }
@@ -2910,6 +2916,7 @@ function ChatRowButton(props: ChatRowButtonProps) {
     reserveArchiveSlot,
     showSharedIndicator,
   } = props;
+  const rowChatKind = useChatTitleKind(nodeId);
   const resourceOwnerKind = resourceOwnerKindForNode(artifactType);
   const roleClaims = useEpicAgentRoleClaims(nodeId);
   const placement = useColumnOverlayPlacement("row");
@@ -3174,7 +3181,11 @@ function ChatRowButton(props: ChatRowButtonProps) {
             ) : null}
             {offlineLock !== null ? (
               <LazySidebarTooltipWrapper
-                label={offlineRowLockTooltip(offlineLock, sandboxLine)}
+                label={offlineRowLockTooltip(
+                  offlineLock,
+                  sandboxLine,
+                  rowChatKind,
+                )}
                 side={popoverSide}
                 sideOffset={undefined}
                 align={placement?.align}
@@ -3192,6 +3203,7 @@ function ChatRowButton(props: ChatRowButtonProps) {
             ) : null}
             <AgentPowersMark
               powers={powersMark.powers}
+              chatId={nodeId}
               testId={`epic-sidebar-tree-powers-${nodeId}`}
             />
             <AgentReachRowMark
@@ -3506,7 +3518,9 @@ function archiveBlockedReason(
   // the background-items copy, which describes a state that is not blocked at
   // all - a wrong explanation, not a missing one.
   running: Exclude<IndicatorRunningKind, false>,
+  chatKind: ChatTitleKind,
 ): string {
+  const noun = chatNoun(chatKind);
   if (running === "turn") {
     // Hedged, because this tier is NOT "a turn is running". `chatActivityIndicator`
     // deliberately maps a detached subagent or workflow fleet outliving its turn
@@ -3515,9 +3529,9 @@ function archiveBlockedReason(
     // reports no active turn for that same state, precisely so a Stop-turn
     // affordance does not surface. Promising a stop here would contradict that
     // and send the user after an action the host early-returns from.
-    return "Can't archive while this agent is working. Stopping it ends a turn, but not a detached subagent or workflow. Wait for it to go idle, or stop it, then archive.";
+    return `Can't archive while this ${noun} is working. Stopping it ends a turn, but not a detached subagent or workflow. Wait for it to go idle, or stop it, then archive.`;
   }
-  return "Can't archive while this agent has background items running. Stopping the agent won't clear them — wait for them to finish, or stop them in its conversation.";
+  return `Can't archive while this ${noun} has background items running. Stopping the ${noun} won't clear them — wait for them to finish, or stop them in its conversation.`;
 }
 
 /**
@@ -3574,6 +3588,8 @@ function archiveBlockedReason(
  * direction, to stop a double-submit.
  */
 function chatRowArchiveState(args: {
+  /** The row's kind, which the blocked-archive reason names it by. */
+  readonly chatKind: ChatTitleKind;
   readonly canMutate: boolean;
   readonly isArchived: boolean;
   readonly archivePending: boolean;
@@ -3596,7 +3612,9 @@ function chatRowArchiveState(args: {
       isArchived: args.isArchived,
       disabled: blockingRun !== false || args.archivePending,
       disabledTooltip:
-        blockingRun === false ? null : archiveBlockedReason(blockingRun),
+        blockingRun === false
+          ? null
+          : archiveBlockedReason(blockingRun, args.chatKind),
     },
     showButton:
       args.canMutate &&

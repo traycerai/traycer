@@ -44,6 +44,7 @@ import type {
   ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
+import { useTileChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind-context";
 
 import {
   composerAttachmentsHoldSend,
@@ -1045,6 +1046,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     selectedModel,
   );
   const unsupportedImagesMessage = imageAttachmentWarning(imagesUnsupported);
+  const tileChatKind = useTileChatTitleKind();
 
   // The side-chat command is offered exactly where it can be honored: stamped
   // with the current harness so its chip matches a provider command's.
@@ -1052,8 +1054,8 @@ function ChatComposerImpl(props: ChatComposerProps) {
     () =>
       onSideChat === null
         ? NO_LOCAL_SLASH_COMMANDS
-        : sideChatSlashCommands(harnessId),
-    [harnessId, onSideChat],
+        : sideChatSlashCommands(harnessId, tileChatKind),
+    [harnessId, onSideChat, tileChatKind],
   );
   useComposerPickerItems({
     pickerStore,

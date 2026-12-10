@@ -75,6 +75,8 @@ import { useCollaboratorDisplayName } from "@/hooks/epics/use-collaborator-displ
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { cloudChatBelongsToViewer } from "@/lib/chats/cloud-chat-view-ownership";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 
 /**
  * A chat whose owning host is out of reach, rendered through the ORDINARY chat
@@ -540,6 +542,7 @@ export function PublishedChatTile(props: PublishedChatTileProps): ReactNode {
     return (
       <div className="flex h-full min-h-0 flex-col">
         <ChatTileSetAside
+          chatId={props.node.chatId}
           testId={`published-chat-tile-set-aside-${props.node.chatId}`}
         />
       </div>
@@ -550,6 +553,7 @@ export function PublishedChatTile(props: PublishedChatTileProps): ReactNode {
 
 function PublishedChatCopyTile(props: PublishedChatTileProps): ReactNode {
   const { node } = props;
+  const chatKind = useChatTitleKind(node.chatId);
   const qualified = use(QualifiedPublishedCopyContext);
   // The TAB's client, not the app's. The ref records which host was chosen to
   // serve this read at open, and `renderTile` binds exactly that host - so the
@@ -651,7 +655,8 @@ function PublishedChatCopyTile(props: PublishedChatTileProps): ReactNode {
       <PublishedChatNotice
         state={{ kind: "refused", read: { chat: null, outcome } }}
         ownerLabel={owner.lockFacts.ownerLabel}
-        refusal={describeCloudChatRefusal(outcome)}
+        chatKind={chatKind}
+        refusal={describeCloudChatRefusal(outcome, chatKind)}
       />
     );
   }
@@ -706,6 +711,7 @@ function PublishedChatCopyTile(props: PublishedChatTileProps): ReactNode {
               replicaChatLockReason({
                 ...owner.lockFacts,
                 unreadableCount: replicaConversion.unreadableCount,
+                chatKind,
               }),
             )}
           />
@@ -730,9 +736,10 @@ function PublishedChatCopyTile(props: PublishedChatTileProps): ReactNode {
               : { kind: "failed", error: replicaFailure }
           }
           ownerLabel={owner.lockFacts.ownerLabel}
+          chatKind={chatKind}
           refusal={
             state.kind === "refused"
-              ? describeCloudChatRefusal(state.read.outcome)
+              ? describeCloudChatRefusal(state.read.outcome, chatKind)
               : null
           }
         />
@@ -780,7 +787,8 @@ function PublishedChatCopyTile(props: PublishedChatTileProps): ReactNode {
                 fidelityNotice: applied.fidelityNotice,
                 // A refresh has not changed the copy currently on screen.
                 publishedAt: applied.publishedAt,
-                refresh: publishedCopyRefresh(state),
+                refresh: publishedCopyRefresh(state, chatKind),
+                chatKind,
               }),
             )}
           />
@@ -908,6 +916,7 @@ function firstCopyPending(input: {
  */
 function publishedCopyRefresh(
   state: CloudChatTranscriptState,
+  chatKind: ChatTitleKind,
 ): PublishedCopyRefresh {
   switch (state.kind) {
     case "ready":
@@ -922,7 +931,7 @@ function publishedCopyRefresh(
     case "refused": {
       // A refused state always carries a non-`ok` outcome, so this resolves;
       // the `null` arm exists for the type and reads as a plain failure.
-      const refusal = describeCloudChatRefusal(state.read.outcome);
+      const refusal = describeCloudChatRefusal(state.read.outcome, chatKind);
       return refusal === null
         ? { kind: "failed" }
         : { kind: "refused", title: refusal.title };

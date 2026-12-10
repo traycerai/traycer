@@ -184,6 +184,7 @@ import { type LeftPanelId } from "@/lib/left-panel-ids";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useEpicNestedFocusNavigation } from "@/hooks/epic/use-epic-nested-focus-navigation";
 import { prDetailTileId } from "@/lib/pr/pr-detail-tile";
+import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 
 interface TabGroupViewProps {
   readonly epicId: string;
@@ -2213,6 +2214,9 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
   const activeHostIdForRecordGate = useCanvasHostId();
   const tabRetraction = useTabRetraction(activeTab);
   const isRetractedAsRevoked = tabRetraction === "revoked";
+  const revokedChatKind = useChatTitleKind(
+    isRetractedAsRevoked ? activeTab.id : null,
+  );
   // Per-tab membership selectors: each tab only re-renders when its own
   // entry flips, not when any other tab is marked/unmarked.
   const isSelfDeleted = useEpicCanvasStore((s) =>
@@ -2397,6 +2401,7 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
           environmentOwned={false}
           showsPublishedCopy={false}
           continueTargetLabel={null}
+          chatKind={revokedChatKind}
           onClone={noopClone}
           cloning={false}
           className={undefined}
@@ -2446,6 +2451,7 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
           {catchingUp !== null ? (
             <SubstitutedCatchingUpBanner
               epicId={epicId}
+              chatId={activeTab.id}
               ownerHostId={publishedFallbackRef.ownerHostId}
               reason={catchingUp}
               testId={`chat-catching-up-${activeTab.id}`}
