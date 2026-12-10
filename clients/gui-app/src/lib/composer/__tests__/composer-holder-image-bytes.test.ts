@@ -255,7 +255,7 @@ describe("image byte budget: the new-conversation modal is priced", () => {
       .setContent("epic-1", imageDoc(pastedImages(3)));
     expectHeadroom(3 * IMAGE_BYTES);
 
-    useNewConversationModalStore.getState().clearDraft("epic-1");
+    useNewConversationModalStore.getState().clearDraft("epic-1", null);
 
     expectHeadroom(0);
   });
