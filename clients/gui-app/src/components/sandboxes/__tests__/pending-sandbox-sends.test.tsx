@@ -3978,7 +3978,7 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     mount();
     expect(
       await within(screen.getByTestId("sandbox-refusal-line")).findByText(
-        "Update the host to start a chat with this capture.",
+        "Update the host to start an agent with this capture.",
       ),
     ).toBeDefined();
     expect(createChatCalls()).toEqual([]);
@@ -4274,7 +4274,7 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     ).toEqual(claim?.input);
     expect(
       await screen.findByText(
-        "Update the host to start a chat with this capture.",
+        "Update the host to start an agent with this capture.",
       ),
     ).toBeDefined();
   });

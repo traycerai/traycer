@@ -473,7 +473,7 @@ describe("new chat command actions", () => {
         // matcher is typed `any`, so asserting the SHAPE of the report context
         // here would be an unsafe assignment the lint rules reject - and this
         // pins the reportable arm harder anyway.
-        expect.objectContaining({ source: "Chat" }),
+        expect.objectContaining({ source: "Agent" }),
       );
     });
 

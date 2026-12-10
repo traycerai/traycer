@@ -223,7 +223,7 @@ const SNAPSHOT_DESCRIPTION =
   "Counted in the conversation's last activity. Older edits may lose Undo and diffs.";
 const SWITCH_DESCRIPTION = "Keep them in the cloud instead of on disk.";
 const IDLE_GROUP = "Tasks you haven't used lately";
-const ARCHIVED_GROUP = "Archived chats";
+const ARCHIVED_GROUP = "Archived agents";
 
 /** The card of rows under a group's heading. */
 function groupOf(heading: string): HTMLElement {
@@ -439,7 +439,7 @@ describe("<StoragePolicySection />", () => {
     });
   });
 
-  it("writes no window when Never is picked for Archived chats", async () => {
+  it("writes no window when Never is picked for Archived agents", async () => {
     renderSection(PERSONAL_SECTION);
     await settled();
 
@@ -527,7 +527,7 @@ describe("<StoragePolicySection />", () => {
     expect(snapshotsSelect().hasAttribute("disabled")).toBe(true);
   });
 
-  it("writes the whole value in hours when After 7 days is picked for Archived chats", async () => {
+  it("writes the whole value in hours when After 7 days is picked for Archived agents", async () => {
     renderSection(PERSONAL_SECTION);
     await settled();
 

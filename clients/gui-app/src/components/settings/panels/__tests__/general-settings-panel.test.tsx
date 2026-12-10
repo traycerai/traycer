@@ -650,7 +650,11 @@ describe("GeneralSettingsPanel", () => {
     // SettingsGroup renders real <h2> labels, not row-shaped bands inside a
     // single shared card. Each group is its own <section>; the h2 and the
     // bordered rows-container are siblings.
-    const sectionTitles = ["Chat & composer", "Agents", "Danger Zone"] as const;
+    const sectionTitles = [
+      "Messages & composer",
+      "Agents",
+      "Danger Zone",
+    ] as const;
 
     const headings = sectionTitles.map((title) =>
       screen.getByRole("heading", { level: 2, name: title }),
@@ -718,7 +722,7 @@ describe("GeneralSettingsPanel", () => {
     const preventSleep = screen.getByText("Prevent sleep while running");
     const snapshots = screen.getByText("Local app state");
 
-    // Chat & composer rows sit between that header and Agents.
+    // Messages & composer rows sit between that header and Agents.
     expect(documentPosition(chat, voice)).toBe("before");
     expect(documentPosition(voice, quote)).toBe("before");
     expect(documentPosition(quote, agents)).toBe("before");
@@ -726,7 +730,7 @@ describe("GeneralSettingsPanel", () => {
     // Agents rows sit between that header and Danger Zone.
     expect(documentPosition(agents, preventSleep)).toBe("before");
     expect(documentPosition(preventSleep, danger)).toBe("before");
-    // Prevent sleep is not still in Chat & composer.
+    // Prevent sleep is not still in Messages & composer.
     expect(documentPosition(chat, preventSleep)).toBe("before");
     expect(documentPosition(preventSleep, agents)).not.toBe("before");
 

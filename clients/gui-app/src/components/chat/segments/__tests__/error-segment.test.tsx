@@ -139,7 +139,7 @@ describe("<ErrorSegment />", () => {
       title: "Agent error",
       message: null,
       code: null,
-      source: "Chat",
+      source: "Agent",
     });
   });
 
@@ -174,7 +174,7 @@ describe("<ErrorSegment />", () => {
       title: "Agent error",
       message: null,
       code: null,
-      source: "Chat",
+      source: "Agent",
     });
     expect(state.reportIssueDraftId).toBe(draftIdBefore + 1);
     const cause = state.reportIssueDraftContext?.privateDiagnostics.cause;
@@ -412,7 +412,7 @@ describe("<ErrorSegment />", () => {
       title: "Agent error",
       message: null,
       code: null,
-      source: "Chat",
+      source: "Agent",
     });
   });
   describe("settled routing row report", () => {
@@ -467,7 +467,7 @@ describe("<ErrorSegment />", () => {
         title: "Agent error",
         message: null,
         code: null,
-        source: "Chat",
+        source: "Agent",
       });
       const cause = state.reportIssueDraftContext?.privateDiagnostics.cause;
       expect(cause?.message).toBe(

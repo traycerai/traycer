@@ -84,7 +84,7 @@ describe("FallbackDangerZone - confirm dialog scope", () => {
     openConfirmDialog();
     expect(
       screen.getByText(
-        /Chats already waiting or switching keep their original steps and timings\. If they still need another model, they'll use the restored default tiers\./,
+        /Agents already waiting or switching keep their original steps and timings\. If they still need another model, they'll use the restored default tiers\./,
       ),
     ).not.toBeNull();
   });

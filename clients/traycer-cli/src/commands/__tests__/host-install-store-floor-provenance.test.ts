@@ -1585,7 +1585,11 @@ describe("host install --release over a side-loaded install", () => {
   );
 
   it.each([
-    ["undeclaring", {}, "cannot tell which chat store format 1.4.0 reads"],
+    [
+      "undeclaring",
+      {},
+      "cannot tell which agent data store format 1.4.0 reads",
+    ],
     [
       "declaring an older format",
       { storeFormats: { chatDb: 8 } },
@@ -1684,7 +1688,7 @@ describe("host install --release over a side-loaded install", () => {
 
     expect(downloadStarts).not.toHaveBeenCalled();
     expect(refusal.message).toBe(
-      `host install: refusing to install host 1.5.1 over the installed ${RC2} (from a local archive) - it reads agent data store format 20, and 1 epic on this machine carries a newer one (epic-at-22 at format 22). Those agents would be unreadable to it, and a host that meets a store it cannot open crash-loops rather than reporting it. Install a host that can read them instead, or rerun with --accept-store-format-loss to install it anyway and lose access to those agents.`,
+      `host install: refusing to install host 1.5.1 over the installed ${RC2} (from a local archive) - it reads agent data store format 20, and 1 task on this machine carries a newer one (epic-at-22 at format 22). Those agents would be unreadable to it, and a host that meets a store it cannot open crash-loops rather than reporting it. Install a host that can read them instead, or rerun with --accept-store-format-loss to install it anyway and lose access to those agents.`,
     );
   });
 
@@ -1732,7 +1736,7 @@ describe("host install --release over a side-loaded install", () => {
       targetEntryRead: true,
     });
     expect(refusal.message).toBe(
-      `host install: refusing to install host ${RC2} over the installed ${INSTALLED_LABEL} (from a local archive) - 1 epic on this machine could not be read (epic-unreadable: chat.db could not be read), so it cannot be shown that those agents survive the swap. The installed side gave no answer either: its record says ${INSTALLED_LABEL}, no runtime version, from a local archive, and its files declare no usable store format. Install a host that can read them instead, or rerun with --accept-store-format-loss to install it anyway, which may lose access to those agents.`,
+      `host install: refusing to install host ${RC2} over the installed ${INSTALLED_LABEL} (from a local archive) - 1 task on this machine could not be read (epic-unreadable: chat.db could not be read), so it cannot be shown that those agents survive the swap. The installed side gave no answer either: its record says ${INSTALLED_LABEL}, no runtime version, from a local archive, and its files declare no usable store format. Install a host that can read them instead, or rerun with --accept-store-format-loss to install it anyway, which may lose access to those agents.`,
     );
   });
 

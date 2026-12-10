@@ -118,9 +118,9 @@ export function folderFile(name: string): File {
 }
 
 export const REMOTE_REFUSAL_TITLE =
-  "Could not attach to a chat on another computer";
+  "Could not attach to an agent on another computer";
 export const REMOTE_REFUSAL_DESCRIPTION =
-  "This chat runs on another computer. Use the attach button.";
+  "This agent runs on another computer. Use the attach button.";
 
 export function nodesOfType(
   content: JsonContent | null,
