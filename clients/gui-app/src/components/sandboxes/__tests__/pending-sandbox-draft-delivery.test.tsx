@@ -248,7 +248,7 @@ it("finishes a captured new chat's held return once desktop main knows the draft
   });
   if (sendId === null) throw new Error("expected a durable handoff");
   // The modal empties itself once the pending send holds its message.
-  useNewConversationModalStore.getState().clearDraft(task);
+  useNewConversationModalStore.getState().clearDraft(task, null);
   await main.flush();
   // Its sandbox is up and the send is waiting on the host's agents.
   const stages = useStagedSandboxStore.getState();

@@ -10,6 +10,27 @@ import type {
   PutFileBlob,
 } from "@/lib/composer/file-attachment-upload";
 import type { ComposerFileAttachmentAttrs } from "@/lib/composer/file-attachments";
+import { PressLegs, type WritePress } from "@/hooks/use-write-press";
+
+export interface TestWritePress {
+  readonly press: WritePress;
+  readonly end: () => void;
+}
+
+/** A write press whose sign-in can end while an upload is in flight. */
+export function testWritePress(): TestWritePress {
+  let current = true;
+  return {
+    press: {
+      signIn: { isCurrent: () => current },
+      notice: { shows: () => false, hold: () => undefined },
+      legs: new PressLegs(),
+    },
+    end: () => {
+      current = false;
+    },
+  };
+}
 
 function unused(): never {
   throw new Error("this test's file upload is faked at `put`");
@@ -24,7 +45,8 @@ export const UNUSED_REQUESTER: FileAttachmentUploadClient = {
   getActiveHost: unused,
   getActiveHostId: unused,
   getRequestContext: unused,
-  getRequestContextUserId: unused,
+  // Read by the upload itself: the account the file was attached as.
+  getRequestContextUserId: () => "user-file-uploads",
   onChange: unused,
   request: unused,
   requestWithIdempotencyKey: unused,
