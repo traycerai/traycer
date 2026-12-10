@@ -350,10 +350,28 @@ function heldAt(fixture: JudgeFixture, index: number): HeldSet {
   return call;
 }
 
-async function flush(): Promise<void> {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 30));
-  });
+/** Resolves once every mutation in the cache, the queued pick's included, has succeeded or failed. */
+async function mutationsSettled(queryClient: QueryClient): Promise<void> {
+  const cache = queryClient.getMutationCache();
+  await act(
+    () =>
+      new Promise<void>((resolve) => {
+        const check = (): void => {
+          const done = cache
+            .getAll()
+            .every(
+              (mutation) =>
+                mutation.state.status === "success" ||
+                mutation.state.status === "error",
+            );
+          if (!done) return;
+          unsubscribe();
+          resolve();
+        };
+        const unsubscribe = cache.subscribe(check);
+        check();
+      }),
+  );
 }
 
 function face(): HTMLElement {
@@ -449,6 +467,8 @@ async function queueSecondPick(fixture: JudgeFixture): Promise<void> {
   await openPicker(user);
   await user.click(await screen.findByRole("option", { name: /GPT Big/ }));
   await waitFor(() => expect(fixture.held).toHaveLength(1));
+  // The second pick waits in the cache behind the held one.
+  expect(fixture.queryClient.getMutationCache().getAll()).toHaveLength(2);
 }
 
 describe("JudgeTab pick queued behind another when its sign-in ends", () => {
@@ -461,7 +481,7 @@ describe("JudgeTab pick queued behind another when its sign-in ends", () => {
       heldAt(fixture, 0).succeed();
       await Promise.resolve();
     });
-    await flush();
+    await mutationsSettled(fixture.queryClient);
 
     expect(autoJudgeSetCount(fixture)).toBe(1);
     expect(storedToastTitles()).toEqual([]);
@@ -476,7 +496,7 @@ describe("JudgeTab pick queued behind another when its sign-in ends", () => {
       heldAt(fixture, 0).succeed();
       await Promise.resolve();
     });
-    await flush();
+    await mutationsSettled(fixture.queryClient);
 
     expect(autoJudgeSetCount(fixture)).toBe(1);
     await waitFor(() => expect(storedToastTitles()).toContain(JUDGE_TOAST));

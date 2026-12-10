@@ -92,23 +92,41 @@ export async function createRealSignInBinding(): Promise<RealSignInBinding> {
   // Landed once the auth service's own chosen sign-in shows it too: a press's
   // check reads that, and may follow the session and the store a moment later.
   // A re-entry is the same user, so it has landed once the generation moves.
+  // Checked at once, then at each change the session, the status or the store
+  // emits; no timer, so the test's own timeout bounds a sign-in that never lands.
   const landed = (
     userId: "user-a" | "user-b",
     token: string,
     generationAbove: number | null,
-  ): Promise<void> =>
-    vi.waitFor(() => {
+  ): Promise<void> => {
+    const holds = (): boolean => {
       const chosen = auth.chosenSignIn();
-      if (
-        auth.getCurrentSessionSnapshot().token !== token ||
-        useAuthStore.getState().contextMetadata?.userId !== userId ||
-        chosen.userId !== userId ||
-        (generationAbove !== null &&
-          chosen.identityGeneration <= generationAbove)
-      ) {
-        throw new Error("the sign-in has not landed");
-      }
+      return (
+        auth.getCurrentSessionSnapshot().token === token &&
+        useAuthStore.getState().contextMetadata?.userId === userId &&
+        chosen.userId === userId &&
+        (generationAbove === null ||
+          chosen.identityGeneration > generationAbove)
+      );
+    };
+    if (holds()) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      const subscriptions: Array<() => void> = [];
+      const check = (): void => {
+        if (!holds()) return;
+        for (const unsubscribe of subscriptions) unsubscribe();
+        resolve();
+      };
+      const onChange = auth.onChange(check);
+      const onSession = auth.onSessionSnapshotChange(check);
+      subscriptions.push(
+        useAuthStore.subscribe(check),
+        () => onChange.dispose(),
+        () => onSession.dispose(),
+      );
+      check();
     });
+  };
   return {
     auth,
     runnerHost,
