@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { TaskPinnedState } from "@/hooks/epic/use-epic-task-pinned-states-query";
+import type { StripTabItemInput } from "@/components/layout/tabs/use-strip-tab-item";
 import { INERT_ROOT_STATE_PORT } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import {
   SheetJoinBridge,
@@ -90,6 +91,7 @@ import {
 } from "vitest";
 
 import { anyTooltipHasText } from "@/components/ui/__tests__/tooltip-probe";
+import { TASK_PIN_VIEWER } from "./task-pin-host-fixture";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 
 const notificationIndicatorTestState = vi.hoisted(
@@ -165,11 +167,43 @@ const toastTestState = vi.hoisted(
   }),
 );
 
-vi.mock("@/hooks/epic/use-epic-task-pinned-states-query", () => ({
-  useEpicTaskPinnedStates: () => pinTestState.pinnedByEpicId,
-  useRetryUnansweredTaskPinReading: () =>
-    pinTestState.retryUnansweredTaskPinReading,
-}));
+/**
+ * The host's side of `epic.getTaskContexts`. `live` runs the strip over the
+ * real pin hooks, reading through this; every other case stubs the readings.
+ */
+const taskContextsTestState = vi.hoisted(
+  (): { live: boolean; readonly pinned: Set<string> } => ({
+    live: false,
+    pinned: new Set(),
+  }),
+);
+
+vi.mock(
+  "@/hooks/epic/use-epic-task-pinned-states-query",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/epic/use-epic-task-pinned-states-query")
+      >();
+    const useStubbedStates = () => pinTestState.pinnedByEpicId;
+    const useStubbedRetry = () => pinTestState.retryUnansweredTaskPinReading;
+    return {
+      ...actual,
+      useEpicTaskPinnedStates: (epicIds: ReadonlyArray<string>) => {
+        const useStates = taskContextsTestState.live
+          ? actual.useEpicTaskPinnedStates
+          : useStubbedStates;
+        return useStates(epicIds);
+      },
+      useRetryUnansweredTaskPinReading: (epicIds: ReadonlyArray<string>) => {
+        const useRetry = taskContextsTestState.live
+          ? actual.useRetryUnansweredTaskPinReading
+          : useStubbedRetry;
+        return useRetry(epicIds);
+      },
+    };
+  },
+);
 
 vi.mock("@/hooks/epic/use-epic-set-pinned-mutation", async (importOriginal) => {
   // `epicPinDispatchAdmitted` is a real pure predicate `tab-strip.tsx` calls
@@ -239,13 +273,42 @@ const hostClientTestState = vi.hoisted((): { activeHostId: string | null } => ({
 }));
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
+  const { taskPinHostClient } = await import("./task-pin-host-fixture");
+  // One object, as the real hook returns: the pin dispatch is keyed on it.
+  const hostClient = {
+    ...taskPinHostClient("host-a", taskContextsTestState.pinned),
+    getActiveHostId: () => hostClientTestState.activeHostId,
+  };
   return {
     ...actual,
-    useHostClient: () => ({
-      getActiveHostId: () => hostClientTestState.activeHostId,
-    }),
+    useHostClient: () => hostClient,
   };
 });
+
+// A passthrough over the real hook, which every top-strip tab calls once per
+// render: it records which tabs rendered.
+const stripTabRenders = vi.hoisted((): string[] => []);
+/** What each tab was last handed. */
+const stripTabInputs = vi.hoisted(
+  (): Map<string, StripTabItemInput> => new Map(),
+);
+vi.mock(
+  "@/components/layout/tabs/use-strip-tab-item",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/components/layout/tabs/use-strip-tab-item")
+      >();
+    return {
+      ...actual,
+      useStripTabItem: (input: StripTabItemInput) => {
+        stripTabRenders.push(input.tab.id);
+        stripTabInputs.set(input.tab.id, input);
+        return actual.useStripTabItem(input);
+      },
+    };
+  },
+);
 
 vi.mock("sonner", () => ({
   toast: {
@@ -2921,6 +2984,44 @@ describe("<TabStrip />", () => {
       });
     });
 
+    it("keeps one pin dispatch as the batch changes, and it reads the new one", async () => {
+      recordNegotiatedHostManifest("host-owning-epic-a", {
+        "epic.setPinned": { major: 1, minor: 1 },
+      });
+      openEpicFixture(EPIC_A);
+      const router = buildRouter("/epics/e-a/e-a");
+      render(<RouterProvider router={router} />);
+      await screen.findByTestId("tab-epic-e-a");
+      const dispatch = stripTabInputs.get(EPIC_A.id)?.onSetTaskPinned;
+
+      // The batch is rebuilt when another task opens.
+      pinTestState.pinnedByEpicId = new Map([
+        [
+          EPIC_A.id,
+          {
+            pinned: false,
+            home: "local",
+            hostId: "host-owning-epic-a",
+            pinnedKnown: true,
+          },
+        ],
+      ]);
+      act(() => {
+        openEpicFixture(EPIC_B);
+      });
+      expect(stripTabInputs.get(EPIC_A.id)?.onSetTaskPinned).toBe(dispatch);
+      act(() => {
+        dispatch?.(EPIC_A.id, true, EPIC_A.name, null);
+      });
+
+      expect(pinTestState.mutate.mock.calls[0]?.[0]).toEqual({
+        epicId: EPIC_A.id,
+        pinned: true,
+        isLocalHome: true,
+        hostId: "host-owning-epic-a",
+      });
+    });
+
     /**
      * The falsifier for the host moving: the WINDOW's host has negotiated
      * `@1.1` (the `beforeEach` records it) and the epic's own host has not, so
@@ -3055,6 +3156,112 @@ describe("<TabStrip />", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("does not re-render a tab that a route change leaves alone", async () => {
+    // The last tab is neither end of the switch, nor a neighbour of one.
+    [1, 2, 3, 4].forEach((index) => openEpicFixture(epicFixture(index)));
+    const router = buildRouter("/epics/e-1/e-1");
+    // The router emits `onResolved` from a layout effect, which `act` runs as
+    // it closes: so `act` awaits the load, and the event is awaited after it.
+    const nextResolved = (): Promise<void> =>
+      new Promise((resolve) => {
+        const unsubscribe = router.subscribe("onResolved", () => {
+          unsubscribe();
+          resolve();
+        });
+      });
+    const mounted = nextResolved();
+    render(
+      <KeybindingProvider router={router}>
+        <RouterProvider router={router} />
+      </KeybindingProvider>,
+    );
+    await act(() => router.load());
+    await mounted;
+    expect(screen.getByTestId("tab-epic-e-4")).toBeDefined();
+    stripTabRenders.length = 0;
+
+    const switched = nextResolved();
+    fireEvent.click(screen.getByTestId("tab-epic-e-2"));
+    await act(() => router.load());
+    await switched;
+
+    expect(router.state.location.pathname).toBe("/epics/e-2/e-2");
+    expect(stripTabRenders).toContain("e-2");
+    expect(stripTabRenders).not.toContain("e-4");
+  });
+
+  describe("with task-pin readings from the host", () => {
+    /** Runs what is due now: the host's answers and the query notifications. */
+    const settle = () => act(() => vi.advanceTimersByTimeAsync(0));
+
+    async function renderAnsweredStrip(): Promise<void> {
+      [1, 2, 3, 4].forEach((index) => openEpicFixture(epicFixture(index)));
+      const router = buildRouter("/epics/e-1/e-1");
+      render(<RouterProvider router={router} />);
+      await act(() => router.load());
+      await settle();
+    }
+
+    function pinMenuLabel(tabId: string): string | null {
+      fireEvent.contextMenu(screen.getByTestId(`tab-epic-${tabId}`));
+      const label = screen.getByTestId(`tab-pin-history-${tabId}`).textContent;
+      fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+      return label;
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      taskContextsTestState.live = true;
+      useAuthStore
+        .getState()
+        .setSignedIn(TASK_PIN_VIEWER.profile, TASK_PIN_VIEWER.context, []);
+    });
+
+    afterEach(() => {
+      cleanup();
+      useAuthStore.getState().setSignedOut();
+      taskContextsTestState.live = false;
+      taskContextsTestState.pinned.clear();
+      vi.useRealTimers();
+    });
+
+    it("does not re-render the tabs already open when another task opens", async () => {
+      taskContextsTestState.pinned.add("e-2");
+      await renderAnsweredStrip();
+      expect(pinMenuLabel("e-2")).toBe("Unpin Task in History");
+      await settle();
+      stripTabRenders.length = 0;
+
+      act(() => {
+        openEpicFixture(epicFixture(5));
+      });
+      await settle();
+
+      expect(stripTabRenders).toContain("e-5");
+      expect(stripTabRenders).not.toContain("e-2");
+      expect(stripTabRenders).not.toContain("e-3");
+    });
+
+    it("re-renders only the tab whose reading changed", async () => {
+      taskContextsTestState.pinned.add("e-2");
+      await renderAnsweredStrip();
+      expect(pinMenuLabel("e-2")).toBe("Unpin Task in History");
+      await settle();
+      stripTabRenders.length = 0;
+
+      taskContextsTestState.pinned.delete("e-2");
+      await act(async () => {
+        const refetched = queryClient.refetchQueries();
+        await vi.advanceTimersByTimeAsync(0);
+        await refetched;
+      });
+      await settle();
+
+      expect(new Set(stripTabRenders)).toEqual(new Set(["e-2"]));
+      expect(pinMenuLabel("e-2")).toBe("Pin Task in History");
+    });
   });
 
   it("does not close the previous epic canvas tab when Cmd-W follows new draft activation", async () => {

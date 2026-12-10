@@ -13,4 +13,10 @@ public class TraycerApplication extends Application {
         super.onCreate();
         NativeCrashReporting.start(this);
     }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        NativeCrashReporting.recordMemoryPressure(level);
+    }
 }

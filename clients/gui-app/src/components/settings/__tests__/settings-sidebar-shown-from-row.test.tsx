@@ -292,6 +292,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
     },
     directory: null,
     auth: {
+      environmentCloud: () => ({ onOriginSignIn: () => true }),
       deregisterHostFromAccount: (hostId: string) => {
         harness.accountRemovals.push(hostId);
         return new Promise<{ readonly kind: "ok" }>((resolve) => {

@@ -481,7 +481,7 @@ describe("<UsageSummaryPanel /> image export", () => {
     mocks.copyImageBlobPromiseToClipboard.mockResolvedValue(undefined);
     renderPanel(usageSummaryResponse, {
       kind: "picker",
-      options: buildUsageOwnerOptions(ENVIRONMENTS),
+      options: buildUsageOwnerOptions(ENVIRONMENTS, false),
       defaultOwner: { kind: "environment", environmentId: TEAM_ID },
     });
     await screen.findByTestId("usage-cost-figure");
@@ -511,7 +511,7 @@ describe("<UsageSummaryPanel /> image export", () => {
     // key the fixed control just filled, so its data is already cached.
     setControl({
       kind: "picker",
-      options: buildUsageOwnerOptions(ENVIRONMENTS),
+      options: buildUsageOwnerOptions(ENVIRONMENTS, false),
       defaultOwner: null,
     });
 
@@ -524,7 +524,7 @@ describe("<UsageSummaryPanel /> image export", () => {
 
     setControl({
       kind: "picker",
-      options: buildUsageOwnerOptions(ENVIRONMENTS),
+      options: buildUsageOwnerOptions(ENVIRONMENTS, false),
       defaultOwner: { kind: "environment", environmentId: TEAM_ID },
     });
     await screen.findByTestId("usage-activity-section");

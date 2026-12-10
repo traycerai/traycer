@@ -116,10 +116,10 @@ export async function settleCursorAdvances(
 
 /**
  * What a notice says: its text without the dots that spin beside "Reconnecting…",
- * which the DOM carries as a leading braille character.
+ * which the DOM carries as a leading run of braille characters, one per frame.
  */
 export function noticeText(notice: HTMLElement): string {
-  return notice.textContent.replace(/^[\u2800-\u28ff]/u, "");
+  return notice.textContent.replace(/^[\u2800-\u28ff]+/u, "");
 }
 
 /** Hands observers what the reads have settled: TanStack tells them in its own batch. */

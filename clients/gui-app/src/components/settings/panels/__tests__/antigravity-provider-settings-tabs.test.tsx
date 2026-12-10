@@ -63,7 +63,6 @@ import { ProvidersSettingsPanel } from "@/components/settings/panels/providers-s
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   NO_NOTICES,
-  NO_OVERRIDES,
   NO_REVIEW,
   PERSONAL_ENTRY_LOCKED_TEXT,
   PersonalPageContext,
@@ -238,6 +237,13 @@ vi.mock("@/lib/host", async (importOriginal) => {
               setProfileRecordEnabled: vi.fn(() =>
                 Promise.resolve({ kind: "ok" as const }),
               ),
+              chosenSignIn: () => ({
+                identityGeneration: 1,
+                accountGeneration: 0,
+                sessionFamily: null,
+                userId: "user-1",
+              }),
+              signInCurrent: () => true,
               environmentCloud: () => ({ onOriginSignIn: () => true }),
             },
           },
@@ -265,6 +271,13 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => {
               setProfileRecordEnabled: vi.fn(() =>
                 Promise.resolve({ kind: "ok" as const }),
               ),
+              chosenSignIn: () => ({
+                identityGeneration: 1,
+                accountGeneration: 0,
+                sessionFamily: null,
+                userId: "user-1",
+              }),
+              signInCurrent: () => true,
               environmentCloud: () => ({ onOriginSignIn: () => true }),
             },
           },
@@ -2387,7 +2400,6 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
       pick: PERSONAL_PICK,
       state: { kind: "ready" as const, status: personalStatus },
       hostName: "dev-box",
-      localOverrides: NO_OVERRIDES,
       hostId: HOST_ID,
       client,
       notices: NO_NOTICES,

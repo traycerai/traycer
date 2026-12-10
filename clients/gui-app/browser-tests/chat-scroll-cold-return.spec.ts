@@ -40,6 +40,16 @@ const OWNER_NEVER_NAMED: Seed = {
   anchorIndex: 81,
   offset: -60,
 };
+/** A turn whose reply is one row of 14 paragraphs, far above the tail the
+ *  snapshot keeps hydrated. */
+const LONG_ROW = "assistant:turn-202";
+const LONG_ROW_ANCHOR: Seed = {
+  mode: "free-scrolling",
+  anchorMessageId: LONG_ROW,
+  anchorRowKey: LONG_ROW,
+  anchorIndex: 414,
+  offset: -400,
+};
 const SEGMENT_GONE: Seed = {
   mode: "free-scrolling",
   anchorMessageId: `${OWNER}#gone-seg`,
@@ -73,6 +83,17 @@ async function coldMount(
   splitTurn: number,
   skeletonFirst: boolean,
 ): Promise<void> {
+  await loadWithheld(page, splitTurn, skeletonFirst);
+  await openWithheld(page, seed, "answered");
+}
+
+/** The page of a tab reopened in a new renderer session, loaded with the tab
+ *  withheld. */
+async function loadWithheld(
+  page: Page,
+  splitTurn: number,
+  skeletonFirst: boolean,
+): Promise<void> {
   await page.setViewportSize(VIEWPORT);
   await page.goto(
     `${fixture("chat-scroll-model")}?line=windowed&mountLater=1` +
@@ -84,10 +105,24 @@ async function coldMount(
   });
   await nextFrames(page, 2);
   if (skeletonFirst) await waitForSkeletonComplete(page);
-  await page.evaluate((saved) => {
-    window.__chatScrollProbe.seedSaved(saved);
-    window.__chatScrollProbe.mountNow();
-  }, seed);
+}
+
+/** Seeds the saved position and opens the withheld tab. With `ranges` held,
+ *  every range the tab requests from its first commit on waits for
+ *  `releaseRanges`. */
+async function openWithheld(
+  page: Page,
+  seed: Seed,
+  ranges: "answered" | "held",
+): Promise<void> {
+  await page.evaluate(
+    ({ saved, hold }) => {
+      if (hold) window.__chatScrollProbe.holdRanges();
+      window.__chatScrollProbe.seedSaved(saved);
+      window.__chatScrollProbe.mountNow();
+    },
+    { saved: seed, hold: ranges === "held" },
+  );
 }
 
 /** One reading per painted frame from the moment the tab has a scroll node. */
@@ -224,6 +259,78 @@ function paragraphAtLandingLine(
   }, SCROLL);
 }
 
+/** Where the paragraph with this text sits below the top of the viewport;
+ *  `null` when it is not drawn. */
+function paragraphTop(page: Page, text: string): Promise<number | null> {
+  return page.evaluate(
+    ({ selector, wanted }) => {
+      const node = document.querySelector<HTMLElement>(selector);
+      const found = Array.from(
+        node?.querySelectorAll<HTMLElement>("p, li") ?? [],
+      ).find((paragraph) => paragraph.textContent === wanted);
+      return node === null || found === undefined
+        ? null
+        : found.getBoundingClientRect().top - node.getBoundingClientRect().top;
+    },
+    { selector: SCROLL, wanted: text },
+  );
+}
+
+/**
+ * The tab unmounts, every row but the last two is evicted while it is gone, and
+ * it mounts again. It unmounts at the wider pane, so the position it saves is
+ * the one read there, and remounts into one `narrowTo` wide (`null`: the same
+ * width). The saved anchor is read in the unmount's commit; whether a restore
+ * is waiting and whether `rowKey` is cold are read in the reopen commit's own
+ * task, before the host can answer.
+ */
+function reopenCold(
+  page: Page,
+  rowKey: string,
+  narrowTo: string | null,
+): Promise<{
+  readonly savedAnchor: string | null;
+  readonly waiting: boolean;
+  readonly cold: boolean | null;
+}> {
+  return page.evaluate(
+    ({ selector, key, width }) => {
+      const probe = window.__chatScrollProbe;
+      const range = probe.hydratedRange();
+      if (range === null) throw new Error("not on the windowed line");
+      const old = document.querySelector(selector);
+      probe.setHydrationLatency(300);
+      return new Promise<{
+        savedAnchor: string | null;
+        waiting: boolean;
+        cold: boolean | null;
+      }>((resolve) => {
+        let savedAnchor: string | null = null;
+        // Observed in each commit's own task: the narrowing lands before the
+        // remount.
+        const observer = new MutationObserver(() => {
+          const node = document.querySelector(selector);
+          if (node === old) return;
+          if (node === null) {
+            savedAnchor = probe.saved()?.anchorMessageId ?? null;
+            if (width !== null) document.body.style.width = width;
+            return;
+          }
+          observer.disconnect();
+          resolve({
+            savedAnchor,
+            waiting: probe.pendingRestore() !== null,
+            cold: probe.isPlaceholder(key),
+          });
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+        probe.remountEvicted(range.rowCount - 2);
+      });
+    },
+    { selector: SCROLL, key: rowKey, width: narrowTo },
+  );
+}
+
 test.describe("a cold return over a saved position the list cannot name yet", () => {
   test("a narrower pane after the landing keeps the block it landed on", async ({
     page,
@@ -243,20 +350,139 @@ test.describe("a cold return over a saved position the list cannot name yet", ()
     await nextFrames(page, 30);
     await settle(page, 20);
 
-    const after = await page.evaluate(
-      ({ selector, text }) => {
-        const node = document.querySelector<HTMLElement>(selector);
-        const found = Array.from(
-          node?.querySelectorAll<HTMLElement>("p, li") ?? [],
-        ).find((paragraph) => paragraph.textContent === text);
-        return node === null || found === undefined
-          ? null
-          : found.getBoundingClientRect().top -
-              node.getBoundingClientRect().top;
-      },
-      { selector: SCROLL, text: landed.text },
-    );
+    const after = await paragraphTop(page, landed.text);
     expect(Math.abs((after ?? 9999) - landed.top)).toBeLessThanOrEqual(2);
+  });
+
+  test("a part read at another width, cold again at the reopen, keeps the paragraph the reader was reading", async ({
+    page,
+  }) => {
+    await coldMount(page, PART_ANCHOR, SPLIT_TURN, false);
+    await waitForSkeletonComplete(page);
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.__chatScrollProbe.pendingRestore() === null),
+      )
+      .toBe(true);
+    await settle(page, 20);
+    const landed = await paragraphAtLandingLine(page);
+    if (landed === null) throw new Error("no paragraph at the landing line");
+
+    const reopened = await reopenCold(page, OWNER, "600px");
+    expect(reopened.waiting, "the saved part is cold at the reopen").toBe(true);
+
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.__chatScrollProbe.pendingRestore() === null),
+      )
+      .toBe(true);
+    await settle(page, 20);
+    const after = await paragraphTop(page, landed.text);
+    expect(Math.abs((after ?? 9999) - landed.top)).toBeLessThanOrEqual(2);
+  });
+
+  for (const reopen of [
+    {
+      title:
+        "a whole row read at another width, cold again at the reopen, keeps the paragraph the reader was reading",
+      narrowTo: "600px",
+    },
+    {
+      title:
+        "a whole row cold again at a reopen of the same width keeps the paragraph the reader was reading",
+      narrowTo: null,
+    },
+  ]) {
+    test(reopen.title, async ({ page }) => {
+      await coldMount(page, LONG_ROW_ANCHOR, SPLIT_TURN, false);
+      await waitForSkeletonComplete(page);
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () => window.__chatScrollProbe.pendingRestore() === null,
+          ),
+        )
+        .toBe(true);
+      await settle(page, 20);
+      const landed = await paragraphAtLandingLine(page);
+      if (landed === null) throw new Error("no paragraph at the landing line");
+      expect(landed.text, "the reader is part way down the row").toMatch(
+        /^Reply 405, paragraph ([2-9]|1[0-4])\./,
+      );
+
+      const reopened = await reopenCold(page, LONG_ROW, reopen.narrowTo);
+      expect(reopened.savedAnchor, "the unmount saved the whole row").toBe(
+        LONG_ROW,
+      );
+      expect(reopened.cold, "the saved row is cold at the reopen").toBe(true);
+
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () => window.__chatScrollProbe.pendingRestore() === null,
+          ),
+        )
+        .toBe(true);
+      await settle(page, 20);
+      const after = await paragraphTop(page, landed.text);
+      expect(Math.abs((after ?? 9999) - landed.top)).toBeLessThanOrEqual(2);
+    });
+  }
+
+  test("a cold whole row that a complete index removes ends its restore and lets the reader's position save", async ({
+    page,
+  }) => {
+    await loadWithheld(page, SPLIT_TURN, true);
+    // Held ranges keep the saved row cold until it is gone.
+    await openWithheld(page, LONG_ROW_ANCHOR, "held");
+    await page.waitForFunction(
+      (key) => window.__chatScrollProbe.isPlaceholder(key) === true,
+      LONG_ROW,
+      { polling: "raf" },
+    );
+    expect(
+      await page.evaluate(
+        () => window.__chatScrollProbe.pendingRestore() !== null,
+      ),
+      "the restore is waiting on the cold row",
+    ).toBe(true);
+
+    expect(
+      await page.evaluate((key) => {
+        const cold = window.__chatScrollProbe.isPlaceholder(key);
+        window.__chatScrollProbe.dropTurn(202);
+        return cold;
+      }, LONG_ROW),
+      "the saved row is still cold when its turn is deleted",
+    ).toBe(true);
+    await page.waitForFunction(
+      (key) => {
+        const probe = window.__chatScrollProbe;
+        return (
+          probe.windowState()?.skeletonComplete === true &&
+          probe.ordinalOf(key) === null
+        );
+      },
+      LONG_ROW,
+      { polling: "raf" },
+    );
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.__chatScrollProbe.pendingRestore() === null),
+      )
+      .toBe(true);
+    await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+    await settle(page, 20);
+
+    // The unmount saves the position the reader is left at.
+    await page.evaluate(() => window.__chatScrollProbe.remountLater(true));
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () => window.__chatScrollProbe.saved()?.anchorMessageId ?? null,
+        ),
+      )
+      .not.toBe(LONG_ROW);
   });
 
   test("a part of a long turn waits at the tail, then lands exactly", async ({

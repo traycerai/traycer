@@ -13,7 +13,10 @@ import {
   usePickedTeamHandle,
   usePickedTeamLabel,
 } from "@/components/settings/environment/team-pick-label";
-import { useTeamComputers } from "@/hooks/auth/use-team-computers";
+import {
+  claimFailureText,
+  useTeamComputers,
+} from "@/hooks/auth/use-team-computers";
 import { AddComputerDialog } from "./add-computer-dialog";
 import { ClaimRunningWork } from "./claim-running-work";
 import { Button } from "@/components/ui/button";
@@ -147,7 +150,7 @@ function TeamComputers(props: { readonly environmentId: string }): ReactNode {
       <TeamComputerClaimDialog
         computer={claiming}
         pending={claim.isPending}
-        failure={claim.error?.message ?? null}
+        failure={claimFailureText(claim.error)}
         onClose={closeClaim}
         onClaim={(hostId) => {
           claimWatched.current = true;

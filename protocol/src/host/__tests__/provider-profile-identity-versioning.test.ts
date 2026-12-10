@@ -470,8 +470,9 @@ describe("providers.list@10.9 additive response projection", () => {
     // And on the LIVE line, not only the frozen 10.9 one: every other check
     // here reads a frozen row, so dropping the field from the live row would
     // otherwise pass this suite.
-    const live = providersList.versions[14].contract.responseSchema;
-    const onLive = live.parse({ providers: [usageReporting] });
+    const onLive = liveProvidersListResponseSchema.parse({
+      providers: [usageReporting],
+    });
     expect(onLive.providers[0]).toHaveProperty("usageReporting", true);
 
     const frozen108 = providersList.versions[8].contract.responseSchema;

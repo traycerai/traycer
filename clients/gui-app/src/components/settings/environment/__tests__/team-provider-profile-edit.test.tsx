@@ -1,19 +1,29 @@
 import "./team-provider-profiles-test-support";
 import {
+  act,
   fireEvent,
   render,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
+import { onlineManager } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
+import { toast } from "sonner";
 import { describe, expect, it } from "vitest";
 import { TeamProviders } from "@/components/settings/environment/team-providers";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  admitCurrentUserToTeamWindow,
+  controlTeamSignIn,
+  mountTeamPageThroughBoundary,
   mountVerifiedTeamProvidersPage,
   poolSource,
+  teamProfileRecordHttpBoundary,
 } from "./team-configuration-test-support";
+import { reachableHost } from "./mcp-skills-test-support";
 import {
+  profile,
   teamProfile,
   profileTriggerName,
   openProfileEditor,
@@ -27,7 +37,6 @@ describe("TeamProviders profile editing", () => {
       name: "Work",
       revision: 4,
       enabled: true,
-      mergedInto: "kept-work",
       accountIdentity: "Work label",
     });
     const harness = mountVerifiedTeamProvidersPage(poolSource("editor"), {
@@ -65,7 +74,6 @@ describe("TeamProviders profile editing", () => {
             accountIdentity: "Work label",
             needsLink: false,
             enabled: true,
-            mergedInto: "kept-work",
           },
           revision: 4,
           from: null,
@@ -77,6 +85,58 @@ describe("TeamProviders profile editing", () => {
     });
   });
 
+  it("tells the next account nothing in the edit dialog, and sends nothing as them, when the window switched while a rename was held", async () => {
+    teamProfileRecordHttpBoundary.list = {
+      status: 200,
+      body: { enabled: false },
+    };
+    const harness = mountTeamPageThroughBoundary(
+      "editor",
+      {
+        ...handlers(() => [profile(true, 4)]),
+        "environment.configuration.items.put": () => ({
+          outcome: "saved",
+          revision: 5,
+        }),
+        "environment.host.list": () => ({ hosts: [reachableHost] }),
+      },
+      "providers",
+    );
+    await waitFor(() => {
+      expect(useAuthStore.getState().contextMetadata?.userId).toBe(
+        "team-test-user",
+      );
+    });
+    admitCurrentUserToTeamWindow();
+    const signIn = controlTeamSignIn(harness);
+    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    await screen.findByRole("button", {
+      name: profileTriggerName("Work", false),
+    });
+    const dialog = await openProfileEditor();
+    fireEvent.change(within(dialog).getByLabelText("Profile name"), {
+      target: { value: "Desk" },
+    });
+    onlineManager.setOnline(false);
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Save changes" }),
+    );
+    await waitFor(() =>
+      expect(harness.queryClient.isMutating()).toBeGreaterThan(0),
+    );
+
+    signIn.switchTo("user-b");
+    admitCurrentUserToTeamWindow();
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(
+      within(dialog).queryByText("Couldn't save these settings."),
+    ).toBeNull();
+    expect(harness.paramsOf("environment.configuration.items.put")).toEqual([]);
+  });
+
   it("recolors the selected profile through Manage and warns when another profile uses that color", async () => {
     const sharedColor = "#3b82f6";
     const work = teamProfile({
@@ -84,7 +144,6 @@ describe("TeamProviders profile editing", () => {
       name: "Work",
       revision: 6,
       enabled: true,
-      mergedInto: "kept-work",
       accountIdentity: "Work label",
     });
     const home = teamProfile({
@@ -92,7 +151,6 @@ describe("TeamProviders profile editing", () => {
       name: "Home",
       revision: 2,
       enabled: true,
-      mergedInto: "kept-home",
       accountIdentity: "Home label",
       color: sharedColor,
     });
@@ -134,7 +192,6 @@ describe("TeamProviders profile editing", () => {
             accountIdentity: "Work label",
             needsLink: false,
             enabled: true,
-            mergedInto: "kept-work",
           },
           revision: 6,
           from: null,
@@ -149,7 +206,6 @@ describe("TeamProviders profile editing", () => {
       name: "Work",
       revision: 11,
       enabled: true,
-      mergedInto: "kept-work",
       accountIdentity: "Work label",
     });
     const harness = mountVerifiedTeamProvidersPage(poolSource("editor"), {
@@ -200,7 +256,6 @@ describe("TeamProviders profile editing", () => {
       name: "Work",
       revision: 3,
       enabled: true,
-      mergedInto: "kept-work",
       accountIdentity: "Work label",
     });
     const limit = "a".repeat(64);
@@ -248,7 +303,6 @@ describe("TeamProviders profile editing", () => {
             accountIdentity: "Work label",
             needsLink: false,
             enabled: true,
-            mergedInto: "kept-work",
           },
           revision: 3,
           from: null,
@@ -263,7 +317,6 @@ describe("TeamProviders profile editing", () => {
       name: "Work",
       revision: 4,
       enabled: true,
-      mergedInto: "kept-work",
       accountIdentity: "Work label",
     });
     const harness = mountVerifiedTeamProvidersPage(poolSource("editor"), {
@@ -307,7 +360,6 @@ describe("TeamProviders profile editing", () => {
           accountIdentity: "Work label",
           needsLink: false,
           enabled: true,
-          mergedInto: "kept-work",
         },
         revision: 4,
         from: null,
@@ -324,7 +376,6 @@ describe("TeamProviders profile editing", () => {
       name: "Work",
       revision: 4,
       enabled: true,
-      mergedInto: "kept-work",
       accountIdentity: "Work label",
     });
     const renamed = teamProfile({
@@ -332,7 +383,6 @@ describe("TeamProviders profile editing", () => {
       name: "Teammate name",
       revision: 5,
       enabled: true,
-      mergedInto: "kept-work",
       accountIdentity: "Work label",
     });
     let current = stored;
@@ -377,7 +427,6 @@ describe("TeamProviders profile editing", () => {
           accountIdentity: "Work label",
           needsLink: false,
           enabled: true,
-          mergedInto: "kept-work",
         },
         revision: 4,
         from: null,
@@ -394,7 +443,6 @@ describe("TeamProviders profile editing", () => {
       name: "Work",
       revision: 4,
       enabled: true,
-      mergedInto: "kept-work",
       accountIdentity: "Work label",
     });
     const recolored = teamProfile({
@@ -402,7 +450,6 @@ describe("TeamProviders profile editing", () => {
       name: "Work",
       revision: 5,
       enabled: true,
-      mergedInto: "kept-work",
       accountIdentity: "Work label",
       color: "#3b82f6",
     });
@@ -448,7 +495,6 @@ describe("TeamProviders profile editing", () => {
           accountIdentity: "Work label",
           needsLink: false,
           enabled: true,
-          mergedInto: "kept-work",
         },
         revision: 4,
         from: null,
@@ -467,7 +513,6 @@ describe("TeamProviders profile editing", () => {
       accountIdentity: "Work label",
       needsLink: false,
       enabled: true,
-      mergedInto: "kept-work",
     };
     const teammateColor = "#3b82f6";
     const reread = { ...stored, color: teammateColor };
@@ -476,7 +521,6 @@ describe("TeamProviders profile editing", () => {
       name: stored.name,
       revision: 4,
       enabled: stored.enabled,
-      mergedInto: stored.mergedInto,
       accountIdentity: stored.accountIdentity,
       color: stored.color,
     });
@@ -489,7 +533,6 @@ describe("TeamProviders profile editing", () => {
             name: reread.name,
             revision: 5,
             enabled: reread.enabled,
-            mergedInto: reread.mergedInto,
             accountIdentity: reread.accountIdentity,
             color: reread.color,
           });
@@ -556,7 +599,6 @@ describe("TeamProviders profile editing", () => {
       accountIdentity: "Work label",
       needsLink: false,
       enabled: true,
-      mergedInto: "kept-work",
     };
     const pickedColor = "#ef4444";
     const reread = { ...stored, name: "Home" };
@@ -565,7 +607,6 @@ describe("TeamProviders profile editing", () => {
       name: stored.name,
       revision: 4,
       enabled: stored.enabled,
-      mergedInto: stored.mergedInto,
       accountIdentity: stored.accountIdentity,
       color: stored.color,
     });
@@ -578,7 +619,6 @@ describe("TeamProviders profile editing", () => {
             name: reread.name,
             revision: 5,
             enabled: reread.enabled,
-            mergedInto: reread.mergedInto,
             accountIdentity: reread.accountIdentity,
             color: reread.color,
           });

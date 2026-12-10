@@ -294,7 +294,7 @@ export async function writeSettingsForHost(
 }
 
 /** Equals `HOST_CAPABILITIES_HEADER` in the internal repository. */
-const CAPABILITIES_HEADER = "x-traycer-host-capabilities";
+export const CAPABILITIES_HEADER = "x-traycer-host-capabilities";
 
 /** Without `capabilities`, authn answers only the released value shapes. */
 export async function readSettingsWithCapabilities(

@@ -1,3 +1,5 @@
+import type { ChosenSignIn } from "@/lib/auth/auth-service";
+import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type { ReactNode } from "react";
 import {
   QueryClient,
@@ -35,10 +37,7 @@ import type {
   ProfileRecordEnablementResult,
 } from "@traycer-clients/shared/host-client/provider-profile-enablement";
 import type { EnvironmentHostReadResponseV11 } from "@traycer/protocol/host/environment/contracts";
-import type {
-  EnvironmentStatusResponseV13,
-  LocalOverride,
-} from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
 import {
   buildEnvironmentClient,
   environmentStatusFixture,
@@ -374,7 +373,13 @@ const providerMocks = vi.hoisted(() => {
     /** The app-wide binding. Null unless a test opts into a distinct ambient. */
     accountBinding: null as {
       hostClient: HostClient<HostRpcRegistry>;
-      auth: { setProfileRecordEnabled: SetProfileRecordEnabled };
+      auth: {
+        setProfileRecordEnabled: SetProfileRecordEnabled;
+        chosenSignIn: () => ChosenSignIn;
+        signInCurrent: (chosen: ChosenSignIn) => boolean;
+        isIdentityCurrent: (generation: number) => boolean;
+        environmentCloud: () => Pick<EnvironmentCloud, "onOriginSignIn">;
+      };
     } | null,
     ambientBinding: null as {
       hostClient: { getActiveHostId: () => string };
@@ -1068,6 +1073,7 @@ vi.mock("@/lib/host", async (importOriginal) => {
       ...providerMocks.signInRecordingService,
       setProfileRecordEnabled: providerMocks.setProfileRecordEnabled,
       setProfileRecordColor: providerMocks.setProfileRecordColor,
+      environmentCloud: () => ({ onOriginSignIn: () => true }),
     }),
   };
 });
@@ -1865,7 +1871,18 @@ function renderAccountEnablementPage(options: AccountEnablementPageOptions) {
   providerMocks.liveClient = client;
   providerMocks.accountBinding = {
     hostClient: client,
-    auth: { setProfileRecordEnabled: providerMocks.setProfileRecordEnabled },
+    auth: {
+      setProfileRecordEnabled: providerMocks.setProfileRecordEnabled,
+      chosenSignIn: () => ({
+        identityGeneration: 1,
+        accountGeneration: 0,
+        sessionFamily: null,
+        userId: "user-1",
+      }),
+      signInCurrent: () => true,
+      isIdentityCurrent: () => true,
+      environmentCloud: () => ({ onOriginSignIn: () => true }),
+    },
   };
   hostScopeMocks.hostId = options.hostId;
   hostScopeMocks.client = { getActiveHostId: () => options.hostId };
@@ -6427,13 +6444,6 @@ describe("<ProvidersSettingsPanel />", () => {
     const KEY_VALUE = "sk-9fA3kLm2Qx7ZpR4tVb8NcW1yHd6Je5Gs";
 
     function renderOnPersonalPage(providers: ProviderCliState[]): void {
-      renderOnPersonalPageWith(providers, []);
-    }
-
-    function renderOnPersonalPageWith(
-      providers: ProviderCliState[],
-      localOverrides: readonly LocalOverride[],
-    ): void {
       providerMocks.listResult.data = { providers };
       render(
         <QueryClientProvider client={new QueryClient()}>
@@ -6446,7 +6456,6 @@ describe("<ProvidersSettingsPanel />", () => {
                 hostName: "dev-box",
                 hostId: null,
                 client: null,
-                localOverrides,
                 notices: [],
                 review: [],
               }}
@@ -6581,29 +6590,6 @@ describe("<ProvidersSettingsPanel />", () => {
       );
       expect(providerMocks.setEnvOverrideMutate).not.toHaveBeenCalled();
       expect(providerMocks.deleteEnvOverrideMutate).not.toHaveBeenCalled();
-    });
-
-    it("shows a key-shaped value this computer keeps as its own in the row's note", () => {
-      renderOnPersonalPageWith(
-        [savedOn("claude-code", "ANTHROPIC_API_KEY", false)],
-        [
-          {
-            target: {
-              kind: "env_override",
-              providerId: "claude-code",
-              key: "ANTHROPIC_API_KEY",
-            },
-            os: "any",
-            value: "sk-ant-ownvalue1234567890example",
-            setAt: 1,
-          },
-        ],
-      );
-      selectTab("Env");
-
-      expect(screen.getByTestId("env-row-own-value").textContent).toBe(
-        "dev-box uses: sk-ant-ownvalue1234567890example · Use everywhere",
-      );
     });
 
     it("saves Amp's own key variable through the Env tab", async () => {

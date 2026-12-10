@@ -12,6 +12,11 @@ import { nextFrames } from "./fixtures";
 /** `window.__chatScrollProbe`, as the fixture writes it. Declared here once
  *  for every spec in this project: import this module, do not redeclare it. */
 export interface ChatScrollProbe {
+  watchSliceIntegrity?: () => () => {
+    readonly frames: number;
+    readonly emptyHydratedRows: readonly string[];
+    readonly followWithZeroRows: readonly string[];
+  };
   readonly grow: () => void;
   readonly startStream: (intervalMs: number) => void;
   /** Grows the last reply by a whole paragraph each tick. */
@@ -93,6 +98,9 @@ export interface ChatScrollProbe {
   /** Production's memory-pressure eviction: every span the viewport does not
    *  protect goes back to placeholders. */
   readonly evictCold: () => void;
+  /** The tab unmounts, everything before this ordinal is evicted while it is
+   *  gone, and it mounts again. */
+  readonly remountEvicted: (keepFromOrdinal: number) => void;
   /** The draft grows to this many lines, and the composer dock with it
    *  (130px at one line, 173px at eight). */
   readonly typeDraft: (lines: number) => void;
@@ -108,6 +116,12 @@ export interface ChatScrollProbe {
   readonly finishTurn: () => void;
   /** The host voids the index under a new epoch; the client resnapshots. */
   readonly reindex: () => void;
+  /** Ranges requested from now on wait for `releaseRanges`. */
+  readonly holdRanges: () => void;
+  /** Answers every held range at once, and stops holding. */
+  readonly releaseRanges: () => void;
+  /** The host removes this turn's two messages and re-indexes. */
+  readonly dropTurn: (turn: number) => void;
   /** The double starts a turn this client did not send and publishes a
    *  re-index. */
   readonly startForeignTurn: () => void;
