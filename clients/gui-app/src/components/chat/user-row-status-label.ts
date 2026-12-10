@@ -20,3 +20,12 @@ export function userRowStatusLabel(
       return message.statusLabel;
   }
 }
+
+/**
+ * Whether this row is the local copy of a person's send the host has not
+ * stored yet: the one user row with a label of its own. Its time is this
+ * device's clock, not the host's.
+ */
+export function isUnstoredLocalSend(message: ChatMessageModel): boolean {
+  return message.role === "user" && message.statusLabel !== null;
+}

@@ -104,7 +104,10 @@ import type {
   ChatMessageUserActions,
 } from "./chat-message";
 import { ChatMessageTimestamp } from "./chat-message-timestamp";
-import { userRowStatusLabel } from "./user-row-status-label";
+import {
+  isUnstoredLocalSend,
+  userRowStatusLabel,
+} from "./user-row-status-label";
 import { useSentMessageSelection } from "./sent-message-selection";
 import {
   createSentImageBytes,
@@ -546,9 +549,9 @@ function UserMessageDisplayView({
   const resolveImageBytes = useSentImageBytesResolver();
   const [imageBytes] = useState(createSentImageBytes);
   useSentMessageSelection(contentRef, resolveImageBytes, imageBytes);
-  // The host has not accepted the message yet: what the transcript's sender
-  // line reads as "Pending".
-  const sending = message.statusLabel === "Pending";
+  // The host has not accepted the message yet: drawn fainter in a bot's
+  // conversation, and it offers only to copy its text.
+  const sending = isUnstoredLocalSend(message);
 
   return (
     <div
@@ -620,6 +623,7 @@ function UserMessageDisplayView({
       <UserMessageCourierLine
         messageId={message.id}
         at={message.sentAt ?? message.createdAt}
+        status={userRowStatusLabel(message, actions)}
         sending={sending}
         copyText={copyText}
         structuredContent={message.structuredContent}
@@ -679,13 +683,12 @@ function UserMessageCornerActions(props: UserMessageActionsInput): ReactNode {
   );
 }
 
-/** Where a time would sit, under a message the host has not accepted yet. */
-const SENDING_MARK: CourierBubbleTime = { label: "Sending…", shown: true };
-
 /** What the line under the person's bubble in a bot's conversation reads. */
 interface UserMessageCourierInput {
   readonly messageId: string;
   readonly at: number;
+  /** Its one status until the model has it, or `null` once it is a message. */
+  readonly status: string | null;
   readonly sending: boolean;
   readonly copyText: string;
   readonly structuredContent: JsonContent | null;
@@ -696,9 +699,9 @@ interface UserMessageCourierInput {
  * from it, then the line with the same actions a bot's bubble has, whose More
  * copies the message's text. Editing and deleting a message stay in the
  * Detailed view, so a delete waiting there for its confirm shows nothing
- * here. The person's own messages show no time; one the host has not
- * accepted yet says "Sending…" there instead, and offers only to copy its
- * text, as the transcript does for a pending row.
+ * here. The person's own messages show no time; one the model does not have
+ * yet shows its status there instead, as the transcript's sender line does,
+ * and one the host has not accepted yet offers only to copy its text.
  */
 function UserMessageCourierLine(props: UserMessageCourierInput): ReactNode {
   const courierSkin = useCourierSkin();
@@ -718,12 +721,17 @@ function UserMessageCourierLine(props: UserMessageCourierInput): ReactNode {
       )}
       <CourierBubbleLine
         side="person"
-        time={props.sending ? SENDING_MARK : null}
+        time={courierStatusMark(props.status)}
         actions={userMessageCourierLineActions(scope, props)}
         actionsShown={false}
       />
     </>
   );
+}
+
+/** Where a time would sit: the row's status, while it has one. */
+function courierStatusMark(status: string | null): CourierBubbleTime | null {
+  return status === null ? null : { label: `${status}…`, shown: true };
 }
 
 function userMessageCourierLineActions(
