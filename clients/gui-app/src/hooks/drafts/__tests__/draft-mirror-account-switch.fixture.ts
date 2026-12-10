@@ -16,7 +16,11 @@ import {
 } from "@traycer/protocol/host";
 import type { DraftHeadReaderRecord } from "@traycer/protocol/persistence/draft/schemas";
 import { DRAFT_HEAD_DIALECT } from "@traycer/protocol/persistence/draft/version";
-import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type {
+  CloudChatSummary,
+  ListCloudChatsResponse,
+} from "@traycer/protocol/host/epic/cloud-chat";
+import type { IHostQueryInvalidator } from "@traycer-clients/shared/host-client/host-client";
 import type {
   DesktopPerWindowSnapshot,
   DesktopPerWindowStatePatch,
@@ -188,25 +192,42 @@ export async function openWindow(
   // its prior binding even after the unary context has moved.
   vi.resetModules();
   const { useAuthStore } = await import("@/stores/auth/auth-store");
-  const messenger = new MockHostMessenger({
-    registry: hostRpcRegistry,
-    requestId: () => crypto.randomUUID(),
-    handlers: {},
+  let cloudListing = (
+    _account: string | null,
+  ): ListCloudChatsResponse | Promise<ListCloudChatsResponse> => ({
+    chats: [],
   });
+  const messenger: MockHostMessenger<typeof hostRpcRegistry> =
+    new MockHostMessenger({
+      registry: hostRpcRegistry,
+      requestId: () => crypto.randomUUID(),
+      handlers: {
+        "epic.listCloudChats": () =>
+          cloudListing(client.getRequestContextUserId()),
+      },
+    });
+  let invalidator: IHostQueryInvalidator = {
+    invalidateHostScope: () => undefined,
+  };
   const spine = new HostClient({
     registry: hostRpcRegistry,
-    invalidator: { invalidateHostScope: () => undefined },
+    invalidator: {
+      invalidateHostScope: (hostId, options) =>
+        invalidator.invalidateHostScope(hostId, options),
+    },
     findHostById: (id) => (id === host.hostId ? host : null),
     messenger,
   });
   const client = spine.createRequester(host);
   const { callerVersion } = RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS;
   messenger.setHandlerAtVersion("drafts.list", callerVersion, () => ({
+    scopeId: probeCloudSummary.identity.taskId,
     drafts: listing(client.getRequestContextUserId()),
     tombstones: [],
     snapshotSeq: 1,
   }));
   const oldWrite = Promise.withResolvers<void>();
+  let upsertOwnerHostId: string = host.hostId;
   messenger.setHandlerAtVersion(
     "drafts.upsert",
     callerVersion,
@@ -218,6 +239,8 @@ export async function openWindow(
         draft: {
           ...hostDraft(draft.draftId),
           ...draft,
+          ownerHostId: upsertOwnerHostId,
+          adoption: { state: "adopted" as const, hostId: upsertOwnerHostId },
           revision: owner === previous ? 90 : 2,
         },
       };
@@ -260,7 +283,11 @@ export async function openWindow(
     useHostMethodSupport: () => true,
   }));
   vi.doMock("@/hooks/host/use-reactive-host-readiness", () => ({
-    useReactiveHostReadiness: () => ({ isReady: true }),
+    useReactiveHostReadiness: () => ({
+      isReady: true,
+      hostId: host.hostId,
+      canExecute: true,
+    }),
   }));
   vi.doMock("@/lib/host/stream-auth-revalidator", () => ({
     useStreamAuthRevalidator: () => null,
@@ -321,6 +348,19 @@ export async function openWindow(
     selectAccount(previous);
   };
   return {
+    client,
+    serveCloudListing: (next: typeof cloudListing) => {
+      cloudListing = next;
+    },
+    routeInvalidationsTo: (next: IHostQueryInvalidator) => {
+      invalidator = next;
+    },
+    answerUpsertsAs: (hostId: string) => {
+      upsertOwnerHostId = hostId;
+    },
+    beforeClose: (close: () => void) => {
+      closeWindows.unshift(close);
+    },
     oldWrite,
     rows,
     writes,

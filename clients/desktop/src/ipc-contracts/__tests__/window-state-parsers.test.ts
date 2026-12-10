@@ -286,6 +286,19 @@ describe("parseLandingDraft", () => {
     expect(parseLandingDraft({ content: { type: "doc" } })).toBeNull();
     expect(parseLandingDraft({ id: 7, content: { type: "doc" } })).toBeNull();
   });
+
+  it.each([
+    { marker: "localContentEdit", value: true },
+    { marker: "retainedEdit", value: true },
+    { marker: "localContentEditId", value: "edit-1" },
+  ])("drops cloudCopy from a row carrying $marker", ({ marker, value }) => {
+    const row = { id: "draft-a", content: { type: "doc" }, cloudCopy: true };
+    expect(parseLandingDraft(row)?.cloudCopy).toBe(true);
+
+    expect(parseLandingDraft({ ...row, [marker]: value })).not.toHaveProperty(
+      "cloudCopy",
+    );
+  });
 });
 
 describe("parseLandingDrafts", () => {

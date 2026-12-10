@@ -10,6 +10,15 @@ const CLOUD_PUBLICATION: DraftPublication = {
 };
 
 /**
+ * Whether `document` came from a cloud listing: what
+ * {@link draftDocumentFromCloudHead} builds, a replica at the synthetic
+ * revision 0.
+ */
+export function draftDocumentIsCloudHead(document: DraftDocument): boolean {
+  return document.origin === "replica" && document.revision === 0;
+}
+
+/**
  * Project a published draft head (byte-pipe) onto the host-wire
  * `DraftDocument` the local stores already apply. Origin is always
  * replica: this host did not author the row. Foreign workspace
