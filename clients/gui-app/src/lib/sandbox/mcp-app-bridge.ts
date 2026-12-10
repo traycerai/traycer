@@ -107,7 +107,7 @@ const MAX_FILE_NAME_CHARS = 200;
 
 const ERROR_TEXT: Record<ChatMcpAppErrorCode, string> = {
   "not-app-block": "This tool call has no app",
-  "not-owner": "Only the chat's owner can use this app",
+  "not-owner": "Only the agent's owner can use this app",
   "harness-unsupported": "This agent cannot serve apps",
   "session-unavailable": "The agent session cannot be reached",
   "session-changed": "The agent session that made this app has changed",

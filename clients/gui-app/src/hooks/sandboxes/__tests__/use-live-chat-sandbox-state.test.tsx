@@ -255,7 +255,9 @@ describe("a live chat's sandbox lifecycle reconciliation", () => {
 
     expect(result.current.view).toMatchObject({
       composer: { kind: "line" },
-      line: { text: "test-box isn't available — this chat stays readable." },
+      line: {
+        text: "test-box isn't available — this conversation stays readable.",
+      },
     });
     await waitFor(() =>
       expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2),

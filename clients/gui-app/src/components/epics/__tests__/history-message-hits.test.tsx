@@ -386,7 +386,7 @@ describe("HistoryMessageHits: the header", () => {
     // Only the polite status carries the number, and it is sr-only.
     const status = screen.getByRole("status");
     expect(status.className).toContain("sr-only");
-    expect(status.textContent).toBe("2 chats");
+    expect(status.textContent).toBe("2 agents");
     expect(headerBand().textContent).not.toMatch(/\d/);
   });
 
@@ -403,13 +403,13 @@ describe("HistoryMessageHits: the header", () => {
     expect(headerBand().className).not.toContain("bottom-0");
   });
 
-  it("hands off to chat search with the plain 'Refine in chat search' label", () => {
+  it("hands off to chat search with the plain 'Refine in messages search' label", () => {
     testState.status = readyStatus([messageMatch("chat-1", 1)]);
 
     renderSection({});
 
     expect(
-      screen.getByRole("button", { name: "Refine in chat search" }),
+      screen.getByRole("button", { name: "Refine in messages search" }),
     ).toBeTruthy();
   });
 
@@ -608,7 +608,7 @@ describe("HistoryMessageHits: the count line", () => {
     rerender();
 
     expect(screen.getByRole("status")).toBe(before);
-    expect(before.textContent).toBe("1 chat");
+    expect(before.textContent).toBe("1 agent");
   });
 
   it("adds a plus when more pages of chats remain", () => {
@@ -619,7 +619,7 @@ describe("HistoryMessageHits: the count line", () => {
 
     renderSection({});
 
-    expect(screen.getByRole("status").textContent).toBe("2+ chats");
+    expect(screen.getByRole("status").textContent).toBe("2+ agents");
   });
 });
 
@@ -924,7 +924,7 @@ describe("HistoryMessageHits: the two ways out", () => {
 
     renderSection({ query: "  browser  " });
     fireEvent.click(
-      screen.getByRole("button", { name: "Refine in chat search" }),
+      screen.getByRole("button", { name: "Refine in messages search" }),
     );
 
     const state = useChatSearchStore.getState();
@@ -956,7 +956,7 @@ describe("HistoryMessageHits: keyboard", () => {
 
     const { onRowKeyDown } = renderSection({});
     const header = screen.getByRole("button", {
-      name: "Open chat Chat chat-1 at its best match",
+      name: "Open agent Chat chat-1 at its best match",
     });
     fireEvent.keyDown(header, { key: "ArrowRight" });
 

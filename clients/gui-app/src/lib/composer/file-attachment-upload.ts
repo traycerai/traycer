@@ -177,7 +177,7 @@ function displayName(file: File): string {
   return file.name.length > 0 ? file.name : "file";
 }
 
-const TOAST_SOURCE = "Chat composer";
+const TOAST_SOURCE = "Composer";
 
 export function showFileTooLargeToast(file: File): void {
   reportableErrorToast(
@@ -287,10 +287,11 @@ export function showRemoteAttachRefusedToast(
   reportableErrorToast(
     message,
     {
-      description: "This chat runs on another computer. Use the attach button.",
+      description:
+        "This agent runs on another computer. Use the attach button.",
     },
     {
-      title: "Could not attach to a chat on another computer",
+      title: "Could not attach to an agent on another computer",
       message: null,
       code: null,
       source: TOAST_SOURCE,

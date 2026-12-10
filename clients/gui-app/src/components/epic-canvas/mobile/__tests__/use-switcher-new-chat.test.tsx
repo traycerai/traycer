@@ -274,7 +274,7 @@ describe("useSwitcherNewChat", () => {
     expect(onOpened).not.toHaveBeenCalled();
   });
 
-  it("keeps the phone New chat button enabled on the pool for a team computer that is up but not dialled, and disables it once that computer's lease is dead", async () => {
+  it("keeps the phone New agent button enabled on the pool for a team computer that is up but not dialled, and disables it once that computer's lease is dead", async () => {
     const authority = mountTestSelectionAuthority({
       hosts: [
         {
@@ -287,7 +287,7 @@ describe("useSwitcherNewChat", () => {
     });
     render(<NewChatButtonHarness />);
 
-    const button = screen.getByRole("button", { name: "New chat" });
+    const button = screen.getByRole("button", { name: "New agent" });
     expect(button.hasAttribute("disabled")).toBe(false);
     fireEvent.click(button);
     expect(lastCreate().request).toMatchObject({

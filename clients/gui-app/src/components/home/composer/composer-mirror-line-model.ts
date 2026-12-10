@@ -13,7 +13,7 @@ import {
 
 /** The mirror line's text. */
 export function composerMirrorLineText(otherHostLabel: string): string {
-  return `Agents here cannot work with the agents on ${otherHostLabel}; the task still shares its files and chats.`;
+  return `Agents here cannot work with the agents on ${otherHostLabel}; the task still shares its files and agents.`;
 }
 
 function samePrincipal(a: TaskHostPrincipal, b: TaskHostPrincipal): boolean {

@@ -1144,7 +1144,7 @@ describe("ChatDeadTileBannerContainer - an owner not yet told apart", () => {
     await settleEpicSession();
 
     const text = screen.getByTestId("banner-under-test").textContent;
-    expect(text).toContain("This chat's host isn't available");
+    expect(text).toContain("This agent's host isn't available");
     expect(text).not.toContain("belongs to another collaborator");
   });
 });
@@ -1188,7 +1188,7 @@ describe("ChatDeadTileBannerContainer - the sandbox's own state", () => {
 
     const line = screen.getByTestId("banner-under-test");
     expect(line.textContent).toBe(
-      "e2e-sbx-stop3 was destroyed on Oct 27 at 06:21 by Dana. Its files are gone; this chat stays readable.Continue on another hostDetails",
+      "e2e-sbx-stop3 was destroyed on Oct 27 at 06:21 by Dana. Its files are gone; this conversation stays readable.Continue on another hostDetails",
     );
     await userEvent.click(screen.getByRole("button", { name: "Details" }));
     expect(

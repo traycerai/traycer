@@ -71,7 +71,7 @@ export function cloudChatReadRefusedWithoutVerdict(
   return new HostRpcError({
     code: "RPC_ERROR",
     message:
-      "This session no longer holds a cloud verdict, so the cloud chat read was not sent.",
+      "Your sign-in could not be confirmed, so the saved conversation could not be loaded.",
     requestId: "client-pre-flight",
     method,
     fatalDetails: null,

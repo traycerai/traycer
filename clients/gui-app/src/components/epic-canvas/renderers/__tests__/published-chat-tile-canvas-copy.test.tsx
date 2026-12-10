@@ -189,7 +189,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
 
     await waitFor(() =>
       expect(document.body.textContent).toContain(
-        "This chat could not be identified",
+        "This agent could not be identified",
       ),
     );
     expect(screen.queryByText("here is the change")).toBeNull();
@@ -202,7 +202,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
       await fixtureState.queryClient.invalidateQueries();
     });
     expect(await screen.findByText("here is the change")).not.toBeNull();
-    expect(screen.queryByText("This chat could not be identified")).toBeNull();
+    expect(screen.queryByText("This agent could not be identified")).toBeNull();
 
     const reopenedNode = {
       ...OWNER_NODE,

@@ -153,6 +153,12 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       class: "NOT-AN-ANSWER",
       reason: "The desktop's own browser-session stream bookkeeping",
     },
+  "desktop/src/electron-main/browser-sessions/browser-sessions-owner.ts::homes":
+    {
+      class: "NOT-AN-ANSWER",
+      reason:
+        "Host IDs deduplicated during one account departure from streams carrying its jar with removal acknowledgement support. The copied list routes late removals for that account.",
+    },
   "desktop/src/electron-main/browser-sessions/browser-sessions-transport.ts::next":
     {
       class: "NOT-AN-ANSWER",
@@ -217,6 +223,18 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       class: "NOT-AN-ANSWER",
       reason:
         "This desktop's own cookie observer of a remote partition, found by the person and home it writes back to so a flush can reach it; it goes when that partition's network ends, and holds no host or mint answer",
+    },
+  "desktop/src/electron-main/browser-view/remote-network/remote-partition-store.ts::recordedDigests":
+    {
+      class: "NOT-AN-ANSWER",
+      reason:
+        "Cookie-value digest updates for one serialized pending-removal write, keyed by partition, domain, cookie key, and capture time.",
+    },
+  "desktop/src/electron-main/browser-view/remote-network/remote-partition-store.ts::renamed":
+    {
+      class: "NOT-AN-ANSWER",
+      reason:
+        "One outgoing delta's digest set per cookie key, used to trim earlier unanswered removals for the same account and host.",
     },
   "desktop/src/electron-main/desktop-state/desktop-state-service.ts::recordCutoffs":
     {

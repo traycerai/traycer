@@ -277,7 +277,7 @@ describe("<PickerProviderAuthLine />", () => {
     expect(list).not.toBeNull();
     const items = Array.from(list?.querySelectorAll("li") ?? []);
     expect(items.map((item) => item.textContent)).toEqual([
-      "Choose “Set up in terminal” from a chat's model picker or the start page's. It opens Reasonix's setup wizard on the host that composer runs on.",
+      "Choose “Set up in terminal” from an agent's model picker or the start page's. It opens Reasonix's setup wizard on the host that composer runs on.",
       "Paste your provider API key when asked (DeepSeek by default).",
       "Refresh this list.",
     ]);
@@ -354,7 +354,7 @@ describe("<PickerProviderAuthLine />", () => {
     // no-surface sentence must not also render beside a real button.
     expect(
       screen.queryByText(
-        "Choose “Set up in terminal” from a chat's model picker or the start page's. It opens Reasonix's setup wizard on the host that composer runs on.",
+        "Choose “Set up in terminal” from an agent's model picker or the start page's. It opens Reasonix's setup wizard on the host that composer runs on.",
       ),
     ).toBeNull();
   });
@@ -391,16 +391,16 @@ describe("<PickerProviderAuthLine />", () => {
     // not.
     expect(
       screen.queryByText(
-        "Choose \u201CSet up in terminal\u201D from a chat's model picker or the start page's. It opens Reasonix's setup wizard on the host that composer runs on.",
+        "Choose \u201CSet up in terminal\u201D from an agent's model picker or the start page's. It opens Reasonix's setup wizard on the host that composer runs on.",
       ),
     ).toBeNull();
     // The steps lead with the route this host DOES have - `@1.0` opens the
-    // terminal from a chat natively - rather than "finish in that terminal"
+    // terminal from an agent natively - rather than "finish in that terminal"
     // when nothing here opened one.
     const note = screen.getByRole("note", { name: "Setup required" });
     const items = within(note).getAllByRole("listitem");
     expect(items.map((item) => item.textContent)).toEqual([
-      "Open a chat and choose \u201CSet up in terminal\u201D from its model picker. This host's version can open Reasonix's setup wizard from a chat, but not from the start page.",
+      "Open an agent and choose \u201CSet up in terminal\u201D from its model picker. This host's version can open Reasonix's setup wizard from an agent, but not from the start page.",
       "Paste your provider API key when asked (DeepSeek by default).",
       "Refresh this list.",
     ]);
@@ -433,7 +433,7 @@ describe("<PickerProviderAuthLine />", () => {
     ).toBeNull();
     const note = screen.getByRole("note", { name: "Setup required" });
     // And no claim about the machine either: "this host's version can open
-    // the setup wizard from a chat" is only true of a RECORDED pre-scope
+    // the setup wizard from an agent" is only true of a RECORDED pre-scope
     // manifest, and there is no host here to have recorded one. The
     // claim-free copy leads with the manual route.
     const items = within(note).getAllByRole("listitem");
@@ -469,7 +469,7 @@ describe("<PickerProviderAuthLine />", () => {
       "Preparing Reasonix… 30%",
     );
     // Not the manual-route copy either: this is a wait, not an old host.
-    expect(screen.queryByText(/from a chat's model picker/)).toBeNull();
+    expect(screen.queryByText(/from an agent's model picker/)).toBeNull();
   });
 
   it("renders the bare 'Not authenticated' label for a signed-out provider without guidance", () => {

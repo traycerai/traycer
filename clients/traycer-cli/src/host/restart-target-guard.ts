@@ -6,6 +6,7 @@ import {
 import type { Environment } from "../runner/environment";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import { readHostPidMetadataEvidence } from "./pid-metadata";
+import { recordedHostSlotIsEmpty } from "./windows-restart-incumbent";
 
 /**
  * The binding of a Desktop force restart to one host process, checked by each
@@ -19,6 +20,9 @@ import { readHostPidMetadataEvidence } from "./pid-metadata";
  * process that is or may be running, or cannot be read
  * (`restartTargetStillCurrent`).
  *
+ * A down-only registration requires an empty runtime and supervisor slot at
+ * the same edges.
+ *
  * `alreadyDone` is what the command had already done to the confirmed host
  * when the change was seen, or `null` when nothing had been done; the refusal
  * says which, so it is true at every edge.
@@ -26,9 +30,18 @@ import { readHostPidMetadataEvidence } from "./pid-metadata";
 export async function refuseUnlessRestartTarget(
   verb: string,
   environment: Environment,
-  target: RestartTargetHost,
+  target: RestartTargetHost | "down",
   alreadyDone: string | null,
 ): Promise<void> {
+  if (target === "down") {
+    if (recordedHostSlotIsEmpty(environment)) return;
+    throw cliError({
+      code: CLI_ERROR_CODES.HOST_RESTART_TARGET_CHANGED,
+      message: `${verb}: a host or supervisor may already be running; stopped the registration fallback`,
+      details: null,
+      exitCode: 1,
+    });
+  }
   if (await targetStillPublished(environment, target)) return;
   throw cliError({
     code: CLI_ERROR_CODES.HOST_RESTART_TARGET_CHANGED,

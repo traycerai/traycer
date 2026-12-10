@@ -376,7 +376,7 @@ describe("the composer slot of a destroyed sandbox's chat", () => {
     "is the one state line with its actions, never a composer (viewer: %s)",
     (isViewer) => {
       const line =
-        "e2e-sbx-p1 was destroyed on Oct 28 at 01:27 by you. Its files are gone; this chat stays readable.";
+        "e2e-sbx-p1 was destroyed on Oct 28 at 01:27 by you. Its files are gone; this conversation stays readable.";
       render(
         <ChatStateLineContext
           value={{

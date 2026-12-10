@@ -336,7 +336,7 @@ describe("EpicAccessCoordinator", () => {
     ).toBeNull();
     await waitFor(() => expect(router.state.location.pathname).toBe("/"));
     expect(toastInfo).toHaveBeenCalledWith(
-      'Epic "Epic One" was deleted by Alice',
+      'Task "Epic One" was deleted by Alice',
       { id: "epic-access:epic-1", cancel: null },
     );
   });
@@ -496,7 +496,7 @@ describe("EpicAccessCoordinator", () => {
     expect(router.state.location.pathname).toBe(
       "/epics/epic-active/tab-active",
     );
-    expect(toastInfo).toHaveBeenCalledWith('Epic "Background" was deleted', {
+    expect(toastInfo).toHaveBeenCalledWith('Task "Background" was deleted', {
       id: "epic-access:epic-bg",
       cancel: null,
     });
@@ -631,7 +631,7 @@ describe("EpicAccessCoordinator", () => {
     // Another window of this account deleted it: the person who did is the
     // signed-in profile, so the notice names them.
     expect(toastInfo).toHaveBeenCalledWith(
-      'Epic "Broadcast Title" was deleted by Test User',
+      'Task "Broadcast Title" was deleted by Test User',
       { id: "epic-access:epic-1", cancel: null },
     );
   });
@@ -673,7 +673,7 @@ describe("EpicAccessCoordinator", () => {
         expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]),
       );
       expect(toastInfo).toHaveBeenCalledWith(
-        'Epic "Broadcast Title" was deleted',
+        'Task "Broadcast Title" was deleted',
         { id: "epic-access:epic-1", cancel: null },
       );
     },
@@ -729,7 +729,7 @@ describe("EpicAccessCoordinator", () => {
         expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]),
       );
       expect(toastInfo).toHaveBeenCalledExactlyOnceWith(
-        'Epic "Broadcast Title" was deleted',
+        'Task "Broadcast Title" was deleted',
         { id: "epic-access:epic-1", cancel: null },
       );
     },
@@ -1192,7 +1192,7 @@ describe("EpicAccessCoordinator", () => {
       expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]),
     );
     await waitFor(() => expect(router.state.location.pathname).toBe("/"));
-    expect(toastInfo).toHaveBeenCalledWith('Epic "Epic One" was deleted', {
+    expect(toastInfo).toHaveBeenCalledWith('Task "Epic One" was deleted', {
       id: "epic-access:epic-1",
       cancel: null,
     });

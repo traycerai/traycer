@@ -73,7 +73,7 @@ it("shows a cancelled ticket with a muted status dot under Done and hides it und
   try {
     act(() => filters.toggleArtifactStatus(EPIC_ID, 2));
     const tree = within(
-      screen.getByRole("tree", { name: "Epic artifacts tree" }),
+      screen.getByRole("tree", { name: "Task artifacts tree" }),
     );
     const cancelled = tree.getByRole("button", { name: "Cancelled ticket" });
     const statusDot = cancelled.querySelector("span[aria-hidden].rounded-full");

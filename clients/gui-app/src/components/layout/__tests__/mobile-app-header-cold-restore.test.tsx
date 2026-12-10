@@ -406,7 +406,7 @@ describe("MobileAppHeader on a cold-restored epic tab", () => {
 
     const field = await screen.findByTestId("mobile-epic-header-title");
     fireEvent.keyDown(field, { key: "Enter" });
-    const input = await screen.findByLabelText("Epic title");
+    const input = await screen.findByLabelText("Task title");
     fireEvent.change(input, { target: { value: "Renamed on the phone" } });
     fireEvent.blur(input);
 

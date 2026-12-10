@@ -409,7 +409,7 @@ describe("HtmlArtifactLinks", () => {
     },
   );
 
-  it("asks only this Epic's tree about a rooted drive path, and toasts when it is missing", async () => {
+  it("asks only this task's tree about a rooted drive path, and toasts when it is missing", async () => {
     mocks.fetchWorkspaceFileExists.mockResolvedValue(true);
     const open = mountFrame(IN_EPIC_TAB);
 
@@ -493,7 +493,7 @@ describe("HtmlArtifactLinks", () => {
       TRAYCER_PAGE,
     ],
     [
-      "this Epic's artifact path on disk",
+      "this task's artifact path on disk",
       "/Users/u/.traycer/epics/epic-1/artifacts/a/sibling/index.html",
       TRAYCER_PAGE,
     ],

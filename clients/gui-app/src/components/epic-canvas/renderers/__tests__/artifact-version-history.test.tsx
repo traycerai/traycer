@@ -703,7 +703,7 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     ]);
   });
 
-  it("uses Untitled chat for an agent observation with no chat title", () => {
+  it("uses Untitled agent for an agent observation with no chat title", () => {
     state.historyEntries = [observation("observation-gone", null)];
 
     openHistory();
@@ -712,12 +712,12 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
       screen.getByText(
         (_content, element) =>
           element?.tagName === "P" &&
-          element.textContent === "Agent · Untitled chat",
+          element.textContent === "Agent · Untitled agent",
       ),
     ).toBeTruthy();
   });
 
-  it("uses Untitled chat for multiple-agent references with no title", () => {
+  it("uses Untitled agent for multiple-agent references with no title", () => {
     state.historyEntries = [
       {
         ...observation("observation-multiple-agents", null),
@@ -744,7 +744,7 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     openHistory();
 
     expect(
-      screen.getByText("Planning, Untitled chat", { selector: "p" }),
+      screen.getByText("Planning, Untitled agent", { selector: "p" }),
     ).toBeTruthy();
   });
 

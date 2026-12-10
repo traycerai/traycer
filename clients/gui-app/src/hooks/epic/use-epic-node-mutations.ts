@@ -76,7 +76,7 @@ async function enqueueAndWait(
   if (submission === "busy") return null;
   const commandId = await submission;
   if (commandId === null) {
-    throw new Error("The write was refused by the current epic projection");
+    throw new Error("The write was refused by the current task projection");
   }
   const command = await state.waitForWriteCommand(commandId);
   if (command.state === "committed") return command;

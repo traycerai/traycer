@@ -4991,7 +4991,7 @@ function ownerKindLabel(kind: ResourceOwnerKindWireV14): string {
     // beside it is where the monitor flag speaks.
     return MANAGED_COMMAND_NOUN;
   }
-  return "Agent (Chat)";
+  return "Agent (messages)";
 }
 
 /**

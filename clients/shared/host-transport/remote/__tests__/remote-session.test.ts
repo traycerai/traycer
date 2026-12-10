@@ -12497,6 +12497,8 @@ describe("RemoteSession refused OPEN and browser jar payload", () => {
         ],
         removedKeys: [],
         issuedAt: 1,
+        removalId: null,
+        removalsOnly: false,
       };
 
       try {

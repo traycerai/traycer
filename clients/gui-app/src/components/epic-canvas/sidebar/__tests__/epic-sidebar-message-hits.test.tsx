@@ -346,7 +346,7 @@ describe("EpicSidebarMessageHits", () => {
 
     await user.click(
       screen.getByRole("button", {
-        name: "Open chat title-c1 at its best match",
+        name: "Open agent title-c1 at its best match",
       }),
     );
 
@@ -387,7 +387,7 @@ describe("EpicSidebarMessageHits", () => {
 
     await user.click(
       screen.getByRole("button", {
-        name: "Open chat title-c1 at its best match",
+        name: "Open agent title-c1 at its best match",
       }),
     );
 
@@ -418,7 +418,7 @@ describe("EpicSidebarMessageHits", () => {
 
     await user.click(
       screen.getByRole("button", {
-        name: "Open chat title-c1 at its best match",
+        name: "Open agent title-c1 at its best match",
       }),
     );
 

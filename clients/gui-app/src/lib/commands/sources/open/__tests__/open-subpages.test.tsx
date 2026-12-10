@@ -1091,7 +1091,7 @@ describe("Agents opener sub-page", () => {
   it("leads with creation leaves, then follows the canonical nested Agent tree", () => {
     const items = renderItems(useAgentsOpenerItems);
     expect(items[0]?.id).toBe("open:chats:new");
-    expect(items[0]?.label).toBe("New agent (Chat)");
+    expect(items[0]?.label).toBe("New agent (messages)");
     expect(items[0]?.subpage).toBeNull();
     const ids = items.map((i) => i.id);
     expect(ids).toContain("open:chats:c1");

@@ -70,8 +70,8 @@ function syncRoleChangeToasts(input: RoleChangeToastsInput): void {
   // repeated change) collapses to the latest role instead of stacking.
   const channel = epicRoleToast(epicId);
   if (role === "owner") {
-    channel.success("Your role on this Epic is now Owner.");
+    channel.success("Your role on this task is now Owner.");
     return;
   }
-  channel.info("Your role on this Epic is now Editor.");
+  channel.info("Your role on this task is now Editor.");
 }

@@ -7848,7 +7848,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     ).toBe("Refused");
     expect(
       within(row).queryByText(
-        /The epic session ended before the write was answered/,
+        /The task session ended before the write was answered/,
       ),
     ).toBeNull();
     expect(within(row).queryByTestId("epic-write-command-retry")).toBeNull();

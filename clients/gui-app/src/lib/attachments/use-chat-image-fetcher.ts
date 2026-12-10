@@ -242,7 +242,7 @@ async function readChatAttachmentFromHost(
       // A malformed base64 body is a wire bug, not an absent image: throwing
       // keeps it retryable and keeps it OUT of the "stored on the originating
       // device" marker, which would report a transport fault as a data loss.
-      throw new Error(`Chat attachment ${hash} had an undecodable body`);
+      throw new Error(`Message attachment ${hash} had an undecodable body`);
     }
     return { bytes, mediaType: response.mediaType };
   } catch (error: unknown) {

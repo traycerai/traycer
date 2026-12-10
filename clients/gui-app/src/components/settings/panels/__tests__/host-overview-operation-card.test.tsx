@@ -1212,7 +1212,7 @@ describe("HostOverviewOperationCard — record-derived parks", () => {
     // unavailable; the busy sentence stays the description above it.
     const detail = screen.getByTestId("host-busy-force-defer-detail");
     expect(detail.textContent).toContain("1.2.0");
-    expect(detail.textContent).toMatch(/chat/i);
+    expect(detail.textContent).toContain("agent data stores");
     expect(busyDialog.textContent).toContain(
       "v1.2.0 is downloaded and waiting",
     );

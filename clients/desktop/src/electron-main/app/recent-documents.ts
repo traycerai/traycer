@@ -29,8 +29,8 @@ export function installWindowsJumplistTasks(): void {
       arguments: "--new-epic",
       iconPath: exe,
       iconIndex: 0,
-      title: "New Epic",
-      description: "Open a new Traycer epic window",
+      title: "New task",
+      description: "Open a new Traycer task window",
     },
     {
       program: exe,

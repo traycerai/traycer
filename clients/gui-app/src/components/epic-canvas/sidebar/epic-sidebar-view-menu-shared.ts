@@ -64,7 +64,7 @@ export const CHAT_ARCHIVE_VISIBILITY_OPTIONS: ReadonlyArray<{
     label: "Unarchived only",
   },
   { value: CHAT_ARCHIVE_VISIBILITY.Archived, label: "Archived only" },
-  { value: CHAT_ARCHIVE_VISIBILITY.All, label: "All chats" },
+  { value: CHAT_ARCHIVE_VISIBILITY.All, label: "All agents" },
 ];
 
 export function archiveVisibilityLabel(

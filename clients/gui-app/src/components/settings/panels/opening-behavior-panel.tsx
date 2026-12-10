@@ -204,7 +204,7 @@ export function OpeningBehaviorPanel(): ReactNode {
                       trackOpeningBehaviorSetting("tilePlacement");
                       setTilePlacement({ sideChat });
                     }}
-                    ariaLabel="Side chats"
+                    ariaLabel="Side conversations"
                   />
                 }
               />

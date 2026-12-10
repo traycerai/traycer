@@ -130,7 +130,7 @@ export class PhaseMigrationController {
       this.runtimes.set(tabId, {
         ...runtime,
         status: "error",
-        errorMessage: "The migrated Epic could not be attached to this tab.",
+        errorMessage: "The migrated task could not be attached to this tab.",
         computerNeeded: false,
       });
       this.notify();

@@ -296,8 +296,8 @@ export function PrPanelBodyContent(props: {
     return (
       <SidebarPanelEmptyState
         icon={GitPullRequest}
-        title="No pull requests found for this epic's chats yet"
-        description="PRs are discovered from the branches chats worked on."
+        title="No pull requests found for this task's agents yet"
+        description="PRs are discovered from the branches agents worked on."
         action={null}
         testId="pr-panel-empty"
       />

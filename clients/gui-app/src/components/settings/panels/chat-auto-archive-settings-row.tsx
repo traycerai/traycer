@@ -148,7 +148,7 @@ function ChatAutoArchiveSettingsRowBody(props: {
       bounds={data?.bounds ?? null}
       disabled={data === undefined}
       pending={setPolicy.isPending}
-      includeLabel="Include chats I started"
+      includeLabel="Include agents I started"
       save={save}
     />
   );
@@ -212,7 +212,7 @@ export function ChatAutoArchiveRowView(props: {
                     id={idleHintId}
                     className="text-ui-xs text-muted-foreground"
                   >
-                    Time since the chat's last activity
+                    Time since the agent's last activity
                   </p>
                 }
                 control={

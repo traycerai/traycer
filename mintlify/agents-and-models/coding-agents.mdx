@@ -51,7 +51,7 @@ Traycer supports 22 coding agents. The first table shows what each one can do; t
 | **Codex**             | By default            | Managed by Traycer                       | Sign-in code                                                         | Profiles & Limits, MCP, Plugins, Skills             |
 | **OpenCode**          | After credential check | Managed by Traycer                       | Sign in from a terminal, or connect providers in **Model Providers** | Usage limits, Model Providers, MCP, Plugins, Skills |
 | **Traycer Inference** | By you only           | Managed by Traycer                       | Your Traycer account; uses Traycer credits                           | Usage limits, MCP, Plugins, Skills                  |
-| **Cursor**            | After credential check | Not needed for chat                      | Cursor API key                                                       | Account, Usage limits, MCP, Plugins, Skills         |
+| **Cursor**            | After credential check | Not needed for the Message interface                      | Cursor API key                                                       | Account, Usage limits, MCP, Plugins, Skills         |
 | **Grok**              | After credential check | Managed by Traycer                       | Sign-in code, or `XAI_API_KEY`                                       | Profiles & Limits, MCP, Plugins, Skills             |
 | **Qwen Code**         | After credential check | Managed by Traycer                       | Sign in from a terminal (type `/auth`)                               | MCP, Plugins, Skills                                |
 | **Kiro**              | After credential check | Managed by Traycer                       | Sign in from a terminal, or an API key                               | Account, MCP, Skills                                |
@@ -105,7 +105,7 @@ When a coding agent hits a usage limit, Traycer can offer another profile or swi
 
 Configure credentials, environment variables, CLI binaries, and profiles in [Settings > Providers](/settings/providers).
 
-For OpenCode 2, choose **Managed 2.x** in **CLI & Args**. This also changes existing chats from their next message when they can switch safely. See [OpenCode versions](/settings/providers#opencode-versions).
+For OpenCode 2, choose **Managed 2.x** in **CLI & Args**. This also changes existing agents from their next message when they can switch safely. See [OpenCode versions](/settings/providers#opencode-versions).
 
 Claude Code, Codex, Grok, and Antigravity support multiple managed profiles. What a profile shares with your default login, and how Grok keeps its profiles separate, is in [Managed Profiles](/settings/providers#managed-profiles).
 

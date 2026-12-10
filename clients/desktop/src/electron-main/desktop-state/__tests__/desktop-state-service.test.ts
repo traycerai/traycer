@@ -4262,18 +4262,10 @@ describe("DesktopStateService", () => {
         outcome: "held",
         record: { value: null },
       });
-      const confirmed = await service.saveConfirmed({
-        requestId: "confirm-while-unread",
-        id: seenId,
-        operation: pinOf("confirm-while-unread"),
-        version: 1,
-        clearRevision: 0,
-      });
-      expect(confirmed).toMatchObject({ saved: false, held: true });
 
       failRead = false;
       await advanceSettled(clock, fs, 1_000);
-      const both = {
+      const seen = {
         version: 1,
         state: { seen: { "mark-on-disk": 1, "mark-new": 2 } },
       };
@@ -4285,7 +4277,7 @@ describe("DesktopStateService", () => {
         ),
       ).toMatchObject({
         applied: { outcome: "applied" },
-        record: { value: both },
+        record: { value: seen },
       });
       await expect(
         service.awaitDurable({ requestId: "mark-while-unread" }),
@@ -4296,7 +4288,56 @@ describe("DesktopStateService", () => {
         requestId: "reopen-seen",
         importReport: { kind: "failed" },
       });
-      expect(snapshot.records[SEEN_KEY]?.value).toEqual(both);
+      expect(snapshot.records[SEEN_KEY]?.value).toEqual(seen);
+    });
+
+    it("requires resubmission of a confirmed palette edit after its record read fails", async () => {
+      const dir = requireDirectory();
+      const original = pinnedOn(null, "pin-on-disk");
+      await writeStore(dir, "layout", 1, original);
+      const control = new FsControl();
+      let failRead = true;
+      control.readFileError = (path) =>
+        failRead && basename(path) === "layout.json" ? errno("EIO") : null;
+      const { clock, fs, service } = start(dir, control);
+      await service.load();
+
+      const held = await service.saveConfirmed(
+        confirmPin(
+          "confirm-while-unread",
+          pinnedOn(original, "pin-after-read"),
+        ),
+      );
+      expect(held).toMatchObject({ saved: false, held: true });
+
+      failRead = false;
+      await advanceSettled(clock, fs, 1_000);
+      const reread = await service.open({
+        requestId: "read-palette-after-reread",
+        importReport: { kind: "failed" },
+      });
+      expect(reread.records[LAYOUT_KEY]?.value).toEqual(original);
+
+      const resubmitted = await service.saveConfirmed(
+        confirmPin(
+          "confirm-after-reread",
+          pinnedOn(original, "pin-after-read"),
+        ),
+      );
+      expect(resubmitted).toMatchObject({
+        requestId: "confirm-after-reread",
+        saved: true,
+        record: { value: pinnedOn(original, "pin-after-read") },
+      });
+
+      const reopened = start(dir, new FsControl());
+      const snapshot = await reopened.service.open({
+        requestId: "reopen-palette-after-confirm",
+        importReport: { kind: "failed" },
+      });
+      expect(snapshot.records[LAYOUT_KEY]?.value).toEqual(
+        pinnedOn(original, "pin-after-read"),
+      );
     });
 
     it("imports the Local Storage value of a record whose reread finds no file", async () => {

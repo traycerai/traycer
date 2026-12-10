@@ -90,7 +90,7 @@ afterEach(() => {
 });
 
 describe("ArtifactToolbar actions", () => {
-  it("renders Comment and Send to chat with accessible names when both are given", async () => {
+  it("renders Comment and Send to agent with accessible names when both are given", async () => {
     const editor = mountToolbarEditor();
     editor.commands.setContent("hello world");
     editor.commands.selectAll();
@@ -112,11 +112,11 @@ describe("ArtifactToolbar actions", () => {
     const names = toolbarButtons(toolbar).map((button) => button.name);
 
     expect(names).toContain("Comment");
-    expect(names).toContain("Send to chat");
+    expect(names).toContain("Send to agent");
     editor.destroy();
   });
 
-  it("clicking Send to chat starts the quote action without collapsing the selection", async () => {
+  it("clicking Send to agent starts the quote action without collapsing the selection", async () => {
     const editor = mountToolbarEditor();
     editor.commands.setContent("hello world");
     editor.commands.selectAll();
@@ -136,7 +136,7 @@ describe("ArtifactToolbar actions", () => {
     );
     await revealBubbleMenu();
     const toolbar = screen.getByRole("toolbar", { hidden: true });
-    const button = findButton(toolbar, "Send to chat");
+    const button = findButton(toolbar, "Send to agent");
 
     expect(editor.state.selection.empty).toBe(false);
     fireEvent.mouseDown(button);
@@ -176,7 +176,7 @@ describe("ArtifactToolbar actions", () => {
 
     expect(names).not.toContain("Bold");
     expect(names).toContain("Comment");
-    expect(names).toContain("Send to chat");
+    expect(names).toContain("Send to agent");
     editor.destroy();
   });
 
@@ -212,7 +212,7 @@ describe("ArtifactToolbar actions", () => {
 
     expect(names).not.toContain("Bold");
     expect(names).toContain("Comment");
-    expect(names).toContain("Send to chat");
+    expect(names).toContain("Send to agent");
     editor.destroy();
   });
 

@@ -230,7 +230,7 @@ describe("<EpicConnectionToasts />", () => {
 
     await waitFor(() => {
       expect(sonner.info).toHaveBeenCalledWith(
-        "Your role on this Epic is now Editor.",
+        "Your role on this task is now Editor.",
         { id: "epic-role:epic-role-toast", cancel: null },
       );
     });
@@ -273,7 +273,7 @@ describe("<EpicConnectionToasts />", () => {
 
     await waitFor(() => {
       expect(sonner.info).toHaveBeenCalledWith(
-        "Your role on this Epic is now Editor.",
+        "Your role on this task is now Editor.",
         { id: "epic-role:epic-role-toast", cancel: null },
       );
     });

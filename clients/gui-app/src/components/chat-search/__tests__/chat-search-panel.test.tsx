@@ -205,7 +205,7 @@ describe("ChatSearchPanel: host reachability", () => {
     const { rerender } = render(<ChatSearchPanel onClose={vi.fn()} />);
 
     await user.type(
-      screen.getByRole("searchbox", { name: "Search chats" }),
+      screen.getByRole("searchbox", { name: "Search agents" }),
       "hello",
     );
 
@@ -260,10 +260,10 @@ describe("ChatSearchDialogHost layout", () => {
     useChatSearchStore.getState().setOpen(true, Date.now());
     render(<ChatSearchDialogHost />);
 
-    const dialog = screen.getByRole("dialog", { name: "Search chats" });
+    const dialog = screen.getByRole("dialog", { name: "Search agents" });
     expect(dialog.classList.contains("flex")).toBe(true);
     expect(dialog.classList.contains("flex-col")).toBe(true);
-    const panel = screen.getByRole("searchbox", { name: "Search chats" })
+    const panel = screen.getByRole("searchbox", { name: "Search agents" })
       .parentElement?.parentElement;
     if (panel === null || panel === undefined) {
       throw new Error("expected the chat search panel");
@@ -282,7 +282,7 @@ describe("ChatSearchPanel: query cap", () => {
 
     render(<ChatSearchPanel onClose={vi.fn()} />);
 
-    const input = screen.getByRole("searchbox", { name: "Search chats" });
+    const input = screen.getByRole("searchbox", { name: "Search agents" });
     expect(input.getAttribute("maxlength")).toBe(
       String(CHAT_SEARCH_MAX_QUERY_CHARS),
     );
@@ -322,7 +322,7 @@ describe("ChatSearchPanel: results view keyed by request", () => {
     await user.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
 
-    const input = screen.getByRole("searchbox", { name: "Search chats" });
+    const input = screen.getByRole("searchbox", { name: "Search agents" });
     await user.type(input, "changed");
 
     const collapsedToggle = screen.getByRole("button", { name: "3 matches" });
@@ -353,7 +353,7 @@ describe("ChatSearchPanel: count line and filter vocabulary", () => {
 
     render(<ChatSearchPanel onClose={vi.fn()} />);
 
-    expect(countLine().textContent).toBe("Searching chats…");
+    expect(countLine().textContent).toBe("Searching agents…");
   });
 
   it("counts both sections, with a plus on the one that has more pages", async () => {
@@ -373,12 +373,12 @@ describe("ChatSearchPanel: count line and filter vocabulary", () => {
     render(<ChatSearchPanel onClose={vi.fn()} />);
     // Message search starts at two characters, and only then is it counted.
     await user.type(
-      screen.getByRole("searchbox", { name: "Search chats" }),
+      screen.getByRole("searchbox", { name: "Search agents" }),
       "ab",
     );
 
     expect(countLine().textContent).toBe(
-      "2 chats by title · 1+ chats with message matches",
+      "2 agents by title · 1+ agents with message matches",
     );
   });
 
@@ -392,13 +392,13 @@ describe("ChatSearchPanel: count line and filter vocabulary", () => {
 
     const user = userEvent.setup();
     render(<ChatSearchPanel onClose={vi.fn()} />);
-    const input = screen.getByRole("searchbox", { name: "Search chats" });
+    const input = screen.getByRole("searchbox", { name: "Search agents" });
     const line = countLine();
 
     await user.type(input, "a");
 
     // Message search needs two characters, so no message count is claimed.
-    expect(line.textContent).toBe("1 chat by title");
+    expect(line.textContent).toBe("1 agent by title");
     expect(line.getAttribute("role")).toBe("status");
 
     await user.type(input, "b");
@@ -406,7 +406,7 @@ describe("ChatSearchPanel: count line and filter vocabulary", () => {
     // The same status node, now with the message half back.
     expect(countLine()).toBe(line);
     expect(line.textContent).toBe(
-      "1 chat by title · 0 chats with message matches",
+      "1 agent by title · 0 agents with message matches",
     );
   });
 
@@ -504,7 +504,7 @@ describe("ChatSearchPanel: an expanded message hit", () => {
   /** Renders the panel with a real query typed, which the expansion needs. */
   function renderSearching(onClose: () => void) {
     const view = render(<ChatSearchPanel onClose={onClose} />);
-    fireEvent.change(screen.getByRole("searchbox", { name: "Search chats" }), {
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search agents" }), {
       target: { value: "needle" },
     });
     return view;
@@ -678,7 +678,7 @@ describe("ChatSearchPanel: an expanded message hit", () => {
       await user.tab();
       // Straight to the next chat's header: three child rows and the
       // continuation sit between them and are not tab stops.
-      expect(focusedName()).toBe("Open chat title-c2 at its best match");
+      expect(focusedName()).toBe("Open agent title-c2 at its best match");
 
       disclosure.focus();
       const walked: string[] = [];
@@ -690,12 +690,12 @@ describe("ChatSearchPanel: an expanded message hit", () => {
         "Agent reply, Sep 8: alpha words",
         "Agent reply, Sep 8: beta words",
         "Show more matches",
-        "Open chat title-c2 at its best match",
+        "Open agent title-c2 at its best match",
         "Agent reply, Sep 8: zeta words",
       ]);
       // And back up through them.
       await user.keyboard("{ArrowUp}");
-      expect(focusedName()).toBe("Open chat title-c2 at its best match");
+      expect(focusedName()).toBe("Open agent title-c2 at its best match");
     });
 
     it("skips the hidden retained children once the group collapses, but keeps best", async () => {
@@ -722,7 +722,7 @@ describe("ChatSearchPanel: an expanded message hit", () => {
       await user.keyboard("{ArrowDown}");
       expect(focusedName()).toBe("Agent reply, Sep 8: alpha words");
       await user.keyboard("{ArrowDown}");
-      expect(focusedName()).toBe("Open chat title-c2 at its best match");
+      expect(focusedName()).toBe("Open agent title-c2 at its best match");
     });
 
     it("ArrowRight and ArrowLeft on a header open and close it without moving focus", async () => {
@@ -730,7 +730,7 @@ describe("ChatSearchPanel: an expanded message hit", () => {
       const user = userEvent.setup();
       renderSearching(vi.fn());
       const header = screen.getByRole("button", {
-        name: "Open chat title-c1 at its best match",
+        name: "Open agent title-c1 at its best match",
       });
       const disclosure = screen.getByRole("button", { name: "3 matches" });
       header.focus();

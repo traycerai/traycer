@@ -339,7 +339,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
       const expectedTitle =
         kind === "pool"
           ? "Could not reach the cloud"
-          : "This device's Traycer is too old to read published chats";
+          : "This device's Traycer is too old to read published agents";
       expect(await screen.findByText(expectedTitle)).not.toBeNull();
       const failedRead = runtime.messenger?.calls.find(
         (call) => call.method === method,
@@ -363,7 +363,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
         ).not.toBeNull();
         expect(
           screen.queryByText(
-            "This device's Traycer is too old to read published chats",
+            "This device's Traycer is too old to read published agents",
           ),
         ).toBeNull();
       }
@@ -426,11 +426,11 @@ describe("TabGroupView with the live and published chat renderers", () => {
       if (resolverOwnerUserId === null) {
         expect(await screen.findByText("here is the change")).not.toBeNull();
         expect(
-          screen.queryByText("This chat could not be identified"),
+          screen.queryByText("This agent could not be identified"),
         ).toBeNull();
       } else {
         expect(
-          await screen.findByText("This chat could not be identified"),
+          await screen.findByText("This agent could not be identified"),
         ).not.toBeNull();
         expect(screen.queryByText("here is the change")).toBeNull();
       }

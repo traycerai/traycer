@@ -77,9 +77,9 @@ describe("epic-sharing access lists report action", () => {
       activeDialog: "report-issue",
       reportIssueContext: {
         title: "Couldn't load collaborators",
-        message: "Epic collaborators could not be loaded.",
+        message: "Task collaborators could not be loaded.",
         code: null,
-        source: "Epic sharing",
+        source: "Task sharing",
       },
     });
   });
@@ -103,9 +103,9 @@ describe("epic-sharing access lists report action", () => {
       activeDialog: "report-issue",
       reportIssueContext: {
         title: "Couldn't load teams",
-        message: "Epic teams could not be loaded.",
+        message: "Task teams could not be loaded.",
         code: null,
-        source: "Epic sharing",
+        source: "Task sharing",
       },
     });
   });

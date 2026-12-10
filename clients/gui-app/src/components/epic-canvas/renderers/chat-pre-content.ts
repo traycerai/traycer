@@ -590,7 +590,7 @@ export function chatPreContentReport(
       ).reportTitle,
       message: "The agent could not be opened.",
       code: fatalClose.code,
-      source: "Chat",
+      source: "Agent",
     });
   }
   const axes = chatPreContentAxes(input);
@@ -606,7 +606,7 @@ export function chatPreContentReport(
       `strip=${axes.strip}`,
     ].join(" "),
     code: input.session?.retries?.code ?? null,
-    source: "Chat",
+    source: "Agent",
   });
 }
 

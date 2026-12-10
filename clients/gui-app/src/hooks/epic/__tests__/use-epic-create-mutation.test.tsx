@@ -1013,7 +1013,7 @@ describe("useEpicCreateForClient seed hold", () => {
         "The retry was refused: You don't have permission to do that.",
       );
       // Never the definite failure: nobody verified the create did not run.
-      expect(toastText()).not.toContain("Couldn't create epic.");
+      expect(toastText()).not.toContain("Couldn't create task.");
     });
 
     function createFloorRefusal(): HostMethodVersionUnsatisfiedError {
@@ -1059,7 +1059,7 @@ describe("useEpicCreateForClient seed hold", () => {
       toastFloorRefusal("host-1");
 
       expect(toast.error).toHaveBeenCalledWith(
-        "Couldn't create epic.",
+        "Couldn't create task.",
         expect.objectContaining({
           description: createWithoutCloudVerdictMessage(
             composerHostLabel(testState.directoryEntries, "host-1"),
@@ -1067,7 +1067,7 @@ describe("useEpicCreateForClient seed hold", () => {
         }),
       );
       expect(JSON.stringify(vi.mocked(toast.error).mock.calls)).toContain(
-        "Work Mac can't create epics",
+        "Work Mac can't create tasks",
       );
       expect(pollMocks.pollEpicExistence).not.toHaveBeenCalled();
     });
@@ -1077,7 +1077,7 @@ describe("useEpicCreateForClient seed hold", () => {
       toastFloorRefusal(null);
 
       expect(toast.error).toHaveBeenCalledWith(
-        "Couldn't create epic.",
+        "Couldn't create task.",
         expect.objectContaining({
           description: createWithoutCloudVerdictMessage(
             composerHostLabel([], null),
@@ -1100,7 +1100,7 @@ describe("useEpicCreateForClient seed hold", () => {
         expect(toastText()).toContain("may or may not have gone through");
       });
       expect(toastText()).toContain(
-        "The retry was refused: Traycer couldn't confirm your sign-in on the device that answered. Sign in again, or update that device, then check your epics before trying again.",
+        "The retry was refused: Traycer couldn't confirm your sign-in on the device that answered. Sign in again, or update that device, then check your tasks before trying again.",
       );
     });
 
@@ -1126,7 +1126,7 @@ describe("useEpicCreateForClient seed hold", () => {
         expect(toastText()).toContain("may or may not have gone through");
       });
       expect(toastText()).not.toContain("The retry was refused");
-      expect(toastText()).not.toContain("Couldn't create epic.");
+      expect(toastText()).not.toContain("Couldn't create task.");
     });
 
     // A poll that cannot tell, or one that rejects, leaves the outcome as
@@ -1148,7 +1148,7 @@ describe("useEpicCreateForClient seed hold", () => {
       expect(toastText()).toContain(
         "The retry was refused: You don't have permission to do that.",
       );
-      expect(toastText()).not.toContain("Couldn't create epic.");
+      expect(toastText()).not.toContain("Couldn't create task.");
     });
 
     it("keeps the outcome unknown and labels the retry's refusal when the poll rejects", async () => {
@@ -1167,7 +1167,7 @@ describe("useEpicCreateForClient seed hold", () => {
       expect(toastText()).toContain(
         "The retry was refused: You don't have permission to do that.",
       );
-      expect(toastText()).not.toContain("Couldn't create epic.");
+      expect(toastText()).not.toContain("Couldn't create task.");
     });
 
     // The error the retrying messenger hands back when attempt 1 was sent

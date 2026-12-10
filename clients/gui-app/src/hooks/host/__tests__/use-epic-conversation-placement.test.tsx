@@ -168,7 +168,7 @@ describe("useEpicConversationPlacement", () => {
     expect(result.current.followsEffective).toBe(false);
   });
 
-  it("keys the memory per EPIC: another Epic's pin, and the window's landing pin, are not this Epic's", () => {
+  it("keys the memory per EPIC: another Epic's pin, and the window's landing pin, are not this task's", () => {
     // The mechanism the whole change turns on. The modal used to share the
     // landing composer's WINDOW-keyed pin, so a pick in one Epic moved every
     // other Epic's default and the landing chip with it. Two Epics, one

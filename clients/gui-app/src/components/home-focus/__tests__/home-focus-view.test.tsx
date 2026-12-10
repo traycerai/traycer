@@ -1003,7 +1003,7 @@ describe("<HomeFocusView /> stop controls", () => {
     const stop = screen.getByTestId("home-focus-background-stop");
     expect(stop.hasAttribute("disabled")).toBe(true);
     expect(stop.getAttribute("aria-label")).toContain(
-      "Stop this from the chat",
+      "Stop this in the conversation",
     );
   });
 

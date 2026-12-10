@@ -222,7 +222,7 @@ export interface ChatLowerAccessState {
 function chatSendDisabledHint(access: ChatLowerAccessState): string | null {
   if (access.canAct) return null;
   if (access.readOnlyNotice !== null) return access.readOnlyNotice;
-  if (access.isViewer) return "You have view-only access to this chat";
+  if (access.isViewer) return "You have view-only access to this agent";
   return CHAT_STREAM_RECONNECTING_COPY;
 }
 
@@ -1444,7 +1444,7 @@ function SubagentViewNotice(props: { readonly view: SubagentDockView }) {
       ) : null}
       <SubagentContinueAsChatButton testId="subagent-view-notice-continue" />
       <Button type="button" variant="outline" size="xs" onClick={view.close}>
-        Back to chat
+        Back to agent
       </Button>
     </div>
   );

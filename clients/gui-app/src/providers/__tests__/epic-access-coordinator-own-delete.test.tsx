@@ -60,7 +60,7 @@ const TAB_NAME = "Synthetic task";
 const TAB = { epicId: EPIC_ID, tabId: TAB_ID, tabName: TAB_NAME };
 const EPOCH = "own-delete-epoch-1";
 const DELETER = "Alice";
-const DELETED_TOAST = `Epic "${TAB_NAME}" was deleted`;
+const DELETED_TOAST = `Task "${TAB_NAME}" was deleted`;
 const ACCESS_TOAST_OPTIONS = { id: `epic-access:${EPIC_ID}`, cancel: null };
 
 type ToastFn = (

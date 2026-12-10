@@ -727,7 +727,7 @@ export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
     );
   } else {
     panelContent = (
-      <ul role="tree" aria-label="Epic artifacts tree" className="space-y-0.5">
+      <ul role="tree" aria-label="Task artifacts tree" className="space-y-0.5">
         {localRootPending !== null && (
           <PendingCreateRow depth={0} name={localRootPending.name} />
         )}

@@ -903,21 +903,21 @@ const UNREACHABLE_COPY: Record<
   offline: (server) => ({
     title: `This app can't reach ${server} right now`,
     detail:
-      "The chat's agent session is on a host that is offline. The app still shows its last result.",
+      "The agent session is on a host that is offline. The app still shows its last result.",
   }),
   "not-owner": () => ({
-    title: "Only the chat's owner can use this app",
+    title: "Only the agent's owner can use this app",
     detail: "The app still shows its last result.",
   }),
   "session-changed": () => ({
     title: "This app's agent session has ended",
     detail:
-      "The chat moved to a new agent session after this app ran. The app still shows its last result.",
+      "The agent started a new session after this app ran. The app still shows its last result.",
   }),
   unsupported: () => ({
     title: "This app can't run tools here",
     detail:
-      "The chat's agent or its host does not serve apps. The app still shows its last result.",
+      "The agent or its host does not serve apps. The app still shows its last result.",
   }),
 };
 

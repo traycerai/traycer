@@ -260,7 +260,7 @@ describe("PhaseMigrationController", () => {
 
     expect(controller.snapshot(PHASE_TAB_ID)).toMatchObject({
       status: "error",
-      errorMessage: "The migrated Epic could not be attached to this tab.",
+      errorMessage: "The migrated task could not be attached to this tab.",
     });
     expect(completionListener).not.toHaveBeenCalled();
     expect(

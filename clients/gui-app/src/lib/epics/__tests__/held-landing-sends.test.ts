@@ -845,7 +845,7 @@ describe("a landing Send on the desktop", () => {
     expect(main.stamps()).toEqual({});
     expect(main.draftIds("w1")).toEqual([]);
     expect(shownDrafts(reloaded)).toEqual([]);
-    expect(toasts.info).toHaveBeenCalledWith("Epic created in the background.");
+    expect(toasts.info).toHaveBeenCalledWith("Task created in the background.");
   });
 
   it("is given up when the account that looked is no longer signed in once the host answers", async () => {
@@ -868,7 +868,7 @@ describe("a landing Send on the desktop", () => {
     await elapse(0);
     expect(main.stamps()).toEqual({});
     expect(main.draftIds("w1")).toEqual([DRAFT]);
-    expect(toasts.error).toHaveBeenCalledWith("Couldn't create epic.");
+    expect(toasts.error).toHaveBeenCalledWith("Couldn't create task.");
   });
 
   it("waits for a window that does not know its account yet, so a sibling that does makes the one look", async () => {
@@ -908,7 +908,7 @@ describe("a landing Send on the desktop", () => {
     expect(stampShown(window, DRAFT)).toBe(false);
     expect(main.draftIds("w1")).toEqual([DRAFT]);
     expect(textOf(window, DRAFT)).toEqual(doc("ship it"));
-    expect(toasts.error).toHaveBeenCalledWith("Couldn't create epic.");
+    expect(toasts.error).toHaveBeenCalledWith("Couldn't create task.");
   });
 
   it("after a relaunch at 30 s is settled at Send+90 s: delivered if the host has it, from main's copy too", async () => {
@@ -1596,14 +1596,14 @@ describe("a landing Send on the desktop", () => {
         await elapse(1);
         expect(host.asked).toEqual([]);
         expect(main.draftIds("w1")).toEqual([DRAFT]);
-        expect(toasts.error).toHaveBeenCalledWith("Couldn't create epic.");
+        expect(toasts.error).toHaveBeenCalledWith("Couldn't create task.");
       } else {
         await elapse(launchedAt + 8_999 - Date.now());
         expect(stampShown(window, DRAFT)).toBe(true);
         await elapse(launchedAt + 10_000 - Date.now());
         expect(main.draftIds("w1")).toEqual([DRAFT]);
         expect(textOf(window, DRAFT)).toEqual(doc("ship it"));
-        expect(toasts.error).toHaveBeenCalledWith("Couldn't create epic.");
+        expect(toasts.error).toHaveBeenCalledWith("Couldn't create task.");
         signIn(window.auth, ALICE);
         hostClient.open();
         await elapse(1_000);
@@ -1691,7 +1691,7 @@ describe("a landing Send on the desktop", () => {
         expect(main.draftIds("w1")).toEqual([DRAFT]);
         expect(JSON.parse(sends.read(recordKey) ?? "null")).toMatchObject({
           status: "failed",
-          failureReason: "Couldn't create the epic.",
+          failureReason: "Couldn't create the task.",
         });
         await elapse(1_001);
         expect(main.draftIds("w1")).toEqual([DRAFT]);
@@ -3397,7 +3397,7 @@ describe("a landing Send on the desktop", () => {
 
     await elapse(SETTLE_RETRY_MS);
     expect(shownDrafts(window)).toEqual([]);
-    expect(toasts.info).toHaveBeenCalledWith("Epic created in the background.");
+    expect(toasts.info).toHaveBeenCalledWith("Task created in the background.");
     await landed(main.disk.flush());
     await elapse(0);
     expect(main.view().deliveries).toMatchObject([

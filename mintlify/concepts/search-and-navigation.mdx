@@ -1,7 +1,7 @@
 ---
 title: "Search and navigation"
-description: "Find commands, Tasks and chat messages, go back and forward, reopen closed tabs, work across windows, and use the Home tab."
-keywords: ['command palette', 'search chats', 'search', 'back', 'forward', 'reopen closed tab', 'new window', 'home tab', 'text search', 'navigation']
+description: "Find commands, Tasks and agent messages, go back and forward, reopen closed tabs, work across windows, and use the Home tab."
+keywords: ['command palette', 'search agents', 'search', 'back', 'forward', 'reopen closed tab', 'new window', 'home tab', 'text search', 'navigation']
 ---
 
 This page covers the ways to find things and move around in Traycer Desktop. Every shortcut below is a default; change them in [Keybindings](/settings/keybindings).
@@ -28,7 +28,7 @@ The palette groups what it finds:
 | **Recent** | The last 8 commands you ran. |
 | **Suggested** | Commands for the composer you're typing in, such as **Change model…**, **Switch provider** and **Drafts**. |
 | **Tasks** | Your Tasks. |
-| **Actions** | App commands, such as **Search chats**, **Reopen closed tab** and **Go back**. |
+| **Actions** | App commands, such as **Search agents**, **Reopen closed tab** and **Go back**. |
 | **Navigation** | Places to go, such as **Open Tasks**, **Open App Settings** and each Settings section. |
 | **Theme** | **Light**, **Dark** or **System**. |
 | **Help** | **Open keybindings reference** and **Report issue**. |
@@ -39,9 +39,11 @@ To pin a command, hover it, or select it with the arrow keys, and click the pin 
 
 Some commands open a second list, for example to pick a model. **Esc** goes back one level; at the top level, it closes the palette.
 
-## Search Chats
+<a id="search-chats" />
 
-**Search chats** finds chats by title and by what was said in them. Press ⌘⇧F / Ctrl+Shift+F, or run **Search chats** from the command palette.
+## Search Agents
+
+**Search agents** finds agents by title or message content. Press ⌘⇧F / Ctrl+Shift+F, or run **Search agents** from the command palette.
 
 Type to search. Titles match from the first character; messages match from 2 characters.
 
@@ -51,18 +53,18 @@ Type to search. Titles match from the first character; messages match from 2 cha
 | Message filter | **All messages**, **You** (what you typed), or **Agent reply**. |
 | Date | **Any time**, **Past day**, **Past week**, **Past month** or **Past year**. |
 
-Results come in two parts: chats whose title matches, then chats with matching messages. Expand a chat to see its matching messages. Click a result to open the chat at that message. Use the arrow keys to move through results.
+Agents with matching titles appear first, followed by agents with matching messages. Expand an agent to see its matching messages. Click a result to open the agent at that message. Use the arrow keys to move through results.
 
-Search chats looks through the chats stored on the [active host](/concepts/hosts).
+Search covers agents stored on the [active host](/concepts/hosts).
 
 <Note>
-  Search chats needs a recent host. On an older one, the dialog says "Chat search isn't available on this host. Update Traycer Host to search your chats." Update the host from [Overview](/settings/host).
+  Agent search needs a recent host. On an older one, the dialog says "Agent search isn't available on this host. Update Traycer Host to search your agents." Update the host from [Overview](/settings/host).
 </Note>
 
 You can also start from other searches:
 
-- **History.** Its search finds Tasks and messages. **Refine in chat search** continues in Search chats. See [History](/concepts/history#search).
-- **Agents panel.** Searching the panel also finds matching messages in the Task. Click **All tasks** to search every Task in Search chats.
+- **History.** Its search finds Tasks and messages. **Refine in messages search** continues in Search agents. See [History](/concepts/history#search).
+- **Agents panel.** Searching the panel also finds matching messages in the Task. Click **All tasks** to search every Task in Search agents.
 
 ## Text Search
 
@@ -97,7 +99,7 @@ Press ⌘⇧T / Ctrl+Shift+T to reopen what you closed last. You can also choose
 
 ### Reading Position
 
-Chats, artifacts, files and diffs remember where you were reading. When you switch back to one, or close it and open it again later, it returns to the same place. Terminals and command output show their latest output when they are opened again.
+Agent conversations, artifacts, files and diffs remember where you were reading. When you switch back to one, or close it and open it again later, it returns to the same place. Terminals and command output show their latest output when they are opened again.
 
 ## Windows
 

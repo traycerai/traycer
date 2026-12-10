@@ -44,8 +44,8 @@ export function UnanswerableInterviewNotice({
   const count = interviews.length;
   const plural = count > 1;
   const headline = plural
-    ? `This chat is waiting on ${count} questions that can no longer be shown.`
-    : "This chat is waiting on a question that can no longer be shown.";
+    ? `This agent is waiting on ${count} questions that can no longer be shown.`
+    : "This agent is waiting on a question that can no longer be shown.";
   const detail = plural
     ? "Sending is blocked until they are resolved. Dismissing them records the questions as unanswered and unblocks the composer."
     : "Sending is blocked until it is resolved. Dismissing it records the question as unanswered and unblocks the composer.";

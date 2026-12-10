@@ -1439,9 +1439,20 @@ describe("RunnerIpcBridge", () => {
       });
       const beforeStaleEnd = presentationPayloads(windowA).length;
 
-      // A's attempt is superseded: ending it from its live window leaves B's.
+      // A's superseded attempt cannot end B's newer presentation.
       await cancel(eventA, attemptA);
       expect(presentationPayloads(windowA)).toHaveLength(beforeStaleEnd);
+      expect(latestPresentation(windowB)).toMatchObject({
+        kind: "signing-in",
+        ownerWindowId: "window-b",
+        attemptId: attemptB,
+      });
+
+      const beforeNonOwnerEnd = presentationPayloads(windowA).length;
+
+      // A cannot cancel B's active attempt from A's still-live window.
+      await cancel(eventA, attemptB);
+      expect(presentationPayloads(windowA)).toHaveLength(beforeNonOwnerEnd);
       expect(latestPresentation(windowB)).toMatchObject({
         kind: "signing-in",
         ownerWindowId: "window-b",
