@@ -7,6 +7,7 @@ import {
   type DraftRowDeleteOutcome,
   deleteLandingDraftRow,
 } from "@/lib/drafts/draft-inventory-actions";
+import { PressLegs } from "@/hooks/use-write-press";
 import {
   acquireDraftMirrorSession,
   releaseDraftMirrorSession,
@@ -392,7 +393,13 @@ describe("landing draft settings", () => {
         await switchAccount(main, undoAccount);
         const undo = deleted.undo;
         act(() => {
-          expect(undo()).toBe(true);
+          expect(
+            undo({
+              signIn: null,
+              notice: { shows: () => false, hold: () => undefined },
+              legs: new PressLegs(),
+            }),
+          ).toBe(true);
         });
         const restored = useLandingDraftStore.getState().drafts[0];
         expect(restored.id).not.toBe(draftId);
