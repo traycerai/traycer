@@ -329,6 +329,10 @@ function editorHandle(content: JsonContent): ComposerPromptEditorHandle {
       current = next;
     },
     syncContent: () => undefined,
+    projectHostDraft: (nextContent) => {
+      current = nextContent;
+      return true;
+    },
     resetContent: () => undefined,
     insertFileAttachment: () => false,
     settleFileAttachment: () => false,
