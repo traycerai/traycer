@@ -20,7 +20,7 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { invalidateEnvironmentReads } from "@/hooks/environment/use-environment-cloud";
-import { TeamPermissions } from "@/components/settings/environment/team-permissions";
+import { EnvironmentPolicy } from "@/components/settings/environment/team-permissions";
 import { TeamProviderKeys } from "@/components/settings/environment/team-provider-keys";
 import { SecretsSettingsPanel } from "@/components/settings/panels/secrets-settings-panel";
 import { SecretsPage } from "@/components/settings/secrets/secrets-page";
@@ -604,7 +604,7 @@ describe("TeamProviderKeys", () => {
   });
 });
 
-describe("TeamPermissions", () => {
+describe("EnvironmentPolicy", () => {
   const policy = (revision: number, body: string) =>
     configurationItem({
       kind: "auto_policy",
@@ -667,7 +667,7 @@ describe("TeamPermissions", () => {
         }),
         "environment.members": () => members,
       });
-      render(<TeamPermissions>{null}</TeamPermissions>, {
+      render(<EnvironmentPolicy />, {
         wrapper: harness.Wrapper,
       });
 
@@ -699,7 +699,7 @@ describe("TeamPermissions", () => {
         ],
       }),
     });
-    render(<TeamPermissions>{null}</TeamPermissions>, {
+    render(<EnvironmentPolicy />, {
       wrapper: harness.Wrapper,
     });
 
@@ -729,7 +729,7 @@ describe("TeamPermissions", () => {
           reason: null,
         }),
       });
-      render(<TeamPermissions>{null}</TeamPermissions>, {
+      render(<EnvironmentPolicy />, {
         wrapper: harness.Wrapper,
       });
 
@@ -789,7 +789,7 @@ describe("TeamPermissions", () => {
         "environment.members": () => members,
       },
     );
-    render(<TeamPermissions>{null}</TeamPermissions>, {
+    render(<EnvironmentPolicy />, {
       wrapper: harness.Wrapper,
     });
 
@@ -806,31 +806,7 @@ describe("TeamPermissions", () => {
     );
   });
 
-  it("draws the page's regions below the policy", async () => {
-    const harness = mountTeamPage(poolSource("editor"), {
-      "environment.configuration.items": () => ({
-        items: [policy(3, "Allow reads")],
-      }),
-      "environment.members": () => members,
-    });
-    render(
-      <TeamPermissions>
-        <div data-testid="below-the-policy" />
-      </TeamPermissions>,
-      { wrapper: harness.Wrapper },
-    );
-
-    const policyBox = await screen.findByRole("textbox", {
-      name: "Approval policy",
-    });
-    expect(
-      policyBox.compareDocumentPosition(
-        screen.getByTestId("below-the-policy"),
-      ) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).not.toBe(0);
-  });
-
-  it("names the team in the subtitle, and a failed policy read shows one line whose Retry reads again", async () => {
+  it("shows a failed policy read with a Retry that reads again", async () => {
     let fail = true;
     const harness = mountTeamPage(poolSource("editor"), {
       "environment.configuration.items": () => {
@@ -854,18 +830,13 @@ describe("TeamPermissions", () => {
         ],
       }),
     });
-    render(<TeamPermissions>{null}</TeamPermissions>, {
+    render(<EnvironmentPolicy />, {
       wrapper: harness.Wrapper,
     });
 
     const failure = await screen.findByText(
       "Couldn't read Acme's permissions.",
     );
-    expect(
-      await screen.findByText(
-        "What agents may do without asking, on every host running Acme.",
-      ),
-    ).toBeTruthy();
     const reads = harness.paramsOf("environment.configuration.items").length;
 
     fail = false;
@@ -930,7 +901,7 @@ describe("TeamPermissions", () => {
           ],
         }),
       });
-      render(<TeamPermissions>{null}</TeamPermissions>, {
+      render(<EnvironmentPolicy />, {
         wrapper: harness.Wrapper,
       });
 
@@ -972,7 +943,7 @@ describe("TeamPermissions", () => {
         ],
       }),
     });
-    render(<TeamPermissions>{null}</TeamPermissions>, {
+    render(<EnvironmentPolicy />, {
       wrapper: harness.Wrapper,
     });
 
@@ -999,7 +970,7 @@ describe("TeamPermissions", () => {
       }),
       "environment.members": () => Promise.reject(new Error("roster down")),
     });
-    render(<TeamPermissions>{null}</TeamPermissions>, {
+    render(<EnvironmentPolicy />, {
       wrapper: harness.Wrapper,
     });
 
@@ -1021,7 +992,7 @@ describe("TeamPermissions", () => {
         return { outcome: "refused", reason: "policy_stale" };
       },
     });
-    render(<TeamPermissions>{null}</TeamPermissions>, {
+    render(<EnvironmentPolicy />, {
       wrapper: harness.Wrapper,
     });
 
@@ -1057,7 +1028,7 @@ describe("TeamPermissions", () => {
         reason: null,
       }),
     });
-    render(<TeamPermissions>{null}</TeamPermissions>, {
+    render(<EnvironmentPolicy />, {
       wrapper: harness.Wrapper,
     });
 

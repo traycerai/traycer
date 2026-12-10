@@ -20,7 +20,10 @@ import {
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
 import { stopAgentRequestSchema } from "@traycer/protocol/host/agent/shared";
-import type { BackgroundItem } from "@traycer/protocol/host/agent/gui/subscribe";
+import type {
+  BackgroundItem,
+  ChatApprovalState,
+} from "@traycer/protocol/host/agent/gui/subscribe";
 import { expectScrollableDialogLayout } from "@/components/ui/__tests__/dialog-scroll-layout-assertions";
 
 /**
@@ -120,6 +123,27 @@ const messengerRef = vi.hoisted(() => ({
 const bindingRef = vi.hoisted(() => ({
   value: null as TestHostBinding | null,
 }));
+type ApprovalPlacement =
+  | { readonly kind: "pending" }
+  | { readonly kind: "own_settings" }
+  | {
+      readonly kind: "binding";
+      readonly query: {
+        readonly isError: boolean;
+        readonly data: {
+          readonly environment: {
+            readonly environmentId: string;
+            readonly ownerKind: "user" | "team";
+          };
+        };
+      };
+    };
+const approvalPlacement = vi.hoisted((): { current: ApprovalPlacement } => ({
+  current: { kind: "pending" },
+}));
+const physicalHostId = vi.hoisted((): { current: string | null } => ({
+  current: null,
+}));
 
 function requireGlobalClient(): HostClient<HostRpcRegistry> {
   if (globalClientRef.value === null) {
@@ -144,6 +168,15 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostClient: requireGlobalClient,
   useHostBinding: requireBinding,
+}));
+vi.mock("@/hooks/bots/use-environment-host-read-query", () => ({
+  useEnvironmentHostReadQuery: () => approvalPlacement.current,
+}));
+vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
+  useReactiveLocalHostId: () => physicalHostId.current,
+}));
+vi.mock("@/hooks/host/use-reactive-host-readiness", () => ({
+  useReactiveHostReadiness: () => ({ canExecute: true }),
 }));
 
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
@@ -369,6 +402,25 @@ function surfacesProps(
   };
 }
 
+function approval(): ChatApprovalState {
+  return {
+    approvalId: "approval-1",
+    toolName: "bash",
+    description: "Run a shell command",
+    input: { command: "git push --force" },
+    requestedAt: 1,
+    reason: {
+      rule: "Force push",
+      text: "auto: no judge configured",
+      tier: "soft",
+    },
+    reviewing: null,
+    kind: "tool",
+    planId: null,
+    actions: [],
+  };
+}
+
 function tile(
   props: ChatLowerInteractionSurfacesProps,
   queryClient: QueryClient,
@@ -419,6 +471,8 @@ beforeEach(() => {
   const client = buildGlobalClient();
   globalClientRef.value = client;
   bindingRef.value = { hostId: null, hostClient: client };
+  approvalPlacement.current = { kind: "pending" };
+  physicalHostId.current = null;
 });
 
 afterEach(() => {
@@ -431,6 +485,8 @@ afterEach(() => {
   globalClientRef.value = null;
   messengerRef.value = null;
   bindingRef.value = null;
+  approvalPlacement.current = { kind: "pending" };
+  physicalHostId.current = null;
 });
 
 describe("composer cascade-stop dialog host routing", () => {
@@ -488,6 +544,78 @@ describe("composer cascade-stop dialog host routing", () => {
 
     expect(onStopTurn).toHaveBeenCalledTimes(1);
     expect(messengerRef.value?.calls).toHaveLength(0);
+  });
+});
+
+describe("approval settings links from the chat tile", () => {
+  it("opens Permissions without a Judge target for a remote Team host", () => {
+    const onOpenSettings =
+      vi.fn<ChatLowerInteractionSurfacesProps["approvals"]["onOpenSettings"]>();
+    approvalPlacement.current = {
+      kind: "binding",
+      query: {
+        isError: false,
+        data: {
+          environment: { environmentId: "team-env", ownerKind: "team" },
+        },
+      },
+    };
+    const props = surfacesProps(() => null);
+    render(
+      tile(
+        {
+          ...props,
+          approvals: {
+            ...props.approvals,
+            pendingApprovals: [approval()],
+            onOpenSettings,
+          },
+        },
+        new QueryClient(),
+      ),
+    );
+
+    expect(screen.getByText("Open Permissions")).not.toBeNull();
+    expect(screen.queryByText("Fix in Permissions ▸ Judge")).toBeNull();
+    expect(screen.queryByTestId("approval-allow-from-now-on")).toBeNull();
+    expect(screen.getByRole("button", { name: "Approve" })).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Deny" })).not.toBeNull();
+    fireEvent.click(screen.getByText("Open Permissions"));
+    expect(onOpenSettings).toHaveBeenCalledWith({
+      section: "permissions",
+      tab: null,
+      draft: null,
+      resetToGeneral: false,
+    });
+  });
+
+  it("keeps the Judge link for a Local approval on the physical computer", () => {
+    physicalHostId.current = TAB_HOST.hostId;
+    approvalPlacement.current = { kind: "own_settings" };
+    const onOpenSettings =
+      vi.fn<ChatLowerInteractionSurfacesProps["approvals"]["onOpenSettings"]>();
+    const props = surfacesProps(() => null);
+    render(
+      tile(
+        {
+          ...props,
+          approvals: {
+            ...props.approvals,
+            pendingApprovals: [approval()],
+            onOpenSettings,
+          },
+        },
+        new QueryClient(),
+      ),
+    );
+
+    fireEvent.click(screen.getByText("Fix in Permissions ▸ Judge"));
+    expect(onOpenSettings).toHaveBeenCalledWith({
+      section: "permissions",
+      tab: "judge",
+      draft: null,
+      resetToGeneral: false,
+    });
   });
 });
 
