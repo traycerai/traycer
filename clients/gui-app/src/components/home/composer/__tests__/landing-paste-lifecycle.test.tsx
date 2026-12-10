@@ -41,6 +41,7 @@ import {
 } from "@/lib/composer/composer-clipboard";
 import { bytesToBase64 } from "@/lib/composer/image-base64";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
+import { legacyAttachmentGroupContent } from "@/lib/composer/__tests__/legacy-attachment-group-fixtures";
 import { pngBytesOfSize } from "@/lib/composer/__tests__/composer-image-preparation-fixtures";
 import {
   deleteImageBytesUnchecked,
@@ -108,6 +109,8 @@ const mocks = vi.hoisted(() => ({
   capturedHandle: {
     current: null as ComposerPromptEditorHandle | null,
   },
+  projectHostDraftFocus:
+    vi.fn<(before: Element | null, after: Element | null) => void>(),
   deferEditorReady: false,
   deferredEditorReady: null as (() => void) | null,
   /** What the renderer's file drop host resolves a dropped file to. */
@@ -258,8 +261,16 @@ vi.mock(
         instance.setContent(content, selection),
       syncContent: (content, selection) =>
         instance.syncContent(content, selection),
-      projectHostDraft: (content, selection, bodyChanged) =>
-        instance.projectHostDraft(content, selection, bodyChanged),
+      projectHostDraft: (content, selection, bodyChanged) => {
+        const activeBefore = document.activeElement;
+        const applied = instance.projectHostDraft(
+          content,
+          selection,
+          bodyChanged,
+        );
+        mocks.projectHostDraftFocus(activeBefore, document.activeElement);
+        return applied;
+      },
       resetContent: (content, selection) =>
         instance.resetContent(content, selection),
       insertFileAttachment: (attrs) => instance.insertFileAttachment(attrs),
@@ -699,6 +710,7 @@ beforeEach(async () => {
   mocks.scheduleLandingImageReconcile.mockImplementation(() => undefined);
   mocks.rewriteResults.length = 0;
   mocks.capturedHandle.current = null;
+  mocks.projectHostDraftFocus.mockClear();
   mocks.deferEditorReady = false;
   mocks.deferredEditorReady = null;
   mocks.resolveDroppedFilePaths.mockReset();
@@ -1006,6 +1018,468 @@ describe("a Start page opened before the host was ever ready (real editor)", () 
 describe("mounted landing editor host body updates", () => {
   afterEach(() => resetDraftMirrorCoordinatorForTests());
 
+  it("projects the accepted host null selection on the first pool return", async () => {
+    resetDraftMirrorCoordinatorForTests();
+    bindLandingAdoptionHost("host-test");
+    mocks.followEffectivePlacement = true;
+    mocks.deferEditorReady = true;
+    const authority = mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: "host-test",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
+      savedPick: "host-test",
+      readyComputers: ["host-test"],
+      pool: "ready",
+    });
+    const draftId = "landing-pool-host-selection-recovery";
+    const bodyA = typed("host body A");
+    const bodyB = typed("recovered body B");
+    const initialBase = landingDocument(draftId, 1, bodyA);
+    await applyIncomingDraftDocument({
+      ...initialBase,
+      portable: { ...initialBase.portable, selection: null },
+    });
+    const tree = (
+      <DraftSurfaceProvider draftId={draftId}>
+        <WindowHostLatches
+          startPageAwaitingHost={false}
+          hasBeenDefaultHostReady
+        >
+          <LandingComposer
+            draftId={draftId}
+            pendingCreateId={null}
+            initialSettings={null}
+            workspaceControls={() => null}
+          />
+        </WindowHostLatches>
+      </DraftSurfaceProvider>
+    );
+    const view = render(tree);
+    await waitFor(() => {
+      expect(screen.getByTestId("composer-editor")).toBeTruthy();
+      expect(mocks.capturedHandle.current).not.toBeNull();
+      expect(mocks.capturedHandle.current?.isReady()).toBe(false);
+      expect(mocks.deferredEditorReady).not.toBeNull();
+    });
+
+    const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
+    if (runtime === null)
+      throw new Error("expected the retained draft runtime");
+    expect(runtime.attached()).toBe(true);
+    const recoveryConfirmed = vi.fn();
+    act(() => {
+      expect(
+        runtime.applyRecoveryUpgrade(
+          landingDraftContentFingerprint(bodyA),
+          bodyB,
+          recoveryConfirmed,
+        ),
+      ).toBe(true);
+    });
+    const recoveryRevision = runtime.store.getState().contentRevision;
+
+    const acceptedBBase = landingDocument(draftId, 2, bodyB);
+    await applyIncomingDraftDocument({
+      ...acceptedBBase,
+      lastTouchedAt: 20,
+      portable: { ...acceptedBBase.portable, selection: null },
+    });
+    expect(runtime.hasPendingRecovery()).toBe(true);
+    expect(recoveryConfirmed).not.toHaveBeenCalled();
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === draftId),
+    ).toMatchObject({
+      content: bodyB,
+      selection: null,
+      lastTouchedAt: 20,
+      generation: 0,
+      syncedGeneration: 0,
+      namedHostId: null,
+    });
+    expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(
+      "host-test",
+    );
+
+    act(() => {
+      authority.goCold("host-test");
+    });
+    expect(useSelectionAuthorityStore.getState().servingPeer).toMatchObject({
+      kind: "pool",
+    });
+    expect(useSelectionAuthorityStore.getState().effectiveHostId).not.toBe(
+      "host-test",
+    );
+    expect(screen.queryByTestId("composer-editor")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Connect a computer" }),
+    ).toBeTruthy();
+    expect(runtime.attached()).toBe(true);
+
+    const intermediateC = landingDocument(
+      draftId,
+      3,
+      typed("intermediate body C"),
+    );
+    const finalBBase = landingDocument(draftId, 4, bodyB);
+    act(() => {
+      expect(
+        applyLandingHostDocuments([
+          {
+            ...intermediateC,
+            portable: { ...intermediateC.portable, selection: null },
+          },
+          {
+            ...finalBBase,
+            lastTouchedAt: 40,
+            portable: { ...finalBBase.portable, selection: null },
+          },
+        ]),
+      ).toEqual([{ taken: true }, { taken: true }]);
+    });
+    expect(runtime.hasPendingRecovery()).toBe(true);
+    expect(recoveryConfirmed).not.toHaveBeenCalled();
+
+    const focusSentinel = document.createElement("button");
+    document.body.appendChild(focusSentinel);
+    focusSentinel.focus();
+    try {
+      mocks.deferEditorReady = false;
+      mocks.deferredEditorReady = null;
+      mocks.projectHostDraftFocus.mockClear();
+      expect(document.activeElement).toBe(focusSentinel);
+      act(() => {
+        authority.connectComputer("host-test");
+      });
+      await act(async () => {
+        expect(await authority.activate("host-test")).toEqual({ ok: true });
+      });
+      act(() => {
+        authority.finishReturnDamping();
+      });
+      expect(authority.snapshot()).toMatchObject({
+        servingPeer: { kind: "computer", hostId: "host-test" },
+        effectiveHostId: "host-test",
+      });
+      await waitForEditorReady();
+      const projectionFocus = mocks.projectHostDraftFocus.mock.calls.at(0);
+      if (projectionFocus === undefined)
+        throw new Error("expected the accepted host projection at readiness");
+      const [activeBeforeProjection, activeAfterProjection] = projectionFocus;
+      await waitFor(() => {
+        expect(recoveryConfirmed).toHaveBeenCalledTimes(1);
+      });
+
+      const finalRow = useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === draftId);
+      expect.soft(finalRow).toMatchObject({
+        content: bodyB,
+        selection: null,
+        lastTouchedAt: 40,
+        generation: 0,
+        syncedGeneration: 0,
+      });
+      expect.soft(runtime.store.getState()).toMatchObject({
+        content: bodyB,
+        contentRevision: recoveryRevision,
+      });
+      const runtimeSelectionAfterReadiness = runtime.store.getState().selection;
+
+      act(() => draftRuntimeRegistry.flush(draftId));
+      const rowAfterFlush = useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === draftId);
+      const firstReturnWrite = collectDraftMirrorDirtyWrites("host-test").find(
+        (entry) => entry.write.draftId === draftId,
+      );
+      expect.soft(rowAfterFlush).toMatchObject({
+        content: bodyB,
+        selection: null,
+        lastTouchedAt: 40,
+        generation: 0,
+        syncedGeneration: 0,
+      });
+      expect.soft(firstReturnWrite).toBeUndefined();
+      expect.soft(recoveryConfirmed).toHaveBeenCalledTimes(1);
+      expect.soft(activeAfterProjection).toBe(activeBeforeProjection);
+      expect.soft(runtimeSelectionAfterReadiness).toBeNull();
+
+      act(() => {
+        authority.goCold("host-test");
+      });
+      expect(screen.queryByTestId("composer-editor")).toBeNull();
+      focusSentinel.focus();
+      mocks.projectHostDraftFocus.mockClear();
+      act(() => {
+        authority.connectComputer("host-test");
+      });
+      await act(async () => {
+        expect(await authority.activate("host-test")).toEqual({ ok: true });
+      });
+      act(() => {
+        authority.finishReturnDamping();
+      });
+      expect(authority.snapshot()).toMatchObject({
+        servingPeer: { kind: "computer", hostId: "host-test" },
+        effectiveHostId: "host-test",
+      });
+      await waitForEditorReady();
+      act(() => draftRuntimeRegistry.flush(draftId));
+
+      const rowAfterSecondReturn = useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === draftId);
+      const secondReturnWrite = collectDraftMirrorDirtyWrites("host-test").find(
+        (entry) => entry.write.draftId === draftId,
+      );
+      expect.soft(rowAfterSecondReturn).toMatchObject({
+        content: bodyB,
+        generation: 0,
+        syncedGeneration: 0,
+      });
+      expect.soft(secondReturnWrite).toEqual(firstReturnWrite);
+      expect.soft(recoveryConfirmed).toHaveBeenCalledTimes(1);
+      expect.soft(runtime.pendingHostProjection()).toBeNull();
+      expect.soft(mocks.projectHostDraftFocus).not.toHaveBeenCalled();
+    } finally {
+      focusSentinel.remove();
+      view.unmount();
+    }
+  });
+
+  it("returns to the ordinary editor without a host projection", async () => {
+    resetDraftMirrorCoordinatorForTests();
+    bindLandingAdoptionHost("host-test");
+    mocks.followEffectivePlacement = true;
+    const authority = mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: "host-test",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
+      savedPick: "host-test",
+      readyComputers: ["host-test"],
+      pool: "ready",
+    });
+    const draftId = "landing-pool-return-focus-control";
+    const initial = landingDocument(draftId, 1, typed("ordinary body A"));
+    await applyIncomingDraftDocument({
+      ...initial,
+      portable: { ...initial.portable, selection: null },
+    });
+
+    render(
+      <DraftSurfaceProvider draftId={draftId}>
+        <WindowHostLatches
+          startPageAwaitingHost={false}
+          hasBeenDefaultHostReady
+        >
+          <LandingComposer
+            draftId={draftId}
+            pendingCreateId={null}
+            initialSettings={null}
+            workspaceControls={() => null}
+          />
+        </WindowHostLatches>
+      </DraftSurfaceProvider>,
+    );
+    await waitForEditorReady();
+    const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
+    if (runtime === null)
+      throw new Error("expected the retained draft runtime");
+    expect(runtime.pendingHostProjection()).toBeNull();
+
+    act(() => {
+      authority.goCold("host-test");
+    });
+    expect(screen.queryByTestId("composer-editor")).toBeNull();
+    const focusSentinel = document.createElement("button");
+    document.body.appendChild(focusSentinel);
+    focusSentinel.focus();
+    mocks.projectHostDraftFocus.mockClear();
+    try {
+      act(() => {
+        authority.connectComputer("host-test");
+      });
+      await act(async () => {
+        expect(await authority.activate("host-test")).toEqual({ ok: true });
+      });
+      act(() => {
+        authority.finishReturnDamping();
+      });
+      expect(authority.snapshot()).toMatchObject({
+        servingPeer: { kind: "computer", hostId: "host-test" },
+        effectiveHostId: "host-test",
+      });
+
+      await waitForEditorReady();
+      expect(mocks.projectHostDraftFocus).not.toHaveBeenCalled();
+      expect(runtime.pendingHostProjection()).toBeNull();
+    } finally {
+      focusSentinel.remove();
+    }
+  });
+
+  it("keeps an ordinary B recovery committed across a second pool return", async () => {
+    resetDraftMirrorCoordinatorForTests();
+    bindLandingAdoptionHost("host-test");
+    mocks.followEffectivePlacement = true;
+    mocks.deferEditorReady = true;
+    const authority = mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: "host-test",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
+      savedPick: "host-test",
+      readyComputers: ["host-test"],
+      pool: "ready",
+    });
+    const draftId = "landing-pool-ordinary-recovery-control";
+    const bodyA = typed("ordinary recovery body A");
+    const bodyB = typed("ordinary recovery body B");
+    const initial = landingDocument(draftId, 1, bodyA);
+    await applyIncomingDraftDocument({
+      ...initial,
+      portable: { ...initial.portable, selection: null },
+    });
+
+    render(
+      <DraftSurfaceProvider draftId={draftId}>
+        <WindowHostLatches
+          startPageAwaitingHost={false}
+          hasBeenDefaultHostReady
+        >
+          <LandingComposer
+            draftId={draftId}
+            pendingCreateId={null}
+            initialSettings={null}
+            workspaceControls={() => null}
+          />
+        </WindowHostLatches>
+      </DraftSurfaceProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("composer-editor")).toBeTruthy();
+      expect(mocks.capturedHandle.current?.isReady()).toBe(false);
+    });
+    const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
+    if (runtime === null)
+      throw new Error("expected the retained draft runtime");
+    const recoveryConfirmed = vi.fn();
+    expect(
+      runtime.applyRecoveryUpgrade(
+        landingDraftContentFingerprint(bodyA),
+        bodyB,
+        recoveryConfirmed,
+      ),
+    ).toBe(true);
+    const recoveryRevision = runtime.store.getState().contentRevision;
+
+    const acceptedB = landingDocument(draftId, 2, bodyB);
+    await applyIncomingDraftDocument({
+      ...acceptedB,
+      lastTouchedAt: 20,
+      portable: { ...acceptedB.portable, selection: null },
+    });
+    expect(runtime.pendingHostProjection()).toEqual({ bodyChanged: false });
+    expect(runtime.hasPendingRecovery()).toBe(true);
+    act(() => {
+      authority.goCold("host-test");
+    });
+    expect(screen.queryByTestId("composer-editor")).toBeNull();
+
+    const focusSentinel = document.createElement("button");
+    document.body.appendChild(focusSentinel);
+    focusSentinel.focus();
+    try {
+      mocks.deferEditorReady = false;
+      mocks.deferredEditorReady = null;
+      mocks.projectHostDraftFocus.mockClear();
+      act(() => {
+        authority.connectComputer("host-test");
+      });
+      await act(async () => {
+        expect(await authority.activate("host-test")).toEqual({ ok: true });
+      });
+      act(() => {
+        authority.finishReturnDamping();
+      });
+      await waitForEditorReady();
+      await waitFor(() => {
+        expect(recoveryConfirmed).toHaveBeenCalledTimes(1);
+      });
+      expect(mocks.projectHostDraftFocus).toHaveBeenCalledTimes(1);
+      expect(runtime.store.getState().contentRevision).toBe(recoveryRevision);
+      expect(runtime.pendingHostProjection()).toBeNull();
+      act(() => draftRuntimeRegistry.flush(draftId));
+      const rowAfterFirstReturn = useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === draftId);
+      expect(rowAfterFirstReturn).toMatchObject({
+        content: bodyB,
+        selection: null,
+        lastTouchedAt: 20,
+        generation: 0,
+        syncedGeneration: 0,
+      });
+      const firstReturnWrite = collectDraftMirrorDirtyWrites("host-test").find(
+        (entry) => entry.write.draftId === draftId,
+      );
+
+      act(() => {
+        authority.goCold("host-test");
+      });
+      expect(screen.queryByTestId("composer-editor")).toBeNull();
+      focusSentinel.focus();
+      mocks.projectHostDraftFocus.mockClear();
+      act(() => {
+        authority.connectComputer("host-test");
+      });
+      await act(async () => {
+        expect(await authority.activate("host-test")).toEqual({ ok: true });
+      });
+      act(() => {
+        authority.finishReturnDamping();
+      });
+      await waitForEditorReady();
+      act(() => draftRuntimeRegistry.flush(draftId));
+
+      const rowAfterSecondReturn = useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === draftId);
+      const nextWrite = collectDraftMirrorDirtyWrites("host-test").find(
+        (entry) => entry.write.draftId === draftId,
+      );
+      expect.soft(rowAfterSecondReturn).toMatchObject({
+        content: bodyB,
+        generation: 0,
+        syncedGeneration: 0,
+      });
+      expect.soft(nextWrite).toEqual(firstReturnWrite);
+      expect.soft(recoveryConfirmed).toHaveBeenCalledTimes(1);
+      expect.soft(mocks.projectHostDraftFocus).not.toHaveBeenCalled();
+      expect
+        .soft(runtime.store.getState().contentRevision)
+        .toBe(recoveryRevision);
+    } finally {
+      focusSentinel.remove();
+    }
+  });
+
   it("shows a changed host body after moving the caret and sends edits from it", async () => {
     resetDraftMirrorCoordinatorForTests();
     bindLandingAdoptionHost("host-test");
@@ -1229,6 +1703,121 @@ describe("mounted landing editor host body updates", () => {
     ).toMatchObject({ lastTouchedAt: 20, generation: 0, syncedGeneration: 0 });
     expect(collectDraftMirrorDirtyWrites("host-test")).toEqual([]);
     expect(runtime.finishSubmission(attempt)).toBe(true);
+  });
+
+  it("matches the mounted legacy caret control after a forced host echo", async () => {
+    resetDraftMirrorCoordinatorForTests();
+    bindLandingAdoptionHost("host-test");
+    const draftId = "landing-legacy-host-caret";
+    const legacyA = legacyAttachmentGroupContent("abcdef");
+    const initialBase = landingDocument(draftId, 1, legacyA);
+    await applyIncomingDraftDocument({
+      ...initialBase,
+      portable: {
+        ...initialBase.portable,
+        selection: { from: 7, to: 7 },
+      },
+    });
+    const seededRow = useLandingDraftStore
+      .getState()
+      .drafts.find((draft) => draft.id === draftId);
+    expect(seededRow).toMatchObject({
+      content: legacyA,
+      selection: { from: 7, to: 7 },
+      lastTouchedAt: initialBase.lastTouchedAt,
+      hostRevision: 1,
+      generation: seededRow?.syncedGeneration,
+    });
+    render(
+      <LandingComposer
+        draftId={draftId}
+        pendingCreateId={null}
+        initialSettings={null}
+        workspaceControls={() => null}
+      />,
+    );
+    await waitForEditorReady();
+    const editorElement = screen.getByRole("textbox", {
+      name: "Ask Traycer anything. @ mention for context",
+    });
+    const handle = mocks.capturedHandle.current;
+    if (handle === null) throw new Error("the landing editor is not mounted");
+    const initialSelection = editorOf(editorElement).state.selection;
+    const initialControlCaret = initialSelection.from;
+    const initialText = initialSelection.$from.parent.textContent;
+    const textBeforeCaret = initialSelection.$from.parent.textBetween(
+      0,
+      initialSelection.$from.parentOffset,
+      "",
+      "",
+    );
+    expect(initialText).toBe("abcdef");
+    expect(initialControlCaret).not.toBe(7);
+    expect(editorOf(editorElement).state.selection.to).toBe(
+      initialControlCaret,
+    );
+
+    const firstA = landingDocument(draftId, 2, legacyA);
+    const intermediateB = landingDocument(
+      draftId,
+      3,
+      typed("intermediate body B"),
+    );
+    const finalABase = landingDocument(draftId, 4, legacyA);
+    act(() => {
+      expect(
+        applyLandingHostDocuments([
+          firstA,
+          intermediateB,
+          {
+            ...finalABase,
+            lastTouchedAt: 40,
+            portable: {
+              ...finalABase.portable,
+              selection: { from: 7, to: 7 },
+            },
+          },
+        ]),
+      ).toEqual([{ taken: true }, { taken: true }, { taken: true }]);
+    });
+    const acceptedFinalRow = useLandingDraftStore
+      .getState()
+      .drafts.find((draft) => draft.id === draftId);
+    expect(acceptedFinalRow).toMatchObject({
+      content: legacyA,
+      selection: { from: 7, to: 7 },
+      lastTouchedAt: 40,
+      hostRevision: 4,
+      generation: acceptedFinalRow?.syncedGeneration,
+    });
+
+    expect
+      .soft(editorOf(editorElement).state.selection.from)
+      .toBe(initialControlCaret);
+    expect
+      .soft(editorOf(editorElement).state.selection.to)
+      .toBe(initialControlCaret);
+    act(() => handle.focus());
+    await userEvent.keyboard("!");
+    act(() => draftRuntimeRegistry.flush(draftId));
+    const write = collectDraftMirrorDirtyWrites("host-test").find(
+      (entry) => entry.write.draftId === draftId,
+    );
+    if (write === undefined || write.write.kind !== "landing")
+      throw new Error("expected the landing draft's next mirror write");
+    const expectedText = `${textBeforeCaret}!${initialText.slice(textBeforeCaret.length)}`;
+    expect
+      .soft(JSON.stringify(write.write.portable.content))
+      .toContain(expectedText);
+    expect(write.write.portable.content).toEqual(handle.getJSON());
+    expect(write.write.portable.selection).toEqual({
+      from: initialControlCaret + 1,
+      to: initialControlCaret + 1,
+    });
+    expect(write.write.portable.selection).toEqual({
+      from: editorOf(editorElement).state.selection.from,
+      to: editorOf(editorElement).state.selection.to,
+    });
   });
 
   it("projects a batched recovery echo at readiness without local caret recency", async () => {
