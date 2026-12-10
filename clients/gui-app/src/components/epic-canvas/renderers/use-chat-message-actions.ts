@@ -62,6 +62,7 @@ import {
   isDraftBlobUnbridgeable,
   putDraftBlobs,
 } from "@/lib/drafts/draft-blob-transport";
+import { blobClientOnPress, useWritePress, writePressEnded } from "@/hooks/use-write-press";
 import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
 import {
   draftImageInliningNeeded,
@@ -405,6 +406,7 @@ function inlineEditSendOutstanding(
 export function useChatMessageActions(
   input: ChatMessageActionsInput,
 ): ChatMessageActionsResult {
+  const takeWritePress = useWritePress();
   // The chat is bound to this tab's host for life, so both its own staged
   // slot and the fork scratch slot it seeds belong to that host.
   const tabHostId = useTabHostId();
@@ -687,6 +689,8 @@ export function useChatMessageActions(
       if (inlineEditSendOutstanding(live, committedInlineEditRef.current)) {
         return;
       }
+      // The account this Save is made as, taken at the press before any wait.
+      const press = takeWritePress();
       // The images this editor was SEEDED with are the sent message's own, so
       // the epic already holds them and they travel as bare hashes exactly as
       // they always have. Only what the user added since is this client's to
@@ -794,15 +798,7 @@ export function useChatMessageActions(
           // chased with a second one: it arrives in the reconcile loop and
           // travels inline, which costs bytes and never an image.
           if (tabHostClient !== null && getDraftBlobBridgeSupported()) {
-            await putDraftBlobs(
-              tabHostId,
-              tabHostClient,
-              pending,
-              // Read at the upload. An account switch between Save and here
-              // must record the confirmation against whoever is signed in NOW,
-              // because that is who `hostHeldFor` will ask about.
-              currentDraftBlobOwnerId(),
-            );
+            await putDraftBlobs(tabHostId, blobClientOnPress(press, tabHostClient), pending, currentDraftBlobOwnerId());
           }
           await prepareDraftImageInlining({
             // Post-upload, so a digest the host just acked is never read for
@@ -841,6 +837,10 @@ export function useChatMessageActions(
               ) {
                 return;
               }
+              // The Save's hand-over to its send, after the upload and the
+              // byte reads: an edit saved as one account is never sent as the
+              // next. It ends here unsent, the edit still open.
+              if (writePressEnded(press)) return;
               submitPreparedEditRef.current(
                 current,
                 base64ByHash,
@@ -859,6 +859,7 @@ export function useChatMessageActions(
           }
         },
       ).catch((error: unknown) => {
+        if (writePressEnded(press)) return;
         // The helper propagates rather than swallowing, so `void` alone left
         // this unhandled. The flag is cleared by its `finally` either way.
         appLogger.error(
@@ -877,6 +878,7 @@ export function useChatMessageActions(
     },
     [
       currentLiveInlineEdit,
+      takeWritePress,
       dispatchUi,
       getDraftBlobBridgeSupported,
       submitPreparedEdit,

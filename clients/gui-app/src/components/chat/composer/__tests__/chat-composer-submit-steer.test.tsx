@@ -20,6 +20,11 @@ import { appLogger } from "@/lib/logger";
 import type { Attachment } from "@/lib/composer/types";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 
+vi.mock(
+  "@/hooks/host/use-host-client-for-host-id",
+  () => import("./composer-account-client"),
+);
+
 /**
  * Drift-gating branch of `useChatComposerSubmit` (decision 6).
  *

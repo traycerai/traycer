@@ -29,6 +29,11 @@ import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import { __resetHostHeldImageHashesForTests } from "@/lib/composer/host-held-image-hashes";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 
+vi.mock(
+  "@/hooks/host/use-host-client-for-host-id",
+  () => import("./composer-account-client"),
+);
+
 const resolveMocks = vi.hoisted(() => ({
   resolveDraftImageBytes: vi.fn<
     (hash: string, target: unknown) => Promise<Uint8Array | null>
