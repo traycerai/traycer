@@ -13,10 +13,6 @@ import {
 } from "@/lib/cloud-epic-tasks-query";
 import { useEpicCreateForClient } from "@/hooks/epic/use-epic-create-mutation";
 import { useHostClient } from "@/lib/host";
-import {
-  composerHostLabel,
-  createWithoutCloudVerdictMessage,
-} from "@/lib/composer/landing-placement";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { toast } from "sonner";
 import { hostQueryKeys } from "@/lib/query-keys";
@@ -31,29 +27,8 @@ import {
   HostRpcError,
   HostTransportFailureError,
   RetryableTransportError,
-  type IHostMessenger,
 } from "@traycer-clients/shared/host-transport/host-messenger";
-import { createRetryingMessenger } from "@traycer-clients/shared/host-transport/retrying-messenger";
-import { z } from "zod";
-import {
-  defineRpcContract,
-  defineVersionedRpcRegistry,
-} from "@traycer/protocol/framework/index";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
-import type { EpicExistenceVerdict } from "@/lib/epics/epic-existence-poll";
-
-const pollMocks = vi.hoisted(() => ({
-  pollEpicExistence: vi.fn<(input: unknown) => Promise<EpicExistenceVerdict>>(),
-}));
-
-vi.mock("@/lib/epics/epic-existence-poll", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("@/lib/epics/epic-existence-poll")>();
-  return {
-    ...actual,
-    pollEpicExistence: pollMocks.pollEpicExistence,
-  };
-});
 
 interface TaskWorkspaceInput {
   readonly hostId: string;
@@ -145,85 +120,6 @@ vi.mock("sonner", () => {
     }),
   };
 });
-
-/**
- * The error the real retrying messenger hands back when a keyed `epic.create`
- * was sent and its answer lost, and the retry was then refused with
- * `refusal` (thread TEUc).
- */
-async function episodeEndedByRefusal(
-  refusal: HostRpcError,
-): Promise<HostRpcError> {
-  const createV10 = defineRpcContract({
-    method: "epic.create",
-    schemaVersion: { major: 1, minor: 0 } as const,
-    requestSchema: z.object({ epicId: z.string() }),
-    responseSchema: z.object({ ok: z.boolean() }),
-  });
-  const registry = defineVersionedRpcRegistry({
-    "epic.create": {
-      1: {
-        latestMinor: 0,
-        versions: {
-          0: { contract: createV10, upgradeFromPreviousVersion: null },
-        },
-        downgradePathsFromLatest: {},
-      },
-    },
-  });
-  const outcomes: HostRpcError[] = [
-    new RetryableTransportError({
-      replaySafetyFromKey: true,
-      code: "RPC_ERROR",
-      message: "connection dropped after dispatch",
-      requestId: "req-1",
-      method: "epic.create",
-      fatalDetails: null,
-    }),
-    refusal,
-  ];
-  const request = vi
-    .fn()
-    .mockImplementation(() =>
-      Promise.reject(outcomes.shift() ?? new Error("no outcome queued")),
-    );
-  const inner: IHostMessenger<typeof registry> = {
-    request,
-    requestWithResponseTimeout: request,
-  };
-  const episodeError = await createRetryingMessenger(inner, {
-    maxRetries: 2,
-    initialDelayMs: 0,
-    maxDelayMs: 0,
-    sleep: () => Promise.resolve(),
-    random: () => 0.5,
-  })
-    .request(
-      "epic.create",
-      { epicId: "epic-held" },
-      {
-        idempotencyKey: "create-key",
-        authority: {
-          endpoint: { hostId: "host-1", websocketUrl: "ws://host-1/rpc" },
-          bearer: {
-            identity: { userId: "user-1" },
-            getBearerToken: () => "token",
-          },
-          abortSignal: new AbortController().signal,
-        },
-        replayMustBeKeyed: false,
-        requiredHostMethodVersion: null,
-      },
-    )
-    .then(
-      () => null,
-      (error: unknown) => error,
-    );
-  if (!(episodeError instanceof HostRpcError)) {
-    throw new Error("expected the episode to end in a HostRpcError");
-  }
-  return episodeError;
-}
 
 function makeWrapper(
   queryClient: QueryClient,
@@ -775,11 +671,7 @@ describe("useEpicCreateForClient seed hold", () => {
     expect(queryClient.getQueryState(otherKey)?.isInvalidated).toBe(true);
   });
 
-  describe("onError - the new poll-first contract for a decidable outcome", () => {
-    afterEach(() => {
-      pollMocks.pollEpicExistence.mockReset();
-    });
-
+  describe("onError - home Send owns ambiguous chat-create outcomes", () => {
     function renderOptions(): CapturedCreateOptions {
       const queryClient = new QueryClient({
         defaultOptions: {
@@ -815,115 +707,26 @@ describe("useEpicCreateForClient seed hold", () => {
       fatalDetails: null,
     });
 
-    it("raises NO immediate notice for an ambiguous drop on a chat create, and stays silent when the poll finds the epic", async () => {
-      pollMocks.pollEpicExistence.mockResolvedValue("exists");
-      const options = renderOptions();
-
-      options.onError(ambiguousDrop, chatVariables, {
-        hostId: "host-1",
-        userId: "user-1",
-      });
-
-      // No toast at the moment of the error - the whole point.
-      expect(toast).not.toHaveBeenCalled();
-      expect(toast.error).not.toHaveBeenCalled();
-      expect(pollMocks.pollEpicExistence).toHaveBeenCalledWith(
-        expect.objectContaining({ hostId: "host-1", epicId: "epic-held" }),
-      );
-
-      await vi.waitFor(() => {
-        expect(pollMocks.pollEpicExistence).toHaveBeenCalledTimes(1);
-      });
-      // A found epic settles the ambiguity silently: no notice ever appears.
-      expect(toast).not.toHaveBeenCalled();
-      expect(toast.error).not.toHaveBeenCalled();
-    });
-
-    it("toasts the neutral notice once the poll answers 'absent'", async () => {
-      pollMocks.pollEpicExistence.mockResolvedValue("absent");
-      const options = renderOptions();
-
-      options.onError(ambiguousDrop, chatVariables, {
+    it("leaves an ambiguous chat create to its home Send owner", () => {
+      renderOptions().onError(ambiguousDrop, chatVariables, {
         hostId: "host-1",
         userId: "user-1",
       });
       expect(toast).not.toHaveBeenCalled();
-
-      await vi.waitFor(() => {
-        expect(toast).toHaveBeenCalled();
-      });
       expect(toast.error).not.toHaveBeenCalled();
     });
 
-    it("toasts the neutral notice once the poll answers 'unknown'", async () => {
-      pollMocks.pollEpicExistence.mockResolvedValue("unknown");
-      const options = renderOptions();
-
-      options.onError(ambiguousDrop, chatVariables, {
+    it("keeps the immediate notice for an ambiguous create without a chat", () => {
+      renderOptions().onError(ambiguousDrop, chatlessVariables, {
         hostId: "host-1",
         userId: "user-1",
       });
-      expect(toast).not.toHaveBeenCalled();
-
-      await vi.waitFor(() => {
-        expect(toast).toHaveBeenCalled();
-      });
-      expect(toast.error).not.toHaveBeenCalled();
-    });
-
-    it("still toasts the neutral notice when the poll itself rejects", async () => {
-      pollMocks.pollEpicExistence.mockRejectedValue(new Error("poll failed"));
-      const options = renderOptions();
-
-      options.onError(ambiguousDrop, chatVariables, {
-        hostId: "host-1",
-        userId: "user-1",
-      });
-
-      await vi.waitFor(() => {
-        expect(toast).toHaveBeenCalled();
-      });
-      expect(toast.error).not.toHaveBeenCalled();
-    });
-
-    it("a create with chat: null keeps the immediate notice even for an ambiguous drop - a found epic does not mean the launch succeeded", () => {
-      const options = renderOptions();
-
-      options.onError(ambiguousDrop, chatlessVariables, {
-        hostId: "host-1",
-        userId: "user-1",
-      });
-
       expect(toast).toHaveBeenCalled();
       expect(toast.error).not.toHaveBeenCalled();
-      expect(pollMocks.pollEpicExistence).not.toHaveBeenCalled();
     });
 
-    it("a keyReuseConflict on a chat create takes the poll rather than the immediate toast", () => {
-      pollMocks.pollEpicExistence.mockResolvedValue("exists");
-      const options = renderOptions();
-      const keyReuseConflict = new HostRpcError({
-        code: "RPC_ERROR",
-        message: "The idempotency key was already used with different params",
-        requestId: "req-reuse",
-        method: "epic.create",
-        fatalDetails: null,
-      });
-
-      options.onError(keyReuseConflict, chatVariables, {
-        hostId: "host-1",
-        userId: "user-1",
-      });
-
-      expect(toast).not.toHaveBeenCalled();
-      expect(toast.error).not.toHaveBeenCalled();
-      expect(pollMocks.pollEpicExistence).toHaveBeenCalledTimes(1);
-    });
-
-    it("a plain HostRpcError toasts the red refusal immediately, without polling", () => {
-      const options = renderOptions();
-
-      options.onError(
+    it("keeps the red notice for a definite host refusal", () => {
+      renderOptions().onError(
         new HostRpcError({
           code: "RPC_ERROR",
           message: "host refused",
@@ -934,118 +737,35 @@ describe("useEpicCreateForClient seed hold", () => {
         chatVariables,
         { hostId: "host-1", userId: "user-1" },
       );
-
       expect(toast.error).toHaveBeenCalled();
-      expect(pollMocks.pollEpicExistence).not.toHaveBeenCalled();
     });
 
-    // Thread TEUc: the create's first attempt was sent and its answer lost;
-    // the retry reconnected to a host below the call's method floor and was
-    // refused before dispatch. The first attempt may have created the epic,
-    // so the error the retrying messenger hands the hook must poll.
-    it("polls when a retry episode's later attempt was refused after its first was sent and dropped", async () => {
-      pollMocks.pollEpicExistence.mockResolvedValue("exists");
-      const episodeError = await episodeEndedByRefusal(
+    function sendFloorRefusal(hostId: string | null): void {
+      const options = renderOptions();
+      const mapDispatchError = testState.capturedMapDispatchError;
+      if (mapDispatchError === null)
+        throw new Error("expected the dispatch error mapper");
+      const refused = mapDispatchError(
         new HostMethodVersionUnsatisfiedError({
           requirement: {
             method: "epic.create",
-            version: { major: 1, minor: 2 },
+            version: { major: 1, minor: 1 },
           },
           negotiated: { major: 1, minor: 0 },
-          requestId: "req-2",
+          requestId: "req-floor",
           method: "epic.create",
           hostId: "host-1",
         }),
       );
-      const options = renderOptions();
-
-      options.onError(episodeError, chatVariables, {
-        hostId: "host-1",
-        userId: "user-1",
-      });
-
-      expect(toast).not.toHaveBeenCalled();
-      expect(toast.error).not.toHaveBeenCalled();
-      expect(pollMocks.pollEpicExistence).toHaveBeenCalledWith(
-        expect.objectContaining({ hostId: "host-1", epicId: "epic-held" }),
-      );
-      await vi.waitFor(() => {
-        expect(pollMocks.pollEpicExistence).toHaveBeenCalledTimes(1);
-      });
-    });
-
-    // An `absent` poll is the last observation at the end of its budget, not
-    // proof the earlier send never ran: a create still in flight can publish
-    // after it. So the outcome stays unknown - and the refusal that ended the
-    // retry episode is said beside it, labelled as the retry's, when it
-    // carries guidance of its own.
-    function toastText(): string {
-      return JSON.stringify([
-        vi.mocked(toast).mock.calls,
-        vi.mocked(toast.error).mock.calls,
-      ]);
-    }
-
-    function forbidden(): HostRpcError {
-      return new HostRpcError({
-        code: "FORBIDDEN",
-        message: "not allowed",
-        requestId: "req-2",
-        method: "epic.create",
-        fatalDetails: null,
-      });
-    }
-
-    it("keeps the outcome unknown and labels the retry's refusal when the poll finds no epic", async () => {
-      pollMocks.pollEpicExistence.mockResolvedValue("absent");
-      const episodeError = await episodeEndedByRefusal(forbidden());
-      const options = renderOptions();
-
-      options.onError(episodeError, chatVariables, {
-        hostId: "host-1",
-        userId: "user-1",
-      });
-
-      await vi.waitFor(() => {
-        expect(toastText()).toContain("may or may not have gone through");
-      });
-      expect(toastText()).toContain(
-        "The retry was refused: You don't have permission to do that.",
-      );
-      // Never the definite failure: nobody verified the create did not run.
-      expect(toastText()).not.toContain("Couldn't create task.");
-    });
-
-    function createFloorRefusal(): HostMethodVersionUnsatisfiedError {
-      return new HostMethodVersionUnsatisfiedError({
-        requirement: {
-          method: "epic.create",
-          version: { major: 1, minor: 1 },
-        },
-        negotiated: { major: 1, minor: 0 },
-        requestId: "req-floor",
-        method: "epic.create",
-        hostId: "host-1",
-      });
-    }
-
-    function toastFloorRefusal(ctxHostId: string | null): void {
-      const options = renderOptions();
-      const mapDispatchError = testState.capturedMapDispatchError;
-      if (mapDispatchError === null) {
-        throw new Error("expected the dispatch error mapper");
-      }
-      const refused = mapDispatchError(createFloorRefusal());
-      if (!(refused instanceof HostRpcError)) {
+      if (!(refused instanceof HostRpcError))
         throw new Error("expected the mapper to return a HostRpcError");
-      }
       options.onError(refused, chatVariables, {
-        hostId: ctxHostId,
+        hostId,
         userId: "user-1",
       });
     }
 
-    it("gives a create refused at the epic.create@1.1 floor the composer's sentence for that device as the toast description", () => {
+    it("keeps the composer's device-specific sentence for an epic.create floor refusal", () => {
       testState.directoryEntries = [
         {
           hostId: "host-1",
@@ -1056,162 +776,26 @@ describe("useEpicCreateForClient seed hold", () => {
           transportDialability: "dialable",
         },
       ];
-      toastFloorRefusal("host-1");
+      sendFloorRefusal("host-1");
 
-      expect(toast.error).toHaveBeenCalledWith(
-        "Couldn't create task.",
-        expect.objectContaining({
-          description: createWithoutCloudVerdictMessage(
-            composerHostLabel(testState.directoryEntries, "host-1"),
-          ),
-        }),
-      );
-      expect(JSON.stringify(vi.mocked(toast.error).mock.calls)).toContain(
-        "Work Mac can't create tasks",
-      );
-      expect(pollMocks.pollEpicExistence).not.toHaveBeenCalled();
+      expect(toast.error).toHaveBeenCalledWith("Couldn't create task.", {
+        description:
+          "Traycer couldn't confirm your sign-in, and Work Mac can't create tasks on this device without it. Sign in again, or update the device and try again.",
+      });
     });
 
-    it("names the device the composer's way when the create was dispatched without a host id", () => {
+    it("uses the current task wording when an epic.create floor refusal has no host id", () => {
       testState.directoryEntries = [];
-      toastFloorRefusal(null);
+      sendFloorRefusal(null);
 
-      expect(toast.error).toHaveBeenCalledWith(
-        "Couldn't create task.",
-        expect.objectContaining({
-          description: createWithoutCloudVerdictMessage(
-            composerHostLabel([], null),
-          ),
-        }),
-      );
+      expect(toast.error).toHaveBeenCalledWith("Couldn't create task.", {
+        description:
+          "Traycer couldn't confirm your sign-in, and This device can't create tasks on this device without it. Sign in again, or update the device and try again.",
+      });
     });
 
-    it("says the sign-in remedy beside the uncertainty when the retry was refused at the epic.create@1.1 floor", async () => {
-      pollMocks.pollEpicExistence.mockResolvedValue("absent");
-      const episodeError = await episodeEndedByRefusal(createFloorRefusal());
-      const options = renderOptions();
-
-      options.onError(episodeError, chatVariables, {
-        hostId: "host-1",
-        userId: "user-1",
-      });
-
-      await vi.waitFor(() => {
-        expect(toastText()).toContain("may or may not have gone through");
-      });
-      expect(toastText()).toContain(
-        "The retry was refused: Traycer couldn't confirm your sign-in on the device that answered. Sign in again, or update that device, then check your tasks before trying again.",
-      );
-    });
-
-    it("says the uncertainty alone when the retry's refusal is itself an unknown outcome", async () => {
-      pollMocks.pollEpicExistence.mockResolvedValue("absent");
-      const episodeError = await episodeEndedByRefusal(
-        new HostRpcError({
-          code: "E_IDEMPOTENCY_OUTCOME_UNKNOWN",
-          message: "the original attempt's outcome is not known",
-          requestId: "req-2",
-          method: "epic.create",
-          fatalDetails: null,
-        }),
-      );
-      const options = renderOptions();
-
-      options.onError(episodeError, chatVariables, {
-        hostId: "host-1",
-        userId: "user-1",
-      });
-
-      await vi.waitFor(() => {
-        expect(toastText()).toContain("may or may not have gone through");
-      });
-      expect(toastText()).not.toContain("The retry was refused");
-      expect(toastText()).not.toContain("Couldn't create task.");
-    });
-
-    // A poll that cannot tell, or one that rejects, leaves the outcome as
-    // unknown as `absent` does - and the retry's refusal is just as true, so
-    // its guidance is said beside the uncertainty there too.
-    it("keeps the outcome unknown and labels the retry's refusal when the poll cannot tell", async () => {
-      pollMocks.pollEpicExistence.mockResolvedValue("unknown");
-      const episodeError = await episodeEndedByRefusal(forbidden());
-      const options = renderOptions();
-
-      options.onError(episodeError, chatVariables, {
-        hostId: "host-1",
-        userId: "user-1",
-      });
-
-      await vi.waitFor(() => {
-        expect(toastText()).toContain("may or may not have gone through");
-      });
-      expect(toastText()).toContain(
-        "The retry was refused: You don't have permission to do that.",
-      );
-      expect(toastText()).not.toContain("Couldn't create task.");
-    });
-
-    it("keeps the outcome unknown and labels the retry's refusal when the poll rejects", async () => {
-      pollMocks.pollEpicExistence.mockRejectedValue(new Error("poll failed"));
-      const episodeError = await episodeEndedByRefusal(forbidden());
-      const options = renderOptions();
-
-      options.onError(episodeError, chatVariables, {
-        hostId: "host-1",
-        userId: "user-1",
-      });
-
-      await vi.waitFor(() => {
-        expect(toastText()).toContain("may or may not have gone through");
-      });
-      expect(toastText()).toContain(
-        "The retry was refused: You don't have permission to do that.",
-      );
-      expect(toastText()).not.toContain("Couldn't create task.");
-    });
-
-    // The error the retrying messenger hands back when attempt 1 was sent
-    // and dropped and every retry then timed out with the host attesting no
-    // dispatch: attested, but carrying the episode's earlier send. The create
-    // may have committed, so the production hook must poll, not toast.
-    it("polls, rather than toasting, after a keyed sent-and-dropped attempt whose retries the host attested were never dispatched", async () => {
-      pollMocks.pollEpicExistence.mockResolvedValue("exists");
-      const options = renderOptions();
-
-      options.onError(
-        new RetryableTransportError({
-          replaySafetyFromKey: true,
-          code: "RPC_ERROR",
-          message: "Host timed out awaiting the request frame",
-          requestId: "req-exhausted",
-          method: "epic.create",
-          fatalDetails: {
-            code: "RPC_REQUEST_TIMEOUT",
-            reason: "Host timed out awaiting the request frame",
-            incompatibleMethods: null,
-            upgradeGuidance: null,
-            retryable: true,
-          },
-        }),
-        chatVariables,
-        { hostId: "host-1", userId: "user-1" },
-      );
-
-      expect(toast).not.toHaveBeenCalled();
-      expect(toast.error).not.toHaveBeenCalled();
-      expect(pollMocks.pollEpicExistence).toHaveBeenCalledWith(
-        expect.objectContaining({ hostId: "host-1", epicId: "epic-held" }),
-      );
-      await vi.waitFor(() => {
-        expect(pollMocks.pollEpicExistence).toHaveBeenCalledTimes(1);
-      });
-      expect(toast).not.toHaveBeenCalled();
-    });
-
-    it("a RetryableTransportError keeps the pre-send notice immediately, without polling", () => {
-      const options = renderOptions();
-
-      options.onError(
+    it("keeps the pre-send notice for a transport failure", () => {
+      renderOptions().onError(
         new RetryableTransportError({
           replaySafetyFromKey: false,
           code: "RPC_ERROR",
@@ -1223,10 +807,8 @@ describe("useEpicCreateForClient seed hold", () => {
         chatVariables,
         { hostId: "host-1", userId: "user-1" },
       );
-
       expect(toast.error).not.toHaveBeenCalled();
       expect(toast).toHaveBeenCalled();
-      expect(pollMocks.pollEpicExistence).not.toHaveBeenCalled();
     });
   });
 });

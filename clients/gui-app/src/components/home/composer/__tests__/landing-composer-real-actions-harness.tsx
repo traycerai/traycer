@@ -35,6 +35,9 @@ import type { HostScopeOption } from "@/components/settings/host-scope/host-scop
 import type { ActivationOutcome } from "@/components/settings/host-scope/use-host-scope";
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
 import { harnessRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { HostRuntimeContext } from "@/lib/host/runtime";
+import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
+import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 
 export const HOST_ID = "host-test";
 export const WORK_PROFILE = "work-profile";
@@ -104,6 +107,12 @@ const host = vi.hoisted(() => ({
   composerHostId: null as string | null,
   poolControlsEnabled: false,
   poolUser: null as AuthenticatedUser | null,
+  authUserRefetch: vi.fn<
+    () => Promise<{
+      readonly data: AuthenticatedUser | null;
+      readonly isError: boolean;
+    }>
+  >(() => Promise.resolve({ data: null, isError: true })),
   poolCatalogue: null as SandboxCatalogue | null,
   poolDirectoryEntry: null as HostDirectoryEntry | null,
   poolDirectoryListeners: new Set<() => void>(),
@@ -541,7 +550,7 @@ vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => vi.fn() }));
 vi.mock("@/hooks/auth/use-auth-user-query", () => ({
   useAuthUser: () => ({
     data: host.poolUser,
-    refetch: () => Promise.resolve({ data: null, isError: false }),
+    refetch: () => host.authUserRefetch(),
   }),
 }));
 vi.mock(
@@ -888,9 +897,10 @@ export function payloadProfileId(
   throw new Error(`epic.create payload ${path.join(".")} is not a profile id`);
 }
 
-export function mountComposer(
+function renderComposer(
   draftId: string | null,
   companion: ReactNode | null,
+  binding: HostRuntimeBinding<HostRpcRegistry> | null,
 ): RenderResult {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -908,9 +918,28 @@ export function mountComposer(
   );
   return render(ui, {
     wrapper: ({ children }) => (
-      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      <QueryClientProvider client={queryClient}>
+        <HostRuntimeContext.Provider value={binding}>
+          {children}
+        </HostRuntimeContext.Provider>
+      </QueryClientProvider>
     ),
   });
+}
+
+export function mountComposer(
+  draftId: string | null,
+  companion: ReactNode | null,
+): RenderResult {
+  return renderComposer(draftId, companion, null);
+}
+
+export function mountComposerWithHostBinding(
+  draftId: string | null,
+  companion: ReactNode | null,
+  binding: HostRuntimeBinding<HostRpcRegistry>,
+): RenderResult {
+  return renderComposer(draftId, companion, binding);
 }
 
 export function typeComposerContent(): void {
@@ -1006,6 +1035,8 @@ beforeEach(() => {
   host.composerHostId = null;
   host.poolControlsEnabled = false;
   host.poolUser = null;
+  host.authUserRefetch.mockReset();
+  host.authUserRefetch.mockResolvedValue({ data: null, isError: true });
   host.poolCatalogue = null;
   host.poolDirectoryEntry = null;
   host.poolDirectoryListeners.clear();

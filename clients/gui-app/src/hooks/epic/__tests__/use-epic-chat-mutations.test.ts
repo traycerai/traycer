@@ -782,6 +782,80 @@ describe("useEpicCreateChatForPendingSandbox", () => {
     expect(redispatch).toHaveBeenCalledTimes(1);
   });
 
+  it("does not report the terminal refusal after the requester leaves its queue owner while the viewer press remains live", async () => {
+    const { dispatchHost, resolveResponse } = mountPendingCreate(
+      "user-1",
+      "user-1",
+    );
+    const upload = Promise.withResolvers<void>();
+    const redispatchStarted = Promise.withResolvers<void>();
+    const terminalResponse = Promise.withResolvers<CreateChatResponseV12>();
+    putDraftBlobs.mockImplementationOnce(() => upload.promise);
+    const redispatch = vi.fn(() => {
+      redispatchStarted.resolve();
+      return terminalResponse.promise;
+    });
+    const press = currentPress();
+    const repair = resolveResponse(
+      MISSING_BYTES,
+      pendingCreateVariables(),
+      redispatch,
+      press,
+    );
+
+    await waitFor(() => expect(putDraftBlobs).toHaveBeenCalledTimes(1));
+    expect(toast.error).not.toHaveBeenCalled();
+    upload.resolve();
+    await redispatchStarted.promise;
+
+    dispatchHost.signInAs("user-2");
+    expect(dispatchHost.requester.getRequestContextUserId()).toBe("user-2");
+    expect(useAuthStore.getState().contextMetadata?.userId).toBe("user-1");
+    expect(press.signIn?.isCurrent()).toBe(true);
+    terminalResponse.resolve(MISSING_BYTES);
+
+    await expect(repair).resolves.toEqual(MISSING_BYTES);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("reports the terminal refusal when the requester remains its queue owner and the viewer press is live", async () => {
+    const { dispatchHost, resolveResponse } = mountPendingCreate(
+      "user-1",
+      "user-1",
+    );
+    const upload = Promise.withResolvers<void>();
+    const redispatchStarted = Promise.withResolvers<void>();
+    const terminalResponse = Promise.withResolvers<CreateChatResponseV12>();
+    putDraftBlobs.mockImplementationOnce(() => upload.promise);
+    const redispatch = vi.fn(() => {
+      redispatchStarted.resolve();
+      return terminalResponse.promise;
+    });
+    const press = currentPress();
+    const repair = resolveResponse(
+      MISSING_BYTES,
+      pendingCreateVariables(),
+      redispatch,
+      press,
+    );
+
+    await waitFor(() => expect(putDraftBlobs).toHaveBeenCalledTimes(1));
+    expect(toast.error).not.toHaveBeenCalled();
+    upload.resolve();
+    await redispatchStarted.promise;
+
+    expect(dispatchHost.requester.getRequestContextUserId()).toBe("user-1");
+    expect(useAuthStore.getState().contextMetadata?.userId).toBe("user-1");
+    expect(press.signIn?.isCurrent()).toBe(true);
+    terminalResponse.resolve(MISSING_BYTES);
+
+    await expect(repair).resolves.toEqual(MISSING_BYTES);
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(toast.error).toHaveBeenCalledWith(MISSING_BYTES.refusal.message, {
+      description: MISSING_BYTES.refusal.remedy,
+    });
+  });
+
   it("does not resend after the upload when the host's context moved to another account meanwhile", async () => {
     const { dispatchHost, resolveResponse } = mountPendingCreate(
       "user-1",
@@ -835,6 +909,8 @@ describe("useEpicCreateChatForPendingSandbox", () => {
       currentPress(),
     );
     expect(uploads()).toHaveLength(1);
+    expect(redispatch).toHaveBeenCalledTimes(1);
+    redispatch.mockClear();
 
     await expect(
       resolveResponse(
@@ -843,8 +919,9 @@ describe("useEpicCreateChatForPendingSandbox", () => {
         redispatch,
         pressOf(false),
       ),
-    ).rejects.toThrow();
+    ).resolves.toEqual(MISSING_BYTES);
     expect(uploads()).toHaveLength(1);
+    expect(redispatch).not.toHaveBeenCalled();
   });
 });
 
