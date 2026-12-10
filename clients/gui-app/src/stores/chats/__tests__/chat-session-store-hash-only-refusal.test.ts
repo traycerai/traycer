@@ -18,6 +18,7 @@ import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatMessageDeliveryV142 } from "@traycer/protocol/host/agent/gui/message-delivery";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type { AccountContext } from "@traycer/protocol/common/schemas";
+import { startHostAccountFence } from "@/lib/host/host-account-fence";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import { BUDGET_PLANE_IDS } from "@traycer-clients/shared/replica-runtime";
@@ -253,6 +254,7 @@ const OK_CLIENT: DraftBlobClient = {
     Promise.resolve({
       ok: true as const,
     })) as HostRequester<HostRpcRegistry>["requestWithOptions"],
+  getRequestContextUserId: () => OWNER_ID,
 };
 
 interface Harness {
@@ -428,7 +430,12 @@ function emitIdleHostEvidence(callbacks: ChatStreamCallbacks): void {
 async function seedConfirmedImage(): Promise<string> {
   await putAndEnd(startImageWrite(), IMAGE_BYTES);
   const hash = await imageHash();
-  const seeded = await putDraftBlobs(HOST_ID, OK_CLIENT, [hash], OWNER_ID);
+  const seeded = await putDraftBlobs(
+    HOST_ID,
+    OK_CLIENT,
+    [hash],
+    startHostAccountFence(OK_CLIENT),
+  );
   expect(seeded).toEqual([hash]);
   expect(isDraftBlobConfirmed(HOST_ID, hash, OWNER_ID)).toBe(true);
   return hash;
@@ -443,7 +450,12 @@ async function seedSecondConfirmedImage(): Promise<string> {
   const hash = Array.from(new Uint8Array(digest), (byte) =>
     byte.toString(16).padStart(2, "0"),
   ).join("");
-  const seeded = await putDraftBlobs(HOST_ID, OK_CLIENT, [hash], OWNER_ID);
+  const seeded = await putDraftBlobs(
+    HOST_ID,
+    OK_CLIENT,
+    [hash],
+    startHostAccountFence(OK_CLIENT),
+  );
   expect(seeded).toEqual([hash]);
   return hash;
 }

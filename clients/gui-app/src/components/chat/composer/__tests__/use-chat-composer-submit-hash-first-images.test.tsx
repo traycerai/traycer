@@ -13,6 +13,11 @@ import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 
+vi.mock(
+  "@/hooks/host/use-host-client-for-host-id",
+  () => import("./composer-account-client"),
+);
+
 const imageStoreMocks = vi.hoisted(() => ({
   sessionImageBytes: vi.fn<(hash: string) => Uint8Array | null>(() => null),
   getImageBytes: vi.fn<(hash: string) => Promise<Uint8Array | undefined>>(() =>

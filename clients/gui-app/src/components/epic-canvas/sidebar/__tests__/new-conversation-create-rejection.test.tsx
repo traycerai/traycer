@@ -177,7 +177,10 @@ function editorHandle(): ComposerPromptEditorHandle {
 
 const PLACEMENT_TARGET = {
   resolvedHostId: HOST_ID,
-  client: { getActiveHostId: () => HOST_ID },
+  client: {
+    getActiveHostId: () => HOST_ID,
+    getRequestContextUserId: () => USER_ID,
+  },
   hostLabel: "Studio Mac",
   isPinned: false,
   namedHostDead: false,

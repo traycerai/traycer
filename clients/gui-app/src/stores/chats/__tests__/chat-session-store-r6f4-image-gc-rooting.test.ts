@@ -19,6 +19,7 @@
 import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { startHostAccountFence } from "@/lib/host/host-account-fence";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
@@ -83,6 +84,7 @@ const OK_CLIENT: DraftBlobClient = {
     Promise.resolve({
       ok: true as const,
     })) as HostRequester<HostRpcRegistry>["requestWithOptions"],
+  getRequestContextUserId: () => OWNER_ID,
 };
 
 /**
@@ -294,7 +296,12 @@ async function seedConfirmedImage(
   const hash = Array.from(new Uint8Array(digest), (byte) =>
     byte.toString(16).padStart(2, "0"),
   ).join("");
-  const seeded = await putDraftBlobs(HOST_ID, OK_CLIENT, [hash], OWNER_ID);
+  const seeded = await putDraftBlobs(
+    HOST_ID,
+    OK_CLIENT,
+    [hash],
+    startHostAccountFence(OK_CLIENT),
+  );
   expect(seeded).toEqual([hash]);
   return hash;
 }

@@ -70,7 +70,14 @@ function recordingClient(
     calls.push({ method });
     return handle(method, params);
   }) as FakeRequest;
-  return { client: { request, requestWithOptions: request }, calls };
+  return {
+    client: {
+      request,
+      requestWithOptions: request,
+      getRequestContextUserId: () => OWNER,
+    },
+    calls,
+  };
 }
 
 /** Answers every `epic.readCloudChatPayload` the same way. */

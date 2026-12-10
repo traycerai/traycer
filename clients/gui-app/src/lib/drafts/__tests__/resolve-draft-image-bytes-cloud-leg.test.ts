@@ -93,7 +93,11 @@ function targetWithClient(handle: FakeRequest): {
     calls.push({ method });
     return handle(method, params);
   };
-  const client = { request, requestWithOptions: request };
+  const client = {
+    request,
+    requestWithOptions: request,
+    getRequestContextUserId: () => OWNER,
+  };
   return { target: { hostId: HOST, client }, client, calls };
 }
 

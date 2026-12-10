@@ -10,6 +10,7 @@ import type {
   WorktreeIntent,
 } from "@traycer/protocol/host/worktree-schemas";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import { startHostAccountFence } from "@/lib/host/host-account-fence";
 import {
   QUEUE_EDIT_WORKSPACE_UNCONFIRMED_NOTICE_CODE,
   SEND_NOT_RECORDED_NOTICE_CODE,
@@ -2050,6 +2051,7 @@ describe("a refused queue edit retracts this host's blob acks (finding 8)", () =
       Promise.resolve({
         ok: true,
       })) as HostRequester<HostRpcRegistry>["requestWithOptions"],
+    getRequestContextUserId: () => OWNER_ID,
   };
   const WIRE_ONLY_IMAGE: JsonContent = {
     type: "doc",
@@ -2074,7 +2076,12 @@ describe("a refused queue edit retracts this host's blob acks (finding 8)", () =
   };
 
   it("forgets a hash present only in the frame's document, not in the composer's", async () => {
-    await putDraftBlobs(HOST_ID, ACK_CLIENT, [WIRE_HASH], OWNER_ID);
+    await putDraftBlobs(
+      HOST_ID,
+      ACK_CLIENT,
+      [WIRE_HASH],
+      startHostAccountFence(ACK_CLIENT),
+    );
     expect(isDraftBlobConfirmed(HOST_ID, WIRE_HASH, OWNER_ID)).toBe(true);
 
     harness = openWithQueuedRow();

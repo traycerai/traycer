@@ -27,6 +27,11 @@ import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/brow
 import { STUB_ANNOTATION_ELEMENT } from "@/lib/browser-view/annotation/__tests__/browser-annotation-fixtures";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 
+vi.mock(
+  "@/hooks/host/use-host-client-for-host-id",
+  () => import("./composer-account-client"),
+);
+
 const resolveMocks = vi.hoisted(() => ({
   resolveDraftImageBytes: vi.fn<
     (hash: string, target: unknown) => Promise<Uint8Array | null>

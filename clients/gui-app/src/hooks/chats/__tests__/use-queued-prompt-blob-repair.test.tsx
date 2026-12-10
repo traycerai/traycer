@@ -6,6 +6,7 @@ import type { ChatEvent } from "@traycer/protocol/persistence/epic/chat-events";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 
+import { startHostAccountFence } from "@/lib/host/host-account-fence";
 import type { HostRpcRegistry } from "@/lib/host";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { startImageWrite } from "@/lib/composer/landing-image-store";
@@ -63,6 +64,7 @@ type PutBlobResponse = ResponseOfMethod<HostRpcRegistry, "drafts.putBlob">;
 function draftBlobClient(): DraftBlobClient {
   return {
     request: () => Promise.reject(new Error("unexpected request call")),
+    getRequestContextUserId: () => OWNER_ID,
     requestWithOptions: ((method: string, params: unknown) => {
       if (method !== "drafts.putBlob") {
         return Promise.reject(new Error(`unexpected method ${method}`));
@@ -231,7 +233,7 @@ describe("useQueuedPromptBlobRepair", () => {
     // failure-memo case further down, which is the only one that can see it,
     // because the forget only shows up in the memo state left behind when the
     // re-upload FAILS.
-    await putDraftBlobs(HOST_ID, CLIENT, [hash], OWNER_ID);
+    await putDraftBlobs(HOST_ID, CLIENT, [hash], startHostAccountFence(CLIENT));
     expect(isDraftBlobConfirmed(HOST_ID, hash, OWNER_ID)).toBe(true);
     blobMocks.putBlobCalls.length = 0;
 
@@ -300,7 +302,7 @@ describe("useQueuedPromptBlobRepair", () => {
     const hash = await putAndEnd(startImageWrite(), pngBytes(6));
     // Confirmed on this host first...
     blobMocks.ackedHashes.add(hash);
-    await putDraftBlobs(HOST_ID, CLIENT, [hash], OWNER_ID);
+    await putDraftBlobs(HOST_ID, CLIENT, [hash], startHostAccountFence(CLIENT));
     expect(isDraftBlobConfirmed(HOST_ID, hash, OWNER_ID)).toBe(true);
     // ...and now the host refuses it, so the repair's own put cannot restore
     // the confirmation.

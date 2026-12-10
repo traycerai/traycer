@@ -1,0 +1,280 @@
+import "../../../../../__tests__/test-browser-apis";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostRpcRegistry } from "@traycer/protocol/host";
+import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
+import {
+  createRealSignInBinding,
+  type RealSignInBinding,
+} from "@/hooks/environment/__tests__/real-sign-in-binding";
+
+import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-composer";
+import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
+import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
+import { useChatComposerSubmit } from "@/components/chat/composer/use-chat-composer-submit";
+import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
+import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
+import { __resetHostHeldImageHashesForTests } from "@/lib/composer/host-held-image-hashes";
+import { collectImageAtoms } from "@/lib/composer/image-atoms";
+import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
+import {
+  ACCOUNT_B,
+  createAccountHost,
+  type AccountHost,
+} from "@/lib/host/__tests__/account-host-fixtures";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { createComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
+
+const surface = vi.hoisted(() => ({
+  client: null as HostClient<HostRpcRegistry> | null,
+  binding: null as HostRuntimeBinding<HostRpcRegistry> | null,
+  resolveImage: vi.fn<(hash: string) => Promise<Uint8Array | null>>(),
+}));
+let signIn: RealSignInBinding | null = null;
+
+// The composer's client is a real one; only its lookup is replaced.
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => surface.client,
+}));
+vi.mock("@/lib/host/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
+  useHostBinding: () => surface.binding,
+}));
+vi.mock("@/lib/drafts/resolve-draft-image-bytes", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/lib/drafts/resolve-draft-image-bytes")
+    >();
+  return { ...actual, resolveDraftImageBytes: surface.resolveImage };
+});
+
+const IMAGE_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+const IMAGE_HASH = "a".repeat(64);
+const IMAGE_NODE: JsonContent = {
+  type: "imageAttachment",
+  attrs: {
+    id: "img-1",
+    fileName: "screenshot.png",
+    mimeType: "image/png",
+    size: 4,
+    hash: IMAGE_HASH,
+  },
+};
+
+function paragraph(text: string): JsonContent {
+  return { type: "paragraph", content: [{ type: "text", text }] };
+}
+
+const PRESSED: JsonContent = {
+  type: "doc",
+  content: [IMAGE_NODE, paragraph("pressed")],
+};
+
+/** An editor whose live document and clears can be watched. */
+function watchedEditor(): {
+  readonly handle: ComposerPromptEditorHandle;
+  readonly type: (next: JsonContent) => void;
+  readonly cleared: () => number;
+} {
+  let content = PRESSED;
+  let clears = 0;
+  const incarnation = createComposerEditorIncarnation();
+  return {
+    handle: {
+      isReady: () => true,
+      getEditorIncarnation: () => incarnation,
+      hasFocus: () => false,
+      focus: () => undefined,
+      focusAtEnd: () => undefined,
+      getJSON: () => content,
+      isEmpty: () => false,
+      clear: () => {
+        clears += 1;
+      },
+      setContent: () => undefined,
+      syncContent: () => undefined,
+      resetContent: () => undefined,
+      insertFileAttachment: () => false,
+      settleFileAttachment: () => false,
+      insertImageAttachments: () => undefined,
+      insertMentionAttachment: () => false,
+      beginPathInsertion: () => null,
+      removeImageAttachmentById: () => undefined,
+      rewriteImageAttachmentHashById: () => false,
+      insertDictatedText: () => undefined,
+      draftGeneration: () => 0,
+      dismissActiveSuggestion: () => false,
+    },
+    type: (next) => {
+      content = next;
+    },
+    cleared: () => clears,
+  };
+}
+
+/** Parks the first image read until released; later reads answer at once. */
+function holdFirstImageRead(): () => void {
+  const release = Promise.withResolvers<void>();
+  surface.resolveImage.mockResolvedValue(IMAGE_BYTES);
+  surface.resolveImage.mockImplementationOnce(async () => {
+    await release.promise;
+    return IMAGE_BYTES;
+  });
+  return () => release.resolve();
+}
+
+function mountComposer(host: AccountHost, editor: ComposerPromptEditorHandle) {
+  surface.client = host.client;
+  const sentAs: Array<string | null> = [];
+  const submit = vi.fn((_input: ChatComposerSubmitInput) => {
+    sentAs.push(host.client.getRequestContextUserId());
+    return true;
+  });
+  const toolbarStore = createComposerToolbarStore({
+    purpose: "run",
+    reasoningFallback: "model-default",
+    seedKey: "account-submit",
+    values: {
+      ultracode: false,
+      permission: "supervised",
+      selection: { harnessId: "codex", modelSlug: "gpt-5", profileId: null },
+      reasoning: "medium",
+      serviceTier: "auto",
+    },
+    onSettingsChange: null,
+    chatLineCarriesAutoMode: null,
+    ultracodeCarried: false,
+    hostId: null,
+  });
+  const pickerStore = createComposerPickerStore();
+  const view = renderHook(() =>
+    useChatComposerSubmit({
+      taskId: "chat-account",
+      draftAddress: epic1Chat("chat-account"),
+      editorRef: { current: editor },
+      pickerStore,
+      toolbarStore,
+      activeTurnStatus: null,
+      steerCapable: false,
+      steerEnabled: true,
+      steerProtocolSupported: true,
+      getActiveTurnForSteer: () => null,
+      hasPendingApprovals: false,
+      sendDisabled: false,
+      sendDisabledHint: null,
+      workspaceBlocked: false,
+      imagesUnsupported: false,
+      attachmentPreparationPending: false,
+      onSubmitMessage: submit,
+      onSideChat: null,
+      targetHostId: host.hostId,
+      queueEditTargetId: null,
+      getDraftBlobBridgeSupported: () => false,
+    }),
+  );
+  const press = (): void => {
+    act(() => {
+      view.result.current.submitDraft("enter");
+    });
+  };
+  /** Waits for the preparation, and any re-entry it led to, to end. */
+  const finish = async (release: () => void): Promise<void> => {
+    act(() => {
+      release();
+    });
+    await waitFor(() => {
+      expect(view.result.current.annotationPreparationPending).toBe(false);
+    });
+  };
+  return { press, finish, submit, sentAs };
+}
+
+beforeEach(async () => {
+  signIn = await createRealSignInBinding();
+  surface.binding = signIn.binding;
+  installFreshIndexedDb();
+  __resetHostHeldImageHashesForTests();
+  surface.resolveImage.mockReset();
+});
+
+afterEach(() => {
+  cleanup();
+  surface.client = null;
+  signIn?.dispose();
+  signIn = null;
+  surface.binding = null;
+  useComposerDraftStore.setState({ drafts: {} });
+  resetDraftBlobTransportForTests();
+  useAuthStore.getState().setSignedOut();
+});
+
+describe("chat composer Send across an account change", () => {
+  it("posts nothing as B, keeps the composer, and the next press goes out as B once", async () => {
+    const host = createAccountHost({});
+    const editor = watchedEditor();
+    const release = holdFirstImageRead();
+    const composer = mountComposer(host, editor.handle);
+    composer.press();
+
+    await act(async () => {
+      if (signIn === null) throw new Error("sign-in binding is missing");
+      await signIn.switchTo("user-b");
+      host.signIn(ACCOUNT_B);
+    });
+    await composer.finish(release);
+
+    expect(composer.submit).not.toHaveBeenCalled();
+    expect(editor.cleared()).toBe(0);
+    expect(editor.handle.getJSON()).toEqual(PRESSED);
+
+    composer.press();
+    await waitFor(() => {
+      expect(composer.submit).toHaveBeenCalledTimes(1);
+    });
+    expect(composer.sentAs).toEqual([ACCOUNT_B]);
+    expect(
+      collectImageAtoms(composer.submit.mock.calls[0][0].content),
+    ).toHaveLength(1);
+  });
+
+  it.each([
+    {
+      kept: "keeping the image",
+      typed: { type: "doc", content: [IMAGE_NODE, paragraph("typed")] },
+    },
+    {
+      kept: "replacing the image",
+      typed: { type: "doc", content: [paragraph("typed")] },
+    },
+  ])(
+    "sends nothing as B from the re-entry after typing during the read, $kept",
+    async ({ typed }) => {
+      const host = createAccountHost({});
+      const editor = watchedEditor();
+      const release = holdFirstImageRead();
+      const composer = mountComposer(host, editor.handle);
+      composer.press();
+
+      act(() => {
+        editor.type(typed);
+        // The editor's change signal, which marks the draft as moved.
+        useComposerDraftStore
+          .getState()
+          .setSnapshot(epic1Chat("chat-account"), typed, null);
+      });
+      await act(async () => {
+        if (signIn === null) throw new Error("sign-in binding is missing");
+        await signIn.switchTo("user-b");
+        host.signIn(ACCOUNT_B);
+      });
+      await composer.finish(release);
+
+      expect(composer.submit).not.toHaveBeenCalled();
+      expect(editor.cleared()).toBe(0);
+    },
+  );
+});

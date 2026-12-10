@@ -28,6 +28,8 @@ import type { ReactNode } from "react";
 import { toast } from "sonner";
 import { afterEach, beforeEach, vi } from "vitest";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
+import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
+import type { HostRpcRegistry } from "@/lib/host";
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
@@ -58,6 +60,7 @@ const landingMocks = vi.hoisted(() => ({
     readonly version: string;
     readonly transportDialability: "dialable";
   } | null,
+  writePressBinding: null as HostRuntimeBinding<HostRpcRegistry> | null,
   navigate: vi.fn<(options: CapturedNavigation) => void>(),
   getActiveHostId: vi.fn(() => "host-landing"),
   getRequestContextUserId: vi.fn<() => string | null>(() => "user-landing"),
@@ -162,7 +165,7 @@ vi.mock("@/lib/host", () => ({
 }));
 
 vi.mock("@/lib/host/runtime", () => ({
-  useHostBinding: () => null,
+  useHostBinding: () => landingMocks.writePressBinding,
   getHostBindingSnapshot: () => ({
     hostClient: { getActiveHostId: landingMocks.getActiveHostId },
     // The create stamps `sentFromHostId` from the directory's local host at
@@ -397,6 +400,7 @@ export function setGlobalWorkspaceFolders(input: {
 
 export function setupLandingComposerActions(): void {
   beforeEach(() => {
+    landingMocks.writePressBinding = null;
     __resetTabNavigationControllerForTesting();
     draftRuntimeRegistry.resetForTesting();
     window.localStorage.clear();
@@ -505,6 +509,7 @@ export function setupLandingComposerActions(): void {
   });
 
   afterEach(() => {
+    landingMocks.writePressBinding = null;
     setSystemTabModalApi(null);
     __resetTabNavigationControllerForTesting();
     draftRuntimeRegistry.resetForTesting();

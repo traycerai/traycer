@@ -34,6 +34,11 @@ type BrowserRecordOverrides = Partial<
     Omit<BrowserAnnotationRecord, "source">
 >;
 
+vi.mock(
+  "@/hooks/host/use-host-client-for-host-id",
+  () => import("./composer-account-client"),
+);
+
 const imageStoreMocks = vi.hoisted(() => ({
   sessionImageBytes: vi.fn<(hash: string) => Uint8Array | null>(() => null),
   getImageBytes: vi.fn<(hash: string) => Promise<Uint8Array | undefined>>(() =>
