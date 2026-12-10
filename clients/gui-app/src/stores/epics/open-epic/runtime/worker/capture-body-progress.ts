@@ -71,7 +71,7 @@ export interface ProgressCapture {
 
 type CaptureResult = BodyProgressResult | ProgressCapture;
 
-function selectCarrySources<Origin extends CaptureSource>({
+export function selectCarrySources<Origin extends CaptureSource>({
   artifactId,
   binding,
   target,
@@ -79,7 +79,16 @@ function selectCarrySources<Origin extends CaptureSource>({
   getOrigin,
   retainedSources,
   heldSource,
-}: CaptureBodyProgress<Origin>):
+}: Pick<
+  CaptureBodyProgress<Origin>,
+  | "artifactId"
+  | "binding"
+  | "target"
+  | "cuts"
+  | "getOrigin"
+  | "retainedSources"
+  | "heldSource"
+>):
   | BodyProgressResult
   | { kind: "sources"; sources: Map<Origin, SourceBindings> } {
   const sources = new Map<Origin, SourceBindings>();

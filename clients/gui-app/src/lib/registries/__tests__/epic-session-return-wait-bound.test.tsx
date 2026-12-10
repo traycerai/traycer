@@ -90,6 +90,7 @@ describe("a return gives up a pool that does not answer, counting only time the 
     expect(rig.servingHostId(), "before the limit").toBe(POOL_HOST_ID);
     await advance(2 * MARGIN_MS);
     await waitFor(() => expect(rig.servingHostId()).toBe(COMPUTER));
+    await advance(5_000);
     for (const id of ids) {
       await rig.computerServes(computer, id);
       expectTypedWordsOnce(rig, id);
