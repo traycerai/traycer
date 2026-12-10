@@ -1,3 +1,4 @@
+import "fake-indexeddb/auto";
 import { afterEach, describe, expect, it } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook } from "@testing-library/react";
@@ -115,7 +116,10 @@ describe("useEpicCreateForClient's dispatch-time version floor", () => {
     const rendered = renderHook(() => useEpicCreateForClient(fixture.client), {
       wrapper: fixture.Wrapper,
     });
-    await rendered.result.current.mutateAsync(CREATE_VARIABLES);
+    await rendered.result.current.mutateAsync({
+      request: CREATE_VARIABLES,
+      deadline: null,
+    });
 
     expect(fixture.messenger.calls).toHaveLength(1);
     expect(fixture.messenger.calls[0]?.method).toBe("epic.create");
@@ -142,7 +146,10 @@ describe("useEpicCreateForClient's dispatch-time version floor", () => {
     const rendered = renderHook(() => useEpicCreateForClient(fixture.client), {
       wrapper: fixture.Wrapper,
     });
-    await rendered.result.current.mutateAsync(CREATE_VARIABLES);
+    await rendered.result.current.mutateAsync({
+      request: CREATE_VARIABLES,
+      deadline: null,
+    });
 
     expect(fixture.messenger.calls[0]?.requiredHostMethodVersion).toBeNull();
   });
