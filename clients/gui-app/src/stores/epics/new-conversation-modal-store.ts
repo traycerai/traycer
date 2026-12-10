@@ -830,9 +830,11 @@ function placeNewChatCaret(
   epicId: string,
   selection: NewConversationModalDraftPatch["selection"],
 ): void {
+  const current =
+    useNewConversationModalStore.getState().draftPatchesByEpicId[epicId] ??
+    EMPTY_DRAFT_PATCH;
+  if (sameNewChatSelection(current.selection, selection)) return;
   useNewConversationModalStore.setState((state) => {
-    const current = state.draftPatchesByEpicId[epicId] ?? EMPTY_DRAFT_PATCH;
-    if (sameNewChatSelection(current.selection, selection)) return state;
     return {
       draftPatchesByEpicId: {
         ...state.draftPatchesByEpicId,
@@ -937,11 +939,7 @@ export function applyNewChatHostDocument(document: DraftDocument): boolean {
   // A dirty row keeps its text, so the incoming document's image hashes
   // stay unrooted. Report that only its identity was applied.
   const contentLands = current.generation <= current.syncedGeneration;
-  const identity = {
-    draftId: document.draftId,
-    hostRevision: document.revision,
-    ownerHostId: document.ownerHostId,
-  };
+  const identity = newChatHostIdentity(current, document);
   const sameIdentity =
     current.draftId === identity.draftId &&
     current.hostRevision === identity.hostRevision &&
@@ -968,7 +966,10 @@ export function applyNewChatHostDocument(document: DraftDocument): boolean {
   // A copy whose content equals the clean draft's keeps the local caret: it
   // reaches the host with the next content edit.
   const sameContent = sameNewChatHostContent(current, document, settings);
-  if (sameContent && unchangedNewChatHostIdentity(current, base, document))
+  if (
+    sameContent &&
+    unchangedNewChatHostCopy(current, base, sameIdentity, document)
+  )
     return true;
   useNewConversationModalStore.setState((state) => ({
     draftPatchesByEpicId: {
@@ -983,7 +984,7 @@ export function applyNewChatHostDocument(document: DraftDocument): boolean {
         settings,
         workspace: document.workspace,
         lastTouchedAt: sameContent
-          ? current.lastTouchedAt
+          ? Math.max(current.lastTouchedAt, document.lastTouchedAt)
           : document.lastTouchedAt,
         revision: sameContent ? current.revision : current.revision + 1,
         syncedGeneration: current.generation,
@@ -993,17 +994,40 @@ export function applyNewChatHostDocument(document: DraftDocument): boolean {
   return true;
 }
 
-function unchangedNewChatHostIdentity(
+type NewChatHostDocument = Extract<DraftDocument, { kind: "new-chat" }>;
+type NewChatHostIdentity = Pick<
+  NewConversationModalDraftPatch,
+  "draftId" | "hostRevision" | "ownerHostId"
+>;
+
+/** A cloud head has no revision, so it cannot erase a known host frontier. */
+function newChatHostIdentity(
+  current: NewConversationModalDraftPatch,
+  document: NewChatHostDocument,
+): NewChatHostIdentity {
+  return {
+    draftId: document.draftId,
+    hostRevision:
+      document.revision === 0 &&
+      current.draftId === document.draftId &&
+      current.ownerHostId === document.ownerHostId
+        ? current.hostRevision
+        : document.revision,
+    ownerHostId: document.ownerHostId,
+  };
+}
+
+/** Skip a host copy only when it changes neither provenance nor metadata. */
+function unchangedNewChatHostCopy(
   current: NewConversationModalDraftPatch,
   base: NewConversationModalDraftPatch,
-  document: Extract<DraftDocument, { kind: "new-chat" }>,
+  sameIdentity: boolean,
+  document: NewChatHostDocument,
 ): boolean {
   return (
-    current.draftId === document.draftId &&
-    current.ownerHostId === document.ownerHostId &&
-    // Revision zero is a cloud head with no position in the host's history.
-    (document.revision === 0 ||
-      (base === current && current.hostRevision === document.revision))
+    base === current &&
+    sameIdentity &&
+    current.lastTouchedAt >= document.lastTouchedAt
   );
 }
 
