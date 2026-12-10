@@ -104,7 +104,7 @@ function buildFileMenu(
           actions.command("epic.newWindow", browserWindow ?? null),
       },
       {
-        label: "Open Epic in New Window...",
+        label: "Open task in New Window...",
         accelerator: "CmdOrCtrl+Shift+O",
         enabled: state.windows.length > 0,
         click: (_item, browserWindow) =>

@@ -130,7 +130,7 @@ export function useChatSetupFailureRestoreDriver(
           title: "Folder setup failed",
           message: "Setup failed before the first message could run.",
           code: null,
-          source: "Chat setup",
+          source: "Agent setup",
         },
       );
     }

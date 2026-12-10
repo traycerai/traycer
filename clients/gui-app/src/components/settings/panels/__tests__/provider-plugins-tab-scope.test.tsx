@@ -400,7 +400,7 @@ describe("<ProviderPluginsTab /> scope (F5)", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: /^Install$/ }));
     expect(
-      screen.getByText(/Open chats that use this plugin setup/),
+      screen.getByText(/Open agents that use this plugin setup/),
     ).toBeDefined();
     unmount();
 
@@ -446,7 +446,7 @@ describe("<ProviderPluginsTab /> scope (F5)", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Install$/ }));
     expect(screen.getByText(/Restart the provider agent/)).toBeDefined();
     expect(
-      screen.queryByText(/Open chats that use this plugin setup/),
+      screen.queryByText(/Open agents that use this plugin setup/),
     ).toBeNull();
   });
 

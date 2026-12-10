@@ -1353,7 +1353,7 @@ describe("minimal title echo hold through the real records lane and command queu
       expect(rig.handle.store.getState().epic.title).toBe(TARGET_TITLE);
       expect(messenger.calls).toHaveLength(1);
       expect(reportableErrorToast).toHaveBeenCalledWith(
-        "Couldn't rename epic.",
+        "Couldn't rename task.",
         undefined,
         expect.objectContaining({
           message: "The authoritative write did not start.",

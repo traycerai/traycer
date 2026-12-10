@@ -39,9 +39,9 @@ export function runningChatsLine(running: RunningChats): string | null {
       return null;
     case "count":
       return running.count === 1
-        ? "1 chat is running and will stop."
-        : `${String(running.count)} chats are running and will stop.`;
+        ? "1 agent is running and will stop."
+        : `${String(running.count)} agents are running and will stop.`;
     case "unknown":
-      return "Running chats will stop.";
+      return "Running agents will stop.";
   }
 }

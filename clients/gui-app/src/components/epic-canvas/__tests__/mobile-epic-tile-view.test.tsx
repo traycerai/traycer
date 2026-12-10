@@ -535,7 +535,7 @@ describe("<MobileEpicTileView />", () => {
       expect(screen.queryByTestId("tile-spec-1")).not.toBeNull();
     });
 
-    it("carries the Epic session's OWN wake, so Retry reaches this Epic's socket", () => {
+    it("carries the Epic session's OWN wake, so Retry reaches this task's socket", () => {
       // A null handle publishes a null wake, which renders no Retry at all -
       // so the wired path needs a bound session to be worth anything.
       epicSession.value = {

@@ -82,6 +82,7 @@ import {
 import type { DesktopAuthSessionSnapshot } from "../../../ipc-contracts/window-types";
 import { EpicWindowOwnership } from "../../windows/epic-window-ownership";
 import { PerWindowState } from "../../windows/per-window-state";
+import { initRemotePartitionStore } from "../../browser-view/remote-network/remote-partition-store";
 import type { WindowSummary } from "../../../ipc-contracts/window-types";
 
 /**
@@ -1086,6 +1087,9 @@ describe("local auth-session restore", () => {
       const directory = await mkdtemp(
         join(tmpdir(), "traycer-preferred-host-"),
       );
+      await initRemotePartitionStore(
+        join(directory, "browser-remote-partitions.json"),
+      );
       const preferredPath = join(directory, "desktop-preferred-host.json");
       preferredHostPath.override = preferredPath;
       let receipts = [
@@ -1169,9 +1173,10 @@ describe("local auth-session restore", () => {
           if (clear === undefined) throw new Error("clear handler missing");
           await expect(
             clear(sender(101), { requestId: "clear" }),
-          ).resolves.toMatchObject({
+          ).resolves.toStrictEqual({
             requestId: "clear",
             revision: expect.any(Number),
+            admission: expect.any(Object),
           });
         } finally {
           first.bridge.dispose();
@@ -1193,6 +1198,9 @@ describe("local auth-session restore", () => {
 
   it("deletes a signed-out account's host choice from the file, and keeps the choice it makes after", async () => {
     const directory = await mkdtemp(join(tmpdir(), "traycer-preferred-host-"));
+    await initRemotePartitionStore(
+      join(directory, "browser-remote-partitions.json"),
+    );
     const preferredPath = join(directory, "desktop-preferred-host.json");
     preferredHostPath.override = preferredPath;
     const receipts: CredentialAccountRetirement[] = [];
@@ -1282,9 +1290,10 @@ describe("local auth-session restore", () => {
         if (clear === undefined) throw new Error("clear handler missing");
         await expect(
           clear(sender(101), { requestId: "clear" }),
-        ).resolves.toMatchObject({
+        ).resolves.toStrictEqual({
           requestId: "clear",
           revision: expect.any(Number),
+          admission: expect.any(Object),
         });
         expect(await savedIdentities()).toEqual(["user-b", "user-a"]);
       } finally {

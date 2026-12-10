@@ -462,7 +462,7 @@ function showBudgetExceededToast(draftId: string | null): void {
       title: "Could not add image",
       message: "The image storage budget was exceeded.",
       code: null,
-      source: "Chat composer",
+      source: "Composer",
     },
   );
 }

@@ -182,7 +182,7 @@ describe("ArtifactQuotePopover editor-view lifecycle", () => {
     const menu = await screen.findByRole("menu", { hidden: true });
     expect(menu.closest("[inert]")).not.toBeNull();
     fireEvent.click(
-      screen.getByRole("menuitem", { name: "New chat", hidden: true }),
+      screen.getByRole("menuitem", { name: "New agent", hidden: true }),
     );
     expect(onSendToNewChat).not.toHaveBeenCalled();
     expect(onDone).not.toHaveBeenCalled();
@@ -203,7 +203,7 @@ describe("ArtifactQuotePopover editor-view lifecycle", () => {
     expect(window.getComputedStyle(menu).visibility).toBe("visible");
     expect(window.getComputedStyle(menu).display).not.toBe("none");
     expect(document.body.querySelector('[role="menu"]')).toBe(menu);
-    const newChat = screen.getByRole("menuitem", { name: "New chat" });
+    const newChat = screen.getByRole("menuitem", { name: "New agent" });
     expect(window.getComputedStyle(newChat).visibility).toBe("visible");
 
     fireEvent.click(

@@ -101,7 +101,7 @@ describe("History routes its loader, hook, and retained pages through one answer
 
     await waitFor(() => {
       expect(titleUpdateCalls(messenger)).toHaveLength(1);
-      expect(renameSuccess).toHaveBeenCalledWith("Epic renamed");
+      expect(renameSuccess).toHaveBeenCalledWith("Task renamed");
     });
     const request = titleUpdateCalls(messenger)[0];
     expect(request.hostId).toBe(POOL_HOST_ID);
@@ -245,7 +245,7 @@ describe("History routes its loader, hook, and retained pages through one answer
 
     await waitFor(() => {
       expect(titleUpdateCalls(messenger)).toHaveLength(1);
-      expect(renameError).toHaveBeenCalledWith("Couldn't rename epic.");
+      expect(renameError).toHaveBeenCalledWith("Couldn't rename task.");
     });
     expect(titleUpdateCalls(messenger)[0]).toMatchObject({
       hostId: POOL_HOST_ID,
@@ -332,7 +332,7 @@ describe("History routes its loader, hook, and retained pages through one answer
           },
         },
       ]);
-      expect(renameSuccess).toHaveBeenCalledWith("Epic renamed");
+      expect(renameSuccess).toHaveBeenCalledWith("Task renamed");
     });
     const computerPage = queryClient.getQueryData<ListTasksResponse>(
       cloudEpicTasksQueryKey(TEAM_HOST_ID, USER_ID, LIST_CLOUD_TASKS_REQUEST),
@@ -476,7 +476,7 @@ describe("History routes its loader, hook, and retained pages through one answer
 
     await waitFor(() => {
       expect(titleUpdateCalls(messenger)).toHaveLength(1);
-      expect(renameError).toHaveBeenCalledWith("Couldn't rename epic.");
+      expect(renameError).toHaveBeenCalledWith("Couldn't rename task.");
     });
     expect(titleUpdateCalls(messenger)[0]?.hostId).toBe(TEAM_HOST_ID);
   });
@@ -702,7 +702,7 @@ describe("History routes its loader, hook, and retained pages through one answer
 
     await waitFor(() => {
       expect(titleUpdateCalls(messenger)).toHaveLength(1);
-      expect(renameError).toHaveBeenCalledWith("Couldn't rename epic.");
+      expect(renameError).toHaveBeenCalledWith("Couldn't rename task.");
     });
     expect(titleUpdateCalls(messenger)[0]).toMatchObject({
       hostId: POOL_HOST_ID,

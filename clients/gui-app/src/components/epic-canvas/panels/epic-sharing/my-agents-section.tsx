@@ -28,7 +28,7 @@ import {
 } from "@/stores/auth/auth-store";
 
 const MY_AGENTS_HINT =
-  "Collaborators can view and clone your agent chats, but never act in them. Turning this off makes all of your agents on this task private, including future ones. You can override per agent from its row menu.";
+  "Collaborators can view and clone your agents, but never act in them. Turning this off makes all of your agents on this task private, including future ones. You can override per agent from its row menu.";
 
 type PendingDirection = CloudChatVisibility;
 
@@ -188,9 +188,9 @@ function sharingDefaultConfirmCopy(
 
 function shareConfirmDescription(privateCount: number): string {
   if (privateCount === 0) {
-    return "Collaborators will be able to view and clone future agent chats you create on this task, but never act in them.";
+    return "Collaborators will be able to view and clone future agents you create on this task, but never act in them.";
   }
-  const noun = privateCount === 1 ? "agent chat" : "agent chats";
+  const noun = privateCount === 1 ? "agent" : "agents";
   return `Collaborators will be able to view and clone ${String(privateCount)} of your ${noun}, but never act in them.`;
 }
 

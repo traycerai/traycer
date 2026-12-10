@@ -138,7 +138,7 @@ export function CanvasAnnotationAction(props: {
           onClosed={menuClosed.onClosed}
           trigger={
             <ToolbarActionButton
-              label="Send to chat"
+              label="Send to agent"
               tooltip={null}
               className="tc-editor-toolbar-action"
               disabled={
@@ -163,7 +163,7 @@ export function CanvasAnnotationAction(props: {
       </div>
       {targets.length === 0 && !newChat.supported ? (
         <span className="rounded bg-popover p-1 text-ui-xs text-popover-foreground">
-          Create a chat to attach this selection.
+          Create an agent to attach this selection.
         </span>
       ) : null}
       {mutation.error === null ? null : (

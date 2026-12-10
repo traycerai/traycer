@@ -531,7 +531,7 @@ export class DesktopTrayController {
     });
     const epicItems =
       this.epics.length === 0
-        ? [{ label: "No recent epics", enabled: false }]
+        ? [{ label: "No recent tasks", enabled: false }]
         : [
             ...this.epics.slice(0, TRAY_EPIC_PRIMARY_LIMIT).map(toEpicItem),
             ...(this.epics.length > TRAY_EPIC_PRIMARY_LIMIT

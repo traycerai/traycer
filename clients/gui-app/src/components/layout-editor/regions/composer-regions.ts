@@ -277,7 +277,7 @@ export const MODEL_REGION: LayoutRegion<"model"> = {
       depends: {
         under: null,
         availability: () =>
-          liveWithNote("Shows on Claude chats with Ultracode on."),
+          liveWithNote("Shows on Claude agents with Ultracode on."),
       },
     },
     {
