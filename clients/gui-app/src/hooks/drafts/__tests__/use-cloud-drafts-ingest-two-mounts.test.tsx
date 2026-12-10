@@ -491,9 +491,9 @@ describe("useCloudDraftsIngest across mounts, on the real coordinator", () => {
     readsOn(SECOND_CLIENT, "draft-8")[0].resolve({ kind: "ok", record: HEAD });
     await vi.waitFor(() => {
       expect(landingIds()).toEqual(["draft-8"]);
+      expect(cloudDraftHeadReading(failingRow)).toBe(false);
+      expect(cloudDraftHeadSettled(failingRow)).toBe(true);
     });
-    expect(cloudDraftHeadReading(failingRow)).toBe(false);
-    expect(cloudDraftHeadSettled(failingRow)).toBe(true);
     expect(readsFor("draft-8")).toHaveLength(4);
   });
 
