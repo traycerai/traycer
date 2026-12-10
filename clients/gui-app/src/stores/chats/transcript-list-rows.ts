@@ -590,7 +590,7 @@ function projectedLiveSetupRowIds(
 
 function isActiveOrPendingRow(model: ChatMessageModel): boolean {
   return (
-    model.statusLabel === "Pending" ||
+    model.statusLabel === "Sending" ||
     model.statusLabel === "Streaming" ||
     (model.role === "assistant" && model.runState !== null)
   );
