@@ -89,7 +89,8 @@ import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 /**
  * A default steer the running turn could take only by restarting goes after
  * the turn instead: in a bot's or a thread's chat, a person's send never
- * restarts a turn. Every other policy is kept.
+ * restarts a turn, and the save of a queued message's edit is only a save.
+ * Every other policy is kept.
  */
 function defaultSteerOrNextTurn(input: {
   readonly policy: ChatQueueDeliveryPolicy;
@@ -796,6 +797,7 @@ export function useChatComposerSubmit(
           }),
           steerByDefault: liveSteerInputs.steerByDefault,
           wouldRestart: () =>
+            queueEditTargetId !== null ||
             hasStagedWorktreeIntent?.() === true ||
             decideSteerSettings(getActiveTurnForSteer(), settings).kind ===
               "interrupt_restart",

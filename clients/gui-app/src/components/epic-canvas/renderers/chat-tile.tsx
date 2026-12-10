@@ -4553,7 +4553,16 @@ function useChatTileSessionViewModel(
           ownerId: node.id,
         };
         const draft = readStagedWorktreeIntent(stagedKey);
-        const snapshot = snapshotTeardownHolders(
+        // In a bot's or a thread's chat a send while a turn runs never stops
+        // it: it runs once the turn has ended, so, as for a queued row, its
+        // disclosure leaves the turn out.
+        const runsAfterTurn =
+          steerByDefault && composerActiveTurnStatus !== null;
+        const snapshot = (
+          runsAfterTurn
+            ? snapshotQueuedRowTeardownHolders
+            : snapshotTeardownHolders
+        )(
           droppedRunDirectoriesFromDraft({
             binding,
             draft,
@@ -4623,12 +4632,14 @@ function useChatTileSessionViewModel(
     },
     [
       activeHostId,
+      composerActiveTurnStatus,
       currentEpicId,
       handle.store,
       node.id,
       snapshotQueuedRowTeardownHolders,
       snapshotTeardownHolders,
       state.worktreeBinding,
+      steerByDefault,
       viewModelHostId,
     ],
   );
