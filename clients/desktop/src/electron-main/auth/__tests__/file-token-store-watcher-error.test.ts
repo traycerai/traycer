@@ -296,15 +296,23 @@ describe("FileTokenStore watched directory spelling", () => {
     const watched: string[] = [];
     const retry = Promise.withResolvers<() => void>();
     const setTimeout = globalThis.setTimeout;
+    let placeholder: NodeJS.Timeout | undefined;
     const timerSpy = vi
       .spyOn(globalThis, "setTimeout")
       .mockImplementation((callback, delay, ...args) => {
         if (delay === 1_000 && typeof callback === "function") {
           retry.resolve(() => callback(...args));
-          return setTimeout(() => undefined, 60_000);
+          placeholder = setTimeout(() => undefined, 60_000);
+          return placeholder;
         }
         return setTimeout(callback, delay, ...args);
       });
+    const clearPlaceholder = (): void => {
+      if (placeholder !== undefined) {
+        clearTimeout(placeholder);
+        placeholder = undefined;
+      }
+    };
     let store: FileTokenStore;
     Object.defineProperty(process, "platform", {
       configurable: true,
@@ -319,6 +327,9 @@ describe("FileTokenStore watched directory spelling", () => {
           return watch(dir, listener);
         },
       });
+    } catch (error) {
+      clearPlaceholder();
+      throw error;
     } finally {
       timerSpy.mockRestore();
       resolve.mockRestore();
@@ -327,23 +338,28 @@ describe("FileTokenStore watched directory spelling", () => {
     }
     stores.push(store);
     const delivered = Promise.withResolvers<TokenStoreChange>();
-    expect(watched).toEqual([]);
-    store.subscribe(delivered.resolve);
-    await writeCredentialsFile(
-      cliCredentialsPath("development"),
-      {
-        token: "written-during-resolution-failure",
-        refreshToken: "rt",
-        savedAt: new Date().toISOString(),
-        user: { id: "u1", email: "a@x", name: "A" },
-      },
-      0,
-    );
-    expect(watched).toEqual([]);
-    const reinstall = await retry.promise;
-    reinstall();
-    expect(watched).toEqual([canonical]);
-    expect((await delivered.promise).present).toBe(true);
+    try {
+      expect(watched).toEqual([]);
+      store.subscribe(delivered.resolve);
+      await writeCredentialsFile(
+        cliCredentialsPath("development"),
+        {
+          token: "written-during-resolution-failure",
+          refreshToken: "rt",
+          savedAt: new Date().toISOString(),
+          user: { id: "u1", email: "a@x", name: "A" },
+        },
+        0,
+      );
+      expect(watched).toEqual([]);
+      const reinstall = await retry.promise;
+      clearPlaceholder();
+      reinstall();
+      expect(watched).toEqual([canonical]);
+      expect((await delivered.promise).present).toBe(true);
+    } finally {
+      clearPlaceholder();
+    }
   });
 
   // Without the long spelling, libuv aborts the whole process on the first
