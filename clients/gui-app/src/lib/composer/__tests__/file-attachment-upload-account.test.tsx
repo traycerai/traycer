@@ -111,6 +111,51 @@ async function attach(
 }
 
 describe("a file upload across an account change", () => {
+  it("does not insert a file whose initial read finishes after the press ends", async () => {
+    const host = createAccountHost({ "drafts.putBlob": () => ({ ok: true }) });
+    const realSignIn = await createRealSignInBinding();
+    signIn = realSignIn;
+    host.signIn("user-a");
+    const put = mountPut(host, realSignIn);
+    const press = mountAttachmentPress(host, realSignIn);
+    const file = uniqueFile("reading.txt");
+    const originalRead = file.arrayBuffer.bind(file);
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    Object.defineProperty(file, "arrayBuffer", {
+      value: async () => {
+        started.resolve();
+        await release.promise;
+        return originalRead();
+      },
+    });
+    const insert = vi.fn(() => "inserted" as const);
+    const settle = recordingSettle();
+    const result = attachFileAttachment({
+      file,
+      target: { hostId: host.hostId, client: host.client },
+      press,
+      put,
+      insert,
+      settle,
+    });
+    try {
+      await started.promise;
+      await act(async () => {
+        await realSignIn.switchTo("user-b");
+        host.signIn("user-b");
+      });
+    } finally {
+      release.resolve();
+    }
+    await expect(result).resolves.toBe("dropped");
+    expect(insert).not.toHaveBeenCalled();
+    expect(put).not.toHaveBeenCalled();
+    expect(settle).not.toHaveBeenCalled();
+    expect(host.sent()).toEqual([]);
+    expect(toasts.error).not.toHaveBeenCalled();
+  });
+
   it("makes no put when the account changes while the file is read, and ends cancelled", async () => {
     const host = createAccountHost({ "drafts.putBlob": () => ({ ok: true }) });
     const realSignIn = await createRealSignInBinding();
