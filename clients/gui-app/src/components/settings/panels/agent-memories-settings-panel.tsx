@@ -1,4 +1,11 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -20,6 +27,8 @@ import { SettingsRow } from "@/components/settings/settings-row";
 import { useEnvironmentHostReadQuery } from "@/hooks/bots/use-environment-host-read-query";
 import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-reads";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
+import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
+import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import {
   hostClientUnavailableError,
@@ -40,7 +49,12 @@ import {
 import { useHostScopedMutationForClient } from "@/hooks/host/use-host-scoped-mutation";
 import { trackSettingChanged } from "@/lib/analytics";
 import { configMutationKeys } from "@/lib/query-keys";
-import { useHostClient, type HostRpcRegistry } from "@/lib/host";
+import {
+  HostRuntimeContext,
+  useHostBinding,
+  useHostClient,
+  type HostRpcRegistry,
+} from "@/lib/host";
 import { ConfigurationWriteFeedback } from "@/components/settings/environment/configuration-write-feedback";
 import {
   configurationWriteIssue,
@@ -48,6 +62,7 @@ import {
 } from "@/components/settings/environment/configuration-write-issue";
 import {
   useCanEditConfiguration,
+  useConfigurationEnvironmentId,
   useConfigurationIsPersonal,
   useConfigurationSource,
   type ConfigurationSource,
@@ -155,10 +170,40 @@ function confirmationData<T>(
  * uses the revision of the value that was shown.
  */
 export function AgentMemoriesSettingsPanel(): ReactNode {
-  return (
+  const source = useConfigurationSource();
+  return source.kind === "pool" ? (
+    <AgentMemoriesTarget />
+  ) : (
     <EnvironmentHostBinding>
-      <AgentMemoriesPlacement />
+      <AgentMemoriesTarget />
     </EnvironmentHostBinding>
+  );
+}
+
+/** Environment pages use this physical computer; Local retains its picked host. */
+function AgentMemoriesTarget(): ReactNode {
+  const source = useConfigurationSource();
+  const binding = useHostBinding();
+  const localHostId = useReactiveLocalHostId();
+  const localClient = useHostClientForHostId(localHostId);
+  const physicalAvailable =
+    localHostId !== null && localClient !== null && binding !== null;
+  const target = useMemo(
+    () =>
+      source.kind === "pool" &&
+      localHostId !== null &&
+      localClient !== null &&
+      binding !== null
+        ? { ...binding, hostId: localHostId, hostClient: localClient }
+        : binding,
+    [source.kind, localHostId, localClient, binding],
+  );
+  return (
+    <HostRuntimeContext.Provider value={target}>
+      <AgentMemoriesPlacement
+        physicalAvailable={source.kind === "host" || physicalAvailable}
+      />
+    </HostRuntimeContext.Provider>
   );
 }
 
@@ -196,7 +241,9 @@ function hostRowStatus(input: {
 }
 
 /** Select the window computer only after its binding names this environment. */
-function AgentMemoriesPlacement(): ReactNode {
+function AgentMemoriesPlacement(props: {
+  readonly physicalAvailable: boolean;
+}): ReactNode {
   const client = useHostClient();
   const source = useConfigurationSource();
   const hostId = useRequesterHostId(client);
@@ -218,7 +265,7 @@ function AgentMemoriesPlacement(): ReactNode {
   const placement = useEnvironmentHostReadQuery(
     client,
     hostId,
-    source.kind === "pool" && hostId !== null,
+    source.kind === "pool" && props.physicalAvailable && hostId !== null,
   );
   const selectedEnvironmentId =
     source.kind === "pool" ? source.environmentId : null;
@@ -229,7 +276,10 @@ function AgentMemoriesPlacement(): ReactNode {
     placement.query.data?.environment.environmentId === source.environmentId;
   const hostMode =
     source.kind === "host" ||
-    (computerRunsEnvironment && supported === true && readiness.canExecute);
+    (props.physicalAvailable &&
+      computerRunsEnvironment &&
+      supported === true &&
+      readiness.canExecute);
   function beginHostWrite(): boolean {
     if (hostWritesRef.current !== 0 || serviceWriteRef.current) return false;
     hostWritesRef.current += 1;
@@ -320,8 +370,7 @@ interface AgentMemoriesRowProps {
 function AgentMemoriesRow(props: AgentMemoriesRowProps): ReactNode {
   const client = useHostClient();
   const source = useConfigurationSource();
-  const selectedEnvironmentId =
-    source.kind === "pool" ? source.environmentId : null;
+  const selectedEnvironmentId = useConfigurationEnvironmentId();
   const hostId = useRequesterHostId(client);
   const {
     hostMode,
@@ -334,7 +383,7 @@ function AgentMemoriesRow(props: AgentMemoriesRowProps): ReactNode {
     issue,
   } = props;
   const cloudQuery = useEnvironmentAgentMemoriesQuery(false);
-  const prepareSave = useSettingsSave(client, SAVED_KINDS);
+  const prepareSave = useSettingsSave(hostMode ? client : null, SAVED_KINDS);
   const cloudSource = useEnvironmentCloud();
   const queryClient = useQueryClient();
   const readEpisode = useRef(0);
@@ -790,6 +839,7 @@ function AgentMemoriesRow(props: AgentMemoriesRowProps): ReactNode {
   );
   return (
     <AgentMemoriesPresentation
+      hostId={hostId}
       activeHostMode={activeHostMode}
       hostMode={hostMode}
       serviceMode={serviceMode}
@@ -812,6 +862,7 @@ function AgentMemoriesRow(props: AgentMemoriesRowProps): ReactNode {
 }
 
 interface AgentMemoriesPresentationProps {
+  readonly hostId: string | null;
   readonly activeHostMode: boolean;
   readonly hostMode: boolean;
   readonly serviceMode: boolean;
@@ -908,8 +959,10 @@ function AgentMemoriesPresentation(
     </SettingsPanelShell>
   );
   const personalComputer = isPersonalMemoryComputer(props, personal);
-  return personalComputer ? (
-    <PersonalMemoriesComputerStatus>{page}</PersonalMemoriesComputerStatus>
+  return personalComputer && props.hostId !== null ? (
+    <PersonalMemoriesComputerStatus hostId={props.hostId}>
+      {page}
+    </PersonalMemoriesComputerStatus>
   ) : (
     page
   );

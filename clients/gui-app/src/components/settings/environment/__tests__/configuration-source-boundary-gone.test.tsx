@@ -22,9 +22,11 @@ import type {
   HostListItem,
   HostListResponse,
 } from "@traycer/protocol/host/host-status";
+import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
   remoteEntry,
@@ -51,9 +53,16 @@ import type { SettingsSectionId } from "@/lib/settings-sections";
 import { SettingsSurface } from "@/components/settings/settings-surface";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
-import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
+import {
+  HostRuntimeContext,
+  HostDirectoryService,
+  hostRpcRegistry,
+  useHostBinding,
+  type HostRpcRegistry,
+} from "@/lib/host";
 import { AuthService } from "@/lib/auth/auth-service";
 import { authQueryKeys } from "@/lib/query-keys";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
@@ -172,6 +181,8 @@ beforeEach(() => {
   hoisted.toasts.length = 0;
 });
 
+const physicalHostDirectories: HostDirectoryService[] = [];
+
 function answerInvitations(
   read: () =>
     | EnvironmentInvitationsListResponse
@@ -185,6 +196,8 @@ function answerInvitations(
 
 afterEach(() => {
   cleanup();
+  for (const directory of physicalHostDirectories.splice(0))
+    directory.dispose();
   vi.restoreAllMocks();
   resetTeamPageHarness();
   useAuthStore.setState({ contextMetadata: null });
@@ -200,6 +213,22 @@ afterEach(() => {
     defaultPick: PERSONAL_PICK,
   });
 });
+
+function PhysicalHostDirectoryProvider(props: {
+  readonly directory: HostDirectoryService;
+  readonly children: ReactNode;
+}): ReactNode {
+  const binding = useHostBinding();
+  if (binding === null)
+    throw new Error("the test needs the page's host runtime binding");
+  return (
+    <HostRuntimeContext.Provider
+      value={{ ...binding, directory: props.directory }}
+    >
+      {props.children}
+    </HostRuntimeContext.Provider>
+  );
+}
 
 const PERSONAL: EnvironmentDescriptorV11 = {
   environmentId: "env-personal",
@@ -1549,5 +1578,124 @@ describe("configuration access while this computer's owner is being read", () =>
     await expectOwnershipConsumers({
       personalEditable: false,
     });
+  });
+
+  it("keeps Personal read-only when the answered registry omits physical L while the window follows Personal R", async () => {
+    const harness = mountTeamPage(poolSource("admin"), {
+      "environment.list": () => ({ environments: [PERSONAL] }),
+    });
+    let registeredHosts: HostListResponse = {
+      hosts: [
+        {
+          ...LOCAL_TEAM_HOST_REGISTRY_ROW,
+          kind: "personal",
+          owner: PERSONAL_OWNER,
+        },
+      ],
+    };
+    harness.auth.fetchRegisteredHosts = () => Promise.resolve(registeredHosts);
+    const physicalSnapshot: LocalHostSnapshot = {
+      hostId: mockLocalHostEntry.hostId,
+      websocketUrl: "ws://127.0.0.1:4917/rpc",
+      version: "1.2.3",
+      pid: 4242,
+      systemHostName: "physical-host-l",
+      displayName: "This computer",
+      availability: "available",
+    };
+    const physicalRunner = new MockRunnerHost({
+      signInUrl: "https://auth.traycer.invalid/sign-in",
+      authnBaseUrl: "https://authn.traycer.invalid",
+      localHost: physicalSnapshot,
+      hosts: [PERSONAL_PHYSICAL_HOST],
+      workspaceFolderPickerPaths: undefined,
+      hasLocalHost: true,
+      traycerCli: undefined,
+    });
+    const physicalDirectory = new HostDirectoryService({
+      runnerHost: physicalRunner,
+      remoteFetcher: () =>
+        Promise.resolve({ kind: "hosts", entries: [PERSONAL_PHYSICAL_HOST] }),
+      onRegistryPollTick: null,
+      authContextId: null,
+      credentialGeneration: null,
+      localHostIdSeeder: () => Promise.resolve(null),
+    });
+    physicalHostDirectories.push(physicalDirectory);
+    await physicalDirectory.start();
+    expect(physicalDirectory.getLocalHostId()).toBe(mockLocalHostEntry.hostId);
+    const remoteClient = new HostClient<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      invalidator: createHostQueryInvalidator(harness.queryClient),
+      findHostById: (hostId) =>
+        hostId === PERSONAL_PHYSICAL_HOST.hostId
+          ? PERSONAL_PHYSICAL_HOST
+          : null,
+      messenger: harness.messenger,
+    });
+    remoteClient.setRequestContext(
+      createRequestContextFixture({ origin: "renderer" }),
+    );
+    teamHostBoundary.client = remoteClient.createRequester(
+      PERSONAL_PHYSICAL_HOST,
+    );
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-me", username: "user-me" },
+    });
+    expect(requireTeamHostClient().getActiveHostId()).toBe(
+      PERSONAL_PHYSICAL_HOST.hostId,
+    );
+    const wrapper = (props: { readonly children: ReactNode }) => (
+      <harness.Wrapper>
+        <RunnerHostProvider runnerHost={physicalRunner}>
+          <PhysicalHostDirectoryProvider directory={physicalDirectory}>
+            {props.children}
+          </PhysicalHostDirectoryProvider>
+        </RunnerHostProvider>
+      </harness.Wrapper>
+    );
+    render(
+      <ConfigurationSourceBoundary
+        target={{ kind: "personal" }}
+        section="agent-memories"
+      >
+        <ConfigurationPermissionProbe />
+      </ConfigurationSourceBoundary>,
+      { wrapper },
+    );
+
+    const probe = await screen.findByTestId("configuration-permission-probe");
+    await waitFor(() =>
+      expect(probe.getAttribute("data-can-edit")).toBe("true"),
+    );
+    expect(requireTeamHostClient().getActiveHostId()).toBe(
+      PERSONAL_PHYSICAL_HOST.hostId,
+    );
+
+    registeredHosts = { hosts: [] };
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        queryKey: authQueryKeys.registeredHosts(harness.auth, "user-me"),
+      });
+    });
+
+    await waitFor(() =>
+      expect(
+        harness.queryClient.getQueryData(
+          authQueryKeys.registeredHosts(harness.auth, "user-me"),
+        ),
+      ).toEqual({ hosts: [] }),
+    );
+    expect(physicalDirectory.getLocalHostId()).toBe(mockLocalHostEntry.hostId);
+    expect(requireTeamHostClient().getActiveHostId()).toBe(
+      PERSONAL_PHYSICAL_HOST.hostId,
+    );
+    await waitFor(() =>
+      expect(probe.getAttribute("data-can-edit")).toBe("false"),
+    );
+    expect(
+      screen.getByText("You can see Personal's settings but not change them."),
+    ).toBeTruthy();
   });
 });

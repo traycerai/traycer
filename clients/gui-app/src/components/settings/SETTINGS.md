@@ -957,11 +957,15 @@ Account; the rest is the app itself.
     `agent-memories`). Its own page rather than a Permissions tab, because
     Permissions is what an agent may do inside a task and this is what it
     carries between tasks. The same row reads `config.agentMemories.get` when
-    the window's reachable computer runs the selected configuration and its
+    this device's reachable physical computer runs the selected configuration and its
     revision-capable response names that configuration. A missing or unreadable
     item revision refuses an edit based on that computer's value. Otherwise the
     row reads the selected configuration's service row and saves against that
-    row's revision. A Local pick keeps its computer's own route and requires both
+    row's revision, including on web and mobile with no physical computer.
+    Following a different remote host does not change that computer. A Personal
+    page remains read-only while the physical computer's ownership is unknown
+    or belongs to a team. An unlisted, never-enrolled desktop also has unknown
+    ownership until that ownership is established. A Local pick keeps its computer's own route and requires both
     `config.agentMemories.get` and `.set`; an unsupported Local host shows a
     disabled row. Editing follows
     the configuration's own authority (`useCanEditConfiguration()`), which is

@@ -2,15 +2,29 @@
 // the boundary. Everything between the switch and the wire runs for real: the
 // query, the mutation, the cache, the poll table's cadence and the row's own
 // derivation of where the write stands.
-vi.mock("@/lib/host", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/host")>()),
-  useHostClient: () => requireTeamHostClient(),
-}));
+vi.mock("@/lib/host", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/host")>();
+  return {
+    ...actual,
+    useHostClient: () => {
+      const binding = actual.useHostBinding();
+      return typeof binding?.hostId === "string"
+        ? binding.hostClient
+        : requireTeamHostClient();
+    },
+  };
+});
 // The save scope's own binding read asks the computer's `environment.status`
 // first. That status is reported unsupported here, so the observer's reads are
 // the only status requests this suite counts; a test that renders the Personal
 // revision turns it on.
 const statusSupport = vi.hoisted(() => ({ on: false }));
+const physicalHost = vi.hoisted((): { current: string | null } => ({
+  current: "mock-local",
+}));
+vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
+  useReactiveLocalHostId: () => physicalHost.current,
+}));
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostMethodSupport: (_hostId: string | null, method: string) =>
     method !== "environment.status" || statusSupport.on,
@@ -29,11 +43,26 @@ vi.mock("@/lib/analytics", async (importOriginal) => ({
   trackSettingChanged: () => undefined,
 }));
 
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import {
+  mockLocalHostEntry,
+  mockRemoteHostEntry,
+} from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
   ConfigAgentMemoriesResponse,
@@ -44,10 +73,13 @@ import type {
   EnvironmentUploadReceipt,
 } from "@traycer/protocol/host/environment-schemas";
 import type { EnvironmentHostReadResponseV11 } from "@traycer/protocol/host/environment/contracts";
+import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { HostRpcRegistry } from "@/lib/host";
 import { EXPECTED_HOST_ID_HEADER } from "@traycer-clients/shared/environment/expected-host";
+import type { EnvironmentTransportRequest } from "@traycer-clients/shared/environment/environment-cloud";
 import {
   configurationItem,
+  hostIdsOf,
   mountTeamPage,
   mountTeamPageNegotiating,
   poolSource,
@@ -68,6 +100,8 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { AgentMemoriesSettingsPanel } from "@/components/settings/panels/agent-memories-settings-panel";
 import { AGENT_MEMORIES } from "@/components/settings/panels/agent-memories.definitions";
 import { ConfigurationSourceBoundary } from "@/components/settings/environment/configuration-source-boundary";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import {
   environmentStatusFixture,
   pendingUploadFixture,
@@ -94,6 +128,49 @@ const TEAM_B_BINDING: EnvironmentHostReadResponseV11 = {
   sharingGeneration: 1,
 };
 
+const PERSONAL_ENVIRONMENT = {
+  environmentId: "env-personal",
+  ownerKind: "user" as const,
+  ownerId: "user-me",
+  roomId: "room-personal",
+  label: "Personal",
+  effectiveRole: "owner" as const,
+  kind: "personal" as const,
+  hostCount: 1,
+  providerHandle: null,
+};
+
+const TEAM_A_ENVIRONMENT = {
+  environmentId: ENV,
+  ownerKind: "organization" as const,
+  ownerId: "team-a",
+  roomId: "room-a",
+  label: "Team A",
+  effectiveRole: "editor" as const,
+  kind: "team" as const,
+  hostCount: 1,
+  providerHandle: "handle-a",
+};
+
+const PERSONAL_PHYSICAL_HOST_ROW: HostListItem = {
+  hostId: mockLocalHostEntry.hostId,
+  displayName: "This computer",
+  platform: "darwin",
+  kind: "machine",
+  publicKey: "personal-host-public-key",
+  createdAt: "2026-01-01T00:00:00.000Z",
+  status: {
+    connectivity: "connectable",
+    viewerReachability: "ok",
+    clientCloud: "ok",
+    updateState: "current",
+    appVersion: "1.4.4",
+    lastSeenAt: "2026-01-01T00:00:00.000Z",
+  },
+  updatePolicy: "manual",
+  owner: { kind: "user", id: "user-me" },
+};
+
 function teamBindingFor(
   environmentId: "env-a" | "env-b",
 ): EnvironmentHostReadResponseV11 {
@@ -109,6 +186,24 @@ function teamBindingFor(
         },
       }
     : TEAM_B_BINDING;
+}
+
+function memoryBindingFor(
+  environmentId: "env-a" | "env-b" | "env-personal",
+): EnvironmentHostReadResponseV11 {
+  if (environmentId === "env-personal")
+    return {
+      ...TEAM_B_BINDING,
+      environment: {
+        ...TEAM_B_BINDING.environment,
+        environmentId,
+        ownerKind: "user",
+        ownerId: "user-me",
+        roomId: "room-personal",
+        label: "Personal",
+      },
+    };
+  return teamBindingFor(environmentId);
 }
 
 function agentMemoriesServiceItemQueryKey(environmentId: string) {
@@ -301,6 +396,88 @@ function mount(): TeamPageHarness {
   return harness;
 }
 
+function renderSelectedTeamMemories(harness: TeamPageHarness) {
+  return render(
+    <ConfigurationSourceBoundary
+      target={{ kind: "team", environmentId: ENV }}
+      section="agent-memories"
+    >
+      <AgentMemoriesSettingsPanel />
+    </ConfigurationSourceBoundary>,
+    { wrapper: withRunnerHost(harness) },
+  );
+}
+
+function renderPersonalMemories(harness: TeamPageHarness) {
+  return render(
+    <ConfigurationSourceBoundary
+      target={{ kind: "personal" }}
+      section="agent-memories"
+    >
+      <AgentMemoriesSettingsPanel />
+    </ConfigurationSourceBoundary>,
+    { wrapper: withRunnerHost(harness) },
+  );
+}
+
+function mountTwoComputerMemoryScenario(input: {
+  readonly configuration: "personal" | "team";
+  readonly bindingEnvironmentId: "env-a" | "env-b" | "env-personal" | null;
+  readonly serviceEnabled: boolean;
+  readonly serviceRevision: number;
+  readonly physicalHostId: string | null;
+}): TeamPageHarness {
+  const selectedEnvironment =
+    input.configuration === "personal"
+      ? PERSONAL_ENVIRONMENT
+      : TEAM_A_ENVIRONMENT;
+  const harness = mountTeamPage(
+    { kind: "host" },
+    {
+      ...handlers(),
+      "environment.list": () => ({ environments: [selectedEnvironment] }),
+      "environment.host.read": () => {
+        if (input.bindingEnvironmentId === null)
+          throw new Error("no physical host binding is available");
+        return memoryBindingFor(input.bindingEnvironmentId);
+      },
+      "environment.configuration.items": () => ({
+        items: [
+          configurationItem({
+            kind: "agent_memory",
+            key: "memory",
+            value: { enabled: input.serviceEnabled },
+            revision: input.serviceRevision,
+          }),
+        ],
+      }),
+      "environment.configuration.items.put": () => ({
+        outcome: "saved",
+        revision: input.serviceRevision + 1,
+      }),
+      "environment.readNow": () => ({ applied: true }),
+    },
+  );
+  bindCloudHostListToCurrentComputer();
+  harness.queryClient.setQueryData(
+    authQueryKeys.registeredHosts(harness.auth, "user-me"),
+    { hosts: [] },
+  );
+  teamHostBoundary.client = requireTeamHostClient().createRequesterForHostId(
+    mockRemoteHostEntry.hostId,
+  );
+  physicalHost.current = input.physicalHostId;
+  return harness;
+}
+
+function advertisePhysicalMemories(): void {
+  recordNegotiatedHostMethods(mockLocalHostEntry.hostId, [
+    "config.agentMemories.get",
+    "config.agentMemories.set",
+    "environment.status",
+  ]);
+}
+
 /** The row's status line; request failures use the shared host notice. */
 async function line(): Promise<string> {
   const row = await screen.findByText(
@@ -324,6 +501,12 @@ async function flipOn(): Promise<void> {
 
 beforeEach(() => {
   statusSupport.on = false;
+  resetNegotiatedManifests();
+  useSettingsEnvironmentPickStore.setState({
+    pick: null,
+    defaultPick: PERSONAL_PICK,
+  });
+  physicalHost.current = mockLocalHostEntry.hostId;
   vi.useFakeTimers({ shouldAdvanceTime: true });
   vi.spyOn(toast, "error");
   vi.spyOn(toast, "info");
@@ -340,6 +523,8 @@ afterEach(() => {
   toast.dismiss();
   vi.restoreAllMocks();
   vi.useRealTimers();
+  physicalHost.current = mockLocalHostEntry.hostId;
+  resetNegotiatedManifests();
 });
 
 const cachedReads = (
@@ -389,6 +574,303 @@ describe("an older host with an applied memory save", () => {
 });
 
 describe("Memories ▸ the host row's write", () => {
+  it("keeps Personal's L status, Undo and shown revision when the window follows R", async () => {
+    statusSupport.on = true;
+    advertisePhysicalMemories();
+    script.statuses = [
+      environmentStatusFixture({
+        principal: { kind: "personal" },
+        receivedRevision: 8,
+        appliedRevision: 8,
+        acceptedUploads: [
+          receipt({ environmentId: "env-personal", revision: 7 }),
+        ],
+      }),
+    ];
+    script.reads = [{ ...readIn("env-personal", true, 7), itemRevision: 8 }];
+    const harness = mountTwoComputerMemoryScenario({
+      configuration: "personal",
+      bindingEnvironmentId: "env-personal",
+      serviceEnabled: false,
+      serviceRevision: 18,
+      physicalHostId: mockLocalHostEntry.hostId,
+    });
+    harness.queryClient.setQueryData(
+      authQueryKeys.registeredHosts(harness.auth, "user-me"),
+      { hosts: [PERSONAL_PHYSICAL_HOST_ROW] },
+    );
+    harness.auth.fetchRegisteredHosts = () =>
+      Promise.resolve({ hosts: [PERSONAL_PHYSICAL_HOST_ROW] });
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-me", username: "user-me" },
+    });
+    const personalCloud =
+      requireTeamEnvironmentAuthnBinding().auth.environmentCloud();
+    const undoRequests: EnvironmentTransportRequest[] = [];
+    setTeamEnvironmentCloudOverride({
+      ...personalCloud,
+      transport: async (request) => {
+        const path = new URL(request.url).pathname;
+        if (request.method === "GET" && path.endsWith("/notices"))
+          return {
+            status: 200,
+            text: JSON.stringify({
+              notices: [
+                {
+                  kind: "agent_memory",
+                  key: "memory",
+                  os: null,
+                  revision: 7,
+                  writtenAt: 1,
+                  source: "offline",
+                  hostId: mockLocalHostEntry.hostId,
+                  hostName: "This computer",
+                  displaced: "previous",
+                },
+              ],
+            }),
+          };
+        if (request.method === "POST" && path.endsWith("/changes/7/undo")) {
+          undoRequests.push(request);
+          return {
+            status: 200,
+            text: JSON.stringify({
+              item: {
+                kind: "agent_memory",
+                key: "memory",
+                os: null,
+                value: { enabled: true },
+                revision: 8,
+                updatedAt: 2,
+                writtenBy: {
+                  source: "dashboard",
+                  hostId: null,
+                  hostName: null,
+                },
+              },
+            }),
+          };
+        }
+        return personalCloud.transport(request);
+      },
+    });
+    useSettingsEnvironmentPickStore.setState({ pick: PERSONAL_PICK });
+    renderPersonalMemories(harness);
+
+    await screen.findByRole("switch", { name: SWITCH_NAME });
+    const toggle = (): HTMLElement =>
+      screen.getByRole("switch", { name: SWITCH_NAME });
+    await waitFor(() => {
+      expect(cachedReads(harness)).toContainEqual({
+        enabled: true,
+        revision: 7,
+        environmentId: "env-personal",
+        itemRevision: 8,
+      });
+      expect(toggle().getAttribute("aria-checked")).toBe("true");
+      expect(toggle().hasAttribute("disabled")).toBe(false);
+    });
+    expect(hostIdsOf(harness, "config.agentMemories.get")).toEqual([
+      mockLocalHostEntry.hostId,
+    ]);
+    await screen.findByTestId("personal-notice");
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(undoRequests).toHaveLength(1));
+    const undoRequest = undoRequests.at(0);
+    if (undoRequest === undefined)
+      throw new Error("Personal Undo was not sent");
+    expect(new URL(undoRequest.url).pathname).toBe(
+      "/api/v3/environments/env-personal/changes/7/undo",
+    );
+    expect(undoRequest.body).toEqual({
+      kind: "agent_memory",
+      key: "memory",
+      os: null,
+    });
+    await waitFor(() => {
+      expect(harness.paramsOf("environment.readNow")).toEqual([
+        { environmentId: "env-personal" },
+      ]);
+    });
+    expect(hostIdsOf(harness, "environment.readNow")).toEqual([
+      mockLocalHostEntry.hostId,
+    ]);
+    await userEvent
+      .setup({ advanceTimers: vi.advanceTimersByTime })
+      .click(toggle());
+    await waitFor(() => {
+      expect(harness.paramsOf("environment.configuration.items.put")).toEqual([
+        expect.objectContaining({
+          environmentId: "env-personal",
+          revision: 8,
+          value: { enabled: false },
+        }),
+      ]);
+    });
+    expect(
+      harness.cloudRequests.some(
+        (request) =>
+          request.method === "PUT" &&
+          request.headers[EXPECTED_HOST_ID_HEADER] ===
+            mockLocalHostEntry.hostId,
+      ),
+    ).toBe(true);
+    expect(hostIdsOf(harness, "config.agentMemories.set")).toEqual([]);
+  });
+
+  it("uses physical L's applied value and guarded revision when the window follows R", async () => {
+    statusSupport.on = true;
+    advertisePhysicalMemories();
+    script.statuses = [
+      environmentStatusFixture({
+        principal: { kind: "team", teamName: "Team A" },
+      }),
+    ];
+    script.reads = [{ ...readIn(ENV, true, 7), itemRevision: 8 }];
+    const harness = mountTwoComputerMemoryScenario({
+      configuration: "team",
+      bindingEnvironmentId: ENV,
+      serviceEnabled: false,
+      serviceRevision: 12,
+      physicalHostId: mockLocalHostEntry.hostId,
+    });
+    renderSelectedTeamMemories(harness);
+
+    await screen.findByRole("switch", { name: SWITCH_NAME });
+    const toggle = (): HTMLElement =>
+      screen.getByRole("switch", { name: SWITCH_NAME });
+    await waitFor(() => {
+      expect(cachedReads(harness)).toContainEqual({
+        ...readIn(ENV, true, 7),
+        itemRevision: 8,
+      });
+      expect(
+        harness.queryClient.getQueryData(agentMemoriesServiceItemQueryKey(ENV)),
+      ).toEqual({ enabled: false, revision: 12 });
+      expect(toggle().getAttribute("aria-checked")).toBe("true");
+      expect(toggle().hasAttribute("disabled")).toBe(false);
+    });
+    expect(hostIdsOf(harness, "config.agentMemories.get")).toEqual([
+      mockLocalHostEntry.hostId,
+    ]);
+    await userEvent
+      .setup({ advanceTimers: vi.advanceTimersByTime })
+      .click(toggle());
+
+    await waitFor(() => {
+      expect(harness.paramsOf("environment.configuration.items.put")).toEqual([
+        expect.objectContaining({
+          environmentId: ENV,
+          kind: "agent_memory",
+          key: "memory",
+          revision: 8,
+          value: { enabled: false },
+        }),
+      ]);
+    });
+    expect(
+      harness.cloudRequests.some(
+        (request) =>
+          request.method === "PUT" &&
+          request.headers[EXPECTED_HOST_ID_HEADER] ===
+            mockLocalHostEntry.hostId,
+      ),
+    ).toBe(true);
+    expect(hostIdsOf(harness, "config.agentMemories.set")).toEqual([]);
+  });
+
+  it("uses the selected service value when physical L is bound to another environment", async () => {
+    statusSupport.on = true;
+    advertisePhysicalMemories();
+    script.statuses = [
+      environmentStatusFixture({
+        principal: { kind: "team", teamName: "Team B" },
+      }),
+    ];
+    script.reads = [{ ...readIn(OTHER_ENV, true, 7), itemRevision: 8 }];
+    const harness = mountTwoComputerMemoryScenario({
+      configuration: "team",
+      bindingEnvironmentId: OTHER_ENV,
+      serviceEnabled: false,
+      serviceRevision: 31,
+      physicalHostId: mockLocalHostEntry.hostId,
+    });
+    renderSelectedTeamMemories(harness);
+
+    await screen.findByRole("switch", { name: SWITCH_NAME });
+    const toggle = (): HTMLElement =>
+      screen.getByRole("switch", { name: SWITCH_NAME });
+    await waitFor(() => {
+      expect(toggle().getAttribute("aria-checked")).toBe("false");
+      expect(toggle().hasAttribute("disabled")).toBe(false);
+      expect(
+        harness.queryClient.getQueryData(agentMemoriesServiceItemQueryKey(ENV)),
+      ).toEqual({ enabled: false, revision: 31 });
+    });
+    expect(await line()).not.toContain(
+      "This computer will send the change when it is online.",
+    );
+    await userEvent
+      .setup({ advanceTimers: vi.advanceTimersByTime })
+      .click(toggle());
+
+    await waitFor(() => {
+      expect(harness.paramsOf("environment.configuration.items.put")).toEqual([
+        expect.objectContaining({
+          environmentId: ENV,
+          revision: 31,
+          value: { enabled: true },
+        }),
+      ]);
+    });
+    expect(hostIdsOf(harness, "config.agentMemories.set")).toEqual([]);
+    expect(hostIdsOf(harness, "environment.host.read")).toEqual([
+      mockLocalHostEntry.hostId,
+    ]);
+  });
+
+  it("uses the selected service row on web without reading effective remote R", async () => {
+    recordNegotiatedHostMethods(mockRemoteHostEntry.hostId, [
+      "config.agentMemories.get",
+      "config.agentMemories.set",
+    ]);
+    script.reads = [{ ...read(true, 42), itemRevision: 43 }];
+    const harness = mountTwoComputerMemoryScenario({
+      configuration: "team",
+      bindingEnvironmentId: ENV,
+      serviceEnabled: false,
+      serviceRevision: 41,
+      physicalHostId: null,
+    });
+    renderSelectedTeamMemories(harness);
+
+    const toggle = await screen.findByRole("switch", { name: SWITCH_NAME });
+    await waitFor(() => {
+      expect(toggle.getAttribute("aria-checked")).toBe("false");
+      expect(toggle.hasAttribute("disabled")).toBe(false);
+      expect(
+        harness.queryClient.getQueryData(agentMemoriesServiceItemQueryKey(ENV)),
+      ).toEqual({ enabled: false, revision: 41 });
+    });
+    await userEvent
+      .setup({ advanceTimers: vi.advanceTimersByTime })
+      .click(toggle);
+
+    await waitFor(() => {
+      expect(harness.paramsOf("environment.configuration.items.put")).toEqual([
+        expect.objectContaining({
+          environmentId: ENV,
+          revision: 41,
+          value: { enabled: true },
+        }),
+      ]);
+    });
+    expect(harness.paramsOf("config.agentMemories.get")).toEqual([]);
+    expect(harness.paramsOf("config.agentMemories.set")).toEqual([]);
+    expect(harness.paramsOf("environment.host.read")).toEqual([]);
+  });
+
   it("saves a legacy Team host baseline through the selected environment service", async () => {
     statusSupport.on = true;
     script.statuses = [

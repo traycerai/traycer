@@ -9,7 +9,11 @@ import { PersonalPageNotices } from "@/components/settings/personal/personal-pag
 import { SecretsHeaderDetails } from "@/components/settings/secrets/secrets-header-details";
 import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
 import { TeamOwnedLine } from "@/components/settings/host-scope/team-owned-line";
-import { usePersonalHostScope } from "@/components/settings/host-scope/use-host-scope";
+import {
+  useNamedHostScope,
+  usePersonalHostScope,
+  type HostScope,
+} from "@/components/settings/host-scope/use-host-scope";
 import { HostMinimumVersionGate } from "@/components/settings/host-scope/host-scope-gate";
 import {
   PERMISSIONS_ITEM_KINDS,
@@ -57,6 +61,13 @@ function useWindowHostEnvironmentState(
   kinds: ReadonlySet<string>,
 ): WindowHostEnvironment {
   const scope = usePersonalHostScope();
+  return useHostEnvironmentState(scope, kinds);
+}
+
+function useHostEnvironmentState(
+  scope: HostScope,
+  kinds: ReadonlySet<string>,
+): WindowHostEnvironment {
   const status = useEnvironmentStatusRead(scope.client, scope.hostId, true);
   const state = personalHostStateOf(status);
   // Notices are the person's own settings' facts: none on a host without
@@ -413,10 +424,12 @@ function PersonalPageFrameForKinds(props: {
 
 /** The selected Personal Memories page's proven computer supplies its notices. */
 export function PersonalMemoriesComputerStatus(props: {
+  readonly hostId: string;
   readonly children: ReactNode;
 }): ReactNode {
   const pick = useEnvironmentPick();
-  const environment = useWindowHostEnvironmentState(MEMORY_ITEM_KINDS);
+  const scope = useNamedHostScope(props.hostId);
+  const environment = useHostEnvironmentState(scope, MEMORY_ITEM_KINDS);
   return (
     <PersonalPageContext.Provider
       value={{ ...environment, section: "agent-memories", pick }}

@@ -56,6 +56,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
 // Whose computer the window's host is: the registry's answer, as the app reads it.
 vi.mock("@/hooks/environment/use-window-host-is-team-computer", () => ({
   useWindowHostOwnership: () => "not-team",
+  usePhysicalHostOwnership: () => "not-team",
 }));
 
 vi.mock("@/lib/settings-navigation", () => ({
