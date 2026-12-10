@@ -103,6 +103,10 @@ type PendingDraftWrite =
       readonly selection: DraftSelection | null;
     };
 
+interface PendingHostProjection {
+  readonly bodyChanged: boolean;
+}
+
 export class DraftRuntime {
   readonly store: StoreApi<DraftRuntimeState>;
   private pending: PendingDraftWrite | null = null;
@@ -111,6 +115,7 @@ export class DraftRuntime {
   private attachmentCount = 0;
   private confirmRecovery: (() => void) | null = null;
   private applyingHostDocument = false;
+  private hostProjection: PendingHostProjection | null = null;
   private closed = false;
 
   constructor(
@@ -154,6 +159,7 @@ export class DraftRuntime {
   setSnapshot(content: JsonContent, selection: DraftSelection | null): void {
     const current = this.store.getState();
     this.confirmRecovery = null;
+    this.hostProjection = null;
     this.pending = { kind: "document", content, selection };
     this.scheduleFlush();
     this.store.setState({
@@ -176,6 +182,7 @@ export class DraftRuntime {
   setSelection(selection: DraftSelection | null): void {
     const current = this.store.getState();
     if (sameSelection(current.selection, selection)) return;
+    this.hostProjection = null;
     this.pending =
       this.pending?.kind === "document"
         ? { ...this.pending, selection }
@@ -192,6 +199,7 @@ export class DraftRuntime {
   /** Retire stale transient state before a committed close can detach us. */
   prepareHostClose(content: JsonContent, replacedBody: boolean): void {
     if (this.pending?.kind === "document") return;
+    this.hostProjection = null;
     const sameBody = sameDraftHostContent(
       this.store.getState().content,
       content,
@@ -206,6 +214,22 @@ export class DraftRuntime {
 
   isApplyingHostDocument(): boolean {
     return this.applyingHostDocument;
+  }
+
+  pendingHostProjection(): PendingHostProjection | null {
+    return this.hostProjection;
+  }
+
+  queueHostProjection(bodyChanged: boolean): void {
+    this.hostProjection = {
+      bodyChanged: this.hostProjection?.bodyChanged === true || bodyChanged,
+    };
+  }
+
+  consumeHostProjection(projection: PendingHostProjection): boolean {
+    if (this.hostProjection !== projection) return false;
+    this.hostProjection = null;
+    return true;
   }
 
   /** Refresh the editor from the row the host actually installed. */
@@ -225,6 +249,7 @@ export class DraftRuntime {
     if (this.timer !== null) clearTimeout(this.timer);
     this.timer = null;
     this.pending = null;
+    this.queueHostProjection(!sameBody);
     const wasApplyingHostDocument = this.applyingHostDocument;
     this.applyingHostDocument = true;
     try {
@@ -260,6 +285,7 @@ export class DraftRuntime {
       return false;
     const revision = current.contentRevision + 1;
     this.confirmRecovery = onApplied;
+    this.hostProjection = null;
     this.store.setState({
       content,
       contentRevision: revision,
@@ -372,6 +398,7 @@ export class DraftRuntime {
 
   close(): void {
     this.flush();
+    this.hostProjection = null;
     this.closed = true;
     if (this.attempt !== null) {
       this.attempt.abortController.abort();
