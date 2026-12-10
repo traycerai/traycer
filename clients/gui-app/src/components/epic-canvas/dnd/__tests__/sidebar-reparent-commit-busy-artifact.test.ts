@@ -5,6 +5,7 @@
  * A live `createOpenEpicStore` (not the routing suite's store stub) drives the
  * real write-command queue, which is what knows the field is busy.
  */
+import { shownWritePress } from "@/hooks/__tests__/shown-write-press";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { QueryClient } from "@tanstack/react-query";
@@ -126,6 +127,7 @@ describe("commitSidebarReparentDrop while the artifact's reparent is busy", () =
     expand.mockClear();
     await expect(
       commitSidebarReparentDrop({
+        press: shownWritePress(),
         epicId: "epic-1",
         sourceNodeId: sourceId,
         newParentId: laterParentId,

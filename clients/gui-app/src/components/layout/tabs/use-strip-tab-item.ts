@@ -48,6 +48,13 @@ import {
 } from "@/hooks/epic/use-write-field-busy";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { toastFromHostError } from "@/lib/host-error-toast";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
+import { toastIndeterminateHostWrite } from "@/lib/owner-host-write-error-toast";
+import {
+  onWritePress,
+  useWritePress,
+  type WritePress,
+} from "@/hooks/use-write-press";
 import {
   useInlineRename,
   type InlineRename,
@@ -282,8 +289,9 @@ export function useStripTabItem(input: StripTabItemInput): StripTabItem {
           },
     [resolvedTabName, tab],
   );
+  const press = useWritePress();
   const commitEpicTitle = useCallback(
-    async (next: string) => {
+    async (next: string, write: WritePress) => {
       if (tab.kind !== "epic") return;
       // Re-checked at COMMIT: an edit opened before a demotion must not land
       // on the retained credential afterwards.
@@ -346,37 +354,43 @@ export function useStripTabItem(input: StripTabItemInput): StripTabItem {
       }
       const hostId = client.getActiveHostId();
       const userId = client.getRequestContextUserId();
+      // Sent only while the sign-in the rename was committed on is current.
       return runDirectTaskTitleWrite(epicId, () =>
-        client
-          .request("epic.updateTitle", {
+        onWritePress(write, "epic.updateTitle", null, () =>
+          client.request("epic.updateTitle", {
             epicDelta: { id: epicId, title: next, updatedAt: Date.now() },
-          })
-          .then(
-            () => {
-              if (userId === null) return;
-              reconcileAuthoritativeEpicTitleInCloudTaskCaches(
-                queryClient,
-                { hostId, userId },
-                epicId,
-                next,
-              );
-            },
-            (error: unknown) => {
-              if (!(error instanceof HostRpcError)) {
-                reportableErrorToast("Couldn't rename epic.", undefined, {
-                  title: "Could not rename Epic",
-                  message: null,
-                  code: null,
-                  source: "Epic tabs",
-                });
-                return;
-              }
-              if (
-                !settleUnknownEpicTitleWrite(error, queryClient, hostId, userId)
-              )
-                toastFromHostError(error, "Couldn't rename epic.");
-            },
-          ),
+          }),
+        ).then(
+          () => {
+            if (userId === null) return;
+            reconcileAuthoritativeEpicTitleInCloudTaskCaches(
+              queryClient,
+              { hostId, userId },
+              epicId,
+              next,
+            );
+          },
+          (error: unknown) => {
+            if (!(error instanceof HostRpcError)) {
+              reportableErrorToast("Couldn't rename epic.", undefined, {
+                title: "Could not rename Epic",
+                message: null,
+                code: null,
+                source: "Epic tabs",
+              });
+              return;
+            }
+            const unknown = settleUnknownEpicTitleWrite(
+              error,
+              queryClient,
+              hostId,
+              userId,
+            );
+            if (unknown && !(error instanceof SettingsSaveSignInEndedError))
+              toastIndeterminateHostWrite();
+            else toastFromHostError(error, "Couldn't rename epic.");
+          },
+        ),
       );
     },
     // The overlay reveals the authoritative title on failure rather than
@@ -395,7 +409,10 @@ export function useStripTabItem(input: StripTabItemInput): StripTabItem {
     // reject on a real bridge fault, and unhandled that is a rename which
     // silently did nothing.
     onCommit: (next: string) => {
-      settleDetachedEpicTitleCommit(commitEpicTitle(next), "Epic tabs");
+      settleDetachedEpicTitleCommit(
+        commitEpicTitle(next, press()),
+        "Epic tabs",
+      );
     },
   });
 

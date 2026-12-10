@@ -30,14 +30,33 @@ import {
   writePressEnded,
   type WritePress,
 } from "@/hooks/use-write-press";
-import {
-  forgetRetainedDraftToast,
-  rememberRetainedDraftToast,
-} from "@/lib/toast/retained-draft-toasts";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 /** How long the Undo action stays on screen. */
 const UNDO_TOAST_MS = 6000;
+
+function watchUndoExpiry(expireUndo: () => void): {
+  readonly expire: () => void;
+  readonly release: () => void;
+} {
+  let active = true;
+  const unsubscribe = useAuthStore.subscribe((next, previous) => {
+    if (next.contextMetadata?.userId !== previous.contextMetadata?.userId)
+      expire();
+  });
+  const release = () => {
+    if (!active) return;
+    active = false;
+    unsubscribe();
+  };
+  const expire = () => {
+    if (!active) return;
+    release();
+    expireUndo();
+  };
+  return { expire, release };
+}
 
 export interface DraftInventoryActions {
   /** `usedSearch`: the list's search box held text when the row was opened. */
@@ -161,28 +180,32 @@ export function useDraftInventoryActions(
         toast("Deleted");
         return;
       }
-      const expireUndo = outcome.expireUndo;
-      // Closed at an account change, with the rest of the outgoing account's
-      // draft toasts: the deleted draft stays deleted.
-      const shownId = toast("Deleted", {
+      const expiry =
+        outcome.expireUndo === undefined
+          ? undefined
+          : watchUndoExpiry(outcome.expireUndo);
+      toast("Deleted", {
         duration: UNDO_TOAST_MS,
-        onAutoClose: (shown) => {
-          forgetRetainedDraftToast(shown.id);
-          expireUndo?.();
-        },
-        onDismiss: (shown) => {
-          forgetRetainedDraftToast(shown.id);
-          expireUndo?.();
-        },
+        ...(expiry === undefined
+          ? {}
+          : {
+              onAutoClose: expiry.expire,
+              onDismiss: expiry.expire,
+            }),
         action: {
           label: "Undo",
           onClick: () => {
             // A click that lands before the change has closed the toast.
-            if (writePressEnded(press)) return;
+            if (writePressEnded(press)) {
+              expiry?.expire();
+              return;
+            }
             if (!undo(takeWritePress())) {
+              expiry?.expire();
               toast("Undo skipped. You typed something new here.");
               return;
             }
+            expiry?.release();
             Analytics.getInstance().track(AnalyticsEvent.DraftDeleteUndone, {
               surface,
               draft_kind,
@@ -190,7 +213,6 @@ export function useDraftInventoryActions(
           },
         },
       });
-      rememberRetainedDraftToast(shownId);
     },
     [binding, hostId, surfaceClient, surface, takeWritePress],
   );

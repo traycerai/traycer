@@ -146,7 +146,10 @@ import {
   beginLandingSend,
   type LandingSend,
 } from "@/lib/epics/held-landing-sends";
-import { desktopLandingSends } from "@/lib/persist/landing-sends-port";
+import {
+  desktopLandingSends,
+  readLandingSendStamps,
+} from "@/lib/persist/landing-sends-port";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
@@ -496,7 +499,6 @@ export function useLandingComposerActions(
       readonly chat: CreateEpicChatSeedV14 | null;
       /** `epic.create@1.3`'s owner; `null` is the person. */
       readonly owner: LandingOwnerTeam | null;
-      readonly ownerState: "resolve" | "settled";
       readonly workspaceFolders: ReadonlyArray<string>;
       readonly workspaceFolderInfoByPath: Readonly<
         Record<string, WorkspaceFolderInfo>
@@ -521,13 +523,7 @@ export function useLandingComposerActions(
        */
       readonly captureSeedRecovery: (recover: () => void) => void;
     }): Promise<LandingEpicCreateResult> => {
-      const resolvedOwner =
-        input.ownerState === "settled"
-          ? input.owner
-          : ownerForCreate(input.hostId, input.owner);
-      const owner = epicCreateOwnerFor(
-        resolvedOwner instanceof Promise ? await resolvedOwner : resolvedOwner,
-      );
+      const owner = epicCreateOwnerFor(input.owner);
       const profile = useAuthStore.getState().profile;
       const hostId = input.hostId;
       const optimisticRows = buildOptimisticWorkspaceBindingRows(
@@ -691,7 +687,7 @@ export function useLandingComposerActions(
         })
         .then((response) => ({ ...response, createdOwner: owner }));
     },
-    [createEpicMutateAsync, ownerForCreate, queryClient],
+    [createEpicMutateAsync, queryClient],
   );
 
   // Everything from building `submittedContent` through the optimistic
@@ -760,6 +756,7 @@ export function useLandingComposerActions(
       });
       const { epicId, chatId } = launchIds;
       let createDispatched = false;
+      let ownerContinuationOwnsLaunch = false;
       try {
         // Pre-mint so the same ids ride on `epic.createChat`'s `initialMessage`
         // (turn-overlap) and any fallback `send`; the host dedupes on them.
@@ -807,6 +804,40 @@ export function useLandingComposerActions(
         });
         if (landingSend === null) return;
 
+        const stopBeforeDispatch = (): void => {
+          if (!landingSend.pastDeadline()) void landingSend.settle("given-up");
+          draftRuntimeRegistry.complete(attempt);
+          launchIds.close();
+        };
+        const canStartOwnedCreate = (): boolean => {
+          if (landingSend.pastDeadline()) {
+            draftRuntimeRegistry.complete(attempt);
+            return false;
+          }
+          const stamp = landingSend.stamp;
+          const view = stamp === null ? null : readLandingSendStamps();
+          const currentStamp = view?.stamps[attempt.draftId] ?? null;
+          if (landingSend.pastDeadline()) {
+            draftRuntimeRegistry.complete(attempt);
+            return false;
+          }
+          if (
+            writePressEnded(input.press) ||
+            !runtime.canStartCreate(attempt) ||
+            (stamp !== null &&
+              (currentStamp?.epicId !== stamp.epicId ||
+                currentStamp.sentAt !== stamp.sentAt))
+          ) {
+            if (!landingSend.pastDeadline()) void landingSend.settle("given-up");
+            draftRuntimeRegistry.complete(attempt);
+            return false;
+          }
+          return true;
+        };
+        const dispatchWithOwner = (owner: LandingOwnerTeam | null): void => {
+          try {
+            if (!canStartOwnedCreate()) return;
+
         // A message this device did not save is not sent; the draft stays, and
         // nothing is remembered for an epic that is never created.
         if (
@@ -824,8 +855,10 @@ export function useLandingComposerActions(
             createdAt: now,
           })
         ) {
-          void landingSend.settle("given-up");
-          reportMessageNotSaved();
+          if (!landingSend.pastDeadline()) {
+            void landingSend.settle("given-up");
+            if (!writePressEnded(input.press)) reportMessageNotSaved();
+          }
           draftRuntimeRegistry.complete(attempt);
           return;
         }
@@ -861,8 +894,12 @@ export function useLandingComposerActions(
           useEpicCanvasStore.getState().markChatTitlePending(chatId, "");
         }
 
+        if (landingSend.pastDeadline()) {
+          draftRuntimeRegistry.complete(attempt);
+          return;
+        }
         if (!runtime.markCreateStarted(attempt)) {
-          void landingSend.settle("given-up");
+          if (!landingSend.pastDeadline()) void landingSend.settle("given-up");
           draftRuntimeRegistry.complete(attempt);
           return;
         }
@@ -973,8 +1010,7 @@ export function useLandingComposerActions(
           captureSeedRecovery: (recover) => {
             seedRecovery.run = recover;
           },
-          owner: args.owner,
-          ownerState: "resolve",
+          owner,
           chat: {
             chatId,
             parentId: null,
@@ -1206,11 +1242,29 @@ export function useLandingComposerActions(
               },
             );
           });
+          } finally {
+            if (!createDispatched) launchIds.close();
+          }
+        };
+        let owner: LandingOwnerTeam | null | Promise<LandingOwnerTeam | null>;
+        try {
+          owner = ownerForCreate(activeHostId, args.owner);
+        } catch {
+          ownerContinuationOwnsLaunch = true;
+          stopBeforeDispatch();
+          return;
+        }
+        ownerContinuationOwnsLaunch = true;
+        if (owner instanceof Promise) {
+          void owner.then(dispatchWithOwner, stopBeforeDispatch);
+        } else {
+          dispatchWithOwner(owner);
+        }
       } finally {
-        if (!createDispatched) launchIds.close();
+        if (!ownerContinuationOwnsLaunch) launchIds.close();
       }
     },
-    [createLandingEpic, navigate, submitClient],
+    [createLandingEpic, navigate, ownerForCreate, submitClient],
   );
 
   // On the desktop main's copy of the draft is brought up to date first: the
@@ -1843,7 +1897,6 @@ export function useLandingComposerActions(
         captureSeedRecovery: () => undefined,
         chat: null,
         owner: args.owner,
-        ownerState: "settled",
       })
         .then(async (response) => {
           if (!sameAccount()) return;

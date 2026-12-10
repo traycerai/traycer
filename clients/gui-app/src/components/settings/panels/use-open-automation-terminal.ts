@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef } from "react";
-import { useMutation } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { v4 as uuidv4 } from "uuid";
 import { useSandboxAutomationOpen } from "@/hooks/sandboxes/use-sandbox-automation-open-mutation";
@@ -12,6 +11,13 @@ import {
   signedInUserId,
 } from "@/lib/sandboxes/sandbox-account-fence";
 import { sandboxMutationKeys } from "@/lib/query-keys";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import {
+  sendOnPress,
+  useWritePress,
+  type WritePress,
+} from "@/hooks/use-write-press";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   useLandingPanelStore,
@@ -48,14 +54,21 @@ export function useOpenAutomationTerminal(
       currentIdentity.current = null;
     };
   }, [identity]);
-  // One mutation holds the click through lookup and wake, including a cold read.
-  const retryOperation = useMutation({
+  // One mutation holds the click through lookup and wake, including a cold
+  // read; the wake after it goes out only on the click's sign-in.
+  const capturePress = useWritePress();
+  const retryOperation = usePressCapturedMutation<
+    void,
+    Error,
+    AutomationRowRetryIdentity,
+    WritePress
+  >(capturePress, {
     mutationKey: sandboxMutationKeys.automationRetry(
       userId,
       teamEnvironmentId,
       sandboxId,
     ),
-    mutationFn: async (request: AutomationRowRetryIdentity): Promise<void> => {
+    mutationFn: async (request, write): Promise<void> => {
       if (
         currentIdentity.current !== request ||
         !settledForStartingAccount(request)
@@ -78,7 +91,9 @@ export function useOpenAutomationTerminal(
         result?.data?.pods ?? [],
       );
       if (target === undefined) throw new AutomationRowLookupError("missing");
-      await open.mutateAsync(target);
+      await sendOnPress(write, "sandboxes.automation.open", null, () =>
+        open.mutateAsync(target),
+      );
     },
     onSettled: (_data, _error, request) => {
       if (heldRetry.current === request) heldRetry.current = null;
@@ -129,6 +144,9 @@ class AutomationRowLookupError extends Error {
 
 function automationRowRetryFailure(error: Error | null): string | null {
   if (error === null) return null;
+  // A retry whose sign-in ended shows only where its notice does.
+  if (error instanceof SettingsSaveSignInEndedError && !error.notice.shows())
+    return null;
   return error instanceof AutomationRowLookupError
     ? error.message
     : "Couldn't start Automations. Try again.";
