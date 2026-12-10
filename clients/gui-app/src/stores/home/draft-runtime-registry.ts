@@ -4,7 +4,10 @@ import { v4 as uuidv4 } from "uuid";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftSelection } from "@/stores/composer/composer-draft-store";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
-import { EMPTY_LANDING_DRAFT_CONTENT } from "./landing-draft-content";
+import {
+  EMPTY_LANDING_DRAFT_CONTENT,
+  sameDraftHostContent,
+} from "./landing-draft-content";
 
 const DRAFT_CONTENT_DEBOUNCE_MS = 300;
 
@@ -178,6 +181,42 @@ export class DraftRuntime {
         : { kind: "selection", selection };
     this.scheduleFlush();
     this.store.setState({ selection });
+  }
+
+  /** Drain a real local edit before deciding whether a host body may land. */
+  prepareHostDocument(): void {
+    if (this.pending?.kind === "document") this.flush();
+  }
+
+  /** Refresh the editor from the row the host actually installed. */
+  applyHostDocument(
+    content: JsonContent,
+    selection: DraftSelection | null,
+    replacedBody: boolean,
+  ): void {
+    if (this.pending?.kind === "document") {
+      this.flush();
+      return;
+    }
+    const current = this.store.getState();
+    const sameBody = sameDraftHostContent(current.content, content);
+    if (!replacedBody && sameBody) return;
+    if (!sameBody) this.confirmRecovery = null;
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = null;
+    this.pending = null;
+    const revision = current.contentRevision + 1;
+    this.store.setState({
+      content,
+      selection,
+      contentRevision: revision,
+      recoveryRevision: revision,
+      attachmentRoots: imageHashes(content),
+    });
+  }
+
+  hasPendingRecovery(): boolean {
+    return this.confirmRecovery !== null;
   }
 
   applyRecoveryUpgrade(
@@ -413,6 +452,23 @@ export class DraftRuntimeRegistry {
   flush(draftId: string | null): void {
     if (draftId === null) return;
     this.runtimes.get(draftId)?.flush();
+  }
+
+  prepareHostDocument(draftId: string): void {
+    this.runtimes.get(draftId)?.prepareHostDocument();
+  }
+
+  hasRuntime(draftId: string): boolean {
+    return this.runtimes.has(draftId);
+  }
+
+  applyHostDocument(
+    draftId: string,
+    content: JsonContent,
+    selection: DraftSelection | null,
+    replacedBody: boolean,
+  ): void {
+    this.runtimes.get(draftId)?.applyHostDocument(content, selection, replacedBody);
   }
 
   close(draftId: string): void {

@@ -918,6 +918,7 @@ function ComputerLandingComposer(
       draftId,
     });
   const appliedRecoveryRevision = useRef<number | undefined>(undefined);
+  const applyingHostDraft = useRef(false);
   const syncRecoveredContent = useCallback(() => {
     const snapshot = runtimeStore.getState();
     const editor = editorRef.current;
@@ -929,7 +930,12 @@ function ComputerLandingComposer(
     )
       return;
     appliedRecoveryRevision.current = snapshot.recoveryRevision;
-    editor.syncContent(snapshot.content, snapshot.selection);
+    applyingHostDraft.current = runtime?.hasPendingRecovery() !== true;
+    try {
+      editor.syncContent(snapshot.content, snapshot.selection);
+    } finally {
+      applyingHostDraft.current = false;
+    }
     runtime?.confirmRecoveryUpgrade(snapshot.recoveryRevision);
   }, [runtime, runtimeStore]);
   useLayoutEffect(() => {
@@ -1255,6 +1261,7 @@ function ComputerLandingComposer(
 
   const handleSelectionChange = useCallback(
     (selection: { from: number; to: number }) => {
+      if (applyingHostDraft.current) return;
       if (runtime !== null) {
         runtime.setSelection(selection);
         return;
