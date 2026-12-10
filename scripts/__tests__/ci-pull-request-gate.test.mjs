@@ -103,36 +103,6 @@ describe("Windows credential change filter", () => {
       },
     });
 
-  it("runs when credential consumers or their test setup change", () => {
-    const paths = [
-      "protocol/src/config/data-root.ts",
-      "clients/shared/auth/auth-validation.ts",
-      "clients/desktop/src/electron-main/ipc/auth-token-store-ipc.ts",
-      "clients/shared/platform/watch-path.ts",
-      "clients/shared/undelivered-sends-operations.ts",
-      "clients/shared/landing-send-operations.ts",
-      "clients/desktop/src/ipc-contracts/ipc-channels.ts",
-      "clients/gui-app/src/lib/persist/preference-migrations.ts",
-      "protocol/vitest.config.ts",
-      "scripts/test-worker-environment.ts",
-      "protocol/src/config/__tests__/credentials.test.ts",
-    ];
-    for (const path of paths) {
-      withRepo(({ directory, git, base }) => {
-        const file = join(directory, path);
-        mkdirSync(join(file, ".."), { recursive: true });
-        writeFileSync(file, "change\n");
-        git("add", "--", path);
-        git("commit", "-qm", `change ${path}`);
-        const output = join(directory, "github-output");
-        writeFileSync(output, "");
-        const result = runFilter(directory, output, "pull_request", base);
-        expect(result.status, `${path}: ${result.stderr}`).toBe(0);
-        expect(readFileSync(output, "utf8"), path).toContain("run=true");
-      });
-    }
-  });
-
   it("runs for each relevant push path and skips unrelated push changes", () => {
     const paths = [
       "protocol/src/config/data-root.ts",
@@ -146,6 +116,9 @@ describe("Windows credential change filter", () => {
       "protocol/vitest.config.ts",
       "scripts/test-worker-environment.ts",
       "protocol/src/config/__tests__/credentials.test.ts",
+      "protocol/src/auth/registry.ts",
+      "clients/desktop/src/electron-main/browser-view/guards.ts",
+      "clients/gui-app/src/stores/worktree/worktree-intent-staging-persisted.ts",
     ];
     for (const path of paths) {
       withRepo(({ directory, git, base }) => {
@@ -169,6 +142,29 @@ describe("Windows credential change filter", () => {
       const output = join(directory, "github-output");
       writeFileSync(output, "");
       const result = runFilter(directory, output, "push", base);
+      expect(result.status, result.stderr).toBe(0);
+      expect(readFileSync(output, "utf8")).toContain("run=false");
+    });
+  });
+
+  it("uses the merge base for a diverged pull request", () => {
+    withRepo(({ directory, git, base }) => {
+      git("checkout", "-qb", "target");
+      const targetPath = "protocol/src/config/target-only.ts";
+      mkdirSync(join(directory, "protocol/src/config"), { recursive: true });
+      writeFileSync(join(directory, targetPath), "target change\n");
+      git("add", targetPath);
+      git("commit", "-qm", "target-only credential input");
+      const target = git("rev-parse", "HEAD");
+
+      git("checkout", "-qb", "pull-request", base);
+      writeFileSync(join(directory, "unrelated.ts"), "PR change\n");
+      git("add", "unrelated.ts");
+      git("commit", "-qm", "unrelated PR change");
+
+      const output = join(directory, "github-output");
+      writeFileSync(output, "");
+      const result = runFilter(directory, output, "pull_request", target);
       expect(result.status, result.stderr).toBe(0);
       expect(readFileSync(output, "utf8")).toContain("run=false");
     });

@@ -750,11 +750,10 @@ jobs:
               exit 0 ;;
           esac
           relevant=$(git diff -z --name-only --no-renames "$range" | tr '\0' '\n' | awk '
-            /^protocol\/src\/config\// ||
+            /^protocol\/src\// ||
             /^clients\/shared\// ||
-            /^clients\/gui-app\/src\/lib\/persist\// ||
-            /^clients\/desktop\/src\/ipc-contracts\// ||
-            /^clients\/desktop\/src\/electron-main\/(auth|ipc|desktop-state|windows|app|__tests__)\// ||
+            /^clients\/gui-app\/src\/(lib|stores)\// ||
+            /^clients\/desktop\/src\// ||
             /^(protocol|clients\/desktop)\/vitest.*\.ts$/ ||
             /^scripts\/(vitest-run-temp|test-worker-environment|test-poll-lasts-its-test)\.ts$/ ||
             /^(package\.json|bun\.lock|nx\.json)$/ ||
