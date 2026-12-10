@@ -12,6 +12,7 @@ import {
 import type { QuoteChatTarget } from "./quote-chat-targets";
 
 interface ChatTargetMenuProps {
+  readonly inert?: boolean;
   /** Chats this Task can send to, open ones first. Empty is a valid state. */
   readonly targets: ReadonlyArray<QuoteChatTarget>;
   readonly onSelectChat: (chatId: string) => void;
@@ -65,6 +66,7 @@ export function ChatTargetMenu(props: ChatTargetMenuProps) {
     >
       <DropdownMenuTrigger asChild>{props.trigger}</DropdownMenuTrigger>
       <DropdownMenuContent
+        inert={props.inert}
         align="start"
         className="flex w-max min-w-[min(90vw,14rem)] max-w-[min(90vw,20rem)] flex-col overflow-y-hidden"
         // Radix runs this from the content's unmount, after its exit animation.

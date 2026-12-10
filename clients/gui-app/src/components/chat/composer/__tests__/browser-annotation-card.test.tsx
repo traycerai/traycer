@@ -1,3 +1,4 @@
+import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { del as idbDel, get as idbGet, set as idbSet } from "idb-keyval";
@@ -210,7 +211,7 @@ describe("BrowserAnnotationCard", () => {
       sessionId: "session-card",
       comment: LONG_COMMENT,
     });
-    const hash = await startImageWrite().put(stub.png);
+    const hash = await putAndEnd(startImageWrite(), stub.png);
     renderCard(
       makeRecord({
         annotationId: "ann-thumb",

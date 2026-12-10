@@ -29,6 +29,7 @@ import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import type { PinnedTodoSnapshot } from "@/components/chat/chat-pinned-todos";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 
 // A port-forward row's Stop is wired through a real `useMutation`, which needs
 // a client above it even though nothing here dispatches one.
@@ -115,7 +116,13 @@ const DOCK_ORDER: ReadonlyArray<ChatDockSection> = [
   "filesChanged",
   "activeAgents",
   "background",
+  "sandboxes",
   "todo",
+];
+
+const TWO_SANDBOXES = [
+  sandboxSummaryFixture({ id: "sbx_1" }),
+  sandboxSummaryFixture({ id: "sbx_2" }),
 ];
 
 /** One one-line row per member, which is the case the ruling binds. */
@@ -349,6 +356,7 @@ function chip(section: ChatDockSection): ChatDockCompactChipModel {
     working: false,
     text: "1",
     lineDeltas: null,
+    awake: false,
     label: `${section} pill`,
     detail: `${section} detail`,
     pulseToken: null,
@@ -389,11 +397,14 @@ function renderAttached(section: ChatDockSection) {
                 filesChanged: hotspot(),
                 activeAgents: hotspot(),
                 background: hotspot(),
+                sandboxes: hotspot(),
                 todo: hotspot(),
               }}
               backgroundItems={ONE_BACKGROUND_ITEM}
               runningManagedCommandCount={0}
               portForwardCount={0}
+              sandboxes={TWO_SANDBOXES}
+              sandboxRow={(sandbox) => <div>{sandbox.displayName}</div>}
               heldManagedCommandCount={0}
               backgroundStopPendingTaskIds={new Set()}
               backgroundStopAllPending={false}
@@ -474,6 +485,8 @@ const ROWS_PER_SECTION: Readonly<Record<ChatDockSection, number>> = {
   filesChanged: 2,
   activeAgents: 1,
   background: 4,
+  // The shared sandbox status row, two lines by design; L-171 binds one-line rows.
+  sandboxes: 0,
   todo: 1,
 };
 
@@ -531,6 +544,8 @@ describe("the five attached dock panels share one row metric", () => {
     filesChanged: ["text-code-sm", "text-code-xs", CHAT_DOCK_PANEL_ROW_TEXT],
     activeAgents: [CHAT_DOCK_PANEL_ROW_TEXT],
     background: [CHAT_DOCK_PANEL_ROW_TEXT],
+    // The shared sandbox status row, two lines by design; L-171 binds one-line rows.
+    sandboxes: [],
     todo: [CHAT_DOCK_PANEL_ROW_TEXT],
   };
 
@@ -546,11 +561,13 @@ describe("the five attached dock panels share one row metric", () => {
         // carries a label overrides it. What the ruling is about is the row's
         // LABEL, which each panel draws in an element of its own.
         if (node.tagName === "BUTTON") continue;
-        // Nor is a chip that declares its own line box: `leading-none` with a
-        // fixed height is a design-system glyph (the spinner, a `Badge`),
-        // which cannot move a line of row text or a row's height.
-        if (classesOf(node).has("leading-none")) continue;
-        for (const token of classesOf(node)) {
+        // Nor is a chip that declares its own line box: `leading-none` or
+        // `leading-0` with a fixed height is a design-system glyph (the
+        // spinner, a `Badge`), which cannot move a line of row text or a
+        // row's height.
+        const classes = classesOf(node);
+        if (classes.has("leading-none") || classes.has("leading-0")) continue;
+        for (const token of classes) {
           if (token.startsWith("text-ui") || token.startsWith("text-code"))
             sizes.add(token);
         }

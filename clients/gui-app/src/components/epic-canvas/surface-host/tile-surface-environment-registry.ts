@@ -98,6 +98,7 @@ export interface TileSurfacePlacement {
 }
 
 export interface TileSurfacePresentation {
+  readonly readOnly?: boolean;
   readonly topLevelVisible: boolean;
   readonly topLevelFocused: boolean;
 }
@@ -307,6 +308,61 @@ export function subscribeTileSurfaceEnvironment(
   };
 }
 
+const paintHolds = new Map<string, number>();
+const paintHoldListeners = new Map<string, Set<() => void>>();
+
+function notifyPaintHold(instanceId: string): void {
+  const listeners = paintHoldListeners.get(instanceId);
+  if (listeners === undefined) return;
+  for (const listener of listeners) listener();
+}
+
+/**
+ * Keeps a presented record from painting until the returned release runs
+ * (idempotent). A body takes one in the commit that reveals it, when what it
+ * is about to draw has not been laid out yet, so no frame shows it half-way.
+ * Only the paint is held: the record stays presented, focusable and readable,
+ * and its body sees itself visible, so it lays out, takes focus and releases.
+ */
+export function holdTileSurfacePaint(instanceId: string): () => void {
+  paintHolds.set(instanceId, (paintHolds.get(instanceId) ?? 0) + 1);
+  notifyPaintHold(instanceId);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const remaining = (paintHolds.get(instanceId) ?? 1) - 1;
+    if (remaining > 0) paintHolds.set(instanceId, remaining);
+    else paintHolds.delete(instanceId);
+    notifyPaintHold(instanceId);
+  };
+}
+
+export function isTileSurfacePaintHeld(instanceId: string): boolean {
+  return paintHolds.has(instanceId);
+}
+
+export function subscribeTileSurfacePaintHold(
+  instanceId: string,
+  listener: () => void,
+): () => void {
+  let listeners = paintHoldListeners.get(instanceId);
+  if (listeners === undefined) {
+    listeners = new Set();
+    paintHoldListeners.set(instanceId, listeners);
+  }
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+    if (
+      listeners.size === 0 &&
+      paintHoldListeners.get(instanceId) === listeners
+    ) {
+      paintHoldListeners.delete(instanceId);
+    }
+  };
+}
+
 function reconcileAgainstMembership(): void {
   const members = getTileSurfaceMembership();
   for (const instanceId of previousMembers) {
@@ -319,6 +375,8 @@ function reconcileAgainstMembership(): void {
 export function resetTileSurfaceEnvironmentRegistryForTesting(): void {
   environments.clear();
   listenersByInstance.clear();
+  paintHolds.clear();
+  paintHoldListeners.clear();
   previousMembers = getTileSurfaceMembership();
 }
 

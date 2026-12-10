@@ -95,7 +95,7 @@ export function sendEntryOwnedBy(
   return undeliveredSendAccountHashes([[key, value]]).has(hash);
 }
 
-export function undeliveredSendAccountHashes(
+function undeliveredSendAccountHashes(
   entries: Iterable<readonly [string, string | null]>,
 ): ReadonlySet<string> {
   const hashes = new Set<string>();

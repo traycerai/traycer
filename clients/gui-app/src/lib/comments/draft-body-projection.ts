@@ -1,17 +1,16 @@
 import type { Editor, Range } from "@tiptap/core";
 import type { Node } from "@tiptap/pm/model";
 import type { Transaction } from "@tiptap/pm/state";
-import {
-  relativePositionToAbsolutePosition,
-  ySyncPluginKey,
-  type ProsemirrorBinding,
-} from "@tiptap/y-tiptap";
+import { ySyncPluginKey, type ProsemirrorBinding } from "@tiptap/y-tiptap";
 import * as Y from "yjs";
 import {
   editorAbsoluteToRelativePosition,
+  editorRelativeToAbsolutePosition,
   editorYjsBinding,
 } from "@/editor-core/yjs-editor-positions";
 import type { DraftRange } from "@/stores/comments/comment-threads-store";
+import { artifactCollaborationRebindKey } from "@/editor-core/artifact-collaboration-rebind";
+import { translatedCollaborationAnchor } from "@/editor-core/translate-collaboration-anchor";
 
 export type DraftAnchor = Pick<
   DraftRange,
@@ -83,18 +82,15 @@ function resolveDraftAnchor(
     bodyRelativeRange === null
   )
     return null;
-  const { doc, type, mapping } = binding;
-  const from = relativePositionToAbsolutePosition(
-    doc,
-    type,
+  const from = editorRelativeToAbsolutePosition(
     bodyRelativeRange.from,
-    mapping,
+    binding,
+    draft.from,
   );
-  const to = relativePositionToAbsolutePosition(
-    doc,
-    type,
+  const to = editorRelativeToAbsolutePosition(
     bodyRelativeRange.to,
-    mapping,
+    binding,
+    draft.to,
   );
   if (
     from === null ||
@@ -111,7 +107,38 @@ export function remapDraftAnchor(
   editor: Editor,
   draft: DraftAnchor,
   transaction: Transaction,
+  options: {
+    readonly anchorKey: symbol | undefined;
+    readonly appendedTransactions: readonly Transaction[];
+  },
 ): DraftAnchor | null {
+  const { anchorKey, appendedTransactions } = options;
+  if (transaction.getMeta(artifactCollaborationRebindKey) !== undefined) {
+    const binding = editorYjsBinding(editor);
+    const range =
+      anchorKey === undefined
+        ? null
+        : translatedCollaborationAnchor(
+            transaction,
+            anchorKey,
+            appendedTransactions,
+          );
+    if (
+      binding === null ||
+      range === null ||
+      !draftRangeTextMatches(editor.state.doc, {
+        ...range,
+        quotedText: draft.quotedText,
+      })
+    )
+      return null;
+    return {
+      ...draft,
+      ...range,
+      bodyDoc: binding.doc,
+      bodyRelativeRange: captureDraftRelativeRange(editor, binding.doc, range),
+    };
+  }
   if (!transaction.docChanged) return draft;
 
   if (transaction.getMeta(ySyncPluginKey) !== undefined) {

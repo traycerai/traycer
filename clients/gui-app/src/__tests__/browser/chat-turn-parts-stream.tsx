@@ -120,6 +120,7 @@ function ChatMessagesHarness({
       scrollRequest={scrollRequest}
       onScrollRequestSettled={onScrollRequestSettled}
       onReaderMoved={null}
+      layoutHandleRef={null}
       composerOverlayHeight={0}
       subagentDrillIn={subagentDrillIn}
     />

@@ -230,6 +230,9 @@ export interface HostProvisioning {
   // background components on this device, so the desktop refused to
   // reinstall. The removed surface is shown instead of spinning.
   readonly removed: boolean;
+  // True once this machine's removal sentinel has answered: until then
+  // `removed: false` is not yet a finding about the machine.
+  readonly removalChecked: boolean;
   readonly canManageHost: boolean;
   readonly retry: () => void;
   // Forced update: re-run convergeReady with `force`, skipping the busy
@@ -510,6 +513,7 @@ function useHostProvisioning(args: {
       lastProgress: hasManagement ? failedProgress : null,
       hostBusy: hasManagement && inBusyKeepFlow,
       removed: hasManagement && isRemoved,
+      removalChecked: hasManagement && removalState.data !== undefined,
       canManageHost: hasManagement,
       retry,
       force,
@@ -525,6 +529,7 @@ function useHostProvisioning(args: {
       inBusyKeepFlow,
       isRemoved,
       progress,
+      removalState.data,
       reinstall,
       retry,
     ],
@@ -599,9 +604,10 @@ interface LocalHostStartupState {
  *
  * `IRunnerHost.onLocalHostChange(...)` is the only source of truth - there is
  * no `getLocalHost()` accessor. The runner contract requires the handler to
- * fire synchronously on subscribe; on a runner that never emits (a future
- * custom host that breaks the contract) this stays in `loading` rather than
- * invent a snapshot.
+ * fire synchronously on subscribe, so the first render already knows the
+ * snapshot ({@link readLocalHostState}); on a runner that never emits (a
+ * future custom host that breaks the contract) the state stays unknown rather
+ * than invent a snapshot.
  */
 function useLocalHostStartupState(
   runnerHost: IRunnerHost,
@@ -614,7 +620,9 @@ function useLocalHostStartupState(
    */
   advanceKey: string | null,
 ): LocalHostStartupState {
-  const [state, setState] = useState<LocalHostState | null>(null);
+  const [state, setState] = useState<LocalHostState | null>(() =>
+    readLocalHostState(runnerHost),
+  );
   const [stage, setStage] = useState<LocalHostStartupStage>("loading");
   const wasReadyRef = useRef(false);
 
@@ -704,6 +712,22 @@ function useLocalHostStartupState(
   }, [isReady, stage, lastAdvance]);
 
   return { state, stage };
+}
+
+/**
+ * The snapshot the runner holds now, read through the subscription's
+ * synchronous first call. The first render must already know a running host:
+ * read as unknown, it would let the readiness gate draw for one commit over a
+ * Start page that is about to open.
+ */
+function readLocalHostState(runnerHost: IRunnerHost): LocalHostState | null {
+  let current: LocalHostState | null = null;
+  runnerHost
+    .onLocalHostChange((snapshot) => {
+      current = computeLocalHostState(snapshot);
+    })
+    .dispose();
+  return current;
 }
 
 function computeLocalHostState(

@@ -1,3 +1,4 @@
+import type { ProviderRateLimits as ProviderRateLimitSnapshot } from "@traycer/protocol/host";
 import {
   act,
   cleanup,
@@ -16,10 +17,7 @@ import {
   type Mock,
 } from "vitest";
 import { DEFAULT_ACCOUNT_CONTEXT } from "@traycer/protocol/common/schemas";
-import type {
-  ProviderRateLimitEnvelope,
-  ProviderRateLimitSnapshot,
-} from "@/lib/rate-limits/rate-limit-envelope";
+import type { ProviderRateLimitEnvelope } from "@/lib/rate-limits/rate-limit-envelope";
 import { NO_EPISODE } from "@/lib/rate-limits/rate-limit-envelope";
 import { envelopeFromRateLimits } from "@/lib/rate-limits/__tests__/rate-limit-envelope-fixtures";
 import { formatSettingsDate } from "@/lib/settings/settings-date";
@@ -105,11 +103,11 @@ vi.mock("@/lib/host", async (importOriginal) => {
 
 import {
   NO_NOTICES,
-  NO_OVERRIDES,
   NO_REVIEW,
   PersonalPageContext,
 } from "@/components/settings/personal/personal-page-context";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
+import { formatRelativeTimestamp } from "@/lib/relative-time";
 import {
   EmbeddedProviderRateLimitForProvider,
   ProviderRateLimitForProvider,
@@ -260,7 +258,6 @@ describe("ProviderRateLimitForProvider", () => {
           pick: PERSONAL_PICK,
           state: { kind: "unknown" },
           hostName: "Studio",
-          localOverrides: NO_OVERRIDES,
           hostId: "host-1",
           client: null,
           notices: NO_NOTICES,
@@ -280,6 +277,55 @@ describe("ProviderRateLimitForProvider", () => {
     expect(screen.getByText(/as reported by Studio/)).toBeTruthy();
     expect(screen.queryByText(/Use another host/)).toBeNull();
     expect(screen.queryByText("Usage limits")).toBeNull();
+  });
+
+  it("dates the card by its reading, as the popover does, not by the last provider status check", () => {
+    mocks.data = envelope(CLAUDE_RATE_LIMITS);
+    render(
+      <ProviderRateLimitForProvider
+        providerId="claude-code"
+        profileId="work-profile"
+        usageUpdatedAt={Date.now() - 150_000}
+        fetchEligible
+      />,
+    );
+
+    expect(screen.getByText(/updated 2m ago/)).toBeTruthy();
+  });
+
+  it("dates nothing when the card shows a billing notice rather than a reading", () => {
+    mocks.data = envelope({
+      provider: "claude-code",
+      available: false,
+      reason: "rate_limits_not_available",
+      chatCredential: { kind: "api-key", source: "ANTHROPIC_API_KEY" },
+    });
+    render(
+      <ProviderRateLimitForProvider
+        providerId="claude-code"
+        profileId="work-profile"
+        usageUpdatedAt={Date.now() - 150_000}
+        fetchEligible
+      />,
+    );
+
+    expect(screen.queryByText(/updated/)).toBeNull();
+  });
+
+  it("keeps a day-old reading's date as the popover writes it", () => {
+    mocks.data = envelope(CLAUDE_RATE_LIMITS);
+    const updatedAt = Date.now() - 3 * 24 * 60 * 60 * 1000;
+    render(
+      <ProviderRateLimitForProvider
+        providerId="claude-code"
+        profileId="work-profile"
+        usageUpdatedAt={updatedAt}
+        fetchEligible
+      />,
+    );
+
+    const date = formatRelativeTimestamp(updatedAt, Date.now());
+    expect(screen.getByText(new RegExp(`updated ${date}$`))).toBeTruthy();
   });
 
   it("omits a host clause when the page carries no host name", () => {

@@ -7,11 +7,13 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import { hostRpcRegistry } from "@traycer/protocol/host";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
+  DRAFT_LIST_OPTIONS,
   RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
-  RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS,
+  RELEASED_DRAFT_UPSERT_OPTIONS,
 } from "@/lib/drafts/draft-capability";
 import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 
 export const HOST_ID = mockLocalHostEntry.hostId;
 export const ACCOUNT_A = "account-a";
@@ -73,6 +75,7 @@ export interface BrowserWindow {
   readonly connect: () => Promise<void>;
   readonly disconnect: () => void;
   readonly upserts: () => Array<{ draftId: string; owner: string }>;
+  readonly blobUploads: () => Array<{ owner: string }>;
   readonly removals: () => Array<{
     method: string;
     draftId: string;
@@ -101,17 +104,19 @@ export async function openBrowserWindow(
     new messengers.MockHostMessenger({
       registry: hostRpcRegistry,
       requestId: () => crypto.randomUUID(),
-      handlers: {},
+      handlers: { "drafts.putBlob": () => ({ ok: true }) },
     });
   const root = new HostClient({
     registry: hostRpcRegistry,
+    schedulingPolicy: hostRpcSchedulingPolicy,
     invalidator: { invalidateHostScope: () => undefined },
     findHostById: (id) => (id === HOST_ID ? mockLocalHostEntry : null),
     messenger,
   });
   const client = root.createRequester(mockLocalHostEntry);
   const host = { supportsDrafts: true };
-  const listing = RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS.callerVersion;
+  const listing = DRAFT_LIST_OPTIONS.callerVersion;
+  const upsert = RELEASED_DRAFT_UPSERT_OPTIONS.callerVersion;
   const removal = RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS.callerVersion;
   messenger.setHandlerAtVersion("drafts.list", listing, () => {
     if (!host.supportsDrafts)
@@ -124,7 +129,7 @@ export async function openBrowserWindow(
       });
     return { drafts: [], tombstones: [], snapshotSeq: 1 };
   });
-  messenger.setHandlerAtVersion("drafts.upsert", listing, ({ draft }) => ({
+  messenger.setHandlerAtVersion("drafts.upsert", upsert, ({ draft }) => ({
     draft: {
       ...draft,
       revision: 2,
@@ -201,6 +206,10 @@ export async function openBrowserWindow(
           draftId: (params as { draft: { draftId: string } }).draft.draftId,
           owner: authority.bearer.identity.userId,
         })),
+    blobUploads: () =>
+      messenger.calls
+        .filter(({ method }) => method === "drafts.putBlob")
+        .map(({ authority }) => ({ owner: authority.bearer.identity.userId })),
     /** Who asked the host to delete or retract which draft. */
     removals: () =>
       messenger.calls

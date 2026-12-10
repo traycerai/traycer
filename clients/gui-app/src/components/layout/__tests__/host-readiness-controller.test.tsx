@@ -1,5 +1,9 @@
+import "fake-indexeddb/auto";
+import { useLayoutEffect } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -10,19 +14,45 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import {
+  POOL_HOST_ID,
+  poolHostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/host-directory";
+import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
+import * as hostRpcRouting from "@traycer-clients/shared/host-client/host-rpc-routing";
+import {
+  createFakeAuthorityClock,
+  createTestAuthority,
+} from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
+import { createInProcessSelectionAuthorityClient } from "@traycer-clients/shared/host-selection/in-process-selection-authority";
+import {
+  SELECTION_AUTHORITY_CONTRACT_VERSION,
+  type SelectionEvidenceReport,
+} from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import {
+  CONFIRMED_DEATH_REFUSAL_STREAK,
+  FAILOVER_CANDIDATE_STABILITY_MS,
+  silentAuthorityLog,
+} from "@traycer-clients/shared/host-selection/selection-authority-engine";
+import { poolSessionPresence } from "@traycer-clients/shared/host-transport/remote/pool-session-presence";
 import type {
+  HostControllerStatus,
+  HostEnsureFailure,
   HostLifecycleSetRequest,
   HostLifecycleSetResult,
   HostLifecycleView,
   IHostLifecycleHost,
   IHostManagement,
   IRunnerHost,
+  LocalHostSnapshot,
 } from "@traycer-clients/shared/platform/runner-host";
 import {
+  admitsStartPageBeforeHost,
   gateBlocksApp,
   HostReadinessControllerContext,
   projectDefaultHostReadiness,
   resolveSurfaceReadiness,
+  useHostReadinessController,
   type DefaultHostReadinessPresentation,
   type HostReadinessController,
 } from "@/components/layout/host-readiness-controller-context";
@@ -31,6 +61,7 @@ import {
   HostReadinessControllerProvider,
   SurfaceReadinessFallback,
 } from "@/components/layout/host-readiness-controller";
+import { LOCAL_HOST_SLOW_START_THRESHOLD_MS } from "@/components/host/host-provisioning-controller";
 import {
   HostCompatibilityProvider,
   hostRpcRegistry,
@@ -46,14 +77,27 @@ import {
   NO_LOCAL_HOST_RUN_HERE_LABEL,
 } from "@/lib/host/host-lifecycle-copy";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import { runnerQueryKeys } from "@/lib/query-keys/runner-mutation-keys";
+import { LandingComposer } from "@/components/home/composer/landing-composer";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { RunnerHostContext } from "@/providers/runner-host-context";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
+import { installAuthValidationFetch } from "../../../../__tests__/test-browser-apis";
 
 vi.mock("@tanstack/react-router", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@tanstack/react-router")>();
-  return { ...actual, useRouterState: () => "/" };
+  return {
+    ...actual,
+    useNavigate: () => () => undefined,
+    useRouter: () => ({ state: { location: { pathname: "/" } } }),
+    useRouterState: () => "/",
+  };
 });
 
 const DEFAULT_PRESENTATION: DefaultHostReadinessPresentation = {
@@ -139,6 +183,48 @@ describe("projectDefaultHostReadiness", () => {
   }
 });
 
+describe("admitsStartPageBeforeHost", () => {
+  const admitted: Parameters<typeof admitsStartPageBeforeHost>[0] = {
+    startPageShown: true,
+    shellAdmitted: true,
+    requestContextRestored: true,
+    targetsThisMachine: true,
+    removalChecked: true,
+    readiness: { kind: "unavailable-host" },
+  };
+
+  it("admits a narrator-owned wait on this machine's own host", () => {
+    for (const kind of [
+      "loading-host",
+      "unavailable-host",
+      "provisioning-host",
+    ] as const) {
+      expect(
+        admitsStartPageBeforeHost({ ...admitted, readiness: { kind } }),
+      ).toBe(true);
+    }
+  });
+
+  it("keeps the block for each input that does not hold", () => {
+    const blocked: readonly Parameters<typeof admitsStartPageBeforeHost>[0][] =
+      [
+        { ...admitted, startPageShown: false },
+        { ...admitted, shellAdmitted: false },
+        { ...admitted, requestContextRestored: false },
+        { ...admitted, targetsThisMachine: false },
+        { ...admitted, removalChecked: false },
+        { ...admitted, readiness: { kind: "restoring-request-context" } },
+        { ...admitted, readiness: { kind: "provisioning-error" } },
+        { ...admitted, readiness: { kind: "removed-host" } },
+        { ...admitted, readiness: { kind: "mobile-no-host" } },
+        { ...admitted, readiness: { kind: "ready" } },
+      ];
+    for (const input of blocked) {
+      expect(admitsStartPageBeforeHost(input)).toBe(false);
+    }
+  });
+});
+
 describe("pool readiness", () => {
   it("lets a signed-in pool-served app mount instead of drawing a no-host card", () => {
     const readiness = resolveSurfaceReadiness({
@@ -162,6 +248,7 @@ describe("pool readiness", () => {
       gateBlocksApp({
         readiness,
         hasBeenReady: false,
+        startPageAwaitingHost: false,
         signedIn: true,
         bypassed: false,
       }),
@@ -414,6 +501,7 @@ describe("local-plane admission for the removal-sentinel read", () => {
               <HostReadinessControllerProvider
                 onConfigureShell={() => undefined}
                 onOpenSettings={() => undefined}
+                startPageShown={false}
               >
                 <DefaultHostReadyGate>
                   <main aria-label="mounted app" data-testid="app-mounted">
@@ -601,6 +689,7 @@ describe("SurfaceReadinessFallback - desktop no-local-host card", () => {
       readinessFor: () => ({ kind: "mobile-no-host" }),
       defaultHostPresentation: DEFAULT_PRESENTATION,
       hasBeenDefaultHostReady: false,
+      startPageAwaitingHost: false,
     };
     return render(
       <RunnerHostProvider runnerHost={runnerHost}>
@@ -826,5 +915,815 @@ describe("SurfaceReadinessFallback - desktop no-local-host card", () => {
 
     expect(await screen.findByTestId("mobile-no-host")).toBeTruthy();
     expect(screen.queryByTestId("desktop-no-local-host")).toBeNull();
+  });
+});
+
+describe("HostReadinessControllerProvider - server-pool race and Start page settle latch", () => {
+  const LOCAL_HOST_ID = "local-pool-race-1";
+  const POOL_URL = "wss://pool.test/v1/session";
+  const LOCAL_SNAPSHOT: LocalHostSnapshot = {
+    hostId: LOCAL_HOST_ID,
+    websocketUrl: "ws://127.0.0.1:4917/rpc",
+    version: MINIMUM_HOST_VERSION,
+    pid: 4242,
+    systemHostName: "macbook",
+    displayName: "MacBook",
+    availability: "available",
+  };
+
+  class PoolStartingRunnerHost extends MockRunnerHost {
+    override readonly poolBaseUrl = POOL_URL;
+
+    constructor(hostManagement: IHostManagement) {
+      super({
+        signInUrl: "https://auth.traycer.invalid/sign-in",
+        authnBaseUrl: "https://authn.traycer.invalid",
+        localHost: null,
+        hosts: [],
+        workspaceFolderPickerPaths: undefined,
+        hasLocalHost: true,
+        traycerCli: undefined,
+        hostManagement,
+        lastKnownLocalHostId: LOCAL_HOST_ID,
+      });
+    }
+  }
+
+  function ControllerProbe(props: {
+    readonly onCommit:
+      | ((awaitingHost: boolean, hasBeenReady: boolean) => void)
+      | null;
+  }) {
+    const controller = useHostReadinessController();
+    useLayoutEffect(() => {
+      props.onCommit?.(
+        controller.startPageAwaitingHost,
+        controller.hasBeenDefaultHostReady,
+      );
+    });
+    return (
+      <div
+        data-testid="pool-controller-probe"
+        data-awaiting-host={String(controller.startPageAwaitingHost)}
+        data-has-been-ready={String(controller.hasBeenDefaultHostReady)}
+        data-stage={controller.defaultHostPresentation.stage}
+      />
+    );
+  }
+
+  function createControllableManagement(deferRemoval: boolean) {
+    let removedByUser = false;
+    let lastEnsureFailure: HostEnsureFailure | null = null;
+    let resolveDeferredRemoval:
+      | ((value: { readonly removedByUser: boolean }) => void)
+      | null = null;
+    let removalCalls = 0;
+
+    const notImplemented = (name: string) => () =>
+      Promise.reject(new Error(`${name} not implemented in test`));
+
+    const management: IHostManagement = {
+      getHostControllerStatus: (): Promise<HostControllerStatus> =>
+        Promise.resolve({
+          download: null,
+          mutation: null,
+          installedVersion: "1.2.3",
+          latestVersion: "1.2.3",
+          stagedVersion: null,
+          installedRuntimeVersion: null,
+          runningRuntimeVersion: null,
+          updateReady: false,
+          activation: "activated",
+          reachable: true,
+          removedByUser,
+          checkedAt: "2026-05-15T00:00:00Z",
+          lastEnsureFailure,
+          updateDeferral: null,
+          localAttempt: null,
+        }),
+      convergeReady: notImplemented("convergeReady"),
+      getRemovalState: () => {
+        removalCalls += 1;
+        if (deferRemoval && resolveDeferredRemoval === null) {
+          return new Promise<{ readonly removedByUser: boolean }>((resolve) => {
+            resolveDeferredRemoval = resolve;
+          });
+        }
+        return Promise.resolve({ removedByUser });
+      },
+      applyStaged: notImplemented("applyStaged"),
+      activateInstalled: notImplemented("activateInstalled"),
+      installVersion: notImplemented("installVersion"),
+      uninstallHost: notImplemented("uninstallHost"),
+      restartHost: notImplemented("restartHost"),
+      uninstallTraycer: notImplemented("uninstallTraycer"),
+      clearRemoval: () => Promise.resolve(),
+      getHostLogs: notImplemented("getHostLogs"),
+      runDoctor: notImplemented("runDoctor"),
+      availableVersions: notImplemented("availableVersions"),
+      installedRecord: () => Promise.resolve(null),
+      registerService: notImplemented("registerService"),
+      deregisterService: notImplemented("deregisterService"),
+      registryCheck: notImplemented("registryCheck"),
+      freePortAndRestart: notImplemented("freePortAndRestart"),
+      runDoctorRepairQueued: notImplemented("runDoctorRepairQueued"),
+      freePortAndRestartIfIdle: notImplemented("freePortAndRestartIfIdle"),
+      cliManifest: () => Promise.resolve(null),
+      maintenanceUpdateCheck: notImplemented("maintenanceUpdateCheck"),
+      maintenanceDoctor: notImplemented("maintenanceDoctor"),
+      maintenanceInstallationInfo: notImplemented(
+        "maintenanceInstallationInfo",
+      ),
+      maintenanceInstallVersion: notImplemented("maintenanceInstallVersion"),
+      restartHostIfIdle: notImplemented("restartHostIfIdle"),
+      restartHostServiceIfHostIdle: notImplemented(
+        "restartHostServiceIfHostIdle",
+      ),
+      runDoctorRepairIfIdle: notImplemented("runDoctorRepairIfIdle"),
+      getHostName: () =>
+        Promise.resolve({
+          systemName: "macbook",
+          customName: null,
+          effectiveName: "MacBook",
+        }),
+      setHostName: (input) =>
+        Promise.resolve({
+          systemName: "macbook",
+          customName: input.customName,
+          effectiveName: input.customName ?? "MacBook",
+        }),
+    };
+
+    return {
+      management,
+      removalCalls: () => removalCalls,
+      resolveRemoval: (value: boolean) => {
+        removedByUser = value;
+        const resolver = resolveDeferredRemoval;
+        resolveDeferredRemoval = null;
+        resolver?.({ removedByUser: value });
+      },
+      setRemoved: (value: boolean) => {
+        removedByUser = value;
+      },
+      setEnsureFailure: (failure: HostEnsureFailure | null) => {
+        lastEnsureFailure = failure;
+      },
+    };
+  }
+
+  let cleanups: Array<() => void> = [];
+
+  afterEach(() => {
+    cleanup();
+    for (const run of cleanups.reverse()) {
+      run();
+    }
+    cleanups = [];
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    draftRuntimeRegistry.resetForTesting();
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    useAuthStore.getState().setSignedOut();
+    useSelectionAuthorityStore.getState().reset();
+    window.localStorage.clear();
+  });
+
+  async function mountPoolScenario(options: {
+    readonly initialStartPageShown: boolean;
+    readonly deferRemoval: boolean;
+    readonly withLandingComposer: boolean;
+    readonly onCommit:
+      | ((awaitingHost: boolean, hasBeenReady: boolean) => void)
+      | null;
+  }) {
+    const poolEntry = poolHostDirectoryEntry(POOL_URL);
+    if (poolEntry === null) {
+      throw new Error("poolHostDirectoryEntry returned null");
+    }
+    vi.spyOn(hostRpcRouting, "readProcessHostRpcTierPlan").mockReturnValue(
+      hostRpcRouting.createHostRpcTierPlan(poolEntry),
+    );
+    const restoreValidation = installAuthValidationFetch();
+    const controllable = createControllableManagement(options.deferRemoval);
+    const runnerHost = new PoolStartingRunnerHost(controllable.management);
+    await runnerHost.tokenStore.signIn(
+      { token: "pool-test-token", refreshToken: "pool-test-refresh" },
+      { id: "user-1", email: "test@example.com", name: "Test User" },
+    );
+
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: LOCAL_HOST_ID,
+        hosts: [
+          {
+            hostId: LOCAL_HOST_ID,
+            kind: "local",
+            teamOwned: false,
+            route: "relay",
+          },
+        ],
+      },
+      initialIdentityKey: "user-1",
+      clock: createFakeAuthorityClock(0),
+      poolConfigured: true,
+    });
+    const authorityClient = createInProcessSelectionAuthorityClient(
+      authority.engine,
+      silentAuthorityLog,
+    );
+    Object.defineProperty(runnerHost, "selectionAuthority", {
+      configurable: true,
+      value: authorityClient,
+    });
+
+    const reporterId = "test-pool-race-reporter";
+    const attachSeq = authority.engine.allocateAttachSeq(reporterId);
+    const attached = authority.engine.attach(reporterId, {
+      attachSeq,
+      callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+      liveSessions: [],
+    });
+    if (!attached.ok) {
+      throw new Error("failed to attach test reporter to authority");
+    }
+    const { incarnationId } = attached;
+
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false, queryKeyHashFn: hashAppQueryKey },
+        mutations: { retry: false },
+      },
+    });
+    const sessionId = `pool-race-session-${String(Math.random())}`;
+
+    const stableMessengerFactory: MessengerFactory<HostRpcRegistry> = (args) =>
+      new MockHostMessenger<HostRpcRegistry>({
+        registry: args.registry,
+        requestId: () => "req-pool-race",
+        handlers: {},
+      });
+    const stableRemoteFetcher = () =>
+      Promise.resolve({ kind: "hosts" as const, entries: [] });
+
+    function renderTree(startPageShown: boolean) {
+      return (
+        <RunnerHostContext.Provider value={runnerHost}>
+          <QueryClientProvider client={queryClient}>
+            <TooltipProvider delayDuration={0}>
+              <HostRuntimeProvider
+                registry={hostRpcRegistry}
+                fallback={<div data-testid="provider-fallback" />}
+                messengerFactory={stableMessengerFactory}
+                invalidator={null}
+                requestId={null}
+                remoteFetcher={stableRemoteFetcher}
+              >
+                <HostCompatibilityProvider>
+                  <HostReadinessControllerProvider
+                    onConfigureShell={() => undefined}
+                    onOpenSettings={() => undefined}
+                    startPageShown={startPageShown}
+                  >
+                    <ControllerProbe onCommit={options.onCommit} />
+                    {options.withLandingComposer ? (
+                      <DefaultHostReadyGate>
+                        <LandingComposer
+                          draftId={null}
+                          pendingCreateId="pool-timing-b-draft"
+                          initialSettings={null}
+                          workspaceControls={() => null}
+                        />
+                      </DefaultHostReadyGate>
+                    ) : null}
+                  </HostReadinessControllerProvider>
+                </HostCompatibilityProvider>
+              </HostRuntimeProvider>
+            </TooltipProvider>
+          </QueryClientProvider>
+        </RunnerHostContext.Provider>
+      );
+    }
+
+    const view = render(renderTree(options.initialStartPageShown));
+    cleanups.push(() => {
+      act(() => poolSessionPresence.sessionLost(POOL_HOST_ID, sessionId));
+      queryClient.clear();
+      restoreValidation();
+      authorityClient.dispose();
+      authority.dispose();
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("pool-controller-probe")).toBeTruthy();
+      expect(useSelectionAuthorityStore.getState().attached).toBe(true);
+    });
+
+    function publishFleetTarget(): void {
+      authority.fleet.publish(
+        authority.identity.current().generation,
+        LOCAL_HOST_ID,
+        [
+          {
+            hostId: LOCAL_HOST_ID,
+            kind: "local",
+            teamOwned: false,
+            route: "relay",
+          },
+        ],
+      );
+    }
+
+    function connectPool(): void {
+      publishFleetTarget();
+      poolSessionPresence.sessionEstablished(POOL_HOST_ID, sessionId);
+    }
+
+    let localSeq = 0;
+    function serveLocalHost(): void {
+      const localSessionId = `local-session-${++localSeq}`;
+      const at = authority.clock.now();
+      const established: SelectionEvidenceReport = {
+        kind: "session",
+        hostId: LOCAL_HOST_ID,
+        sessionId: localSessionId,
+        transition: "established",
+        hostInstanceId: null,
+        transportKind: "local-ws",
+        at,
+      };
+      const dialed: SelectionEvidenceReport = {
+        kind: "dial",
+        hostId: LOCAL_HOST_ID,
+        attemptId: `local-dial-${localSeq}`,
+        outcome: "success",
+        absentParkId: null,
+        transportKind: "local-ws",
+        at,
+      };
+      runnerHost.setLocalHost(LOCAL_SNAPSHOT);
+      authority.engine.ingestEvidence(reporterId, incarnationId, established);
+      authority.engine.ingestEvidence(reporterId, incarnationId, dialed);
+      authority.clock.advance(FAILOVER_CANDIDATE_STABILITY_MS);
+    }
+
+    function loseLocalHost(): void {
+      runnerHost.setLocalHost(null);
+      const at = authority.clock.now();
+      authority.engine.ingestEvidence(reporterId, incarnationId, {
+        kind: "session",
+        hostId: LOCAL_HOST_ID,
+        sessionId: `local-session-${localSeq}`,
+        transition: "lost",
+        hostInstanceId: null,
+        transportKind: "local-ws",
+        at,
+      });
+      for (
+        let attempt = 0;
+        attempt < CONFIRMED_DEATH_REFUSAL_STREAK;
+        attempt += 1
+      ) {
+        authority.engine.ingestEvidence(reporterId, incarnationId, {
+          kind: "dial",
+          hostId: LOCAL_HOST_ID,
+          attemptId: `local-fail-${localSeq}-${attempt}`,
+          outcome: "confirmed-refusal",
+          absentParkId: null,
+          transportKind: "local-ws",
+          at,
+        });
+      }
+    }
+
+    return {
+      controllable,
+      queryClient,
+      connectPool,
+      publishFleetTarget,
+      serveLocalHost,
+      loseLocalHost,
+      setStartPageShown: (startPageShown: boolean) => {
+        view.rerender(renderTree(startPageShown));
+      },
+      probe: () => screen.getByTestId("pool-controller-probe"),
+    };
+  }
+
+  function mountPoolProbe(options: {
+    readonly initialStartPageShown: boolean;
+    readonly deferRemoval: boolean;
+  }) {
+    return mountPoolScenario({
+      ...options,
+      withLandingComposer: false,
+      onCommit: null,
+    });
+  }
+
+  it("Timing A: keeps startPageAwaitingHost armed when pool connects during local boot, clears when local host serves, and never re-arms on disconnect", async () => {
+    const scenario = await mountPoolProbe({
+      initialStartPageShown: true,
+      deferRemoval: false,
+    });
+
+    act(() => {
+      scenario.publishFleetTarget();
+    });
+    await waitFor(() => {
+      expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("true");
+    });
+    expect(scenario.probe().getAttribute("data-has-been-ready")).toBe("false");
+
+    act(() => {
+      scenario.connectPool();
+    });
+    await waitFor(() => {
+      expect(useSelectionAuthorityStore.getState().servingPeer).toEqual({
+        kind: "pool",
+      });
+      expect(scenario.probe().getAttribute("data-has-been-ready")).toBe("true");
+    });
+    expect(useSelectionAuthorityStore.getState().effectiveHostId).toBeNull();
+    expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("true");
+
+    act(() => {
+      scenario.serveLocalHost();
+    });
+    await waitFor(() => {
+      expect(useSelectionAuthorityStore.getState().servingPeer).toEqual({
+        kind: "computer",
+        hostId: LOCAL_HOST_ID,
+      });
+      expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("false");
+    });
+
+    // Subsequent disconnect falls back to pool without re-arming the cold-start wait.
+    act(() => {
+      scenario.loseLocalHost();
+    });
+    await waitFor(() => {
+      expect(useSelectionAuthorityStore.getState().servingPeer).toEqual({
+        kind: "pool",
+      });
+    });
+    expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("false");
+  });
+
+  it("Timing B (pool before removalChecked): arms startPageAwaitingHost on the first pool-served frame before removalChecked settles, stays armed on removal=false, then clears on local serve and never re-arms", async () => {
+    const commits: Array<{
+      readonly awaitingHost: boolean;
+      readonly hasBeenReady: boolean;
+    }> = [];
+    const scenario = await mountPoolScenario({
+      initialStartPageShown: true,
+      deferRemoval: true,
+      withLandingComposer: false,
+      onCommit: (awaitingHost, hasBeenReady) => {
+        if (hasBeenReady) {
+          commits.push({ awaitingHost, hasBeenReady });
+        }
+      },
+    });
+
+    await waitFor(() => {
+      expect(scenario.controllable.removalCalls()).toBeGreaterThan(0);
+    });
+    act(() => {
+      scenario.connectPool();
+    });
+    await waitFor(() => {
+      expect(useSelectionAuthorityStore.getState().servingPeer).toEqual({
+        kind: "pool",
+      });
+      expect(scenario.probe().getAttribute("data-has-been-ready")).toBe("true");
+    });
+    // Every pool-served commit before removalChecked settles must already have
+    // startPageAwaitingHost === true (zero un-armed frame that could flash PoolComposerActions).
+    expect(commits.length).toBeGreaterThan(0);
+    expect(commits.every((entry) => entry.awaitingHost)).toBe(true);
+    expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("true");
+
+    act(() => {
+      scenario.controllable.resolveRemoval(false);
+    });
+    await waitFor(() => {
+      expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("true");
+    });
+
+    act(() => {
+      scenario.serveLocalHost();
+    });
+    await waitFor(() => {
+      expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("false");
+    });
+
+    act(() => {
+      scenario.loseLocalHost();
+    });
+    await waitFor(() => {
+      expect(useSelectionAuthorityStore.getState().servingPeer).toEqual({
+        kind: "pool",
+      });
+    });
+    expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("false");
+  });
+
+  it("Timing B (pool before removalChecked, removedByUser=true): arms on the first pool-served frame, then settles to false once removal=true answers", async () => {
+    const commits: Array<boolean> = [];
+    const scenario = await mountPoolScenario({
+      initialStartPageShown: true,
+      deferRemoval: true,
+      withLandingComposer: false,
+      onCommit: (awaitingHost, hasBeenReady) => {
+        if (hasBeenReady) {
+          commits.push(awaitingHost);
+        }
+      },
+    });
+
+    await waitFor(() => {
+      expect(scenario.controllable.removalCalls()).toBeGreaterThan(0);
+    });
+    act(() => {
+      scenario.connectPool();
+    });
+    await waitFor(() => {
+      expect(scenario.probe().getAttribute("data-has-been-ready")).toBe("true");
+    });
+    expect(commits.length).toBeGreaterThan(0);
+    expect(commits.every(Boolean)).toBe(true);
+    expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("true");
+
+    act(() => {
+      scenario.controllable.resolveRemoval(true);
+    });
+    await waitFor(() => {
+      expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("false");
+    });
+
+    act(() => {
+      scenario.serveLocalHost();
+      scenario.loseLocalHost();
+    });
+    await waitFor(() => {
+      expect(useSelectionAuthorityStore.getState().servingPeer).toEqual({
+        kind: "pool",
+      });
+    });
+    expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("false");
+  });
+
+  it("Timing B (pool before startPageShown): arms startPageAwaitingHost on the first pool-served frame before startPageShown flips true, stays armed on startPageShown=true, then settles on local serve", async () => {
+    const commits: Array<boolean> = [];
+    const scenario = await mountPoolScenario({
+      initialStartPageShown: false,
+      deferRemoval: false,
+      withLandingComposer: false,
+      onCommit: (awaitingHost, hasBeenReady) => {
+        if (hasBeenReady) {
+          commits.push(awaitingHost);
+        }
+      },
+    });
+
+    act(() => {
+      scenario.connectPool();
+    });
+    await waitFor(() => {
+      expect(useSelectionAuthorityStore.getState().servingPeer).toEqual({
+        kind: "pool",
+      });
+      expect(scenario.probe().getAttribute("data-has-been-ready")).toBe("true");
+      expect(scenario.controllable.removalCalls()).toBeGreaterThan(0);
+    });
+    expect(commits.length).toBeGreaterThan(0);
+    expect(commits.every(Boolean)).toBe(true);
+    expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("true");
+
+    scenario.setStartPageShown(true);
+    await waitFor(() => {
+      expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("true");
+    });
+
+    act(() => {
+      scenario.serveLocalHost();
+    });
+    await waitFor(() => {
+      expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("false");
+    });
+
+    act(() => {
+      scenario.loseLocalHost();
+    });
+    await waitFor(() => {
+      expect(useSelectionAuthorityStore.getState().servingPeer).toEqual({
+        kind: "pool",
+      });
+    });
+    expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("false");
+  });
+
+  it("real LandingComposer under Timing B mounts the editor on frame 1 with zero PoolComposerActions flash and keeps typing until local serve", async () => {
+    let sawConnectComputerWhileAwaiting = false;
+    const scenario = await mountPoolScenario({
+      initialStartPageShown: false,
+      deferRemoval: true,
+      withLandingComposer: true,
+      onCommit: () => {
+        if (
+          screen.queryByRole("button", { name: "Connect a computer" }) !== null
+        ) {
+          sawConnectComputerWhileAwaiting = true;
+        }
+      },
+    });
+
+    await waitFor(() => {
+      expect(scenario.controllable.removalCalls()).toBeGreaterThan(0);
+    });
+    act(() => {
+      scenario.connectPool();
+    });
+
+    const editor = await screen.findByRole("textbox", {
+      name: "Ask Traycer anything. @ mention for context",
+    });
+    await waitFor(() => {
+      expect(editor.getAttribute("contenteditable")).toBe("true");
+    });
+    expect(sawConnectComputerWhileAwaiting).toBe(false);
+    expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("true");
+
+    await userEvent.type(editor, "typed before removal");
+
+    act(() => {
+      scenario.controllable.resolveRemoval(false);
+    });
+    scenario.setStartPageShown(true);
+    expect(sawConnectComputerWhileAwaiting).toBe(false);
+    expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("true");
+
+    await userEvent.type(editor, " and after");
+
+    act(() => {
+      scenario.serveLocalHost();
+    });
+    await waitFor(() => {
+      expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("false");
+    });
+    expect(
+      screen.getByRole("textbox", {
+        name: "Ask Traycer anything. @ mention for context",
+      }),
+    ).toBe(editor);
+    expect(editor.textContent).toContain("typed before removal and after");
+    expect(sawConnectComputerWhileAwaiting).toBe(false);
+  });
+
+  it("real LandingComposer under Timing B settles onto PoolComposerActions if removal answers true while on pool", async () => {
+    let sawConnectComputerBeforeRemovalTrue = false;
+    let removalSettled = false;
+    const scenario = await mountPoolScenario({
+      initialStartPageShown: false,
+      deferRemoval: true,
+      withLandingComposer: true,
+      onCommit: () => {
+        if (
+          !removalSettled &&
+          screen.queryByRole("button", { name: "Connect a computer" }) !== null
+        ) {
+          sawConnectComputerBeforeRemovalTrue = true;
+        }
+      },
+    });
+
+    await waitFor(() => {
+      expect(scenario.controllable.removalCalls()).toBeGreaterThan(0);
+    });
+    act(() => {
+      scenario.connectPool();
+    });
+
+    await screen.findByRole("textbox", {
+      name: "Ask Traycer anything. @ mention for context",
+    });
+    expect(sawConnectComputerBeforeRemovalTrue).toBe(false);
+
+    removalSettled = true;
+    act(() => {
+      scenario.controllable.resolveRemoval(true);
+    });
+
+    expect(
+      await screen.findByRole("button", { name: "Connect a computer" }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("textbox", {
+        name: "Ask Traycer anything. @ mention for context",
+      }),
+    ).toBeNull();
+    expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("false");
+  });
+
+  it("clears and latches startPageAwaitingHost when the local host fails while the pool serves, and never re-arms", async () => {
+    const scenario = await mountPoolProbe({
+      initialStartPageShown: true,
+      deferRemoval: false,
+    });
+
+    act(() => {
+      scenario.connectPool();
+    });
+    await waitFor(() => {
+      expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("true");
+      expect(scenario.probe().getAttribute("data-has-been-ready")).toBe("true");
+    });
+
+    scenario.controllable.setEnsureFailure({
+      code: "E_SPAWN_FAILED",
+      message: "failed to spawn host",
+    });
+    await act(async () => {
+      await scenario.queryClient.invalidateQueries({
+        queryKey: runnerQueryKeys.hostControllerStatus(
+          scenario.controllable.management,
+        ),
+      });
+    });
+    await waitFor(() => {
+      expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("false");
+    });
+
+    scenario.controllable.setEnsureFailure(null);
+    await act(async () => {
+      await scenario.queryClient.invalidateQueries({
+        queryKey: runnerQueryKeys.hostControllerStatus(
+          scenario.controllable.management,
+        ),
+      });
+    });
+    expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("false");
+  });
+
+  it("clears and latches startPageAwaitingHost when the local host is removed while the pool serves, and never re-arms", async () => {
+    const scenario = await mountPoolProbe({
+      initialStartPageShown: true,
+      deferRemoval: false,
+    });
+
+    act(() => {
+      scenario.connectPool();
+    });
+    await waitFor(() => {
+      expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("true");
+    });
+
+    scenario.controllable.setRemoved(true);
+    await act(async () => {
+      await scenario.queryClient.invalidateQueries({
+        queryKey: runnerQueryKeys.hostRemovalState(
+          scenario.controllable.management,
+        ),
+      });
+    });
+    await waitFor(() => {
+      expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("false");
+    });
+
+    scenario.controllable.setRemoved(false);
+    await act(async () => {
+      await scenario.queryClient.invalidateQueries({
+        queryKey: runnerQueryKeys.hostRemovalState(
+          scenario.controllable.management,
+        ),
+      });
+    });
+    expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("false");
+  });
+
+  it("clears and latches startPageAwaitingHost when local host startup goes slow while the pool serves", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const scenario = await mountPoolProbe({
+      initialStartPageShown: true,
+      deferRemoval: false,
+    });
+
+    act(() => {
+      scenario.connectPool();
+    });
+    await waitFor(() => {
+      expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("true");
+      expect(scenario.probe().getAttribute("data-stage")).toBe("loading");
+    });
+
+    act(() => {
+      vi.advanceTimersByTime(LOCAL_HOST_SLOW_START_THRESHOLD_MS + 50);
+    });
+    await waitFor(() => {
+      expect(scenario.probe().getAttribute("data-stage")).toBe("slow");
+      expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("false");
+    });
   });
 });

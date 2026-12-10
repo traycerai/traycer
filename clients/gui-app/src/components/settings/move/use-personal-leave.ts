@@ -7,9 +7,9 @@ import {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
   EnvironmentMovePersonalProfile,
-  EnvironmentMoveProfileResult,
   EnvironmentMoveProfileSignInChoice,
 } from "@traycer/protocol/host/environment/move-contracts";
+import type { EnvironmentMoveProfileResult } from "@traycer/protocol/host/environment-schemas";
 import {
   personalLeaveAddress,
   type PersonalLeaveAccountState,
@@ -220,6 +220,14 @@ export function usePersonalLeaveAccounts(
         if (result === undefined || result.signIn === "skipped")
           release(signIn);
       }
+      held.current.clear();
+    },
+    /**
+     * Hands every staged sign-in to a Stop that went through without its
+     * answer. With no result per folder none is released: releasing a claim
+     * the Stop took would end its install.
+     */
+    committed: (): void => {
       held.current.clear();
     },
   };

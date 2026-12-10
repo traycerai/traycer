@@ -78,6 +78,8 @@ export function ChatUsageDialog(): ReactNode {
         // released "host picks the reader" behavior. Stated rather than
         // defaulted; see `buildUsageSummaryRequest`.
         plane: null,
+        // A chat's usage is every owner's the viewer can read in it.
+        owner: null,
       }),
     [target],
   );

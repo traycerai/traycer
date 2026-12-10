@@ -15,11 +15,7 @@ import {
 } from "@testing-library/react";
 
 import type { ReactNode } from "react";
-import {
-  MutationCache,
-  QueryClient,
-  QueryClientProvider,
-} from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -61,6 +57,10 @@ import { DirectoryProbe } from "@/components/onboarding/__tests__/onboarding-mem
 import { TourSlot } from "@/components/onboarding/__tests__/onboarding-memory-act-tour-slot";
 import { SettingsPanelSlot } from "@/components/onboarding/__tests__/onboarding-memory-act-settings-panel";
 import { RequestContext } from "@/components/onboarding/__tests__/onboarding-memory-act-request-context";
+import {
+  createFakeEnvironmentAuthn,
+  type FakeEnvironmentAuthn,
+} from "@/components/settings/environment/__tests__/environment-authn-test-support";
 import { OnboardingMemoryActAuthServiceProbe } from "@/components/onboarding/__tests__/onboarding-memory-act-auth-service-probe";
 import { AGENT_MEMORIES } from "@/components/settings/panels/agent-memories.definitions";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -87,27 +87,10 @@ export const OTHER_HOST = {
 };
 export const ENVIRONMENT_ID = "env-personal";
 
-type SetAnswer = "applied" | "saved" | "queued" | "fail";
-interface Receipt {
-  readonly uploadId: string;
-  readonly environmentId: string;
-  /** The configuration revision the edit was saved as. */
-  readonly revision: number;
-}
+type SetAnswer = "applied" | "saved" | "fail" | "conflict" | "forbidden";
 interface Deferred {
   readonly promise: Promise<void>;
   readonly resolve: () => void;
-}
-
-interface MutationCapture {
-  readonly mutationKey: ReadonlyArray<unknown> | undefined;
-  readonly variables: unknown;
-}
-
-interface HeldAgentMemoriesMutation {
-  readonly gate: Deferred;
-  readonly started: Deferred;
-  capture: MutationCapture | null;
 }
 
 /** What the faked host holds and answers. Reset for every test. */
@@ -135,7 +118,7 @@ interface World {
   /** The configuration the host serves; a rebound host answers with another. */
   environmentId: string;
   providers: ProviderSpec[];
-  /** Answers to `config.agentMemories.set` in order; the last one repeats. */
+  /** Cloud write answers in order; the last one repeats. */
   setAnswers: SetAnswer[];
   /** Per harness id: how many more `providers.setNativeMemory` calls fail. */
   nativeFailures: Map<string, number>;
@@ -146,9 +129,10 @@ interface World {
    * first read, which is what an act holding an old list sees.
    */
   applyNativeWrites: boolean;
-  accepted: Receipt[];
-  refused: string[];
-  /** Holds `config.agentMemories.set` open until resolved. */
+  /** Holds the cloud items read and signals when it starts. */
+  cloudReadGate: Deferred | null;
+  cloudReadStarted: Deferred | null;
+  /** Holds a cloud write open until resolved. */
   setGate: Deferred | null;
   /** Holds `providers.setNativeMemory` open until resolved. */
   nativeGate: Deferred | null;
@@ -157,6 +141,8 @@ interface World {
   sessionImport: boolean;
   /** Hosts besides the tour's own that the host picker offers. */
   otherHosts: RemoteHostDirectoryEntry[];
+  /** Whose settings the host runs, as its `environment.status` answers. */
+  principal: { kind: "personal" } | { kind: "team"; teamName: string };
 }
 
 export function defaultProviders(): ProviderSpec[] {
@@ -189,19 +175,35 @@ function freshWorld(): World {
     nativeFailureKind: "refused",
     applyNativeWrites: false,
     chatSettingsGate: null,
-    accepted: [],
-    refused: [],
+    cloudReadGate: null,
+    cloudReadStarted: null,
     setGate: null,
     nativeGate: null,
     sessionImport: true,
     otherHosts: [],
+    principal: { kind: "personal" },
   };
 }
 
 export const world = freshWorld();
 const messengers: MockHostMessenger<HostRpcRegistry>[] = [];
-let authService: AuthService | null = null;
-let heldAgentMemoriesMutation: HeldAgentMemoriesMutation | null = null;
+let cloudFake: FakeEnvironmentAuthn | null = null;
+const cloudWrites: unknown[] = [];
+const writeOrder: string[] = [];
+const cloudPending = new Set<Promise<unknown>>();
+const cloudConfigured = new WeakSet<AuthService>();
+
+export function cloudPuts(): unknown[] {
+  return cloudWrites;
+}
+
+export function cloudReads(): unknown[] {
+  return cloudFake?.paramsOf("environment.configuration.items") ?? [];
+}
+
+export function cloudPutRequests(): unknown[] {
+  return cloudFake?.paramsOf("environment.configuration.items.put") ?? [];
+}
 
 export function deferred(): Deferred {
   let resolve: () => void = () => undefined;
@@ -209,37 +211,6 @@ export function deferred(): Deferred {
     resolve = done;
   });
   return { promise, resolve };
-}
-
-export function holdAgentMemoriesSetMutation(): {
-  readonly started: Promise<void>;
-  readonly capture: () => MutationCapture | null;
-  readonly release: () => void;
-} {
-  if (heldAgentMemoriesMutation !== null) {
-    throw new Error("an agent-memory mutation is already held");
-  }
-  const held: HeldAgentMemoriesMutation = {
-    gate: deferred(),
-    started: deferred(),
-    capture: null,
-  };
-  heldAgentMemoriesMutation = held;
-  return {
-    started: held.started.promise,
-    capture: () => held.capture,
-    release: () => {
-      held.gate.resolve();
-      if (heldAgentMemoriesMutation === held) heldAgentMemoriesMutation = null;
-    },
-  };
-}
-
-export function fixtureAuthService(): AuthService {
-  if (authService === null) {
-    throw new Error("the Memory act host runtime has not mounted");
-  }
-  return authService;
 }
 
 function hostFailure(method: string): HostRpcError {
@@ -254,7 +225,7 @@ function hostFailure(method: string): HostRpcError {
 
 function statusAnswer() {
   return environmentStatusResponseSchemaV13.parse({
-    principal: { kind: "personal" },
+    principal: world.principal,
     reachability: "connected",
     bindingGeneration: 1,
     desiredRevision: 1,
@@ -262,26 +233,10 @@ function statusAnswer() {
     appliedRevision: 1,
     receiptAgeMs: 0,
     items: [],
-    pendingUploads: world.refused.map((uploadId) => ({
-      uploadId,
-      kind: "agent_memory",
-      key: "memory",
-      os: "any",
-      queuedAt: 1,
-      receipt: "refused",
-      code: null,
-    })),
+    pendingUploads: [],
     setup: null,
     remoteAccess: "off",
-    acceptedUploads: world.accepted.map((receipt) => ({
-      uploadId: receipt.uploadId,
-      kind: "agent_memory",
-      key: "memory",
-      os: "any",
-      environmentId: receipt.environmentId,
-      revision: receipt.revision,
-      acceptedAt: 1,
-    })),
+    acceptedUploads: [],
   });
 }
 
@@ -308,6 +263,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) => {
         sessions: null,
         updatesExternallyManaged: null,
         previousExit: null,
+        recordsHub: false,
       }),
       "providers.list": async () => {
         if (world.providersGate !== null) await world.providersGate.promise;
@@ -338,41 +294,8 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) => {
         }
         return answer;
       },
-      "config.agentMemories.set": async (request) => {
-        const answer =
-          world.setAnswers[Math.min(setCalls, world.setAnswers.length - 1)];
-        setCalls += 1;
-        if (world.setGate !== null) await world.setGate.promise;
-        if (answer === "fail") throw hostFailure("config.agentMemories.set");
-        if (answer === "queued")
-          return {
-            enabled: world.memoriesOn,
-            state: "queued" as const,
-            revision: null,
-            environmentId: world.environmentId,
-            uploadId: "upload-1",
-          };
-        if (answer === "saved") {
-          world.undelivered = world.revision + 1;
-          return {
-            enabled: world.memoriesOn,
-            state: "saved" as const,
-            revision: world.undelivered,
-            environmentId: world.environmentId,
-            uploadId: null,
-          };
-        }
-        world.memoriesOn = request.enabled;
-        world.revision += 1;
-        return {
-          enabled: request.enabled,
-          state: "applied" as const,
-          revision: world.revision,
-          environmentId: world.environmentId,
-          uploadId: null,
-        };
-      },
       "providers.setNativeMemory": async (request) => {
+        writeOrder.push("providers.setNativeMemory");
         world.nativeWrites += 1;
         if (world.nativeGate !== null) await world.nativeGate.promise;
         const failures = world.nativeFailures.get(request.harnessId) ?? 0;
@@ -415,28 +338,6 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) => {
   return messenger;
 };
 
-/**
- * The configuration takes a held edit: its receipt names the revision it was
- * saved as. This host has not received that revision yet, so it still reads
- * what it did before until `deliverAcceptedWrites`.
- */
-export function acceptHeldWrite(uploadId: string, environmentId: string): void {
-  world.accepted.push({
-    uploadId,
-    environmentId,
-    revision: world.revision + 1,
-  });
-}
-
-/** The host receives every revision the configuration has taken, and reads Traycer memories as on. */
-export function deliverAcceptedWrites(): void {
-  for (const receipt of world.accepted)
-    if (receipt.environmentId === world.environmentId) {
-      world.revision = Math.max(world.revision, receipt.revision);
-      world.memoriesOn = true;
-    }
-}
-
 /** The host receives the revision a `saved` answer named, and reads Traycer memories as on. */
 export function deliverSavedWrite(): void {
   if (world.undelivered === null) return;
@@ -471,7 +372,7 @@ export function callsTo(hostId: string): { method: string; params: unknown }[] {
 }
 
 export function methodsInOrder(): string[] {
-  return hostCalls().map((call) => call.method);
+  return writeOrder;
 }
 
 const localHost = {
@@ -668,23 +569,6 @@ function answerCloudReads(runnerHost: MockRunnerHost): void {
 /** Renders `ui` inside the faked host's real providers. */
 export function renderInHost(ui: ReactNode): void {
   queryClient = new QueryClient({
-    mutationCache: new MutationCache({
-      onMutate: async (variables, mutation) => {
-        const held = heldAgentMemoriesMutation;
-        if (
-          held === null ||
-          mutation.options.mutationKey?.[0] !== "config.agentMemories.set"
-        ) {
-          return;
-        }
-        held.capture = {
-          mutationKey: mutation.options.mutationKey,
-          variables,
-        };
-        held.started.resolve();
-        await held.gate.promise;
-      },
-    }),
     // The app's minute of freshness: a reader that reuses a fresh entry is seen.
     defaultOptions: {
       queries: { retry: false, staleTime: 60_000, gcTime: 300_000 },
@@ -721,7 +605,15 @@ export function renderInHost(ui: ReactNode): void {
           >
             <OnboardingMemoryActAuthServiceProbe
               onAuthService={(service) => {
-                authService = service;
+                const fake = cloudFake;
+                if (fake !== null && !cloudConfigured.has(service)) {
+                  const original = service.environmentCloud.bind(service);
+                  service.environmentCloud = () => ({
+                    ...original(),
+                    ...fake.cloud,
+                  });
+                  cloudConfigured.add(service);
+                }
               }}
             />
             <WindowsBridgeContext.Provider
@@ -844,6 +736,7 @@ export async function expectOnStep(stepId: string): Promise<void> {
 }
 /** Every write the page sent has been answered and its caller has resumed. */
 export async function writesAnswered(): Promise<void> {
+  await Promise.all([...cloudPending]);
   await waitFor(() => expect(queryClient.isMutating()).toBe(0));
   await act(() => Promise.resolve());
 }
@@ -887,9 +780,6 @@ export function negotiateManifest(
 
 /** Every test file's beforeEach: a fresh host, manifest, store and scroll stub. */
 export function resetMemoryActFixture(): void {
-  heldAgentMemoriesMutation?.gate.resolve();
-  heldAgentMemoriesMutation = null;
-  authService = null;
   mountSettings = null;
   tourSlot.leave = null;
   // Motion keeps its frame loop at module level for the whole worker; a file
@@ -903,6 +793,9 @@ export function resetMemoryActFixture(): void {
   });
   Object.assign(world, freshWorld());
   setCalls = 0;
+  cloudWrites.length = 0;
+  writeOrder.length = 0;
+  cloudPending.clear();
   messengers.length = 0;
   resetNegotiatedManifests();
   recordNegotiatedHostManifest(HOST_ID, FULL_MANIFEST);
@@ -925,13 +818,74 @@ export function resetMemoryActFixture(): void {
         new TypeError("the Memory act fixture answers no network request"),
       );
     });
+  cloudFake = createFakeEnvironmentAuthn({
+    "environment.configuration.items": async () => {
+      world.cloudReadStarted?.resolve();
+      if (world.cloudReadGate !== null) await world.cloudReadGate.promise;
+      return {
+        items: [
+          {
+            kind: "agent_memory",
+            key: "memory",
+            os: null,
+            value: { enabled: world.memoriesOn },
+            revision: world.revision,
+            updatedAt: 1,
+            writtenBy: { source: "test", hostId: null, hostName: null },
+          },
+        ],
+      };
+    },
+    "environment.configuration.items.put": async () => {
+      const answer =
+        world.setAnswers[Math.min(setCalls, world.setAnswers.length - 1)];
+      setCalls += 1;
+      if (world.setGate !== null) await world.setGate.promise;
+      if (answer === "conflict") return { outcome: "conflict", current: null };
+      if (answer === "forbidden") return { outcome: "forbidden" };
+      if (answer === "saved") {
+        world.undelivered = world.revision + 1;
+        return { outcome: "saved", revision: world.undelivered };
+      }
+      world.memoriesOn = true;
+      world.revision += 1;
+      return { outcome: "saved", revision: world.revision };
+    },
+  });
+  const cloud = cloudFake.cloud;
+  const transport = cloud.transport;
+  cloudFake = {
+    ...cloudFake,
+    cloud: {
+      ...cloud,
+      transport: (request) => {
+        if (
+          request.method !== "PUT" ||
+          !new URL(request.url).pathname.endsWith("/items/agent_memory")
+        )
+          return transport(request);
+        cloudWrites.push(request.body);
+        writeOrder.push("environment.configuration.items.put");
+        const answer =
+          world.setAnswers[Math.min(setCalls, world.setAnswers.length - 1)];
+        if (answer === "fail") setCalls += 1;
+        const pending =
+          answer === "fail"
+            ? Promise.reject(new Error("cloud failed"))
+            : transport(request);
+        cloudPending.add(pending);
+        void pending.then(
+          () => cloudPending.delete(pending),
+          () => cloudPending.delete(pending),
+        );
+        return pending;
+      },
+    },
+  };
 }
 
 /** Every test file's afterEach. */
 export function cleanupMemoryActFixture(): void {
-  heldAgentMemoriesMutation?.gate.resolve();
-  heldAgentMemoriesMutation = null;
-  authService = null;
   MotionGlobalConfig.skipAnimations = skipAnimationsBefore;
   cleanup();
   if (scrollToDescriptor === undefined)
@@ -944,6 +898,8 @@ export function cleanupMemoryActFixture(): void {
     );
   resetNegotiatedManifests();
   useOnboardingStore.setState({ completedAt: null, step: 0 });
+  cloudFake?.restore();
+  cloudFake = null;
   fetchGuard?.mockRestore();
   fetchGuard = null;
   expect(unansweredRequests, "requests the fixture did not answer").toEqual([]);

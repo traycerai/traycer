@@ -1,7 +1,7 @@
 import {
   HOST_NOTIFICATION_PENDING_PROMPT_KINDS,
-  type HostNotificationCloudEntryV28,
-  type HostNotificationsCloudFeedRowV18,
+  type HostNotificationCloudEntryV29,
+  type HostNotificationsCloudFeedRowV19,
   type HostNotificationsEntityRef,
   type HostNotificationsIndicatorState,
   type HostNotificationsIndicatorStateResponse,
@@ -16,7 +16,7 @@ import type { AppLocalNotificationsState } from "@/stores/notifications/app-loca
 /** The fields the cloud indicator projection reads from a row: a cloud feed
  * row, or a host row filed under the host that served it. */
 export type CloudIndicatorRow = Pick<
-  HostNotificationsCloudFeedRowV18,
+  HostNotificationsCloudFeedRowV19,
   "entryId" | "originHostId" | "entry"
 >;
 
@@ -375,7 +375,7 @@ interface CloudIndicatorAccumulator {
 /** Exact entity -> origin host -> latest terminal entry in causal write order. */
 type CloudTerminalCandidate = {
   readonly entryId: string;
-  readonly entry: HostNotificationCloudEntryV28;
+  readonly entry: HostNotificationCloudEntryV29;
 };
 
 type CloudTerminalWinners = Map<string, Map<string, CloudTerminalCandidate>>;
@@ -387,7 +387,9 @@ function collectCloudIndicatorEntry(
   const { entry, originHostId } = row;
   const contribution = mergeOptionalIndicatorFlags(
     indicatorContribution(entry),
-    entry.kind !== "feedback.drafted" && countsTowardEntityUnread(entry)
+    entry.kind !== "feedback.drafted" &&
+      entry.kind !== "collab.invited" &&
+      countsTowardEntityUnread(entry)
       ? UNREAD_ROW_CONTRIBUTION
       : null,
   );
@@ -451,7 +453,7 @@ function mergeOptionalIndicatorFlags(
  * drafts to the bell; neither decorates the requesting task or chat.
  */
 function indicatorContribution(
-  entry: HostNotificationCloudEntryV28,
+  entry: HostNotificationCloudEntryV29,
 ): HostNotificationsIndicatorState | null {
   if (
     entry.kind === "feedback.drafted" ||
@@ -489,7 +491,7 @@ function retainLatestTerminal(input: {
   readonly entityId: string;
   readonly originHostId: string;
   readonly entryId: string;
-  readonly candidate: HostNotificationCloudEntryV28;
+  readonly candidate: HostNotificationCloudEntryV29;
 }): void {
   if (!isTerminalEntry(input.candidate)) return;
   const originWinners = terminalWinnersForEntity(input.winners, input.entityId);
@@ -525,7 +527,7 @@ function terminalCandidateSupersedes(
 }
 
 function isAutomaticRecoveryEntry(
-  entry: HostNotificationCloudEntryV28,
+  entry: HostNotificationCloudEntryV29,
 ): boolean {
   return (
     entry.kind === "agent.stopped" &&
@@ -536,19 +538,19 @@ function isAutomaticRecoveryEntry(
 
 function terminalEntriesForEpic(
   winners: CloudTerminalWinners,
-): ReadonlyArray<HostNotificationCloudEntryV28> {
+): ReadonlyArray<HostNotificationCloudEntryV29> {
   return [...winners.values()].flatMap(terminalEntriesForOrigins);
 }
 
 function terminalEntriesForOrigins(
   winners: Map<string, CloudTerminalCandidate>,
-): ReadonlyArray<HostNotificationCloudEntryV28> {
+): ReadonlyArray<HostNotificationCloudEntryV29> {
   return [...winners.values()].map((candidate) => candidate.entry);
 }
 
 function mergeTerminalContributions(
   current: HostNotificationsIndicatorState | undefined,
-  entries: ReadonlyArray<HostNotificationCloudEntryV28>,
+  entries: ReadonlyArray<HostNotificationCloudEntryV29>,
 ): HostNotificationsIndicatorState | undefined {
   return entries.reduce<HostNotificationsIndicatorState | undefined>(
     (merged, entry) => {
@@ -572,7 +574,7 @@ function terminalWinnersForEntity(
   return created;
 }
 
-function isTerminalEntry(entry: HostNotificationCloudEntryV28): boolean {
+function isTerminalEntry(entry: HostNotificationCloudEntryV29): boolean {
   return entry.severity === "failure" || entry.severity === "done";
 }
 
@@ -591,7 +593,7 @@ function terminalEntryIsNewer(
 }
 
 function terminalIndicatorContribution(
-  entry: HostNotificationCloudEntryV28,
+  entry: HostNotificationCloudEntryV29,
 ): HostNotificationsIndicatorState | null {
   if (entry.readAt !== null || !isTerminalEntry(entry)) return null;
   return {
@@ -653,37 +655,10 @@ export function mergeLocalPartitionIntoCloudIndicators(
   originHostId: string | null,
   requested: RequestedIndicatorIds,
 ): SurfaceNotificationIndicators {
-  const scoped =
-    originHostId === null || cloud.byOriginHostId === undefined
-      ? null
-      : (cloud.byOriginHostId[originHostId] ?? EMPTY_INDICATOR_STATE_RESPONSE);
-  const hostCounts = hostLocal.complete === true && originHostId !== null;
-  const aggregate = mergePartitions(
-    cloud,
-    hostLocal,
-    hostCounts
-      ? {
-          kind: "host-and-other-origins",
-          cloudOwn: scoped ?? EMPTY_INDICATOR_STATE_RESPONSE,
-        }
-      : CLOUD_COUNTS,
-    requested,
-  );
-  if (originHostId === null || scoped === null) {
-    return { ...aggregate, byOriginHostId: cloud.byOriginHostId };
-  }
-  return {
-    ...aggregate,
-    byOriginHostId: {
-      ...cloud.byOriginHostId,
-      [originHostId]: mergePartitions(
-        scoped,
-        hostLocal,
-        hostCounts ? HOST_COUNTS : CLOUD_COUNTS,
-        requested,
-      ),
-    },
-  };
+  const accumulator = new NotificationIndicatorAccumulator(cloud);
+  accumulator.mergeLocalPartition(originHostId, hostLocal, requested);
+  const result = accumulator.snapshot();
+  return { ...result, byOriginHostId: result.byOriginHostId };
 }
 
 /**
@@ -737,54 +712,72 @@ function mergePartitions(
   counts: CountAuthority,
   requested: RequestedIndicatorIds,
 ): NotificationIndicatorRecords {
-  return {
-    epics: mergePartitionRecords(cloud.epics, host.epics, {
-      counts,
-      cloudOwn:
-        counts.kind === "host-and-other-origins" ? counts.cloudOwn.epics : {},
-      requested: new Set(requested.epicIds),
-    }),
-    chats: mergePartitionRecords(cloud.chats, host.chats, {
-      counts,
-      cloudOwn:
-        counts.kind === "host-and-other-origins" ? counts.cloudOwn.chats : {},
-      requested: new Set(requested.chatIds),
-    }),
-  };
+  const merged = copyIndicatorRecords(cloud);
+  mergePartitionsInto(merged, host, counts, requested);
+  return merged;
 }
 
-function mergePartitionRecords(
-  cloud: NotificationIndicatorRecords["epics"],
+function mergePartitionsInto(
+  merged: NotificationIndicatorRecords,
+  host: NotificationIndicatorRecords,
+  counts: CountAuthority,
+  requested: RequestedIndicatorIds,
+): void {
+  const cloudOwn =
+    counts.kind === "host-and-other-origins"
+      ? counts.cloudOwn
+      : EMPTY_INDICATOR_STATE_RESPONSE;
+  mergePartitionRecordsInto(merged.epics, host.epics, {
+    counts,
+    cloudOwn: cloudOwn.epics,
+    requested: requested.epicIds,
+  });
+  mergePartitionRecordsInto(merged.chats, host.chats, {
+    counts,
+    cloudOwn: cloudOwn.chats,
+    requested: requested.chatIds,
+  });
+}
+
+function mergePartitionRecordsInto(
+  merged: NotificationIndicatorRecords["epics"],
   host: NotificationIndicatorRecords["epics"],
   authority: {
     readonly counts: CountAuthority;
     /** The cloud's records for the answering origin. */
     readonly cloudOwn: NotificationIndicatorRecords["epics"];
     /** The ids the answer was asked about. */
-    readonly requested: ReadonlySet<string>;
+    readonly requested: ReadonlyArray<string>;
   },
-): NotificationIndicatorRecords["epics"] {
+): void {
   const { counts, cloudOwn, requested } = authority;
-  const merged: NotificationIndicatorRecords["epics"] = {};
-  for (const id of new Set([...Object.keys(cloud), ...Object.keys(host)])) {
-    const fromCloud = Object.hasOwn(cloud, id) ? cloud[id] : undefined;
-    const fromHost = Object.hasOwn(host, id) ? host[id] : undefined;
-    const flags =
-      fromHost === undefined
-        ? fromCloud
-        : mergeIndicatorFlags(fromCloud, fromHost);
-    if (flags === undefined) continue;
+  const requestedIds = new Set(requested);
+  for (const [id, fromHost] of Object.entries(host)) {
+    const fromCloud = Object.hasOwn(merged, id) ? merged[id] : undefined;
     merged[id] = {
-      ...flags,
+      ...mergeIndicatorFlags(fromCloud, fromHost),
       unreadCount: entityUnreadCount(
-        requested.has(id) ? counts : CLOUD_COUNTS,
+        requestedIds.has(id) ? counts : CLOUD_COUNTS,
         fromCloud,
         fromHost,
         Object.hasOwn(cloudOwn, id) ? cloudOwn[id] : undefined,
       ),
     };
   }
-  return merged;
+  if (counts.kind === "cloud") return;
+  for (const id of requestedIds) {
+    if (Object.hasOwn(host, id) || !Object.hasOwn(merged, id)) continue;
+    const fromCloud = merged[id];
+    merged[id] = {
+      ...fromCloud,
+      unreadCount: entityUnreadCount(
+        counts,
+        fromCloud,
+        undefined,
+        Object.hasOwn(cloudOwn, id) ? cloudOwn[id] : undefined,
+      ),
+    };
+  }
 }
 
 function entityUnreadCount(
@@ -856,13 +849,22 @@ function mergePendingForkChats(
   >,
 ): NotificationIndicatorRecords {
   const chats = { ...response.chats };
+  addPendingForkChats(chats, pendingChats);
+  return { epics: response.epics, chats };
+}
+
+function addPendingForkChats(
+  chats: NotificationIndicatorRecords["chats"],
+  pendingChats: ReadonlyArray<
+    readonly [string, HostNotificationsIndicatorState]
+  >,
+): void {
   for (const [chatId] of pendingChats) {
     chats[chatId] = {
       ...(chats[chatId] ?? EMPTY_HOST_INDICATOR_STATE),
       pendingFork: true,
     };
   }
-  return { epics: response.epics, chats };
 }
 
 /**
@@ -881,19 +883,103 @@ export function mergeIndicatorStateResponses(
   base: NotificationIndicatorRecords,
   next: NotificationIndicatorRecords,
 ): NotificationIndicatorRecords {
-  return {
-    epics: mergeIndicatorRecords(base.epics, next.epics),
-    chats: mergeIndicatorRecords(base.chats, next.chats),
-  };
+  const merged = copyIndicatorRecords(base);
+  addIndicatorRecords(merged.epics, next.epics);
+  addIndicatorRecords(merged.chats, next.chats);
+  return merged;
 }
 
-function mergeIndicatorRecords(
-  base: Readonly<Record<string, HostNotificationsIndicatorState>>,
+function copyIndicatorRecords(
+  base: NotificationIndicatorRecords,
+): NotificationIndicatorRecords {
+  return { epics: { ...base.epics }, chats: { ...base.chats } };
+}
+
+function addIndicatorRecords(
+  merged: Record<string, HostNotificationsIndicatorState>,
   next: Readonly<Record<string, HostNotificationsIndicatorState>>,
-): Record<string, HostNotificationsIndicatorState> {
-  const merged: Record<string, HostNotificationsIndicatorState> = { ...base };
+): void {
   for (const [id, state] of Object.entries(next)) {
     merged[id] = mergeIndicatorFlags(merged[id], state);
   }
-  return merged;
+}
+
+/** One surface fold owns its aggregate maps. Each answer touches only its
+ * own bucket and the aggregate records it answers for. */
+export class NotificationIndicatorAccumulator {
+  private readonly aggregate: NotificationIndicatorRecords;
+  private byOriginHostId:
+    | Record<string, NotificationIndicatorRecords>
+    | undefined;
+
+  constructor(base: SurfaceNotificationIndicators) {
+    this.aggregate = copyIndicatorRecords(base);
+    this.byOriginHostId =
+      base.byOriginHostId === undefined
+        ? undefined
+        : { ...base.byOriginHostId };
+  }
+
+  merge(hostId: string, answer: NotificationIndicatorRecords): void {
+    addIndicatorRecords(this.aggregate.epics, answer.epics);
+    addIndicatorRecords(this.aggregate.chats, answer.chats);
+    const origins = (this.byOriginHostId ??= {});
+    origins[hostId] = mergeIndicatorStateResponses(
+      origins[hostId] ?? EMPTY_INDICATOR_STATE_RESPONSE,
+      answer,
+    );
+  }
+
+  mergeLocalPartition(
+    hostId: string | null,
+    answer: HostNotificationsIndicatorStateResponse,
+    requested: RequestedIndicatorIds,
+  ): void {
+    const origins = this.byOriginHostId;
+    const scoped =
+      (hostId === null ? undefined : origins?.[hostId]) ??
+      EMPTY_INDICATOR_STATE_RESPONSE;
+    const hostCounts = answer.complete === true && hostId !== null;
+    mergePartitionsInto(
+      this.aggregate,
+      answer,
+      hostCounts
+        ? { kind: "host-and-other-origins", cloudOwn: scoped }
+        : CLOUD_COUNTS,
+      requested,
+    );
+    if (origins !== undefined && hostId !== null) {
+      origins[hostId] = mergePartitions(
+        scoped,
+        answer,
+        hostCounts ? HOST_COUNTS : CLOUD_COUNTS,
+        requested,
+      );
+    }
+  }
+
+  mergePendingForks(
+    hostId: string,
+    answer: NotificationIndicatorRecords,
+  ): void {
+    const pendingChats = Object.entries(answer.chats).filter(
+      ([, state]) => state.pendingFork,
+    );
+    if (pendingChats.length === 0) return;
+    addPendingForkChats(this.aggregate.chats, pendingChats);
+    const origins = this.byOriginHostId;
+    if (origins !== undefined) {
+      origins[hostId] = mergePendingForkChats(
+        origins[hostId] ?? EMPTY_INDICATOR_STATE_RESPONSE,
+        pendingChats,
+      );
+    }
+  }
+
+  snapshot(): SurfaceNotificationIndicators {
+    const { byOriginHostId } = this;
+    return byOriginHostId === undefined
+      ? this.aggregate
+      : { ...this.aggregate, byOriginHostId };
+  }
 }

@@ -58,6 +58,7 @@ const HOST_STATUS: HostStatusResponse = {
   sessions: null,
   updatesExternallyManaged: null,
   previousExit: null,
+  recordsHub: false,
 };
 
 const SOURCE_HOST_ID = mockLocalHostEntry.hostId;

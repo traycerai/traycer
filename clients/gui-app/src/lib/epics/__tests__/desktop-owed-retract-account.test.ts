@@ -9,8 +9,8 @@ import { LandingSendsTestMain } from "@/lib/persist/__tests__/landing-sends-test
 import { landingDraftRetirementKey } from "@/lib/persist/legacy-landing-draft-retirements";
 import type { LandingSendsBridge } from "@/lib/persist/landing-sends-port";
 import {
+  DRAFT_LIST_OPTIONS,
   RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
-  RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS,
 } from "@/lib/drafts/draft-capability";
 import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 
@@ -100,7 +100,7 @@ async function openDesktopWindow(
   const client = root.createRequester(mockLocalHostEntry);
   messenger.setHandlerAtVersion(
     "drafts.list",
-    RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS.callerVersion,
+    DRAFT_LIST_OPTIONS.callerVersion,
     () => ({ drafts: [], tombstones: [], snapshotSeq: 1 }),
   );
   messenger.setHandlerAtVersion(

@@ -2,7 +2,8 @@
  * The component the Activity page's suites mount: the real page over the real
  * `useBotActiveTasks`, under the feed mode the notification session negotiated.
  */
-import { type ReactNode } from "react";
+import { type ReactNode, useState } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { BotThreadSummary } from "@traycer/protocol/host/bot/conversation-schemas";
 import type {
   BotNotificationSubscription,
@@ -25,10 +26,18 @@ type HarnessProps = {
 
 /** The hook reads the feed mode from its ancestors, so the provider sits above the component that calls it. */
 export function Harness(props: HarnessProps): ReactNode {
+  const [queryClient] = useState(
+    () =>
+      new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      }),
+  );
   return (
-    <NotificationFeedModeContext.Provider value={mocks.state.feedMode}>
-      <HarnessBody {...props} />
-    </NotificationFeedModeContext.Provider>
+    <QueryClientProvider client={queryClient}>
+      <NotificationFeedModeContext.Provider value={mocks.state.feedMode}>
+        <HarnessBody {...props} />
+      </NotificationFeedModeContext.Provider>
+    </QueryClientProvider>
   );
 }
 

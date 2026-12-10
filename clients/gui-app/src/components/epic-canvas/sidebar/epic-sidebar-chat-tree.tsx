@@ -1,3 +1,4 @@
+import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { usePoolSidebarReparentBlocked } from "@/components/epic-canvas/dnd/sidebar-agent-reparent-route";
 import { useNavigatorResourceMetrics } from "@/hooks/resources/use-navigator-resource-metrics";
 import { useSidebarCopyIdMenuEntry } from "@/components/epic-canvas/sidebar/use-sidebar-copy-id-menu-entry";
@@ -88,7 +89,8 @@ import { useCompactRelativeTime } from "@/lib/relative-time";
 import { NavigatorResourceHotspotChip } from "@/components/resources/resource-usage-chip";
 import type { ResourceOwnerKindWire } from "@traycer/protocol/host/resources/subscribe";
 import { ChatProgressIcon } from "@/components/chat/chat-progress-icon";
-import { ChatIndicatorHostScopes } from "@/components/notifications/chat-indicator-host-scopes";
+import { ChatIndicatorScopesProvider } from "@/components/notifications/chat-indicator-host-scopes";
+import { useChatIndicatorHostScopes } from "@/components/notifications/use-chat-indicator-host-scopes";
 import { chatIndicatorHostScopes } from "@/lib/notifications/chat-indicator-scopes";
 import {
   useNotificationIndicatorsSelector,
@@ -109,7 +111,6 @@ import {
   notificationIndicatorStateOf,
   selectUnreadLocalFailures,
   type UnreadLocalFailures,
-  EMPTY_INDICATOR_STATE_RESPONSE,
   type NotificationIndicatorState,
   type SurfaceNotificationIndicators,
 } from "@/stores/notifications/notification-indicator-state";
@@ -242,7 +243,6 @@ import {
   useCallback,
   useContext,
   useEffect,
-  useEffectEvent,
   useId,
   useLayoutEffect,
   useMemo,
@@ -616,11 +616,85 @@ function cloudRowMatchesOwnershipFilter(
   return matchesChatOwnershipFilter(chat.isOwnedByViewer, filter.ownership);
 }
 
+export function ChatTreePanelBody(props: ChatTreePanelBodyProps) {
+  const tree = useEpicTreeIndex();
+  const filterMatchIds = useChatFilterMatchIds(props.epicId);
+  const filterVisibleIds = useMemo(
+    () => expandMatchesToVisibleIds(filterMatchIds, tree.nodeById),
+    [filterMatchIds, tree],
+  );
+  // Include archived chats so their indicators can reveal them.
+  const indicatorChatIds = useMemo(
+    () =>
+      Object.keys(tree.nodeById)
+        .filter(
+          (id) =>
+            CHATS_TREE_FILTER(tree.nodeById[id].type) &&
+            (filterVisibleIds === null || filterVisibleIds.has(id)),
+        )
+        .sort(),
+    [tree, filterVisibleIds],
+  );
+  // Mixed-mode requests need each chat's owning epic for the local partition.
+  const chatEpicIds = useMemo(
+    () =>
+      Object.fromEntries(
+        indicatorChatIds.map((chatId) => [chatId, props.epicId]),
+      ),
+    [indicatorChatIds, props.epicId],
+  );
+  const epicSessionHostId = useEpicSessionHostId();
+  const hostIds = useEpicNodeHostIds(indicatorChatIds);
+  const scopes = useMemo(
+    () =>
+      chatIndicatorHostScopes(
+        indicatorChatIds.map((chatId, index) => ({
+          chatId,
+          hostId:
+            hostIds[index] ?? epicSessionHostId ?? UNKNOWN_HOST_PLACEHOLDER,
+        })),
+      ),
+    [indicatorChatIds, hostIds, epicSessionHostId],
+  );
+  const value = useChatIndicatorHostScopes({
+    freshnessMode: "base",
+    scopes,
+    chatEpicIds,
+  });
+  // The body reads only lit flags, so a count-only change stops here.
+  const selectedLitChats = useMemo(
+    () => selectLitChats(value.indicators),
+    [value.indicators],
+  );
+  const litChats = useStableValue(selectedLitChats, sameLitChats);
+  return (
+    <ChatIndicatorScopesProvider value={value}>
+      <MemoChatTreePanelBody
+        {...props}
+        indicatorChatIds={indicatorChatIds}
+        epicSessionHostId={epicSessionHostId}
+        litChats={litChats}
+        filterMatchIds={filterMatchIds}
+        filterVisibleIds={filterVisibleIds}
+      />
+    </ChatIndicatorScopesProvider>
+  );
+}
+
 // Panel body composes sort/filter/expansion/selection/pending-create hooks in
 // a stable order; child row complexity is isolated below.
 // eslint-disable-next-line complexity
-export function ChatTreePanelBody(props: ChatTreePanelBodyProps) {
-  const { epicId, messageHits, tabId } = props;
+const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
+  props: ChatTreePanelBodyProps & {
+    readonly indicatorChatIds: readonly string[];
+    readonly epicSessionHostId: string | null;
+    readonly litChats: ChatIndicatorRecords;
+    readonly filterMatchIds: ReadonlySet<string> | null;
+    readonly filterVisibleIds: ReadonlySet<string> | null;
+  },
+) {
+  const { epicId, messageHits, tabId, indicatorChatIds, epicSessionHostId } =
+    props;
   // The section found something, or is still looking: either way the search
   // has not come up empty yet, whatever the tree's own rows say.
   const messageHitsMatched =
@@ -633,7 +707,7 @@ export function ChatTreePanelBody(props: ChatTreePanelBodyProps) {
     [sort],
   );
   const allRootIds = usePanelRootIds(panelId, comparator);
-  const filterMatchIds = useChatFilterMatchIds(epicId);
+  const { filterMatchIds, filterVisibleIds } = props;
   const tree = useEpicTreeIndex();
   const revealRequest = useSidebarNodeRevealRequest(tabId);
   const ancestorIdsOfReveal = useAncestorIds(revealRequest?.nodeId ?? null);
@@ -674,8 +748,11 @@ export function ChatTreePanelBody(props: ChatTreePanelBodyProps) {
     [filterMatchIds, searchMatchIds],
   );
   const narrowedVisibleIds = useMemo(
-    () => expandMatchesToVisibleIds(narrowedMatchIds, tree.nodeById),
-    [narrowedMatchIds, tree],
+    () =>
+      searchMatchIds === null
+        ? filterVisibleIds
+        : expandMatchesToVisibleIds(narrowedMatchIds, tree.nodeById),
+    [searchMatchIds, filterVisibleIds, narrowedMatchIds, tree],
   );
   // Reveal is a transient visibility exception. It must be able to surface the
   // requested local row through the user's current narrowing without mutating
@@ -696,12 +773,6 @@ export function ChatTreePanelBody(props: ChatTreePanelBodyProps) {
     if (revealPathIds === null) return narrowedVisibleIds;
     return new Set([...narrowedVisibleIds, ...revealPathIds]);
   }, [narrowedVisibleIds, revealRequest, tree]);
-  // Filter-only, still ancestor-expanded: the indicator query below reads this
-  // one so it does not refetch on every keystroke.
-  const filterVisibleIds = useMemo(
-    () => expandMatchesToVisibleIds(filterMatchIds, tree.nodeById),
-    [filterMatchIds, tree],
-  );
   // Type-to-filter: a bare printable key anywhere in the focused tree enters
   // search mode seeded with that character, so the keystroke that started the
   // search is not swallowed by the focus handoff to the header input.
@@ -773,47 +844,11 @@ export function ChatTreePanelBody(props: ChatTreePanelBodyProps) {
     [allRootIds, revealVisibleIds],
   );
 
-  // Indicators must be fetched BEFORE archive hiding is applied. Archived
-  // rows carrying attention/unread state are an explicit visibility exception;
-  // querying only the already-visible rows would make that exception circular
-  // and the activity impossible to discover.
-  const indicatorChatIds = useMemo(
-    () =>
-      Object.keys(tree.nodeById)
-        .filter(
-          (id) =>
-            CHATS_TREE_FILTER(tree.nodeById[id].type) &&
-            (filterVisibleIds === null || filterVisibleIds.has(id)),
-        )
-        .sort(),
-    [tree, filterVisibleIds],
+  const { litChats } = props;
+  const notificationIndicators = useMemo(
+    () => ({ epics: {}, chats: litChats }),
+    [litChats],
   );
-  // Every chat in this tree belongs to THIS epic, and mixed mode's host leg
-  // asks for the `home: local` partition per chat - which the host can only
-  // resolve with the chat's owning epic. Without the map those chats fall out
-  // of the local partition and their indicators silently read as clear.
-  const indicatorChatEpicIds = useMemo(
-    () =>
-      Object.fromEntries(indicatorChatIds.map((chatId) => [chatId, epicId])),
-    [indicatorChatIds, epicId],
-  );
-  const epicSessionHostId = useEpicSessionHostId();
-  const indicatorChatHostIds = useEpicNodeHostIds(indicatorChatIds);
-  const indicatorScopes = useMemo(
-    () =>
-      chatIndicatorHostScopes(
-        indicatorChatIds.map((chatId, index) => ({
-          chatId,
-          hostId:
-            indicatorChatHostIds[index] ??
-            epicSessionHostId ??
-            UNKNOWN_HOST_PLACEHOLDER,
-        })),
-      ),
-    [epicSessionHostId, indicatorChatHostIds, indicatorChatIds],
-  );
-  const [notificationIndicators, setNotificationIndicators] =
-    useState<SurfaceNotificationIndicators>(EMPTY_INDICATOR_STATE_RESPONSE);
   const baseArchiveHiddenIds = useChatArchiveHiddenIds({
     epicId,
     tabId,
@@ -992,7 +1027,7 @@ export function ChatTreePanelBody(props: ChatTreePanelBodyProps) {
   // row, and a branch of forty rows expanding is forty observers joining,
   // forty directory refetches and one notification fan-out across all of
   // them, inside the expand animation.
-  const directoryReading = useHostDirectoryReading();
+  const directoryReading = useHostDirectoryReading(true);
   const agentRolesEnabled = useAgentRolesEnabled();
   // The hosts whose agents get the reach mark, computed once here and read by
   // each row from context. From `reach` alone; no rows, no marks.
@@ -1477,84 +1512,54 @@ export function ChatTreePanelBody(props: ChatTreePanelBodyProps) {
   }
 
   return (
-    <ChatIndicatorHostScopes
-      freshnessMode="base"
-      scopes={indicatorScopes}
-      chatEpicIds={indicatorChatEpicIds}
-    >
-      <NotificationIndicatorSnapshot onChange={setNotificationIndicators} />
-      <SidebarChatSharingContext.Provider value={chatSharingValue}>
-        <TaskHostReachContext value={unreachableHostIds}>
-          <TaskHostsViewContext value={taskHostsView}>
-            <SharedTaskHostsContext value={sharedTaskHosts}>
-              <SharedTaskCollaboratorsContext value={sharedCollaborators}>
-                <HostDirectoryReadingContext value={directoryReading}>
-                  <AgentRolesEnabledContext value={agentRolesEnabled}>
-                    <SidebarSortContext.Provider value={comparator}>
-                      <SidebarSortClockContext.Provider value={sortClock}>
-                        <SidebarFilterVisibilityContext.Provider
-                          value={visibleIds}
-                        >
-                          {searchOpen &&
-                          !selectionMode &&
-                          surfaceSearchQuery === null ? (
-                            <ChatSearchHeaderInput
-                              tabId={tabId}
-                              resultCount={searchResultCount}
-                            />
-                          ) : null}
-                          {/* One clock for the tree's rows, owner cards and name labels
+    <SidebarChatSharingContext.Provider value={chatSharingValue}>
+      <TaskHostReachContext value={unreachableHostIds}>
+        <TaskHostsViewContext value={taskHostsView}>
+          <SharedTaskHostsContext value={sharedTaskHosts}>
+            <SharedTaskCollaboratorsContext value={sharedCollaborators}>
+              <HostDirectoryReadingContext value={directoryReading}>
+                <AgentRolesEnabledContext value={agentRolesEnabled}>
+                  <SidebarSortContext.Provider value={comparator}>
+                    <SidebarSortClockContext.Provider value={sortClock}>
+                      <SidebarFilterVisibilityContext.Provider
+                        value={visibleIds}
+                      >
+                        {searchOpen &&
+                        !selectionMode &&
+                        surfaceSearchQuery === null ? (
+                          <ChatSearchHeaderInput
+                            tabId={tabId}
+                            resultCount={searchResultCount}
+                          />
+                        ) : null}
+                        {/* One clock for the tree's rows, owner cards and name labels
                         alike: the first waits, the next row's opens at once. */}
-                          <HoverCardGroup>
-                            <SidebarContent ref={setScrollElement}>
-                              <SidebarGroup className="min-h-0 flex-1">
-                                <SidebarGroupContent
-                                  ref={treeRegionRef}
-                                  className="flex min-h-0 flex-1 flex-col"
-                                  data-testid="epic-chat-tree-region"
-                                >
-                                  {panelContent}
-                                  {messageHits.node}
-                                </SidebarGroupContent>
-                              </SidebarGroup>
-                            </SidebarContent>
-                          </HoverCardGroup>
-                        </SidebarFilterVisibilityContext.Provider>
-                      </SidebarSortClockContext.Provider>
-                    </SidebarSortContext.Provider>
-                  </AgentRolesEnabledContext>
-                </HostDirectoryReadingContext>
-              </SharedTaskCollaboratorsContext>
-            </SharedTaskHostsContext>
-          </TaskHostsViewContext>
-        </TaskHostReachContext>
-      </SidebarChatSharingContext.Provider>
-    </ChatIndicatorHostScopes>
+                        <HoverCardGroup>
+                          <SidebarContent ref={setScrollElement}>
+                            <SidebarGroup className="min-h-0 flex-1">
+                              <SidebarGroupContent
+                                ref={treeRegionRef}
+                                className="flex min-h-0 flex-1 flex-col"
+                                data-testid="epic-chat-tree-region"
+                              >
+                                {panelContent}
+                                {messageHits.node}
+                              </SidebarGroupContent>
+                            </SidebarGroup>
+                          </SidebarContent>
+                        </HoverCardGroup>
+                      </SidebarFilterVisibilityContext.Provider>
+                    </SidebarSortClockContext.Provider>
+                  </SidebarSortContext.Provider>
+                </AgentRolesEnabledContext>
+              </HostDirectoryReadingContext>
+            </SharedTaskCollaboratorsContext>
+          </SharedTaskHostsContext>
+        </TaskHostsViewContext>
+      </TaskHostReachContext>
+    </SidebarChatSharingContext.Provider>
   );
-}
-
-/**
- * Lifts the scopes' indicators up to the body for its archive reveal
- * (`useChatArchiveHiddenIds`), which reads a chat's aggregate record by its
- * flags alone. Only the lit chats are published, so an answer that lights or
- * clears nothing leaves the body unrendered.
- */
-function NotificationIndicatorSnapshot(props: {
-  readonly onChange: (indicators: SurfaceNotificationIndicators) => void;
-}): null {
-  const litChats = useNotificationIndicatorsSelector(
-    selectLitChats,
-    sameLitChats,
-  );
-  const { onChange } = props;
-  const publishLatestIndicators = useEffectEvent((): void => {
-    onChange({ epics: {}, chats: litChats });
-  });
-  useLayoutEffect(() => {
-    publishLatestIndicators();
-  }, [litChats]);
-  return null;
-}
+});
 
 type ChatIndicatorRecords = SurfaceNotificationIndicators["chats"];
 

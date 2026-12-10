@@ -12,9 +12,8 @@ import {
 } from "@traycer/protocol/host/provider-schemas";
 
 /**
- * `providers.list@10.5`: the envelope's `credentialsManagedInAccount`, true on
- * a sandbox host. A new KEY, so the frozen 10.4 response strips it on the
- * within-major re-parse.
+ * `providers.list@10.5` added the legacy `credentialsManagedInAccount` key.
+ * The frozen 10.4 response strips it on the within-major re-parse.
  */
 
 describe("providers.list@10.5 registry binding", () => {

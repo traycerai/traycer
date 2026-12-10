@@ -1,3 +1,4 @@
+import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { act, render } from "@testing-library/react";
 import {
@@ -20,7 +21,7 @@ describe("<EpicSessionLifecycleBridge /> and desktop draft images", () => {
     const { useAuthStore } = await import("@/stores/auth/auth-store");
     const store = await import("@/lib/composer/landing-image-store");
     const bytes = new Uint8Array(new TextEncoder().encode("pasted as alice"));
-    const hash = await store.startImageWrite().put(bytes);
+    const hash = await putAndEnd(store.startImageWrite(), bytes);
     act(() => {
       useAuthStore.setState({
         status: "signed-in",

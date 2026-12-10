@@ -43,6 +43,17 @@ export function holdChatOnItsHost(chat: ChatServingKey): () => void {
   };
 }
 
+/** Whether a tile is continuing `chat` on its own host now. */
+export function isChatContinuingOnItsHost(chat: ChatServingKey): boolean {
+  return holders.has(keyOf(chat));
+}
+
+export function subscribeChatsContinuingOnItsHost(
+  listener: () => void,
+): () => void {
+  return subscribe(listener);
+}
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   return () => {

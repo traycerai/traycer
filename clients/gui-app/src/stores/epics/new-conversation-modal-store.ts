@@ -1,6 +1,8 @@
 import {
   authoredDesktopDraft,
   desktopDraftTakeSource,
+  releaseDeletedDraftSlot,
+  staleOwnDraftProjection,
 } from "@/lib/persist/draft-take-source";
 import {
   chatRunSettingsSchemaPreUltracode,
@@ -22,6 +24,14 @@ import {
   sendDraftFieldEdits,
 } from "@/lib/persist/desktop-drafts";
 import { deserializedEntries } from "@/lib/persist/serialized-entries";
+import {
+  collectAnnotationImageHashes,
+  parseBrowserAnnotationRecords,
+  type BrowserAnnotationRecord,
+} from "@/lib/browser-view/annotation/browser-annotation-record";
+import { registerExtraImageRootSource } from "@/lib/composer/landing-image-budget";
+import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 import { isJsonContent } from "@/lib/editor/prosemirror-json";
 import { sameJsonContent } from "@/stores/home/landing-draft-content";
@@ -66,6 +76,13 @@ export interface NewConversationModalSeed {
 }
 
 export interface NewConversationModalDraftPatch {
+  /** Local capture records belong to their author even when the task is shared. */
+  readonly captures?:
+    | {
+        readonly userId: string;
+        readonly records: readonly BrowserAnnotationRecord[];
+      }
+    | undefined;
   readonly draftEditId?: string | undefined;
   readonly content: JsonContent | null;
   // The editor caret, persisted alongside `content` so a focus round-trip that
@@ -123,12 +140,14 @@ export interface NewConversationModalDraftPatch {
  */
 export function isNewConversationDraftOccupied(
   draft: NewConversationModalDraftPatch | undefined,
+  userId: string | null,
 ): boolean {
   return (
     draft !== undefined &&
     ((draft.content !== null && !isEmptyLandingDraftContent(draft.content)) ||
       draft.settings !== null ||
-      draft.workspace !== null)
+      draft.workspace !== null ||
+      annotationsFor(draft, userId).length > 0)
   );
 }
 
@@ -545,6 +564,15 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
               typeof raw.editAccount === "string" ? raw.editAccount : undefined,
             epicTitle: typeof raw.epicTitle === "string" ? raw.epicTitle : null,
             ownerHostId: parseNullableId(raw.ownerHostId),
+            captures:
+              isRecord(raw.captures) && typeof raw.captures.userId === "string"
+                ? {
+                    userId: raw.captures.userId,
+                    records: parseBrowserAnnotationRecords(
+                      raw.captures.records,
+                    ),
+                  }
+                : undefined,
           };
           const returnedSandbox = parseReturnedSandbox(raw.returnedSandbox);
           const withSandbox =
@@ -562,12 +590,73 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
               persistedState,
               currentState.draftPatchesByEpicId,
             ),
+            ...patchesPreservedOverStaleOwnProjection(
+              draftPatchesByEpicId,
+              currentState.draftPatchesByEpicId,
+            ),
           },
         };
       },
     },
   ),
 );
+
+const NO_ANNOTATIONS: readonly BrowserAnnotationRecord[] = [];
+
+function annotationsFor(
+  patch: NewConversationModalDraftPatch | undefined,
+  userId: string | null,
+): readonly BrowserAnnotationRecord[] {
+  const captures = patch?.captures;
+  return captures !== undefined && captures.userId === userId
+    ? captures.records
+    : NO_ANNOTATIONS;
+}
+
+export function readNewConversationAnnotations(epicId: string) {
+  return annotationsFor(
+    useNewConversationModalStore.getState().draftPatchesByEpicId[epicId],
+    signedInUserId(),
+  );
+}
+
+export function useNewConversationAnnotations(epicId: string) {
+  const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
+  return useNewConversationModalStore((state) =>
+    annotationsFor(state.draftPatchesByEpicId[epicId], userId),
+  );
+}
+
+export function setNewConversationAnnotations(
+  epicId: string,
+  userId: string,
+  records: readonly BrowserAnnotationRecord[],
+): void {
+  if (signedInUserId() !== userId) return;
+  const patch =
+    useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
+  if (records.length === 0 && annotationsFor(patch, userId).length === 0)
+    return;
+  notifyDraftLocalEdit(
+    applyNewChatLocalPatch(
+      epicId,
+      {
+        content: patch?.content ?? createEmptyNewConversationContent(),
+        captures: records.length === 0 ? undefined : { userId, records },
+      },
+      true,
+    ),
+  );
+}
+
+registerExtraImageRootSource({
+  hashes: () =>
+    Object.values(
+      useNewConversationModalStore.getState().draftPatchesByEpicId,
+    ).flatMap((patch) =>
+      collectAnnotationImageHashes(patch?.captures?.records ?? []),
+    ),
+});
 
 /** A patch as the record keeps it: its settings in their stored shape. */
 type PersistedDraftPatch = Omit<NewConversationModalDraftPatch, "settings"> & {
@@ -651,6 +740,37 @@ function patchesServedAsHeld(
     ) {
       kept[epicId] = patch;
     }
+  }
+  return kept;
+}
+
+function patchesPreservedOverStaleOwnProjection(
+  persisted: Partial<Record<string, NewConversationModalDraftPatch>>,
+  held: Partial<Record<string, NewConversationModalDraftPatch>>,
+): Partial<Record<string, NewConversationModalDraftPatch>> {
+  const kept: Partial<Record<string, NewConversationModalDraftPatch>> = {};
+  if (!draftsOnDesktop) return kept;
+  for (const [epicId, current] of Object.entries(held)) {
+    if (current === undefined) continue;
+    const incoming = persisted[epicId];
+    if (incoming === undefined) continue;
+    const stale = staleOwnDraftProjection(
+      { kind: "new-chat", key: epicId },
+      current,
+      incoming,
+    );
+    if (stale === null) continue;
+    kept[epicId] =
+      current.draftId === stale.draftId
+        ? current
+        : {
+            ...current,
+            draftId: stale.draftId,
+            draftEditId: stale.draftEditId,
+            hostRevision: 0,
+            syncedGeneration: 0,
+            generation: Math.max(1, current.generation),
+          };
   }
   return kept;
 }
@@ -996,6 +1116,7 @@ export function applyNewChatHostDelete(draftId: string): void {
       state.draftPatchesByEpicId;
     return { draftPatchesByEpicId };
   });
+  releaseDeletedDraftSlot({ kind: "new-chat", key: found.epicId }, draftId);
   sendDraftRemoval(found.epicId);
 }
 

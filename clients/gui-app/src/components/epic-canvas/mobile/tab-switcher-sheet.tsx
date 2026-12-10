@@ -1,4 +1,5 @@
-import { useCallback } from "react";
+import { use, useCallback } from "react";
+import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer";
 import { TileSwitcherList } from "@/components/epic-canvas/mobile/tile-switcher-list";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
@@ -34,6 +35,9 @@ interface TabSwitcherSheetProps {
  */
 export function TabSwitcherSheet(props: TabSwitcherSheetProps) {
   const { epicId, tabId, open, onOpenChange, target } = props;
+  const presentation = use(EpicSessionPresentationContext);
+  const readOnly =
+    presentation?.kind === "establishing" || presentation?.kind === "failed";
   const isMobile = useIsMobileViewport();
   // The drawer content is portaled to <body>; re-assert the app's resolved
   // theme on it so `--popover` / `--background` (and the preset tokens) resolve
@@ -50,6 +54,7 @@ export function TabSwitcherSheet(props: TabSwitcherSheetProps) {
       onOpenChange={onOpenChange}
     >
       <DrawerContent
+        inert={readOnly}
         data-mobile-shell-touch-scope=""
         data-testid="mobile-tab-switcher-sheet"
         data-theme={themePreset}

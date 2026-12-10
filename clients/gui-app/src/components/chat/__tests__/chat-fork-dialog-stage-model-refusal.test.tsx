@@ -39,18 +39,9 @@ function TestProviders(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
-interface BlockedInput {
-  readonly hostId: string | null;
-  readonly harnessId: string | null;
-}
-
 const dialogMocks = vi.hoisted(() => ({
   createMutate: vi.fn<(input: unknown, options: unknown) => void>(),
   blocked: { current: false },
-  blockedInputs: [] as Array<{
-    readonly hostId: string | null;
-    readonly harnessId: string | null;
-  }>,
   clientsByHostId: new Map<string, unknown>(),
   directoryHosts: [] as HostDirectoryEntry[],
   /** The sandbox's own Traycer list, by slug. */
@@ -81,19 +72,6 @@ vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({ signInUrl: "https://billing.test" }),
 }));
 vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => vi.fn() }));
-
-vi.mock("@/hooks/sandboxes/use-team-sandbox-harness-blocked", () => ({
-  useTeamSandboxHarnessBlocked: (input: BlockedInput): boolean => {
-    dialogMocks.blockedInputs.push({
-      hostId: input.hostId,
-      harnessId: input.harnessId,
-    });
-    return dialogMocks.blocked.current;
-  },
-  // The toolbar store's palette controls ask too; the dialog's own Fork gate
-  // is what this suite is about.
-  useTeamSandboxHarnessGate: () => (): boolean => false,
-}));
 
 vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
   useEpicCreateChatForHostClient: () => ({
@@ -492,7 +470,6 @@ describe("ChatForkDialog onto a staged sandbox", () => {
   beforeEach(() => {
     dialogMocks.createMutate.mockReset();
     dialogMocks.blocked.current = false;
-    dialogMocks.blockedInputs.length = 0;
     dialogMocks.clientsByHostId.clear();
     dialogMocks.clientsByHostId.set(TAB_HOST_ID, TAB_HOST_CLIENT);
     dialogMocks.directoryHosts = [directoryEntry(TAB_HOST_ID, "Tab host")];

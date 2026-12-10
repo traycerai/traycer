@@ -245,6 +245,9 @@ function unavailableBrowserSessionsState(
     // native tab on that host. Surfaces gate a native branch on it, and the
     // safe answer is the viewer one.
     canMaterializeElectron: false,
+    remoteDesktopAcceptance: null,
+    remoteDesktopPlacementPending: false,
+    reopenTabHere: null,
     // No connection has been established, so nothing has answered anything on
     // one. A reader comparing a latched per-connection answer against this
     // sees a generation that can only go up.
@@ -256,7 +259,11 @@ function unavailableBrowserSessionsState(
     errorMessage: null,
     retry: () => undefined,
     openTab: unavailable,
+    openTabOnWindow: unavailable,
     prepareOpenTab: () => {
+      throw new Error("Browser sessions stream is not ready.");
+    },
+    prepareOpenTabOnWindow: () => {
       throw new Error("Browser sessions stream is not ready.");
     },
     closeTab: unavailable,

@@ -53,6 +53,7 @@ export function buildAgentListCommand(opts: {
       human: formatAgentListPage(listed, {
         detail: opts.compact ? "compact" : "full",
         page: null,
+        renderRowId: undefined,
       }),
       exitCode: 0,
     };

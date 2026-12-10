@@ -35,6 +35,7 @@ export function ListedDropdown(props: {
       inputRef={INPUT_REF}
       runTargetHostId={props.hostId}
       admissionByProfileId={null}
+      openHandle={null}
     />
   );
 }

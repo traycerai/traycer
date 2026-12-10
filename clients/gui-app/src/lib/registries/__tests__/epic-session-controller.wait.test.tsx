@@ -438,11 +438,17 @@ describe("the wait before a pool returns to a computer", () => {
     expect(documentParagraphs(b.artifactId, b.poolDoc)).toEqual([
       `${WAIT_RIG_BASE_TEXT}${b.typed}`,
     ]);
-    // After the move the window opens the closed document on the computer to
-    // see that its confirmed word is there; the computer serves it and takes
-    // in the pool's save, and the window reads synced and lets the stream go.
     await rig.computerSeeds(computer, b.artifactId);
     await rig.computerTakesPoolSave(computer, b.artifactId);
+    expect(documentParagraphs(b.artifactId, b.computerDoc)).toEqual([
+      `${WAIT_RIG_BASE_TEXT}${b.typed}`,
+    ]);
+    expect(rig.hasUnsyncedEdits()).toBe(true);
+
+    expect(await rig.computerServes(computer, b.artifactId)).toBe(1);
+    expect(documentParagraphs(b.artifactId, b.computerDoc)).toEqual([
+      `${WAIT_RIG_BASE_TEXT}${b.typed}`,
+    ]);
     await waitFor(() => expect(rig.hasUnsyncedEdits()).toBe(false));
   });
 

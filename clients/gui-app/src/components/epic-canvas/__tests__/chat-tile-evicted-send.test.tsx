@@ -32,6 +32,7 @@ import {
   mountOnThePool,
   observeSentMessages,
   openStream,
+  openStreamInTurn,
   pendingRows,
   putInComposer,
   resetEvictedSendFixture,
@@ -43,6 +44,7 @@ import {
   textInContent,
 } from "./chat-tile-evicted-send-support";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import { setEvictedTilePaneVisible } from "./chat-tile-evicted-send-pane-visibility-state";
 
 /**
  * A message to a chat its host dropped the records of, through the real tile:
@@ -235,5 +237,30 @@ describe("a message sent to a chat the pool serves because its host dropped the 
       ).not.toBeNull();
     });
     expect(toast.getToasts()).toHaveLength(0);
+  });
+
+  it("hands the parked message to the host's session while the tile is hidden and its turn streams", async () => {
+    await mountOnThePool(POOL_VIEWER_ACCESS, TEAM_CREATOR_CHAT_SOURCE);
+    putInComposer(FIRST_TEXT);
+    clickSend();
+    await waitFor(() => {
+      expect(hydrates).toHaveLength(1);
+    });
+    setEvictedTilePaneVisible(false);
+
+    await answerHydrate(0);
+    await waitFor(() => {
+      expect(streams).toHaveLength(2);
+    });
+    openStreamInTurn(streams[1], ADMITTED_SAVED_CREATOR_ACCESS, {
+      managedCommands: undefined,
+      ownerUserId: TEAM_ENVIRONMENT_OWNER_ID,
+      turn: "streaming",
+    });
+
+    await waitFor(() => {
+      expect(sendFramesOf(streams[1])).toHaveLength(1);
+    });
+    expect(textInContent(sendFramesOf(streams[1])[0].content)).toBe(FIRST_TEXT);
   });
 });

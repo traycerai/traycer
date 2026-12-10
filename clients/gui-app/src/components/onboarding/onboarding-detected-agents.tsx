@@ -1,3 +1,8 @@
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostRpcRegistry } from "@/lib/host";
+import type { SchemaVersion } from "@traycer/protocol/framework/index";
+import { providerLoginAcceptsCode } from "@/components/providers/provider-login-code-paste";
+import { readHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
 import { useProvidersLoginOwnership } from "@/hooks/providers/use-providers-login-ownership";
 import {
@@ -27,6 +32,7 @@ import {
 import {
   providerSignInUnavailableHint,
   providerSupportsTerminalLogin,
+  type ProviderSignInGesture,
 } from "@/components/providers/provider-signin-availability";
 import {
   ProviderLoginRefusalAction,
@@ -55,6 +61,7 @@ import {
   AMBIENT_AUTH_PENDING_REPOLL_DELAY_MS,
   isAmbientAuthVerdictPending,
   isProviderAmbientAuthenticated,
+  isProviderAmbientSignedOut,
 } from "@/lib/providers/provider-ambient-auth";
 import {
   orderProvidersByEnablement,
@@ -181,7 +188,7 @@ function accountLineFor(state: ProviderCliState): AccountLine {
     return { text: "Checking account…", tone: "muted", title: null };
   }
   // A terminal-login provider's row carries no sign-in affordance here (see
-  // `providerNeedsSignInToEnable`), so without this the row's only word about
+  // `providerSupportsOnboardingSignIn`), so without this the row's only word about
   // it would be a status whose remedy cannot be performed on this screen. Say
   // what the gesture is instead.
   //
@@ -210,7 +217,7 @@ function accountLineFor(state: ProviderCliState): AccountLine {
   // one string match.
   //
   // Reading the auth verdict is safe HERE and nowhere near the guard: this is
-  // display only. The prohibition on `providerNeedsSignInToEnable` is about
+  // display only. The prohibition on `providerSupportsOnboardingSignIn` is about
   // MOUNTING, where a verdict that flips mid-attempt deletes the row and
   // strands the enable.
   if (
@@ -346,50 +353,20 @@ function providerStatusLine(
 }
 
 /**
- * Whether this row should offer "Sign in & enable": the provider is off, and
- * its CLI is actually on this machine.
+ * Whether this row should mount onboarding's browser Sign in affordance: the CLI
+ * is detected on this machine and signs in via headless browser OAuth rather
+ * than a terminal PTY or Traycer session.
  *
- * The host leaves a provider disabled at first boot when it found no account
- * for it, and onboarding is precisely where a user would fix that. Only for a
- * provider whose sign-in this screen can start, though - a terminal-login
- * provider's sign-in happens in a PTY, and onboarding has no epic and no
- * terminal surface to open one into, so it is excluded HERE by its own guard
- * below. It used to be excluded downstream instead, by the shared hint
- * helper, which is not the same thing: that path still MOUNTED the affordance
- * and rendered its dead "Not signed in" fallback where an action belongs. The
- * row's description says what the next gesture actually is (see
- * `accountLineFor`), and the enable switch beside it is unaffected.
+ * Kept independent of `state.enabled` so default-enabled providers that arrive
+ * signed out (such as Antigravity) still offer an immediate Sign in action in
+ * onboarding, while disabled rows keep the "Sign in & enable" flow.
  *
- * The INSTALL gate is what keeps this from becoming noise. Seeded defaults
- * leave most of a dozen-plus rows off, and offering to sign a user in to a CLI
- * they have never installed is an invitation to a failure.
- *
- * "Off" is not itself evidence of a missing account. A configured API key is
- * stored config that needs no probe, and it is the case that was actively
- * wrong rather than merely redundant: an API-key-only provider ships no
- * `oauthArgs`, so it fell to `providerSignInUnavailableHint`'s first branch
- * and rendered the affordance's "Not signed in" fallback over a key the user
- * had already set, under a hint telling them to go set one.
- *
- * THIS PREDICATE DECIDES MOUNTING, which constrains what may be read here far
- * more than correctness alone would. `SignInToEnableButton` owns the attempt,
- * and the enable runs from a per-`mutate` `onSuccess` that TanStack DROPS once
- * the observer unmounts (spelled out in `use-host-scoped-mutation.ts`). So an
- * input that flips as a RESULT of the attempt unmounts the row mid-flight and
- * strands it: the account authenticates and the provider stays off, which is
- * the single outcome this button exists to prevent.
- *
- * `state.enabled` flips that way and is safe only because it flips when the
- * work is DONE. The ambient auth verdict is not safe: `awaitLogin`'s own
- * `onSuccess` overlays the authenticated echo into `providers.list` and awaits
- * that invalidation BEFORE the per-`mutate` callback runs, so keying on it
- * unmounts the row in precisely the window the enable still needs. It belongs
- * to the button's own already-signed-in branch instead, where it changes what
- * a press DOES without changing whether the row is there to press.
- *
- * Read only inputs that are constant across an attempt.
+ * Read only inputs that are constant across an attempt (`traycer`, `apiKey`,
+ * `terminalLogin`, `installDetected`). Attempt-dependent auth state belongs to
+ * {@link resolveAttemptAuthPhase} inside `SignInToEnableButton` so a row never
+ * unmounts mid-flight while an enable mutation or await still runs.
  */
-function providerNeedsSignInToEnable(
+function providerSupportsOnboardingSignIn(
   state: ProviderCliState,
   installDetected: boolean,
 ): boolean {
@@ -418,7 +395,7 @@ function providerNeedsSignInToEnable(
   // unvalidated credential resolves `configured`, seeds off, and lands here
   // too.
   if (providerSupportsTerminalLogin(state.loginCapability)) return false;
-  return !state.enabled && installDetected;
+  return installDetected;
 }
 
 /**
@@ -439,7 +416,7 @@ function providerNeedsSignInToEnable(
  * button could never complete the action it advertises, leaving no way out but
  * abandoning onboarding.
  *
- * Read HERE and not in `providerNeedsSignInToEnable`, deliberately - see that
+ * Read HERE and not in `providerSupportsOnboardingSignIn`, deliberately - see that
  * function for why an attempt-dependent input must never reach the MOUNT
  * decision. At this level it changes what a press does; there it would delete
  * the row mid-attempt and strand the enable in a dropped callback.
@@ -451,6 +428,12 @@ function providerNeedsSignInToEnable(
  * components, and the row's own tests already drive every branch through the
  * rendered button.
  */
+function isLiveProviderAuthoritativelySignedOut(
+  state: ProviderCliState,
+): boolean {
+  return !state.authPending && isProviderAmbientSignedOut(state);
+}
+
 function resolveAttemptAuthPhase(input: {
   readonly state: ProviderCliState;
   /** This attempt's completed `awaitLogin` echo, or null when none settled. */
@@ -466,17 +449,23 @@ function resolveAttemptAuthPhase(input: {
     input.awaitSuccess &&
     input.awaitState !== null &&
     isProviderAmbientAuthenticated(input.awaitState);
+  const liveAuthenticated = isProviderAmbientAuthenticated(input.state);
+  const liveSignedOut = isLiveProviderAuthoritativelySignedOut(input.state);
   const authenticatedAwaitingEnable =
-    attemptAuthenticated || isProviderAmbientAuthenticated(input.state);
+    liveAuthenticated || (attemptAuthenticated && !liveSignedOut);
   return {
     authenticatedAwaitingEnable,
     hideAction: authenticatedAwaitingEnable && !input.isPending,
     // Gated on `!isPending` so a fresh press hides the previous verdict while
     // the new attempt runs: `startLogin.mutate` does not touch `awaitLogin`,
     // so its `data` would otherwise linger across the retry it is no longer
-    // about.
+    // about. Also exclude `attemptAuthenticated` so a later settled live
+    // sign-out reveals the CTA without flashing a stale failure alert.
     notAuthenticated:
-      !input.isPending && input.awaitSuccess && !authenticatedAwaitingEnable,
+      !input.isPending &&
+      input.awaitSuccess &&
+      !attemptAuthenticated &&
+      !liveAuthenticated,
   };
 }
 
@@ -485,11 +474,11 @@ const NOT_STARTED_MESSAGE = "Sign-in did not start. Try again.";
 
 function useOnboardingWaitingCodePaste(args: {
   readonly providerId: ProviderId;
-  readonly loginCapability: ProviderCliState["loginCapability"];
+  readonly acceptsCode: boolean;
   readonly loginUrl: string | null;
   readonly userCode: string | null;
 }): ProviderProfileLoginFlowCodePaste {
-  const { providerId, loginCapability, loginUrl, userCode } = args;
+  const { providerId, acceptsCode, loginUrl, userCode } = args;
   const submittedLoginCode = useSubmittedSecretInput<string>(
     "Provider login code input is unavailable.",
   );
@@ -498,7 +487,7 @@ function useOnboardingWaitingCodePaste(args: {
     submittedLoginCode.clear,
   );
   const touchLogin = useProvidersTouchLogin();
-  const codePasteEnabled = (loginCapability?.codePaste ?? null) !== null;
+  const codePasteEnabled = acceptsCode;
   const touchLoginMutate = touchLogin.mutate;
   const attemptKey = `${loginUrl ?? ""}|${userCode ?? ""}`;
   const [acceptedAttempt, setAcceptedAttempt] = useState<string | null>(null);
@@ -513,6 +502,7 @@ function useOnboardingWaitingCodePaste(args: {
   if (submitLoginCode.isPending) phase = "submitting";
   else if (acceptedAttempt === attemptKey) phase = "verifying";
   return {
+    providerId,
     enabled: codePasteEnabled,
     attemptId: 0,
     restartNotice: null,
@@ -549,9 +539,16 @@ function OnboardingLoginWaiting(props: {
   readonly loginUrl: string | null;
   readonly userCode: string | null;
   readonly isLocalHost: boolean;
+  readonly acceptsCode: boolean;
 }): ReactNode {
-  const { providerId, loginCapability, loginUrl, userCode, isLocalHost } =
-    props;
+  const {
+    providerId,
+    loginCapability,
+    loginUrl,
+    userCode,
+    isLocalHost,
+    acceptsCode,
+  } = props;
   const openLink = useOpenLink();
   const autoOpen = useAutoOpenLoginUrl(
     isLocalHost,
@@ -563,13 +560,14 @@ function OnboardingLoginWaiting(props: {
   );
   const codePaste = useOnboardingWaitingCodePaste({
     providerId,
-    loginCapability,
+    acceptsCode,
     loginUrl,
     userCode,
   });
   const processingCode = codePaste.phase !== "idle";
   const { title, guidance } = waitingStepCopy({
     phase: codePaste.phase,
+    manualCode: codePaste.enabled && codePaste.providerId === "antigravity",
     queuePending: false,
     startingCopy: null,
     cancelRequested: false,
@@ -653,17 +651,45 @@ function pressSignInToEnable(
   onSignIn(providerId);
 }
 
+interface OnboardingWaitingLogin {
+  readonly url: string | null;
+  readonly userCode: string | null;
+  readonly acceptsCode: boolean | null | undefined;
+  readonly version: SchemaVersion | null;
+}
+
+function onboardingWaitingAcceptsCode(
+  state: ProviderCliState,
+  waitingLogin: OnboardingWaitingLogin | null,
+): boolean {
+  return providerLoginAcceptsCode(
+    state.providerId,
+    state.loginCapability,
+    waitingLogin?.acceptsCode,
+    waitingLogin?.version ?? null,
+  );
+}
+
+function onboardingStartVersion(
+  client: HostClient<HostRpcRegistry> | null,
+): SchemaVersion | null {
+  return readHostMethodSchemaVersion(
+    client?.getActiveHostId() ?? null,
+    "providers.startLogin",
+  );
+}
+
 function showOnboardingWaitingAffordance(
   waitingLogin: {
     readonly url: string | null;
     readonly userCode: string | null;
   } | null,
-  loginCapability: ProviderCliState["loginCapability"],
+  acceptsCode: boolean,
 ): boolean {
   if (waitingLogin === null) return false;
-  if (waitingLogin.url !== null) return true;
-  if (waitingLogin.userCode !== null) return true;
-  return (loginCapability?.codePaste ?? null) !== null;
+  return (
+    waitingLogin.url !== null || waitingLogin.userCode !== null || acceptsCode
+  );
 }
 
 /**
@@ -715,6 +741,7 @@ function resolveStartRefusal(
 
 function SignInToEnableAlerts(props: {
   readonly providerId: ProviderId;
+  readonly enabled: boolean;
   readonly declined: boolean;
   readonly declinedMessage: string;
   readonly notAuthenticated: boolean;
@@ -742,15 +769,133 @@ function SignInToEnableAlerts(props: {
       ) : null}
       {props.notAuthenticated && props.refusal === null ? (
         <span className="text-ui-xs text-destructive" role="alert">
-          Sign-in did not complete. This provider is still off.
+          {props.enabled
+            ? "Sign-in did not complete."
+            : "Sign-in did not complete. This provider is still off."}
         </span>
       ) : null}
     </>
   );
 }
 
+function onboardingSignInUnavailableHint(
+  state: ProviderCliState | undefined,
+  installDetected: boolean,
+  isLocalHost: boolean,
+): string | null {
+  if (
+    state === undefined ||
+    !providerSupportsOnboardingSignIn(state, installDetected) ||
+    isProviderAmbientAuthenticated(state)
+  ) {
+    return null;
+  }
+  return providerSignInUnavailableHint(
+    state,
+    isLocalHost,
+    state.enabled ? "sign-in" : "sign-in-and-enable",
+  );
+}
+
+function onboardingSignInButtonPresentation(input: {
+  readonly state: ProviderCliState;
+  readonly authenticatedAwaitingEnable: boolean;
+  readonly isLocalHost: boolean;
+  readonly isPending: boolean;
+  readonly enablementBlocked: boolean;
+}): {
+  readonly unavailableHint: string | null;
+  readonly disabled: boolean;
+  readonly label: string;
+} {
+  const {
+    state,
+    authenticatedAwaitingEnable,
+    isLocalHost,
+    isPending,
+    enablementBlocked,
+  } = input;
+  const gesture: ProviderSignInGesture = state.enabled
+    ? "sign-in"
+    : "sign-in-and-enable";
+  return {
+    unavailableHint: authenticatedAwaitingEnable
+      ? null
+      : providerSignInUnavailableHint(state, isLocalHost, gesture),
+    disabled: [isPending, !state.enabled && enablementBlocked].includes(true),
+    label: state.enabled ? "Sign in" : "Sign in & enable",
+  };
+}
+
+function usePendingOnboardingAutoEnable(
+  enabled: boolean,
+  manualOffSeq: number,
+): {
+  readonly arm: () => void;
+  readonly clear: () => void;
+  readonly shouldEnable: () => boolean;
+} {
+  const latestEnabledRef = useRef(enabled);
+  const lastManualOffSeqRef = useRef(manualOffSeq);
+  const autoEnableRef = useRef(false);
+  useEffect(() => {
+    latestEnabledRef.current = enabled;
+    // An explicit transition to enabled (from any source) or a deliberate
+    // manual Off disarms pending login auto-enablement, while a failed manual
+    // On keeps it armed so login completion still finishes Sign in & enable.
+    if (enabled || manualOffSeq !== lastManualOffSeqRef.current) {
+      autoEnableRef.current = false;
+    }
+    lastManualOffSeqRef.current = manualOffSeq;
+  }, [enabled, manualOffSeq]);
+  return {
+    arm: () => {
+      autoEnableRef.current = !latestEnabledRef.current;
+    },
+    clear: () => {
+      autoEnableRef.current = false;
+    },
+    shouldEnable: () => autoEnableRef.current && !latestEnabledRef.current,
+  };
+}
+
+function useRetireAuthenticatedAwaitEcho(input: {
+  readonly state: ProviderCliState;
+  readonly awaitSuccess: boolean;
+  readonly awaitData: ProvidersAwaitLoginResponse | undefined;
+  readonly isPending: boolean;
+  readonly resetAwaitLogin: () => void;
+}): void {
+  const { state, awaitSuccess, awaitData, isPending, resetAwaitLogin } = input;
+  const awaitState = awaitData?.state ?? null;
+  const liveSettledVerdict =
+    isProviderAmbientAuthenticated(state) ||
+    isLiveProviderAuthoritativelySignedOut(state);
+  const echoAuthenticated =
+    awaitSuccess &&
+    awaitState !== null &&
+    isProviderAmbientAuthenticated(awaitState);
+  useEffect(() => {
+    // Once live provider state has settled on either definitive verdict
+    // (authenticated or authoritatively signed out), retire the attempt echo so
+    // a later or already-revoked signed-out row never stays hidden behind it,
+    // while keeping transient `unknown`/`authPending` states bridged.
+    if (!isPending && liveSettledVerdict && echoAuthenticated) {
+      resetAwaitLogin();
+    }
+  }, [isPending, liveSettledVerdict, echoAuthenticated, resetAwaitLogin]);
+}
+
+function manualOffSeqFor(
+  counts: Readonly<Partial<Record<ProviderId, number>>>,
+  providerId: ProviderId,
+): number {
+  return counts[providerId] ?? 0;
+}
+
 function SignInToEnableButton(props: {
   readonly state: ProviderCliState;
+  readonly manualOffSeq: number;
   /** True while the parent's `providers.setEnabled` is in flight - see
    *  `isPending` below for why this button has to know. */
   readonly enablementPending: boolean;
@@ -762,8 +907,14 @@ function SignInToEnableButton(props: {
   readonly isLocalHost: boolean;
   readonly onEnable: (providerId: ProviderId) => void;
 }) {
-  const { state, enablementPending, isLocalHost, onEnable } = props;
+  const { state, manualOffSeq, enablementPending, isLocalHost, onEnable } =
+    props;
+  const autoEnable = usePendingOnboardingAutoEnable(
+    state.enabled,
+    manualOffSeq,
+  );
   const supportsLoginOwnership = useProvidersLoginOwnership();
+  const loginClient = useOptionalHostClient();
   const startLogin = useProvidersStartLogin();
   const awaitLogin = useHostScopedProvidersAwaitLogin();
   const ensurePack = useProvidersEnsurePack();
@@ -782,10 +933,8 @@ function SignInToEnableButton(props: {
   // this the button would re-arm mid-settle and invite a second login child
   // for a sign-in that is about to land.
   const [settling, setSettling] = useState(false);
-  const [waitingLogin, setWaitingLogin] = useState<{
-    readonly url: string | null;
-    readonly userCode: string | null;
-  } | null>(null);
+  const [waitingLogin, setWaitingLogin] =
+    useState<OnboardingWaitingLogin | null>(null);
   // Pending re-poll timer, plus the latch that stops one already in flight
   // from scheduling its successor after the act has moved on. Onboarding
   // unmounts this row the moment the user advances, and a `setSettling` or an
@@ -825,6 +974,13 @@ function SignInToEnableButton(props: {
     awaitLogin.isPending ||
     settling ||
     enablementPending;
+  useRetireAuthenticatedAwaitEcho({
+    state,
+    awaitSuccess: awaitLogin.isSuccess,
+    awaitData: awaitLogin.data,
+    isPending,
+    resetAwaitLogin: awaitLogin.reset,
+  });
   // The RPC succeeded but the host declined to start the login, so the
   // provider tooling is the limiting factor, not auth - the same outcome
   // Settings names `failureMessages.notStarted`, and the one edge that could
@@ -884,6 +1040,7 @@ function SignInToEnableButton(props: {
     // dropped explicitly or it outlives the attempt it belongs to.
     awaitLogin.reset();
     setWaitingLogin(null);
+    autoEnable.arm();
     // Start, then await the honest completion edge, then ENABLE.
     //
     // That third step is not a convenience, it is the whole contract: signing
@@ -942,6 +1099,8 @@ function SignInToEnableButton(props: {
         setWaitingLogin({
           url: result.url ?? null,
           userCode: result.userCode ?? null,
+          acceptsCode: result.acceptsCode,
+          version: onboardingStartVersion(loginClient),
         });
         // Per-attempt budget, scoped to this closure so a later press starts
         // over with a full one - the same shape Settings' login flow gives
@@ -986,9 +1145,11 @@ function SignInToEnableButton(props: {
             completion.state !== null &&
             isProviderAmbientAuthenticated(completion.state)
           ) {
+            const shouldEnable = autoEnable.shouldEnable();
+            autoEnable.clear();
             setWaitingLogin(null);
             setSettling(false);
-            onEnable(providerId);
+            if (shouldEnable) onEnable(providerId);
             return;
           }
           if (
@@ -1043,14 +1204,19 @@ function SignInToEnableButton(props: {
   // structurally unreachable for exactly those combinations.
   //
   // A terminal-login provider used to be the third member of that list and no
-  // longer reaches this component at all: `providerNeedsSignInToEnable` now
+  // longer reaches this component at all: `providerSupportsOnboardingSignIn` now
   // refuses to mount it, so the whole class is answered one level up by the
   // row's description rather than by a fallback label here. Nothing is
   // withheld by that - the enable switch is this component's SIBLING and
   // renders unconditionally.
-  const unavailableHint = authenticatedAwaitingEnable
-    ? null
-    : providerSignInUnavailableHint(state, isLocalHost, "sign-in-and-enable");
+  const { unavailableHint, disabled, label } =
+    onboardingSignInButtonPresentation({
+      state,
+      authenticatedAwaitingEnable,
+      isLocalHost,
+      isPending,
+      enablementBlocked: props.enablementBlocked,
+    });
   if (hideAction) return null;
   // Nothing in the footer. The refusal used to be a grey caption on every card
   // whose provider has no headless sign-in - most of them - which made a third
@@ -1058,9 +1224,10 @@ function SignInToEnableButton(props: {
   // the status line's info glyph and its accessible name, computed from the
   // same helper in `OnboardingDetectedAgents`.
   if (unavailableHint !== null) return null;
+  const acceptsCode = onboardingWaitingAcceptsCode(state, waitingLogin);
   const waitingLoginToShow = showOnboardingWaitingAffordance(
     waitingLogin,
-    state.loginCapability,
+    acceptsCode,
   )
     ? waitingLogin
     : null;
@@ -1072,6 +1239,7 @@ function SignInToEnableButton(props: {
           loginCapability={state.loginCapability}
           loginUrl={waitingLoginToShow.url}
           userCode={waitingLoginToShow.userCode}
+          acceptsCode={acceptsCode}
           isLocalHost={isLocalHost}
         />
       ) : null}
@@ -1082,6 +1250,7 @@ function SignInToEnableButton(props: {
         />
         <SignInToEnableAlerts
           providerId={state.providerId}
+          enabled={state.enabled}
           declined={declined}
           declinedMessage={declinedMessage}
           notAuthenticated={notAuthenticated}
@@ -1091,7 +1260,7 @@ function SignInToEnableButton(props: {
           type="button"
           variant="outline"
           size="sm"
-          disabled={[isPending, props.enablementBlocked].includes(true)}
+          disabled={disabled}
           aria-busy={isPending}
           className="w-full disabled:opacity-100"
           onClick={() =>
@@ -1103,10 +1272,10 @@ function SignInToEnableButton(props: {
             )
           }
         >
-          Sign in &amp; enable
+          {label}
           {/* Unchanged label + inline spinner: starting a login spawns the
-              provider CLI host-side, so a press with no feedback invites a
-              second one. */}
+                provider CLI host-side, so a press with no feedback invites a
+                second one. */}
           {isPending ? <MutedAgentSpinner /> : null}
         </Button>
       </span>
@@ -1172,6 +1341,9 @@ export function OnboardingDetectedAgents() {
   const setEnabled = useProvidersSetEnabled();
   const [pinnedOrder, setPinnedOrder] =
     useState<ReadonlyArray<OrderedProvider> | null>(null);
+  const [manualOffSeqByProvider, setManualOffSeqByProvider] = useState<
+    Partial<Record<ProviderId, number>>
+  >({});
   // A disabled query (no host bound yet) never leaves `pending` with an idle
   // fetch, and a hard query error leaves no data; surface both honestly as
   // "Unavailable" instead of an eternal "Detecting…".
@@ -1196,6 +1368,19 @@ export function OnboardingDetectedAgents() {
       enabled,
       profileAction: null,
     });
+  };
+  const handleManualToggle = (
+    providerId: ProviderId,
+    enabled: boolean,
+  ): void => {
+    if (setEnabled.isPending) return;
+    if (!enabled) {
+      setManualOffSeqByProvider((prev) => ({
+        ...prev,
+        [providerId]: manualOffSeqFor(prev, providerId) + 1,
+      }));
+    }
+    handleSetEnabled(providerId, enabled);
   };
   // Enabled providers first. The host's one-time seeding enables only the
   // accounts the user actually has, so without this the two or three rows that
@@ -1225,18 +1410,13 @@ export function OnboardingDetectedAgents() {
     // otherwise have offered one. Gated on the AMBIENT verdict rather than the
     // button's `authenticatedAwaitingEnable`, which folds in this attempt's
     // echo: that half is attempt-dependent and must not reach the row model
-    // (see `providerNeedsSignInToEnable`). The two can differ for one render
+    // (see `providerSupportsOnboardingSignIn`). The two can differ for one render
     // after a login lands, and only in the direction that retires the hint.
-    const signInHint =
-      state !== undefined &&
-      providerNeedsSignInToEnable(state, installDetected) &&
-      !isProviderAmbientAuthenticated(state)
-        ? providerSignInUnavailableHint(
-            state,
-            isLocalHost,
-            "sign-in-and-enable",
-          )
-        : null;
+    const signInHint = onboardingSignInUnavailableHint(
+      state,
+      installDetected,
+      isLocalHost,
+    );
     return {
       providerId,
       active: false,
@@ -1268,9 +1448,13 @@ export function OnboardingDetectedAgents() {
               visible
               presentation="popover"
             />
-            {providerNeedsSignInToEnable(state, installDetected) ? (
+            {providerSupportsOnboardingSignIn(state, installDetected) ? (
               <SignInToEnableButton
                 state={state}
+                manualOffSeq={manualOffSeqFor(
+                  manualOffSeqByProvider,
+                  providerId,
+                )}
                 isLocalHost={isLocalHost}
                 enablementBlocked={setEnabled.isPending}
                 enablementPending={
@@ -1289,7 +1473,7 @@ export function OnboardingDetectedAgents() {
       onSelect:
         state === undefined || setEnabled.isPending || disablingLastEnabled
           ? null
-          : (providerId) => handleSetEnabled(providerId, !enabled),
+          : (providerId) => handleManualToggle(providerId, !enabled),
     };
   });
 

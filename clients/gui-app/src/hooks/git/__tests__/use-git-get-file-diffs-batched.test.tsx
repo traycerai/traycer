@@ -32,11 +32,10 @@ type GitGetFileDiffsRequestMock = (
 
 const mockHostRequest = vi.hoisted(() => vi.fn<GitGetFileDiffsRequestMock>());
 
-vi.mock("@/lib/host", () => ({
-  useHostClient: () => ({
-    request: mockHostRequest,
-  }),
-}));
+vi.mock("@/lib/host", () => {
+  const client = { request: mockHostRequest };
+  return { useHostClient: () => client };
+});
 
 function makeQueryClient(): QueryClient {
   return new QueryClient({

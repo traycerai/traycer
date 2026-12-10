@@ -195,7 +195,7 @@ function ExpandableSegmentRow({ className, ...props }: SegmentRowProps) {
   const pinned = stickyHeader && open;
   const stickyOffset = useContext(ChatStickyOffsetContext);
   const { setElement: setHeaderElement, height: headerHeight } =
-    useMeasuredElementHeight();
+    useMeasuredElementHeight(false);
   return (
     <Collapsible
       open={open}

@@ -25,6 +25,7 @@ import type {
   ProviderMcpServer,
   ProviderMcpServerStatus,
   ProviderMcpTool,
+  ProviderNativeAccountSelector,
   ProviderNativeScope,
 } from "@traycer/protocol/host/provider-native-schemas";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -72,6 +73,12 @@ import { cn } from "@/lib/utils";
 import type { McpPendingAuthEntry } from "@/stores/settings/mcp-pending-auth-store";
 import { useMcpPendingAuthStore } from "@/stores/settings/mcp-pending-auth-store";
 import { ProviderMcpAddDialog } from "./provider-mcp-add-dialog";
+import { AntigravityAccountScopeBar } from "./antigravity-account-scope-bar";
+import {
+  antigravityAccountKey,
+  antigravityAccountSelectionFor,
+  type AntigravityAccountTabContext,
+} from "./antigravity-account-selection";
 import {
   McpScopePicker,
   type McpScopeTarget,
@@ -85,8 +92,6 @@ import {
   ProviderListSearchEmptyState,
 } from "./provider-list-search";
 import { useProviderNativeScope } from "./use-provider-native-scope";
-import { CredentialRefusalNote } from "@/components/providers/credential-refusal-note";
-import { useHostCredentialRefusal } from "@/hooks/host/use-host-credential-refusal";
 import { HostReadFailure } from "@/components/settings/host-scope/host-scope-gate";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
@@ -111,6 +116,7 @@ type McpConfirmationScope = {
   readonly providerId: ProviderId;
   readonly scope: ProviderNativeScope;
   readonly workspaceRoot: string | null;
+  readonly account?: ProviderNativeAccountSelector | null;
 };
 type McpConfirmationTarget =
   | {
@@ -341,7 +347,6 @@ function useResumeOauthPolling(
 function mcpMutationFlags(
   capabilities: ProviderMcpCapabilities,
   effectiveScope: ProviderNativeScope,
-  credentialRefusal: string | null,
 ) {
   const scopes = capabilities.actionScopes;
   const canAdd = scopes.add.includes(effectiveScope);
@@ -366,9 +371,6 @@ function mcpMutationFlags(
     canApplyRemedy,
     canDiscover,
     canAuth,
-    // A server's sign-in is a credential, and a sandbox takes none: Login and
-    // Force re-auth hold on this. Log out sends nothing secret (`canAuth`).
-    canSignIn: canAuth && credentialRefusal === null,
     toolsReadOnly,
   };
 }
@@ -377,6 +379,7 @@ export function ProviderMcpTab(props: {
   readonly providerId: ProviderId;
   readonly capabilities: ProviderMcpCapabilities;
   readonly providerLabel: string;
+  readonly accountContext?: AntigravityAccountTabContext | null;
   /**
    * `state.cliBinaryResolved` - whether the host resolved a runnable CLI for
    * this provider. Passed down rather than re-derived from `candidates`: it is
@@ -385,7 +388,38 @@ export function ProviderMcpTab(props: {
    */
   readonly cliBinaryResolved: boolean;
 }): ReactNode {
-  const { providerId, capabilities, providerLabel, cliBinaryResolved } = props;
+  const accountContext = props.accountContext ?? null;
+  return (
+    <ProviderMcpTabBody
+      key={antigravityAccountKey(accountContext)}
+      providerId={props.providerId}
+      capabilities={props.capabilities}
+      providerLabel={props.providerLabel}
+      accountContext={accountContext}
+      cliBinaryResolved={props.cliBinaryResolved}
+    />
+  );
+}
+
+// eslint-disable-next-line complexity
+function ProviderMcpTabBody(props: {
+  readonly providerId: ProviderId;
+  readonly capabilities: ProviderMcpCapabilities;
+  readonly providerLabel: string;
+  readonly accountContext: AntigravityAccountTabContext | null;
+  readonly cliBinaryResolved: boolean;
+}): ReactNode {
+  const {
+    providerId,
+    capabilities,
+    providerLabel,
+    accountContext,
+    cliBinaryResolved,
+  } = props;
+  const accountSelection = antigravityAccountSelectionFor(accountContext);
+  const requiresAccount = providerId === "antigravity";
+  const activeAccount = accountSelection?.account ?? null;
+  const accountReady = !requiresAccount || activeAccount !== null;
   const scopeState = useProviderNativeScope(capabilities.actionScopes.list);
   const {
     hostId,
@@ -438,8 +472,12 @@ export function ProviderMcpTab(props: {
     providerId,
     scope: "project",
     workspaceRoot,
+    account: activeAccount,
     enabled:
-      multiScope && effectiveScope === "global" && workspaceRoot !== null,
+      accountReady &&
+      multiScope &&
+      effectiveScope === "global" &&
+      workspaceRoot !== null,
     pollWhilePending: false,
   });
 
@@ -449,7 +487,8 @@ export function ProviderMcpTab(props: {
     providerId,
     scope: effectiveScope,
     workspaceRoot: listWorkspaceRoot,
-    enabled: listEnabled,
+    account: activeAccount,
+    enabled: listEnabled && accountReady,
     pollWhilePending: authAwaitingNames.size > 0,
   });
 
@@ -550,13 +589,10 @@ export function ProviderMcpTab(props: {
   // delete, so the confirmation names where it really goes.
   const deleteTargetPersonal = usePersonalEntryApplied(
     "mcp",
-    deleteTarget,
+    providerId === "antigravity" ? null : deleteTarget,
     effectiveScope,
   );
 
-  // `handleAuth` refuses a sign-in on a sandbox as the floor under every
-  // caller; the flags hide its controls (`canSignIn`).
-  const credentialRefusal = useHostCredentialRefusal(hostId);
   const {
     canAdd,
     canRemove,
@@ -564,9 +600,8 @@ export function ProviderMcpTab(props: {
     canApplyRemedy,
     canDiscover,
     canAuth,
-    canSignIn,
     toolsReadOnly,
-  } = mcpMutationFlags(capabilities, effectiveScope, credentialRefusal);
+  } = mcpMutationFlags(capabilities, effectiveScope);
 
   const markPending = useCallback((name: string, pending: boolean) => {
     setPendingServerNames((prev) => {
@@ -599,8 +634,9 @@ export function ProviderMcpTab(props: {
       providerId,
       scope: effectiveScope,
       workspaceRoot: listWorkspaceRoot,
+      ...(activeAccount !== null ? { account: activeAccount } : {}),
     }),
-    [providerId, effectiveScope, listWorkspaceRoot],
+    [activeAccount, effectiveScope, listWorkspaceRoot, providerId],
   );
   const confirmationScope = useMemo<McpConfirmationScope>(
     () => ({ hostId, ...scopeTuple }),
@@ -726,6 +762,7 @@ export function ProviderMcpTab(props: {
         providerId: target.scope.providerId,
         scope: target.scope.scope,
         workspaceRoot: target.scope.workspaceRoot,
+        account: target.scope.account,
         mutation: { action: "applyRemedy", remedyId: target.remedy.id },
         suppressToast: true,
       })
@@ -826,7 +863,6 @@ export function ProviderMcpTab(props: {
 
   const handleAuth = useCallback(
     (serverName: string, action: "login" | "logout" | "forceReauth") => {
-      if (credentialRefusal !== null && action !== "logout") return;
       markPending(serverName, true);
       setAuthInstruction(null);
       clearRowError(serverName);
@@ -898,7 +934,6 @@ export function ProviderMcpTab(props: {
     [
       auth,
       clearRowError,
-      credentialRefusal,
       hostId,
       markPending,
       openLink,
@@ -975,23 +1010,32 @@ export function ProviderMcpTab(props: {
 
   const handleAdded = useCallback(
     (args: { name: string; requiresAuth: boolean }) => {
-      if (args.requiresAuth && canSignIn) {
+      if (args.requiresAuth && canAuth) {
         handleAuth(args.name, "login");
       }
     },
-    [canSignIn, handleAuth],
+    [canAuth, handleAuth],
   );
+
+  const canAddEffective = canAdd && accountReady && !blockingNoRows;
+  const listPending = accountReady && listQuery.isPending;
 
   return (
     <div className="flex flex-col gap-3" data-testid="provider-mcp-tab">
-      <CredentialRefusalNote refusal={credentialRefusal} />
+      {accountContext !== null && accountSelection !== null ? (
+        <AntigravityAccountScopeBar
+          context={accountContext}
+          selection={accountSelection}
+          surfaceLabel="MCP servers"
+        />
+      ) : null}
       <McpScopeHeader
         multiScope={multiScope}
         effectiveScope={effectiveScope}
         targets={targets}
         workspaceRoot={workspaceRoot}
         workspacesLoading={workspacesLoading}
-        canAdd={canAdd}
+        canAdd={canAddEffective}
         projectNeedsWorkspace={projectNeedsWorkspace}
         browsePending={browsePending}
         onBrowse={handleBrowse}
@@ -1043,20 +1087,21 @@ export function ProviderMcpTab(props: {
 
       <McpServerList
         markTarget={{ entryKind: "mcp", providerId, scope: effectiveScope }}
-        canAdd={canAdd}
+        canAdd={canAddEffective}
         onAdd={() => {
           setAddOpen(true);
         }}
         projectNeedsWorkspace={projectNeedsWorkspace}
         multiWorkspace={multiWorkspace}
         workspacesLoading={workspacesLoading}
-        listPending={listQuery.isPending}
+        listPending={listPending}
         listHasData={listData !== undefined}
         listIdentity={JSON.stringify([
           hostId,
           providerId,
           effectiveScope,
           listWorkspaceRoot,
+          activeAccount,
         ])}
         listError={listError !== null}
         listFailure={listQuery.error}
@@ -1081,7 +1126,6 @@ export function ProviderMcpTab(props: {
         canApplyRemedy={canApplyRemedy}
         canDiscover={canDiscover}
         canAuth={canAuth}
-        canSignIn={canSignIn}
         toolsReadOnly={toolsReadOnly}
         onRefresh={handleRefresh}
         onToggleServer={handleToggleServer}
@@ -1408,8 +1452,6 @@ function McpServerList(props: {
   readonly canApplyRemedy: boolean;
   readonly canDiscover: boolean;
   readonly canAuth: boolean;
-  /** `canAuth`, less a host that takes no credentials (a sandbox). */
-  readonly canSignIn: boolean;
   readonly toolsReadOnly: boolean;
   readonly onRefresh: (serverName: string) => void;
   readonly onToggleServer: (
@@ -1540,7 +1582,6 @@ function McpServerList(props: {
                 canApplyRemedy={props.canApplyRemedy}
                 canDiscover={props.canDiscover}
                 canAuth={props.canAuth}
-                canSignIn={props.canSignIn}
                 toolsReadOnly={props.toolsReadOnly}
                 markTarget={props.markTarget}
                 onRefresh={() => {
@@ -1673,12 +1714,11 @@ function serverRowFlags(
   server: ProviderMcpServer,
   capabilities: ProviderMcpCapabilities,
   canAuth: boolean,
-  canSignIn: boolean,
 ) {
   // Auth action buttons require both the action in authActions and the
   // selected scope advertising auth support (actionScopes.auth).
   const showLogin =
-    canSignIn &&
+    canAuth &&
     capabilities.authActions.includes("login") &&
     (server.status === "needs_auth" || server.status === "error");
   const showLogout =
@@ -1686,7 +1726,7 @@ function serverRowFlags(
     capabilities.authActions.includes("logout") &&
     server.status === "connected";
   const showForceReauth =
-    canSignIn &&
+    canAuth &&
     capabilities.authActions.includes("forceReauth") &&
     (server.status === "needs_auth" || server.status === "error");
   const toolsListable =
@@ -1722,8 +1762,6 @@ function McpServerRow(props: {
   readonly canApplyRemedy: boolean;
   readonly canDiscover: boolean;
   readonly canAuth: boolean;
-  /** `canAuth`, less a host that takes no credentials (a sandbox). */
-  readonly canSignIn: boolean;
   readonly toolsReadOnly: boolean;
   /** Where the row's Personal mark reads from (`PersonalEntryMark`). */
   readonly markTarget: PersonalMarkTarget;
@@ -1749,7 +1787,6 @@ function McpServerRow(props: {
     canApplyRemedy,
     canDiscover,
     canAuth,
-    canSignIn,
     toolsReadOnly,
     onRefresh,
     onToggleServer,
@@ -1766,12 +1803,12 @@ function McpServerRow(props: {
 
   const statusLabel = statusLabelFor(server);
   const { showLogin, showLogout, showForceReauth, toolsListable } =
-    serverRowFlags(server, capabilities, canAuth, canSignIn);
+    serverRowFlags(server, capabilities, canAuth);
   // One of the person's settings: the host forwards only Remove and the
   // tool switches for it, so turning the server on or off is the dashboard's.
   const personal = usePersonalEntryApplied(
     "mcp",
-    server.name,
+    props.markTarget.providerId === "antigravity" ? null : server.name,
     props.markTarget.scope,
   );
 
@@ -1855,7 +1892,7 @@ function McpServerRow(props: {
               <ToolsUnavailableState
                 server={server}
                 onLogin={
-                  canSignIn && capabilities.authActions.includes("login")
+                  canAuth && capabilities.authActions.includes("login")
                     ? onLogin
                     : null
                 }

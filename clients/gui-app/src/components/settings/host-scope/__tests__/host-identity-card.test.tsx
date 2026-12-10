@@ -55,14 +55,12 @@ function sandboxHost(
             label: "Offline",
             detail: null,
             tone: "idle",
-            live: false,
           }
         : {
             state: "online",
             label: "Online",
             detail: null,
             tone: "live",
-            live: true,
           },
     sandbox: {
       state,
@@ -239,6 +237,19 @@ describe("<HostIdentityCard /> a sandbox's state word against its health", () =>
     expect(screen.queryByTestId("host-identity-health")).toBeNull();
   });
 
+  it("draws an online host's presence dot without a ring", () => {
+    renderCard(
+      hostScopeOptionFixture({ hostId: "host-a", name: "laptop" }),
+      null,
+    );
+
+    const health = screen.getByTestId("host-identity-health");
+    expect(health.textContent).toBe("Online");
+    const row = health.parentElement;
+    expect(row?.querySelector(".bg-emerald-500") ?? null).not.toBeNull();
+    expect(row?.querySelector(".status-ping") ?? null).toBeNull();
+  });
+
   it("shows Personal's frozen credits beside the state when its owner is known", () => {
     renderCard(sandboxHost("suspended", "offline", true, "user"), null);
 
@@ -385,7 +396,6 @@ describe("<HostIdentityCard /> the name row and the fact line", () => {
           label: "Online",
           detail: null,
           tone: "live",
-          live: true,
         },
       }),
       {
@@ -429,7 +439,6 @@ describe("<HostIdentityCard /> the name row and the fact line", () => {
           label: "Online",
           detail: "Checked in moments ago",
           tone: "live",
-          live: true,
         },
       }),
       null,
@@ -444,7 +453,6 @@ describe("<HostIdentityCard /> the name row and the fact line", () => {
           label: "Update required",
           detail: "This host needs an update",
           tone: "idle",
-          live: false,
         },
       }),
       { healthAction: <button type="button">Install the update</button> },
@@ -462,7 +470,6 @@ describe("<HostIdentityCard /> the name row and the fact line", () => {
           label: "Offline",
           detail: "last seen 3h ago",
           tone: "idle",
-          live: false,
         },
       }),
       { healthAction: <button type="button">Reconnect</button> },

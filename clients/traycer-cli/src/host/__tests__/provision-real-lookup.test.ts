@@ -105,6 +105,7 @@ describe("provisionHost real yank lookup construction", () => {
       adoption: undefined,
       lifecycleOrigin: "terminal",
       beforeMutate: null,
+      beforeLifecycleMutation: null,
       supervisorRelaunchWait: null,
     });
 

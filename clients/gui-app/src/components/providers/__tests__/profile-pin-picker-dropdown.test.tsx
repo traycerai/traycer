@@ -104,6 +104,7 @@ function mount(input: {
         inputRef={INPUT_REF}
         runTargetHostId={host.hostId}
         admissionByProfileId={null}
+        openHandle={null}
       />
     </host.Wrapper>,
   );
@@ -272,7 +273,7 @@ describe("PickerProfileDropdown pin", () => {
     await waitFor(() => {
       expect(host.listCalls.length).toBeGreaterThan(0);
     });
-    expect(triggerName()).toBe("Codex profile: Desk");
+    expect(triggerName()).toBe("Codex profile: Unavailable");
     expect(checkedName()).toBeNull();
   });
 
@@ -317,7 +318,7 @@ describe("PickerProfileDropdown pin", () => {
     await waitFor(() => {
       expect(host.listCalls.length).toBeGreaterThan(0);
     });
-    expect(triggerName()).toBe("Codex profile: Desk");
+    expect(triggerName()).toBe("Codex profile: Unavailable");
     expect(checkedName()).toBeNull();
   });
 
@@ -597,7 +598,7 @@ describe("PickerProfileDropdown pin", () => {
     expect(checkedName()).not.toContain("Also named");
   });
 
-  it("an unknown id shows the first row and checks none", async () => {
+  it("an unknown id shows unavailable and checks no row", async () => {
     const host = mount({
       profiles: [side, work],
       activeProfileId: "missing-id",
@@ -608,12 +609,12 @@ describe("PickerProfileDropdown pin", () => {
     await waitFor(() => {
       expect(host.listCalls.length).toBeGreaterThan(0);
     });
-    expect(triggerName()).toBe("Codex profile: Side");
+    expect(triggerName()).toBe("Codex profile: Unavailable");
     expect(checkedName()).toBeNull();
     expect(screen.queryByText("Was removed")).toBeNull();
   });
 
-  it("a 10.10-shaped list shows the named row and the first row for an unknown id", async () => {
+  it("a 10.10-shaped list shows the named row and unavailable for an unknown id", async () => {
     const olderSide = legacyProfile({
       profileId: "side-row",
       label: "Side",
@@ -650,7 +651,7 @@ describe("PickerProfileDropdown pin", () => {
     await waitFor(() => {
       expect(unknown.listCalls.length).toBeGreaterThan(0);
     });
-    expect(triggerName()).toBe("Codex profile: Side");
+    expect(triggerName()).toBe("Codex profile: Unavailable");
     expect(checkedName()).toBeNull();
     expect(screen.queryByText("Was removed")).toBeNull();
     expect(screen.queryByText("Needs a sign-in")).toBeNull();

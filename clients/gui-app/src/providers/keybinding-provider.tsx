@@ -20,6 +20,7 @@ import type { ActionId } from "@/lib/keybindings/actions";
 import type { ChordString } from "@/lib/keybindings/chord";
 import { ACTION_META, type TerminalPolicy } from "@/lib/keybindings/actions";
 import { isMac } from "@/lib/keybindings/platform";
+import { installDeleteToLineEnd } from "@/lib/keybindings/delete-to-line-end";
 import {
   routerAdapterFor,
   type KeybindingRouterSource,
@@ -46,6 +47,7 @@ import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { isTextHistoryShortcut } from "@traycer-clients/shared/keybindings/text-history-shortcut";
 import { focusBrowserAddressForShortcut } from "@/lib/browser-view/tiles/browser-address-shortcut";
+import { openDialogSurfaces } from "@/components/ui/dialog-surfaces";
 
 interface KeybindingProviderProps {
   readonly router: KeybindingRouterSource;
@@ -59,7 +61,6 @@ const INITIAL_LEADER: LeaderState = {
   modOwnerScopeId: null,
   altOwnerScopeId: null,
   modShiftOwnerScopeId: null,
-  pathname: "/",
 };
 const LEADER_HINT_DELAY_MS = 300;
 const DIGIT_SEQUENCE_COMMIT_MS = 450;
@@ -162,8 +163,7 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
         prev.modShiftHeld === next.modShiftHeld &&
         prev.modOwnerScopeId === next.modOwnerScopeId &&
         prev.altOwnerScopeId === next.altOwnerScopeId &&
-        prev.modShiftOwnerScopeId === next.modShiftOwnerScopeId &&
-        prev.pathname === next.pathname
+        prev.modShiftOwnerScopeId === next.modShiftOwnerScopeId
       ) {
         return;
       }
@@ -181,7 +181,6 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
     // reasoning, ⌘⇧ profile) therefore lights only the matching tier.
     const resolveVisibleLeaderState = (
       heldModifier: LeaderModifier,
-      pathname: string,
     ): LeaderState => {
       const modOwner = resolveLeaderOwner("mod");
       const altOwner = resolveLeaderOwner("alt");
@@ -194,7 +193,6 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
           modOwnerScopeId: null,
           altOwnerScopeId: null,
           modShiftOwnerScopeId: modShiftOwner,
-          pathname,
         };
       }
       const showMod =
@@ -214,7 +212,6 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
         modOwnerScopeId: showMod ? modOwner : null,
         altOwnerScopeId: showAlt ? altOwner : null,
         modShiftOwnerScopeId: null,
-        pathname,
       };
     };
 
@@ -230,14 +227,11 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
       );
     };
 
-    const showLeaderHints = (
-      heldModifier: LeaderModifier,
-      pathname: string,
-    ) => {
-      applyLeaderState(resolveVisibleLeaderState(heldModifier, pathname));
+    const showLeaderHints = (heldModifier: LeaderModifier) => {
+      applyLeaderState(resolveVisibleLeaderState(heldModifier));
     };
 
-    const hideLeaderHints = (pathname: string) => {
+    const hideLeaderHints = () => {
       applyLeaderState({
         modHeld: false,
         altHeld: false,
@@ -245,21 +239,20 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
         modOwnerScopeId: null,
         altOwnerScopeId: null,
         modShiftOwnerScopeId: null,
-        pathname,
       });
     };
 
-    const resetHintSession = (pathname: string) => {
+    const resetHintSession = () => {
       clearHintTimer();
       resetDigitSequence(digitSequenceRef, digitSequenceTimerRef);
       hintSessionRef.current = { status: "idle" };
-      hideLeaderHints(pathname);
+      hideLeaderHints();
     };
 
-    const spendHintSession = (pathname: string) => {
+    const spendHintSession = () => {
       clearHintTimer();
       hintSessionRef.current = { status: "spent" };
-      hideLeaderHints(pathname);
+      hideLeaderHints();
     };
 
     const revealPendingSession = (modifier: LeaderModifier) => {
@@ -267,14 +260,13 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
       if (session.status !== "pending" || session.modifier !== modifier) {
         return;
       }
-      const pathname = adapter.getPathname();
       if (!hasLeaderOwner(modifier)) {
-        spendHintSession(pathname);
+        spendHintSession();
         return;
       }
       hintTimerRef.current = null;
       hintSessionRef.current = { status: "visible", modifier };
-      showLeaderHints(modifier, pathname);
+      showLeaderHints(modifier);
     };
 
     // Moves the hint session onto `modifier` - called both when a fresh bare
@@ -286,25 +278,22 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
     // continuous hold, so re-imposing it on every combo change would make
     // hints flicker off and back on for no reason. A PENDING (or idle/spent)
     // session (re)starts the delay for the new modifier, same as a fresh hold.
-    const transitionLeaderSession = (
-      modifier: LeaderModifier,
-      pathname: string,
-    ) => {
+    const transitionLeaderSession = (modifier: LeaderModifier) => {
       const session = hintSessionRef.current;
       if (session.status === "spent") return;
       if (session.status === "visible") {
         clearHintTimer();
         hintSessionRef.current = { status: "visible", modifier };
-        showLeaderHints(modifier, pathname);
+        showLeaderHints(modifier);
         return;
       }
       if (session.status === "pending" && session.modifier === modifier) {
-        hideLeaderHints(pathname);
+        hideLeaderHints();
         return;
       }
       clearHintTimer();
       hintSessionRef.current = { status: "pending", modifier };
-      hideLeaderHints(pathname);
+      hideLeaderHints();
       hintTimerRef.current = window.setTimeout(() => {
         revealPendingSession(modifier);
       }, LEADER_HINT_DELAY_MS);
@@ -332,28 +321,24 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
     };
 
     const handleRouteChange = () => {
-      const pathname = adapter.getPathname();
       const session = hintSessionRef.current;
       if (session.status === "pending" || session.status === "visible") {
         if (!hasLeaderOwner(session.modifier)) {
-          spendHintSession(pathname);
+          spendHintSession();
           return;
         }
         if (session.status === "visible") {
-          showLeaderHints(session.modifier, pathname);
+          showLeaderHints(session.modifier);
           return;
         }
       }
-      hideLeaderHints(pathname);
+      hideLeaderHints();
     };
 
-    const skipAppActions = (
-      event: KeyboardEvent,
-      pathname: string,
-    ): boolean => {
+    const skipAppActions = (event: KeyboardEvent): boolean => {
       if (isAnyDialogOpen()) {
-        if (hasLeaderModifier(event)) spendHintSession(pathname);
-        else resetHintSession(pathname);
+        if (hasLeaderModifier(event)) spendHintSession();
+        else resetHintSession();
         return true;
       }
       // The start page has no guest, and returning to it can leave an armed
@@ -364,7 +349,7 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
         !isTextHistoryShortcut(event, isMac()) &&
         focusBrowserAddressForShortcut(event)
       ) {
-        spendHintSession(pathname);
+        spendHintSession();
         resetDigitSequence(digitSequenceRef, digitSequenceTimerRef);
         event.preventDefault();
         event.stopPropagation();
@@ -409,31 +394,30 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
           return false;
         }
       }
-      if (hasLeaderModifier(event)) spendHintSession(pathname);
-      else resetHintSession(pathname);
+      if (hasLeaderModifier(event)) spendHintSession();
+      else resetHintSession();
       resetDigitSequence(digitSequenceRef, digitSequenceTimerRef);
       return true;
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      const pathname = adapter.getPathname();
       if (allLeaderModifiersReleased(event)) {
-        resetHintSession(pathname);
+        resetHintSession();
       }
 
-      if (skipAppActions(event, pathname)) return;
+      if (skipAppActions(event)) return;
 
       const cleanModifier = cleanLeaderModifierFromEvent(event);
       if (isBareModifierEvent(event)) {
         if (cleanModifier === null) {
-          if (hasLeaderModifier(event)) spendHintSession(pathname);
+          if (hasLeaderModifier(event)) spendHintSession();
           return;
         }
-        transitionLeaderSession(cleanModifier, pathname);
+        transitionLeaderSession(cleanModifier);
         return;
       }
 
-      if (hasLeaderModifier(event)) spendHintSession(pathname);
+      if (hasLeaderModifier(event)) spendHintSession();
       if (event.defaultPrevented) return;
       // AltGr is Ctrl+Alt to the event on Windows and Linux, and it types a
       // character (AltGr+N is ń on a Polish layout, AltGr+2 is @ on a German
@@ -512,15 +496,14 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
     };
 
     const handleKeyUp = (event: KeyboardEvent) => {
-      const pathname = adapter.getPathname();
       if (allLeaderModifiersReleased(event)) {
         commitDigitSequence(digitSequenceRef, digitSequenceTimerRef);
-        resetHintSession(pathname);
+        resetHintSession();
         return;
       }
       const cleanModifier = cleanLeaderModifierFromEvent(event);
       if (cleanModifier === null) {
-        if (hasLeaderModifier(event)) spendHintSession(pathname);
+        if (hasLeaderModifier(event)) spendHintSession();
         return;
       }
       // A modifier was released (e.g. Shift, while Cmd/Ctrl stays down) but
@@ -534,12 +517,12 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
         (session.status === "pending" || session.status === "visible") &&
         session.modifier !== cleanModifier
       ) {
-        transitionLeaderSession(cleanModifier, pathname);
+        transitionLeaderSession(cleanModifier);
       }
     };
 
     const handleBlur = () => {
-      resetHintSession(adapter.getPathname());
+      resetHintSession();
     };
 
     // A scope registering/unregistering (e.g. the model picker opening or
@@ -549,13 +532,12 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
     const handleScopeChange = () => {
       const session = hintSessionRef.current;
       if (session.status !== "pending" && session.status !== "visible") return;
-      const pathname = adapter.getPathname();
       if (!hasLeaderOwner(session.modifier)) {
-        spendHintSession(pathname);
+        spendHintSession();
         return;
       }
       if (session.status !== "visible") return;
-      showLeaderHints(session.modifier, pathname);
+      showLeaderHints(session.modifier);
     };
 
     const unregisterBaseScope = registerBaseLeaderScope(adapter);
@@ -566,6 +548,10 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
     // Capture-phase to match keydown/keyup: app history nav should win before a
     // descendant (editor, xterm) can swallow mouse buttons 3/4.
     window.addEventListener("auxclick", handleMouseNav, { capture: true });
+    // Cmd+Fn+Delete is a Mac text-editing key.
+    const uninstallDeleteToLineEnd = isMac()
+      ? installDeleteToLineEnd(window)
+      : () => {};
     const unsubscribeHistory = router.history.subscribe(handleRouteChange);
     return () => {
       clearHintTimer();
@@ -577,6 +563,7 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
       window.removeEventListener("keyup", handleKeyUp, { capture: true });
       window.removeEventListener("blur", handleBlur);
       window.removeEventListener("auxclick", handleMouseNav, { capture: true });
+      uninstallDeleteToLineEnd();
     };
   }, [router]);
 
@@ -757,18 +744,13 @@ function handleDigitKeyDown(
   return true;
 }
 
+/**
+ * Asks the dialog surfaces the overlay primitives registered
+ * (`components/ui/dialog-surfaces.ts`), never the document: this runs on
+ * every keydown, typing included.
+ */
 function isAnyDialogOpen(): boolean {
-  if (typeof document === "undefined") return false;
-  const dialogs = document.querySelectorAll(
-    // A NATIVE modal `<dialog>` is the second kind, and it carries no `role`
-    // for this to match - the element's own semantics are the dialog
-    // (`components/artifacts/artifact-expansion.tsx`). It is asked for by the
-    // same `data-state` the selector beside it uses, which is what excludes a
-    // surface that stays open while collapsed so it can lay out in place; and
-    // `:modal`, the browser's own answer, is not in jsdom, where the barrier's
-    // regression has to run.
-    '[role="dialog"][data-state="open"], dialog[data-state="open"]',
-  );
+  const dialogs = openDialogSurfaces();
   // A dialog that hosts a leader scope (the system-tab modal, the model picker
   // popover, …) opts out of the block via `data-leader-scope`: it's the
   // intended target of the leader shortcuts, so treat it as transparent to

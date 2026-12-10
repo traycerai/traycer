@@ -58,6 +58,10 @@ export type EpicSessionPresentationState =
       readonly kind: "failed";
       readonly targetHostId: string | null;
       readonly originalHostId: string | null;
+      /** A live candidate is still being established behind this presentation. */
+      readonly successorPending?: boolean;
+      /** Both pool attempts are still live and either can finish. */
+      readonly retryAtCapacity?: boolean;
     };
 
 export type EpicSessionPresentation = EpicSessionPresentationState & {
@@ -332,6 +336,7 @@ function useEpicReadLiveSessionSnapshot<T>(
   const snapshotCache = useRef<LiveSessionSnapshotCache<T> | null>(null);
   const subscribe = useCallback(
     (listener: () => void): (() => void) => {
+      if (canonicalEpicIds.length === 0) return () => {};
       let storeUnsubscribers: Array<() => void> = [];
       const bindStores = (): void => {
         for (const unsubscribe of storeUnsubscribers) unsubscribe();
@@ -379,6 +384,37 @@ function projectLiveChatEpicIds(
   return { signature: JSON.stringify(entries), snapshot };
 }
 
+function createLiveChatProjector() {
+  let previousHandles: ReadonlyArray<unknown> = [];
+  let previousIds: ReadonlyArray<ReadonlyArray<string> | undefined> = [];
+  let previousEpicIds: ReadonlyArray<string> = [];
+  let previous: LiveSessionSnapshotCache<
+    Readonly<Record<string, string>>
+  > | null = null;
+  return (ids: ReadonlyArray<string>) => {
+    const handles = ids.map((id) => registry.peek(id));
+    const allIds = handles.map(
+      (handle) => handle?.store.getState().chats.allIds,
+    );
+    if (
+      previous !== null &&
+      handles.length === previousHandles.length &&
+      handles.every(
+        (handle, index) =>
+          ids[index] === previousEpicIds[index] &&
+          handle === previousHandles[index] &&
+          allIds[index] === previousIds[index],
+      )
+    )
+      return previous;
+    previousHandles = handles;
+    previousIds = allIds;
+    previousEpicIds = ids;
+    previous = projectLiveChatEpicIds(ids);
+    return previous;
+  };
+}
+
 /**
  * The chat ids that still exist in the currently-live sessions for a set of
  * task tabs, each mapped to its OWNING epic. Notification task rollups use
@@ -392,9 +428,10 @@ function projectLiveChatEpicIds(
 export function useLiveChatEpicIdsForEpics(
   epicIds: ReadonlyArray<string>,
 ): Readonly<Record<string, string>> {
+  const project = useMemo(() => createLiveChatProjector(), []);
   return useEpicReadLiveSessionSnapshot(
     epicIds,
-    projectLiveChatEpicIds,
+    project,
     () => EMPTY_LIVE_CHAT_EPIC_IDS,
   );
 }

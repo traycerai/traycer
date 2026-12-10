@@ -104,6 +104,8 @@ import { buildHostStoreFormatsCommand } from "./commands/host-store-formats";
 import { buildHostPurgeStageCommand } from "./commands/host-purge-stage";
 import { buildHostAvailableCommand } from "./commands/host-available";
 import { buildHostDownloadCommand } from "./commands/host-download";
+import { hostRemovePreviousCommand } from "./commands/host-remove-previous";
+import { REMOVE_PREVIOUS_SUBCOMMAND } from "./host/previous-account";
 import { hostDoctorCommand } from "./commands/host-doctor";
 import { buildHostEnsureCommand } from "./commands/host-ensure";
 import { buildHostUseCommand } from "./commands/host-use";
@@ -1774,6 +1776,11 @@ function registerHostCommands(program: Command): void {
       .description("Claim this team computer as your own.")
       .option("--yes", "Skips the question, for scripts."),
     (opts) => buildHostClaimCommand({ yes: opts.yes === true }),
+  );
+
+  withRunner(
+    host.command(REMOVE_PREVIOUS_SUBCOMMAND),
+    () => hostRemovePreviousCommand,
   );
 
   withRunner(

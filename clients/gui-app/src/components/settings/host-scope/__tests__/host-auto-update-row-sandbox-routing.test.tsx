@@ -10,6 +10,7 @@ import { toast } from "sonner";
 import {
   QueryClient,
   QueryClientProvider,
+  onlineManager,
   queryOptions,
   useQuery,
 } from "@tanstack/react-query";
@@ -28,6 +29,8 @@ import {
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import { authQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
+import { createTestSignIn } from "@/hooks/environment/__tests__/test-sign-in";
 import { HostAutoUpdateRow } from "@/components/settings/host-scope/host-registry-updates";
 import { useUpdateHostVersionPolicy } from "@/hooks/auth/use-update-host-version-mutation";
 import {
@@ -42,6 +45,7 @@ import { createFakeSandboxBinding } from "@/hooks/sandboxes/__tests__/sandbox-bi
 import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
 
 interface TestAuth {
+  readonly environmentCloud: () => EnvironmentCloud;
   readonly updateHostVersionPolicy: (
     hostId: string,
     input: UpdateHostVersionPolicyInput,
@@ -57,6 +61,8 @@ interface HookState {
   sandboxList: SandboxListResponse | null;
   auth: TestAuth | null;
 }
+
+let signIn = createTestSignIn("user-1");
 
 const hookState = vi.hoisted<HookState>(() => ({
   entry: null,
@@ -169,6 +175,7 @@ function answerPolicyWritesWith(status: number, body: object): void {
 }
 
 beforeEach(async () => {
+  signIn = createTestSignIn("user-1");
   const sandboxBinding = createFakeSandboxBinding();
   sandboxBinding.auth.listSandboxes.mockResolvedValue({
     kind: "ok",
@@ -204,6 +211,7 @@ beforeEach(async () => {
     updateHostVersionPolicy: hostWrite,
   });
   hookState.auth = {
+    environmentCloud: () => signIn.environmentCloud(),
     updateSandboxVersionPolicy: (sandboxId, input) =>
       runnerHost.updateSandboxVersionPolicy("test-bearer", sandboxId, input),
     updateHostVersionPolicy: (hostId, input) =>
@@ -217,6 +225,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   cleanup();
+  onlineManager.setOnline(true);
   hookState.entry = null;
   hookState.sandboxList = null;
   hookState.auth = null;
@@ -252,6 +261,7 @@ describe("HostAutoUpdateRow sandbox routing", () => {
       updateHostVersionPolicy: hostWrite,
     });
     hookState.auth = {
+      environmentCloud: () => signIn.environmentCloud(),
       updateSandboxVersionPolicy: (sandboxId, input) =>
         runnerHost.updateSandboxVersionPolicy("test-bearer", sandboxId, input),
       updateHostVersionPolicy: (hostId, input) =>
@@ -378,6 +388,7 @@ describe("HostAutoUpdateRow sandbox routing", () => {
         updateSandboxVersionPolicy: sandboxWrite,
       });
       hookState.auth = {
+        environmentCloud: () => signIn.environmentCloud(),
         updateHostVersionPolicy: (hostId, input) =>
           runnerHost.updateHostVersionPolicy("test-bearer", hostId, input),
         updateSandboxVersionPolicy: (sandboxId, input) =>
@@ -559,5 +570,41 @@ describe("HostAutoUpdateRow sandbox routing", () => {
     expect(screen.getByRole("switch").getAttribute("aria-checked")).toBe(
       "true",
     );
+  });
+
+  it("sends nothing, and says nothing, for a toggle held offline and released after another account signed in", async () => {
+    const sandboxWrite = vi.fn<IRunnerHost["updateSandboxVersionPolicy"]>();
+    const hostWrite = vi.fn<IRunnerHost["updateHostVersionPolicy"]>();
+    const runnerHost = createFakeRunnerHost({
+      updateSandboxVersionPolicy: sandboxWrite,
+      updateHostVersionPolicy: hostWrite,
+    });
+    hookState.auth = {
+      environmentCloud: () => signIn.environmentCloud(),
+      updateSandboxVersionPolicy: (sandboxId, input) =>
+        runnerHost.updateSandboxVersionPolicy("test-bearer", sandboxId, input),
+      updateHostVersionPolicy: (hostId, input) =>
+        runnerHost.updateHostVersionPolicy("test-bearer", hostId, input),
+    };
+    const { queryClient } = renderRow(undefined);
+    onlineManager.setOnline(false);
+
+    fireEvent.click(screen.getByRole("switch"));
+    await vi.waitFor(() =>
+      expect(queryClient.getMutationCache().getAll()[0]?.state.isPaused).toBe(
+        true,
+      ),
+    );
+    act(() => signIn.switchTo("user-2"));
+    onlineManager.setOnline(true);
+
+    await vi.waitFor(() =>
+      expect(queryClient.getMutationCache().getAll()[0]?.state.status).toBe(
+        "error",
+      ),
+    );
+    expect(sandboxWrite).not.toHaveBeenCalled();
+    expect(hostWrite).not.toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
   });
 });

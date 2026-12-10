@@ -33,6 +33,7 @@ import {
   AnalyticsEvent,
   analyticsBlockerFromError,
 } from "@/lib/analytics";
+import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
 
 /**
  * Landing-composer paste/drop ingest. Accepted files are stored
@@ -159,6 +160,7 @@ async function landingImageAttrsFromFiles(
     // Every started read/write above has now settled - only then release, so
     // a slower sibling write can never land after this reservation is gone.
     reservation.release();
+    write.end();
     throw rejected.reason;
   }
 
@@ -166,7 +168,16 @@ async function landingImageAttrsFromFiles(
   for (const result of settled) {
     if (result.status === "fulfilled") attrs.push(result.value);
   }
-  return { attrs, release: () => reservation.release() };
+  // `runImageIngest` calls this once insertion has decided the attrs' fate:
+  // until then the write holds every hash, including one whose put finished
+  // while a sibling's was still running.
+  return {
+    attrs,
+    release: () => {
+      reservation.release();
+      write.end();
+    },
+  };
 }
 
 export function useLandingComposerPaste(params: {
@@ -282,12 +293,17 @@ export function useLandingComposerPaste(params: {
     [disabled, draftId, preparationSession],
   );
   const fileAttach = useComposerFileAttachArgs(editorRef, fileRoute);
+  // A Start page waiting for this machine's host has no host to upload a file
+  // to or to read a path on: such gestures wait with the page; images, which
+  // need no host, still attach.
+  const hostStarting = useHostReadinessController().startPageAwaitingHost;
   return useComposerPasteEvents({
     imageIngest,
     insertAttrs,
     filePaths,
     captureImageInsertion: undefined,
     fileAttach,
+    hostStarting,
   });
 }
 

@@ -295,7 +295,16 @@ export class FakeWebContents
 
   close(): void {}
 
-  reload(): void {}
+  /** Each reload asked of the guest itself, in order. */
+  readonly reloads: Array<"reload" | "reloadIgnoringCache"> = [];
+
+  reload(): void {
+    this.reloads.push("reload");
+  }
+
+  reloadIgnoringCache(): void {
+    this.reloads.push("reloadIgnoringCache");
+  }
 
   stop(): void {}
 

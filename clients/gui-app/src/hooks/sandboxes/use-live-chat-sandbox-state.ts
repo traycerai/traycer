@@ -81,7 +81,7 @@ function useLifecycleRevision(
 /**
  * A live tile's sandbox state follows its owner's stream, not the pool's
  * reachability. A stream loss or serving change refreshes the shared lists
- * once; the ordinary directory tick remains the only polling timer.
+ * once.
  */
 export function useLiveChatSandboxState(
   epicId: string,

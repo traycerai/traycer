@@ -1,3 +1,4 @@
+import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -114,7 +115,7 @@ afterEach(() => {
 describe("resolveDraftImageBytes - leg order with a recorded cloud source", () => {
   it("returns a local hit and never reaches the host or the cloud", async () => {
     const bytes = uniqueBytes(6);
-    const hash = await startImageWrite().put(bytes);
+    const hash = await putAndEnd(startImageWrite(), bytes);
     // Recorded as if a cloud ingest had described this same hash - the local
     // leg must still win.
     const { target, client, calls } = targetWithClient(((_method, _params) =>

@@ -38,6 +38,13 @@ const CATEGORY_BY_HOST_KIND: Readonly<
 > = {
   "team.role.changed": "collaboration",
   "access.readonly.retired": "collaboration",
+  "collab.invited": "collaboration",
+  "collab.role.changed": "collaboration",
+  "collab.revoked": "collaboration",
+  "collab.thread.created": "collaboration",
+  "collab.comment.added": "collaboration",
+  "collab.thread.resolved": "collaboration",
+  "collab.thread.deleted": "collaboration",
 };
 
 /**

@@ -34,12 +34,36 @@ vi.mock("../../app/logger", () => ({
 const remote = vi.hoisted(() => {
   const start = vi.fn<() => void>();
   const close = vi.fn<() => void>();
+  const state = { ready: false, hostAttached: false };
+  const hostAttachedListeners = new Set<() => void>();
+  const recoveredListeners = new Set<() => void>();
+  const session = {
+    start,
+    close,
+    isReady: () => state.ready,
+    isHostAttached: () => state.hostAttached,
+    subscribeHostAttached: (listener: () => void) => {
+      hostAttachedListeners.add(listener);
+      return () => {
+        hostAttachedListeners.delete(listener);
+      };
+    },
+    subscribeAvailabilityRecovered: (listener: () => void) => {
+      recoveredListeners.add(listener);
+      return () => {
+        recoveredListeners.delete(listener);
+      };
+    },
+  };
   return {
     start,
     close,
+    state,
+    hostAttachedListeners,
+    recoveredListeners,
     createRemoteHostTransport: vi.fn(
       (_options: { readonly opensReleasedWay: () => boolean }) => ({
-        session: { start, close },
+        session,
         streamClient: {},
       }),
     ),
@@ -70,7 +94,10 @@ vi.mock("@traycer-clients/shared/host-transport/ws-stream-client", () => ({
   },
 }));
 
-import { openBrowserSessionsTransport } from "../browser-sessions-transport";
+import {
+  openBrowserSessionsTransport,
+  openRemoteTunnelSession,
+} from "../browser-sessions-transport";
 
 const BEARER: BearerSourceProvider = () => ({
   getBearerToken: () => "bearer-token",
@@ -178,6 +205,10 @@ beforeEach(() => {
   remote.createRemoteHostTransport.mockClear();
   remote.start.mockClear();
   remote.close.mockClear();
+  remote.state.ready = false;
+  remote.state.hostAttached = false;
+  remote.hostAttachedListeners.clear();
+  remote.recoveredListeners.clear();
 });
 
 describe("openBrowserSessionsTransport", () => {
@@ -269,4 +300,33 @@ describe("openBrowserSessionsTransport", () => {
       transport?.close();
     },
   );
+});
+
+describe("openRemoteTunnelSession", () => {
+  it("reads the host attached, not readiness, and wakes held tunnels on the host-attached edge", () => {
+    // Ready, with the host away inside the session's resume mask.
+    remote.state.ready = true;
+    remote.state.hostAttached = false;
+    const port = openRemoteTunnelSession(
+      remoteEntry("personal", null),
+      "user-1",
+      DEPS,
+    );
+    if (port === null) {
+      throw new Error("a personal remote computer gets a tunnel session");
+    }
+    expect(port.isReady()).toBe(true);
+    expect(port.isHostAttached()).toBe(false);
+
+    const onReady = vi.fn();
+    port.onReady(onReady);
+    for (const listener of [...remote.recoveredListeners]) listener();
+    expect(onReady).not.toHaveBeenCalled();
+
+    remote.state.hostAttached = true;
+    for (const listener of [...remote.hostAttachedListeners]) listener();
+    expect(onReady).toHaveBeenCalledTimes(1);
+    expect(port.isHostAttached()).toBe(true);
+    port.close();
+  });
 });

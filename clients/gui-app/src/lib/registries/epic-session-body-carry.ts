@@ -1,13 +1,4 @@
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import type {
-  ArtifactBodyCarryManifest,
-  WriteBinding,
-} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
-import { appLogger } from "@/lib/logger";
-import {
-  withUnansweredEdits,
-  type ArtifactSeedRequirement,
-} from "@/stores/epics/open-epic/runtime/artifact-seed-coverage";
 import {
   liveHandleHasUnsyncedEdits,
   type HeldArtifactBody,
@@ -37,113 +28,29 @@ interface BodyCarryReservation {
   readonly cancel: () => void;
 }
 
-type SeedRequirements = ArtifactBodyCarryManifest["seedRequirements"];
-
-async function captureSeedRequirements(
-  read: () => Promise<SeedRequirements> | undefined,
-  epicId: string,
-): Promise<SeedRequirements> {
-  try {
-    return await read();
-  } catch (cause: unknown) {
-    appLogger.error(
-      "[open-epic] could not capture outgoing body coverage",
-      { epicId },
-      cause,
-    );
-    return undefined;
-  }
-}
-
-function heldRequirementReader({
-  artifactId,
-  binding,
-  outgoing,
-  source,
-  ownsBinding,
-  requirements,
-}: {
-  readonly artifactId: string;
-  readonly binding: WriteBinding | undefined;
-  readonly outgoing: OpenEpicStoreHandle;
-  readonly source: { readonly docGuid: string; readonly attachment: string };
-  readonly ownsBinding: () => boolean;
-  readonly requirements: Promise<SeedRequirements>;
-}): HeldArtifactBody["readRequirement"] {
-  const select = (
-    captured: SeedRequirements,
-  ): ArtifactSeedRequirement | null => {
-    const requirement = captured?.find(
-      (cut) =>
-        cut.artifactId === artifactId &&
-        cut.sourceDocGuid === source.docGuid &&
-        cut.sourceAttachment === source.attachment &&
-        (cut.receipt !== null || cut.coveredUpdate !== null),
-    );
-    return captured === undefined || requirement === undefined
-      ? null
-      : withUnansweredEdits(requirement, captured);
-  };
-  const initial = requirements.then(select);
-  let recovered: Promise<ArtifactSeedRequirement | null> | null = null;
-
-  return async (isCurrent) => {
-    const ownsAttempt = () => isCurrent() && ownsBinding();
-    if (!ownsAttempt()) return null;
-    const requirement = await initial;
-    if (!ownsAttempt()) return null;
-    if (requirement !== null) return requirement;
-    if (binding === undefined) return null;
-
-    // Only a live successor proof asks for recovery. A failed read leaves
-    // the exact held row in custody until another such proof arrives.
-    const pending = (recovered ??= captureSeedRequirements(
-      () => outgoing.readScopedBodySeedRequirements?.(artifactId),
-      outgoing.epicId,
-    ).then(select));
-    const fresh = await pending;
-    if (fresh === null && recovered === pending) recovered = null;
-    return ownsAttempt() ? fresh : null;
-  };
-}
-
 function holdMountedBodies(
   outgoing: OpenEpicStoreHandle,
   alreadyHeld: ReadonlySet<string>,
 ): HeldArtifactBody[] {
-  const readRequirements = outgoing.readBodySeedRequirements;
   const retainMountedBody = outgoing.retainMountedBody;
   const binding = outgoing.getBodyWriteBinding?.();
   const ownsBinding = () => outgoing.getBodyWriteBinding?.() === binding;
   const mounted = (outgoing.mountedBodyIds?.() ?? []).filter(
     (id) => !alreadyHeld.has(id),
   );
-  if (readRequirements === undefined || retainMountedBody === undefined)
-    return [];
+  if (retainMountedBody === undefined) return [];
 
-  let requirements: Promise<SeedRequirements> | undefined;
   const held: HeldArtifactBody[] = [];
   const state = outgoing.store.getState();
   for (const artifactId of mounted) {
     if (state.getArtifactFragment(artifactId) === null) continue;
     const lease = retainMountedBody(artifactId);
     if (lease === null) continue;
-    // Capture after replacement detaches the old transport.
-    requirements ??= Promise.resolve().then(() =>
-      captureSeedRequirements(readRequirements, outgoing.epicId),
-    );
     held.push({
       artifactId,
       source: outgoing,
+      binding,
       ownsBinding,
-      readRequirement: heldRequirementReader({
-        artifactId,
-        binding,
-        outgoing,
-        source: lease.target,
-        ownsBinding,
-        requirements,
-      }),
       release: lease.release,
     });
   }
@@ -160,11 +67,13 @@ export function reserveEpicSessionBodyCarry(
   const hasInheritedSources = registry
     .bodyCarrySources(epicId)
     .some((source) => source.userId === userId);
-  const ownsOutgoing = outgoing !== null && outgoing.userId === userId;
-  const crossesPool =
-    ownsOutgoing &&
-    (outgoing.hostId === POOL_HOST_ID || successor.hostId === POOL_HOST_ID);
-  const heldBodies = crossesPool
+  const carriesBodies =
+    outgoing?.userId === userId &&
+    (hasInheritedSources ||
+      outgoing.hostId === successor.hostId ||
+      outgoing.hostId === POOL_HOST_ID ||
+      successor.hostId === POOL_HOST_ID);
+  const heldBodies = carriesBodies
     ? holdMountedBodies(
         outgoing,
         new Set(
@@ -173,11 +82,11 @@ export function reserveEpicSessionBodyCarry(
       )
     : [];
   const keepsOutgoing =
-    ownsOutgoing &&
+    carriesBodies &&
     (heldBodies.length > 0 ||
-      ((crossesPool || hasInheritedSources) &&
-        (liveHandleHasUnsyncedEdits(outgoing.store.getState()) ||
-          outgoing.hasAcknowledgedBodyCarry?.() === true)));
+      outgoing.hasPendingBodyApplication?.() === true ||
+      liveHandleHasUnsyncedEdits(outgoing.store.getState()) ||
+      outgoing.hasAcknowledgedBodyCarry?.() === true);
   if (!keepsOutgoing && !hasInheritedSources) return null;
   return {
     keepsOutgoing,

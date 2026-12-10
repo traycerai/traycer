@@ -1563,3 +1563,144 @@ describe("a memo never changes what is computed, only what is recomputed", () =>
     expect(memoWarm).toEqual(unmemoized);
   });
 });
+
+describe("assistant record fields in the body fingerprint", () => {
+  const openQuestion = (allowFreeText: boolean) => ({
+    requestId: "req-1",
+    questions: [
+      { text: "Which?", options: ["a", "b"], allowFreeText, settlement: null },
+    ],
+  });
+
+  function turnRecord(
+    patch: Record<string, unknown>,
+    texts: readonly [string, string] | null,
+  ): Message {
+    const base = assistantMessage({
+      messageId: "m-turn",
+      timestamp: 10,
+      text: "unused",
+      usage: null,
+    });
+    const blocks =
+      texts === null
+        ? base.role === "assistant"
+          ? base.blocks
+          : []
+        : [
+            {
+              blockId: "b-0",
+              status: "completed",
+              timestamp: 10,
+              type: "text",
+              text: texts[0],
+              providerNotice: null,
+            },
+            {
+              blockId: "b-steer",
+              status: "completed",
+              timestamp: 10,
+              type: "steer",
+              queueItemId: "q-1",
+              messageId: "m-steer",
+              content: { type: "doc" },
+              mode: "safe_point",
+              sender: null,
+            },
+            {
+              blockId: "b-1",
+              status: "completed",
+              timestamp: 10,
+              type: "text",
+              text: texts[1],
+              providerNotice: null,
+            },
+          ];
+    return messageSchema.parse({ ...base, turnId: "t-1", blocks, ...patch });
+  }
+
+  function digestsOf(
+    record: Message,
+    memo: RecordFingerprintMemo | null,
+  ): string[] {
+    const input = {
+      messages: [
+        humanUserMessage({ messageId: "m-steer", timestamp: 5, text: "s" }),
+        record,
+      ],
+      events: [],
+      activeTurnId: null,
+      chatId: "chat-1",
+    };
+    return buildRowSkeleton(input, previewText, memo)
+      .filter((entry) => entry.rowId.startsWith("assistant:t-1"))
+      .map((entry) => entry.bodyDigest);
+  }
+
+  const single = (patch: Record<string, unknown>): string[] =>
+    digestsOf(turnRecord(patch, null), null);
+
+  const announcement = (link: string) => ({ kind: "policy", link });
+
+  it("moves the digest when a bot row's folded field is rewritten and no block changes", () => {
+    const bare = single({});
+    const withQuestion = single({ question: openQuestion(true) });
+    expect(withQuestion).not.toEqual(bare);
+    expect(single({ question: openQuestion(false) })).not.toEqual(withQuestion);
+    expect(single({ announcement: announcement("a.md") })).not.toEqual(bare);
+    expect(single({ announcement: announcement("b.md") })).not.toEqual(
+      single({ announcement: announcement("a.md") }),
+    );
+  });
+
+  it("leaves the digest alone when only a field the turn's own execution writes changes", () => {
+    const bare = single({});
+    expect(single({ envCredentialVar: "TOKEN_A" })).toEqual(bare);
+    expect(
+      single({ turnProfile: { profileId: "p", labelSnapshot: "P" } }),
+    ).toEqual(bare);
+    expect(single({ timestamp: 999 })).toEqual(bare);
+  });
+
+  it("gives a record the same digest whether its folded keys are absent or null", () => {
+    expect(single({ question: undefined, announcement: undefined })).toEqual(
+      single({}),
+    );
+  });
+
+  it("computes the same digest with a memo as without one", () => {
+    const record = turnRecord(
+      { question: openQuestion(true), announcement: announcement("a.md") },
+      null,
+    );
+    const unmemoized = digestsOf(record, null);
+    const memo = new RecordFingerprintMemo();
+    expect(digestsOf(record, memo)).toEqual(unmemoized);
+    expect(digestsOf(record, memo)).toEqual(unmemoized);
+    expect(unmemoized).not.toEqual(single({}));
+  });
+
+  describe("in a turn a steer splits into two slices", () => {
+    const split = (
+      patch: Record<string, unknown>,
+      texts: readonly [string, string],
+    ): string[] =>
+      digestsOf(turnRecord(patch, texts), new RecordFingerprintMemo());
+
+    it("moves both slices on a folded-field change, and only the changed slice on a block change", () => {
+      const base = split({}, ["before", "after"]);
+      expect(base).toHaveLength(2);
+
+      const folded = split({ question: openQuestion(true) }, [
+        "before",
+        "after",
+      ]);
+      expect(folded[0]).not.toBe(base[0]);
+      expect(folded[1]).not.toBe(base[1]);
+
+      const edited = split({}, ["before", "after edited"]);
+      expect(edited[0]).toBe(base[0]);
+      expect(edited[1]).not.toBe(base[1]);
+    });
+  });
+});

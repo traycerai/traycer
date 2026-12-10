@@ -33,6 +33,8 @@ export const HOST_DOOR_REASONS = [
    * ordinary ladder. Its `reason` is the host's own sentence for the person.
    */
   "not_provisioned",
+  /** The host is stopped on a local record and expects the client to keep retrying. */
+  "local_record_stalled",
 ] as const;
 
 export type HostDoorReason = (typeof HOST_DOOR_REASONS)[number];

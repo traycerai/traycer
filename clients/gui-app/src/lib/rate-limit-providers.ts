@@ -1,7 +1,6 @@
 import type {
   ProviderAuthStatus,
   ProviderCliState,
-  ProviderId,
   ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
 import {
@@ -10,18 +9,7 @@ import {
 } from "@traycer/protocol/host/rate-limit";
 import { isProviderAmbientSignedOut } from "@/lib/providers/provider-ambient-auth";
 
-// Keep the wire enum compatible while Google's ACP server lacks quota reporting.
-const EXCLUDED_USAGE_PROVIDER = "antigravity";
-
-export type RateLimitProviderId = Exclude<
-  RateLimitCapableProviderId,
-  typeof EXCLUDED_USAGE_PROVIDER
->;
-
-/** Whether the GUI may show usage for this provider, even when an older host reports it. */
-export function isProviderUsageAllowed(providerId: ProviderId): boolean {
-  return providerId !== EXCLUDED_USAGE_PROVIDER;
-}
+export type RateLimitProviderId = RateLimitCapableProviderId;
 
 /**
  * Fetch cost class for a rate-limit-capable provider - the load-bearing split
@@ -32,7 +20,7 @@ export function isProviderUsageAllowed(providerId: ProviderId): boolean {
  *   Cheap, so their observers opt into the table-owned fixed cadence and fetch
  *   for themselves.
  * - `"ephemeralProcess"`: the host spawns a real CLI subprocess to read usage
- *   (codex, claude-code, grok). Expensive, so their observers never fetch:
+ *   (codex, claude-code, grok, antigravity). Expensive, so their observers never fetch:
  *   every read goes through `fetchProviderRateLimits`, which tells the host
  *   whether the read is forced and so lets it answer an automatic one from its
  *   gauge. How many probes run at once is bounded on the host, per provider.
@@ -68,7 +56,7 @@ export function isRateLimitCapableProvider(
   providerId: unknown,
 ): providerId is RateLimitProviderId {
   const parsed = rateLimitCapableProviderIdSchema.safeParse(providerId);
-  return parsed.success && isProviderUsageAllowed(parsed.data);
+  return parsed.success;
 }
 
 /**
@@ -92,6 +80,7 @@ export function rateLimitFetchLane(
     case "codex":
     case "claude-code":
     case "grok":
+    case "antigravity":
       // Grok reads usage over the vendored CLI's own `_x.ai/billing` ACP
       // extension (a subprocess RPC, so Traycer never touches the grok OAuth
       // token) - an ephemeral spawn like codex/claude-code, despite grok's

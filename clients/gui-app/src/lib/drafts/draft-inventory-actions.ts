@@ -17,6 +17,10 @@ import {
   putDraftBlobsForWrite,
 } from "@/lib/drafts/draft-blob-transport";
 import {
+  draftOwnerDispatchSignal,
+  sendsAsDraftOwner,
+} from "@/lib/drafts/draft-edit-account";
+import {
   isDraftsCapabilityMissing,
   RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
 } from "@/lib/drafts/draft-capability";
@@ -46,6 +50,7 @@ import {
 } from "@/lib/tab-navigation/intents";
 import {
   applyComposerHostDocument,
+  pendingSubmittedDraftDelete,
   readComposerDraftSnapshot,
   useComposerDraftStore,
   type DraftState,
@@ -142,6 +147,7 @@ export function openChatDraftRow(
       focus: {
         focusedAt: undefined,
         focusArtifactId: undefined,
+        focusAgentPublicId: undefined,
         focusThreadId: undefined,
         migrationSource: undefined,
       },
@@ -389,17 +395,26 @@ export function deleteComposerDraftRow(
   if (row.ownerHostId === null) return { deleted: true, undo };
   if (row.foreign) {
     store.recordPendingSubmittedDraftRetract(row.draftId, row.ownerHostId);
-    if (client !== null) {
+    const editAccount = pendingSubmittedDraftDelete(row.draftId)?.editAccount;
+    if (client !== null && sendsAsDraftOwner(client, editAccount)) {
+      const signal = draftMirrorWriteSignal();
       settleComposerDelete(
         client.requestAsVersion(
           "drafts.retract",
           { draftId: row.draftId },
           {
             ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
-            ...draftMirrorRequestLifetime(draftMirrorWriteSignal()),
+            ...draftMirrorRequestLifetime(signal),
+            dispatchSignal: draftOwnerDispatchSignal(
+              signal,
+              client,
+              editAccount,
+            ),
           },
         ),
         row.draftId,
+        client,
+        editAccount,
       );
     }
     return { deleted: true, undo };
@@ -411,17 +426,22 @@ export function deleteComposerDraftRow(
     void retrySubmittedDraftDelete(row.draftId);
     return { deleted: true, undo };
   }
-  if (client !== null) {
+  const editAccount = pendingSubmittedDraftDelete(row.draftId)?.editAccount;
+  if (client !== null && sendsAsDraftOwner(client, editAccount)) {
+    const signal = draftMirrorWriteSignal();
     settleComposerDelete(
       client.requestAsVersion(
         "drafts.delete",
         { draftId: row.draftId },
         {
           ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
-          ...draftMirrorRequestLifetime(draftMirrorWriteSignal()),
+          ...draftMirrorRequestLifetime(signal),
+          dispatchSignal: draftOwnerDispatchSignal(signal, client, editAccount),
         },
       ),
       row.draftId,
+      client,
+      editAccount,
     );
   }
   return { deleted: true, undo };
@@ -520,12 +540,19 @@ async function publishRestoredDraft(
  * nothing to owe; anything else leaves the receipt pending, for whichever
  * session for that host mounts next to retry.
  */
-function settleComposerDelete(answer: Promise<unknown>, draftId: string): void {
+function settleComposerDelete(
+  answer: Promise<unknown>,
+  draftId: string,
+  client: VersionedHostRequester<HostRpcRegistry>,
+  editAccount: string | undefined,
+): void {
   void answer.then(
     () => {
+      if (!sendsAsDraftOwner(client, editAccount)) return;
       useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
     },
     (error: unknown) => {
+      if (!sendsAsDraftOwner(client, editAccount)) return;
       if (isDraftsCapabilityMissing(error)) {
         useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
         return;

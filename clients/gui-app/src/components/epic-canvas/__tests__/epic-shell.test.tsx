@@ -14,6 +14,9 @@ import {
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { setMobileApp } from "@/lib/mobile-app";
+import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
+import { FakeBrowserViewBridge } from "@/lib/browser-view/__tests__/fake-browser-view-bridge";
+import { RunnerHostContext } from "@/providers/runner-host-context";
 import { TestEpicSessionTab } from "@/lib/registries/test-support/test-epic-session-tab";
 import {
   __getOpenEpicRegistryForTests,
@@ -767,5 +770,50 @@ describe("<EpicShell />", () => {
         }
       },
     );
+  });
+
+  it("closes only this task's real tabs in this window when EpicShell's task stops being editable", async () => {
+    const controlled = installControlledFactory();
+    const browserView = new FakeBrowserViewBridge({});
+    const closeSpy = vi.spyOn(browserView, "closeRealTabsOfTask");
+    const runnerHost = createFakeRunnerHost({ browserView });
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RunnerHostContext value={runnerHost}>
+          <TooltipProvider>
+            <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
+              <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
+            </TestEpicSessionTab>
+          </TooltipProvider>
+        </RunnerHostContext>
+      </QueryClientProvider>,
+    );
+
+    controlled
+      .streams()[0]
+      .callbacks.onConnectionStatus("open", null, true, null);
+    controlled
+      .streams()[0]
+      .callbacks.onSnapshot(
+        buildMeta("Live Epic", "editor"),
+        buildSnapshot("Live Epic"),
+      );
+    await waitForSessionReady();
+    expect(closeSpy).not.toHaveBeenCalled();
+
+    controlled.streams()[0].callbacks.onPermissionChanged(null);
+    await waitFor(() => {
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(closeSpy).toHaveBeenCalledWith(EPIC_ID);
+
+    queryClient.clear();
   });
 });

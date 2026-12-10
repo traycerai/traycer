@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createServer, type Server } from "node:net";
+import { writeFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,7 +19,12 @@ vi.mock("electron-log", () => ({
   },
 }));
 
-import { waitForHostReady } from "../host-readiness";
+import {
+  HOST_READY_POLL_MS,
+  HOST_READY_TIMEOUT_MS,
+  waitForHostReady,
+  type HostReadinessResult,
+} from "../host-readiness";
 import { __setAsyncProcessLivenessReaderForTest } from "../process-identity";
 
 async function listenForWebsocket(): Promise<{ server: Server; port: number }> {
@@ -47,8 +53,75 @@ async function listenForWebsocket(): Promise<{ server: Server; port: number }> {
   return { server, port: address.port };
 }
 
+async function closedPort(): Promise<number> {
+  const { server, port } = await listenForWebsocket();
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  return port;
+}
+
+function publishPidRecord(pidPath: string, pid: number, port: number): void {
+  writeFileSync(
+    pidPath,
+    JSON.stringify({
+      version: "1.0.0",
+      pid,
+      websocketUrl: `ws://127.0.0.1:${port}/rpc`,
+      startedAt: new Date().toISOString(),
+    }),
+    "utf8",
+  );
+}
+
+/**
+ * Runs `waitForHostReady` at the production poll interval on a fake clock.
+ * `onMs` sees each millisecond of the wait, with the poll asleep.
+ */
+async function waitOnFakeClock(
+  timeoutMs: number,
+  pidPath: string,
+  onMs: (elapsedMs: number) => void,
+): Promise<{ result: HostReadinessResult; elapsedMs: number }> {
+  const startedAtMs = Date.now();
+  let answeredAtMs: number | null = null;
+  const wait = waitForHostReady(
+    timeoutMs,
+    pidPath,
+    HOST_READY_POLL_MS,
+    null,
+  ).then(
+    (result) => {
+      answeredAtMs = Date.now();
+      return result;
+    },
+    (error: unknown) => {
+      // A rejection also ends the clock loop below; the `await` after it
+      // rethrows the original error.
+      answeredAtMs = Date.now();
+      throw error;
+    },
+  );
+  wait.catch(() => undefined);
+  while (answeredAtMs === null) {
+    // The clock moves only while the poll is asleep, so real I/O time never
+    // counts against it.
+    if (vi.getTimerCount() === 0) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      continue;
+    }
+    onMs(Date.now() - startedAtMs);
+    await vi.advanceTimersByTimeAsync(1);
+  }
+  return { result: await wait, elapsedMs: answeredAtMs - startedAtMs };
+}
+
+// `setImmediate` stays real: the pid read and the handshake are real I/O.
+function useFakeClock(): void {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+}
+
 afterEach(() => {
   __setAsyncProcessLivenessReaderForTest(null);
+  vi.useRealTimers();
 });
 
 describe("waitForHostReady", () => {
@@ -76,6 +149,95 @@ describe("waitForHostReady", () => {
         startedAt: null,
         reason: expect.stringContaining("published host process"),
       });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("answers ready within 50ms of a cold-starting host publishing its endpoint", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "host-readiness-"));
+    const pidPath = join(dir, "pid.json");
+    const { server, port } = await listenForWebsocket();
+    __setAsyncProcessLivenessReaderForTest(async () => "alive");
+    useFakeClock();
+    try {
+      // Just after a 50ms tick, so the next one is nearly a whole poll away.
+      const { result, elapsedMs } = await waitOnFakeClock(
+        HOST_READY_TIMEOUT_MS,
+        pidPath,
+        (ms) => {
+          if (ms === 101) publishPidRecord(pidPath, process.pid, port);
+        },
+      );
+
+      expect(result).toMatchObject({ ready: true, pid: process.pid });
+      expect(elapsedMs - 101).toBeLessThanOrEqual(50);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("re-checks a published endpoint that does not answer every 250ms, not on every poll", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "host-readiness-"));
+    const pidPath = join(dir, "pid.json");
+    const readLiveness = vi.fn(async () => "alive" as const);
+    __setAsyncProcessLivenessReaderForTest(readLiveness);
+    publishPidRecord(pidPath, process.pid, await closedPort());
+    useFakeClock();
+    try {
+      const { result } = await waitOnFakeClock(1_000, pidPath, () => undefined);
+
+      expect(result.ready).toBe(false);
+      // At 0, 250, 500 and 750ms.
+      expect(readLiveness).toHaveBeenCalledTimes(4);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("leaves the whole 250ms after a slow check answers before checking again", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "host-readiness-"));
+    const pidPath = join(dir, "pid.json");
+    const checkedAtMs: number[] = [];
+    publishPidRecord(pidPath, process.pid, await closedPort());
+    useFakeClock();
+    const startedAtMs = Date.now();
+    __setAsyncProcessLivenessReaderForTest(async () => {
+      checkedAtMs.push(Date.now() - startedAtMs);
+      await new Promise<void>((resolve) => setTimeout(resolve, 200));
+      return "alive";
+    });
+    try {
+      await waitOnFakeClock(1_000, pidPath, () => undefined);
+
+      // Each check takes 200ms, so the next starts 450ms after it did.
+      expect(checkedAtMs).toEqual([0, 450, 900]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("checks a replacement record on the next poll, however recently the old one was checked", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "host-readiness-"));
+    const pidPath = join(dir, "pid.json");
+    const { server, port } = await listenForWebsocket();
+    __setAsyncProcessLivenessReaderForTest(async () => "alive");
+    publishPidRecord(pidPath, 999_999, await closedPort());
+    useFakeClock();
+    try {
+      // The first record was checked at 0ms and is not due again until 250ms.
+      const { result, elapsedMs } = await waitOnFakeClock(
+        HOST_READY_TIMEOUT_MS,
+        pidPath,
+        (ms) => {
+          if (ms === 101) publishPidRecord(pidPath, process.pid, port);
+        },
+      );
+
+      expect(result).toMatchObject({ ready: true, pid: process.pid });
+      expect(elapsedMs - 101).toBeLessThanOrEqual(50);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await rm(dir, { recursive: true, force: true });

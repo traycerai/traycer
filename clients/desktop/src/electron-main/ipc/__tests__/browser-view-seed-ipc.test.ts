@@ -34,6 +34,8 @@ const fixture = vi.hoisted(() => ({
   retained: [] as string[],
   /** The stream incarnation the `createElectronTab` frame claims to be on. */
   connectionId: "connection-1" as string | null,
+  /** The "Save website sessions on this computer" setting. */
+  saveLogins: true,
   userDataDir: "/tmp/traycer-desktop-seed-test-0",
 }));
 
@@ -118,6 +120,7 @@ vi.mock("../../browser-view/browser-session", () => {
     noteBrowserPrimaryProfileAppliedKeys: vi.fn(),
     onBrowserPrimaryProfileDelta: vi.fn(() => () => undefined),
     onBrowserViewCertificateError: vi.fn(),
+    onBrowserViewPasskeyRequest: vi.fn(),
     onBrowserViewDownloadChange: vi.fn(),
     partitionForProfile: vi.fn(() => fixture.durablePartition),
     readBrowserViewPendingCertificateError: vi.fn(() => null),
@@ -130,7 +133,7 @@ vi.mock("../../browser-view/browser-session", () => {
 });
 
 vi.mock("../../browser-view/storage/browser-saved-logins", () => ({
-  isBrowserSavedLoginsEnabled: vi.fn(() => true),
+  isBrowserSavedLoginsEnabled: vi.fn(() => fixture.saveLogins),
   setBrowserSavedLoginsEnabled: vi.fn(() => Promise.resolve(true)),
   wrapStoreKey: vi.fn(() => "wrapped"),
   unwrapStoreKey: vi.fn(() => "unwrapped"),
@@ -172,6 +175,7 @@ vi.mock("../../browser-view/storage/browser-storage-state", () => ({
   }),
   // The real one: the forget ledger's headless-origin custody set is keyed by
   // it, and a stub id would make the ownership rule untestable from here.
+  browserStorageCookies: vi.fn(() => []),
   cookieKeyId: (key: {
     readonly domain: string;
     readonly name: string;
@@ -241,6 +245,22 @@ async function seed(
     localStorage: { name: string; value: string }[];
   }[],
 ): Promise<BrowserStorageState | null> {
+  return await seedInto(
+    { partition: fixture.durablePartition },
+    cookies,
+    origins,
+  );
+}
+
+/** {@link seed}, into the guest jar `session` stands for. */
+async function seedInto(
+  session: object,
+  cookies: BrowserStorageCookie[],
+  origins: {
+    origin: string;
+    localStorage: { name: string; value: string }[];
+  }[],
+): Promise<BrowserStorageState | null> {
   const { registerBrowserViewIpc } = await import("../browser-view-ipc");
   registerBrowserViewIpc(makeBridge() as never);
   const apply = managerOptions.seedStorageState;
@@ -252,10 +272,11 @@ async function seed(
       tabId: "tab-1",
       requestedUrl: "https://app.example.test/inbox",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: { cookies, origins },
       connectionId: fixture.connectionId,
     },
-    { session: { partition: fixture.durablePartition } },
+    { session },
   );
 }
 
@@ -272,6 +293,7 @@ describe("createElectronTab storage seed", () => {
     fixture.merged = [];
     fixture.retained = [];
     fixture.connectionId = "connection-1";
+    fixture.saveLogins = true;
     // A fresh userData directory and module registry per test: the forget
     // ledger is real and persists both on disk and in module state, so the
     // custody marks one test records must not decide the next test's
@@ -280,6 +302,24 @@ describe("createElectronTab storage seed", () => {
     seedRun += 1;
     vi.resetModules();
     managerOptions.seedStorageState = null;
+  });
+
+  it("seeds no throwaway jar while saving is off, so open tabs reload signed out", async () => {
+    fixture.saveLogins = false;
+    // The ephemeral primary jar and an in-memory remote partition alike: any
+    // guest jar that is not the durable primary one.
+    const throwaway = { partition: "traycer-browser-ephemeral" };
+
+    const seeded = await seedInto(throwaway, [seedCookie("sid", {})], [ORIGIN]);
+
+    expect(seeded).toBeNull();
+    expect(fixture.merged).toEqual([]);
+    expect(fixture.retained).toEqual([]);
+
+    // The same seed lands once saving is back on.
+    fixture.saveLogins = true;
+    await seedInto(throwaway, [seedCookie("sid", {})], [ORIGIN]);
+    expect(fixture.merged).toEqual([{ name: "sid", domain: "example.test" }]);
   });
 
   it("drops an already-expired seed cookie instead of deleting the jar's", async () => {

@@ -142,6 +142,70 @@ describe("terminal result after a process-fatal failure", () => {
     expect(process.exitCode).toBe(0);
   });
 
+  it("ends a command that threw CommandCancelled by re-raising its signal after its output is flushed, with no envelope or error line", async () => {
+    const { runCommand } = await import("../runner");
+    const { CommandCancelled } = await import("../errors");
+
+    const listenersBefore = process.listenerCount("SIGINT");
+    const kills: {
+      args: unknown[];
+      writesBefore: number;
+      listeners: number;
+    }[] = [];
+    vi.spyOn(process, "kill").mockImplementation((...args: unknown[]) => {
+      kills.push({
+        args,
+        writesBefore: writes.length,
+        listeners: process.listenerCount("SIGINT"),
+      });
+      return true;
+    });
+
+    await runCommand(
+      async (ctx) => {
+        ctx.output.humanRequired("reminder");
+        throw new CommandCancelled("SIGINT");
+      },
+      { json: false, quiet: null, noProgress: null, noBootstrap: null },
+    );
+
+    expect(kills).toHaveLength(1);
+    expect(kills[0].args).toEqual([process.pid, "SIGINT"]);
+    const reminderAt = writes.findIndex(
+      (w) => w.stream === "stdout" && w.text.includes("reminder"),
+    );
+    expect(reminderAt).toBeGreaterThanOrEqual(0);
+    expect(reminderAt).toBeLessThan(kills[0].writesBefore);
+    expect(kills[0].listeners).toBe(listenersBefore);
+    expect(terminalEnvelope()).toBeNull();
+    expect(stdoutChunks.join("")).not.toContain('"status"');
+    expect(stderrChunks.join("")).not.toContain("error:");
+    expect(stderrChunks.join("")).not.toContain("E_UNEXPECTED");
+    expect(process.exitCode).toBeUndefined();
+  });
+
+  it("finishes with the signal's shell status when the signal cannot be raised", async () => {
+    const { runCommand } = await import("../runner");
+    const { CommandCancelled } = await import("../errors");
+
+    vi.spyOn(process, "kill").mockImplementation(() => {
+      throw new Error("kill ENOSYS");
+    });
+
+    await runCommand(
+      async () => {
+        throw new CommandCancelled("SIGHUP");
+      },
+      { json: true, quiet: null, noProgress: null, noBootstrap: null },
+    );
+
+    expect(process.exitCode).toBe(129);
+    expect(terminalEnvelope()).toBeNull();
+    expect(stdoutChunks.join("")).not.toContain('"status"');
+    expect(stderrChunks.join("")).not.toContain("error:");
+    expect(stderrChunks.join("")).not.toContain("E_UNEXPECTED");
+  });
+
   // traycer#2093: a late uncaught exception used to turn a completed
   // `host restart` into a bare "the process failed", leaving the caller unable
   // to tell whether the host had been restarted.

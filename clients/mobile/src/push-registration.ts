@@ -60,6 +60,7 @@ import type {
   PushBindingPluginSlice,
   StampedRegister,
 } from "./push-binding";
+import { approvedBuildAndPhoneDetails } from "./sentry";
 
 /**
  * How long a scheduled re-registration waits for the next reason to send
@@ -1319,7 +1320,7 @@ function fetchResultStatus(result: PushTokenFetchResult): number {
   }
 }
 
-type PushRegistrationFailure =
+export type PushRegistrationFailure =
   | "provider-error"
   | "provider-timeout"
   | "listener-error"
@@ -1331,19 +1332,25 @@ type PushRegistrationFailure =
 
 function reportPushRegistrationFailure(reason: PushRegistrationFailure): void {
   // Native/HTTP errors can contain credentials or addresses. Only this closed
-  // vocabulary leaves the process, without inherited user data or breadcrumbs.
+  // vocabulary leaves the process, without inherited user data or breadcrumbs,
+  // plus which build and phone sent it - taken from the shell's own approved
+  // copies, never from the processed event's tags or contexts.
   withScope((scope) => {
     scope.clear();
-    scope.addEventProcessor((event) => ({
-      event_id: event.event_id,
-      timestamp: event.timestamp,
-      platform: event.platform,
-      release: event.release,
-      environment: event.environment,
-      level: "error",
-      message: "Mobile push registration failed",
-      tags: { "push.failure": reason },
-    }));
+    scope.addEventProcessor((event) => {
+      const details = approvedBuildAndPhoneDetails();
+      return {
+        event_id: event.event_id,
+        timestamp: event.timestamp,
+        platform: event.platform,
+        release: event.release,
+        environment: event.environment,
+        level: "error",
+        message: "Mobile push registration failed",
+        contexts: details.contexts,
+        tags: { ...details.tags, "push.failure": reason },
+      };
+    });
     captureMessage("Mobile push registration failed", "error");
   });
 }

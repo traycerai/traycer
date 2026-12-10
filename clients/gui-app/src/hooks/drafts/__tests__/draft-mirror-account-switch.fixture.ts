@@ -24,7 +24,10 @@ import type {
   DesktopPerWindowStatePatch,
 } from "@/lib/windows/types";
 import type { HostStreamClientBinding } from "@/hooks/host/use-host-stream-client-for";
-import { RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS } from "@/lib/drafts/draft-capability";
+import {
+  DRAFT_LIST_OPTIONS,
+  RELEASED_DRAFT_UPSERT_OPTIONS,
+} from "@/lib/drafts/draft-capability";
 import { remoteAwareOwnerIdentity } from "@/lib/host/transport-key";
 import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 
@@ -242,16 +245,19 @@ export async function openWindow(
     messenger,
   });
   const client = spine.createRequester(host);
-  const { callerVersion } = RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS;
-  messenger.setHandlerAtVersion("drafts.list", callerVersion, () => ({
-    drafts: listing(client.getRequestContextUserId()),
-    tombstones: [],
-    snapshotSeq: 1,
-  }));
+  messenger.setHandlerAtVersion(
+    "drafts.list",
+    DRAFT_LIST_OPTIONS.callerVersion,
+    () => ({
+      drafts: listing(client.getRequestContextUserId()),
+      tombstones: [],
+      snapshotSeq: 1,
+    }),
+  );
   const oldWrite = Promise.withResolvers<void>();
   messenger.setHandlerAtVersion(
     "drafts.upsert",
-    callerVersion,
+    RELEASED_DRAFT_UPSERT_OPTIONS.callerVersion,
     async ({ draft }) => {
       const owner = client.getRequestContextUserId();
       if (owner === previous) await oldWrite.promise;

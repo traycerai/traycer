@@ -1,4 +1,5 @@
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
 import { composerDraftTakeSource } from "@/stores/composer/composer-draft-store";
 import {
   guardHostDispatch,
@@ -49,10 +50,13 @@ import {
   putDraftBlobsForWrite,
   readDraftBlobsIntoLocalStore,
   resetDraftBlobTransportForTests,
+  type DraftBlobClient,
 } from "./draft-blob-transport";
 import {
   currentDraftEditAccount,
+  draftOwnerDispatchSignal,
   owedByAnotherAccount,
+  sendsAsDraftOwner,
 } from "./draft-edit-account";
 import {
   blobHashesFromContent,
@@ -71,8 +75,9 @@ import {
 import {
   isDraftDeleteAbsent,
   isDraftsCapabilityMissing,
+  DRAFT_LIST_OPTIONS,
   RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
-  RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS,
+  RELEASED_DRAFT_UPSERT_OPTIONS,
 } from "./draft-capability";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 
@@ -102,9 +107,11 @@ import {
 import {
   applyComposerHostDelete,
   applyComposerHostDocument,
+  applyComposerHostDocuments,
   collectComposerDirtyWrites,
   composerDraftIsDirty,
   composerDraftRememberSynced,
+  composerDraftsRememberSynced,
   composerDraftRowIsForeign,
   composerSubmittedDraftDeleteIsPending,
   dropComposerAbsentFromList,
@@ -127,6 +134,7 @@ import {
   interviewDraftIsDirty,
   interviewDraftRememberSynced,
   setInterviewDraftEditAccount,
+  useInterviewDraftStore,
 } from "@/stores/composer/interview-draft-store";
 import {
   applyNewChatHostDelete,
@@ -172,6 +180,7 @@ import {
   type DraftDeleteOutcome,
   type DraftDirtyWrite,
   type DraftMirrorSink,
+  type DraftSync,
   type QueuedDraftUpsert,
 } from "./draft-mirror-session";
 import type { DraftMirrorTiming } from "./draft-mirror-timing";
@@ -179,13 +188,17 @@ import {
   completeLandingDraftDelete,
   landingDraftIsRetired,
   landingDraftMayRestore,
+  landingDraftPresentation,
   pendingLandingDraftDeleteHostId,
+  pendingLandingDraftEditAccount,
   pendingLandingDraftDeletesForHost,
   pendingLandingDraftRetractHostId,
   retireLandingDraft,
   retireLandingDraftForRetract,
   resolveLandingDraftRetirementOwner,
+  unsettledLandingDraftRetirementIds,
 } from "./landing-draft-retirement";
+import { recoveryDraftIds } from "@/lib/tab-recovery/history";
 
 type SessionEntry = {
   readonly accountId: string | null;
@@ -206,6 +219,23 @@ const sessionClients = new Map<
   VersionedHostRequester<HostRpcRegistry>
 >();
 const knownLandingDraftIds = new Set<string>();
+const applyingDraftIds = new Map<string, number>();
+
+/**
+ * The draft lines host deletes took off chat-composer rows: by deleted id,
+ * then by the host that delivered the delete, the revision of its latest
+ * delete of the id applied here. A revision numbers one host's line, and a
+ * chat-composer draft is listed only by the host that owns it, so the
+ * delivering host's entry fences the documents and acknowledgements that
+ * host owns. A cleared row holds no id, so this is what fences its line: a
+ * document from before the delete (still reading its images when the delete
+ * landed), an acknowledgement no later than it (the tombstone's own
+ * included), or the same tombstone listed again reaches no chat-composer row,
+ * where it would land on the cleared row or on another row holding the same
+ * id. The host's later revisions of the id, a revival among them, land as on
+ * any row, and another host's line of a shared legacy id is not fenced by it.
+ */
+const deletedComposerLines = new Map<string, Map<string, number>>();
 const cloudScopeIdByHost = new Map<string, string | null>();
 const cloudScopeListeners = new Set<() => void>();
 const sessionListeners = new Set<() => void>();
@@ -660,7 +690,98 @@ export function unbindNewChatDraftHost(epicId: string, hostId: string): void {
   }
 }
 
+function addHeldStoreDraftIds(ids: Set<string>): void {
+  const composer = useComposerDraftStore.getState();
+  for (const draft of Object.values(composer.drafts)) {
+    if (draft !== undefined && draft.draftId !== null) ids.add(draft.draftId);
+  }
+  for (const draftId of Object.keys(composer.pendingSubmittedDraftDeletes)) {
+    ids.add(draftId);
+  }
+  for (const draft of useLandingDraftStore.getState().drafts) {
+    ids.add(draft.id);
+  }
+  for (const chatDrafts of Object.values(
+    useInterviewDraftStore.getState().draftsByAddress,
+  )) {
+    if (chatDrafts === undefined) continue;
+    for (const draft of Object.values(chatDrafts)) {
+      if (draft !== undefined) ids.add(draft.draftId);
+    }
+  }
+  for (const patch of Object.values(
+    useNewConversationModalStore.getState().draftPatchesByEpicId,
+  )) {
+    if (patch !== undefined && patch.draftId !== null) ids.add(patch.draftId);
+  }
+}
+
+function collectHeldDraftIds(): ReadonlySet<string> {
+  const ids = new Set<string>();
+  addHeldStoreDraftIds(ids);
+  for (const draftId of unsettledLandingDraftRetirementIds()) {
+    ids.add(draftId);
+  }
+  if (!desktopLandingSends()) {
+    for (const draftId of recoveryDraftIds()) ids.add(draftId);
+  }
+  for (const draftId of applyingDraftIds.keys()) {
+    ids.add(draftId);
+  }
+  for (const draftId of knownLandingDraftIds) {
+    if (ids.has(draftId)) continue;
+    if (landingDraftPresentation(draftId, undefined) === "retired") {
+      knownLandingDraftIds.delete(draftId);
+      continue;
+    }
+    ids.add(draftId);
+  }
+  return ids;
+}
+
+function draftBlobClientForOwner(
+  client: VersionedHostRequester<HostRpcRegistry>,
+  editAccount: string | undefined,
+): DraftBlobClient {
+  if (editAccount === undefined) return client;
+  return {
+    request: (method, params) => client.request(method, params),
+    requestWithOptions: (method, params, options) => {
+      if (!sendsAsDraftOwner(client, editAccount))
+        return Promise.reject(
+          new DOMException("Draft owner changed", "AbortError"),
+        );
+      const original = options.dispatchSignal ?? options.signal;
+      const signal = original ?? new AbortController().signal;
+      const dispatchSignal = draftOwnerDispatchSignal(
+        signal,
+        client,
+        editAccount,
+      );
+      return client.requestWithOptions(method, params, {
+        ...options,
+        dispatchSignal,
+      });
+    },
+  };
+}
+
+function ownerCheckedResult<T>(
+  result: Promise<T>,
+  client: VersionedHostRequester<HostRpcRegistry>,
+  editAccount: string | undefined,
+): Promise<T> {
+  return result.then((value) => {
+    if (!sendsAsDraftOwner(client, editAccount))
+      throw new DOMException("Draft owner changed", "AbortError");
+    return value;
+  });
+}
+
 const sink: DraftMirrorSink = {
+  heldDraftIds() {
+    return collectHeldDraftIds();
+  },
   isDirty(draftId) {
     return (
       landingDraftIsDirty(draftId) ||
@@ -684,6 +805,15 @@ const sink: DraftMirrorSink = {
     ];
   },
   settleDelete(hostId, draftId, outcome) {
+    const editAccount =
+      pendingLandingDraftEditAccount(draftId) ??
+      pendingSubmittedDraftDelete(draftId)?.editAccount;
+    const client = sessionClients.get(hostId);
+    if (
+      editAccount !== undefined &&
+      (client === undefined || !sendsAsDraftOwner(client, editAccount))
+    )
+      return;
     // Landing: only while the receipt still names this host. Composer: a
     // retired submitted id is done once the host has answered anything but
     // a failure.
@@ -711,10 +841,20 @@ const sink: DraftMirrorSink = {
     // writes bytes on the strength of the apply.
     await applyHostDocument(document, null, null, stillCurrent);
   },
-  queueUpsert(document, stillCurrent) {
-    return queueHostDocument(document, stillCurrent);
+  openListing() {
+    const composerInstalls = new ComposerListingInstalls();
+    return {
+      queueUpsert: (document, stillCurrent) =>
+        queueHostDocument(document, stillCurrent, composerInstalls),
+      install: () => {
+        composerInstalls.install();
+      },
+      rememberSynced: (syncs) => {
+        rememberListedSyncs(syncs, composerInstalls.installedAt);
+      },
+    };
   },
-  applyDelete(draftId) {
+  applyDelete(draftId, revision, hostId) {
     rememberInheritableLandingTab(draftId);
     // A tombstone can arrive while the first landing upsert awaits its images.
     const knownLanding = knownLandingDraftIds.has(draftId);
@@ -730,7 +870,7 @@ const sink: DraftMirrorSink = {
         .drafts.some((draft) => draft.id === draftId)
     )
       applyLandingHostDelete(draftId);
-    applyComposerHostDelete(draftId);
+    applyComposerLineDelete(draftId, revision, hostId);
     applyInterviewHostDelete(draftId);
     applyNewChatHostDelete(draftId);
   },
@@ -748,23 +888,45 @@ const sink: DraftMirrorSink = {
       collectedGeneration,
       ownerHostId,
     );
-    composerDraftRememberSynced(
-      draftId,
-      hostRevision,
-      collectedGeneration,
-      ownerHostId,
-    );
+    if (
+      !composerSyncPredatesDelete({
+        draftId,
+        hostRevision,
+        collectedGeneration,
+        ownerHostId,
+      })
+    ) {
+      composerDraftRememberSynced(
+        draftId,
+        hostRevision,
+        collectedGeneration,
+        ownerHostId,
+      );
+    }
     interviewDraftRememberSynced(draftId, hostRevision, collectedGeneration);
     newChatDraftRememberSynced(draftId, hostRevision, collectedGeneration);
   },
-  async prepareWrite(hostId, write, signal) {
+  async prepareWrite(hostId, write, signal, editAccount) {
     const client = sessionClients.get(hostId);
     if (client === undefined) return write;
-    const confirmed = await putDraftBlobsForWrite(hostId, client, write, {
-      ownerUserId: currentDraftBlobOwnerId(),
-      lifetime: mirroredDraftWriteSignal(signal, write.draftId, write.kind),
-    });
-    if (draftMirrorWriteIsCurrent(signal))
+    if (!sendsAsDraftOwner(client, editAccount))
+      throw new DOMException("Draft owner changed", "AbortError");
+    const confirmed = await putDraftBlobsForWrite(
+      hostId,
+      draftBlobClientForOwner(client, editAccount),
+      write,
+      {
+        ownerUserId:
+          editAccount === undefined
+            ? currentDraftBlobOwnerId()
+            : client.getRequestContextUserId(),
+        lifetime: mirroredDraftWriteSignal(signal, write.draftId, write.kind),
+      },
+    );
+    if (
+      draftMirrorWriteIsCurrent(signal) &&
+      sendsAsDraftOwner(client, editAccount)
+    )
       rememberLandingBlobsOnHost(write.draftId, confirmed);
     return write;
   },
@@ -781,6 +943,204 @@ const sink: DraftMirrorSink = {
     setCloudScopeId(hostId, scopeId);
   },
 };
+
+/**
+ * A listing's acknowledgements, each as `rememberSynced` would record it, with
+ * the chat composer's in one store write, each on the row its document was
+ * installed into (`installedAt`).
+ */
+function rememberListedSyncs(
+  syncs: ReadonlyArray<DraftSync>,
+  installedAt: ReadonlyMap<string, string>,
+): void {
+  for (const sync of syncs) {
+    landingDraftRememberSynced(
+      sync.draftId,
+      sync.hostRevision,
+      sync.collectedGeneration,
+      sync.ownerHostId,
+    );
+    interviewDraftRememberSynced(
+      sync.draftId,
+      sync.hostRevision,
+      sync.collectedGeneration,
+    );
+    newChatDraftRememberSynced(
+      sync.draftId,
+      sync.hostRevision,
+      sync.collectedGeneration,
+    );
+  }
+  composerDraftsRememberSynced(
+    syncs.filter((sync) => !composerSyncPredatesDelete(sync)),
+    installedAt,
+  );
+}
+
+/**
+ * Clear the chat-composer row holding `draftId` for the delete `hostId`
+ * delivered at `revision`, once per delete. A tombstone names no owner and
+ * numbers `hostId`'s line, so it is compared with `hostId`'s earlier deletes
+ * of the id alone: one no later than them is that delete listed again, and
+ * leaves any other row holding the id alone. A delete of an id a delete
+ * already took off a row here records its revision even when it clears no
+ * row, so a revival of `hostId`'s still reading its images stays out.
+ */
+function applyComposerLineDelete(
+  draftId: string,
+  revision: number,
+  hostId: string,
+): void {
+  const lines = deletedComposerLines.get(draftId);
+  const applied = lines?.get(hostId);
+  if (applied !== undefined && revision <= applied) return;
+  const cleared = applyComposerHostDelete(draftId);
+  if (lines !== undefined) {
+    lines.set(hostId, revision);
+  } else if (cleared) {
+    deletedComposerLines.set(draftId, new Map([[hostId, revision]]));
+  }
+}
+
+/**
+ * The latest recorded delete of `draftId` on `ownerHostId`'s line. A delete's
+ * own acknowledgement names no owner and is not known to be on another line,
+ * so it meets every host's.
+ */
+function composerDeleteRevision(
+  draftId: string,
+  ownerHostId: string | null,
+): number | null {
+  const lines = deletedComposerLines.get(draftId);
+  if (lines === undefined) return null;
+  if (ownerHostId !== null) return lines.get(ownerHostId) ?? null;
+  return Math.max(...lines.values());
+}
+
+/** A chat-composer document older than the delete that cleared its row. */
+function predatesComposerDelete(document: DraftDocument): boolean {
+  const deleted = composerDeleteRevision(
+    document.draftId,
+    document.ownerHostId,
+  );
+  return deleted !== null && document.revision < deleted;
+}
+
+/** An acknowledgement no later than the delete that cleared its row. */
+function composerSyncPredatesDelete(sync: DraftSync): boolean {
+  const deleted = composerDeleteRevision(sync.draftId, sync.ownerHostId);
+  return deleted !== null && sync.hostRevision <= deleted;
+}
+
+interface WaitingComposerRow {
+  readonly document: DraftDocument;
+  readonly stillCurrent: () => boolean;
+  readonly settle: (taken: boolean) => void;
+  readonly fail: (error: unknown) => void;
+}
+
+/** How a caller applying a listing's rows one after another hears of each. */
+interface ApplyQueue {
+  /** The row has passed its reads and waits for its install. */
+  readonly queued: () => void;
+  /** Where a chat-composer row waits for the listing's install. */
+  readonly composerInstalls: ComposerListingInstalls;
+}
+
+/**
+ * The chat-composer rows a drafts listing has read and not yet installed.
+ * They land together in one store write, since every write saves the whole
+ * composer store. They wait only while the listing stays within the task
+ * that applies it: the rows install before a listed row's apply waits across
+ * a task (`applyWaitsAcrossTask`), and when the listing ends. Nothing a
+ * person or the host does can come between a row and its install. Within
+ * that task an interview or new-chat row listed after them may reach its own
+ * store first; each store still takes its rows in the order they were listed.
+ */
+class ComposerListingInstalls {
+  private readonly waiting: WaitingComposerRow[] = [];
+
+  /** By draft id, the row each document this listing installed went into. */
+  readonly installedAt = new Map<string, string>();
+
+  /** Whether the row took `document`, once `install` has run. */
+  wait(document: DraftDocument, stillCurrent: () => boolean): Promise<boolean> {
+    const { promise, resolve, reject } = Promise.withResolvers<boolean>();
+    this.waiting.push({
+      document,
+      stillCurrent,
+      settle: resolve,
+      fail: reject,
+    });
+    return promise;
+  }
+
+  install(): void {
+    const live: WaitingComposerRow[] = [];
+    // Checked again at the install, as a landing row is after its turn: other
+    // work's continuations run between a row's reads and the install. A row
+    // whose check throws fails alone, and every row taken off the queue
+    // settles, so each apply reaches the `finally` that releases its images.
+    for (const row of this.waiting.splice(0)) {
+      try {
+        if (
+          applyWasAbandoned(row.stillCurrent, row.document) ||
+          predatesComposerDelete(row.document) ||
+          rejectRetiredDraftDocument(row.document)
+        ) {
+          row.settle(false);
+        } else {
+          live.push(row);
+        }
+      } catch (error: unknown) {
+        row.fail(error);
+      }
+    }
+    if (live.length === 0) return;
+    try {
+      const takenBy = applyComposerHostDocuments(
+        live.map((row) => row.document),
+      );
+      live.forEach((row, index) => {
+        const key = takenBy[index];
+        if (key !== null) this.installedAt.set(row.document.draftId, key);
+        row.settle(key !== null);
+      });
+    } catch (error: unknown) {
+      for (const row of live) row.fail(error);
+    }
+  }
+}
+
+/**
+ * Whether a listed document's apply waits across a task before it is queued
+ * or installed: a submitted delete to retry, an image to read, or a stash
+ * row's conversion. Any other row is queued or installed within the task
+ * that applies the listing. A landing row is queued there and installs at
+ * its turn, a later task, after the listing's chat-composer rows.
+ */
+function applyWaitsAcrossTask(document: DraftDocument): boolean {
+  return (
+    document.kind === "stash-entry" ||
+    composerSubmittedDraftDeleteIsPending(document.draftId) ||
+    documentBlobRead(document) !== null
+  );
+}
+
+/**
+ * The images a document's apply reads from its owner host, with the client
+ * it reads them on, or `null` when it reads none.
+ */
+function documentBlobRead(document: DraftDocument): {
+  readonly client: VersionedHostRequester<HostRpcRegistry>;
+  readonly hashes: readonly string[];
+} | null {
+  const client = sessionClients.get(document.ownerHostId);
+  const hashes = blobHashesOfDocument(document);
+  return client === undefined || hashes.length === 0
+    ? null
+    : { client, hashes };
+}
 
 function rejectRetiredDraftDocument(document: DraftDocument): boolean {
   if (document.kind === "stash-entry") return false;
@@ -950,13 +1310,12 @@ async function prefetchDocumentBlobs(
   applySeq: number,
   stillCurrent: () => boolean,
 ): Promise<"abandoned" | "ingested" | "continue"> {
-  const client = sessionClients.get(document.ownerHostId);
-  const hashes = blobHashesOfDocument(document);
-  if (client === undefined || hashes.length === 0) return "continue";
+  const read = documentBlobRead(document);
+  if (read === null) return "continue";
   const images = await readDraftBlobsIntoLocalStore(
     document.ownerHostId,
-    client,
-    hashes,
+    read.client,
+    read.hashes,
   );
   if (
     document.kind === "landing" &&
@@ -998,14 +1357,12 @@ async function prefetchDocumentBlobs(
  * `mintPendingIngestHolderId`.
  */
 function holdDocumentBlobs(document: DraftDocument): string | null {
-  const hashes = blobHashesOfDocument(document);
-  if (!sessionClients.has(document.ownerHostId) || hashes.length === 0) {
-    return null;
-  }
+  const read = documentBlobRead(document);
+  if (read === null) return null;
   const holderId = mintPendingIngestHolderId(
     `draft-mirror-prefetch:${document.ownerHostId}:${document.draftId}`,
   );
-  for (const hash of hashes) holdPendingIngestImageHash(holderId, hash);
+  for (const hash of read.hashes) holdPendingIngestImageHash(holderId, hash);
   return holderId;
 }
 
@@ -1055,39 +1412,57 @@ export async function settleLandingAppliesForTests(): Promise<void> {
  * The document's hashes are held until the apply has installed it or given it
  * up, so custody passes to the document's own root with no gap.
  *
- * `onQueued` is called once a landing document has passed its reads and is
- * waiting for its turn, for a caller that need not wait for the install.
+ * `queue` is for a caller that need not wait for the install: its `queued`
+ * is called once a landing document has passed its reads and is waiting for
+ * its turn, or a chat-composer document for its listing's install.
  */
 async function applyHostDocument(
   document: DraftDocument,
   stashImages: ReadonlyMap<string, ImageBlob> | null,
-  onQueued: (() => void) | null,
+  queue: ApplyQueue | null,
   stillCurrent: () => boolean,
 ): Promise<boolean> {
   if (!stillCurrent()) return false;
   const holderId = holdDocumentBlobs(document);
+  const trackApplying = document.kind !== "stash-entry";
+  if (trackApplying) {
+    applyingDraftIds.set(
+      document.draftId,
+      (applyingDraftIds.get(document.draftId) ?? 0) + 1,
+    );
+  }
   try {
     return await applyHeldHostDocument(
       document,
       stashImages,
-      onQueued,
+      queue,
       stillCurrent,
     );
   } finally {
+    if (trackApplying) {
+      const remaining = (applyingDraftIds.get(document.draftId) ?? 0) - 1;
+      if (remaining > 0) {
+        applyingDraftIds.set(document.draftId, remaining);
+      } else {
+        applyingDraftIds.delete(document.draftId);
+      }
+    }
     if (holderId !== null) releasePendingIngestImageHashes(holderId);
   }
 }
 
 /**
  * Apply a host document for a caller that need not wait for its install:
- * resolves once a landing document is queued for its turn, so a caller
- * applying rows one after another does not wait a window per row and its rows
- * land together; anything else resolves once applied. It never rejects:
- * `installed` settles when the apply has, and carries its failure.
+ * resolves once a landing document is queued for its turn, or a chat-composer
+ * document for `composerInstalls`, so a caller applying rows one after
+ * another does not wait per row and its rows land together; anything else
+ * resolves once applied. It never rejects: `installed` settles when the apply
+ * has, and carries its failure.
  */
 function queueHostDocument(
   document: DraftDocument,
   stillCurrent: () => boolean,
+  composerInstalls: ComposerListingInstalls,
 ): Promise<QueuedDraftUpsert> {
   return new Promise((resolve) => {
     const queued = (): void => {
@@ -1096,7 +1471,7 @@ function queueHostDocument(
     const installed = applyHostDocument(
       document,
       null,
-      queued,
+      { queued, composerInstalls },
       stillCurrent,
     ).then(() => undefined);
     installed.then(queued, queued);
@@ -1119,7 +1494,7 @@ async function applyHeldHostDocument(
    * host's blobs and converts the row itself, answering `"ingested"` above.
    */
   stashImages: ReadonlyMap<string, ImageBlob> | null,
-  onQueued: (() => void) | null,
+  queue: ApplyQueue | null,
   stillCurrent: () => boolean,
 ): Promise<boolean> {
   if (document.kind === "landing") {
@@ -1136,6 +1511,8 @@ async function applyHeldHostDocument(
   // its head read), and cloud heads carry revision 0 so nothing later
   // fences an older head by revision: whoever reserved last wins the row.
   const applySeq = cloudIngestSeq;
+  if (queue !== null && applyWaitsAcrossTask(document))
+    queue.composerInstalls.install();
   if (rejectRetiredDraftDocument(document)) return false;
   if (composerSubmittedDraftDeleteIsPending(document.draftId)) {
     await retrySubmittedDraftDelete(document.draftId);
@@ -1163,12 +1540,32 @@ async function applyHeldHostDocument(
     return true;
   }
   if (document.kind === "landing") {
-    return installLandingHostDocument(document, stillCurrent, onQueued);
+    return installLandingHostDocument(
+      document,
+      stillCurrent,
+      queue === null ? null : queue.queued,
+    );
   }
   if (document.kind === "chat-composer") {
-    return applyComposerHostDocument(document);
+    return installComposerHostDocument(document, queue, stillCurrent);
   }
   return applyNewChatHostDocument(document);
+}
+
+/**
+ * A chat-composer document past its reads: installed now, or with its
+ * listing's other queued rows.
+ */
+async function installComposerHostDocument(
+  document: Extract<DraftDocument, { kind: "chat-composer" }>,
+  queue: ApplyQueue | null,
+  stillCurrent: () => boolean,
+): Promise<boolean> {
+  if (predatesComposerDelete(document)) return false;
+  if (queue === null) return applyComposerHostDocument(document);
+  const taken = queue.composerInstalls.wait(document, stillCurrent);
+  queue.queued();
+  return taken;
 }
 
 /** A landing document past its reads: it waits for its turn, then installs. */
@@ -1380,6 +1777,7 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
     if (owedByAnotherAccount(draft.editAccount)) continue;
     out.push({
       generation: draft.generation,
+      editAccount: draft.editAccount,
       write: landingComposerWrite(draft),
     });
   }
@@ -1389,6 +1787,7 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
     if (owedByAnotherAccount(draft.editAccount)) continue;
     out.push({
       generation: draft.generation,
+      editAccount: draft.editAccount,
       write: chatComposerWrite(address, draft.draftId, draft),
     });
   }
@@ -1402,6 +1801,7 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
     if (owedByAnotherAccount(draft.editAccount)) continue;
     out.push({
       generation: draft.generation,
+      editAccount: draft.editAccount,
       write: interviewDraftWrite({
         draftId: draft.draftId,
         target: requiredChatTarget({
@@ -1429,6 +1829,7 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
       .setNewChatOwnerHostId(epicId, hostId);
     out.push({
       generation: patch.generation,
+      editAccount: patch.editAccount,
       write: newChatComposerWrite(epicId, patch.draftId, patch),
     });
   }
@@ -1547,9 +1948,18 @@ function routeLocalDelete(draftId: string): void {
   if (hostId === null) return;
   const session = sessions.get(hostId)?.session;
   if (session === undefined) return;
-  void session.deleteOnHostOutcome(draftId).then((outcome) => {
-    settleLandingDeleteOutcome(draftId, hostId, outcome);
-  });
+  void session
+    .deleteOwedOnHost(draftId, pendingLandingDraftEditAccount(draftId))
+    .then((outcome) => {
+      const client = sessionClients.get(hostId);
+      const editAccount = pendingLandingDraftEditAccount(draftId);
+      if (
+        editAccount !== undefined &&
+        (client === undefined || !sendsAsDraftOwner(client, editAccount))
+      )
+        return;
+      settleLandingDeleteOutcome(draftId, hostId, outcome);
+    });
 }
 
 /**
@@ -1567,21 +1977,27 @@ async function retractDraftThroughHost(
   hostId: string,
   draftId: string,
 ): Promise<void> {
+  const editAccount =
+    pendingLandingDraftEditAccount(draftId) ??
+    pendingSubmittedDraftDelete(draftId)?.editAccount;
   const session = sessions.get(hostId)?.session;
   if (session !== undefined) {
-    const outcome = await session.retractOnHostOutcome(draftId);
+    const outcome = await session.retractOwedOnHost(draftId, editAccount);
     if (outcome !== "failed") sink.settleDelete(hostId, draftId, outcome);
     return;
   }
   const client = sessionClients.get(hostId);
   if (client === undefined) return;
+  if (!sendsAsDraftOwner(client, editAccount)) return;
   try {
+    const signal = draftMirrorWriteSignal();
     const response = await client.requestAsVersion(
       "drafts.retract",
       { draftId },
       {
         ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
-        ...draftMirrorRequestLifetime(draftMirrorWriteSignal()),
+        ...draftMirrorRequestLifetime(signal),
+        dispatchSignal: draftOwnerDispatchSignal(signal, client, editAccount),
       },
     );
     sink.settleDelete(
@@ -1699,18 +2115,33 @@ export async function deleteDeliveredLandingDraft(
   client: VersionedHostRequester<HostRpcRegistry> | null,
 ): Promise<DraftDeleteOutcome> {
   const session = sessions.get(target.hostId)?.session;
-  if (session !== undefined)
-    return session.deleteDeliveredOnHost(
+  if (session !== undefined) {
+    const requester = sessionClients.get(target.hostId);
+    if (
+      requester === undefined ||
+      !sendsAsQueueOwner(requester, target.accountId)
+    )
+      return "failed";
+    const outcome = await session.deleteDeliveredOnHost(
       draftId,
       target.accountId,
       target.retract === true,
     );
-  if (client === null || client.getRequestContextUserId() !== target.accountId)
+    return sendsAsQueueOwner(requester, target.accountId) ? outcome : "failed";
+  }
+  if (client === null || !sendsAsQueueOwner(client, target.accountId))
     return "failed";
   try {
+    const signal = draftMirrorWriteSignal();
     const options = {
       ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
-      ...draftMirrorRequestLifetime(draftMirrorWriteSignal()),
+      ...draftMirrorRequestLifetime(signal),
+      dispatchSignal: guardHostDispatch(
+        AbortSignal.any([signal]),
+        () =>
+          hostDispatchIsCurrent(signal) &&
+          sendsAsQueueOwner(client, target.accountId),
+      ),
     };
     const removed =
       target.retract === true
@@ -1723,6 +2154,7 @@ export async function deleteDeliveredLandingDraft(
           ).retracted
         : (await client.requestAsVersion("drafts.delete", { draftId }, options))
             .deleted;
+    if (!sendsAsQueueOwner(client, target.accountId)) return "failed";
     return removed ? "deleted" : "absent";
   } catch (error) {
     if (isDraftDeleteAbsent(error)) return "absent";
@@ -1782,7 +2214,7 @@ export function upsertMirroredDraft(
     "drafts.upsert",
     { draft },
     {
-      ...RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS,
+      ...RELEASED_DRAFT_UPSERT_OPTIONS,
       signal,
       dispatchSignal,
     },
@@ -1864,36 +2296,77 @@ function openDraftMirrorSession(
   const session = new DraftMirrorSession({
     hostId: args.hostId,
     rpc: {
-      list: async () => {
+      list: async (draftIds) => {
         const listed = await args.client.requestAsVersion(
           "drafts.list",
-          {},
-          RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS,
+          draftIds === null ? {} : { draftIds: [...draftIds] },
+          DRAFT_LIST_OPTIONS,
         );
         if (sessions.get(args.hostId)?.session === session) {
           setCloudScopeId(args.hostId, listed.scopeId ?? null);
         }
         return listed;
       },
-      upsert: (draft, signal) => upsertMirroredDraft(args, draft, signal),
-      delete: (draftId, signal) =>
-        args.client.requestAsVersion(
-          "drafts.delete",
-          { draftId },
-          {
-            ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
-            ...draftMirrorRequestLifetime(signal),
-          },
-        ),
-      retract: (draftId, signal) =>
-        args.client.requestAsVersion(
-          "drafts.retract",
-          { draftId },
-          {
-            ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
-            ...draftMirrorRequestLifetime(signal),
-          },
-        ),
+      upsert: (draft, signal, editAccount) => {
+        if (!sendsAsDraftOwner(args.client, editAccount))
+          return Promise.reject(
+            new DOMException("Draft owner changed", "AbortError"),
+          );
+        const guarded = draftOwnerDispatchSignal(
+          signal,
+          args.client,
+          editAccount,
+        );
+        return ownerCheckedResult(
+          upsertMirroredDraft(args, draft, guarded),
+          args.client,
+          editAccount,
+        );
+      },
+      delete: (draftId, signal, editAccount) =>
+        !sendsAsDraftOwner(args.client, editAccount)
+          ? Promise.reject(
+              new DOMException("Draft owner changed", "AbortError"),
+            )
+          : ownerCheckedResult(
+              args.client.requestAsVersion(
+                "drafts.delete",
+                { draftId },
+                {
+                  ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
+                  ...draftMirrorRequestLifetime(signal),
+                  dispatchSignal: draftOwnerDispatchSignal(
+                    signal,
+                    args.client,
+                    editAccount,
+                  ),
+                },
+              ),
+              args.client,
+              editAccount,
+            ),
+      retract: (draftId, signal, editAccount) =>
+        !sendsAsDraftOwner(args.client, editAccount)
+          ? Promise.reject(
+              new DOMException("Draft owner changed", "AbortError"),
+            )
+          : ownerCheckedResult(
+              args.client.requestAsVersion(
+                "drafts.retract",
+                { draftId },
+                {
+                  ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
+                  ...draftMirrorRequestLifetime(signal),
+                  dispatchSignal: draftOwnerDispatchSignal(
+                    signal,
+                    args.client,
+                    editAccount,
+                  ),
+                },
+              ),
+              args.client,
+              editAccount,
+            ),
     },
     streamClient: args.streamClient,
     sink,
@@ -2032,15 +2505,23 @@ export async function adoptUnadoptedLandingDraftsForHost(
   for (const draft of collectUnadoptedLandingDrafts()) {
     if (wanted !== null && !wanted.has(draft.id)) continue;
     if (owedByAnotherAccount(draft.editAccount)) continue;
+    if (client !== undefined && !sendsAsDraftOwner(client, draft.editAccount))
+      continue;
     adoptLandingDraft(draft.id, hostId);
     if (client === undefined) continue;
     const hashes = blobHashesFromContent(draft.content);
     uploads.push(
-      putDraftBlobs(hostId, client, hashes, currentDraftBlobOwnerId()).then(
-        (confirmed) => {
+      putDraftBlobs(
+        hostId,
+        draftBlobClientForOwner(client, draft.editAccount),
+        hashes,
+        draft.editAccount === undefined
+          ? currentDraftBlobOwnerId()
+          : client.getRequestContextUserId(),
+      ).then((confirmed) => {
+        if (sendsAsDraftOwner(client, draft.editAccount))
           rememberLandingBlobsOnHost(draft.id, confirmed);
-        },
-      ),
+      }),
     );
   }
   await Promise.all(uploads);
@@ -2055,6 +2536,8 @@ export function resetDraftMirrorCoordinatorForTests(): void {
   drainingWrites.clear();
   sessionClients.clear();
   knownLandingDraftIds.clear();
+  applyingDraftIds.clear();
+  deletedComposerLines.clear();
   cloudScopeIdByHost.clear();
   composerHostByDraftKey.clear();
   interviewHostByKey.clear();
@@ -2149,9 +2632,14 @@ export async function retrySubmittedDraftDelete(
   const session = sessions.get(pending.hostId)?.session;
   if (session === undefined) return;
   const outcome = pending.retract
-    ? await session.retractOnHostOutcome(draftId)
-    : await session.deleteOnHostOutcome(draftId);
-  if (outcome !== "failed") {
+    ? await session.retractOwedOnHost(draftId, pending.editAccount)
+    : await session.deleteOwedOnHost(draftId, pending.editAccount);
+  const client = sessionClients.get(pending.hostId);
+  if (
+    outcome !== "failed" &&
+    (pending.editAccount === undefined ||
+      (client !== undefined && sendsAsDraftOwner(client, pending.editAccount)))
+  ) {
     useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
   }
 }
@@ -2489,16 +2977,21 @@ export function deleteLandingDraftThroughHost(
   deleteLandingDraftOnHost(draftId, hostId);
   if (sessions.has(hostId) || client === null) return;
   if (pendingLandingDraftDeleteHostId(draftId) !== hostId) return;
+  const editAccount = pendingLandingDraftEditAccount(draftId);
+  if (!sendsAsDraftOwner(client, editAccount)) return;
+  const signal = draftMirrorWriteSignal();
   void client
     .requestAsVersion(
       "drafts.delete",
       { draftId },
       {
         ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
-        ...draftMirrorRequestLifetime(draftMirrorWriteSignal()),
+        ...draftMirrorRequestLifetime(signal),
+        dispatchSignal: draftOwnerDispatchSignal(signal, client, editAccount),
       },
     )
     .then((response) => {
+      if (!sendsAsDraftOwner(client, editAccount)) return;
       settleLandingDeleteOutcome(
         draftId,
         hostId,
@@ -2506,6 +2999,7 @@ export function deleteLandingDraftThroughHost(
       );
     })
     .catch((error: unknown) => {
+      if (!sendsAsDraftOwner(client, editAccount)) return;
       if (isDraftDeleteAbsent(error)) {
         settleLandingDeleteOutcome(draftId, hostId, "absent");
         return;

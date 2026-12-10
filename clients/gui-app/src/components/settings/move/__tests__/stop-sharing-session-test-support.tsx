@@ -24,6 +24,7 @@ import {
 } from "@/lib/host-rpc-policy/host-method-policy-table";
 
 import { StopSharingSession } from "@/components/settings/move/stop-sharing-session";
+import { StopNotes } from "@/components/settings/move/stop-notes";
 import { AddProviderProfileDialog } from "@/components/settings/panels/add-provider-profile-dialog";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type {
@@ -496,6 +497,7 @@ export function started(
     pending: null,
     pack: null,
     targetRefusal,
+    acceptsCode: null,
   };
 }
 
@@ -553,6 +555,7 @@ function SessionView(props: {
         onOpenChange={setOpen}
       />
       {afterStop}
+      <StopNotes />
       {props.showToaster ? <Toaster /> : null}
     </>
   );

@@ -25,6 +25,7 @@ import type {
   BrowserViewGuestFrameRehideRequested,
   BrowserViewGuestInputHeld,
   BrowserViewPagePromptChange,
+  BrowserViewPasskeyPickerChange,
   LoginImportResult,
   LoginImportScan,
   LoginImportSource,
@@ -138,6 +139,10 @@ export function buildBrowserViewBridge(): { browserView: BrowserViewBridge } {
         invokeRunnerHost(
           RunnerHostInvoke.browserViewForgetLogins,
         ) as Promise<boolean>,
+      closeRealTabsOfTask: (epicId) =>
+        invokeRunnerHost(RunnerHostInvoke.browserViewCloseRealTabsOfTask, {
+          epicId,
+        }) as Promise<void>,
       // A domain, and main confirms it before a single frame leaves: the
       // renderer may ask for one row to be cleared, and may not perform it.
       clearSavedLoginSite: (domain) =>
@@ -295,6 +300,16 @@ export function buildBrowserViewBridge(): { browserView: BrowserViewBridge } {
       answerPagePrompt: (input) =>
         invokeRunnerHost(
           RunnerHostInvoke.browserViewPagePromptAnswer,
+          input,
+        ) as Promise<void>,
+      onPasskeyPickerChange: (handler) =>
+        subscribe<BrowserViewPasskeyPickerChange>(
+          RunnerHostEvent.browserViewPasskeyPickerChange,
+          handler,
+        ),
+      answerPasskeyPicker: (input) =>
+        invokeRunnerHost(
+          RunnerHostInvoke.browserViewPasskeyPickerAnswer,
           input,
         ) as Promise<void>,
       onGuestInputHeld: (handler) =>

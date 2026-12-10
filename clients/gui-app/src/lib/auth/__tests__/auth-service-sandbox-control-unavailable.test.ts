@@ -87,6 +87,12 @@ function sandboxSpies() {
     getSandboxCosts: vi.fn<IRunnerHost["getSandboxCosts"]>(() =>
       Promise.resolve({ kind: "network-error" as const, detail: "unscripted" }),
     ),
+    getSandboxCost: vi.fn<IRunnerHost["getSandboxCost"]>(() =>
+      Promise.resolve({ kind: "network-error" as const, detail: "unscripted" }),
+    ),
+    getSandbox: vi.fn<IRunnerHost["getSandbox"]>(() =>
+      Promise.resolve({ kind: "network-error" as const, detail: "unscripted" }),
+    ),
     getSandboxCatalogue: vi.fn<IRunnerHost["getSandboxCatalogue"]>(() =>
       Promise.resolve({ kind: "network-error" as const, detail: "unscripted" }),
     ),
@@ -148,12 +154,14 @@ describe("AuthService sandbox control on a build that cannot reach it", () => {
     ).toBeNull();
   });
 
-  it("answers every one of the eleven calls with the unavailable failure and never reaches the runner host", async () => {
+  it("answers every one of the thirteen calls with the unavailable failure and never reaches the runner host", async () => {
     const { service, spies } = makeService(REASON);
     const unavailable = { kind: "unavailable", reason: REASON };
 
     expect(await service.listSandboxes()).toEqual(unavailable);
     expect(await service.getSandboxCosts()).toEqual(unavailable);
+    expect(await service.getSandboxCost("sbx_1")).toEqual(unavailable);
+    expect(await service.getSandbox("sbx_1")).toEqual(unavailable);
     expect(await service.getSandboxCatalogue(null)).toEqual(unavailable);
     expect(await service.getTraycerModels()).toEqual(unavailable);
     expect(await service.createSandbox(CREATE_REQUEST)).toEqual(unavailable);
@@ -170,6 +178,8 @@ describe("AuthService sandbox control on a build that cannot reach it", () => {
 
     expect(spies.listSandboxes).not.toHaveBeenCalled();
     expect(spies.getSandboxCosts).not.toHaveBeenCalled();
+    expect(spies.getSandboxCost).not.toHaveBeenCalled();
+    expect(spies.getSandbox).not.toHaveBeenCalled();
     expect(spies.getSandboxCatalogue).not.toHaveBeenCalled();
     expect(spies.getTraycerModels).not.toHaveBeenCalled();
     expect(spies.createSandbox).not.toHaveBeenCalled();

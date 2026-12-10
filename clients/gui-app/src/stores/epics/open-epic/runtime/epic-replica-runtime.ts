@@ -1,3 +1,4 @@
+import type { BodyOwnerCoverage } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type {
   ArtifactBodyCarryManifest,
   ArtifactPublishedSeqDemand,
@@ -537,7 +538,8 @@ export interface EpicReplicaRuntime {
     sourceDocGuid: string | null,
     targetDocGuid: string,
   ): ArtifactBodyReplaySource | null;
-  retryArtifactBody(artifactId: string): void;
+  settleBodyCarryOwners(input: BodyOwnerCoverage): void;
+  retryArtifactBody(artifactId: string, refusal: string | undefined): void;
   setArtifactPublishedSeqDemand(
     artifactId: string,
     need: ArtifactPublishedSeqDemand | null,
@@ -586,11 +588,11 @@ export function createEpicReplicaRuntime(
   let transportDetached = false;
   let poolStatusAuthority: string | null = null;
   let poolRecordsAuthority: string | null = null;
-  let poolTaskReady = false;
+  let taskReady = false;
   let poolOpenRecordsDenied = false;
   let poolOpenStatus: "pending" | "closed" | "failed" = "pending";
-  let poolTaskFenced = false;
-  let poolPermissionTransition = false;
+  let taskFenced = false;
+  let permissionTransition = false;
   /**
    * Named apart from the accessor it backs, so a reader is never asking whether
    * the method shadows the binding inside its own body.
@@ -747,7 +749,7 @@ export function createEpicReplicaRuntime(
    * snapshot has seeded it - and only the outcome carries that.
    */
   function sendOutbound(request: EpicOutboundRequest): SendOutcome {
-    if (poolTaskFenced) return { kind: "dropped", reason: "no-transport" };
+    if (taskFenced) return { kind: "dropped", reason: "no-transport" };
     if (installedArm !== "lanes" || laneArm === null) {
       return adapter.send(request);
     }
@@ -792,6 +794,7 @@ export function createEpicReplicaRuntime(
 
   const rooms = createEpicRoomsReplica({
     environment,
+    retainBodySyncOnSeed: onPool,
     session: control.facts,
     tier,
     sink: roomsSink,
@@ -949,7 +952,7 @@ export function createEpicReplicaRuntime(
       send: async (command) => {
         if (
           transportDetached ||
-          poolTaskFenced ||
+          taskFenced ||
           control.facts.transportStatus() !== "open" ||
           !control.facts.hasFreshRootSnapshotForOpenCycle()
         ) {
@@ -972,7 +975,7 @@ export function createEpicReplicaRuntime(
   ): void {
     if (
       command.intent.kind !== "delete-artifact" ||
-      poolTaskFenced ||
+      taskFenced ||
       transportDetached
     )
       return;
@@ -1215,11 +1218,10 @@ export function createEpicReplicaRuntime(
   function adoptReplacementWrites(
     request: RuntimeWriteAdoptionRequest,
   ): boolean {
-    if (!onPool || disposed || transportDetached || poolTaskFenced)
-      return false;
+    if (!onPool || disposed || transportDetached || taskFenced) return false;
     if (request.phase === "prepare") {
       const viewerId = getCurrentUserId();
-      if (!poolTaskReady || viewerId === null) return false;
+      if (!taskReady || viewerId === null) return false;
       const prefix = readEpicWriteAdoptionPrefix(request.commands);
       if (prefix === null) return false;
       let accepted = false;
@@ -1391,71 +1393,72 @@ export function createEpicReplicaRuntime(
           },
           epicId,
           environment,
-          stateStreamClientFactory: onPool
-            ? (id, callbacks, resume) =>
-                laneSelection.stateStreamClientFactory(
-                  id,
-                  {
-                    ...callbacks,
-                    onResumed: (frame) => {
-                      callbacks.onResumed(frame);
-                      // A resume can be followed by replay deltas. If the
-                      // subscribe was already in flight when an adoption was
-                      // prepared, ask for a full records answer before sending.
-                      if (!hasCarriedWritesToSend()) return;
-                      environment.scheduler.scheduleMicrotask(() => {
-                        if (
-                          !isDisposed() &&
-                          !poolTaskFenced &&
-                          !transportDetached &&
-                          poolRecordsAuthority === null &&
-                          hasCarriedWritesToSend()
-                        )
-                          laneArm?.reopenRecordsTransport();
-                      });
-                    },
-                  },
-                  () => (hasCarriedWritesToSend() ? null : resume()),
-                )
-            : laneSelection.stateStreamClientFactory,
-          statusStreamClientFactory: onPool
-            ? (id, callbacks) =>
-                laneSelection.statusStreamClientFactory(id, {
-                  ...callbacks,
-                  onSnapshot: (frame, durability) => {
-                    // A deleted snapshot also clears permission. Publish both
-                    // facts before a first-open candidate chooses how to close.
-                    delivery.batch(() => {
-                      callbacks.onSnapshot(frame, durability);
-                      poolStatusAuthority = frame.authorityEpoch;
-                      notePoolTaskReady();
-                      if (hasCarriedWritesToSend())
-                        drainWritePathsAfterReconnect();
-                    });
-                  },
-                  onTransition: (frame, durability) => {
-                    poolPermissionTransition =
-                      frame.kind === "permissionChanged";
-                    try {
-                      callbacks.onTransition(frame, durability);
-                    } finally {
-                      poolPermissionTransition = false;
-                    }
-                  },
-                })
-            : (id, callbacks) =>
-                laneSelection.statusStreamClientFactory(id, {
-                  ...callbacks,
-                  // As on the pool: a deleted snapshot also clears permission,
-                  // and the window closes the task on the first it reads.
-                  onSnapshot: (frame, durability) => {
-                    delivery.batch(() => {
-                      callbacks.onSnapshot(frame, durability);
-                    });
-                  },
-                }),
+          stateStreamClientFactory: (id, callbacks, resume) =>
+            laneSelection.stateStreamClientFactory(
+              id,
+              {
+                ...callbacks,
+                // A records-only reseed carries both the reset and the replacement rows.
+                onSnapshot: (frame) =>
+                  delivery.batch(() => callbacks.onSnapshot(frame)),
+                onResumed: (frame) => {
+                  callbacks.onResumed(frame);
+                  // A pool resume can be followed by replay deltas. If the
+                  // subscribe was already in flight when an adoption was
+                  // prepared, ask for a full records answer before sending.
+                  if (!onPool || !hasCarriedWritesToSend()) return;
+                  environment.scheduler.scheduleMicrotask(() => {
+                    if (
+                      !isDisposed() &&
+                      !taskFenced &&
+                      !transportDetached &&
+                      poolRecordsAuthority === null &&
+                      hasCarriedWritesToSend()
+                    )
+                      laneArm?.reopenRecordsTransport();
+                  });
+                },
+              },
+              onPool
+                ? () => (hasCarriedWritesToSend() ? null : resume())
+                : resume,
+            ),
+          statusStreamClientFactory: (id, callbacks) =>
+            laneSelection.statusStreamClientFactory(id, {
+              ...callbacks,
+              onSnapshot: (frame, durability) => {
+                // A positive loss on the epoch-changing frame must reach the old view.
+                permissionTransition =
+                  grantedRole(frame.permissionRole) === null ||
+                  frame.deletion.state === "deleted";
+                try {
+                  delivery.batch(() => {
+                    callbacks.onSnapshot(frame, durability);
+                    poolStatusAuthority = frame.authorityEpoch;
+                    noteTaskReady();
+                    if (onPool && hasCarriedWritesToSend())
+                      drainWritePathsAfterReconnect();
+                  });
+                } finally {
+                  permissionTransition = false;
+                }
+              },
+              onTransition: (frame, durability) => {
+                permissionTransition =
+                  (frame.kind === "permissionChanged" &&
+                    grantedRole(frame.permissionRole) === null) ||
+                  frame.kind === "epicDeleted";
+                try {
+                  delivery.batch(() =>
+                    callbacks.onTransition(frame, durability),
+                  );
+                } finally {
+                  permissionTransition = false;
+                }
+              },
+            }),
           getCurrentUserId,
-          isDisposed: () => isDisposed() || poolTaskFenced,
+          isDisposed: () => isDisposed() || taskFenced,
           onStateSlices: (slices) => {
             delivery.batch(() => {
               records.applyLaneState(slices);
@@ -1468,34 +1471,35 @@ export function createEpicReplicaRuntime(
           // two subscriptions - which is exactly why neither could be left
           // implicit in a call the way `@1` leaves both.
           onStateLeadSnapshot: (authorityEpoch) => {
-            if (poolTaskFenced) return;
+            if (taskFenced) return;
             delivery.batch(() => {
               records.publishLaneSnapshotLoaded();
-              if (onPool) {
-                poolRecordsAuthority = authorityEpoch;
-                if (poolOpenStatus === "failed") {
-                  fencePoolTask("failed");
-                  return;
-                }
-                notePoolTaskReady();
-                if (hasCarriedWritesToSend()) drainWritePathsAfterReconnect();
+              poolRecordsAuthority = authorityEpoch;
+              if (onPool && poolOpenStatus === "failed") {
+                fenceTask("failed");
+                return;
               }
+              noteTaskReady();
+              if (onPool && hasCarriedWritesToSend())
+                drainWritePathsAfterReconnect();
             });
           },
           onControlEvent: (event) => {
             delivery.batch(() => {
-              if (
-                onPool &&
-                event.kind === "transport-status" &&
-                event.carriesRecords &&
-                event.status === "open" &&
-                event.continuity !== "continued"
-              ) {
-                poolRecordsAuthority = null;
-              }
-              applyControlEvent(event);
               if (onPool && event.kind === "transport-status")
-                applyPoolLaneStatus(event);
+                invalidatePoolAuthority(event);
+              applyControlEvent(event);
+              if (event.kind !== "transport-status") return;
+              if (onPool) applyPoolLaneStatus(event);
+              else if (
+                event.status === "closed" &&
+                (event.ownsControlCycle || event.carriesRecords) &&
+                event.reason?.kind === "fatalError" &&
+                event.reason.details.retryable !== true &&
+                (event.reason.details.code === "FORBIDDEN" ||
+                  event.reason.details.code === "NOT_FOUND")
+              )
+                applyControlEvent({ kind: "permission-changed", role: null });
             });
           },
           getWorkspaceContext: () =>
@@ -1549,22 +1553,20 @@ export function createEpicReplicaRuntime(
             );
           },
           onRoomEvent: (event, bodyMoved) => {
+            if (taskFenced) return;
             if (bodyMoved) rooms.noteBodyMoved(event.artifactRoomId);
-            // The pool opens a successor lane on a move. Keep the pending
-            // body until its seed tells us whether the editor changed.
-            if (
-              onPool &&
-              bodyMoved &&
-              tier.hasDirtyBody(event.artifactRoomId)
-            ) {
+            if (bodyMoved && tier.holdsBody(event.artifactRoomId)) {
+              // Retire the worker attachment and archive its basis. The renderer
+              // keeps the mounted editor while the replacement lane opens.
+              tier.invalidate(event.artifactRoomId, true);
               return;
             }
             if (
-              onPool &&
               event.kind === "room-snapshot" &&
-              tier.replacesDirtyBody(event.artifactRoomId, event.docGuid)
+              (onPool || getCurrentUserId() !== null) &&
+              tier.replacesHeldBody(event.artifactRoomId, event.docGuid)
             ) {
-              fencePoolTask("replace");
+              fenceTask("replace");
               return;
             }
             delivery.batch(() => {
@@ -1598,13 +1600,13 @@ export function createEpicReplicaRuntime(
       !poolOpenRecordsDenied &&
       poolRecordsAuthority !== null
     ) {
-      fencePoolTask("failed");
+      fenceTask("failed");
     }
   }
 
   function applyPoolAccessDenied(ownsControlCycle: boolean): void {
     if (!ownsControlCycle) {
-      if (!poolTaskReady) {
+      if (!taskReady) {
         poolOpenRecordsDenied = true;
         settlePoolOpenDenial();
       }
@@ -1612,7 +1614,20 @@ export function createEpicReplicaRuntime(
     }
     if (!control.sink.read().accessLost)
       applyControlEvent({ kind: "permission-changed", role: null });
-    if (!poolTaskReady) fencePoolTask("failed");
+    if (!taskReady) fenceTask("failed");
+  }
+
+  function invalidatePoolAuthority(
+    event: Extract<EpicControlEvent, { kind: "transport-status" }>,
+  ): void {
+    if (
+      event.carriesRecords &&
+      event.status === "open" &&
+      event.continuity !== "continued"
+    )
+      poolRecordsAuthority = null;
+    if (!taskReady && event.ownsControlCycle && event.continuity === null)
+      poolStatusAuthority = null;
   }
 
   function applyPoolLaneStatus(
@@ -1631,35 +1646,35 @@ export function createEpicReplicaRuntime(
     }
     // EPIC_NOT_FOUND is the pool's task-wide refusal. An independent status
     // failure can precede the records verdict, so leave records alive for it.
-    if (
-      !poolTaskReady &&
-      event.ownsControlCycle &&
-      fatal !== "EPIC_NOT_FOUND"
-    ) {
+    if (!taskReady && event.ownsControlCycle && fatal !== "EPIC_NOT_FOUND") {
       endPoolOpenStatus(fatal === null ? "closed" : "failed");
       return;
     }
-    if (fatal !== null || (event.carriesRecords && poolOpenStatus === "failed"))
-      fencePoolTask("failed");
+    if (fatal === "EPIC_NOT_FOUND") fenceTask("refused");
+    else if (
+      fatal !== null ||
+      (event.carriesRecords && poolOpenStatus === "failed")
+    )
+      fenceTask("failed");
   }
 
-  function notePoolTaskReady(): void {
+  function noteTaskReady(): void {
     if (
-      poolTaskFenced ||
-      poolTaskReady ||
+      taskFenced ||
+      taskReady ||
       !control.facts.isWritableRole() ||
       poolStatusAuthority === null ||
       poolStatusAuthority !== poolRecordsAuthority
     )
       return;
-    poolTaskReady = true;
+    taskReady = true;
     delivery.publish({ poolTaskStatus: "status-ready" });
   }
 
-  function fencePoolTask(outcome: "replace" | "failed"): void {
-    if (poolTaskFenced) return;
-    poolTaskFenced = true;
-    if (outcome === "replace") {
+  function fenceTask(outcome: "replace" | "failed" | "refused"): void {
+    if (taskFenced) return;
+    taskFenced = true;
+    if (onPool && outcome === "replace") {
       poolReplacementWriteEvidence = commandQueue.pending().map((command) => ({
         commandId: command.commandId,
         dispatch: unsentPoolCommands.has(command.commandId)
@@ -1672,7 +1687,7 @@ export function createEpicReplicaRuntime(
     }
     delivery.batch(() => {
       records.overlay.interruptWriteSend();
-      if (outcome === "failed") abandonUnsentAdoptions();
+      if (outcome !== "replace") abandonUnsentAdoptions();
       // A lane may be reporting this from inside its own callback.
       environment.scheduler.scheduleMicrotask(detachTransport);
       delivery.publish({
@@ -1793,6 +1808,10 @@ export function createEpicReplicaRuntime(
     records.overlay.invalidateDeleteAssociations();
     poolRecordsAuthority = null;
     poolStatusAuthority = null;
+    if (taskReady) {
+      taskReady = false;
+      delivery.publish({ poolTaskStatus: null });
+    }
     records.clearUnsyncedQueue();
     if (replacesTransportUnderReset(cause)) {
       control.beginFreshCycle();
@@ -1863,6 +1882,10 @@ export function createEpicReplicaRuntime(
     });
   }
 
+  function holdsNamedComputerBody(): boolean {
+    return getCurrentUserId() !== null && tier.holdsNamedBody();
+  }
+
   /**
    * An adapter asking for the replica to be rebuilt.
    *
@@ -1903,12 +1926,12 @@ export function createEpicReplicaRuntime(
     if (replacementSettledForTransition === transition) return;
     replacementSettledForTransition = transition;
     if (
-      onPool &&
-      poolTaskReady &&
-      !poolPermissionTransition &&
+      (onPool || holdsNamedComputerBody()) &&
+      taskReady &&
+      !permissionTransition &&
       reason === "authority-epoch-changed"
     ) {
-      fencePoolTask("replace");
+      fenceTask("replace");
       return;
     }
     delivery.batch(() => {
@@ -1938,6 +1961,14 @@ export function createEpicReplicaRuntime(
     if (transition.steps.length === 0) {
       installedArm = transition.installed;
       options.delivery.publish({ installedArm });
+      return;
+    }
+    if (
+      installedArm === "lanes" &&
+      transition.installed === "legacy" &&
+      holdsNamedComputerBody()
+    ) {
+      fenceTask("replace");
       return;
     }
     for (const step of transition.steps) {
@@ -2004,13 +2035,13 @@ export function createEpicReplicaRuntime(
    * reconnect wipes it.
    */
   function applySelection(): void {
-    if (disposed || (onPool && (transportDetached || poolTaskFenced))) return;
+    if (disposed || taskFenced || (onPool && transportDetached)) return;
     const verdict =
       laneSelection === null
         ? "legacy"
         : readEpicAdapterVerdict(laneSelection.support);
     if (onPool) {
-      if (verdict === "legacy") fencePoolTask("failed");
+      if (verdict === "legacy") fenceTask("failed");
       if (verdict === "lanes") executeTransition(verdict);
       return;
     }
@@ -2047,10 +2078,10 @@ export function createEpicReplicaRuntime(
   function applyRequiredLaneUnsupported(lane: "status" | "other"): void {
     if (disposed || (!onPool && installedArm !== "lanes")) return;
     if (onPool) {
-      if (lane === "status" && !poolTaskReady) {
+      if (lane === "status" && !taskReady) {
         delivery.batch(() => endPoolOpenStatus("failed"));
       } else {
-        fencePoolTask("failed");
+        fenceTask("failed");
       }
       return;
     }
@@ -2149,7 +2180,7 @@ export function createEpicReplicaRuntime(
    * offer naming state this client has just thrown away.
    */
   function requestFreshSnapshot(): void {
-    if (disposed || poolTaskFenced) return;
+    if (disposed || taskFenced) return;
     delivery.batch(() => {
       records.clearUnsyncedQueue();
       control.beginFreshCycle();
@@ -2184,7 +2215,7 @@ export function createEpicReplicaRuntime(
   function detachTransport(): void {
     if (disposed || transportDetached) return;
     transportDetached = true;
-    tier.cancelCarryWaiters();
+    tier.cancelCarryWaiters(undefined);
     rooms.cancelTakeoverSeedReads();
     // Fence incoming frames and end subscriptions while keeping the local
     // replica and its unsynced work available for the registry to retain.
@@ -2443,6 +2474,7 @@ export function createEpicReplicaRuntime(
       attachment,
       update,
       localSequence,
+      rendererOwned,
       completion,
     }) => {
       if (disposed || installedArm !== "lanes" || docGuid === null) {
@@ -2469,6 +2501,7 @@ export function createEpicReplicaRuntime(
             attachment,
             update,
             localSequence,
+            rendererOwned,
             binding,
           });
     },
@@ -2510,8 +2543,9 @@ export function createEpicReplicaRuntime(
       tier.settleColdState(docKey, update, expectedDocGuid),
     pauseArtifactBodySending: (paused) =>
       tier.pauseSending(paused ? (docKey) => rooms.isOnChain(docKey) : null),
-    retryArtifactBody: (artifactId) => {
-      if (installedArm === "lanes") laneArm?.bodies.retry(artifactId);
+    settleBodyCarryOwners: (input) => tier.settleCarryOwners(input),
+    retryArtifactBody: (artifactId, refusal) => {
+      if (installedArm === "lanes") laneArm?.bodies.retry(artifactId, refusal);
     },
     setArtifactPublishedSeqDemand: (artifactId, need) => {
       if (installedArm === "lanes") {
@@ -2544,11 +2578,19 @@ export function createEpicReplicaRuntime(
       ) {
         return false;
       }
-      const accepted = await tier.acceptExternalCarry(
-        input,
-        isCurrentAttachment,
-      );
-      return accepted && isCurrentAttachment();
+      const settlement = tier.acceptExternalCarry(input, isCurrentAttachment);
+      // Commit and cancel consume the exact reservation synchronously. It may
+      // have been the only reason a terminal room still projected reconnecting.
+      if (
+        (input.admission === "cancel" || input.admission === "commit") &&
+        roomsSink.read().artifactRooms.stateByArtifactId[artifactId] ===
+          "unavailable"
+      )
+        rooms.republishAvailability();
+      const accepted = await settlement;
+      // Integration is a fact about the addressed generation, even after it
+      // stops serving. The renderer fences publication and ACK separately.
+      return accepted && (input.admission === "apply" || isCurrentAttachment());
     },
     readArtifactBodyTakeoverSeed: ({ artifactId, cursor }) =>
       disposed || transportDetached

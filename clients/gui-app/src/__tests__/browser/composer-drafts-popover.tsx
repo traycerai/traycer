@@ -134,6 +134,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         sessions: null,
         updatesExternallyManaged: null,
         previousExit: null,
+        recordsHub: false,
       }),
       "host.notifications.indicatorState": () => ({
         epics: {},
@@ -175,7 +176,6 @@ export function Fixture(): ReactNode {
             onDragOver={() => undefined}
             onDrop={() => undefined}
             onKeyDown={undefined}
-            interceptKeyDown={null}
             onFocus={() => undefined}
             onBlur={() => undefined}
             onEditorReady={null}

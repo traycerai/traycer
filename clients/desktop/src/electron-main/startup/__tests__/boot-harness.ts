@@ -511,6 +511,7 @@ vi.mock("../../ipc/browser-view-ipc", () => ({
       notifySystemResumed: () => undefined,
     },
     preparation: null,
+    flushRemotePartitions: async () => undefined,
   }),
 }));
 vi.mock("../../ipc/soundtrack-recording-ipc", () => ({

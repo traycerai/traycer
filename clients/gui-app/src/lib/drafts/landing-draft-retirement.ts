@@ -252,6 +252,12 @@ export function pendingLandingDraftDeleteHostId(
   return pendingLandingRetirement(draftId)?.hostId ?? null;
 }
 
+export function pendingLandingDraftEditAccount(
+  draftId: string,
+): string | undefined {
+  return pendingLandingRetirement(draftId)?.editAccount;
+}
+
 export function pendingLandingDraftRetractHostId(
   draftId: string,
 ): string | null {
@@ -271,7 +277,24 @@ export function pendingLandingDraftDeletesForHost(
     const receipt = pendingLandingRetirement(draftId);
     if (receipt?.hostId !== hostId) continue;
     if (owedByAnotherAccount(receipt.editAccount)) continue;
-    out.push({ draftId, retract: receipt.retract });
+    out.push({
+      draftId,
+      retract: receipt.retract,
+      ...(receipt.editAccount === undefined
+        ? {}
+        : { editAccount: receipt.editAccount }),
+    });
+  }
+  return out;
+}
+
+/** Every receipt `completeLandingDraftDelete` can still advance. */
+export function unsettledLandingDraftRetirementIds(): readonly string[] {
+  const out: string[] = [];
+  for (const draftId of retiredIds()) {
+    const receipt = readRetirement(draftId);
+    if (receipt === undefined) continue;
+    if (receipt.pendingDelete || !receipt.ownerResolved) out.push(draftId);
   }
   return out;
 }

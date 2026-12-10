@@ -19,6 +19,7 @@ import type {
   ChatQueuedNotificationDigestItem,
   ChatQueuedTaskOverdueItem,
   ChatRunSettings,
+  ChatActiveTurn,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { buildQueuedMessageOrderKey } from "@/components/chat/queued-message-reorder-dnd";
 import {
@@ -341,6 +342,28 @@ describe("<QueuedMessagePanel />", () => {
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
   });
+
+  it.each([
+    { activeTurnStatus: "running" as const, rings: true },
+    { activeTurnStatus: null, rings: false },
+  ])(
+    "rings the Queue running dot only while a turn runs (turn: $activeTurnStatus)",
+    ({ activeTurnStatus, rings }) => {
+      renderPanel({
+        queue: runningQueueState([
+          queuedItem("queue-1", "First queued prompt", "pending"),
+        ]),
+        activeTurnStatus,
+        readOnly: false,
+        canAct: true,
+        onReorder: null,
+      });
+
+      expect(screen.getByLabelText("Queue running")).not.toBeNull();
+      const header = screen.getByTestId("queued-message-header");
+      expect(header.querySelector(".status-ping") !== null).toBe(rings);
+    },
+  );
 
   it("lets the user keep a pending queue resume paused", () => {
     const onPause = vi.fn(() => null);
@@ -2161,6 +2184,7 @@ interface PanelInput {
   readonly canAct: boolean;
   readonly resumeRequested?: boolean;
   readonly keepPausedRequested?: boolean;
+  readonly activeTurnStatus?: ChatActiveTurn["status"] | null;
   readonly onPause?: () => string | null;
   readonly onResume?: () => string | null;
   readonly onReorder:
@@ -2183,7 +2207,11 @@ function StatefulQueuePanel(props: { readonly input: PanelInput }) {
   return (
     <QueuedMessagePanel
       queue={input.queue}
-      activeTurnStatus="running"
+      activeTurnStatus={
+        input.activeTurnStatus === undefined
+          ? "running"
+          : input.activeTurnStatus
+      }
       canAct={input.canAct}
       resumeRequested={input.resumeRequested ?? false}
       keepPausedRequested={input.keepPausedRequested ?? false}

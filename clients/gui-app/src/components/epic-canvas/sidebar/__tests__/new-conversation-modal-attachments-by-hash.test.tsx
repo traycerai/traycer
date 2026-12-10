@@ -11,6 +11,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { CanvasAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 
 import type { ComposerBodyProps } from "@/components/home/composer/composer-body";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
@@ -21,7 +22,10 @@ import {
 } from "@/stores/composer/staged-sandbox-store";
 import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
-import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
+import {
+  setNewConversationAnnotations,
+  useNewConversationModalStore,
+} from "@/stores/epics/new-conversation-modal-store";
 import { SurfacePresentationBoundary } from "@/components/layout/surface-presentation-boundary";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
@@ -677,7 +681,7 @@ vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
   useHostDirectoryList: () => ({ data: [] }),
 }));
 vi.mock("@/hooks/worktree/use-latest-conversation-workspace-seed", () => ({
-  useLatestConversationWorkspaceSeed: () => null,
+  useLatestConversationWorkspaceSeed: () => ({ seed: null, pending: false }),
   latestCreatedConversationOwner: () => null,
 }));
 vi.mock("@/hooks/worktree/use-owner-workspace-inheritance-seed", () => ({
@@ -941,6 +945,64 @@ describe("new-conversation modal: attachments-by-hash submit gate", () => {
     const atoms = collectImageAtoms(message.content);
     expect(atoms[0]?.hash).toBe(BY_HASH_SHA256);
     expect(atoms[0]?.b64content).toBeNull();
+  });
+
+  it("sends a restored inline crop alongside a confirmed hash-only attachment", async () => {
+    recordNegotiatedHostManifest(HOST_ID, {
+      "epic.createChat": { major: 1, minor: 5 },
+    });
+    const cropBytes = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    ]);
+    const crop: CanvasAnnotationRecord = {
+      kind: "browser-annotation",
+      annotationId: "restored-crop",
+      source: {
+        kind: "canvas",
+        artifactId: "canvas",
+        artifactTitle: "Board",
+        boardPath: "board.html",
+        canvasPage: null,
+      },
+      capturedAt: 1,
+      comment: "",
+      counts: { elements: 1, regions: 0, strokes: 0 },
+      elements: [],
+      imageFileName: "crop.png",
+      imageHash: "c".repeat(64),
+      droppedElementCount: 0,
+    };
+    imageStoreMocks.getImageBytes.mockImplementation((hash) =>
+      Promise.resolve(hash === crop.imageHash ? cropBytes : IMAGE_BYTES),
+    );
+    setNewConversationAnnotations(EPIC_ID, USER_ID, [crop]);
+    renderModal(byHashImageDoc("ordinary image and restored crop"));
+
+    act(() => testState.bodySubmit?.());
+    await waitFor(() =>
+      expect(testState.putBlobCalls).toEqual([
+        { sha256: BY_HASH_SHA256, hostId: HOST_ID },
+      ]),
+    );
+    act(() => {
+      releaseOldestPutBlob(true);
+    });
+    await waitFor(() => expect(testState.createRequests).toHaveLength(1));
+
+    const message = sentInitialMessage(testState.createRequests[0]);
+    expect(message).toMatchObject({
+      attachmentsByHash: true,
+      browserAnnotations: [crop],
+    });
+    expect(
+      collectImageAtoms(message.content).map(({ hash, b64content }) => ({
+        hash,
+        b64content,
+      })),
+    ).toEqual([
+      { hash: BY_HASH_SHA256, b64content: null },
+      { hash: null, b64content: Buffer.from(cropBytes).toString("base64") },
+    ]);
   });
 
   it("stays on the inline path when the host has not negotiated epic.createChat@1.2", async () => {

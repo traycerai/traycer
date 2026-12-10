@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 import type {
   OpenSettingsModalOpts,
@@ -34,6 +35,12 @@ export interface SettingsOpenIntent {
   readonly draft: SettingsRuleDraft | null;
   /** The machine to scope Settings to first ({@link OpenSettingsModalOpts}). */
   readonly hostId: string | null;
+  /**
+   * The open's act, counted by the Environment pick store when it names a
+   * machine: the machine steers the page only while no later act happened
+   * ({@link settingsOpenIntentHostId}).
+   */
+  readonly act: number;
 }
 
 interface SettingsOpenIntentState {
@@ -61,10 +68,28 @@ export function armSettingsOpenIntent(opts: OpenSettingsModalOpts): void {
     return;
   }
   const id = useSettingsOpenIntentStore.getState().lastId + 1;
+  const act =
+    hostId === null
+      ? 0
+      : useSettingsEnvironmentPickStore.getState().startFollow();
   useSettingsOpenIntentStore.setState({
-    intent: { id, section, tab, draft, hostId },
+    intent: { id, section, tab, draft, hostId, act },
     lastId: id,
   });
+}
+
+/**
+ * The machine the intent asked for, while the open is still the newest act:
+ * a pick made since then is the person's later choice, and the open no
+ * longer steers the page to another machine.
+ */
+export function settingsOpenIntentHostId(
+  intent: SettingsOpenIntent,
+): string | null {
+  if (intent.hostId === null) return null;
+  return useSettingsEnvironmentPickStore.getState().acts === intent.act
+    ? intent.hostId
+    : null;
 }
 
 /** Clears the intent the page applied, and only that one. */

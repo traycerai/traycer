@@ -6,31 +6,18 @@ import type {
 import { isTransientRateLimitUnavailableReason } from "@traycer/protocol/host";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
-import {
-  isProviderUsageAllowed,
-  type RateLimitProviderId,
-} from "@/lib/rate-limit-providers";
 
 const PROVIDERS_LIST_METHOD_DISCRIMINATOR = "providers.list";
 
-/** The available readings the GUI can display and retain. */
+/** The `available: true` arm of `ProviderRateLimits` - the only shape worth retaining. */
 export type AvailableProviderRateLimits = Extract<
   ProviderRateLimits,
-  { available: true; provider: RateLimitProviderId }
+  { available: true }
 >;
 type UnavailableProviderRateLimits = Extract<
   ProviderRateLimits,
   { available: false }
 >;
-export type ProviderRateLimitSnapshot =
-  | AvailableProviderRateLimits
-  | UnavailableProviderRateLimits;
-
-function isAllowedSnapshot(
-  snapshot: ProviderRateLimits,
-): snapshot is ProviderRateLimitSnapshot {
-  return isProviderUsageAllowed(snapshot.provider);
-}
 
 /** The raw wire response for `host.getRateLimitUsage` at whatever version the GUI currently negotiates. */
 export type RateLimitUsageResponse = ResponseOfMethod<
@@ -144,7 +131,7 @@ function retainCodexResetCreditDetails(
  *   a different surface, a hidden window.
  */
 export interface ProviderRateLimitEnvelope {
-  readonly latest: ProviderRateLimitSnapshot | null;
+  readonly latest: ProviderRateLimits | null;
   readonly lastGood: AvailableProviderRateLimits | null;
   readonly lastGoodAt: number | null;
   readonly lastFailureAt: number | null;
@@ -177,14 +164,14 @@ function nextEpisode(): number {
 /**
  * Whether `response` carries a snapshot for a provider whose `providers.list`
  * profile rows report cached `rateLimitStatus` for managed profiles:
- * claude-code, codex, or grok.
+ * claude-code, codex, grok, or antigravity.
  * Openrouter/kilocode/traycer-aperture reads gate out here so a convergence
  * invalidation isn't spent on a provider that could never affect the
  * switch-prompt banner. Failed probes (`available: false` - timeout,
  * cli_not_found, ...) gate out too: they carry no usage the host's gauge cache
  * could have captured, so `providers.list` has nothing new to converge on.
  */
-function isManagedProfileCapableRateLimitsResponse(
+export function isProvidersListConvergingResponse(
   response: RateLimitUsageResponse,
 ): boolean {
   const provider = response.providerRateLimits;
@@ -193,29 +180,27 @@ function isManagedProfileCapableRateLimitsResponse(
     provider.available &&
     (provider.provider === "codex" ||
       provider.provider === "claude-code" ||
-      provider.provider === "grok")
+      provider.provider === "grok" ||
+      provider.provider === "antigravity")
   );
 }
 
 /**
  * Converges the composer's rate-limit switch-prompt banner (which reads
- * `providers.list`) with whatever this `host.getRateLimitUsage` fetch just
- * learned: a profile the popover or the background poll just observed
- * crossing into (or out of) near/hard limit should not wait for
- * `providers.list`'s own unrelated refetch cadence to reflect that.
+ * `providers.list`) with what a `host.getRateLimitUsage` read just learned: a
+ * profile the popover or the background poll just observed crossing into (or
+ * out of) near/hard limit should not wait for `providers.list`'s own
+ * unrelated refetch cadence to reflect that.
  *
  * Invalidated by a broad key-prefix predicate rather than one exact `hostId`:
- * this fetch's own host (the default host, or whichever host the fetch's scope
- * names) is not necessarily the tab host the banner's
- * `providers.list` query is scoped to, and `providers.list` is a cheap
- * cache-only host read (no subprocess, no account probe), so invalidating it
- * across every currently-cached host scope is safe.
+ * the read's own host (the default host, or whichever host the read's scope
+ * names) is not necessarily the tab host the banner's `providers.list` query
+ * is scoped to. Each refetch is a host request that answers from the host's
+ * caches, but one can start a provider process (an account's sign-in or
+ * identity check, when its verdict is unsettled or its credentials changed),
+ * so a batch of reads converges once, not once per read.
  */
-function invalidateProvidersListForConvergence(
-  queryClient: QueryClient,
-  response: RateLimitUsageResponse,
-): void {
-  if (!isManagedProfileCapableRateLimitsResponse(response)) return;
+export function convergeProvidersList(queryClient: QueryClient): void {
   void queryClient.invalidateQueries({
     predicate: (query) =>
       query.queryKey.includes(PROVIDERS_LIST_METHOD_DISCRIMINATOR),
@@ -328,11 +313,9 @@ function carriedRun(
 
 export function buildProviderRateLimitEnvelopeFromSnapshot(
   previous: ProviderRateLimitEnvelope | undefined,
-  snapshot: ProviderRateLimits | null,
+  latest: ProviderRateLimits | null,
   now: number,
 ): ProviderRateLimitEnvelope {
-  const latest =
-    snapshot !== null && isAllowedSnapshot(snapshot) ? snapshot : null;
   // What this account was last read with, kept across every answer that names
   // nothing - including a response with no snapshot at all.
   const credentialGeneration =
@@ -405,13 +388,15 @@ export function buildProviderRateLimitEnvelopeFromSnapshot(
  * for this purpose because it runs inside the same queryFn invocation that
  * will overwrite that slot.
  *
- * Also the single point where a resolved codex/claude-code/grok fetch converges
- * `providers.list` (`invalidateProvidersListForConvergence`) - every real
+ * Also where a resolved codex/claude-code/grok fetch converges
+ * `providers.list` (`convergeProvidersList`) - every real
  * `host.getRateLimitUsage` fetch for those providers folds through this
  * function (`fetchProviderRateLimits`'s own `queryFn`; every other observer of
  * these providers' query key stays `enabled: false`), so this is exactly
  * "whenever a rate-limit usage fetch resolves" without duplicating the
- * invalidation at each call site.
+ * invalidation at each call site. The one exception is the background poll's
+ * wave (`fetchProviderRateLimitsWave`), which builds its envelopes without it
+ * and converges once when its last read settles.
  */
 export function mapResponseToProviderRateLimitEnvelope(args: {
   readonly response: RateLimitUsageResponse;
@@ -421,7 +406,8 @@ export function mapResponseToProviderRateLimitEnvelope(args: {
   const previous = args.queryClient.getQueryData<ProviderRateLimitEnvelope>(
     args.queryKey,
   );
-  invalidateProvidersListForConvergence(args.queryClient, args.response);
+  if (isProvidersListConvergingResponse(args.response))
+    convergeProvidersList(args.queryClient);
   return buildProviderRateLimitEnvelope(previous, args.response, Date.now());
 }
 
@@ -437,7 +423,7 @@ export function mapResponseToProviderRateLimitEnvelope(args: {
  */
 export function resolveRetainedProviderRateLimits(
   envelope: ProviderRateLimitEnvelope | null,
-): ProviderRateLimitSnapshot | null {
+): ProviderRateLimits | null {
   if (envelope === null) return null;
   const { latest, lastGood } = envelope;
   if (latest === null) return null;

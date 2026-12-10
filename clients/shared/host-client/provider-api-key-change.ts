@@ -13,6 +13,13 @@ import { composeRequestAbort, untilAborted } from "../auth/request-abort";
 import { isRedirectAnswer } from "../auth/redirect-answer";
 import { hostAnswerMissing } from "./host-answer-missing";
 import { PATH_ID_PATTERN } from "./path-id";
+import {
+  expectedHostHeaders,
+  isHostNotBound,
+  writeForExpectedHost,
+  type EnvironmentWriteTarget,
+  type ExpectedHost,
+} from "../environment/expected-host";
 type ProviderApiKeyChangeHost = Pick<
   HostRequester<HostRpcRegistry>,
   "request" | "getRequestContext"
@@ -61,6 +68,7 @@ export async function changeProviderApiKey(
   providerId: ProviderId,
   change: ProviderApiKeyChange,
   expectedEnvironmentId: string | null,
+  expectedHost: ExpectedHost | null,
 ): Promise<ProviderApiKeyChangeOutcome> {
   const legacy = async (): Promise<ProviderApiKeyChangeOutcome> => ({
     response:
@@ -107,7 +115,7 @@ export async function changeProviderApiKey(
     throw changeRefusal(method, "UNAUTHORIZED");
   }
   const accepted = await records.changeProviderKeyRecord(
-    begin.environmentId,
+    { environmentId: begin.environmentId, expectedHost },
     providerId,
     change,
     context.abortSignal,
@@ -174,6 +182,7 @@ const providerKeyProviderIdSchema = z.enum([
   "amp",
   "kiro",
   "droid",
+  "antigravity",
 ]);
 export type ProviderKeyProviderId = z.infer<typeof providerKeyProviderIdSchema>;
 
@@ -203,7 +212,7 @@ export type ProviderKeyRecordChangeResult =
 
 export interface ProviderKeyRecordClient {
   changeProviderKeyRecord(
-    environmentId: string,
+    target: EnvironmentWriteTarget,
     providerId: ProviderKeyProviderId,
     change: ProviderApiKeyChange,
     callerSignal: AbortSignal | null,
@@ -220,19 +229,56 @@ export function isProviderKeyProviderId(
   return providerKeyProviderIdSchema.safeParse(providerId).success;
 }
 
-/** Nothing is queued or retried. */
+/**
+ * Nothing is queued. The only retry is the one a `host_not_bound` refusal earns,
+ * once, in the environment the computer is in now, and only while
+ * `signInCurrent` says the sign-in `bearerToken` is from still sends.
+ */
 export async function changeProviderKeyRecordViaHttp(
+  authnBaseUrl: string,
+  bearerToken: string,
+  signInCurrent: () => boolean,
+  environmentId: string,
+  providerId: ProviderKeyProviderId,
+  change: ProviderApiKeyChange,
+  expectedHost: ExpectedHost | null,
+  callerSignal: AbortSignal | null,
+): Promise<ProviderKeyRecordChangeResult> {
+  if (change.action === "set" && !keySchema.safeParse(change.apiKey).success) {
+    return { kind: "refused", code: "RPC_ERROR" };
+  }
+  const answer = await writeForExpectedHost(
+    { environmentId, expectedHost },
+    (hostId) =>
+      sendProviderKeyChange(
+        authnBaseUrl,
+        bearerToken,
+        environmentId,
+        providerId,
+        change,
+        hostId,
+        callerSignal,
+      ),
+    (sent) => sent.kind === "host-not-bound",
+    signInCurrent,
+  );
+  return answer.kind === "host-not-bound"
+    ? { kind: "refused", code: "RPC_ERROR" }
+    : answer;
+}
+
+async function sendProviderKeyChange(
   authnBaseUrl: string,
   bearerToken: string,
   environmentId: string,
   providerId: ProviderKeyProviderId,
   change: ProviderApiKeyChange,
+  hostId: string | null,
   callerSignal: AbortSignal | null,
-): Promise<ProviderKeyRecordChangeResult> {
-  if (
-    !PATH_ID_PATTERN.test(environmentId) ||
-    (change.action === "set" && !keySchema.safeParse(change.apiKey).success)
-  ) {
+): Promise<
+  ProviderKeyRecordChangeResult | { readonly kind: "host-not-bound" }
+> {
+  if (!PATH_ID_PATTERN.test(environmentId)) {
     return { kind: "refused", code: "RPC_ERROR" };
   }
   const abort = composeRequestAbort(callerSignal, 15_000);
@@ -249,6 +295,7 @@ export async function changeProviderKeyRecordViaHttp(
           Authorization: `Bearer ${bearerToken}`,
           Accept: "application/json",
           "Content-Type": "application/json",
+          ...expectedHostHeaders(hostId),
         },
         // A clear carries no payload, but a request without one must not leave
         // its content type to the platform, and authn refuses a JSON type with
@@ -275,6 +322,8 @@ export async function changeProviderKeyRecordViaHttp(
     } catch {
       /* An older server may answer with an empty or non-JSON body. */
     }
+    if (isHostNotBound(response.status, body))
+      return { kind: "host-not-bound" };
     if (response.status === 404) {
       const coded = codedBodySchema.safeParse(body);
       if (!coded.success) return { kind: "legacy" };

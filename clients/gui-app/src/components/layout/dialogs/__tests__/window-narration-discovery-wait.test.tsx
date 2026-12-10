@@ -68,15 +68,26 @@ vi.mock("@/hooks/host/use-host-provisioning-progress", () => ({
   useHostProvisioningProgress: () => null,
 }));
 
+// The narrator's previous-account read resolves a requester for the window's
+// host; one with no active host never reaches a ready state, so that read
+// stays idle and these cases see only the discovery wait.
+const NEVER_READY_HOST_CLIENT = vi.hoisted(() => ({
+  createRequesterForHostId: () => ({
+    getActiveHost: () => null,
+    getActiveHostId: () => null,
+    getRequestContextUserId: () => null,
+  }),
+}));
+
 /**
- * The binding seam, in the shape the two hooks under this tree narrow it to:
- * `binding?.directory`, and nothing else.
+ * The binding seam, in the shape the hooks under this tree narrow it to:
+ * `binding?.directory`, and the never-ready `hostClient` above.
  *
  * Replacing `useHostBinding` rather than providing a real `HostRuntimeContext`
  * value is what keeps the fixture honest without a cast: a genuine binding
- * carries a client, a messenger and a registry that nothing here touches, and
- * asserting one into existence would be a much larger surface to keep in step
- * than the two methods this actually needs. The hook under test still runs its
+ * carries a messenger and a registry that nothing here touches, and asserting
+ * one into existence would be a much larger surface to keep in step than the
+ * few methods this actually needs. The hook under test still runs its
  * OWN logic - the subscribe, the re-read, the null-binding arm.
  */
 const mocks = vi.hoisted(() => ({
@@ -93,7 +104,9 @@ vi.mock("@/lib/host", async (importOriginal) => {
   return {
     ...actual,
     useHostBinding: () =>
-      mocks.directory === null ? null : { directory: mocks.directory },
+      mocks.directory === null
+        ? null
+        : { directory: mocks.directory, hostClient: NEVER_READY_HOST_CLIENT },
   };
 });
 
@@ -222,12 +235,14 @@ const LAUNCH_CONTROLLER: HostReadinessController = {
   readinessFor: () => GATE_BLOCKING,
   defaultHostPresentation: EMPTY_PRESENTATION,
   hasBeenDefaultHostReady: false,
+  startPageAwaitingHost: false,
 };
 
 const READY_CONTROLLER: HostReadinessController = {
   readinessFor: () => ({ kind: "ready" }),
   defaultHostPresentation: EMPTY_PRESENTATION,
   hasBeenDefaultHostReady: true,
+  startPageAwaitingHost: false,
 };
 
 function applySnapshot(overrides: Partial<SelectionKernelSnapshot>): void {

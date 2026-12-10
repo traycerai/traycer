@@ -10,7 +10,11 @@
  * told apart only by position. Both are accepted: the cost is one re-toggle,
  * and a key derived from anything else would not survive the next reading.
  */
-import type { ProviderRateLimitWindow } from "@traycer/protocol/host";
+import type {
+  AntigravityRateLimitWindow,
+  ProviderRateLimits,
+  ProviderRateLimitWindow,
+} from "@traycer/protocol/host";
 import { grokPeriodLabel } from "@/lib/rate-limits/grok-period-label";
 import {
   MINUTES_PER_DAY,
@@ -18,10 +22,6 @@ import {
   namedCadenceForDuration,
 } from "@/lib/rate-limits/window-duration-cadence";
 import type { RateLimitProviderId } from "@/lib/rate-limit-providers";
-import type {
-  AvailableProviderRateLimits,
-  ProviderRateLimitSnapshot,
-} from "@/lib/rate-limits/rate-limit-envelope";
 
 /**
  * What a window IS, independent of how any one provider names it. Rendering
@@ -98,6 +98,7 @@ export function isWindowedRateLimitProvider(
     case "opencode":
     case "grok":
     case "cursor":
+    case "antigravity":
     case "kimi":
       return true;
     case "openrouter":
@@ -219,6 +220,9 @@ export function fixedProviderWindowKeys(
       return Object.values(CURSOR_WINDOW_KEYS);
     case "kimi":
       return Object.values(KIMI_WINDOW_KEYS);
+    // Every Antigravity window is discovered: Google owns the bucket ids and
+    // the set a plan reports, so none can be named before a reading.
+    case "antigravity":
     case "openrouter":
     case "kilocode":
     case "huggingface":
@@ -302,7 +306,10 @@ function codexExtraLabel(
  * otherwise outgrows the complexity cap with every provider added.
  */
 function codexWindowCandidates(
-  rateLimits: Extract<AvailableProviderRateLimits, { provider: "codex" }>,
+  rateLimits: Extract<
+    ProviderRateLimits,
+    { provider: "codex"; available: true }
+  >,
 ): ReadonlyArray<RateLimitWindowEntry> {
   return [
     ...entry({
@@ -353,6 +360,23 @@ function codexWindowCandidates(
 }
 
 /**
+ * An Antigravity window is named for its model group, since two groups report
+ * the same pair of durations and reset on their own cycles. The duration comes
+ * from `durationMinutes`; a window kind Traycer has no duration for falls back
+ * to Google's raw token, then to the bucket id.
+ */
+function antigravityWindowLabel(
+  groupName: string,
+  window: AntigravityRateLimitWindow,
+): string {
+  const duration =
+    window.durationMinutes !== null
+      ? formatCompactWindowDuration(window.durationMinutes)
+      : (window.windowKind ?? window.bucketId);
+  return `${groupName} · ${duration}`;
+}
+
+/**
  * Every window a provider snapshot carries, as toggleable entries in the order
  * they are meant to render.
  *
@@ -364,7 +388,7 @@ function codexWindowCandidates(
  * nothing for them — and neither does a snapshot that failed to read.
  */
 export function providerWindowEntries(
-  rateLimits: ProviderRateLimitSnapshot,
+  rateLimits: ProviderRateLimits,
 ): ReadonlyArray<RateLimitWindowEntry> {
   // Candidates are built in protocol order first and made unique afterwards, so
   // the allocator sees the whole list at once - the only way it can reserve
@@ -378,7 +402,7 @@ export function providerWindowEntries(
  * `withUniqueWindowKeys`'s problem and nothing else's.
  */
 function providerWindowCandidates(
-  rateLimits: ProviderRateLimitSnapshot,
+  rateLimits: ProviderRateLimits,
 ): ReadonlyArray<RateLimitWindowEntry> {
   if (!rateLimits.available) return [];
   switch (rateLimits.provider) {
@@ -524,6 +548,18 @@ function providerWindowCandidates(
           window: rateLimits.otherModels,
         }),
       ];
+    case "antigravity":
+      // Keyed by Google's bucket id, the one identity in the payload that
+      // survives a group being renamed. Groups keep wire order, Gemini first.
+      return rateLimits.groups.flatMap((group) =>
+        group.windows.map((window) => ({
+          windowKey: `antigravity:${window.bucketId}`,
+          label: antigravityWindowLabel(group.displayName, window),
+          labelIsDuration: false,
+          kind: "model" as const,
+          window,
+        })),
+      );
     case "openrouter":
     case "kilocode":
     case "huggingface":

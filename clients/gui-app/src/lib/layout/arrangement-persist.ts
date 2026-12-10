@@ -1,3 +1,4 @@
+import { rateLimitCapableProviderIdSchema } from "@traycer/protocol/host/rate-limit";
 import { CONTEXT_USAGE_ROW_KEYS } from "@/lib/context-usage-rows";
 import {
   AUTOMATIC_LIMIT_SELECTION,
@@ -33,10 +34,7 @@ import {
 } from "@/lib/layout/rail";
 import type { ToolbarRegionId } from "@/lib/layout/region-id";
 import { mergeOrder } from "@/lib/order-merge";
-import {
-  isRateLimitCapableProvider,
-  type RateLimitProviderId,
-} from "@/lib/rate-limit-providers";
+import type { RateLimitProviderId } from "@/lib/rate-limit-providers";
 
 /**
  * Both sides of the arrangement's durability boundary: the invariants any
@@ -369,7 +367,10 @@ function persistedProviderIds(
   value: unknown,
 ): ReadonlyArray<RateLimitProviderId> {
   if (!Array.isArray(value)) return [];
-  return value.filter(isRateLimitCapableProvider);
+  return value.flatMap((entry): RateLimitProviderId[] => {
+    const parsed = rateLimitCapableProviderIdSchema.safeParse(entry);
+    return parsed.success ? [parsed.data] : [];
+  });
 }
 
 /** Opaque window keys: only non-strings and duplicates can be judged here. */
@@ -402,8 +403,9 @@ function persistedProviderLimits(value: unknown): StatusBarProviderLimits {
     Record<RateLimitProviderId, StatusBarProviderLimitSelection>
   > = {};
   for (const [key, selection] of Object.entries(value)) {
-    if (!isRateLimitCapableProvider(key)) continue;
-    limits[key] = persistedLimitSelection(selection);
+    const providerId = rateLimitCapableProviderIdSchema.safeParse(key);
+    if (!providerId.success) continue;
+    limits[providerId.data] = persistedLimitSelection(selection);
   }
   return limits;
 }
@@ -436,10 +438,11 @@ function persistedShownProfiles(value: unknown): StatusBarShownProfiles {
       Record<RateLimitProviderId, ReadonlyArray<string | null>>
     > = {};
     for (const [key, ids] of Object.entries(hostValue)) {
-      if (!isRateLimitCapableProvider(key)) continue;
+      const providerId = rateLimitCapableProviderIdSchema.safeParse(key);
+      if (!providerId.success) continue;
       const profileIds = persistedProfileIds(ids);
       if (profileIds.length === 0) continue;
-      hostShown[key] = profileIds;
+      hostShown[providerId.data] = profileIds;
     }
     if (Object.keys(hostShown).length === 0) continue;
     shownProfiles[hostId] = hostShown;

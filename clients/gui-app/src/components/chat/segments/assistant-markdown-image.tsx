@@ -1,3 +1,4 @@
+import { announceChatTimelineReveal } from "@/components/chat/chat-timeline-follow-latch";
 import { createContext, useContext, type ReactNode } from "react";
 import { Link } from "lucide-react";
 import { MAX_ARTIFACT_IMAGE_BYTES } from "@traycer/protocol/host/epic/unary-schemas";
@@ -478,6 +479,7 @@ function DeduplicatedImageChip(props: {
       onClick={() => {
         const card = mountedGenerationCard(props.target);
         if (card !== null) {
+          announceChatTimelineReveal(card);
           card.scrollIntoView({ behavior: "smooth", block: "nearest" });
           card.focus({ preventScroll: true });
           return;

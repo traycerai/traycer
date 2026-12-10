@@ -1,5 +1,5 @@
 import type { UseMutationResult, UseQueryResult } from "@tanstack/react-query";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { putConfigurationMcpServer } from "@traycer-clients/shared/environment/configuration-settings";
 import type {
   HostRpcError,
@@ -14,10 +14,14 @@ import { useConfigurationSource } from "@/components/settings/environment/config
 import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
 import { useAddressedEnvironment } from "@/hooks/environment/use-addressed-environment";
 import {
-  useEnvironmentCloud,
+  onPressedSignIn,
+  useCloudSavePress,
   useEnvironmentCloudMutation,
   useEnvironmentCloudQuery,
+  useEnvironmentHandOver,
+  type PressedCloudSave,
 } from "@/hooks/environment/use-environment-cloud";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { environmentCloudHostError } from "@/lib/environment/environment-cloud-calls";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -101,6 +105,7 @@ export interface McpServerSave {
 }
 
 const SAVE_METHOD = "environment.configuration.mcpServers.put";
+const SAVE_FAILED = "Couldn't save this server.";
 
 /**
  * A server's declaration (`mcpServers.put`). The credential is read by
@@ -116,29 +121,35 @@ export function useConfigurationMcpServerSave(
   McpServerSave
 > {
   const queries = useQueryClient();
-  const cloud = useEnvironmentCloud();
-  return useMutation<
+  const press = useCloudSavePress();
+  const handOver = useEnvironmentHandOver();
+  return usePressCapturedMutation<
     EnvironmentConfigurationMcpServerPutResponseV11,
     HostRpcError,
-    McpServerSave
-  >({
+    McpServerSave,
+    PressedCloudSave
+  >(() => press(null), {
     mutationKey: environmentMutationKeys.configurationMcpServersPut(),
-    mutationFn: ({ request, seenItemRevision }) =>
-      withHostQueryErrorBoundary(SAVE_METHOD, async () => {
-        cloudVerdictPreflight(SAVE_METHOD)();
-        const credential = readCredential();
-        if (cloud === null || credential === null)
-          throw hostClientUnavailableError(SAVE_METHOD);
-        try {
-          return await putConfigurationMcpServer(
-            cloud(),
-            { ...request, credential },
-            seenItemRevision,
-          );
-        } catch (error) {
-          throw environmentCloudHostError(SAVE_METHOD, error);
-        }
-      }),
+    mutationFn: ({ request, seenItemRevision }, pressed) =>
+      onPressedSignIn(pressed, SAVE_METHOD, SAVE_FAILED, (cloud) =>
+        withHostQueryErrorBoundary(SAVE_METHOD, async () => {
+          cloudVerdictPreflight(SAVE_METHOD)();
+          const credential = readCredential();
+          if (cloud === null || credential === null)
+            throw hostClientUnavailableError(SAVE_METHOD);
+          try {
+            const saved = await putConfigurationMcpServer(
+              cloud,
+              { ...request, credential },
+              seenItemRevision,
+            );
+            await handOver(request.environmentId);
+            return saved;
+          } catch (error) {
+            throw environmentCloudHostError(SAVE_METHOD, error);
+          }
+        }),
+      ),
     onSuccess: (_result, { request }) =>
       invalidateConfigurationReads(
         queries,
@@ -146,7 +157,7 @@ export function useConfigurationMcpServerSave(
         MCP_SERVER_READS,
       ),
     onError: (error) => {
-      toastFromHostError(error, "Couldn't save this server.");
+      toastFromHostError(error, SAVE_FAILED);
     },
   });
 }

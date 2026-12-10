@@ -1,0 +1,5 @@
+{
+  "name": "traycer-guest-reload-electron-app",
+  "private": true,
+  "main": "main.cjs"
+}

@@ -264,7 +264,6 @@ function MentionBox(): ReactNode {
           onDragOver={() => {}}
           onDrop={() => {}}
           onKeyDown={undefined}
-          interceptKeyDown={null}
           onFocus={() => {}}
           onBlur={() => {}}
           onEditorReady={() => {}}

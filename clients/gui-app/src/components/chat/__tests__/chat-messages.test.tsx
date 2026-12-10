@@ -1,3 +1,4 @@
+import { ConcealmentKeepsBoxContext } from "@/components/epic-canvas/surface-host/concealment-keeps-box-context";
 import {
   act,
   cleanup,
@@ -8,6 +9,7 @@ import {
 } from "@testing-library/react";
 import {
   StrictMode,
+  createRef,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -15,6 +17,7 @@ import {
   type ComponentProps,
   type ReactElement,
   type ReactNode,
+  type RefObject,
 } from "react";
 import {
   afterEach,
@@ -33,6 +36,8 @@ import {
   ChatMessages,
   type ChatMessageScrollRequest,
   type ChatScrollRequestOutcome,
+  type ChatTranscriptLayoutHandle,
+  type ChatTranscriptLayoutOutcome,
 } from "@/components/chat/chat-messages";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import {
@@ -40,7 +45,9 @@ import {
   type TileFindContextValue,
 } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { CHAT_TIMELINE_NAVIGATION_VIEW_OFFSET_PX } from "@/components/chat/chat-messages-scroll-helpers";
+import { ElementHeightCapOverrideContext } from "@/components/chat/element-height-cap";
 import { ScrollToTopRequestEvent } from "@/lib/dom/scroll-to-top-request";
+import { holdTranscriptRow } from "@/lib/sandbox/overlay-owner";
 import { captureChatFreeScrollingOffset } from "@/components/chat/chat-scroll-restoration";
 import {
   evictChatTabState,
@@ -118,6 +125,7 @@ import {
   enableLegendListBrowserScrollEvents,
   installLegendListTestClock,
   installLegendListViewportMetrics,
+  setLegendListMessageRowHeightOverrides,
   setLegendListScrollContainerScrollHeightOverride,
   settleLegendList,
 } from "./legend-list-test-environment";
@@ -1024,6 +1032,7 @@ interface RenderChatMessagesOptions {
   readonly groupId?: string;
   readonly withSiblingChrome?: boolean;
   readonly strictMode?: boolean;
+  readonly heightCap?: number | null;
   /**
    * Models a HOSTED chat's DOM shape - the tile's own
    * wrapper carries the hosted-record identity attributes instead of a
@@ -1052,6 +1061,8 @@ interface RenderChatMessagesOptions {
   readonly tileFindContext?: TileFindContextValue;
   /** Draws the transcript as a bot's channel or thread; omitted draws an agent chat. */
   readonly botPresentation?: ChatBotPresentation;
+  /** What a hosted record provides: whether a concealed box keeps its area. */
+  readonly concealmentKeepsBox?: () => boolean;
   readonly transcriptWindow?: TranscriptWindow | null;
   readonly onVisibleOrdinalRangeChange?: (range: OrdinalRange | null) => void;
   /** `ChatMessages.onScrollRequestSettled`; only the scrollRequest coverage
@@ -1159,6 +1170,7 @@ function renderChatMessages(options: RenderChatMessagesOptions) {
   }
 
   const state = initialRenderState(options);
+  const layoutHandleRef = createRef<ChatTranscriptLayoutHandle>();
 
   const hostedPaneId = options.hostedPaneId;
   const scopeAttributes: Record<string, string> =
@@ -1191,30 +1203,33 @@ function renderChatMessages(options: RenderChatMessagesOptions) {
         {...scopeAttributes}
         style={{ height: VIEWPORT_HEIGHT_PX, width: VIEWPORT_WIDTH_PX }}
       >
-        <ChatMessagesWithDrillIn
-          taskTitle={state.taskTitle}
-          taskId={taskId}
-          epicId={epicId}
-          hostId={null}
-          payerHostId={null}
-          messages={state.messages}
-          baselineEpoch={state.baselineEpoch}
-          hydrationSequence={state.hydrationSequence}
-          backgroundItems={state.backgroundItems}
-          getMessageActions={() => null}
-          nextStepActions={null}
-          instanceId={instanceId}
-          visible={state.visible}
-          systemOverlayActive={state.systemOverlayActive}
-          scrollRequest={state.scrollRequest}
-          onScrollRequestSettled={state.onScrollRequestSettled}
-          onReaderMoved={null}
-          composerOverlayHeight={state.composerOverlayHeight}
-          transcriptWindow={state.transcriptWindow}
-          onVisibleOrdinalRangeChange={state.onVisibleOrdinalRangeChange}
-          onFindReadOrdinalChange={noOpOnFindReadOrdinalChange}
-          coldRewrittenMessageIds={state.coldRewrittenMessageIds}
-        />
+        <ElementHeightCapOverrideContext value={options.heightCap ?? null}>
+          <ChatMessagesWithDrillIn
+            taskTitle={state.taskTitle}
+            taskId={taskId}
+            epicId={epicId}
+            hostId={null}
+            payerHostId={null}
+            messages={state.messages}
+            baselineEpoch={state.baselineEpoch}
+            hydrationSequence={state.hydrationSequence}
+            backgroundItems={state.backgroundItems}
+            getMessageActions={() => null}
+            nextStepActions={null}
+            instanceId={instanceId}
+            visible={state.visible}
+            systemOverlayActive={state.systemOverlayActive}
+            scrollRequest={state.scrollRequest}
+            onScrollRequestSettled={state.onScrollRequestSettled}
+            onReaderMoved={null}
+            layoutHandleRef={layoutHandleRef}
+            composerOverlayHeight={state.composerOverlayHeight}
+            transcriptWindow={state.transcriptWindow}
+            onVisibleOrdinalRangeChange={state.onVisibleOrdinalRangeChange}
+            onFindReadOrdinalChange={noOpOnFindReadOrdinalChange}
+            coldRewrittenMessageIds={state.coldRewrittenMessageIds}
+          />
+        </ElementHeightCapOverrideContext>
       </div>
       {options.withSiblingChrome === true ? siblingChrome() : null}
     </div>
@@ -1237,11 +1252,20 @@ function renderChatMessages(options: RenderChatMessagesOptions) {
       </ChatBotPresentationContext.Provider>
     );
   };
+  const contentWithKeptBox = (): ReactNode => {
+    const rendered = contentWithPresentation();
+    if (options.concealmentKeepsBox === undefined) return rendered;
+    return (
+      <ConcealmentKeepsBoxContext value={options.concealmentKeepsBox}>
+        {rendered}
+      </ConcealmentKeepsBoxContext>
+    );
+  };
   const jsx = (): ReactNode =>
     options.strictMode === true ? (
-      <StrictMode>{contentWithPresentation()}</StrictMode>
+      <StrictMode>{contentWithKeptBox()}</StrictMode>
     ) : (
-      contentWithPresentation()
+      contentWithKeptBox()
     );
 
   const result = render(jsx());
@@ -1252,6 +1276,7 @@ function renderChatMessages(options: RenderChatMessagesOptions) {
     identity,
     epicId,
     taskId,
+    layoutHandleRef,
     rerenderMessages: (messages: ReadonlyArray<ChatMessageModel>) => {
       state.messages = messages;
       result.rerender(jsx());
@@ -1606,6 +1631,32 @@ describe("ChatMessages scroll policy", () => {
     await settleLegendList();
     expect(getScrollNode().scrollTop).toBe(parked);
   });
+
+  it.each([
+    { button: 1, mode: "free-scrolling" },
+    { button: 0, mode: "following-end" },
+  ])(
+    "a button $button press on the content leaves the transcript $mode when the view then moves",
+    async ({ button, mode }) => {
+      const messages = makeTranscript(20);
+      renderChatMessages({
+        messages,
+        scrollStateKey: `pointerdown-button-${String(button)}`,
+      });
+      await settleLegendList();
+
+      // A middle-button press starts the browser's autoscroll: the reader's,
+      // where a primary click on a row is not.
+      act(() => {
+        fireEvent.pointerDown(screen.getAllByText(/User message \d+/)[0], {
+          button,
+        });
+      });
+      await fireScrollTopAndFlush(0);
+
+      expect(getScrollNode().dataset.scrollMode).toBe(mode);
+    },
+  );
 
   /**
    * Edge-aware wheel cancellation. A downward wheel
@@ -2028,6 +2079,71 @@ describe("ChatMessages scroll policy", () => {
           expect(isJumpPillVisible()).toBe(true);
         },
       );
+    });
+
+    describe("Space", () => {
+      function pressSpace(
+        target: HTMLElement,
+        init: { readonly shiftKey: boolean },
+      ): KeyboardEvent {
+        const event = new KeyboardEvent("keydown", {
+          key: " ",
+          shiftKey: init.shiftKey,
+          bubbles: true,
+          cancelable: true,
+        });
+        act(() => {
+          target.dispatchEvent(event);
+        });
+        return event;
+      }
+
+      async function freeReaderWithScrollBy() {
+        renderChatMessages({
+          messages: makeTranscript(20),
+          scrollStateKey: "kbd-space-key",
+        });
+        await settleLegendList();
+        await enterFreeScrollingAwayFromEnd();
+        await waitForPillVisible();
+        const scrollNode = getScrollNode();
+        const scrollBy = vi.fn();
+        Object.defineProperty(scrollNode, "scrollBy", {
+          configurable: true,
+          value: scrollBy,
+        });
+        return { scrollNode, scrollBy };
+      }
+
+      it("pages by seven eighths of the viewport, smoothly, and Shift+Space pages back", async () => {
+        const { scrollNode, scrollBy } = await freeReaderWithScrollBy();
+        const step = Math.floor(scrollNode.clientHeight * 0.875);
+        expect(step).toBeGreaterThan(0);
+
+        const down = pressSpace(scrollNode, { shiftKey: false });
+        expect(down.defaultPrevented).toBe(true);
+        expect(scrollBy).toHaveBeenLastCalledWith({
+          top: step,
+          behavior: "smooth",
+        });
+
+        pressSpace(scrollNode, { shiftKey: true });
+        expect(scrollBy).toHaveBeenLastCalledWith({
+          top: -step,
+          behavior: "smooth",
+        });
+      });
+
+      it("is left to a button inside the transcript", async () => {
+        const { scrollNode, scrollBy } = await freeReaderWithScrollBy();
+        const button = document.createElement("button");
+        scrollNode.appendChild(button);
+
+        const event = pressSpace(button, { shiftKey: false });
+
+        expect(event.defaultPrevented).toBe(false);
+        expect(scrollBy).not.toHaveBeenCalled();
+      });
     });
   });
 
@@ -6337,6 +6453,7 @@ describe("ChatMessages scroll policy", () => {
             scrollRequest={null}
             onScrollRequestSettled={null}
             onReaderMoved={null}
+            layoutHandleRef={null}
             composerOverlayHeight={80}
             transcriptWindow={null}
             onVisibleOrdinalRangeChange={noOpOnVisibleOrdinalRangeChange}
@@ -7851,6 +7968,80 @@ describe("ChatMessages scroll policy", () => {
       view.unmount();
     });
 
+    it("restores a surviving neighbor when the skeleton finishes after mount", async () => {
+      const rowCount = 60;
+      const neighbor = "row-22";
+      const offset = 24;
+      const skeleton = Array.from({ length: rowCount }, (_, ordinal) => ({
+        rowId: `row-${ordinal}`,
+        createdAt: ordinal,
+        role: "assistant" as const,
+        byteLength: 80,
+        bodyDigest: `digest-${ordinal}`,
+      }));
+      const window: TranscriptWindow = {
+        ...emptyTranscriptWindow(),
+        epoch: 1,
+        rowCount,
+        skeleton,
+        skeletonRevision: 2,
+        skeletonComplete: true,
+        skeletonStreamCoveredThrough: rowCount,
+        indexRevision: 2,
+        indexRevisionRebuilding: false,
+      };
+      const instanceId = "late-neighbor-restore";
+      const identity = makeTestIdentity(instanceId, "epic-1", "task-1");
+      saveChatTabState({
+        identity,
+        mode: "free-scrolling",
+        anchorMessageId: "deleted-row",
+        anchorRowKey: "deleted-row",
+        anchorIndex: 21,
+        offset,
+        readerAnchorFallbacks: [{ key: neighbor, offset }],
+      });
+      setLegendListScrollContainerScrollHeightOverride(
+        LEGEND_LIST_HEADER_PX + rowCount * TICKET_13_ROW_HEIGHT_PX + 40,
+      );
+      tileLiveness.live = true;
+      const view = renderChatMessages({
+        messages: [],
+        instanceId,
+        epicId: "epic-1",
+        taskId: "task-1",
+        transcriptWindow: {
+          ...window,
+          skeleton: skeleton.map((row, ordinal) =>
+            ordinal < 10 ? row : undefined,
+          ),
+          skeletonComplete: false,
+          skeletonStreamCoveredThrough: 10,
+        },
+      });
+      await waitForNavigationSettle();
+      expect(pendingHydrationRestore(identity)).not.toBeNull();
+
+      const list = legendListRefHolder.current;
+      if (list === null) throw new Error("LegendList ref is not mounted");
+      const scrollToIndex = vi.spyOn(list, "scrollToIndex");
+      view.rerenderWith({ transcriptWindow: window });
+      await waitForNavigationSettle();
+      await waitFor(() => {
+        expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+        expect(legendListRefHolder.current?.getState().isAtEnd).toBe(false);
+        expect(pendingHydrationRestore(identity)).toBeNull();
+        expect(scrollToIndex).toHaveBeenCalledWith(
+          expect.objectContaining({
+            index: list.getState().indexByKey(neighbor),
+            viewOffset: offset,
+          }),
+        );
+      });
+      scrollToIndex.mockRestore();
+      view.unmount();
+    });
+
     describe.each([
       {
         label: "invalidated",
@@ -8833,12 +9024,23 @@ describe("ChatMessages scroll policy", () => {
           if (result === "size") {
             const list = legendListRefHolder.current;
             expect(list).not.toBeNull();
-            // Disclosure: mid-list row grows without an app scroll command.
-            const midId = base[6]?.id;
-            expect(midId).toBeTruthy();
+            // The disclosure changes painted geometry as well as the list's
+            // measurement, including the range the anchor can scroll into.
+            const midId = base[14].id;
+            if (list === null) {
+              throw new Error("no disclosure row");
+            }
+            assertRowMounted(midId);
+            const disclosureHeight = 240;
+            setLegendListMessageRowHeightOverrides(
+              new Map([[midId, disclosureHeight]]),
+            );
+            setLegendListScrollContainerScrollHeightOverride(
+              getScrollNode().scrollHeight + disclosureHeight - 90,
+            );
             act(() => {
-              list?.setItemSize(midId, {
-                height: 240,
+              list.setItemSize(midId, {
+                height: disclosureHeight,
                 width: VIEWPORT_WIDTH_PX,
               });
             });
@@ -8877,6 +9079,9 @@ describe("ChatMessages scroll policy", () => {
             const offsetAfter = viewportOffsetForKey(awayAnchorId);
             expect(offsetAfter, mutation.label).toBeCloseTo(offsetBefore, 0);
             expect(isJumpPillVisible(), mutation.label).toBe(true);
+          }
+          if (result === "size") {
+            setLegendListMessageRowHeightOverrides(new Map());
           }
         }
       }
@@ -12034,6 +12239,1028 @@ describe("ChatMessages scroll policy", () => {
       rerenderMessages(appendAssistant(messages, "message-3", 3));
 
       expect(readingOwnerId()).toBe("reply-row-1");
+    });
+  });
+
+  describe("whenLaidOut", () => {
+    // Every wait answers within these frames, under the owner's 250 ms bound
+    // (about 15 frames) and far under the
+    // 120-frame guard: every case must settle on its own.
+    const MAX_ANSWER_FRAMES = 14;
+
+    function askWhenLaidOut(
+      handle: RefObject<ChatTranscriptLayoutHandle | null>,
+    ): { answer: () => ChatTranscriptLayoutOutcome | null } {
+      const current = handle.current;
+      if (current === null) throw new Error("layout handle not published");
+      let answered: ChatTranscriptLayoutOutcome | null = null;
+      void current.whenLaidOut().then((outcome) => {
+        answered = outcome;
+      });
+      return { answer: () => answered };
+    }
+
+    /** Frames advanced until the wait answers; fails past the bound. */
+    async function framesToAnswer(wait: {
+      answer: () => ChatTranscriptLayoutOutcome | null;
+    }): Promise<number> {
+      for (let frames = 0; frames <= MAX_ANSWER_FRAMES; frames += 1) {
+        if (wait.answer() !== null) return frames;
+        await advanceLegendListFrames(1);
+      }
+      throw new Error(`no answer within ${MAX_ANSWER_FRAMES} frames`);
+    }
+
+    // The jsdom scroll container reports a fixed height unless told the
+    // content's: a follower can only reach the strict end of a height it knows.
+    function contentHeightFor(rowCount: number): number {
+      return LEGEND_LIST_HEADER_PX + rowCount * TICKET_13_ROW_HEIGHT_PX + 40;
+    }
+
+    function strictBottom(): number {
+      const node = getScrollNode();
+      return node.scrollHeight - node.clientHeight;
+    }
+
+    it("answers laid-out on its own for a re-show with nothing behind", async () => {
+      const messages = makeCompletedTranscript(30);
+      const { rerenderWith, layoutHandleRef } = renderChatMessages({
+        messages,
+        scrollStateKey: "when-laid-out-nothing-behind",
+      });
+      await settleLegendList();
+      rerenderWith({ visible: false });
+      rerenderWith({ visible: true });
+
+      const wait = askWhenLaidOut(layoutHandleRef);
+      // Unhosted, the re-show replays the end once: three frames in jsdom.
+      await framesToAnswer(wait);
+      expect(wait.answer()).toBe("laid-out");
+    });
+
+    it("answers a follower caught up in the revealing commit at the strict end, its appended rows drawn, and the view then stays", async () => {
+      const messages = makeCompletedTranscript(30);
+      setLegendListScrollContainerScrollHeightOverride(
+        contentHeightFor(messages.length),
+      );
+      const { rerenderWith, layoutHandleRef } = renderChatMessages({
+        messages,
+        scrollStateKey: "when-laid-out-caught-up",
+      });
+      await settleLegendList();
+      rerenderWith({ visible: false });
+
+      const grown = [
+        ...messages,
+        ...makeCompletedTranscript(36)
+          .slice(30)
+          .map((row, index) => ({
+            ...row,
+            id: `caught-up-${index}`,
+            createdAt: 5_000 + index,
+          })),
+      ];
+      setLegendListScrollContainerScrollHeightOverride(
+        contentHeightFor(grown.length),
+      );
+      rerenderWith({ visible: true, messages: grown });
+      const wait = askWhenLaidOut(layoutHandleRef);
+
+      // The frame the call armed has not run: nothing may be answered yet.
+      expect(wait.answer()).toBeNull();
+      await framesToAnswer(wait);
+      expect(wait.answer()).toBe("laid-out");
+      const answeredAt = getScrollNode().scrollTop;
+      expect(answeredAt).toBe(strictBottom());
+      expect(
+        document.querySelector('[data-message-id="caught-up-5"]'),
+      ).not.toBeNull();
+
+      await advanceLegendListFrames(10);
+      expect(getScrollNode().scrollTop).toBe(answeredAt);
+    });
+
+    it("answers a follower at the strict end while its queued end command is still held", async () => {
+      const messages = makeCompletedTranscript(30);
+      setLegendListScrollContainerScrollHeightOverride(
+        contentHeightFor(messages.length),
+      );
+      const { rerenderWith, layoutHandleRef } = renderChatMessages({
+        messages,
+        scrollStateKey: "when-laid-out-follower-held-end-command",
+      });
+      await settleLegendList();
+      rerenderWith({ visible: false });
+      const list = requireList();
+      const writeEnd = list.scrollToEnd.bind(list);
+      const scrollToEnd = vi
+        .spyOn(list, "scrollToEnd")
+        .mockImplementation((options) => {
+          void writeEnd(options);
+          return new Promise<void>(() => {});
+        });
+
+      const grown = [
+        ...messages,
+        ...makeCompletedTranscript(36)
+          .slice(30)
+          .map((row, index) => ({
+            ...row,
+            id: `caught-up-${index}`,
+            createdAt: 5_000 + index,
+          })),
+      ];
+      setLegendListScrollContainerScrollHeightOverride(
+        contentHeightFor(grown.length),
+      );
+      rerenderWith({ visible: true, messages: grown });
+      const wait = askWhenLaidOut(layoutHandleRef);
+      await framesToAnswer(wait);
+
+      expect(wait.answer()).toBe("laid-out");
+      // The queued end command was issued and never settles.
+      expect(scrollToEnd).toHaveBeenCalled();
+      const answeredAt = getScrollNode().scrollTop;
+      expect(answeredAt).toBe(strictBottom());
+      expect(getScrollNode().dataset.scrollMode).toBe("following-end");
+      await advanceLegendListFrames(10);
+      expect(getScrollNode().scrollTop).toBe(strictBottom());
+      expect(getScrollNode().dataset.scrollMode).toBe("following-end");
+    });
+
+    /** Rows 30.. of a 36-row transcript, measured off the 90 px estimate. */
+    function growByTallRows(messages: ReadonlyArray<ChatMessageModel>) {
+      const grown = [
+        ...messages,
+        ...makeCompletedTranscript(36)
+          .slice(30)
+          .map((row, index) => ({
+            ...row,
+            id: `caught-up-${index}`,
+            createdAt: 5_000 + index,
+          })),
+      ];
+      setLegendListMessageRowHeightOverrides(
+        new Map(grown.slice(30).map((row) => [row.id, 400])),
+      );
+      setLegendListScrollContainerScrollHeightOverride(
+        contentHeightFor(grown.length) + 6 * 310,
+      );
+      return grown;
+    }
+
+    function expectCaughtUpRowsInDom(): void {
+      for (let index = 0; index < 6; index += 1) {
+        expect(
+          document.querySelector(`[data-message-id="caught-up-${index}"]`),
+        ).not.toBeNull();
+      }
+    }
+
+    /**
+     * The ResizeObservers the browser would deliver when a box collapses. The
+     * suite-wide `MockResizeObserver` never fires, so these tests record the
+     * observers a component creates and `collapseScrollBox` delivers to the
+     * ones watching the scroll node.
+     */
+    interface RecordedResizeObserver {
+      readonly observed: ReadonlySet<Element>;
+      readonly deliver: () => void;
+    }
+
+    function recordResizeObservers(): ReadonlyArray<RecordedResizeObserver> {
+      const recorded: Array<{
+        readonly observed: Set<Element>;
+        readonly deliver: () => void;
+      }> = [];
+      class RecordingResizeObserver implements ResizeObserver {
+        private readonly observedTargets = new Set<Element>();
+        constructor(private readonly callback: ResizeObserverCallback) {
+          recorded.push({
+            observed: this.observedTargets,
+            deliver: () => this.callback([], this),
+          });
+        }
+        observe(target: Element): void {
+          this.observedTargets.add(target);
+        }
+        unobserve(target: Element): void {
+          this.observedTargets.delete(target);
+        }
+        disconnect(): void {
+          this.observedTargets.clear();
+        }
+      }
+      vi.stubGlobal("ResizeObserver", RecordingResizeObserver);
+      onTestFinished(() => {
+        vi.unstubAllGlobals();
+      });
+      return recorded;
+    }
+
+    /** A `display:none` ancestor: no height, the offset reset with no scroll
+     *  report, and the observers on the scroll node told. */
+    function collapseScrollBox(
+      observers: ReadonlyArray<RecordedResizeObserver>,
+    ): { readonly expand: () => void } {
+      const node = getScrollNode();
+      const scrollTop = Object.getOwnPropertyDescriptor(
+        HTMLElement.prototype,
+        "scrollTop",
+      );
+      act(() => {
+        Object.defineProperty(node, "clientHeight", {
+          configurable: true,
+          get: () => 0,
+        });
+        scrollTop?.set?.call(node, 0);
+        for (const observer of observers) {
+          if (observer.observed.has(node)) observer.deliver();
+        }
+      });
+      return {
+        expand: () => {
+          Reflect.deleteProperty(node, "clientHeight");
+        },
+      };
+    }
+
+    async function expectCaughtUpFollowerAtEndOnAnswer(
+      rerenderWith: (patch: Partial<ChatMessagesRenderState>) => void,
+      layoutHandleRef: RefObject<ChatTranscriptLayoutHandle | null>,
+      messages: ReadonlyArray<ChatMessageModel>,
+    ): Promise<void> {
+      const grown = growByTallRows(messages);
+      rerenderWith({ visible: true, messages: grown });
+      const wait = askWhenLaidOut(layoutHandleRef);
+
+      expect(getScrollNode().dataset.scrollMode).toBe("following-end");
+      await framesToAnswer(wait);
+      expect(wait.answer()).toBe("laid-out");
+      expect(getScrollNode().dataset.scrollMode).toBe("following-end");
+      const answeredAt = getScrollNode().scrollTop;
+      expect(answeredAt).toBe(strictBottom());
+      expect(answeredAt).toBeGreaterThan(0);
+      expectCaughtUpRowsInDom();
+
+      await advanceLegendListFrames(10);
+      expect(getScrollNode().scrollTop).toBe(answeredAt);
+    }
+
+    it("answers a follower whose box collapsed at the hide, caught up in the revealing commit, only once it is at the new end", async () => {
+      const observers = recordResizeObservers();
+      const messages = makeCompletedTranscript(30);
+      setLegendListScrollContainerScrollHeightOverride(
+        contentHeightFor(messages.length),
+      );
+      const { rerenderWith, layoutHandleRef } = renderChatMessages({
+        messages,
+        scrollStateKey: "when-laid-out-collapsed-follower",
+      });
+      await settleLegendList();
+      await hideWithCollapsedScrollBox(rerenderWith);
+      const collapsed = collapseScrollBox(observers);
+      await advanceLegendListFrames(3);
+      collapsed.expand();
+      enableLegendListBrowserScrollEvents();
+
+      await expectCaughtUpFollowerAtEndOnAnswer(
+        rerenderWith,
+        layoutHandleRef,
+        messages,
+      );
+    });
+
+    it("answers a follower whose box collapsed after it was hidden, caught up in the revealing commit, only once it is at the new end", async () => {
+      const observers = recordResizeObservers();
+      const messages = makeCompletedTranscript(30);
+      setLegendListScrollContainerScrollHeightOverride(
+        contentHeightFor(messages.length),
+      );
+      const { rerenderWith, layoutHandleRef } = renderChatMessages({
+        messages,
+        scrollStateKey: "when-laid-out-collapsed-after-hide",
+      });
+      await settleLegendList();
+      // Hidden with its box intact, then an ancestor collapses it.
+      rerenderWith({ visible: false });
+      await advanceLegendListFrames(3);
+      const collapsed = collapseScrollBox(observers);
+      await advanceLegendListFrames(3);
+      collapsed.expand();
+      enableLegendListBrowserScrollEvents();
+
+      await expectCaughtUpFollowerAtEndOnAnswer(
+        rerenderWith,
+        layoutHandleRef,
+        messages,
+      );
+    });
+
+    it("answers laid-out when an end inset covers the whole viewport and no row meets it", async () => {
+      const overlay = 900;
+      const messages = makeCompletedTranscript(30);
+      const { rerenderWith, layoutHandleRef } = renderChatMessages({
+        messages,
+        scrollStateKey: "when-laid-out-covered-viewport",
+        composerOverlayHeight: overlay,
+      });
+      setLegendListScrollContainerScrollHeightOverride(
+        contentHeightFor(messages.length) + overlay,
+      );
+      await settleLegendList();
+      await settleLegendList();
+      rerenderWith({ visible: false });
+      rerenderWith({ visible: true });
+
+      const wait = askWhenLaidOut(layoutHandleRef);
+      // The first check finds the window empty; only a second in a row may
+      // take it as at rest.
+      expect(await framesToAnswer(wait)).toBe(2);
+      expect(wait.answer()).toBe("laid-out");
+    });
+
+    it("withholds laid-out from a follower that is off the end while the list holds its end command", async () => {
+      const observers = recordResizeObservers();
+      const messages = makeCompletedTranscript(30);
+      setLegendListScrollContainerScrollHeightOverride(
+        contentHeightFor(messages.length),
+      );
+      const { rerenderWith, layoutHandleRef } = renderChatMessages({
+        messages,
+        scrollStateKey: "when-laid-out-held-end-command",
+      });
+      await settleLegendList();
+      await hideWithCollapsedScrollBox(rerenderWith);
+      const collapsed = collapseScrollBox(observers);
+      collapsed.expand();
+      const held = holdListCommands();
+      vi.spyOn(requireList(), "scrollToEnd").mockImplementation(held.hold);
+      enableLegendListBrowserScrollEvents();
+
+      rerenderWith({ visible: true });
+      const wait = askWhenLaidOut(layoutHandleRef);
+      await advanceLegendListFrames(MAX_ANSWER_FRAMES);
+      expect(getScrollNode().scrollTop).toBe(0);
+      expect(wait.answer()).toBeNull();
+
+      const node = getScrollNode();
+      act(() => {
+        node.scrollTop = strictBottom();
+        fireEvent.scroll(node);
+      });
+      held.settleAll();
+      await framesToAnswer(wait);
+      expect(wait.answer()).toBe("laid-out");
+      expect(node.scrollTop).toBe(strictBottom());
+    });
+
+    it("answers a jump to a message only once its navigation has landed, and the view then stays", async () => {
+      const messages = makeCompletedTranscript(200);
+      setLegendListScrollContainerScrollHeightOverride(
+        contentHeightFor(messages.length),
+      );
+      const { rerenderWith, layoutHandleRef } = renderChatMessages({
+        messages,
+        scrollStateKey: "when-laid-out-navigation",
+      });
+      await settleLegendList();
+      fireScrollAwayFromEnd();
+      await settleLegendList();
+      expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+
+      rerenderWith({
+        scrollRequest: {
+          kind: "message",
+          messageId: messages[60].id,
+          blockId: null,
+          requestId: 70,
+        },
+      });
+      const wait = askWhenLaidOut(layoutHandleRef);
+
+      await advanceLegendListFrames(1);
+      expect(wait.answer()).toBeNull();
+      await framesToAnswer(wait);
+      expect(wait.answer()).toBe("laid-out");
+      const landedAt = getScrollNode().scrollTop;
+      expect(landedAt).toBeGreaterThan(0);
+
+      await advanceLegendListFrames(10);
+      expect(getScrollNode().scrollTop).toBe(landedAt);
+    });
+
+    describe("in a hosted record that keeps its box while concealed", () => {
+      const keepsBox = (): boolean => true;
+
+      it("answers a follower with nothing behind on the next frame, at the end", async () => {
+        const messages = makeCompletedTranscript(30);
+        setLegendListScrollContainerScrollHeightOverride(
+          contentHeightFor(messages.length),
+        );
+        const { rerenderWith, layoutHandleRef } = renderChatMessages({
+          messages,
+          scrollStateKey: "when-laid-out-kept-nothing-behind",
+          concealmentKeepsBox: keepsBox,
+        });
+        await settleLegendList();
+        const before = getScrollNode().scrollTop;
+        rerenderWith({ visible: false });
+        rerenderWith({ visible: true });
+
+        const wait = askWhenLaidOut(layoutHandleRef);
+        expect(await framesToAnswer(wait)).toBe(1);
+        expect(wait.answer()).toBe("laid-out");
+        expect(getScrollNode().scrollTop).toBe(before);
+        expect(getScrollNode().scrollTop).toBe(strictBottom());
+      });
+
+      it("answers a follower caught up with tall rows at the new end, every row present, and the view then stays", async () => {
+        const messages = makeCompletedTranscript(30);
+        setLegendListScrollContainerScrollHeightOverride(
+          contentHeightFor(messages.length),
+        );
+        const { rerenderWith, layoutHandleRef } = renderChatMessages({
+          messages,
+          scrollStateKey: "when-laid-out-kept-caught-up",
+          concealmentKeepsBox: keepsBox,
+        });
+        await settleLegendList();
+        rerenderWith({ visible: false });
+        await advanceLegendListFrames(3);
+
+        await expectCaughtUpFollowerAtEndOnAnswer(
+          rerenderWith,
+          layoutHandleRef,
+          messages,
+        );
+      });
+
+      it("leaves a free reader where it was while rows are appended in the reveal", async () => {
+        const messages = makeCompletedTranscript(30);
+        setLegendListScrollContainerScrollHeightOverride(
+          contentHeightFor(messages.length),
+        );
+        const { rerenderWith, layoutHandleRef } = renderChatMessages({
+          messages,
+          scrollStateKey: "when-laid-out-kept-free-reader",
+          concealmentKeepsBox: keepsBox,
+        });
+        await settleLegendList();
+        // Mid-transcript, so staying put cannot pass for a reset to the top.
+        const node = getScrollNode();
+        node.scrollTop = Math.floor(
+          (node.scrollHeight - node.clientHeight) / 2,
+        );
+        fireEvent.scroll(node);
+        await settleLegendList();
+        expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+        const reading = getScrollNode().scrollTop;
+        expect(reading).toBeGreaterThan(0);
+        rerenderWith({ visible: false });
+        await advanceLegendListFrames(3);
+
+        const grown = growByTallRows(messages);
+        rerenderWith({ visible: true, messages: grown });
+        const wait = askWhenLaidOut(layoutHandleRef);
+        await framesToAnswer(wait);
+
+        expect(wait.answer()).toBe("laid-out");
+        expect(getScrollNode().scrollTop).toBe(reading);
+        await advanceLegendListFrames(10);
+        expect(getScrollNode().scrollTop).toBe(reading);
+        expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+      });
+    });
+
+    it("answers a free reader's saved-anchor replay only once it has landed, and the view then stays", async () => {
+      const messages = makeCompletedTranscript(200);
+      const anchorIndex = 20;
+      const anchorId = messages[anchorIndex]?.id ?? null;
+      expect(anchorId).toBeTruthy();
+      const instanceId = "when-laid-out-replay";
+      saveChatTabState({
+        identity: makeDefaultTestIdentity(instanceId),
+        mode: "free-scrolling",
+        anchorMessageId: anchorId,
+        anchorIndex,
+        offset: 24,
+      });
+      setLegendListScrollContainerScrollHeightOverride(
+        contentHeightFor(messages.length),
+      );
+      const { rerenderWith, layoutHandleRef } = renderChatMessages({
+        messages,
+        scrollStateKey: instanceId,
+        instanceId,
+      });
+      await settleLegendList();
+      expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+      const readingAt = getScrollNode().scrollTop;
+      expect(readingAt).toBeGreaterThan(0);
+
+      await hideWithCollapsedScrollBox(rerenderWith);
+      rerenderWith({ visible: true });
+      const wait = askWhenLaidOut(layoutHandleRef);
+
+      // The replay is still landing a frame after the call.
+      await advanceLegendListFrames(1);
+      expect(wait.answer()).toBeNull();
+      await framesToAnswer(wait);
+      expect(wait.answer()).toBe("laid-out");
+      expect(getScrollNode().scrollTop).toBe(readingAt);
+
+      await advanceLegendListFrames(10);
+      expect(getScrollNode().scrollTop).toBe(readingAt);
+      expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+    });
+
+    it("does not hold laid-out back for a restore parked until its anchor's rows arrive", async () => {
+      const anchorIndex = 40;
+      const { fullMessages, partialMessages, partKey } = splitTurnFixture(
+        80,
+        anchorIndex,
+      );
+      enableLegendListBrowserScrollEvents();
+      const instanceId = "when-laid-out-parked";
+      const identity = makeDefaultTestIdentity(instanceId);
+      tileLiveness.live = true;
+      saveChatTabState({
+        identity,
+        mode: "free-scrolling",
+        anchorMessageId: partKey,
+        anchorIndex,
+        offset: 12,
+      });
+      setLegendListScrollContainerScrollHeightOverride(
+        contentHeightFor(partialMessages.length),
+      );
+      const { rerenderWith, layoutHandleRef } = renderChatMessages({
+        messages: partialMessages,
+        scrollStateKey: instanceId,
+        instanceId,
+      });
+      await settleLegendList();
+      expect(pendingHydrationRestore(identity)).not.toBeNull();
+
+      rerenderWith({ visible: false });
+      rerenderWith({ visible: true });
+      const wait = askWhenLaidOut(layoutHandleRef);
+
+      await framesToAnswer(wait);
+      expect(wait.answer()).toBe("laid-out");
+      expect(pendingHydrationRestore(identity)).not.toBeNull();
+      const parkedAt = getScrollNode().scrollTop;
+
+      await advanceLegendListFrames(10);
+      expect(getScrollNode().scrollTop).toBe(parkedAt);
+      expect(pendingHydrationRestore(identity)).not.toBeNull();
+
+      setLegendListScrollContainerScrollHeightOverride(
+        contentHeightFor(fullMessages.length),
+      );
+      rerenderWith({ messages: fullMessages });
+      await settleLegendList();
+      expect(pendingHydrationRestore(identity)).toBeNull();
+    });
+
+    it("answers laid-out for an empty transcript that is shown", async () => {
+      const { rerenderWith, layoutHandleRef } = renderChatMessages({
+        messages: [],
+        scrollStateKey: "when-laid-out-empty",
+        visible: false,
+      });
+      await settleLegendList();
+      rerenderWith({ visible: true });
+
+      const wait = askWhenLaidOut(layoutHandleRef);
+      await framesToAnswer(wait);
+      expect(wait.answer()).toBe("laid-out");
+    });
+
+    it("gives each wait its own frame budget before answering unsettled", async () => {
+      // A restore whose command the list holds open never finishes landing
+      // within the budget, so nothing lays out.
+      const messages = makeCompletedTranscript(20);
+      const instanceId = "when-laid-out-per-wait-budget";
+      saveChatTabState({
+        identity: makeDefaultTestIdentity(instanceId),
+        mode: "free-scrolling",
+        anchorMessageId: messages[8].id,
+        anchorIndex: 8,
+        offset: -12,
+      });
+      tileLiveness.live = true;
+      const { rerenderWith, layoutHandleRef } = renderChatMessages({
+        messages,
+        scrollStateKey: instanceId,
+        instanceId,
+      });
+      await settleLegendList();
+      await hideWithCollapsedScrollBox(rerenderWith);
+      const held = holdListCommands();
+      vi.spyOn(requireList(), "scrollToIndex").mockImplementation(held.hold);
+      rerenderWith({ visible: true });
+
+      const first = askWhenLaidOut(layoutHandleRef);
+      await advanceLegendListFrames(40);
+      const second = askWhenLaidOut(layoutHandleRef);
+      expect(first.answer()).toBeNull();
+
+      let framesUntilFirst = 0;
+      while (first.answer() === null && framesUntilFirst < 200) {
+        await advanceLegendListFrames(1);
+        framesUntilFirst += 1;
+      }
+      expect(first.answer()).toBe("unsettled");
+      // Asked 40 frames after the first, the second has 40 frames left.
+      expect(second.answer()).toBeNull();
+
+      let framesUntilSecond = 0;
+      while (second.answer() === null && framesUntilSecond < 200) {
+        await advanceLegendListFrames(1);
+        framesUntilSecond += 1;
+      }
+      expect(second.answer()).toBe("unsettled");
+      expect(framesUntilSecond).toBeGreaterThanOrEqual(30);
+      held.settleAll();
+    });
+
+    it("answers hidden when the transcript is hidden while waiting", async () => {
+      const messages = makeCompletedTranscript(30);
+      const { rerenderWith, layoutHandleRef } = renderChatMessages({
+        messages,
+        scrollStateKey: "when-laid-out-hide-while-waiting",
+      });
+      await settleLegendList();
+      rerenderWith({ visible: false });
+      rerenderWith({
+        visible: true,
+        messages: appendAssistant(messages, "late-row", 9_000),
+      });
+      const wait = askWhenLaidOut(layoutHandleRef);
+      expect(wait.answer()).toBeNull();
+
+      rerenderWith({ visible: false });
+      expect(await framesToAnswer(wait)).toBeLessThanOrEqual(1);
+      expect(wait.answer()).toBe("hidden");
+    });
+
+    it("answers hidden when the transcript unmounts while waiting", async () => {
+      const messages = makeCompletedTranscript(30);
+      const { rerenderWith, layoutHandleRef, unmount } = renderChatMessages({
+        messages,
+        scrollStateKey: "when-laid-out-unmount-while-waiting",
+      });
+      await settleLegendList();
+      rerenderWith({ visible: false });
+      rerenderWith({
+        visible: true,
+        messages: appendAssistant(messages, "late-row", 9_000),
+      });
+      const wait = askWhenLaidOut(layoutHandleRef);
+      expect(wait.answer()).toBeNull();
+
+      unmount();
+      expect(await framesToAnswer(wait)).toBeLessThanOrEqual(1);
+      expect(wait.answer()).toBe("hidden");
+    });
+
+    it("answers hidden at once when asked while hidden", async () => {
+      const { layoutHandleRef } = renderChatMessages({
+        messages: makeCompletedTranscript(30),
+        scrollStateKey: "when-laid-out-asked-hidden",
+        visible: false,
+      });
+      await settleLegendList();
+
+      const handle = layoutHandleRef.current;
+      if (handle === null) throw new Error("layout handle not published");
+      expect(await handle.whenLaidOut()).toBe("hidden");
+    });
+  });
+
+  describe("row slice pins and reader cancellation", () => {
+    function makeSlicedTranscript(count: number): ChatMessageModel[] {
+      return Array.from({ length: count }, (_unused, index) => ({
+        ...makeMessage(index, index % 2 === 0 ? "user" : "assistant"),
+        id: `message-${String(index)}`,
+        completedAt: 1,
+        runState: null,
+      }));
+    }
+
+    function currentSliceKeys(): string[] {
+      const data: readonly unknown[] =
+        legendListRefHolder.current?.getState().data ?? [];
+      const keys: string[] = [];
+      for (const row of data) {
+        if (
+          typeof row === "object" &&
+          row !== null &&
+          "key" in row &&
+          typeof row.key === "string"
+        ) {
+          keys.push(row.key);
+        }
+      }
+      return keys;
+    }
+
+    it("refuses an out-of-budget End reveal while a row in this list is pinned, and allows it once released", () => {
+      const messages = makeSlicedTranscript(40);
+      const instanceId = "row-slice-pin-local";
+      const identity = makeTestIdentity(instanceId, "epic-1", "task-1");
+      saveChatTabState({
+        identity,
+        mode: "free-scrolling",
+        anchorMessageId: "message-0",
+        anchorIndex: 0,
+        offset: 0,
+      });
+
+      renderChatMessages({
+        instanceId,
+        messages,
+        heightCap: 2000,
+      });
+
+      expect(currentSliceKeys()).toContain("message-0");
+      expect(currentSliceKeys()).not.toContain("message-39");
+
+      let releasePin: (() => void) | null = null;
+      act(() => {
+        releasePin = holdTranscriptRow("message-0");
+      });
+      onTestFinished(() => {
+        releasePin?.();
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: "Scroll to end" }));
+
+      expect(currentSliceKeys()).toContain("message-0");
+      expect(currentSliceKeys()).not.toContain("message-39");
+      expect(
+        screen.getByRole("button", { name: "Scroll to end" }),
+      ).toBeTruthy();
+
+      act(() => {
+        releasePin?.();
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Scroll to end" }));
+
+      expect(currentSliceKeys()).toContain("message-39");
+      expect(currentSliceKeys()).not.toContain("message-0");
+    });
+
+    it("reveals the reader’s moved row after a blocking pin is released", async () => {
+      setLegendListScrollContainerScrollHeightOverride(4000);
+      const messages = makeSlicedTranscript(40);
+      const instanceId = "row-slice-pin-reader-anchor";
+      const identity = makeTestIdentity(instanceId, "epic-1", "task-1");
+      saveChatTabState({
+        identity,
+        mode: "free-scrolling",
+        anchorMessageId: "message-0",
+        anchorIndex: 0,
+        offset: 0,
+      });
+      const { rerenderMessages } = renderChatMessages({
+        instanceId,
+        messages,
+        heightCap: 4000,
+      });
+      await waitForNavigationSettle();
+      await waitForPillVisible();
+      expect(currentSliceKeys()).toContain("message-2");
+
+      let releasePin: (() => void) | undefined;
+      act(() => {
+        releasePin = holdTranscriptRow("message-2");
+      });
+      onTestFinished(() => releasePin?.());
+
+      rerenderMessages([
+        ...messages.slice(-2),
+        ...messages.slice(2, -2),
+        ...messages.slice(0, 2),
+      ]);
+      expect(currentSliceKeys()).toContain("message-2");
+      expect(currentSliceKeys()).not.toContain("message-0");
+
+      act(() => releasePin?.());
+
+      await waitFor(() => expect(currentSliceKeys()).toContain("message-0"));
+    });
+
+    it("does not block slice moves when the pinned row belongs to another tile", () => {
+      const messages = makeSlicedTranscript(40);
+      const instanceId = "row-slice-pin-other-tile";
+      const identity = makeTestIdentity(instanceId, "epic-1", "task-1");
+      saveChatTabState({
+        identity,
+        mode: "free-scrolling",
+        anchorMessageId: "message-0",
+        anchorIndex: 0,
+        offset: 0,
+      });
+
+      renderChatMessages({
+        instanceId,
+        messages,
+        heightCap: 2000,
+      });
+
+      let releaseOtherPin: (() => void) | null = null;
+      act(() => {
+        releaseOtherPin = holdTranscriptRow("other-tile-message-0");
+      });
+      onTestFinished(() => {
+        releaseOtherPin?.();
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: "Scroll to end" }));
+
+      expect(currentSliceKeys()).toContain("message-39");
+      expect(currentSliceKeys()).not.toContain("message-0");
+    });
+
+    it("cancels a queued reveal continuation if a reader gesture arrives before the slice commits", () => {
+      const messages = makeSlicedTranscript(40);
+      const instanceId = "row-slice-gesture-cancels-reveal";
+      const identity = makeTestIdentity(instanceId, "epic-1", "task-1");
+      saveChatTabState({
+        identity,
+        mode: "free-scrolling",
+        anchorMessageId: "message-0",
+        anchorIndex: 0,
+        offset: 0,
+      });
+
+      const { container } = renderChatMessages({
+        instanceId,
+        messages,
+        heightCap: 2000,
+      });
+
+      const list = legendListRefHolder.current;
+      const scroller = list?.getScrollableNode() ?? null;
+      const scope = container.querySelector<HTMLElement>(
+        "[data-chat-keyboard-scroll-scope]",
+      );
+      if (list === null || scroller === null || scope === null) {
+        throw new Error("Expected mounted timeline list, scroller, and scope");
+      }
+
+      expect(currentSliceKeys()).toContain("message-0");
+      expect(currentSliceKeys()).not.toContain("message-39");
+
+      const scrollToEndSpy = vi.spyOn(list, "scrollToEnd");
+
+      act(() => {
+        scope.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "End", bubbles: true }),
+        );
+        scroller.dispatchEvent(
+          new WheelEvent("wheel", { deltaY: -40, bubbles: true }),
+        );
+      });
+
+      expect(currentSliceKeys()).toContain("message-39");
+      expect(scrollToEndSpy).not.toHaveBeenCalled();
+    });
+
+    it("retries a blocked external message scroll request once the blocking pinned row is released", async () => {
+      const messages = makeSlicedTranscript(40);
+      const instanceId = "row-slice-pin-scroll-request";
+      const identity = makeTestIdentity(instanceId, "epic-1", "task-1");
+      saveChatTabState({
+        identity,
+        mode: "free-scrolling",
+        anchorMessageId: "message-0",
+        anchorIndex: 0,
+        offset: 0,
+      });
+
+      const onScrollRequestSettled = vi.fn();
+      const { rerenderWith } = renderChatMessages({
+        instanceId,
+        messages,
+        heightCap: 2000,
+        onScrollRequestSettled,
+      });
+      await settleLegendList();
+
+      expect(currentSliceKeys()).toContain("message-0");
+      expect(currentSliceKeys()).not.toContain("message-39");
+
+      let releasePin: (() => void) | null = null;
+      act(() => {
+        releasePin = holdTranscriptRow("message-0");
+      });
+      onTestFinished(() => {
+        releasePin?.();
+      });
+
+      rerenderWith({
+        scrollRequest: {
+          kind: "message",
+          messageId: "message-39",
+          blockId: null,
+          requestId: 77,
+        },
+      });
+
+      expect(currentSliceKeys()).toContain("message-0");
+      expect(currentSliceKeys()).not.toContain("message-39");
+      expect(onScrollRequestSettled).not.toHaveBeenCalled();
+
+      // An unrelated pin change must keep the slice unchanged while message-0
+      // still blocks the request.
+      let releaseOtherPin: (() => void) | null = null;
+      act(() => {
+        releaseOtherPin = holdTranscriptRow("other-tile-row");
+      });
+      onTestFinished(() => {
+        releaseOtherPin?.();
+      });
+
+      expect(currentSliceKeys()).toContain("message-0");
+      expect(currentSliceKeys()).not.toContain("message-39");
+      expect(onScrollRequestSettled).not.toHaveBeenCalled();
+
+      // Releasing the blocking pin wakes the pending request and lands it.
+      act(() => {
+        releasePin?.();
+      });
+
+      await waitFor(() => {
+        expect(onScrollRequestSettled).toHaveBeenCalledWith(77, "landed");
+      });
+      expect(currentSliceKeys()).toContain("message-39");
+    });
+
+    it("cancels a pin-blocked external message scroll request when the reader wheels, so releasing the pin later does not jump the transcript", async () => {
+      const messages = makeSlicedTranscript(40);
+      const instanceId = "row-slice-pin-scroll-request-wheel-cancel";
+      const identity = makeTestIdentity(instanceId, "epic-1", "task-1");
+      saveChatTabState({
+        identity,
+        mode: "free-scrolling",
+        anchorMessageId: "message-0",
+        anchorIndex: 0,
+        offset: 0,
+      });
+
+      const onScrollRequestSettled = vi.fn();
+      const { rerenderWith } = renderChatMessages({
+        instanceId,
+        messages,
+        heightCap: 2000,
+        onScrollRequestSettled,
+      });
+      await settleLegendList();
+
+      expect(currentSliceKeys()).toContain("message-0");
+      expect(currentSliceKeys()).not.toContain("message-39");
+
+      let releasePin: (() => void) | null = null;
+      act(() => {
+        releasePin = holdTranscriptRow("message-0");
+      });
+      onTestFinished(() => {
+        releasePin?.();
+      });
+
+      rerenderWith({
+        scrollRequest: {
+          kind: "message",
+          messageId: "message-39",
+          blockId: null,
+          requestId: 78,
+        },
+      });
+
+      expect(currentSliceKeys()).toContain("message-0");
+      expect(currentSliceKeys()).not.toContain("message-39");
+      expect(onScrollRequestSettled).not.toHaveBeenCalled();
+
+      // A wheel gesture cancels the unissued request immediately.
+      act(() => {
+        fireEvent.wheel(getScrollNode(), { deltaY: 120 });
+      });
+
+      expect(onScrollRequestSettled).toHaveBeenCalledWith(78, "cancelled");
+
+      // Releasing the pin afterward must not resurrect the cancelled request.
+      act(() => {
+        releasePin?.();
+      });
+      await settleLegendList();
+
+      expect(currentSliceKeys()).toContain("message-0");
+      expect(currentSliceKeys()).not.toContain("message-39");
+      expect(onScrollRequestSettled).toHaveBeenCalledTimes(1);
     });
   });
 });

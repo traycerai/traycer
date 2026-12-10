@@ -1,4 +1,12 @@
 import { accountBucketHash } from "@traycer-clients/shared/auth/account-bucket-hash";
+import {
+  guardHostDispatch,
+  hostDispatchIsCurrent,
+} from "@traycer/protocol/host-transport/dispatch-lifetime";
+import {
+  sendsAsQueueOwner,
+  type QueuedWriteSender,
+} from "@/lib/auth/queued-write-owner";
 import { currentDraftBlobOwnerId } from "./draft-blob-transport";
 
 /**
@@ -18,4 +26,30 @@ export function currentDraftEditAccount(): string | null {
  */
 export function owedByAnotherAccount(editAccount: string | undefined): boolean {
   return editAccount !== undefined && editAccount !== currentDraftEditAccount();
+}
+
+/** Legacy unmarked work retains its existing behavior. */
+export function sendsAsDraftOwner(
+  sender: QueuedWriteSender,
+  editAccount: string | undefined,
+): boolean {
+  if (editAccount === undefined) return true;
+  const candidate = sender.getRequestContextUserId();
+  return (
+    candidate !== null &&
+    accountBucketHash(candidate) === editAccount &&
+    sendsAsQueueOwner(sender, candidate)
+  );
+}
+
+export function draftOwnerDispatchSignal(
+  signal: AbortSignal,
+  sender: QueuedWriteSender,
+  editAccount: string | undefined,
+): AbortSignal {
+  return guardHostDispatch(
+    AbortSignal.any([signal]),
+    () =>
+      hostDispatchIsCurrent(signal) && sendsAsDraftOwner(sender, editAccount),
+  );
 }

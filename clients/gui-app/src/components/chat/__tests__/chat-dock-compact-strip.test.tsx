@@ -33,6 +33,7 @@ function chip(
     working: false,
     text,
     lineDeltas: null,
+    awake: false,
     label: `${section} label`,
     detail: `${section} detail`,
     pulseToken: null,

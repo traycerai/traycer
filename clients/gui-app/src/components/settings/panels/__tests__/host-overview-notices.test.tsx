@@ -80,6 +80,12 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { ManifestMethodEntry } from "@traycer/protocol/framework/index";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import {
+  HELD_PREVIOUS_ACCOUNT,
+  previousAccountStoppedRecordRefusal,
+} from "../../../../../../shared/test-fixtures/previous-account";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import type { HostRpcRegistry } from "@/lib/host";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -114,11 +120,6 @@ import {
   HostOverviewUpdateAction,
   type HostOverviewVersionAnswer,
 } from "@/components/settings/panels/host-overview-updates";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { HostOverviewUpdatesTab } from "@/components/settings/panels/host-overview-updates-tab";
 import type { VersionPickerProps } from "@/components/settings/panels/host-overview-version-picker";
 import { describeCliFloorRemedy } from "@/components/settings/panels/host-overview-cli-floor-remedy";
@@ -592,7 +593,7 @@ describe("<HostOverviewAnswerCard/> draws only an answer with something to say, 
           answer={answer}
           inFlight={false}
         />
-        {HostOverviewUpdateAction(answer, false, false)}
+        {HostOverviewUpdateAction(answer, false)}
       </>,
     );
 
@@ -609,28 +610,11 @@ describe("<HostOverviewAnswerCard/> draws only an answer with something to say, 
           answer={answer}
           inFlight={false}
         />
-        {HostOverviewUpdateAction(answer, false, false)}
+        {HostOverviewUpdateAction(answer, false)}
       </>,
     );
 
     expect(screen.queryByTestId("host-overview-update-now")).toBeNull();
-  });
-
-  it("offers a due Update now menu item for a sandbox More menu", () => {
-    const answer = answerWithUpdatable();
-    render(
-      <DropdownMenu>
-        <DropdownMenuTrigger>More</DropdownMenuTrigger>
-        <DropdownMenuContent>
-          {HostOverviewUpdateAction(answer, false, true)}
-        </DropdownMenuContent>
-      </DropdownMenu>,
-    );
-    fireEvent.pointerDown(screen.getByRole("button", { name: "More" }), {
-      button: 0,
-    });
-
-    expect(screen.getByRole("menuitem", { name: "Update now" })).toBeTruthy();
   });
 
   it("hides both the moment inFlight is true, though the same updatable version is on offer", () => {
@@ -1021,9 +1005,14 @@ function makeRunnerHost(): IRunnerHost {
 }
 
 function renderPanel(): RenderResult {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false, gcTime: 0 } },
-  });
+  return renderPanelOver(
+    new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    }),
+  );
+}
+
+function renderPanelOver(queryClient: QueryClient): RenderResult {
   return render(
     <QueryClientProvider client={queryClient}>
       <RunnerHostProvider runnerHost={makeRunnerHost()}>
@@ -1067,6 +1056,7 @@ const DOWNLOADING_STATUS: ResponseOfMethod<HostRpcRegistry, "host.status"> = {
   sessions: null,
   updatesExternallyManaged: null,
   previousExit: null,
+  recordsHub: false,
 };
 
 function completeStatus(
@@ -1106,6 +1096,7 @@ function completeStatus(
     sessions: null,
     updatesExternallyManaged: null,
     previousExit: null,
+    recordsHub: false,
   };
 }
 
@@ -1129,6 +1120,7 @@ function pendingDrainStatus(
     sessions: null,
     updatesExternallyManaged: null,
     previousExit: null,
+    recordsHub: false,
   };
 }
 
@@ -1357,6 +1349,7 @@ describe("the one-wait rule: the account's drain gate withdraws once the host re
           sessions: null,
           updatesExternallyManaged: null,
           previousExit: null,
+          recordsHub: false,
         }),
       },
     });
@@ -1411,7 +1404,6 @@ describe("the offline notice: gated on unreachable-for-a-reason-other-than-resta
           label: "Restarting…",
           detail: "Expected restart — reconnecting.",
           tone: "idle",
-          live: false,
         },
       }),
       status: "unreachable" as const,
@@ -1777,6 +1769,7 @@ describe("the bound activation offer's auto-open reaches a person who has moved 
           sessions: null,
           updatesExternallyManaged: null,
           previousExit: null,
+          recordsHub: false,
         }),
         "host.update.check": () => ({
           outcome: "ok" as const,
@@ -1897,6 +1890,7 @@ describe("the staged-wait Force update… dialog dispatches through the same bus
           sessions: null,
           updatesExternallyManaged: null,
           previousExit: null,
+          recordsHub: false,
         }),
         "host.update.check": () => ({
           outcome: "ok" as const,
@@ -2012,5 +2006,150 @@ describe("at rest, the notices strip renders nothing at all", () => {
 
     await screen.findByTestId("host-overview-tab-panel-installation");
     expect(screen.queryByTestId("host-overview-notices")).toBeNull();
+  });
+});
+
+describe("a second computer that still holds the previous account's settings", () => {
+  afterEach(() => {
+    useSelectionAuthorityStore.getState().reset();
+  });
+
+  it("shows the approved notice and confirms the plan it displayed", async () => {
+    const removed: Array<{ planRef: string }> = [];
+    const fixture = buildOverviewHostFixture({
+      hostId: "host-b",
+      isLocalMachine: false,
+      effectiveName: "Studio computer",
+      overrideHandlers: {
+        "host.previousAccount.read": () => HELD_PREVIOUS_ACCOUNT,
+        "host.previousAccount.remove": (params) => {
+          removed.push(params);
+          return { outcome: "removed" };
+        },
+      },
+    });
+    record("host-b", [
+      ...ALL_OVERVIEW_METHODS,
+      "host.previousAccount.read",
+      "host.previousAccount.remove",
+    ]);
+    hostBindingMock.current = bindingWith(fixture.client);
+    scopeOverrides.current = scopeFrom("host-b", fixture, {
+      name: "Studio computer",
+      isLocalMachine: false,
+      isActive: false,
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    renderPanelOver(queryClient);
+
+    const notice = await screen.findByText(
+      "Previous account's settings are still on Studio computer: 4 settings and 1 sign-in.",
+    );
+    fireEvent.click(
+      within(notice.parentElement as HTMLElement).getByRole("button", {
+        name: "Remove…",
+      }),
+    );
+
+    const dialog = screen.getByRole("dialog", {
+      name: "Remove the previous account's settings?",
+    });
+    expect(
+      within(dialog)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual([
+      "4 settings in Claude Code",
+      "1 sign-in",
+      "Changes made only on this computer by the previous account",
+      "Your projects and their files",
+    ]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
+    await waitFor(() =>
+      expect(removed).toEqual([{ planRef: HELD_PREVIOUS_ACCOUNT.planRef }]),
+    );
+  });
+
+  it("offers no Remove when the host refuses the read for a stopped record", async () => {
+    const fixture = buildOverviewHostFixture({
+      hostId: "host-b",
+      isLocalMachine: false,
+      effectiveName: "Studio computer",
+      overrideHandlers: {
+        "host.previousAccount.read": () => {
+          throw previousAccountStoppedRecordRefusal();
+        },
+        "host.previousAccount.remove": () => ({ outcome: "removed" }),
+      },
+    });
+    record("host-b", [
+      ...ALL_OVERVIEW_METHODS,
+      "host.previousAccount.read",
+      "host.previousAccount.remove",
+    ]);
+    hostBindingMock.current = bindingWith(fixture.client);
+    scopeOverrides.current = scopeFrom("host-b", fixture, {
+      name: "Studio computer",
+      isLocalMachine: false,
+      isActive: false,
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    renderPanelOver(queryClient);
+
+    await screen.findByTestId("host-overview-tab-panel-installation");
+    expect(screen.queryByRole("button", { name: "Remove…" })).toBeNull();
+    expect(
+      screen.queryByText(
+        /Previous account's settings are still on Studio computer/,
+      ),
+    ).toBeNull();
+  });
+
+  it("offers no Remove when the authenticated Read refuses a Viewer", async () => {
+    const fixture = buildOverviewHostFixture({
+      hostId: "host-b",
+      isLocalMachine: false,
+      effectiveName: "Studio computer",
+      overrideHandlers: {
+        // The host's authenticated Read enforces the Viewer role.
+        "host.previousAccount.read": () => {
+          throw new HostRpcError({
+            code: "FORBIDDEN",
+            message: "This role cannot read previous-account settings",
+            requestId: "viewer-previous-account",
+            method: "host.previousAccount.read",
+            fatalDetails: null,
+          });
+        },
+        "host.previousAccount.remove": () => ({ outcome: "removed" }),
+      },
+    });
+    record("host-b", [
+      ...ALL_OVERVIEW_METHODS,
+      "host.previousAccount.read",
+      "host.previousAccount.remove",
+    ]);
+    hostBindingMock.current = bindingWith(fixture.client);
+    scopeOverrides.current = scopeFrom("host-b", fixture, {
+      name: "Studio computer",
+      isLocalMachine: false,
+      isActive: false,
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    renderPanelOver(queryClient);
+
+    await screen.findByTestId("host-overview-tab-panel-installation");
+    expect(screen.queryByRole("button", { name: "Remove…" })).toBeNull();
+    expect(
+      screen.queryByText(
+        /Previous account's settings are still on Studio computer/,
+      ),
+    ).toBeNull();
   });
 });
