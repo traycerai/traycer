@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BrowserStorageCookie } from "@traycer/protocol/host/browser/contracts";
 import type { BrowserSessionsJarPort } from "../../browser-sessions/browser-sessions-owner";
@@ -47,6 +50,8 @@ const fixture = vi.hoisted(() => ({
   forgetAllResets: 0,
   tabRecreations: 0,
   suppressedAll: 0,
+  /** The account `primary` was on as each whole-jar suppression began. */
+  suppressedUnder: [] as (string | null)[],
   /** What the main-process confirmation dialog answers: 1 confirms. */
   confirmAnswer: 1,
   /** Every confirmation main actually raised, by title. */
@@ -96,6 +101,14 @@ const fixture = vi.hoisted(() => ({
    * alone is what clears the ledger's in-memory state between tests.
    */
   userDataDir: "/tmp/traycer-desktop-test-0",
+  /** Holds the write of the file at `path`, once entered, until `release`. */
+  heldWrite: null as {
+    readonly path: string;
+    readonly entered: () => void;
+    readonly release: Promise<void>;
+  } | null,
+  /** How many whole-jar barriers were asked for, in order of asking. */
+  barrierRequests: 0,
 }));
 
 vi.mock("electron", () => {
@@ -151,6 +164,46 @@ vi.mock("electron", () => {
     },
   };
 });
+
+vi.mock("../../app/durable-file-write", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../app/durable-file-write")>();
+  return {
+    ...actual,
+    writeFileDurably: async (
+      path: string,
+      data: string,
+      mode: number,
+    ): Promise<void> => {
+      const held = fixture.heldWrite;
+      if (held !== null && path.startsWith(held.path)) {
+        held.entered();
+        await held.release;
+      }
+      await actual.writeFileDurably(path, data, mode);
+    },
+  };
+});
+
+vi.mock(
+  "../../browser-view/storage/browser-jar-serializer",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("../../browser-view/storage/browser-jar-serializer")
+      >();
+    class CountingJarSerializer extends actual.BrowserJarSerializer {
+      override runOnEveryDomain<T>(
+        action: (signal: AbortSignal) => Promise<T>,
+        timeoutMs: number,
+      ): Promise<T> {
+        fixture.barrierRequests += 1;
+        return super.runOnEveryDomain(action, timeoutMs);
+      }
+    }
+    return { ...actual, BrowserJarSerializer: CountingJarSerializer };
+  },
+);
 
 vi.mock("../../app/logger", () => ({
   log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
@@ -271,6 +324,7 @@ vi.mock("../../browser-view/browser-session", () => {
     suppressAllBrowserPrimaryProfileDeltas: vi.fn(
       (action: () => Promise<unknown>) => {
         fixture.suppressedAll += 1;
+        fixture.suppressedUnder.push(fixture.account);
         return action();
       },
     ),
@@ -622,6 +676,9 @@ describe("clear-site IPC jar targeting", () => {
     fixture.releaseJarClears = [];
     fixture.forgottenOrigins = [];
     fixture.forgetAllResets = 0;
+    fixture.suppressedUnder = [];
+    fixture.heldWrite = null;
+    fixture.barrierRequests = 0;
     fixture.tabRecreations = 0;
     fixture.suppressedAll = 0;
     fixture.activePartition = fixture.durablePartition;
@@ -1278,6 +1335,72 @@ describe("clear-site IPC jar targeting", () => {
     expect(browserForgetLedgerDigestForHost(LEDGER_HOST_ID).forgetAllAt).toBe(
       null,
     );
+  });
+
+  it("leaves a forget-all a switch of account overtook pending for its account, touching nothing of the next one's", async () => {
+    fixture.authSnapshot = verifiedAs("user-a");
+    const ledger =
+      await import("../../browser-view/storage/browser-forget-ledger");
+    // The real ledger file, so recording the forget waits for its write.
+    const ledgerDir = await mkdtemp(join(tmpdir(), "forget-ledger-"));
+    const ledgerPath = join(ledgerDir, "browser-forget-ledger.json");
+    await ledger.initBrowserForgetLedger(ledgerPath);
+    const { registerBrowserViewIpc } = await import("../browser-view-ipc");
+    const { RunnerHostInvoke } =
+      await import("../../../ipc-contracts/ipc-channels");
+    const bridge = makeBridge();
+    registerBrowserViewIpc(bridge as never);
+    const clearSaved = findInvokeHandler(
+      bridge,
+      RunnerHostInvoke.browserViewClearSavedLoginSite,
+    );
+    const forgetAll = findInvokeHandler(
+      bridge,
+      RunnerHostInvoke.browserViewForgetLogins,
+    );
+    await vi.waitFor(() => expect(fixture.account).toBe("user-a"));
+    // A site clear holds the jar, so a switch asked for now waits behind it.
+    fixture.deferSiteClears = true;
+    const clearing = clearSaved({}, { domain: "example.com" });
+    await vi.waitFor(() => expect(fixture.releaseSiteClear).not.toBeNull());
+
+    // A's forget-all is being written to A's ledger file when B signs in.
+    const writing = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    fixture.heldWrite = {
+      path: ledgerPath,
+      entered: writing.resolve,
+      release: release.promise,
+    };
+    const forgetting = forgetAll({}, undefined);
+    await writing.promise;
+    const barriersBeforeSwitch = fixture.barrierRequests;
+    signInAs("user-b");
+    // No completion signal says the switch has asked for the jar: polled.
+    await vi.waitFor(() =>
+      expect(fixture.barrierRequests).toBe(barriersBeforeSwitch + 1),
+    );
+    release.resolve();
+    fixture.heldWrite = null;
+    // The forget, written, asks for the jar behind the switch.
+    await vi.waitFor(() =>
+      expect(fixture.barrierRequests).toBe(barriersBeforeSwitch + 2),
+    );
+    fixture.releaseSiteClear?.();
+    await clearing;
+    expect(await forgetting).toBe(true);
+    await vi.waitFor(() => expect(fixture.account).toBe("user-b"));
+
+    expect(fixture.suppressedUnder).not.toContain("user-b");
+    expect(fixture.jarClears).not.toContain(accountPartition("user-b"));
+
+    // Still pending for A, it runs on A's jar once A is current again.
+    signInAs("user-a");
+    await vi.waitFor(() =>
+      expect(fixture.jarClears).toContain(accountPartition("user-a")),
+    );
+    expect(fixture.suppressedUnder).not.toContain("user-b");
+    await rm(ledgerDir, { recursive: true, force: true });
   });
 
   it("stops following the account onto its own jar once disposed", async () => {

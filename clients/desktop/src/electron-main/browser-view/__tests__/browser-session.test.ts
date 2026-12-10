@@ -1236,6 +1236,24 @@ describe("each account's own durable jar", () => {
     ).toBe(false);
   });
 
+  it("marks a site a muted write removed as it marks a sign-out the observer saw, and tells its listeners", async () => {
+    const mod = await import("../browser-session");
+    const arrived = mod.browserPrimaryRemovalGeneration();
+    const told = vi.fn();
+    const stop = mod.onBrowserPrimarySiteRemoved(told);
+
+    mod.markBrowserPrimarySiteRemoved("github.com");
+    stop();
+
+    expect(told).toHaveBeenCalledTimes(1);
+    expect(mod.browserPrimarySiteRemovedSince("github.com", arrived)).toBe(
+      true,
+    );
+    expect(mod.browserPrimarySiteRemovedSince("gitlab.com", arrived)).toBe(
+      false,
+    );
+  });
+
   it("empties the jar every account shared without reporting its cookies as sign-outs", async () => {
     const mod = await import("../browser-session");
     const { BROWSER_COOKIE_DELTA_WINDOW_MS, BROWSER_COOKIE_REMOVAL_GRACE_MS } =

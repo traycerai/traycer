@@ -922,6 +922,12 @@ export class RemoteNetworks {
     domain: string,
     visitedOrigins: () => readonly string[],
   ): Promise<void> {
+    // Marked before the clear empties the site's localStorage: the muted
+    // observer marks nothing, and a seeded page committing before the removals
+    // are sent would write the home's copy back over the cleared origin.
+    this.siteRemovals.mark(
+      siteRemovalKey(record.userId, record.hostId, domain),
+    );
     await record.observer.suppressSite(domain, (witnessedRemovals) =>
       clearSiteCarryingRemovals(
         domain,

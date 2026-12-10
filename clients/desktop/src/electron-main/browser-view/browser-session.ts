@@ -395,6 +395,15 @@ export function browserPrimaryRemovalGeneration(): number {
   return primarySiteRemovals.generation();
 }
 
+/**
+ * Marks `site` removed from the durable `primary` jar by a write its observer
+ * is muted for: a seed taken before it is stale, as after a removal the
+ * observer saw.
+ */
+export function markBrowserPrimarySiteRemoved(site: string): void {
+  primarySiteRemovals.mark(site);
+}
+
 /** Calls `listener` after each removal the durable `primary` jar performs. */
 export function onBrowserPrimarySiteRemoved(listener: () => void): () => void {
   return primarySiteRemovals.subscribe(listener);
