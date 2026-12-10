@@ -1,3 +1,4 @@
+import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook } from "@testing-library/react";
@@ -27,13 +28,26 @@ import {
 const bound = vi.hoisted(
   (): { binding: RealSignInBinding["binding"] | null } => ({ binding: null }),
 );
+const toastMocks = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn() }));
+const pollMocks = vi.hoisted(() => ({ pollEpicExistence: vi.fn() }));
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
   useHostBinding: () => bound.binding,
 }));
 vi.mock("sonner", () => ({
-  toast: { error: () => undefined, success: () => undefined },
+  toast: { error: toastMocks.error, success: toastMocks.success },
 }));
+vi.mock("@/lib/epics/epic-existence-poll", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/epics/epic-existence-poll")>();
+  return {
+    ...actual,
+    pollEpicExistence: (...args: Parameters<typeof actual.pollEpicExistence>) => {
+      pollMocks.pollEpicExistence();
+      return actual.pollEpicExistence(...args);
+    },
+  };
+});
 
 const HOST_ID = mockLocalHostEntry.hostId;
 const USER_ID = "user-a";
@@ -120,6 +134,9 @@ let signIn: RealSignInBinding | null = null;
 beforeEach(() => {
   installFreshIndexedDb();
   resetDraftBlobTransportForTests();
+  toastMocks.error.mockReset();
+  toastMocks.success.mockReset();
+  pollMocks.pollEpicExistence.mockReset();
 });
 
 afterEach(() => {
@@ -178,8 +195,8 @@ function createFixture(
   };
 }
 
-describe("an epic create whose sign-in ends before a known refusal can be retried", () => {
-  it("keeps the known refusal and uploads or redispatches nothing", async () => {
+describe("an epic create whose sign-in ends before missing-byte redispatch", () => {
+  it("keeps the original refusal, with no upload, retry, notice or poll in account B", async () => {
     signIn = await createRealSignInBinding();
     const held = signIn;
     bound.binding = held.binding;
@@ -193,11 +210,17 @@ describe("an epic create whose sign-in ends before a known refusal can be retrie
       { wrapper: fixture.wrapper },
     );
 
-    const response = await result.current.mutateAsync(createVariables(hash));
+    const response = await result.current.mutateAsync({
+      request: createVariables(hash),
+      deadline: null,
+    });
 
     expect(response).toEqual(MISSING_BYTES);
     expect(fixture.calls("drafts.putBlob")).toBe(0);
     expect(fixture.calls("epic.create")).toBe(1);
+    expect(useAuthStore.getState().contextMetadata?.userId).toBe("user-b");
+    expect(toastMocks.error).not.toHaveBeenCalled();
+    expect(pollMocks.pollEpicExistence).not.toHaveBeenCalled();
   });
 
   it("control: with the sign-in unchanged it re-uploads and redispatches", async () => {
@@ -218,7 +241,10 @@ describe("an epic create whose sign-in ends before a known refusal can be retrie
       { wrapper: fixture.wrapper },
     );
 
-    await result.current.mutateAsync(createVariables(hash));
+    await result.current.mutateAsync({
+      request: createVariables(hash),
+      deadline: null,
+    });
 
     expect(fixture.calls("drafts.putBlob")).toBe(1);
     expect(fixture.calls("epic.create")).toBe(2);
