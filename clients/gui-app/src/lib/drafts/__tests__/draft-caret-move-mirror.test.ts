@@ -15,6 +15,10 @@ import type {
   DraftWrite,
 } from "@traycer/protocol/host";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type {
+  DesktopJsonValue,
+  DesktopPerWindowSnapshot,
+} from "@/lib/windows/types";
 
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
@@ -22,6 +26,7 @@ import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import {
   acquireDraftMirrorSession,
   applyIncomingDraftDocument,
+  bindLandingAdoptionHost,
   bindComposerDraftHost,
   bindNewChatDraftHost,
   resetDraftMirrorCoordinatorForTests,
@@ -30,7 +35,9 @@ import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import {
+  applyLandingDraftDesktopProjection,
   emptyLandingDraftWorkspaceSnapshot,
+  setLandingDraftDesktopProjectionBridge,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 
@@ -52,6 +59,27 @@ function typed(text: string): JsonContent {
   return {
     type: "doc",
     content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+  };
+}
+
+function linkedText(reversed: boolean): JsonContent {
+  const attrs = reversed
+    ? { title: "reference", href: "https://example.test" }
+    : { href: "https://example.test", title: "reference" };
+  return {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          {
+            type: "text",
+            text: "linked",
+            marks: [{ type: "link", attrs }],
+          },
+        ],
+      },
+    ],
   };
 }
 
@@ -260,6 +288,8 @@ function mirror(list: () => Promise<DraftDocument | DraftListTombstone>) {
 }
 
 function resetStores(): void {
+  bindLandingAdoptionHost(null);
+  setLandingDraftDesktopProjectionBridge(null);
   resetDraftMirrorCoordinatorForTests();
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   useComposerDraftStore.setState({
@@ -364,13 +394,13 @@ describe.each([START_PAGE, CHAT, NEW_AGENT])(
         const moved = store.local();
         if (moved === undefined) throw new Error("expected a local draft");
 
-        listed = { ...store.document, revision, lastTouchedAt: 5 };
+        listed = { ...store.document, revision, lastTouchedAt: 5_000_000_000_000 };
         // The bootstrap a reconnect runs.
         await host.session.refresh();
 
         expect(store.local()).toMatchObject({
           selection: MOVED_CARET,
-          lastTouchedAt: moved.lastTouchedAt,
+          lastTouchedAt: Math.max(moved.lastTouchedAt, listed.lastTouchedAt),
           generation: moved.generation,
           ...(moved.revision === undefined ? {} : { revision: moved.revision }),
           ...(moved.resetEpoch === undefined
@@ -399,6 +429,205 @@ function remoteCopy(
     portable: { ...ROW.portable, content, selection: REMOTE_CARET },
   } as DraftDocument;
 }
+
+describe("restored landing drafts before their first host listing", () => {
+  beforeEach(() => {
+    installFreshIndexedDb();
+    resetStores();
+  });
+
+  afterEach(resetStores);
+
+  it("does not treat a legacy projection caret timestamp as a content edit", async () => {
+    setLandingDraftDesktopProjectionBridge({
+      update: () => Promise.resolve(),
+      flush: () => Promise.resolve(),
+      dispose: () => undefined,
+    });
+    const legacyBody = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "legacy body" }],
+        },
+      ],
+    } satisfies DesktopJsonValue;
+    const snapshot: DesktopPerWindowSnapshot = {
+      epicTabs: [],
+      activeTabId: null,
+      canvasByTabId: {},
+      landingDrafts: [
+        {
+          id: DRAFT_ID,
+          content: legacyBody,
+          selection: LISTED_CARET,
+          lastTouchedAt: 1,
+          settings: null,
+          workspace: null,
+          closed: false,
+        },
+      ],
+      activeLandingDraftId: DRAFT_ID,
+    };
+    applyLandingDraftDesktopProjection(snapshot);
+    bindLandingAdoptionHost(HOST_ID);
+    const listing = Promise.withResolvers<DraftDocument>();
+    const host = mirror(() => listing.promise);
+
+    useLandingDraftStore.getState().setDraftSelection(DRAFT_ID, MOVED_CARET);
+    listing.resolve({ ...START_PAGE.document, lastTouchedAt: 10 });
+    await host.listingApplied;
+    await host.session.flush([DRAFT_ID]);
+
+    expect(landingDraft()?.content).toEqual(typed("listed"));
+    expect(host.upserts).toEqual([]);
+  });
+
+  it("keeps a genuinely newer imported content edit over an older host copy", async () => {
+    setLandingDraftDesktopProjectionBridge({
+      update: () => Promise.resolve(),
+      flush: () => Promise.resolve(),
+      dispose: () => undefined,
+    });
+    const localEdit = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "local edit" }],
+        },
+      ],
+    } satisfies DesktopJsonValue;
+    applyLandingDraftDesktopProjection({
+      epicTabs: [],
+      activeTabId: null,
+      canvasByTabId: {},
+      landingDrafts: [
+        {
+          id: DRAFT_ID,
+          content: localEdit,
+          selection: MOVED_CARET,
+          lastTouchedAt: 20,
+          settings: null,
+          workspace: null,
+          closed: false,
+          localContentEdit: true,
+        },
+      ],
+      activeLandingDraftId: DRAFT_ID,
+    });
+    bindLandingAdoptionHost(HOST_ID);
+    const listing = Promise.withResolvers<DraftDocument>();
+    const host = mirror(() => listing.promise);
+    listing.resolve({ ...START_PAGE.document, lastTouchedAt: 10 });
+    await host.listingApplied;
+    await host.session.flush([DRAFT_ID]);
+
+    expect(landingDraft()?.content).toEqual(typed("local edit"));
+    expect(host.upserts).toHaveLength(1);
+    expect(host.upserts[0]?.portable.content).toEqual(typed("local edit"));
+  });
+});
+
+describe.each([START_PAGE, CHAT, NEW_AGENT])(
+  "structurally equal content on a mirrored $name",
+  (store) => {
+    beforeEach(() => {
+      installFreshIndexedDb();
+      resetStores();
+    });
+
+    afterEach(resetStores);
+
+    it("keeps the local caret when only JSON object key order differs", async () => {
+      store.mount();
+      const first = {
+        ...store.document,
+        portable: { ...store.document.portable, content: linkedText(false) },
+      } as DraftDocument;
+      let listed = first;
+      const host = mirror(() => Promise.resolve(listed));
+      await host.listingApplied;
+      store.moveCaret();
+
+      listed = {
+        ...first,
+        revision: first.revision + 1,
+        lastTouchedAt: 5_000_000_000_000,
+        portable: { ...first.portable, content: linkedText(true) },
+      } as DraftDocument;
+      await host.session.refresh();
+
+      expect(store.local()).toMatchObject({
+        content: linkedText(false),
+        selection: store.movedTo,
+        lastTouchedAt: 5_000_000_000_000,
+      });
+    });
+  },
+);
+
+function workspaceWithReorderedFolderMetadata(
+  reversed: boolean,
+): DraftDocument["workspace"] {
+  const remote = {
+    path: "/workspace/remote",
+    name: "Remote",
+    repoIdentifier: null,
+    hostId: HOST_ID,
+  };
+  const other = {
+    path: "/workspace/other",
+    name: "Other",
+    repoIdentifier: null,
+    hostId: HOST_ID,
+  };
+  return {
+    folders: ["/workspace/remote", "/workspace/other"],
+    folderInfoByPath: reversed
+      ? { "/workspace/other": other, "/workspace/remote": remote }
+      : { "/workspace/remote": remote, "/workspace/other": other },
+    primaryPath: "/workspace/remote",
+  };
+}
+
+describe.each([START_PAGE, NEW_AGENT])(
+  "folder metadata object key order on a mirrored $name",
+  (store) => {
+    beforeEach(() => {
+      installFreshIndexedDb();
+      resetStores();
+    });
+
+    afterEach(resetStores);
+
+    it("does not reset the caret when the same folder map is reserialized", async () => {
+      const initial = {
+        ...store.document,
+        workspace: workspaceWithReorderedFolderMetadata(false),
+      };
+      await applyIncomingDraftDocument(initial);
+      store.mount();
+      let listed = initial;
+      const host = mirror(() => Promise.resolve(listed));
+      await host.listingApplied;
+      store.moveCaret();
+
+      listed = {
+        ...initial,
+        revision: initial.revision + 1,
+        lastTouchedAt: 5,
+        workspace: workspaceWithReorderedFolderMetadata(true),
+      };
+      await host.session.refresh();
+
+      expect(store.local()).toMatchObject({
+        selection: store.movedTo,
+      });
+    });
+  },
+);
 
 describe.each([
   { store: START_PAGE, changed: "text", text: "remote", workspace: null },
