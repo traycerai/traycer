@@ -106,6 +106,9 @@ declare global {
     __resizeRow?: (index: number, height: number) => void;
     __measureRowNow?: (index: number, height: number) => void;
     __listAdjustLanding?: () => number | null;
+    __firstVisibleIndex?: () => number | null;
+    __scrollToOffset?: (offset: number) => void;
+    __scrollVisibleIndexIntoView?: () => void;
     __applyOrdinarySizeDelta?: (delta: number) => void;
     /** One-shot: runs `plan` when `plan.rowIndex`'s size change is measured. */
     __arm?: (plan: ArmPlan) => void;
@@ -572,6 +575,19 @@ export function Harness() {
       // requestAdjust has advanced the model when it signals the writer.
       state.scroll += delta;
       Reflect.apply(handler.requestAdjust, handler, [delta, true]);
+    };
+    window.__firstVisibleIndex = () => {
+      const node = scrollerNode();
+      const index = node === null ? undefined : listState(node)?.startNoBuffer;
+      return typeof index === "number" ? index : null;
+    };
+    window.__scrollVisibleIndexIntoView = () => {
+      const index = window.__firstVisibleIndex?.();
+      if (typeof index !== "number") throw new Error("no visible list row");
+      void listRef.current?.scrollIndexIntoView({ index, animated: false });
+    };
+    window.__scrollToOffset = (offset) => {
+      void listRef.current?.scrollToOffset({ offset, animated: false });
     };
     window.__listAdjustLanding = () => {
       const node = scrollerNode();

@@ -73,6 +73,9 @@ declare global {
     __resizeRow?: (index: number, height: number) => void;
     __measureRowNow?: (index: number, height: number) => void;
     __listAdjustLanding?: () => number | null;
+    __firstVisibleIndex?: () => number | null;
+    __scrollToOffset?: (offset: number) => void;
+    __scrollVisibleIndexIntoView?: () => void;
     __applyOrdinarySizeDelta?: (delta: number) => void;
     __arm?: (plan: ArmPlan) => void;
     __readerScroll?: (delta: number) => Promise<void>;
@@ -199,8 +202,12 @@ test("size compensation preserves native wheel travel before the list's scroll l
     const measure = window.__measureRowNow;
     if (!node || !measure) throw new Error("no list fixture");
     const start = node.scrollTop;
-    let result: { native: number; after: number; writes: string[] } | null =
-      null;
+    let result: {
+      native: number;
+      after: number;
+      firstVisibleIndex: number | null;
+      writes: string[];
+    } | null = null;
     node.addEventListener(
       "scroll",
       () => {
@@ -217,6 +224,7 @@ test("size compensation preserves native wheel travel before the list's scroll l
           result = {
             native: native - start,
             after: node.scrollTop - native,
+            firstVisibleIndex: window.__firstVisibleIndex?.() ?? null,
             writes,
           };
         } finally {
@@ -235,7 +243,11 @@ test("size compensation preserves native wheel travel before the list's scroll l
     body: JSON.stringify(result),
     contentType: "application/json",
   });
-  expect(result).toMatchObject({ native: -100, after: 40 });
+  expect(result).toMatchObject({
+    native: -100,
+    after: 40,
+    firstVisibleIndex: 29,
+  });
   await nextFrames(page, 3);
   await expectRowTopAt(page, "row-29", 0);
 });
@@ -261,7 +273,9 @@ test("successive size corrections carry only the actual movement of a clamped wr
     const measure = window.__measureRowNow;
     const landing = window.__listAdjustLanding;
     const adjust = window.__applyOrdinarySizeDelta;
-    if (!node || !measure || !landing || !adjust)
+    const command = window.__scrollToOffset;
+    const noop = window.__scrollVisibleIndexIntoView;
+    if (!node || !measure || !landing || !adjust || !command || !noop)
       throw new Error("no list fixture");
     let result: {
       native: number;
@@ -269,6 +283,9 @@ test("successive size corrections carry only the actual movement of a clamped wr
       firstAccounted: number | null;
       second: number;
       secondAccounted: number | null;
+      afterNoop: number;
+      afterNoopMarker: number | null;
+      afterCommandMarker: number | null;
     } | null = null;
     node.addEventListener(
       "scroll",
@@ -280,12 +297,21 @@ test("successive size corrections carry only the actual movement of a clamped wr
         // Model an independent +100 layout delta before the report. The
         // reader is now at the top, where growing row 0 cannot produce it.
         adjust(100);
+        const second = node.scrollTop;
+        const secondAccounted = landing();
+        noop();
+        const afterNoop = node.scrollTop;
+        const afterNoopMarker = landing();
+        if (secondAccounted !== null) command(secondAccounted);
         result = {
           native,
           first,
           firstAccounted,
-          second: node.scrollTop,
-          secondAccounted: landing(),
+          second,
+          secondAccounted,
+          afterNoop,
+          afterNoopMarker,
+          afterCommandMarker: landing(),
         };
       },
       { capture: true, once: true },
@@ -302,6 +328,9 @@ test("successive size corrections carry only the actual movement of a clamped wr
     firstAccounted: 450,
     second: 100,
     secondAccounted: 550,
+    afterNoop: 100,
+    afterNoopMarker: 550,
+    afterCommandMarker: null,
   });
 });
 
