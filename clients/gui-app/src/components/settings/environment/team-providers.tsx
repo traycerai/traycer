@@ -593,7 +593,7 @@ function accountProfileListing(input: {
 } {
   if (input.items === undefined)
     return { rows: [], railItems: undefined, waiting: false, ready: false };
-  const rows = accountProfileRows(input.items, input.records.providers).map(
+  const rows = accountProfileRows(input.items, input.records.list).map(
     (row) => row.item,
   );
   const waiting = input.personal && input.records.waiting;

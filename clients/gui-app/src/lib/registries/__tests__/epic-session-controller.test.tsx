@@ -10,6 +10,7 @@
  * the registry, with NO React involved. One test mounts `TestEpicSessionTab`
  * to check the same entry through the public provider surface.
  */
+import { shownWritePress } from "@/hooks/__tests__/shown-write-press";
 import { use, useEffect, type ReactNode } from "react";
 import {
   act,
@@ -7717,6 +7718,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       outgoing.status.onConnectionStatus("connecting", null, null, null);
     });
     await commitSidebarReparentDrop({
+      press: shownWritePress(),
       epicId: EPIC_ID,
       sourceNodeId: "synthetic-artifact",
       newParentId: "synthetic-parent",

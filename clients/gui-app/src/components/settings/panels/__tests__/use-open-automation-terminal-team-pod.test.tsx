@@ -18,6 +18,18 @@ import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtu
 import { useSandboxTeamPods } from "@/hooks/sandboxes/use-sandbox-automation-query";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
+import {
+  createRealSignInBinding,
+  type RealSignInBinding,
+} from "@/hooks/environment/__tests__/real-sign-in-binding";
+
+const bound = vi.hoisted(
+  (): { binding: RealSignInBinding["binding"] | null } => ({ binding: null }),
+);
+vi.mock("@/lib/host/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
+  useHostBinding: () => bound.binding,
+}));
 
 const TEAM = "env-team";
 const POD_ONE_HOST = "host-pod-1";
@@ -220,6 +232,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  bound.binding = null;
+  vi.unstubAllGlobals();
   resetNegotiatedManifests();
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
 });
@@ -256,11 +270,12 @@ function renderClickedPodTwo() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  return render(
+  render(
     <QueryClientProvider client={queryClient}>
       <Harness clicked={podTwo} />
     </QueryClientProvider>,
   );
+  return queryClient;
 }
 
 async function clickOpen(): Promise<void> {
@@ -372,6 +387,30 @@ describe("the Settings row's Retry on a specific team pod", () => {
     expect(
       network.calls.some((call) => call.method === "terminal.plain.create"),
     ).toBe(false);
+  });
+
+  it("never wakes the pod once the same account signed out and in again while the list was held", async () => {
+    const signIn = await createRealSignInBinding();
+    try {
+      bound.binding = signIn.binding;
+      const held = deferred<SandboxAutomationFetchResult>();
+      podsAnswer = () => held.promise;
+      const queryClient = renderClickedPodTwo();
+
+      await userEvent.click(screen.getByRole("button", { name: "Retry row" }));
+      await waitFor(() => {
+        expect(network.getSandboxAutomation).toHaveBeenCalled();
+      });
+      await signIn.reenter();
+      held.resolve(answer([podOne, podTwo]));
+      await waitFor(() => {
+        expect(queryClient.isMutating()).toBe(0);
+      });
+
+      expect(network.openSandboxAutomation).not.toHaveBeenCalled();
+    } finally {
+      signIn.dispose();
+    }
   });
 
   it("wakes the clicked pod's own ordinal once the list is loaded, without creating a shell", async () => {

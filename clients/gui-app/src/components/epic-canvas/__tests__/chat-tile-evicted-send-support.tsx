@@ -693,8 +693,9 @@ export async function answerHydrate(index: number): Promise<void> {
   });
 }
 
+/** Rows whose header reads "<sender> - Sending"; the row's hidden announcement is not counted. */
 export function pendingRows(): HTMLElement[] {
-  return screen.queryAllByText(/\bPending\b/);
+  return screen.queryAllByText(/ - Sending$/);
 }
 
 export function rowsWithText(text: string): HTMLElement[] {

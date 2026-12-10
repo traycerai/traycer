@@ -8,11 +8,22 @@
 // against the last GREEN push (scripts/ci-last-green-sha.sh), and trunk-red
 // watches every push workflow.
 
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { execFileSync, spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { GIT_OUTPUT_MAX_BUFFER_BYTES } from "../git-output-limit.cjs";
 
 const REPO_ROOT = join(fileURLToPath(new URL("..", import.meta.url)), "..");
 const WORKFLOWS_DIR = join(REPO_ROOT, ".github", "workflows");
@@ -55,6 +66,145 @@ const DISPATCHABLE = [
 
 const LAST_GREEN = "scripts/ci-last-green-sha.sh";
 const PUSH_SCOPE = "scripts/ci-push-scope.sh";
+
+describe("Windows credential change filter", () => {
+  const job = parse(readFileSync(join(WORKFLOWS_DIR, "test.yml"), "utf8")).jobs[
+    "windows-credentials-changes"
+  ];
+  const filterStep = job.steps.find((step) => step.id === "filter");
+  const run = String(filterStep.run);
+  const withRepo = (test) => {
+    const directory = mkdtempSync(join(tmpdir(), "credential-filter-"));
+    try {
+      const git = (...args) =>
+        execFileSync("git", args, {
+          cwd: directory,
+          encoding: "utf8",
+          maxBuffer: GIT_OUTPUT_MAX_BUFFER_BYTES,
+        }).trim();
+      git("init", "-q");
+      git("config", "user.email", "test@example.com");
+      git("config", "user.name", "Test");
+      writeFileSync(join(directory, "seed"), "seed\n");
+      git("add", "seed");
+      git("commit", "-qm", "base");
+      const base = git("rev-parse", "HEAD");
+      test({ directory, git, base });
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  };
+
+  const runFilter = (directory, output, event, base) =>
+    spawnSync("bash", ["-c", run], {
+      cwd: directory,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        EVENT: event,
+        PR_BASE: event === "pull_request" ? base : "",
+        PUSH_BASE: event === "push" ? base : "",
+        GITHUB_OUTPUT: output,
+      },
+    });
+
+  const relevantPushPaths = [
+    "protocol/src/config/data-root.ts",
+    "clients/shared/auth/auth-validation.ts",
+    "clients/shared/platform/watch-path.ts",
+    "clients/shared/undelivered-sends-operations.ts",
+    "clients/shared/landing-send-operations.ts",
+    "clients/desktop/src/electron-main/ipc/auth-token-store-ipc.ts",
+    "clients/desktop/src/ipc-contracts/ipc-channels.ts",
+    "clients/gui-app/src/lib/persist/preference-migrations.ts",
+    "protocol/vitest.config.ts",
+    "scripts/test-worker-environment.ts",
+    "protocol/src/config/__tests__/credentials.test.ts",
+    "protocol/src/auth/registry.ts",
+    "protocol/utils/text/support-scrub.ts",
+    "protocol/utils/text/redaction.ts",
+    "protocol/utils/text/utf8.ts",
+    "protocol/utils/text/digest.ts",
+    "clients/desktop/src/electron-main/browser-view/guards.ts",
+    "clients/gui-app/src/stores/worktree/worktree-intent-staging-persisted.ts",
+    "clients/gui-app/src/components/home/host-workspace-selector/worktree-intent-merge.ts",
+  ];
+
+  it.each(relevantPushPaths)("runs push filter for %s", (path) => {
+    withRepo(({ directory, git, base }) => {
+      const file = join(directory, path);
+      mkdirSync(join(file, ".."), { recursive: true });
+      writeFileSync(file, "change\n");
+      git("add", "--", path);
+      git("commit", "-qm", `change ${path}`);
+      const output = join(directory, "github-output");
+      writeFileSync(output, "");
+      const result = runFilter(directory, output, "push", base);
+      expect(result.status, `${path}: ${result.stderr}`).toBe(0);
+      expect(readFileSync(output, "utf8"), path).toContain("run=true");
+    });
+  });
+
+  it("skips unrelated push changes", () => {
+    withRepo(({ directory, git, base }) => {
+      writeFileSync(join(directory, "unrelated.ts"), "change\n");
+      git("add", "unrelated.ts");
+      git("commit", "-qm", "unrelated");
+      const output = join(directory, "github-output");
+      writeFileSync(output, "");
+      const result = runFilter(directory, output, "push", base);
+      expect(result.status, result.stderr).toBe(0);
+      expect(readFileSync(output, "utf8")).toContain("run=false");
+    });
+  });
+
+  it("uses the merge base for a diverged pull request", () => {
+    withRepo(({ directory, git, base }) => {
+      git("checkout", "-qb", "target");
+      const targetPath = "protocol/src/config/target-only.ts";
+      mkdirSync(join(directory, "protocol/src/config"), { recursive: true });
+      writeFileSync(join(directory, targetPath), "target change\n");
+      git("add", targetPath);
+      git("commit", "-qm", "target-only credential input");
+      const target = git("rev-parse", "HEAD");
+
+      git("checkout", "-qb", "pull-request", base);
+      writeFileSync(join(directory, "unrelated.ts"), "PR change\n");
+      git("add", "unrelated.ts");
+      git("commit", "-qm", "unrelated PR change");
+
+      const output = join(directory, "github-output");
+      writeFileSync(output, "");
+      const result = runFilter(directory, output, "pull_request", target);
+      expect(result.status, result.stderr).toBe(0);
+      expect(readFileSync(output, "utf8")).toContain("run=false");
+    });
+  });
+
+  it("runs when a pull request has a missing or invalid base", () => {
+    withRepo(({ directory, git, base }) => {
+      const output = join(directory, "github-output");
+      writeFileSync(join(directory, "unrelated.ts"), "change\n");
+      git("add", "unrelated.ts");
+      git("commit", "-qm", "unrelated");
+
+      writeFileSync(output, "");
+      const missingBase = runFilter(directory, output, "pull_request", "");
+      expect(missingBase.status).toBe(0);
+      expect(readFileSync(output, "utf8")).toContain("run=true");
+
+      writeFileSync(output, "");
+      const invalidBase = runFilter(
+        directory,
+        output,
+        "pull_request",
+        "missing-base",
+      );
+      expect(invalidBase.status, invalidBase.stderr).toBe(0);
+      expect(readFileSync(output, "utf8")).toContain("run=true");
+    });
+  });
+});
 
 // The workflows whose push run decides inside itself, through a `changes` job
 // that calls `ci-push-scope.sh` and job-level `if`s that read its answer.
@@ -401,7 +551,7 @@ describe("a job that narrows a push run compares against the last green push", (
     }
   }
 
-  it("finds the seven jobs that narrow today", () => {
+  it("finds the eight jobs that narrow today", () => {
     expect(
       narrowing.map(({ file, jobId }) => `${file}/${jobId}`).sort(),
     ).toEqual([
@@ -412,6 +562,7 @@ describe("a job that narrows a push run compares against the last green push", (
       "protocol-compat.yml/changes",
       "real-supervisor.yml/changes",
       "test.yml/macos-packaging-changes",
+      "test.yml/windows-credentials-changes",
     ]);
   });
 
@@ -674,13 +825,14 @@ describe("every path list a CI decision reads from git diff", () => {
     }
   }
 
-  it("finds the five that decide a workflow's scope today", () => {
+  it("finds the six that decide a workflow's scope today", () => {
     expect(sites.map(({ where }) => where).sort()).toEqual([
       "browser-regressions.yml/changes",
       "formal-regressions.yml/changes",
       "protocol-compat.yml/guarded-files-tripwire",
       "scripts/ci-push-scope.sh",
       "test.yml/macos-packaging-changes",
+      "test.yml/windows-credentials-changes",
     ]);
   });
 

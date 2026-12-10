@@ -1,5 +1,4 @@
 import { useMemo, useState, type MouseEvent, type ReactNode } from "react";
-import { useMutation } from "@tanstack/react-query";
 import { FilePlus2 } from "lucide-react";
 import { prosemirrorJSONToYXmlFragment } from "@tiptap/y-tiptap";
 import { MAX_ARTIFACT_IMAGE_BYTES } from "@traycer/protocol/host/epic/unary-schemas";
@@ -14,6 +13,8 @@ import {
 import { artifactDocumentBundle } from "@/editor-core/artifact-document-bundle";
 import { commitArtifactImageWithRetry } from "@/hooks/artifacts/commit-artifact-image-with-retry";
 import {
+  FINISH_ARTIFACT_IMAGE_METHOD,
+  PREPARE_ARTIFACT_IMAGE_METHOD,
   useArtifactImageOperations,
   type ArtifactImagePreparation,
 } from "@/hooks/artifacts/use-artifact-image-operations";
@@ -36,6 +37,19 @@ import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { cn } from "@/lib/utils";
 import { epicMutationKeys } from "@/lib/query-keys";
+import {
+  reportedSaveFailure,
+  SettingsSaveSignInEndedError,
+} from "@/lib/environment/settings-save-follow";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import {
+  failedOnPress,
+  pressEndedError,
+  sendOnPress,
+  useWritePress,
+  writePressEnded,
+  type WritePress,
+} from "@/hooks/use-write-press";
 import {
   isUnsyncedExitFenceHeld,
   rollbackAdmittedBodyWrite,
@@ -109,6 +123,8 @@ async function writeToMountedBody(
   }
 }
 
+const ADD_FAILED = "Please try again.";
+
 export function AddImageToArtifactButton(props: {
   readonly source: AddToArtifactImageSource;
   readonly alt: string;
@@ -124,79 +140,117 @@ export function AddImageToArtifactButton(props: {
   );
   const [open, setOpen] = useState(false);
 
-  const addMutation = useMutation<void, Error, string>({
-    mutationKey: epicMutationKeys.addImageToArtifact(),
-    mutationFn: async (artifactId) => {
-      // Every step stays on the session that prepared the image:
-      // `writeToMountedBody` refuses once the task has moved.
-      const client = operations.client;
-      let operationId: string | null = null;
-      // The bytes read here, which the owner can commit if this commit
-      // cannot; a remote image's bytes are only on the server that fetched
-      // them.
-      const clientBytes: { value: Uint8Array | null } = { value: null };
-      try {
-        const prepared =
-          props.source.kind === "remote"
-            ? await operations.prepareRemote(client, props.source.url)
-            : await prepareClientImage(props.source.url, (bytes) => {
-                clientBytes.value = bytes;
-                return operations.prepareBytes(client, bytes);
-              });
-        operationId = prepared.operationId;
-        await writeToMountedBody(handle, artifactId, async (fragment) => {
-          const rollback = appendArtifactImage(fragment, {
-            src: prepared.src,
-            alt: props.alt,
-            attachmentHash: prepared.attachmentHash,
-            mediaType: prepared.mediaType,
-          });
-          try {
-            await commitArtifactImageWithRetry((attempt) =>
+  const capturePress = useWritePress();
+  // Every leg waits for the one before it, so each goes out only on the
+  // sign-in the person added the image on.
+  const addMutation = usePressCapturedMutation<void, Error, string, WritePress>(
+    capturePress,
+    {
+      mutationKey: epicMutationKeys.addImageToArtifact(),
+      mutationFn: (artifactId, write) =>
+        failedOnPress(write, PREPARE_ARTIFACT_IMAGE_METHOD, ADD_FAILED, () =>
+          addOnPress(artifactId, write),
+        ),
+      onSuccess: () => setOpen(false),
+    },
+  );
+  async function addOnPress(
+    artifactId: string,
+    write: WritePress,
+  ): Promise<void> {
+    const client = operations.client;
+    const clientBytes: { value: Uint8Array | null } = { value: null };
+    const prepare = (
+      run: () => Promise<ArtifactImagePreparation>,
+    ): Promise<ArtifactImagePreparation> =>
+      sendOnPress(write, PREPARE_ARTIFACT_IMAGE_METHOD, null, run);
+    let operationId: string | null = null;
+    try {
+      const prepared =
+        props.source.kind === "remote"
+          ? await prepare(() =>
+              operations.prepareRemote(client, props.source.url),
+            )
+          : await prepareClientImage(props.source.url, (bytes) => {
+              clientBytes.value = bytes;
+              return prepare(() => operations.prepareBytes(client, bytes));
+            });
+      operationId = prepared.operationId;
+      await writeToMountedBody(handle, artifactId, async (fragment) => {
+        // The image joins the shared body only while the press's sign-in holds.
+        if (writePressEnded(write))
+          throw pressEndedError(
+            write,
+            PREPARE_ARTIFACT_IMAGE_METHOD,
+            ADD_FAILED,
+            null,
+          );
+        const rollback = appendArtifactImage(fragment, {
+          src: prepared.src,
+          alt: props.alt,
+          attachmentHash: prepared.attachmentHash,
+          mediaType: prepared.mediaType,
+        });
+        try {
+          await commitArtifactImageWithRetry((attempt) =>
+            sendOnPress(write, FINISH_ARTIFACT_IMAGE_METHOD, null, () =>
               operations.commit(
                 client,
                 artifactId,
                 prepared.operationId,
                 attempt,
               ),
-            );
-          } catch (error) {
-            const bytes = clientBytes.value;
-            // Not a refusal: the node stays, and the owner commits the bytes
-            // on this server or the next, as it does for a pasted image. A
-            // remote image has no bytes here to hand over.
-            if (artifactImageRefusal({ error }) === null && bytes !== null) {
-              const owed: OwedArtifactImage = {
-                epicId,
-                artifactId,
-                userId: handle.userId,
-                bytes,
-                src: prepared.src,
-                attachmentHash: prepared.attachmentHash,
-              };
-              if (isReadOnlyAnswer(error))
-                void finishOwedArtifactImageAfterReadOnly(owed, client);
-              else void finishOwedArtifactImage(owed);
-              return;
-            }
-            rollbackAdmittedBodyWrite(rollback);
-            throw error;
+            ),
+          );
+        } catch (error) {
+          const bytes = clientBytes.value;
+          if (
+            !writePressEnded(write) &&
+            artifactImageRefusal({ error }) === null &&
+            bytes !== null
+          ) {
+            const owed: OwedArtifactImage = {
+              epicId,
+              artifactId,
+              userId: handle.userId,
+              bytes,
+              src: prepared.src,
+              attachmentHash: prepared.attachmentHash,
+            };
+            if (isReadOnlyAnswer(error))
+              void finishOwedArtifactImageAfterReadOnly(owed, client);
+            else void finishOwedArtifactImage(owed);
+            return;
           }
-        });
-        operationId = null;
-      } catch (reason) {
-        if (operationId !== null) {
-          await operations
-            .abort(client, artifactId, operationId)
-            .catch(() => {});
+          rollbackAdmittedBodyWrite(rollback);
+          throw error;
         }
-        throw reason instanceof Error ? reason : new Error("Please try again.");
+      });
+      operationId = null;
+    } catch (reason) {
+      if (operationId !== null) {
+        const prepared = operationId;
+        await sendOnPress(write, FINISH_ARTIFACT_IMAGE_METHOD, null, () =>
+          operations.abort(client, artifactId, prepared),
+        ).catch(() => {});
       }
-    },
-    onSuccess: () => setOpen(false),
-  });
+      // A leg its own press refused is this press's, in this popover's words.
+      if (reason instanceof SettingsSaveSignInEndedError)
+        throw pressEndedError(
+          write,
+          PREPARE_ARTIFACT_IMAGE_METHOD,
+          ADD_FAILED,
+          reason.answer,
+        );
+      throw reason instanceof Error ? reason : new Error(ADD_FAILED);
+    }
+  }
 
   if (!operations.supported) return null;
+  const addError =
+    addMutation.error === null
+      ? null
+      : reportedSaveFailure(addMutation.error, addMutation.error.message);
 
   const stopImageClick = (event: MouseEvent): void => event.stopPropagation();
 
@@ -251,12 +305,12 @@ export function AddImageToArtifactButton(props: {
             ))
           )}
         </div>
-        {addMutation.error === null ? null : (
+        {addError === null ? null : (
           <p
             className="mt-2 border-t border-border px-2 pt-2 text-ui-xs text-destructive"
             role="alert"
           >
-            {addMutation.error.message}
+            {addError.message}
           </p>
         )}
       </PopoverContent>

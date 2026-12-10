@@ -271,6 +271,7 @@ export const artifactImageOperationsOutsideReact = {
         : sendOnPress(
             owedImageWrite(sender),
             PREPARE_ARTIFACT_IMAGE_METHOD,
+            null,
             () =>
               client.requestWithResponseTimeout(
                 PREPARE_ARTIFACT_IMAGE_METHOD,

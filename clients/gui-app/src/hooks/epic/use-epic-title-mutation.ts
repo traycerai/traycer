@@ -4,6 +4,8 @@ import { useHostMutation } from "@/hooks/host/use-host-query";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { reconcileAuthoritativeEpicTitleInCloudTaskCaches } from "@/lib/cloud-epic-tasks-query/cache";
 import { settleUnknownEpicTitleWrite } from "@/lib/epic-title-write-settlement";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
+import { toastIndeterminateHostWrite } from "@/lib/owner-host-write-error-toast";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type { RequestOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -58,15 +60,15 @@ export function useEpicUpdateTitle() {
         toast.success("Epic renamed");
       },
       onError: (error, _variables, ctx) => {
-        if (
-          !settleUnknownEpicTitleWrite(
-            error,
-            queryClient,
-            ctx?.hostId ?? null,
-            ctx?.userId ?? null,
-          )
-        )
-          toastFromHostError(error, "Couldn't rename epic.");
+        const unknown = settleUnknownEpicTitleWrite(
+          error,
+          queryClient,
+          ctx?.hostId ?? null,
+          ctx?.userId ?? null,
+        );
+        if (unknown && !(error instanceof SettingsSaveSignInEndedError))
+          toastIndeterminateHostWrite();
+        else toastFromHostError(error, "Couldn't rename epic.");
       },
     },
   });

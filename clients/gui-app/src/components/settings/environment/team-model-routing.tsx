@@ -92,14 +92,13 @@ export function TeamModelRouting(): ReactNode {
     const snapshot: TeamRoutingSnapshot = {
       policy: query.data.policy,
       revision: query.data.revision,
-      profiles: accountProfileRows(
-        query.data.profileItems,
-        records.providers,
-      ).map((row) => ({
-        profileIds: row.profileIds,
-        name: row.item.profile.name,
-        enabled: row.item.profile.enabled,
-      })),
+      profiles: accountProfileRows(query.data.profileItems, records.list).map(
+        (row) => ({
+          profileIds: row.profileIds,
+          name: row.item.profile.name,
+          enabled: row.item.profile.enabled,
+        }),
+      ),
     };
     editor =
       snapshot.revision === null ? (

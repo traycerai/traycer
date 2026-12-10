@@ -9269,7 +9269,7 @@ describe("<ChatTile />", () => {
       });
     });
     // Nothing else is on screen yet, so the row carries the wait itself.
-    expect(screen.getByText("Setting up")).not.toBeNull();
+    expect(screen.getByText(/ - Setting up$/)).not.toBeNull();
 
     act(() => {
       chatHarness.callbacks().onTurnStateChanged({
@@ -9296,7 +9296,7 @@ describe("<ChatTile />", () => {
     });
 
     expect(screen.getByTestId("assistant-run-indicator")).not.toBeNull();
-    expect(screen.queryByText("Setting up")).toBeNull();
+    expect(screen.queryByText(/ - Setting up$/)).toBeNull();
   });
 
   describe("the workspace selector's owner-active guard", () => {

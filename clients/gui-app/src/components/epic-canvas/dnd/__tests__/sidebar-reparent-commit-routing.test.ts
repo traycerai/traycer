@@ -9,6 +9,11 @@
  * imperatively through it, so stubbing it is what lets a drop be committed
  * without an app shell.
  */
+import { shownWritePress } from "@/hooks/__tests__/shown-write-press";
+import { toast } from "sonner";
+import { PressLegs } from "@/hooks/use-write-press";
+import { pressSignIn } from "@/lib/auth/press-sign-in";
+import { createRealSignInBinding } from "@/hooks/environment/__tests__/real-sign-in-binding";
 import { forwardWriteSubmission } from "@/stores/epics/open-epic/test-support/write-admission-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
@@ -69,7 +74,10 @@ const seam = vi.hoisted(() => {
      * write-command queue, untouched by the overlay.
      */
     beginReparentMutation: vi.fn<
-      (nodeId: string, parentId: string | null) => string | null
+      (
+        nodeId: string,
+        parentId: string | null,
+      ) => string | null | Promise<string | null>
     >(() => "req-1"),
     retirePendingMutation: vi.fn<
       (requestId: string, outcome: "landed" | "failed") => boolean
@@ -240,6 +248,7 @@ async function drop(
   newParentId: string | null,
 ): Promise<void> {
   await commitSidebarReparentDrop({
+    press: shownWritePress(),
     epicId: "epic-1",
     sourceNodeId,
     newParentId,
@@ -360,6 +369,53 @@ describe("commitSidebarReparentDrop routes by which plane owns the pointer", () 
       chatId: "tui-1",
       newParentId: "tui-parent",
     });
+  });
+  it("sends no RPC, retires the overlay as failed and says nothing when the sign-in ends during the overlay's round trip", async () => {
+    const signIn = await createRealSignInBinding();
+    try {
+      seam.tree = treeOf([
+        node("tui-1", "chat", null),
+        node("tui-parent", "chat", null),
+      ]);
+      seam.recordIds = ["tui-1", "tui-parent"];
+      seam.beginReparentMutation.mockImplementationOnce(async () => {
+        await signIn.switchTo("user-b");
+        return "overlay-under-test";
+      });
+      const retired = Promise.withResolvers<void>();
+      seam.retirePendingMutation.mockImplementationOnce(() => {
+        retired.resolve();
+        return true;
+      });
+      const failureToast = vi.spyOn(toast, "error");
+
+      await commitSidebarReparentDrop({
+        press: {
+          signIn: pressSignIn(signIn.auth),
+          notice: { shows: () => false, hold: (dismiss) => dismiss() },
+          legs: new PressLegs(),
+        },
+        epicId: "epic-1",
+        sourceNodeId: "tui-1",
+        newParentId: "tui-parent",
+        panelId: "chats",
+        viewTabId: "tab-1",
+        queryClient,
+        hostBinding: seam.hostBinding,
+      });
+
+      await retired.promise;
+
+      expect(seam.retirePendingMutation).toHaveBeenCalledExactlyOnceWith(
+        "overlay-under-test",
+        "failed",
+      );
+      expect(seam.request).not.toHaveBeenCalled();
+      expect(failureToast).not.toHaveBeenCalled();
+    } finally {
+      signIn.dispose();
+      vi.unstubAllGlobals();
+    }
   });
 
   it.each([false, true])(
@@ -551,6 +607,7 @@ describe("commitSidebarReparentDrop routes by which plane owns the pointer", () 
     ]);
 
     await commitSidebarReparentDrop({
+      press: shownWritePress(),
       epicId: "epic-1",
       sourceNodeId: "spec-1",
       newParentId: "spec-parent",
@@ -586,6 +643,7 @@ describe("commitSidebarReparentDrop routes by which plane owns the pointer", () 
     seam.hasClient = false;
 
     await commitSidebarReparentDrop({
+      press: shownWritePress(),
       epicId: "epic-1",
       sourceNodeId: "spec-1",
       newParentId: "spec-parent",
@@ -841,6 +899,7 @@ describe("commitSidebarReparentDrop never lets a queue failure escape as an unha
         new Error("worker bridge fault"),
       );
       await commitSidebarReparentDrop({
+        press: shownWritePress(),
         epicId: "epic-1",
         sourceNodeId: "spec-1",
         newParentId: "spec-parent",
@@ -863,6 +922,7 @@ describe("commitSidebarReparentDrop never lets a queue failure escape as an unha
       // `waitForWriteCommand` raises that.)
       seam.enqueueWriteCommand.mockResolvedValueOnce(null);
       await commitSidebarReparentDrop({
+        press: shownWritePress(),
         epicId: "epic-1",
         sourceNodeId: "spec-1",
         newParentId: "spec-parent",

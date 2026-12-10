@@ -27,9 +27,32 @@ import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useReopenedLandingDraftsStore } from "@/stores/home/reopened-landing-drafts-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 /** How long the Undo action stays on screen. */
 const UNDO_TOAST_MS = 6000;
+
+function watchUndoExpiry(expireUndo: () => void): {
+  readonly expire: () => void;
+  readonly release: () => void;
+} {
+  let active = true;
+  const unsubscribe = useAuthStore.subscribe((next, previous) => {
+    if (next.contextMetadata?.userId !== previous.contextMetadata?.userId)
+      expire();
+  });
+  const release = () => {
+    if (!active) return;
+    active = false;
+    unsubscribe();
+  };
+  const expire = () => {
+    if (!active) return;
+    release();
+    expireUndo();
+  };
+  return { expire, release };
+}
 
 export interface DraftInventoryActions {
   /** `usedSearch`: the list's search box held text when the row was opened. */
@@ -150,21 +173,27 @@ export function useDraftInventoryActions(
         toast("Deleted");
         return;
       }
+      const expiry =
+        outcome.expireUndo === undefined
+          ? undefined
+          : watchUndoExpiry(outcome.expireUndo);
       toast("Deleted", {
         duration: UNDO_TOAST_MS,
-        ...(outcome.expireUndo === undefined
+        ...(expiry === undefined
           ? {}
           : {
-              onAutoClose: outcome.expireUndo,
-              onDismiss: outcome.expireUndo,
+              onAutoClose: expiry.expire,
+              onDismiss: expiry.expire,
             }),
         action: {
           label: "Undo",
           onClick: () => {
             if (!undo()) {
+              expiry?.expire();
               toast("Undo skipped. You typed something new here.");
               return;
             }
+            expiry?.release();
             Analytics.getInstance().track(AnalyticsEvent.DraftDeleteUndone, {
               surface,
               draft_kind,

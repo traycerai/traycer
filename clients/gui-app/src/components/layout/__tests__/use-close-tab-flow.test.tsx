@@ -14,7 +14,16 @@ import {
   useCloseTabsAfter,
 } from "@/components/layout/dialogs/use-close-tab-flow";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import {
+  applyLandingHostDocument,
+  LANDING_DRAFT_PERSIST_KEY,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
+import { bindLandingAdoptionHost } from "@/lib/drafts/draft-mirror-coordinator";
+import {
+  landingDocument,
+  OWNER_HOST_ID,
+} from "@/lib/drafts/__tests__/draft-listing-test-support";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useTabVisualOrderStore } from "@/stores/tabs/tab-visual-order-store";
 import { selectHostFocusedRef } from "@/stores/tabs/selectors";
@@ -207,7 +216,8 @@ function resetOrganization(): void {
 
 function resetStores(): void {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
-  useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+  bindLandingAdoptionHost(null);
+  useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useTabRecoveryHistory.setState({ entries: [], ready: true });
   useTabVisualOrderStore.setState({ keys: null });
@@ -588,6 +598,80 @@ describe("useCloseTabFlow", () => {
     ]);
     expect(spy).toHaveBeenCalledTimes(1);
   });
+
+  it.each([OWNER_HOST_ID, "placement-host"])(
+    "keeps a pending draft closed from Close Other Tabs through reload and placement on %s",
+    async (placement) => {
+      const kept = useEpicCanvasStore
+        .getState()
+        .openEpicTab("kept-epic", "Kept");
+      const other = useEpicCanvasStore
+        .getState()
+        .openEpicTab("other-epic", "Other");
+      const document = landingDocument(
+        "pending-draft",
+        1,
+        "Pending draft text",
+      );
+      const ref = { kind: "draft" as const, id: document.draftId };
+      useLandingDraftStore.setState({
+        omittedDrafts: new Map([
+          [
+            ref.id,
+            { id: ref.id, adoptionHostId: OWNER_HOST_ID, closed: false },
+          ],
+        ]),
+      });
+      const refs = [
+        { kind: "epic" as const, id: kept },
+        { kind: "epic" as const, id: other },
+        ref,
+      ];
+      useTabsStore.setState({
+        items: refs.map((entry) => ({
+          kind: "tab",
+          id: tabItemId(entry),
+          ref: entry,
+        })),
+        stripOrder: refs,
+        activeItemId: tabItemId(refs[0]),
+      });
+      const { result } = renderHook(() => useCloseTabFlow());
+      act(() =>
+        result.current.closeOtherTabs(epicHeaderTab("kept-epic", kept, "Kept")),
+      );
+      expect(useTabsStore.getState().stripOrder).toEqual([refs[0]]);
+      expect(
+        useLandingDraftStore.getState().omittedDrafts.get(ref.id)?.closed,
+      ).toBe("requested");
+
+      const saved = window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY);
+      if (saved === null) throw new Error("the pending close was not saved");
+      useLandingDraftStore.setState(
+        useLandingDraftStore.getInitialState(),
+        true,
+      );
+      window.localStorage.setItem(LANDING_DRAFT_PERSIST_KEY, saved);
+      await useLandingDraftStore.persist.rehydrate();
+      expect(
+        useLandingDraftStore.getState().omittedDrafts.get(ref.id)?.closed,
+      ).toBe("requested");
+
+      applyLandingHostDocument(document, document.portable.content);
+      expect(useTabsStore.getState().stripOrder).toEqual([refs[0]]);
+      bindLandingAdoptionHost(placement);
+      const row = useLandingDraftStore
+        .getState()
+        .drafts.find(({ id }) => id === ref.id);
+      expect(row).toMatchObject({
+        closed: true,
+        content: document.portable.content,
+      });
+      expect(row?.pendingView).toBeUndefined();
+      expect(row?.generation).toBe(placement === OWNER_HOST_ID ? 1 : 0);
+      expect(useTabsStore.getState().stripOrder).toEqual([refs[0]]);
+    },
+  );
 
   it("closes only the tabs after the target and keeps its split partner and the tabs before it", () => {
     const epics = useEpicCanvasStore.getState();

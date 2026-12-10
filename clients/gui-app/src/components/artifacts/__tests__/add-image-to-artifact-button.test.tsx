@@ -23,6 +23,19 @@ import type {
 } from "@/lib/artifacts/owed-artifact-images";
 import * as Y from "yjs";
 import { AddImageToArtifactButton } from "@/components/artifacts/add-image-to-artifact-button";
+import {
+  createRealSignInBinding,
+  type RealSignInBinding,
+} from "@/hooks/environment/__tests__/real-sign-in-binding";
+import { useAuthStore } from "@/stores/auth/auth-store";
+
+const bound = vi.hoisted(
+  (): { binding: RealSignInBinding["binding"] | null } => ({ binding: null }),
+);
+vi.mock("@/lib/host/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
+  useHostBinding: () => bound.binding,
+}));
 
 const prepareBytes = vi.hoisted(() =>
   vi.fn(() =>
@@ -68,9 +81,8 @@ const getArtifactFragment = vi.hoisted(() =>
 
 vi.mock(
   "@/hooks/artifacts/use-artifact-image-operations",
-  async (original) => ({
-    // The real refusal types: the owner reads them to tell a refusal.
-    ...(await original<
+  async (importOriginal) => ({
+    ...(await importOriginal<
       typeof import("@/hooks/artifacts/use-artifact-image-operations")
     >()),
     useArtifactImageOperations: () => ({
@@ -197,6 +209,8 @@ function renderWithQuery(ui: ReactNode): void {
 
 afterEach(() => {
   cleanup();
+  bound.binding = null;
+  useAuthStore.getState().setSignedOut();
   clearFragment();
   prepareBytes.mockReset();
   prepareRemote.mockReset();
@@ -465,5 +479,93 @@ describe("AddImageToArtifactButton", () => {
     expect(abort).toHaveBeenCalledWith(null, "artifact-a", "op-remote");
     expect(imageNodeCount()).toBe(0);
     expect(releaseArtifactBody).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not hand an unresolved image to another account when sign-in ends during commit", async () => {
+    const signIn = await createRealSignInBinding();
+    try {
+      bound.binding = signIn.binding;
+      const held = Promise.withResolvers<never>();
+      commit.mockReturnValueOnce(held.promise);
+      const queryClient = new QueryClient({
+        defaultOptions: { mutations: { retry: false } },
+      });
+      render(
+        <QueryClientProvider client={queryClient}>
+          <AddImageToArtifactButton
+            source={{ kind: "client", url: "blob:http://localhost/img" }}
+            alt="from chat"
+            className={undefined}
+          />
+        </QueryClientProvider>,
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: /add image to artifact/i }),
+      );
+      fireEvent.click(await screen.findByRole("button", { name: /spec a/i }));
+      await waitFor(() => expect(commit).toHaveBeenCalledTimes(1));
+      expect(imageNodeCount()).toBe(1);
+      await signIn.switchTo("user-b");
+      held.reject(new Error("connection lost"));
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+      expect(imageNodeCount()).toBe(0);
+      expect(handedOver()).toEqual([]);
+      expect(abort).not.toHaveBeenCalled();
+    } finally {
+      signIn.dispose();
+    }
+  });
+
+  it("sends no commit and appends no image once the sign-in ended while the prepare was held", async () => {
+    const signIn = await createRealSignInBinding();
+    try {
+      bound.binding = signIn.binding;
+      const held = Promise.withResolvers<{
+        ok: true;
+        operationId: string;
+        attachmentHash: string;
+        mediaType: "image/png";
+        src: string;
+      }>();
+      prepareBytes.mockReturnValueOnce(held.promise);
+      const queryClient = new QueryClient({
+        defaultOptions: { mutations: { retry: false } },
+      });
+      let appended = 0;
+      fragment.observe(() => {
+        appended += 1;
+      });
+      render(
+        <QueryClientProvider client={queryClient}>
+          <AddImageToArtifactButton
+            source={{ kind: "client", url: "blob:http://localhost/img" }}
+            alt="from chat"
+            className={undefined}
+          />
+        </QueryClientProvider>,
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: /add image to artifact/i }),
+      );
+      fireEvent.click(await screen.findByRole("button", { name: /spec a/i }));
+      await waitFor(() => expect(prepareBytes).toHaveBeenCalledTimes(1));
+
+      await signIn.switchTo("user-b");
+      held.resolve({
+        ok: true,
+        operationId: "op-client",
+        attachmentHash: "hash-client",
+        mediaType: "image/png",
+        src: "images/hash-client.png",
+      });
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+      expect(commit).not.toHaveBeenCalled();
+      expect(appended).toBe(0);
+      expect(imageNodeCount()).toBe(0);
+      expect(screen.queryByRole("alert")).toBeNull();
+    } finally {
+      signIn.dispose();
+    }
   });
 });
