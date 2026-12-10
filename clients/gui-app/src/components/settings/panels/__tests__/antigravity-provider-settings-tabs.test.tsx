@@ -63,7 +63,6 @@ import { ProvidersSettingsPanel } from "@/components/settings/panels/providers-s
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   NO_NOTICES,
-  NO_OVERRIDES,
   NO_REVIEW,
   PERSONAL_ENTRY_LOCKED_TEXT,
   PersonalPageContext,
@@ -2401,7 +2400,6 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
       pick: PERSONAL_PICK,
       state: { kind: "ready" as const, status: personalStatus },
       hostName: "dev-box",
-      localOverrides: NO_OVERRIDES,
       hostId: HOST_ID,
       client,
       notices: NO_NOTICES,

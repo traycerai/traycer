@@ -14,13 +14,8 @@ import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { useProvidersSetEnvOverride } from "@/hooks/providers/use-providers-set-env-override-mutation";
 import { useProvidersDeleteEnvOverride } from "@/hooks/providers/use-providers-delete-env-override-mutation";
-import {
-  usePersonalPageHost,
-  usePersonalRowNotes,
-} from "@/components/settings/personal/personal-page-context";
-import { PersonalRowNoteText } from "@/components/settings/personal/personal-row-note";
-import { useHostScopedMutationForClient } from "@/hooks/host/use-host-scoped-mutation";
-import { environmentMutationKeys, queryKeys } from "@/lib/query-keys";
+import { usePersonalRowNotes } from "@/components/settings/personal/personal-page-context";
+import { queryKeys } from "@/lib/query-keys";
 import { useHostBinding } from "@/lib/host";
 import { EnvOverrideEditor } from "./env-override-editor";
 import { envNamePlaceholder } from "./provider-env-name-placeholder";
@@ -84,49 +79,8 @@ export function ProviderEnvOverridesSection(props: {
     submittedValue.clear,
   );
   const deleteOverride = useProvidersDeleteEnvOverride();
-  // Use everywhere: this host's own value becomes Personal's, then the host
-  // stops keeping one; cleared only after the save landed.
-  const pageHost = usePersonalPageHost();
-  const clearOwnValue = useHostScopedMutationForClient(pageHost.client, {
-    method: "config.env.localOverride.clear",
-    mutationKey: environmentMutationKeys.localOverrideClear(),
-    errorMessage: "Couldn't stop this computer keeping its own value.",
-    scope: { id: "config.env.localOverride" },
-    invalidateMethods: ["environment.localOverrides", "providers.list"],
-  });
-  // Each write below sends its second leg after its first answers, so both
-  // legs go out on the press's sign-in, never on one made since.
+  // A rename's delete follows its set on the same press.
   const press = useWritePress();
-  const useEverywhere = usePressCapturedMutation<
-    void,
-    Error,
-    { readonly key: string; readonly value: string },
-    WritePress
-  >(press, {
-    mutationFn: async (entry, write) => {
-      submittedValue.set(entry.value);
-      await reportRefusedLeg(
-        write,
-        "providers.setEnvOverride",
-        "Couldn't save the variable.",
-        () =>
-          setOverride.mutateAsync({
-            providerId,
-            key: entry.key,
-            executableWriteGrant: null,
-          }),
-      );
-      await reportRefusedLeg(
-        write,
-        "config.env.localOverride.clear",
-        "Couldn't stop this computer keeping its own value.",
-        () =>
-          clearOwnValue.mutateAsync({
-            target: { kind: "env_override", providerId, key: entry.key },
-          }),
-      );
-    },
-  });
   const commitOverride = usePressCapturedMutation<
     void,
     Error,
@@ -159,29 +113,16 @@ export function ProviderEnvOverridesSection(props: {
   const disabled =
     setOverride.isPending ||
     deleteOverride.isPending ||
-    clearOwnValue.isPending ||
-    useEverywhere.isPending ||
     commitOverride.isPending;
   // The overrides re-read after a write: `disabled` ends with the write, and
   // the spinner stays until the re-read lands.
   const [saving, setSaving] = useState(false);
-  const notes = usePersonalRowNotes({
-    kind: "env_override",
-    providerId,
-    keyPrefix: `${providerIdToGuiHarnessId(providerId)}:`,
-  });
   const rowNotes = new Map<string, ReactNode>();
-  for (const [key, note] of notes) {
-    rowNotes.set(
-      key,
-      <PersonalRowNoteText
-        name={key}
-        note={note}
-        disabled={disabled}
-        onUseEverywhere={(key, value) => useEverywhere.mutate({ key, value })}
-      />,
-    );
-  }
+  for (const [key] of usePersonalRowNotes({
+    kind: "env_override",
+    keyPrefix: `${providerIdToGuiHarnessId(providerId)}:`,
+  }))
+    rowNotes.set(key, "Pending");
 
   // A rename is set-new → delete-old so a failed delete leaves a harmless
   // duplicate rather than a lost value.
