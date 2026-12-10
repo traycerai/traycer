@@ -16,6 +16,7 @@ declare global {
     __foldProbe?: {
       readonly ready: true;
       readonly setOldHistory: (state: "unfolded" | "folded") => void;
+      readonly reopen: (state: "unfolded" | "folded") => void;
     };
   }
 }
@@ -37,6 +38,14 @@ async function setOldHistory(
   await page.evaluate((value) => {
     window.__foldProbe?.setOldHistory(value);
   }, state);
+}
+
+async function scrollTopOf(page: Page): Promise<number> {
+  return page.evaluate((selector) => {
+    const node = document.querySelector(selector);
+    if (!(node instanceof HTMLElement)) throw new Error("no scroller");
+    return node.scrollTop;
+  }, SCROLLER);
 }
 
 /** How far the list is from its true end, in CSS pixels. */
@@ -306,6 +315,85 @@ async function openFoldAndScrollAcrossTheCut(
   await nextFrames(page, 6);
   return { samples, overlaps };
 }
+
+interface FrameReading {
+  readonly top: number;
+  readonly fromEnd: number;
+}
+
+/**
+ * The chat is opened again with its old conversation folded: the list mounts
+ * anew under the same tab and reads the reading position saved before. Each
+ * painted frame after the reopening is read, for the first frames' sake.
+ */
+async function reopenFolded(page: Page): Promise<readonly FrameReading[]> {
+  return page.evaluate(async (selector) => {
+    const readings: FrameReading[] = [];
+    window.__foldProbe?.reopen("folded");
+    for (let frame = 0; frame < 40; frame += 1) {
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => {
+          resolve();
+        });
+      });
+      const node = document.querySelector(selector);
+      if (node instanceof HTMLElement) {
+        readings.push({
+          top: node.scrollTop,
+          fromEnd: node.scrollHeight - node.scrollTop - node.clientHeight,
+        });
+      }
+    }
+    return readings;
+  }, SCROLLER);
+}
+
+test("a reader among the old answers is set down on the fold when the chat reopens folded, not at the end", async ({
+  page,
+}) => {
+  await openFixture(page, 14);
+  await wheelUpUntil(page, async () =>
+    (await visibleNumbers(page, OLD_ANSWER)).some((n) => n >= 10 && n <= 13),
+  );
+  // Let the reading position be saved.
+  await nextFrames(page, 30);
+
+  const readings = await reopenFolded(page);
+
+  await expect(fold(page)).toBeInViewport();
+  await nextFrames(page, 10);
+  expect(await scrollTopOf(page)).toBeLessThanOrEqual(2);
+  expect(await distanceFromEnd(page)).toBeGreaterThan(200);
+  // Reported, not asserted: whether a frame painted the end before the landing.
+  const landed = readings.findIndex((reading) => reading.top <= 2);
+  const paintedEnd = readings
+    .slice(0, landed === -1 ? readings.length : landed)
+    .filter((reading) => reading.fromEnd <= 2).length;
+  test.info().annotations.push({
+    type: "first frames",
+    description: `landed on the fold at frame ${String(landed)} of ${String(readings.length)}; ${String(paintedEnd)} frame(s) at the end before it`,
+  });
+});
+
+test("a reader among the new replies keeps the same replies when the chat reopens folded", async ({
+  page,
+}) => {
+  await openFixture(page, 14);
+  await wheelUpUntil(page, async () =>
+    (await visibleNumbers(page, NEW_REPLY)).some((n) => n <= 6),
+  );
+  await nextFrames(page, 30);
+  const before = await visibleNumbers(page, NEW_REPLY);
+
+  await reopenFolded(page);
+
+  await expect(oldAnswer(page)).toHaveCount(0);
+  await nextFrames(page, 10);
+  expect(await visibleNumbers(page, NEW_REPLY)).toEqual(
+    expect.arrayContaining([...before]),
+  );
+  expect(await scrollTopOf(page)).toBeGreaterThan(200);
+});
 
 test("scrolling across the opened old rows and the cut draws every row clear of the others", async ({
   page,

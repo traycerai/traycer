@@ -23,6 +23,9 @@ import {
   useLayoutStore,
 } from "@/stores/layout/layout-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { forgetPendingHydrationRestore } from "@/stores/chats/chat-tab-pending-hydration-restore";
+import type { ChatTabPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
+import { evictChatTabStateForEpic } from "@/stores/chats/chat-tab-state-cache";
 import type { ChatMessage, ToolSegment } from "@/stores/composer/chat-store";
 import {
   advanceLegendListFrames,
@@ -245,4 +248,25 @@ export function installOldHistoryEnvironment(): void {
 export function cleanUpOldHistoryEnvironment(): void {
   coolAllEpics();
   resetNegotiatedManifests();
+  // A saved reading position outlives its mount: the next case starts clean.
+  evictChatTabStateForEpic(EPIC_ID);
+  forgetPendingHydrationRestore(sceneIdentity(HOST));
+  forgetPendingHydrationRestore(sceneIdentity(null));
+}
+
+/**
+ * The tab identity the scene's list saves and reads its reading position
+ * under. A bot's conversation, drawn under the courier skin, keeps its
+ * positions under keys of their own. The scene binds no host on the windowed
+ * line (`hostId` null) and `HOST` on the legacy one.
+ */
+export function sceneIdentity(
+  hostId: string | null,
+): ChatTabPersistenceIdentity {
+  return {
+    tileInstanceId: "courier:instance-fold",
+    epicId: EPIC_ID,
+    chatId: `courier:${BOT}`,
+    hostId,
+  };
 }

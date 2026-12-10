@@ -1,4 +1,5 @@
 import { useLayoutEffect, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { QueryClient } from "@tanstack/react-query";
 import * as Y from "yjs";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
@@ -44,6 +45,12 @@ import "@/index.css";
 interface FoldProbe {
   readonly ready: true;
   readonly setOldHistory: (state: "unfolded" | "folded") => void;
+  /**
+   * Closes the chat and opens it again, recorded as `state` the second time:
+   * the list unmounts, which saves the reading position, and mounts anew
+   * under the same tab, which reads it.
+   */
+  readonly reopen: (state: "unfolded" | "folded") => void;
 }
 
 declare global {
@@ -214,10 +221,23 @@ const messengerFactory = createFixtureMessengerFactory({
 
 function Transcript(): ReactNode {
   const [state, setState] = useState<"unfolded" | "folded">("unfolded");
+  const [closed, setClosed] = useState(false);
   const subagentDrillIn = useSubagentDrillIn(true);
   useLayoutEffect(() => {
     setInstanceLive(INSTANCE_ID, true);
-    window.__foldProbe = { ready: true, setOldHistory: setState };
+    window.__foldProbe = {
+      ready: true,
+      setOldHistory: setState,
+      reopen: (next) => {
+        flushSync(() => {
+          setClosed(true);
+        });
+        flushSync(() => {
+          setState(next);
+          setClosed(false);
+        });
+      },
+    };
     return () => {
       window.__foldProbe = undefined;
     };
@@ -230,34 +250,36 @@ function Transcript(): ReactNode {
           data-chat-keyboard-scroll-scope=""
           data-active="true"
         >
-          <TileMinimapScope tileInstanceId={INSTANCE_ID}>
-            <ChatMessages
-              taskTitle="An old bot"
-              taskId={CHAT_ID}
-              epicId={EPIC_ID}
-              hostId={null}
-              payerHostId={null}
-              messages={MESSAGES}
-              transcriptWindow={null}
-              onVisibleOrdinalRangeChange={() => undefined}
-              onFindReadOrdinalChange={() => undefined}
-              baselineEpoch={0}
-              hydrationSequence={0}
-              coldRewrittenMessageIds={new Set()}
-              backgroundItems={undefined}
-              getMessageActions={() => null}
-              nextStepActions={null}
-              instanceId={INSTANCE_ID}
-              visible
-              systemOverlayActive={false}
-              scrollRequest={null}
-              onScrollRequestSettled={null}
-              onReaderMoved={null}
-              layoutHandleRef={null}
-              composerOverlayHeight={0}
-              subagentDrillIn={subagentDrillIn}
-            />
-          </TileMinimapScope>
+          {closed ? null : (
+            <TileMinimapScope tileInstanceId={INSTANCE_ID}>
+              <ChatMessages
+                taskTitle="An old bot"
+                taskId={CHAT_ID}
+                epicId={EPIC_ID}
+                hostId={null}
+                payerHostId={null}
+                messages={MESSAGES}
+                transcriptWindow={null}
+                onVisibleOrdinalRangeChange={() => undefined}
+                onFindReadOrdinalChange={() => undefined}
+                baselineEpoch={0}
+                hydrationSequence={0}
+                coldRewrittenMessageIds={new Set()}
+                backgroundItems={undefined}
+                getMessageActions={() => null}
+                nextStepActions={null}
+                instanceId={INSTANCE_ID}
+                visible
+                systemOverlayActive={false}
+                scrollRequest={null}
+                onScrollRequestSettled={null}
+                onReaderMoved={null}
+                layoutHandleRef={null}
+                composerOverlayHeight={0}
+                subagentDrillIn={subagentDrillIn}
+              />
+            </TileMinimapScope>
+          )}
         </div>
       </CourierOldHistoryContext>
     </CourierSkinContext>
