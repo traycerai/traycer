@@ -44,6 +44,10 @@ import {
 import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
 import {
+  landingDocument,
+  listDrafts,
+} from "@/lib/drafts/__tests__/draft-listing-test-support";
+import {
   composerDraftRememberSynced,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
@@ -323,6 +327,55 @@ describe("<DraftsDialog />", () => {
     expect(listText).toContain("Start page");
     expect(listText).toContain("Payments · Sibling chat");
     expect(listText).toContain("Billing · New agent");
+  });
+
+  it("lists a synced Start-page mirror past the local persist cap through the real inventory", async () => {
+    inventoryMock.real = true;
+    installFreshIndexedDb();
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    onTestFinished(() => {
+      useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+      resetDraftMirrorCoordinatorForTests();
+    });
+    await listDrafts(
+      Array.from({ length: 31 }, (_, index) => ({
+        ...landingDocument(
+          `dialog-synced-start-${index}`,
+          1,
+          `synced dialog draft ${index}`,
+        ),
+        lastTouchedAt: index,
+      })),
+      [],
+    );
+    renderDialog({ activeEpicId: null, onClose: noop });
+
+    expect(optionIds()).toHaveLength(31);
+    const older = screen
+      .getAllByRole("option")
+      .find((option) => option.dataset.draftRowId === "dialog-synced-start-0");
+    expect(older?.textContent).toContain("synced dialog draft 0");
+  });
+
+  it("keeps a host-closed Start-page draft in the drafts dialog inventory", () => {
+    inventoryMock.real = true;
+    useLandingDraftStore.setState({
+      drafts: [
+        landingTab({
+          id: "closed-start-draft",
+          content: typed("Saved for later"),
+          closed: true,
+          adoption: { state: "adopted", hostId: "host-a" },
+          ownerHostId: "host-a",
+          origin: "own",
+        }),
+      ],
+      activeDraftId: null,
+    });
+    renderDialog({ activeEpicId: null, onClose: noop });
+
+    expect(optionIds()).toEqual(["closed-start-draft"]);
+    expect(screen.getByRole("option").textContent).toContain("Saved for later");
   });
 
   it("opens the second row with Down then Enter and closes the dialog", () => {
