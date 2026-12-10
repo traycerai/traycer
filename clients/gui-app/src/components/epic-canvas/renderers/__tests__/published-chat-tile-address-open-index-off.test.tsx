@@ -111,21 +111,25 @@ describe("an open by address whose pool close is CHAT_INDEX_UNAVAILABLE", () => 
     const node = canvasChatNode(OWNER_NODE.id);
     if (node === null) throw new Error("expected the placed tile");
     const legacy = hostId !== OWNER_NODE.hostId;
+    if (legacy) {
+      // Nothing is shown or read from the cloud before the close.
+      expect(screen.queryByText("here is the change")).toBeNull();
+      expect(cloudResolverRequests).toHaveLength(0);
+    }
     const pool = await waitForCanvasHandle(node, legacy ? "owner" : "pool");
-    if (!legacy) expect(pool.servingHostId).toBe(POOL_ID);
+    expect(pool.servingHostId).toBe(legacy ? hostId : POOL_ID);
     const callbacks = canvas.canvasStreamCallbacks.at(-1);
-    const handshake = canvas.poolSessionFixtures.at(0)?.currentHandshake();
-    const onHandshake = callbacks?.onPoolStreamHandshake;
-    if (
-      callbacks === undefined ||
-      handshake === null ||
-      handshake === undefined ||
-      onHandshake === undefined
-    ) {
+    if (callbacks === undefined) throw new Error("expected the chat stream");
+    // A computer's own session carries no pool handshake.
+    const handshake = legacy
+      ? null
+      : (canvas.poolSessionFixtures.at(0)?.currentHandshake() ?? null);
+    const onHandshake = callbacks.onPoolStreamHandshake;
+    if (!legacy && (handshake === null || onHandshake === undefined)) {
       throw new Error("expected the pool stream and its handshake");
     }
     act(() => {
-      onHandshake(handshake);
+      if (handshake !== null) onHandshake?.(handshake);
       callbacks.onConnectionStatus("open", null, null, null);
       callbacks.onConnectionStatus("closed", fatal, null, null);
     });
