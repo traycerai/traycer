@@ -1094,42 +1094,61 @@ describe("landing draft host-mirror bookkeeping", () => {
       },
     );
 
-    it("sends a real body edit after reload and keeps the owner's closed flag", async () => {
-      const [oldest, retained, ...newer] = listedWebLandingDrafts(32);
-      const rows = [
-        { ...oldest, portable: { ...oldest.portable, closed: true } },
-        retained,
-        ...newer,
-      ];
-      bindLandingAdoptionHost("placement-host");
-      await listDraftsOnHost(rows, [], OWNER_HOST_ID);
-      useLandingDraftStore.getState().openDraft(oldest.draftId);
-      useLandingDraftStore.getState().openDraft(retained.draftId);
-      expect(persistedLandingDraftIds()).not.toContain(oldest.draftId);
+    it.each([false, true])(
+      "sends an unsent body with the owner's closed flag after reload (local close and reopen: %s)",
+      async (toggleLocalView) => {
+        const [oldest, retained, ...newer] = listedWebLandingDrafts(32);
+        const rows = [
+          { ...oldest, portable: { ...oldest.portable, closed: true } },
+          retained,
+          ...newer,
+        ];
+        bindLandingAdoptionHost("placement-host");
+        await listDraftsOnHost(rows, [], OWNER_HOST_ID);
+        useLandingDraftStore.getState().openDraft(oldest.draftId);
+        useLandingDraftStore.getState().openDraft(retained.draftId);
+        expect(persistedLandingDraftIds()).not.toContain(oldest.draftId);
 
-      await reloadWebLandingAndTabs();
-      await listDraftsOnHost(rows, [], OWNER_HOST_ID);
-      resetDraftMirrorCoordinatorForTests();
-      const edit = landingDocument(oldest.draftId, 1, "Unsent edit").portable
-        .content;
-      useLandingDraftStore
-        .getState()
-        .setDraftContent(oldest.draftId, edit, null);
-      expect(persistedLandingDraftIds()).toContain(oldest.draftId);
-
-      await reloadWebLandingAndTabs();
-      bindLandingAdoptionHost("placement-host");
-      expect(landingDraftIsDirty(oldest.draftId)).toBe(true);
-      const writes = await recordOwnerListingWrites(rows, oldest.draftId);
-      expect(writes).toHaveLength(1);
-      expect(writes[0].portable).toMatchObject({ content: edit, closed: true });
-      expect(
+        await reloadWebLandingAndTabs();
+        await listDraftsOnHost(rows, [], OWNER_HOST_ID);
+        resetDraftMirrorCoordinatorForTests();
+        const edit = landingDocument(oldest.draftId, 1, "Unsent edit").portable
+          .content;
         useLandingDraftStore
           .getState()
-          .drafts.find(({ id }) => id === oldest.draftId),
-      ).toMatchObject({ content: edit, closed: false });
-      expect(landingDraftIsDirty(oldest.draftId)).toBe(false);
-    });
+          .setDraftContent(oldest.draftId, edit, null);
+        expect(persistedLandingDraftIds()).toContain(oldest.draftId);
+
+        await reloadWebLandingAndTabs();
+        bindLandingAdoptionHost("placement-host");
+        expect(landingDraftIsDirty(oldest.draftId)).toBe(true);
+        if (toggleLocalView) {
+          const store = useLandingDraftStore.getState();
+          store.closeDraft(oldest.draftId);
+          expect(tabSourceRefs()).not.toContainEqual({
+            kind: "draft",
+            id: oldest.draftId,
+          });
+          store.openDraft(oldest.draftId);
+          expect(tabSourceRefs()).toContainEqual({
+            kind: "draft",
+            id: oldest.draftId,
+          });
+        }
+        const writes = await recordOwnerListingWrites(rows, oldest.draftId);
+        expect(writes).toHaveLength(1);
+        expect(writes[0].portable).toMatchObject({
+          content: edit,
+          closed: true,
+        });
+        expect(
+          useLandingDraftStore
+            .getState()
+            .drafts.find(({ id }) => id === oldest.draftId),
+        ).toMatchObject({ content: edit, closed: false });
+        expect(landingDraftIsDirty(oldest.draftId)).toBe(false);
+      },
+    );
   });
 
   it("always persists active and dirty mirrors outside the synced own-mirror budget", () => {

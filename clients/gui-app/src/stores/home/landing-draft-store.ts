@@ -317,6 +317,17 @@ type PendingLandingView =
   | { readonly kind: "host-closed"; readonly closed: boolean }
   | { readonly kind: "close-requested" };
 
+function pendingViewAfterTabGesture(
+  pendingView: PendingLandingView | undefined,
+  local: boolean,
+): PendingLandingView | undefined {
+  // A device-local gesture can supersede a queued close while leaving the
+  // owner's flag available to any unsent body edit.
+  return local && pendingView?.kind !== "close-requested"
+    ? pendingView
+    : undefined;
+}
+
 interface LandingDraftStoreState {
   readonly drafts: ReadonlyArray<LandingDraftTab>;
   /** Views whose bodies were outside the browser cache's offline budget. */
@@ -1556,7 +1567,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
               ? {
                   ...d,
                   closed: true,
-                  pendingView: undefined,
+                  pendingView: pendingViewAfterTabGesture(d.pendingView, local),
                   returnedSandbox:
                     shape === null
                       ? d.returnedSandbox
@@ -1626,7 +1637,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
               ? {
                   ...d,
                   closed: false,
-                  pendingView: undefined,
+                  pendingView: pendingViewAfterTabGesture(d.pendingView, local),
                   generation: local ? d.generation : d.generation + 1,
                 }
               : d,
@@ -3377,9 +3388,9 @@ function hostViewForUnsentBody(
 ): PendingLandingView | undefined {
   if (draft.origin !== "own" || draft.generation <= draft.syncedGeneration)
     return undefined;
-  if (pending.kind === "host-closed")
-    return pending.closed === draft.closed ? undefined : pending;
-  return { kind: "host-closed", closed: false };
+  return pending.kind === "host-closed"
+    ? pending
+    : { kind: "host-closed", closed: false };
 }
 
 export function resolvePendingLandingDraftViews(placement: string): void {
