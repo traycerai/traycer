@@ -84,7 +84,16 @@ describe("opening", () => {
       target: { kind: "new_task" },
       settings: PRESTART_SETTINGS,
       workspaceMode: "inherit",
-      worktreeIntent: null,
+      worktreeIntent: {
+        entries: [
+          {
+            kind: "local",
+            workspacePath: "/work/app",
+            repoIdentifier: null,
+            isPrimary: true,
+          },
+        ],
+      },
     });
     expect(session.params.epicId).toMatch(UUID);
     expect(session.params.chatId).toMatch(UUID);
@@ -108,6 +117,47 @@ describe("opening", () => {
       epicId: "5d6c1e0a-7d52-4a53-9b0e-6a6d0a1d9a11",
       target: { kind: "task_chat" },
     });
+  });
+
+  const importIntent: NewChatLaunch["worktreeIntent"] = {
+    entries: [
+      {
+        kind: "import",
+        workspacePath: "/work/app",
+        worktreePath: "/work/app-worktree",
+        repoIdentifier: null,
+        isPrimary: true,
+      },
+    ],
+  };
+
+  it.each<[string, Partial<NewChatLaunch>, NewChatLaunch["worktreeIntent"]]>([
+    [
+      "a draft that carries a worktree intent",
+      { worktreeIntent: importIntent },
+      importIntent,
+    ],
+    [
+      "a folderless draft",
+      { workspaceMode: "folderless", workspaceFolders: [] },
+      null,
+    ],
+    [
+      "a chat inside a task",
+      {
+        target: {
+          kind: "task_chat",
+          epicId: "5d6c1e0a-7d52-4a53-9b0e-6a6d0a1d9a11",
+        },
+      },
+      null,
+    ],
+  ])("sends the launch's own intent for %s", (_name, change, sent) => {
+    const composer = mountComposer(draftOf({ launch: prestartLaunch(change) }));
+
+    composer.edit();
+
+    expect(onlyLive(clients.a).params.worktreeIntent).toEqual(sent);
   });
 
   it("closes when the draft is cleared and opens a new stream, with new ids, on the next edit", () => {

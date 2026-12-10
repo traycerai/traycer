@@ -2,13 +2,15 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import type { WorktreeWorkspaceSummaryV15 } from "@traycer/protocol/host/worktree-schemas";
-import type { HostRpcRegistry } from "@/lib/host";
-import { hostQueryKeys } from "@/lib/query-keys";
 import {
   readLandingWorkspaceContext,
   useLandingLaunchWorkspace,
 } from "@/components/home/hooks/landing-workspace-context";
+import {
+  answerFolderSummaries,
+  gitFolderSummary,
+  plainFolderSummary,
+} from "@/components/home/__tests__/folder-summary-fixtures";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useWorkspaceFoldersStore } from "@/stores/workspace/workspace-folders-store";
 import {
@@ -27,28 +29,6 @@ function folderBucket(
     byHost: {
       [HOST_ID]: { folders, folderInfoByPath: {}, primaryPath },
     },
-  };
-}
-
-function resolvedSummary(workspacePath: string): WorktreeWorkspaceSummaryV15 {
-  return {
-    workspacePath,
-    isGitRepo: true,
-    repoIdentifier: { owner: "acme", repo: "app" },
-    mainBranch: "main",
-    worktrees: [
-      {
-        worktreePath: workspacePath,
-        branch: "main",
-        head: null,
-        isMain: true,
-        isLocked: false,
-      },
-    ],
-    scripts: null,
-    repoBranchPrefix: { status: "absent" },
-    resolvedAt: 1,
-    presence: "present",
   };
 }
 
@@ -93,6 +73,10 @@ describe("useLandingLaunchWorkspace", () => {
       folderBucket(["/repo/a", "/repo/b"], "/repo/b"),
     );
     const { result, rerender, queryClient } = mountWorkspace(null, false);
+    answerFolderSummaries(queryClient, HOST_ID, [
+      plainFolderSummary("/repo/a"),
+      plainFolderSummary("/repo/b"),
+    ]);
     expect(result.current).toBeNull();
 
     rerender({ enabled: true });
@@ -111,10 +95,19 @@ describe("useLandingLaunchWorkspace", () => {
 
   it("follows a folder change and a primary switch", () => {
     useWorkspaceFoldersStore.setState(folderBucket(["/repo/a"], null));
-    const { result } = mountWorkspace(null, true);
+    const { result, queryClient } = mountWorkspace(null, true);
+    act(() => {
+      answerFolderSummaries(queryClient, HOST_ID, [
+        plainFolderSummary("/repo/a"),
+      ]);
+    });
     expect(result.current?.workspaceFolders).toEqual(["/repo/a"]);
 
     act(() => {
+      answerFolderSummaries(queryClient, HOST_ID, [
+        plainFolderSummary("/repo/a"),
+        plainFolderSummary("/repo/b"),
+      ]);
       useWorkspaceFoldersStore.setState(
         folderBucket(["/repo/a", "/repo/b"], null),
       );
@@ -131,10 +124,13 @@ describe("useLandingLaunchWorkspace", () => {
 
   it("follows a draft's own folders", () => {
     useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
-    const { result } = mountWorkspace(DRAFT_ID, true);
+    const { result, queryClient } = mountWorkspace(DRAFT_ID, true);
     expect(result.current?.workspaceFolders).toEqual([]);
 
     act(() => {
+      answerFolderSummaries(queryClient, HOST_ID, [
+        plainFolderSummary("/repo/a"),
+      ]);
       useLandingDraftStore
         .getState()
         .addDraftResolvedFolders(DRAFT_ID, [
@@ -190,30 +186,35 @@ describe("useLandingLaunchWorkspace", () => {
     expect(result.current).toBeNull();
   });
 
-  it("picks up the worktree.listByWorkspacePaths answer when it arrives", () => {
-    useWorkspaceFoldersStore.setState(folderBucket(["/repo/a"], null));
-    const { result, queryClient } = mountWorkspace(null, true);
-    expect(result.current?.worktreeIntent).toBeNull();
+  it.each([
+    ["a folder that is not a git repository", plainFolderSummary, null],
+    [
+      "a git folder",
+      gitFolderSummary,
+      expect.objectContaining({
+        entries: [
+          expect.objectContaining({
+            kind: "worktree",
+            workspacePath: "/repo/a",
+          }),
+        ],
+      }),
+    ],
+  ])(
+    "is null until the worktree.listByWorkspacePaths answer for %s arrives",
+    (_name, summaryOf, intent) => {
+      useWorkspaceFoldersStore.setState(folderBucket(["/repo/a"], null));
+      const { result, queryClient } = mountWorkspace(null, true);
+      expect(result.current).toBeNull();
 
-    act(() => {
-      queryClient.setQueryData(
-        hostQueryKeys.method<HostRpcRegistry, "worktree.listByWorkspacePaths">(
-          HOST_ID,
-          "worktree.listByWorkspacePaths",
-          {
-            workspacePaths: ["/repo/a"],
-            scriptRefs: [],
-            forceRefresh: false,
-          },
-        ),
-        { workspaces: [resolvedSummary("/repo/a")] },
-      );
-    });
+      act(() => {
+        answerFolderSummaries(queryClient, HOST_ID, [summaryOf("/repo/a")]);
+      });
 
-    expect(result.current?.worktreeIntent).toMatchObject({
-      entries: [{ kind: "worktree", workspacePath: "/repo/a" }],
-    });
-  });
+      expect(result.current).toMatchObject({ workspaceFolders: ["/repo/a"] });
+      expect(result.current?.worktreeIntent).toEqual(intent);
+    },
+  );
 
   it("hands out the same workspace after a keystroke rewrites the draft row", () => {
     useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
