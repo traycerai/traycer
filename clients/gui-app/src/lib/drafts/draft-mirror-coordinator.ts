@@ -93,6 +93,7 @@ import {
   landingRowIsForeign,
   rememberLandingBlobsOnHost,
   reopenLandingDraftView,
+  resolvePendingLandingDraftViews,
   restoreLandingMirrorsAfterAccountChange,
   useLandingDraftStore,
   type LandingDraftTab,
@@ -493,6 +494,7 @@ const retiredStashIdsThisSession = new Set<string>();
 
 export function bindLandingAdoptionHost(hostId: string | null): void {
   landingAdoptionHostId = hostId;
+  if (hostId !== null) resolvePendingLandingDraftViews(hostId);
 }
 
 export function draftsCloudScopeId(hostId: string): string | null {

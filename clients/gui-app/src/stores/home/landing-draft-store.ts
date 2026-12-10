@@ -42,7 +42,7 @@ import {
   adoptDraftImageHandoff,
   draftImageHashes,
 } from "@/lib/composer/landing-image-move";
-import { appLogger } from "@/lib/logger";
+import { appLogger, describeLogError } from "@/lib/logger";
 import { isMobileApp } from "@/lib/mobile-app";
 import type { DraftSelection } from "@/stores/composer/composer-draft-store";
 import {
@@ -197,6 +197,8 @@ export interface LandingDraftTab {
    * draft/v1 portable payload (`closed`), not from a host SQLite column.
    */
   readonly closed: boolean;
+  /** A cached view whose host authority can only be decided once placement binds. */
+  readonly pendingView?: PendingLandingView | undefined;
   /**
    * The sandbox the message given back into this draft was going to. Local
    * to this device: the landing composer stages it again while it holds no
@@ -307,8 +309,12 @@ export interface InstallLandingDraftInput {
 interface OmittedLandingDraft {
   readonly id: string;
   readonly adoptionHostId: string;
-  readonly closed: boolean;
+  readonly closed: boolean | "requested";
 }
+
+type PendingLandingView =
+  | { readonly kind: "host-closed"; readonly closed: boolean }
+  | { readonly kind: "close-requested" };
 
 interface LandingDraftStoreState {
   readonly drafts: ReadonlyArray<LandingDraftTab>;
@@ -1023,6 +1029,7 @@ function parsePersistedLandingDrafts(
             ? { runSettingsKey: raw.runSettingsKey }
             : {}),
           closed: raw.closed === true,
+          ...parsePendingLandingView(raw.pendingView),
           returnedSandbox: parseReturnedSandbox(raw.returnedSandbox),
           accountFollowsDefault: raw.accountFollowsDefault === true,
           namedHostId: parseNamedHostId(raw.namedHostId),
@@ -1033,6 +1040,17 @@ function parsePersistedLandingDrafts(
       ];
     }),
   );
+}
+
+function parsePendingLandingView(
+  value: unknown,
+): Pick<LandingDraftTab, "pendingView"> {
+  if (!isRecord(value)) return {};
+  if (value.kind === "close-requested")
+    return { pendingView: { kind: value.kind } };
+  if (value.kind === "host-closed" && typeof value.closed === "boolean")
+    return { pendingView: { kind: value.kind, closed: value.closed } };
+  return {};
 }
 
 function parseSetupFixFileField(
@@ -1490,7 +1508,15 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       closeDraft: (id) => {
         const detached = typeof id !== "string";
         if (typeof id !== "string") id = id.detachedDraftId;
-        if (!get().drafts.some((d) => d.id === id)) return;
+        if (!get().drafts.some((d) => d.id === id)) {
+          const view = get().omittedDrafts.get(id);
+          if (!detached && view?.closed === false) {
+            const omittedDrafts = new Map(get().omittedDrafts);
+            omittedDrafts.set(id, { ...view, closed: "requested" });
+            set({ omittedDrafts });
+          }
+          return;
+        }
         // Flush pending runtime writes first so emptiness is judged on the
         // canonical document, not a still-debounced keystroke.
         draftRuntimeRegistry.close(id);
@@ -1523,6 +1549,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
               ? {
                   ...d,
                   closed: true,
+                  pendingView: undefined,
                   returnedSandbox:
                     shape === null
                       ? d.returnedSandbox
@@ -1592,6 +1619,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
               ? {
                   ...d,
                   closed: false,
+                  pendingView: undefined,
                   generation: local ? d.generation : d.generation + 1,
                 }
               : d,
@@ -3212,7 +3240,7 @@ export function adoptLandingDraft(draftId: string, hostId: string): void {
 function incomingClosedState(
   origin: DraftDocument["origin"],
   portableClosed: boolean,
-  existing: Pick<LandingDraftTab, "closed" | "adoption" | "origin"> | undefined,
+  existing: LandingDraftTab | undefined,
 ): boolean {
   if (existing === undefined) return portableClosed;
   // Foreign to the placement: a replica, or an own row adopted on a host
@@ -3223,6 +3251,109 @@ function incomingClosedState(
     return existing.closed;
   }
   return portableClosed;
+}
+
+function incomingLandingView(
+  document: LandingHostDocument,
+  existing: LandingDraftTab | undefined,
+  omitted: OmittedLandingDraft | undefined,
+): Pick<LandingDraftTab, "closed" | "pendingView"> {
+  const hostClosed = document.portable.closed;
+  if (
+    omitted?.closed === "requested" ||
+    existing?.pendingView?.kind === "close-requested"
+  ) {
+    return hostClosed
+      ? { closed: true }
+      : { closed: true, pendingView: { kind: "close-requested" } };
+  }
+  if (existing?.pendingView !== undefined)
+    return restoredLandingView(
+      document,
+      existing.closed,
+      document.adoption.hostId,
+    );
+  if (omitted !== undefined)
+    return restoredLandingView(
+      document,
+      omitted.closed,
+      omitted.adoptionHostId,
+    );
+  return { closed: incomingClosedState(document.origin, hostClosed, existing) };
+}
+
+function restoredLandingView(
+  document: LandingHostDocument,
+  savedClosed: boolean,
+  adoptionHostId: string,
+): Pick<LandingDraftTab, "closed" | "pendingView"> {
+  const hostClosed = document.portable.closed;
+  // A ready mirror can disappear while placement still names the composer host.
+  const placement = landingPlacementHostId() ?? readComposerHostIdSnapshot();
+  if (
+    document.origin === "replica" ||
+    (placement !== null && placement !== adoptionHostId)
+  )
+    return { closed: savedClosed };
+  if (placement === null && savedClosed !== hostClosed)
+    return {
+      closed: savedClosed,
+      pendingView: { kind: "host-closed", closed: hostClosed },
+    };
+  return { closed: hostClosed };
+}
+
+function resolvePendingLandingView(draftId: string, placement: string): void {
+  const state = useLandingDraftStore.getState();
+  const draft = state.drafts.find((row) => row.id === draftId);
+  const pending = draft?.pendingView;
+  if (draft === undefined || pending === undefined) return;
+  const ownsView =
+    draft.origin !== "replica" &&
+    draft.adoption.state === "adopted" &&
+    draft.adoption.hostId === placement;
+  if (
+    pending.kind === "close-requested" &&
+    isEmptyLandingDraftContent(draft.content)
+  ) {
+    state.closeDraft(draftId);
+    return;
+  }
+  const closed =
+    pending.kind === "host-closed" && ownsView ? pending.closed : draft.closed;
+  const publishClose = pending.kind === "close-requested" && ownsView;
+  useLandingDraftStore.setState({
+    drafts: state.drafts.map((row) =>
+      row === draft
+        ? {
+            ...draft,
+            closed,
+            pendingView: undefined,
+            generation: draft.generation + Number(publishClose),
+          }
+        : row,
+    ),
+    activeDraftId:
+      closed && state.activeDraftId === draftId ? null : state.activeDraftId,
+  });
+  if (publishClose) {
+    notifyDraftLocalEdit(draftId);
+    notifyDraftLocalFlush(draftId);
+  }
+}
+
+export function resolvePendingLandingDraftViews(placement: string): void {
+  if (!localPersistenceEnabled) return;
+  for (const draft of useLandingDraftStore.getState().drafts) {
+    if (draft.pendingView === undefined) continue;
+    try {
+      resolvePendingLandingView(draft.id, placement);
+    } catch (error: unknown) {
+      appLogger.warn("[landing-draft] deferred view could not be saved", {
+        error: describeLogError(error),
+      });
+    }
+  }
 }
 
 /**
@@ -3358,16 +3489,7 @@ function landingRowFromHostDocument(
     supersedes: null,
     publication: document.publication,
     confirmedHostBlobHashes: existing?.confirmedHostBlobHashes ?? [],
-    closed: incomingClosedState(
-      document.origin,
-      document.portable.closed,
-      existing ??
-        (omitted && {
-          closed: omitted.closed,
-          adoption: { state: "adopted", hostId: omitted.adoptionHostId },
-          origin: null,
-        }),
-    ),
+    ...incomingLandingView(document, existing, omitted),
     returnedSandbox: keptReturnedSandbox(existing),
     namedHostId: keptNamedHostId(existing),
   };
@@ -3465,6 +3587,13 @@ interface LandingHostRow {
   readonly next: LandingDraftTab;
 }
 
+function finishLandingHostRow({ document, next }: LandingHostRow): void {
+  rememberHostDocumentRunSettingsSuccessor(document, next);
+  if (next.pendingView === undefined) return;
+  const placement = landingPlacementHostId();
+  if (placement !== null) resolvePendingLandingView(next.id, placement);
+}
+
 /**
  * The store after `rows` land in order, as if each were written alone: a row
  * replaces its draft and moves to the end, in the order of its last write.
@@ -3526,7 +3655,7 @@ export function applyLandingHostDocument(
   }
   const row = { document, next: plan.next };
   useLandingDraftStore.setState((state) => withLandingHostRows(state, [row]));
-  rememberHostDocumentRunSettingsSuccessor(document, plan.next);
+  finishLandingHostRow(row);
   return true;
 }
 
@@ -3560,7 +3689,7 @@ export function applyLandingHostDocuments(
     }
     for (const { document, next, index } of rows) {
       try {
-        rememberHostDocumentRunSettingsSuccessor(document, next);
+        finishLandingHostRow({ document, next });
         results[index] = { taken: true };
       } catch (error: unknown) {
         results[index] = { error };
@@ -3841,7 +3970,10 @@ function persistedLandingMirrors({
       views.set(draft.id, {
         id: draft.id,
         adoptionHostId: draft.adoption.hostId,
-        closed: draft.closed,
+        closed:
+          draft.pendingView?.kind === "close-requested"
+            ? "requested"
+            : draft.closed,
       });
     }
   }
@@ -3865,7 +3997,7 @@ function parseOmittedDrafts(
       row.id === "" ||
       typeof row.adoptionHostId !== "string" ||
       row.adoptionHostId === "" ||
-      typeof row.closed !== "boolean" ||
+      (typeof row.closed !== "boolean" && row.closed !== "requested") ||
       cached.has(row.id) ||
       landingDraftIsRetired(row.id)
     )

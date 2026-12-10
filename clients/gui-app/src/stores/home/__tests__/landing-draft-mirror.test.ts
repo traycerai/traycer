@@ -927,9 +927,16 @@ describe("landing draft host-mirror bookkeeping", () => {
       },
     );
 
-    it.each([false, true])(
-      "restores a device-local view with closed=%s after the owner lists it",
-      async (closed) => {
+    it.each([
+      { closed: false, placement: "foreign before listing" },
+      { closed: true, placement: "foreign before listing" },
+      { closed: false, placement: "foreign after listing" },
+      { closed: true, placement: "foreign after listing" },
+      { closed: false, placement: "owner after listing" },
+      { closed: true, placement: "owner after listing" },
+    ])(
+      "reconciles a saved view with closed=$closed and placement $placement",
+      async ({ closed, placement }) => {
         const [oldest, retained, ...newer] = listedWebLandingDrafts(32);
         const rows = [
           { ...oldest, portable: { ...oldest.portable, closed: !closed } },
@@ -950,16 +957,33 @@ describe("landing draft host-mirror bookkeeping", () => {
             .getState()
             .drafts.some(({ id }) => id === oldest.draftId),
         ).toBe(false);
-        bindLandingAdoptionHost("placement-host");
+        if (placement === "foreign before listing")
+          bindLandingAdoptionHost("placement-host");
         await listDraftsOnHost(rows, [], OWNER_HOST_ID);
 
-        const restored = useLandingDraftStore
-          .getState()
-          .drafts.find(({ id }) => id === oldest.draftId);
-        expect(restored).toMatchObject({
+        const restored = () =>
+          useLandingDraftStore
+            .getState()
+            .drafts.find(({ id }) => id === oldest.draftId);
+        expect(restored()).toMatchObject({
           closed,
           content: oldest.portable.content,
         });
+        if (placement !== "foreign before listing") {
+          expect(restored()?.pendingView).toEqual({
+            kind: "host-closed",
+            closed: !closed,
+          });
+          bindLandingAdoptionHost(
+            placement === "owner after listing"
+              ? OWNER_HOST_ID
+              : "placement-host",
+          );
+        }
+        const resolvedClosed =
+          placement === "owner after listing" ? !closed : closed;
+        expect(restored()?.closed).toBe(resolvedClosed);
+        expect(restored()?.pendingView).toBeUndefined();
         expect(
           useLandingDraftStore.getState().omittedDrafts.has(oldest.draftId),
         ).toBe(false);
@@ -968,7 +992,7 @@ describe("landing draft host-mirror bookkeeping", () => {
           tabSourceRefs().some(
             (source) => tabRefKey(source) === tabRefKey(ref),
           ),
-        ).toBe(!closed);
+        ).toBe(!resolvedClosed);
       },
     );
   });
