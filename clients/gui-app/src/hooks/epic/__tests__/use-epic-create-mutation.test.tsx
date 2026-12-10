@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook } from "@testing-library/react";
+import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ListTasksResponse,
@@ -63,10 +64,19 @@ interface CreateEpicMutationContext {
  * call into a `TypeError` at run time while compiling clean. Name every field
  * the callbacks touch.
  */
-interface CapturedCreateVariables {
+interface CapturedCreateRequest {
   readonly epic: { readonly id: string };
   readonly chat: { readonly chatId: string } | null;
   readonly workspaces: readonly unknown[];
+}
+
+interface CapturedCreateVariables {
+  readonly request: CapturedCreateRequest;
+  readonly deadline: null;
+}
+
+function createVariables(request: CapturedCreateRequest): CapturedCreateVariables {
+  return { request, deadline: null };
 }
 
 interface CapturedCreateOptions {
@@ -254,11 +264,11 @@ describe("useEpicCreateForClient", () => {
 
     const track = vi.spyOn(Analytics.getInstance(), "track");
     track.mockClear();
-    const stagedVariables = {
+    const stagedVariables = createVariables({
       epic: { id: "epic-1" },
       chat: null,
       workspaces: [],
-    };
+    });
     options.onSuccess(
       { task: createdTask },
       stagedVariables,
@@ -343,11 +353,11 @@ describe("useEpicCreateForClient", () => {
     const options = testState.capturedOptions;
     if (options === null) throw new Error("expected mutation options");
 
-    const stagedVariables = {
+    const stagedVariables = createVariables({
       epic: { id: "epic-1" },
       chat: null,
       workspaces: [],
-    };
+    });
     options.onSuccess(
       { task: createdTask },
       stagedVariables,
@@ -398,11 +408,11 @@ describe("useEpicCreateForClient", () => {
     const options = testState.capturedOptions;
     if (options === null) throw new Error("expected mutation options");
 
-    const stagedVariables = {
+    const stagedVariables = createVariables({
       epic: { id: "epic-1" },
       chat: null,
       workspaces: [],
-    };
+    });
     options.onSuccess(
       { task: task("new", 10, 10) },
       stagedVariables,
@@ -476,11 +486,11 @@ describe("useEpicCreateForClient", () => {
     const options = testState.capturedOptions;
     if (options === null) throw new Error("expected mutation options");
 
-    const stagedVariables = {
+    const stagedVariables = createVariables({
       epic: { id: "epic-1" },
       chat: null,
       workspaces: [],
-    };
+    });
     options.onSuccess(
       { task: createdTask },
       stagedVariables,
@@ -560,11 +570,11 @@ describe("useEpicCreateForClient", () => {
     const options = testState.capturedOptions;
     if (options === null) throw new Error("expected mutation options");
 
-    const stagedVariables = {
+    const stagedVariables = createVariables({
       epic: { id: "epic-1" },
       chat: null,
       workspaces: [],
-    };
+    });
     options.onSuccess(
       { task: staleCreateResponseTask },
       stagedVariables,
@@ -613,11 +623,11 @@ describe("useEpicCreateForClient seed hold", () => {
 
     options.onSuccess(
       { task: null },
-      {
+      createVariables({
         epic: { id: "epic-held" },
         chat: { chatId: "chat-held" },
         workspaces: [],
-      },
+      }),
       { hostId: null, userId: null },
     );
     expect(released).toEqual([]);
@@ -663,11 +673,11 @@ describe("useEpicCreateForClient seed hold", () => {
 
     options.onSuccess(
       { task: null },
-      {
+      createVariables({
         epic: { id: "epic-held" },
         chat: { chatId: "chat-held" },
         workspaces: [],
-      },
+      }),
       { hostId: "host-1", userId: "user-1" },
     );
 
@@ -691,17 +701,17 @@ describe("useEpicCreateForClient seed hold", () => {
       return options;
     }
 
-    const chatVariables: CapturedCreateVariables = {
+    const chatVariables = createVariables({
       epic: { id: "epic-held" },
       chat: { chatId: "chat-held" },
       workspaces: [],
-    };
+    });
 
-    const chatlessVariables: CapturedCreateVariables = {
+    const chatlessVariables = createVariables({
       epic: { id: "epic-held" },
       chat: null,
       workspaces: [],
-    };
+    });
 
     const ambiguousDrop = new HostTransportFailureError({
       code: "RPC_ERROR",

@@ -1821,6 +1821,47 @@ describe("a landing Send on the desktop", () => {
     expect(main.draftIds("w1")).toEqual([DRAFT]);
   });
 
+  it("lets a second decideAtDeadline caller finish without canceling the first lookup", async () => {
+    const host = new FakeHost();
+    host.epics.add("epic-a");
+    const main = await startMain(null);
+    const window = await openWindow(main, { id: "w1", userId: ALICE, host });
+    const messenger = await import(
+      "@traycer-clients/shared/host-transport/host-messenger"
+    );
+    const reply = Promise.withResolvers<void>();
+    host.beforeReply = reply.promise;
+    const deps = { clientFor: () => host.client(messenger) };
+    const target = {
+      accountId: ALICE,
+      hostId: HOST,
+      epicId: "epic-a",
+      lookupBudget: "landing" as const,
+    };
+    const readyBy = Date.now() + 60_000;
+
+    try {
+      const first = window.held.decideAtDeadline(target, deps, readyBy);
+      await vi.waitFor(() => expect(host.asked).toEqual(["epic-a"]));
+      const firstSignal = host.lookupSignals[0];
+      expect(firstSignal).toBeDefined();
+
+      const second = window.held.decideAtDeadline(target, deps, readyBy);
+      await vi.waitFor(() => expect(host.asked).toEqual(["epic-a", "epic-a"]));
+      expect(firstSignal?.aborted).toBe(false);
+      reply.resolve();
+
+      await expect(Promise.all([first, second])).resolves.toEqual([
+        "landed",
+        "landed",
+      ]);
+      expect(host.lookupSignals).toHaveLength(2);
+    } finally {
+      reply.resolve();
+      host.beforeReply = null;
+    }
+  });
+
   it("cancels the create when a sibling gives the send up before the sending window's own timer runs", async () => {
     const host = new FakeHost();
     const main = await startMain(null);
