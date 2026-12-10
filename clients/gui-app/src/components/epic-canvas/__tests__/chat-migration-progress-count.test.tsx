@@ -495,3 +495,132 @@ describe("the row after a run ends", () => {
     expect(rowText()).not.toContain("chats updated");
   });
 });
+
+const DONE_ALL: Partial<ResultFrame> = {
+  outcome: "done",
+  kindlessAreUpdating: false,
+};
+
+describe("the result said once, for its time in all", () => {
+  it("a row gone at 2 s and drawn again at 2.5 s still says it, and stops 5 s after it was first said, not 7.5", async () => {
+    await openTask();
+    const first = render(task());
+    await deliver({ runId: 1, progress: { done: 0, total: 12 } });
+    await deliver({ ...DONE_ALL, runId: 1, progress: { done: 12, total: 12 } });
+    expect(rowState()).toBe("updated");
+    await elapse(2000);
+    first.unmount();
+    await elapse(500);
+
+    render(task());
+
+    expect(rowState()).toBe("updated");
+    expect(rowText()).toContain("12 chats updated.");
+    await elapse(RESULT_SHOWN - 2500 - 1);
+    expect(rowState()).toBe("updated");
+    await elapse(1);
+    expect(rowState()).toBeNull();
+  });
+
+  it("a row drawn again after its time is up does not say it again", async () => {
+    await openTask();
+    const first = render(task());
+    await deliver({ runId: 1, progress: { done: 0, total: 12 } });
+    await deliver({ ...DONE_ALL, runId: 1, progress: { done: 12, total: 12 } });
+    await elapse(1000);
+    first.unmount();
+    await elapse(10_000);
+
+    render(task());
+
+    expect(rowState()).toBeNull();
+    expect(rowText()).toBeNull();
+  });
+
+  it("a row drawn again after being gone from the start of its time does not say it again either", async () => {
+    await openTask();
+    const first = render(task());
+    await deliver({ runId: 1, progress: { done: 0, total: 12 } });
+    await deliver({ ...DONE_ALL, runId: 1, progress: { done: 12, total: 12 } });
+    first.unmount();
+    await elapse(RESULT_SHOWN + 1);
+
+    render(task());
+
+    expect(rowState()).toBeNull();
+  });
+
+  it("each run's line has its own time", async () => {
+    await openTask();
+    render(task());
+    await deliver({ runId: 1, progress: { done: 0, total: 12 } });
+    await deliver({ ...DONE_ALL, runId: 1, progress: { done: 12, total: 12 } });
+    await elapse(3000);
+    expect(rowText()).toContain("12 chats updated.");
+
+    await deliver({ runId: 2, progress: { done: 12, total: 14 } });
+    await deliver({ ...DONE_ALL, runId: 2, progress: { done: 14, total: 14 } });
+    expect(rowText()).toContain("14 chats updated.");
+
+    // Run 1's time would be up now; run 2's has just begun.
+    await elapse(RESULT_SHOWN - 3000);
+    expect(rowText()).toContain("14 chats updated.");
+    await elapse(3000 - 1);
+    expect(rowState()).toBe("updated");
+    await elapse(1);
+    expect(rowState()).toBeNull();
+  });
+});
+
+describe("the result of a run that updated nothing new", () => {
+  it("a run first seen with 12 updated and ending with 12 says nothing", async () => {
+    await openTask();
+    render(task());
+    await deliver({ runId: 1, progress: { done: 12, total: 12 } });
+    await deliver({ ...DONE_ALL, runId: 1, progress: { done: 12, total: 12 } });
+
+    expect(rowState()).toBeNull();
+    expect(rowText()).toBeNull();
+  });
+
+  it("a run first seen with 12 updated and ending with 15 says '15 chats updated.'", async () => {
+    await openTask();
+    render(task());
+    await deliver({ runId: 1, progress: { done: 12, total: 15 } });
+    await deliver({ runId: 1, progress: { done: 13, total: 15 } });
+    await deliver({ ...DONE_ALL, runId: 1, progress: { done: 15, total: 15 } });
+
+    expect(rowState()).toBe("updated");
+    expect(rowText()).toContain("15 chats updated.");
+  });
+
+  it("counts from the first frame of the run, not a later one", async () => {
+    await openTask();
+    render(task());
+    await deliver({ runId: 1, progress: { done: 10, total: 15 } });
+    await deliver({ runId: 1, progress: { done: 15, total: 15 } });
+    await deliver({ ...DONE_ALL, runId: 1, progress: { done: 15, total: 15 } });
+
+    expect(rowState()).toBe("updated");
+    expect(rowText()).toContain("15 chats updated.");
+  });
+
+  it("a run restated after a snapshot of another host process counts from what it had then", async () => {
+    await openTask();
+    render(task());
+    await deliver({ runId: 1, progress: { done: 2, total: 15 } });
+    generations += 1;
+    generation = `progress-count-generation-${String(generations)}`;
+    rig.deliverChatMigrationSnapshot(EPOCH, generation);
+    await act(() => rig.handle.flush());
+    seq = 0;
+    await deliver({ runId: 1, progress: { done: 9, total: 15 } });
+
+    await deliver({ ...DONE_ALL, runId: 1, progress: { done: 9, total: 15 } });
+    expect(rowState()).toBeNull();
+
+    await deliver({ runId: 2, progress: { done: 9, total: 15 } });
+    await deliver({ ...DONE_ALL, runId: 2, progress: { done: 12, total: 15 } });
+    expect(rowText()).toContain("12 of 15 chats updated.");
+  });
+});

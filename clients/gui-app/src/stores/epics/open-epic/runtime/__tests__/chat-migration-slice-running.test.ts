@@ -233,3 +233,105 @@ describe("the runs this binding saw under way", () => {
     expect(bare.running?.progress ?? null).toBeNull();
   });
 });
+
+describe("how many chats were updated when each run was first seen under way", () => {
+  const counted = (
+    done: number,
+    seq: number,
+    runId: number,
+  ): ChatMigrationFrame =>
+    ({
+      ...START,
+      seq,
+      runId,
+      progress: { done, total: 20 },
+    }) satisfies ChatMigrationFrame;
+
+  it("is empty before any frame", () => {
+    expect([...(SNAPSHOT.doneWhenSeen ?? [])]).toEqual([]);
+  });
+
+  it("records the count of the run's first updating frame", () => {
+    const first = applyFrame(SNAPSHOT, counted(12, 5, 3));
+
+    expect([...(first.doneWhenSeen ?? [])]).toEqual([[3, 12]]);
+  });
+
+  it("keeps the first count when later updating frames of the run say more", () => {
+    const first = applyFrame(SNAPSHOT, counted(12, 5, 3));
+
+    const later = applyFrame(
+      applyFrame(first, counted(15, 6, 3)),
+      counted(19, 7, 3),
+    );
+
+    expect([...(later.doneWhenSeen ?? [])]).toEqual([[3, 12]]);
+  });
+
+  it("reads a first frame with no count as none updated", () => {
+    const bare = applyFrame(SNAPSHOT, START);
+    const nulled = applyFrame(SNAPSHOT, { ...START, progress: null });
+
+    expect([...(bare.doneWhenSeen ?? [])]).toEqual([[3, 0]]);
+    expect([...(nulled.doneWhenSeen ?? [])]).toEqual([[3, 0]]);
+  });
+
+  it("a result does not add or change one", () => {
+    const running = applyFrame(SNAPSHOT, counted(12, 5, 3));
+
+    const finished = applyFrame(
+      running,
+      frame({
+        seq: 6,
+        runId: 3,
+        outcome: "done",
+        progress: { done: 15, total: 20 },
+      }),
+    );
+    const unseen = applyFrame(
+      SNAPSHOT,
+      frame({
+        seq: 6,
+        runId: 8,
+        outcome: "done",
+        progress: { done: 15, total: 20 },
+      }),
+    );
+
+    expect([...(finished.doneWhenSeen ?? [])]).toEqual([[3, 12]]);
+    expect([...(unseen.doneWhenSeen ?? [])]).toEqual([]);
+  });
+
+  it("each run has its own", () => {
+    const first = applyFrame(SNAPSHOT, counted(12, 5, 3));
+
+    const second = applyFrame(first, counted(15, 6, 4));
+
+    expect([...(second.doneWhenSeen ?? [])].toSorted()).toEqual([
+      [3, 12],
+      [4, 15],
+    ]);
+  });
+
+  it("a snapshot of the same generation keeps them", () => {
+    const running = applyFrame(SNAPSHOT, counted(12, 5, 3));
+
+    expect([...(snapshot(running, GENERATION).doneWhenSeen ?? [])]).toEqual([
+      [3, 12],
+    ]);
+  });
+
+  it("a snapshot of another generation drops them, and the run restated after it is first seen at its count then", () => {
+    const running = applyFrame(SNAPSHOT, counted(12, 5, 3));
+
+    const other = snapshot(running, "generation-2");
+    expect([...(other.doneWhenSeen ?? [])]).toEqual([]);
+    expect([...(snapshot(running, null).doneWhenSeen ?? [])]).toEqual([]);
+
+    const restated = applyFrame(other, {
+      ...counted(17, 1, 3),
+      generation: "generation-2",
+    });
+    expect([...(restated.doneWhenSeen ?? [])]).toEqual([[3, 17]]);
+  });
+});

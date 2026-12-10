@@ -190,6 +190,48 @@ describe("chatMigrationResultKey", () => {
     ).toBeNull();
   });
 
+  it("is null for a run that updated no chat itself: the task's count did not grow from when the run was first seen", () => {
+    expect(
+      chatMigrationResultKey(
+        "host-a",
+        finishedSlice({ doneWhenSeen: new Map([[4, 12]]) }),
+      ),
+    ).toBeNull();
+    expect(
+      chatMigrationResultKey(
+        "host-a",
+        finishedSlice({ doneWhenSeen: new Map([[4, 14]]) }),
+      ),
+    ).toBeNull();
+  });
+
+  it("is a key for a run that updated a chat itself, though the task's count was above none when it was first seen", () => {
+    expect(
+      chatMigrationResultKey(
+        "host-a",
+        finishedSlice({
+          lastFinished: { ...FINISHED, progress: { done: 15, total: 15 } },
+          doneWhenSeen: new Map([[4, 12]]),
+        }),
+      ),
+    ).not.toBeNull();
+    expect(
+      chatMigrationResultKey(
+        "host-a",
+        finishedSlice({ doneWhenSeen: new Map([[4, 11]]) }),
+      ),
+    ).not.toBeNull();
+  });
+
+  it("reads another run's count as none for this one", () => {
+    expect(
+      chatMigrationResultKey(
+        "host-a",
+        finishedSlice({ doneWhenSeen: new Map([[3, 12]]) }),
+      ),
+    ).not.toBeNull();
+  });
+
   it("is null without a lane host, a generation or a finished run", () => {
     expect(chatMigrationResultKey(null, finishedSlice({}))).toBeNull();
     expect(
