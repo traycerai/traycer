@@ -37,7 +37,15 @@ export interface ChatMigrationSlice {
    * reads as `null` (a slice built before this field, as tests build one).
    */
   readonly running?: ChatMigrationResult | null;
+  /**
+   * The runs of the current generation this binding saw under way, by run
+   * id: a run that ends before anything could show it still says its result
+   * once (`useChatMigrationResultShown`). Absent reads as none.
+   */
+  readonly seenRunning?: ReadonlySet<number>;
 }
+
+const NO_RUNS_SEEN: ReadonlySet<number> = new Set();
 
 export const EMPTY_CHAT_MIGRATION_SLICE: ChatMigrationSlice = {
   generation: null,
@@ -80,6 +88,10 @@ function chatMigrationSnapshot(
     result: null,
     lastFinished: slice.lastFinished,
     running: generation === slice.generation ? (slice.running ?? null) : null,
+    seenRunning:
+      generation === slice.generation
+        ? (slice.seenRunning ?? NO_RUNS_SEEN)
+        : NO_RUNS_SEEN,
   };
 }
 
@@ -102,5 +114,15 @@ function applyChatMigrationFrame(
     result,
     lastFinished: result.outcome === "updating" ? slice.lastFinished : result,
     running: result.outcome === "updating" ? result : null,
+    seenRunning: withRunSeen(slice.seenRunning ?? NO_RUNS_SEEN, result),
   };
+}
+
+/** `seen`, with `result`'s run when it is under way. */
+function withRunSeen(
+  seen: ReadonlySet<number>,
+  result: ChatMigrationResult,
+): ReadonlySet<number> {
+  if (result.outcome !== "updating" || seen.has(result.runId)) return seen;
+  return new Set([...seen, result.runId]);
 }

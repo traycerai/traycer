@@ -7,10 +7,21 @@ import {
 } from "@/lib/report-issue-context";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 
+/** How many of a task's old chats are updated, of how many (the host's tally). */
+export interface ChatMigrationProgress {
+  readonly done: number;
+  readonly total: number;
+}
+
 /** What the row at the top of a task says about its chats' update. */
 export type ChatMigrationRowState =
   | { readonly kind: "older-computer"; readonly hostId: string }
-  | { readonly kind: "updating" }
+  | {
+      readonly kind: "updating";
+      readonly progress: ChatMigrationProgress | null;
+    }
+  /** A run just ended with nothing left over: said for a few seconds. */
+  | { readonly kind: "updated"; readonly progress: ChatMigrationProgress }
   | { readonly kind: "waiting" }
   | {
       readonly kind: "could-not-finish";
@@ -20,6 +31,7 @@ export type ChatMigrationRowState =
       readonly kind: "leftovers";
       readonly unchecked: number;
       readonly setAside: number;
+      readonly progress: ChatMigrationProgress | null;
     };
 
 const WAITING_COPY =
@@ -58,7 +70,12 @@ export function chatMigrationRowState(
       const { unchecked, setAside } = lastFinished.counts;
       return unchecked === 0 && setAside === 0
         ? null
-        : { kind: "leftovers", unchecked, setAside };
+        : {
+            kind: "leftovers",
+            unchecked,
+            setAside,
+            progress: lastFinished.progress ?? null,
+          };
     }
   }
 }
@@ -71,10 +88,35 @@ export function chatMigrationRowState(
  */
 export function chatMigrationRowStateWhileRunning(
   state: ChatMigrationRowState | null,
-  runShown: boolean,
+  run: { readonly progress: ChatMigrationProgress | null } | null,
 ): ChatMigrationRowState | null {
-  if (!runShown || state?.kind === "older-computer") return state;
-  return { kind: "updating" };
+  if (run === null || state?.kind === "older-computer") return state;
+  return { kind: "updating", progress: run.progress };
+}
+
+/**
+ * The row just after a run this window saw ended with nothing left over
+ * (`useChatMigrationResultShown`): how many chats it updated, for a few
+ * seconds, where the row would otherwise say nothing.
+ */
+export function chatMigrationRowStateWithResult(
+  state: ChatMigrationRowState | null,
+  justUpdated: ChatMigrationProgress | null,
+): ChatMigrationRowState | null {
+  if (state !== null || justUpdated === null) return state;
+  return { kind: "updated", progress: justUpdated };
+}
+
+/**
+ * How many of the task's old chats are updated: "12 chats updated." once
+ * all are, else "3 of 12 chats updated."
+ */
+export function chatMigrationProgressLine(
+  progress: ChatMigrationProgress,
+): string {
+  return progress.done === progress.total
+    ? `${chatCount(progress.total)} updated.`
+    : `${String(progress.done)} of ${chatCount(progress.total)} updated.`;
 }
 
 /** What the row shows for a state. */
@@ -98,7 +140,16 @@ export function chatMigrationRowCopy(
       };
     case "updating":
       return {
-        text: TASK_CHATS_UPDATING_SENTENCE,
+        text:
+          state.progress === null
+            ? TASK_CHATS_UPDATING_SENTENCE
+            : `${TASK_CHATS_UPDATING_SENTENCE} ${chatMigrationProgressLine(state.progress)}`,
+        offersRetry: false,
+        report: null,
+      };
+    case "updated":
+      return {
+        text: chatMigrationProgressLine(state.progress),
         offersRetry: false,
         report: null,
       };
@@ -117,6 +168,9 @@ export function chatMigrationRowCopy(
       };
     case "leftovers": {
       const text = [
+        ...(state.progress === null
+          ? []
+          : [chatMigrationProgressLine(state.progress)]),
         ...(state.unchecked > 0
           ? [`${chatCount(state.unchecked)} couldn't be checked.`]
           : []),

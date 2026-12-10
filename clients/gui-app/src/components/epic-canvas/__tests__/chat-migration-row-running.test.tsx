@@ -31,7 +31,7 @@ const DONE: ChatMigrationResult = {
   counts: { labelled: 4, unchecked: 0, setAside: 0, waiting: 0 },
 };
 
-const UPDATING: ChatMigrationRowState = { kind: "updating" };
+const UPDATING: ChatMigrationRowState = { kind: "updating", progress: null };
 const SENTENCE = "This task's chats are still being updated.";
 
 function stateOf(result: Partial<ChatMigrationResult>): ChatMigrationRowState {
@@ -64,7 +64,9 @@ describe("the row while a run is shown", () => {
     ];
 
     for (const state of states) {
-      expect(chatMigrationRowStateWhileRunning(state, true)).toEqual(UPDATING);
+      expect(
+        chatMigrationRowStateWhileRunning(state, { progress: null }),
+      ).toEqual(UPDATING);
     }
   });
 
@@ -74,7 +76,9 @@ describe("the row while a run is shown", () => {
       hostId: "host-a",
     };
 
-    expect(chatMigrationRowStateWhileRunning(older, true)).toBe(older);
+    expect(chatMigrationRowStateWhileRunning(older, { progress: null })).toBe(
+      older,
+    );
   });
 
   it("changes nothing while no run is shown", () => {
@@ -86,9 +90,9 @@ describe("the row while a run is shown", () => {
       hostId: "host-a",
     };
 
-    expect(chatMigrationRowStateWhileRunning(null, false)).toBeNull();
-    expect(chatMigrationRowStateWhileRunning(leftovers, false)).toBe(leftovers);
-    expect(chatMigrationRowStateWhileRunning(older, false)).toBe(older);
+    expect(chatMigrationRowStateWhileRunning(null, null)).toBeNull();
+    expect(chatMigrationRowStateWhileRunning(leftovers, null)).toBe(leftovers);
+    expect(chatMigrationRowStateWhileRunning(older, null)).toBe(older);
   });
 
   it("says the sentence, with no Try again and no Report", () => {
