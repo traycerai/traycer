@@ -151,6 +151,35 @@ describe("TeamModelRouting", () => {
     },
   );
 
+  it("shows the read-failed line when a Personal profile's value cannot be read", async () => {
+    teamProfileRecordHttpBoundary.list = {
+      status: 200,
+      body: { enabled: false },
+    };
+    teamProfileRecordHttpBoundary.items = {
+      status: 200,
+      body: {
+        items: [
+          routing(true, 9),
+          configurationItem({
+            kind: "managed_profile",
+            key: "claude:6f1d8b24-9a3e-4c57-b0d2-7e4a1c9f5b83",
+            value: {},
+          }),
+        ],
+      },
+    };
+    const harness = mountPersonalProvidersThroughBoundary({
+      "environment.host.list": () => ({ hosts: [host] }),
+    });
+    render(<TeamModelRouting />, { wrapper: harness.Wrapper });
+
+    expect(
+      await screen.findByText("Couldn't read Personal's model routing."),
+    ).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
+  });
+
   it("reads the team's routing from its cloud fallback_policy item", async () => {
     const harness = mountTeamPage(poolSource("viewer"), {
       "environment.configuration.items": () => ({ items: [routing(true, 9)] }),
