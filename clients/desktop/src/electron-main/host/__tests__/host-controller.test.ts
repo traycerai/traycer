@@ -16358,6 +16358,7 @@ describe("packaged-mac converge: an installed host that is down starts before it
   function stageDownHost(ensure: Ensure): {
     readonly controller: HostController;
     readonly events: string[];
+    readonly lifecycle: HostControllerHostLifecycle;
     /** Resolves when `host ensure` is spawned. */
     readonly spawned: Promise<void>;
     /** Resolves when a host is first published. */
@@ -16424,6 +16425,7 @@ describe("packaged-mac converge: an installed host that is down starts before it
     return {
       controller,
       events,
+      lifecycle,
       spawned: spawned.promise,
       published: published.promise,
       startDone: startDone.promise,
@@ -16782,6 +16784,12 @@ describe("packaged-mac converge: an installed host that is down starts before it
     const START = "host-controller-activate";
     const REPAIR = "desktop-launch-registration-repair";
     const REPAIRED = { kind: "acquired", result: "not-applicable" };
+    const SUPERVISOR_DOWN = {
+      state: "not-running",
+      supervisorPid: null,
+      admittedAs: null,
+      cliVersion: null,
+    } as const;
 
     /** Resolves once the update-attempt lock is asked for under `reason`. */
     function lockAskedFor(reason: string): Promise<void> {
@@ -16803,6 +16811,13 @@ describe("packaged-mac converge: an installed host that is down starts before it
 
     it("starts nothing when the holder it waited for brought the host up", async () => {
       const { controller, events } = stageDownHost(noopEnsure);
+      vi.mocked(waitForHostReady).mockResolvedValue({
+        ready: true,
+        version: "1.7.0",
+        pid: process.pid,
+        startedAt: "2026-01-01T00:00:00.000Z",
+        reason: "ready",
+      });
       // The pending-revision monitor's cycle, say.
       const held = await acquireUpdateAttemptLock({
         hostHomeDir: getHostFsLayout("production").rootDir,
@@ -16825,7 +16840,252 @@ describe("packaged-mac converge: an installed host that is down starts before it
           kind: "ok",
           value: { running: true, version: "1.7.0" },
         });
-        expect(events).toEqual(["ensure"]);
+        expect(events).toEqual(["ensure", "publish"]);
+        expect(unregisterHostLoginItemGuarded).not.toHaveBeenCalled();
+      } finally {
+        await held.handle.release();
+        await outcome;
+      }
+    });
+
+    it("waits for an in-motion host to answer before publishing it", async () => {
+      const { controller, events } = stageDownHost(noopEnsure);
+      readSupervisorRunProvingAbsenceMock
+        .mockResolvedValueOnce({
+          state: "not-running",
+          supervisorPid: null,
+          admittedAs: null,
+          cliVersion: null,
+        })
+        .mockResolvedValueOnce("in-motion");
+      const held = await acquireUpdateAttemptLock({
+        hostHomeDir: getHostFsLayout("production").rootDir,
+        reason: "pending-revision-refresh",
+        waitMs: 0,
+        pollIntervalMs: 10,
+      });
+      if (held.kind !== "acquired") {
+        throw new Error("failed to seed a held update lock for this test");
+      }
+
+      vi.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+      });
+      const startAsked = lockAskedFor(START);
+      const readinessStarted = deferred<void>();
+      let polls = 0;
+      vi.mocked(waitForHostReady).mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            readinessStarted.resolve();
+            const poll = setInterval(() => {
+              polls += 1;
+              if (polls !== 3) return;
+              writePidMetadata("production", {
+                version: "1.7.0",
+                pid: process.pid,
+              });
+              clearInterval(poll);
+              events.push("ready");
+              resolve({
+                ready: true,
+                version: "1.7.0",
+                pid: process.pid,
+                startedAt: "2026-01-01T00:00:00.000Z",
+                reason: "ready",
+              });
+            }, 10);
+          }),
+      );
+
+      const outcome = converge(controller);
+      try {
+        await startAsked;
+        await held.handle.release();
+        await readinessStarted.promise;
+        await vi.advanceTimersByTimeAsync(30);
+
+        await expect(outcome).resolves.toEqual({
+          kind: "ok",
+          value: { running: true, version: "1.7.0" },
+        });
+        expect(polls).toBe(3);
+        expect(events).toEqual(["ensure", "ready", "publish"]);
+        expect(unregisterHostLoginItemGuarded).not.toHaveBeenCalled();
+      } finally {
+        await held.handle.release();
+        await outcome;
+        vi.useRealTimers();
+      }
+    });
+
+    it("starts once when the host is down again after the readiness wait", async () => {
+      const { controller, events } = stageDownHost(noopEnsure);
+      readSupervisorRunProvingAbsenceMock
+        .mockResolvedValueOnce({
+          state: "not-running",
+          supervisorPid: null,
+          admittedAs: null,
+          cliVersion: null,
+        })
+        .mockResolvedValueOnce("in-motion");
+      vi.mocked(waitForHostReady).mockResolvedValueOnce(NOT_READY);
+      const held = await acquireUpdateAttemptLock({
+        hostHomeDir: getHostFsLayout("production").rootDir,
+        reason: "pending-revision-refresh",
+        waitMs: 0,
+        pollIntervalMs: 10,
+      });
+      if (held.kind !== "acquired") {
+        throw new Error("failed to seed a held update lock for this test");
+      }
+      const startAsked = lockAskedFor(START);
+
+      const outcome = converge(controller);
+      try {
+        await startAsked;
+        await held.handle.release();
+
+        await expect(outcome).resolves.toEqual({
+          kind: "ok",
+          value: { running: true, version: "1.7.0" },
+        });
+        expect(waitForHostReady).toHaveBeenCalledTimes(2);
+        expect(events).toEqual(["ensure", "register", "ready", "publish"]);
+      } finally {
+        await held.handle.release();
+        await outcome;
+      }
+    });
+
+    it("does not recover the start after the host starts before the recovery lock", async () => {
+      const { controller, events } = stageDownHost(noopEnsure);
+      readSupervisorRunProvingAbsenceMock
+        .mockResolvedValueOnce(SUPERVISOR_DOWN)
+        .mockResolvedValueOnce("in-motion")
+        .mockResolvedValueOnce(SUPERVISOR_DOWN)
+        .mockResolvedValueOnce("in-motion");
+      vi.mocked(waitForHostReady).mockImplementationOnce(async () => {
+        events.push("timed out");
+        return NOT_READY;
+      });
+      const held = await acquireUpdateAttemptLock({
+        hostHomeDir: getHostFsLayout("production").rootDir,
+        reason: "pending-revision-refresh",
+        waitMs: 0,
+        pollIntervalMs: 10,
+      });
+      if (held.kind !== "acquired") {
+        throw new Error("failed to seed a held update lock for this test");
+      }
+      const startAsked = lockAskedFor(START);
+
+      const outcome = converge(controller);
+      try {
+        await startAsked;
+        await held.handle.release();
+
+        const result = await outcome;
+        expect(result).toMatchObject({
+          kind: "failed",
+          message: expect.stringContaining("did not start within"),
+        });
+        expect(result).not.toMatchObject({
+          kind: "deferred",
+          message: "The host was started while this start waited for the lock.",
+        });
+        expect(events).toEqual(["ensure", "timed out"]);
+        expect(waitForHostReady).toHaveBeenCalledTimes(1);
+        expect(readSupervisorRunProvingAbsenceMock).toHaveBeenCalledTimes(4);
+        expect(registerHostLoginItem).not.toHaveBeenCalled();
+        expect(unregisterHostLoginItemGuarded).not.toHaveBeenCalled();
+        expect(runBundledTraycerCliJson).not.toHaveBeenCalled();
+      } finally {
+        await held.handle.release();
+        await outcome;
+      }
+    });
+
+    it("publishes a host that became reachable as the readiness timeout was rechecked", async () => {
+      const { controller, events } = stageDownHost(noopEnsure);
+      readSupervisorRunProvingAbsenceMock
+        .mockResolvedValueOnce(SUPERVISOR_DOWN)
+        .mockResolvedValueOnce("in-motion");
+      vi.mocked(waitForHostReady).mockImplementationOnce(async () => {
+        events.push("timed out");
+        writePidMetadata("production", { version: "1.7.0", pid: process.pid });
+        events.push("reachable");
+        return NOT_READY;
+      });
+      const held = await acquireUpdateAttemptLock({
+        hostHomeDir: getHostFsLayout("production").rootDir,
+        reason: "pending-revision-refresh",
+        waitMs: 0,
+        pollIntervalMs: 10,
+      });
+      if (held.kind !== "acquired") {
+        throw new Error("failed to seed a held update lock for this test");
+      }
+      const startAsked = lockAskedFor(START);
+
+      const outcome = converge(controller);
+      try {
+        await startAsked;
+        await held.handle.release();
+
+        await expect(outcome).resolves.toEqual({
+          kind: "ok",
+          value: { running: true, version: "1.7.0" },
+        });
+        expect(events).toEqual(["ensure", "timed out", "reachable", "publish"]);
+        expect(readSupervisorRunProvingAbsenceMock).toHaveBeenCalledTimes(3);
+        expect(registerHostLoginItem).not.toHaveBeenCalled();
+        expect(unregisterHostLoginItemGuarded).not.toHaveBeenCalled();
+      } finally {
+        await held.handle.release();
+        await outcome;
+      }
+    });
+
+    it("reports a publication failure, not a timeout, when the ready host still answers", async () => {
+      const { controller, events, lifecycle } = stageDownHost(noopEnsure);
+      readSupervisorRunProvingAbsenceMock
+        .mockResolvedValueOnce(SUPERVISOR_DOWN)
+        .mockResolvedValueOnce("in-motion");
+      vi.mocked(waitForHostReady).mockResolvedValueOnce({
+        ready: true,
+        version: "1.7.0",
+        pid: process.pid,
+        startedAt: "2026-01-01T00:00:00.000Z",
+        reason: "ready",
+      });
+      vi.mocked(lifecycle.reloadSnapshotFromDisk).mockResolvedValue(null);
+      const held = await acquireUpdateAttemptLock({
+        hostHomeDir: getHostFsLayout("production").rootDir,
+        reason: "pending-revision-refresh",
+        waitMs: 0,
+        pollIntervalMs: 10,
+      });
+      if (held.kind !== "acquired") {
+        throw new Error("failed to seed a held update lock for this test");
+      }
+      const startAsked = lockAskedFor(START);
+
+      const outcome = converge(controller);
+      try {
+        await startAsked;
+        writePidMetadata("production", { version: "1.7.0", pid: process.pid });
+        await held.handle.release();
+
+        const result = await outcome;
+        expect(result).toEqual({
+          kind: "failed",
+          message:
+            "Traycer Host became unavailable while its startup was being published - run `traycer host doctor` to recover.",
+          errorCode: null,
+        });
+        expect(events).toEqual(["ensure", "publish", "publish"]);
+        expect(registerHostLoginItem).not.toHaveBeenCalled();
         expect(unregisterHostLoginItemGuarded).not.toHaveBeenCalled();
       } finally {
         await held.handle.release();
