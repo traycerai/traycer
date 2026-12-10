@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import type { HostSandboxUsageSummaryResponse } from "@traycer/protocol/host/usage-analytics/schemas";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { TaskHostsView } from "@/hooks/epic/use-task-hosts-view";
@@ -11,6 +12,7 @@ import { formatSandboxUsageMinutes } from "@/lib/sandboxes/format-usage-duration
 interface SandboxUsageSummaryProps {
   readonly summary: HostSandboxUsageSummaryResponse | null;
   readonly model: UsageSummaryResponse | null;
+  readonly loading?: boolean;
   readonly onSelect: ((sandboxId: string, name: string) => void) | null;
   readonly taskRows?: readonly SandboxSummary[] | null;
   readonly taskHosts?: TaskHostsView;
@@ -47,9 +49,7 @@ function SandboxUsageSummaryContent(
     return (
       <section className="space-y-2">
         <h3 className="text-ui-sm font-semibold">Sandboxes</h3>
-        <p className="text-ui-sm text-muted-foreground">
-          Sandbox usage unavailable.
-        </p>
+        <SandboxUsageStatus loading={props.loading === true} unavailable />
       </section>
     );
   const rows = summaryRows(props, summary, sandboxes);
@@ -66,7 +66,9 @@ function SandboxUsageSummaryContent(
   return (
     <section className="space-y-2">
       <p className="text-title-md font-semibold">
-        {totalHeadline(model, total, complete, partialKnown)}
+        {props.loading
+          ? "Loading…"
+          : totalHeadline(model, total, complete, partialKnown)}
       </p>
       {modelHasCompleteCost(model) && model.summary.totals.factCount > 0 ? (
         <p className="text-ui-xs text-muted-foreground">
@@ -79,24 +81,53 @@ function SandboxUsageSummaryContent(
           ? `${formatUsd(model.summary.totals.knownCostUsd)}${model.summary.totals.factCount > 0 ? "*" : ""}`
           : "Unavailable"}
       </p>
-      <h3 className="text-ui-sm font-semibold">Sandboxes · {sandboxTotal}</h3>
-      {summary === null || props.taskRows === null ? (
-        <p className="text-ui-sm text-muted-foreground">
-          Sandbox usage unavailable.
-        </p>
-      ) : null}
+      <h3 className="text-ui-sm font-semibold">
+        Sandboxes · {props.loading ? "Loading…" : sandboxTotal}
+      </h3>
+      <SandboxUsageStatus
+        loading={props.loading === true}
+        unavailable={summary === null || props.taskRows === null}
+      />
       <SandboxSummaryTable
         rows={rows}
         complete={complete}
+        loading={props.loading === true}
         onSelect={props.onSelect}
       />
     </section>
   );
 }
 
+function SandboxUsageStatus(props: {
+  readonly loading: boolean;
+  readonly unavailable: boolean;
+}): ReactNode {
+  if (!props.loading) {
+    return props.unavailable ? (
+      <p className="text-ui-sm text-muted-foreground">
+        Sandbox usage unavailable.
+      </p>
+    ) : null;
+  }
+  return (
+    <div
+      role="status"
+      className="flex items-center gap-2 text-ui-sm text-muted-foreground"
+    >
+      <AgentSpinningDots
+        className={undefined}
+        testId={undefined}
+        variant={undefined}
+      />
+      Loading sandbox usage…
+    </div>
+  );
+}
+
 function SandboxSummaryTable(props: {
   readonly rows: readonly SummaryRow[];
   readonly complete: boolean;
+  readonly loading: boolean;
   readonly onSelect: SandboxUsageSummaryProps["onSelect"];
 }): ReactNode {
   return (
@@ -116,6 +147,7 @@ function SandboxSummaryTable(props: {
               key={row.sandboxId}
               row={row}
               complete={props.complete}
+              loading={props.loading}
               onSelect={props.onSelect}
             />
           ))}
@@ -128,6 +160,7 @@ function SandboxSummaryTable(props: {
 function SandboxSummaryTableRow(props: {
   readonly row: SummaryRow;
   readonly complete: boolean;
+  readonly loading: boolean;
   readonly onSelect: SandboxUsageSummaryProps["onSelect"];
 }): ReactNode {
   const { row, complete, onSelect } = props;
@@ -148,10 +181,16 @@ function SandboxSummaryTableRow(props: {
   return (
     <tr className="border-t">
       <td>{nameCell}</td>
-      <td className="text-right">{formatMinutes(report?.awakeMinutes)}</td>
-      <td className="text-right">{formatMinutes(report?.suspendedMinutes)}</td>
       <td className="text-right">
-        {formatCharge(report?.settledAmountMc, complete)}
+        {props.loading ? "Loading…" : formatMinutes(report?.awakeMinutes)}
+      </td>
+      <td className="text-right">
+        {props.loading ? "Loading…" : formatMinutes(report?.suspendedMinutes)}
+      </td>
+      <td className="text-right">
+        {props.loading
+          ? "Loading…"
+          : formatCharge(report?.settledAmountMc, complete)}
       </td>
     </tr>
   );
@@ -264,22 +303,20 @@ function summaryRows(
       hostIds.has(sandbox.hostId)
     );
   });
-  const result: SummaryRow[] = reports.map((report) => {
-    const sandbox = allSandboxes.find((row) => row.id === report.sandboxId);
-    return {
-      sandboxId: report.sandboxId,
-      name: sandbox?.displayName,
-      report,
-      selectable: current.some((row) => row.id === report.sandboxId),
-    };
-  });
-  for (const sandbox of current) {
-    if (!result.some((row) => row.sandboxId === sandbox.id)) {
+  const result: SummaryRow[] = current.map((sandbox) => ({
+    sandboxId: sandbox.id,
+    name: sandbox.displayName,
+    report: reports.find((report) => report.sandboxId === sandbox.id),
+    selectable: true,
+  }));
+  for (const report of reports) {
+    if (!current.some((sandbox) => sandbox.id === report.sandboxId)) {
       result.push({
-        sandboxId: sandbox.id,
-        name: sandbox.displayName,
-        report: undefined,
-        selectable: true,
+        sandboxId: report.sandboxId,
+        name: allSandboxes.find((sandbox) => sandbox.id === report.sandboxId)
+          ?.displayName,
+        report,
+        selectable: false,
       });
     }
   }

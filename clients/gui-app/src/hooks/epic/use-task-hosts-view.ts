@@ -10,7 +10,7 @@ import { useTaskHosts } from "@/hooks/epic/use-task-hosts-query";
 
 /** What the task's hosts read as: nothing, a retryable failure, or the hosts. */
 export type TaskHostsView =
-  | { readonly kind: "none"; readonly resolved?: true }
+  | { readonly kind: "none"; readonly resolved?: true; readonly pending?: true }
   | { readonly kind: "error"; readonly retry: () => void }
   | {
       readonly kind: "hosts";
@@ -19,6 +19,7 @@ export type TaskHostsView =
     };
 
 const NO_TASK_HOSTS: TaskHostsView = { kind: "none" };
+const PENDING_TASK_HOSTS: TaskHostsView = { kind: "none", pending: true };
 const EMPTY_TASK_HOSTS: TaskHostsView = { kind: "none", resolved: true };
 
 /**
@@ -58,7 +59,18 @@ export function useTaskHostsView(epicId: string): TaskHostsView {
       };
     }
     if (failed) return { kind: "error", retry: () => void refetch() };
+    if (!hosts.isError && hosts.isEnabled && hosts.isFetching)
+      return PENDING_TASK_HOSTS;
     return NO_TASK_HOSTS;
-  }, [withheld, refused, data, failed, hosts.isError, refetch]);
+  }, [
+    withheld,
+    refused,
+    data,
+    failed,
+    hosts.isError,
+    hosts.isEnabled,
+    hosts.isFetching,
+    refetch,
+  ]);
   return withheld ? NO_TASK_HOSTS : (held ?? own);
 }

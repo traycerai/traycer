@@ -1,11 +1,19 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import {
+  installHostConnectionRegistrySource,
+  resetHostConnectionRegistryForTest,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import {
+  HostRpcError,
+  type ResponseOfMethod,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { EpicUsageDialog } from "@/components/epic-canvas/panels/epic-usage-dialog";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
@@ -37,9 +45,6 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-cost-query", () => ({
   useSandboxCost: () => ({ data: null, isError: false }),
-}));
-vi.mock("@/hooks/usage-analytics/use-sandbox-usage-summary-query", () => ({
-  useSandboxUsageSummary: () => ({ data: undefined, isError: false }),
 }));
 vi.mock(
   "@/hooks/usage-analytics/use-usage-summary-query",
@@ -117,7 +122,14 @@ it("holds one real task-host query across overview, selected detail and return",
     messenger: new MockHostMessenger<HostRpcRegistry>({
       registry: hostRpcRegistry,
       requestId: () => "req-task-hosts",
-      handlers: { "epic.listTaskHosts": hostCalls },
+      handlers: {
+        "epic.listTaskHosts": hostCalls,
+        "host.usage.sandboxSummary": () => ({
+          window: { fromAtMs: 0, toAtMs: 1 },
+          coverage: "unavailable",
+          sandboxes: [],
+        }),
+      },
     }),
   });
   spine.setRequestContext(
@@ -186,5 +198,207 @@ it("holds one real task-host query across overview, selected detail and return",
     { type: "observerRemoved", observer: originalObserver },
   ]);
   unsubscribe();
+  queryClient.clear();
+});
+
+it.each(["authorized", "denied"] as const)(
+  "reports loading through real pending membership and handles %s result",
+  async (outcome) => {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-fixture-1", username: "viewer" },
+    });
+    const membership =
+      Promise.withResolvers<
+        ResponseOfMethod<HostRpcRegistry, "epic.listTaskHosts">
+      >();
+    const report =
+      Promise.withResolvers<
+        ResponseOfMethod<HostRpcRegistry, "host.usage.sandboxSummary">
+      >();
+    const hostCalls = vi.fn(() => membership.promise);
+    const reportCalls = vi.fn(() => report.promise);
+    const spine = new HostClient<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      schedulingPolicy: hostRpcSchedulingPolicy,
+      invalidator: { invalidateHostScope: () => undefined },
+      findHostById: (hostId) =>
+        hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
+      messenger: new MockHostMessenger<HostRpcRegistry>({
+        registry: hostRpcRegistry,
+        requestId: () => "req-membership",
+        handlers: {
+          "epic.listTaskHosts": hostCalls,
+          "host.usage.sandboxSummary": reportCalls,
+        },
+      }),
+    });
+    spine.setRequestContext(
+      createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
+    );
+    const client = spine.createRequester(mockLocalHostEntry);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <EpicSessionHostClientContext value={client}>
+          <UsageSurface client={client} />
+        </EpicSessionHostClientContext>
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(hostCalls).toHaveBeenCalledTimes(1));
+    expect(
+      screen.getByText("Loading sandbox usage…").closest('[role="status"]'),
+    ).not.toBeNull();
+    expect(screen.queryByText("Sandbox usage unavailable.")).toBeNull();
+    expect(reportCalls).not.toHaveBeenCalled();
+    if (outcome === "denied") {
+      await act(async () => {
+        membership.reject(
+          new HostRpcError({
+            code: "FORBIDDEN",
+            message: "Access denied",
+            requestId: "req-membership",
+            method: "epic.listTaskHosts",
+            fatalDetails: null,
+          }),
+        );
+        await membership.promise.catch(() => undefined);
+      });
+      expect(
+        await screen.findByText("Sandbox usage unavailable."),
+      ).toBeDefined();
+      expect(screen.queryByText("Loading sandbox usage…")).toBeNull();
+      expect(reportCalls).not.toHaveBeenCalled();
+    } else {
+      await act(async () => {
+        membership.resolve({
+          hosts: [
+            {
+              hostId: "host-a",
+              label: "Alpha",
+              principal: { kind: "user", id: "user-fixture-1" },
+              reach: "same_principal",
+              sandboxEnd: null,
+            },
+          ],
+        });
+        await membership.promise;
+      });
+      await waitFor(() => expect(reportCalls).toHaveBeenCalledTimes(1));
+      expect(
+        screen.getByText("Loading sandbox usage…").closest('[role="status"]'),
+      ).not.toBeNull();
+      expect(screen.queryByText("Sandbox usage unavailable.")).toBeNull();
+      await act(async () => {
+        report.resolve({
+          window: { fromAtMs: 0, toAtMs: 1 },
+          coverage: "complete",
+          sandboxes: [],
+        });
+        await report.promise;
+      });
+      await waitFor(() =>
+        expect(screen.queryByText("Loading sandbox usage…")).toBeNull(),
+      );
+    }
+    queryClient.clear();
+  },
+);
+
+it("stops showing membership loading if the RPC endpoint disappears while the read is held", async () => {
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-fixture-1", username: "viewer" },
+  });
+  let endpointAvailable = true;
+  const listeners = new Set<() => void>();
+  const findHost = (hostId: string) => {
+    if (hostId !== mockLocalHostEntry.hostId) return null;
+    return endpointAvailable
+      ? mockLocalHostEntry
+      : { ...mockLocalHostEntry, websocketUrl: null };
+  };
+  installHostConnectionRegistrySource({
+    directory: {
+      findById: findHost,
+      onDirectoryChanged: (listener) => {
+        listeners.add(listener);
+        return {
+          dispose: () => {
+            listeners.delete(listener);
+          },
+        };
+      },
+    },
+    leases: null,
+  });
+  onTestFinished(() => resetHostConnectionRegistryForTest());
+  const membership =
+    Promise.withResolvers<
+      ResponseOfMethod<HostRpcRegistry, "epic.listTaskHosts">
+    >();
+  const hostCalls = vi.fn(() => membership.promise);
+  const reportCalls = vi.fn(() => ({
+    window: { fromAtMs: 0, toAtMs: 1 },
+    coverage: "complete" as const,
+    sandboxes: [],
+  }));
+  const spine = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    schedulingPolicy: hostRpcSchedulingPolicy,
+    invalidator: { invalidateHostScope: () => undefined },
+    findHostById: findHost,
+    messenger: new MockHostMessenger<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      requestId: () => "req-membership",
+      handlers: {
+        "epic.listTaskHosts": hostCalls,
+        "host.usage.sandboxSummary": reportCalls,
+      },
+    }),
+  });
+  spine.setRequestContext(
+    createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
+  );
+  const client = spine.createRequester(mockLocalHostEntry);
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <EpicSessionHostClientContext value={client}>
+        <UsageSurface client={client} />
+      </EpicSessionHostClientContext>
+    </QueryClientProvider>,
+  );
+  await waitFor(() => expect(hostCalls).toHaveBeenCalledTimes(1));
+  expect(
+    screen.getByText("Loading sandbox usage…").closest('[role="status"]'),
+  ).not.toBeNull();
+  act(() => {
+    endpointAvailable = false;
+    for (const listener of listeners) listener();
+  });
+  expect(await screen.findByText("Sandbox usage unavailable.")).toBeDefined();
+  expect(screen.queryByText("Loading sandbox usage…")).toBeNull();
+  expect(reportCalls).not.toHaveBeenCalled();
+  await act(async () => {
+    membership.resolve({
+      hosts: [
+        {
+          hostId: "host-a",
+          label: "Alpha",
+          principal: { kind: "user", id: "user-fixture-1" },
+          reach: "same_principal",
+          sandboxEnd: null,
+        },
+      ],
+    });
+    await membership.promise;
+  });
+  expect(screen.getByText("Sandbox usage unavailable.")).toBeDefined();
+  expect(reportCalls).not.toHaveBeenCalled();
   queryClient.clear();
 });

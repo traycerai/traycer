@@ -48,6 +48,7 @@ interface SandboxUsageDetailProps {
   readonly sandboxId: string;
   readonly lifetimeAwakeMinutes?: number | null;
   readonly dailyCharges?: SandboxDailyCharges | null;
+  readonly reportLoading?: boolean;
   readonly taskData?: TaskSandboxRows;
 }
 
@@ -120,6 +121,9 @@ function SandboxUsageDetailContent(
             key={selected.id}
             summary={selected}
             epicId={props.epicId}
+            reportLoading={
+              reportingAllowed ? props.reportLoading === true : false
+            }
             lifetimeAwakeMinutes={
               reportingAllowed ? (props.lifetimeAwakeMinutes ?? null) : null
             }
@@ -289,6 +293,7 @@ interface SelectedSandboxProps {
   readonly epicId: string;
   readonly lifetimeAwakeMinutes: number | null;
   readonly dailyCharges: SandboxDailyCharges | null;
+  readonly reportLoading: boolean;
 }
 
 function SelectedSandbox(props: SelectedSandboxProps): ReactNode {
@@ -311,6 +316,10 @@ function SelectedSandboxContent(
 ): ReactNode {
   const { summary } = props;
   const cost = useSandboxCost(summary, true);
+  let lifetimeAwake = "Unavailable";
+  if (props.reportLoading) lifetimeAwake = "Loading…";
+  else if (props.lifetimeAwakeMinutes !== null)
+    lifetimeAwake = formatSandboxUsageMinutes(props.lifetimeAwakeMinutes);
   return (
     <section className="min-w-0 space-y-4">
       <div>
@@ -355,9 +364,9 @@ function SelectedSandboxContent(
         <div className="text-ui-sm">
           Total awake time
           <br />
-          {props.lifetimeAwakeMinutes === null
-            ? "Unavailable"
-            : formatSandboxUsageMinutes(props.lifetimeAwakeMinutes)}
+          <span role={props.reportLoading ? "status" : undefined}>
+            {lifetimeAwake}
+          </span>
         </div>
         {cost.data === null || cost.data === undefined || cost.isError ? (
           <p className="text-ui-sm text-muted-foreground">Cost unavailable.</p>
@@ -384,7 +393,10 @@ function SelectedSandboxContent(
             </div>
           </div>
         )}
-        <SandboxDailyChargeChart charges={props.dailyCharges} />
+        <SandboxDailyChargeChart
+          charges={props.dailyCharges}
+          loading={props.reportLoading}
+        />
       </section>
     </section>
   );
@@ -445,8 +457,18 @@ const SANDBOX_CHART_SCALE = buildUsageSeriesScale(["Sandbox"]);
 
 function SandboxDailyChargeChart(props: {
   readonly charges: SandboxDailyCharges | null;
+  readonly loading: boolean;
 }): ReactNode {
   const charges = props.charges;
+  if (props.loading)
+    return (
+      <div>
+        <h4 className="text-ui-sm font-semibold">Daily sandbox cost</h4>
+        <p role="status" className="text-ui-sm text-muted-foreground">
+          Loading…
+        </p>
+      </div>
+    );
   if (
     charges === null ||
     charges.coverage !== "complete" ||

@@ -37,7 +37,10 @@ import { EpicUsageDialog } from "@/components/epic-canvas/panels/epic-usage-dial
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useSandboxUsageNavigation } from "@/stores/sandboxes/sandbox-usage-navigation";
+import {
+  openSandboxUsageFromCard,
+  useSandboxUsageNavigation,
+} from "@/stores/sandboxes/sandbox-usage-navigation";
 import type { UsageChartOption } from "@/lib/usage-analytics/usage-chart-option";
 import { getEChartsMockInstances } from "../../../../../__tests__/test-browser-apis";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
@@ -95,6 +98,7 @@ const mocks = vi.hoisted(() => ({
   taskNavigation: true,
   timezone: "UTC",
   selectedSandboxId: null as string | null,
+  overviewAction: vi.fn<() => void>(),
   openSettings: vi.fn(),
   captureUsageExportImageBlob: vi.fn(),
   copyImageBlobToClipboard: vi.fn(),
@@ -109,6 +113,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/components/sandboxes/sandbox-usage-detail", () => ({
   SandboxUsageDetail: (props: {
+    readonly reportLoading?: boolean;
     readonly lifetimeAwakeMinutes: number | null;
     readonly dailyCharges: {
       readonly coverage: string;
@@ -124,12 +129,14 @@ vi.mock("@/components/sandboxes/sandbox-usage-detail", () => ({
   }) => (
     <>
       <div data-testid="selected-sandbox-lifetime">
-        {props.lifetimeAwakeMinutes === null
-          ? "Unavailable"
-          : `${String(props.lifetimeAwakeMinutes)} min`}
+        {props.reportLoading ? "Loading…" : null}
+        {!props.reportLoading &&
+          (props.lifetimeAwakeMinutes === null
+            ? "Unavailable"
+            : `${String(props.lifetimeAwakeMinutes)} min`)}
       </div>
       <div data-testid="selected-sandbox-daily">
-        {JSON.stringify(props.dailyCharges)}
+        {props.reportLoading ? "Loading…" : JSON.stringify(props.dailyCharges)}
       </div>
     </>
   ),
@@ -232,6 +239,7 @@ afterEach(() => {
   mocks.taskNavigation = true;
   mocks.timezone = "UTC";
   mocks.selectedSandboxId = null;
+  mocks.overviewAction.mockReset();
   useSandboxUsageNavigation.setState({ request: null });
   mocks.openSettings.mockClear();
   mocks.captureUsageExportImageBlob.mockReset();
@@ -447,7 +455,9 @@ function renderDialog(
       onOpenChange={onOpenChange}
       chatTitles={new Map([["chat-1", "Chat chat-1"]])}
       selectedSandboxId={mocks.selectedSandboxId}
-      onSandboxOverview={mocks.taskNavigation ? () => undefined : undefined}
+      onSandboxOverview={
+        mocks.taskNavigation ? mocks.overviewAction : undefined
+      }
     />
   );
   const view = render(dialog(), { wrapper });
@@ -460,6 +470,259 @@ function renderDialog(
 }
 
 describe("<EpicUsageDialog />", () => {
+  it("does not dispatch model usage for card-selected detail until Overview", async () => {
+    const user = userEvent.setup();
+    act(() => openSandboxUsageFromCard("epic-1", "sandbox-a", "Alpha"));
+    mocks.selectedSandboxId =
+      useSandboxUsageNavigation.getState().request?.sandboxId ?? null;
+    const modelHandler = vi.fn(usageSummaryResponse);
+    const { queryClient, rerender } = renderDialog(modelHandler, undefined);
+    mocks.overviewAction.mockImplementation(() => {
+      mocks.selectedSandboxId = null;
+      rerender();
+    });
+    await screen.findByTestId("selected-sandbox-lifetime");
+    await waitFor(() => {
+      const observed = queryClient.getQueryCache().findAll({
+        predicate: (query) =>
+          hostQueryKeys.matchesMethodOnAnyHost(
+            query.queryKey,
+            "host.usage.summary",
+          ) && query.getObserversCount() > 0,
+      });
+      expect(observed).toHaveLength(1);
+      expect(observed[0]?.isActive()).toBe(false);
+    });
+    expect(modelHandler).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: /^Overview$/ }));
+    await waitFor(() => expect(modelHandler).toHaveBeenCalledTimes(1));
+    expect(await screen.findByTestId("usage-cost-figure")).toBeDefined();
+  });
+
+  it("shows sandbox reporting loading while an initial authorized report is pending", async () => {
+    mocks.sandboxRows = [
+      sandboxSummaryFixture({
+        id: "sandbox-a",
+        hostId: "host-a",
+        displayName: "Alpha",
+      }),
+    ];
+    mocks.taskHosts = ["host-a"];
+    const pending = Promise.withResolvers<SandboxUsageResponse>();
+    const handler = vi.fn(() => pending.promise);
+    renderDialog(usageSummaryResponse, handler);
+    await waitFor(() => expect(handler).toHaveBeenCalledTimes(1));
+    expect(
+      screen.getByText("Loading sandbox usage…").closest('[role="status"]'),
+    ).not.toBeNull();
+    expect(screen.queryByText("Sandbox usage unavailable.")).toBeNull();
+    expect(screen.queryByText("Total unavailable")).toBeNull();
+    await act(async () => {
+      pending.resolve({
+        window: { fromAtMs: 0, toAtMs: 1 },
+        coverage: "complete",
+        sandboxes: [],
+      });
+      await pending.promise;
+    });
+  });
+
+  it("passes report loading to selected detail until the authorized response arrives", async () => {
+    mocks.sandboxRows = [
+      sandboxSummaryFixture({
+        id: "sandbox-a",
+        hostId: "host-a",
+        displayName: "Alpha",
+      }),
+    ];
+    mocks.taskHosts = ["host-a"];
+    mocks.selectedSandboxId = "sandbox-a";
+    const pending = Promise.withResolvers<SandboxUsageResponse>();
+    const handler = vi.fn(() => pending.promise);
+    renderDialog(usageSummaryResponse, handler);
+    await waitFor(() => expect(handler).toHaveBeenCalledTimes(1));
+    expect(screen.getByTestId("selected-sandbox-lifetime").textContent).toBe(
+      "Loading…",
+    );
+    expect(screen.getByTestId("selected-sandbox-daily").textContent).toBe(
+      "Loading…",
+    );
+    await act(async () => {
+      pending.resolve({
+        window: { fromAtMs: 0, toAtMs: 1 },
+        coverage: "complete",
+        sandboxes: [
+          {
+            sandboxId: "sandbox-a",
+            settledAmountMc: 1250,
+            awakeMinutes: 35,
+            suspendedMinutes: 8,
+            lifetimeAwakeMinutes: 900,
+            days: [],
+          },
+        ],
+      });
+      await pending.promise;
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("selected-sandbox-lifetime").textContent).toBe(
+        "900 min",
+      ),
+    );
+  });
+
+  it("keeps a verified sandbox row and its focus while its report refreshes", async () => {
+    mocks.sandboxRows = [
+      sandboxSummaryFixture({
+        id: "sandbox-a",
+        hostId: "host-a",
+        displayName: "Alpha",
+      }),
+    ];
+    mocks.taskHosts = ["host-a"];
+    const row = {
+      sandboxId: "sandbox-a",
+      settledAmountMc: 1250,
+      awakeMinutes: 35,
+      suspendedMinutes: 8,
+      lifetimeAwakeMinutes: 900,
+      days: [],
+    };
+    const pending = Promise.withResolvers<SandboxUsageResponse>();
+    const handler = vi
+      .fn()
+      .mockReturnValueOnce({
+        window: { fromAtMs: 0, toAtMs: 1 },
+        coverage: "complete",
+        sandboxes: [row],
+      })
+      .mockReturnValueOnce(pending.promise);
+    const { queryClient } = renderDialog(usageSummaryResponse, handler);
+    const button = await screen.findByRole("button", { name: "Alpha" });
+    await screen.findByRole("heading", { name: "Sandboxes · $1.25" });
+    act(() => button.focus());
+    expect(document.activeElement).toBe(button);
+    let refresh: Promise<void> | undefined;
+    act(() => {
+      refresh = queryClient.invalidateQueries({
+        predicate: (query) =>
+          hostQueryKeys.matchesMethodOnAnyHost(
+            query.queryKey,
+            "host.usage.sandboxSummary",
+          ),
+      });
+    });
+    await waitFor(() => expect(handler).toHaveBeenCalledTimes(2));
+    expect(
+      screen.getByText("Loading sandbox usage…").closest('[role="status"]'),
+    ).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Alpha" })).toBe(button);
+    expect(document.activeElement).toBe(button);
+    expect(screen.queryByText("$1.25")).toBeNull();
+    await act(async () => {
+      pending.resolve({
+        window: { fromAtMs: 0, toAtMs: 1 },
+        coverage: "complete",
+        sandboxes: [row],
+      });
+      await refresh;
+    });
+    expect(document.activeElement).toBe(button);
+  });
+
+  it("keeps task row order when the report lists sandboxes in reverse during refresh", async () => {
+    mocks.sandboxRows = [
+      sandboxSummaryFixture({
+        id: "sandbox-a",
+        hostId: "host-a",
+        displayName: "Alpha",
+      }),
+      sandboxSummaryFixture({
+        id: "sandbox-b",
+        hostId: "host-b",
+        displayName: "Beta",
+      }),
+    ];
+    mocks.taskHosts = ["host-a", "host-b"];
+    const alpha = {
+      sandboxId: "sandbox-a",
+      settledAmountMc: 1250,
+      awakeMinutes: 35,
+      suspendedMinutes: 8,
+      lifetimeAwakeMinutes: 900,
+      days: [],
+    };
+    const beta = {
+      sandboxId: "sandbox-b",
+      settledAmountMc: 2000,
+      awakeMinutes: 10,
+      suspendedMinutes: 1,
+      lifetimeAwakeMinutes: 200,
+      days: [],
+    };
+    const pending = Promise.withResolvers<SandboxUsageResponse>();
+    const handler = vi
+      .fn()
+      .mockReturnValueOnce({
+        window: { fromAtMs: 0, toAtMs: 1 },
+        coverage: "complete",
+        sandboxes: [beta, alpha],
+      })
+      .mockReturnValueOnce(pending.promise);
+    const { queryClient } = renderDialog(usageSummaryResponse, handler);
+    await screen.findByRole("heading", { name: "Sandboxes · $3.25" });
+    const alphaRow = screen
+      .getByRole("button", { name: "Alpha" })
+      .closest("tr");
+    const betaRow = screen.getByRole("button", { name: "Beta" }).closest("tr");
+    if (
+      alphaRow === null ||
+      betaRow === null ||
+      alphaRow.parentElement === null ||
+      alphaRow.parentElement !== betaRow.parentElement
+    )
+      throw new Error("sandbox rows do not share a table body");
+    const rows = alphaRow.parentElement;
+    const before = Array.from(rows.children);
+    expect(before.indexOf(alphaRow)).not.toBe(before.indexOf(betaRow));
+    let refresh: Promise<void> | undefined;
+    act(() => {
+      refresh = queryClient.invalidateQueries({
+        predicate: (query) =>
+          hostQueryKeys.matchesMethodOnAnyHost(
+            query.queryKey,
+            "host.usage.sandboxSummary",
+          ),
+      });
+    });
+    await waitFor(() => expect(handler).toHaveBeenCalledTimes(2));
+    expect(
+      screen.getByText("Loading sandbox usage…").closest('[role="status"]'),
+    ).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Alpha" }).closest("tr")).toBe(
+      alphaRow,
+    );
+    expect(screen.getByRole("button", { name: "Beta" }).closest("tr")).toBe(
+      betaRow,
+    );
+    const during = Array.from(rows.children);
+    expect(during.indexOf(alphaRow)).toBe(before.indexOf(alphaRow));
+    expect(during.indexOf(betaRow)).toBe(before.indexOf(betaRow));
+    await act(async () => {
+      pending.resolve({
+        window: { fromAtMs: 0, toAtMs: 1 },
+        coverage: "complete",
+        sandboxes: [beta, alpha],
+      });
+      await refresh;
+    });
+    expect(screen.getByRole("button", { name: "Alpha" }).closest("tr")).toBe(
+      alphaRow,
+    );
+    expect(screen.getByRole("button", { name: "Beta" }).closest("tr")).toBe(
+      betaRow,
+    );
+  });
   it("defaults to the last 7 days", async () => {
     const handler = vi.fn(
       (_request: UsageSummaryRequest): UsageSummaryResponse =>
@@ -673,7 +936,10 @@ describe("<EpicUsageDialog />", () => {
     expect(
       screen.queryByRole("heading", { name: "Sandboxes · $1.25" }),
     ).toBeNull();
-    expect(screen.getByText("Total unavailable")).toBeDefined();
+    expect(
+      screen.getByText("Loading sandbox usage…").closest('[role="status"]'),
+    ).not.toBeNull();
+    expect(screen.queryByText("Total unavailable")).toBeNull();
     await act(async () => {
       pending.resolve({
         window: { fromAtMs: 0, toAtMs: 1 },
@@ -734,9 +1000,9 @@ describe("<EpicUsageDialog />", () => {
     act(() => rerender());
     await waitFor(() => expect(handler).toHaveBeenCalledTimes(2));
     expect(
-      screen.getByRole("heading", { name: "Sandboxes · Unavailable" }),
-    ).toBeDefined();
-    expect(screen.getByText("Total unavailable")).toBeDefined();
+      screen.getByText("Loading sandbox usage…").closest('[role="status"]'),
+    ).not.toBeNull();
+    expect(screen.queryByText("Total unavailable")).toBeNull();
     expect(screen.queryByText("Former sandbox")).toBeNull();
     expect(screen.queryByText("$6.25")).toBeNull();
     expect(screen.queryByText("$8.75*")).toBeNull();
@@ -812,12 +1078,12 @@ describe("<EpicUsageDialog />", () => {
     act(() => rerender());
     await waitFor(() => expect(handler).toHaveBeenCalledTimes(3));
     expect(
-      screen.getByRole("heading", { name: "Sandboxes · Unavailable" }),
-    ).toBeDefined();
+      screen.getByText("Loading sandbox usage…").closest('[role="status"]'),
+    ).not.toBeNull();
     expect(
       screen.queryByRole("heading", { name: "Sandboxes · $1.25" }),
     ).toBeNull();
-    expect(screen.getByText("Total unavailable")).toBeDefined();
+    expect(screen.queryByText("Total unavailable")).toBeNull();
     await act(async () => {
       pending.resolve({
         window: { fromAtMs: 0, toAtMs: 1 },
@@ -1032,6 +1298,7 @@ describe("<EpicUsageDialog />", () => {
     ];
     mocks.taskHosts = ["host-a"];
     renderDialog(usageSummaryResponse, undefined);
+    await screen.findByText("Sandbox usage unavailable.");
     const name = await screen.findByRole("button", { name: "Alpha" });
     const row = name.closest("tr");
     if (row === null) throw new Error("missing sandbox summary row");
@@ -1631,8 +1898,8 @@ describe("<EpicUsageDialog />", () => {
     // The skeleton blocks are `aria-hidden`, so the state carries its name
     // in an sr-only status instead - visually a skeleton, audibly still
     // "Loading usage…", which the spinner line it replaced used to say.
-    const status = screen.getByRole("status");
-    expect(status.getAttribute("data-testid")).toBe("usage-dialog-skeleton");
+    const status = screen.getByTestId("usage-dialog-skeleton");
+    expect(status.getAttribute("role")).toBe("status");
     expect(screen.getByText("Loading usage…").className).toContain("sr-only");
     expect(screen.getByTestId("usage-window-7")).toBeTruthy();
     expect(screen.getByTestId("epic-usage-view-full-dashboard")).toBeTruthy();

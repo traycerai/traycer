@@ -75,6 +75,7 @@ const fake = vi.hoisted(() => ({
   taskHostsResolved: true,
   endedHosts: [] as string[],
   lifetimeAwakeMinutes: 185 as number | null,
+  reportLoading: false,
   dailyCharges: null as {
     coverage: "complete" | "partial";
     days: readonly { date: string; settledAmountMc: number }[];
@@ -267,6 +268,7 @@ function UsageHarness(): ReactNode {
       </button>
       <SandboxUsageDetail
         lifetimeAwakeMinutes={fake.lifetimeAwakeMinutes}
+        reportLoading={fake.reportLoading}
         dailyCharges={fake.dailyCharges}
         epicId={request.epicId}
         sandboxId={request.sandboxId}
@@ -335,6 +337,7 @@ beforeEach(() => {
   fake.endedHosts = [];
   fake.dailyCharges = null;
   fake.lifetimeAwakeMinutes = 185;
+  fake.reportLoading = false;
   fake.costError = false;
   fake.cost = null;
   fake.readsEnabled = true;
@@ -756,6 +759,42 @@ describe("sandbox usage resource subscriptions", () => {
     expect(within(awakeMetric).getByText("Unavailable")).toBeDefined();
     expect(within(sleepingDetail).getAllByText(/3h 5m/)).toHaveLength(1);
     expect(within(sleepingDetail).getByText("Not running")).toBeDefined();
+  });
+
+  it("keeps authorized processes available while report-derived values load", async () => {
+    fake.reportLoading = true;
+    mountUsage("a", false, "task");
+    await screen.findByText("Loading running processes…");
+    act(() => fake.streams[0].options.callbacks.onSnapshot(emptyProjection));
+    expect(screen.getByText("No tracked processes.")).toBeDefined();
+    const lifetime = screen.getByText(/Total awake time/);
+    expect(
+      within(lifetime).getByText("Loading…").closest('[role="status"]'),
+    ).not.toBeNull();
+    expect(within(lifetime).queryByText("3h 5m")).toBeNull();
+    const daily = screen.getByRole("heading", {
+      name: "Daily sandbox cost",
+    }).parentElement;
+    if (daily === null) throw new Error("missing daily cost section");
+    expect(
+      within(daily).getByText("Loading…").closest('[role="status"]'),
+    ).not.toBeNull();
+    expect(within(daily).queryByText("Unavailable")).toBeNull();
+    fake.reportLoading = false;
+    act(() =>
+      useSandboxUsageNavigation.setState({
+        request: {
+          epicId: "epic-1",
+          sandboxId: "a",
+          name: null,
+          origin: "task",
+          viewerId: "viewer-1",
+        },
+      }),
+    );
+    expect(screen.getByText("No tracked processes.")).toBeDefined();
+    expect(fake.streams).toHaveLength(1);
+    expect(screen.getByText("3h 5m")).toBeDefined();
   });
 
   it("subscribes only to the selected host, releases on switch and close, and ignores late samples", async () => {

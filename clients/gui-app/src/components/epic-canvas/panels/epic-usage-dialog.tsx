@@ -125,7 +125,12 @@ export function EpicUsageDialog(props: EpicUsageDialogProps): ReactNode {
       }),
     [epicId, windowDays],
   );
-  const query = useUsageSummaryForClient(client, request, open, false);
+  const query = useUsageSummaryForClient(
+    client,
+    request,
+    open && (props.selectedSandboxId ?? null) === null,
+    false,
+  );
   const changeWindowDays = (next: UsageSummaryWindowDays): void => {
     if (showHostUpdateNeededForGesture(client?.getActiveHostId() ?? null))
       return;
@@ -279,7 +284,7 @@ function ReportOnlyEpicUsageContent(props: EpicUsageContentProps): ReactNode {
     membershipKey: null,
   });
   const summary =
-    query.isError || query.data?.coverage === "unavailable"
+    query.isError || query.isFetching || query.data?.coverage === "unavailable"
       ? null
       : (query.data ?? null);
   return (
@@ -287,6 +292,7 @@ function ReportOnlyEpicUsageContent(props: EpicUsageContentProps): ReactNode {
       {...props}
       taskData={null}
       summary={summary}
+      reportLoading={query.isEnabled ? query.isFetching : false}
       timezone={query.timezone}
     />
   );
@@ -321,6 +327,10 @@ function TaskAwareEpicUsageContent(props: EpicUsageContentProps): ReactNode {
       {...props}
       taskData={taskData}
       summary={summary}
+      reportLoading={
+        (hosts.kind === "none" && hosts.pending === true) ||
+        (query.isEnabled && query.isFetching)
+      }
       timezone={query.timezone}
     />
   );
@@ -330,6 +340,7 @@ function EpicUsageContentBody(
   props: EpicUsageContentProps & {
     readonly taskData: TaskSandboxRows | null;
     readonly summary: HostSandboxUsageSummaryResponse | null;
+    readonly reportLoading: boolean;
     readonly timezone: string;
   },
 ): ReactNode {
@@ -349,6 +360,7 @@ function EpicUsageContentBody(
           <SandboxUsageOverview
             epicId={props.epicId}
             summary={props.summary}
+            loading={props.reportLoading}
             model={props.query.isError ? null : (props.query.data ?? null)}
             canSelect={props.onOverview !== null}
             {...(props.taskData === null
@@ -378,6 +390,7 @@ function EpicUsageContentBody(
           key={id}
           epicId={props.epicId}
           sandboxId={id}
+          reportLoading={props.reportLoading}
           {...(props.taskData === null ? {} : { taskData: props.taskData })}
           dailyCharges={selectedDailyCharges(
             props.summary,
@@ -421,6 +434,7 @@ function SandboxUsageOverview(props: {
   readonly summary: HostSandboxUsageSummaryResponse | null;
   readonly model: UsageSummaryResponse | null;
   readonly canSelect: boolean;
+  readonly loading: boolean;
   readonly taskRows?: readonly SandboxSummary[] | null;
   readonly taskHosts?: TaskSandboxRows["hosts"];
   readonly sandboxRows?: readonly SandboxSummary[];
@@ -428,6 +442,7 @@ function SandboxUsageOverview(props: {
   return (
     <SandboxUsageSummary
       summary={props.summary}
+      loading={props.loading}
       model={props.model}
       {...(props.taskRows === undefined
         ? {}
