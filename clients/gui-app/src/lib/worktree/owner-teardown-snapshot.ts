@@ -304,7 +304,7 @@ export function teardownOwnerDisplayName(ownerLabel: string): string {
   if (
     trimmed.length === 0 ||
     trimmed === displayTitle("", "agent") ||
-    trimmed === displayTitle("", "chat")
+    trimmed === "Untitled chat" // Fallback supplied by older clients.
   ) {
     return "This agent";
   }

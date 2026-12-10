@@ -977,7 +977,7 @@ function collectRawTreeRecords(
       id,
       parentIdRaw: chat.parentId,
       // Durable Agent tree row: an untitled Chat-interface Agent falls back to
-      // "Untitled agent", not "Untitled chat". `type` stays the structural
+      // "Untitled agent", not "Untitled agent". `type` stays the structural
       // "chat" interface discriminator.
       title: displayTitle(chat.title, "agent"),
       type: "chat",
@@ -1338,7 +1338,7 @@ export type AddableArtifactType =
 export const NEW_ARTIFACT_TITLES: Readonly<
   Record<AddableArtifactType, string>
 > = {
-  chat: "New chat",
+  chat: "New agent",
   spec: "New spec",
   ticket: "New ticket",
   story: "New story",

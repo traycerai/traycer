@@ -334,7 +334,7 @@ export type ReconcileSnapshotPatch = {
  * empty slot and no account of it, which is the one shape that misleads.
  */
 export const WORKTREE_SUPERSEDED_STATEMENT =
-  "Its staged worktree was taken by a later message and was not restored, so a resend runs against this chat's current worktree unless you pick one.";
+  "Its staged worktree was taken by a later message and was not restored, so a resend runs against this agent's current worktree unless you pick one.";
 
 export interface UnrecoverableSend extends ChatSendRestore {
   readonly clientActionId: string;
@@ -801,10 +801,10 @@ function worktreeAccountClause(
     return ` Its staged worktree ${swept.join(", ")} no longer exists; the rest of its staging came back, so check the binding before resending.`;
   }
   if (swept.length === 0) {
-    return ` It was staged to run in ${survivors.join(", ")} - re-pick that before resending, or it runs against this chat's current worktree.`;
+    return ` It was staged to run in ${survivors.join(", ")} - re-pick that before resending, or it runs against this agent's current worktree.`;
   }
   if (survivors.length === 0) {
-    return ` It was staged to run in ${swept.join(", ")}, which no longer exists - a resend runs against this chat's current worktree unless you pick another.`;
+    return ` It was staged to run in ${swept.join(", ")}, which no longer exists - a resend runs against this agent's current worktree unless you pick another.`;
   }
   return ` It was staged to run in ${survivors.join(", ")} - re-pick that before resending. It was also staged to run in ${swept.join(", ")}, which no longer exists.`;
 }
@@ -905,7 +905,7 @@ function settingsDriftClause(
     ...accountDrift(sentAccount, currentAccount),
   ];
   if (named.length === 0) return "";
-  return ` It was going to run with ${named.join(", ")}; the chat uses different settings now, so a resend will not match unless you set them back.`;
+  return ` It was going to run with ${named.join(", ")}; the agent uses different settings now, so a resend will not match unless you set them back.`;
 }
 
 /**

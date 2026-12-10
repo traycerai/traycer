@@ -202,7 +202,7 @@ function PrFileQuoteButton(props: {
     <button
       type="button"
       onClick={() => props.onQuote(props.file)}
-      aria-label={`Quote ${props.file.path} into the selected chat`}
+      aria-label={`Quote ${props.file.path} to the selected agent`}
       data-testid="pr-detail-file-quote"
       className="shrink-0 rounded p-0.5 text-muted-foreground/0 transition-colors group-hover:text-muted-foreground hover:text-foreground focus-visible:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
     >

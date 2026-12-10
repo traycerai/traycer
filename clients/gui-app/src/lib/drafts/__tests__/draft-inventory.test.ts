@@ -332,7 +332,7 @@ describe("chat rows", () => {
       },
     });
     expect(row.kind).toBe("chat");
-    expect(row).toMatchObject({ chatTitle: "Chat", epicTitle: "Task" });
+    expect(row).toMatchObject({ chatTitle: "Agent", epicTitle: "Task" });
   });
 });
 
@@ -537,7 +537,7 @@ describe("row text", () => {
         }),
       },
     });
-    expect(unnamed.preview).toBe("Chat");
+    expect(unnamed.preview).toBe("Agent");
   });
 
   it("falls back to New agent for an untyped modal draft", () => {

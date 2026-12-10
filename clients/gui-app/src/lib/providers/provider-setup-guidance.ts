@@ -105,9 +105,9 @@ export const PROVIDER_SETUP_GUIDANCE: {
       "Refresh this list.",
     ],
     noSurfaceStep:
-      "Choose “Set up in terminal” from a chat's model picker or a new task's. It opens Reasonix's setup wizard on the host that composer runs on.",
+      "Choose “Set up in terminal” from an agent's model picker or a new task's. It opens Reasonix's setup wizard on the host that composer runs on.",
     epicOnlyStep:
-      "Open a chat and choose “Set up in terminal” from its model picker. This host's version can open Reasonix's setup wizard from a chat, but not from a new task.",
+      "Open an agent and choose “Set up in terminal” from its model picker. This host's version can open Reasonix's setup wizard from an agent, but not from a new task.",
     manualCommand: "reasonix setup",
     terminalActionLabel: "Set up in terminal",
     terminalHint:
@@ -122,9 +122,9 @@ export const PROVIDER_SETUP_GUIDANCE: {
       "Refresh this list.",
     ],
     noSurfaceStep:
-      "Choose “Set up in terminal” from a chat's model picker or a new task's. It opens Hermes' setup wizard on the host that composer runs on.",
+      "Choose “Set up in terminal” from an agent's model picker or a new task's. It opens Hermes' setup wizard on the host that composer runs on.",
     epicOnlyStep:
-      "Open a chat and choose “Set up in terminal” from its model picker. This host's version can open Hermes' setup wizard from a chat, but not from a new task.",
+      "Open an agent and choose “Set up in terminal” from its model picker. This host's version can open Hermes' setup wizard from an agent, but not from a new task.",
     manualCommand: "hermes setup model",
     terminalActionLabel: "Set up in terminal",
     terminalHint:
@@ -241,8 +241,8 @@ export function defaultTerminalSignInGuidance(
       "Refresh this list.",
     ],
     noSurfaceStep:
-      "Choose “Sign in from a terminal” from a chat's model picker or a new task's. It opens the sign-in on the host that composer runs on.",
-    epicOnlyStep: `Open a chat and choose “Sign in from a terminal” from its model picker. This host's version can open the ${name} sign-in from a chat, but not from a new task.`,
+      "Choose “Sign in from a terminal” from an agent's model picker or a new task's. It opens the sign-in on the host that composer runs on.",
+    epicOnlyStep: `Open an agent and choose “Sign in from a terminal” from its model picker. This host's version can open the ${name} sign-in from an agent, but not from a new task.`,
     manualCommand: null,
     terminalActionLabel: "Sign in from a terminal",
     terminalHint:

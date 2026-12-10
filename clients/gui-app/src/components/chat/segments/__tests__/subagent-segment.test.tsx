@@ -1451,7 +1451,9 @@ describe("<SubagentSegment /> conversation", () => {
         variant="promoted"
       />,
     );
-    expect(screen.queryByRole("button", { name: "Open as chat" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Open as an agent" }),
+    ).toBeNull();
     unmount();
 
     render(
@@ -1464,7 +1466,7 @@ describe("<SubagentSegment /> conversation", () => {
         />
       </OpenSubagentAsChatContext>,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Open as chat" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open as an agent" }));
     expect(open).toHaveBeenCalledWith(expect.stringMatching(/^conv-\d+$/));
   });
 
@@ -1479,7 +1481,7 @@ describe("<SubagentSegment /> conversation", () => {
         />
       </OpenSubagentAsChatContext>,
     );
-    const button = screen.getByRole("button", { name: "Open as chat" });
+    const button = screen.getByRole("button", { name: "Open as an agent" });
     const cardId = button.getAttribute("data-subagent-open-as-chat");
     expect(cardId).toMatch(/^conv-\d+$/);
     expect(button.getAttribute("data-testid")).toBe(

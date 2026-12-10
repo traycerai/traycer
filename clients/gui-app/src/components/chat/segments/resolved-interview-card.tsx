@@ -256,7 +256,7 @@ function CarriedNotice() {
   return (
     <div className="text-ui-xs text-muted-foreground">
       This question was carried from the original agent and was not answered in
-      this chat.
+      this agent.
     </div>
   );
 }

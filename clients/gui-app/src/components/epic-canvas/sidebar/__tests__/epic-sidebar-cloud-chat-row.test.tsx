@@ -308,7 +308,7 @@ describe("EpicSidebarCloudChatRow", () => {
     [
       "a sandbox the task names",
       taskHosts("e2e-sbx-p1"),
-      "e2e-sbx-p1 isn't available — this chat stays readable.",
+      "e2e-sbx-p1 isn't available — this conversation stays readable.",
     ],
     [
       "a host nothing names as a sandbox, as an ordinary offline host",
@@ -1102,7 +1102,7 @@ describe("EpicSidebarCloudChatRow for a collaborator's chat", () => {
     });
     expect(
       screen.getByRole("button", {
-        name: "Walkthrough — e2e-sbx-p1 isn't available — this chat stays readable. — not reachable from this host",
+        name: "Walkthrough — e2e-sbx-p1 isn't available — this conversation stays readable. — not reachable from this host",
       }),
     ).toBeTruthy();
   });

@@ -171,7 +171,7 @@ export function MobileEpicHeaderTitle(props: {
             Analytics.getInstance().track(AnalyticsEvent.TaskRenamed, {
               source: "direct_ui",
             });
-            toast.success("Epic renamed");
+            toast.success("Task renamed");
             if (userId === null) return;
             reconcileAuthoritativeEpicTitleInCloudTaskCaches(
               queryClient,
@@ -180,7 +180,7 @@ export function MobileEpicHeaderTitle(props: {
               next,
             );
           },
-          source: "Epic mobile header",
+          source: "Task mobile header",
           handle,
         });
         return;
@@ -211,9 +211,9 @@ export function MobileEpicHeaderTitle(props: {
       // round trip now. `void` states the fire-and-forget the caller already
       // assumed, instead of leaking a promise into a void slot.
       onCommit={(next: string) => {
-        settleDetachedEpicTitleCommit(handleCommit(next), "Epic mobile header");
+        settleDetachedEpicTitleCommit(handleCommit(next), "Task mobile header");
       }}
-      inputLabel="Epic title"
+      inputLabel="Task title"
       testId="mobile-epic-header-title"
       className="min-w-0 flex-1 truncate font-medium text-foreground"
     />

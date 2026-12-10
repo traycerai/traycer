@@ -234,7 +234,7 @@ function TerminalSidebarBody(props: TerminalSidebarBodyProps) {
   return (
     <ul
       ref={listRef}
-      aria-label="Epic terminals"
+      aria-label="Task terminals"
       className="space-y-0.5"
       data-testid="epic-terminal-sidebar-list"
     >

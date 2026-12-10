@@ -13740,7 +13740,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // A recovery has exactly one terminal outcome. Anything still
         // recovering at teardown takes the hand-back one, now.
         abandonAllHashOnlyRecoveries(
-          "The chat closed before the image could be re-attached.",
+          "The agent closed before the image could be re-attached.",
         );
         // DURABLE HANDOFF, after the abandonment above has put every recovery
         // into a restoration or a notice.
@@ -14272,9 +14272,9 @@ function requestedChangesClause(
  */
 function queueEditHandoffReason(record: QueueEditRecord): string {
   if (record.edit === "accepted") {
-    return `Text saved; settings/steering were not confirmed before the chat closed${requestedChangesClause(record.requestedChanges)}. It is already saved on the queued message, so do not send it again.`;
+    return `Text saved; settings/steering were not confirmed before the agent closed${requestedChangesClause(record.requestedChanges)}. It is already saved on the queued message, so do not send it again.`;
   }
-  return `The chat closed before the host confirmed your edit to a queued message. It may still have been saved - check the queued message before sending this again.${deadSendAccountClauses(queueEditFoldersAccount(record.worktreeIntent), false)}`;
+  return `The agent closed before the host confirmed your edit to a queued message. It may still have been saved - check the queued message before sending this again.${deadSendAccountClauses(queueEditFoldersAccount(record.worktreeIntent), false)}`;
 }
 
 /**
@@ -15648,7 +15648,7 @@ function unrecordedPromptSources(sources: {
       // Nothing composed an account for an in-flight retry, so one is built
       // here from the action's own frozen values - every staged entry, its
       // branch and its worktree ref, not just a primary workspace path.
-      reason: `The chat closed before the host confirmed this message.${accountForRetry(action)}`,
+      reason: `The agent closed before the host confirmed this message.${accountForRetry(action)}`,
       reasonIsRemovedProfile: false,
     });
   }

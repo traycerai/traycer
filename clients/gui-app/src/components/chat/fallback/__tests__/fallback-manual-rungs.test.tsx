@@ -1466,7 +1466,7 @@ describe("FallbackManualRungActions", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(harness.toast).not.toHaveBeenCalled();
     expect(screen.getByTestId("failed-turn-refusal").textContent).toBe(
-      "This chat has moved on since that message. Send a new message to continue.",
+      "This agent has moved on since that message. Send a new message to continue.",
     );
     expect(screen.queryByTestId("failed-turn-actions")).toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
@@ -1492,18 +1492,18 @@ describe("FallbackManualRungActions", () => {
     }> = [
       {
         kind: "turn_running",
-        text: "This chat is busy. The actions come back when the current turn ends.",
+        text: "This agent is busy. The actions come back when the current turn ends.",
         left: [],
       },
       { kind: "routing_active", text: null, left: [] },
       {
         kind: "worktree_missing",
-        text: "This chat's worktree no longer exists on Surya's MacBook. Start a new chat from this task.",
+        text: "This agent's worktree no longer exists on Surya's MacBook. Start a new agent from this task.",
         left: [],
       },
       {
         kind: "no_workspace",
-        text: "This chat has no folder to run in any more. Start a new chat from this task.",
+        text: "This agent has no folder to run in any more. Start a new agent from this task.",
         left: [],
       },
       {
@@ -1533,17 +1533,17 @@ describe("FallbackManualRungActions", () => {
       },
       {
         kind: "host_unavailable",
-        text: "This chat's host is restarting. Try again in a moment.",
+        text: "This agent's host is restarting. Try again in a moment.",
         left: ALL,
       },
       {
         kind: "settings_missing",
-        text: "This chat has no model set. Pick one in the composer and send again.",
+        text: "This agent has no model set. Pick one in the composer and send again.",
         left: [],
       },
       {
         kind: "storage_failed",
-        text: "Couldn't save this chat's state just now. Try again.",
+        text: "Couldn't save this agent's state just now. Try again.",
         left: ALL,
       },
       {
@@ -1666,7 +1666,7 @@ describe("FallbackManualRungActions", () => {
         label: "Some other machine",
       });
       expect(screen.getByTestId("failed-turn-refusal").textContent).toBe(
-        "This chat's worktree no longer exists on its host. Start a new chat from this task.",
+        "This agent's worktree no longer exists on its host. Start a new agent from this task.",
       );
     });
 
@@ -1714,7 +1714,7 @@ describe("FallbackManualRungActions", () => {
         hostId: HOST_ID,
         epicId: EPIC_ID,
         chatId: CHAT_ID,
-        text: "This chat has moved on since that message. Send a new message to continue.",
+        text: "This agent has moved on since that message. Send a new message to continue.",
       },
     ]);
   });

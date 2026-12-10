@@ -327,7 +327,7 @@ describe("providerSignInUnavailableHint", () => {
           modelProviders: null,
         },
       });
-      const terminalHint = `${name} is signed in from a terminal. Open its model picker in a chat or on a new task and use the terminal sign-in there.`;
+      const terminalHint = `${name} is signed in from a terminal. Open its model picker in an agent or on a new task and use the terminal sign-in there.`;
       for (const isSelectedHostLocal of [true, false]) {
         const hint = providerSignInUnavailableHint(
           state,

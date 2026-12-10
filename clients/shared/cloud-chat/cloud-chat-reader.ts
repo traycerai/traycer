@@ -176,9 +176,9 @@ export const CLOUD_CHAT_CORRUPTION_MESSAGES: Readonly<
   Record<"head-digest-mismatch" | "part-missing", string>
 > = {
   "head-digest-mismatch":
-    "This chat's stored record did not match its expected contents and could not be opened.",
+    "This agent's stored record did not match its expected contents and could not be opened.",
   "part-missing":
-    "Part of this chat's stored copy is no longer available and it could not be opened.",
+    "Part of this agent's stored copy is no longer available and it could not be opened.",
 };
 
 // ---- Reading ------------------------------------------------------------ //
@@ -418,13 +418,13 @@ async function stagePart(
 
   if (response.outcome.status === "not-found") {
     throw new PartUnavailableError(
-      `Chat ${request.section} part ${request.index} is named by the head but is not in storage`,
+      `Agent ${request.section} part ${request.index} is named by the head but is not in storage`,
       false,
     );
   }
   if (response.outcome.status === "ambiguous-identity") {
     throw new PartUnavailableError(
-      `Chat ${request.section} part ${request.index} was answered from a different owner's row`,
+      `Agent ${request.section} part ${request.index} was answered from a different owner's row`,
       true,
     );
   }
@@ -441,7 +441,7 @@ async function stagePart(
     encodedCharsFor(request.part.byteLength)
   ) {
     throw new PartOversizedError(
-      `Chat ${request.section} part ${request.index} answered with more base64 than ${request.part.byteLength} bytes can encode`,
+      `Agent ${request.section} part ${request.index} answered with more base64 than ${request.part.byteLength} bytes can encode`,
     );
   }
 

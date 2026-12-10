@@ -271,13 +271,13 @@ describe("Report issue capture dialog (deep interactions)", () => {
       expect(harness.submittedForms).toEqual([]);
 
       fireEvent.click(screen.getByRole("combobox"));
-      fireEvent.click(await screen.findByRole("option", { name: "Chat" }));
+      fireEvent.click(await screen.findByRole("option", { name: "Agent" }));
       fireEvent.click(screen.getByRole("button", { name: "Send report" }));
 
       expect(
         await screen.findByRole("heading", { name: "Report sent" }),
       ).not.toBeNull();
-      expect(lastSubmittedForm(harness).location).toBe("Chat");
+      expect(lastSubmittedForm(harness).location).toBe("Agent");
       expect(lastSubmittedForm(harness).intent).toBe("");
     });
 

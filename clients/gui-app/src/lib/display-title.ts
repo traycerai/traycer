@@ -44,15 +44,8 @@ export type DisplayTitleKind =
   | "bot";
 
 /**
- * Per-kind labels for an empty title, "Untitled <kind>" for every kind but a
- * bot.
- *
- * `agent` is the fallback for surfaces that address the durable **Agent**
- * rather than its chat interface - an untitled Agent is an "Untitled agent".
- * The narrower `chat` literal remains for interface-specific surfaces and for
- * historical titles: a record whose stored title literally reads
- * "Untitled chat" keeps that text, because the system cannot tell a synthetic
- * fallback baked into data apart from a title a user chose.
+ * Per-kind "Untitled <kind>" labels, and a bot's "New bot".
+ * A non-empty stored title is displayed as supplied.
  */
 const UNTITLED_LABELS: Readonly<Record<DisplayTitleKind, string>> = {
   epic: "Untitled task",
@@ -61,7 +54,7 @@ const UNTITLED_LABELS: Readonly<Record<DisplayTitleKind, string>> = {
   // A bot is made at the click and its first message names it, so until then
   // it is new rather than untitled.
   bot: "New bot",
-  chat: "Untitled chat",
+  chat: "Untitled agent",
   terminal: "Untitled terminal",
   spec: "Untitled spec",
   ticket: "Untitled ticket",
@@ -139,11 +132,11 @@ export function epicDisplayTitle(epic: {
 
 /**
  * Source-aware chat title: the raw title when non-empty, else a slice of the
- * first user message when one is available, else "Untitled chat".
+ * first user message when one is available, else "Untitled agent".
  *
  * `firstUserMessage` is `null` at the light render surfaces (sidebar tree, tab
  * strip) that do not carry chat messages. Those surfaces fall back to
- * "Untitled chat"; surfaces that have messages pass the derived slice.
+ * "Untitled agent"; surfaces that have messages pass the derived slice.
  */
 export function chatDisplayTitle(chat: {
   readonly title: string;

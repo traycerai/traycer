@@ -1528,7 +1528,7 @@ describe("RoutingDestinationPicker", () => {
           hostId: "host-session",
           epicId: "epic-routing",
           chatId: "chat-routing",
-          text: "This chat already resumed.",
+          text: "This agent already resumed.",
         },
       ]);
       expect(kit.toast).not.toHaveBeenCalled();
@@ -1586,7 +1586,7 @@ describe("RoutingDestinationPicker", () => {
 
       expect(statusLines()).not.toContain("Couldn't switch just now.");
       expect(statusLines()).toContain(
-        "This chat has moved on since that message. Send a new message to continue.",
+        "This agent has moved on since that message. Send a new message to continue.",
       );
     });
 
@@ -1634,7 +1634,7 @@ describe("RoutingDestinationPicker", () => {
         hostLabel: "Session host",
       })?.text;
       expect(expected).toBe(
-        "This chat's worktree no longer exists on Session host. Start a new chat from this task.",
+        "This agent's worktree no longer exists on Session host. Start a new agent from this task.",
       );
       expect(statusLines()).toContain(expected);
       expect(kit.toast).not.toHaveBeenCalled();

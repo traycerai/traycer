@@ -277,7 +277,7 @@ describe("<PickerProviderAuthLine />", () => {
     expect(list).not.toBeNull();
     const items = Array.from(list?.querySelectorAll("li") ?? []);
     expect(items.map((item) => item.textContent)).toEqual([
-      "Choose “Set up in terminal” from a chat's model picker or a new task's. It opens Reasonix's setup wizard on the host that composer runs on.",
+      "Choose “Set up in terminal” from an agent's model picker or a new task's. It opens Reasonix's setup wizard on the host that composer runs on.",
       "Paste your provider API key when asked (DeepSeek by default).",
       "Refresh this list.",
     ]);
@@ -354,7 +354,7 @@ describe("<PickerProviderAuthLine />", () => {
     // no-surface sentence must not also render beside a real button.
     expect(
       screen.queryByText(
-        "Choose “Set up in terminal” from a chat's model picker or a new task's. It opens Reasonix's setup wizard on the host that composer runs on.",
+        "Choose “Set up in terminal” from an agent's model picker or a new task's. It opens Reasonix's setup wizard on the host that composer runs on.",
       ),
     ).toBeNull();
   });
@@ -469,7 +469,7 @@ describe("<PickerProviderAuthLine />", () => {
       "Preparing Reasonix… 30%",
     );
     // Not the manual-route copy either: this is a wait, not an old host.
-    expect(screen.queryByText(/from a chat's model picker/)).toBeNull();
+    expect(screen.queryByText(/from an agent's model picker/)).toBeNull();
   });
 
   it("renders the bare 'Not authenticated' label for a signed-out provider without guidance", () => {

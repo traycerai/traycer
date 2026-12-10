@@ -669,7 +669,7 @@ function showFilePathResolutionToast(
         title: "Could not resolve file path",
         message: null,
         code: null,
-        source: "Chat composer",
+        source: "Composer",
       },
     );
     return;
@@ -682,7 +682,7 @@ function showFilePathResolutionToast(
       title: "Could not resolve file path",
       message: null,
       code: null,
-      source: "Chat composer",
+      source: "Composer",
     },
   );
 }
@@ -1118,7 +1118,7 @@ export function useComposerPasteEvents<Attrs>(args: {
                 title: "Could not read file attachment",
                 message: null,
                 code: null,
-                source: "Chat composer",
+                source: "Composer",
               },
             );
           }
@@ -1680,7 +1680,7 @@ export function useComposerHashPasteAdapter(
               title: "Could not attach image",
               message: null,
               code: null,
-              source: "Chat composer",
+              source: "Composer",
             },
           );
         }

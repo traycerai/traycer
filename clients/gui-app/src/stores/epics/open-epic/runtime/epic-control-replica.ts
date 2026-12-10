@@ -116,7 +116,7 @@ function isUnavailableFatal(details: FatalErrorDetails): boolean {
 function terminalCloseMessage(details: FatalErrorDetails): string {
   switch (details.code) {
     case "ROOM_UNINITIALIZED":
-      return "This epic cannot be opened because its collaboration room was never initialized.";
+      return "This task cannot be opened because its collaboration room was never initialized.";
     default:
       return details.reason;
   }

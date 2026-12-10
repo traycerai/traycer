@@ -159,7 +159,7 @@ export function openChatDraftRow(
           id: row.chatId,
           instanceId: uuidv4(),
           type: "chat",
-          name: row.chatTitle ?? "Chat",
+          name: row.chatTitle ?? "Agent",
           hostId: row.ownerHostId,
         },
       },

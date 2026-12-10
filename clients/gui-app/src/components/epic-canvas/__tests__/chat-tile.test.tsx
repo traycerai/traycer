@@ -5526,7 +5526,7 @@ describe("<ChatTile />", () => {
         null,
       );
     });
-    expect(screen.getByText("This chat could not be identified")).toBeTruthy();
+    expect(screen.getByText("This agent could not be identified")).toBeTruthy();
     expect(
       screen.queryByText("Private transcript from the other chat"),
     ).toBeNull();
@@ -6660,7 +6660,7 @@ describe("<ChatTile />", () => {
         "Another owner",
       );
     });
-    expect(screen.getByText("This chat could not be identified")).toBeTruthy();
+    expect(screen.getByText("This agent could not be identified")).toBeTruthy();
     expect(useAppLocalNotificationsStore.getState().orderedIds).toEqual(before);
   });
 
@@ -6697,7 +6697,7 @@ describe("<ChatTile />", () => {
       );
     });
     await settleLegendList();
-    expect(screen.queryByText("This chat could not be identified")).toBeNull();
+    expect(screen.queryByText("This agent could not be identified")).toBeNull();
     expect(screen.getByText("Team chat on the pool")).toBeTruthy();
     expect(first).toMatchObject({
       hostId: POOL_HOST_ID,
@@ -7321,7 +7321,7 @@ describe("<ChatTile />", () => {
         "Could not confirm",
       );
     });
-    expect(screen.getByText("This chat could not be identified")).toBeTruthy();
+    expect(screen.getByText("This agent could not be identified")).toBeTruthy();
     expect(
       useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId[
         node.instanceId
@@ -7389,11 +7389,11 @@ describe("<ChatTile />", () => {
         );
       });
       expect(
-        screen.getByText("This chat could not be identified"),
+        screen.getByText("This agent could not be identified"),
       ).toBeTruthy();
       expect(
         screen.getByText(
-          "Another chat in this task shares this one's id, so it could not be opened safely. Try opening it from the list again.",
+          "Another agent in this task shares this one's id, so it could not be opened safely. Try opening it from the list again.",
         ),
       ).toBeTruthy();
       expect(
@@ -7588,7 +7588,7 @@ describe("<ChatTile />", () => {
       expect(screen.queryByTestId("composer-editor")).toBeNull();
       expect(screen.queryByTestId("queued-message-list")).toBeNull();
       expect(
-        screen.getByText("This chat could not be identified"),
+        screen.getByText("This agent could not be identified"),
       ).toBeTruthy();
       expect(
         useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId[
@@ -7796,7 +7796,7 @@ describe("<ChatTile />", () => {
 
       expect(
         screen.getAllByText(
-          "e2e-sbx-p1 was destroyed on Oct 28 at 01:27 by you. Its files are gone; this chat stays readable.",
+          "e2e-sbx-p1 was destroyed on Oct 28 at 01:27 by you. Its files are gone; this conversation stays readable.",
         ),
       ).toHaveLength(1);
       expect(
@@ -15597,7 +15597,7 @@ describe("<ChatTile />", () => {
       "You're viewing Mendel's conversation.",
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Back to chat" }));
+    fireEvent.click(screen.getByRole("button", { name: "Back to agent" }));
 
     expect(screen.queryByTestId("subagent-view-notice")).toBeNull();
     expect(screen.queryByTestId("subagent-chat-view")).toBeNull();

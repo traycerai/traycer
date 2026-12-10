@@ -1542,7 +1542,7 @@ function useUserMessageCopy(
             title: "Images were not copied",
             message: null,
             code: null,
-            source: "Chat message",
+            source: "Message",
           },
         );
       }

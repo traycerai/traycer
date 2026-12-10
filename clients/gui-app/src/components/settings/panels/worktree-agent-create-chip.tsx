@@ -52,7 +52,7 @@ const POLICY_OPTIONS: ReadonlyArray<{
   {
     value: "ask",
     label: "Ask first",
-    description: "An agent asks you in its chat before creating one.",
+    description: "An agent asks you before creating one.",
   },
   {
     value: "never",

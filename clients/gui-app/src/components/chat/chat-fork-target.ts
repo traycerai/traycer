@@ -186,7 +186,7 @@ export const CROSS_HOST_SHALLOW_FORK_NOTICE =
   "The fork copies the transcript; the provider session stays on the source computer.";
 
 export const CHAT_FORK_SECOND_CHAT_NOTICE =
-  "Makes a second chat there. This one stays where it is.";
+  "Creates a second agent there. This one stays where it is.";
 
 export type ChatForkExplanation = {
   readonly id: string;
@@ -376,7 +376,7 @@ export type ChatForkTargetVerdict =
   | { readonly kind: "boundarySyncing"; readonly notice: string };
 
 export const CHAT_NOT_BACKED_UP_NOTICE =
-  "This chat hasn't been backed up yet, so another computer can't read its history. It backs up automatically — try again shortly.";
+  "This agent hasn't been backed up yet, so another computer can't read its history. It backs up automatically — try again shortly.";
 
 /**
  * Describes a WAIT, not a retry.

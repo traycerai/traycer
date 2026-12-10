@@ -358,7 +358,7 @@ describe("merged notifications feed", () => {
 
   it("splits global notification titles from their collaboration context", () => {
     expect(rowFromGlobalEntry(globalEntry("global", 10, null))).toMatchObject({
-      title: "Alice invited you to an epic",
+      title: "Alice invited you to a task",
       body: "Collaboration",
     });
   });

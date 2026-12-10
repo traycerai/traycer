@@ -418,7 +418,7 @@ describe("AssistantMessageBody promoted subagent controls", () => {
       </OpenSubagentAsChatContext.Provider>,
     );
 
-    const button = screen.getByRole("button", { name: "Open as chat" });
+    const button = screen.getByRole("button", { name: "Open as an agent" });
     fireEvent.click(button);
 
     expect(open).toHaveBeenCalledTimes(1);

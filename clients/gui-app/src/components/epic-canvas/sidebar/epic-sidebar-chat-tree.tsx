@@ -411,14 +411,14 @@ function archiveEmptyStateCopy(
     return {
       title: "No archived agents match this view.",
       description: canArchive
-        ? 'Choose "Unarchived only" or "All chats" under Show.'
+        ? 'Choose "Unarchived only" or "All agents" under Show.'
         : null,
     };
   }
   return {
     title: "Every agent here is archived.",
     description: canArchive
-      ? 'Choose "Archived only" or "All chats" under Show.'
+      ? 'Choose "Archived only" or "All agents" under Show.'
       : null,
   };
 }
@@ -3517,7 +3517,7 @@ function archiveBlockedReason(
     // and send the user after an action the host early-returns from.
     return "Can't archive while this agent is working. Stopping it ends a turn, but not a detached subagent or workflow. Wait for it to go idle, or stop it, then archive.";
   }
-  return "Can't archive while this agent has background items running. Stopping the agent won't clear them — wait for them to finish, or stop them from its chat.";
+  return "Can't archive while this agent has background items running. Stopping the agent won't clear them — wait for them to finish, or stop them in its conversation.";
 }
 
 /**

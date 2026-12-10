@@ -1814,7 +1814,7 @@ function observeManualFallbackAction({
           manual.turnId,
           manual.sequence,
         ]),
-        text: `Switched this chat to ${fallbackDestinationSentence(
+        text: `Switched this agent to ${fallbackDestinationSentence(
           fallbackDestinationOfTuple(target, labelFor, modelLabelFor),
           true,
         )}.`,

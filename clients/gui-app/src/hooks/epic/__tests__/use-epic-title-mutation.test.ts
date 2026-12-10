@@ -104,13 +104,13 @@ describe("useEpicUpdateTitle", () => {
   afterEach(() => {
     useAuthStore.getState().setSignedOut();
   });
-  it("shows 'Epic renamed' on success", () => {
+  it("shows 'Task renamed' on success", () => {
     renderUseEpicUpdateTitle(new QueryClient());
     vi.mocked(toast.success).mockClear();
     const variables = titleWriteVariables("epic-1", "Renamed", 1);
     capturedOptions.onSuccess?.({}, variables, titleWriteContext(variables));
     expect(toast.success).toHaveBeenCalledTimes(1);
-    expect(toast.success).toHaveBeenCalledWith("Epic renamed");
+    expect(toast.success).toHaveBeenCalledWith("Task renamed");
   });
 
   it("patches cached history titles and batch-title caches on success", () => {
@@ -191,7 +191,7 @@ describe("useEpicUpdateTitle", () => {
       titleWriteContext(variables),
     );
     expect(toast.error).toHaveBeenCalledTimes(1);
-    expect(toast.error).toHaveBeenCalledWith("Couldn't rename epic.");
+    expect(toast.error).toHaveBeenCalledWith("Couldn't rename task.");
   });
 
   it("shows the caller fallback for UNAUTHORIZED while signed in", () => {
@@ -211,6 +211,6 @@ describe("useEpicUpdateTitle", () => {
       titleWriteContext(variables),
     );
     expect(toast.error).toHaveBeenCalledTimes(1);
-    expect(toast.error).toHaveBeenCalledWith("Couldn't rename epic.");
+    expect(toast.error).toHaveBeenCalledWith("Couldn't rename task.");
   });
 });

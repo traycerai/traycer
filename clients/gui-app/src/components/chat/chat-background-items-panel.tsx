@@ -425,7 +425,7 @@ function HeldManagedCommandRow(props: {
         style={{ paddingLeft: chatDockPanelRowTreeInset(0) }}
       >
         <TooltipWrapper
-          label={`${held.description} — output that arrived as this chat was stopped is held back. It reaches the agent when the chat next wakes (a message or a resume), or right now with Deliver.`}
+          label={`${held.description} — output that arrived as this agent was stopped is held back. It reaches the agent when the agent next wakes (a message or a resume), or right now with Deliver.`}
           side="top"
           sideOffset={undefined}
           align={undefined}
@@ -921,7 +921,7 @@ function BackgroundPanelActions(props: {
     <>
       {!props.readOnly && props.heldCount > 0 ? (
         <TooltipWrapper
-          label="Wake the agent now with the output Stop held back. Otherwise it arrives when the chat next wakes (a message or a resume)."
+          label="Wake the agent now with the output Stop held back. Otherwise it arrives when the agent next wakes (a message or a resume)."
           side="top"
           sideOffset={undefined}
           align={undefined}

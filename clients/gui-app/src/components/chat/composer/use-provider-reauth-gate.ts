@@ -302,7 +302,7 @@ export function useProviderReauthGate(
             title: "Provider signed out",
             message: null,
             code: null,
-            source: "Chat",
+            source: "Agent",
           },
         );
       }

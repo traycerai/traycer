@@ -535,7 +535,7 @@ describe("row-dropping bridges that keep non-row fields", () => {
         1,
         response,
       ),
-      "Listing fallback targets for this chat requires a newer Traycer client.",
+      "Listing fallback targets for this agent requires a newer Traycer client.",
     );
     // Positive control: the same response with a representable tuple passes.
     const ok = downgradeResponseAcrossMajors(
@@ -673,7 +673,7 @@ describe("parse-or-refuse bridges", () => {
     {
       label: "epic.getChatRunSettings 4 -> 3",
       message:
-        "Reading this chat's run settings requires a newer Traycer client.",
+        "Reading this agent's run settings requires a newer Traycer client.",
       run: (representable) =>
         downgradeResponseAcrossMajors(
           hostRpcRegistry["epic.getChatRunSettings"],

@@ -607,7 +607,9 @@ describe("SwitcherBrowsersList", () => {
     vi.useRealTimers();
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Open driving chat: Checkout agent" }),
+      screen.getByRole("button", {
+        name: "Open driving agent: Checkout agent",
+      }),
     );
 
     expect(openTiles()).toMatchObject([{ type: "chat", id: "chat-driver" }]);

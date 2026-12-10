@@ -110,7 +110,7 @@ function LocalStoreRepairDialog(props: {
       onOpenChange={(open) => {
         if (!open) closeLocalStoreRepair();
       }}
-      title="Couldn't create the epic"
+      title="Couldn't create the task"
       description={paragraph}
       cascadeSummary={null}
       blockedReason={
@@ -139,7 +139,7 @@ function LocalStoreRepairDialog(props: {
               ) {
                 closeLocalStoreRepair();
                 toast.success(
-                  "Local store repaired. Try creating the epic again.",
+                  "Local store repaired. Try creating the task again.",
                 );
                 return;
               }

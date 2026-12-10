@@ -1547,7 +1547,7 @@ describe("createOpenEpicStore", () => {
     expect(error).toEqual({
       code: "ROOM_UNINITIALIZED",
       message:
-        "This epic cannot be opened because its collaboration room was never initialized.",
+        "This task cannot be opened because its collaboration room was never initialized.",
       upgradeGuidance: null,
     });
     // Copy replaces the message, never the discriminant.

@@ -145,7 +145,7 @@ const APPEARANCE_AREAS: ReadonlyArray<AppearanceArea> = [
   {
     id: "diffViewer",
     icon: FileDiff,
-    description: "How diffs and file edits in chat are drawn.",
+    description: "How diffs and file edits in messages are drawn.",
   },
   {
     id: "tasks",

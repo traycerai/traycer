@@ -106,7 +106,7 @@ export function refuseCreateWithoutCloudVerdict(input: {
  * dispatch-time re-check against the LIVE host) so the two say one thing.
  */
 export function createWithoutCloudVerdictMessage(hostLabel: string): string {
-  return `Traycer couldn't confirm your sign-in, and ${hostLabel} can't create epics on this device without it. Sign in again, or update the device and try again.`;
+  return `Traycer couldn't confirm your sign-in, and ${hostLabel} can't create tasks on this device without it. Sign in again, or update the device and try again.`;
 }
 
 /**

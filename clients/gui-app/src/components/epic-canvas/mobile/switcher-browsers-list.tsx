@@ -348,7 +348,7 @@ function SwitcherBrowserDriverButton(props: {
       type="button"
       variant="info-ghost"
       size="icon-sm"
-      aria-label={`Open driving chat: ${names.join(", ")}`}
+      aria-label={`Open driving agent: ${names.join(", ")}`}
       data-testid={`switcher-browser-driver-${row.tab.tabId}`}
       className="shrink-0"
       onClick={onSelect}

@@ -161,7 +161,7 @@ function findImageAttrs(
   return undefined;
 }
 
-const REASON = "The chat closed before the host confirmed this message.";
+const REASON = "The agent closed before the host confirmed this message.";
 
 beforeEach(() => {
   installFreshIndexedDb();

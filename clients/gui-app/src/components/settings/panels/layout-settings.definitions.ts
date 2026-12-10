@@ -228,7 +228,7 @@ export const LAYOUT = defineSettingsSection("layout", {
   chat: {
     kind: "group",
     search: { anchor: "layout-surface-chat" },
-    label: "Chat",
+    label: "Agent",
     description: null,
     breadcrumb: null,
     availableWhen: alwaysAvailable,
@@ -244,7 +244,7 @@ export const LAYOUT = defineSettingsSection("layout", {
     group: "chat",
     search: { anchor: "layout-reading-width" },
     label: "Reading width",
-    description: "Chat and artifacts. Wide suits a large monitor.",
+    description: "Messages and artifacts. Wide suits a large monitor.",
     availableWhen: isDesktopLayoutRowAvailable,
     keywords: [
       "width",

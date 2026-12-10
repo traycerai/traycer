@@ -555,7 +555,7 @@ function replaceLostEpicRefs(
 ): PersistedTabStripLayout {
   const labelForRef = (ref: TabRef): string => {
     const tab = useEpicCanvasStore.getState().tabsById[ref.id];
-    return tab === undefined ? "Epic unavailable" : `${tab.name} unavailable`;
+    return tab === undefined ? "Task unavailable" : `${tab.name} unavailable`;
   };
   const activeIndex = layout.items.findIndex(
     (item) => item.id === layout.activeItemId,
@@ -1276,7 +1276,7 @@ export class TabCommandCoordinator {
           .openEpicTabWithId(
             resolvedId,
             target.epicId,
-            target.name ?? "Untitled epic",
+            target.name ?? "Untitled task",
           );
         return;
       }
@@ -1325,9 +1325,7 @@ export class TabCommandCoordinator {
       });
       const final = useEpicCanvasStore.getState().tabsById[target.tabId];
       if (final === undefined || final.epicId !== target.epicId) {
-        throw new Error(
-          "Tab command migrated-epic activation could not resolve tab epicId",
-        );
+        throw new Error("The migrated task could not be opened in this tab.");
       }
     });
   }

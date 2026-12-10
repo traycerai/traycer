@@ -83,7 +83,7 @@ export function StripTabTitleInput(props: {
   return (
     <input
       {...props.item.rename.inputProps}
-      aria-label="Edit epic title"
+      aria-label="Edit task title"
       data-testid={`tab-title-input-${props.tab.kind}-${props.tab.id}`}
       className={props.className}
     />

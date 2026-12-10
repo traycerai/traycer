@@ -264,7 +264,7 @@ function EmptyCommGraph(props: { readonly tileInstanceId: string }) {
   return (
     <div className="flex h-full w-full items-center justify-center p-6 text-center text-ui-sm text-muted-foreground">
       <p data-testid="comm-graph-empty">
-        No agents in this epic yet. The communication graph fills in as agents
+        No agents in this task yet. The communication graph fills in as agents
         are created and start talking to each other.
       </p>
     </div>

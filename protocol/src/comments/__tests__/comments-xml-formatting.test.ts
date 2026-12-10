@@ -181,7 +181,7 @@ fixed
           status: "all",
         },
       }),
-    ).toBe("No comments found in the epic.");
+    ).toBe("No comments found in the task.");
 
     expect(
       formatCommentsListThreadsXml({

@@ -131,8 +131,8 @@ export function useEpicCreateForClient(
           code: "RPC_ERROR",
           message:
             clientHostId === null
-              ? "No device is available - cannot create an epic on it."
-              : "This host client no longer addresses the requested host - the epic would be created on a different device.",
+              ? "No device is available - cannot create a task on it."
+              : "This host client no longer addresses the requested host - the task would be created on a different device.",
           requestId: "client-pre-flight",
           method: "epic.create",
           fatalDetails: null,
@@ -293,7 +293,7 @@ export function useEpicCreateForClient(
         if (error instanceof CreateWithoutCloudVerdictError) {
           toastHostRefusalWithGuidance(
             error,
-            "Couldn't create epic.",
+            "Couldn't create task.",
             createWithoutCloudVerdictMessage(
               composerHostLabel(hostEntries, ctx?.hostId ?? null),
             ),
@@ -330,7 +330,7 @@ export function useEpicCreateForClient(
           (variables.chat ?? null) === null ||
           !createOutcomeIsDecidable(error)
         ) {
-          toastFromHostError(error, "Couldn't create epic.");
+          toastFromHostError(error, "Couldn't create task.");
           return;
         }
         void pollEpicExistence({
@@ -380,11 +380,11 @@ function toastCreateOutcomeUnknown(error: HostRpcError): void {
   if (error instanceof RetryEpisodeOutcomeUnknownError) {
     toastUnknownOutcomeAfterRefusedRetry(
       error.finalRefusal,
-      "Couldn't create epic.",
+      "Couldn't create task.",
     );
     return;
   }
-  toastFromHostError(error, "Couldn't create epic.");
+  toastFromHostError(error, "Couldn't create task.");
 }
 
 function patchCreatedTaskIntoCloudTaskCaches(
@@ -977,7 +977,7 @@ function createFloorFor(
  * said in the outcome-unknown notice's "The retry was refused" line.
  */
 const CREATE_FLOOR_RETRY_REFUSED_GUIDANCE =
-  "Traycer couldn't confirm your sign-in on the device that answered. Sign in again, or update that device, then check your epics before trying again.";
+  "Traycer couldn't confirm your sign-in on the device that answered. Sign in again, or update that device, then check your tasks before trying again.";
 
 /**
  * The transport's pre-send refusal of a create below the cloud-verdict floor.
