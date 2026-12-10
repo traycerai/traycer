@@ -853,6 +853,21 @@ export function useLandingComposerActions(
           sentAt: now,
         });
         if (landingSend === null) return;
+        // Read here, at the Send, before the owner below can wait: the draft
+        // can be marked again while its computer's owner is read, and what
+        // was sent stays what was typed. A new task or factory sent with one
+        // of its greeting's choices is named after it, and so is its first
+        // bot. Anything else is stored untitled; the displayed label is
+        // derived at render via `epicDisplayTitle`. The host generates a title
+        // only for an untitled epic or chat, so a name given here is never
+        // replaced.
+        const { task: epicTitle, bot: chatTitle } = introDraftNames(
+          attempt.draftId,
+          text,
+        );
+        // The marker this text is sent under: what the task lands as, however
+        // the draft is marked by the time the create answers.
+        const introAtSend = introDraftMarker(attempt.draftId);
 
         const stopBeforeDispatch = (): void => {
           if (!landingSend.pastDeadline()) void landingSend.settle("given-up");
@@ -963,18 +978,6 @@ export function useLandingComposerActions(
               );
             });
             rememberLandingWorktreeIntent(workspaceContext, epicId, now);
-            // A new task or factory sent with one of its greeting's choices is
-            // named after it, and so is its first bot. Anything else is stored
-            // untitled; the displayed label is derived at render via
-            // `epicDisplayTitle`. The host generates a title only for an untitled
-            // epic or chat, so a name given here is never replaced.
-            const { task: epicTitle, bot: chatTitle } = introDraftNames(
-              attempt.draftId,
-              text,
-            );
-            // The marker this text is sent under: what the task lands as, however
-            // the draft is marked by the time the create answers.
-            const introAtSend = introDraftMarker(attempt.draftId);
             const tabId = uuidv4();
             // Spinner anchor is the pre-generation title (empty here); it clears once
             // a non-empty title is projected or the backstop fires.
