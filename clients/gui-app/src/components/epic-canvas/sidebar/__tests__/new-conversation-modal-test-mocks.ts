@@ -33,6 +33,7 @@ export const testState = {
   /** The editor the modal's body was given to mount. */
   editorRef: null as RefObject<ComposerPromptEditorHandle | null> | null,
   editorReady: null as (() => void) | null,
+  handleEditorReady: null as (() => void) | null,
   /** The body's Send. */
   bodySubmit: null as (() => void) | null,
   submits: new WeakMap<
@@ -99,6 +100,7 @@ vi.mock("@/components/home/composer/composer-body", async (importOriginal) => {
   return {
     ComposerBody: (props: ComposerBodyProps) => {
       testState.editorRef = props.editorRef;
+      testState.handleEditorReady = props.onEditorReady ?? null;
       testState.bodySubmit = props.onSubmit;
       testState.submits.set(props.editorRef, props.onSubmit);
       const ready = testState.editorReady;
