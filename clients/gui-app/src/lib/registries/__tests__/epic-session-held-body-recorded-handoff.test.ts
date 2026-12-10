@@ -670,11 +670,11 @@ it("keeps the outgoing cut when the prepared successor reconnects and retries wh
   onTestFinished(handoff.unregister);
   const move = deliverSaved();
   await prepare.ready;
+  await move;
   insertText(fragment, "late-tail");
   rig.computerAway();
   await rig.send();
   prepare.release();
-  await move;
   expect(handoff.installed()).toBeNull();
   expect(handoff.handoff.ownsBinding(handoff.outgoing)).toBe(true);
   expect(
