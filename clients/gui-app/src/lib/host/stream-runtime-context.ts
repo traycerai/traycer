@@ -61,6 +61,23 @@ const viewerByStreamClient = new WeakMap<
   IHostStreamClient<HostStreamRpcRegistry>,
   string
 >();
+const identityByStreamClient = new WeakMap<
+  IHostStreamClient<HostStreamRpcRegistry>,
+  string
+>();
+
+export function recordStreamClientIdentity(
+  client: IHostStreamClient<HostStreamRpcRegistry>,
+  identity: string,
+): void {
+  identityByStreamClient.set(client, identity);
+}
+
+export function readStreamClientIdentity(
+  client: IHostStreamClient<HostStreamRpcRegistry>,
+): string | null {
+  return identityByStreamClient.get(client) ?? null;
+}
 
 /** Records the user a stream client was built for, where it is built. */
 export function recordStreamClientViewer(

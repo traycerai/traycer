@@ -25,7 +25,8 @@ export interface UsageDailyChartProps {
    * `key={groupBy}` when it can change, so the legend's hidden-series set
    * (keyed by the OLD dimension's keys) resets with the series it filtered.
    */
-  readonly groupBy: UsageChartGroupBy;
+  readonly groupBy: UsageChartGroupBy | "sandbox";
+  readonly formatValue?: (value: number, metric: UsageMetric) => string;
 }
 
 /**
@@ -58,8 +59,9 @@ export function UsageDailyChart(props: UsageDailyChartProps): ReactNode {
         scale,
         metric,
         hiddenSeries,
+        formatValue: props.formatValue,
       }),
-    [visibleColumns, hiddenSeries, scale, metric],
+    [visibleColumns, hiddenSeries, scale, metric, props.formatValue],
   );
   const toggleSeries = (seriesKey: string) => {
     setHiddenSeries((prev) => {
@@ -90,6 +92,7 @@ export function UsageDailyChart(props: UsageDailyChartProps): ReactNode {
         metric={metric}
         hiddenSeries={hiddenSeries}
         groupBy={groupBy}
+        formatValue={props.formatValue}
       />
       {/* The `>= 2` gate keeps a one-chip legend off a single-series chart,
           where filtering is meaningless. It must not apply when that lone
@@ -128,17 +131,16 @@ function UsageDailyChartDataTable(props: {
   readonly scale: UsageSeriesScale;
   readonly metric: UsageMetric;
   readonly hiddenSeries: ReadonlySet<string>;
-  readonly groupBy: UsageChartGroupBy;
+  readonly groupBy: UsageChartGroupBy | "sandbox";
+  readonly formatValue:
+    | ((value: number, metric: UsageMetric) => string)
+    | undefined;
 }): ReactNode {
   const { columns, scale, metric, hiddenSeries, groupBy } = props;
   const visibleKeys = scale.order.filter((key) => !hiddenSeries.has(key));
   return (
     <table className="sr-only" data-testid="usage-daily-chart-data-table">
-      <caption>
-        {groupBy === "harness"
-          ? "Daily usage by harness"
-          : "Daily usage by model"}
-      </caption>
+      <caption>{usageChartCaption(groupBy)}</caption>
       <thead>
         <tr>
           <th scope="col">Day</th>
@@ -155,7 +157,7 @@ function UsageDailyChartDataTable(props: {
             <th scope="row">{formatDayLabel(column.day)}</th>
             {visibleKeys.map((seriesKey) => (
               <td key={seriesKey}>
-                {formatMetricValue(
+                {(props.formatValue ?? formatMetricValue)(
                   column.segments.find(
                     (segment) => segment.seriesKey === seriesKey,
                   )?.value ?? 0,
@@ -168,6 +170,13 @@ function UsageDailyChartDataTable(props: {
       </tbody>
     </table>
   );
+}
+
+function usageChartCaption(groupBy: UsageChartGroupBy | "sandbox"): string {
+  if (groupBy === "sandbox") return "Settled sandbox charges";
+  return groupBy === "harness"
+    ? "Daily usage by harness"
+    : "Daily usage by model";
 }
 
 /**

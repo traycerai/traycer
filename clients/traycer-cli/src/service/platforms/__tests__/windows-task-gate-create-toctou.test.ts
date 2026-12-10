@@ -201,7 +201,7 @@ async function createGate(deps: WindowsTaskOwnershipDeps) {
 }
 
 describe("windows-task-gate: create is read -> stage -> confirm-read -> verb (R3 TOCTOU)", () => {
-  it("test 23: absent branch argv - the only mutating call has no /F and endStdin: true", async () => {
+  it("test 23: absent branch argv - the only mutating call has no /F and closes stdin", async () => {
     const { deps, queryCount } = queueDeps([ABSENT, ABSENT]);
     const gate = await createGate(deps);
     const { stage } = stageMock();
@@ -220,7 +220,7 @@ describe("windows-task-gate: create is read -> stage -> confirm-read -> verb (R3
       "/XML",
       "/tmp/stage-1.xml",
     ]);
-    expect(create?.options).toMatchObject({ endStdin: true });
+    expect(create?.options).toMatchObject({ stdin: "" });
     expect(queryCount()).toBe(2);
   });
 

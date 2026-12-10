@@ -83,7 +83,7 @@ async function readSandboxCosts(
   throw new SandboxCostsReadError(result.retryAtMs);
 }
 
-function sandboxCostsQueryOptions(
+export function sandboxCostsQueryOptions(
   auth: AuthService | null,
   userId: string | null,
   enabled: boolean,

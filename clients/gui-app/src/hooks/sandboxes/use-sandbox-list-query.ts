@@ -59,6 +59,11 @@ export function sandboxListQueryOptions(
   });
 }
 
+/** Whether this window may read the signed-in person's sandboxes. */
+export function useSandboxReadsEnabled(): boolean {
+  return useAuthStore((state) => state.status === "signed-in");
+}
+
 /**
  * `GET /api/sandboxes`: the signed-in user's sandboxes, which carry what the
  * host list does not - `burst`, shape, region and rate. Refreshed by the
@@ -78,8 +83,8 @@ function useSignedInSandboxList() {
   const binding = useHostBinding();
   const auth = binding === null ? null : binding.auth;
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
-  const signedIn = useAuthStore((s) => s.status === "signed-in");
-  return sandboxListQueryOptions(auth, userId, signedIn);
+  const enabled = useSandboxReadsEnabled();
+  return sandboxListQueryOptions(auth, userId, enabled);
 }
 
 /**

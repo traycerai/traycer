@@ -317,7 +317,7 @@ describe("ResourcesStreamClient", () => {
     expect(parseText(sockets[0].textSent[1])).toEqual({
       kind: "subscribe",
       method: "resources.subscribe",
-      schemaVersion: { major: 1, minor: 6 },
+      schemaVersion: { major: 1, minor: 7 },
       params: {
         epicId: "epic-1",
         scope: { kind: "epic", epicId: "epic-1" },

@@ -836,6 +836,7 @@ import {
   chatReadAccumulatedFileChangeV10,
 } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import {
+  hostSandboxUsageSummaryV10,
   hostUsageSummaryDowngradeV20ToV10,
   hostUsageSummaryDowngradeV30ToV10,
   hostUsageSummaryDowngradeV30ToV20,
@@ -1394,6 +1395,7 @@ import {
   resourcesSubscribeV14,
   resourcesSubscribeV15,
   resourcesSubscribeV16,
+  resourcesSubscribeV17,
   resourcesKillV10,
   resourcesListLocalServersDowngradeV20ToV10,
   resourcesListLocalServersUpgradeV10ToV20,
@@ -8323,6 +8325,19 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       versions: {
         0: {
           contract: hostServiceDeregisterV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.usage.sandboxSummary": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostSandboxUsageSummaryV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -17088,7 +17103,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
 const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   "resources.subscribe": {
     1: {
-      latestMinor: 6,
+      latestMinor: 7,
       versions: {
         0: {
           contract: resourcesSubscribeV10,
@@ -17118,6 +17133,9 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
         // CPU readings that every earlier negotiated minor still receives.
         6: {
           contract: resourcesSubscribeV16,
+        },
+        7: {
+          contract: resourcesSubscribeV17,
         },
       },
     },
