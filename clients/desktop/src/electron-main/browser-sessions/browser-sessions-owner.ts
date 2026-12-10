@@ -435,14 +435,11 @@ export class BrowserSessionsRegistry {
   private signedInUserId: string | null;
   /**
    * Each account that has left, with the homes that answered its jar's
-   * removals as it left. Its jar can still report a removal it made before
-   * the switch; that goes to no stream, and is kept for these homes instead.
-   * Dropped when the account signs in again.
+   * removals as it last left. Its jar can still report a removal it made
+   * before that switch, even once the account is back. A removal no stream
+   * carries is kept for these homes instead of being lost.
    */
-  private readonly homesOfDepartedAccounts = new Map<
-    string,
-    readonly string[]
-  >();
+  private readonly homesAtLastDeparture = new Map<string, readonly string[]>();
   private readonly stopDirectoryChanges: () => void;
   private readonly primaryProfileDeltas: { dispose: () => void };
   private forgetLedgerAckOrder = 0;
@@ -490,9 +487,8 @@ export class BrowserSessionsRegistry {
             homes.add(stream.hostId);
           }
         }
-        this.homesOfDepartedAccounts.set(previous, [...homes]);
+        this.homesAtLastDeparture.set(previous, [...homes]);
       }
-      if (userId !== null) this.homesOfDepartedAccounts.delete(userId);
       // BEFORE the streams are told, so a restart that follows resolves
       // against the new identity's registry rather than the old one's cache.
       deps.directory.reset();
@@ -870,14 +866,13 @@ export class BrowserSessionsRegistry {
     delta: BrowserPrimaryProfileDelta,
     userId: string,
   ): void {
-    const departedHomes = this.homesOfDepartedAccounts.get(userId);
-    if (departedHomes !== undefined) {
-      this.keepDepartedAccountRemovals(delta, userId, departedHomes);
-      return;
-    }
     const streams = [...this.streams.values()].filter(
       (stream) => stream.primaryProfileReady && stream.isOpenedFor(userId),
     );
+    if (streams.length === 0) {
+      this.keepUncarriedRemovals(delta, userId);
+      return;
+    }
     const carriers = new Map<string, BrowserSessionsStream>();
     for (const stream of streams) {
       if (!stream.ackReceived) continue;
@@ -896,37 +891,36 @@ export class BrowserSessionsRegistry {
       const sent = stream.sendPrimaryProfileDelta(delta, removalId);
       if (sent !== null) named.push(sent);
     }
-    // A home answers on every connection it holds, and another window's
-    // connection may carry a sign-in the home built before it applied this.
-    for (const sent of named) {
-      this.keepUnansweredPrimaryRemoval(sent);
-      for (const stream of this.streams.values()) {
-        stream.holdPrimaryRemoval(sent);
-      }
-    }
+    for (const sent of named) this.keepUnansweredPrimaryRemoval(sent);
   }
 
   /**
-   * A delta of an account that has left: nothing is sent. Each removal in it
-   * is kept unanswered for each of the homes it left, as a sent one is, so a
-   * connection to that home holds its site and sends it there first once the
-   * account is back.
+   * A delta of `userId`'s jar that no stream carries: the account has left,
+   * or it is back and no connection carries its jar yet. Nothing is sent.
+   * Each removal in it is kept unanswered for each home that answered the
+   * account's removals as it last left, as a sent one is, so it is sent there
+   * first once a connection carries the jar.
    */
-  private keepDepartedAccountRemovals(
+  private keepUncarriedRemovals(
     delta: BrowserPrimaryProfileDelta,
     userId: string,
-    hostIds: readonly string[],
   ): void {
     if (delta.removedKeys.length === 0) return;
     const removal = {
       removalId: randomUUID(),
       delta: { ...delta, cookies: [] },
     };
-    for (const hostId of hostIds) {
+    for (const hostId of this.homesAtLastDeparture.get(userId) ?? []) {
       this.keepUnansweredPrimaryRemoval({ userId, hostId, removal });
     }
   }
 
+  /**
+   * Keeps `sent` until its home answers. Every connection to that home holds
+   * it too: the home answers on each one, and another window's connection may
+   * carry a sign-in the home built before it applied this. A connection open
+   * now and not yet carrying the jar sends it there once it does.
+   */
   private keepUnansweredPrimaryRemoval(
     sent: BrowserPrimaryUnansweredRemoval,
   ): void {
@@ -938,6 +932,7 @@ export class BrowserSessionsRegistry {
           error: describeLogError(error),
         });
       });
+    for (const stream of this.streams.values()) stream.holdPrimaryRemoval(sent);
   }
 
   private sendOncePerHost(

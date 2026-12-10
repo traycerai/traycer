@@ -274,12 +274,13 @@ class FakeJarSession extends FakePolicySession {
   readGate: Promise<void> | null = null;
 
   override readonly cookies = {
-    get: async (filter: { readonly domain: string }): Promise<Cookie[]> => {
+    /** The whole jar for `{}`, as the observer reads it. */
+    get: async (filter: { readonly domain?: string }): Promise<Cookie[]> => {
       if (this.readGate !== null) await this.readGate;
+      const { domain } = filter;
+      if (domain === undefined) return [...this.jar];
       return this.jar.filter(
-        (cookie) =>
-          cookie.domain === filter.domain ||
-          cookie.domain === `.${filter.domain}`,
+        (cookie) => cookie.domain === domain || cookie.domain === `.${domain}`,
       );
     },
     on: (_event: "changed", listener: FakeCookieChangeListener): void => {
@@ -1222,6 +1223,7 @@ describe("each account's own durable jar", () => {
         reported.push({
           userId,
           domain: delta.domain,
+          cookies: delta.cookies.map((cookie) => cookie.name),
           removed: delta.removedKeys.map((key) => key.name),
         }),
       );
@@ -1230,6 +1232,7 @@ describe("each account's own durable jar", () => {
       const jarA = jarOf(mod.browserViewPartitionForAccount("user-a"));
       const session = persistentCookie("user_session", "github.com");
       jarA.seed(session);
+      jarA.seed(persistentCookie("prefs", "github.com"));
       let releaseRead = (): void => undefined;
       jarA.readGate = new Promise<void>((resolve) => {
         releaseRead = () => resolve();
@@ -1245,7 +1248,12 @@ describe("each account's own durable jar", () => {
       await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
 
       expect(reported).toEqual([
-        { userId: "user-a", domain: "github.com", removed: ["user_session"] },
+        {
+          userId: "user-a",
+          domain: "github.com",
+          cookies: ["prefs"],
+          removed: ["user_session"],
+        },
       ]);
     },
   );
