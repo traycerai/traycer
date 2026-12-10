@@ -171,6 +171,7 @@ import {
   unbindNewChatDraftHost,
 } from "@/lib/drafts/draft-mirror-coordinator";
 import { isProjectingDraftRecord } from "@/lib/persist/preference-storage";
+import { sameDraftHostContent } from "@/stores/home/landing-draft-content";
 import {
   settleDesktopChatDraftSend,
   trackDesktopChatDraftSend,
@@ -292,6 +293,7 @@ import {
   createEmptyNewConversationContent,
   NEW_CONVERSATION_DRAFTS_KEY,
   useNewConversationModalStore,
+  type NewConversationModalDraftPatch,
   type NewConversationModalSeed,
 } from "@/stores/epics/new-conversation-modal-store";
 import {
@@ -390,6 +392,20 @@ async function confirmCreateAttachmentHashes(input: {
  * The Epic remembers the workspace its new agent was created in, so the next
  * one opens there; a create with no workspace intent leaves the memory alone.
  */
+function isAcceptedHostBodyChange(
+  before: NewConversationModalDraftPatch,
+  after: NewConversationModalDraftPatch,
+  initialContent: JsonContent,
+): boolean {
+  return (
+    after.content !== null &&
+    after.generation === before.generation &&
+    after.generation <= after.syncedGeneration &&
+    after.revision !== before.revision &&
+    !sameDraftHostContent(before.content ?? initialContent, after.content)
+  );
+}
+
 function rememberCreatedEpicIntent(
   lifetime: AccountWriteLifetime,
   intent: WorktreeIntent | null,
@@ -1611,11 +1627,13 @@ function ComputerNewConversationModalBody(
     };
   });
   const projectedDraftChanged = useRef(false);
+  const hostDraftChanged = useRef<string | null>(null);
   const syncProjectedDraft = useCallback(() => {
     const editor = editorRef.current;
     if (!projectedDraftChanged.current || editor === null || !editor.isReady())
       return;
     projectedDraftChanged.current = false;
+    hostDraftChanged.current = null;
     const patch =
       useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
     editor.resetContent(
@@ -1623,29 +1641,61 @@ function ComputerNewConversationModalBody(
       patch?.selection ?? null,
     );
   }, [epicId, seed.content]);
+  const syncHostDraft = useCallback(() => {
+    const editor = editorRef.current;
+    const hostDraftId = hostDraftChanged.current;
+    if (hostDraftId === null || editor === null || !editor.isReady()) return;
+    hostDraftChanged.current = null;
+    const patch =
+      useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
+    if (
+      patch?.draftId !== hostDraftId ||
+      patch.content === null ||
+      patch.generation > patch.syncedGeneration
+    )
+      return;
+    if (!editor.projectHostDraft(patch.content, patch.selection, true))
+      hostDraftChanged.current = hostDraftId;
+  }, [epicId]);
   const syncRetiredDraft = useEffectEvent(syncProjectedDraft);
+  const syncAcceptedHostDraft = useEffectEvent(syncHostDraft);
   useLayoutEffect(
     () =>
       useNewConversationModalStore.subscribe((state, previous) => {
         const before = previous.draftPatchesByEpicId[epicId];
         const after = state.draftPatchesByEpicId[epicId];
+        if (before === after) return;
+        if (isProjectingDraftRecord(NEW_CONVERSATION_DRAFTS_KEY)) {
+          projectedDraftChanged.current = true;
+          syncRetiredDraft();
+          return;
+        }
+        if (before?.draftId !== after?.draftId) hostDraftChanged.current = null;
         if (
-          !isProjectingDraftRecord(NEW_CONVERSATION_DRAFTS_KEY) ||
-          before === after
+          before?.draftId === null ||
+          before?.draftId === undefined ||
+          after?.draftId !== before.draftId ||
+          !isAcceptedHostBodyChange(before, after, initialContent)
         )
           return;
-        projectedDraftChanged.current = true;
-        syncRetiredDraft();
+        hostDraftChanged.current = after.draftId;
+        syncAcceptedHostDraft();
       }),
-    [epicId],
+    [epicId, initialContent],
   );
   // A clear applied while the editor was being created removed the draft it
   // was created from: it starts afresh before its pending images are read.
   const handleEditorReady = useCallback(() => {
     catchUpOnClear();
     syncProjectedDraft();
+    syncHostDraft();
     reingestPendingImages();
-  }, [catchUpOnClear, reingestPendingImages, syncProjectedDraft]);
+  }, [
+    catchUpOnClear,
+    reingestPendingImages,
+    syncHostDraft,
+    syncProjectedDraft,
+  ]);
   const attachmentPending = composerAttachmentsHoldSend(
     paste,
     hasPendingFileAttachment,
