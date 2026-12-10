@@ -258,8 +258,7 @@ export function isOpenLandingDraft(draft: LandingDraftTab): boolean {
  */
 export const MAX_LOCAL_ADOPTED_LANDING_MIRRORS = 30;
 
-// Defined in the dependency-free leaf `./landing-draft-content` (so the store
-// import cycle can't TDZ on it); re-exported here for existing importers.
+// Defined outside the store to avoid an import cycle; re-exported for callers.
 export { EMPTY_LANDING_DRAFT_CONTENT };
 
 export interface LandingDraftWorkspaceSnapshot {
@@ -1721,7 +1720,19 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         // reaches the host with the next content edit.
         set((state) => ({
           drafts: state.drafts.map((d) =>
-            d.id === id ? { ...d, selection, lastTouchedAt: Date.now() } : d,
+            d.id === id
+              ? {
+                  ...d,
+                  selection,
+                  lastTouchedAt:
+                    desktopProjectionBridge !== null &&
+                    d.adoption.state === "unadopted" &&
+                    d.generation === 0 &&
+                    d.syncedGeneration === 0
+                      ? d.lastTouchedAt
+                      : Date.now(),
+                }
+              : d,
           ),
         }));
       },
@@ -2795,11 +2806,13 @@ function sameWorkspaceFolderInfoByPath(
 ): boolean {
   const aKeys = Object.keys(a);
   const bKeys = Object.keys(b);
-  if (!sameStringArrays(aKeys, bKeys)) return false;
+  if (aKeys.length !== bKeys.length) return false;
   return aKeys.every((key) => {
     const aInfo = a[key];
     const bInfo = b[key];
     return (
+      Object.hasOwn(b, key) &&
+      bInfo !== undefined &&
       aInfo.path === bInfo.path &&
       aInfo.name === bInfo.name &&
       aInfo.hostId === bInfo.hostId &&
@@ -3521,7 +3534,7 @@ function landingRowFromHostDocument(
     content,
     selection: sameContent ? existing.selection : document.portable.selection,
     lastTouchedAt: sameContent
-      ? existing.lastTouchedAt
+      ? Math.max(existing.lastTouchedAt, document.lastTouchedAt)
       : document.lastTouchedAt,
     ...preferences,
     workspace,
