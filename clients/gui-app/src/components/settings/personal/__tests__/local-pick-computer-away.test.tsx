@@ -113,6 +113,7 @@ import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-envi
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { HostRpcRegistry } from "@/lib/host";
+import { configAgentMemoriesGetUpgradeV10ToV11 } from "@traycer/protocol/host/config/contracts";
 import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { world } from "./local-pick-computer-away-mocks";
@@ -976,13 +977,27 @@ function memoriesHandlers(
 }
 
 describe("Local pick of a computer that is not the window's: Memories", () => {
-  it("reads and writes the picked computer, not the window's", async () => {
+  it("reads and writes the picked legacy computer, not the window's", async () => {
     recordRegionManifests();
+    recordNegotiatedHostManifest(AWAY_HOST_ID, {
+      ...DEVELOPMENT_MANIFEST,
+      "config.agentMemories.get": { major: 1, minor: 0 },
+      "config.agentMemories.set": { major: 1, minor: 3 },
+    });
     localPick();
     setHostLists({ awayConnectivity: "connectable", leases: [] });
     const picked = buildEnvironmentClient({
       hostId: AWAY_HOST_ID,
-      handlers: memoriesHandlers("env-g"),
+      handlers: {
+        ...memoriesHandlers("env-g"),
+        // The mock messenger returns the canonical response directly.
+        "config.agentMemories.get": () =>
+          configAgentMemoriesGetUpgradeV10ToV11.upgradeResponse({
+            enabled: false,
+            revision: 5,
+            environmentId: "env-g",
+          }),
+      },
     });
     world.clients.set(AWAY_HOST_ID, picked.client);
     const harness = mountWindowHost(memoriesHandlers("env-window"));
@@ -1008,6 +1023,81 @@ describe("Local pick of a computer that is not the window's: Memories", () => {
     });
     expect(sentTo(harness.messenger, "config.agentMemories")).toEqual([]);
   });
+
+  it("saves to a modern picked computer when it runs locally", async () => {
+    recordRegionManifests();
+    localPick();
+    setHostLists({ awayConnectivity: "connectable", leases: [] });
+    const picked = buildEnvironmentClient({
+      hostId: AWAY_HOST_ID,
+      handlers: {
+        ...memoriesHandlers("env-g"),
+        "config.agentMemories.get": () => ({
+          enabled: false,
+          revision: null,
+          environmentId: null,
+        }),
+        "config.agentMemories.set": (request) => ({
+          enabled: request.enabled,
+          state: "local_only",
+        }),
+      },
+    });
+    world.clients.set(AWAY_HOST_ID, picked.client);
+    const harness = mountWindowHost(memoriesHandlers("env-window"));
+    render(settingsPage(harness, "agent-memories"));
+
+    const toggle = await screen.findByRole("switch", { name: MEMORIES_SWITCH });
+    await waitFor(() =>
+      expect(toggle.getAttribute("aria-checked")).toBe("false"),
+    );
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(sentTo(picked.messenger, "config.agentMemories.set")).toEqual([
+        "config.agentMemories.set",
+      ]),
+    );
+    expect(sentTo(harness.messenger, "config.agentMemories")).toEqual([]);
+  });
+
+  it.each([1, "unavailable"] as const)(
+    "does not send a modern bound save to either computer when the binding cannot be read (%s)",
+    async (itemRevision) => {
+      recordRegionManifests();
+      localPick();
+      setHostLists({ awayConnectivity: "connectable", leases: [] });
+      const picked = buildEnvironmentClient({
+        hostId: AWAY_HOST_ID,
+        handlers: {
+          ...memoriesHandlers("env-g"),
+          "config.agentMemories.get": () => ({
+            enabled: false,
+            revision: 5,
+            environmentId: "env-g",
+            itemRevision,
+          }),
+        },
+      });
+      world.clients.set(AWAY_HOST_ID, picked.client);
+      const harness = mountWindowHost(memoriesHandlers("env-window"));
+      render(settingsPage(harness, "agent-memories"));
+
+      const toggle = await screen.findByRole("switch", {
+        name: MEMORIES_SWITCH,
+      });
+      await waitFor(() =>
+        expect(toggle.getAttribute("aria-checked")).toBe("false"),
+      );
+      fireEvent.click(toggle);
+      await waitFor(() => {
+        const mutations = harness.queryClient.getMutationCache().getAll();
+        expect(mutations.length).toBeGreaterThan(0);
+        expect(mutations.at(-1)?.state.status).toBe("error");
+      });
+      expect(sentTo(picked.messenger, "config.agentMemories.set")).toEqual([]);
+      expect(sentTo(harness.messenger, "config.agentMemories")).toEqual([]);
+    },
+  );
 
   it("shows the away notice, and sends neither computer a memories request, when the picked one is listed offline", async () => {
     recordRegionManifests();
