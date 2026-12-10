@@ -2832,13 +2832,10 @@ interface RealStackPoolWriteScript {
 function realStackPoolWrite(
   script: RealStackPoolWriteScript,
 ): RealStackPoolWrite {
-  const endpoint = new FakePoolEndpoint(
-    "wss://pool.test/lost-05b-replacement",
-    {
-      omittedStreamMethods: [],
-      acknowledgeOpen: true,
-    },
-  );
+  const endpoint = new FakePoolEndpoint("wss://pool.test/pool-replacement", {
+    omittedStreamMethods: [],
+    acknowledgeOpen: true,
+  });
   endpoint.advertisedCapabilities = [UNARY_CAPABILITY_IDEMPOTENCY_KEY];
   const frames: { socket: number; key: unknown }[] = [];
   const applied = { count: 0 };
@@ -2871,7 +2868,7 @@ function realStackPoolWrite(
       error: null,
     });
   };
-  const messenger = realPoolMessengerStack(endpoint, "lost-05b-user");
+  const messenger = realPoolMessengerStack(endpoint, "pool-replacement-user");
   const entry = poolHostDirectoryEntry(endpoint.url);
   assertTestFixture(entry, "expected a pool directory entry");
   const client = new HostClient<HostRpcRegistry>({
@@ -7035,10 +7032,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     );
   });
 
-  it("lost-05b: a keyed send answered after a pool replacement resolves its waiter, with no notice and one application", async () => {
+  it("a keyed send answered after a pool replacement resolves its waiter, with no notice and one application", async () => {
     const { wire, fixture, notice } = await replacePoolTaskWhileWriteHeld(
       { first: "restarting", answers: ["task-unavailable", "ok"] },
-      "lost-05b-device",
+      "pool-replacement-device",
     );
     const outcome = await fixture.originalOutcome;
     expect(outcome.kind).toBe("resolved");
@@ -7052,14 +7049,14 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(wire.frames.map((frame) => frame.socket)).toEqual([0, 1, 1]);
   });
 
-  it("lost-05b: a send whose episode ends with no answer after a replacement shows the notice once and rejects the waiter", async () => {
+  it("a send whose episode ends with no answer after a replacement shows the notice once and rejects the waiter", async () => {
     const { wire, fixture, notice, noticeAtFrames } =
       await replacePoolTaskWhileWriteHeld(
         {
           first: "restarting",
           answers: ["task-unavailable", "task-unavailable"],
         },
-        "lost-05b-exhausted",
+        "pool-replacement-exhausted",
       );
     const outcome = await fixture.originalOutcome;
     expect(outcome.kind).toBe("rejected");
@@ -7073,10 +7070,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(wire.frames).toHaveLength(3);
   });
 
-  it("lost-05b: a refusal after a replacement reaches the waiter and shows no notice", async () => {
+  it("a refusal after a replacement reaches the waiter and shows no notice", async () => {
     const { wire, fixture, notice } = await replacePoolTaskWhileWriteHeld(
       { first: "refusal", answers: [] },
-      "lost-05b-refusal",
+      "pool-replacement-refusal",
     );
     const record = await fixture.originalHandle.store
       .getState()

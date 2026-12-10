@@ -76,8 +76,8 @@ export interface SelectionAuthorityBridgeOptions {
  *     kernel is what reconciles the attach snapshot against replayed events
  *     per slice, so it - not the raw stream - is the authority on what this
  *     window currently believes.
- *  2. A raw `client.onSelectionChanged` drives narration (analytics + the G4
- *     following-surface reset). It exists because the kernel snapshot cannot
+ *  2. A raw `client.onSelectionChanged` drives narration and analytics. It
+ *     exists because the kernel snapshot cannot
  *     carry `cause`: the engine's `resolveCause` is not reconstructible from
  *     the tuple (a `fleet-shift` can legally leave `effective !== target`,
  *     which a phase-transition guess would mis-report as a failover), and
@@ -111,7 +111,11 @@ export function mountSelectionAuthorityBridge(
    */
   let pendingNarration: SelectionRevisioned<SelectionChange> | null = null;
   let narratedRevision = -1;
-  const serviceMemory: ServiceMemory = { lastServingComputerId: null };
+  const serviceMemory: ServiceMemory = {
+    lastServingComputerId: null,
+    activatedPick: null,
+    lastNotifiedHostId: null,
+  };
 
   /**
    * Narration runs only once the window's own state carries the revision being
@@ -120,12 +124,8 @@ export function mountSelectionAuthorityBridge(
    * Both paths call this because neither ordering can be assumed. Registration
    * order used to decide it: this bridge subscribed to the raw stream before
    * `kernel.start()` installed the kernel's, and buffered delivery preserves
-   * insertion order, so `notifyEffectiveHostChanged` and the analytics event
-   * both ran while the store and the directory still held the PREVIOUS
-   * revision - a G4 subscriber re-reading either during its own reset saw
-   * pre-move state. Gating on the applied revision instead of on subscription
-   * order makes the invariant (store -> selectById -> fan-out) hold whichever
-   * listener the client happens to call first.
+   * insertion order, so narration ran while the store still held the previous
+   * revision. Gating on the applied revision avoids that ordering dependency.
    */
   const flushNarration = (appliedSelectionRevision: number): void => {
     const pending = pendingNarration;
@@ -144,7 +144,17 @@ export function mountSelectionAuthorityBridge(
     // off that bind from reading a superseded `effectiveHostId`. P4.2 deleted
     // the slot, and with it the second home for "which host is effective":
     // every consumer resolves this store's id through a pinned requester.
+    const previous = servingComputerIdOf(
+      useSelectionAuthorityStore.getState().servingPeer,
+    );
+    const next = servingComputerIdOf(snapshot.servingPeer);
     useSelectionAuthorityStore.getState().applyKernelSnapshot(snapshot);
+    // Compare applied snapshots: older authorities omit previousServingPeer,
+    // and an attach can change the serving computer without a selection event.
+    if (previous !== next) {
+      serviceMemory.lastNotifiedHostId = null;
+      notifyEffectiveHostChanged(previous, next);
+    }
     flushNarration(snapshot.selectionRevision);
   };
 
@@ -174,6 +184,8 @@ export function mountSelectionAuthorityBridge(
     // silent.
     options.client.onReattachRequired(() => {
       serviceMemory.lastServingComputerId = null;
+      serviceMemory.activatedPick = null;
+      serviceMemory.lastNotifiedHostId = null;
     }),
   ];
 
@@ -203,6 +215,13 @@ export function mountSelectionAuthorityBridge(
  */
 interface ServiceMemory {
   lastServingComputerId: string | null;
+  /**
+   * The computer the person last activated, until service lands on it or the
+   * effective computer moves off it: its taking service completes their own
+   * Activate, which is never narrated.
+   */
+  activatedPick: string | null;
+  lastNotifiedHostId: string | null;
 }
 
 /** One event's serving move, both sides read as the kernel reads them. */
@@ -228,7 +247,9 @@ function narrate(
   const takeover = computerTakingOverFromPool(move, memory);
   const effectiveChanged =
     change.effectiveHostId !== change.previousEffectiveHostId;
+  rememberActivation(change, effectiveChanged, memory);
   if (!effectiveChanged && servingPeerEquals(move.previous, move.next)) {
+    finishActivation(move, memory);
     return;
   }
   if (effectiveChanged) {
@@ -238,17 +259,17 @@ function narrate(
       to: change.effectiveHostId,
       targetHostId: change.targetHostId,
     });
-    // G4: a `null`-selection surface re-points and resets its host-dependent
-    // state. Pinned instances ignore this by construction.
-    notifyEffectiveHostChanged(
-      change.previousEffectiveHostId,
-      change.effectiveHostId,
-    );
   }
   const switched =
-    takeover ?? effectiveSwitch(change, move.next, effectiveChanged);
-  if (switched !== null) {
-    toastSelectionSwitched({
+    takeover ??
+    servingSwitch(change, move, effectiveChanged) ??
+    lateRecoverySwitch(change, move, effectiveChanged, memory);
+  const ownActivation =
+    switched !== null && switched.toHostId === memory.activatedPick;
+  if (ownActivation) memory.activatedPick = null;
+  if (change.cause === "activate") finishActivation(move, memory);
+  if (switched !== null && !ownActivation) {
+    const shown = toastSelectionSwitched({
       ...(change.returnedToDepartedHost
         ? { returnedToDepartedHost: true }
         : {}),
@@ -256,8 +277,51 @@ function narrate(
       previousEffectiveHostId: switched.fromHostId,
       hostLabel: hostLabels.labelFor(switched.toHostId),
     });
+    if (shown) memory.lastNotifiedHostId = switched.toHostId;
   }
   if (effectiveChanged) trackEffectiveMove(change.cause);
+}
+
+function finishActivation(move: ServingMove, memory: ServiceMemory): void {
+  if (servingComputerIdOf(move.next) === memory.activatedPick) {
+    memory.activatedPick = null;
+  }
+}
+
+function rememberActivation(
+  change: SelectionChange,
+  effectiveChanged: boolean,
+  memory: ServiceMemory,
+): void {
+  if (change.cause === "activate") {
+    memory.activatedPick = change.targetHostId;
+  } else if (
+    effectiveChanged &&
+    change.effectiveHostId !== memory.activatedPick
+  ) {
+    memory.activatedPick = null;
+  }
+}
+
+/** A computer can serve before its recovery becomes effective. */
+function lateRecoverySwitch(
+  change: SelectionChange,
+  move: ServingMove,
+  effectiveChanged: boolean,
+  memory: ServiceMemory,
+): ServiceSwitch | null {
+  if (
+    change.cause !== "recovery" ||
+    !effectiveChanged ||
+    move.next?.kind !== "computer" ||
+    move.next.hostId !== change.effectiveHostId ||
+    memory.lastNotifiedHostId === move.next.hostId
+  )
+    return null;
+  return {
+    fromHostId: change.previousEffectiveHostId,
+    toHostId: move.next.hostId,
+  };
 }
 
 interface ServiceSwitch {
@@ -292,28 +356,36 @@ function computerTakingOverFromPool(
   return { fromHostId: servedBefore, toHostId: move.next.hostId };
 }
 
+/** The computer `peer` names when a computer serves, else `null`. */
+function servingComputerIdOf(peer: ServingPeer | null): string | null {
+  return peer?.kind === "computer" ? peer.hostId : null;
+}
+
 /**
- * The effective computer moved and a computer serves it. The global modal
- * narrates the absence of an effective host. While the pool serves, a
- * computer selection can still move following surfaces without becoming a
- * switch in who serves the app.
+ * Service moved to a computer. From another computer it is a switch the
+ * person sees, whatever the effective pick did; a pick still connecting while
+ * another computer serves is none, since the surfaces still send to the one
+ * that serves. From the pool or from nothing, a computer that was already the
+ * effective pick taking service is no switch, and one the effective computer
+ * moved to in the same change is ({@link computerTakingOverFromPool} has
+ * already narrated a takeover it could compare). The global modal narrates
+ * the absence of a serving computer.
  */
-function effectiveSwitch(
+function servingSwitch(
   change: SelectionChange,
-  servingPeer: ServingPeer | null,
+  move: ServingMove,
   effectiveChanged: boolean,
 ): ServiceSwitch | null {
-  if (
-    !effectiveChanged ||
-    change.effectiveHostId === null ||
-    servingPeer?.kind === "pool"
-  ) {
-    return null;
+  const servesNow = servingComputerIdOf(move.next);
+  if (servesNow === null) return null;
+  if (move.previous?.kind === "computer") {
+    return move.previous.hostId === servesNow
+      ? null
+      : { fromHostId: move.previous.hostId, toHostId: servesNow };
   }
-  return {
-    fromHostId: change.previousEffectiveHostId,
-    toHostId: change.effectiveHostId,
-  };
+  return effectiveChanged
+    ? { fromHostId: change.previousEffectiveHostId, toHostId: servesNow }
+    : null;
 }
 
 /**

@@ -557,7 +557,7 @@ export function usePersonalHostScope(): HostScope {
 
 /**
  * {@link usePersonalHostScope} for a computer's own page, which never reads
- * Traycer cloud (the owner's ruling): on a window the cloud serves, with no
+ * Traycer cloud: on a window the cloud serves, with no
  * Local pick, it reads the first computer listed rather than none.
  */
 export function usePersonalComputerScope(): HostScope {

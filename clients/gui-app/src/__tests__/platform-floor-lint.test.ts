@@ -87,7 +87,7 @@ const SETTINGS_SAVE_RECONCILE =
   "clients/gui-app/src/providers/settings-save-reconcile.tsx";
 
 describe("the platform-floor lint", () => {
-  it("reports Promise.withResolvers at an older floor, where K1 shipped it", () => {
+  it("reports Promise.withResolvers at an older floor", () => {
     const reports = lintRepoFile(LANDING_IMAGE_STORE, OLD_FLOOR).filter(
       (report) => report.ruleId === "platform-floor/static-member",
     );

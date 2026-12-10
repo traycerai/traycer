@@ -69,7 +69,10 @@ import {
   fleetHost,
   type TestAuthority,
 } from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
-import { CONFIRMED_DEATH_REFUSAL_STREAK } from "@traycer-clients/shared/host-selection/selection-authority-engine";
+import {
+  CONFIRMED_DEATH_REFUSAL_STREAK,
+  FAILOVER_CANDIDATE_STABILITY_MS,
+} from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import {
   poolEntry,
   remoteEntry,
@@ -1359,6 +1362,7 @@ export function mountPublishedChatCanvas() {
     readonly reporterId: string;
     readonly incarnationId: string;
     ownerSessionId: string;
+    readonly serveFromB: () => Promise<void>;
   }
 
   interface PendingPoolCopyRead {
@@ -1677,7 +1681,10 @@ export function mountPublishedChatCanvas() {
       initialFleet: {
         identityGeneration: 0,
         localHostId: null,
-        hosts: [fleetHost(OWNER_NODE.hostId, "remote")],
+        hosts: [
+          fleetHost(OWNER_NODE.hostId, "remote"),
+          fleetHost("host-1", "remote"),
+        ],
       },
       initialIdentityKey: "account-canvas-chat-switch",
       clock,
@@ -1707,6 +1714,25 @@ export function mountPublishedChatCanvas() {
       reporterId,
       incarnationId: attach.incarnationId,
       ownerSessionId,
+      serveFromB: async () => {
+        authority.engine.ingestEvidence(reporterId, attach.incarnationId, {
+          kind: "session",
+          hostId: "host-1",
+          sessionId: "canvas-b-session",
+          transition: "established",
+          transportKind: "remote-relay",
+          at: authority.clock.now(),
+        });
+        expect(
+          await authority.engine.activate(
+            reporterId,
+            attach.incarnationId,
+            "host-1",
+          ),
+        ).toEqual({ ok: true });
+        authority.clock.advance(FAILOVER_CANDIDATE_STABILITY_MS + 1);
+        publishTestSelectionAuthority(authority.engine);
+      },
     };
     handleHostIds.set(
       session,

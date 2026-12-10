@@ -545,7 +545,7 @@ function ProvidersSettingsPanelInner({
   const view = useContext(ProvidersPanelViewContext);
   const copy = VIEW_COPY[view];
   // On Traycer cloud with no computer listed, this view has nothing to read:
-  // one line, the way to a computer, and no sentence (the owner's ruling).
+  // one line, the way to a computer, and no sentence.
   const noComputer =
     useServedByCloud() &&
     scope.host === null &&

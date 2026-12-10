@@ -34,6 +34,7 @@ import {
   type HostFleetEntry,
   type SelectionAuthorityClient,
   type SelectionChange,
+  type SelectionReattachRequired,
   type SelectionRevisioned,
   type SelectionSubscription,
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
@@ -561,7 +562,7 @@ describe("mountSelectionAuthorityBridge", () => {
         route: "relay",
       },
       {
-        hostId: "Q",
+        hostId: "C",
         kind: "remote",
         teamOwned: false,
         route: "relay",
@@ -732,9 +733,27 @@ describe("mountSelectionAuthorityBridge", () => {
     expect(g4Events.length).toBe(0);
     expect(trackSpy).not.toHaveBeenCalled();
 
-    // cause: recovery, effective unchanged (already sitting on the target).
+    // An applied null->H arrival resets surfaces, but it is not itself proof
+    // of recovery from an earlier effective host.
     emit({
       revision: 6,
+      change: {
+        preferredHostId: "H",
+        targetHostId: "H",
+        effectiveHostId: "H",
+        servingPeer: { kind: "computer", hostId: "H" },
+        previousServingPeer: null,
+        noPeerPresentation: null,
+        previousEffectiveHostId: null,
+        cause: "activate",
+      },
+    });
+    expect(g4Events).toEqual([
+      { previousEffectiveHostId: null, nextEffectiveHostId: "H" },
+    ]);
+    expect(trackSpy).not.toHaveBeenCalled();
+    emit({
+      revision: 7,
       change: {
         preferredHostId: "H",
         targetHostId: "H",
@@ -746,12 +765,152 @@ describe("mountSelectionAuthorityBridge", () => {
         cause: "recovery",
       },
     });
-    expect(g4Events.length).toBe(0);
+    expect(g4Events).toHaveLength(1);
     expect(trackSpy).not.toHaveBeenCalled();
 
     unsubscribeG4();
     bridge.dispose();
     kernel.dispose();
+  });
+
+  it("resets surfaces when a reattach snapshot changes service from pool to B", async () => {
+    const reattachListeners: Array<(event: SelectionReattachRequired) => void> =
+      [];
+    let attachCount = 0;
+    const noSub: SelectionSubscription = { dispose: () => undefined };
+    const snapshot = (
+      servingPeer: SelectionRevisioned<SelectionChange>["change"]["servingPeer"],
+    ) => ({
+      contractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+      revision: attachCount,
+      preferredHostId: "B",
+      targetHostId: "B",
+      effectiveHostId: "B",
+      servingPeer,
+      noPeerPresentation: null,
+      leases: [],
+    });
+    const client: SelectionAuthorityClient = {
+      attach: () => {
+        attachCount += 1;
+        return Promise.resolve({
+          ok: true,
+          incarnationId: `reattach-${attachCount}`,
+          snapshot: snapshot(
+            attachCount === 1
+              ? { kind: "pool" }
+              : { kind: "computer", hostId: "B" },
+          ),
+        });
+      },
+      reportEvidence: () => Promise.resolve(),
+      activate: () => Promise.resolve({ ok: false, reason: "not-attached" }),
+      onSelectionChanged: () => noSub,
+      onLeasesChanged: () => noSub,
+      onReattachRequired: (listener) => {
+        reattachListeners.push(listener);
+        return noSub;
+      },
+    };
+    const kernel = await startKernel(client);
+    const bridge = mountBridge({ client, kernel });
+    const resets: Array<Parameters<FollowingSurfaceResetListener>[0]> = [];
+    const unsubscribe = subscribeFollowingSurfaceReset((event) =>
+      resets.push(event),
+    );
+    onTestFinished(() => {
+      unsubscribe();
+      bridge.dispose();
+      kernel.dispose();
+    });
+    expect(kernel.snapshot().servingPeer).toEqual({ kind: "pool" });
+    for (const listener of reattachListeners) listener({ revision: 2 });
+    await flushMicrotasks();
+    expect(kernel.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: "B",
+    });
+    expect(resets).toEqual([
+      { previousEffectiveHostId: null, nextEffectiveHostId: "B" },
+    ]);
+  });
+
+  it("keeps a silent fleet shift from consuming the later recovery notice", async () => {
+    const listeners: Array<
+      (event: SelectionRevisioned<SelectionChange>) => void
+    > = [];
+    const noSub: SelectionSubscription = { dispose: () => undefined };
+    const client: SelectionAuthorityClient = {
+      attach: () =>
+        Promise.resolve({
+          ok: true,
+          incarnationId: "inc-fleet-recovery",
+          snapshot: {
+            contractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+            revision: 4,
+            preferredHostId: "B",
+            targetHostId: "B",
+            effectiveHostId: "B",
+            servingPeer: { kind: "computer", hostId: "B" },
+            noPeerPresentation: null,
+            leases: [],
+          },
+        }),
+      reportEvidence: () => Promise.resolve(),
+      activate: () => Promise.resolve({ ok: false, reason: "not-attached" }),
+      onSelectionChanged: (listener) => {
+        listeners.push(listener);
+        return noSub;
+      },
+      onLeasesChanged: () => noSub,
+      onReattachRequired: () => noSub,
+    };
+    const toastSpy = vi.spyOn(toast, "info");
+    const trackSpy = vi.spyOn(Analytics.getInstance(), "track");
+    const kernel = await startKernel(client);
+    const bridge = mountBridge({ client, kernel });
+    onTestFinished(() => {
+      bridge.dispose();
+      kernel.dispose();
+    });
+    const emit = (event: SelectionRevisioned<SelectionChange>): void => {
+      for (const listener of listeners) listener(event);
+    };
+
+    emit({
+      revision: 5,
+      change: {
+        preferredHostId: "C",
+        targetHostId: "C",
+        previousEffectiveHostId: "B",
+        effectiveHostId: "B",
+        previousServingPeer: { kind: "computer", hostId: "B" },
+        servingPeer: { kind: "computer", hostId: "C" },
+        noPeerPresentation: null,
+        cause: "fleet-shift",
+      },
+    });
+    expect(trackSpy).not.toHaveBeenCalled();
+    expect(toastSpy).not.toHaveBeenCalled();
+
+    emit({
+      revision: 6,
+      change: {
+        preferredHostId: "C",
+        targetHostId: "C",
+        previousEffectiveHostId: "B",
+        effectiveHostId: "C",
+        previousServingPeer: { kind: "computer", hostId: "C" },
+        servingPeer: { kind: "computer", hostId: "C" },
+        noPeerPresentation: null,
+        cause: "recovery",
+      },
+    });
+    expect(toastSpy).toHaveBeenCalledExactlyOnceWith("Switched to C");
+    expect(trackSpy).toHaveBeenCalledExactlyOnceWith(
+      AnalyticsEvent.HostRecovered,
+      null,
+    );
   });
 
   it("(e) a replayed/stale revision narrates at most once", async () => {
@@ -923,10 +1082,14 @@ describe("mountSelectionAuthorityBridge", () => {
         );
       }
       expect(trackSpy).toHaveBeenCalledWith(AnalyticsEvent.HostFailover, null);
-      expect(onReset).toHaveBeenCalledExactlyOnceWith({
-        previousEffectiveHostId: "target",
-        nextEffectiveHostId: "candidate",
-      });
+      if (poolConfigured) {
+        expect(onReset).not.toHaveBeenCalled();
+      } else {
+        expect(onReset).toHaveBeenCalledExactlyOnceWith({
+          previousEffectiveHostId: "target",
+          nextEffectiveHostId: "candidate",
+        });
+      }
     },
   );
 
@@ -2037,11 +2200,15 @@ describe("mountSelectionAuthorityBridge", () => {
         onReattachRequired: vi.fn(() => ({ dispose: () => undefined })),
       } satisfies SelectionAuthorityClient;
       const toastSpy = vi.spyOn(toast, "info");
+      const resetSpy = vi.fn<FollowingSurfaceResetListener>();
+      const unsubscribeReset = subscribeFollowingSurfaceReset(resetSpy);
       const kernel = await startKernel(client);
       const bridge = mountBridge({ client, kernel });
+      resetSpy.mockClear();
       onTestFinished(() => {
         bridge.dispose();
         kernel.dispose();
+        unsubscribeReset();
       });
 
       const olderMainEvent = {
@@ -2066,6 +2233,45 @@ describe("mountSelectionAuthorityBridge", () => {
         kind: "computer",
         hostId: "host-b",
       });
+      expect(toastSpy).not.toHaveBeenCalled();
+      expect(resetSpy).toHaveBeenCalledExactlyOnceWith({
+        previousEffectiveHostId: null,
+        nextEffectiveHostId: "host-b",
+      });
+
+      const poolResumed = {
+        revision: 6,
+        change: {
+          preferredHostId: "host-b",
+          targetHostId: "host-b",
+          effectiveHostId: "host-b",
+          previousEffectiveHostId: "host-b",
+          servingPeer: { kind: "pool" },
+          noPeerPresentation: null,
+          cause: "failover",
+        },
+      };
+      for (const listener of selectionListeners) {
+        Reflect.apply(listener, undefined, [poolResumed]);
+      }
+      expect(resetSpy).toHaveBeenCalledTimes(2);
+      resetSpy.mockClear();
+      const poolPickChange = {
+        revision: 7,
+        change: {
+          preferredHostId: "host-c",
+          targetHostId: "host-c",
+          effectiveHostId: "host-c",
+          previousEffectiveHostId: "host-b",
+          servingPeer: { kind: "pool" },
+          noPeerPresentation: null,
+          cause: "fleet-shift",
+        },
+      };
+      for (const listener of selectionListeners) {
+        Reflect.apply(listener, undefined, [poolPickChange]);
+      }
+      expect(resetSpy).not.toHaveBeenCalled();
       expect(toastSpy).not.toHaveBeenCalled();
     });
   });

@@ -2607,9 +2607,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       effective?.status === "ready" && this.departures.has(effective.hostId);
     // With the cloud open, this machine's own computer holds nothing while it
     // starts or restarts: the cloud serves at once, and the computer takes
-    // over again once it has been ready for the return window (the owner's
-    // "Traycer cloud at once"). A remote computer's restart, and any
-    // reconnect, keep their holds.
+    // over again once it has been ready for the return window. A remote
+    // computer's restart, and any reconnect, keep their holds.
     // Down, not merely busy: the outage lane also runs for a HostController job
     // that restarts nothing (a lifecycle mode change, a service registration),
     // and its lease reads `restarting-expected` while its session is up. That
@@ -2703,11 +2702,11 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   }
 
   /**
-   * The ready computer that serves, in one order from the first pass (the
-   * owner's "A ready computer serves"): the effective computer; else the
-   * computer serving now, which keeps serving while a pick connects; else the
-   * target, this machine's own computer and the most recently used ready
-   * remote. The cloud serves only when none is ready.
+   * The ready computer that serves, in one order from the first pass: the
+   * effective computer; else the computer serving now, which keeps serving
+   * while a pick connects; else the target, this machine's own computer and
+   * the most recently used ready remote. The cloud serves only when none is
+   * ready.
    *
    * A pick that comes back while another computer serves takes over once it
    * has been `ready` for {@link FAILOVER_CANDIDATE_STABILITY_MS}, and the

@@ -59,8 +59,7 @@ type BaselineEntry =
        * generation). Never for a store that survives its session.
        *
        * A closed list, not a reason anyone can write: only the keys in
-       * {@link SESSION_LIFETIME_KEYS} may carry it, and adding a key needs the
-       * head's ruling.
+       * {@link SESSION_LIFETIME_KEYS} may carry it.
        */
       readonly class: "SESSION-LIFETIME";
       readonly reason: string;
@@ -79,7 +78,7 @@ const RULING_TEXT: Readonly<Record<"G1" | "G3" | "G4", string>> = {
 
 const HOST_ID_LIFETIME_REF = /^(?:desktop|cli)-v1\.5\.4:[^:]+:\d+(?:-\d+)?$/;
 
-/** The only stores ruled to carry `SESSION-LIFETIME`; a key is added by the head's ruling. */
+/** The only stores that may carry `SESSION-LIFETIME`. */
 const SESSION_LIFETIME_KEYS: ReadonlySet<string> = new Set([
   "shared/host-transport/remote/pool-session-presence.ts::versionRefusals",
 ]);
