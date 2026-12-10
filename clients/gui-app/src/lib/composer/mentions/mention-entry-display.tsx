@@ -6,6 +6,7 @@ import {
   GitBranch,
   Globe2,
   Layers,
+  MessagesSquare,
   type LucideIcon,
 } from "lucide-react";
 import type { ReactElement } from "react";
@@ -204,6 +205,16 @@ export function iconForSuggestion(entry: MentionSuggestionEntry): ReactElement {
 /** Icon for the **Agents** mention category. */
 export function agentCategoryIcon(): ReactElement {
   return <Bot className={MENU_ICON_CLASS} aria-hidden />;
+}
+
+/** Icon for the **Bots** mention category: the task panel's Bots tab icon. */
+export function botCategoryIcon(): ReactElement {
+  return <Bot className={MENU_ICON_CLASS} aria-hidden />;
+}
+
+/** Icon for the **Threads** mention category: the Threads tab icon. */
+export function threadCategoryIcon(): ReactElement {
+  return <MessagesSquare className={MENU_ICON_CLASS} aria-hidden />;
 }
 
 /** Icon for the **Terminals** mention category and its rows. */

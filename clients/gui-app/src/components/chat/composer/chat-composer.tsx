@@ -1061,6 +1061,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     profileId,
     mentionRoots: resolvedMentionRoots,
     currentEpicId,
+    currentChatId: taskId,
     isActive: focused,
     localSlashCommands,
   });

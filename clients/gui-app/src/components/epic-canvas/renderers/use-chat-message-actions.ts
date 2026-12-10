@@ -456,6 +456,8 @@ export function useChatMessageActions(
     messageInput,
     revertOnEditOpen,
   } = input;
+  // The chat an inline edit is re-sent to; its @-menu leaves its own bot out.
+  const chatId = node.id;
 
   /**
    * What a revert from the message being edited would touch.
@@ -1131,6 +1133,7 @@ export function useChatMessageActions(
           mentionRoots,
           fallbackToGlobalMentionRoots,
           currentEpicId,
+          currentChatId: chatId,
           onSnapshot: updateInlineEdit,
           onSubmit: submitInlineEdit,
           onCancel: () => {
@@ -1166,6 +1169,7 @@ export function useChatMessageActions(
       canModifyMessages,
       confirmingDeleteMessageId,
       currentEpicId,
+      chatId,
       deleteMessageSuffix,
       dispatchUi,
       editSettings,

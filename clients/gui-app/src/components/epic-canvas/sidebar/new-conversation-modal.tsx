@@ -1482,6 +1482,8 @@ function ComputerNewConversationModalBody(
     profileId,
     mentionRoots,
     currentEpicId: epicId,
+    // The conversation is not created yet: it has no bot to leave out.
+    currentChatId: null,
     isActive: true,
     // No chat exists yet, so there is nothing a `/btw` could fork.
     localSlashCommands: NO_LOCAL_SLASH_COMMANDS,

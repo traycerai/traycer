@@ -30,6 +30,8 @@ function context(
     epicEntries: [],
     currentEpicId: null,
     agentEntries: [],
+    botEntries: [],
+    threadEntries: [],
     terminalEntries: [],
     browserTabEntries: [],
     epicAttachedRoots: new Set(),

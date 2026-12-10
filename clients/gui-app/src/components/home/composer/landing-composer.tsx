@@ -803,6 +803,7 @@ function ComputerLandingComposer(
     profileId,
     mentionRoots,
     currentEpicId: null,
+    currentChatId: null,
     // Mirror the chat editor's activity (see `isActive` below): skip the eager
     // catalog fetch when the landing surface is occluded.
     isActive: activityEnabled,

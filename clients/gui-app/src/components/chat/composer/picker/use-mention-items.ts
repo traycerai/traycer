@@ -82,6 +82,12 @@ import {
   type TaskHomeDirectory,
 } from "@/lib/terminals/terminal-title";
 import { useTaskHomeDirectory } from "@/hooks/terminal/use-task-home-directory";
+import {
+  NO_TASK_BOT_MENTION_ENTRIES,
+  chatMentionEntry,
+  taskBotMentionEntries,
+  type TaskBotMentionEntries,
+} from "./task-bot-mention-entries";
 import type { CanonicalTerminalSessionInfo } from "@traycer/protocol/host/terminal/unary-schemas";
 
 import type {
@@ -109,6 +115,12 @@ export interface UseMentionItemsParams {
   readonly hostClient: HostClient<HostRpcRegistry> | null;
   readonly mentionRoots: ReadonlyArray<string>;
   readonly currentEpicId: string | null;
+  /**
+   * The chat this composer writes to, or `null` where there is none yet (a
+   * new task or conversation). Its own bot, and the chat itself, are not
+   * offered under Bots or Threads.
+   */
+  readonly currentChatId: string | null;
 }
 
 interface MentionPickerSlice {
@@ -140,7 +152,13 @@ function selectMentionSlice(state: {
 }
 
 export function useMentionItems(params: UseMentionItemsParams): void {
-  const { pickerStore, hostClient, mentionRoots, currentEpicId } = params;
+  const {
+    pickerStore,
+    hostClient,
+    mentionRoots,
+    currentEpicId,
+    currentChatId,
+  } = params;
 
   const slice = useStore(pickerStore, useShallow(selectMentionSlice));
   const { active, sessionId, query, step, hasPublishedItems } = slice;
@@ -187,6 +205,20 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     // the list only changes if an Agent is added/removed while the picker is
     // open, which re-snapshots on the next open.
   }, [active, handle, currentEpicId]);
+  // The task's bots and threads, named and ordered as the task panel lists
+  // them, snapshot on open like the Agent list above.
+  const taskBotEntries = useMemo<TaskBotMentionEntries>(() => {
+    if (!active || handle === null || currentEpicId === null) {
+      return NO_TASK_BOT_MENTION_ENTRIES;
+    }
+    const state = handle.store.getState();
+    return taskBotMentionEntries({
+      state,
+      epicId: currentEpicId,
+      epicTitle: taskMentionTitle(state.epic.title),
+      currentChatId,
+    });
+  }, [active, handle, currentEpicId, currentChatId]);
 
   // Plain terminals are the one Task entity that never reaches the Y.Doc - the
   // host's `terminal.list` is their source of truth - so unlike the Agent and
@@ -389,6 +421,8 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       epicEntries: EMPTY_EPIC_ENTRIES,
       currentEpicId,
       agentEntries: EMPTY_AGENT_ENTRIES,
+      botEntries: EMPTY_AGENT_ENTRIES,
+      threadEntries: EMPTY_AGENT_ENTRIES,
       terminalEntries: EMPTY_TERMINAL_ENTRIES,
       browserTabEntries: EMPTY_BROWSER_TAB_ENTRIES,
       epicAttachedRoots,
@@ -407,6 +441,8 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       epicEntries: EMPTY_EPIC_ENTRIES,
       currentEpicId,
       agentEntries: EMPTY_AGENT_ENTRIES,
+      botEntries: EMPTY_AGENT_ENTRIES,
+      threadEntries: EMPTY_AGENT_ENTRIES,
       terminalEntries: EMPTY_TERMINAL_ENTRIES,
       browserTabEntries: EMPTY_BROWSER_TAB_ENTRIES,
       epicAttachedRoots,
@@ -539,6 +575,8 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       epicEntries: epicRequests.length > 0 ? epicEntries : EMPTY_EPIC_ENTRIES,
       currentEpicId,
       agentEntries: epicAgentEntries,
+      botEntries: taskBotEntries.bots,
+      threadEntries: taskBotEntries.threads,
       terminalEntries: epicTerminalEntries,
       browserTabEntries,
       epicAttachedRoots,
@@ -548,6 +586,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     [
       currentEpicId,
       epicAgentEntries,
+      taskBotEntries,
       epicTerminalEntries,
       epicAttachedRoots,
       browserTabEntries,
@@ -938,23 +977,16 @@ function buildChatMentionEntry(
   epicId: string,
   epicTitle: string,
 ): EpicChatMentionEntry {
-  return {
-    kind: "epic-chat",
-    id: `chat:${epicId}:${chat.id}`,
-    token: `chat:${epicId}/${chat.id}`,
+  return chatMentionEntry(chat, {
     epicId,
     epicTitle,
-    chatId: chat.id,
     // The picker addresses the durable Agent, so an untitled record falls back
     // to "Untitled agent". A record whose stored title
     // literally reads "Untitled chat" keeps that text - it is data, not a
     // fallback, and is indistinguishable from a title the user chose.
     label: displayTitle(chat.title, "agent"),
     description: epicTitle,
-    parentId: chat.parentId,
-    updatedAt: chat.updatedAt,
-    archived: chat.archivedAt !== null,
-  };
+  });
 }
 
 /**

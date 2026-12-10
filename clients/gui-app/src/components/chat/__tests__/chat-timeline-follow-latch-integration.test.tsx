@@ -1006,6 +1006,7 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
         mentionRoots: [],
         fallbackToGlobalMentionRoots: true,
         currentEpicId: "epic-1",
+        currentChatId: "chat-1",
         onSnapshot: () => undefined,
         onSubmit: () => undefined,
         onCancel: () => undefined,

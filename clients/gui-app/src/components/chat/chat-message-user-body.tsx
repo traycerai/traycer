@@ -1073,6 +1073,7 @@ function InlineUserMessageEditor({
     profileId: editing.slashProfileId,
     mentionRoots: resolvedMentionRoots,
     currentEpicId: editing.currentEpicId,
+    currentChatId: editing.currentChatId,
     isActive: focused,
     // An edited message is re-sent to THIS chat; there is no fork to offer.
     localSlashCommands: NO_LOCAL_SLASH_COMMANDS,

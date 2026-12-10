@@ -17,6 +17,11 @@ export interface UseComposerPickerItemsParams {
   readonly profileId: string | null;
   readonly mentionRoots: ReadonlyArray<string>;
   readonly currentEpicId: string | null;
+  /**
+   * The chat this composer writes to, `null` where there is none yet. The
+   * @-menu leaves its own bot out of Bots (see `useMentionItems`).
+   */
+  readonly currentChatId: string | null;
   // Whether this composer is the active/focused one. Gates the eager
   // command-catalog fetch so inactive-but-mounted composers (e.g. hidden chat
   // tiles) do not subscribe to `agent.gui.listCommands`.
@@ -41,6 +46,7 @@ export function useComposerPickerItems(
     hostClient: params.hostClient,
     mentionRoots: params.mentionRoots,
     currentEpicId: params.currentEpicId,
+    currentChatId: params.currentChatId,
   });
   useSlashItems({
     pickerStore: params.pickerStore,

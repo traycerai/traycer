@@ -66,6 +66,8 @@ export interface ChatMessageEditing {
   readonly mentionRoots: ReadonlyArray<string>;
   readonly fallbackToGlobalMentionRoots: boolean;
   readonly currentEpicId: string | null;
+  /** The chat the edited message is re-sent to. */
+  readonly currentChatId: string | null;
   readonly onSnapshot: (
     content: JsonContent,
     selection: { from: number; to: number },
