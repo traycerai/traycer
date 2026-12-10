@@ -1841,7 +1841,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         const afterSet = new Set(
           get().drafts.find((d) => d.id === id)?.workspace.folders ?? [],
         );
-        notifyDraftLocalEdit(id);
+        notifyDraftNeedsSync(id);
         return before.filter((path) => !afterSet.has(path));
       },
 
@@ -1858,7 +1858,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
             },
           ),
         );
-        notifyDraftLocalEdit(id);
+        notifyDraftNeedsSync(id);
       },
 
       setDraftWorkspacePrimary: (id, folderPath) => {
@@ -1874,7 +1874,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
             },
           ),
         );
-        notifyDraftLocalEdit(id);
+        notifyDraftNeedsSync(id);
       },
     }),
     {
@@ -2316,10 +2316,12 @@ function projectLandingMirrorState(
     ...((draft.localContentGeneration ?? 0) > draft.syncedGeneration
       ? {
           localContentEdit: true,
-          ...(draft.editAccount === undefined
-            ? {}
-            : { editAccount: draft.editAccount }),
         }
+      : {}),
+    ...(draft.editAccount !== undefined &&
+    ((draft.localContentGeneration ?? 0) > draft.syncedGeneration ||
+      draft.retainedContentEditId !== undefined)
+      ? { editAccount: draft.editAccount }
       : {}),
   };
 }

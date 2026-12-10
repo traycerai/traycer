@@ -83,6 +83,8 @@ async function openDesktopWindowWithRetractResult(
   bridge: (preload: LandingSendsBridge) => LandingSendsBridge,
   retractResult: "success" | "unsupported" | "transient",
 ) {
+  let currentRetractResult = retractResult;
+  const retractOutcomes: Array<"success" | "unsupported" | "transient"> = [];
   vi.resetModules();
   const desktop = await LandingSendsTestMain.start(null);
   main = desktop;
@@ -116,7 +118,8 @@ async function openDesktopWindowWithRetractResult(
     "drafts.retract",
     RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS.callerVersion,
     () => {
-      if (retractResult === "unsupported")
+      retractOutcomes.push(currentRetractResult);
+      if (currentRetractResult === "unsupported")
         throw new HostRpcError({
           code: "E_HOST_UNSUPPORTED",
           message: "draft retraction is unsupported",
@@ -124,7 +127,7 @@ async function openDesktopWindowWithRetractResult(
           method: "drafts.retract",
           fatalDetails: null,
         });
-      if (retractResult === "transient")
+      if (currentRetractResult === "transient")
         throw new Error("temporary host failure");
       return { retracted: true };
     },
@@ -165,6 +168,10 @@ async function openDesktopWindowWithRetractResult(
     drafts,
     mirror,
     signIn,
+    setRetractResult: (result: "success" | "unsupported" | "transient") => {
+      currentRetractResult = result;
+    },
+    retractOutcomes,
     apply: async (document: DraftDocument) => {
       const applied = mirror.applyIncomingDraftDocument(document);
       await vi.advanceTimersByTimeAsync(mirror.LANDING_APPLY_WINDOW_MS);
@@ -179,7 +186,12 @@ async function openDesktopWindowWithRetractResult(
         timing: undefined,
       });
       await session.refresh();
-      stops.push(held.startHeldLandingSends({ clientFor: () => null }));
+      stops.push(
+        held.startHeldLandingSends({
+          clientFor: () => null,
+          deleteClientFor: (hostId) => (hostId === HOST_ID ? client : null),
+        }),
+      );
     },
     retracts: () =>
       messenger.calls
@@ -262,7 +274,7 @@ it("records the full foreign retract target before the mounted delivery driver s
   ).toBe(false);
 });
 
-it("settles an unsupported foreign retract but keeps a transient failure owed", async () => {
+it("keeps unsupported and transient foreign retracts owed until A succeeds", async () => {
   const unsupported = await openDesktopWindowWithRetractResult(
     (preload) => preload,
     "unsupported",
@@ -271,10 +283,29 @@ it("settles an unsupported foreign retract but keeps a transient failure owed", 
   await unsupported.mount();
   unsupported.drafts.useLandingDraftStore.getState().deleteDraft(DRAFT);
 
+  await vi.waitFor(() => expect(unsupported.retracts()).toHaveLength(1));
+  expect(unsupported.main.view().deliveries).toMatchObject([owedByA]);
+  expect(unsupported.retracts()).toEqual([
+    { draftId: DRAFT, owner: ACCOUNT_A },
+  ]);
+
+  unsupported.signIn(ACCOUNT_B);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(unsupported.retracts()).toEqual([
+    { draftId: DRAFT, owner: ACCOUNT_A },
+  ]);
+  expect(unsupported.main.view().deliveries).toMatchObject([owedByA]);
+  expect(unsupported.retractOutcomes).toEqual(["unsupported"]);
+
+  unsupported.setRetractResult("success");
+  unsupported.signIn(ACCOUNT_A);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(unsupported.retractOutcomes).toEqual(["unsupported", "success"]);
   await vi.waitFor(() =>
     expect(unsupported.main.view().deliveries).toEqual([]),
   );
   expect(unsupported.retracts()).toEqual([
+    { draftId: DRAFT, owner: ACCOUNT_A },
     { draftId: DRAFT, owner: ACCOUNT_A },
   ]);
 
@@ -293,4 +324,5 @@ it("settles an unsupported foreign retract but keeps a transient failure owed", 
     expect(transient.retracts().length).toBeGreaterThan(1),
   );
   expect(transient.main.view().deliveries).toMatchObject([owedByA]);
+  expect(transient.retractOutcomes).toEqual(["transient", "transient"]);
 });

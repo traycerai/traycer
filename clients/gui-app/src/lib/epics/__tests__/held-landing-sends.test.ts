@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
+import { accountBucketHash } from "@traycer-clients/shared/auth/account-bucket-hash";
 import { hostRpcRegistry, type DraftDocument } from "@traycer/protocol/host";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -162,8 +163,11 @@ class FakeHost {
   readonly lookupSignals: AbortSignal[] = [];
   readonly rows = new Map<string, DraftDocument>();
   readonly upsertAttempts = new Set<string>();
+  readonly upsertAttemptCounts = new Map<string, number>();
   beforeUpsert: Promise<void> | null = null;
   readonly deleteAttempts: string[] = [];
+  readonly deleteRequestOwners: Array<string | null> = [];
+  readonly deleteUnsupported = new Set<string>();
   onDeleteAttempt: ((draftId: string) => void) | null = null;
   listCalls = 0;
   deleteBlocked = false;
@@ -171,6 +175,7 @@ class FakeHost {
   readonly deleteErrors = new Map<string, string>();
 
   mirrorClient(userId: string, modules: MirrorHostModules) {
+    let requestOwner: string | null = userId;
     const messenger = new modules.mock.MockHostMessenger<HostRpcRegistry>({
       registry: hostRpcRegistry,
       requestId: () => "landing-draft-mirror",
@@ -193,6 +198,10 @@ class FakeHost {
       { major: 2, minor: 0 },
       async ({ draft }) => {
         this.upsertAttempts.add(draft.draftId);
+        this.upsertAttemptCounts.set(
+          draft.draftId,
+          (this.upsertAttemptCounts.get(draft.draftId) ?? 0) + 1,
+        );
         await this.beforeUpsert;
         const row = adoptedOffer(draft.draftId, HOST);
         this.rows.set(draft.draftId, row);
@@ -204,9 +213,18 @@ class FakeHost {
       { major: 1, minor: 0 },
       async ({ draftId }) => {
         this.deleteAttempts.push(draftId);
+        this.deleteRequestOwners.push(requestOwner);
         this.onDeleteAttempt?.(draftId);
         await this.beforeDelete;
         if (this.deleteBlocked) throw new Error("delete blocked");
+        if (this.deleteUnsupported.has(draftId))
+          throw new modules.messenger.HostRpcError({
+            code: "E_HOST_UNSUPPORTED",
+            message: "draft deletion is unsupported",
+            requestId: "landing-draft-mirror",
+            method: "drafts.delete",
+            fatalDetails: null,
+          });
         const message = this.deleteErrors.get(draftId);
         if (message !== undefined)
           throw new modules.messenger.HostRpcError({
@@ -226,7 +244,8 @@ class FakeHost {
       findHostById: (id) => (id === entry.hostId ? entry : null),
       messenger,
     });
-    const setOwner = (owner: string | null) =>
+    const setOwner = (owner: string | null) => {
+      requestOwner = owner;
       root.setRequestContext(
         owner === null
           ? null
@@ -239,6 +258,7 @@ class FakeHost {
               origin: "renderer",
             }),
       );
+    };
     setOwner(userId);
     return {
       requester: root.createRequester(entry),
@@ -337,7 +357,7 @@ interface SendWindow {
   readonly mirrorUpserts: () => Array<{ draftId: string; owner: string }>;
   /** Starts this window's driver, as the app mounts it. */
   readonly drive: () => void;
-  readonly driveWithoutMirror: () => void;
+  readonly driveWithoutMirror: () => () => void;
 }
 
 const stops: (() => void)[] = [];
@@ -478,17 +498,16 @@ async function openWindow(
       if (window.userId === null || window.userId === undefined)
         throw new Error("sign in before routing deletes");
       const client = window.host.mirrorClient(window.userId, mirrorModules);
-      stops.push(
-        client.dispose,
-        held.startHeldLandingSends({
-          clientFor,
-          ...subscriptions,
-          deleteClientFor: (hostId) =>
-            hostId === HOST && window.hostClient?.ready !== false
-              ? client.requester
-              : null,
-        }),
-      );
+      const stop = held.startHeldLandingSends({
+        clientFor,
+        ...subscriptions,
+        deleteClientFor: (hostId) =>
+          hostId === HOST && window.hostClient?.ready !== false
+            ? client.requester
+            : null,
+      });
+      stops.push(client.dispose, stop);
+      return stop;
     },
   };
 }
@@ -3077,7 +3096,67 @@ describe("a landing Send on the desktop", () => {
     });
   });
 
-  it("retains a real sibling edit when the host ack for it arrives between Send and delivery", async () => {
+  it("keeps delivered Send deletion debt owed to A after an unsupported reply", async () => {
+    const host = new FakeHost();
+    host.rows.set(DRAFT, adoptedOffer(DRAFT, HOST));
+    host.deleteUnsupported.add(DRAFT);
+    const main = await startMain(null);
+    const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
+    await applyIncoming(sender, adoptedOffer(DRAFT, HOST));
+    await writeDraft(sender, DRAFT, "ship it");
+    const stopAliceDriver = sender.driveWithoutMirror();
+    const sent = await pressSend(sender, "epic-a", ALICE, DRAFT);
+    if (sent.kind !== "send") throw new Error(sent.reason);
+    expect(await sent.send.settle("landed")).toBe("settled");
+
+    await elapse(SETTLE_RETRY_MS);
+    await vi.waitFor(() =>
+      expect(host.deleteAttempts.length).toBeGreaterThan(0),
+    );
+    expect(main.view().deliveries).toMatchObject([
+      {
+        draftId: DRAFT,
+        final: true,
+        deleteTarget: { hostId: HOST, accountId: ALICE },
+      },
+    ]);
+    const attemptsBeforeB = host.deleteAttempts.length;
+    expect(host.deleteRequestOwners).toEqual(
+      Array.from({ length: attemptsBeforeB }, () => ALICE),
+    );
+    expect(host.rows.has(DRAFT)).toBe(true);
+    stopAliceDriver();
+
+    const viewer = await openWindow(main, { id: "w2", userId: BOB, host });
+    const stopBobDriver = viewer.driveWithoutMirror();
+    await elapse(SETTLE_RETRY_MS);
+    expect(main.view().deliveries).toMatchObject([
+      {
+        draftId: DRAFT,
+        final: true,
+        deleteTarget: { hostId: HOST, accountId: ALICE },
+      },
+    ]);
+    expect(host.deleteAttempts).toHaveLength(attemptsBeforeB);
+    expect(host.deleteRequestOwners).toEqual(
+      Array.from({ length: attemptsBeforeB }, () => ALICE),
+    );
+    expect(host.rows.has(DRAFT)).toBe(true);
+    stopBobDriver();
+
+    host.deleteUnsupported.delete(DRAFT);
+    const retry = await openWindow(main, { id: "w3", userId: ALICE, host });
+    retry.driveWithoutMirror();
+    await elapse(SETTLE_RETRY_MS);
+    await vi.waitFor(() => expect(main.view().deliveries).toEqual([]));
+    expect(host.deleteAttempts.length).toBeGreaterThan(attemptsBeforeB);
+    expect(host.deleteRequestOwners).toEqual(
+      Array.from({ length: host.deleteAttempts.length }, () => ALICE),
+    );
+    expect(host.rows.has(DRAFT)).toBe(false);
+  });
+
+  async function prepareRetainedReplacement() {
     const host = new FakeHost();
     const main = await startMain(null);
     const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
@@ -3119,41 +3198,120 @@ describe("a landing Send on the desktop", () => {
     expect(replacement.retainedEdit).toBe(true);
     expect(shownDrafts(sibling)).toContain(replacement.id);
     expect(textOf(sibling, replacement.id)).toEqual(doc("new unsent text"));
-    expect(
-      sibling.drafts.useLandingDraftStore
-        .getState()
-        .drafts.find(({ id }) => id === replacement.id),
-    ).toMatchObject({
-      generation: 1,
-      syncedGeneration: 0,
-      localContentGeneration: 1,
-    });
 
-    sibling.bindMirror();
-    await sibling.mirror.flushDraftMirrorSessions([replacement.id]);
+    const retainedEditText = "A edited the retained replacement";
+    await writeDraft(sibling, replacement.id, retainedEditText);
+    const authoredReplacement = sibling.drafts.useLandingDraftStore
+      .getState()
+      .drafts.find(({ id }) => id === replacement.id);
+    expect(authoredReplacement?.content).toEqual(doc(retainedEditText));
+    expect(authoredReplacement?.editAccount).toBe(accountBucketHash(ALICE));
+    expect(authoredReplacement?.localContentGeneration).toBe(
+      authoredReplacement?.generation,
+    );
+    expect(authoredReplacement?.syncedGeneration).toBe(0);
+    return {
+      host,
+      main,
+      sibling,
+      replacementId: replacement.id,
+      retainedEditText,
+    };
+  }
+
+  async function assertMatchingAck(
+    main: LandingSendsTestMain,
+    sibling: SendWindow,
+    replacementId: string,
+    retainedEditText: string,
+  ) {
+    await sibling.mirror.flushDraftMirrorSessions([replacementId]);
     await elapse(300);
     await vi.waitFor(() =>
       expect(sibling.mirrorUpserts()).toContainEqual({
-        draftId: replacement.id,
+        draftId: replacementId,
         owner: ALICE,
       }),
     );
     await vi.waitFor(() => {
       const acknowledged = main.windows
         .get("w2")
-        .landingDrafts.find(({ id }) => id === replacement.id);
+        .landingDrafts.find(({ id }) => id === replacementId);
       expect(acknowledged?.retainedEdit).toBeUndefined();
     });
     const acknowledgedRow = sibling.drafts.useLandingDraftStore
       .getState()
-      .drafts.find(({ id }) => id === replacement.id);
+      .drafts.find(({ id }) => id === replacementId);
     expect(acknowledgedRow).toMatchObject({
       generation: acknowledgedRow?.syncedGeneration,
       editAccount: undefined,
-      content: doc("new unsent text"),
+      content: doc(retainedEditText),
+    });
+  }
+
+  async function assertPartialAck(
+    host: FakeHost,
+    sibling: SendWindow,
+    replacementId: string,
+  ) {
+    const firstAck = Promise.withResolvers<void>();
+    const laterAck = Promise.withResolvers<void>();
+    stops.push(() => {
+      firstAck.resolve();
+      laterAck.resolve();
+    });
+    host.beforeUpsert = firstAck.promise;
+    void sibling.mirror
+      .flushDraftMirrorSessions([replacementId])
+      .catch(() => undefined);
+    await vi.waitFor(() =>
+      expect(host.upsertAttemptCounts.get(replacementId)).toBe(1),
+    );
+    const sentGeneration = sibling.drafts.useLandingDraftStore
+      .getState()
+      .drafts.find(({ id }) => id === replacementId)?.generation;
+    if (sentGeneration === undefined)
+      throw new Error("missing retained replacement");
+
+    sibling.drafts.useLandingDraftStore.getState().closeDraft(replacementId);
+    await landed(sibling.drafts.flushLandingDraftProjection());
+    const closed = sibling.drafts.useLandingDraftStore
+      .getState()
+      .drafts.find(({ id }) => id === replacementId);
+    expect(closed).toMatchObject({
+      generation: sentGeneration + 1,
+      closed: true,
+      localContentGeneration: sentGeneration,
     });
 
+    host.beforeUpsert = laterAck.promise;
+    firstAck.resolve();
+    await vi.waitFor(() => {
+      const partiallyAcknowledged = sibling.drafts.useLandingDraftStore
+        .getState()
+        .drafts.find(({ id }) => id === replacementId);
+      expect(partiallyAcknowledged?.localContentGeneration).toBeUndefined();
+      expect(partiallyAcknowledged?.generation).toBeGreaterThan(
+        partiallyAcknowledged?.syncedGeneration ?? 0,
+      );
+      expect(partiallyAcknowledged?.editAccount).toBe(accountBucketHash(ALICE));
+      expect(partiallyAcknowledged?.retainedContentEditId).toBeDefined();
+    });
+    await vi.waitFor(() =>
+      expect(host.upsertAttemptCounts.get(replacementId)).toBe(2),
+    );
+  }
+
+  async function reopenRetainedReplacementUnderBob(scenario: {
+    host: FakeHost;
+    main: LandingSendsTestMain;
+    sibling: SendWindow;
+    replacementId: string;
+    retainedEditText: string;
+  }) {
+    const { host, main, sibling, replacementId, retainedEditText } = scenario;
     sibling.setMirrorAccount(BOB);
+    sibling.drafts.useLandingDraftStore.getState().openDraft(replacementId);
     await vi.waitFor(() =>
       expect(
         sibling.mirrorUpserts().filter(({ owner }) => owner === BOB),
@@ -3163,18 +3321,48 @@ describe("a landing Send on the desktop", () => {
 
     main.closeWindow("w2");
     const cold = await openWindow(main, { id: "w2", userId: BOB, host });
-    expect(shownDrafts(cold)).toEqual([replacement.id]);
-    expect(textOf(cold, replacement.id)).toEqual(doc("new unsent text"));
+    expect(shownDrafts(cold)).toEqual([replacementId]);
+    expect(textOf(cold, replacementId)).toEqual(doc(retainedEditText));
     const coldRow = cold.drafts.useLandingDraftStore
       .getState()
-      .drafts.find(({ id }) => id === replacement.id);
-    expect(coldRow).toMatchObject({
-      generation: coldRow?.syncedGeneration,
-      editAccount: undefined,
-    });
+      .drafts.find(({ id }) => id === replacementId);
     cold.bindMirror();
+    await elapse(300);
     await vi.waitFor(() => expect(cold.mirrorUpserts()).toEqual([]));
-  });
+    return coldRow;
+  }
+
+  it.each(["matching ACK", "partial ACK after close"] as const)(
+    "keeps a real sibling edit through %s, B switch, and cold reopen",
+    async (acknowledgement) => {
+      const { host, main, sibling, replacementId, retainedEditText } =
+        await prepareRetainedReplacement();
+      sibling.bindMirror();
+      if (acknowledgement === "matching ACK")
+        await assertMatchingAck(main, sibling, replacementId, retainedEditText);
+      else await assertPartialAck(host, sibling, replacementId);
+
+      const coldRow = await reopenRetainedReplacementUnderBob({
+        host,
+        main,
+        sibling,
+        replacementId,
+        retainedEditText,
+      });
+      if (acknowledgement === "matching ACK") {
+        expect(coldRow).toMatchObject({
+          generation: coldRow?.syncedGeneration,
+          editAccount: undefined,
+        });
+      } else {
+        expect(coldRow?.generation).toBeGreaterThan(
+          coldRow?.syncedGeneration ?? 0,
+        );
+        expect(coldRow?.editAccount).toBe(accountBucketHash(ALICE));
+        expect(coldRow?.retainedContentEditId).toBeDefined();
+      }
+    },
+  );
 
   it("keeps recent-tab recovery when the delivery ledger is temporarily unreadable", async () => {
     const host = new FakeHost();
