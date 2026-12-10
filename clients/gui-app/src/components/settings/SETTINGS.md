@@ -1101,7 +1101,7 @@ Personal and team page is (`PersonalPageFrame`). In a pool
 build, configuration read families use the pool requester's readiness,
 capabilities and cache identity even with no selected computer. This includes
 running computers, items, MCP servers, plans, secrets and member dialogs;
-host-owned status, local values and held-item reviews retain their target host.
+host-owned status, local values and retrospective evidence retain their target host.
 The MCP servers page (`environment-mcp-servers.tsx`) lists every server once
 from `environment.configuration.mcpServers.list`. The list is headed **Connected
 servers**, with **Add a server** at the end of that heading, including on the
@@ -1277,7 +1277,7 @@ help line ("Returns {host} to its own settings: it stops receiving Personal
 and reporting to it. Shows what Personal manages here first. Nothing in
 Personal is deleted.") while any plane is not `stopped` and not fully
 `local`. `Details` opens the
-retrospective sheet (`environment.review@1.1` evidence and held rows); Got it
+retrospective sheet (`environment.review@1.1` evidence); Got it
 records acknowledgement (`environment.review.record`) and Escape does not. A
 Local picker row's subtitle (`its own settings, not in Personal yet`,
 `partly in Personal`, `stopped using Personal`) and `Move to Personal` /
@@ -1285,52 +1285,18 @@ Local picker row's subtitle (`its own settings, not in Personal yet`,
 badge reads "Settings on this computer only" on hover. A computer that runs a
 team's settings (`principal.kind === "team"`) has no Local row whatever its
 planes read, and the retrospective sheet lists what is still on it without
-`Move to Personal`. The Secrets page's
-`N commands from {host} are on hold until you choose · Review them` line
-(`1 command … is on hold until you choose · Review it`) opens the same sheet
-for that host's held rows, where Approve and Discard answer one row through
-the app's own call to authn on the person's sign-in. The sheet tells an upload
-as one nobody asked for only while that host's planes read
-`shared_unrecorded`, dated by that host's own record of it; for any other
-host, one that cannot be read included, the line opens Personal's review
-(Team ▸ Review) instead. Stop using Personal opens the preview
+`Move to Personal`. The sheet tells an upload as one nobody asked for only
+while that host's planes read `shared_unrecorded`, dated by that host's own
+record of it. Stop using Personal opens the preview
 (`environment.move.stopPreview`) and confirm (`environment.move.stop`) after
-every needs-choice row has Keep locally, Remove from this computer, or
-Resolve.
+every needs-choice row has Keep on this computer or Remove from this computer.
 
-**Team ▸ Review** (`move/team-environment-review-session.tsx`).
-A page read from the sign-in service, a team's or Personal's, lists the configuration's held
-changes for the page's held kinds; Secrets can open the complete review.
-Review addresses that environment on the person's sign-in, even with no
-computer connected. A team's Admins and Editors, and Personal's owner, may
-Approve or Discard; Viewers may read, and an unknown or failed role grants no
-verbs. While the window's computer is a team's, or its ownership is unread,
-Personal's page shows its held rows with Review inert, and the review refuses
-Personal's choices, whichever way they are sent. Every held kind has a readable
-value: a page's one switch (Memories, Permissions ▸ Browser) reads as that
-row's label with On or Off. Apply sends the hold and displayed live revisions; Discard sends the
-hold revision. The list displays both the proposed and current validated,
-masked value, and a removal when the current item is absent. A conflict
-requires a successful reread and a fresh explicit press before applying the
-newer revision. No shown value is sent back as a write. Through a computer
-that runs Personal, its host-owned evidence, historical upload sheet and
-actions are unchanged. Skills, the guide
-and shared notes have no review workflow. Mount, window focus and this app's
-own settlement refresh review; no new poll or proposal push is promised.
-
-**Personal ▸ Notices and "needs you"** (`personal/personal-page-notices.tsx`).
+**Personal ▸ Notices** (`personal/personal-page-notices.tsx`).
 In a Personal page's header, for the item kinds the
 page edits (Memories edits `agent_memory`): each convergence notice from `environment.notices`
 ("LOG_LEVEL from dev-box now applies everywhere.", or "from the dashboard")
-with Undo (`environment.undo`, with the grant) while `undoAvailable`, and each
-"needs you" row from `environment.review` ("LOG_LEVEL is waiting for you:
-runs a command / was changed without your confirmation.") with Review. The
-rows are for the page's held kinds: the kinds it edits, and on Permissions its
-Browser tab's `browser_agent_access`. Through a computer that runs Personal,
-Review opens that computer's retrospective sheet while an earlier version's
-upload is on record there (a plane `shared_unrecorded`), else Personal's review
-(Team ▸ Review), or Secrets with no computer to read; on a page read from the
-sign-in service it opens Personal's review. A variable is saved as typed, whatever its name or value, on
+with Undo (`environment.undo`, with the grant) while `undoAvailable`. A variable
+is saved as typed, whatever its name or value, on
 Variables and on a provider's Env tab, on every host a sandbox included,
 whether or not a secret declares the same name. A saved value is shown in its
 field and can be edited, whatever it looks like, on every Variables and Env
