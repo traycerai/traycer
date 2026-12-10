@@ -68,7 +68,6 @@ function landingTab(
     origin: null,
     supersedes: null,
     publication: null,
-    confirmedHostBlobHashes: [],
     closed: false,
     returnedSandbox: null,
     accountFollowsDefault: false,
