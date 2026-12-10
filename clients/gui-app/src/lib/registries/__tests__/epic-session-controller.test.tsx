@@ -31,7 +31,11 @@ import {
   vi,
 } from "vitest";
 import * as Y from "yjs";
-import type { RendererBodyCutRef } from "@/stores/epics/open-epic/runtime/worker/renderer-body-cut";
+import type {
+  RendererBodyCutEvent,
+  RendererBodyCutRef,
+} from "@/stores/epics/open-epic/runtime/worker/renderer-body-cut";
+import { captureTimeouts } from "@/lib/registries/test-support/captured-timeouts";
 import {
   openReleaseRig,
   prepareHeldBodyReleaseWorld,
@@ -24394,6 +24398,8 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
           opened: TwoSources,
           name: string,
         ) {
+          const timeouts = captureTimeouts([5_000], "store.ts");
+          onTestFinished(timeouts.restore);
           const { rig, writer, b } = opened;
           const word = "typed before the rebind";
           const bWrites = b.firstLane.updates.length;
@@ -24404,7 +24410,13 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
           await flushSuccessor(pool);
           expect(sentOnLane(pool, guid)).toHaveLength(0);
           await served.serve(false);
+          await waitFor(() => expect(timeouts.pending(5_000)).toBe(1));
+          expect(timeouts.fire(5_000)).toBe(1);
+          await flushSource(rig);
+          await flushSuccessor(b);
+          await flushSuccessor(pool);
           await waitFor(() => expect(sentOnLane(pool, guid)).toHaveLength(1));
+          expect(timeouts.pending(5_000)).toBe(0);
           expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(true);
           expect(await expectCarriedOnce(rig, served, word)).toEqual([
             PUBLISHED,
@@ -24463,6 +24475,79 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
           return seen;
         }
 
+        function goStaleHeldSourceOnce(
+          opened: TwoSources,
+          editDuringRead: string,
+        ) {
+          const { rig } = opened;
+          const source = rig.sourceHandle;
+          const pinBodyCarry = source.pinBodyCarry;
+          assertTestFixture(pinBodyCarry, "expected the held source carry pin");
+          const seen: {
+            writerOpenPins: number;
+            staleReads: number;
+            verdicts: boolean[];
+            events: {
+              kind: RendererBodyCutEvent["kind"];
+              registryOwnsSource: boolean;
+            }[];
+          } = {
+            writerOpenPins: 0,
+            staleReads: 0,
+            verdicts: [],
+            events: [],
+          };
+          const observeBodyCuts = source.observeBodyCuts;
+          assertTestFixture(
+            observeBodyCuts,
+            "expected the held source observer",
+          );
+          const stopObserving = observeBodyCuts((event) => {
+            seen.events.push({
+              kind: event.kind,
+              registryOwnsSource: rig.registry
+                .bodyCarrySources(rig.epicId)
+                .includes(source),
+            });
+          });
+          onTestFinished(stopObserving);
+          let staleArmed = true;
+          vi.spyOn(source, "pinBodyCarry").mockImplementation(
+            (signal, scope) => {
+              const pin = pinBodyCarry(signal, scope);
+              const writerOpen =
+                scope?.artifactId === rig.artifactId &&
+                scope.cuts?.length === 0;
+              if (!writerOpen || !staleArmed) return pin;
+              staleArmed = false;
+              seen.writerOpenPins += 1;
+              const manifest = pin.manifest.then(async (value) => {
+                const fragment = source.store
+                  .getState()
+                  .getArtifactFragment(rig.artifactId);
+                assertTestFixture(
+                  fragment,
+                  "expected the held source body during stale capture",
+                );
+                appendArtifactParagraph(fragment, editDuringRead);
+                await flushSource(rig);
+                return value;
+              });
+              return {
+                ...pin,
+                manifest,
+                isCurrent: () => {
+                  const current = pin.isCurrent();
+                  seen.verdicts.push(current);
+                  if (!current) seen.staleReads += 1;
+                  return current;
+                },
+              };
+            },
+          );
+          return seen;
+        }
+
         it("is released without sealing when the writer-open capture goes stale while it is read", async () => {
           const name = "unpositioned-two-stale";
           const opened = await openTwoSources(name, 1461, undefined);
@@ -24497,9 +24582,43 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
         it("keeps a word typed before a stale writer-open capture until a writable copy takes it once", async () => {
           const name = "unpositioned-two-stale-rebind";
           const opened = await openTwoSources(name, 1471, 5);
-          const seen = goStaleOnce(opened);
-          await verifyLateWordOnWritableReturn(opened, name);
-          expect(seen.staleReads).toBe(1);
+          const concurrentWord = "typed during stale capture";
+          const seen = goStaleHeldSourceOnce(opened, concurrentWord);
+          const { rig, writer } = opened;
+          const served = await takeOverFromB(opened, name, undefined);
+          const { pool, guid } = served;
+          expect(shownBy(pool.handle, rig.artifactId)).toEqual([
+            PUBLISHED,
+            A_WORD,
+            B_WORD,
+          ]);
+          await served.serve(false);
+          await waitFor(() => expect(seen.staleReads).toBe(1));
+          expect(seen.writerOpenPins).toBe(1);
+          expect(seen.verdicts).toContain(false);
+          expect(
+            seen.events.some(
+              (event) => event.kind === "owed" && event.registryOwnsSource,
+            ),
+          ).toBe(true);
+          expect(
+            seen.events.some(
+              (event) =>
+                event.kind === "capture-ready" && event.registryOwnsSource,
+            ),
+          ).toBe(true);
+          writer.stop();
+          await flushSource(rig);
+          await flushSuccessor(pool);
+          await waitFor(() => expect(sentOnLane(pool, guid)).toHaveLength(1));
+          expect(await expectCarriedOnce(rig, served, concurrentWord)).toEqual([
+            PUBLISHED,
+            A_WORD,
+            B_WORD,
+            concurrentWord,
+          ]);
+          expect(writer.suspensions).not.toContain(true);
+          expect(sentOnLane(pool, guid)).toHaveLength(1);
         });
       });
     });

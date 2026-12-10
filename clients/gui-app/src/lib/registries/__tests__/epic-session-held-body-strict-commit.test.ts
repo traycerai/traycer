@@ -14,7 +14,8 @@ import {
 import * as Y from "yjs";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { createElement } from "react";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { captureTimeouts } from "@/lib/registries/test-support/captured-timeouts";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
   __setEpicRuntimeWorkerFactoryForTests,
@@ -265,18 +266,26 @@ async function startHeldMove(name: string, heldKeys: number) {
     rig.typeWithoutSending(edits.append(0, `h${String(key)}`));
   const attempts = watchAttempts();
   const stale = attempts.nextPrepare();
+  const proofTimeout = captureTimeouts([5_000], "store.ts");
   await rig.computerSeeds({
     paragraphs: ["published words vn2a"],
     position: 71,
     makeBody: makeBodyFromUpdate(lagging),
   });
+  try {
+    await waitFor(() => expect(proofTimeout.pending(5_000)).toBe(1));
+    expect(proofTimeout.fire(5_000)).toBe(1);
+  } finally {
+    proofTimeout.restore();
+  }
+  await drive(rig);
+  const staleRelease = await stale;
+  const second = attempts.nextPrepare();
   await rig.computerEdits(applySavedB, 72, "frame-only");
-  // Each drive finishes before the next act-using step starts.
   await drive(rig);
   // The first attempt prepares the lagging seed and is recaptured when the
   // saved edit arrives; the attempt that commits is the second.
-  const second = attempts.nextPrepare();
-  (await stale)();
+  staleRelease();
   return {
     rig,
     attempts,

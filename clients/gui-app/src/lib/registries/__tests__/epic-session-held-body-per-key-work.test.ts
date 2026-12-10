@@ -4,7 +4,8 @@
 // display already holds. When it cannot place them it waits for a new capture,
 // which stages only the keys it adds.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup } from "@testing-library/react";
+import { cleanup, waitFor } from "@testing-library/react";
+import { captureTimeouts } from "@/lib/registries/test-support/captured-timeouts";
 import * as Y from "yjs";
 import {
   getEpicRuntimeWorkerFactoryOverride,
@@ -230,15 +231,24 @@ async function holdCommittingAttempt(name: string, heldKeys: number) {
   const held = Array.from({ length: heldKeys }, (_, i) => `h${i}`);
   for (const key of held) rig.typeWithoutSending(edits.append(0, key));
   const gate = holdPrepareResults();
+  const proofTimeout = captureTimeouts([5_000], "store.ts");
   await rig.computerSeeds({
     paragraphs: ["published words vn2a"],
     position: 71,
     makeBody: makeBodyFromUpdate(lagging),
   });
-  await rig.computerEdits(applySavedB, 72, "frame-only");
+  try {
+    await waitFor(() => expect(proofTimeout.pending(5_000)).toBe(1));
+    expect(proofTimeout.fire(5_000)).toBe(1);
+  } finally {
+    proofTimeout.restore();
+  }
   const moved = rig.drive();
+  const stale = await gate.next();
+  await rig.computerEdits(applySavedB, 72, "frame-only");
+  await rig.drive();
   // The first attempt prepares the lagging seed; the second can commit.
-  (await gate.next()).release();
+  stale.release();
   const committing = await gate.next();
   return { rig, gate, committing, moved, held, name };
 }
@@ -379,7 +389,8 @@ describe("a commit that cannot place the keys typed during its prepare", () => {
       const work = await recaptureRun(n, tailKeys);
       expect.soft(work.places, `places at ${n}`).toBeLessThanOrEqual(tailKeys);
       expect.soft(work.captures, `captures at ${n}`).toBe(tailKeys);
-      expect.soft(work.inspections, `inspections at ${n}`).toBe(1);
+      // The real position-72 update already qualified the seed before this tail recapture.
+      expect.soft(work.inspections, `inspections at ${n}`).toBe(0);
       expect
         .soft(work.mergeInBytes, `merge bytes at ${n}`)
         .toBeLessThanOrEqual(mergeBytesPerKey * tailKeys + mergeBytesSlack);

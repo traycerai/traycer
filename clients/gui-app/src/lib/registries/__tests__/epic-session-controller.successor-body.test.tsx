@@ -10,6 +10,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup } from "@testing-library/react";
 import { assertTestFixture } from "@/lib/registries/test-support/epic-session-pool-test-support";
+import { captureTimeouts } from "@/lib/registries/test-support/captured-timeouts";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
@@ -764,41 +765,48 @@ describe("the successor holds what the old server confirmed", () => {
       expect(next.received()).toHaveLength(0);
     });
 
-    it("places the missing word on a minor-1 room document", async () => {
-      const scenario = await open("room", [pool(1), computer(1)], undefined);
-      const { artifactId } = scenario;
-      await confirmWords(scenario, scenario.first, [
-        { word: "vb", position: undefined },
-      ]);
-      const next = await scenario.moveToNext({
-        seed: bodyDoc(artifactId, [SEED], 7006),
-        seedPosition: undefined,
-      });
-      await scenario.settle();
-      expect(scenario.shownBy()).toBe(COMPUTER_HOST_ID);
-      expect(scenario.shown()).toEqual([`${SEED} vb`]);
-      expect(textOf(next.doc, artifactId)).toEqual(scenario.shown());
-      expect(next.received()).toHaveLength(1);
-      expect(scenario.unsynced()).toBe(false);
-    });
-
-    it("places the missing word when a minor-3 computer serves no position", async () => {
-      const scenario = await open("minor-3", [pool(5), computer(3)], 10);
-      const { artifactId } = scenario;
-      await confirmWords(scenario, scenario.first, [
-        { word: "vb", position: 11 },
-      ]);
-      const next = await scenario.moveToNext({
-        seed: bodyDoc(artifactId, [SEED], 7008),
-        seedPosition: undefined,
-      });
-      await scenario.settle();
-      expect(scenario.shownBy()).toBe(COMPUTER_HOST_ID);
-      expect(scenario.shown()).toEqual([`${SEED} vb`]);
-      expect(textOf(next.doc, artifactId)).toEqual(scenario.shown());
-      expect(next.received()).toHaveLength(1);
-      expect(scenario.unsynced()).toBe(false);
-    });
+    it.each([
+      {
+        label: "minor-1 room document",
+        hosts: [pool(1), computer(1)],
+        start: undefined,
+        ack: undefined,
+        clientId: 7006,
+      },
+      {
+        label: "minor-3 computer with no position",
+        hosts: [pool(5), computer(3)],
+        start: 10,
+        ack: 11,
+        clientId: 7008,
+      },
+    ])(
+      "places the missing word on a $label",
+      async ({ label, hosts, start, ack, clientId }) => {
+        const timeouts = captureTimeouts([5_000], "store.ts");
+        try {
+          const scenario = await open(label, hosts, start);
+          const { artifactId } = scenario;
+          await confirmWords(scenario, scenario.first, [
+            { word: "vb", position: ack },
+          ]);
+          const next = await scenario.moveToNext({
+            seed: bodyDoc(artifactId, [SEED], clientId),
+            seedPosition: undefined,
+          });
+          await scenario.settle();
+          expect(timeouts.fire(5_000)).toBe(1);
+          await scenario.settle();
+          expect(scenario.shownBy()).toBe(COMPUTER_HOST_ID);
+          expect(scenario.shown()).toEqual([`${SEED} vb`]);
+          expect(textOf(next.doc, artifactId)).toEqual(scenario.shown());
+          expect(next.received()).toHaveLength(1);
+          expect(scenario.unsynced()).toBe(false);
+        } finally {
+          timeouts.restore();
+        }
+      },
+    );
   });
 
   describe("an acknowledged edit returns through an unanswered pool write", () => {

@@ -351,6 +351,9 @@ async function openHandover(from: string, to: string) {
     if (tile === "closed") view.unmount();
     const seed = bodyDoc(ARTIFACT_ID, [TEXT], 6020);
     appendImage(seed.getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID)));
+    seed
+      .getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID))
+      .push([new Y.XmlElement("paragraph")]);
     const server = await scenario.moveToNext({ seed, seedPosition: 3 });
     if (tile === "mounted") {
       await waitFor(() => {

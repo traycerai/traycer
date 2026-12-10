@@ -3966,26 +3966,12 @@ export function createOpenEpicStore(
     const inspectedIntervals: BodyCarryIntervals = {
       get: (source) => inspected?.intervals.get(source),
     };
-    /** Whether the kept candidate was staged from the resident body as it is. */
-    function keptStagingCurrent(): boolean {
-      const kept = keptStaging;
-      return (
-        kept !== null &&
-        !kept.candidate.isDestroyed &&
-        bodyDocs.isResidentDoc(artifactId, kept.resident) &&
-        Y.equalSnapshots(
-          Y.snapshot(kept.resident),
-          Y.decodeSnapshot(kept.batch.seedSnapshot),
-        )
-      );
-    }
-    /** Inspect the sources not yet read for the kept candidate; a refusal is
-     * not kept. */
+    /** Inspect immutable sources once per seed; a refusal is not kept. */
     function inspectCarrySources(
       seed: ArtifactBodyTakeoverSeed | null,
       sources: readonly ArtifactBodyReplaySource[],
     ) {
-      if (inspected?.seed !== seed || !keptStagingCurrent())
+      if (inspected?.seed !== seed)
         inspected = { seed, intervals: new WeakMap(), sources: new WeakSet() };
       const cache = inspected;
       const unseen = sources.filter((source) => !cache.sources.has(source));
@@ -4263,7 +4249,7 @@ export function createOpenEpicStore(
     let poolProofExpired = false;
     let poolProofTarget: BodyTarget | null = null;
     let poolProofRevisions: readonly {
-      origin: object;
+      origin: OpenEpicStoreHandle;
       revision: number | undefined;
     }[] = [];
     let wakePoolProof: (() => void) | null = null;
@@ -4473,14 +4459,17 @@ export function createOpenEpicStore(
         origin,
         revision: origin.readAcknowledgedCarryRevision?.(artifactId),
       }));
+      // Retiring a source does not create a new pool obligation.
       if (
         poolProofTarget !== null &&
-        (revisions.length !== poolProofRevisions.length ||
-          revisions.some(
-            ({ origin, revision }, index) =>
-              poolProofRevisions[index].origin !== origin ||
-              poolProofRevisions[index].revision !== revision,
-          ))
+        revisions.some(
+          ({ origin, revision }) =>
+            origin.hostId === POOL_HOST_ID &&
+            !poolProofRevisions.some(
+              (previous) =>
+                previous.origin === origin && previous.revision === revision,
+            ),
+        )
       )
         resetPoolProofWait();
       for (const origin of capturedArchives.keys())
@@ -4522,34 +4511,34 @@ export function createOpenEpicStore(
       seed: ArtifactBodyTakeoverSeed;
       resumed: boolean;
     }): boolean {
+      // The continuation retains its qualified sources and the same target.
+      if (resumed) return false;
       const outstanding = (cut: AcknowledgedBodyCarry) =>
         isUncoveredBodyCarry(heldContext.work, cut.binding, cut);
-      const awaits =
-        !resumed &&
-        revisions.some(({ origin }) => {
-          if (origin.hostId !== POOL_HOST_ID) return false;
-          const source = archives.get(origin);
-          if (source === undefined) return false;
-          const archive = source.archive.filter(outstanding);
-          const proved = proveAcknowledgedArchive(
-            artifactId,
-            archive,
-            seed,
-            false,
-          );
-          source.proof = proved;
-          const holds = seedHoldsAcknowledgedWords(
-            artifactId,
-            archive.filter(({ cutId }) => proved?.cuts.get(cutId) !== true),
-            seed.update,
-          );
-          if (holds && proved !== null)
-            source.proof = {
-              seedSnapshot: proved.seedSnapshot,
-              cuts: new Map(archive.map(({ cutId }) => [cutId, true])),
-            };
-          return !holds;
-        });
+      const awaits = revisions.some(({ origin }) => {
+        if (origin.hostId !== POOL_HOST_ID) return false;
+        const source = archives.get(origin);
+        if (source === undefined) return false;
+        const archive = source.archive.filter(outstanding);
+        const proved = proveAcknowledgedArchive(
+          artifactId,
+          archive,
+          seed,
+          false,
+        );
+        source.proof = proved;
+        const holds = seedHoldsAcknowledgedWords(
+          artifactId,
+          archive.filter(({ cutId }) => proved?.cuts.get(cutId) !== true),
+          seed.update,
+        );
+        if (holds && proved !== null)
+          source.proof = {
+            seedSnapshot: proved.seedSnapshot,
+            cuts: new Map(archive.map(({ cutId }) => [cutId, true])),
+          };
+        return !holds;
+      });
       if (
         poolProofTarget !== null &&
         !isSameCarryTarget(poolProofTarget, target)

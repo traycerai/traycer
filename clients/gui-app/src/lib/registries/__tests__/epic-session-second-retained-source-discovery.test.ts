@@ -129,9 +129,10 @@ it("retries placement when discovery adds a second retained source", async () =>
   await rig.send();
   releaseCandidate();
   await rig.send();
-  await waitFor(() => expect(timeouts.pending(5_000), "proof timer").toBe(1));
-  timeouts.fire(5_000);
-  await rig.send();
+  expect(
+    timeouts.pending(5_000),
+    "computer discovery does not restart the pool wait",
+  ).toBe(0);
   await waitFor(() => expect(rig.computerWriteUpdates()).toHaveLength(1));
   await rig.answerCurrentServer();
   expect(rig.computerSaved()).toEqual(["base first", "base second"]);
