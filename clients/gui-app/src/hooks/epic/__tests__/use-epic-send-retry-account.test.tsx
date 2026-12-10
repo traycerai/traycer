@@ -3,6 +3,7 @@ import { createElement, type ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { toast } from "sonner";
+import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { HostRpcRegistry } from "@traycer/protocol/host";
@@ -184,32 +185,35 @@ describe("a Send retry across an account change", () => {
 
     const outcome = switchDuringReupload(host, () =>
       view.result.current.mutateAsync({
-        epic: {
-          id: "epic-1",
-          title: "Epic",
-          initialUserPrompt: "hi",
-          ticketCount: 0,
-          specCount: 0,
-          storyCount: 0,
-          reviewCount: 0,
-          status: "active",
-          createdAt: 1,
-          updatedAt: 1,
-          createdBy: "user-a",
-          version: "1",
+        request: {
+          epic: {
+            id: "epic-1",
+            title: "Epic",
+            initialUserPrompt: "hi",
+            ticketCount: 0,
+            specCount: 0,
+            storyCount: 0,
+            reviewCount: 0,
+            status: "active",
+            createdAt: 1,
+            updatedAt: 1,
+            createdBy: "user-a",
+            version: "1",
+          },
+          repoIdentifiers: [],
+          workspaces: [],
+          owner: null,
+          chat: {
+            chatId: "chat-1",
+            hostId: host.hostId,
+            parentId: null,
+            title: "",
+            workspaceMode: "folderless",
+            worktreeIntent: null,
+            initialMessage: initialMessage(hash),
+          },
         },
-        repoIdentifiers: [],
-        workspaces: [],
-        owner: null,
-        chat: {
-          chatId: "chat-1",
-          hostId: host.hostId,
-          parentId: null,
-          title: "",
-          workspaceMode: "folderless",
-          worktreeIntent: null,
-          initialMessage: initialMessage(hash),
-        },
+        deadline: null,
       }),
     );
 

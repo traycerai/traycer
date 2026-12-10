@@ -62,6 +62,7 @@ const landingMocks = vi.hoisted(() => ({
     readonly transportDialability: "dialable";
   } | null,
   writePressBinding: null as HostRuntimeBinding<HostRpcRegistry> | null,
+  ownerLookupAuth: null as object | null,
   navigate: vi.fn<(options: CapturedNavigation) => void>(),
   getActiveHostId: vi.fn(() => "host-landing"),
   getRequestContextUserId: vi.fn<() => string | null>(() => "user-landing"),
@@ -103,7 +104,10 @@ vi.mock("@tanstack/react-router", () => ({
 
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
-  useHostBinding: () => landingMocks.writePressBinding,
+  useHostBinding: () =>
+    landingMocks.ownerLookupAuth === null
+      ? landingMocks.writePressBinding
+      : { auth: landingMocks.ownerLookupAuth },
   useHostClient: () => {
     const createRequester = (
       readHostId: () => string,
@@ -415,6 +419,7 @@ export function setGlobalWorkspaceFolders(input: {
 export function setupLandingComposerActions(): void {
   beforeEach(() => {
     landingMocks.writePressBinding = null;
+    landingMocks.ownerLookupAuth = null;
     __resetTabNavigationControllerForTesting();
     draftRuntimeRegistry.resetForTesting();
     window.localStorage.clear();
