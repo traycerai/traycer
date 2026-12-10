@@ -16,6 +16,7 @@ import type { VersionedHostRequester } from "@traycer-clients/shared/host-client
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import type { TimerHandle } from "@traycer-clients/shared/host-transport/timer-handle";
 import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import {
@@ -80,6 +81,7 @@ import {
   adoptLandingDraft,
   applyLandingHostDelete,
   applyLandingHostDocument,
+  applyLandingHostDocuments,
   collectLandingDirtyWrites,
   collectUnadoptedLandingDrafts,
   deleteLandingDraftOnHost,
@@ -91,6 +93,7 @@ import {
   landingRowIsForeign,
   rememberLandingBlobsOnHost,
   reopenLandingDraftView,
+  resolvePendingLandingDraftViews,
   restoreLandingMirrorsAfterAccountChange,
   useLandingDraftStore,
   type LandingDraftTab,
@@ -491,6 +494,7 @@ const retiredStashIdsThisSession = new Set<string>();
 
 export function bindLandingAdoptionHost(hostId: string | null): void {
   landingAdoptionHostId = hostId;
+  if (hostId !== null) resolvePendingLandingDraftViews(hostId);
 }
 
 export function draftsCloudScopeId(hostId: string): string | null {
@@ -685,9 +689,11 @@ function addHeldStoreDraftIds(ids: Set<string>): void {
   for (const draftId of Object.keys(composer.pendingSubmittedDraftDeletes)) {
     ids.add(draftId);
   }
-  for (const draft of useLandingDraftStore.getState().drafts) {
+  const landing = useLandingDraftStore.getState();
+  for (const draft of landing.drafts) {
     ids.add(draft.id);
   }
+  for (const id of landing.omittedDrafts.keys()) ids.add(id);
   for (const chatDrafts of Object.values(
     useInterviewDraftStore.getState().draftsByAddress,
   )) {
@@ -1103,8 +1109,10 @@ function rejectRetiredDraftDocument(document: DraftDocument): boolean {
  * `inheritableLandingTabs`).
  */
 function rememberInheritableLandingTab(draftId: string): void {
-  const { drafts, activeDraftId } = useLandingDraftStore.getState();
-  const row = drafts.find((draft) => draft.id === draftId);
+  const { drafts, omittedDrafts, activeDraftId } =
+    useLandingDraftStore.getState();
+  const row =
+    drafts.find((draft) => draft.id === draftId) ?? omittedDrafts.get(draftId);
   if (row === undefined || row.closed) {
     inheritableLandingTabs.delete(draftId);
     return;
@@ -1131,9 +1139,10 @@ function rekeyLandingTabInPlace(
   document: Extract<DraftDocument, { kind: "landing" }>,
 ): boolean {
   if (document.supersedes === null) return false;
-  const ancestor = useLandingDraftStore
-    .getState()
-    .drafts.find((draft) => draft.id === document.supersedes);
+  const { drafts, omittedDrafts } = useLandingDraftStore.getState();
+  const ancestor =
+    drafts.find((draft) => draft.id === document.supersedes) ??
+    omittedDrafts.get(document.supersedes);
   if (ancestor === undefined || ancestor.closed) return false;
   let replaced: TabRef | null;
   try {
@@ -1181,8 +1190,11 @@ function inheritLandingTab(
   document: Extract<DraftDocument, { kind: "landing" }>,
 ): void {
   if (document.supersedes === null) return;
-  const { drafts, activeDraftId } = useLandingDraftStore.getState();
-  const ancestor = drafts.find((draft) => draft.id === document.supersedes);
+  const { drafts, omittedDrafts, activeDraftId } =
+    useLandingDraftStore.getState();
+  const ancestor =
+    drafts.find((draft) => draft.id === document.supersedes) ??
+    omittedDrafts.get(document.supersedes);
   let view: { readonly active: boolean } | undefined;
   if (ancestor === undefined) {
     view = inheritableLandingTabs.get(document.supersedes);
@@ -1302,26 +1314,44 @@ function holdDocumentBlobs(document: DraftDocument): string | null {
  */
 export const LANDING_APPLY_WINDOW_MS = 16;
 
-let landingApplyTurn: Promise<void> | null = null;
+let landingApplyTurn: {
+  readonly promise: Promise<void>;
+  readonly resolve: () => void;
+  readonly timer: TimerHandle;
+} | null = null;
+
+interface WaitingLandingRow {
+  readonly document: Extract<DraftDocument, { kind: "landing" }>;
+  readonly stillCurrent: () => boolean;
+  readonly settle: (taken: boolean) => void;
+  readonly fail: (error: unknown) => void;
+}
+
+/** The landing documents waiting for the current turn, in arrival order. */
+const landingTurnRows: WaitingLandingRow[] = [];
 
 /**
  * The window's turn, shared by every landing apply that reaches it before it
  * ends. They resume in the order they arrived, so an older document still
  * lands before a newer one of the same row.
  */
-function nextLandingApplyTurn(): Promise<void> {
-  landingApplyTurn ??= new Promise((resolve) => {
-    setTimeout(() => {
-      landingApplyTurn = null;
+function scheduleLandingApplyTurn(): void {
+  if (landingApplyTurn !== null) return;
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const timer = setTimeout(() => {
+    landingApplyTurn = null;
+    try {
+      installLandingTurn(landingTurnRows.splice(0));
+    } finally {
       resolve();
-    }, LANDING_APPLY_WINDOW_MS);
-  });
-  return landingApplyTurn;
+    }
+  }, LANDING_APPLY_WINDOW_MS);
+  landingApplyTurn = { promise, resolve, timer };
 }
 
 /** Resolves once every landing apply waiting on the current turn has written. */
 export async function settleLandingAppliesForTests(): Promise<void> {
-  if (landingApplyTurn !== null) await landingApplyTurn;
+  await landingApplyTurn?.promise;
 }
 
 /**
@@ -1495,18 +1525,68 @@ async function installComposerHostDocument(
 }
 
 /** A landing document past its reads: it waits for its turn, then installs. */
-async function installLandingHostDocument(
+function installLandingHostDocument(
   document: Extract<DraftDocument, { kind: "landing" }>,
   stillCurrent: () => boolean,
   onQueued: (() => void) | null,
 ): Promise<boolean> {
-  const turn = nextLandingApplyTurn();
+  const { promise, resolve, reject } = Promise.withResolvers<boolean>();
+  landingTurnRows.push({
+    document,
+    stillCurrent,
+    settle: resolve,
+    fail: reject,
+  });
+  scheduleLandingApplyTurn();
   onQueued?.();
-  await turn;
-  // The owner first: the retirement check binds deletes to the current account.
-  if (applyWasAbandoned(stillCurrent, document)) return false;
-  // Re-checked after the turn: a delete routed meanwhile retired it.
-  if (rejectRetiredDraftDocument(document)) return false;
+  return promise;
+}
+
+/**
+ * Installs a turn's landing documents in arrival order, the plain ones in one
+ * store write (`applyLandingHostDocuments`). A successor of another draft
+ * re-keys or inherits that draft's tab, so it installs on its own, after the
+ * rows before it. A row whose check throws fails alone; a failed write fails
+ * the rows written with it.
+ */
+function installLandingTurn(rows: ReadonlyArray<WaitingLandingRow>): void {
+  let plain: WaitingLandingRow[] = [];
+  const installPlain = (): void => {
+    if (plain.length === 0) return;
+    const batch = plain;
+    plain = [];
+    const results = applyLandingHostDocuments(batch.map((row) => row.document));
+    batch.forEach((row, index) => {
+      const result = results[index];
+      if ("error" in result) row.fail(result.error);
+      else row.settle(result.taken);
+    });
+  };
+  for (const row of rows) {
+    try {
+      // The owner first: the retirement check binds deletes to the current
+      // account. Re-checked after the turn: a delete routed meanwhile retired it.
+      if (
+        applyWasAbandoned(row.stillCurrent, row.document) ||
+        rejectRetiredDraftDocument(row.document)
+      ) {
+        row.settle(false);
+      } else if (row.document.supersedes === null) {
+        plain.push(row);
+      } else {
+        installPlain();
+        row.settle(installLandingSuccessor(row.document));
+      }
+    } catch (error: unknown) {
+      row.fail(error);
+    }
+  }
+  installPlain();
+}
+
+function installLandingSuccessor(
+  document: Extract<DraftDocument, { kind: "landing" }>,
+): boolean {
   // A re-key moves the row to this document's id; the row is live and its
   // hashes are rooted under the new identity.
   if (rekeyLandingTabInPlace(document)) return true;
@@ -1518,6 +1598,11 @@ async function installLandingHostDocument(
 }
 
 function landingComposerWrite(draft: LandingDraftTab) {
+  const pending = draft.pendingView;
+  // A genuine body edit can sync before placement decides the local view.
+  let closed = draft.closed;
+  if (pending?.kind === "host-closed") closed = pending.closed;
+  if (pending?.kind === "close-requested") closed = false;
   return composerDraftWrite({
     draftId: draft.id,
     kind: "landing",
@@ -1528,7 +1613,7 @@ function landingComposerWrite(draft: LandingDraftTab) {
     selection: draft.selection,
     runSettings: draft.settings,
     workspace: draft.workspace,
-    closed: draft.closed,
+    closed,
     supersedes: draft.supersedes,
   });
 }
@@ -2361,7 +2446,12 @@ export function resetDraftMirrorCoordinatorForTests(): void {
   landingAdoptionHostId = null;
   cloudIngestSeq = 0;
   cloudIngestSeqByDraft.clear();
-  landingApplyTurn = null;
+  if (landingApplyTurn !== null) {
+    clearTimeout(landingApplyTurn.timer);
+    for (const row of landingTurnRows.splice(0)) row.settle(false);
+    landingApplyTurn.resolve();
+    landingApplyTurn = null;
+  }
   cloudSweepFenceByRow.clear();
   cloudSweepFenceByDraftId.clear();
   cloudDraftHeads.clear();
