@@ -150,7 +150,6 @@ function ListedSection(props: {
       hostId={HOST_ID}
       isSelectedHostLocal
       canAddProfile
-      credentialRefusal={null}
       onOpenCliSettings={() => undefined}
       startInReauth={props.startInReauth}
       failedAttempt={null}

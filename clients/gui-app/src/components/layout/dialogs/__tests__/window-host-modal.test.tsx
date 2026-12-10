@@ -35,7 +35,13 @@ vi.mock("@/hooks/host/use-host-provisioning-progress", () => ({
 }));
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { SelectionIncompatibility } from "@traycer-clients/shared/host-selection/selection-authority-contract";
@@ -51,6 +57,7 @@ import { olderHostUpdateVariant } from "@/lib/host/window-narration";
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   useDesktopDialogStore.setState({ reportIssueAvailable: false });
 });
 
@@ -447,5 +454,37 @@ describe("<WindowHostModal /> update-client (epoch rejection)", () => {
     expect(
       screen.getByTestId("window-host-modal-title").textContent,
     ).not.toContain("generation 2");
+  });
+});
+
+describe("<WindowHostModal /> closing", () => {
+  it("gives focus back to the field being typed in when its parent stops rendering it", async () => {
+    // The verdict blinks at launch over a composer that already holds focus;
+    // this modal has no trigger, so Radix would leave focus on the body.
+    const props = baseProps({});
+    function Parent(parentProps: { readonly shown: boolean }) {
+      return (
+        <>
+          <input aria-label="Composer" />
+          {parentProps.shown ? <WindowHostModal {...props} /> : null}
+        </>
+      );
+    }
+    const view = render(<Parent shown={false} />);
+    const field = screen.getByRole("textbox", { name: "Composer" });
+    field.focus();
+
+    view.rerender(<Parent shown />);
+    const modal = await screen.findByTestId("window-host-modal");
+    expect(modal.contains(document.activeElement)).toBe(true);
+
+    vi.useFakeTimers();
+    view.rerender(<Parent shown={false} />);
+    await act(async () => {
+      await vi.runAllTimersAsync();
+    });
+
+    expect(screen.queryByTestId("window-host-modal")).toBeNull();
+    expect(document.activeElement).toBe(field);
   });
 });

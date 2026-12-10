@@ -70,14 +70,15 @@ describe("resolveCliVersion", () => {
   });
 
   it("SEA release builds overwrite ambient TRAYCER_CLI_VERSION with the baked version", () => {
-    const buildScript = readFileSync(
-      join(__dirname, "..", "..", "scripts", "build-cli-sea.cjs"),
+    // build-cli-sea.cjs bundles through cli-sea-bundle.cjs, which adds the shim.
+    const bundleScript = readFileSync(
+      join(__dirname, "..", "..", "scripts", "cli-sea-bundle.cjs"),
       "utf8",
     );
-    expect(buildScript).toContain(
+    expect(bundleScript).toContain(
       "process.env.TRAYCER_CLI_VERSION=${JSON.stringify(cliVersion)}",
     );
-    expect(buildScript).not.toContain(
+    expect(bundleScript).not.toContain(
       "if(!process.env.TRAYCER_CLI_VERSION)process.env.TRAYCER_CLI_VERSION=",
     );
   });

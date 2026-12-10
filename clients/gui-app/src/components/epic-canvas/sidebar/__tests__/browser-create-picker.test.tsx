@@ -481,6 +481,93 @@ describe("BrowserCreatePicker", () => {
     );
     expect(screen.getByTestId("add").hasAttribute("disabled")).toBe(true);
   });
+
+  it("New browser on an accepted remote computer uses openTabOnWindow in PiP mode", async () => {
+    useSettingsStore.setState({
+      tilePlacement: { ...DEFAULT_TILE_PLACEMENT_SETTINGS, browser: "pip" },
+    });
+    const openTabOnWindow = vi.fn(() =>
+      Promise.resolve({
+        ok: true as const,
+        placement: "placed" as const,
+        sessionId: "remote-sess-1",
+        tabId: "remote-tab-1",
+        handoffToken: null,
+      }),
+    );
+    state.withOwner.mockImplementation(
+      async (
+        hostId: string,
+        action: (sessions: BrowserSessionsState) => Promise<unknown>,
+      ) =>
+        action({
+          ...fakeBrowserSessionsState(hostId),
+          canMaterializeElectron: true,
+          remoteDesktopAcceptance: {
+            desktopWindowId: "win-1",
+            accepted: true,
+            refusalReason: null,
+          },
+          remoteDesktopPlacementPending: false,
+          openTabOnWindow,
+        }),
+    );
+
+    const user = await openPicker();
+    await user.click(screen.getByRole("menuitem", { name: /Home Mac/ }));
+
+    await waitFor(() => expect(openTabOnWindow).toHaveBeenCalledTimes(1));
+    expect(openTabOnWindow).toHaveBeenCalledWith(
+      null,
+      null,
+      "about:blank",
+      "win-1",
+    );
+    expect(state.openTab).not.toHaveBeenCalled();
+    expect(toastFromHostError).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      "refused",
+      {
+        desktopWindowId: "win-1",
+        accepted: false,
+        refusalReason: "host_disallows_remote_runtime" as const,
+      },
+    ],
+    ["older host (null acceptance)", null],
+  ])(
+    "New browser on a %s remote computer falls back to streamed openTab instead of failing",
+    async (_label, acceptance) => {
+      useSettingsStore.setState({
+        tilePlacement: { ...DEFAULT_TILE_PLACEMENT_SETTINGS, browser: "pip" },
+      });
+      const openTabOnWindow = vi.fn();
+      state.withOwner.mockImplementation(
+        async (
+          hostId: string,
+          action: (sessions: BrowserSessionsState) => Promise<unknown>,
+        ) =>
+          action({
+            ...fakeBrowserSessionsState(hostId),
+            canMaterializeElectron: false,
+            remoteDesktopAcceptance: acceptance,
+            remoteDesktopPlacementPending: false,
+            openTabOnWindow,
+          }),
+      );
+
+      const user = await openPicker();
+      await user.click(screen.getByRole("menuitem", { name: /Build VM/ }));
+
+      await waitFor(() => expect(state.openTab).toHaveBeenCalledTimes(1));
+      expect(openTabOnWindow).not.toHaveBeenCalled();
+      expect(toastFromHostError).not.toHaveBeenCalled();
+      expect(reportableErrorToast).not.toHaveBeenCalled();
+      expect(state.openTile).toHaveBeenCalledTimes(1);
+    },
+  );
 });
 
 function fakeBrowserSessionsState(hostId: string): BrowserSessionsState {
@@ -492,6 +579,13 @@ function fakeBrowserSessionsState(hostId: string): BrowserSessionsState {
     lifecycle: "live",
     inventoryReady: true,
     canMaterializeElectron: false,
+    remoteDesktopAcceptance: null,
+    remoteDesktopPlacementPending: false,
+    reopenTabHere: null,
+    openTabOnWindow: () => Promise.reject(new Error("not used")),
+    prepareOpenTabOnWindow: () => {
+      throw new Error("not used");
+    },
     connectionGeneration: 1,
     items: [],
     errorMessage: null,

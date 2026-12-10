@@ -14,12 +14,16 @@ class BridgeViewController: CAPBridgeViewController {
     private var sandboxBridgeGuard: SandboxBridgeGuard?
     private var sandboxNavigationGuard: SandboxNavigationGuard?
     private var statusBarTapObserver: NSObjectProtocol?
+    private var canvasPage: CanvasPage?
 
     override func webViewConfiguration(for instanceConfiguration: InstanceConfiguration) -> WKWebViewConfiguration {
         let configuration = super.webViewConfiguration(for: instanceConfiguration)
         // A handler must be present before WKWebView exists. Capacitor adds its
         // app scheme afterwards; artifact bytes never enter that native router.
         configuration.setURLSchemeHandler(artifactHandler, forURLScheme: ArtifactSchemeHandler.scheme)
+        // The app's page opens the canvas page when a canvas mounts, which is
+        // not a tap (`CanvasPage.swift`).
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
         return configuration
     }
 
@@ -35,7 +39,9 @@ class BridgeViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(HostPageViewPlugin())
         bridge?.registerPluginInstance(PushBindingPlugin())
         bridge?.registerPluginInstance(TextCompositionPlugin())
+        bridge?.registerPluginInstance(CrashContextPlugin())
         installSandboxGuards()
+        installCanvasPage()
         forwardStatusBarTaps()
         forwardQuoteRequests()
     }
@@ -63,6 +69,22 @@ class BridgeViewController: CAPBridgeViewController {
         }
     }
 
+    /// The page a canvas is drawn in, under this one (`CanvasPage.swift`). A
+    /// touch the canvas page owns is handed to it before the app's page sees it.
+    private func installCanvasPage() {
+        guard let webView = webView as? QuoteEditMenuWebView, let appOrigin = bridge?.config.serverURL else { return }
+        let page = CanvasPage(app: webView, appOrigin: appOrigin)
+        canvasPage = page
+        let plugin = CanvasPagePlugin()
+        plugin.page = page
+        bridge?.registerPluginInstance(plugin)
+        webView.touchTarget = { [weak page] point, event in
+            page?.target(point, with: event)
+        }
+        webView.onLayout = { [weak page] in page?.appLaidOut() }
+        webView.readLast = { [weak page] in page?.view }
+    }
+
     private func installSandboxGuards() {
         // Capacitor's one delegation handler is the navigation delegate, the
         // `bridge` script-message handler and the owner of the content
@@ -81,7 +103,7 @@ class BridgeViewController: CAPBridgeViewController {
             forwardingTo: capacitorHandler,
             appOrigin: appOrigin
         )
-        let navigationGuard = SandboxNavigationGuard(inner: capacitorHandler, appOrigin: appOrigin)
+        let navigationGuard = SandboxNavigationGuard(inner: capacitorHandler, appOrigin: appOrigin, reportsProcessEnd: true)
         sandboxNavigationGuard = navigationGuard
         webView.navigationDelegate = navigationGuard
         // The scheme Capacitor serves the app and its native routes on, which

@@ -19,9 +19,8 @@
  * payload, and a foreign frame on the same port.
  *
  * Deliberately NOT a general-purpose RPC layer. It carries this protocol only,
- * it has no timeouts (the caller owns its deadline, because only the caller
- * knows whether its work is abandonable), and it has no retry (a call into a
- * worker that answered nothing is not idempotent by assumption).
+ * the caller owns any deadline. Only an explicitly repeatable, transfer-free
+ * call can request a second delivery of its reply.
  */
 import {
   buildMainCall,
@@ -239,6 +238,7 @@ interface PendingCallTable<TResponse> {
   nextId(): number;
   register(callId: number, entry: PendingCall<TResponse>): void;
   settle(callId: number, result: BridgeCallResult<TResponse>): void;
+  abort(callId: number, cause: Error): void;
   abortAll(cause: Error): void;
 }
 
@@ -261,6 +261,11 @@ function createPendingCallTable<TResponse>(): PendingCallTable<TResponse> {
       if (entry === undefined) return;
       pending.delete(callId);
       entry.settle(result);
+    },
+    abort(callId, cause): void {
+      const entry = pending.get(callId);
+      pending.delete(callId);
+      entry?.abort(cause);
     },
     abortAll(cause): void {
       const outstanding = [...pending.values()];
@@ -286,11 +291,28 @@ function issueCall<TUnion, TResponse>(args: {
   readonly parse: (value: unknown) => TResponse | null;
   readonly mismatch: () => Error;
   readonly post: (callId: number) => void;
+  readonly onPending?: (callId: number, repeat: () => void) => () => void;
 }): Promise<TResponse> {
   const callId = args.table.nextId();
+
+  function post(): void {
+    try {
+      args.post(callId);
+    } catch (cause: unknown) {
+      args.table.abort(
+        callId,
+        cause instanceof Error
+          ? cause
+          : new Error("Bridge post failed", { cause }),
+      );
+    }
+  }
+
   return new Promise<TResponse>((resolve, reject) => {
+    const cleanup = args.onPending?.(callId, post);
     args.table.register(callId, {
       settle(result): void {
+        cleanup?.();
         if (result.outcome === "error") {
           reject(new BridgeCallError(result.name, result.message));
           return;
@@ -303,10 +325,11 @@ function issueCall<TUnion, TResponse>(args: {
         resolve(parsed);
       },
       abort(cause): void {
+        cleanup?.();
         reject(cause);
       },
     });
-    args.post(callId);
+    post();
   });
 }
 
@@ -317,6 +340,7 @@ export function createMainBridgeEndpoint(
   const listeners = new Set<(event: WorkerToMainEvent) => void>();
   const table =
     createPendingCallTable<RuntimeWorkerCallResponse<RuntimeWorkerCallKind>>();
+  const unansweredPrepares = new Map<string, number>();
   let disposed = false;
 
   function post(frame: MainToWorkerFrame, transfer: readonly ArrayBuffer[]) {
@@ -352,20 +376,41 @@ export function createMainBridgeEndpoint(
       transfer: readonly ArrayBuffer[],
     ): Promise<RuntimeWorkerCallResponse<K>> {
       if (disposed) return Promise.reject(new BridgeDisposedError());
+      const call = buildRuntimeWorkerCall(kind, request);
+      const carry = call.kind === "body/accept-carry" ? call.request : null;
+      if (carry?.admission === "cancel") {
+        const pending = unansweredPrepares.get(carry.attemptId);
+        if (pending !== undefined)
+          table.abort(
+            pending,
+            new DOMException("Prepare cancelled", "AbortError"),
+          );
+      }
+      // Only a prepare with cloneable bytes can repeat the original call.
+      const attemptId =
+        carry?.admission === "prepare" && transfer.length === 0
+          ? carry.attemptId
+          : undefined;
       const parse = CALL_RESPONSE_PARSERS[kind];
       return issueCall({
         table,
+        ...(attemptId === undefined
+          ? {}
+          : {
+              onPending(callId: number, repeat: () => void) {
+                unansweredPrepares.set(attemptId, callId);
+                const timer = setTimeout(repeat, 5_000);
+                return () => {
+                  clearTimeout(timer);
+                  if (unansweredPrepares.get(attemptId) === callId)
+                    unansweredPrepares.delete(attemptId);
+                };
+              },
+            }),
         parse,
         mismatch: () => new BridgeResponseMismatchError("runtime worker", kind),
         post: (callId) => {
-          post(
-            {
-              frame: "call",
-              callId,
-              call: buildRuntimeWorkerCall(kind, request),
-            },
-            transfer,
-          );
+          post({ frame: "call", callId, call }, transfer);
         },
       });
     },

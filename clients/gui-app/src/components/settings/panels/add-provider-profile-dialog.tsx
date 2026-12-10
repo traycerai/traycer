@@ -16,6 +16,7 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import {
   PROVIDER_DISPLAY_NAMES,
   PROVIDER_PROFILE_ACCENT_COLORS,
+  type AntigravityLoginMethod,
   type ProviderCliState,
   type ProviderLoginRefusal,
   type ProviderLoginTarget,
@@ -89,12 +90,17 @@ import { waitingStepCopy } from "./waiting-step-copy";
 import {
   useProviderDestinationLoginFlow,
   providerProfileLoginProgress,
+  resultWithoutRow,
   type ProviderProfileLoginFlowCodePaste,
   type ProviderProfileLoginFlowState,
   type ProviderTargetLoginResult,
 } from "./use-provider-profile-login-flow";
-import { CredentialRefusalNote } from "@/components/providers/credential-refusal-note";
-import { useHostCredentialRefusal } from "@/hooks/host/use-host-credential-refusal";
+import { readHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
+import { AntigravitySignInMethodStepSection } from "./antigravity-sign-in-method-chooser";
+import {
+  antigravityMethodForStartRequest,
+  supportsAntigravitySignInMethodChooser,
+} from "./antigravity-sign-in-method-model";
 
 /**
  * Whether a new managed profile for this provider can SHARE the ambient
@@ -161,15 +167,9 @@ export interface ProviderTargetLoginControls {
 function linkHeldOff(reasons: {
   readonly labelEmpty: boolean;
   readonly busy: boolean;
-  readonly credentialRefused: boolean;
   readonly macosBlocked: boolean;
 }): boolean {
-  return (
-    reasons.labelEmpty ||
-    reasons.busy ||
-    reasons.credentialRefused ||
-    reasons.macosBlocked
-  );
+  return reasons.labelEmpty || reasons.busy || reasons.macosBlocked;
 }
 
 interface AddProviderProfileDialogProps {
@@ -225,10 +225,7 @@ function ProviderProfileSignInDialog({
   readonly switchSourceProfileId: string | null;
 }): ReactNode {
   const openLink = useOpenLink();
-  // Every entry point gates on the target host already; this is the floor
-  // under all of them, so no sign-in ever starts on a sandbox.
   const signInHostId = client === null ? null : client.getActiveHostId();
-  const credentialRefusal = useHostCredentialRefusal(signInHostId);
   const redialSignInHost = (): void => {
     if (signInHostId !== null) redialHostForRetry(signInHostId);
   };
@@ -238,6 +235,19 @@ function ProviderProfileSignInDialog({
     supportsShareSkillsAndPlugins,
   );
   const [label, setLabel] = useState("New profile");
+  const [antigravityMethod, setAntigravityMethod] =
+    useState<AntigravityLoginMethod>("oauth-personal");
+  const loginVersion = readHostMethodSchemaVersion(
+    signInHostId,
+    "providers.startLogin",
+  );
+  const antigravityChooserSupported = supportsAntigravitySignInMethodChooser({
+    providerId: state.providerId,
+    antigravityCli: state.antigravityCli,
+    loginVersion,
+    isManagedProfile: true,
+    loginTarget: target,
+  });
   const [accentColor, setAccentColor] = useState<ProviderProfileAccentColor>(
     () => nextAvailableAccentColor(state.profiles),
   );
@@ -406,7 +416,7 @@ function ProviderProfileSignInDialog({
       if (completedHandledRef.current) return;
       completedHandledRef.current = true;
       onFailedAttempt(null);
-      if (flow.state.profileId !== null) onProfileCreated(flow.state.profileId);
+      onProfileCreated(flow.state.profileId);
       onOpenChange(false);
       return;
     }
@@ -443,7 +453,7 @@ function ProviderProfileSignInDialog({
   };
 
   const linkAccount = (): void => {
-    if (trimmedLabel.length === 0 || credentialRefusal !== null) return;
+    if (trimmedLabel.length === 0) return;
     // A fresh attempt supersedes any previously reported failure - covers
     // both the initial "Sign in" and the failed-state Retry.
     onFailedAttempt(null);
@@ -451,6 +461,10 @@ function ProviderProfileSignInDialog({
       label: trimmedLabel,
       shareSkillsAndPlugins:
         supportsShareSkillsAndPlugins && shareSkillsAndPlugins,
+      antigravityMethod: antigravityMethodForStartRequest({
+        chooserSupported: antigravityChooserSupported,
+        selectedMethod: antigravityMethod,
+      }),
     });
   };
 
@@ -506,11 +520,17 @@ function ProviderProfileSignInDialog({
               onShareSkillsAndPluginsChange={setShareSkillsAndPlugins}
             />
 
-            <CredentialRefusalNote refusal={credentialRefusal} />
             <ProfileMacosNotice
               block={macosBlock}
               providerId={state.providerId}
               visible={flow.state.kind === "start"}
+            />
+            <AntigravitySignInMethodStepSection
+              supported={antigravityChooserSupported}
+              flowKind={flow.state.kind}
+              value={antigravityMethod}
+              disabled={flow.busy}
+              onChange={setAntigravityMethod}
             />
             <AddProfileAccountSection
               providerId={state.providerId}
@@ -527,14 +547,16 @@ function ProviderProfileSignInDialog({
               finalizeError={recolorProfile.error}
               duplicateProfile={duplicateProfile}
               naming={naming}
-              namingError={reportedSaveFailure(renameProfile.error)}
+              namingError={reportedSaveFailure(
+                renameProfile.error,
+                "Couldn't rename profile.",
+              )}
               namingRecordFailure={namingRecordFailure}
               emailRevealed={emailRevealed}
               setEmailRevealed={setEmailRevealed}
               linkDisabled={linkHeldOff({
                 labelEmpty: trimmedLabel.length === 0,
                 busy: flow.busy,
-                credentialRefused: credentialRefusal !== null,
                 macosBlocked: macosBlock !== null,
               })}
               onLink={linkAccount}
@@ -587,7 +609,6 @@ function ProviderProfileSignInDialog({
           offersSignIns={offersSignIns}
           showsSignedIn={naming === null && recolorProfile.error === null}
           finalizing={finalizing}
-          signInAgainDisabled={credentialRefusal !== null}
           onUse={complete}
           onSignInWithAnother={linkAccount}
           listRereadPending={flow.listRereadPending}
@@ -606,7 +627,6 @@ function ProviderProfileSignInDialog({
               type="button"
               size="sm"
               variant="ghost"
-              disabled={credentialRefusal !== null}
               onClick={linkAccount}
             >
               Sign in again
@@ -681,14 +701,19 @@ function AddProfileDialogHeader({
   );
 }
 
-/** Closing after a completed sign-in never cancels: it is already done. */
+/**
+ * Closing after the host has the sign-in never cancels: a cancel would retire
+ * the answer the computer keeps for it.
+ */
 function dialogShowsCloseButton(
   flowState: ProviderProfileLoginFlowState,
 ): boolean {
   return (
     flowState.kind === "start" ||
     flowState.kind === "already-signed-in" ||
-    flowState.kind === "list-unread"
+    flowState.kind === "list-unread" ||
+    flowState.kind === "profile-pending" ||
+    flowState.kind === "removed"
   );
 }
 
@@ -760,16 +785,17 @@ function AddProfileAccountSection({
   readonly onRetryLogin: () => void;
   readonly onRetryFinalize: () => void;
 }): ReactNode {
-  const signInBody = offersSignIns
-    ? signInAccountBody({
-        providerId,
-        flowState,
-        settingUp:
-          duplicateProfile === null &&
-          naming === null &&
-          finalizeError === null,
-      })
-    : null;
+  const signInBody =
+    offersSignIns || resultWithoutRow(flowState) !== null
+      ? signInAccountBody({
+          providerId,
+          flowState,
+          settingUp:
+            duplicateProfile === null &&
+            naming === null &&
+            finalizeError === null,
+        })
+      : null;
   if (signInBody !== null) return signInBody;
 
   if (flowState.kind === "start") {
@@ -871,6 +897,8 @@ function signInAccountBody({
         />
       );
     case "list-unread":
+    case "profile-pending":
+    case "removed":
       return (
         <p className="text-ui-sm text-muted-foreground">
           {PROVIDER_DISPLAY_NAMES[providerId]}
@@ -888,7 +916,7 @@ function signInAccountBody({
   }
 }
 
-function SignInCard({
+export function SignInCard({
   disabled,
   onSignIn,
 }: {
@@ -979,7 +1007,6 @@ function AddProfileOutcomeFooter({
   offersSignIns,
   showsSignedIn,
   finalizing,
-  signInAgainDisabled,
   onUse,
   onSignInWithAnother,
   listRereadPending,
@@ -991,13 +1018,23 @@ function AddProfileOutcomeFooter({
   readonly offersSignIns: boolean;
   readonly showsSignedIn: boolean;
   readonly finalizing: boolean;
-  readonly signInAgainDisabled: boolean;
   readonly onUse: (profile: ProviderProfile) => void;
   readonly onSignInWithAnother: () => void;
   readonly listRereadPending: boolean;
   readonly onRetryListRead: () => void;
   readonly onDone: () => void;
 }): ReactNode {
+  const resultSentence = resultWithoutRow(flowState);
+  if (resultSentence !== null) {
+    return (
+      <DialogFooter>
+        <FooterSentence>{resultSentence}</FooterSentence>
+        <Button type="button" size="sm" onClick={onDone}>
+          Done
+        </Button>
+      </DialogFooter>
+    );
+  }
   if (!offersSignIns) return null;
   if (flowState.kind === "list-unread") {
     return (
@@ -1050,7 +1087,6 @@ function AddProfileOutcomeFooter({
           type="button"
           size="sm"
           variant="outline"
-          disabled={signInAgainDisabled}
           onClick={onSignInWithAnother}
         >
           {SIGN_IN_WITH_ANOTHER_TEXT}

@@ -19,7 +19,7 @@ import type { LayoutFacts } from "@/components/layout-editor/regions/row-availab
 /**
  * The one word each region's row reads out beside its name (L-33, L-47).
  *
- * One per value SHAPE rather than one per region: of the twenty-six regions
+ * One per value SHAPE rather than one per region: of the twenty-seven regions
  * nine are the rail's three-state and five are the Full row / Chip pair (the
  * dock members), so the tables beside this file point several regions at the
  * same function.

@@ -11,6 +11,7 @@ const EXIT_CODE = -2147483645;
 const EXIT_REASON = "crashed";
 const CRASH_LOOP_MESSAGE = "Window left dead after repeated renderer crashes";
 const T0 = new Date("2026-06-01T12:00:00.000Z");
+const APP_WEB_CONTENTS_ID = 17;
 
 interface GoneWebContents {
   readonly id: number;
@@ -43,10 +44,14 @@ vi.mock("electron", () => ({
     once: (): void => undefined,
   },
   BrowserWindow: {
+    // The app window answers for its own renderer and for every contents it
+    // embeds, as Electron's does: a `<webview>` guest resolves to it too.
     fromWebContents: (): {
+      readonly webContents: { readonly id: number };
       isDestroyed(): boolean;
       reload(): void;
     } => ({
+      webContents: { id: APP_WEB_CONTENTS_ID },
       isDestroyed: (): boolean => false,
       reload: harness.reload,
     }),
@@ -80,9 +85,20 @@ interface LoadedCrashReporter {
 }
 
 const crashedWebContents: GoneWebContents = {
-  id: 17,
+  id: APP_WEB_CONTENTS_ID,
   getURL(): string {
     return "app://traycer/";
+  },
+  once(): void {
+    return undefined;
+  },
+};
+
+/** A real tab's `<webview>` guest, drawn inside the app window. */
+const guestWebContents: GoneWebContents = {
+  id: 20,
+  getURL(): string {
+    return "http://localhost:5173/";
   },
   once(): void {
     return undefined;
@@ -103,11 +119,15 @@ async function loadCrashReporter(): Promise<LoadedCrashReporter> {
 }
 
 function emitRendererCrash(): void {
+  emitCrashOf(crashedWebContents);
+}
+
+function emitCrashOf(webContents: GoneWebContents): void {
   const listener = harness.listeners.get("render-process-gone");
   if (listener === undefined) {
     throw new Error("render-process-gone listener was not registered");
   }
-  listener(undefined, crashedWebContents, {
+  listener(undefined, webContents, {
     reason: EXIT_REASON,
     exitCode: EXIT_CODE,
   });
@@ -123,6 +143,24 @@ afterEach(() => {
 });
 
 describe("installProcessGoneListeners", () => {
+  it("never reloads the app window for a crash of a guest drawn in it, and still reloads it for its own renderer's", async () => {
+    const { installProcessGoneListeners, markSentryEnabled } =
+      await loadCrashReporter();
+    markSentryEnabled();
+    installProcessGoneListeners();
+
+    // A site crashing in a real tab, three times: the tab is the one that
+    // died, and the window with every other tab and pane stays as it is.
+    emitCrashOf(guestWebContents);
+    emitCrashOf(guestWebContents);
+    emitCrashOf(guestWebContents);
+    expect(harness.reload).not.toHaveBeenCalled();
+    expect(harness.captureMessage).not.toHaveBeenCalled();
+
+    emitRendererCrash();
+    expect(harness.reload).toHaveBeenCalledTimes(1);
+  });
+
   it("reloads the same window twice and captures one message on the third crash within 60s", async () => {
     const { installProcessGoneListeners, markSentryEnabled } =
       await loadCrashReporter();

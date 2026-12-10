@@ -113,6 +113,16 @@ function hostResolvedCli(state: ProviderCliState): boolean {
   );
 }
 
+/** A restriction that blocks starting or retrying an already-open sign-in flow. */
+export function isProviderLoginStartBlocked(
+  block: ProviderHostBlock | null,
+): block is Extract<
+  ProviderHostBlock,
+  { readonly kind: "macos" | "disabled" }
+> {
+  return block?.kind === "macos" || block?.kind === "disabled";
+}
+
 /** The sentence a blocked control shows in place of doing anything. */
 export function providerHostBlockLabel(
   block: ProviderHostBlock,

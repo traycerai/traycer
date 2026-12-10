@@ -10,6 +10,8 @@ import type { HostScopeOption } from "@/components/settings/host-scope/host-scop
 import {
   hostScopeNeedsUpdate,
   isHostScopeUsable,
+  unreachableNoticeTitle,
+  vanishedNoticeTitle,
 } from "@/components/settings/host-scope/host-scope-status";
 import { HOST_UPDATE_REQUIRED_DETAIL } from "@/components/settings/host-scope/host-health";
 import { HostUpdateRequiredAction } from "@/components/settings/host-scope/host-update-required-action";
@@ -22,8 +24,8 @@ import { PortalConcealmentProvider } from "@/components/ui/portal-concealment-co
 import { cn } from "@/lib/utils";
 import { isHostTransportFailure } from "@/lib/host-error-toast";
 import { TeamViewingHostReadContext } from "@/components/settings/host-scope/team-viewing-host-read-context";
+import { CONFIGURATION_HOSTS_HIDDEN_NOTICE } from "@/components/settings/host-scope/configuration-hosts-hidden-copy";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { hostLabelAtSentenceStart } from "@/hooks/agent/use-host-reachability";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 // A host name inside this notice is the whole label of the action. The button
@@ -100,7 +102,7 @@ export function HostScopeGate(props: {
     return (
       <HostScopeNotice
         tone="warn"
-        title={`${hostLabelAtSentenceStart(scope.hostLabel)} is no longer registered`}
+        title={vanishedNoticeTitle(scope.hostLabel)}
         detail="It was removed from your account, or signed out. Nothing here can act on it."
         action={
           scope.readOnly ? null : (
@@ -234,15 +236,20 @@ function HostUpdateNeededNotice(props: {
 
 function EmptyHostNotice(props: { readonly scope: HostScope }): ReactNode {
   const { scope } = props;
+  let title = "No hosts yet";
+  let detail: string | null =
+    "Install the Traycer host on a computer and sign in — it appears here on its own.";
+  if (scope.isLoading) {
+    title = "Finding your hosts…";
+    detail = null;
+  } else if (scope.accountHasRegisteredHost) {
+    ({ title, detail } = CONFIGURATION_HOSTS_HIDDEN_NOTICE);
+  }
   return (
     <HostScopeNotice
       tone="idle"
-      title={scope.isLoading ? "Finding your hosts…" : "No hosts yet"}
-      detail={
-        scope.isLoading
-          ? null
-          : "Install the Traycer host on a computer and sign in — it appears here on its own."
-      }
+      title={title}
+      detail={detail}
       action={
         scope.retryEntryStatus === null ? null : (
           <Button
@@ -342,11 +349,6 @@ export function UnreachableNotice(props: {
       testId="host-scope-unreachable"
     />
   );
-}
-
-/** The away notice's title, also the status line of a row that read nothing. */
-function unreachableNoticeTitle(host: HostScopeOption): string {
-  return `Can't reach ${host.name} from here`;
 }
 
 type HostReadFailureForm = "notice" | "line";

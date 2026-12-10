@@ -50,6 +50,12 @@ export function TeamReviewValueReadout(props: {
           readOnly
         />
       );
+    case "switch":
+      return (
+        <p>
+          {value.label} · {value.enabled ? "On" : "Off"}
+        </p>
+      );
     case "pack":
       return (
         <PackPolicyReadout
@@ -67,30 +73,7 @@ export function TeamReviewValueReadout(props: {
         />
       );
     case "profile":
-      return (
-        <div className="flex flex-col gap-2">
-          <label
-            htmlFor={`${id}-name`}
-            className="flex flex-col gap-1 text-ui-sm"
-          >
-            Profile name
-            <Input id={`${id}-name`} value={value.name} readOnly />
-          </label>
-          <label
-            htmlFor={`${id}-color`}
-            className="flex flex-col gap-1 text-ui-sm"
-          >
-            Accent color
-            <Input id={`${id}-color`} value={value.color ?? "None"} readOnly />
-          </label>
-          <p>
-            {harnessLabel(value.harnessId)} · {value.enabled ? "On" : "Off"}
-          </p>
-          {value.accountIdentity === null ? null : (
-            <p>{value.accountIdentity}</p>
-          )}
-        </div>
-      );
+      return <ProfileReadout value={value} />;
     case "mcp":
       return (
         <div className="flex flex-col gap-2">
@@ -131,4 +114,27 @@ export function TeamReviewValueReadout(props: {
         </div>
       );
   }
+}
+
+function ProfileReadout(props: {
+  readonly value: Extract<TeamReviewValue, { readonly kind: "profile" }>;
+}): ReactNode {
+  const id = useId();
+  const { value } = props;
+  return (
+    <div className="flex flex-col gap-2">
+      <label htmlFor={`${id}-name`} className="flex flex-col gap-1 text-ui-sm">
+        Profile name
+        <Input id={`${id}-name`} value={value.name} readOnly />
+      </label>
+      <label htmlFor={`${id}-color`} className="flex flex-col gap-1 text-ui-sm">
+        Accent color
+        <Input id={`${id}-color`} value={value.color ?? "None"} readOnly />
+      </label>
+      <p>
+        {harnessLabel(value.harnessId)} · {value.enabled ? "On" : "Off"}
+      </p>
+      {value.accountIdentity === null ? null : <p>{value.accountIdentity}</p>}
+    </div>
+  );
 }

@@ -232,9 +232,11 @@ export function buildRawHostMessengerForTarget<
       confirmRowBeforeSignIn: params.confirmRowBeforeSignIn,
       door: appHostDoorObserver(params.target.hostId),
       // The same as `buildHostStreamClient`: the first builder of this
-      // `(hostId, userId)` session sets both for every consumer.
+      // `(hostId, userId)` session sets these for every consumer.
       showsNobodySignedIn: true,
+      showsLocalRecordStalled: true,
       takesOwnDeleteVerdict: true,
+      readsProfileRefusalCodes: true,
       onState: noteHostTokenRefusal,
       cloudAuthorized: params.cloudAuthorized,
       auth: params.auth,
@@ -288,10 +290,12 @@ export function buildRawHostMessengerForTarget<
       hostAttestationWindowMs: HOST_POST_OPEN_ATTESTATION_WINDOW_MS,
       clientIdentity: getGuiClientIdentity(),
       doorFor: appHostDoorObserver,
+      showsLocalRecordStalled: true,
       ...localDoorBearers(
         localDoorHostTokens(params.hostTokens),
-        () => params.target,
+        params.resolveTarget,
         params.auth,
+        params.authnBaseUrl,
       ),
     }),
     remoteTransport: null,
@@ -580,10 +584,12 @@ class RuntimeHostMessenger<
       hostAttestationWindowMs: HOST_POST_OPEN_ATTESTATION_WINDOW_MS,
       clientIdentity: getGuiClientIdentity(),
       doorFor: appHostDoorObserver,
+      showsLocalRecordStalled: true,
       ...localDoorBearers(
         localDoorHostTokens(this.hostTokens),
         this.resolveTarget,
         this.auth,
+        this.authnBaseUrl,
       ),
       credentialRenewalProbe: this.credentialRenewal?.probe,
     });
@@ -1177,9 +1183,11 @@ function localDoorBearers(
   tokens: HostTokenAccess,
   resolveRow: (hostId: string) => HostDirectoryEntry | null,
   recovery: StreamAuthRevalidator | null,
+  authnBaseUrl: string,
 ): Pick<
   WsRpcClientOptions<VersionedRpcRegistry>,
   | "hostBearerFor"
+  | "previousAccountAuth"
   | "heldHostBearerFor"
   | "releasedSignOnFor"
   | "releasedHosts"
@@ -1188,6 +1196,14 @@ function localDoorBearers(
 > {
   const tracked = trackHostTokenMints(tokens, processReleasedHosts);
   return {
+    previousAccountAuth: ({ endpoint, bearer }) => {
+      const row = resolveRow(endpoint.hostId);
+      return row?.kind === "local" &&
+        endpoint.websocketUrl !== null &&
+        row.websocketUrl === endpoint.websocketUrl
+        ? { authnBaseUrl, bearer }
+        : null;
+    },
     hostBearerFor: hostTokenBearerFor(tracked, noteHostTokenRefusal),
     heldHostBearerFor: heldHostTokenBearerFor(tracked),
     releasedSignOnFor: signInForLocalRow(resolveRow, recovery, tracked),

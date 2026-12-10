@@ -1,25 +1,26 @@
-import {
-  queryOptions,
-  useMutation,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
-import { readServingTierHostId } from "@/lib/host/app-serving-decision";
+import { refreshComputerPlacementReads } from "@/hooks/environment/environment-host-list-key";
+import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { TeamComputerFailure } from "@traycer-clients/shared/host-client/team-computers";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import {
+  failedOnPress,
+  sendOnPress,
+  useWritePress,
+  type WritePress,
+} from "@/hooks/use-write-press";
+import {
+  isUntoldSaveFailure,
+  SettingsSaveSignInEndedError,
+} from "@/lib/environment/settings-save-follow";
 import { useHostBinding } from "@/lib/host";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
-import {
-  authMutationKeys,
-  authQueryKeys,
-  hostQueryKeys,
-} from "@/lib/query-keys";
+import { authMutationKeys, authQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { noteOwnClaim } from "@/stores/hosts/claimed-computer-notice-store";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { requestFleetRefresh } from "@/lib/host/fleet-refresh";
 import { noteHostMembershipChanged } from "@/lib/host/local-admission-invalidation";
 import { hostEnvironmentBindingQueryKey } from "@/hooks/bots/use-host-environment-bindings-query";
-import { invalidateEnvironmentReads } from "@/hooks/environment/use-environment-cloud";
 
 function computerFailure(result: TeamComputerFailure): never {
   switch (result.kind) {
@@ -64,6 +65,19 @@ export function useTeamComputers(environmentId: string) {
   return { read, claim };
 }
 
+const CLAIM_METHOD = "teamComputer.claim";
+
+/**
+ * What a claim's failure says where it is shown: nothing once its press's
+ * sign-in ended and its notice no longer shows, and the claim's own words
+ * where it does.
+ */
+export function claimFailureText(error: Error | null): string | null {
+  if (error === null || isUntoldSaveFailure(error)) return null;
+  return error instanceof SettingsSaveSignInEndedError
+    ? "Couldn't claim this computer."
+    : error.message;
+}
 export function useTeamComputerClaim(
   environmentId: string,
   onClaimed: (() => void) | undefined,
@@ -73,17 +87,18 @@ export function useTeamComputerClaim(
   const runnerHost = useRunnerHost();
   const queryClient = useQueryClient();
   const auth = binding?.auth ?? null;
-  return useMutation({
+  const press = useWritePress();
+  return usePressCapturedMutation<void, Error, string, WritePress>(press, {
     mutationKey: authMutationKeys.claimTeamComputer(environmentId),
     retry: false,
-    mutationFn: async (hostId: string) => {
-      if (
-        auth === null ||
-        userId === null ||
-        useAuthStore.getState().contextMetadata?.userId !== userId
-      )
+    mutationFn: async (hostId, pressed) => {
+      if (auth === null || userId === null)
         throw new Error("Sign in to claim this computer.");
-      const result = await auth.releaseTeamComputer(hostId, environmentId);
+      const result = await failedOnPress(pressed, CLAIM_METHOD, () =>
+        sendOnPress(pressed, CLAIM_METHOD, () =>
+          auth.releaseTeamComputer(hostId, environmentId),
+        ),
+      );
       if (result.kind === "ok") {
         noteHostMembershipChanged(hostId);
         // This person made the claim: it is not a teammate's to tell them.
@@ -118,13 +133,7 @@ export function useTeamComputerClaim(
           queryKey: hostEnvironmentBindingQueryKey(hostId, userId),
         });
       }
-      void queryClient.invalidateQueries({
-        queryKey: hostQueryKeys.methodScope(
-          readServingTierHostId("environment.status", hostId, null, null),
-          "environment.status",
-        ),
-      });
-      void invalidateEnvironmentReads(queryClient, ["environment.host.list"]);
+      refreshComputerPlacementReads(queryClient, hostId);
       void binding?.directory.refresh();
       requestFleetRefresh(runnerHost);
     },

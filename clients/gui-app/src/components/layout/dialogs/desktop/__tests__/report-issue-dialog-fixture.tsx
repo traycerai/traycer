@@ -239,6 +239,7 @@ function createBaseRunnerHost(): IRunnerHost {
     attachTaskEnvironment: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCost: () => Promise.resolve({ kind: "unauthorized" as const }),
+    getSandbox: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCosts: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCatalogue: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
@@ -368,6 +369,7 @@ function createBaseRunnerHost(): IRunnerHost {
       Promise.resolve({ kind: "ok" as const, closedAt: null }),
     setVoiceSessionLive: () => Promise.resolve(),
     setVoiceSessionIndicator: () => Promise.resolve(),
+    reportVisibleScreen: () => undefined,
     requestHostRespawn: () => Promise.resolve({ kind: "restarted" as const }),
     forceRestartUnresponsiveHost: () =>
       Promise.resolve({ kind: "restarted" as const }),

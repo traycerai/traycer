@@ -32,21 +32,32 @@ interface Geometry {
 
 let geometry: Geometry;
 let activeKey: string | null = null;
-let resizeCallbacks: Array<() => void> = [];
+let resizeObservers: Array<ControllableResizeObserver> = [];
+/** Reads of the strip's own box: the hook takes one per measurement. */
+let measurements = 0;
 
 class ControllableResizeObserver {
-  private readonly callback: () => void;
+  readonly callback: () => void;
+  private readonly targets = new Set<Element>();
   constructor(callback: () => void) {
     this.callback = callback;
-    resizeCallbacks.push(callback);
+    resizeObservers.push(this);
   }
   // Like the real observer, deliver an initial notification once a target is
   // observed; the hook relies on it for its first measurement.
-  observe(): void {
+  observe(target: Element): void {
+    this.targets.add(target);
     this.callback();
   }
-  unobserve(): void {}
-  disconnect(): void {}
+  unobserve(target: Element): void {
+    this.targets.delete(target);
+  }
+  disconnect(): void {
+    this.targets.clear();
+  }
+  resized(target: Element): void {
+    if (this.targets.has(target)) this.callback();
+  }
 }
 
 function rect(box: Box): DOMRect {
@@ -89,7 +100,10 @@ function installGeometry(): void {
   Object.defineProperty(HTMLElement.prototype, "getBoundingClientRect", {
     configurable: true,
     value(this: HTMLElement): DOMRect {
-      if (this.dataset.testid === "viewport") return rect(geometry.viewport);
+      if (this.dataset.testid === "viewport") {
+        measurements += 1;
+        return rect(geometry.viewport);
+      }
       const key = this.dataset.headerTabKey;
       const box = key === undefined ? undefined : geometry.tabs[key];
       return rect(box ?? { left: 0, right: 0 });
@@ -179,12 +193,20 @@ function overflowingGeometry(): Geometry {
 
 function fireResize(): void {
   act(() => {
-    for (const callback of resizeCallbacks) callback();
+    for (const observer of resizeObservers) observer.callback();
+  });
+}
+
+/** One element's size change, which reaches only an observer watching it. */
+function fireResizeOf(target: Element): void {
+  act(() => {
+    for (const observer of resizeObservers) observer.resized(target);
   });
 }
 
 beforeEach(() => {
-  resizeCallbacks = [];
+  resizeObservers = [];
+  measurements = 0;
   activeKey = null;
   geometry = overflowingGeometry();
   vi.stubGlobal("ResizeObserver", ControllableResizeObserver);
@@ -266,6 +288,66 @@ describe("useHiddenHeaderTabs", () => {
       await Promise.resolve();
     });
     expect(hidden()).toBe("|");
+  });
+
+  it.each([
+    {
+      change: "content is added",
+      mutate: (tab: HTMLElement) => {
+        tab.appendChild(document.createElement("span"));
+      },
+    },
+    {
+      change: "selection flips",
+      mutate: (tab: HTMLElement) => {
+        tab.setAttribute("aria-selected", "true");
+      },
+    },
+  ])("measures once when $change inside a tab", async ({ mutate }) => {
+    render(<Harness layout="scroll" keys={["a", "b", "c", "d"]} />);
+    measurements = 0;
+
+    await act(async () => {
+      mutate(screen.getByText("b"));
+      await Promise.resolve();
+    });
+
+    expect(measurements).toBe(1);
+  });
+
+  it.each([
+    { how: "added after mount", before: ["a", "b"] },
+    { how: "moved within the strip", before: ["e", "a", "b"] },
+  ])("watches the size of a tab $how", async ({ before }) => {
+    geometry.tabs.e = { left: 520, right: 620 };
+    const { rerender } = render(<Harness layout="scroll" keys={before} />);
+    await act(async () => {
+      rerender(<Harness layout="scroll" keys={["a", "b", "e"]} />);
+      await Promise.resolve();
+    });
+    expect(hidden()).toBe("a|e");
+
+    geometry.tabs.e = { left: 300, right: 420 };
+    fireResizeOf(screen.getByText("e"));
+
+    expect(hidden()).toBe("a|");
+  });
+
+  it("stops watching the size of a removed tab", async () => {
+    const { rerender } = render(
+      <Harness layout="scroll" keys={["a", "b", "c", "d"]} />,
+    );
+    const removed = screen.getByText("d");
+    await act(async () => {
+      rerender(<Harness layout="scroll" keys={["a", "b", "c"]} />);
+      await Promise.resolve();
+    });
+    expect(hidden()).toBe("a|");
+    measurements = 0;
+
+    fireResizeOf(removed);
+
+    expect(measurements).toBe(0);
   });
 
   it("ignores tabs with no rendered width", () => {

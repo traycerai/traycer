@@ -13,6 +13,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   statSync,
   watch,
@@ -717,7 +718,11 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
   }
 
   beforeEach(async () => {
-    homeDir = mkdtempSync(join(tmpdir(), "traycer-file-token-store-"));
+    // Long form: a Windows temp directory can be an 8.3 short path, and libuv
+    // aborts the process on a watch event under one.
+    homeDir = realpathSync.native(
+      mkdtempSync(join(tmpdir(), "traycer-file-token-store-")),
+    );
     previousHome = process.env.HOME;
     sandboxHome(homeDir);
     diskWriteFault.metaTempPrefix = null;
@@ -753,7 +758,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     } else {
       process.env.HOME = previousHome;
     }
-    rmSync(homeDir, { recursive: true, force: true });
+    // homeDir stays with the run's temp root: a disposed store can still finish a write into it.
   });
 
   it("a held history read cannot reapply the prior receipt after a newer local sign-out", async () => {
@@ -3742,6 +3747,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         expect(receipts).toEqual([expect.objectContaining({ accountHash })]);
       } finally {
         stop();
+        cli.dispose();
       }
     },
     WATCHER_DELIVERY_TIMEOUT_MS + TEST_TIMEOUT_BUFFER_MS,

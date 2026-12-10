@@ -115,6 +115,7 @@ describe("status polling while a computer's move runs", () => {
               attemptId: "attempt-1",
               acceptanceId: "acceptance-1",
               state: move,
+              target: { kind: "personal" },
             },
     });
   }

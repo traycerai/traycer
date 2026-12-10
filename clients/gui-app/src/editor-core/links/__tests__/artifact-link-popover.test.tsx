@@ -353,6 +353,42 @@ describe("ArtifactLinkPopover", () => {
     expect(screen.queryByRole("dialog", { name: "Edit link" })).toBeNull();
   });
 
+  it("does not overwrite a peer prefix when saving dirty link display text", async () => {
+    const { first, doc } = makeCollaborativeEditors(
+      '<p><a href="https://example.com">Example</a> tail</p>',
+    );
+    act(() => {
+      first.commands.setTextSelection(2);
+    });
+    renderPopover(first, true);
+    await screen.findByRole("dialog", { name: "Link preview" });
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const displayText = await screen.findByRole("textbox", {
+      name: "Link display text",
+    });
+    fireEvent.change(displayText, { target: { value: "Renamed" } });
+
+    const peer = new Y.Doc();
+    docs.push(peer);
+    Y.applyUpdate(peer, Y.encodeStateAsUpdate(doc));
+    const paragraph = peer.getXmlFragment("artifact-body").get(0);
+    if (!(paragraph instanceof Y.XmlElement))
+      throw new Error("Expected a paragraph in the peer document");
+    const text = paragraph.get(0);
+    if (!(text instanceof Y.XmlText))
+      throw new Error("Expected linked text in the peer document");
+    text.insert(0, "Extra ", { link: { href: "https://example.com" } });
+    act(() => {
+      Y.applyUpdate(doc, Y.encodeStateAsUpdate(peer, Y.encodeStateVector(doc)));
+    });
+
+    expect(screen.queryByRole("form", { name: "Edit link" })).toBeNull();
+    expect(first.getText()).toBe("Extra Example tail");
+    expect(first.view.dom.querySelector("a")?.textContent).toBe(
+      "Extra Example",
+    );
+  });
+
   it("retains an in-progress edit when its pane is backgrounded — the boundary's forced blur must not commit/close/refocus", async () => {
     const editor = makeEditor(LINK_CONTENT);
     editor.commands.setTextSelection(2);

@@ -6,6 +6,12 @@ import {
   setupTranscriptRows,
 } from "@/components/sandbox-setup/sandbox-setup-transcript-model";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
+import {
+  useChatTimelineRowShare,
+  useChatTimelineRowSharedStore,
+  type ChatTimelineRowSharedState,
+  type ChatTimelineRowSharedStore,
+} from "@/components/chat/chat-timeline-row-share";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import {
   createContext,
@@ -13,6 +19,7 @@ import {
   use,
   useCallback,
   useLayoutEffect,
+  useInsertionEffect,
   useMemo,
   useRef,
   useState,
@@ -21,6 +28,7 @@ import {
 import {
   LegendList,
   type LegendListRef,
+  type LegendListReaderAnchor,
   type MaintainVisibleContentPositionConfig,
   type OnViewableItemsChangedInfo,
 } from "@legendapp/list/react";
@@ -75,17 +83,7 @@ import {
  * re-render every mounted row on a highlight move. Rows subscribe to
  * {@link NavigationHighlightStoreContext} with a per-row selector instead.
  */
-interface ChatTimelineRowSharedState {
-  readonly taskTitle: string;
-  readonly backgroundToolBlockIds: ReadonlySet<string>;
-  readonly getMessageActions: (
-    message: ChatMessageModel,
-  ) => ChatMessageActions | null;
-  readonly nextStepActions: NextStepActionHandler | null;
-  readonly onRowMount: ((messageId: string) => void) | undefined;
-}
-
-const ChatTimelineRowCtx = createContext<ChatTimelineRowSharedState | null>(
+const ChatTimelineRowCtx = createContext<ChatTimelineRowSharedStore | null>(
   null,
 );
 
@@ -151,12 +149,13 @@ interface ChatTimelineItemSizeOscillationInfo {
 
 export interface ChatTimelineProps {
   /**
-   * The rows to draw, hydrated bodies and placeholders together.
-   *
-   * A full-length list on the windowed line: `transcriptListRows` fills every
-   * ordinal the window says exists, so scrolling reaches the top of the CHAT
-   * rather than the top of what happens to be loaded. On the legacy line every
-   * row is hydrated and this is just the rendered messages.
+   * The rows to draw, hydrated bodies and placeholders together: the slice of
+   * the chat's rows the owner keeps within the browser's height cap
+   * (`transcript-row-slice.ts`), which for a chat under the cap is every row.
+   * Within the slice the list is full-length on the windowed line:
+   * `transcriptListRows` fills every ordinal the window says exists, so
+   * scrolling reaches the slice's real rows rather than only what happens to be
+   * loaded. On the legacy line every row is hydrated.
    */
   readonly rows: ReadonlyArray<TranscriptListRow>;
   /**
@@ -211,6 +210,10 @@ export interface ChatTimelineProps {
   readonly contentInsetEndAdjustment?: number;
   readonly onFollowIntentChange?: (isFollowing: boolean) => void;
   readonly onReaderGesture?: (gesture: ChatTimelineReaderGesture) => void;
+  /** Reader input `onReaderGesture` does not report (a touch contact, a Tab
+   *  into the transcript, a move nobody announced): drop whatever was about
+   *  to move the view. */
+  readonly onReaderContact?: () => void;
   /** Controller bridge for explicit reader/navigation ownership changes. */
   readonly followLatchRef?: RefObject<ChatTimelineFollowLatch | null>;
   /** Explicit bootstrap/restoration ownership gate for automatic correction. */
@@ -223,6 +226,18 @@ export interface ChatTimelineProps {
    * false; this timeline adds its own geometry settle on top.
    */
   readonly isReattachSuppressed?: () => boolean;
+  /**
+   * True while `rows` ends before the chat's latest row. Nothing grants follow
+   * then: the list's bottom is not the chat's.
+   */
+  readonly isTailOutsideList?: () => boolean;
+  readonly readerAnchor?: LegendListReaderAnchor | undefined;
+  readonly readerAnchorSourceForProp?:
+    | ChatTimelineFollowLatch["readerAnchor"]
+    | null;
+  readonly onReaderAnchorSource?: (
+    source: ChatTimelineFollowLatch["readerAnchor"] | null,
+  ) => void;
   /**
    * Whether the transcript window is voided and its replacement index has not
    * returned: the rows are skeleton and placeholders at estimated heights, so
@@ -288,10 +303,15 @@ export const ChatTimeline = memo(function ChatTimeline({
   contentInsetEndAdjustment = 0,
   onFollowIntentChange,
   onReaderGesture,
+  onReaderContact,
   followLatchRef,
   isFollowCorrectionSuppressed,
   resolveSuppressedEndLanding,
   isReattachSuppressed,
+  isTailOutsideList,
+  readerAnchor,
+  readerAnchorSourceForProp,
+  onReaderAnchorSource,
   isTranscriptWindowInvalidated,
   navigationHighlightedMessageId,
   navigationHighlightedBlockId,
@@ -327,6 +347,8 @@ export const ChatTimeline = memo(function ChatTimeline({
       isCorrectionSuppressed: isFollowCorrectionSuppressed,
       resolveSuppressedEndLanding,
       isReattachSuppressed: isLatchReattachSuppressed,
+      isTailOutsideList,
+      onReaderContact,
     },
   );
 
@@ -337,6 +359,38 @@ export const ChatTimeline = memo(function ChatTimeline({
       followLatchRef.current = null;
     };
   }, [followLatch, followLatchRef]);
+
+  const readerAnchorSource = followLatch.readerAnchor;
+  const noteReaderAnchorSupplied = followLatch.noteReaderAnchorSupplied;
+  useLayoutEffect(() => {
+    if (!onReaderAnchorSource) return;
+    onReaderAnchorSource(readerAnchorSource);
+    return () => onReaderAnchorSource(null);
+  }, [onReaderAnchorSource, readerAnchorSource]);
+
+  const canHoldReaderAnchor = followLatch.canHoldReaderAnchor;
+  const committedReaderAnchor = useMemo(() => {
+    if (
+      readerAnchor === undefined ||
+      readerAnchorSourceForProp !== readerAnchorSource
+    ) {
+      return undefined;
+    }
+    return {
+      ...readerAnchor,
+      canHold: () => canHoldReaderAnchor(readerAnchor.generation),
+    };
+  }, [
+    canHoldReaderAnchor,
+    readerAnchor,
+    readerAnchorSource,
+    readerAnchorSourceForProp,
+  ]);
+  useInsertionEffect(() => {
+    if (committedReaderAnchor !== undefined) {
+      noteReaderAnchorSupplied(committedReaderAnchor.generation);
+    }
+  }, [noteReaderAnchorSupplied, committedReaderAnchor]);
 
   // A row whose MCP App is fullscreen stays mounted wherever the list scrolls:
   // unmounting it would destroy the app's document (`overlay-owner.ts`).
@@ -413,6 +467,7 @@ export const ChatTimeline = memo(function ChatTimeline({
       onRowMount,
     ],
   );
+  const rowSharedStore = useChatTimelineRowSharedStore(sharedState);
 
   // `endBuffered` is the last BUFFERED index, inclusive; the consumer takes
   // an end-exclusive range. Reported from the buffered bounds rather than the
@@ -428,8 +483,9 @@ export const ChatTimeline = memo(function ChatTimeline({
   // A mounted row re-runs `renderItem` only when its item or `extraData`
   // changes, so everything it closes over besides the item is `extraData`:
   // `setupRows` is passed as it. `rowHeightMemory` is a mount-lifetime
-  // object. ChatTimelineRow reads shared state from ChatTimelineRowCtx,
-  // which propagates through LegendList's memo.
+  // object. ChatTimelineRow subscribes to its own share of the shared state
+  // through ChatTimelineRowCtx (`chat-timeline-row-share.ts`), past
+  // LegendList's memo.
   const renderItem = useCallback(
     ({ item }: { item: TranscriptListRow }) => {
       // A placeholder reserves its row's last measured height and paints none
@@ -673,10 +729,11 @@ export const ChatTimeline = memo(function ChatTimeline({
 
   return (
     <NavigationHighlightStoreContext value={navigationHighlightStore}>
-      <ChatTimelineRowCtx value={sharedState}>
+      <ChatTimelineRowCtx value={rowSharedStore}>
         <LegendList<TranscriptListRow>
           ref={listRef}
           data={rows}
+          readerAnchor={committedReaderAnchor}
           keyExtractor={chatTimelineKeyExtractor}
           getItemType={chatTimelineGetItemType}
           renderItem={renderItem}
@@ -952,7 +1009,11 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
   message: ChatMessageModel;
   part: TranscriptRowPart | null;
 }) {
-  const ctx = use(ChatTimelineRowCtx);
+  const sharedStore = use(ChatTimelineRowCtx);
+  if (sharedStore === null) {
+    throw new Error("ChatTimelineRow must render inside ChatTimeline");
+  }
+  const share = useChatTimelineRowShare(sharedStore, message);
   // A bot's channel or thread stacks its rows as tightly as Slack does; each
   // row's own frame carries its padding.
   const compact = use(ChatBotPresentationContext) !== null;
@@ -962,10 +1023,7 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
     highlightStore,
     message.id,
   );
-  if (ctx === null) {
-    throw new Error("ChatTimelineRow must render inside ChatTimeline");
-  }
-  const { onRowMount } = ctx;
+  const { onRowMount } = share;
   const highlightRow = navigationHighlight === "row";
 
   // LegendList's size callback is not a mount callback: a recycled row whose
@@ -995,9 +1053,9 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
     >
       <ChatMessage
         message={message}
-        actions={ctx.getMessageActions(message)}
-        backgroundToolBlockIds={ctx.backgroundToolBlockIds}
-        nextStepActions={ctx.nextStepActions}
+        actions={share.actions}
+        backgroundToolBlockIds={share.backgroundToolBlockIds}
+        nextStepActions={share.nextStepActions}
         part={part}
       />
     </div>

@@ -38,13 +38,31 @@ describe("the runtime worker entry on the main thread", () => {
   });
 
   it("fails the import of the real entry module", async () => {
-    // The module is three lines and the last one runs on import, so importing
-    // it IS running it. A rejection whose message names the module and the
-    // thread is the whole guarantee; matching on that text rather than on
-    // "rejects" keeps an unrelated module-resolution failure from passing for
-    // it.
-    await expect(import("../epic-runtime-worker-entry")).rejects.toThrow(
-      /epic-runtime-worker-entry was loaded on the main thread/,
-    );
+    // The module body runs on import. Load its dependencies first so the
+    // listener spy below sees only what the body itself adds: the guard throws
+    // before `listenForErrorReportOptIn`, and that call is what would listen
+    // for `message`.
+    await import("@traycer-clients/shared/replica-runtime/worker/bridge-transports");
+    await import("../worker-error-reports");
+    await import("../epic-runtime-worker-host");
+    await import("../install-epic-runtime-core");
+    const added: string[] = [];
+    const original = globalThis.addEventListener.bind(globalThis);
+    globalThis.addEventListener = (
+      type: string,
+      listener: EventListenerOrEventListenerObject,
+      options: boolean | AddEventListenerOptions | undefined,
+    ) => {
+      added.push(type);
+      original(type, listener, options);
+    };
+    try {
+      await expect(import("../epic-runtime-worker-entry")).rejects.toThrow(
+        /epic-runtime-worker-entry was loaded on the main thread/,
+      );
+      expect(added).not.toContain("message");
+    } finally {
+      globalThis.addEventListener = original;
+    }
   });
 });

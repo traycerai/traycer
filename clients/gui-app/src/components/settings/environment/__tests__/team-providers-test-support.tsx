@@ -29,7 +29,6 @@ export const profile = (enabled: boolean, revision: number) =>
       accountIdentity: "ada@example.com",
       needsLink: false,
       enabled,
-      mergedInto: "kept-work",
     },
     revision,
   });
@@ -181,6 +180,7 @@ export function teamProviderEnvironmentStatus() {
     stoppedAt: null,
     acceptedUploads: [],
     move: null,
+    stopResults: null,
   };
 }
 
@@ -264,7 +264,6 @@ export function teamProfile(input: {
   readonly name: string;
   readonly revision: number;
   readonly enabled: boolean;
-  readonly mergedInto: string;
   readonly accountIdentity: string | null;
   readonly color?: string | null;
 }): EnvironmentConfigurationItem {
@@ -279,7 +278,6 @@ export function teamProfile(input: {
       accountIdentity: input.accountIdentity,
       needsLink: false,
       enabled: input.enabled,
-      mergedInto: input.mergedInto,
     },
   });
 }

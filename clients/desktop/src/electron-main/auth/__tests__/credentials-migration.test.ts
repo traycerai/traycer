@@ -12,7 +12,7 @@
  *
  * Spec: credentials-file token-store tech plan §6.
  */
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -243,7 +243,7 @@ describe("FileTokenStore.migrateLegacyCredentials (real fs + lock/WAL)", () => {
     } else {
       process.env.HOME = previousHome;
     }
-    rmSync(homeDir, { recursive: true, force: true });
+    // homeDir stays with the run's temp root: a disposed store can still finish a write into it.
   });
 
   it("step 2: F access-valid, different user → file-wins, nothing spent, F intact", async () => {

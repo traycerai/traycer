@@ -295,6 +295,10 @@ export interface ProvisionHostOptions {
   // Runs OUTSIDE cli-lock and before staging, so a hook that blocks on a
   // human neither holds the lock nor waits out a download.
   readonly beforeMutate: (() => Promise<void>) | null;
+  // Called under the lock as this call is about to stop, swap, register or
+  // start a host, after everything that only reads or downloads. A throw
+  // ends the call with nothing of the host touched.
+  readonly beforeLifecycleMutation: (() => void) | null;
 }
 
 interface ProvisionState {
@@ -592,6 +596,7 @@ async function startOverUpdateAttempt(
               throw yielded;
             }
             await assertHostNotBusy(opts.runtime.environment);
+            opts.beforeLifecycleMutation?.();
             if (context.activeAttempt !== null) {
               opts.runtime.logger.info(
                 "Host provisioning is starting the installed host beside a standing update attempt",
@@ -752,6 +757,7 @@ async function restartServiceOverStalledSupervisor(
             );
           }
           await assertHostNotBusy(opts.runtime.environment);
+          opts.beforeLifecycleMutation?.();
           const supervisor = await findLiveServiceSupervisor(
             opts.runtime.environment,
           );
@@ -1157,6 +1163,7 @@ async function provisionUnderLock(
             );
             return { kind: "need-stage" };
           }
+          opts.beforeLifecycleMutation?.();
           opts.runtime.logger.debug(
             "Host provisioning selected install branch",
             {
@@ -1203,6 +1210,7 @@ async function provisionUnderLock(
             ),
           };
         }
+        opts.beforeLifecycleMutation?.();
         if (!state.registered && state.statusReadable) {
           opts.runtime.logger.debug(
             "Host provisioning selected service-register branch",

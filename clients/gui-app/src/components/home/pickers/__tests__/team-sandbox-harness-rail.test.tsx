@@ -1,16 +1,3 @@
-/**
- * A team sandbox's rail never commits a harness the sandbox does not offer.
- *
- * The model rows of a blocked harness are already unselectable
- * (`team-sandbox-harness.test.tsx` drives the panel body). The provider RAIL
- * is the other road to a commit: an available rail entry commits its switch
- * on click, so a blocked entry must only be browsed (the panel names why),
- * never committed; a placeholder harness's entry still commits, and off a team
- * host nothing changes.
- *
- * This renders the whole `HarnessModelPicker` with the host-backed hooks
- * mocked at their boundaries, as `harness-model-picker.test.tsx` does.
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { Fragment, type Key, type ReactNode } from "react";
@@ -43,13 +30,6 @@ const mocks = vi.hoisted(() => ({
   harnesses: [] as HarnessOption[],
   catalogHarnesses: [] as CatalogHarness[],
   modelsByHarness: new Map<string, ReadonlyArray<ModelOption>>(),
-  onTeamSandbox: { current: false },
-}));
-
-vi.mock("@/hooks/sandboxes/use-on-team-sandbox", () => ({
-  useOnTeamSandbox: (): boolean => mocks.onTeamSandbox.current,
-  useHostOwnerTeamId: (): string | null =>
-    mocks.onTeamSandbox.current ? "t1" : null,
 }));
 
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
@@ -275,7 +255,6 @@ import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harnes
 import { TooltipProvider } from "@/components/ui/tooltip";
 
 const HOST_ID = "host-a";
-const UNAVAILABLE_TESTID = "picker-team-sandbox-unavailable";
 
 function harnessOption(
   id: HarnessOption["id"],
@@ -406,10 +385,9 @@ async function openPicker(): Promise<void> {
   await screen.findByRole("textbox", { name: /^Search/ });
 }
 
-describe("harness picker rail on a team sandbox", () => {
+describe("harness picker rail selection", () => {
   beforeEach(() => {
     installCatalog();
-    mocks.onTeamSandbox.current = false;
     useComposerHarnessMemoryStore.getState().resetForTests();
   });
   afterEach(() => {
@@ -418,39 +396,21 @@ describe("harness picker rail on a team sandbox", () => {
     useComposerHarnessMemoryStore.getState().resetForTests();
   });
 
-  it("browses a blocked harness from the rail without committing it, and says why", async () => {
-    mocks.onTeamSandbox.current = true;
-    const { store, selections } = renderPicker();
-    await openPicker();
-
-    fireEvent.click(screen.getByRole("tab", { name: "Claude" }));
-
-    expect(store.getState().selection.harnessId).toBe("codex");
-    expect(selections).toEqual([]);
-    expect(screen.getByTestId(UNAVAILABLE_TESTID).textContent).toBe(
-      "Not available on team sandboxes.",
-    );
-  });
-
-  it("still commits a placeholder harness's rail entry on a team sandbox", async () => {
-    mocks.onTeamSandbox.current = true;
-    const { store } = renderPicker();
-    await openPicker();
-
-    fireEvent.click(screen.getByRole("tab", { name: "Droid" }));
-
-    expect(store.getState().selection.harnessId).toBe("droid");
-    expect(screen.queryByTestId(UNAVAILABLE_TESTID)).toBeNull();
-  });
-
-  it("commits the same no-mode rail entry off a team sandbox", async () => {
-    mocks.onTeamSandbox.current = false;
+  it("commits Claude when its rail tab is selected", async () => {
     const { store } = renderPicker();
     await openPicker();
 
     fireEvent.click(screen.getByRole("tab", { name: "Claude" }));
 
     expect(store.getState().selection.harnessId).toBe("claude");
-    expect(screen.queryByTestId(UNAVAILABLE_TESTID)).toBeNull();
+  });
+
+  it("commits Droid when its rail tab is selected", async () => {
+    const { store } = renderPicker();
+    await openPicker();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Droid" }));
+
+    expect(store.getState().selection.harnessId).toBe("droid");
   });
 });

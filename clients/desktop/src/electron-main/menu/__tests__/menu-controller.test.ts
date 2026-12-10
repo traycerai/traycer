@@ -674,6 +674,7 @@ function createController(options: {
     tray: null,
     zoomController: new FakeZoomController(),
     dispatchRendererCommand: options.dispatchRendererCommand,
+    reloadBrowserTab: () => false,
     checkForUpdates: () => Promise.resolve(),
     // The managed default: existing fixtures using this helper are not
     // about the `offerRestartHost` mechanism, so lanes are active.
@@ -796,6 +797,7 @@ function heldGuestWindows(platform: NodeJS.Platform): {
     tray: null,
     zoomController: new FakeZoomController(),
     dispatchRendererCommand: () => true,
+    reloadBrowserTab: () => false,
     checkForUpdates: () => Promise.resolve(),
     localHostLanes: new FakeLocalHostLanes(true, false),
   });
@@ -1561,6 +1563,7 @@ describe("MenuController", () => {
       tray: null,
       zoomController: new FakeZoomController(),
       dispatchRendererCommand: () => true,
+      reloadBrowserTab: () => false,
       checkForUpdates: () => Promise.resolve(),
       localHostLanes: new FakeLocalHostLanes(true, false),
     });
@@ -1596,6 +1599,7 @@ describe("MenuController", () => {
       tray: null,
       zoomController: new FakeZoomController(),
       dispatchRendererCommand: () => true,
+      reloadBrowserTab: () => false,
       checkForUpdates: () => Promise.resolve(),
       localHostLanes: new FakeLocalHostLanes(true, false),
     });
@@ -1883,6 +1887,7 @@ describe("MenuController", () => {
       tray: null,
       zoomController,
       dispatchRendererCommand,
+      reloadBrowserTab: () => false,
       checkForUpdates: () => Promise.resolve(),
       localHostLanes: new FakeLocalHostLanes(true, false),
     });
@@ -2300,6 +2305,7 @@ describe("MenuController", () => {
         tray: null,
         zoomController: new FakeZoomController(),
         dispatchRendererCommand: () => true,
+        reloadBrowserTab: () => false,
         checkForUpdates: () => Promise.resolve(),
         localHostLanes,
       });
@@ -2334,6 +2340,7 @@ describe("MenuController", () => {
         tray: null,
         zoomController: new FakeZoomController(),
         dispatchRendererCommand: () => true,
+        reloadBrowserTab: () => false,
         checkForUpdates: () => Promise.resolve(),
         localHostLanes,
       });

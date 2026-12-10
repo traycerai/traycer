@@ -23,6 +23,7 @@ import {
   type RateLimitProviderId,
 } from "@/lib/rate-limit-providers";
 import { fetchProviderRateLimits } from "@/lib/rate-limits/provider-rate-limit-fetch";
+import { refetchProvidersListAfterRefresh } from "@/lib/rate-limits/refetch-providers-list-after-refresh";
 import {
   mapResponseToProviderRateLimitEnvelope,
   type ProviderRateLimitEnvelope,
@@ -192,7 +193,14 @@ export function useProfileUsageComparison({
         if (query === undefined) return;
         await query.refetch();
       };
-      const refresh = (): Promise<void> => runFetch(true);
+      const refresh = async (): Promise<void> => {
+        if (rateLimitProviderId === null || lane === null || !fetchEligible) {
+          return;
+        }
+        await refetchProvidersListAfterRefresh(target.fetchScope, [
+          runFetch(true),
+        ]);
+      };
       // Automatic callers only: `force: false` skips a still-fresh cache entry
       // here and lets the host answer from its gauge inside its floors -
       // including the long floor it keeps after a Claude `usage_fetch_failed`

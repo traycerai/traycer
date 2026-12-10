@@ -20,6 +20,8 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.File;
 import java.io.IOException;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -157,16 +159,17 @@ public class HostPageViewPlugin extends Plugin {
                 finishView(view, reason == null ? "failed" : reason);
             });
         current = view;
+        String url = loadedUrl(call.getString("url"));
         Intent intent = new Intent(getContext(), HostPageActivity.class)
             .putExtra(HostPageActivity.EXTRA_VIEW_ID, viewId)
-            .putExtra(HostPageActivity.EXTRA_URL, call.getString("url"))
+            .putExtra(HostPageActivity.EXTRA_URL, url)
             .putExtra(HostPageActivity.EXTRA_PROXY_PORT, proxy.port())
             .putExtra(HostPageActivity.EXTRA_REALM, proxy.realm())
             .putExtra(HostPageActivity.EXTRA_USER, proxy.user())
             .putExtra(HostPageActivity.EXTRA_PASSWORD, proxy.password());
         JSObject opened = new JSObject();
         opened.put("viewId", viewId);
-        opened.put("url", call.getString("url"));
+        opened.put("url", url);
         notifyListeners("viewOpened", opened);
         try {
             view.launcher.launch(intent);
@@ -174,6 +177,34 @@ public class HostPageViewPlugin extends Plugin {
             Log.w(TAG, "host page activity could not start", e);
             finishView(view, "failed");
         }
+    }
+
+    /**
+     * The page as the view loads it: an unspecified host ({@code 0.0.0.0},
+     * {@code [::]}), which a server listening on every interface prints, moves
+     * to {@code localhost} on the same port, where the proxy carries it, as
+     * the iOS twin does for every IP literal. {@code viewOpened} carries this
+     * URL, and {@code src/host-page-view.ts} maps that origin's connections
+     * back to the page's own host.
+     */
+    static String loadedUrl(String url) {
+        Uri uri = Uri.parse(url);
+        // Host and port from java.net.URI, which keeps an IPv6 host's brackets
+        // on every Android version. Only the authority: the whole URL would be
+        // refused for path or query characters a browser allows.
+        URI server;
+        try {
+            server = new URI("http://" + uri.getEncodedAuthority());
+        } catch (URISyntaxException e) {
+            return url;
+        }
+        String host = server.getHost();
+        if (!"0.0.0.0".equals(host) && !"[::]".equals(host)) return url;
+        String userInfo = uri.getEncodedUserInfo();
+        int port = server.getPort();
+        String authority = (userInfo == null ? "" : userInfo + "@") + "localhost"
+            + (port == -1 ? "" : ":" + port);
+        return uri.buildUpon().encodedAuthority(authority).build().toString();
     }
 
     /** Settles a view once, for either its activity result or the close timeout. Main thread. */

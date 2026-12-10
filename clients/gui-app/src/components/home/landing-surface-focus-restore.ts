@@ -34,10 +34,11 @@ export function landingSurfaceOwnsFocus(
  * Its own module rather than an inline effect body, so the surface's effect
  * stays a list of GUARDS - who may restore, and when - with the ranking read on
  * its own, and so the ranking can be driven directly: the surface reaches it
- * only through a focus-in transition on a fully mounted home page, which is a
- * long way to come for a decision that is a pure read of the panel store. A
- * `.tsx` cannot export it either - one non-component export there breaks fast
- * refresh for the whole file.
+ * through a focus-in transition on a fully mounted home page, and through the
+ * restore it registers for an overlay's close step, both a long way to come
+ * for a decision that is a pure read of the panel store. A `.tsx` cannot
+ * export it either - one non-component export there breaks fast refresh for
+ * the whole file.
  */
 export function restoreLandingSurfaceFocus(
   draftId: string | null,
@@ -69,10 +70,9 @@ export function restoreLandingSurfaceFocus(
     previous.focus({ preventScroll: true });
     if (focusLandedOn(previous, document.activeElement)) return;
   }
-  // The local Tiptap editor may not have registered yet
-  // (`immediatelyRender: false`). Never fall back to a retained inactive split
-  // partner here; if no active endpoint exists, the local editor's own
-  // autofocus effect will run as soon as it registers.
+  // Never fall back to a retained inactive split partner here. A local
+  // composer that has not registered yet (its surface is still loading)
+  // focuses itself through its own autofocus when it mounts.
   focusRegisteredActiveComposer();
 }
 

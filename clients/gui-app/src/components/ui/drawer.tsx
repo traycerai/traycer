@@ -4,6 +4,7 @@ import { Drawer as DrawerPrimitive } from "vaul";
 import { cn } from "@/lib/utils";
 import { BackdropDimSource } from "@/components/ui/backdrop-dim-source";
 import { useOverlayDragSuppressionRef } from "@/stores/layout/title-bar-drag-store";
+import { useDialogSurfaceRef } from "@/components/ui/dialog-surfaces";
 import { useOverlayFocusReturn } from "@/components/ui/overlay-focus-return";
 
 function Drawer({
@@ -70,7 +71,7 @@ function DrawerContent({
    */
   fullWidth?: boolean;
 }) {
-  const contentRef = useOverlayDragSuppressionRef(ref);
+  const contentRef = useDialogSurfaceRef(useOverlayDragSuppressionRef(ref));
   const { ref: focusReturnRef, onCloseAutoFocus: returnFocusOnClose } =
     useOverlayFocusReturn(contentRef, onCloseAutoFocus);
   return (

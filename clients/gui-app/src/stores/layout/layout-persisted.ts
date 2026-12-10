@@ -1,6 +1,8 @@
+import { rateLimitCapableProviderIdSchema } from "@traycer/protocol/host/rate-limit";
 import { isRecord } from "@/lib/editor/prosemirror-json";
 import {
   DEFAULT_ARRANGEMENT,
+  USAGE_PROVIDER_IDS,
   type LayoutArrangement,
 } from "@/lib/layout/layout-arrangement";
 import { resolvePersistedArrangement } from "@/lib/layout/arrangement-persist";
@@ -17,12 +19,14 @@ import {
 } from "@/lib/layout/rail";
 import type { RailRegionId } from "@/lib/layout/region-id";
 import {
+  sameFieldList,
   sameRegionValue,
   type LayoutOverrides,
   type ReadingStyle,
   type RegionSize,
   type Visibility,
 } from "@/lib/layout/layout-values";
+import type { RateLimitProviderId } from "@/lib/rate-limit-providers";
 import {
   LAYOUT_PRESET_IDS,
   SHIPPED_DEFAULT_VALUES,
@@ -61,10 +65,15 @@ export const DEFAULT_LAYOUT_SNAPSHOT: LayoutSnapshot = {
  * - 9: this shape, whose shipped defaults differ for a NEW install: the tabs
  *   at the left edge, the task sidebar on the right with Browsers stacked on
  *   Simulators, Git Diff stacked on Pull Requests and File Tree off, and the
- *   side strip listing agents. Every earlier version reads what its record does
- *   not say against the EARLIER defaults, so an install that exists keeps
- *   the layout it had. File Tree is a value, read through the record's
- *   delta, so no earlier record can leave it out: each is given it as shown.
+ *   side strip listing agents — with `usageProviders` persisted in schema
+ *   enum order (`opencode` ahead of `antigravity`). Every earlier version
+ *   reads what its record does not say against the EARLIER defaults, so an
+ *   install that exists keeps the layout it had. File Tree is a value, read
+ *   through the record's delta, so no earlier record can leave it out: each is
+ *   given it as shown.
+ * - 10: current shape; upgrades v7–v9 records whose persisted `usageProviders`
+ *   matches the former schema-order default to `USAGE_PROVIDER_IDS` while
+ *   preserving genuine custom provider orders.
  *
  * 2 to 6 were written only by pre-release builds of this store and are
  * deliberately NOT reused: zustand skips `migrate` when the stored version
@@ -75,7 +84,9 @@ const EARLIER_DEFAULTS_LAYOUT_VERSION = 7;
 
 const FILE_TREE_ON_LAYOUT_VERSION = 8;
 
-export const LAYOUT_PERSIST_VERSION = 9;
+const SCHEMA_ORDER_USAGE_PROVIDERS_LAYOUT_VERSION = 9;
+
+export const LAYOUT_PERSIST_VERSION = 10;
 
 /**
  * The fields whose shipped default changed after a release wrote records, as
@@ -146,7 +157,42 @@ export function migrateLayoutPersistedState(
   ) {
     return fromEarlierDefaultsRecord(stored);
   }
+  if (version === SCHEMA_ORDER_USAGE_PROVIDERS_LAYOUT_VERSION) {
+    return fromSchemaOrderUsageProvidersRecord(stored);
+  }
   return DEFAULT_LAYOUT_SNAPSHOT;
+}
+
+/**
+ * Unmodified builds persisted the full `usageProviders` array on every write,
+ * in `rateLimitCapableProviderIdSchema.options` order (`opencode` before
+ * `antigravity`). Migrate an exact schema-order list (full or earlier-release
+ * subset) to canonical `USAGE_PROVIDER_IDS`, leaving any custom order intact.
+ */
+function migratedUsageProviders(value: unknown): unknown {
+  if (!Array.isArray(value)) return value;
+  const stored: RateLimitProviderId[] = [];
+  for (const entry of value) {
+    const parsed = rateLimitCapableProviderIdSchema.safeParse(entry);
+    if (!parsed.success || stored.includes(parsed.data)) continue;
+    stored.push(parsed.data);
+  }
+  if (stored.length === 0) return value;
+  const formerDefault = rateLimitCapableProviderIdSchema.options.filter((id) =>
+    stored.includes(id),
+  );
+  return sameFieldList(stored, formerDefault) ? USAGE_PROVIDER_IDS : value;
+}
+
+function withMigratedUsageProviders(
+  arrangement: Record<string, unknown>,
+): Record<string, unknown> {
+  return "usageProviders" in arrangement
+    ? {
+        ...arrangement,
+        usageProviders: migratedUsageProviders(arrangement.usageProviders),
+      }
+    : arrangement;
 }
 
 /**
@@ -168,10 +214,31 @@ function fromEarlierDefaultsRecord(
       { ...EARLIER_INSTALL_OVERRIDES, ...recordOrEmpty(stored.overrides) },
       basePreset,
     ),
-    arrangement: resolvePersistedArrangement({
-      ...EARLIER_INSTALL_ARRANGEMENT,
-      ...recordOrEmpty(stored.arrangement),
-    }),
+    arrangement: resolvePersistedArrangement(
+      withMigratedUsageProviders({
+        ...EARLIER_INSTALL_ARRANGEMENT,
+        ...recordOrEmpty(stored.arrangement),
+      }),
+    ),
+  };
+}
+
+/**
+ * A version-9 record: already on the modern chrome defaults, needing only
+ * migration of a persisted schema-order `usageProviders` list.
+ */
+function fromSchemaOrderUsageProvidersRecord(
+  stored: Record<string, unknown>,
+): LayoutSnapshot {
+  const basePreset = isLayoutPresetId(stored.basePreset)
+    ? stored.basePreset
+    : DEFAULT_LAYOUT_SNAPSHOT.basePreset;
+  return {
+    basePreset,
+    overrides: resolvePersistedRecordOverrides(stored.overrides, basePreset),
+    arrangement: resolvePersistedArrangement(
+      withMigratedUsageProviders(recordOrEmpty(stored.arrangement)),
+    ),
   };
 }
 

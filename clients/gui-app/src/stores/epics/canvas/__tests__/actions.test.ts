@@ -11,11 +11,13 @@ import {
   cloneEpicCanvasState,
   dropOnTabStrip,
   findActiveGitFileDiffTile,
+  findAddressTile,
   findPaneTabByContentId,
   openBlankTabInPane,
   openTile,
-  openTileInBackgroundTab,
-  openTileInPane,
+  placeTile,
+  placeTileInBackgroundTab,
+  placeTileInPane,
   promotePreview,
   restorePreview,
   renameArtifact,
@@ -37,11 +39,15 @@ import type { TilePane } from "@/stores/epics/canvas/tile-tree";
 import type {
   BrowserSessionTileRef,
   EpicCanvasState,
+  EpicArtifactRef,
   EpicCanvasTileRef,
   EpicNodeRef,
   GitDiffTileRef,
 } from "@/stores/epics/canvas/types";
-import { isBlankTileRef } from "@/stores/epics/canvas/types";
+import {
+  isBlankTileRef,
+  makeOpenableNodeRef,
+} from "@/stores/epics/canvas/types";
 import {
   GIT_BUNDLE_CHANGES,
   GIT_FILE_A,
@@ -165,8 +171,8 @@ describe("openTile (pinned open)", () => {
   it("records an existing tab focus when the tab was only synthetically active", () => {
     let state = openPinned(createEmptyCanvas(), SPEC_A);
     const sourcePaneId = rootPane(state).id;
-    state = openTileInBackgroundTab(state, SPEC_B);
-    state = openTileInBackgroundTab(state, SPEC_C);
+    state = placeTileInBackgroundTab(state, SPEC_B).canvas;
+    state = placeTileInBackgroundTab(state, SPEC_C).canvas;
     state = splitPaneAtEdge(state, sourcePaneId, "right", {
       kind: "node",
       node: CHAT_A,
@@ -198,8 +204,8 @@ describe("openTile (pinned open)", () => {
   it("records a same-pane focus when the tab was only synthetically active", () => {
     let state = openPinned(createEmptyCanvas(), SPEC_A);
     const sourcePaneId = rootPane(state).id;
-    state = openTileInBackgroundTab(state, SPEC_B);
-    state = openTileInBackgroundTab(state, SPEC_C);
+    state = placeTileInBackgroundTab(state, SPEC_B).canvas;
+    state = placeTileInBackgroundTab(state, SPEC_C).canvas;
     state = splitPaneAtEdge(state, sourcePaneId, "right", {
       kind: "node",
       node: CHAT_A,
@@ -238,7 +244,7 @@ describe("openTileInBackgroundTab", () => {
     // SPEC_A is open and focused; registering SPEC_B in the background (as the
     // setup-terminal driver does) must not steal focus from SPEC_A.
     const seeded = openPinned(createEmptyCanvas(), SPEC_A);
-    const next = openTileInBackgroundTab(seeded, SPEC_B);
+    const next = placeTileInBackgroundTab(seeded, SPEC_B).canvas;
     const pane = rootPane(next);
     expect(paneTabIds(next, pane)).toEqual([SPEC_A.id, SPEC_B.id]);
     expect(pane.activeTabId).toBe(SPEC_A.instanceId);
@@ -250,14 +256,14 @@ describe("openTileInBackgroundTab", () => {
   it("is idempotent for an already-open tile (no duplicate, focus untouched)", () => {
     let state = openPinned(createEmptyCanvas(), SPEC_A);
     state = openPinned(state, SPEC_B); // SPEC_B is now the active tab
-    const next = openTileInBackgroundTab(state, SPEC_A);
+    const next = placeTileInBackgroundTab(state, SPEC_A).canvas;
     const pane = rootPane(next);
     expect(pane.tabInstanceIds).toHaveLength(2);
     expect(pane.activeTabId).toBe(SPEC_B.instanceId);
   });
 
   it("is a no-op on an empty canvas (does not seed a focused tab)", () => {
-    const next = openTileInBackgroundTab(createEmptyCanvas(), SPEC_A);
+    const next = placeTileInBackgroundTab(createEmptyCanvas(), SPEC_A).canvas;
     expect(next.root).toBeNull();
   });
 });
@@ -672,8 +678,8 @@ describe("splitPaneAtEdge", () => {
   it("prunes split-source history and leaves source fallback unrecorded", () => {
     let state = openPinned(createEmptyCanvas(), SPEC_A);
     const sourcePaneId = rootPane(state).id;
-    state = openTileInBackgroundTab(state, SPEC_B);
-    state = openTileInBackgroundTab(state, SPEC_C);
+    state = placeTileInBackgroundTab(state, SPEC_B).canvas;
+    state = placeTileInBackgroundTab(state, SPEC_C).canvas;
 
     const next = splitPaneAtEdge(state, sourcePaneId, "right", {
       kind: "tab",
@@ -859,8 +865,8 @@ describe("dropOnTabStrip", () => {
   it("prunes cross-pane source history and leaves source fallback unrecorded", () => {
     let state = openPinned(createEmptyCanvas(), SPEC_A);
     const sourcePaneId = rootPane(state).id;
-    state = openTileInBackgroundTab(state, SPEC_B);
-    state = openTileInBackgroundTab(state, SPEC_C);
+    state = placeTileInBackgroundTab(state, SPEC_B).canvas;
+    state = placeTileInBackgroundTab(state, SPEC_C).canvas;
     state = splitPaneAtEdge(state, sourcePaneId, "right", {
       kind: "node",
       node: CHAT_A,
@@ -1368,10 +1374,10 @@ describe("openTileInPane (non-dedup, target-scoped open)", () => {
     let state = openPinned(createEmptyCanvas(), SPEC_A);
     const paneId = rootPane(state).id;
 
-    state = openTileInPane(state, paneId, SPEC_A, {
+    state = placeTileInPane(state, paneId, SPEC_A, {
       mode: "permanent",
       index: null,
-    });
+    }).canvas;
     const pane = rootPane(state);
 
     // Same content id appears twice; the two tabs differ only by instanceId.
@@ -1402,10 +1408,10 @@ describe("openTileInPane (non-dedup, target-scoped open)", () => {
     expect(state.activePaneId).not.toBe(targetPaneId);
 
     // Open into the NON-active original pane.
-    state = openTileInPane(state, targetPaneId, SPEC_C, {
+    state = placeTileInPane(state, targetPaneId, SPEC_C, {
       mode: "permanent",
       index: null,
-    });
+    }).canvas;
 
     const target = findPaneById(state.root, targetPaneId);
     expect(target === null ? null : paneTabIds(state, target)).toEqual([
@@ -1420,11 +1426,73 @@ describe("openTileInPane (non-dedup, target-scoped open)", () => {
   it("is a no-op when the target pane does not exist", () => {
     const state = openPinned(createEmptyCanvas(), SPEC_A);
     expect(
-      openTileInPane(state, "missing-pane", SPEC_B, {
+      placeTileInPane(state, "missing-pane", SPEC_B, {
         mode: "permanent",
         index: null,
-      }),
+      }).canvas,
     ).toBe(state);
+  });
+});
+
+describe("what a placement reports", () => {
+  const PERMANENT = { mode: "permanent", index: null } as const;
+
+  it("reports a pane open as created under the instance it minted, never the ref's", () => {
+    const seeded = openPinned(createEmptyCanvas(), SPEC_A);
+    const paneId = rootPane(seeded).id;
+
+    const placed = placeTileInPane(seeded, paneId, SPEC_B, PERMANENT);
+
+    expect(placed.placement.kind).toBe("created");
+    const reported =
+      placed.placement.kind === "not-placed"
+        ? null
+        : placed.placement.instanceId;
+    expect(reported).not.toBeNull();
+    expect(reported).not.toBe(SPEC_B.instanceId);
+    expect(
+      reported === null ? null : placed.canvas.tilesByInstanceId[reported],
+    ).toMatchObject({
+      id: SPEC_B.id,
+    });
+    expect(rootPane(placed.canvas).tabInstanceIds).toContain(reported);
+  });
+
+  it("reports a background pane open as created under the minted instance too", () => {
+    const seeded = openPinned(createEmptyCanvas(), SPEC_A);
+
+    const placed = placeTileInPane(seeded, rootPane(seeded).id, SPEC_B, {
+      mode: "background",
+      index: null,
+    });
+
+    expect(placed.placement.kind).toBe("created");
+    expect(
+      placed.placement.kind === "not-placed"
+        ? null
+        : placed.canvas.tilesByInstanceId[placed.placement.instanceId],
+    ).toMatchObject({ id: SPEC_B.id });
+  });
+
+  it("reports not-placed, and leaves the canvas as it was, for a pane that does not exist", () => {
+    const seeded = openPinned(createEmptyCanvas(), SPEC_A);
+
+    const placed = placeTileInPane(seeded, "missing-pane", SPEC_B, PERMANENT);
+
+    expect(placed.placement).toEqual({ kind: "not-placed" });
+    expect(placed.canvas).toBe(seeded);
+  });
+
+  it("reports an open of a tile already on the canvas as the one it focused, not a new one", () => {
+    const seeded = openPinned(createEmptyCanvas(), SPEC_A);
+    const [existing] = rootPane(seeded).tabInstanceIds;
+
+    const placed = placeTile(seeded, SPEC_A, false, null);
+
+    expect(placed.placement).toEqual({
+      kind: "focused-existing",
+      instanceId: existing,
+    });
   });
 });
 
@@ -1509,10 +1577,10 @@ describe("openTileInPane fill-in-place (blank replacement)", () => {
     const blankIndex = 1;
 
     // Picking content while the blank is active replaces it at the same index.
-    state = openTileInPane(state, paneId, SPEC_B, {
+    state = placeTileInPane(state, paneId, SPEC_B, {
       mode: "permanent",
       index: null,
-    });
+    }).canvas;
     const pane = rootPane(state);
 
     expect(pane.tabInstanceIds).toHaveLength(2);
@@ -1528,12 +1596,87 @@ describe("openTileInPane fill-in-place (blank replacement)", () => {
     let state = openPinned(createEmptyCanvas(), SPEC_A);
     const paneId = rootPane(state).id;
 
-    state = openTileInPane(state, paneId, SPEC_B, {
+    state = placeTileInPane(state, paneId, SPEC_B, {
       mode: "permanent",
       index: null,
-    });
+    }).canvas;
     const pane = rootPane(state);
     expect(paneTabIds(state, pane)).toEqual([SPEC_A.id, SPEC_B.id]);
+  });
+});
+
+describe("findAddressTile", () => {
+  const CHAT_A_ARTIFACT: EpicArtifactRef = makeOpenableNodeRef({
+    id: CHAT_A.id,
+    instanceId: CHAT_A.instanceId,
+    type: "chat",
+    name: "Chat A",
+    hostId: TEST_HOST_ID,
+  });
+  const tagged = (
+    instanceId: string,
+    owner: string | null,
+  ): EpicCanvasTileRef =>
+    owner === null
+      ? { ...CHAT_A, instanceId }
+      : { ...CHAT_A_ARTIFACT, instanceId, ownerUserId: owner };
+
+  function holding(
+    ...tiles: ReadonlyArray<EpicCanvasTileRef>
+  ): EpicCanvasState {
+    return {
+      root: {
+        kind: "pane",
+        id: "p1",
+        tabInstanceIds: tiles.map((tile) => tile.instanceId),
+        activeTabId: tiles[0]?.instanceId ?? null,
+        previewTabId: null,
+        activationHistory: tiles.slice(0, 1).map((tile) => tile.instanceId),
+      },
+      activePaneId: "p1",
+      tilesByInstanceId: Object.fromEntries(
+        tiles.map((tile) => [tile.instanceId, tile]),
+      ),
+      sizesByGroupId: {},
+    };
+  }
+
+  it("is foreign, with no hit, for a tile at the address tagged with another owner", () => {
+    expect(
+      findAddressTile(holding(tagged("a", "owner-a")), CHAT_A, "owner-b"),
+    ).toEqual({ hit: null, foreign: true });
+  });
+
+  it.each([
+    ["tagged with the owner", "owner-b"],
+    ["untagged", null],
+  ])("is a hit, not foreign, for a tile %s", (_name, tag) => {
+    const found = findAddressTile(holding(tagged("a", tag)), CHAT_A, "owner-b");
+
+    expect(found.foreign).toBe(false);
+    expect(found.hit?.instanceId).toBe("a");
+  });
+
+  it("is foreign and still hits the owner's own tile when both are held", () => {
+    const found = findAddressTile(
+      holding(tagged("a", "owner-a"), tagged("b", "owner-b")),
+      CHAT_A,
+      "owner-b",
+    );
+
+    expect(found.foreign).toBe(true);
+    expect(found.hit?.instanceId).toBe("b");
+  });
+
+  it("finds nothing for another chat or another host", () => {
+    const state = holding(tagged("a", "owner-a"));
+
+    expect(
+      findAddressTile(state, { ...CHAT_A, id: "chat-other" }, "owner-b"),
+    ).toEqual({ hit: null, foreign: false });
+    expect(
+      findAddressTile(state, { ...CHAT_A, hostId: "host-other" }, "owner-b"),
+    ).toEqual({ hit: null, foreign: false });
   });
 });
 
@@ -1752,10 +1895,10 @@ describe("replaceTab (a published copy giving way to its live chat)", () => {
     state = splitPaneEmpty(state, rootPane(state).id, "horizontal");
     if (state.activePaneId === null) throw new Error("expected active pane");
     const secondPaneId = state.activePaneId;
-    state = openTileInPane(state, secondPaneId, SPEC_A, {
+    state = placeTileInPane(state, secondPaneId, SPEC_A, {
       mode: "permanent",
       index: null,
-    });
+    }).canvas;
     // `openTileInPane` mints the tab's instance, so read it off the pane.
     const [specInstanceId] = paneById(state, secondPaneId).tabInstanceIds;
 

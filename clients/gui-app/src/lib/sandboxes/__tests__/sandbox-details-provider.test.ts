@@ -17,7 +17,10 @@ import {
 import { SANDBOX_LIST_FAILED } from "@/lib/sandboxes/sandbox-strings";
 import { getDetailsProvider } from "@/lib/settings-details-entry";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { beginEnvironmentCloudOperation } from "@/hooks/environment/use-environment-cloud";
+import {
+  beginEnvironmentCloudAnswers,
+  beginEnvironmentCloudOperation,
+} from "@/hooks/environment/use-environment-cloud";
 import { AUTO_SIZING_GROWING_SUMMARY_OVERRIDES } from "@/lib/sandboxes/__tests__/sandbox-auto-sizing-fixture";
 
 const NOW = 1_791_100_000_000;
@@ -192,6 +195,7 @@ describe("sandboxDetailsEntry", () => {
           todayMillicredits: 0,
           todayAwakeMs: null,
           history: [],
+          keptFilesMillicredits: null,
         },
         wakeString: null,
         viewerUserId: null,
@@ -202,7 +206,7 @@ describe("sandboxDetailsEntry", () => {
     expect(history(20)).toMatch(/ · \$0\.02$/);
   });
 
-  it("dates a frozen sandbox's destroy to the minute", () => {
+  it("dates a frozen sandbox's destroy to the minute, and says Out of credits once in Status and History", () => {
     const frozenAt = new Date(2026, 9, 9, 12, 0).getTime();
     const entry = sandboxDetailsEntry({
       summary: sandboxSummaryFixture({ frozen: true, frozenAt }),
@@ -214,8 +218,11 @@ describe("sandboxDetailsEntry", () => {
     });
 
     expect(entry.export().status["Out of credits"]).toMatch(
-      /^out of credits since [A-Z][a-z]{2} \d{1,2} at \d{2}:\d{2}; destroyed on [A-Z][a-z]{2} \d{1,2} at \d{2}:\d{2}$/,
+      /^since [A-Z][a-z]{2} \d{1,2} at \d{2}:\d{2}; destroyed on [A-Z][a-z]{2} \d{1,2} at \d{2}:\d{2}$/,
     );
+    expect(
+      entry.history.find((event) => event.label === "Out of credits"),
+    ).toEqual({ at: frozenAt, label: "Out of credits", value: "" });
   });
 
   it("lists Kept with no time, since the summary carries none for it", () => {
@@ -506,7 +513,10 @@ function loadSandboxDetails(queryClient: QueryClient, sandboxId: string) {
     { environmentId: "env-personal", kind: "sandbox", key: sandboxId },
     {
       auth: null,
-      environmentCloud: beginEnvironmentCloudOperation(null),
+      environmentCloud: beginEnvironmentCloudOperation(null, () =>
+        Promise.resolve(),
+      ),
+      environmentAnswers: beginEnvironmentCloudAnswers(null),
       queryClient,
     },
   );
@@ -745,6 +755,7 @@ describe("sandboxDetailsEntry History from the server's operations", () => {
       todayMillicredits: 0,
       todayAwakeMs: null,
       history,
+      keptFilesMillicredits: null,
     };
   }
 
@@ -885,6 +896,20 @@ describe("sandboxDetailsEntry History from the server's operations", () => {
     ).toEqual(["by the first shell · awake from then"]);
     expect(events([created], { burst: true }).map((e) => e.value)).toEqual([
       "by an agent · awake from then",
+    ]);
+  });
+
+  it("says Out of credits once for a freeze, current or closed", () => {
+    const freeze = entryOperation({
+      actor: null,
+      cause: "freeze",
+      outcomeCause: "freeze",
+    });
+    expect(events([{ ...freeze, untilAt: null }], {})).toEqual([
+      { label: "Out of credits", value: "resting from then" },
+    ]);
+    expect(events([freeze], {})).toEqual([
+      { label: "Out of credits", value: "until Oct 25 at 09:55 · under $0.01" },
     ]);
   });
 

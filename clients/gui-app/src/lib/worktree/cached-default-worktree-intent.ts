@@ -17,12 +17,12 @@ import {
   mainCheckoutHasCommit,
 } from "./worktree-intent-seeding";
 
-/** Derive the landing launch's unstaged default from this host's cached summaries. */
-export function readCachedDefaultWorktreeIntent(
+/** This host's cached folder summaries for `workspace`, by folder. */
+function cachedSummariesByPath(
   queryClient: QueryClient,
   hostId: string | null,
   workspace: LandingDraftWorkspaceSnapshot,
-): WorktreeIntent | null {
+): ReadonlyMap<string, WorktreeWorkspaceSummaryV14> {
   const response = queryClient.getQueryData<{
     readonly workspaces: ReadonlyArray<WorktreeWorkspaceSummaryV14>;
   }>(
@@ -36,10 +36,36 @@ export function readCachedDefaultWorktreeIntent(
       },
     ),
   );
-  const summariesByPath = new Map(
+  return new Map(
     response?.workspaces.map((summary) => [summary.workspacePath, summary]) ??
       [],
   );
+}
+
+/**
+ * Whether every folder's cached summary has resolved: only then does a null
+ * {@link readCachedDefaultWorktreeIntent} mean folders with no fork source
+ * rather than a git folder's default not read yet.
+ */
+export function cachedFolderSummariesSettled(
+  queryClient: QueryClient,
+  hostId: string | null,
+  workspace: LandingDraftWorkspaceSnapshot,
+): boolean {
+  const summariesByPath = cachedSummariesByPath(queryClient, hostId, workspace);
+  return workspace.folders.every(
+    (workspacePath) =>
+      (summariesByPath.get(workspacePath)?.resolvedAt ?? null) !== null,
+  );
+}
+
+/** Derive the landing launch's unstaged default from this host's cached summaries. */
+export function readCachedDefaultWorktreeIntent(
+  queryClient: QueryClient,
+  hostId: string | null,
+  workspace: LandingDraftWorkspaceSnapshot,
+): WorktreeIntent | null {
+  const summariesByPath = cachedSummariesByPath(queryClient, hostId, workspace);
   const worktreeDefaults = workspace.folders.flatMap((workspacePath) => {
     const summary = summariesByPath.get(workspacePath);
     if (

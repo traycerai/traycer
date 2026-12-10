@@ -6,6 +6,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import type { QueryState } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   EnvironmentDescriptorV11,
@@ -117,9 +118,10 @@ const runningHost: EnvironmentHostRecordV12 = {
   hasLocalRow: false,
 };
 
-function renderMoveSheet(): {
+function renderMoveSheet(hostRefused: boolean): {
   readonly environmentListCalls: number[];
   readonly hostListEnvironmentIds: string[];
+  readonly hostList: () => QueryState | undefined;
 } {
   const environmentListCalls: number[] = [];
   const hostListEnvironmentIds: string[] = [];
@@ -151,6 +153,18 @@ function renderMoveSheet(): {
       }),
     },
   );
+  if (hostRefused) {
+    harness.cloudResponses.set(
+      `GET /api/v3/environments/${ENVIRONMENT_ID}/hosts`,
+      () => {
+        hostListEnvironmentIds.push(ENVIRONMENT_ID);
+        return {
+          status: 403,
+          text: JSON.stringify({ code: "environment_action_forbidden" }),
+        };
+      },
+    );
+  }
   reads.scope = hostScopeFixture({ host: null, hosts: [] });
   recordNegotiatedHostMethods(HOST_ID, [
     "environment.move.plan",
@@ -165,7 +179,21 @@ function renderMoveSheet(): {
     });
   });
 
-  return { environmentListCalls, hostListEnvironmentIds };
+  return {
+    environmentListCalls,
+    hostListEnvironmentIds,
+    hostList: () =>
+      harness.queryClient
+        .getQueryCache()
+        .findAll()
+        .find((query) => {
+          const key = JSON.stringify(query.queryKey);
+          return (
+            key.includes("environment.host.list") &&
+            key.includes(ENVIRONMENT_ID)
+          );
+        })?.state,
+  };
 }
 
 beforeEach(() => {
@@ -182,8 +210,32 @@ afterEach(() => {
 });
 
 describe("MoveSheet retry while Personal is unresolved", () => {
+  it("shows Retry when the host list refuses authority", async () => {
+    const { hostListEnvironmentIds, hostList } = renderMoveSheet(true);
+    await screen.findByText("Couldn't read which computers run Personal.");
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(hostList()?.errorUpdateCount).toBe(1));
+    expect(hostList()?.error).toMatchObject({
+      code: "E_ENVIRONMENT_NOT_A_MEMBER",
+    });
+    await screen.findByText("Couldn't read which computers run Personal.");
+    expect(screen.queryByTestId("move-sheet-loading")).toBeNull();
+    // The list also polls. With no read in flight, the read in flight as the
+    // press returns is the press's own, and the only one it adds.
+    await waitFor(() => expect(hostList()?.fetchStatus).toBe("idle"));
+    const reads = hostListEnvironmentIds.length;
+    const refusals = hostList()?.errorUpdateCount ?? 0;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(hostList()?.fetchStatus).toBe("fetching");
+    await waitFor(() =>
+      expect(hostList()?.errorUpdateCount).toBe(refusals + 1),
+    );
+    expect(hostListEnvironmentIds).toHaveLength(reads + 1);
+  });
+
   it("retries the Personal lookup before requesting hosts and then enables the move", async () => {
-    const { environmentListCalls, hostListEnvironmentIds } = renderMoveSheet();
+    const { environmentListCalls, hostListEnvironmentIds } =
+      renderMoveSheet(false);
 
     await screen.findByText("Couldn't read which computers run Personal.");
     expect(environmentListCalls).toHaveLength(1);

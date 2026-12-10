@@ -63,6 +63,8 @@ export interface InProcessEpicRuntimeWorker {
   flush(): Promise<void>;
   /** Deliver the oldest queued frame alone; false when none was queued. */
   deliverNext(): Promise<boolean>;
+  /** Holds one matching main-to-worker bridge frame while other frames pass. */
+  holdNextMainFrame(matches: (message: unknown) => boolean): () => void;
   /**
    * Change delivery for every frame from here on.
    *
@@ -121,6 +123,7 @@ function createInProcessWorker(
     composedRuntime: () => composed(),
     flush: () => pair.flush(),
     deliverNext: () => pair.deliverNext(),
+    holdNextMainFrame: (matches) => pair.holdNextMainFrame(matches),
     setDelivery: (next) => {
       pair.setDelivery(next);
     },

@@ -1,20 +1,54 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { JsonContent } from "@traycer/protocol/common/registry";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 
+import {
+  deleteButtonOf,
+  HostStarting,
+  landingTab,
+  mountDraftSession,
+  storedDraftIds,
+  typed,
+} from "@/components/composer/drafts/__tests__/drafts-list-test-fixtures";
 import { DraftsDialog } from "@/components/composer/drafts/drafts-dialog";
-import { Analytics, AnalyticsEvent } from "@/lib/analytics";
-import type { DraftInventoryRow } from "@/lib/drafts/draft-inventory";
+import {
+  Analytics,
+  AnalyticsEvent,
+  type AnalyticsDraftSurface,
+} from "@/lib/analytics";
+import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
+import type {
+  DraftInventoryFilter,
+  DraftInventoryRow,
+  DraftInventoryScope,
+} from "@/lib/drafts/draft-inventory";
+import {
+  releaseDraftMirrorSession,
+  resetDraftMirrorCoordinatorForTests,
+} from "@/lib/drafts/draft-mirror-coordinator";
+import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
+import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
+import {
+  composerDraftRememberSynced,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
-
-function typed(text: string): JsonContent {
-  return {
-    type: "doc",
-    content: [{ type: "paragraph", content: [{ type: "text", text }] }],
-  };
-}
 
 type LandingRow = Extract<DraftInventoryRow, { readonly kind: "landing" }>;
 type ChatRow = Extract<DraftInventoryRow, { readonly kind: "chat" }>;
@@ -72,16 +106,28 @@ function newChatRow(
 }
 
 const inventoryMock = vi.hoisted(() => ({
+  real: false,
   rows: [] as DraftInventoryRow[],
   calls: [] as Array<{ scope: unknown; filter: unknown }>,
   servingPeerHostId: null as string | null,
 }));
-vi.mock("@/hooks/drafts/use-draft-inventory", () => ({
-  useDraftInventory: (scope: unknown, filter: unknown) => {
-    inventoryMock.calls.push({ scope, filter });
-    return inventoryMock.rows;
-  },
-}));
+vi.mock("@/hooks/drafts/use-draft-inventory", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/hooks/drafts/use-draft-inventory")>();
+  const useStubbedInventory = () => inventoryMock.rows;
+  return {
+    useDraftInventory: (
+      scope: DraftInventoryScope,
+      filter: DraftInventoryFilter,
+    ) => {
+      inventoryMock.calls.push({ scope, filter });
+      const useInventory = inventoryMock.real
+        ? actual.useDraftInventory
+        : useStubbedInventory;
+      return useInventory(scope, filter);
+    },
+  };
+});
 vi.mock("@/lib/host/serving-decision", () => ({
   useServingPeerHostId: () => inventoryMock.servingPeerHostId,
 }));
@@ -89,7 +135,10 @@ vi.mock("@/lib/host/serving-decision", () => ({
 // The row actions are exercised directly against real stores/a fake host in
 // `lib/drafts/__tests__/draft-inventory-actions.test.ts`; this file is only
 // about what rows the dialog lists and which gesture reaches which action.
+// The host-starting case is the exception: whether a gesture reaches the host
+// is its whole claim, so it runs the real actions against a mirror session.
 const actionsMock = vi.hoisted(() => ({
+  real: false,
   calls: [] as Array<{ hostId: string | null }>,
   openRow:
     vi.fn<
@@ -98,18 +147,43 @@ const actionsMock = vi.hoisted(() => ({
   copyRow: vi.fn<(row: DraftInventoryRow) => void>(),
   deleteRow: vi.fn<(row: DraftInventoryRow) => void>(),
 }));
-vi.mock("@/hooks/drafts/use-draft-inventory-actions", () => ({
-  useDraftInventoryActions: (hostId: string | null) => {
-    actionsMock.calls.push({ hostId });
-    return actionsMock;
+vi.mock(
+  "@/hooks/drafts/use-draft-inventory-actions",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/drafts/use-draft-inventory-actions")
+      >();
+    return {
+      useDraftInventoryActions: (
+        hostId: string | null,
+        surface: AnalyticsDraftSurface,
+      ) => {
+        actionsMock.calls.push({ hostId });
+        const real = actual.useDraftInventoryActions(hostId, surface);
+        return actionsMock.real ? real : actionsMock;
+      },
+    };
   },
+);
+// No router is mounted, and nothing here opens a row through the real actions.
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
+  useNavigate: () => () => undefined,
+}));
+// The real actions ask for a surface client; with none, a delete can only
+// reach the host through the mirror session the case mounts.
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => null,
 }));
 
 beforeEach(() => {
   vi.spyOn(Analytics.getInstance(), "track").mockImplementation(() => true);
+  inventoryMock.real = false;
   inventoryMock.rows = [];
   inventoryMock.calls = [];
   inventoryMock.servingPeerHostId = null;
+  actionsMock.real = false;
   actionsMock.calls = [];
   actionsMock.openRow.mockReset();
   actionsMock.copyRow.mockReset();
@@ -183,6 +257,37 @@ describe("<DraftsDialog />", () => {
       scope: { surface: "landing", activeDraftId: null },
       filter: "all",
     });
+  });
+
+  it("follows a chat draft as it is typed", () => {
+    inventoryMock.real = true;
+    mountDraftSession("host-a", []);
+    onTestFinished(() => {
+      releaseDraftMirrorSession("host-a");
+      resetDraftMirrorCoordinatorForTests();
+      useComposerDraftStore.setState({ drafts: {} });
+    });
+    const address = { epicId: "epic-1", chatId: "chat-1" };
+    const type = (text: string) => {
+      useComposerDraftStore.getState().setSnapshot(address, typed(text), null);
+    };
+    type("Ask about the");
+    // A chat draft is listed once a host this window is connected to owns it.
+    const [draft] = Object.values(useComposerDraftStore.getState().drafts);
+    if (draft === undefined || draft.draftId === null) {
+      throw new Error("expected the chat draft to be saved");
+    }
+    composerDraftRememberSynced(draft.draftId, 1, draft.generation, "host-a");
+    renderDialog({ activeEpicId: null, onClose: noop });
+    expect(screen.getByRole("option").textContent).toContain("Ask about the");
+
+    act(() => {
+      type("Ask about the rollout");
+    });
+
+    expect(screen.getByRole("option").textContent).toContain(
+      "Ask about the rollout",
+    );
   });
 
   it("resolves the row actions against the dialog's own hostId", () => {
@@ -532,5 +637,85 @@ describe("<DraftsDialog />", () => {
 
     expect(requestWhenOpenRowRan).toBeNull();
     expect(useNewConversationModalOpenStore.getState().request).toBeNull();
+  });
+
+  it("holds back deleting a host-held draft until this machine's host is ready", async () => {
+    actionsMock.real = true;
+    // A real delete sweeps the draft's images.
+    installFreshIndexedDb();
+    const hostDeletes: string[] = [];
+    mountDraftSession("host-a", hostDeletes);
+    onTestFinished(() => {
+      releaseDraftMirrorSession("host-a");
+      resetDraftMirrorCoordinatorForTests();
+      resetLandingDraftRetirementsForTests();
+      useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    });
+    useLandingDraftStore.setState({
+      drafts: [
+        landingTab({
+          id: "d-owned",
+          adoption: { state: "adopted", hostId: "host-a" },
+          ownerHostId: "host-a",
+          origin: "own",
+        }),
+        landingTab({
+          id: "d-foreign",
+          adoption: { state: "adopted", hostId: "host-elsewhere" },
+          ownerHostId: "host-elsewhere",
+          origin: "replica",
+        }),
+        landingTab({ id: "d-local" }),
+      ],
+      activeDraftId: null,
+    });
+    inventoryMock.rows = [
+      landingRow({ id: "d-owned", ownerHostId: "host-a" }),
+      landingRow({
+        id: "d-foreign",
+        ownerHostId: "host-elsewhere",
+        foreign: true,
+      }),
+      landingRow({ id: "d-local" }),
+    ];
+    // The modal marks `body` inert to the pointer, which unhovering lands on.
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const onClose = vi.fn();
+    const dialog = (starting: boolean) => (
+      <HostStarting starting={starting}>
+        <DraftsDialog
+          entryPoint="menu"
+          hostId="host-a"
+          activeEpicId={null}
+          onClose={onClose}
+        />
+      </HostStarting>
+    );
+    const view = render(dialog(true));
+
+    for (const id of ["d-owned", "d-foreign"]) {
+      const button = deleteButtonOf(id);
+      expect(button.getAttribute("aria-disabled")).toBe("true");
+      await user.hover(button);
+      expect((await screen.findByRole("tooltip")).textContent).toContain(
+        HOST_PROGRESS_IDLE_HEADING,
+      );
+      await user.click(button);
+      await user.unhover(button);
+    }
+    expect(storedDraftIds()).toEqual(["d-owned", "d-foreign", "d-local"]);
+
+    await user.click(deleteButtonOf("d-local"));
+    expect(storedDraftIds()).toEqual(["d-owned", "d-foreign"]);
+
+    view.rerender(dialog(false));
+    const enabled = deleteButtonOf("d-owned");
+    expect(enabled.getAttribute("aria-disabled")).toBe("false");
+    await user.click(enabled);
+
+    expect(storedDraftIds()).toEqual(["d-foreign"]);
+    // Exact: nothing pressed while the host was starting was queued for it.
+    await vi.waitFor(() => expect(hostDeletes).toEqual(["d-owned"]));
+    expect(onClose).not.toHaveBeenCalled();
   });
 });

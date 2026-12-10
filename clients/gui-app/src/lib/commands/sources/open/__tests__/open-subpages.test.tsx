@@ -170,6 +170,13 @@ function browserSessionsStateFor(hostId: string | null): BrowserSessionsState {
     lifecycle: browserLifecycleMock.current,
     inventoryReady: browserInventoryReadyMock.current,
     canMaterializeElectron: false,
+    remoteDesktopAcceptance: null,
+    remoteDesktopPlacementPending: false,
+    reopenTabHere: null,
+    openTabOnWindow: () => Promise.reject(new Error("not used")),
+    prepareOpenTabOnWindow: () => {
+      throw new Error("not used");
+    },
     connectionGeneration: 1,
     items: browserItemsMock.current,
     errorMessage: null,
@@ -678,8 +685,10 @@ vi.mock("@/lib/host", () => ({
   }),
 }));
 vi.mock("@/hooks/worktree/use-latest-conversation-workspace-seed", () => ({
-  useLatestConversationWorkspaceSeed: () =>
-    latestConversationWorkspaceSeedMock.seed,
+  useLatestConversationWorkspaceSeed: () => ({
+    seed: latestConversationWorkspaceSeedMock.seed,
+    pending: false,
+  }),
 }));
 // chats-subpage resolves a mismatched chat's hostId to a friendly label; a
 // host id absent from this list (e.g. an unlisted/offline host) falls back to
@@ -936,6 +945,7 @@ function renderItems(
 
 const poolServingWitness: RetainingChatServingWitness = {
   verdictFor: () => "unknown",
+  endedUnservedFor: () => false,
   subscribe: () => () => undefined,
   retain: () => () => undefined,
   reopen: () => undefined,
@@ -2469,57 +2479,22 @@ describe("Browser opener sub-page", () => {
       return hostListItemToDirectoryEntry(item, "wss://relay.example.test");
     }
 
-    it("is not sent to a sandbox's browser, and the refusal is toasted", () => {
-      hostEntryOverride.current = remoteEntry("sandbox");
-      const items = renderBrowserItemsWithQuery([], CREDENTIALED);
-
-      act(() => runById(items, "open:browser:url"));
-
-      expect(spies.openBrowserTab).not.toHaveBeenCalled();
-      expect(spies.openTileIntoTargetGroup).not.toHaveBeenCalled();
-      expect(spies.toastWarning).toHaveBeenCalledTimes(1);
-      expect(spies.toastWarning.mock.lastCall).toMatchObject([
-        "Sandboxes don't take sign-ins",
-        { description: "Remove the sign-in from this URL to open it here." },
-      ]);
-    });
-
-    it("still opens a plain URL on a sandbox's browser", async () => {
-      hostEntryOverride.current = remoteEntry("sandbox");
-      spies.openBrowserTab.mockResolvedValueOnce({
-        sessionId: "session-plain",
-        tabId: "tab-plain",
-      });
-      const items = renderBrowserItemsWithQuery([], "https://example.com/docs");
-
-      act(() => runById(items, "open:browser:url"));
-
-      expect(spies.openBrowserTab).toHaveBeenCalledWith(
-        null,
-        "https://example.com/docs",
-      );
-      await waitFor(() => {
-        expect(spies.openTileIntoTargetGroup).toHaveBeenCalledOnce();
-      });
-      expect(spies.toastWarning).not.toHaveBeenCalled();
-    });
-
-    it("is sent to a personal host's browser", async () => {
-      hostEntryOverride.current = remoteEntry("personal");
-      spies.openBrowserTab.mockResolvedValueOnce({
-        sessionId: "session-personal",
-        tabId: "tab-personal",
-      });
-      const items = renderBrowserItemsWithQuery([], CREDENTIALED);
-
-      act(() => runById(items, "open:browser:url"));
-
-      expect(spies.openBrowserTab).toHaveBeenCalledWith(null, CREDENTIALED);
-      await waitFor(() => {
-        expect(spies.openTileIntoTargetGroup).toHaveBeenCalledOnce();
-      });
-      expect(spies.toastWarning).not.toHaveBeenCalled();
-    });
+    it.each(["personal", "sandbox"] as const)(
+      "opens the sign-in URL on a %s host",
+      async (kind) => {
+        hostEntryOverride.current = remoteEntry(kind);
+        spies.openBrowserTab.mockResolvedValueOnce({
+          sessionId: "session-url",
+          tabId: "tab-url",
+        });
+        const items = renderBrowserItemsWithQuery([], CREDENTIALED);
+        act(() => runById(items, "open:browser:url"));
+        expect(spies.openBrowserTab).toHaveBeenCalledWith(null, CREDENTIALED);
+        await waitFor(() =>
+          expect(spies.openTileIntoTargetGroup).toHaveBeenCalledOnce(),
+        );
+      },
+    );
   });
 
   it("does not grow a URL row for a query without an explicit http(s) scheme", () => {

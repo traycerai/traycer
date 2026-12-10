@@ -143,8 +143,10 @@ vi.mock("electron", () => {
 });
 
 vi.mock("../../app/logger", () => ({
-  log: { info: vi.fn(), warn: vi.fn() },
+  log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
   describeLogError: (error: unknown) => String(error),
+  isDebugEnabled: () => false,
+  sanitizeLogFields: (fields: unknown) => fields,
 }));
 
 vi.mock("../../app/cert-trust", () => ({
@@ -162,15 +164,19 @@ vi.mock("../../browser-view/browser-view-manager", () => ({
       return "example.com";
     }
 
+    readRealTabClearSiteTarget(): null {
+      return null;
+    }
+
     canTrustCertificateError(): boolean {
       return true;
     }
 
     clearCertificateError(): void {}
 
-    recreateNativeTabsOnCurrentPartition(): Promise<void> {
+    recreateNativeTabsOnCurrentPartition(): Promise<readonly never[]> {
       fixture.tabRecreations += 1;
-      return Promise.resolve();
+      return Promise.resolve([]);
     }
 
     dispose(): void {}
@@ -222,6 +228,7 @@ vi.mock("../../browser-view/browser-session", () => {
     isBrowserPrimaryProfileClearInProgress: vi.fn(() => false),
     onBrowserPrimaryProfileDelta: vi.fn(() => () => undefined),
     onBrowserViewCertificateError: vi.fn(),
+    onBrowserViewPasskeyRequest: vi.fn(),
     onBrowserViewDownloadChange: vi.fn(),
     partitionForProfile: vi.fn(() => fixture.activePartition),
     readBrowserViewPendingCertificateError: vi.fn(() => ({
@@ -269,10 +276,17 @@ vi.mock("../../browser-sessions/browser-sessions-owner", () => ({
       fixture.hostFrames.push(frame.kind);
     }
 
+    sendRemotePartitionCookiesDelta(): boolean {
+      return false;
+    }
+    sendForgetRemotePartitionCookies(): boolean {
+      return false;
+    }
     forgetLoginsOnEveryHost(): number {
       fixture.hostFrames.push("forgetLogins");
       return 0;
     }
+    reportGuestsClosed(): void {}
 
     dispose(): void {}
   },
@@ -282,7 +296,9 @@ vi.mock("../../browser-sessions/browser-sessions-owner", () => ({
 // the entire host RPC schema graph on every `vi.resetModules()`, consuming
 // gigabytes across this suite and timing out on the macOS CI runner.
 vi.mock("../../browser-sessions/browser-sessions-transport", () => ({
-  createBrowserSessionsHostDirectory: () => ({}),
+  createBrowserSessionsHostDirectory: () => ({
+    subscribe: () => (): void => undefined,
+  }),
   openBrowserSessionsTransport: vi.fn(() => {
     throw new Error(
       "openBrowserSessionsTransport is not mocked for real use in this suite",
@@ -348,6 +364,7 @@ vi.mock("../../browser-view/storage/browser-storage-state", () => ({
   // The real one: the forget ledger keys its headless-origin custody set by it
   // (universal-sign-in ticket 08), and a stub id would make the set's own
   // behaviour untestable from here rather than merely unexercised.
+  browserStorageCookies: vi.fn(() => []),
   cookieKeyId: (key: {
     readonly domain: string;
     readonly name: string;
@@ -573,6 +590,23 @@ describe("clear-site IPC jar targeting", () => {
     // localStorage memory is dropped before the tiles come back.
     expect(fixture.suppressedAll).toBe(1);
     expect(fixture.forgetAllResets).toBe(1);
+  });
+
+  it("re-runs a forget-all that did not finish clearing when it registers, and marks it cleared", async () => {
+    const ledger =
+      await import("../../browser-view/storage/browser-forget-ledger");
+    await ledger.recordForgetAllBrowserLogins();
+    expect(ledger.browserForgetLedgerPendingClears().forgetAll).not.toBeNull();
+    const { registerBrowserViewIpc } = await import("../browser-view-ipc");
+
+    registerBrowserViewIpc(makeBridge() as never);
+
+    // The boot pass reads the jar plane's principal before its first await,
+    // while registration is still declaring everything after that pass.
+    await vi.waitFor(() =>
+      expect(ledger.browserForgetLedgerPendingClears().forgetAll).toBeNull(),
+    );
+    expect(fixture.jarClears).toEqual([fixture.durablePartition]);
   });
 
   it("confirms in main before clearing ONE saved login, and refuses a cancelled dialog", async () => {

@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { z } from "zod";
+import { releasedManagedProfileValue } from "@traycer-clients/shared/environment/authn-environment-schemas";
 import { PROFILE_RECORD_FAILURE_COPY } from "@traycer-clients/shared/host-client/profile-record-actions";
 import {
   providerProfileAccentColorSchema,
@@ -82,9 +82,8 @@ export function ConfigurationProfiles(props: {
   const [pickedKey, setPickedKey] = useState<string | null>(null);
   const [editOpen, setEditOpen] = useState(false);
   const [editSession, setEditSession] = useState(0);
-  if (props.profiles.length === 0) return null;
-  const selected =
-    props.profiles.find((item) => item.key === pickedKey) ?? props.profiles[0];
+  const selected = useShownConfigurationProfile(props.profiles, pickedKey);
+  if (selected === null) return null;
   const profiles = props.profiles.map(pickerProfile);
   const value = configurationProfileValueSchema.parse(selected.value);
   const setEnabled = (profileId: string | null, enabled: boolean): void => {
@@ -104,8 +103,9 @@ export function ConfigurationProfiles(props: {
         kind: "managed_profile",
         key: item.key,
         os: null,
-        value: { ...z.record(z.string(), z.json()).parse(item.value), enabled },
+        value: { ...releasedManagedProfileValue(item.value), enabled },
         revision: item.revision,
+        from: null,
       },
       {
         onSuccess: (result) => {
@@ -129,6 +129,7 @@ export function ConfigurationProfiles(props: {
     <section className="flex min-w-0 flex-col gap-2">
       <h2 className="text-ui-sm font-medium">Profiles</h2>
       <ProfileDropdown
+        unresolvedTriggerProfile={null}
         providerLabel={props.providerLabel}
         profiles={profiles}
         pin={resolveProfilePin(profiles, NO_REMOVED_PROFILES, selected.key)}
@@ -149,6 +150,7 @@ export function ConfigurationProfiles(props: {
         admissionByProfileId={null}
         showTerminalBadge={false}
         terminalComputerName={null}
+        offersSignIns={false}
       />
       <ProfileSummaryActions
         onManage={
@@ -180,6 +182,26 @@ export function ConfigurationProfiles(props: {
       ) : null}
     </section>
   );
+}
+
+/**
+ * The profile the picker shows: the person's pick, else the one it first showed, kept until it is
+ * gone, so a profile that arrives ahead of it in the list never takes the switch or Manage from
+ * under the person. A list with no profile forgets it.
+ */
+function useShownConfigurationProfile(
+  profiles: readonly ConfigurationItem[],
+  pickedKey: string | null,
+): ConfigurationItem | null {
+  const [shownKey, setShownKey] = useState<string | null>(null);
+  const selected =
+    profiles.find((item) => item.key === pickedKey) ??
+    profiles.find((item) => item.key === shownKey) ??
+    profiles.at(0) ??
+    null;
+  const nextShownKey = pickedKey === null ? (selected?.key ?? null) : shownKey;
+  if (nextShownKey !== shownKey) setShownKey(nextShownKey);
+  return selected;
 }
 
 function ConfigurationProfileEditor(props: {
@@ -237,13 +259,14 @@ function ConfigurationProfileEditor(props: {
         key: baseline.key,
         os: null,
         value: {
-          ...z.record(z.string(), z.json()).parse(baseline.value),
+          ...releasedManagedProfileValue(baseline.value),
           ...(labelOverride === null ? {} : { name: trimmedLabel }),
           ...(accentColorOverride === null
             ? {}
             : { color: accentColorOverride }),
         },
         revision: baseline.revision,
+        from: null,
       },
       { onSuccess },
     );

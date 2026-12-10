@@ -66,9 +66,10 @@ export function rateLimitPollCandidates(
  * report feeds - is skipped, since the host would otherwise re-probe anything
  * past its much shorter read floor.
  *
- * There is no per-tick budget. Each read goes to the host as `force: false`,
- * and the host bounds the probes it does run (`provider-probe-gates.ts`
- * there); a client-side budget could only pick which profiles go stale.
+ * There is no per-tick budget. The wave asks for these one at a time
+ * (`fetchProviderRateLimitsWave`), each as `force: false`, and the host bounds
+ * the probes it does run (`provider-probe-gates.ts` there); a client-side
+ * budget could only pick which profiles go stale.
  */
 export function rateLimitPollTargets(
   candidates: ReadonlyArray<RateLimitPollCandidate>,

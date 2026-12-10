@@ -70,7 +70,7 @@ vi.mock(
   async () => (await import("./chat-tree-host-mocks")).ownerPrReferencesMock,
 );
 vi.mock(
-  "@/hooks/notifications/use-host-notification-indicators-query",
+  "@/hooks/notifications/use-fleet-notification-indicators",
   async (importOriginal) =>
     (await import("./chat-tree-host-mocks")).notificationIndicatorsMock(
       importOriginal,
@@ -252,7 +252,7 @@ function mountTree(answer: HostAnswer): Mounted {
               <ChatTreePanelBody
                 epicId={EPIC_ID}
                 tabId={TAB_ID}
-                messageHits={CHAT_TREE_MESSAGE_HITS_NONE}
+                messageHits={{ ...CHAT_TREE_MESSAGE_HITS_NONE }}
               />
             </DndContext>
           </EpicSessionHostClientContext.Provider>

@@ -211,21 +211,80 @@ describe("createDesktopPerWindowProjectionBridge", () => {
       canvasByTabId: { "tab-a": { layout: "acknowledged" } },
     });
     main.state.landingDrafts = ["pruned-by-main"];
+    const sentBefore = main.sent.length;
 
+    // Two versions of one tab queue behind the same unapplied send.
     main.ignoreNext = true;
     await expect(
-      bridge.update({ canvasByTabId: { "tab-b": { layout: "ignored" } } }),
+      Promise.all([
+        bridge.update({ canvasByTabId: { "tab-b": { layout: "older" } } }),
+        bridge.update({ canvasByTabId: { "tab-b": { layout: "latest" } } }),
+      ]),
     ).rejects.toThrow("main did not apply");
     await bridge.flush();
 
     expect(main.state.landingDrafts).toEqual(["pruned-by-main"]);
     expect(main.state.canvasByTabId).toEqual({
       "tab-a": { layout: "acknowledged" },
-      "tab-b": { layout: "ignored" },
+      "tab-b": { layout: "latest" },
     });
-    expect(main.sent.at(-1)).toEqual({
-      canvasByTabId: { "tab-b": { layout: "ignored" } },
-    });
+    expect(main.sent.slice(sentBefore)).toEqual([
+      { canvasByTabId: { "tab-b": { layout: "latest" } } },
+      { canvasByTabId: { "tab-b": { layout: "latest" } } },
+    ]);
     bridge.dispose();
+  });
+
+  it("coalesces canvas changes in one task and keeps explicit deletions", async () => {
+    const main = mainWindowState();
+    const bridge = createDesktopPerWindowProjectionBridge(main);
+    try {
+      const first = bridge.update({
+        activeTabId: "tab-a",
+        canvasByTabId: { one: { tiles: ["A"] } },
+      });
+      const second = bridge.update({
+        activeTabId: "tab-b",
+        canvasByTabId: { two: null },
+      });
+      await Promise.all([first, second]);
+      expect(main.sent).toEqual([
+        {
+          activeTabId: "tab-b",
+          canvasByTabId: { one: { tiles: ["A"] }, two: null },
+        },
+      ]);
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  it("keeps a newer explicit deletion when an earlier acknowledgement arrives last", async () => {
+    const main = mainWindowState();
+    const ack = Promise.withResolvers<void>();
+    const bridge = createDesktopPerWindowProjectionBridge({
+      update: async (patch) => {
+        const result = await main.update(patch);
+        if (main.sent.length === 1) await ack.promise;
+        return result;
+      },
+    });
+    try {
+      const first = bridge.update({ canvasByTabId: { tab: { tile: "C" } } });
+      await Promise.resolve();
+      await bridge.update({
+        canvasByTabId: { tab: null, other: { tile: "D" } },
+      });
+      ack.resolve();
+      await first;
+      await bridge.flush();
+      expect(main.sent).toEqual([
+        { canvasByTabId: { tab: { tile: "C" } } },
+        { canvasByTabId: { tab: null, other: { tile: "D" } } },
+      ]);
+    } finally {
+      ack.resolve();
+      bridge.dispose();
+    }
   });
 });

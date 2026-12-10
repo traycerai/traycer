@@ -91,3 +91,13 @@ export const RATE_LIMIT_USAGE_RESPONSE_TIMEOUT_MS = 3 * 60 * 1000;
  * the 15-minute poll already covers that case.
  */
 export const RATE_LIMIT_READ_FOLLOW_UP_DELAY_MS = 90 * 1000;
+
+/**
+ * How long one read of the background poll's wave holds the next account
+ * (`fetchProviderRateLimitsWave`). A read that answers sooner starts the next
+ * one at its answer, so a healthy wave stays strictly one read at a time; a
+ * read still unanswered by then keeps running and lands on its own while the
+ * next account starts, so one slow account cannot hold every account behind
+ * it for its whole response budget.
+ */
+export const RATE_LIMIT_WAVE_STAGGER_MS = 2_000;

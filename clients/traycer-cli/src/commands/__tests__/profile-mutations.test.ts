@@ -13,8 +13,10 @@ import {
 } from "@traycer/protocol/host/provider-schemas";
 import { HostRpcError } from "../../../../shared/host-transport/host-messenger";
 import {
+  callHostRpcAtResolvedEndpoint,
   callHostRpcWithDispatch,
   callHostRpcWithDispatchAndAuth,
+  resolveEndpoint,
   type HostRpcDispatch,
 } from "../../internal/host-rpc";
 import { resolveHostAuth } from "../../internal/host-auth";
@@ -57,6 +59,8 @@ vi.mock("../../internal/host-rpc", async () => {
   >("../../internal/host-rpc");
   return {
     ...actual,
+    callHostRpcAtResolvedEndpoint: vi.fn(),
+    resolveEndpoint: vi.fn(),
     callHostRpcWithDispatch: vi.fn(),
     callHostRpcWithDispatchAndAuth: vi.fn(),
   };
@@ -78,6 +82,8 @@ const LISTED_AUTH = {
 };
 
 const dispatchMock = vi.mocked(callHostRpcWithDispatch);
+
+const HOST_ENDPOINT = { hostId: "fixture-host", websocketUrl: null };
 
 function makeCtx(json: boolean, nonInteractive: boolean): CommandContext {
   return {
@@ -200,6 +206,7 @@ beforeEach(() => {
     }),
   );
   vi.mocked(readSignInEnvironmentLabel).mockResolvedValue("Personal");
+  vi.mocked(resolveEndpoint).mockResolvedValue(HOST_ENDPOINT);
   installHost();
 });
 
@@ -804,7 +811,10 @@ const RECORDS_PATH = "/api/v3/environments/fixture-environment/profile-records";
 const ITEMS_PATH = "/api/v3/environments/fixture-environment/items";
 
 describe("synced profile mutations", () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
 
   it("requests a host update when the listed record has no environment witness", async () => {
     installRecord(null);
@@ -884,6 +894,137 @@ describe("synced profile mutations", () => {
     expect(dispatchMock.mock.calls.map(([method]) => method)).toEqual([
       "providers.list",
     ]);
+  });
+
+  it.each(
+    [
+      {
+        verb: "remove",
+        run: () =>
+          buildProfileRemoveCommand({
+            provider: "claude",
+            profile: "old-id",
+            yes: true,
+          })(makeCtx(true, true)),
+      },
+      { verb: "rename", run: () => renameProfile("old-id", "Chosen") },
+      {
+        verb: "enable",
+        run: () =>
+          buildProfileSetEnabledCommand({
+            provider: "claude",
+            profile: "old-id",
+            enabled: true,
+          })(makeCtx(false, false)),
+      },
+      {
+        verb: "disable",
+        run: () =>
+          buildProfileSetEnabledCommand({
+            provider: "claude",
+            profile: "old-id",
+            enabled: false,
+          })(makeCtx(false, false)),
+      },
+    ].flatMap((write) => [
+      {
+        ...write,
+        caller: "an agent session",
+        agentId: "fixture-agent",
+        initiator: undefined,
+      },
+      {
+        ...write,
+        caller: "a Desktop-run CLI",
+        agentId: undefined,
+        initiator: "desktop",
+      },
+    ]),
+  )(
+    "hands the host the listed environment once authn accepts a synced $verb from $caller",
+    async ({ run, agentId, initiator }) => {
+      vi.stubEnv("TRAYCER_AGENT_ID", agentId);
+      vi.stubEnv("TRAYCER_HOST_UPDATE_INITIATOR", initiator);
+      installRecord(null);
+      const item = {
+        kind: "managed_profile",
+        key: "claude:row-own",
+        value: { enabled: true, name: "Work" },
+        revision: 5,
+      };
+      const fetchMock = vi.fn<typeof fetch>(async (url, init) => {
+        if (init?.method === "GET") return Response.json({ items: [item] });
+        if (init?.method === "PUT")
+          return Response.json({ item: { ...item, revision: 6 } });
+        return Response.json(
+          String(url).endsWith("/name")
+            ? { ...recordActionResponse(), name: "Chosen" }
+            : recordActionResponse(),
+        );
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      await run();
+
+      expect(callHostRpcAtResolvedEndpoint).toHaveBeenCalledExactlyOnceWith(
+        "environment.readNow",
+        { environmentId: "fixture-environment" },
+        HOST_ENDPOINT,
+        LISTED_AUTH,
+        PLAIN_DISPATCH,
+      );
+      const lastWrite = Math.max(...fetchMock.mock.invocationCallOrder);
+      expect(
+        vi.mocked(callHostRpcAtResolvedEndpoint).mock.invocationCallOrder[0],
+      ).toBeGreaterThan(lastWrite);
+    },
+  );
+
+  it("hands the host nothing when authn refuses the write", async () => {
+    installRecord(null);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async () =>
+        Response.json(
+          {
+            statusCode: 403,
+            error: "Forbidden",
+            code: "environment_action_forbidden",
+          },
+          { status: 403 },
+        ),
+      ),
+    );
+
+    await failureOf(
+      buildProfileRemoveCommand({
+        provider: "claude",
+        profile: "old-id",
+        yes: true,
+      })(makeCtx(true, true)),
+    );
+
+    expect(callHostRpcAtResolvedEndpoint).not.toHaveBeenCalled();
+  });
+
+  it("succeeds when the host cannot be asked to read an accepted write", async () => {
+    installRecord(null);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async () => Response.json(recordActionResponse())),
+    );
+    vi.mocked(callHostRpcAtResolvedEndpoint).mockRejectedValueOnce(
+      new Error("host unreachable"),
+    );
+
+    const result = await buildProfileRemoveCommand({
+      provider: "claude",
+      profile: "old-id",
+      yes: true,
+    })(makeCtx(true, true));
+
+    expect(result.data).toMatchObject({ removed: true });
+    expect(callHostRpcAtResolvedEndpoint).toHaveBeenCalledOnce();
   });
 
   it("renames a synced account even when its local backing row is unreadable", async () => {

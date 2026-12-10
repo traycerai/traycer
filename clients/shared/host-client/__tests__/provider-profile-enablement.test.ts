@@ -51,10 +51,12 @@ describe("setProfileRecordEnabledViaHttp", () => {
     const result = await setProfileRecordEnabledViaHttp(
       AUTHN,
       "session-token",
+      () => true,
       ENVIRONMENT_ID,
       HARNESS_ID,
       PROFILE_ID,
       false,
+      null,
       null,
     );
 
@@ -85,6 +87,58 @@ describe("setProfileRecordEnabledViaHttp", () => {
     );
   });
 
+  it("re-reads the item and writes the current revision after host placement refusal", async () => {
+    const hostId = "host-1";
+    const host = {
+      hostId,
+      readEnvironmentId: async () => ENVIRONMENT_ID,
+    };
+    const currentItem = { ...managedProfile, revision: 18 };
+    const fetchMock = fetchMockFor(
+      response(200, JSON.stringify({ items: [managedProfile] })),
+      response(
+        409,
+        JSON.stringify({
+          statusCode: 409,
+          error: "placement changed",
+          code: "host_not_bound",
+        }),
+      ),
+      response(200, JSON.stringify({ items: [currentItem] })),
+      response(204, ""),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await setProfileRecordEnabledViaHttp(
+      AUTHN,
+      "session-token",
+      () => true,
+      ENVIRONMENT_ID,
+      HARNESS_ID,
+      PROFILE_ID,
+      false,
+      host,
+      null,
+    );
+
+    expect(result).toEqual({ kind: "ok", enabled: null });
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    const firstWrite = fetchMock.mock.calls[1]?.[1];
+    const retriedWrite = fetchMock.mock.calls[3]?.[1];
+    if (firstWrite === undefined || retriedWrite === undefined)
+      throw new Error("both writes must send a request init");
+    expect(
+      new Headers(firstWrite.headers).get("x-traycer-expected-host-id"),
+    ).toBe(hostId);
+    expect(
+      new Headers(retriedWrite.headers).get("x-traycer-expected-host-id"),
+    ).toBe(hostId);
+    expect(JSON.parse(String(firstWrite.body))).toMatchObject({ revision: 17 });
+    expect(JSON.parse(String(retriedWrite.body))).toMatchObject({
+      revision: 18,
+    });
+  });
+
   it.each([
     { stage: "GET", status: 403, expected: "forbidden" },
     { stage: "GET", status: 409, expected: "failed" },
@@ -105,10 +159,12 @@ describe("setProfileRecordEnabledViaHttp", () => {
       const result = await setProfileRecordEnabledViaHttp(
         AUTHN,
         "session-token",
+        () => true,
         ENVIRONMENT_ID,
         HARNESS_ID,
         PROFILE_ID,
         false,
+        null,
         null,
       );
 
@@ -126,10 +182,12 @@ describe("setProfileRecordEnabledViaHttp", () => {
     const result = await setProfileRecordEnabledViaHttp(
       AUTHN,
       "session-token",
+      () => true,
       ENVIRONMENT_ID,
       HARNESS_ID,
       PROFILE_ID,
       false,
+      null,
       null,
     );
 
@@ -151,10 +209,12 @@ describe("setProfileRecordEnabledViaHttp", () => {
     const result = await setProfileRecordEnabledViaHttp(
       AUTHN,
       "session-token",
+      () => true,
       ENVIRONMENT_ID,
       HARNESS_ID,
       PROFILE_ID,
       false,
+      null,
       null,
     );
 
@@ -190,10 +250,12 @@ describe("setProfileRecordEnabledViaHttp", () => {
     const result = await setProfileRecordEnabledViaHttp(
       AUTHN,
       "session-token",
+      () => true,
       ENVIRONMENT_ID,
       HARNESS_ID,
       PROFILE_ID,
       false,
+      null,
       null,
     );
 
@@ -221,10 +283,12 @@ describe("setProfileRecordEnabledViaHttp", () => {
     const malformed = await setProfileRecordEnabledViaHttp(
       AUTHN,
       "session-token",
+      () => true,
       ENVIRONMENT_ID,
       HARNESS_ID,
       PROFILE_ID,
       false,
+      null,
       null,
     );
     expect(malformed).toEqual({ kind: "failed" });
@@ -237,10 +301,12 @@ describe("setProfileRecordEnabledViaHttp", () => {
     const rejected = await setProfileRecordEnabledViaHttp(
       AUTHN,
       "session-token",
+      () => true,
       ENVIRONMENT_ID,
       HARNESS_ID,
       PROFILE_ID,
       false,
+      null,
       null,
     );
     expect(rejected).toEqual({ kind: "failed" });
@@ -267,10 +333,12 @@ describe("setProfileRecordEnabledViaHttp", () => {
     const pending = setProfileRecordEnabledViaHttp(
       AUTHN,
       "session-token",
+      () => true,
       ENVIRONMENT_ID,
       HARNESS_ID,
       PROFILE_ID,
       false,
+      null,
       caller.signal,
     );
     caller.abort();

@@ -15,11 +15,8 @@ import {
   ProfileDropdown,
   type ProfileDropdownShortcutHint,
 } from "@/components/providers/profile-dropdown";
-import {
-  providerHostBlockLabel,
-  providerSignInUnavailableReason,
-} from "@/components/providers/provider-signin-availability";
 import { cn } from "@/lib/utils";
+import { profileControlsHold } from "./provider-profile-controls-hold";
 import { ProviderOnHostOnlyLine } from "./provider-on-host-only-line";
 import { EmbeddedProviderRateLimitForProvider } from "./provider-rate-limit-section";
 import { ProfileSummaryActions } from "./profile-summary-actions";
@@ -31,13 +28,15 @@ import type { FailedProviderProfileAttempt } from "./add-provider-profile-dialog
 import {
   duplicateProfileLabel,
   listOffersSignIns,
+  profileAuthStatusText,
   profileEligibilityToggleDisabledReason,
   profileInventorySummary,
   profileInventoryAttributes,
   profileCommitId,
   profileDisplayLabel,
   profileOtherNames,
-  profilePersonNoticeText,
+  profileSignInReconnects,
+  profileSignInWithheld,
   profileTerminalAccountLine,
   removedProfilesForProvider,
   resolveProfilePin,
@@ -46,10 +45,7 @@ import {
 } from "@/components/providers/provider-profile-model";
 import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
 import { ProfileOtherNames } from "./provider-profile-other-names";
-import {
-  NOT_ON_THIS_COMPUTER_YET_TEXT,
-  SIGN_IN_TO_USE_EVERYWHERE_TEXT,
-} from "@/components/providers/profile-sync-copy";
+import { SIGN_IN_TO_USE_EVERYWHERE_TEXT } from "@/components/providers/profile-sync-copy";
 import { isProviderAmbientSignedOut } from "@/lib/providers/provider-ambient-auth";
 import {
   isRateLimitProfileFetchEligible,
@@ -80,12 +76,6 @@ interface ProviderProfileScopedSectionProps {
    *  only when it is not, or when the child printed a device code. */
   readonly isSelectedHostLocal: boolean;
   readonly canAddProfile: boolean;
-  /**
-   * Why no credential may go to this host (a sandbox), or `null`. Already
-   * folded into `canAddProfile`; here it is the reason the sign-in controls
-   * show, ahead of any CLI reason.
-   */
-  readonly credentialRefusal: string | null;
   readonly onOpenCliSettings: () => void;
   readonly startInReauth: boolean;
   readonly failedAttempt: FailedProviderProfileAttempt | null;
@@ -173,57 +163,12 @@ function labelledPin(
   return { kind: "row", profile: { ...pin.profile, label: ownLogin } };
 }
 
-/**
- * What holds this section's controls, read once for all of them.
- *
- * `signInUnavailableHint` is why a sign-in (Add profile, Sign in, Switch
- * account, Retry) cannot start, or null. `cliSetupNeeded` says the reason is
- * a CLI that is missing, not the selected one, still being looked for, or
- * still downloading, which the CLI & Args tab is where to fix; a provider
- * that is off is turned on by the switch in the header instead, so that
- * reason does not link.
- *
- * `managementHeldReason` holds every profile control while the provider is
- * off, whether or not the host could run its CLI: the sign-in controls fold
- * it into `canAddProfile`, and the ones that need no CLI (Manage profile,
- * usage) hold on this alone.
- */
-function profileControlsHold(
-  state: ProviderCliState,
-  isSelectedHostLocal: boolean,
-  credentialRefusal: string | null,
-): {
-  readonly signInUnavailableHint: string | null;
-  readonly cliSetupNeeded: boolean;
-  readonly managementHeldReason: string | null;
-} {
-  const providerLabel = PROVIDER_DISPLAY_NAMES[state.providerId];
-  const reason = providerSignInUnavailableReason(
-    state,
-    isSelectedHostLocal,
-    "sign-in",
-  );
-  let signInUnavailableHint: string | null = null;
-  if (credentialRefusal !== null) {
-    signInUnavailableHint = credentialRefusal;
-  } else if (reason?.kind === "host") {
-    signInUnavailableHint =
-      reason.block.kind === "pack"
-        ? "Sign-in is unavailable until CLI setup is complete."
-        : providerHostBlockLabel(reason.block, providerLabel);
-  } else if (reason !== null) {
-    signInUnavailableHint = reason.hint;
-  }
-  return {
-    signInUnavailableHint,
-    cliSetupNeeded:
-      credentialRefusal === null &&
-      reason?.kind === "host" &&
-      reason.block.kind !== "disabled",
-    managementHeldReason: state.enabled
-      ? null
-      : providerHostBlockLabel({ kind: "disabled" }, providerLabel),
-  };
+/** Display the first row for an unresolved Settings focus without selecting it. */
+function settingsTriggerFallback(
+  pin: ProfilePinResolution,
+  profiles: readonly ProviderProfile[],
+): ProviderProfile | null {
+  return pin.kind === "row" ? null : (profiles.at(0) ?? null);
 }
 
 function ProfileScopedSectionMessages(props: {
@@ -333,7 +278,6 @@ export function ProviderProfileScopedSection(
     hostId,
     isSelectedHostLocal,
     canAddProfile,
-    credentialRefusal,
     onOpenCliSettings,
     startInReauth,
     failedAttempt,
@@ -386,7 +330,7 @@ export function ProviderProfileScopedSection(
   const providerLabel = PROVIDER_DISPLAY_NAMES[state.providerId];
   const addProfileDisabled = !canAddProfile;
   const { signInUnavailableHint, cliSetupNeeded, managementHeldReason } =
-    profileControlsHold(state, isSelectedHostLocal, credentialRefusal);
+    profileControlsHold(state, isSelectedHostLocal);
   // `TooltipWrapper` degrades to a passthrough Slot for both `null` and
   // `undefined` labels; `null` here is just the plainer of the two spellings.
   const addProfileDisabledReason = addProfileDisabled
@@ -456,6 +400,10 @@ export function ProviderProfileScopedSection(
             </div>
           </div>
           <ProfileDropdown
+            unresolvedTriggerProfile={settingsTriggerFallback(
+              selection.pin,
+              labelledProfiles,
+            )}
             providerLabel={providerLabel}
             profiles={labelledProfiles}
             pin={labelledPin(selection.pin, ownLogin)}
@@ -487,6 +435,7 @@ export function ProviderProfileScopedSection(
             admissionByProfileId={null}
             showTerminalBadge={false}
             terminalComputerName={hostName}
+            offersSignIns={offersSignIns}
           />
           <ProviderOnHostOnlyLine
             providerId={state.providerId}
@@ -527,7 +476,9 @@ export function ProviderProfileScopedSection(
             state={state}
             profile={selectedProfile}
             held={managementHeldReason !== null}
-            canSignIn={canAddProfile}
+            canSignIn={
+              canAddProfile ? !profileSignInWithheld(selectedProfile) : false
+            }
             onSignIn={() => openEdit("sign-in")}
           />
         </div>
@@ -678,9 +629,9 @@ function profileOffersSignIn(
   state: ProviderCliState,
   profile: ProviderProfile,
 ): boolean {
+  if (profileSignInWithheld(profile)) return false;
   return (
-    profilePersonNoticeText(profile) !== null ||
-    profileReadsSignedOut(state, profile)
+    profileSignInReconnects(profile) || profileReadsSignedOut(state, profile)
   );
 }
 
@@ -758,7 +709,13 @@ function ProfileSummary({
   const tier = profile.identity?.tier;
   const planText =
     tier === null || tier === undefined || tier.length === 0 ? null : tier;
-  const inventory = profileInventorySummary(profile);
+  const inventory = profileInventorySummary(
+    profile,
+    offersSignIns,
+    profileReadsSignedOut(state, profile)
+      ? "Signed out"
+      : profileAuthStatusText(profile),
+  );
   const terminalLine = profileTerminalAccountLine(profile, computerName);
 
   return (
@@ -774,12 +731,8 @@ function ProfileSummary({
           hold everything, and the email truncates only once it has a line
           largely to itself. */}
         <ProfileIdentity profile={profile} />
-        <Badge variant="outline" size="xs" className="shrink-0">
-          {profile.kind === "ambient" &&
-          isProviderAmbientSignedOut(state) &&
-          profilePersonNoticeText(profile) === null
-            ? "Signed out"
-            : inventory.badge}
+        <Badge variant="outline" size="xs" wrap className="shrink-0">
+          {inventory.badge}
         </Badge>
         {planText !== null ? (
           <TooltipWrapper
@@ -804,13 +757,6 @@ function ProfileSummary({
             {terminalLine}
           </p>
         )}
-        {profile.presence?.kind === "no-home" ? (
-          <p className="min-w-0 whitespace-normal break-words">
-            {offersSignIns
-              ? NOT_ON_THIS_COMPUTER_YET_TEXT
-              : "Not on this device yet"}
-          </p>
-        ) : null}
         {profile.presence?.kind === "placeholder-only" ? (
           <p className="min-w-0 whitespace-normal break-words">
             Used from the environment. Nothing is kept on this sandbox.

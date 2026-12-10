@@ -94,6 +94,23 @@ const RENDERER_FRAMES: Record<string, Record<string, unknown>> = {
     requestId: "request-1",
     tabId: "tab-1",
   },
+  openTabOnWindow: {
+    kind: "openTabOnWindow",
+    hasBinaryPayload: false,
+    requestId: "request-1",
+    sessionId: null,
+    tabId: null,
+    url: "https://example.com/",
+    desktopWindowId: "window-1",
+  },
+  reopenTabHere: {
+    kind: "reopenTabHere",
+    hasBinaryPayload: false,
+    requestId: "request-1",
+    sessionId: "session-1",
+    tabId: "tab-1",
+    targetWindowId: null,
+  },
 };
 
 describe("a renderer may only ask for the tab requests", () => {

@@ -116,7 +116,10 @@ type ProfileNameReply =
   | "retry-once";
 export type ListResponse = ResponseOfMethod<HostRpcRegistry, "providers.list">;
 type StartResponse = ResponseOfMethod<HostRpcRegistry, "providers.startLogin">;
-type AwaitResponse = ResponseOfMethod<HostRpcRegistry, "providers.awaitLogin">;
+export type AwaitResponse = ResponseOfMethod<
+  HostRpcRegistry,
+  "providers.awaitLogin"
+>;
 type SubmitLoginCodeResponse = ResponseOfMethod<
   HostRpcRegistry,
   "providers.submitLoginCode"
@@ -131,7 +134,7 @@ interface RecordedCall {
   readonly params: unknown;
 }
 
-interface AddFlowHarness {
+export interface AddFlowHarness {
   readonly created: Mock<(profileId: string) => void>;
   readonly calls: RecordedCall[];
   readonly messenger: MockHostMessenger<HostRpcRegistry>;
@@ -179,6 +182,7 @@ export const ADD_FLOW_DEFAULTS = {
   recordEnvironment: false,
   listEnvironmentId: undefined,
   harness: "claude",
+  removedProfiles: [],
 } satisfies {
   readonly echoedProfiles: readonly ProviderProfile[] | undefined;
   readonly echoedExistingProfileId: string | null | undefined;
@@ -200,11 +204,12 @@ export const ADD_FLOW_DEFAULTS = {
   readonly failRecolor: boolean;
   readonly failRename: boolean;
   readonly freshlyLinkedProfile: boolean;
-  readonly awaitAnswers: readonly AwaitResponse[];
+  readonly awaitAnswers: readonly (AwaitResponse | Promise<AwaitResponse>)[];
   readonly authService: AuthService | null;
   readonly recordEnvironment: boolean;
   readonly listEnvironmentId: string | undefined;
   readonly harness: "claude" | "antigravity";
+  readonly removedProfiles: NonNullable<ListResponse["removedProfiles"]>;
 };
 
 afterEach(() => {
@@ -461,11 +466,12 @@ export function renderAddFlow(input: {
   readonly failRecolor: boolean;
   readonly failRename: boolean;
   readonly freshlyLinkedProfile: boolean;
-  readonly awaitAnswers: readonly AwaitResponse[];
+  readonly awaitAnswers: readonly (AwaitResponse | Promise<AwaitResponse>)[];
   readonly authService: AuthService | null;
   readonly recordEnvironment: boolean;
   readonly listEnvironmentId: string | undefined;
   readonly harness: "claude" | "antigravity";
+  readonly removedProfiles: NonNullable<ListResponse["removedProfiles"]>;
 }): AddFlowHarness {
   const calls: RecordedCall[] = [];
   const created = vi.fn<(profileId: string) => void>();
@@ -492,9 +498,16 @@ export function renderAddFlow(input: {
               providerId: "antigravity" as const,
             })),
           };
+    const withRemoved: ListResponse =
+      input.removedProfiles.length === 0
+        ? result
+        : { ...result, removedProfiles: input.removedProfiles };
     return input.listEnvironmentId === undefined
-      ? result
-      : { ...result, profileRecordsEnvironmentId: input.listEnvironmentId };
+      ? withRemoved
+      : {
+          ...withRemoved,
+          profileRecordsEnvironmentId: input.listEnvironmentId,
+        };
   };
   const { client, messenger } = buildEnvironmentClient({
     hostId: HOST_ID,

@@ -5,6 +5,7 @@ import {
   isBackgroundRenderingRequired,
 } from "../windows/background-rendering";
 import { localStreamOwnerIdentity } from "@traycer-clients/shared/host-transport/local-stream-owner-identity";
+import type { BrowserCookieKey } from "@traycer/protocol/host/browser/contracts";
 import type { BrowserSessionsRegistryDeps } from "../browser-sessions/browser-sessions-owner";
 import {
   BrowserWindow,
@@ -27,6 +28,7 @@ import {
 } from "./browser-view-ipc-payload";
 import type { IpcManagedWindow } from "./runner-ipc-bridge";
 import { BrowserViewManager } from "../browser-view/browser-view-manager";
+import { observeNativeTabClosed } from "../browser-view/native-tab-close-observer";
 import type {
   BrowserViewGuestAttachResult,
   BrowserViewPopupCreateWindowOptions,
@@ -36,6 +38,7 @@ import type {
 import { hostPlatformFromProcessPlatform } from "../browser-view/manager/browser-view-chords";
 import { pickGuestReset } from "../browser-view/manager/browser-view-guest-rest";
 import {
+  BROWSER_VIEW_EPHEMERAL_PARTITION,
   BROWSER_VIEW_PARTITION,
   createBrowserViewWebPreferences,
   cancelBrowserViewDownload,
@@ -48,6 +51,7 @@ import {
   onBrowserPrimaryProfileDelta,
   onBrowserViewCertificateError,
   onBrowserViewDownloadChange,
+  onBrowserViewPasskeyRequest,
   partitionForProfile,
   readBrowserViewPendingCertificateError,
   registerBrowserViewWebContents,
@@ -75,6 +79,7 @@ import {
   clearBrowserSite,
   clearBrowserSiteLocalStorage,
   type BrowserPrimaryProfileCaptureResult,
+  type BrowserStorageSession,
 } from "../browser-view/storage/browser-storage-state";
 import {
   applyBrowserObservedProfile,
@@ -120,11 +125,32 @@ import { fetchRegisteredHostsViaHttp } from "@traycer-clients/shared/host-client
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { config } from "../../config";
 import { BrowserSessionsRegistry } from "../browser-sessions/browser-sessions-owner";
+import { readRemoteDesktopDeviceLabel } from "../browser-sessions/remote-device-label";
+import { lookup as lookupHost } from "node:dns/promises";
+import {
+  clearRemoteSiteForUser,
+  forgetRemoteLoginsForUser,
+  RemoteNetworks,
+} from "../browser-view/remote-network/remote-networks";
+import { followRemoteAccount } from "../browser-view/remote-network/remote-account-departure";
+import {
+  acknowledgeRemotePartitionForget,
+  flushPendingRemotePartitionWriteBack,
+  isPersistedRemotePartition,
+  isRemoteIsolatedPartition,
+  recordPendingRemotePartitionRemovals,
+  removeRemotePartitions,
+  setRemotePartitionRemovalHook,
+  setRemotePartitionsWipedHook,
+} from "../browser-view/remote-network/remote-partition-store";
 import {
   createBrowserSessionsHostDirectory,
   openBrowserSessionsTransport,
+  openRemoteTunnelSession,
+  type BrowserSessionsTransportDeps,
 } from "../browser-sessions/browser-sessions-transport";
 import type {
+  BrowserViewNativeTabCapability,
   LoginImportResult,
   LoginImportScan,
   LoginImportSource,
@@ -148,6 +174,7 @@ export interface BrowserViewIpcRegistration {
   readonly manager: BrowserViewManager;
   readonly sessions: BrowserSessionsRegistry;
   readonly preparation: BrowserDesktopControl;
+  readonly flushRemotePartitions: () => Promise<void>;
 }
 
 export function registerBrowserViewIpc(
@@ -178,6 +205,34 @@ export function registerBrowserViewIpc(
   // read is still in flight, since the tile that read is from is live there.
   const rememberedClearSiteOrigins = (): readonly string[] =>
     primaryProfileSnapshots.clearableOrigins();
+  /**
+   * Empties this computer's throwaway `primary` jar: when a saving-off period
+   * starts, and when the account changes. No cookie observer watches this
+   * jar, so nothing of the clear reaches a host.
+   */
+  const clearThrowawayPrimaryJar = async (): Promise<void> => {
+    const throwawayJar = ensureBrowserViewSessionForPartition(
+      BROWSER_VIEW_EPHEMERAL_PARTITION,
+    );
+    await throwawayJar.clearStorageData();
+    await throwawayJar.clearCache();
+  };
+  const warnThrowawayJarClearFailed = (error: unknown): void => {
+    log.warn("[browser-view] clearing the throwaway browser jar failed", {
+      error: describeLogError(error),
+    });
+  };
+  /**
+   * The saved-logins toggle and the account-change clear of the throwaway jar,
+   * one at a time and each to its end: no outcome depends on when the next
+   * one arrived.
+   */
+  let jarPeriodChain: Promise<unknown> = Promise.resolve();
+  const inJarPeriodOrder = <T>(step: () => Promise<T>): Promise<T> => {
+    const run = jarPeriodChain.then(step);
+    jarPeriodChain = run.catch(() => undefined);
+    return run;
+  };
   /**
    * Every jar a `primary` login can be sitting in right now, durable one first.
    *
@@ -241,6 +296,32 @@ export function registerBrowserViewIpc(
     primaryProfileSnapshots.forgetOriginsUnder(domain);
   };
   /**
+   * The jar plane's principal, and the ONE reading of it.
+   *
+   * A signed-in session whose bearer main VERIFIED itself, never one a renderer
+   * merely declared. `authSessionSet` is shape-checked and reachable from any
+   * code running in a renderer, so an XSS could push an attacker's token and
+   * profile and this process would dial the attacker's host and answer a
+   * capture with the user's whole jar. Everything the plane speaks for - the
+   * dial, the relay attach grant, the store-key wrap, the forget ledger's
+   * per-user match - reads from here, so an unverified session is not a
+   * degraded principal but no principal at all.
+   *
+   * Declared ahead of the forget below, which reads it before its first
+   * await: the boot reconciliation further down runs that forget while this
+   * function is still declaring everything after it.
+   */
+  const jarPlanePrincipal = (): {
+    readonly token: string;
+    readonly userId: string;
+  } | null => {
+    const snapshot = bridge.authSession.get();
+    const token = snapshot.token;
+    const profile = snapshot.profile;
+    if (!snapshot.verified || token === null || profile === null) return null;
+    return { token, userId: profile.userId };
+  };
+  /**
    * "Forget all browser logins", the jar half only - the ledger write is the
    * caller's, because a boot reconciliation re-runs this without recording
    * anything new.
@@ -260,6 +341,7 @@ export function registerBrowserViewIpc(
     // even with saved logins off or no tile opened this run, and opening it is
     // what installs the observer the suppression mutes.
     const jars = primaryProfileJars();
+    const forgettingUserId = jarPlanePrincipal()?.userId ?? null;
     // A forget names no site, so it takes the serializer's barrier over every
     // one of them: an observed merge for ANY domain that is mid-flight
     // finishes first, and one that arrives during the forget waits until the
@@ -281,13 +363,37 @@ export function registerBrowserViewIpc(
               });
             }
           }
+          // Remote partitions must be suppressed, cleared, and forgotten BEFORE
+          // closing/recreating native tabs: closing a live remote primary guest
+          // flushes onPartitionLastTabClosed and emits tabReleased immediately.
+          if (forgettingUserId !== null) {
+            try {
+              await forgetRemoteLoginsForUser(
+                forgettingUserId,
+                (hostId, forget) =>
+                  sessions.sendForgetRemotePartitionCookies(
+                    forgettingUserId,
+                    hostId,
+                    forget,
+                  ),
+              );
+            } catch (error) {
+              failure ??= { error };
+              log.warn("[browser-view] remote partition clear failed", {
+                error: describeLogError(error),
+              });
+            }
+          }
           // Unconditional, unlike `clearBrowserSiteEverywhere`'s prune, and for
           // the reason that prune is conditional: a whole-jar clear names no
           // origins, so dropping this memory starves no retry - while KEEPING it
           // after a failed clear would let the next capture upload to the host
           // the very localStorage it just shredded its slice for.
           primaryProfileSnapshots.reset();
-          await manager.recreateNativeTabsOnCurrentPartition();
+          sessions.reportGuestsClosed(
+            await manager.recreateNativeTabsOnCurrentPartition(),
+            "replaced",
+          );
           // Surfaced only once the tiles are back, and surfaced at all so the
           // caller is not told the logins are gone when a jar still holds them.
           if (failure !== null) throw failure.error;
@@ -351,6 +457,7 @@ export function registerBrowserViewIpc(
   const nativeCaptureDrawSignal = createNativeCaptureDrawSignal(
     () => powerMonitor,
   );
+  let remoteNetworks: RemoteNetworks | null = null;
   const electronWindow = (windowId: string): BrowserWindow | null => {
     const window = bridge.windowRegistry.getRecordById(windowId)?.window;
     return isElectronBrowserWindow(window) ? window : null;
@@ -377,6 +484,12 @@ export function registerBrowserViewIpc(
     },
     onDownloadChange: onBrowserViewDownloadChange,
     onCertificateError: onBrowserViewCertificateError,
+    onPasskeyRequest: onBrowserViewPasskeyRequest,
+    // Reached only by a person's Reload, address or reopened task, never by
+    // the crash itself, so a page that keeps crashing cannot loop.
+    onCrashedGuestReplaced: (capability) => {
+      sessions.reportGuestsClosed([capability], "replaced");
+    },
     onWindowChange: (listener) => {
       bridge.windowRegistry.on("change", listener);
       return () => {
@@ -454,8 +567,32 @@ export function registerBrowserViewIpc(
     },
     send: (windowId, channel, payload) =>
       bridge.safeSendToWindow(windowId, channel, payload),
+    resolvePartition: (input) => {
+      if (!input.remoteRoute) {
+        return partitionForProfile(input.profile, input.sessionId);
+      }
+      if (remoteNetworks === null) {
+        throw new Error("The remote browser network is not ready.");
+      }
+      const ensured =
+        input.profile === "isolated"
+          ? remoteNetworks.ensureIsolated(input.hostId, input.sessionId)
+          : remoteNetworks.ensure(input.hostId);
+      return ensured.then((answer) => {
+        if (answer.kind !== "ready") {
+          throw new Error(
+            answer.kind === "unsupported"
+              ? "This computer does not support remote browser tunnels."
+              : "The remote browser network is not ready.",
+          );
+        }
+        return answer.partition;
+      });
+    },
     seedStorageState: async (input, webContents) => {
-      if (input.seedStorageState === null) return null;
+      if (input.seedStorageState === null || input.profile === "isolated") {
+        return null;
+      }
       // The seed's CLAIM. An observed frame names the domain it speaks for and
       // is checked against it; a seed names nothing, so the tab it is being
       // handed to is the claim - the one fact about this write that no sender
@@ -470,6 +607,30 @@ export function registerBrowserViewIpc(
       const origins = input.seedStorageState.origins.filter(
         (origin) => registrableDomainForUrl(origin.origin) === scope,
       );
+      const primaryDurableSession = ensureBrowserViewSessionForPartition(
+        BROWSER_VIEW_PARTITION,
+      );
+      const isPrimaryDurable = webContents.session === primaryDurableSession;
+      // Saving off puts a real tab on a throwaway jar - the ephemeral primary
+      // one, or an in-memory remote partition - and the person was told its
+      // tabs reload signed out. The home's seed would sign them back in, so
+      // none lands there. A sign-in on the page itself still does, for as
+      // long as the jar lives.
+      if (!isPrimaryDurable && !isBrowserSavedLoginsEnabled()) return null;
+      const networks = remoteNetworks;
+      const isObservedRemote =
+        !isPrimaryDurable &&
+        (networks?.isObservedSession(webContents.session) ?? false);
+      const seedTargetSession: BrowserStorageSession = isObservedRemote
+        ? wrapObservedRemoteSeedSession(webContents.session, {
+            noteAppliedKeys: (keys) => {
+              networks?.noteAppliedKeysForSession(webContents.session, keys);
+            },
+            forgetAppliedKeys: (keys) => {
+              networks?.forgetAppliedKeysForSession(webContents.session, keys);
+            },
+          })
+        : webContents.session;
       const result = await applyHostContributedCookies(
         {
           source: "seed",
@@ -489,10 +650,8 @@ export function registerBrowserViewIpc(
         // guest is on a throwaway partition, and the custody marks the applier
         // records are only meaningful for the durable jar.
         () => ({
-          session: webContents.session,
-          durableJar:
-            webContents.session ===
-            ensureBrowserViewSessionForPartition(BROWSER_VIEW_PARTITION),
+          session: seedTargetSession,
+          durableJar: isPrimaryDurable,
         }),
       );
       // One verdict for the whole seed. The frame-level refusals are the ones
@@ -533,32 +692,47 @@ export function registerBrowserViewIpc(
       //
       // Isolated guests are never seeded (the host forces `seedStorageState`
       // to null at the placement seam), so nothing throwaway enters here.
-      primaryProfileSnapshots.retainSeededOrigins({ cookies: [], origins });
+      if (!(remoteNetworks?.isRemoteSession(webContents.session) ?? false)) {
+        primaryProfileSnapshots.retainSeededOrigins({ cookies: [], origins });
+      }
       return { cookies: [], origins };
     },
     observePrimaryProfileOrigin: (url, webContents, profile) => {
-      // The primary capture reads the shared jar only. An isolated partition's
-      // origins must never enter it - the cookie-change observer takes the
-      // same early return before it attaches to a partition.
+      // The primary capture reads the shared jar only. Isolated and remote
+      // partitions must never enter it.
       if (profile !== "primary") return;
+      if (remoteNetworks?.isRemoteSession(webContents.session) ?? false) {
+        // A real tab's origins are its partition's own: they name the
+        // localStorage that partition's site clears empty.
+        remoteNetworks?.noteVisitedOrigin(webContents.session, url);
+        return;
+      }
       primaryProfileSnapshots.observe(url, webContents);
     },
     // Fire-and-forget on purpose, and safe to be: the clear's completion is
     // owed to whoever next materializes that partition, not to this caller,
-    // and `releaseBrowserViewSession` publishes it as a per-partition barrier
-    // that the guest birth awaits. Threading a promise back through here
-    // instead would give the manager an await it has nothing to do with, and
-    // would still not cover the release the ROUND-9 owed-debt path starts.
+    // and the partition release barrier is awaited before the next guest birth.
     releaseSessionStorage: (request) => {
-      void releaseBrowserViewSession(
-        partitionForProfile(request.profile, request.sessionId),
-      ).catch((error: unknown) => {
+      const release = isRemoteIsolatedPartition(request.partition)
+        ? (remoteNetworks?.releaseIsolatedPartition(request.partition) ??
+          Promise.resolve())
+        : releaseBrowserViewSession(request.partition);
+      void release.catch((error: unknown) => {
         log.warn("[browser-view] isolated session release failed", {
           sessionId: request.sessionId,
           error: describeLogError(error),
         });
       });
     },
+    onPartitionLastTabClosed: async (partition) => {
+      await remoteNetworks?.flushPartition(partition);
+    },
+    // A `primary` jar, of this computer's own host or of a home's, keeps
+    // sign-ins exactly while saving is on.
+    isCurrentPrimaryPartition: (partition) =>
+      (partition === BROWSER_VIEW_PARTITION ||
+        isPersistedRemotePartition(partition)) ===
+      isBrowserSavedLoginsEnabled(),
     hostPlatform: hostPlatformFromProcessPlatform(process.platform),
   });
   // A dangerous download is asked about only where a person is looking; the
@@ -656,28 +830,6 @@ export function registerBrowserViewIpc(
    * is about; the renderer says which streams should exist and sees a
    * cookie-free projection of them.
    */
-  /**
-   * The jar plane's principal, and the ONE reading of it.
-   *
-   * A signed-in session whose bearer main VERIFIED itself, never one a renderer
-   * merely declared. `authSessionSet` is shape-checked and reachable from any
-   * code running in a renderer, so an XSS could push an attacker's token and
-   * profile and this process would dial the attacker's host and answer a
-   * capture with the user's whole jar. Everything the plane speaks for - the
-   * dial, the relay attach grant, the store-key wrap, the forget ledger's
-   * per-user match - reads from here, so an unverified session is not a
-   * degraded principal but no principal at all.
-   */
-  const jarPlanePrincipal = (): {
-    readonly token: string;
-    readonly userId: string;
-  } | null => {
-    const snapshot = bridge.authSession.get();
-    const token = snapshot.token;
-    const profile = snapshot.profile;
-    if (!snapshot.verified || token === null || profile === null) return null;
-    return { token, userId: profile.userId };
-  };
 
   // This process's released-host memory learns each local host's process
   // instance, as its pid. The same id under another pid is a restarted host,
@@ -712,28 +864,33 @@ export function registerBrowserViewIpc(
     listRegisteredHosts: fetchRegisteredHostsViaHttp,
     now: () => Date.now(),
   });
+  const transportDepsFor = (hostId: string): BrowserSessionsTransportDeps => ({
+    authnBaseUrl: () => bridge.options.authnBaseUrl,
+    endpoint: () => browserSessionsDirectory.endpoint(hostId),
+    liveRow: () => browserSessionsDirectory.peek(hostId),
+    confirmRow: (stillWaiting, ended) =>
+      browserSessionsDirectory.confirmRows(stillWaiting, ended),
+    bearer: () => {
+      const principal = jarPlanePrincipal();
+      if (principal === null) return null;
+      return {
+        getBearerToken: () => principal.token,
+        identity: { userId: principal.userId },
+      };
+    },
+    cloudAuthorized: () => jarPlanePrincipal() !== null,
+    appVersion: app.getVersion(),
+    hostTokens: bridge.hostTokens,
+  });
   const openBrowserTransport: BrowserSessionsRegistryDeps["openTransport"] = (
     target,
     userId,
   ) =>
-    openBrowserSessionsTransport(target, userId, {
-      authnBaseUrl: () => bridge.options.authnBaseUrl,
-      endpoint: () => browserSessionsDirectory.endpoint(target.hostId),
-      liveRow: () => browserSessionsDirectory.peek(target.hostId),
-      confirmRow: (stillWaiting, ended) =>
-        browserSessionsDirectory.confirmRows(stillWaiting, ended),
-      bearer: () => {
-        const principal = jarPlanePrincipal();
-        if (principal === null) return null;
-        return {
-          getBearerToken: () => principal.token,
-          identity: { userId: principal.userId },
-        };
-      },
-      cloudAuthorized: () => jarPlanePrincipal() !== null,
-      appVersion: app.getVersion(),
-      hostTokens: bridge.hostTokens,
-    });
+    openBrowserSessionsTransport(
+      target,
+      userId,
+      transportDepsFor(target.hostId),
+    );
   const sessions = new BrowserSessionsRegistry({
     directory: browserSessionsDirectory,
     openTransport: openBrowserTransport,
@@ -793,6 +950,32 @@ export function registerBrowserViewIpc(
         return { dispose: stop };
       },
     },
+    remotePartitions: {
+      flushPartition: async (userId, hostId) => {
+        await remoteNetworks?.flushPartitionByHost(userId, hostId);
+      },
+      forgetEpoch: (userId, hostId) =>
+        remoteNetworks?.forgetEpoch(userId, hostId) ?? 0,
+      captureCookies: async (userId, hostId) =>
+        (await remoteNetworks?.capturePersistedPartitionCookies(
+          userId,
+          hostId,
+        )) ?? null,
+      flushPendingWriteBack: (userId, hostId, send) =>
+        flushPendingRemotePartitionWriteBack(userId, hostId, send),
+      recordPendingRemovals: async ({ userId, hostId, delta }) => {
+        await recordPendingRemotePartitionRemovals({
+          userId,
+          hostId,
+          domain: delta.domain,
+          removedKeys: delta.removedKeys,
+          presentCookies: delta.cookies,
+          capturedAt: delta.capturedAt,
+        });
+      },
+      acknowledgeForget: (userId, hostId, forgottenAt) =>
+        acknowledgeRemotePartitionForget(userId, hostId, forgottenAt),
+    },
     tabs: manager,
     nativeCapture: manager,
     readDevToolsPort: readDevToolsActivePort,
@@ -824,6 +1007,14 @@ export function registerBrowserViewIpc(
         bridge.authSession.off("change", onChange);
       };
     },
+    closeDepartedAccountGuests: () => {
+      void manager.closeDepartedAccountGuests().catch((error: unknown) => {
+        log.warn("[browser-view] closing a departed account's guests failed", {
+          error: describeLogError(error),
+        });
+      });
+    },
+    readDeviceLabel: () => readRemoteDesktopDeviceLabel(null),
     emit: (windowId, envelope) => {
       bridge.safeSendToWindow(
         windowId,
@@ -873,6 +1064,108 @@ export function registerBrowserViewIpc(
       return release === null ? null : { windowId: record.windowId, release };
     },
   });
+  const stopObservingNativeTabClosed = observeNativeTabClosed(
+    manager,
+    (capability) => {
+      sessions.notifyNativeTabClosed(capability);
+    },
+  );
+
+  /**
+   * Real tabs closed with their partition for the account still signed in,
+   * which the person still wants: their homes are told once the removal has
+   * wiped the partition, so the tab each home places again is born on the jar
+   * that is current then, never into the one being wiped.
+   */
+  const guestsClosedForWipe: BrowserViewNativeTabCapability[] = [];
+  /**
+   * The real tabs' tunnel network: one listener and credential per remote
+   * partition, each connection a stream on main's own session to that
+   * computer, opened for main's verified account and main's directory row.
+   */
+  const createdRemoteNetworks = new RemoteNetworks({
+    userId: () => jarPlanePrincipal()?.userId ?? null,
+    directory: browserSessionsDirectory,
+    openSession: (target, userId) =>
+      openRemoteTunnelSession(target, userId, transportDepsFor(target.hostId)),
+    closeGuests: async (partitionSession, stillWanted) => {
+      const closed = await manager.closeGuestsInSession(partitionSession);
+      if (stillWanted) guestsClosedForWipe.push(...closed);
+    },
+    lookup: (host) => lookupHost(host, { all: true, verbatim: true }),
+    onPartitionDelta: ({ userId, hostId, delta }) =>
+      sessions.sendRemotePartitionCookiesDelta(userId, hostId, delta),
+  });
+  remoteNetworks = createdRemoteNetworks;
+  setRemotePartitionRemovalHook((partition) =>
+    createdRemoteNetworks.removePartition(partition),
+  );
+  setRemotePartitionsWipedHook(() => {
+    const closed = guestsClosedForWipe.splice(0);
+    if (closed.length > 0) sessions.reportGuestsClosed(closed, "replaced");
+  });
+  /**
+   * A network belongs to main's verified account: any other state ends it.
+   * The data and main's relay sessions go only on a real departure - a
+   * sign-out takes every remote partition, an account change every other
+   * account's; a session main has merely not verified yet removes nothing.
+   */
+  const namedAccountId = (): string | null | undefined => {
+    const snapshot = bridge.authSession.get();
+    return snapshot.status === "signed-out" ? null : snapshot.profile?.userId;
+  };
+  /**
+   * The account the throwaway `primary` jar has been browsed under. It is one
+   * jar for every account, so when another account is named - or none, on a
+   * sign-out - it is emptied: the next account never browses as this one.
+   * A session main has merely not verified yet names no account and changes
+   * nothing, nor does a refresh of the same account's sign-in.
+   */
+  let throwawayJarAccountId = namedAccountId();
+  const followAccountForThrowawayJar = (): void => {
+    const accountId = namedAccountId();
+    if (accountId === undefined) return;
+    const previous = throwawayJarAccountId;
+    throwawayJarAccountId = accountId;
+    if (previous === undefined || previous === accountId) return;
+    void inJarPeriodOrder(clearThrowawayPrimaryJar).catch(
+      warnThrowawayJarClearFailed,
+    );
+  };
+  bridge.authSession.on("change", followAccountForThrowawayJar);
+  const followAccountForRemoteTabs = (): void => {
+    followRemoteAccount({
+      verifiedUserId: () => jarPlanePrincipal()?.userId ?? null,
+      namedAccountId,
+      endNetworksExcept: (userId) => {
+        createdRemoteNetworks.endNetworksExcept(userId);
+      },
+      removePartitionsNotOwnedBy: (accountId) =>
+        removeRemotePartitions((entry) => entry.userId !== accountId),
+    });
+  };
+  bridge.authSession.on("change", followAccountForRemoteTabs);
+  const stopFollowingDirectoryForRemoteTabs =
+    browserSessionsDirectory.subscribe(() => {
+      createdRemoteNetworks.followDirectory();
+    });
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.browserViewCloseRealTabsOfTask,
+    async (event, payload) => {
+      const windowId = readSenderWindowId(bridge, event);
+      const { epicId } = browserViewIpcPayload.realTabsTask.parse(payload);
+      // Closed for good in this window, where the task is no longer editable:
+      // their homes must not place them here again.
+      sessions.reportGuestsClosed(
+        await manager.closeRealTabs(
+          windowId,
+          sessions.liveTabsOfEpic(windowId, epicId),
+        ),
+        "closedHere",
+      );
+    },
+  );
 
   bridge.handleInvoke(
     RunnerHostInvoke.browserViewSessionsOpen,
@@ -971,6 +1264,16 @@ export function registerBrowserViewIpc(
       manager.answerPagePrompt(
         readSenderWindowId(bridge, event),
         browserViewIpcPayload.pagePromptAnswer.parse(payload),
+      );
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.browserViewPasskeyPickerAnswer,
+    (event, payload) => {
+      manager.answerPasskeyPicker(
+        readSenderWindowId(bridge, event),
+        browserViewIpcPayload.passkeyPickerAnswer.parse(payload),
       );
     },
   );
@@ -1129,10 +1432,26 @@ export function registerBrowserViewIpc(
     RunnerHostInvoke.browserViewClearSite,
     async (event, payload) => {
       const windowId = readSenderWindowId(bridge, event);
-      const domain = manager.readClearSiteTarget(
-        windowId,
-        browserViewIpcPayload.tileKey.parse(payload),
-      );
+      const tile = browserViewIpcPayload.tileKey.parse(payload);
+      // A real tab's site lives in that tab's own partition, and nowhere a
+      // host syncs: its clear reaches that jar alone.
+      const realTab = manager.readRealTabClearSiteTarget(windowId, tile);
+      if (realTab !== null) {
+        if (
+          !(await confirmDestructiveInMain(
+            clearRealTabSiteConfirmation(realTab.domain),
+          ))
+        ) {
+          log.info("[browser-view] clearing one site was not confirmed");
+          return;
+        }
+        await createdRemoteNetworks.clearSiteInTab(
+          realTab.domain,
+          realTab.guestSession,
+        );
+        return;
+      }
+      const domain = manager.readClearSiteTarget(windowId, tile);
       if (domain === null) return;
       // Confirmed for the same reason its two siblings are, and it was the one
       // that was not: a compromised renderer could navigate a tile it owns to
@@ -1198,27 +1517,63 @@ export function registerBrowserViewIpc(
   // Toggling just switches which jar `primary` guests are born into and brings
   // the live tiles back on it at the same URL. Nothing is copied either way:
   // turning saving off leaves the `persist:` jar on disk untouched (that is
-  // what "Forget all" is for), and turning it back on drops the in-memory one.
+  // what "Forget all" is for). A real tab's persisted remote partition is
+  // kept the same way: off leaves it on disk unused, and on places the tab
+  // back on it, signed in as before.
+  //
+  // The throwaway jars - this computer's own and each home's in-memory
+  // partition - keep one name for the whole run, so a saving-off period
+  // starts by emptying them, before the pref flips and while no tab is on
+  // them: it starts signed out, whatever an earlier period signed in there.
+  // Toggles run one at a time, each to its end, so where a tab lands never
+  // depends on when the next toggle arrived.
+  const setSaveLogins = async (enabled: boolean): Promise<boolean> => {
+    if (!enabled && isBrowserSavedLoginsEnabled()) {
+      await removeRemotePartitions(
+        (entry) => !isPersistedRemotePartition(entry.partition),
+      ).catch((error: unknown) => {
+        log.warn("[browser-view] clearing the in-memory home jars failed", {
+          error: describeLogError(error),
+        });
+      });
+      await clearThrowawayPrimaryJar().catch(warnThrowawayJarClearFailed);
+    }
+    // The pref flip takes the whole-jar barrier: the login import writes
+    // the durable jar only while saving is ON and re-reads the pref inside
+    // its own barrier, so a toggle can no longer slip between that read and
+    // the write. The pref only - the tab recreation below runs outside, as
+    // it must not queue jar work behind a gate it is itself holding. A
+    // toggle confirmed while an import holds the barrier waits its budget
+    // and then fails, and is retried after.
+    const settled = await jarSerializer.runOnEveryDomain(
+      () => setBrowserSavedLoginsEnabled(enabled),
+      BARRIER_ACTION_TIMEOUT_MS,
+    );
+    // Open the target jar first, so the recreated guests attach to an
+    // already-hardened session. The pref has flipped, so a real tab's home
+    // places it again on the partition the pref names now.
+    ensureBrowserViewSession(PRIMARY_PROFILE_REQUEST);
+    sessions.reportGuestsClosed(
+      await manager.recreateNativeTabsOnCurrentPartition(),
+      "replaced",
+    );
+    // The home networks the tabs left end, their jars kept. The pref has
+    // flipped, which is all the person asked for, so a teardown that fails
+    // is logged rather than answered as a failed toggle.
+    await remoteNetworks
+      ?.endNetworksOffCurrentPartition()
+      .catch((error: unknown) => {
+        log.warn("[browser-view] ending the home networks saving left failed", {
+          error: describeLogError(error),
+        });
+      });
+    return settled;
+  };
   bridge.handleInvoke(
     RunnerHostInvoke.browserViewSaveLoginsSet,
-    async (_event, payload): Promise<boolean> => {
+    (_event, payload): Promise<boolean> => {
       const enabled = browserViewIpcPayload.saveLogins.parse(payload);
-      // The pref flip takes the whole-jar barrier: the login import writes
-      // the durable jar only while saving is ON and re-reads the pref inside
-      // its own barrier, so a toggle can no longer slip between that read and
-      // the write. The pref only - the tab recreation below runs outside, as
-      // it must not queue jar work behind a gate it is itself holding. A
-      // toggle confirmed while an import holds the barrier waits its budget
-      // and then fails, and is retried after.
-      const settled = await jarSerializer.runOnEveryDomain(
-        () => setBrowserSavedLoginsEnabled(enabled),
-        BARRIER_ACTION_TIMEOUT_MS,
-      );
-      // Open the target jar first, so the recreated guests attach to an
-      // already-hardened session.
-      ensureBrowserViewSession(PRIMARY_PROFILE_REQUEST);
-      await manager.recreateNativeTabsOnCurrentPartition();
-      return settled;
+      return inJarPeriodOrder(() => setSaveLogins(enabled));
     },
   );
 
@@ -1280,6 +1635,10 @@ export function registerBrowserViewIpc(
         return false;
       }
       await clearOneSavedLoginSite(domain);
+      const clearingUserId = jarPlanePrincipal()?.userId ?? null;
+      if (clearingUserId !== null) {
+        await clearRemoteSiteForUser(clearingUserId, domain);
+      }
       return true;
     },
   );
@@ -1412,11 +1771,56 @@ export function registerBrowserViewIpc(
     discardHeldBrowserViewDownloads();
     setBrowserViewOnScreenProbe(() => false);
     desktopControl.dispose();
+    bridge.authSession.off("change", followAccountForRemoteTabs);
+    bridge.authSession.off("change", followAccountForThrowawayJar);
+    stopFollowingDirectoryForRemoteTabs();
+    stopObservingNativeTabClosed();
+    createdRemoteNetworks.dispose();
     sessions.dispose();
     manager.dispose();
     clearAllAttachmentGrants();
   });
-  return { manager, sessions, preparation: desktopControl };
+  return {
+    manager,
+    sessions,
+    preparation: desktopControl,
+    flushRemotePartitions: () => createdRemoteNetworks.flushAllPartitions(),
+  };
+}
+
+function wrapObservedRemoteSeedSession(
+  baseSession: BrowserStorageSession,
+  observer: {
+    readonly noteAppliedKeys: (keys: readonly BrowserCookieKey[]) => void;
+    readonly forgetAppliedKeys: (keys: readonly BrowserCookieKey[]) => void;
+  },
+): BrowserStorageSession {
+  return {
+    cookies: {
+      get: (filter) => baseSession.cookies.get(filter),
+      flushStore: () => baseSession.cookies.flushStore(),
+      set: async (details) => {
+        const cookieName = details.name;
+        if (cookieName === undefined) {
+          await baseSession.cookies.set(details);
+          return;
+        }
+        const url = new URL(details.url);
+        const key: BrowserCookieKey = {
+          domain: details.domain ?? url.hostname,
+          name: cookieName,
+          path: details.path ?? url.pathname,
+        };
+        observer.noteAppliedKeys([key]);
+        try {
+          await baseSession.cookies.set(details);
+        } catch (error) {
+          observer.forgetAppliedKeys([key]);
+          throw error;
+        }
+      },
+    },
+  };
 }
 
 export function requestRendererGuestMount(
@@ -1551,6 +1955,16 @@ function clearSiteConfirmation(domain: string): MainConfirmation {
     message: `Remove the saved session for ${domain}?`,
     detail:
       "Traycer removes its session data from the shared collection. You may be signed out on connected Traycer hosts. Other sites are untouched.",
+    confirmLabel: "Remove",
+  };
+}
+
+function clearRealTabSiteConfirmation(domain: string): MainConfirmation {
+  return {
+    title: "Remove this website session?",
+    message: `Remove the saved session for ${domain}?`,
+    detail:
+      "Traycer removes its session data on this device. You may be signed out here. Other sites and other devices are untouched.",
     confirmLabel: "Remove",
   };
 }

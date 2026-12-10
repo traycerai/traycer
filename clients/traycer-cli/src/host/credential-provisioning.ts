@@ -1,5 +1,7 @@
-import { localTeamAdmissionCliError } from "../internal/local-open-auth";
-import { hostTokenFailureCliError } from "../internal/host-door-words";
+import {
+  isNamedTeamMembershipRefusal,
+  localTeamAdmissionCliError,
+} from "../internal/local-open-auth";
 import {
   acquireCliSignIn,
   cliReleasedSignOn,
@@ -51,6 +53,11 @@ import {
   type HostPidMetadata,
 } from "./pid-metadata";
 import { CLI_CLIENT_IDENTITY } from "../cli-version";
+import { generationsAgree } from "@traycer-clients/shared/host-client/host-ownership";
+import {
+  callHostRpcAtResolvedEndpoint,
+  PLAIN_DISPATCH,
+} from "../internal/host-rpc";
 import {
   hostFloorRefusal,
   isHostBelowCompatibilityFloor,
@@ -116,6 +123,10 @@ export type HostCredentialProvisionOutcome =
   // disappeared between its pre-flight and this probe (a concurrent sign-out
   // or an unreadable credentials file) - same remedy, same line.
   | { readonly kind: "unauthorized" }
+  // The computer is a team's and the stored sign-in is not a member of it:
+  // authn refused the host-only token for that reason, or the host's own door
+  // refused the session and named its reason.
+  | { readonly kind: "not-a-member" }
   // Unexpected throw; the message is diagnostic only.
   | { readonly kind: "error"; readonly message: string };
 
@@ -123,6 +134,8 @@ export interface ClaimedHostHandoff {
   readonly endpoint: HostTransportEndpoint;
   readonly beforeRelease: HostPidMetadata | null;
   readonly claimantUserId: string;
+  /** A repeated claim may confirm the already running personal process. */
+  readonly allowCurrentProcess: boolean;
   /** The ownership the claim ended, `null` when the computer cannot name it. */
   readonly endedGeneration: number | null;
 }
@@ -252,9 +265,10 @@ export async function provisionInstalledHostCredential(
         if (metadata.hostId !== afterClaim.endpoint.hostId) return;
         const previous = afterClaim.beforeRelease;
         if (
-          previous === null
+          !afterClaim.allowCurrentProcess &&
+          (previous === null
             ? metadata.websocketUrl === afterClaim.endpoint.websocketUrl
-            : samePublishedHostProcess(previous, metadata)
+            : samePublishedHostProcess(previous, metadata))
         )
           return;
         claimProcess = metadata;
@@ -724,6 +738,41 @@ export async function provisionInstalledHostCredential(
         );
       };
       if (!(await claimantStored())) return { kind: "unauthorized" };
+      if (afterClaim.allowCurrentProcess) {
+        const remainingMs = remaining();
+        try {
+          const binding = await callHostRpcAtResolvedEndpoint(
+            "environment.host.read",
+            {},
+            { hostId: observed.hostId, websocketUrl: observed.websocketUrl },
+            options.auth,
+            {
+              ...PLAIN_DISPATCH,
+              signal: AbortSignal.any([
+                probeAbort.signal,
+                AbortSignal.timeout(remainingMs),
+              ]),
+              responseTimeoutMs: Math.min(2_000, remainingMs),
+            },
+          );
+          // A personal binding at another generation than the claim's is an
+          // earlier tenure's process, not the one this claim brought back.
+          if (
+            binding.explicit ||
+            binding.environment.ownerKind !== "user" ||
+            binding.environment.ownerId !== claimantUserId ||
+            !generationsAgree(
+              binding.sharingGeneration,
+              afterClaim.endedGeneration === null
+                ? null
+                : afterClaim.endedGeneration + 1,
+            )
+          )
+            return null;
+        } catch {
+          return null;
+        }
+      }
       // The owner invite is tied to the /stream open. Check the process again
       // after its ack, including a restart the endpoint poll has not seen yet.
       const current = await readHostPidMetadata(options.environment);
@@ -930,6 +979,8 @@ export async function provisionInstalledHostCredential(
             ) {
               return { kind: "host-update-required" };
             }
+            if (isNamedTeamMembershipRefusal(reason.details))
+              return { kind: "not-a-member" };
             const admissionError = localTeamAdmissionCliError(reason.details);
             if (admissionError !== null)
               return { kind: "error", message: admissionError.message };
@@ -1005,18 +1056,14 @@ export async function provisionInstalledHostCredential(
 }
 
 /**
- * A rejected or missing sign-in needs `traycer login`; a non-member reads the door's
- * membership refusal; anything else is a handoff that did not complete.
+ * A rejected or missing sign-in needs `traycer login`; a non-member is named as
+ * one; anything else is a handoff that did not complete.
  */
 function mintRefusalOutcome(
   failure: CliHostRefusal,
 ): HostCredentialProvisionOutcome {
   if (failure.kind === "no-sign-in") return { kind: "unauthorized" };
-  if (failure.kind === "not-a-member")
-    return {
-      kind: "error",
-      message: hostTokenFailureCliError(failure).message,
-    };
+  if (failure.kind === "not-a-member") return { kind: "not-a-member" };
   return { kind: "mint-unavailable" };
 }
 

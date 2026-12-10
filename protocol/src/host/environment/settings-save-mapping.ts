@@ -27,6 +27,7 @@ import type { ProvidersFallbackPolicySetRequest } from "@traycer/protocol/host/f
 import type {
   ProviderProfileActionV22,
   ProvidersDeleteEnvOverrideRequest,
+  ProvidersListEnvironmentItems,
   ProvidersNativeMutateRequestV14,
   ProvidersPackPolicyStatement,
   ProvidersSetEnabledRequestV22,
@@ -313,7 +314,6 @@ function profileAddress(
   };
 }
 
-/** Every other field is kept, `enabled` and the broker's fields included. */
 function profileEdit(
   request: ProvidersSetEnabledRequestV22,
   base: SettingsSaveBase,
@@ -326,6 +326,15 @@ function profileEdit(
   const address = profileAddress(request, action);
   // With no environment profile named, the profile is this computer's own.
   if (address === null) return LOCAL_ONLY;
+  return profileRelabel(address, action, base);
+}
+
+/** Every other field is kept, `enabled` and the broker's fields included. */
+function profileRelabel(
+  address: SettingsItemAddress,
+  action: Extract<ProviderProfileActionV22, { type: "rename" | "recolor" }>,
+  base: SettingsSaveBase,
+): SettingsSaveMapping {
   const row = singleRow(base);
   const item = row === null ? null : objectOf(row.value);
   if (item === null) return LOCAL_ONLY;
@@ -359,6 +368,7 @@ export function settingsSaveBaseAddress(
       };
     case "providers.nativeMutate": {
       const mutation = save.request.mutation;
+      if (save.request.providerId === "antigravity") return null;
       if (mutation.kind !== "mcp" || mutation.scope !== "global") return null;
       const action = mutation.mutation;
       if (action.action === "toggleTool")
@@ -401,22 +411,45 @@ function nativeMutateEdit(
       : LOCAL_ONLY;
   }
   if (mutation.kind !== "mcp") return LOCAL_ONLY;
+  if (request.providerId === "antigravity") return LOCAL_ONLY;
   const action = mutation.mutation;
+  if (action.action === "remove") {
+    return mcpEdit(request.providerId, action, action.name, base);
+  }
+  if (action.action === "toggleTool") {
+    return mcpEdit(request.providerId, action, action.serverName, base);
+  }
+  return LOCAL_ONLY;
+}
+
+type McpServerAction = Extract<
+  Extract<
+    ProvidersNativeMutateRequestV14["mutation"],
+    { kind: "mcp" }
+  >["mutation"],
+  { action: "remove" | "toggleTool" }
+>;
+
+/** A global MCP server's remove or tool toggle on the item `key`; with no item there, the server is this host's own. */
+function mcpEdit(
+  providerId: ProvidersNativeMutateRequestV14["providerId"],
+  action: McpServerAction,
+  key: string,
+  base: SettingsSaveBase,
+): SettingsSaveMapping {
   const row = singleRow(base);
-  // With no item of that name the server is this host's own.
   if (row === null) return LOCAL_ONLY;
   if (action.action === "remove") {
-    return remove({ kind: "mcp_server", key: action.name }, null);
+    return remove({ kind: "mcp_server", key }, null);
   }
-  if (action.action !== "toggleTool") return LOCAL_ONLY;
   const item = objectOf(row.value);
   if (item === null) return LOCAL_ONLY;
   const toggles = objectOf(item["toolToggles"] ?? {});
   if (toggles === null) return LOCAL_ONLY;
-  const harnessId = harnessIdOfProvider(request.providerId);
+  const harnessId = harnessIdOfProvider(providerId);
   const harnessToggles = objectOf(toggles[harnessId] ?? {});
   if (harnessToggles === null) return LOCAL_ONLY;
-  return put({ kind: "mcp_server", key: action.serverName }, null, {
+  return put({ kind: "mcp_server", key }, null, {
     ...item,
     toolToggles: {
       ...toggles,
@@ -461,6 +494,97 @@ export function settingsSaveItemEdit(
   return settingsSaveBaseAddress(save) === null
     ? mapping
     : unlessUnchanged(mapping, base);
+}
+
+/** A save whose item, if it edits one, only its computer can name. */
+export type ComputerNamedSave = Extract<
+  SettingsSave,
+  { method: "providers.setEnabled" | "providers.nativeMutate" }
+>;
+
+/**
+ * The item a computer names for a save's act (`providers.list`'s
+ * `environmentItems`): an account's remove, and its rename or colour where the
+ * computer edits the item for them; a provider's global MCP server remove, and
+ * its tool toggle where the computer edits the item for it. Null when the act
+ * is the computer's own.
+ */
+export function settingsSaveNamedItem(
+  save: ComputerNamedSave,
+  items: ProvidersListEnvironmentItems,
+): SettingsItemAddress | null {
+  const providerId = save.request.providerId;
+  if (save.method === "providers.setEnabled") {
+    const action = save.request.profileAction;
+    if (action === null || action.type === "acknowledgeAmbientDrift") {
+      return null;
+    }
+    const entry = items.profiles.find(
+      (profile) =>
+        profile.providerId === providerId &&
+        profile.profileId === action.profileId,
+    );
+    return entry !== undefined && (action.type === "remove" || entry.renames)
+      ? { kind: "managed_profile", key: entry.itemKey }
+      : null;
+  }
+  const mutation = save.request.mutation;
+  if (mutation.kind !== "mcp" || mutation.scope !== "global") return null;
+  const action = mutation.mutation;
+  if (action.action !== "remove" && action.action !== "toggleTool") return null;
+  const name = action.action === "remove" ? action.name : action.serverName;
+  const entry = items.mcpServers.find(
+    (server) => server.providerId === providerId && server.name === name,
+  );
+  return entry !== undefined &&
+    (action.action === "remove" || entry.togglesTools)
+    ? { kind: "mcp_server", key: entry.itemKey }
+    : null;
+}
+
+/**
+ * The edit a save makes of the item {@link settingsSaveNamedItem} named, keyed
+ * `key`. Made even when it changes nothing: the computer refuses to save it
+ * either way.
+ */
+export function settingsSaveNamedItemEdit(
+  save: ComputerNamedSave,
+  key: string,
+  base: SettingsSaveBase,
+): SettingsSaveMapping {
+  if (save.method === "providers.setEnabled") {
+    const action = save.request.profileAction;
+    if (action === null || action.type === "acknowledgeAmbientDrift") {
+      return LOCAL_ONLY;
+    }
+    const address = { kind: "managed_profile", key };
+    if (action.type !== "remove") return profileRelabel(address, action, base);
+    return singleRow(base) === null ? LOCAL_ONLY : remove(address, null);
+  }
+  const mutation = save.request.mutation;
+  if (mutation.kind !== "mcp" || mutation.scope !== "global") return LOCAL_ONLY;
+  const action = mutation.mutation;
+  if (action.action !== "remove" && action.action !== "toggleTool") {
+    return LOCAL_ONLY;
+  }
+  return mcpEdit(save.request.providerId, action, key, base);
+}
+
+/**
+ * The put a save makes of the value its item already holds, which
+ * {@link settingsSaveItemEdit} answers as no edit; null for any other save.
+ */
+export function settingsSaveUnchangedPut(
+  save: SettingsSave,
+  base: SettingsSaveBase,
+): SettingsItemEdit | null {
+  if (settingsSaveBaseAddress(save) === null) return null;
+  const mapping = itemEditOf(save, base);
+  if (mapping.kind !== "proposal" || mapping.edit.operation !== "put")
+    return null;
+  return unlessUnchanged(mapping, base).kind === "proposal"
+    ? null
+    : mapping.edit;
 }
 
 function itemEditOf(

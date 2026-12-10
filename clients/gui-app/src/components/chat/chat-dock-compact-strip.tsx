@@ -2,7 +2,7 @@ import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import { cn } from "@/lib/utils";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import * as m from "motion/react-m";
-import { Bot, FileDiff, ListChecks, type LucideIcon } from "lucide-react";
+import { Bot, Box, FileDiff, ListChecks, type LucideIcon } from "lucide-react";
 import { MessageSquareClock } from "@/components/notifications/message-square-clock";
 import {
   ChatDockChipArrival,
@@ -51,6 +51,8 @@ const GLYPH_ICONS: Readonly<Record<ChatDockCompactChipGlyph, LucideIcon>> = {
   // are is the panel's to draw, and whether a shell is held is stated in this
   // chip's sentence.
   background: MessageSquareClock,
+  // The box a sandbox is drawn as wherever the app lists hosts (`HostGlyph`).
+  sandboxes: Box,
   // The todo's own mark, the one its full row's header already prints beside
   // the count: a pill and the row it folds have to be recognisable as the same
   // member.
@@ -213,6 +215,7 @@ function ChatDockCompactPill(props: {
         text={props.chip.text}
         working={props.chip.working}
         lineDeltas={props.chip.lineDeltas}
+        awake={props.chip.awake}
         label={props.chip.label}
         // The tooltip's first line is the member's own name, read off the
         // dock's one name table rather than carried per chip (L-153): the

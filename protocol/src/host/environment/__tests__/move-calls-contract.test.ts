@@ -12,7 +12,6 @@ import {
   environmentStatusUpgradeV12ToV13,
   environmentStatusV12,
   environmentStatusV13,
-  hostRemoteAccessSetV20,
 } from "@traycer/protocol/host/environment-contracts";
 import { environmentPreviewLocalFactsV10 } from "@traycer/protocol/host/environment/contracts";
 import { TEAM_TRANSFER_DISCLOSURE_VERSION } from "@traycer/protocol/host/environment/team-transfer-disclosure";
@@ -172,11 +171,6 @@ describe("dormant move call contracts", () => {
     expect(
       environmentPreviewLocalFactsV10.responseSchema.parse(previewAnswer),
     ).toEqual(previewAnswer);
-
-    expect(hostRemoteAccessSetV20.requestSchema.parse({})).toEqual({});
-    expect(
-      hostRemoteAccessSetV20.responseSchema.parse({ state: "off" }),
-    ).toEqual({ state: "off" });
   });
 
   it("flattens each stage answer to exactly authn's acceptance request", () => {
@@ -229,12 +223,16 @@ describe("dormant move call contracts", () => {
     );
   });
 
-  it("upgrades a parsed status@1.2 answer without changing it except for move", () => {
+  it("upgrades a parsed status@1.2 answer without changing it except for move and stopResults", () => {
     const oldAnswer =
       environmentStatusV12.responseSchema.parse(statusV12Answer);
     const upgraded =
       environmentStatusUpgradeV12ToV13.upgradeResponse(oldAnswer);
-    expect(upgraded).toEqual({ ...oldAnswer, move: null });
+    expect(upgraded).toEqual({
+      ...oldAnswer,
+      move: null,
+      stopResults: null,
+    });
     expect(environmentStatusV13.responseSchema.parse(upgraded)).toEqual(
       upgraded,
     );
@@ -463,13 +461,23 @@ describe("dormant move call contracts", () => {
     expect(
       environmentStatusV13.responseSchema.parse({
         ...statusV12Answer,
-        move: { state: "done", attemptId: UUID, acceptanceId: UUID },
+        move: {
+          state: "done",
+          attemptId: UUID,
+          acceptanceId: UUID,
+          target: null,
+        },
       }).move,
-    ).toEqual({ state: "done", attemptId: UUID, acceptanceId: UUID });
+    ).toEqual({
+      state: "done",
+      attemptId: UUID,
+      acceptanceId: UUID,
+      target: null,
+    });
     expect(() =>
       environmentStatusV13.responseSchema.parse({
         ...statusV12Answer,
-        move: { state: "not_found", attemptId: "x" },
+        move: { state: "not_found", attemptId: "x", target: null },
       }),
     ).toThrow();
   });
@@ -569,15 +577,6 @@ describe("dormant move call contracts", () => {
       rows: { ...rows, looksLikeAKey: [], sameNameInPersonal: [] },
     });
     expect(Object.keys(stale.rows).sort()).toEqual(Object.keys(rows).sort());
-  });
-
-  it("refuses an enabled key and any state but off on remote access set@2.0", () => {
-    expect(() =>
-      hostRemoteAccessSetV20.requestSchema.parse({ enabled: false }),
-    ).toThrow();
-    expect(() =>
-      hostRemoteAccessSetV20.responseSchema.parse({ state: "turning_off" }),
-    ).toThrow();
   });
 
   it("requires each local fact subject's id and whole non-negative counts", () => {

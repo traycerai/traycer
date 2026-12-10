@@ -55,6 +55,7 @@ export function useEnvironmentSecretsCreateMutation(
     CapturedHost
   >({
     mutationKey: settingsDetailsMutationKeys.secretCreate(),
+    failedText: "Couldn't save this secret.",
     mutationFn: (_variables, send) =>
       send("environment.secrets.create", {
         ...readRequest(),
@@ -86,6 +87,7 @@ export function useEnvironmentSecretsVerifyCandidateMutation(
     void
   >({
     mutationKey: settingsDetailsMutationKeys.secretVerifyCandidate(),
+    failedText: "Couldn't check.",
     mutationFn: (_variables, send) =>
       send("environment.secrets.verify", {
         ...readRequest(),
@@ -117,6 +119,7 @@ export function useEnvironmentSecretsReplaceValueMutation(
     CapturedHost
   >({
     mutationKey: settingsDetailsMutationKeys.secretReplaceValue(),
+    failedText: "Couldn't replace the value.",
     mutationFn: (target, send) =>
       send("environment.secrets.replaceValue", {
         ...target,

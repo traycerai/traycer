@@ -1197,6 +1197,115 @@ export type HostNotificationReadonlyAccessRetiredPayload = z.infer<
   typeof hostNotificationReadonlyAccessRetiredPayloadSchema
 >;
 
+export const hostNotificationCollabInvitedPayloadSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("collab_invited"),
+      epicId: idSchema,
+      actorName: z.string().min(1).max(200),
+    })
+    .strict(),
+);
+export type HostNotificationCollabInvitedPayload = z.infer<
+  typeof hostNotificationCollabInvitedPayloadSchema
+>;
+
+export const hostNotificationCollabRoleChangedPayloadSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("collab_role_changed"),
+      epicId: idSchema,
+      actorName: z.string().min(1).max(200),
+      newRole: z.string().min(1).max(100),
+    })
+    .strict(),
+);
+export type HostNotificationCollabRoleChangedPayload = z.infer<
+  typeof hostNotificationCollabRoleChangedPayloadSchema
+>;
+
+export const hostNotificationCollabRevokedPayloadSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("collab_revoked"),
+      epicId: idSchema,
+      actorName: z.string().min(1).max(200),
+    })
+    .strict(),
+);
+export type HostNotificationCollabRevokedPayload = z.infer<
+  typeof hostNotificationCollabRevokedPayloadSchema
+>;
+
+const collabCommentArtifactTypeSchema = lazySchema(() =>
+  z.enum(["spec", "ticket", "story", "review"]),
+);
+
+export const hostNotificationCollabThreadCreatedPayloadSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("collab_thread_created"),
+      epicId: idSchema,
+      artifactType: collabCommentArtifactTypeSchema,
+      artifactId: idSchema,
+      threadId: idSchema,
+      actorName: z.string().min(1).max(200),
+    })
+    .strict(),
+);
+export type HostNotificationCollabThreadCreatedPayload = z.infer<
+  typeof hostNotificationCollabThreadCreatedPayloadSchema
+>;
+
+export const hostNotificationCollabCommentAddedPayloadSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("collab_comment_added"),
+      epicId: idSchema,
+      artifactType: collabCommentArtifactTypeSchema,
+      artifactId: idSchema,
+      threadId: idSchema,
+      actorName: z.string().min(1).max(200),
+    })
+    .strict(),
+);
+export type HostNotificationCollabCommentAddedPayload = z.infer<
+  typeof hostNotificationCollabCommentAddedPayloadSchema
+>;
+
+export const hostNotificationCollabThreadResolvedPayloadSchema = lazySchema(
+  () =>
+    z
+      .object({
+        kind: z.literal("collab_thread_resolved"),
+        epicId: idSchema,
+        artifactType: collabCommentArtifactTypeSchema,
+        artifactId: idSchema,
+        threadId: idSchema,
+        actorName: z.string().min(1).max(200),
+      })
+      .strict(),
+);
+export type HostNotificationCollabThreadResolvedPayload = z.infer<
+  typeof hostNotificationCollabThreadResolvedPayloadSchema
+>;
+
+export const hostNotificationCollabThreadDeletedPayloadSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("collab_thread_deleted"),
+      epicId: idSchema,
+      artifactType: collabCommentArtifactTypeSchema,
+      artifactId: idSchema,
+      threadId: idSchema,
+      actorName: z.string().min(1).max(200),
+    })
+    .strict(),
+);
+export type HostNotificationCollabThreadDeletedPayload = z.infer<
+  typeof hostNotificationCollabThreadDeletedPayloadSchema
+>;
+
 export const hostNotificationKnownPayloadSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     hostNotificationChatStoppedPayloadSchema,
@@ -1231,6 +1340,13 @@ export const hostNotificationKnownPayloadSchema = lazySchema(() =>
     hostNotificationSandboxNoticePayloadSchema,
     hostNotificationHooksRemovedPayloadSchema,
     hostNotificationFeedbackDraftPayloadSchema,
+    hostNotificationCollabInvitedPayloadSchema,
+    hostNotificationCollabRoleChangedPayloadSchema,
+    hostNotificationCollabRevokedPayloadSchema,
+    hostNotificationCollabThreadCreatedPayloadSchema,
+    hostNotificationCollabCommentAddedPayloadSchema,
+    hostNotificationCollabThreadResolvedPayloadSchema,
+    hostNotificationCollabThreadDeletedPayloadSchema,
   ]),
 );
 export type HostNotificationKnownPayload = z.infer<
@@ -1340,5 +1456,19 @@ function payloadKindMatchesNotificationKind(
       return payloadKind === "notification_hooks_removed";
     case "feedback.drafted":
       return payloadKind === "feedback_draft";
+    case "collab.invited":
+      return payloadKind === "collab_invited";
+    case "collab.role.changed":
+      return payloadKind === "collab_role_changed";
+    case "collab.revoked":
+      return payloadKind === "collab_revoked";
+    case "collab.thread.created":
+      return payloadKind === "collab_thread_created";
+    case "collab.comment.added":
+      return payloadKind === "collab_comment_added";
+    case "collab.thread.resolved":
+      return payloadKind === "collab_thread_resolved";
+    case "collab.thread.deleted":
+      return payloadKind === "collab_thread_deleted";
   }
 }

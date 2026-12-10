@@ -1,0 +1,141 @@
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ProvidersDeepLink } from "../providers-deep-link";
+import {
+  hostScopeFixture,
+  hostScopeOptionFixture,
+} from "@/components/settings/host-scope/host-scope-fixture";
+import { useHostsRunningConfiguration } from "@/components/settings/environment/use-hosts-running-configuration";
+import {
+  mountTeamPage,
+  resetTeamPageHarness,
+} from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+
+const binding = vi.hoisted(() => ({ teamId: "team-a" }));
+vi.mock("@/components/settings/host-scope/use-host-scope", () => ({
+  WINDOW_HOST_SELECTION: {
+    scopedHostId: null,
+    setScopedHostId: () => undefined,
+  },
+  useHostScopeFor: () =>
+    hostScopeFixture({
+      hostId: "host-a",
+      hosts: [hostScopeOptionFixture({ hostId: "host-a" })],
+    }),
+}));
+vi.mock("@/components/settings/host-scope/use-host-options", () => ({
+  useHostOptions: () => ({ listsResolved: true, listsFailed: false }),
+}));
+vi.mock(
+  "@/components/settings/environment/use-environment-status-model",
+  () => ({
+    useEnvironmentStatusModel: () => ({
+      picker: { localRows: [], defaultPick: { kind: "personal" } },
+      statuses: new Map([["host-a", environmentStatusFixture({})]]),
+    }),
+  }),
+);
+// The computer's own binding read, which needs no cloud verdict.
+vi.mock("@/hooks/bots/use-host-environment-bindings-query", () => ({
+  useHostEnvironmentBindings: () => ({
+    byHostId: new Map([
+      [
+        "host-a",
+        { explicit: true, environment: { environmentId: binding.teamId } },
+      ],
+    ]),
+    failedHostIds: [],
+    retryFailed: () => undefined,
+  }),
+}));
+vi.mock("@/hooks/environment/use-addressed-environment", () => ({
+  usePersonalEnvironment: () => ({
+    environmentId: "personal",
+    resolved: true,
+    retry: () => undefined,
+  }),
+}));
+vi.mock("@/components/settings/personal/use-personal-computers", () => ({
+  usePersonalComputers: () => ({
+    computers: [],
+    statuses: new Map(),
+    versions: new Map(),
+    participants: [],
+  }),
+}));
+vi.mock("@/hooks/host/use-host-negotiated-method-version", () => ({
+  useHostNegotiatedMethodVersions: () => new Map([["host-a", true]]),
+}));
+vi.mock("@/lib/host/session-connectivity", () => ({
+  redialHostForRetry: () => undefined,
+}));
+
+/** Another surface that read team-b's computers and was refused. */
+function TeamBMembers(): null {
+  useHostsRunningConfiguration({ kind: "team", environmentId: "team-b" }, true);
+  return null;
+}
+
+beforeEach(() => {
+  binding.teamId = "team-a";
+  useProvidersFocusStore.setState(useProvidersFocusStore.getInitialState());
+  useSettingsHostScopeStore.getState().reset();
+  useSettingsEnvironmentPickStore.setState({
+    pick: { kind: "team", environmentId: "remembered" },
+  });
+});
+afterEach(() => {
+  cleanup();
+  resetTeamPageHarness();
+  useSettingsHostScopeStore.getState().reset();
+});
+
+it("ends a link whose computer moves to a refused Team while the session has no cloud verdict", async () => {
+  const harness = mountTeamPage({ kind: "host" }, {});
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-me", username: "me" },
+  });
+  const hostReads: string[] = [];
+  harness.cloudResponses.set("GET /api/v3/environments/team-a/hosts", () => {
+    hostReads.push("team-a");
+    return new Promise(() => undefined);
+  });
+  harness.cloudResponses.set("GET /api/v3/environments/team-b/hosts", () => {
+    hostReads.push("team-b");
+    return {
+      status: 403,
+      text: JSON.stringify({ code: "environment_action_forbidden" }),
+    };
+  });
+  render(<TeamBMembers />, { wrapper: harness.Wrapper });
+  await waitFor(() => expect(hostReads).toEqual(["team-b"]));
+  useProvidersFocusStore.getState().setProfileFocus({
+    harnessId: "codex",
+    hostId: "host-a",
+    profileId: "work",
+    startSignIn: true,
+  });
+  const page = () => (
+    <ProvidersDeepLink shownHostId={null}>
+      <div>Remembered page</div>
+    </ProvidersDeepLink>
+  );
+  const control = render(page(), { wrapper: harness.Wrapper });
+  await waitFor(() => expect(hostReads).toEqual(["team-b", "team-a"]));
+  act(() => {
+    useAuthStore.setState({ status: "unverified" });
+  });
+  binding.teamId = "team-b";
+  control.rerender(page());
+  // No read of team-b can be made, so its cached refusal ends the wait as a
+  // failed read does.
+  expect(await screen.findByText("Remembered page")).toBeTruthy();
+  expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
+  expect(hostReads).toEqual(["team-b", "team-a"]);
+});

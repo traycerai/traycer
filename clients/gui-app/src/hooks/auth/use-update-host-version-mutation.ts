@@ -1,14 +1,18 @@
-import {
-  useMutation,
-  useQueryClient,
-  type UseMutationResult,
-} from "@tanstack/react-query";
+import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import type {
   HostVersionPolicyResult,
   UpdateHostVersionPolicyFetchResult,
   UpdateHostVersionPolicyInput,
 } from "@traycer-clients/shared/host-client/host-version-policy-fetcher";
+import {
+  onPressedSignIn,
+  useAuthSavePress,
+  type PressedCloudSave,
+} from "@/hooks/environment/use-environment-cloud";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
+import { toastFromHostError } from "@/lib/host-error-toast";
 import type { AuthService } from "@/lib/auth/auth-service";
 import { useHostBinding } from "@/lib/host";
 import {
@@ -78,35 +82,48 @@ export function useUpdateHostVersionPolicy(
   const binding = useHostBinding();
   const queryClient = useQueryClient();
   const route = useHostPolicyWriteRoute(hostId);
-
-  return useMutation({
+  const press = useAuthSavePress(binding === null ? null : binding.auth);
+  return usePressCapturedMutation<
+    HostVersionPolicyResult,
+    Error,
+    UpdateHostVersionPolicyInput,
+    PressedCloudSave,
+    UpdateHostVersionPolicyMutationContext
+  >(press, {
     mutationKey: authMutationKeys.updateHostVersionPolicy(hostId),
     onMutate: (): UpdateHostVersionPolicyMutationContext => ({
       auth: binding === null ? null : binding.auth,
       userId: useAuthStore.getState().contextMetadata?.userId ?? null,
     }),
-    mutationFn: async (
-      input: UpdateHostVersionPolicyInput,
-    ): Promise<HostVersionPolicyResult> => {
-      if (binding === null) {
-        throw new Error("Sign in to update this host.");
-      }
-      // No control offers the write in either state; a dispatch that gets
-      // here anyway is answered as the refused write would be.
-      if (route.kind === "denied" || route.kind === "unknown") {
-        throw new Error("This host is no longer available.");
-      }
-      if (route.kind === "sandbox") {
-        const result = await binding.auth.updateSandboxVersionPolicy(
-          route.sandboxId,
-          input,
-        );
-        if (result.kind === "ok") return result.result;
-        throw new Error(sandboxFailureMessage(result));
-      }
-      const result = await binding.auth.updateHostVersionPolicy(hostId, input);
-      return unwrapUpdateHostVersionPolicyResult(result);
-    },
+    mutationFn: (input, pressed) =>
+      onPressedSignIn(
+        pressed,
+        "hosts.updateVersionPolicy",
+        "Couldn't update this host.",
+        async (): Promise<HostVersionPolicyResult> => {
+          if (binding === null) {
+            throw new Error("Sign in to update this host.");
+          }
+          // No control offers the write in either state; a dispatch that gets
+          // here anyway is answered as the refused write would be.
+          if (route.kind === "denied" || route.kind === "unknown") {
+            throw new Error("This host is no longer available.");
+          }
+          if (route.kind === "sandbox") {
+            const result = await binding.auth.updateSandboxVersionPolicy(
+              route.sandboxId,
+              input,
+            );
+            if (result.kind === "ok") return result.result;
+            throw new Error(sandboxFailureMessage(result));
+          }
+          const result = await binding.auth.updateHostVersionPolicy(
+            hostId,
+            input,
+          );
+          return unwrapUpdateHostVersionPolicyResult(result);
+        },
+      ),
     onSettled: (_data, _error, _variables, context) => {
       if (context === undefined || context.auth === null) {
         return;
@@ -119,9 +136,12 @@ export function useUpdateHostVersionPolicy(
       });
     },
     onError: (error) => {
-      if (errorDisplay === "toast") {
-        toastFromAuthError(error, "Couldn't update this host.");
+      if (errorDisplay !== "toast") return;
+      if (error instanceof SettingsSaveSignInEndedError) {
+        toastFromHostError(error, "Couldn't update this host.");
+        return;
       }
+      toastFromAuthError(error, "Couldn't update this host.");
     },
   });
 }

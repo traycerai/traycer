@@ -3083,9 +3083,12 @@ describe("account preferences on the desktop", () => {
 
   it("keeps a pick made while the open and the admission read are refused, after a Clear in an earlier launch", async () => {
     vi.useFakeTimers();
-    const main = await DesktopStateTestMain.create();
+    const earlierLaunch = await DesktopStateTestMain.create();
+    await earlierLaunch.bridge.clear({
+      requestId: "clear-in-an-earlier-launch",
+    });
+    const main = await earlierLaunch.relaunch();
     durableMains.push(main);
-    await main.bridge.clear({ requestId: "clear-in-an-earlier-launch" });
     await seedDurableAccount(main, ALICE_ID, "model-on-disk");
     main.setSignedIn(ALICE_ID, ALICE_EMAIL);
     const open = vi

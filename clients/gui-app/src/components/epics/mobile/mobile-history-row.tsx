@@ -528,6 +528,7 @@ function RowActivationOverlay(props: {
       search={{
         focusedAt: undefined,
         focusArtifactId: undefined,
+        focusAgentPublicId: undefined,
         focusThreadId: undefined,
         migrationSource: props.isPhase ? "phase" : undefined,
         focusPaneId: undefined,

@@ -25,7 +25,6 @@ const QUIET: LeaderState = {
   modOwnerScopeId: null,
   altOwnerScopeId: null,
   modShiftOwnerScopeId: null,
-  pathname: "/",
 };
 
 function codexHarness(): HarnessOption {
@@ -102,7 +101,6 @@ function renderRail(input: {
         onOpenProviderSettings={vi.fn()}
         onRefresh={() => Promise.resolve()}
         refreshDisabledReason={undefined}
-        offeredAgents={null}
       />
     </LeaderHeldContext.Provider>,
   );
@@ -187,13 +185,13 @@ describe("profile pin on the rail and the composer badge", () => {
     expect(dotInitial(tab)).toBeNull();
   });
 
-  it("the rail dot is the first row for an unknown id", () => {
+  it("the rail dot is absent for an unknown id", () => {
     const tab = renderRail({
       profiles: [side, work],
       removed: [],
       activeProfileId: "missing-id",
     });
-    expect(dotInitial(tab)).toBe("S");
+    expect(dotInitial(tab)).toBeNull();
   });
 
   it("the composer badge names the canonical row and its dot", () => {

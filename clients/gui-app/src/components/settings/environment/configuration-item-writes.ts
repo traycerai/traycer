@@ -3,9 +3,14 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { EnvironmentOs } from "@traycer/protocol/host/environment-schemas";
-import type { EnvironmentConfigurationItemWriteResponse } from "@traycer/protocol/host/environment/configuration-contracts";
+import type {
+  EnvironmentConfigurationItemRenameFrom,
+  EnvironmentConfigurationItemWriteResponse,
+} from "@traycer/protocol/host/environment/configuration-contracts";
+import type { ConfigurationItemPutRefusal } from "@traycer-clients/shared/environment/configuration-settings";
 import { useBoundedRead } from "@/hooks/environment/team/use-bounded-read";
 import { useConfigurationItemMutations } from "@/hooks/environment/team/use-configuration-item-mutations";
+import { isUntoldSaveFailure } from "@/lib/environment/settings-save-follow";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
 import {
   configurationShellValueSchema,
@@ -19,6 +24,7 @@ export interface ConfigurationItemWrite {
   readonly os: ConfigurationItem["os"];
   readonly action: "put" | "remove";
   readonly value: ConfigurationItem["value"];
+  /** The row the write was made over; at another key, the row it renames. */
   readonly original: ConfigurationItem | null;
 }
 
@@ -74,9 +80,7 @@ export interface ConfigurationItemWrites {
   ) => Promise<void>;
   readonly retry: () => void;
   readonly updateDraft: (draft: ConfigurationItemWrite) => void;
-  readonly discardDraft: (
-    address: Pick<ConfigurationItem, "kind" | "key" | "os">,
-  ) => void;
+  readonly discardDraft: (draft: ConfigurationItemWrite) => void;
 }
 
 type ItemsRead = Pick<
@@ -129,6 +133,17 @@ export function pendingWriteInScope(
     : null;
 }
 
+function writeFailure(
+  write: ConfigurationItemWrite,
+  error: unknown,
+): ConfigurationItemWriteFailure | null {
+  if (isUntoldSaveFailure(error)) return null;
+  return {
+    write,
+    message: error instanceof Error ? error.message : String(error),
+  };
+}
+
 export function failureInScope(
   writes: ConfigurationItemWrites,
   scope: ConfigurationWriteScope,
@@ -138,32 +153,55 @@ export function failureInScope(
     : null;
 }
 
+/** The row a write renames: its original, read at another key. */
+export function renamedRow(
+  write: ConfigurationItemWrite,
+): ConfigurationItem | null {
+  return write.original !== null && write.original.key !== write.key
+    ? write.original
+    : null;
+}
+
+/**
+ * Where a write's draft is held: a rename's on the row it renames, so a row
+ * its new name already names never takes it; every other at its own address.
+ */
+function draftAddress(
+  write: ConfigurationItemWrite,
+): Pick<ConfigurationItem, "kind" | "key" | "os"> {
+  return renamedRow(write) ?? write;
+}
+
 export function configurationItemDraft(
   writes: ConfigurationItemWrites,
   address: Pick<ConfigurationItem, "kind" | "key" | "os">,
 ): ConfigurationItemWrite | null {
   return (
     writes.drafts.find((draft) =>
-      sameConfigurationItemAddress(draft, address),
+      sameConfigurationItemAddress(draftAddress(draft), address),
     ) ?? null
   );
 }
 
 function heldAt(
   drafts: readonly HeldDraft[],
-  address: Pick<ConfigurationItem, "kind" | "key" | "os">,
+  write: ConfigurationItemWrite,
 ): HeldDraft | undefined {
   return drafts.find((held) =>
-    sameConfigurationItemAddress(held.write, address),
+    sameConfigurationItemAddress(draftAddress(held.write), draftAddress(write)),
   );
 }
 
 function withoutHeld(
   drafts: readonly HeldDraft[],
-  address: Pick<ConfigurationItem, "kind" | "key" | "os">,
+  write: ConfigurationItemWrite,
 ): readonly HeldDraft[] {
   return drafts.filter(
-    (held) => !sameConfigurationItemAddress(held.write, address),
+    (held) =>
+      !sameConfigurationItemAddress(
+        draftAddress(held.write),
+        draftAddress(write),
+      ),
   );
 }
 
@@ -182,6 +220,56 @@ function submitDraft(
   ];
 }
 
+/**
+ * The revision a write is sent at, from its basis (`writeBasis`). A write
+ * whose original was read at another key renames that row: it creates its
+ * key, so its revision is null, and the revision read is the old row's, in
+ * `from`.
+ */
+function sentRevision(
+  write: ConfigurationItemWrite,
+  revision: number | null,
+): {
+  readonly revision: number | null;
+  readonly from: EnvironmentConfigurationItemRenameFrom | null;
+} {
+  const original = renamedRow(write);
+  if (original === null) return { revision, from: null };
+  return {
+    revision: null,
+    from: {
+      key: original.key,
+      os: original.os,
+      revision: revision ?? original.revision,
+    },
+  };
+}
+
+/** A remove's refusal is always its own row's. */
+function removeRefusal(
+  result: EnvironmentConfigurationItemWriteResponse,
+): EnvironmentConfigurationItemWriteResponse & ConfigurationItemPutRefusal {
+  return {
+    ...result,
+    refusedAt: result.outcome === "conflict" ? "key" : null,
+  };
+}
+
+/**
+ * The revision a refusal tells the draft to send at next, or undefined to
+ * keep the one it holds. A rename refused because its new name is taken keeps
+ * its renamed row's revision: that row did not change.
+ */
+function refusalRevision(
+  result: EnvironmentConfigurationItemWriteResponse &
+    ConfigurationItemPutRefusal,
+  renames: boolean,
+): number | null | undefined {
+  if (result.outcome !== "conflict") return undefined;
+  if (renames && result.refusedAt === "key") return undefined;
+  return result.current?.revision ?? null;
+}
+
 /** Never a revision a newer read put in the row unseen, so a change since is refused. */
 function writeBasis(
   asked: ConfigurationItemWrite,
@@ -194,7 +282,15 @@ function writeBasis(
   const held = heldAt(drafts, asked);
   if (held === undefined)
     return { write: asked, revision: asked.original?.revision ?? null };
+  // The operation is the held draft's (an Add stays a create, a rename a
+  // rename); its revision is a precondition on the held write's own row
+  // only. An Add the person gives another name creates that name, at no
+  // revision, and leaves the row it collided with untouched.
   const write = { ...asked, original: held.write.original };
+  if (
+    !sameConfigurationItemAddress(draftAddress(write), draftAddress(held.write))
+  )
+    return { write, revision: null };
   if (trigger === "person") return { write, revision: held.told };
   if (JSON.stringify(asked.value) === JSON.stringify(held.submitted))
     return null;
@@ -357,18 +453,19 @@ export function useConfigurationItemWrites(
       };
     });
   };
-  const discardDraft = (
-    address: Pick<ConfigurationItem, "kind" | "key" | "os">,
-  ): void => {
+  const discardDraft = (draft: ConfigurationItemWrite): void => {
     setState((current) =>
       current.scope !== scope || current.pending !== null
         ? current
         : {
             ...current,
-            drafts: withoutHeld(current.drafts, address),
+            drafts: withoutHeld(current.drafts, draft),
             failure:
               current.failure !== null &&
-              sameConfigurationItemAddress(current.failure.write, address)
+              sameConfigurationItemAddress(
+                draftAddress(current.failure.write),
+                draftAddress(draft),
+              )
                 ? null
                 : current.failure,
           },
@@ -400,31 +497,34 @@ export function useConfigurationItemWrites(
       failure: null,
       drafts: submitDraft(current.drafts, write, revision),
     }));
+    // `from` names the row the write was typed over, as its basis holds it:
+    // never a row a later read put on the page.
+    const sent = sentRevision(write, revision);
     const request = {
       environmentId: source.environmentId,
       kind: write.kind,
       key: write.key,
       os: write.os,
-      revision,
+      revision: sent.revision,
     };
-    let result: EnvironmentConfigurationItemWriteResponse;
+    let result: EnvironmentConfigurationItemWriteResponse &
+      ConfigurationItemPutRefusal;
     try {
       armOrigin(trigger === "unmount" ? typedOn : null);
-      result = await (write.action === "put"
-        ? put.mutateAsync({ ...request, value: write.value })
-        : remove.mutateAsync(request));
+      result =
+        write.action === "put"
+          ? await put.mutateAsync({
+              ...request,
+              value: write.value,
+              from: sent.from,
+            })
+          : removeRefusal(await remove.mutateAsync(request));
     } catch (error) {
+      const failure = writeFailure(write, error);
       setState((current) =>
         current.scope !== scope || current.pending?.write !== write
           ? current
-          : {
-              ...current,
-              pending: null,
-              failure: {
-                write,
-                message: error instanceof Error ? error.message : String(error),
-              },
-            },
+          : { ...current, pending: null, failure },
       );
       if (active.current === write) active.current = null;
       return;
@@ -433,10 +533,7 @@ export function useConfigurationItemWrites(
     onOutcome(result);
     if (result.outcome !== "saved") {
       active.current = null;
-      const told =
-        result.outcome === "conflict"
-          ? (result.current?.revision ?? null)
-          : undefined;
+      const told = refusalRevision(result, sent.from !== null);
       setState((current) => {
         if (current.scope !== scope) return current;
         const held = heldAt(current.drafts, write);

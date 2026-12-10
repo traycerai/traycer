@@ -271,6 +271,7 @@ function makeOpts(overrides: Partial<EnsureHostOptions>): EnsureHostOptions {
     adoption: undefined,
     lifecycleOrigin: "terminal",
     beforeMutate: null,
+    beforeLifecycleMutation: null,
     ...overrides,
   };
 }

@@ -68,7 +68,10 @@ vi.mock("@/lib/host", async (importOriginal) => {
     },
     useHostBinding: () => ({
       ...actual.useHostBinding(),
-      auth: { updateHostVersionPolicy: harness.updateHostVersionPolicy },
+      auth: {
+        environmentCloud: () => ({ onOriginSignIn: () => true }),
+        updateHostVersionPolicy: harness.updateHostVersionPolicy,
+      },
     }),
   };
 });

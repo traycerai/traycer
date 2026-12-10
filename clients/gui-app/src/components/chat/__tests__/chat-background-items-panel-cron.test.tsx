@@ -217,6 +217,17 @@ describe("<BackgroundItemsPanel /> cron rows (T15)", () => {
     expect(screen.getByText(/Every 5 minutes/)).toBeTruthy();
   });
 
+  it("holds the header dot still for a cron job alone", () => {
+    const { container } = renderCronPanel([CRON_ITEM], {
+      onStopItem: () => null,
+      onStopAll: () => null,
+      onStopSession: () => null,
+    });
+
+    expect(screen.getByLabelText("Background activity")).not.toBeNull();
+    expect(container.querySelector(".status-ping")).toBeNull();
+  });
+
   it("offers no per-row stop and no Stop all when only crons are listed", () => {
     const onStopItem = vi.fn(() => null);
     const onStopAll = vi.fn(() => null);

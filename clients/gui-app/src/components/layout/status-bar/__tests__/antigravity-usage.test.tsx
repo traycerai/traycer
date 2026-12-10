@@ -548,6 +548,51 @@ describe("Antigravity GUI usage capability", () => {
     },
   );
 
+  it("offers no sign-in for a waiting account with no home and a cached not-signed-in reading", async () => {
+    negotiateUsageVersion(1);
+    const notSignedIn: ProviderRateLimits = {
+      provider: "antigravity",
+      available: false,
+      reason: "not_signed_in",
+    };
+    const harness = createUsageHarness(notSignedIn);
+    harness.queryClient.setQueryData(
+      queryKeys.hostMethod<HostRpcRegistry, "host.getRateLimitUsage">(
+        HOST_ID,
+        "host.getRateLimitUsage",
+        {
+          accountContext: DEFAULT_ACCOUNT_CONTEXT,
+          providerId: "antigravity",
+          profileId: "work",
+        },
+      ),
+      buildProviderRateLimitEnvelopeFromSnapshot(
+        undefined,
+        notSignedIn,
+        Date.now(),
+      ),
+    );
+    providerStates = [
+      managedAntigravityProvider({
+        ...WORK_ACCOUNT,
+        personNotice: "waiting",
+        presence: { kind: "no-home" },
+      }),
+    ];
+
+    renderUsage(harness, <UsagePopover onClose={() => undefined} />);
+
+    const card = await screen.findByTestId(
+      "rate-limit-profile-card-antigravity-work",
+    );
+    expect(
+      within(card).queryByRole("button", { name: "Sign in to see usage" }),
+    ).toBeNull();
+    expect(within(card).queryByText("Sign in to see usage")).toBeNull();
+    expect(openSettings).not.toHaveBeenCalled();
+    expect(useProvidersFocusStore.getState().startSignIn).toBe(false);
+  });
+
   it.each([
     ["local", false],
     ["team", true],

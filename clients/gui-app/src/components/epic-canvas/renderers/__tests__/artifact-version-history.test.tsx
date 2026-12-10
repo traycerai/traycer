@@ -13,7 +13,10 @@ import type {
   ArtifactVersionsRestoreResponse,
 } from "@traycer/protocol/host/epic/artifact-versions";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
-import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import {
+  EpicSessionContext,
+  EpicSessionPresentationContext,
+} from "@/lib/registries/epic-session-registry";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/runtime/legacy-epic-stream-adapter";
@@ -336,20 +339,37 @@ function userSessionObservation(
 
 let epicHandle: OpenEpicStoreHandle;
 
-function historyTree(handle: OpenEpicStoreHandle | null): ReactNode {
+function historyTree(
+  handle: OpenEpicStoreHandle | null,
+  handoff: boolean,
+): ReactNode {
   return (
     <StrictMode>
-      <EpicSessionContext.Provider value={handle}>
-        <EpicViewTabContext.Provider value="tab-a">
-          <ArtifactVersionHistoryEntryPoint artifactId="artifact-a" />
-        </EpicViewTabContext.Provider>
-      </EpicSessionContext.Provider>
+      <EpicSessionPresentationContext.Provider
+        value={
+          handoff
+            ? {
+                kind: "establishing",
+                targetHostId: null,
+                originalHostId: null,
+                retry: () => {},
+                openOnOriginalHost: () => {},
+              }
+            : null
+        }
+      >
+        <EpicSessionContext.Provider value={handle}>
+          <EpicViewTabContext.Provider value="tab-a">
+            <ArtifactVersionHistoryEntryPoint artifactId="artifact-a" />
+          </EpicViewTabContext.Provider>
+        </EpicSessionContext.Provider>
+      </EpicSessionPresentationContext.Provider>
     </StrictMode>
   );
 }
 
 function renderHistory(): RenderResult {
-  return render(historyTree(epicHandle));
+  return render(historyTree(epicHandle, false));
 }
 
 function openHistory(): RenderResult {
@@ -416,6 +436,7 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
   });
 
   afterEach(() => {
+    viewportMock.phone = false;
     cleanup();
     epicHandle.dispose();
     vi.restoreAllMocks();
@@ -425,7 +446,7 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     state.historyEntries = [observation("observation-a", "Originating chat")];
     const result = openHistory();
 
-    expect(() => result.rerender(historyTree(null))).not.toThrow();
+    expect(() => result.rerender(historyTree(null, false))).not.toThrow();
 
     expect(screen.queryByTestId("artifact-version-history-panel")).toBeNull();
     expect(screen.queryByTestId("artifact-version-history-entry")).toBeNull();
@@ -437,6 +458,40 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     openHistory();
     closeHistory();
   });
+
+  it.each([false, true])(
+    "keeps close usable during a handoff (phone: %s)",
+    (phone) => {
+      viewportMock.phone = phone;
+      state.historyEntries = [observation("observation-a", "Originating chat")];
+      state.historyNextCursor = "older";
+      const result = openHistory();
+      if (!phone)
+        fireEvent.click(
+          screen.getByTestId("artifact-version-history-maximize"),
+        );
+      result.rerender(historyTree(epicHandle, true));
+      const panel = screen.getByTestId("artifact-version-history-panel");
+      expect(panel.hasAttribute("inert")).toBe(false);
+      expect(
+        state.queryCalls.slice(-4).every((query) => !query.options.enabled),
+      ).toBe(true);
+      expect(
+        screen
+          .getByRole("button", { name: "Load older versions" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+      if (phone) {
+        fireEvent.click(
+          screen.getByTestId("artifact-version-observation-observation-a"),
+        );
+        fireEvent.click(screen.getByTestId("artifact-version-history-back"));
+      }
+      fireEvent.click(screen.getByTestId("artifact-version-history-close"));
+      expect(screen.queryByTestId("artifact-version-history-panel")).toBeNull();
+      viewportMock.phone = false;
+    },
+  );
 
   it("keeps artifact history scoped to the live artifact", () => {
     openHistory();
@@ -474,7 +529,7 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     state.historyEntries = [observation("observation-refetched", "Refetched")];
     state.historyNextCursor = null;
     state.historyDataUpdatedAt = 2;
-    result.rerender(historyTree(epicHandle));
+    result.rerender(historyTree(epicHandle, false));
 
     expect(screen.getByText("Refetched")).toBeTruthy();
     expect(screen.queryByText("Older")).toBeNull();
@@ -908,7 +963,7 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
       },
       ...initialEntries,
     ];
-    result.rerender(historyTree(epicHandle));
+    result.rerender(historyTree(epicHandle, false));
 
     expect(
       screen
@@ -1020,6 +1075,21 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
 
     expect(state.blobRefetchCalls).toEqual(["observation-failed-body"]);
+  });
+
+  it("disables retry for a cached body error during a handoff", () => {
+    state.historyEntries = [observation("failed", "Failed")];
+    state.blobErrorObservationIds.add("failed");
+    const result = openHistory();
+    expect(
+      screen.getByRole("button", { name: "Retry" }).hasAttribute("disabled"),
+    ).toBe(false);
+    result.rerender(historyTree(epicHandle, true));
+    const retry = screen.getByRole("button", { name: "Retry" });
+    expect(retry.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(retry);
+    expect(state.blobRefetchCalls).toEqual([]);
+    closeHistory();
   });
 
   it("restores missing-image history as a new body-only version", () => {
@@ -1353,6 +1423,49 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
           call.cacheKeyIdentity?.[0] === HASH_A,
       ),
     ).toBe(true);
+  });
+
+  it("does not fabricate a diff when a cached version's parent is uncached during a handoff", () => {
+    const hashC = "c".repeat(64);
+    const a = {
+      ...observation("a", "A"),
+      contentHash: HASH_A,
+      parentContentHash: HASH_B,
+    };
+    const b = {
+      ...observation("b", "B"),
+      contentHash: HASH_B,
+      parentContentHash: hashC,
+    };
+    const c = { ...observation("c", "C"), contentHash: hashC };
+    state.historyEntries = [a, b, c];
+    state.blobByObservationId.set("a", {
+      contentHash: HASH_A,
+      markdown: "A body",
+    });
+    state.blobByObservationId.set("b", {
+      contentHash: HASH_B,
+      markdown: "B body",
+    });
+    const result = openHistory();
+    expect(
+      state.queryCalls.some(
+        (call) => call.params.observationId === "b" && call.options.enabled,
+      ),
+    ).toBe(true);
+    result.rerender(historyTree(epicHandle, true));
+    fireEvent.click(screen.getByTestId("artifact-version-observation-b"));
+    expect(screen.getByText("Couldn't load this version's body.")).toBeTruthy();
+    expect(screen.queryByText("Loading comparison…")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Retry" }).hasAttribute("disabled"),
+    ).toBe(true);
+    expect(
+      state.queryCalls.some(
+        (call) => call.params.observationId === "c" && call.options.enabled,
+      ),
+    ).toBe(false);
+    closeHistory();
   });
 
   it("shows an exact Initial version state for a root version and never requests an adjacent comparison", () => {

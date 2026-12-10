@@ -20,6 +20,7 @@ import {
   draftsDeleteRequestSchema,
   draftsDeleteResponseSchema,
   draftsListRequestSchema,
+  draftsListRequestSchemaV21,
   draftsListResponseSchema,
   draftsListResponseSchemaV10,
   draftDocumentSchemaV10,
@@ -149,8 +150,38 @@ export const draftsListUpgradeV10ToV20 = defineUpgradePath<
 });
 
 /**
+ * `@2.1`: the caller may name the drafts it holds (`draftIds`), and only their
+ * tombstones are listed. A host keeps every tombstone, so without it each
+ * connect lists every draft ever deleted or sent. The response is `@2.0`'s,
+ * shared by reference.
+ */
+export const draftsListV21 = defineRpcContract({
+  method: "drafts.list",
+  schemaVersion: { major: 2, minor: 1 } as const,
+  requestSchema: draftsListRequestSchemaV21,
+  responseSchema: draftsListResponseSchema,
+});
+
+/**
+ * Identity both ways. A `@2.0` request names nothing, which `@2.1` reads as
+ * every tombstone; a newer caller talking to a `@2.0` host has `draftIds`
+ * stripped by the older request schema and gets every tombstone back.
+ */
+export const draftsListUpgradeV20ToV21 = defineUpgradePath<
+  typeof draftsListV20,
+  typeof draftsListV21
+>({
+  from: draftsListV20.schemaVersion,
+  to: draftsListV21.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+/**
  * Omits each live row the 1.0 document cannot represent; everything else is
- * untouched, `tombstones` and `snapshotSeq` included.
+ * untouched, `tombstones` and `snapshotSeq` included. The request drops
+ * `draftIds`, which `@1.0` cannot carry, so a `@1.0` host lists every
+ * tombstone.
  *
  * Omission is the honest arm here because of what this listing already means
  * to its reader: "absence from `drafts` is not a delete". A 1.0 client that is
@@ -163,13 +194,13 @@ export const draftsListUpgradeV10ToV20 = defineUpgradePath<
  * reflects; a withheld row is simply one this subscriber is also never sent an
  * `upsert` for (`drafts.subscribe@1.0`), so nothing later contradicts it.
  */
-export const draftsListDowngradeV20ToV10 = defineDowngradePath<
-  typeof draftsListV20,
+export const draftsListDowngradeV21ToV10 = defineDowngradePath<
+  typeof draftsListV21,
   typeof draftsListV10
 >({
-  from: draftsListV20.schemaVersion,
+  from: draftsListV21.schemaVersion,
   to: draftsListV10.schemaVersion,
-  downgradeRequest: (request) => ({ ok: true, value: request }),
+  downgradeRequest: () => ({ ok: true, value: {} }),
   downgradeResponse: (response) => ({
     ok: true,
     value: {

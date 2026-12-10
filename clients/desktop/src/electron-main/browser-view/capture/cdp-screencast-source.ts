@@ -1,3 +1,10 @@
+import {
+  BROWSER_DOCUMENT_OBSERVER_SOURCE,
+  BROWSER_DOCUMENT_OBSERVER_WORLD,
+  BROWSER_DOCUMENT_SCOPE_BINDING,
+  browserDocumentScopeSchema,
+} from "@traycer/protocol/host/browser/document-observer";
+import type { NativeCaptureFocusObservation } from "@traycer/protocol/host/browser/native-capture";
 import type {
   BrowserScreencastMetadata,
   NativeCaptureParams,
@@ -291,6 +298,15 @@ export class CdpScreencastSource implements NativeCaptureSource {
   private sessions: CaptureSessions | null = null;
   /** The session for the page's dialog and lifecycle events, once attached. */
   private events: string | null = null;
+  private textFocusReporter: {
+    readonly observation: (
+      observation: NativeCaptureFocusObservation | null,
+    ) => void;
+    readonly ready: (supported: boolean) => void;
+  } | null = null;
+  private textFocusContext: number | null = null;
+  /** Readiness goes out before the first frame, once the install is sent. */
+  private awaitingTextFocusReadiness = false;
   /** The session the screencast runs on, once attached. */
   private cast: string | null = null;
   /** Which attaches may become {@link events} and {@link cast}. */
@@ -317,6 +333,14 @@ export class CdpScreencastSource implements NativeCaptureSource {
 
   constructor(deps: CdpScreencastSourceDeps) {
     this.deps = deps;
+  }
+
+  enableTextFocus(
+    report: (observation: NativeCaptureFocusObservation | null) => void,
+    ready: (supported: boolean) => void,
+  ): void {
+    this.textFocusReporter = { observation: report, ready };
+    this.awaitingTextFocusReadiness = true;
   }
 
   start(params: NativeCaptureParams, sink: NativeCaptureSourceSink): void {
@@ -436,6 +460,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
   private openEvents(): void {
     const sessions = this.sessions;
     this.events = null;
+    this.clearTextFocus();
     this.eventsOpens += 1;
     const open = this.eventsOpens;
     if (sessions === null) return;
@@ -444,6 +469,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
       () => this.eventsOpens === open,
       (sessionId) => {
         this.events = sessionId;
+        this.installTextFocus(sessions, sessionId);
         // Only the current session's answer speaks for the page: an answer
         // can land after its session ended, or after the capture stopped.
         void sessions.send(sessionId, "Page.enable", {}).then(
@@ -469,6 +495,75 @@ export class CdpScreencastSource implements NativeCaptureSource {
         this.queryDocument();
       },
     );
+  }
+
+  /**
+   * Sends the observer's install and reports readiness then, never on its
+   * answer: a page sitting on a dialog answers nothing, not even the binding,
+   * until the dialog closes, and the observer reports the document once the
+   * page runs again. Only an install that answers with an error ends this
+   * producer: the host holds its generation ready, and that never goes back.
+   * The frame goes out on the capture socket ahead of its close.
+   */
+  private installTextFocus(sessions: CaptureSessions, sessionId: string): void {
+    const reporter = this.textFocusReporter;
+    if (reporter === null) return;
+    void Promise.all([
+      sessions.send(sessionId, "Runtime.addBinding", {
+        name: BROWSER_DOCUMENT_SCOPE_BINDING,
+        executionContextName: BROWSER_DOCUMENT_OBSERVER_WORLD,
+      }),
+      sessions.send(sessionId, "Runtime.enable", {}),
+      sessions.send(sessionId, "Page.addScriptToEvaluateOnNewDocument", {
+        source: BROWSER_DOCUMENT_OBSERVER_SOURCE,
+        worldName: BROWSER_DOCUMENT_OBSERVER_WORLD,
+        runImmediately: true,
+      }),
+    ]).catch(() => {
+      if (this.events !== sessionId || this.stopped) return;
+      reporter.ready(false);
+      this.sink?.failed("source_unavailable");
+    });
+    if (!this.awaitingTextFocusReadiness) return;
+    this.awaitingTextFocusReadiness = false;
+    reporter.ready(true);
+    this.startScreencast();
+  }
+
+  private clearTextFocus(): void {
+    if (this.textFocusContext === null) return;
+    this.textFocusContext = null;
+    this.textFocusReporter?.observation(null);
+  }
+
+  private handleTextFocusBinding(params: unknown): void {
+    if (
+      this.textFocusReporter === null ||
+      !isRecord(params) ||
+      params.name !== BROWSER_DOCUMENT_SCOPE_BINDING ||
+      typeof params.payload !== "string" ||
+      params.payload.length > 2048 ||
+      typeof params.executionContextId !== "number"
+    )
+      return;
+    try {
+      const scope = browserDocumentScopeSchema.safeParse(
+        JSON.parse(params.payload),
+      );
+      if (!scope.success) return;
+      const { documentToken, editable, revision, lastNonEditableRevision } =
+        scope.data;
+      this.textFocusContext = params.executionContextId;
+      this.textFocusReporter?.observation({
+        documentToken,
+        revision,
+        editable,
+        lastNonEditableRevision,
+        executionContextId: params.executionContextId,
+      });
+    } catch {
+      // A malformed binding report cannot move the input target.
+    }
   }
 
   /** Attaches a fresh session for the screencast, and starts it there. */
@@ -790,6 +885,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
   }
 
   private startScreencast(): void {
+    if (this.awaitingTextFocusReadiness) return;
     const sessions = this.sessions;
     const cast = this.cast;
     const params = this.params;
@@ -865,6 +961,16 @@ export class CdpScreencastSource implements NativeCaptureSource {
       return;
     }
     if (from !== this.events || this.events === null) return;
+    if (method === "Runtime.bindingCalled")
+      this.handleTextFocusBinding(args[2]);
+    if (
+      method === "Runtime.executionContextsCleared" ||
+      (method === "Runtime.executionContextDestroyed" &&
+        isRecord(args[2]) &&
+        args[2].executionContextId === this.textFocusContext)
+    ) {
+      this.clearTextFocus();
+    }
     if (
       method === "Page.javascriptDialogOpening" ||
       method === "Page.javascriptDialogClosed"

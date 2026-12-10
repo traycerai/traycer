@@ -5,7 +5,11 @@ import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 import type { ReactNode } from "react";
 import type { RateLimitFetchEligibility } from "@/lib/rate-limit-providers";
 import { PROVIDER_RATE_LIMITS_STALE_TIME_MS } from "@/lib/rate-limit-providers";
-import type { fetchProviderRateLimits } from "@/lib/rate-limits/provider-rate-limit-fetch";
+import type {
+  fetchProviderRateLimits,
+  ProviderRateLimitFetchScope,
+  ProviderRateLimitFetchTarget,
+} from "@/lib/rate-limits/provider-rate-limit-fetch";
 import { EPHEMERAL_RATE_LIMIT_POLL_INTERVAL_MS } from "@/lib/rate-limits/rate-limit-timing";
 
 type ConfiguredFixture = {
@@ -31,6 +35,8 @@ const fetchSpy = vi.hoisted(() =>
   vi.fn<typeof fetchProviderRateLimits>(() => Promise.resolve()),
 );
 const onTurnSpy = vi.hoisted(() => vi.fn());
+// Every wave the provider has started, so a test can await the wave itself.
+const waves = vi.hoisted<Array<Promise<void>>>(() => []);
 
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => mocks.hostId,
@@ -55,9 +61,22 @@ vi.mock("@/hooks/rate-limits/use-configured-rate-limit-providers", () => ({
 }));
 // The fetch mechanism itself is covered end-to-end in
 // `provider-rate-limit-fetch.test.ts`; this suite only proves the provider
-// calls it with the right targets, force value, and timing.
+// calls it with the right targets, force value, and timing. A wave reads its
+// targets the way `fetchProviderRateLimitsWave` does: unforced, one at a time.
 vi.mock("@/lib/rate-limits/provider-rate-limit-fetch", () => ({
   fetchProviderRateLimits: fetchSpy,
+  fetchProviderRateLimitsWave: async (
+    scope: ProviderRateLimitFetchScope | null,
+    targets: ReadonlyArray<ProviderRateLimitFetchTarget>,
+  ) => {
+    const wave = (async () => {
+      for (const target of targets) {
+        await fetchSpy(scope, target, { force: false });
+      }
+    })();
+    waves.push(wave);
+    return wave;
+  },
 }));
 // Stubbed so this suite can assert the wiring (called with "opencode", the
 // right eligibility) without depending on the chat-turn event bus.
@@ -80,6 +99,22 @@ function defineVisibility(state: "visible" | "hidden"): void {
 function changeVisibility(state: "visible" | "hidden"): void {
   defineVisibility(state);
   document.dispatchEvent(new Event("visibilitychange"));
+}
+
+// Lets the fake clock run for `ms`, then waits for every wave it started.
+async function advance(ms: number): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+  await settled();
+}
+
+// Waits for the waves started so far. A tick that lands while a wave runs is
+// folded behind it, so each test settles a wave before it asks for the next.
+async function settled(): Promise<void> {
+  await act(async () => {
+    await Promise.all(waves.splice(0));
+  });
 }
 
 function tree(): ReactNode {
@@ -145,6 +180,7 @@ describe("<RateLimitPollProvider />", () => {
     mocks.configured = [];
     fetchSpy.mockClear();
     onTurnSpy.mockClear();
+    waves.length = 0;
     defineVisibility("visible");
   });
 
@@ -157,7 +193,7 @@ describe("<RateLimitPollProvider />", () => {
     expect(EPHEMERAL_RATE_LIMIT_POLL_INTERVAL_MS).toBe(15 * 60 * 1000);
   });
 
-  it("fetches every eligible ephemeralProcess target once on mount, with force:false and no budget", () => {
+  it("fetches every eligible ephemeralProcess target once on mount, with force:false and no budget", async () => {
     mocks.configured = [
       {
         providerId: "codex",
@@ -177,6 +213,7 @@ describe("<RateLimitPollProvider />", () => {
       { providerId: "openrouter", lane: "httpFetch" },
     ];
     render(tree());
+    await settled();
 
     // Three ephemeralProcess targets, none dropped by a budget; the httpFetch
     // provider never touches this fetch at all.
@@ -190,7 +227,7 @@ describe("<RateLimitPollProvider />", () => {
     );
   });
 
-  it("polls again after a full interval tick", () => {
+  it("polls again after a full interval tick", async () => {
     mocks.configured = [
       {
         providerId: "codex",
@@ -201,11 +238,10 @@ describe("<RateLimitPollProvider />", () => {
       },
     ];
     render(tree());
+    await settled();
     fetchSpy.mockClear();
 
-    act(() => {
-      vi.advanceTimersByTime(EPHEMERAL_RATE_LIMIT_POLL_INTERVAL_MS);
-    });
+    await advance(EPHEMERAL_RATE_LIMIT_POLL_INTERVAL_MS);
 
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(calledTargets()).toEqual([
@@ -213,7 +249,7 @@ describe("<RateLimitPollProvider />", () => {
     ]);
   });
 
-  it("pauses the interval while the document is hidden and resumes when visible again", () => {
+  it("pauses the interval while the document is hidden and resumes when visible again", async () => {
     mocks.configured = [
       {
         providerId: "codex",
@@ -224,29 +260,33 @@ describe("<RateLimitPollProvider />", () => {
       },
     ];
     render(tree());
+    await settled();
     fetchSpy.mockClear();
 
     act(() => {
       changeVisibility("hidden");
     });
-    act(() => {
-      vi.advanceTimersByTime(EPHEMERAL_RATE_LIMIT_POLL_INTERVAL_MS * 3);
-    });
-    // Minimized/backgrounded: no subprocess-spawning fetches at all.
+    await advance(20 * 60_000);
+    // Minimized/backgrounded: no subprocess-spawning fetches at all, and the
+    // boundary that passed while hidden is not owed.
     expect(fetchSpy).not.toHaveBeenCalled();
 
     act(() => {
       changeVisibility("visible");
     });
-    // fireOnShow catches up immediately so a return does not wait 15 minutes.
+    await settled();
+    // A show reads once, so a return does not wait for the next boundary.
     expect(fetchSpy).toHaveBeenCalledTimes(1);
-    act(() => {
-      vi.advanceTimersByTime(EPHEMERAL_RATE_LIMIT_POLL_INTERVAL_MS);
-    });
+
+    // The next periodic wave stays on the phase fixed at mount (minute 30), not
+    // a full interval after the show (minute 35).
+    await advance(10 * 60_000 - 1);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    await advance(1);
     expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
 
-  it("keeps polling when the window loses focus but stays visible - never keys off blur", () => {
+  it("keeps polling when the window loses focus but stays visible - never keys off blur", async () => {
     mocks.configured = [
       {
         providerId: "codex",
@@ -257,6 +297,7 @@ describe("<RateLimitPollProvider />", () => {
       },
     ];
     render(tree());
+    await settled();
     fetchSpy.mockClear();
 
     // OS focus moves elsewhere (e.g. Traycer visible on a second monitor). The
@@ -264,13 +305,11 @@ describe("<RateLimitPollProvider />", () => {
     act(() => {
       window.dispatchEvent(new Event("blur"));
     });
-    act(() => {
-      vi.advanceTimersByTime(EPHEMERAL_RATE_LIMIT_POLL_INTERVAL_MS);
-    });
+    await advance(EPHEMERAL_RATE_LIMIT_POLL_INTERVAL_MS);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 
-  it("re-polls immediately when the eligible set gains a profile, without waiting for the interval", () => {
+  it("re-polls immediately when the eligible set gains a profile, without waiting for the interval", async () => {
     mocks.configured = [
       {
         providerId: "codex",
@@ -281,6 +320,7 @@ describe("<RateLimitPollProvider />", () => {
       },
     ];
     const { rerender } = render(tree());
+    await settled();
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     fetchSpy.mockClear();
 
@@ -297,6 +337,7 @@ describe("<RateLimitPollProvider />", () => {
       ];
       rerender(tree());
     });
+    await settled();
 
     // Membership changed (a new profile joined) - re-polls right away, for
     // BOTH targets, not only the new one.
@@ -308,7 +349,7 @@ describe("<RateLimitPollProvider />", () => {
     ).toEqual(["p1", "p2"]);
   });
 
-  it("a reading landing (usageUpdatedAt changing, membership unchanged) does not by itself re-poll", () => {
+  it("a reading landing (usageUpdatedAt changing, membership unchanged) does not by itself re-poll", async () => {
     const buildConfigured = (
       usageUpdatedAt: number | null,
     ): ReadonlyArray<ConfiguredFixture> => [
@@ -322,6 +363,7 @@ describe("<RateLimitPollProvider />", () => {
     ];
     mocks.configured = buildConfigured(null);
     const { rerender } = render(tree());
+    await settled();
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     fetchSpy.mockClear();
 
@@ -332,6 +374,7 @@ describe("<RateLimitPollProvider />", () => {
       mocks.configured = buildConfigured(Date.now());
       rerender(tree());
     });
+    await advance(EPHEMERAL_RATE_LIMIT_POLL_INTERVAL_MS - 1);
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
@@ -403,6 +446,7 @@ describe("<RateLimitPollProvider /> per-target freshness", () => {
     mocks.configured = [];
     fetchSpy.mockClear();
     onTurnSpy.mockClear();
+    waves.length = 0;
     defineVisibility("visible");
   });
 
@@ -411,7 +455,7 @@ describe("<RateLimitPollProvider /> per-target freshness", () => {
     vi.useRealTimers();
   });
 
-  it("does not fetch a target whose persisted reading is still fresh, then fetches it once it has aged past the stale floor", () => {
+  it("does not fetch a target whose persisted reading is still fresh, then fetches it once it has aged past the stale floor", async () => {
     const freshAt = Date.now() - 1_000;
     mocks.configured = [
       {
@@ -427,12 +471,11 @@ describe("<RateLimitPollProvider /> per-target freshness", () => {
       },
     ];
     render(tree());
+    await settled();
     // Fresh (1s old, well under the 5-minute floor) - skipped on mount.
     expect(fetchSpy).not.toHaveBeenCalled();
 
-    act(() => {
-      vi.advanceTimersByTime(EPHEMERAL_RATE_LIMIT_POLL_INTERVAL_MS);
-    });
+    await advance(EPHEMERAL_RATE_LIMIT_POLL_INTERVAL_MS);
     // The fixture's `usageUpdatedAt` never moves, but the virtual clock the
     // next tick reads `Date.now()` against has - now (15min + 1s) old, past
     // `PROVIDER_RATE_LIMITS_STALE_TIME_MS` (5 min), so this tick fetches it.
@@ -442,7 +485,7 @@ describe("<RateLimitPollProvider /> per-target freshness", () => {
     ]);
   });
 
-  it("fetches a never-read (usageUpdatedAt: null) target on every tick", () => {
+  it("fetches a never-read (usageUpdatedAt: null) target on every tick", async () => {
     mocks.configured = [
       {
         providerId: "codex",
@@ -453,22 +496,19 @@ describe("<RateLimitPollProvider /> per-target freshness", () => {
       },
     ];
     render(tree());
+    await settled();
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     fetchSpy.mockClear();
 
-    act(() => {
-      vi.advanceTimersByTime(EPHEMERAL_RATE_LIMIT_POLL_INTERVAL_MS);
-    });
+    await advance(EPHEMERAL_RATE_LIMIT_POLL_INTERVAL_MS);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
 
     fetchSpy.mockClear();
-    act(() => {
-      vi.advanceTimersByTime(EPHEMERAL_RATE_LIMIT_POLL_INTERVAL_MS);
-    });
+    await advance(EPHEMERAL_RATE_LIMIT_POLL_INTERVAL_MS);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 
-  it("skips a target that stays inside the stale floor across an elapsed window shorter than the poll interval, via a forced membership re-check", () => {
+  it("skips a target that stays inside the stale floor across an elapsed window shorter than the poll interval, via a forced membership re-check", async () => {
     // Advance to just short of the 5-minute floor, then force a re-poll via a
     // membership change (not the 15-minute interval, which would trivially
     // exceed the floor on its own) - proving the check reads live elapsed
@@ -493,14 +533,13 @@ describe("<RateLimitPollProvider /> per-target freshness", () => {
       },
     ];
     const { rerender } = render(tree());
+    await settled();
     expect(calledTargets().map((t) => t.profileId)).toEqual([
       "membership-bump",
     ]);
     fetchSpy.mockClear();
 
-    act(() => {
-      vi.advanceTimersByTime(PROVIDER_RATE_LIMITS_STALE_TIME_MS - 1_000);
-    });
+    await advance(PROVIDER_RATE_LIMITS_STALE_TIME_MS - 1_000);
     act(() => {
       mocks.configured = [
         {
@@ -527,6 +566,7 @@ describe("<RateLimitPollProvider /> per-target freshness", () => {
       ];
       rerender(tree());
     });
+    await settled();
 
     // "work" is still inside its floor at this elapsed time - skipped again.
     expect(

@@ -178,8 +178,8 @@ describe("ProfileUsageSidecar states", () => {
             severity: "unknown",
             reason: "rate_limits_not_available",
             chatCredential: {
-              kind: "token",
-              source: "CLAUDE_CODE_OAUTH_TOKEN",
+              provider: "claude-code",
+              credential: { kind: "token", source: "CLAUDE_CODE_OAUTH_TOKEN" },
             },
             compactWindow: null,
             windows: [],
@@ -193,6 +193,36 @@ describe("ProfileUsageSidecar states", () => {
     expect(
       screen.getByText(
         "Chats here sign in with CLAUDE_CODE_OAUTH_TOKEN instead of your Claude login.",
+      ),
+    ).toBeDefined();
+  });
+
+  it("names the Antigravity plan when an Antigravity profile's chats use GEMINI_API_KEY", async () => {
+    render(
+      <ProfileUsageSidecar
+        anchor={anchor}
+        profile={PROFILE}
+        entry={entry({
+          refreshStatus: "idle",
+          projection: {
+            kind: "unavailable",
+            severity: "unknown",
+            reason: "rate_limits_not_available",
+            chatCredential: {
+              provider: "antigravity",
+              credential: { kind: "api-key", source: "GEMINI_API_KEY" },
+            },
+            compactWindow: null,
+            windows: [],
+            checkedAt: NOW,
+          },
+        })}
+        isHostReady
+      />,
+    );
+    expect(
+      await screen.findByText(
+        "Chats here are billed to GEMINI_API_KEY, not your Antigravity plan, so there are no plan limits to show.",
       ),
     ).toBeDefined();
   });

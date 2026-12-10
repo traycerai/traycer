@@ -18,7 +18,9 @@ import {
   destroySandboxViaHttp,
   ensureSandboxAwake,
   fetchSandboxCatalogueViaHttp,
+  fetchSandboxCostViaHttp,
   fetchSandboxCostsViaHttp,
+  fetchSandboxViaHttp,
   fetchTraycerModelsViaHttp,
   getSandboxAutomationViaHttp,
   isSandboxAsleep,
@@ -928,6 +930,62 @@ describe("keepSandboxViaHttp", () => {
   });
 });
 
+describe("fetchSandboxViaHttp", () => {
+  const operation = {
+    at: 1_791_000_020_000,
+    fromState: "awake",
+    state: "destroyed",
+    cause: "burst-idle",
+    outcomeCause: "burst-idle",
+    outcomeDetail: null,
+    actor: null,
+    gesture: null,
+  };
+  const destroyed = {
+    ...SUMMARY,
+    state: "destroyed",
+    idleMinutes: 45,
+    operation,
+  };
+
+  it("reads a 200 destroyed row, operation included, from GET /api/sandboxes/:id", async () => {
+    const fetchMock = stubFetch(async () =>
+      jsonResponse(200, { sandbox: destroyed }),
+    );
+    const result = await fetchSandboxViaHttp(BASE, BEARER, null, "sbx_1");
+    expect(result).toMatchObject({
+      kind: "ok",
+      sandbox: { state: "destroyed", idleMinutes: 45, operation },
+    });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toBe(`${BASE}/api/sandboxes/sbx_1`);
+    expect(init?.method).toBe("GET");
+  });
+
+  it("hands a 404 sandbox_not_found to the caller as a typed refusal", async () => {
+    stubFetch(async () => jsonResponse(404, { code: "sandbox_not_found" }));
+    expect(
+      await fetchSandboxViaHttp(BASE, BEARER, null, "sbx_1"),
+    ).toMatchObject({
+      kind: "refused",
+      status: 404,
+      code: "sandbox_not_found",
+    });
+  });
+
+  it("refuses an id that is not one plain path segment before any request", async () => {
+    const fetchMock = stubFetch(async () =>
+      jsonResponse(200, { sandbox: SUMMARY }),
+    );
+    for (const id of UNSAFE_IDS) {
+      expect(await fetchSandboxViaHttp(BASE, BEARER, null, id)).toEqual(
+        INVALID_ID_RESULT,
+      );
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
 describe("fetchSandboxCostsViaHttp", () => {
   const COSTS = {
     sandboxes: [
@@ -958,6 +1016,46 @@ describe("fetchSandboxCostsViaHttp", () => {
     if (result.kind === "ok") {
       expect(result.costs.awakeBurnMillicreditsPerHour).toBe(120);
     }
+  });
+
+  it("keeps a row's kept-files amount, and reads an absent or unreadable one as null without losing the list", async () => {
+    const row = COSTS.sandboxes[0];
+    stubFetch(async () =>
+      jsonResponse(200, {
+        ...COSTS,
+        sandboxes: [
+          { ...row, sandboxId: "sbx_kept", keptFilesMillicredits: 1_221 },
+          { ...row, sandboxId: "sbx_older" },
+          { ...row, sandboxId: "sbx_text", keptFilesMillicredits: "1221" },
+          { ...row, sandboxId: "sbx_negative", keptFilesMillicredits: -1 },
+        ],
+      }),
+    );
+    const result = await fetchSandboxCostsViaHttp(BASE, BEARER, null);
+    if (result.kind !== "ok") throw new Error("expected ok");
+    expect(
+      result.costs.sandboxes.map((cost) => [
+        cost.sandboxId,
+        cost.keptFilesMillicredits,
+      ]),
+    ).toEqual([
+      ["sbx_kept", 1_221],
+      ["sbx_older", null],
+      ["sbx_text", null],
+      ["sbx_negative", null],
+    ]);
+  });
+
+  it("keeps the kept-files amount on one sandbox's own cost", async () => {
+    stubFetch(async () =>
+      jsonResponse(200, {
+        ...COSTS.sandboxes[0],
+        keptFilesMillicredits: 1_221,
+      }),
+    );
+    const result = await fetchSandboxCostViaHttp(BASE, BEARER, null, "sbx_1");
+    if (result.kind !== "ok") throw new Error("expected ok");
+    expect(result.cost.keptFilesMillicredits).toBe(1_221);
   });
 
   it("answers a parse failure as a network error, never a zero burn", async () => {

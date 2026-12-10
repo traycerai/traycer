@@ -1,4 +1,3 @@
-import { schemaVersionSchema } from "@traycer/protocol/framework/ws-protocol";
 import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import type { HostTransportEndpoint } from "./host-messenger";
 import {
@@ -50,8 +49,11 @@ import {
 } from "@traycer-clients/shared/clock/server-time-offset-tracker";
 import {
   CLIENT_CAPABILITY_FINAL_STOP,
+  CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1,
   CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1,
+  HOST_RESTARTING_FATAL_CODE,
   isFinalStopForHostInstance,
+  schemaVersionSchema,
   type ConnectionManifest,
   type FatalErrorDetails,
 } from "@traycer/protocol/framework/ws-protocol";
@@ -145,6 +147,7 @@ export type HostBearerSourceProvider = (
 export interface WsStreamClientOptions<
   Registry extends VersionedStreamRpcRegistry,
 > {
+  readonly showsLocalRecordStalled?: boolean;
   readonly registry: Registry;
   /**
    * The host this client talks to, or `null` for a client with no host
@@ -638,13 +641,15 @@ export class WsStreamClient<
       },
     );
     this.clientIdentity = toClientHandshakeIdentity(options.clientIdentity);
-    this.openCapabilities =
-      options.takesOwnDeleteVerdict === true
-        ? [
-            CLIENT_CAPABILITY_FINAL_STOP,
-            CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1,
-          ]
-        : [CLIENT_CAPABILITY_FINAL_STOP];
+    this.openCapabilities = [
+      CLIENT_CAPABILITY_FINAL_STOP,
+      ...(options.takesOwnDeleteVerdict === true
+        ? [CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1]
+        : []),
+      ...(options.showsLocalRecordStalled === true
+        ? [CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1]
+        : []),
+    ];
     this.instanceId = `stream-client-${nextStreamClientId}`;
     nextStreamClientId += 1;
   }
@@ -692,6 +697,7 @@ export class WsStreamClient<
     );
   }
 
+  /** Subscribe at the negotiated version, which must be at least the given line. */
   subscribeWithParamsProviderAtVersion<Method extends keyof Registry & string>(
     method: Method,
     schemaVersion: SchemaVersion,
@@ -3716,7 +3722,10 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       details.retryable === true ||
       details.code === STREAM_SUBSCRIBE_TIMEOUT_FATAL_CODE ||
       isRetryableSessionLifecycleFatal(this.config.method, details);
-    const namedReason = reason !== "absent";
+    const clearing =
+      details.code === HOST_RESTARTING_FATAL_CODE &&
+      details.restartIntent === undefined;
+    const namedReason = reason !== "absent" && !clearing;
     const released = this.config.releasedSignOn;
     const releasedWay = this.answersReleasedWay(details);
     if (namedReason && owner !== null)
@@ -3771,7 +3780,8 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     // A refusal the sign-in answers is not reported, nor is a refusal of the
     // sign-in itself; a host-only token refused bare where no sign-in can
     // follow reaches the door here.
-    if (!releasedWay && !this.probing) this.reportRefusal(details, owner);
+    if (clearing || (!releasedWay && !this.probing))
+      this.reportRefusal(details, owner);
     const localAuth = this.config.localOpenAuth;
     if (localAuth !== undefined && this.openFrameHostId !== null) {
       if (this.openFrameBearer !== null) {

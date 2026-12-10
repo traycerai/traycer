@@ -75,6 +75,10 @@ import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
 import type { TileFindAdapter } from "@/stores/tile-find";
 import { makeMessageAt } from "./chat-message-fixtures";
 
+// The list holds every row here, so nothing is ever outside it. One stable
+// identity, as ChatMessages passes: a new one would re-create the adapter.
+const NOTHING_OUTSIDE_THE_LIST = (): "unchanged" => "unchanged";
+
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostMethodSupport: () => true,
 }));
@@ -542,6 +546,7 @@ function renderFind(input: {
       requestIndexJump: input.requestIndexJump,
       requestIndexRead: input.requestIndexRead,
       rowIndexByKeyRef,
+      revealRowInSlice: NOTHING_OUTSIDE_THE_LIST,
       getScroller,
       scrollToLocation: callbacks.scrollToLocation,
       cancelManualNavigation: callbacks.cancelManualNavigation,

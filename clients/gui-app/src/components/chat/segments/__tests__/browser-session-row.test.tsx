@@ -56,6 +56,7 @@ function tab(
     viewed: false,
     drivenBy: [],
     boundWindowId: null,
+    nativePlacement: null,
     ...overrides,
   };
 }
@@ -67,6 +68,7 @@ function sessionInfo(
   },
 ): BrowserSessionInfo {
   return {
+    openedBy: "agent",
     scope: { kind: "epic", epicId: EPIC_ID },
     hostId: HOST_ID,
     profile: "primary",
@@ -87,6 +89,13 @@ function sessionsState(
     lifecycle: "live",
     inventoryReady: true,
     canMaterializeElectron: false,
+    remoteDesktopAcceptance: null,
+    remoteDesktopPlacementPending: false,
+    reopenTabHere: null,
+    openTabOnWindow: () => Promise.reject(new Error("not used")),
+    prepareOpenTabOnWindow: () => {
+      throw new Error("not used");
+    },
     connectionGeneration: 1,
     items: [],
     errorMessage: null,

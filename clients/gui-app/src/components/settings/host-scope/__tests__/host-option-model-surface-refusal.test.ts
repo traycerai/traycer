@@ -60,7 +60,6 @@ describe("hostOptionStatusWord surfaceState", () => {
         label: "Offline",
         detail: null,
         tone: "idle",
-        live: false,
       },
     });
     expect(hostOptionStatusWord(unreachable, REFUSED)).toBe("offline");
@@ -79,7 +78,6 @@ describe("hostOptionStatusWord surfaceState", () => {
         label: "Offline",
         detail: null,
         tone: "idle",
-        live: false,
       },
     });
     const outdated = hostScopeOptionFixture({
@@ -90,7 +88,6 @@ describe("hostOptionStatusWord surfaceState", () => {
         label: "Update required",
         detail: null,
         tone: "idle",
-        live: false,
       },
     });
     expect(hostOptionStatusWord(unreachable, INERT)).toBeNull();

@@ -71,6 +71,8 @@ function fakeSession(): FakeSession {
     onClosed: () => () => undefined,
     subscribeAvailabilityRecovered: () => () => undefined,
     subscribeReadinessLost: () => () => undefined,
+    isHostAttached: () => session.ready,
+    subscribeHostAttached: () => () => undefined,
     // Borrow/linger is pure timer-and-map logic; it never negotiates a method,
     // so these answer the inert defaults rather than modelling support changes
     // (`active-remote-sessions.test.ts` is where that behaviour is pinned).

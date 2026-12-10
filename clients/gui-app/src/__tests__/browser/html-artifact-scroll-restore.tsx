@@ -10,6 +10,8 @@ import type {
   SandboxArtifactRequest,
 } from "@traycer-clients/shared/platform/sandbox-artifacts";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
+import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { HtmlArtifactFrame } from "@/components/html-artifact/html-artifact-frame";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
@@ -111,10 +113,14 @@ interface ServedFile {
   readonly mediaType: string;
   readonly base64: string;
 }
+type ConcealMode = "shown" | "visibility" | "display";
+
 interface ScrollRestoreProbe {
   readonly serve: (url: string) => Promise<ServedFile>;
   /** Loads the edited version of the artifact. */
   readonly edit: (version: "inserted" | "retexted") => void;
+  /** Conceals or reveals the frame the way pane tab / top-level switches do. */
+  readonly conceal: (mode: ConcealMode) => void;
   /** How many scroll reports the app has received from the page. */
   readonly reports: () => number;
 }
@@ -252,14 +258,36 @@ const container = document.getElementById("root");
 if (container === null) throw new Error("fixture root missing");
 const root = createRoot(container);
 
-function render(version: Version): void {
+let currentVersion: Version = "base";
+let currentMode: ConcealMode = "shown";
+
+function render(): void {
+  const paneVisible = currentMode !== "display";
+  const tabSelected = currentMode !== "visibility";
+  const wrapperClasses: Record<ConcealMode, string | undefined> = {
+    shown: undefined,
+    visibility: "invisible pointer-events-none",
+    display: "hidden pointer-events-none",
+  };
+  const wrapperClass = wrapperClasses[currentMode];
   root.render(
     <QueryClientProvider client={queryClient}>
       <RunnerHostProvider runnerHost={runnerHost}>
         <TooltipProvider>
-          <div style={{ height: TILE_HEIGHT_PX }}>
-            <HtmlArtifactFrame source={sources[version]} title={FRAME_TITLE} />
-          </div>
+          <PaneVisibilityContext value={paneVisible}>
+            <TabBodySelectedContext value={tabSelected}>
+              <div
+                data-testid="frame-wrapper"
+                className={wrapperClass}
+                style={{ height: TILE_HEIGHT_PX }}
+              >
+                <HtmlArtifactFrame
+                  source={sources[currentVersion]}
+                  title={FRAME_TITLE}
+                />
+              </div>
+            </TabBodySelectedContext>
+          </PaneVisibilityContext>
         </TooltipProvider>
       </RunnerHostProvider>
     </QueryClientProvider>,
@@ -281,7 +309,14 @@ window.addEventListener("message", (event: MessageEvent<unknown>) => {
 
 probeWindow.__scrollRestoreProbe = {
   serve: (url) => artifactBridge.serve(url),
-  edit: render,
+  edit: (version) => {
+    currentVersion = version;
+    render();
+  },
+  conceal: (mode) => {
+    currentMode = mode;
+    render();
+  },
   reports: () => reportCount,
 };
-render("base");
+render();

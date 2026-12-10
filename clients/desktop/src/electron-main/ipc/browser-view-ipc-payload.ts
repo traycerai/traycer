@@ -23,6 +23,7 @@ import type {
   BrowserViewGuestFrameRehideResult,
   BrowserViewGuestHeldInputReport,
   BrowserViewPagePromptAnswer,
+  BrowserViewPasskeyPickerAnswer,
   BrowserViewGuestViewportResult,
   BrowserViewFindRequest,
   BrowserViewFindStop,
@@ -146,6 +147,12 @@ const pagePromptAnswerSchema: z.ZodType<BrowserViewPagePromptAnswer> = z
     promptId: nonEmptyStringSchema,
     accepted: z.boolean(),
     text: z.string(),
+  })
+  .strict();
+const passkeyPickerAnswerSchema: z.ZodType<BrowserViewPasskeyPickerAnswer> = z
+  .object({
+    pickerId: nonEmptyStringSchema,
+    credentialId: nonEmptyStringSchema.nullable(),
   })
   .strict();
 const agentFocusReportSchema: z.ZodType<BrowserViewAgentFocusReport> =
@@ -309,6 +316,9 @@ const UX_CLIENT_FRAME_KINDS: ReadonlySet<string> = new Set(
  * url, a sentence - is refused rather than narrowed, because narrowing would
  * clear a scope the caller did not name.
  */
+const realTabsTaskSchema = z.strictObject({
+  epicId: nonEmptyStringSchema.max(256),
+});
 const savedLoginSiteSchema = z.strictObject({
   domain: nonEmptyStringSchema
     .max(253)
@@ -356,6 +366,7 @@ export const browserViewIpcPayload = {
   guestFrameRehideResult: guestFrameRehideResultSchema,
   guestHeldInputReport: guestHeldInputReportSchema,
   pagePromptAnswer: pagePromptAnswerSchema,
+  passkeyPickerAnswer: passkeyPickerAnswerSchema,
   agentFocusReport: agentFocusReportSchema,
   guestViewportResult: guestViewportResultSchema,
   findRequest: findRequestSchema,
@@ -364,6 +375,7 @@ export const browserViewIpcPayload = {
   loginImportScan: loginImportScanSchema,
   nativeTabCapability: nativeTabCapabilitySchema,
   pipCaptureStart: pipCaptureStartSchema,
+  realTabsTask: realTabsTaskSchema,
   savedLoginSite: savedLoginSiteSchema,
   saveLogins: saveLoginsSchema,
   sessionsStreamKey: sessionsStreamKeySchema,

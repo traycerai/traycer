@@ -43,8 +43,9 @@ interface HarnessModelPickerListProps {
   readonly terminalLoginSurface: ProviderTerminalLoginSurface | null;
   readonly runTargetHostId: string | null;
   readonly onClosePicker: () => void;
-  /** Every row listed but not selectable. */
-  readonly rowsDisabled: boolean;
+  readonly onSignInProfile: (() => void) | null;
+  readonly onChooseAccount: (() => void) | null;
+  readonly onRetryModels: (() => void) | null;
 }
 
 export function HarnessModelPickerList(
@@ -76,7 +77,9 @@ export function HarnessModelPickerList(
     terminalLoginSurface,
     runTargetHostId,
     onClosePicker,
-    rowsDisabled,
+    onSignInProfile,
+    onChooseAccount,
+    onRetryModels,
   } = props;
 
   const stateRow = ModelRowsState({
@@ -92,6 +95,9 @@ export function HarnessModelPickerList(
     terminalLoginSurface,
     runTargetHostId,
     onClosePicker,
+    onSignInProfile,
+    onChooseAccount,
+    onRetryModels,
   });
 
   if (stateRow !== null) {
@@ -148,7 +154,6 @@ export function HarnessModelPickerList(
               onHover={onHover}
               onActive={onActive}
               onSelect={onSelect}
-              disabled={rowsDisabled}
             />
           </div>
         );

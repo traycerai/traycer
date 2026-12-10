@@ -16,6 +16,7 @@ import {
 } from "@traycer-clients/shared/host-client/host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import {
+  HOST_STREAM_RPC_ROUTES,
   settleProcessHostRpcTierPlan,
   type HostServingDecision,
 } from "@traycer-clients/shared/host-client/host-rpc-routing";
@@ -24,6 +25,10 @@ import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  recordNegotiatedStreamMethodVersions,
+  resetNegotiatedStreamVersions,
+} from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
@@ -212,6 +217,7 @@ describe("OrganizationProvider uses the pool for a team serving peer", () => {
     useSelectionAuthorityStore.getState().reset();
     useAuthStore.getState().setSignedOut();
     resetNegotiatedManifests();
+    resetNegotiatedStreamVersions();
     appQueryClient.clear();
   });
 
@@ -368,7 +374,16 @@ describe("OrganizationProvider uses the pool for a team serving peer", () => {
   it("projects a personal serving computer's organization refresh into the real view", async () => {
     const plan = settleProcessHostRpcTierPlan(poolEntry);
     const currentManifest = accountWideManifestFixtures().current;
-    recordNegotiatedHostMethods(personalComputer.hostId, [...currentManifest]);
+    recordNegotiatedHostMethods(
+      personalComputer.hostId,
+      [...currentManifest].filter(
+        (method) => !Object.hasOwn(HOST_STREAM_RPC_ROUTES, method),
+      ),
+    );
+    recordNegotiatedStreamMethodVersions(
+      personalComputer.hostId,
+      new Map([["organization.subscribe", { major: 1, minor: 1 }]]),
+    );
     recordNegotiatedHostMethods(poolEntry.hostId, [
       "organization.command",
       "organization.refresh",
@@ -499,7 +514,7 @@ describe("OrganizationProvider uses the pool for a team serving peer", () => {
     }
   });
 
-  it("keeps the pool organization subscription open when the read answerer changes", async () => {
+  it("keeps the pool organization subscription open when the computer's unary methods change", async () => {
     const plan = settleProcessHostRpcTierPlan(poolEntry);
     recordNegotiatedHostMethods(personalComputer.hostId, [
       "organization.read",
@@ -507,9 +522,14 @@ describe("OrganizationProvider uses the pool for a team serving peer", () => {
       "organization.command",
     ]);
     recordNegotiatedHostMethods(poolEntry.hostId, [
-      "organization.subscribe",
+      "organization.command",
       "organization.refresh",
     ]);
+    recordNegotiatedStreamMethodVersions(
+      poolEntry.hostId,
+      new Map([["organization.subscribe", { major: 1, minor: 1 }]]),
+    );
+    recordNegotiatedStreamMethodVersions(personalComputer.hostId, new Map());
     useAuthStore
       .getState()
       .setSignedIn(
@@ -598,10 +618,10 @@ describe("OrganizationProvider uses the pool for a team serving peer", () => {
     try {
       await waitFor(() => {
         expect(
-          messenger.calls.some(
-            (call) => call.method === "organization.refresh",
-          ),
-        ).toBe(true);
+          messenger.calls
+            .filter((call) => call.method === "organization.refresh")
+            .map((call) => call.authority.endpoint.hostId),
+        ).toEqual([poolEntry.hostId]);
         expect(stream.subscribe).toHaveBeenCalledTimes(1);
       });
       expect(stream.subscribe).toHaveBeenCalledWith("organization.subscribe", {
@@ -616,9 +636,6 @@ describe("OrganizationProvider uses the pool for a team serving peer", () => {
         servingDecision.publish(readHostServingDecision(resolveServing));
       });
 
-      await waitFor(() => {
-        expect(servingDecision.get().servingPeerMethods).not.toBeNull();
-      });
       expect(subscription.close).not.toHaveBeenCalled();
       expect(stream.subscribe).toHaveBeenCalledTimes(1);
       const deliverFrame = subscription.onServerFrame.mock.calls.at(0)?.[0];
