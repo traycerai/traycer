@@ -48,6 +48,21 @@ async function distanceFromEnd(page: Page): Promise<number> {
   }, SCROLLER);
 }
 
+/**
+ * What a person waits for before pressing the fold: it eases in clipped and
+ * moving (its box grows from nothing while the end-aligned chat shifts it up),
+ * so a point measured sooner can land on its wrapper rather than its button.
+ * Settled, not resolved: the product ends the ease on a timer that can cancel
+ * a transition in its last moment, which rejects `finished`.
+ */
+async function foldHasSettled(page: Page): Promise<void> {
+  await fold(page).evaluate(async (element) => {
+    await Promise.allSettled(
+      element.getAnimations().map((animation) => animation.finished),
+    );
+  });
+}
+
 function oldAnswer(page: Page) {
   return page.getByText(/^Old answer \d+, written before/u);
 }
@@ -103,11 +118,12 @@ test("pressing the fold opens the old answers and pressing it again closes them"
   await openFixture(page, 0);
   await setOldHistory(page, "folded");
   await expect(fold(page)).toHaveCount(1);
-  await nextFrames(page, 3);
+  await foldHasSettled(page);
 
   const toggle = fold(page).getByRole("button");
   const point = await centreOf(toggle);
   await page.mouse.click(point.x, point.y);
+  await expect(toggle).toHaveAttribute("data-state", "open");
   await expect(oldAnswer(page).first()).toBeVisible();
   await expect(fold(page)).toHaveCount(1);
 
@@ -265,7 +281,7 @@ async function openFoldAndScrollAcrossTheCut(
     const box = await fold(page).boundingBox();
     return box !== null && box.y >= 0 && box.y + box.height <= 700;
   });
-  await nextFrames(page, 4);
+  await foldHasSettled(page);
   const toggle = await centreOf(fold(page).getByRole("button"));
   await page.mouse.click(toggle.x, toggle.y);
   await expect(oldAnswer(page).first()).toBeVisible();
@@ -384,7 +400,7 @@ test.describe("on a phone", () => {
     await setOldHistory(page, "folded");
 
     await expect(fold(page)).toHaveCount(1);
-    await nextFrames(page, 4);
+    await foldHasSettled(page);
     const box = await fold(page).boundingBox();
     if (box === null) throw new Error("the fold has no layout box");
     expect(box.x).toBeGreaterThanOrEqual(0);
