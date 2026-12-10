@@ -63,7 +63,6 @@ import { isRecoverableLatestForkRefusal } from "@/lib/chats/recoverable-fork-ref
 import { reportEpicCreateRefusal } from "@/lib/epics/report-epic-create-refusal";
 import { hashOnlyImageHashes } from "@/lib/composer/image-atoms";
 import {
-  currentDraftBlobOwnerId,
   invalidateDraftBlobConfirmations,
   putDraftBlobs,
 } from "@/lib/drafts/draft-blob-transport";
@@ -336,12 +335,7 @@ function useCreateChatForClient(
     // modal creates close on submit. This retry is different: the host already
     // said it created nothing because attachment bytes were missing. Repair
     // those bytes and send the identical request, with no new chat or message.
-    resolveResponse: async (response, variables, redispatch) => {
-      if (
-        ownerFence !== null &&
-        ownerFence.ownerUserId !== currentProfileUserId()
-      )
-        return response;
+    resolveResponse: async (response, variables, redispatch, fence) => {
       if (response.refusal?.kind !== "missing-attachment-bytes") {
         return response;
       }
@@ -356,12 +350,7 @@ function useCreateChatForClient(
       // wrong, and a hash whose re-upload fails here must not keep reading as
       // confirmed to the next message that carries it.
       invalidateDraftBlobConfirmations(hostId, hashes);
-      await putDraftBlobs(hostId, client, hashes, currentDraftBlobOwnerId());
-      if (
-        ownerFence !== null &&
-        ownerFence.ownerUserId !== currentProfileUserId()
-      )
-        return response;
+      await putDraftBlobs(hostId, client, hashes, fence);
       return redispatch();
     },
     options: {

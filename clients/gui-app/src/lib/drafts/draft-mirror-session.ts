@@ -45,6 +45,7 @@ import {
   readWholeDraftBlobs,
   type DraftBlobClient,
 } from "./draft-blob-transport";
+import { hostAccountFence } from "@/lib/host/host-account-fence";
 import { forgetCloudDraftPayloadUnsupportedHost } from "./cloud-draft-image-recovery";
 import { clientDraftSubscribeFrameApplies } from "./draft-subscribe-apply";
 import {
@@ -395,7 +396,7 @@ async function confirmOrdinaryDraftBlobs(
       hostId: peer.hostId,
       client: peer.client,
       hashes,
-      ownerUserId: owner,
+      fence: hostAccountFence(peer.client, owner),
       onProgress: null,
       writeSignal: lifetime,
     });

@@ -13,6 +13,7 @@ import {
 } from "@traycer/protocol/host/drafts/schemas";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
+import type { HostAccountFence } from "@/lib/host/host-account-fence";
 import {
   getImageBytes,
   startImageRestore,
@@ -398,10 +399,17 @@ export type DraftBlobClient = {
    * first.
    */
   readonly requestWithOptions: HostRequester<HostRpcRegistry>["requestWithOptions"];
+  /** The account an upload's fence is checked against (`HostAccountFence`). */
+  readonly getRequestContextUserId: HostRequester<HostRpcRegistry>["getRequestContextUserId"];
 };
 
+/**
+ * The account the upload is for and the Clear it belongs to. The fence's
+ * account owns the bytes on the host, and an upload is sent only while that
+ * account is still signed in.
+ */
 interface BlobUploadScope {
-  readonly ownerUserId: string | null;
+  readonly fence: HostAccountFence;
   readonly lifetime: AbortSignal;
 }
 
@@ -415,7 +423,7 @@ export async function putDraftBlobsForWrite(
     hostId,
     client,
     hashes: blobHashesOfWrite(write),
-    ownerUserId: scope.ownerUserId,
+    fence: scope.fence,
     writeSignal: scope.lifetime,
     onProgress: null,
   });
@@ -425,13 +433,13 @@ export async function putDraftBlobs(
   hostId: string,
   client: DraftBlobClient,
   hashes: readonly string[],
-  ownerUserId: string | null,
+  fence: HostAccountFence,
 ): Promise<ReadonlyArray<string>> {
   return putDraftBlobsWithProgress({
     hostId,
     client,
     hashes,
-    ownerUserId,
+    fence,
     onProgress: null,
   });
 }
@@ -475,13 +483,14 @@ export async function putDraftBlobsWithProgress(input: {
   readonly hostId: string;
   readonly client: DraftBlobClient;
   readonly hashes: readonly string[];
-  readonly ownerUserId: string | null;
+  readonly fence: HostAccountFence;
   readonly writeSignal?: AbortSignal;
   readonly onProgress: DraftBlobUploadProgressListener | null;
 }): Promise<ReadonlyArray<string>> {
-  const { hostId, client, hashes, ownerUserId, onProgress } = input;
+  const { hostId, client, hashes, fence, onProgress } = input;
+  const ownerUserId = fence.account;
   const lifetime = input.writeSignal ?? draftMirrorWriteSignal();
-  const scope = { ownerUserId, lifetime };
+  const scope = { fence, lifetime };
   if (!draftMirrorWriteIsCurrent(lifetime) || hashes.length === 0) return [];
   if (blobUnsupportedHosts.has(hostId)) return [];
   const confirmed: string[] = [];
@@ -654,10 +663,10 @@ function joinOrStartBlobUpload(
   sha256: string,
   scope: BlobUploadScope,
 ): Promise<boolean> {
-  const { ownerUserId, lifetime } = scope;
+  const { fence, lifetime } = scope;
   const joined = joinBlobUploadInFlight(hostId, sha256, scope);
   if (joined !== null) return joined;
-  const key = blobUploadKey(sha256, ownerUserId);
+  const key = blobUploadKey(sha256, fence.account);
   // Never rejects - every failure is contained into `false` - so the cleanup
   // below and the joiners above need no rejection handling of their own.
   const flight = {
@@ -688,10 +697,10 @@ function joinBlobUploadInFlight(
   sha256: string,
   scope: BlobUploadScope,
 ): Promise<boolean> | null {
-  const { ownerUserId, lifetime } = scope;
+  const { fence, lifetime } = scope;
   const flight = inFlightBlobUploads
     .get(hostId)
-    ?.get(blobUploadKey(sha256, ownerUserId));
+    ?.get(blobUploadKey(sha256, fence.account));
   return flight?.lifetime === lifetime ? flight.result : null;
 }
 
@@ -702,7 +711,8 @@ async function uploadOneDraftBlob(
   sha256: string,
   scope: BlobUploadScope,
 ): Promise<boolean> {
-  const { ownerUserId, lifetime } = scope;
+  const { fence, lifetime } = scope;
+  const ownerUserId = fence.account;
   // Captured at the START, per the module doc: what matters is whether the
   // conversation this upload belongs to is still the live one by the time it
   // is answered.
@@ -722,7 +732,8 @@ async function uploadOneDraftBlob(
     // and the synchronous helper spends ~70 ms of renderer time per image on
     // it - jank the composer shows as a stutter for every image in a burst.
     const bytesBase64 = await untilAborted(bytesToBase64Async(bytes), lifetime);
-    if (!draftMirrorWriteIsCurrent(lifetime)) return false;
+    // The read and encode above can outlast the account the upload is for.
+    if (!draftMirrorWriteIsCurrent(lifetime) || !fence.admits()) return false;
     const response = await client.requestWithOptions(
       "drafts.putBlob",
       { sha256, bytesBase64 },

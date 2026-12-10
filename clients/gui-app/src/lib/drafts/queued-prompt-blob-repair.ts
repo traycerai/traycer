@@ -3,6 +3,7 @@ import {
   invalidateDraftBlobConfirmations,
   putDraftBlobs,
 } from "@/lib/drafts/draft-blob-transport";
+import type { HostAccountFence } from "@/lib/host/host-account-fence";
 
 /**
  * What a repair pass concluded about the bytes the host said it was missing.
@@ -46,19 +47,19 @@ export type QueuedPromptBlobRepairVerdict = "repaired" | "bytes-missing";
  * identical refusal, and on a durable event that is a loop. Leaving it paused
  * costs the user one manual retry and cannot spin.
  *
- * `ownerUserId` is a PARAMETER rather than a `currentDraftBlobOwnerId()` call
+ * `fence` is a PARAMETER rather than a `currentDraftBlobOwnerId()` call
  * inside, so this stays a leaf its suite can drive without standing up the auth
- * store. It is load-bearing, not decorative: confirmations are recorded and read
- * per account, so a `null` owner records nothing and confirms nothing - this
- * function would then answer `"bytes-missing"` for every hash it successfully
- * uploaded. Signed out, that is the honest answer; passed `null` by accident, it
- * is an arm that can never repair.
+ * store. Its account is load-bearing, not decorative: confirmations are
+ * recorded and read per account, so a `null` account records nothing and
+ * confirms nothing - this function would then answer `"bytes-missing"` for
+ * every hash it successfully uploaded. Signed out, that is the honest answer;
+ * passed `null` by accident, it is an arm that can never repair.
  */
 export async function repairQueuedPromptBlobs(input: {
   readonly hostId: string;
   readonly client: DraftBlobClient;
   readonly missingHashes: ReadonlyArray<string>;
-  readonly ownerUserId: string | null;
+  readonly fence: HostAccountFence;
 }): Promise<QueuedPromptBlobRepairVerdict> {
   if (input.missingHashes.length === 0) return "bytes-missing";
   invalidateDraftBlobConfirmations(input.hostId, input.missingHashes);
@@ -67,7 +68,7 @@ export async function repairQueuedPromptBlobs(input: {
       input.hostId,
       input.client,
       input.missingHashes,
-      input.ownerUserId,
+      input.fence,
     ),
   );
   for (const hash of input.missingHashes) {

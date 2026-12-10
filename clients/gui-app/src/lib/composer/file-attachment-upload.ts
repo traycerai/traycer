@@ -25,6 +25,10 @@ import {
 
 import type { HostRpcRegistry } from "@/lib/host";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
+import {
+  startHostAccountFence,
+  type HostAccountFence,
+} from "@/lib/host/host-account-fence";
 import { isDraftsCapabilityMissing } from "@/lib/drafts/draft-capability";
 import { sha256Hex } from "@/lib/composer/landing-image-store";
 import { bytesToBase64Async } from "@/lib/composer/image-base64";
@@ -337,8 +341,16 @@ async function putFile(input: {
     readonly mediaType: string;
   };
   readonly signal: AbortSignal;
+  /** The account the file was attached as; the upload is its alone. */
+  readonly fence: HostAccountFence;
 }): Promise<PutOutcome> {
-  const { put, target, file, identity, signal } = input;
+  const { put, target, file, identity, signal, fence } = input;
+  // Read at the put itself as well as here: a put the mutation layer holds
+  // back until it can send must still go out as the attaching account.
+  const dispatchSignal = guardHostDispatch(
+    anyAbortSignal([signal]),
+    () => hostDispatchIsCurrent(signal) && fence.admits(),
+  );
   try {
     if (!fileUploadIsCurrent(signal)) return "cancelled";
     const bytes = new Uint8Array(
@@ -351,7 +363,9 @@ async function putFile(input: {
     if (!fileUploadIsCurrent(signal)) return "cancelled";
     if (hash !== identity.hash) return "failed";
     const bytesBase64 = await untilAborted(bytesToBase64Async(bytes), signal);
-    if (!fileUploadIsCurrent(signal)) return "cancelled";
+    // The reads above can outlast the account the file was attached as. The
+    // upload then stops, as one cut off by a relaunch does.
+    if (!fileUploadIsCurrent(signal) || !fence.admits()) return "cancelled";
     const response = await untilAborted(
       put({
         target,
@@ -362,14 +376,14 @@ async function putFile(input: {
           fileName: identity.fileName,
           mediaType: identity.mediaType,
         },
-        signal,
+        signal: dispatchSignal,
       }),
       signal,
     );
     if (!fileUploadIsCurrent(signal)) return "cancelled";
     return response.ok ? "stored" : "failed";
   } catch (error: unknown) {
-    if (!fileUploadIsCurrent(signal)) return "cancelled";
+    if (!fileUploadIsCurrent(dispatchSignal)) return "cancelled";
     if (
       error instanceof HostMethodVersionUnsatisfiedError ||
       isDraftsCapabilityMissing(error) ||
@@ -424,6 +438,8 @@ export async function attachFileAttachment(input: {
   readonly writeSignal?: AbortSignal;
 }): Promise<"inserted" | "over-cap" | "dropped"> {
   const { file, target, put, insert, settle } = input;
+  // The account this file is attached as, taken at the pick before any read.
+  const fence = startHostAccountFence(target.client);
   // `crypto.subtle` digests off the JS thread; the buffer is dropped as soon
   // as the hash exists and re-read for the upload, so a queued file does not
   // hold its bytes while it waits its turn.
@@ -467,6 +483,7 @@ export async function attachFileAttachment(input: {
       file,
       identity: attrs,
       signal,
+      fence,
     });
     if (readFileAttachmentUploadStatus(attrs.id) !== "uploading") return;
     if (outcome === "cancelled") {

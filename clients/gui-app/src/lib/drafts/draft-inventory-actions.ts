@@ -11,11 +11,9 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
 import type { VersionedHostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
+import { startHostAccountFence } from "@/lib/host/host-account-fence";
 import { appLogger, describeLogError } from "@/lib/logger";
-import {
-  currentDraftBlobOwnerId,
-  putDraftBlobsForWrite,
-} from "@/lib/drafts/draft-blob-transport";
+import { putDraftBlobsForWrite } from "@/lib/drafts/draft-blob-transport";
 import {
   isDraftsCapabilityMissing,
   RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
@@ -496,13 +494,20 @@ async function publishRestoredDraft(
 ): Promise<void> {
   const { hostId, client } = owner;
   const signal = draftMirrorWriteSignal();
+  const fence = startHostAccountFence(client);
   try {
     await putDraftBlobsForWrite(hostId, client, write, {
-      ownerUserId: currentDraftBlobOwnerId(),
+      fence,
       lifetime: mirroredDraftWriteSignal(signal, write.draftId, write.kind),
     });
-    // Blob upload yielded: a mounted session may now own this write.
-    if (!draftMirrorWriteIsCurrent(signal) || !stillUnmounted()) return;
+    // Blob upload yielded: a mounted session may now own this write, and the
+    // account that restored it may have signed out.
+    if (
+      !draftMirrorWriteIsCurrent(signal) ||
+      !stillUnmounted() ||
+      !fence.admits()
+    )
+      return;
     const response = await upsertMirroredDraft(owner, write, signal);
     if (draftMirrorWriteIsCurrent(signal)) apply(response.draft);
   } catch (error: unknown) {

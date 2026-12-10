@@ -6,6 +6,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { startHostAccountFence } from "@/lib/host/host-account-fence";
 import { submitHostHeldImageHashes } from "@/lib/composer/submit-host-held-image-hashes";
 import {
   __resetHostHeldImageHashesForTests,
@@ -32,7 +33,11 @@ const request = ((_method, _params) =>
   Promise.resolve({
     ok: true as const,
   })) as HostRequester<HostRpcRegistry>["request"];
-const OK_CLIENT: DraftBlobClient = { request, requestWithOptions: request };
+const OK_CLIENT: DraftBlobClient = {
+  request,
+  requestWithOptions: request,
+  getRequestContextUserId: () => OWNER,
+};
 
 function pngBytes(): Uint8Array<ArrayBuffer> {
   return new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -61,7 +66,12 @@ function docWithHashOnlyImages(hashes: ReadonlyArray<string>): JsonContent {
 
 async function confirmedHash(): Promise<string> {
   const hash = await startImageWrite().put(pngBytes());
-  const confirmed = await putDraftBlobs(HOST, OK_CLIENT, [hash], OWNER);
+  const confirmed = await putDraftBlobs(
+    HOST,
+    OK_CLIENT,
+    [hash],
+    startHostAccountFence(OK_CLIENT),
+  );
   expect(confirmed).toEqual([hash]);
   return hash;
 }

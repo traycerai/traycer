@@ -89,6 +89,7 @@ import { handPendingSandboxSend } from "@/lib/sandboxes/pending-sandbox-send";
 import { takeReturnedSandboxRestored } from "@/lib/sandboxes/returned-sandbox";
 import type { UseNavigateResult } from "@tanstack/react-router";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
+import { signedInAccount } from "@/lib/host/__tests__/signed-in-account";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { hostQueryKeys } from "@/lib/query-keys";
 
@@ -508,6 +509,7 @@ const clients = vi.hoisted(
       string,
       {
         readonly hostId: string;
+        readonly getRequestContextUserId: () => string | null;
         readonly requestWithOptions: (
           method: string,
           params: { readonly sha256: string },
@@ -526,6 +528,7 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
     if (known !== undefined) return known;
     const created = {
       hostId,
+      getRequestContextUserId: signedInAccount,
       requestWithOptions: (
         method: string,
         params: { readonly sha256: string } | PutFileBlobVariables["request"],

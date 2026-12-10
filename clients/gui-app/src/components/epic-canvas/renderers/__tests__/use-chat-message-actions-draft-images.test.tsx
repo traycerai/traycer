@@ -107,6 +107,7 @@ const TAB_CLIENT = {
         : { ok: false as const, reason: "digest-mismatch" as const },
     );
   }) as HostRequester<HostRpcRegistry>["requestWithOptions"],
+  getRequestContextUserId: () => "user-1",
 } as HostClient<HostRpcRegistry>;
 
 vi.mock("@/hooks/host/use-tab-host-client", () => ({

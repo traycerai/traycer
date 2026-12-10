@@ -152,7 +152,10 @@ import {
   type RemovedProviderProfile,
 } from "@/components/providers/provider-profile-model";
 import { startVisibleInterval } from "@/lib/dom/visible-interval";
-import { currentDraftBlobOwnerId } from "@/lib/drafts/draft-blob-transport";
+import {
+  hostAccountFence,
+  type HostAccountFence,
+} from "@/lib/host/host-account-fence";
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
 import type {
   NestedFocusProvenance,
@@ -1422,7 +1425,12 @@ function prepareAndDeliverSend(input: {
   const surfaceKey = pendingSendSurfaceKey(send.id);
   if (deliveriesPreparing.has(send.id)) return;
   deliveriesPreparing.add(send.id);
-  void contentForHost(hostId, input.client, send.content)
+  void contentForHost(
+    hostId,
+    input.client,
+    send.content,
+    hostAccountFence(input.client, send.userId),
+  )
     .then(async (prepared) => {
       if (!preparingSendCurrent(send)) return;
       if (prepared === null) {
@@ -1529,6 +1537,8 @@ async function contentForHost(
   hostId: string,
   client: HostClient<HostRpcRegistry>,
   content: JsonContent,
+  /** The send's own account: its images are uploaded only while it is signed in. */
+  fence: HostAccountFence,
 ): Promise<{
   readonly content: JsonContent;
   readonly attachmentsByHash: boolean;
@@ -1545,7 +1555,7 @@ async function contentForHost(
           hostId,
           client,
           plan,
-          ownerUserId: currentDraftBlobOwnerId(),
+          fence,
           onProgress: null,
         })
       : {

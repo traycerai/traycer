@@ -42,6 +42,11 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { queryKeys } from "@/lib/query-keys";
 import { HostBelowMinimumError } from "@/lib/host/host-below-minimum-error";
 import {
+  hostAccountChangedError,
+  startHostAccountFence,
+  type HostAccountFence,
+} from "@/lib/host/host-account-fence";
+import {
   withHostQueryErrorBoundary,
   withHostMutationErrorBoundary,
 } from "@/lib/query/host-query-error-boundary";
@@ -657,11 +662,17 @@ export interface UseHostMutationOptions<
    * Deliberately NOT the removed `preflight`: that probed on its own connection
    * before the write, so it established a fact about a host process that could
    * be replaced before the write landed. This acts on the write's own answer.
+   *
+   * `fence` is the account the mutation started under. A remedy's own requests
+   * pass it on, and once it refuses, `redispatch` sends nothing and answers
+   * with the first response: the remedy was that account's, so its first
+   * answer is the outcome.
    */
   readonly resolveResponse?: (
     response: ResponseOfMethod<Registry, Method>,
     variables: TVariables,
     redispatch: () => Promise<ResponseOfMethod<Registry, Method>>,
+    fence: HostAccountFence,
   ) => Promise<ResponseOfMethod<Registry, Method>>;
   /**
    * Re-shapes an error thrown by the DISPATCH before the boundary normalizes
@@ -787,6 +798,7 @@ export function dispatchHostMutation<
         hostClientUnavailableError(args.method),
       );
     }
+    const fence = startHostAccountFence(client);
     const mapped = args.mapVariables(variables);
     const params =
       args.prepareRequest === undefined
@@ -798,6 +810,8 @@ export function dispatchHostMutation<
     const dispatch = (): Promise<ResponseOfMethod<Registry, Method>> => {
       const signal = args.signalFor?.(variables) ?? undefined;
       signal?.throwIfAborted();
+      if (!fence.admits())
+        return Promise.reject(hostAccountChangedError(args.method));
       if (idempotencyKey !== null) {
         return client.requestWithOptions(args.method, params, {
           idempotencyKey,
@@ -848,7 +862,13 @@ export function dispatchHostMutation<
     const response =
       resolveResponse === undefined
         ? dispatched
-        : await resolveResponse(dispatched, variables, mappedDispatch);
+        : await resolveResponse(
+            dispatched,
+            variables,
+            () =>
+              fence.admits() ? mappedDispatch() : Promise.resolve(dispatched),
+            fence,
+          );
     args.onResponse?.(response, variables);
     return response;
   });

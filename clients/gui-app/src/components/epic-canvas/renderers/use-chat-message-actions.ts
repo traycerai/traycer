@@ -62,6 +62,7 @@ import {
   isDraftBlobUnbridgeable,
   putDraftBlobs,
 } from "@/lib/drafts/draft-blob-transport";
+import { startHostAccountFence } from "@/lib/host/host-account-fence";
 import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
 import {
   draftImageInliningNeeded,
@@ -684,6 +685,8 @@ export function useChatMessageActions(
       if (inlineEditSendOutstanding(live, committedInlineEditRef.current)) {
         return;
       }
+      // The account this Save is made as, taken at the press before any wait.
+      const fence = startHostAccountFence(tabHostClient);
       // The images this editor was SEEDED with are the sent message's own, so
       // the epic already holds them and they travel as bare hashes exactly as
       // they always have. Only what the user added since is this client's to
@@ -791,15 +794,9 @@ export function useChatMessageActions(
           // chased with a second one: it arrives in the reconcile loop and
           // travels inline, which costs bytes and never an image.
           if (tabHostClient !== null && getDraftBlobBridgeSupported()) {
-            await putDraftBlobs(
-              tabHostId,
-              tabHostClient,
-              pending,
-              // Read at the upload. An account switch between Save and here
-              // must record the confirmation against whoever is signed in NOW,
-              // because that is who `hostHeldFor` will ask about.
-              currentDraftBlobOwnerId(),
-            );
+            // The Save's own account. An upload it no longer signed in would
+            // make is not sent, and the send below then ends unsent too.
+            await putDraftBlobs(tabHostId, tabHostClient, pending, fence);
           }
           await prepareDraftImageInlining({
             // Post-upload, so a digest the host just acked is never read for
@@ -838,6 +835,10 @@ export function useChatMessageActions(
               ) {
                 return;
               }
+              // The Save's hand-over to its send, after the upload and the
+              // byte reads: an edit saved as one account is never sent as the
+              // next. It ends here unsent, the edit still open.
+              if (!fence.admits()) return;
               submitPreparedEditRef.current(
                 current,
                 base64ByHash,

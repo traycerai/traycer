@@ -62,7 +62,6 @@ import { landingSendDeadlineSignal } from "@/lib/epics/held-landing-sends";
 import { reportEpicCreateRefusal } from "@/lib/epics/report-epic-create-refusal";
 import { hashOnlyImageHashes } from "@/lib/composer/image-atoms";
 import {
-  currentDraftBlobOwnerId,
   invalidateDraftBlobConfirmations,
   putDraftBlobs,
 } from "@/lib/drafts/draft-blob-transport";
@@ -170,7 +169,7 @@ export function useEpicCreateForClient(
     // person's (rebind the store) and its Repair button starts a NEW submit
     // with a fresh `epicId`; this one's remedy is the client's own and reuses
     // the id it already minted.
-    resolveResponse: async (response, variables, redispatch) => {
+    resolveResponse: async (response, variables, redispatch, fence) => {
       if (response.refusal?.kind !== "missing-attachment-bytes") {
         return response;
       }
@@ -191,7 +190,7 @@ export function useEpicCreateForClient(
       // digest mismatch) still reads as confirmed to the NEXT message that
       // carries it, which then skips the upload on a disproved ack.
       invalidateDraftBlobConfirmations(hostId, hashes);
-      await putDraftBlobs(hostId, client, hashes, currentDraftBlobOwnerId());
+      await putDraftBlobs(hostId, client, hashes, fence);
       return redispatch();
     },
     mapDispatchError: asCreateWithoutCloudVerdictError,

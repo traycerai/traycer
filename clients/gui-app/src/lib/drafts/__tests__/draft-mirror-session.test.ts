@@ -20,6 +20,7 @@ import type {
   DraftsListResponse,
   DraftsSubscribeServerFrameV11,
 } from "@traycer/protocol/host";
+import { startHostAccountFence } from "@/lib/host/host-account-fence";
 import {
   DraftMirrorSession,
   type DraftDeleteOutcome,
@@ -2547,9 +2548,18 @@ describe("DraftMirrorSession", () => {
       await gate;
       return { ok: true as const };
     }) as HostRequester<HostRpcRegistry>["request"];
-    const client: DraftBlobClient = { request, requestWithOptions: request };
+    const client: DraftBlobClient = {
+      request,
+      requestWithOptions: request,
+      getRequestContextUserId: () => BLOB_OWNER,
+    };
 
-    const uploadPromise = putDraftBlobs(BLOB_HOST, client, [hash], BLOB_OWNER);
+    const uploadPromise = putDraftBlobs(
+      BLOB_HOST,
+      client,
+      [hash],
+      startHostAccountFence(client),
+    );
     // The request has dispatched (it is parked on `gate`, inside the
     // client's own `request` call) by the time we get here - synchronous up
     // to its first await, same as every other upload-in-flight fixture in
@@ -2599,8 +2609,14 @@ describe("DraftMirrorSession", () => {
         : Promise.resolve({
             ok: true as const,
           })) as HostRequester<HostRpcRegistry>["request"];
-    const client: DraftBlobClient = { request, requestWithOptions: request };
-    expect(await putDraftBlobs(host, client, [hash], BLOB_OWNER)).toEqual([]);
+    const client: DraftBlobClient = {
+      request,
+      requestWithOptions: request,
+      getRequestContextUserId: () => BLOB_OWNER,
+    };
+    expect(
+      await putDraftBlobs(host, client, [hash], startHostAccountFence(client)),
+    ).toEqual([]);
     expect(hostWithholdsDraftBlobs(host)).toBe(true);
 
     // The host restarts into a build that has them, and the mirror re-lists.
@@ -2627,9 +2643,9 @@ describe("DraftMirrorSession", () => {
 
     expect(hostWithholdsDraftBlobs(host)).toBe(false);
     withholds = false;
-    expect(await putDraftBlobs(host, client, [hash], BLOB_OWNER)).toEqual([
-      hash,
-    ]);
+    expect(
+      await putDraftBlobs(host, client, [hash], startHostAccountFence(client)),
+    ).toEqual([hash]);
     session.close();
   });
 
@@ -2650,10 +2666,19 @@ describe("DraftMirrorSession", () => {
       await gate;
       return { ok: true as const };
     }) as HostRequester<HostRpcRegistry>["request"];
-    const client: DraftBlobClient = { request, requestWithOptions: request };
+    const client: DraftBlobClient = {
+      request,
+      requestWithOptions: request,
+      getRequestContextUserId: () => BLOB_OWNER,
+    };
     const host = "host-close-fence-eviction";
 
-    const uploadPromise = putDraftBlobs(host, client, [hash], BLOB_OWNER);
+    const uploadPromise = putDraftBlobs(
+      host,
+      client,
+      [hash],
+      startHostAccountFence(client),
+    );
     const session = new DraftMirrorSession({
       hostId: host,
       rpc: createRpc({
@@ -2692,13 +2717,17 @@ describe("DraftMirrorSession", () => {
       await gate;
       return { ok: true as const };
     }) as HostRequester<HostRpcRegistry>["request"];
-    const client: DraftBlobClient = { request, requestWithOptions: request };
+    const client: DraftBlobClient = {
+      request,
+      requestWithOptions: request,
+      getRequestContextUserId: () => BLOB_OWNER,
+    };
 
     const uploadPromise = putDraftBlobs(
       "host-close-fence-control",
       client,
       [hash],
-      BLOB_OWNER,
+      startHostAccountFence(client),
     );
     releaseUpload();
     const confirmed = await uploadPromise;

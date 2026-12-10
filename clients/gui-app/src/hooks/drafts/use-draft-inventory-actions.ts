@@ -25,6 +25,11 @@ import {
 import { openLandingDraft } from "@/lib/drafts/open-landing-draft";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
+import { startHostAccountFence } from "@/lib/host/host-account-fence";
+import {
+  forgetRetainedDraftToast,
+  rememberRetainedDraftToast,
+} from "@/lib/toast/retained-draft-toasts";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 
 /** How long the Undo action stays on screen. */
@@ -126,6 +131,8 @@ export function useDraftInventoryActions(
 
   const deleteRow = useCallback(
     (row: DraftInventoryRow, input: AnalyticsDraftInput) => {
+      // The account the delete is made as: its Undo is that account's alone.
+      const fence = startHostAccountFence(surfaceClient);
       const outcome = deleteDraftRow(row, {
         surfaceHostId: hostId,
         surfaceClient,
@@ -148,17 +155,24 @@ export function useDraftInventoryActions(
         toast("Deleted");
         return;
       }
-      toast("Deleted", {
+      const expireUndo = outcome.expireUndo;
+      // Closed at an account change, with the rest of the outgoing account's
+      // draft toasts: the deleted draft stays deleted.
+      const shownId = toast("Deleted", {
         duration: UNDO_TOAST_MS,
-        ...(outcome.expireUndo === undefined
-          ? {}
-          : {
-              onAutoClose: outcome.expireUndo,
-              onDismiss: outcome.expireUndo,
-            }),
+        onAutoClose: (shown) => {
+          forgetRetainedDraftToast(shown.id);
+          expireUndo?.();
+        },
+        onDismiss: (shown) => {
+          forgetRetainedDraftToast(shown.id);
+          expireUndo?.();
+        },
         action: {
           label: "Undo",
           onClick: () => {
+            // A click that lands before the change has closed the toast.
+            if (!fence.admits()) return;
             if (!undo()) {
               toast("Undo skipped. You typed something new here.");
               return;
@@ -170,6 +184,7 @@ export function useDraftInventoryActions(
           },
         },
       });
+      rememberRetainedDraftToast(shownId);
     },
     [binding, hostId, surfaceClient, surface],
   );

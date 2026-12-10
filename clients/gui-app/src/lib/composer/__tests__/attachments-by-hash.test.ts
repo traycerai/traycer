@@ -11,6 +11,7 @@ import {
 // The reset stays so a stream version recorded by a neighbouring suite cannot
 // leak into these cases.
 import { resetNegotiatedStreamVersions } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
+import { startHostAccountFence } from "@/lib/host/host-account-fence";
 import type { HostRpcRegistry } from "@/lib/host";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { startImageWrite } from "@/lib/composer/landing-image-store";
@@ -59,12 +60,22 @@ function neverCalledDraftBlobClient(): DraftBlobClient {
     request: () => Promise.reject(new Error("unexpected request call")),
     requestWithOptions: () =>
       Promise.reject(new Error("unexpected requestWithOptions call")),
+    getRequestContextUserId: () => OWNER,
   };
+}
+
+/** The same double with another account signed in on it. */
+function ownedBy(
+  client: DraftBlobClient,
+  userId: string | null,
+): DraftBlobClient {
+  return { ...client, getRequestContextUserId: () => userId };
 }
 
 function putBlobAckingOnly(acked: ReadonlySet<string>): DraftBlobClient {
   return {
     request: neverCalledDraftBlobClient().request,
+    getRequestContextUserId: () => OWNER,
     requestWithOptions: ((method: string, params: unknown) => {
       if (method !== "drafts.putBlob") {
         return Promise.reject(new Error(`unexpected method ${method}`));
@@ -82,6 +93,7 @@ function putBlobAckingOnly(acked: ReadonlySet<string>): DraftBlobClient {
 function hostUnsupportedDraftBlobClient(): DraftBlobClient {
   return {
     request: neverCalledDraftBlobClient().request,
+    getRequestContextUserId: () => OWNER,
     requestWithOptions: () =>
       Promise.reject(
         new HostRpcError({
@@ -174,7 +186,7 @@ describe("confirmAttachmentsByHash", () => {
       hostId,
       client,
       plan,
-      ownerUserId: OWNER,
+      fence: startHostAccountFence(client),
       onProgress: null,
     });
 
@@ -199,9 +211,9 @@ describe("confirmAttachmentsByHash", () => {
 
     const confirmed = await confirmAttachmentsByHash({
       hostId,
-      client,
+      client: ownedBy(client, null),
       plan,
-      ownerUserId: null,
+      fence: startHostAccountFence(ownedBy(client, null)),
       onProgress: null,
     });
 
@@ -212,7 +224,7 @@ describe("confirmAttachmentsByHash", () => {
       hostId,
       client,
       plan,
-      ownerUserId: OWNER,
+      fence: startHostAccountFence(client),
       onProgress: null,
     });
 
@@ -226,6 +238,7 @@ describe("confirmAttachmentsByHash", () => {
     let putBlobCalls = 0;
     const countingClient: DraftBlobClient = {
       request: neverCalledDraftBlobClient().request,
+      getRequestContextUserId: () => OWNER,
       requestWithOptions: ((method: string, params: unknown) => {
         putBlobCalls += 1;
         return putBlobAckingOnly(new Set([hash])).requestWithOptions(
@@ -241,7 +254,12 @@ describe("confirmAttachmentsByHash", () => {
       }) as HostRequester<HostRpcRegistry>["requestWithOptions"],
     };
     // Paste-time upload already confirmed the hash, for THIS owner.
-    await putDraftBlobs(hostId, countingClient, [hash], OWNER);
+    await putDraftBlobs(
+      hostId,
+      countingClient,
+      [hash],
+      startHostAccountFence(countingClient),
+    );
     expect(putBlobCalls).toBe(1);
 
     const plan: AttachmentsByHashPlan = {
@@ -253,7 +271,7 @@ describe("confirmAttachmentsByHash", () => {
       hostId,
       client: countingClient,
       plan,
-      ownerUserId: OWNER,
+      fence: startHostAccountFence(countingClient),
       onProgress: null,
     });
 
@@ -271,7 +289,12 @@ describe("confirmAttachmentsByHash", () => {
     const pendingHash = await startImageWrite().put(pngBytesB());
     const client = putBlobAckingOnly(new Set([confirmedHash, pendingHash]));
     // Confirm one hash up front, outside the call under test.
-    await putDraftBlobs(hostId, client, [confirmedHash], OWNER);
+    await putDraftBlobs(
+      hostId,
+      client,
+      [confirmedHash],
+      startHostAccountFence(client),
+    );
 
     const plan: AttachmentsByHashPlan = {
       eligible: [confirmedHash, pendingHash],
@@ -283,7 +306,7 @@ describe("confirmAttachmentsByHash", () => {
       hostId,
       client,
       plan,
-      ownerUserId: OWNER,
+      fence: startHostAccountFence(client),
       onProgress: (update) => progress.push(update),
     });
 
@@ -343,7 +366,12 @@ describe("createAttachmentsByHashSupported", () => {
       "epic.create": { major: 1, minor: 2 },
     });
     const hash = await startImageWrite().put(pngBytesA());
-    await putDraftBlobs(HOST, hostUnsupportedDraftBlobClient(), [hash], OWNER);
+    await putDraftBlobs(
+      HOST,
+      hostUnsupportedDraftBlobClient(),
+      [hash],
+      startHostAccountFence(hostUnsupportedDraftBlobClient()),
+    );
 
     expect(createAttachmentsByHashSupported(HOST, "epic.create")).toBe(false);
   });

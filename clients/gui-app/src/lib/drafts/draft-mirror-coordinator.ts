@@ -15,6 +15,7 @@ import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host
 import type { VersionedHostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type { HostRpcRegistry } from "@/lib/host";
+import { startHostAccountFence } from "@/lib/host/host-account-fence";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
@@ -753,7 +754,7 @@ const sink: DraftMirrorSink = {
     const client = sessionClients.get(hostId);
     if (client === undefined) return write;
     const confirmed = await putDraftBlobsForWrite(hostId, client, write, {
-      ownerUserId: currentDraftBlobOwnerId(),
+      fence: startHostAccountFence(client),
       lifetime: mirroredDraftWriteSignal(signal, write.draftId, write.kind),
     });
     if (draftMirrorWriteIsCurrent(signal))
@@ -1995,17 +1996,16 @@ export async function adoptUnadoptedLandingDraftsForHost(
   // each draft's blobs in turn put N serialized round trips in front of the
   // first upsert of every bootstrap flush. The uploads are independent.
   const uploads: Promise<void>[] = [];
+  const fence = startHostAccountFence(client ?? null);
   for (const draft of collectUnadoptedLandingDrafts()) {
     if (wanted !== null && !wanted.has(draft.id)) continue;
     adoptLandingDraft(draft.id, hostId);
     if (client === undefined) continue;
     const hashes = blobHashesFromContent(draft.content);
     uploads.push(
-      putDraftBlobs(hostId, client, hashes, currentDraftBlobOwnerId()).then(
-        (confirmed) => {
-          rememberLandingBlobsOnHost(draft.id, confirmed);
-        },
-      ),
+      putDraftBlobs(hostId, client, hashes, fence).then((confirmed) => {
+        rememberLandingBlobsOnHost(draft.id, confirmed);
+      }),
     );
   }
   await Promise.all(uploads);

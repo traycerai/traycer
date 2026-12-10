@@ -2,11 +2,9 @@ import { useEffect, useRef } from "react";
 import { toast } from "sonner";
 import { queuedPreparationFailureFromEventMetadata } from "@traycer/protocol/persistence/epic/chat-events";
 import type { OpenChatQueueState } from "@traycer/protocol/host/agent/gui/subscribe";
-import {
-  currentDraftBlobOwnerId,
-  type DraftBlobClient,
-} from "@/lib/drafts/draft-blob-transport";
+import type { DraftBlobClient } from "@/lib/drafts/draft-blob-transport";
 import { repairQueuedPromptBlobs } from "@/lib/drafts/queued-prompt-blob-repair";
+import { startHostAccountFence } from "@/lib/host/host-account-fence";
 import type { OpenChatEvent } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 
 /**
@@ -263,18 +261,25 @@ export function useQueuedPromptBlobRepair(input: {
       // The paused episode this pass belongs to. A resume that lands in a
       // LATER episode is answering a pause the user has since replaced.
       const episodeAtStart = pausedEpisodeRef.current;
+      // Read HERE rather than captured in the effect's closure: the
+      // confirmations this repair records are keyed by account, and the
+      // account can change between the refusal landing and this pass running.
+      // The pass belongs to the account signed in as it starts, and it neither
+      // uploads nor resumes the queue once that account is gone.
+      const fence = startHostAccountFence(client);
       void repairQueuedPromptBlobs({
         hostId,
         client,
         missingHashes: failure.missingHashes,
-        // Read HERE rather than captured in the effect's closure: the
-        // confirmations this repair records are keyed by account, and the
-        // account can change between the refusal landing and this pass running.
-        // Recording under the identity that is live at the upload is the only
-        // reading that matches what the send gate will later ask.
-        ownerUserId: currentDraftBlobOwnerId(),
+        fence,
       }).then(
         (verdict) => {
+          // Nothing to narrate: the queue stays paused as it was, for whoever
+          // is signed in to resume by hand.
+          if (!fence.admits()) {
+            releaseAttempt();
+            return;
+          }
           if (verdict === "repaired") {
             // RE-CHECKED AT FULFILMENT against the live queue, because the
             // world moved while the bytes were uploading and `resumeQueue` is
