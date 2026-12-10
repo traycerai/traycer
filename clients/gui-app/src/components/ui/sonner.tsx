@@ -1,11 +1,14 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
-import { Toaster as Sonner, type ToasterProps } from "sonner";
+import { Toaster as Sonner, toast, type ToasterProps } from "sonner";
+import { flushSync } from "react-dom";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { DismissableLayer } from "radix-ui/internal";
 import {
   CircleCheckIcon,
@@ -104,6 +107,19 @@ const MOBILE_APP_TOASTER_TOP = `calc(var(--safe-area-inset-top) + ${APP_HEADER_H
 const MOBILE_APP_TOASTER_OFFSET = { top: MOBILE_APP_TOASTER_TOP };
 
 const Toaster = ({ ...props }: ToasterProps) => {
+  const [accountGeneration, setAccountGeneration] = useState(0);
+  // Clear the outgoing account's toasts before effects announce the new state.
+  useLayoutEffect(
+    () =>
+      useAuthStore.subscribe((next, previous) => {
+        if (next.contextMetadata?.userId !== previous.contextMetadata?.userId) {
+          toast.dismiss();
+          // Retire Sonner's pending dismissals before a new account can reuse an id.
+          flushSync(() => setAccountGeneration((generation) => generation + 1));
+        }
+      }),
+    [],
+  );
   const resolvedTheme = useSyncExternalStore(
     subscribeResolvedTheme,
     getResolvedTheme,
@@ -154,7 +170,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
     return () => {
       observer.disconnect();
     };
-  }, []);
+  }, [accountGeneration]);
 
   useEffect(() => subscribeTileRects(recomputeAnchor), [recomputeAnchor]);
 
@@ -165,6 +181,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
       onPointerDownCapture={allowErrorToastTextSelection}
     >
       <Sonner
+        key={accountGeneration}
         ref={sectionRef}
         className="toaster group"
         icons={{
