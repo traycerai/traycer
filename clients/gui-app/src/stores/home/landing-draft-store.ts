@@ -304,8 +304,16 @@ export interface InstallLandingDraftInput {
   };
 }
 
+interface OmittedLandingDraft {
+  readonly id: string;
+  readonly adoptionHostId: string;
+  readonly closed: boolean;
+}
+
 interface LandingDraftStoreState {
   readonly drafts: ReadonlyArray<LandingDraftTab>;
+  /** Views whose bodies were outside the browser cache's offline budget. */
+  readonly omittedDrafts: ReadonlyMap<string, OmittedLandingDraft>;
   readonly pendingLandingDraftId: string | null;
   readonly activeDraftId: string | null;
   /**
@@ -545,6 +553,8 @@ export function setLandingDraftDesktopProjectionBridge(
   hasAppliedDesktopProjection = false;
   imageAdoptionAttemptedDraftIds.clear();
   setLandingDraftLocalPersistenceEnabled(bridge === null);
+  if (bridge !== null && useLandingDraftStore.getState().omittedDrafts.size > 0)
+    useLandingDraftStore.setState({ omittedDrafts: new Map() });
 }
 
 /** Main's copy of this window's landing drafts, brought up to date. */
@@ -1143,10 +1153,18 @@ function destroyLandingDraft(
   id: string,
   cause: "discard" | "host-delete" | "pending-launch",
 ): void {
-  const { drafts, activeDraftId } = get();
+  const { drafts, activeDraftId, omittedDrafts } = get();
   const closing = drafts.find((d) => d.id === id);
   if (closing === undefined) {
     if (cause === "host-delete") {
+      if (omittedDrafts.has(id) && retireLandingDraft(id, null)) {
+        set({
+          omittedDrafts: filterOmittedDrafts(
+            omittedDrafts,
+            (row) => row.id !== id,
+          ),
+        });
+      }
       if (!desktopLandingSends()) completeLandingDraftDelete(id);
       pruneRecoveryDraft(id);
     }
@@ -1258,6 +1276,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
   persist(
     (set, get) => ({
       drafts: [],
+      omittedDrafts: new Map(),
       pendingLandingDraftId: null,
       activeDraftId: null,
       resumeDraftId: null,
@@ -1840,21 +1859,27 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       // in.
       // With local persistence off (desktop, whose window file holds the
       // drafts) nothing is written, so nothing is serialized either.
-      partialize: (state) => ({
-        drafts: (localPersistenceEnabled
+      partialize: (state) => {
+        const { drafts, omittedDrafts } = localPersistenceEnabled
           ? persistedLandingMirrors(state)
-          : []
-        ).map((draft) => ({
-          ...draft,
-          settings:
-            draft.settings === null
-              ? null
-              : chatRunSettingsSchemaPreUltracode.parse(draft.settings),
-          ...stripBase64ImageNodesWithSelection(draft.content, draft.selection),
-        })),
-        activeDraftId: state.activeDraftId,
-        resumeDraftId: state.resumeDraftId,
-      }),
+          : { drafts: [], omittedDrafts: [] };
+        return {
+          drafts: drafts.map((draft) => ({
+            ...draft,
+            settings:
+              draft.settings === null
+                ? null
+                : chatRunSettingsSchemaPreUltracode.parse(draft.settings),
+            ...stripBase64ImageNodesWithSelection(
+              draft.content,
+              draft.selection,
+            ),
+          })),
+          omittedDrafts,
+          activeDraftId: state.activeDraftId,
+          resumeDraftId: state.resumeDraftId,
+        };
+      },
       // Sanitize the localStorage payload on rehydration the same way
       // `readProjectedDrafts` sanitizes the desktop projection, so a legacy tab
       // (pre-`content` retype / pre-`workspace`) can't rehydrate a shape whose
@@ -1868,6 +1893,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         return {
           ...currentState,
           drafts,
+          omittedDrafts: parseOmittedDrafts(persisted.omittedDrafts, drafts),
           activeDraftId: parsePersistedActiveDraftId(
             persisted.activeDraftId,
             drafts,
@@ -3186,7 +3212,7 @@ export function adoptLandingDraft(draftId: string, hostId: string): void {
 function incomingClosedState(
   origin: DraftDocument["origin"],
   portableClosed: boolean,
-  existing: LandingDraftTab | undefined,
+  existing: Pick<LandingDraftTab, "closed" | "adoption" | "origin"> | undefined,
 ): boolean {
   if (existing === undefined) return portableClosed;
   // Foreign to the placement: a replica, or an own row adopted on a host
@@ -3303,6 +3329,7 @@ function landingRowFromHostDocument(
   document: Extract<DraftDocument, { readonly kind: "landing" }>,
   content: JsonContent,
   existing: LandingDraftTab | undefined,
+  omitted: OmittedLandingDraft | undefined,
 ): LandingDraftTab {
   return {
     id: document.draftId,
@@ -3334,7 +3361,12 @@ function landingRowFromHostDocument(
     closed: incomingClosedState(
       document.origin,
       document.portable.closed,
-      existing,
+      existing ??
+        (omitted && {
+          closed: omitted.closed,
+          adoption: { state: "adopted", hostId: omitted.adoptionHostId },
+          origin: null,
+        }),
     ),
     returnedSandbox: keptReturnedSandbox(existing),
     namedHostId: keptNamedHostId(existing),
@@ -3373,6 +3405,7 @@ function planLandingHostDocument(
   document: LandingHostDocument,
   content: JsonContent,
   existing: LandingDraftTab | undefined,
+  omitted: OmittedLandingDraft | undefined,
 ): LandingHostDocumentPlan {
   if (!landingDraftMayRestore(document.draftId)) return { kind: "refused" };
   // Image reads can finish out of order after subscribe-frame admission.
@@ -3397,7 +3430,7 @@ function planLandingHostDocument(
     return { kind: "merge", existing, importedEdit };
   return {
     kind: "row",
-    next: landingRowFromHostDocument(document, content, existing),
+    next: landingRowFromHostDocument(document, content, existing, omitted),
   };
 }
 
@@ -3439,7 +3472,10 @@ interface LandingHostRow {
 function withLandingHostRows(
   state: LandingDraftStoreState,
   rows: ReadonlyArray<LandingHostRow>,
-): Pick<LandingDraftStoreState, "drafts" | "activeDraftId" | "resumeDraftId"> {
+): Pick<
+  LandingDraftStoreState,
+  "drafts" | "omittedDrafts" | "activeDraftId" | "resumeDraftId"
+> {
   const written = new Map<string, LandingDraftTab>();
   let { activeDraftId, resumeDraftId } = state;
   for (const { document, next } of rows) {
@@ -3458,7 +3494,11 @@ function withLandingHostRows(
     ...state.drafts.filter((draft) => !written.has(draft.id)),
     ...written.values(),
   ];
-  return { drafts, activeDraftId, resumeDraftId };
+  const omittedDrafts = filterOmittedDrafts(
+    state.omittedDrafts,
+    (row) => !written.has(row.id),
+  );
+  return { drafts, omittedDrafts, activeDraftId, resumeDraftId };
 }
 
 /**
@@ -3471,10 +3511,14 @@ export function applyLandingHostDocument(
   content: JsonContent,
 ): boolean {
   if (document.kind !== "landing") return false;
-  const existing = useLandingDraftStore
-    .getState()
-    .drafts.find((draft) => draft.id === document.draftId);
-  const plan = planLandingHostDocument(document, content, existing);
+  const state = useLandingDraftStore.getState();
+  const existing = state.drafts.find((draft) => draft.id === document.draftId);
+  const plan = planLandingHostDocument(
+    document,
+    content,
+    existing,
+    state.omittedDrafts.get(document.draftId),
+  );
   if (plan.kind === "refused") return false;
   if (plan.kind === "merge") {
     mergeLandingHostDocument(document, plan.existing, plan.importedEdit);
@@ -3534,6 +3578,7 @@ export function applyLandingHostDocuments(
         document,
         document.portable.content,
         existing,
+        useLandingDraftStore.getState().omittedDrafts.get(document.draftId),
       );
       if (plan.kind === "refused") {
         results[index] = { taken: false };
@@ -3703,6 +3748,13 @@ export function dropLandingAbsentFromList(
     if (listedIds.has(draft.id) || !landingDraftMayRestore(draft.id)) continue;
     useLandingDraftStore.getState().dropLocalMirror(draft.id);
   }
+  const before = useLandingDraftStore.getState().omittedDrafts;
+  const omittedDrafts = filterOmittedDrafts(
+    before,
+    (row) => row.adoptionHostId !== hostId || listedIds.has(row.id),
+  );
+  if (omittedDrafts !== before)
+    useLandingDraftStore.setState({ omittedDrafts });
 }
 
 /**
@@ -3751,12 +3803,16 @@ export function rememberLandingBlobsOnHost(
  */
 function persistedLandingMirrors({
   drafts,
+  omittedDrafts,
   activeDraftId,
   resumeDraftId,
 }: Pick<
   LandingDraftStoreState,
-  "drafts" | "activeDraftId" | "resumeDraftId"
->): ReadonlyArray<LandingDraftTab> {
+  "drafts" | "omittedDrafts" | "activeDraftId" | "resumeDraftId"
+>): {
+  readonly drafts: readonly LandingDraftTab[];
+  readonly omittedDrafts: readonly OmittedLandingDraft[];
+} {
   // Only confirmed own mirrors count. A restored replica knows its host
   // before the listing supplies its origin and must not displace an own row.
   const adopted = drafts.filter(
@@ -3768,19 +3824,72 @@ function persistedLandingMirrors({
       draft.generation <= draft.syncedGeneration,
   );
   const overflow = adopted.length - MAX_LOCAL_ADOPTED_LANDING_MIRRORS;
-  if (overflow <= 0) return drafts;
+  if (overflow <= 0)
+    return { drafts, omittedDrafts: [...omittedDrafts.values()] };
   const recoveryIds = recoveryDraftIds();
   const unwritable = adopted.filter(
     (draft) =>
       !recoveryIds.has(draft.id) && !landingDraftPinsLocalImageBytes(draft),
   );
-  const unwrittenIds = new Set(
-    [...unwritable]
-      .sort((left, right) => left.lastTouchedAt - right.lastTouchedAt)
-      .slice(0, overflow)
-      .map((draft) => draft.id),
-  );
-  return drafts.filter((draft) => !unwrittenIds.has(draft.id));
+  const unwritten = unwritable
+    .sort((left, right) => left.lastTouchedAt - right.lastTouchedAt)
+    .slice(0, overflow);
+  const unwrittenIds = new Set(unwritten.map((draft) => draft.id));
+  const views = new Map(omittedDrafts);
+  for (const draft of unwritten) {
+    if (draft.adoption.state === "adopted") {
+      views.set(draft.id, {
+        id: draft.id,
+        adoptionHostId: draft.adoption.hostId,
+        closed: draft.closed,
+      });
+    }
+  }
+  return {
+    drafts: drafts.filter((draft) => !unwrittenIds.has(draft.id)),
+    omittedDrafts: [...views.values()],
+  };
+}
+
+function parseOmittedDrafts(
+  value: unknown,
+  drafts: readonly LandingDraftTab[],
+): ReadonlyMap<string, OmittedLandingDraft> {
+  const omitted = new Map<string, OmittedLandingDraft>();
+  if (!localPersistenceEnabled || !Array.isArray(value)) return omitted;
+  const cached = new Set(drafts.map((draft) => draft.id));
+  for (const row of value) {
+    if (
+      !isRecord(row) ||
+      typeof row.id !== "string" ||
+      row.id === "" ||
+      typeof row.adoptionHostId !== "string" ||
+      row.adoptionHostId === "" ||
+      typeof row.closed !== "boolean" ||
+      cached.has(row.id) ||
+      landingDraftIsRetired(row.id)
+    )
+      continue;
+    omitted.set(row.id, {
+      id: row.id,
+      adoptionHostId: row.adoptionHostId,
+      closed: row.closed,
+    });
+  }
+  return omitted;
+}
+
+function filterOmittedDrafts(
+  omitted: ReadonlyMap<string, OmittedLandingDraft>,
+  keep: (draft: OmittedLandingDraft) => boolean,
+): ReadonlyMap<string, OmittedLandingDraft> {
+  let next: Map<string, OmittedLandingDraft> | undefined;
+  for (const row of omitted.values()) {
+    if (keep(row)) continue;
+    next ??= new Map(omitted);
+    next.delete(row.id);
+  }
+  return next ?? omitted;
 }
 
 /**
@@ -3788,10 +3897,15 @@ function persistedLandingMirrors({
  * a pending host delete: the owner receipt still routes reconnect retries.
  */
 export function dropRetiredLandingDrafts(): void {
-  const retired = useLandingDraftStore
-    .getState()
-    .drafts.filter((draft) => landingDraftIsRetired(draft.id));
-  if (retired.length === 0) return;
+  const state = useLandingDraftStore.getState();
+  const retired = state.drafts.filter((draft) =>
+    landingDraftIsRetired(draft.id),
+  );
+  const omittedDrafts = filterOmittedDrafts(
+    state.omittedDrafts,
+    (row) => !landingDraftIsRetired(row.id),
+  );
+  if (retired.length === 0 && omittedDrafts === state.omittedDrafts) return;
   for (const draft of retired) {
     if (desktopLandingDraftIsDelivered(draft.id))
       draftRuntimeRegistry.flush(draft.id);
@@ -3800,6 +3914,7 @@ export function dropRetiredLandingDrafts(): void {
   }
   useLandingDraftStore.setState((state) => ({
     drafts: state.drafts.filter((draft) => !landingDraftIsRetired(draft.id)),
+    omittedDrafts,
     activeDraftId:
       state.activeDraftId !== null && landingDraftIsRetired(state.activeDraftId)
         ? null

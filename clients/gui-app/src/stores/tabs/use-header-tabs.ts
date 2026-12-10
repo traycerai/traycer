@@ -1,7 +1,6 @@
 import { useLandingDraftRetirements } from "@/lib/persist/landing-sends-port";
 import { useMemo, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { shallow } from "zustand/shallow";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicViewTab } from "@/stores/epics/canvas/types";
 import {
@@ -360,10 +359,14 @@ export function useHeaderTabForRef(ref: TabRef | null): HeaderTab | null {
   const cachedDraft = useLandingDraftStore((state) =>
     ref?.kind === "draft" ? landingDraftById(state.drafts, ref.id) : null,
   );
-  const draft = useLandingDraftRetirements(() =>
-    cachedDraft !== null && isOpenLandingDraft(cachedDraft)
-      ? cachedDraft
-      : null,
+  // A host-only row rewrite keeps the mounted tab model when the displayed
+  // fields are equal. The last model belongs to this subscription.
+  const draft = useLandingDraftRetirements(
+    useShallow(() =>
+      cachedDraft !== null && isOpenLandingDraft(cachedDraft)
+        ? draftHeaderTab(cachedDraft)
+        : null,
+    ),
   );
   const system = useTabsStore((state) => {
     if (ref?.kind === "history") return state.systemTabs.history;
@@ -388,7 +391,7 @@ export function useHeaderTabForRef(ref: TabRef | null): HeaderTab | null {
     return memoizedEpicHeaderTab(epic, hostId, lockSnapshot);
   }
   if (ref.kind === "draft") {
-    return draft === null ? null : draftHeaderTab(draft);
+    return draft;
   }
   if (ref.kind === "tracy") {
     return tracy === null
@@ -466,22 +469,8 @@ const epicHeaderTabCache = new WeakMap<
   Map<EpicHeaderTabCacheKey, HeaderTab>
 >();
 const draftHeaderTabCache = new WeakMap<LandingDraftTab, HeaderTab>();
-/**
- * Each draft's last built tab. A draft's tab shows only its id and the title
- * of its text, so a row rewritten for anything else (a relaunch's listing
- * rewrites every row) builds an equal tab, and handing back the one already
- * built keeps every strip boundary below it from rendering again.
- */
-const lastDraftHeaderTab = new Map<string, HeaderTab>();
-
 function draftHeaderTab(draft: LandingDraftTab): HeaderTab {
-  return memoizedHeaderTab(draftHeaderTabCache, draft, (source) => {
-    const built = TAB_KINDS.draft.build(source);
-    const previous = lastDraftHeaderTab.get(source.id);
-    if (previous !== undefined && shallow(previous, built)) return previous;
-    lastDraftHeaderTab.set(source.id, built);
-    return built;
-  });
+  return memoizedHeaderTab(draftHeaderTabCache, draft, TAB_KINDS.draft.build);
 }
 const tracyHeaderTabCache = new WeakMap<TracySurfaceSource, HeaderTab>();
 

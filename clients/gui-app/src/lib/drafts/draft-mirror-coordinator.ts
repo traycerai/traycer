@@ -687,9 +687,11 @@ function addHeldStoreDraftIds(ids: Set<string>): void {
   for (const draftId of Object.keys(composer.pendingSubmittedDraftDeletes)) {
     ids.add(draftId);
   }
-  for (const draft of useLandingDraftStore.getState().drafts) {
+  const landing = useLandingDraftStore.getState();
+  for (const draft of landing.drafts) {
     ids.add(draft.id);
   }
+  for (const id of landing.omittedDrafts.keys()) ids.add(id);
   for (const chatDrafts of Object.values(
     useInterviewDraftStore.getState().draftsByAddress,
   )) {
@@ -1105,8 +1107,10 @@ function rejectRetiredDraftDocument(document: DraftDocument): boolean {
  * `inheritableLandingTabs`).
  */
 function rememberInheritableLandingTab(draftId: string): void {
-  const { drafts, activeDraftId } = useLandingDraftStore.getState();
-  const row = drafts.find((draft) => draft.id === draftId);
+  const { drafts, omittedDrafts, activeDraftId } =
+    useLandingDraftStore.getState();
+  const row =
+    drafts.find((draft) => draft.id === draftId) ?? omittedDrafts.get(draftId);
   if (row === undefined || row.closed) {
     inheritableLandingTabs.delete(draftId);
     return;
@@ -1133,9 +1137,10 @@ function rekeyLandingTabInPlace(
   document: Extract<DraftDocument, { kind: "landing" }>,
 ): boolean {
   if (document.supersedes === null) return false;
-  const ancestor = useLandingDraftStore
-    .getState()
-    .drafts.find((draft) => draft.id === document.supersedes);
+  const { drafts, omittedDrafts } = useLandingDraftStore.getState();
+  const ancestor =
+    drafts.find((draft) => draft.id === document.supersedes) ??
+    omittedDrafts.get(document.supersedes);
   if (ancestor === undefined || ancestor.closed) return false;
   let replaced: TabRef | null;
   try {
@@ -1183,8 +1188,11 @@ function inheritLandingTab(
   document: Extract<DraftDocument, { kind: "landing" }>,
 ): void {
   if (document.supersedes === null) return;
-  const { drafts, activeDraftId } = useLandingDraftStore.getState();
-  const ancestor = drafts.find((draft) => draft.id === document.supersedes);
+  const { drafts, omittedDrafts, activeDraftId } =
+    useLandingDraftStore.getState();
+  const ancestor =
+    drafts.find((draft) => draft.id === document.supersedes) ??
+    omittedDrafts.get(document.supersedes);
   let view: { readonly active: boolean } | undefined;
   if (ancestor === undefined) {
     view = inheritableLandingTabs.get(document.supersedes);

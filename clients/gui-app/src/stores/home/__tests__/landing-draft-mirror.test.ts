@@ -1,5 +1,10 @@
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
-import { listDrafts } from "@/lib/drafts/__tests__/draft-listing-test-support";
+import {
+  landingDocument,
+  listDrafts,
+  listDraftsOnHost,
+  OWNER_HOST_ID,
+} from "@/lib/drafts/__tests__/draft-listing-test-support";
 import "fake-indexeddb/auto";
 import { createElement, Profiler } from "react";
 import { act, render, renderHook } from "@testing-library/react";
@@ -55,7 +60,7 @@ import {
   useNewConversationModalStore,
 } from "@/stores/epics/new-conversation-modal-store";
 import { notifyDraftLocalDelete } from "@/lib/drafts/draft-local-edits";
-import { scopedPersistKey, STORE_KEYS } from "@/lib/persist";
+import { persistKey, scopedPersistKey, STORE_KEYS } from "@/lib/persist";
 import {
   adoptLandingDraft,
   applyLandingDraftDesktopProjection,
@@ -86,6 +91,7 @@ import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import { useHeaderTabForRef } from "@/stores/tabs/use-header-tabs";
 import {
   flattenLayoutRefs,
+  findStripItemForRef,
   tabRefKey,
   type PersistedTabStripLayout,
 } from "@/stores/tabs/layout";
@@ -144,6 +150,33 @@ function persistedLandingDraftIds(): string[] {
     throw new Error("landing draft persist payload has an unexpected shape");
   }
   return parsed.state.drafts.map((draft: { id: string }) => draft.id);
+}
+
+async function reloadWebLandingAndTabs(): Promise<void> {
+  const tabKey = persistKey(STORE_KEYS.tabs);
+  const storedDrafts = window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY);
+  const storedTabs = window.localStorage.getItem(tabKey);
+  if (storedDrafts === null || storedTabs === null)
+    throw new Error("the web stores did not save their state");
+  resetDraftMirrorCoordinatorForTests();
+  __resetTabSyncCoordinatorForTesting();
+  const ready = Promise.withResolvers<void>();
+  installTabSyncCoordinator({ readyPromise: ready.promise });
+  useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
+  useTabsStore.setState(useTabsStore.getInitialState(), true);
+  window.localStorage.setItem(LANDING_DRAFT_PERSIST_KEY, storedDrafts);
+  window.localStorage.setItem(tabKey, storedTabs);
+  await useLandingDraftStore.persist.rehydrate();
+  await useTabsStore.persist.rehydrate();
+  ready.resolve();
+  await ready.promise;
+}
+
+function listedWebLandingDrafts(count: number) {
+  return Array.from({ length: count }, (_, index) => ({
+    ...landingDocument(`web-draft-${index}`, 1, `Web draft ${index}`),
+    lastTouchedAt: index,
+  }));
 }
 
 function frozenLandingHostDocument(
@@ -218,6 +251,7 @@ describe("landing draft host-mirror bookkeeping", () => {
     installFreshIndexedDb();
     useLandingDraftStore.setState({
       drafts: [],
+      omittedDrafts: new Map(),
       activeDraftId: null,
       resumeDraftId: null,
     });
@@ -229,6 +263,7 @@ describe("landing draft host-mirror bookkeeping", () => {
   afterEach(() => {
     useLandingDraftStore.setState({
       drafts: [],
+      omittedDrafts: new Map(),
       activeDraftId: null,
       resumeDraftId: null,
     });
@@ -798,6 +833,144 @@ describe("landing draft host-mirror bookkeeping", () => {
       ),
     }));
     expect(persistedLandingDraftIds()).not.toContain("adopted-0");
+  });
+
+  describe("browser reload with a draft body outside the offline cache", () => {
+    beforeEach(async () => {
+      useTabsStore.setState(useTabsStore.getInitialState(), true);
+      __resetTabSyncCoordinatorForTesting();
+      const ready = Promise.resolve();
+      installTabSyncCoordinator({ readyPromise: ready });
+      await ready;
+    });
+
+    afterEach(() => {
+      useTabsStore.setState(useTabsStore.getInitialState(), true);
+      __resetTabSyncCoordinatorForTesting();
+    });
+
+    it.each(["present", "absent", "tombstoned", "superseded"] as const)(
+      "keeps the saved split until the owner lists the omitted draft as %s",
+      async (outcome) => {
+        const [oldest, retained, ...newer] = listedWebLandingDrafts(32);
+        const rows = [oldest, retained, ...newer];
+        await listDraftsOnHost(rows, [], OWNER_HOST_ID);
+        const left: TabRef = { kind: "draft", id: oldest.draftId };
+        const right: TabRef = { kind: "draft", id: retained.draftId };
+        expect(
+          tabCommandCoordinator.pairTabs({
+            left,
+            right,
+            focusedRef: right,
+            splitId: "saved-web-split",
+            leftRatio: 0.6,
+          }),
+        ).toBe(true);
+        expect(persistedLandingDraftIds()).not.toContain(oldest.draftId);
+
+        await reloadWebLandingAndTabs();
+        const layoutItem = () =>
+          findStripItemForRef(useTabsStore.getState(), right);
+        const split = {
+          kind: "split",
+          id: "saved-web-split",
+          left: { kind: "tab", ref: left },
+          right: { kind: "tab", ref: right },
+        };
+        expect(
+          useLandingDraftStore
+            .getState()
+            .drafts.some(({ id }) => id === left.id),
+        ).toBe(false);
+        expect(layoutItem()).toMatchObject(split);
+        await listDraftsOnHost([], [], "unrelated-host");
+        expect(layoutItem()).toMatchObject(split);
+        // A local write and a second reload before the owner answers still
+        // leave this view waiting on the same body.
+        useLandingDraftStore.getState().clearActiveDraft();
+        await reloadWebLandingAndTabs();
+        expect(layoutItem()).toMatchObject(split);
+
+        const successor = {
+          ...landingDocument("web-draft-successor", 2, "Replacement draft"),
+          supersedes: oldest.draftId,
+        };
+        const listed = [retained, ...newer];
+        if (outcome === "present") listed.unshift(oldest);
+        if (outcome === "superseded")
+          listed.unshift({ ...successor, lastTouchedAt: 32 });
+        await listDraftsOnHost(
+          listed,
+          outcome === "tombstoned" ? [oldest.draftId] : [],
+          OWNER_HOST_ID,
+        );
+        expect(useLandingDraftStore.getState().omittedDrafts.has(left.id)).toBe(
+          false,
+        );
+        if (outcome === "present") {
+          expect(layoutItem()).toMatchObject(split);
+          expect(tabSourceRefs()).toContainEqual(left);
+        } else if (outcome === "superseded") {
+          expect(layoutItem()).toMatchObject({
+            ...split,
+            left: {
+              kind: "tab",
+              ref: { kind: "draft", id: successor.draftId },
+            },
+          });
+          expect(landingDraftIsRetired(left.id)).toBe(true);
+        } else {
+          expect(layoutItem()).toMatchObject({ kind: "tab", ref: right });
+          expect(tabSourceRefs()).not.toContainEqual(left);
+          expect(landingDraftIsRetired(left.id)).toBe(outcome === "tombstoned");
+        }
+      },
+    );
+
+    it.each([false, true])(
+      "restores a device-local view with closed=%s after the owner lists it",
+      async (closed) => {
+        const [oldest, retained, ...newer] = listedWebLandingDrafts(32);
+        const rows = [
+          { ...oldest, portable: { ...oldest.portable, closed: !closed } },
+          retained,
+          ...newer,
+        ];
+        bindLandingAdoptionHost("placement-host");
+        await listDraftsOnHost(rows, [], OWNER_HOST_ID);
+        const store = useLandingDraftStore.getState();
+        if (closed) store.closeDraft(oldest.draftId);
+        else store.openDraft(oldest.draftId);
+        store.openDraft(retained.draftId);
+        expect(persistedLandingDraftIds()).not.toContain(oldest.draftId);
+
+        await reloadWebLandingAndTabs();
+        expect(
+          useLandingDraftStore
+            .getState()
+            .drafts.some(({ id }) => id === oldest.draftId),
+        ).toBe(false);
+        bindLandingAdoptionHost("placement-host");
+        await listDraftsOnHost(rows, [], OWNER_HOST_ID);
+
+        const restored = useLandingDraftStore
+          .getState()
+          .drafts.find(({ id }) => id === oldest.draftId);
+        expect(restored).toMatchObject({
+          closed,
+          content: oldest.portable.content,
+        });
+        expect(
+          useLandingDraftStore.getState().omittedDrafts.has(oldest.draftId),
+        ).toBe(false);
+        const ref: TabRef = { kind: "draft", id: oldest.draftId };
+        expect(
+          tabSourceRefs().some(
+            (source) => tabRefKey(source) === tabRefKey(ref),
+          ),
+        ).toBe(!closed);
+      },
+    );
   });
 
   it("always persists active and dirty mirrors outside the synced own-mirror budget", () => {

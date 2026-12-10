@@ -44,6 +44,10 @@ import {
 import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
 import {
+  landingDocument,
+  listDrafts,
+} from "@/lib/drafts/__tests__/draft-listing-test-support";
+import {
   composerDraftRememberSynced,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
@@ -325,24 +329,25 @@ describe("<DraftsDialog />", () => {
     expect(listText).toContain("Billing · New agent");
   });
 
-  it("lists a synced Start-page mirror past the local persist cap through the real inventory", () => {
+  it("lists a synced Start-page mirror past the local persist cap through the real inventory", async () => {
     inventoryMock.real = true;
-    useLandingDraftStore.setState({
-      drafts: Array.from({ length: 31 }, (_, index) =>
-        landingTab({
-          id: `dialog-synced-start-${index}`,
-          content: typed(`synced dialog draft ${index}`),
-          lastTouchedAt: index,
-          closed: false,
-          adoption: { state: "adopted", hostId: "host-a" },
-          origin: "own",
-          ownerHostId: "host-a",
-          generation: 1,
-          syncedGeneration: 1,
-        }),
-      ),
-      activeDraftId: null,
+    installFreshIndexedDb();
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    onTestFinished(() => {
+      useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+      resetDraftMirrorCoordinatorForTests();
     });
+    await listDrafts(
+      Array.from({ length: 31 }, (_, index) => ({
+        ...landingDocument(
+          `dialog-synced-start-${index}`,
+          1,
+          `synced dialog draft ${index}`,
+        ),
+        lastTouchedAt: index,
+      })),
+      [],
+    );
     renderDialog({ activeEpicId: null, onClose: noop });
 
     expect(optionIds()).toHaveLength(31);

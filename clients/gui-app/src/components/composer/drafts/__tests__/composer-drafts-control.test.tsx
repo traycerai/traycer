@@ -22,6 +22,10 @@ import {
 } from "@/components/composer/drafts/__tests__/drafts-list-test-fixtures";
 import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
+import {
+  landingDocument,
+  listDrafts,
+} from "@/lib/drafts/__tests__/draft-listing-test-support";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import {
   Analytics,
@@ -200,31 +204,25 @@ describe("ComposerDraftsControl", () => {
     ).toBeGreaterThan(0);
   });
 
-  it("counts and lists a synced Start-page draft past the local persist cap", () => {
-    useLandingDraftStore.setState({
-      drafts: Array.from({ length: 31 }, (_, index) =>
-        landingTab({
-          id: `synced-start-${index}`,
-          content: typed(`synced draft ${index}`),
-          lastTouchedAt: index,
-          closed: false,
-          adoption: { state: "adopted", hostId: HOST_ID },
-          origin: "own",
-          ownerHostId: HOST_ID,
-          generation: 1,
-          syncedGeneration: 1,
-        }),
-      ),
-      activeDraftId: null,
-    });
+  it("counts and lists a synced Start-page draft past the local persist cap", async () => {
+    installFreshIndexedDb();
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    await listDrafts(
+      Array.from({ length: 31 }, (_, index) => ({
+        ...landingDocument(`synced-start-${index}`, 1, `synced draft ${index}`),
+        lastTouchedAt: index,
+      })),
+      [],
+    );
     renderLandingControl(null);
 
-    const trigger = screen.getByRole("button", {
-      name: "Drafts: 31. Open drafts.",
-    });
+    expect(
+      screen.getByRole("button", {
+        name: "Drafts: 31. Open drafts.",
+      }),
+    ).toBeDefined();
     openList();
     expect(listedRowIds()).toContain("synced-start-0");
-    expect(trigger.getAttribute("aria-label")).toBe("Drafts: 31. Open drafts.");
   });
 
   // H02: the start-page control has no filter any more - always `current`,
