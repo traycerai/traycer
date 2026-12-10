@@ -520,6 +520,7 @@ describe("a dock whose members are not all the same size", () => {
       "background",
       "changedFiles",
       "runningAgents",
+      "sandboxes",
     ]);
     expect(useLayoutEditorStore.getState().history.past).toHaveLength(1);
   });
@@ -540,6 +541,7 @@ describe("a dock whose members are not all the same size", () => {
       "background",
       "changedFiles",
       "runningAgents",
+      "sandboxes",
     ]);
     expect(useLayoutEditorStore.getState().history.past).toHaveLength(1);
   });

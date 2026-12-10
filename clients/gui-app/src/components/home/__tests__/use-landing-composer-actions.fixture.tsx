@@ -162,6 +162,7 @@ vi.mock("@/lib/host", () => ({
 }));
 
 vi.mock("@/lib/host/runtime", () => ({
+  useHostBinding: () => null,
   getHostBindingSnapshot: () => ({
     hostClient: { getActiveHostId: landingMocks.getActiveHostId },
     // The create stamps `sentFromHostId` from the directory's local host at
@@ -202,11 +203,12 @@ function useTestPlacementTargetFor(
   };
 }
 
+// `toast` is itself callable (a lost create answer toasts through it).
 vi.mock("sonner", () => ({
-  toast: {
+  toast: Object.assign(vi.fn(), {
     error: vi.fn(),
     info: vi.fn(),
-  },
+  }),
 }));
 
 // Every other rejection settles immediately through `settleUnlandedLandingEpic`
@@ -282,9 +284,13 @@ vi.mock("@/lib/composer/landing-image-store", () => ({
   getImageBytes: imageStoreMocks.getImageBytes,
   imageHashKeys: imageStoreMocks.imageHashKeys,
   sessionHashKeys: imageStoreMocks.sessionHashKeys,
+  writeHeldHashKeys: (): string[] => [],
   deleteImageBytesUnchecked: imageStoreMocks.deleteImageBytesUnchecked,
   releaseSession: imageStoreMocks.releaseSession,
-  startImageRestore: () => ({ putAtHash: imageStoreMocks.putAtHash }),
+  startImageRestore: () => ({
+    putAtHash: imageStoreMocks.putAtHash,
+    end: () => undefined,
+  }),
   ensureMeasuredImageSizes: imageStoreMocks.ensureMeasuredImageSizes,
   landingImageSizesHydrated: imageStoreMocks.landingImageSizesHydrated,
   measuredLandingImageSize: imageStoreMocks.measuredLandingImageSize,

@@ -2,11 +2,15 @@ import {
   defineDowngradePath,
   defineRpcContract,
   defineUpgradePath,
+  type DowngradeResult,
 } from "@traycer/protocol/framework/index";
 import {
   hostUsageSummaryRequestSchema,
   hostUsageSummaryRequestSchemaV10,
+  hostUsageSummaryRequestSchemaV30,
+  hostUsageSummaryRequestSchemaV40,
   hostUsageSummaryResponseSchemaV10,
+  type HostUsageSummaryRequestV30,
 } from "@traycer/protocol/host/usage-analytics/schemas";
 
 /**
@@ -109,6 +113,166 @@ export const hostUsageSummaryDowngradeV20ToV10 = defineDowngradePath<
     }
     const { plane: _plane, ...rest } = request;
     return { ok: true, value: rest };
+  },
+  downgradeResponse: (response) => ({ ok: true, value: response }),
+});
+
+/**
+ * `host.usage.summary@3.0` - the `owner` scope. Usage belongs to an
+ * environment (every member reads it) or, for a computer in no environment,
+ * to the person alone, so a read says whose usage it wants. The response is
+ * unchanged.
+ *
+ * A MAJOR because the request is `.strict()`: see `@2.0` above.
+ */
+export const hostUsageSummaryV30 = defineRpcContract({
+  method: "host.usage.summary",
+  schemaVersion: { major: 3, minor: 0 } as const,
+  requestSchema: hostUsageSummaryRequestSchemaV30,
+  responseSchema: hostUsageSummaryResponseSchemaV10,
+});
+
+/**
+ * `@2.0` -> `@3.0`. A `@2.0` caller read its own usage: an account-wide read
+ * becomes `{ kind: "none" }`, the caller's own facts outside any
+ * environment, and a read scoped by epic or chat becomes `null`, every owner
+ * the caller can read there. Neither widens past what the caller may read;
+ * the account-wide one omits environment usage, which a `@2.0` caller has
+ * no way to ask for.
+ */
+export const hostUsageSummaryUpgradeV20ToV30 = defineUpgradePath<
+  typeof hostUsageSummaryV20,
+  typeof hostUsageSummaryV30
+>({
+  from: hostUsageSummaryV20.schemaVersion,
+  to: hostUsageSummaryV30.schemaVersion,
+  upgradeRequest: (request) => ({
+    ...request,
+    owner:
+      request.epicId === null && (request.chatId ?? null) === null
+        ? { kind: "none" }
+        : null,
+  }),
+  upgradeResponse: (response) => response,
+});
+
+/**
+ * `@3.0` -> `@2.0`. REFUSES a request naming an environment: an older host
+ * keeps every fact under a person, so it would answer with the caller's own
+ * usage under the environment's name. `none` and `null` drop cleanly, since
+ * the older host's answer, the caller's own usage, is what they ask for on
+ * a host that predates environments.
+ */
+export const hostUsageSummaryDowngradeV30ToV20 = defineDowngradePath<
+  typeof hostUsageSummaryV30,
+  typeof hostUsageSummaryV20
+>({
+  from: hostUsageSummaryV30.schemaVersion,
+  to: hostUsageSummaryV20.schemaVersion,
+  downgradeRequest: (request) => {
+    const refusal = refuseEnvironmentOwner(request, "2.0");
+    if (refusal !== null) return refusal;
+    const { owner: _owner, ...rest } = request;
+    return { ok: true, value: rest };
+  },
+  downgradeResponse: (response) => ({ ok: true, value: response }),
+});
+
+/** `@3.0` -> `@1.0`: the `3 -> 2` refusal, then the `2 -> 1` one for `plane`. */
+export const hostUsageSummaryDowngradeV30ToV10 = defineDowngradePath<
+  typeof hostUsageSummaryV30,
+  typeof hostUsageSummaryV10
+>({
+  from: hostUsageSummaryV30.schemaVersion,
+  to: hostUsageSummaryV10.schemaVersion,
+  downgradeRequest: (request) => {
+    const refusal = refuseEnvironmentOwner(request, "1.0");
+    if (refusal !== null) return refusal;
+    const { owner: _owner, ...rest } = request;
+    return hostUsageSummaryDowngradeV20ToV10.downgradeRequest(rest);
+  },
+  downgradeResponse: (response) => ({ ok: true, value: response }),
+});
+
+function refuseEnvironmentOwner(
+  request: HostUsageSummaryRequestV30,
+  target: "1.0" | "2.0",
+): DowngradeResult<never> | null {
+  if (request.owner?.kind !== "environment") return null;
+  return {
+    ok: false,
+    error: {
+      code: "DOWNGRADE_UNSUPPORTED",
+      message: `An environment's usage has no representation in host.usage.summary@${target}`,
+    },
+  };
+}
+
+export const hostUsageSummaryV40 = defineRpcContract({
+  method: "host.usage.summary",
+  schemaVersion: { major: 4, minor: 0 } as const,
+  requestSchema: hostUsageSummaryRequestSchemaV40,
+  responseSchema: hostUsageSummaryResponseSchemaV10,
+});
+
+export const hostUsageSummaryUpgradeV30ToV40 = defineUpgradePath<
+  typeof hostUsageSummaryV30,
+  typeof hostUsageSummaryV40
+>({
+  from: hostUsageSummaryV30.schemaVersion,
+  to: hostUsageSummaryV40.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+export const hostUsageSummaryDowngradeV40ToV30 = defineDowngradePath<
+  typeof hostUsageSummaryV40,
+  typeof hostUsageSummaryV30
+>({
+  from: hostUsageSummaryV40.schemaVersion,
+  to: hostUsageSummaryV30.schemaVersion,
+  downgradeRequest: (request) => {
+    const owner = request.owner;
+    if (owner?.kind === "mine") {
+      return {
+        ok: false,
+        error: {
+          code: "DOWNGRADE_UNSUPPORTED",
+          message: "Combined personal usage requires host.usage.summary@4.0",
+        },
+      };
+    }
+    return { ok: true, value: { ...request, owner } };
+  },
+  downgradeResponse: (response) => ({ ok: true, value: response }),
+});
+
+export const hostUsageSummaryDowngradeV40ToV20 = defineDowngradePath<
+  typeof hostUsageSummaryV40,
+  typeof hostUsageSummaryV20
+>({
+  from: hostUsageSummaryV40.schemaVersion,
+  to: hostUsageSummaryV20.schemaVersion,
+  downgradeRequest: (request) => {
+    const older = hostUsageSummaryDowngradeV40ToV30.downgradeRequest(request);
+    return older.ok
+      ? hostUsageSummaryDowngradeV30ToV20.downgradeRequest(older.value)
+      : older;
+  },
+  downgradeResponse: (response) => ({ ok: true, value: response }),
+});
+
+export const hostUsageSummaryDowngradeV40ToV10 = defineDowngradePath<
+  typeof hostUsageSummaryV40,
+  typeof hostUsageSummaryV10
+>({
+  from: hostUsageSummaryV40.schemaVersion,
+  to: hostUsageSummaryV10.schemaVersion,
+  downgradeRequest: (request) => {
+    const older = hostUsageSummaryDowngradeV40ToV20.downgradeRequest(request);
+    return older.ok
+      ? hostUsageSummaryDowngradeV20ToV10.downgradeRequest(older.value)
+      : older;
   },
   downgradeResponse: (response) => ({ ok: true, value: response }),
 });

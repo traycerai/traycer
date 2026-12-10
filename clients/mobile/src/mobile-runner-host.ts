@@ -154,6 +154,7 @@ import type {
   SignInSaveResult,
   TrayEpic,
   TrayIndicatorState,
+  VisibleScreen,
 } from "@traycer-clients/shared/platform/runner-host";
 import type { HostPageViewBridge } from "@traycer-clients/shared/platform/host-page-view";
 import {
@@ -210,6 +211,7 @@ import {
   destroySandboxViaHttp,
   fetchSandboxCatalogueViaHttp,
   fetchSandboxCostViaHttp,
+  fetchSandboxViaHttp,
   fetchTraycerModelsViaHttp,
   getSandboxAutomationViaHttp,
   keepSandboxViaHttp,
@@ -223,6 +225,7 @@ import {
   type SandboxCatalogueFetchResult,
   type SandboxCostsFetchResult,
   type SandboxCostFetchResult,
+  type SandboxFetchResult,
   type SandboxCreateFetchResult,
   type SandboxListFetchResult,
   type SandboxLifecycleVerbFetchResult,
@@ -276,6 +279,7 @@ import type {
 import type { MobileAuthSheet } from "./auth-sheet";
 import type { MobileVoiceAudio } from "./voice-audio";
 import type { MobilePushRegistration } from "./push-registration";
+import { approveVisibleScreen } from "./sentry";
 import { MobileAppIconBadge, type AppBadgePluginSlice } from "./app-badge";
 import { SignedInUser } from "./signed-in-user";
 import {
@@ -1258,6 +1262,18 @@ export class MobileRunnerHost implements IRunnerHost {
     );
   }
 
+  getSandbox(
+    bearerToken: string,
+    sandboxId: string,
+  ): Promise<SandboxFetchResult> {
+    return fetchSandboxViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      null,
+      sandboxId,
+    );
+  }
+
   getSandboxCatalogue(
     bearerToken: string,
     context: SandboxCatalogueReadinessRequest | null,
@@ -1332,6 +1348,10 @@ export class MobileRunnerHost implements IRunnerHost {
     // No menu-bar or notification-area item on the phone.
     void indicator;
     return Promise.resolve();
+  }
+
+  reportVisibleScreen(screen: VisibleScreen): void {
+    approveVisibleScreen(screen);
   }
 
   createSandbox(

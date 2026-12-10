@@ -404,6 +404,7 @@ describe("useHostQuery auth readiness", () => {
             windowDays: 30,
             epicId: null,
             plane: null,
+            owner: { kind: "none" },
           }),
           true,
           false,
@@ -550,6 +551,7 @@ describe("useHostQuery auth readiness", () => {
               windowDays: 30,
               epicId: null,
               plane: null,
+              owner: { kind: "none" },
             }),
             options: null,
             mapResponse: (mapArgs) => mapArgs.response,
@@ -862,6 +864,7 @@ describe("useHostQuery auth readiness", () => {
             sessions: null,
             updatesExternallyManaged: null,
             previousExit: null,
+            recordsHub: false,
           };
         },
       },
@@ -1514,6 +1517,7 @@ function createHostQueryFixture(
           sessions: null,
           updatesExternallyManaged: null,
           previousExit: null,
+          recordsHub: false,
         };
       },
     },
@@ -1584,6 +1588,7 @@ function createEndpointGatedHostQueryFixture(): {
             sessions: null,
             updatesExternallyManaged: null,
             previousExit: null,
+            recordsHub: false,
           };
         },
       },
@@ -1753,6 +1758,7 @@ const STATUS_RESPONSE = {
   sessions: null,
   updatesExternallyManaged: null,
   previousExit: null,
+  recordsHub: false,
 } as const;
 
 /**
@@ -2161,6 +2167,7 @@ describe("useHostQueryEntryHash", () => {
           sessions: null,
           updatesExternallyManaged: null,
           previousExit: null,
+          recordsHub: false,
         }),
       },
     });

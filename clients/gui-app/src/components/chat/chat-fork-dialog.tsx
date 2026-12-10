@@ -3,6 +3,7 @@ import { useUltracodeCarrierSupported } from "@/components/home/data/model-ultra
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import {
+  memo,
   useCallback,
   useEffect,
   useId,
@@ -43,8 +44,6 @@ import { useComposerToolbarStore } from "@/components/home/hooks/use-composer-to
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useStageFallbackHostLine } from "@/hooks/sandboxes/use-stage-fallback-host-line";
-import { useTeamSandboxHarnessBlocked } from "@/hooks/sandboxes/use-team-sandbox-harness-blocked";
-import { TEAM_SANDBOX_HARNESS_UNAVAILABLE } from "@/lib/sandboxes/team-sandbox-harness";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
 import { useHostCapabilityProbe } from "@/hooks/host/use-host-capability-probe";
@@ -227,7 +226,13 @@ interface ChatForkDialogProps {
   readonly onOpenChange: (open: boolean) => void;
 }
 
-export function ChatForkDialog(props: ChatForkDialogProps) {
+/**
+ * Mounted for the life of the chat tile, closed nearly all of it: memoized so
+ * a tile render with the same props (every stream frame) skips the body.
+ */
+export const ChatForkDialog = memo(function ChatForkDialog(
+  props: ChatForkDialogProps,
+) {
   const presentedOpen = useFocusedPaneModalOpen(props.open);
   // The dialog stays mounted per chat tile; gate the toolbar store's catalog
   // queries on `presentedOpen` - open AND pane-focused - so a closed dialog,
@@ -238,7 +243,7 @@ export function ChatForkDialog(props: ChatForkDialogProps) {
       <ChatForkDialogBody {...props} />
     </SurfaceActivityProvider>
   );
-}
+});
 
 function ChatForkModelPicker(props: {
   readonly store: ComposerToolbarStore;
@@ -634,10 +639,19 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
     toolbarStore,
     (s) => s.selection.modelSlug.length > 0,
   );
-  // A harness a team sandbox does not offer holds Fork shut on that host, and
-  // the dialog says so.
   const forkHarnessId = useStore(toolbarStore, (s) => s.selection.harnessId);
   const forkProfileId = useStore(toolbarStore, (s) => s.selection.profileId);
+  const accountValidationHostId = useStore(
+    toolbarStore,
+    (s) => s.accountValidationHostId,
+  );
+  const accountValidationPending = useStore(
+    toolbarStore,
+    (s) => s.accountValidationPending,
+  );
+  const forkAccountUnresolved =
+    forkProfileId !== null &&
+    (accountValidationHostId !== selectedHostId || accountValidationPending);
   const forkProfileRemoved = useProfilePinRemoved(
     selectedHostClient,
     forkHarnessId,
@@ -661,8 +675,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
     modelName: chipModel,
     active: activeWorkspaceTarget !== null && forkStage !== null,
     chooseAnotherHostLabel,
-    onChooseModel: (offeredAgents) =>
-      forkModelPickerRef.current?.("traycer", offeredAgents),
+    onChooseModel: () => forkModelPickerRef.current?.("traycer"),
     onChooseAnotherHost: () =>
       useStagedSandboxStore.getState().clear(forkSurfaceKey),
   });
@@ -678,20 +691,11 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
     client: selectedHostClient,
     harnessId: forkHarnessId,
     active: activeWorkspaceTarget !== null && forkStage === null,
-    onChooseModel: (offeredAgents) =>
-      forkModelPickerRef.current?.("traycer", offeredAgents),
+    onChooseModel: () => forkModelPickerRef.current?.("traycer"),
   });
   // What Fork would be refused for now, by the stage's check or this host's.
   const forkRefusal =
     forkStage === null ? sandboxAgentGate.notice : stagedCheck;
-  // The selected host's own gate: a staged sandbox is not that host, and the
-  // fork runs on it under its own.
-  const teamSandboxHarnessBlocked =
-    useTeamSandboxHarnessBlocked({
-      hostId: selectedHostId,
-      client: selectedHostClient,
-      harnessId: forkHarnessId,
-    }) && forkStage === null;
   // A stage's destination does not exist yet. Its driver validates the picked
   // model there, or reads that sandbox's default when no slug was picked.
   const modelResolved =
@@ -813,8 +817,8 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
     hasStagedPreselection: stagedIntentForKey !== null,
     createPending: createChat.isPending || attachEnvironment.isPending,
     hostClientResolved: selectedHostClient !== null,
-    teamSandboxHarnessBlocked,
     forkProfileRemoved,
+    forkAccountUnresolved,
     // Not a host-build fact any more, and the name says so. This one boolean
     // now carries the SOURCE CHAT's publication too - a frozen publication and
     // a boundary the published head does not cover both hold Fork shut, the
@@ -920,8 +924,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
       const settings = pickedRunSettings(toolbarStore.getState());
       const settingsKey = JSON.stringify(settings);
 
-      // An agent the sandbox does not offer is refused here,
-      // before anything is created or woken; the dialog stays as it was.
+      // Check the selected model and credits before creating or waking the sandbox.
       return stagedSignInCheck
         .beforeSend(staged)
         .then((signedOut) => {
@@ -1352,14 +1355,6 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
             notice={stagedCatalogueNotice ?? (forkRefused ? forkRefusal : null)}
             onDismiss={() => setForkRefused(false)}
           />
-          {teamSandboxHarnessBlocked ? (
-            <p
-              className="text-ui-xs text-destructive"
-              data-testid="fork-team-sandbox-unavailable"
-            >
-              {TEAM_SANDBOX_HARNESS_UNAVAILABLE}
-            </p>
-          ) : null}
           <ChatForkTargetNotices
             isCrossHost={isCrossHost}
             emptySandbox={forkStage !== null && forkStage.target.kind === "new"}
@@ -1574,9 +1569,8 @@ function canSubmitFork(input: {
   readonly createPending: boolean;
   /** The selected host resolved to a client this app can actually dial. */
   readonly hostClientResolved: boolean;
-  /** The selected host is a team sandbox that does not offer the harness. */
-  readonly teamSandboxHarnessBlocked: boolean;
   readonly forkProfileRemoved: boolean;
+  readonly forkAccountUnresolved: boolean;
   /**
    * The combined Layer-1 verdict allows a submit - see `chat-fork-target`. It
    * spans BOTH subjects the dialog gates on: the selected host's build, and the
@@ -1591,8 +1585,7 @@ function canSubmitFork(input: {
   if (!input.modelResolved) return false;
   if (input.createPending) return false;
   if (!input.hostClientResolved) return false;
-  if (input.teamSandboxHarnessBlocked) return false;
-  if (input.forkProfileRemoved) return false;
+  if (input.forkProfileRemoved || input.forkAccountUnresolved) return false;
   if (!input.verdictAllowsSubmit) return false;
   if (input.requiresStagedPreselection && !input.hasStagedPreselection) {
     return false;

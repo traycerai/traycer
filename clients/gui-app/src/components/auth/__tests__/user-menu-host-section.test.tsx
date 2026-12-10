@@ -43,6 +43,7 @@ import { useTitleBarDragStore } from "@/stores/layout/title-bar-drag-store";
 import {
   hostOptionsFixture,
   hostScopeOptionFixture,
+  teamComputerOptionFixture,
 } from "@/components/settings/host-scope/host-scope-fixture";
 import {
   useHostOptions,
@@ -72,6 +73,7 @@ const hostOptionsRef = vi.hoisted((): { value: HostOptions } => ({
     listsFailed: false,
     retryLists: () => undefined,
     nowMs: 0,
+    localHost: { running: false, settingUp: false, takingDown: false },
   },
 }));
 const makeActiveRef = vi.hoisted(
@@ -196,6 +198,7 @@ function makeMessengerFactory(): (args: {
             sessions: null,
             updatesExternallyManaged: null,
             previousExit: null,
+            recordsHub: false,
           }),
       },
     });
@@ -615,7 +618,6 @@ describe("<UserMenu /> host section", () => {
         label: "Offline",
         detail: null,
         tone: "idle",
-        live: false,
       },
     });
     hostOptionsRef.value = hostOptionsFixture({
@@ -741,7 +743,6 @@ describe("<UserMenu /> host section", () => {
                 label: "Offline",
                 detail: null,
                 tone: "idle",
-                live: false,
               },
             }
           : {}),
@@ -817,6 +818,31 @@ describe("<UserMenu /> host section", () => {
     expect(
       screen.queryByTestId("user-menu-host-option-sandbox-team"),
     ).toBeNull();
+  });
+
+  it("lists a team's computer only when it is this app's own computer", async () => {
+    const active = hostScopeOptionFixture({
+      hostId: "host-active",
+      isActive: true,
+      connectable: true,
+    });
+    hostOptionsRef.value = hostOptionsFixture({
+      hosts: [
+        active,
+        teamComputerOptionFixture("team-elsewhere", false),
+        teamComputerOptionFixture("team-local", true),
+        hostScopeOptionFixture({ hostId: "personal", kind: "personal" }),
+      ],
+      activeHostId: active.hostId,
+    });
+
+    await openMenu();
+
+    expect(
+      screen.queryByTestId("user-menu-host-option-team-elsewhere"),
+    ).toBeNull();
+    expect(screen.getByTestId("user-menu-host-option-team-local")).toBeTruthy();
+    expect(screen.getByTestId("user-menu-host-option-personal")).toBeTruthy();
   });
 
   it("leaves a team's sandbox out of the list while its registry row has not arrived", async () => {
@@ -1196,7 +1222,6 @@ describe("<UserMenu /> host section", () => {
           label: "Offline",
           detail: null,
           tone: "idle",
-          live: false,
         },
       });
       hostOptionsRef.value = hostOptionsFixture({
@@ -1243,7 +1268,6 @@ describe("<UserMenu /> host section", () => {
           label: "Offline",
           detail: null,
           tone: "idle",
-          live: false,
         },
       });
       hostOptionsRef.value = hostOptionsFixture({

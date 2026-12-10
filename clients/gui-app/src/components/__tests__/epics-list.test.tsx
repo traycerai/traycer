@@ -120,6 +120,7 @@ function buildMessengerFactory(
             sessions: null,
             updatesExternallyManaged: null,
             previousExit: null,
+            recordsHub: false,
           }),
       },
     });

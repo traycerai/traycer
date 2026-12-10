@@ -541,6 +541,29 @@ describe("DraftImageStore", () => {
     expect(await readdir(directory)).toContain(orphan.hash);
   });
 
+  it("keeps an image a put was still writing when the pass began, though the listing shows it", async () => {
+    const pasted = image("pasted");
+    const store = await openStore(noRoots);
+    const writing = Promise.withResolvers<void>();
+    const written = Promise.withResolvers<void>();
+    storeFs.holdRename = (from) => {
+      if (!from.startsWith(join(directory, `${pasted.hash}.`))) return null;
+      writing.resolve();
+      return written.promise;
+    };
+    const put = store.put(pasted.hash, pasted.bytes, 0);
+    await writing.promise;
+    storeFs.holdReaddir = (path) =>
+      path === directory ? put.then(() => undefined) : null;
+
+    const pass = store.collect(rootsNothing);
+    written.resolve();
+
+    expect(await put).toEqual({ kind: "stored" });
+    expect(await pass).toEqual({ kind: "collected", hashes: [] });
+    expect(await readdir(directory)).toContain(pasted.hash);
+  });
+
   it("lets the next pass run after one that listed nothing, failed to list, or heard from no window", async () => {
     const orphan = image("orphan");
     const store = await openStore(noRoots);

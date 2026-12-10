@@ -1,4 +1,6 @@
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 // The Overview re-provides a scoped STREAM binding beside its unary one (for
 // the Data & migration group), and the real hook reads `useAuthService` -
 // which this suite deliberately does not stand up. `null` keeps the panel on
@@ -24,6 +26,7 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
 interface HostBindingMock {
   readonly hostClient: unknown;
   readonly directory: {
+    readonly findById: (hostId: string) => null;
     readonly getLocalEntry: () => { readonly hostId: string } | null;
     // `HostRestartSessions` (mounted inside `RestartHostConfirmDialog`) calls
     // `useFocusModel()` -> `useConnectableHostIds()` -> `useHostDirectoryList()`,
@@ -62,6 +65,7 @@ vi.mock("@/hooks/host/use-host-directory-entry", async (importOriginal) => ({
 
 import {
   cleanup,
+  act,
   fireEvent,
   render,
   screen,
@@ -169,6 +173,7 @@ const DOWNLOADING_STATUS: ResponseOfMethod<HostRpcRegistry, "host.status"> = {
   sessions: null,
   updatesExternallyManaged: null,
   previousExit: null,
+  recordsHub: false,
 };
 
 function scopeFrom(
@@ -206,6 +211,7 @@ function bindingWith(hostClient: unknown): HostBindingMock {
   return {
     hostClient,
     directory: {
+      findById: () => null,
       getLocalEntry: () => null,
       list: () => Promise.resolve([]),
       onChange: () => ({ dispose: () => undefined }),
@@ -285,6 +291,7 @@ afterEach(() => {
   resetSettingsOpenIntentForTests();
   useSettingsSearchStore.setState({ pendingReveal: null });
   useSettingsHostScopeStore.getState().reset();
+  useSettingsEnvironmentPickStore.setState({ pick: null, acts: 0 });
   scopeOverrides.current = {};
   hostBindingMock.current = null;
   window.innerWidth = initialInnerWidth;
@@ -345,7 +352,7 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     ).not.toBe(0);
   });
 
-  it("opens on Installation, ahead of Updates, Access and setup, Data, Ports and Mobile simulators", () => {
+  it("opens on Installation, ahead of Updates, Data, Ports, Secrets, Costs and Mobile simulators", () => {
     const fixture = buildFixture("host-a");
     recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
     hostBindingMock.current = bindingWith(fixture.client);
@@ -356,7 +363,6 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     expect(HOST_OVERVIEW_TABS).toEqual([
       "installation",
       "updates",
-      "access",
       "data",
       "ports",
       "secrets",
@@ -428,7 +434,6 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     ).toEqual([
       "host-overview-tab-installation",
       "host-overview-tab-updates",
-      "host-overview-tab-access",
       "host-overview-tab-data",
       "host-overview-tab-ports",
       "host-overview-tab-secrets",
@@ -476,6 +481,54 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
   });
 
+  it("lists no Access and setup tab, and an open intent naming 'access' opens Installation", () => {
+    const fixture = buildFixture("host-a");
+    recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
+    hostBindingMock.current = bindingWith(fixture.client);
+    scopeOverrides.current = scopeFrom("host-a", fixture);
+    armSettingsOpenIntent({
+      section: "host",
+      resetToGeneral: false,
+      tab: "access",
+      draft: null,
+      hostId: null,
+    });
+    renderPanel();
+
+    expect(activeTabTestId()).toBe("host-overview-tab-installation");
+    expect(screen.queryByRole("tab", { name: "Access and setup" })).toBeNull();
+    expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
+  });
+
+  it("an 'access' open intent arriving on another tab opens Installation, the retired tab's replacement, and spends the intent", () => {
+    const fixture = buildFixture("host-a");
+    recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
+    hostBindingMock.current = bindingWith(fixture.client);
+    scopeOverrides.current = scopeFrom("host-a", fixture);
+    armSettingsOpenIntent({
+      section: "host",
+      resetToGeneral: false,
+      tab: "updates",
+      draft: null,
+      hostId: null,
+    });
+    renderPanel();
+    expect(activeTabTestId()).toBe("host-overview-tab-updates");
+
+    act(() => {
+      armSettingsOpenIntent({
+        section: "host",
+        resetToGeneral: false,
+        tab: "access",
+        draft: null,
+        hostId: null,
+      });
+    });
+
+    expect(activeTabTestId()).toBe("host-overview-tab-installation");
+    expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
+  });
+
   it("a tab named in the open intent opens that tab, and spends the intent", () => {
     const fixture = buildFixture("host-a");
     recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
@@ -509,6 +562,25 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     renderPanel();
 
     expect(activeTabTestId()).toBe("host-overview-tab-updates");
+    expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
+  });
+
+  it("does not move the page to the named host once a pick was made after the open", () => {
+    const fixture = buildFixture("host-a");
+    recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
+    hostBindingMock.current = bindingWith(fixture.client);
+    scopeOverrides.current = scopeFrom("host-a", fixture);
+    armSettingsOpenIntent({
+      section: "host",
+      resetToGeneral: false,
+      tab: "updates",
+      draft: null,
+      hostId: "host-b",
+    });
+    useSettingsEnvironmentPickStore.getState().setPick(PERSONAL_PICK);
+    renderPanel();
+
+    expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
     expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
   });
 
@@ -783,14 +855,14 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     ).toBe(true);
   });
 
-  it("renders the six personal-host tab triggers under a connecting host", async () => {
+  it("renders the five personal-host tab triggers under a connecting host", async () => {
     scopeOverrides.current = coldConnectingScope();
     renderPanel();
 
     const tabs = HOST_OVERVIEW_TABS.filter(
       (tab) => tab !== "secrets" && tab !== "costs",
     );
-    expect(tabs).toHaveLength(6);
+    expect(tabs).toHaveLength(5);
     for (const tab of tabs) {
       expect(
         await screen.findByTestId(`host-overview-tab-${tab}`),

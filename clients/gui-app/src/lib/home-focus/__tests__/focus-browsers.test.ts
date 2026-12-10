@@ -38,12 +38,14 @@ function tab(overrides: Partial<BrowserTabInfo>): BrowserTabInfo {
     viewed: false,
     drivenBy: [],
     boundWindowId: null,
+    nativePlacement: null,
     ...overrides,
   };
 }
 
 function session(overrides: Partial<BrowserSessionInfo>): BrowserSessionInfo {
   return {
+    openedBy: "agent",
     sessionId: "session-1",
     scope: { kind: "epic", epicId: "epic-1" },
     hostId: "host-a",

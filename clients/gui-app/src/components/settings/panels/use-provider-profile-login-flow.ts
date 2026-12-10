@@ -20,6 +20,7 @@ import type {
 } from "@/hooks/providers/use-providers-await-login-mutation";
 import {
   providerProfileSchema,
+  type AntigravityLoginMethod,
   type ProviderCliState,
   type ProviderLoginCapability,
   type ProviderLoginProfileOutcome,
@@ -29,6 +30,8 @@ import {
   type ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
 import { resolveProfilePin } from "@/components/providers/provider-profile-model";
+import { PERSON_NOTICE_TEXT } from "@traycer-clients/shared/providers/profile-status";
+import { REMOVED_PROFILE_PIN_TEXT } from "@/components/providers/profile-sync-copy";
 import type {
   CachedProviderProfilesRead,
   CachedProviderProfilesReader,
@@ -59,12 +62,14 @@ import {
   type AnalyticsBlocker,
 } from "@/lib/analytics";
 import {
+  isProviderLoginStartBlocked,
   providerHostBlockLabel,
   type ProviderHostBlock,
 } from "@/components/providers/provider-signin-availability";
 import { providerDisplayName } from "@/lib/provider-ordering";
 import { appLogger } from "@/lib/logger";
 import { hostControlFlowReasonOf } from "@/lib/query/host-query-error-boundary";
+import { useHoldProvidersPageForSignIn } from "./providers-page-sign-in-hold";
 
 type LoginMutationContext = { readonly hostId: string | null };
 
@@ -155,16 +160,20 @@ export type ProviderProfileLoginFlowState =
     }
   | { readonly kind: "cancelled" }
   | { readonly kind: "already-signed-in"; readonly profile: ProviderProfile }
-  /**
-   * The host answered the duplicate check and the profile is not listed yet,
-   * or kept answering with no profile past the re-ask cap (`profileId` null).
-   */
-  | { readonly kind: "completed"; readonly profileId: string | null }
+  /** The host named the signed-in profile and the list does not show it yet. */
+  | { readonly kind: "completed"; readonly profileId: string }
   | {
       readonly kind: "not-changed";
       readonly reason: "account-mismatch" | "account-unproven";
     }
   | { readonly kind: "list-unread" }
+  /**
+   * The host has the sign-in and has not named its profile yet. Never an end:
+   * the wait is asked again until the host names one.
+   */
+  | { readonly kind: "profile-pending" }
+  /** The host named a profile that the list, read after it, records as removed. */
+  | { readonly kind: "removed" }
   | ProviderTargetLoginResult;
 
 interface ListedOutcome {
@@ -183,7 +192,8 @@ type ProfileOutcomeResolution =
       readonly profiles: readonly ProviderProfile[];
     }
   | { readonly kind: "already-signed-in"; readonly profile: ProviderProfile }
-  | { readonly kind: "completed"; readonly profileId: string | null }
+  | { readonly kind: "completed"; readonly profileId: string }
+  | { readonly kind: "removed" }
   | { readonly kind: "list-unread"; readonly pending: ListedOutcome }
   | {
       readonly kind: "not-changed";
@@ -193,6 +203,9 @@ type ProfileOutcomeResolution =
   | { readonly kind: "missing-outcome-environment" };
 
 const NOTHING_CHANGED: ProfileOutcomeResolution = { kind: "failed" };
+const PROFILE_PENDING: ProviderProfileLoginFlowState = {
+  kind: "profile-pending",
+};
 
 function profileRowIn(
   profiles: readonly ProviderProfile[],
@@ -222,12 +235,26 @@ function resolveListedOutcome(
           restoredExisting: pending.restoredExisting,
         }
       : { kind: "already-signed-in", profile };
+  const read = listedProfiles();
+  const listing = resolveProfilePin(
+    read.profiles,
+    read.removedProfiles,
+    pending.profileId,
+  );
+  const sameEnvironment =
+    read.profileRecordsEnvironmentId === outcomeEnvironmentId;
+  // The list is read after the host named the profile, so a removal it records
+  // came later, and outranks the answer's own echo.
+  if (sameEnvironment && !read.readFailed && listing.kind === "removed")
+    return { kind: "removed" };
   const echoes = echoedProfiles();
   const echoed = profileRowIn(echoes, pending.profileId);
   if (echoed !== null) return named(echoed, echoes);
-  const read = listedProfiles();
-  const listed = profileRowIn(read.profiles, pending.profileId);
-  if (read.profileRecordsEnvironmentId === outcomeEnvironmentId) {
+  // A row kept from before the failed read predates the answer, so it cannot
+  // say whether the account is still there.
+  if (read.readFailed) return { kind: "list-unread", pending };
+  const listed = listing.kind === "row" ? listing.profile : null;
+  if (sameEnvironment) {
     if (listed !== null) return named(listed, read.profiles);
   } else if (
     read.profileRecordsEnvironmentId !== undefined ||
@@ -236,7 +263,6 @@ function resolveListedOutcome(
     // A row id is scoped to its environment, even when it also appears in a different list.
     return { kind: "list-unread", pending };
   }
-  if (read.readFailed) return { kind: "list-unread", pending };
   if (pending.restoredExisting) return { kind: "list-unread", pending };
   // A duplicate names a record that already holds the account, so it is listed.
   return pending.kind === "signed-in"
@@ -263,12 +289,13 @@ function resolveProfileOutcome(
   source: {
     readonly listedProfiles: () => CachedProviderProfilesRead;
     readonly outcomeEnvironmentId: string | undefined;
-  },
+  } | null,
 ): ProfileOutcomeResolution | null {
   if (outcome === null) return null;
   switch (outcome.kind) {
     case "signed-in":
     case "already-signed-in":
+      if (source === null) return null;
       if (source.outcomeEnvironmentId === undefined)
         return { kind: "missing-outcome-environment" };
       return resolveListedOutcome(
@@ -288,6 +315,7 @@ function resolveProfileOutcome(
         ? { kind: "not-changed", reason: outcome.kind }
         : NOTHING_CHANGED;
     case "target-refused":
+      if (outcome.reason === "target-removed") return { kind: "removed" };
       return outcome.reason === "profile-sign-out-in-progress"
         ? {
             kind: "failed",
@@ -297,6 +325,29 @@ function resolveProfileOutcome(
     case "staged-for-leave":
       return NOTHING_CHANGED;
   }
+}
+
+function resolvePersonalProfileOutcome(
+  outcome: SettledProfileOutcome | null,
+  mode: ProviderProfileLoginFlowMode,
+  result: AwaitLoginAnswer,
+  reader: CachedProviderProfilesReader | null,
+): ProfileOutcomeResolution | null {
+  if (reader === null && outcome?.kind !== "target-refused") return null;
+  return resolveProfileOutcome(
+    outcome,
+    mode,
+    () =>
+      (result.state?.profiles ?? []).map((profile) =>
+        providerProfileSchema.parse(profile),
+      ),
+    reader === null
+      ? null
+      : {
+          listedProfiles: reader.listedProfiles,
+          outcomeEnvironmentId: result.profileOutcomeEnvironmentId,
+        },
+  );
 }
 
 /**
@@ -398,6 +449,7 @@ export function classifyProfileAwaitResult(
 ): AwaitLoginResolution {
   const refused = refusedAwaitResult(result);
   if (refused !== null) return refused;
+  if (result.codeRejected) return { kind: "codeRejected" };
   const profiles = (result.state?.profiles ?? []).map((profile) =>
     providerProfileSchema.parse(profile),
   );
@@ -412,7 +464,6 @@ export function classifyProfileAwaitResult(
       payload: { profile, profiles, existingProfileId, recordProfileId: null },
     };
   }
-  if (result.codeRejected) return { kind: "codeRejected" };
   if (
     profile !== null &&
     profile.kind === "ambient" &&
@@ -425,7 +476,7 @@ export function classifyProfileAwaitResult(
 }
 
 function classifyAwaitResultForAttempt(
-  result: AwaitLoginResult,
+  result: AwaitLoginAnswer,
   attempt: {
     readonly target: ProviderLoginTarget | null;
     readonly mode: ProviderProfileLoginFlowMode;
@@ -495,6 +546,18 @@ export type ProviderProfileLoginFlowCodePastePhase =
   | "idle"
   | "submitting"
   | "verifying";
+
+/**
+ * What a sign-in the host has, with no row to use, says: its account is not
+ * ready yet, or the list records it removed.
+ */
+export function resultWithoutRow(
+  flowState: ProviderProfileLoginFlowState,
+): string | null {
+  if (flowState.kind === "profile-pending") return PERSON_NOTICE_TEXT.waiting;
+  if (flowState.kind === "removed") return REMOVED_PROFILE_PIN_TEXT;
+  return null;
+}
 
 /** One projection of a sign-in's progress for both add-profile and reauth. */
 export function providerProfileLoginProgress(
@@ -607,6 +670,7 @@ export interface ProviderProfileLoginFlow {
   readonly start: (options: {
     readonly label: string | null;
     readonly shareSkillsAndPlugins: boolean;
+    readonly antigravityMethod?: AntigravityLoginMethod | null;
   }) => void;
   readonly cancel: () => void;
   /** Never starts a sign-in. */
@@ -704,6 +768,9 @@ export function useProviderDestinationLoginFlow(
       ? { kind: "target-refused", targetRefusal: "unsupported-computer" }
       : { kind: "start" },
   );
+  // From the first press on, a failed list read must not take this sign-in
+  // off the page: the read that fails can be the one its named result waits on.
+  useHoldProvidersPageForSignIn(state.kind !== "start");
   const [restartNotice, setRestartNotice] = useState<string | null>(null);
   const [attemptPasteEvidence, setAttemptPasteEvidence] = useState<{
     readonly acceptsCode: boolean | null | undefined;
@@ -806,6 +873,7 @@ export function useProviderDestinationLoginFlow(
   const lastStartOptionsRef = useRef<{
     readonly label: string | null;
     readonly shareSkillsAndPlugins: boolean;
+    readonly antigravityMethod?: AntigravityLoginMethod | null;
   }>({ label: null, shareSkillsAndPlugins: false });
   // Forwarding ref breaks the `restart` <-> `beginLogin` cycle: `restart`
   // must be declared before `beginLogin` (which depends on it), so it can't
@@ -815,6 +883,7 @@ export function useProviderDestinationLoginFlow(
       options: {
         readonly label: string | null;
         readonly shareSkillsAndPlugins: boolean;
+        readonly antigravityMethod?: AntigravityLoginMethod | null;
       },
       notice: string | null,
       retryPackFirst: boolean,
@@ -1214,6 +1283,10 @@ export function useProviderDestinationLoginFlow(
         return;
       }
       listedOutcomeRef.current = null;
+      if (outcome.kind === "removed") {
+        setState(outcome);
+        return;
+      }
       Analytics.getInstance().track(
         AnalyticsEvent.ProviderProfileLinkSucceeded,
         { provider: providerId, mode },
@@ -1228,6 +1301,7 @@ export function useProviderDestinationLoginFlow(
       options: {
         readonly label: string | null;
         readonly shareSkillsAndPlugins: boolean;
+        readonly antigravityMethod?: AntigravityLoginMethod | null;
       },
       notice: string | null,
       retryPackFirst: boolean,
@@ -1310,6 +1384,10 @@ export function useProviderDestinationLoginFlow(
                   shareSkillsAndPlugins: options.shareSkillsAndPlugins,
                 }
               : null,
+          ...(options.antigravityMethod !== undefined &&
+          options.antigravityMethod !== null
+            ? { antigravityMethod: options.antigravityMethod }
+            : {}),
         },
         startLogin: (request) => startLogin.mutateAsync(request),
         ensurePack: () => ensurePack.mutateAsync({ providerId }),
@@ -1419,7 +1497,6 @@ export function useProviderDestinationLoginFlow(
           // the constant's doc comment). Scoped to this attempt's closure -
           // an auto-restart mints a fresh attempt with a fresh budget.
           let authPendingRepolls = 0;
-          let profileLessRepolls = 0;
           let lastSeenReaderCount: number | null = null;
           let awaitProfileId = nextProfileId;
           // A resolution this attempt must no longer act on: a later attempt
@@ -1449,6 +1526,15 @@ export function useProviderDestinationLoginFlow(
             }, AMBIENT_AUTH_PENDING_REPOLL_DELAY_MS);
             return true;
           };
+          const settleRecordingEnd = (): void => {
+            awaitOutcomeRef.current = null;
+            if (mode === "reauth" && existingProfileId === null) {
+              releaseEndedAttempt();
+              setState({ kind: "start" });
+            } else {
+              fail(failureMessages.notFinished, "authentication", null, false);
+            }
+          };
           const settleAwaitAnswer = (
             result: AwaitLoginAnswer,
             profileOutcome: SettledProfileOutcome | null,
@@ -1464,20 +1550,14 @@ export function useProviderDestinationLoginFlow(
               return;
             }
             const outcome =
-              target !== null || profileOutcomes === null
-                ? null
-                : resolveProfileOutcome(
+              target === null
+                ? resolvePersonalProfileOutcome(
                     profileOutcome,
                     mode,
-                    () =>
-                      (result.state?.profiles ?? []).map((profile) =>
-                        providerProfileSchema.parse(profile),
-                      ),
-                    {
-                      listedProfiles: profileOutcomes.listedProfiles,
-                      outcomeEnvironmentId: result.profileOutcomeEnvironmentId,
-                    },
-                  );
+                    result,
+                    profileOutcomes,
+                  )
+                : null;
             if (outcome !== null) {
               settleProfileOutcome(thisAttemptId, outcome);
               return;
@@ -1495,6 +1575,10 @@ export function useProviderDestinationLoginFlow(
                 readerCount: installation.count,
               });
               awaitOnce();
+              return;
+            }
+            if (target === null && result.signInRecordingEnded !== null) {
+              settleRecordingEnd();
               return;
             }
             const resolution = classifyAwaitResultForAttempt(result, {
@@ -1545,18 +1629,11 @@ export function useProviderDestinationLoginFlow(
             awaitOutcomeRef.current = "notAuthenticated";
             settleAttempt(thisAttemptId);
           };
-          // A restarted host's recovered answer, or an older host's ordinary
-          // one, can carry no profile: the await is asked again, and past the
-          // same cap as the ambient re-poll the sign-in settles as completed.
+          // The host has the sign-in and has not named its profile yet. It is
+          // asked again for as long as the attempt lasts: only a named answer
+          // settles it, however many times this one comes back first.
           const askAgainWithoutProfile = (): void => {
-            if (profileLessRepolls >= AMBIENT_AUTH_PENDING_REPOLL_CAP) {
-              settleProfileOutcome(thisAttemptId, {
-                kind: "completed",
-                profileId: null,
-              });
-              return;
-            }
-            profileLessRepolls += 1;
+            setState(PROFILE_PENDING);
             repollTimerRef.current = window.setTimeout(() => {
               repollTimerRef.current = null;
               if (attemptAbandoned()) return;
@@ -1647,11 +1724,15 @@ export function useProviderDestinationLoginFlow(
             });
             return;
           }
+          const unsupportedHost =
+            error instanceof HostMethodVersionUnsatisfiedError;
           fail(
-            failureMessages.notStarted,
+            unsupportedHost
+              ? HOST_UNSUPPORTED_MESSAGE
+              : failureMessages.notStarted,
             analyticsBlockerFromError(error),
             null,
-            false,
+            unsupportedHost,
           );
         },
       );
@@ -1671,6 +1752,7 @@ export function useProviderDestinationLoginFlow(
       profileOutcomes,
       target,
       reportCancellation,
+      releaseEndedAttempt,
       restart,
       settleAttempt,
       settleProfileOutcome,
@@ -1700,6 +1782,7 @@ export function useProviderDestinationLoginFlow(
     (options: {
       readonly label: string | null;
       readonly shareSkillsAndPlugins: boolean;
+      readonly antigravityMethod?: AntigravityLoginMethod | null;
     }): void => {
       if (target !== null && !providerLoginDestinationSupported(targetClient)) {
         setState({
@@ -1709,7 +1792,7 @@ export function useProviderDestinationLoginFlow(
         return;
       }
       // Guard every caller, including reauth's automatic mount-effect start.
-      if (hostBlock?.kind === "macos") {
+      if (isProviderLoginStartBlocked(hostBlock)) {
         const message = providerHostBlockLabel(
           hostBlock,
           providerDisplayName(providerId),

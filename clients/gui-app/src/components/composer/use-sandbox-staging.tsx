@@ -89,6 +89,7 @@ import {
   awakePickLabel,
   wakeString,
 } from "@/lib/sandboxes/sandbox-strings";
+import { sandboxIdleClockRuns } from "@/lib/sandboxes/sandbox-status-row";
 import {
   rememberedSandboxShape,
   useSandboxShapeMemoryStore,
@@ -832,9 +833,10 @@ function agentTitleIn(state: OpenEpicState, agentId: string): string {
 }
 
 /**
- * A sandbox row's own line: an agent sandbox says who created it and when it
- * goes (`Agent sandbox · created by Planner · destroys itself after 30 idle
- * min`); one the person started says whose it is and what it cost today
+ * A sandbox row's own line: an agent sandbox says who created it and, while
+ * its idle clock runs, when it goes (`Agent sandbox · created by Planner ·
+ * destroys itself after 10 idle min`); one the person started says whose it
+ * is and what it cost today
  * (`Personal · $0.03 today`). A computer has none here.
  */
 function sandboxRowLines(
@@ -855,8 +857,12 @@ function sandboxRowLines(
       summary.createdByTaskId !== context.epicId
         ? null
         : context.creatorName(summary.createdByAgentId);
+    const made =
+      creator === null ? AGENT_SANDBOX : agentSandboxCreatedByLine(creator);
     return [
-      `${creator === null ? AGENT_SANDBOX : agentSandboxCreatedByLine(creator)} · ${burstIdleShortLine(summary.idleMinutes ?? SANDBOX_DEFAULT_IDLE_MINUTES)}`,
+      sandboxIdleClockRuns(summary)
+        ? `${made} · ${burstIdleShortLine(summary.idleMinutes ?? SANDBOX_DEFAULT_IDLE_MINUTES)}`
+        : made,
     ];
   }
   const cost =
@@ -912,7 +918,6 @@ function stagedSandboxBillingStarted(
     case "settings":
     case "no-provider":
     case "traycer-off":
-    case "agent-not-offered":
     case "agent-setup-failed":
     case "not-sent":
       return true;

@@ -58,6 +58,7 @@ import {
   callHostRpcAtEndpoint,
   hostRpcGateEndingOf,
 } from "../internal/host-rpc";
+import { isNamedTeamMembershipRefusal } from "../internal/local-open-auth";
 import { readCliAuthModeSync } from "@traycer/protocol/config/managed-cli-auth";
 import type { HostStatusCrossHostMessaging } from "@traycer/protocol/host/status/contracts";
 import { resolveHostAuth } from "../internal/host-auth";
@@ -69,6 +70,8 @@ import {
   earlierRefusalOf,
   finalRefusalOf,
 } from "../../../shared/host-transport/retrying-messenger";
+import { TEAM_MEMBERSHIP_REQUIRED_MESSAGE } from "../../../shared/host-transport/local-open-auth";
+import { hostRefusalOf } from "../../../shared/host-transport/host-door-state";
 import { isRpcRequestTimeout } from "../../../shared/host-transport/rpc-request-timeout";
 import type { HostTransportEndpoint } from "../../../shared/host-transport/ws-rpc-client";
 import {
@@ -1752,6 +1755,27 @@ function hostRejectedCredentialsIssue(
   };
 }
 
+/**
+ * The stored sign-in is not a member of the team this computer belongs to,
+ * whether authn refused its host-only token or the host's own door refused
+ * it and named its reason. The refusal is about the account, not the host:
+ * no restart, and the fix is the sign-in.
+ */
+function notAMemberIssue(
+  websocketUrl: string | null,
+  rpcCode: string,
+): DoctorIssue {
+  return {
+    code: DOCTOR_ISSUE_CODES.TEAM_MEMBERSHIP_REQUIRED,
+    severity: "warning",
+    title: "This account is not a member of this computer's team",
+    message: TEAM_MEMBERSHIP_REQUIRED_MESSAGE,
+    fixAction: null,
+    terminalCommand: "traycer login",
+    details: { websocketUrl, rpcCode },
+  };
+}
+
 const HOST_RPC_PROBE_FAILED_TITLE = "Host RPC probe failed";
 
 // Local transport timers share their error class with socket errors.
@@ -1824,6 +1848,8 @@ async function probeHostRpc(
     if (ending !== null) {
       if (ending.kind === "sign-in-rejected")
         return hostRejectedCredentialsIssue(websocketUrl, "UNAUTHORIZED");
+      if (ending.failure === "not-a-member")
+        return notAMemberIssue(websocketUrl, ending.failure);
       // No request reached the host: nothing here is the host's to restart, and
       // no sign-in is known to be at fault. The words stay as they were; only
       // the restart is gone.
@@ -1843,6 +1869,11 @@ async function probeHostRpc(
     const earlier = earlierRefusalOf(caught);
     const err = earlier ?? finalRefusalOf(caught);
     if (err instanceof HostRpcError) {
+      // A door's refusal is carried as the close's details, or beside the
+      // error when the socket stayed up.
+      const refusal = hostRefusalOf(err);
+      if (refusal !== null && isNamedTeamMembershipRefusal(refusal))
+        return notAMemberIssue(websocketUrl, refusal.code);
       if (err.code === "UNAUTHORIZED") {
         const issue = hostRejectedCredentialsIssue(websocketUrl, err.code);
         return earlier === null

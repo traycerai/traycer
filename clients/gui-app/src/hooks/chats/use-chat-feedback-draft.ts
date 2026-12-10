@@ -23,9 +23,11 @@ import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
 import { toast } from "sonner";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { feedbackDraftMutationKeys } from "@/lib/query-keys";
+import { useQueryEntrySubscribe } from "@/lib/query/use-query-entry-subscribe";
 import type { RequestContext } from "@traycer/protocol/auth/request-context";
 import type { ToolCallFeedbackDraftStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 import {
+  feedbackDraftDecisionKey,
   feedbackDraftSessionId,
   readFeedbackDraftDecision,
   recordFeedbackDraftDecision,
@@ -294,17 +296,15 @@ export function useChatFeedbackDraftDecisionState(
   }, [attempts, heldStamp]);
 }
 
-/** The held decision on a draft for `sessionId`, re-read on every cache change. */
+/** The held decision on a draft for `sessionId`, re-read when its entry changes. */
 function useHeldFeedbackDraftDecision(
   sessionId: number | null,
   draft: FeedbackDraftAddress,
 ): FeedbackDraftHeldDecision | undefined {
   const queryClient = useQueryClient();
   const { hostId, epicId, chatId, blockId } = draft;
-  const subscribe = useCallback(
-    (onStoreChange: () => void) =>
-      queryClient.getQueryCache().subscribe(onStoreChange),
-    [queryClient],
+  const subscribe = useQueryEntrySubscribe(
+    sessionId === null ? null : feedbackDraftDecisionKey(sessionId, draft),
   );
   const getSnapshot = useCallback(
     () =>

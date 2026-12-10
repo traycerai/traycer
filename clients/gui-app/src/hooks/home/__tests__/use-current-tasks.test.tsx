@@ -41,6 +41,8 @@ import { useEpicSetPinned } from "@/hooks/epic/use-epic-set-pinned-mutation";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useCloudEpicTasksPagesStore } from "@/stores/epics/cloud-epic-tasks-pages-store";
 import {
+  __setAgentActivityStateForTests,
+  markAgentActivityReconnecting,
   noteAgentActivityConnectionStatus,
   TEST_LOCAL_ACTIVITY_HOST_ID,
 } from "@/stores/agent-activity-store";
@@ -1360,6 +1362,146 @@ describe("useCurrentTasks when an owner host's local read fails", () => {
     act(() => result.current.retryActivity());
 
     expect(refetchFailed).toHaveBeenCalledOnce();
+  });
+});
+
+describe("useCurrentTasks activity coverage through a start", () => {
+  afterEach(() => {
+    resetAgentActivity();
+  });
+
+  function renderCoverage() {
+    testState.firstPage = page([], null, SETTLED);
+    return renderHook(() => useCurrentTasks(), {
+      wrapper: wrapperFor(newQueryClient()),
+    });
+  }
+
+  it("is pending before any stream has reported", () => {
+    const { result } = renderCoverage();
+
+    expect(result.current.activityCoverage).toBe("pending");
+  });
+
+  it("stays pending while the stream connects and opens without a state frame", () => {
+    const { result } = renderCoverage();
+
+    act(() => {
+      noteAgentActivityConnectionStatus(
+        TEST_LOCAL_ACTIVITY_HOST_ID,
+        "connecting",
+        null,
+        null,
+      );
+    });
+    expect(result.current.activityCoverage).toBe("pending");
+    act(() => {
+      noteAgentActivityConnectionStatus(
+        TEST_LOCAL_ACTIVITY_HOST_ID,
+        "open",
+        null,
+        null,
+      );
+    });
+    expect(result.current.activityCoverage).toBe("pending");
+  });
+
+  it("is fleet once a cloud-served frame stamped connected lands", () => {
+    const { result } = renderCoverage();
+
+    act(() => {
+      noteAgentActivityConnectionStatus(
+        TEST_LOCAL_ACTIVITY_HOST_ID,
+        "open",
+        null,
+        null,
+      );
+      publishAgentActivity([]);
+    });
+
+    expect(result.current.activityCoverage).toBe("fleet");
+  });
+
+  it("is partial once a local plane with no cloud link answers", () => {
+    const { result } = renderCoverage();
+
+    act(() => {
+      noteAgentActivityConnectionStatus(
+        TEST_LOCAL_ACTIVITY_HOST_ID,
+        "open",
+        null,
+        null,
+      );
+      __setAgentActivityStateForTests({}, "local", null);
+    });
+
+    expect(result.current.activityCoverage).toBe("partial");
+  });
+
+  it.each<["reconnecting" | "closed"]>([["reconnecting"], ["closed"]])(
+    "is none when the stream drops to %s before any frame",
+    (status) => {
+      const { result } = renderCoverage();
+      act(() => {
+        noteAgentActivityConnectionStatus(
+          TEST_LOCAL_ACTIVITY_HOST_ID,
+          "connecting",
+          null,
+          null,
+        );
+      });
+
+      act(() => {
+        noteAgentActivityConnectionStatus(
+          TEST_LOCAL_ACTIVITY_HOST_ID,
+          status,
+          null,
+          null,
+        );
+      });
+
+      expect(result.current.activityCoverage).toBe("none");
+    },
+  );
+
+  it("is none after markAgentActivityReconnecting on an asked slice", () => {
+    const { result } = renderCoverage();
+    act(() => {
+      noteAgentActivityConnectionStatus(
+        TEST_LOCAL_ACTIVITY_HOST_ID,
+        "connecting",
+        null,
+        null,
+      );
+    });
+
+    act(() => markAgentActivityReconnecting());
+
+    expect(result.current.activityCoverage).toBe("none");
+  });
+
+  it("stays none through a new connecting attempt after a failure", () => {
+    const { result } = renderCoverage();
+    act(() => {
+      noteAgentActivityConnectionStatus(
+        TEST_LOCAL_ACTIVITY_HOST_ID,
+        "reconnecting",
+        null,
+        null,
+      );
+    });
+    expect(result.current.activityCoverage).toBe("none");
+
+    act(() => {
+      noteAgentActivityConnectionStatus(
+        TEST_LOCAL_ACTIVITY_HOST_ID,
+        "connecting",
+        null,
+        null,
+      );
+    });
+
+    expect(result.current.activityCoverage).toBe("none");
   });
 });
 

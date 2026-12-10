@@ -70,7 +70,13 @@ function windowCoordinator(
   let binding = initial;
   const coordinator = createSettingsSaveCoordinator({
     accountId: signedInAccount,
-    cloud: () => (binding === null ? null : binding.auth.environmentCloud()),
+    cloud: () =>
+      binding === null
+        ? null
+        : {
+            accountId: binding.auth.chosenSignIn().userId,
+            cloud: binding.auth.environmentCloud(),
+          },
     readProposals: (hostId) => readProposals(binding, hostId),
     now: nowMs,
     schedule: scheduleFollowUp,

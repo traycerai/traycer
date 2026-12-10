@@ -136,6 +136,7 @@ export function environmentStatusFixture(
     pendingUploads: [],
     acceptedUploads: [],
     move: null,
+    stopResults: null,
     setup: null,
     remoteAccess: "off",
     ...overrides,

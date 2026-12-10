@@ -7,7 +7,9 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { onlineManager, type QueryClient } from "@tanstack/react-query";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EnvironmentConfigurationItem } from "@traycer/protocol/host/environment/configuration-contracts";
 import { TeamProviders } from "@/components/settings/environment/team-providers";
@@ -20,8 +22,11 @@ import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { reachableHost } from "./mcp-skills-test-support";
 import {
+  authnAnswer,
   configurationItem,
+  controlTeamSignIn,
   mountTeamPage,
+  type TeamPageHarness,
   personalPoolSource,
   poolSource,
   rejectNextTeamEnvironmentItemPut,
@@ -108,6 +113,190 @@ function shellEditor(): HTMLElement {
 }
 
 describe("TeamVariablesAndShells", () => {
+  it("keeps the typed name on the old row, listed once, when a rename is refused as changed", async () => {
+    const harness = mountTeamPage(poolSource("editor"), {
+      "environment.configuration.items": () => ({
+        items: [variable("NODE_ENV", "production", 3)],
+      }),
+      "environment.configuration.items.put": () => ({
+        outcome: "conflict",
+        current: { revision: 4, changedBy: "Grace", changedAt: 2 },
+      }),
+      "environment.host.list": () => ({ hosts: [] }),
+    });
+    render(<TeamVariablesAndShells />, { wrapper: harness.Wrapper });
+    const name = await screen.findByLabelText("Name for NODE_ENV");
+    fireEvent.change(name, { target: { value: "NEXT_ENV" } });
+    fireEvent.blur(name);
+
+    expect(
+      await screen.findByText("Changed by Grace a moment ago"),
+    ).toBeTruthy();
+    expect(screen.getAllByRole("region", { name: "NODE_ENV" })).toHaveLength(1);
+    expect(screen.getByLabelText("Name for NODE_ENV")).toHaveProperty(
+      "value",
+      "NEXT_ENV",
+    );
+    expect(harness.paramsOf("environment.configuration.items.put")).toEqual([
+      expect.objectContaining({
+        key: "NEXT_ENV",
+        revision: null,
+        from: { key: "NODE_ENV", os: "any", revision: 3 },
+      }),
+    ]);
+  });
+
+  describe("a rename refused by the service", () => {
+    interface AuthnRow {
+      readonly kind: string;
+      readonly key: string;
+      readonly os: string;
+      readonly value: { readonly value: string };
+      readonly revision: number;
+      readonly updatedAt: number;
+      readonly writtenBy: {
+        readonly source: string;
+        readonly hostId: null;
+        readonly hostName: null;
+      };
+    }
+
+    function authnRow(
+      key: string,
+      revision: number,
+      updatedAt: number,
+    ): AuthnRow {
+      return {
+        kind: "variable",
+        key,
+        os: "any",
+        value: { value: "production" },
+        revision,
+        updatedAt,
+        writtenBy: { source: "live", hostId: null, hostName: null },
+      };
+    }
+
+    function historyBy(actors: ReadonlyMap<string, string>) {
+      return (request: {
+        readonly subject: { readonly key: string } | null;
+      }) => {
+        const key = request.subject?.key ?? "";
+        const label = actors.get(key);
+        return {
+          entries:
+            label === undefined
+              ? []
+              : [
+                  {
+                    at: 5,
+                    actor: { label, tombstoned: false },
+                    operation: "put" as const,
+                    outcome: "saved" as const,
+                  },
+                ],
+          readerScope: "full" as const,
+          hostStates: [],
+        };
+      };
+    }
+
+    async function renameAndBlur(to: string): Promise<void> {
+      const name = await screen.findByLabelText("Name for NODE_ENV");
+      fireEvent.change(name, { target: { value: to } });
+      fireEvent.blur(name);
+    }
+
+    function refusePuts(
+      harness: TeamPageHarness,
+      refusal: AuthnRow,
+      refused: number,
+    ): { readonly bodies: Record<string, unknown>[] } {
+      const bodies: Record<string, unknown>[] = [];
+      harness.cloudResponses.set(
+        "PUT /api/v3/environments/env-a/items/variable",
+        (request) => {
+          if (typeof request.body !== "object" || request.body === null)
+            throw new Error("a put carries a body");
+          bodies.push({ ...request.body });
+          return bodies.length <= refused
+            ? authnAnswer(409, { code: "revision_conflict", current: refusal })
+            : authnAnswer(200, { item: null, replayed: false, revision: 1 });
+        },
+      );
+      return { bodies };
+    }
+
+    it("names the taken name's writer, and a retry and a later rename still go out at the saved row's revision", async () => {
+      const harness = mountTeamPage(poolSource("editor"), {
+        "environment.configuration.items": () => ({
+          items: [variable("NODE_ENV", "production", 1)],
+        }),
+        "environment.history": historyBy(
+          new Map([
+            ["NEXT_ENV", "Grace"],
+            ["NODE_ENV", "Henry"],
+          ]),
+        ),
+        "environment.host.list": () => ({ hosts: [] }),
+      });
+      const { bodies } = refusePuts(harness, authnRow("NEXT_ENV", 9, 5), 2);
+      render(<TeamVariablesAndShells />, { wrapper: harness.Wrapper });
+
+      await renameAndBlur("NEXT_ENV");
+      expect(
+        await screen.findByText("Changed by Grace a moment ago"),
+      ).toBeTruthy();
+      expect(screen.queryByText(/Changed by Henry/)).toBeNull();
+      fireEvent.blur(screen.getByLabelText("Name for NODE_ENV"));
+      await waitFor(() => expect(bodies).toHaveLength(2));
+      expect(bodies[1]).toMatchObject({
+        key: "NEXT_ENV",
+        revision: null,
+        from: { key: "NODE_ENV", os: "any", revision: 1 },
+      });
+      await renameAndBlur("OTHER_ENV");
+
+      await waitFor(() => expect(bodies).toHaveLength(3));
+      expect(bodies[2]).toMatchObject({
+        key: "OTHER_ENV",
+        revision: null,
+        from: { key: "NODE_ENV", os: "any", revision: 1 },
+      });
+    });
+
+    it("names the source row's writer, and a later rename goes out at the revision the refusal named", async () => {
+      const harness = mountTeamPage(poolSource("editor"), {
+        "environment.configuration.items": () => ({
+          items: [variable("NODE_ENV", "production", 1)],
+        }),
+        "environment.history": historyBy(
+          new Map([
+            ["NEXT_ENV", "Grace"],
+            ["NODE_ENV", "Henry"],
+          ]),
+        ),
+        "environment.host.list": () => ({ hosts: [] }),
+      });
+      const { bodies } = refusePuts(harness, authnRow("NODE_ENV", 7, 5), 1);
+      render(<TeamVariablesAndShells />, { wrapper: harness.Wrapper });
+
+      await renameAndBlur("NEXT_ENV");
+      expect(
+        await screen.findByText("Changed by Henry a moment ago"),
+      ).toBeTruthy();
+      expect(screen.queryByText(/Changed by Grace/)).toBeNull();
+      fireEvent.blur(screen.getByLabelText("Name for NODE_ENV"));
+
+      await waitFor(() => expect(bodies).toHaveLength(2));
+      expect(bodies[1]).toMatchObject({
+        key: "NEXT_ENV",
+        revision: null,
+        from: { key: "NODE_ENV", os: "any", revision: 7 },
+      });
+    });
+  });
+
   it("keeps saved and new variable fields and shell controls visible", async () => {
     const harness = mountTeamPage(poolSource("editor"), {
       "environment.configuration.items": () => ({
@@ -353,6 +542,7 @@ describe("TeamVariablesAndShells", () => {
         os: "any",
         value: { value: "development" },
         revision: 3,
+        from: null,
       },
     ]);
     await userEvent.type(screen.getByLabelText("Value for NODE_ENV"), "!");
@@ -418,6 +608,7 @@ describe("TeamVariablesAndShells", () => {
           os: "linux",
           value: { value: "linux-value!" },
           revision: 3,
+          from: null,
         },
       ]);
     });
@@ -468,6 +659,7 @@ describe("TeamVariablesAndShells", () => {
           os: "macos",
           value: { value: "mac-value!" },
           revision: 2,
+          from: null,
         },
       ]);
     });
@@ -614,6 +806,7 @@ describe("TeamVariablesAndShells", () => {
           os: "any",
           value: { path: "/bin/zsh", args: [] },
           revision: 3,
+          from: null,
         },
         {
           environmentId: "env-a",
@@ -622,6 +815,7 @@ describe("TeamVariablesAndShells", () => {
           os: "any",
           value: { path: "/bin/fish", args: [] },
           revision: 4,
+          from: null,
         },
       ]);
       expect(screen.queryByText(/(?:Saved|Removed)[.,]/)).toBeNull();
@@ -1357,5 +1551,96 @@ describe("A cloud page's failed read", () => {
         harness.paramsOf("environment.configuration.items").length,
       ).toBeGreaterThan(reads);
     });
+  });
+});
+
+describe("A team variable save held before it is sent", () => {
+  const SAVE_FAILED = "Couldn't save these settings.";
+  const PUT = "environment.configuration.items.put";
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** The page with NODE_ENV edited and its save held offline, pressed by the signed-in account. */
+  async function pressHeldSave() {
+    const harness = mountTeamPage(poolSource("editor"), {
+      "environment.configuration.items": () => ({
+        items: [variable("NODE_ENV", "production", 3)],
+      }),
+      [PUT]: () => ({ outcome: "saved", revision: 4 }),
+      "environment.host.list": () => ({ hosts: [] }),
+    });
+    const signIn = controlTeamSignIn(harness);
+    signIn.switchTo("user-me");
+    const toastError = vi.spyOn(toast, "error");
+    const view = render(<TeamVariablesAndShells />, {
+      wrapper: harness.Wrapper,
+    });
+    const field = await screen.findByLabelText("Value for NODE_ENV");
+    await userEvent.type(field, "!");
+    onlineManager.setOnline(false);
+    fireEvent.blur(field);
+    await waitFor(() =>
+      expect(harness.queryClient.isMutating()).toBeGreaterThan(0),
+    );
+    return {
+      harness,
+      signIn,
+      toastError,
+      closeEditor: () => view.rerender(<div />),
+    };
+  }
+
+  async function release(harness: { queryClient: QueryClient }) {
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+  }
+
+  it("says so on the page, and sends nothing, when the account signed in again before the release", async () => {
+    const { harness, signIn, toastError } = await pressHeldSave();
+
+    signIn.reenter();
+    await release(harness);
+
+    expect(toastError).toHaveBeenCalledWith(SAVE_FAILED);
+    expect(screen.getAllByText(SAVE_FAILED).length).toBeGreaterThan(0);
+    expect(harness.paramsOf(PUT)).toEqual([]);
+  });
+
+  it("tells the next account nothing, and sends nothing as them, when the window switched before the release", async () => {
+    const { harness, signIn, toastError } = await pressHeldSave();
+
+    signIn.switchTo("user-b");
+    await release(harness);
+
+    expect(toastError).not.toHaveBeenCalled();
+    expect(screen.queryByText(SAVE_FAILED)).toBeNull();
+    expect(harness.paramsOf(PUT)).toEqual([]);
+  });
+
+  it("tells nothing, and sends nothing, when the editor was closed before the release", async () => {
+    const { harness, signIn, toastError, closeEditor } = await pressHeldSave();
+
+    closeEditor();
+    signIn.reenter();
+    await release(harness);
+
+    expect(toastError).not.toHaveBeenCalled();
+    expect(harness.paramsOf(PUT)).toEqual([]);
+  });
+
+  it("takes the toast down when the editor closes after it was shown", async () => {
+    const { harness, signIn, toastError, closeEditor } = await pressHeldSave();
+    const dismiss = vi.spyOn(toast, "dismiss");
+    signIn.reenter();
+    await release(harness);
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith(SAVE_FAILED));
+    const shown: unknown = toastError.mock.results[0]?.value;
+    expect(dismiss).not.toHaveBeenCalledWith(shown);
+
+    closeEditor();
+
+    expect(dismiss).toHaveBeenCalledWith(shown);
   });
 });

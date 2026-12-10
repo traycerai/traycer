@@ -18,6 +18,8 @@ export interface SessionRebuildBackoff {
    * replacement owners. `owner` must remain stable for that handle's lifetime.
    */
   readonly request: (owner: object, rebuild: () => void) => void;
+  /** Whether a delayed rebuild still owns a timer. */
+  readonly isScheduled: () => boolean;
   /** A loaded session on an open transport proves the failure loop ended. */
   readonly markHealthy: () => void;
   /** Ends any pending delay when the owning provider/host target goes away. */
@@ -76,6 +78,7 @@ export function createSessionRebuildBackoff(): SessionRebuildBackoff {
         rebuildForLatestOwner?.();
       }, delayMs);
     },
+    isScheduled: () => pendingTimer !== null,
     markHealthy: clear,
     cancel: clear,
   };

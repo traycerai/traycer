@@ -6,10 +6,7 @@ import type {
   TileController,
 } from "@/components/epic-canvas/renderers/tile-controller";
 import type { BrowserAnnotationSessionController } from "@/hooks/browser/use-browser-annotation-session";
-import {
-  normalizeBrowserAddressInput,
-  parseHttpUrl,
-} from "@/lib/browser-view/browser-tab-display";
+import { normalizeBrowserAddressInput } from "@/lib/browser-view/browser-tab-display";
 import { ignoreError } from "@/lib/browser-view/ignore-error";
 import { isSameBrowserViewTile } from "@/lib/browser-view/tiles/browser-view-keys";
 import { useAddressDraft } from "@/components/epic-canvas/renderers/use-address-draft";
@@ -175,19 +172,14 @@ export function useElectronTabChrome(
     void control({ kind: "reload" }, "tileChrome").catch(ignoreError);
   };
 
-  /** Settles true once the tab has accepted the address, false if refused. */
+  /**
+   * Settles true once the tab has accepted the address, false if refused.
+   * Always a navigation to `nextUrl`, even when it is the address shown: the
+   * field shows the last page that committed, but a reload goes to the tab's
+   * current entry, which after a failed load (a certificate error) is the
+   * address that failed. Loading the shown address is still a fresh load.
+   */
   const navigateToUrl = (nextUrl: string): Promise<boolean> => {
-    const currentUrl = normalizeBrowserAddressInput(
-      liveUrl,
-      useSettingsStore.getState().browserSearchEngine,
-    );
-    if (
-      (parseHttpUrl(nextUrl)?.href ?? nextUrl) ===
-      (parseHttpUrl(currentUrl)?.href ?? currentUrl)
-    ) {
-      reload();
-      return Promise.resolve(true);
-    }
     draft.onAddressSubmitted(nextUrl);
     onAttemptedUrl(nextUrl);
     setCertificateError(null);
@@ -262,6 +254,7 @@ export function useElectronTabChrome(
     viewport: null,
     capabilities,
     profile,
+    computerName: null,
     url: liveUrl,
     addressValue,
     selectAddressOnFocus: false,

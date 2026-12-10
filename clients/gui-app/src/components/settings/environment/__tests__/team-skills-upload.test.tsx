@@ -1,5 +1,11 @@
 import "../../../../../__tests__/test-browser-apis";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EnvironmentHostRecordV12 } from "@traycer/protocol/host/environment/contracts";
@@ -162,6 +168,71 @@ describe("Team skills upload", () => {
       // picker is mounted here - and it draws a switch only when there is a
       // host to switch to.
       expect(screen.queryAllByRole("combobox").length > 0).toBe(switchable);
+    },
+  );
+
+  it.each([
+    {
+      answer: { outcome: "refused" as const, reason: "no_skill_md" },
+      line: "No SKILL.md found in that source.",
+    },
+    {
+      answer: { outcome: "refused" as const, reason: "invalid_archive" },
+      line: "Couldn't read the skill archive.",
+    },
+    {
+      answer: { outcome: "refused" as const, reason: "not_ready" },
+      line: "This configuration isn't ready to change these settings yet.",
+    },
+    {
+      answer: { outcome: "refused" as const, reason: "invalid_name" },
+      line: "review has a name a skill can't have.",
+    },
+    {
+      answer: { outcome: "refused" as const, reason: "too_large" },
+      line: "Couldn't add this skill.",
+    },
+    {
+      answer: { outcome: "refused" as const, reason: "read_only" },
+      line: "review is set to Auto-update or Frozen, so it can't be replaced. Switch it to Evolve first.",
+    },
+    {
+      answer: { outcome: "forbidden" as const, reason: null },
+      line: "Only Acme's editors can add skills to it.",
+    },
+    {
+      answer: { outcome: "refused" as const, reason: "something_new" },
+      line: "Couldn't add this skill.",
+    },
+  ])(
+    "says why the host refused the upload ($answer.outcome, $answer.reason) and keeps the draft",
+    async ({ answer, line }) => {
+      const harness = mountTeamPage(
+        poolSource("editor"),
+        handlers([host], () => answer),
+      );
+      render(<TeamSkillsPage />, { wrapper: harness.Wrapper });
+
+      await userEvent.type(
+        await screen.findByLabelText("Skill name"),
+        "review",
+      );
+      await userEvent.upload(
+        screen.getByLabelText("Skill folder archive"),
+        skillArchive(),
+      );
+      await userEvent.click(
+        screen.getByRole("button", { name: "Add a skill" }),
+      );
+
+      const form = screen.getByRole("region", { name: "Add a skill" });
+      await waitFor(() => {
+        expect(within(form).getByRole("status").textContent).toBe(line);
+      });
+      expect(screen.getByLabelText("Skill name")).toHaveProperty(
+        "value",
+        "review",
+      );
     },
   );
 

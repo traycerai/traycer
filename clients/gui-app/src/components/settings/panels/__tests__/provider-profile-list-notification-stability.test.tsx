@@ -60,6 +60,17 @@ vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
   useStreamHostId: () => providersChangedMock.hostId,
 }));
 
+// The providers stream opens one subscription per computer the window reads,
+// each on that computer's own stream binding; this harness has no host
+// runtime to build one, so each computer gets the stub stream above.
+vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
+  useSurfaceHostStreamBinding: (hostId: string | null) => ({
+    wsStreamClient: streamClientStub,
+    hostId,
+    retain: null,
+  }),
+}));
+
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
   return {

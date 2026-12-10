@@ -24,6 +24,7 @@ import { providerIdSchema } from "@traycer/protocol/host/provider-schemas";
 import {
   environmentItemKindSchema,
   environmentMoveAttemptOutcomeSchema,
+  environmentMoveProfileResultSchema,
   environmentOsSchema,
 } from "@traycer/protocol/host/environment-schemas";
 import { RETIRED_SAME_NAME_IN_PERSONAL_ROWS } from "@traycer/protocol/host/released-wire-rows";
@@ -251,6 +252,11 @@ export type EnvironmentMovePersonal = z.infer<
   typeof environmentMovePersonalSchema
 >;
 
+// Older hosts strip unknown request fields here. The strict Personal read stays compatible.
+const providerKeysInUseSchema = lazySchema(() =>
+  z.array(z.string().min(1).max(64)).max(64).optional(),
+);
+
 /**
  * The host draws and stages for the `target` it is given, without comparing it
  * with the waiting move's own; authn validates the target at acceptance.
@@ -259,6 +265,7 @@ export const environmentMovePlanRequestSchemaV20 = lazySchema(() =>
   z.object({
     target: environmentOperationTargetSchema,
     personal: environmentMovePersonalSchema,
+    providerKeysInUse: providerKeysInUseSchema,
   }),
 );
 export type EnvironmentMovePlanRequestV20 = z.infer<
@@ -420,6 +427,7 @@ export const environmentMoveStageRequestSchema = lazySchema(() =>
     target: environmentOperationTargetSchema,
     keyChoices: environmentMoveStaysChoicesSchema,
     personal: environmentMovePersonalSchema,
+    providerKeysInUse: providerKeysInUseSchema,
   }),
 );
 export type EnvironmentMoveStageRequest = z.infer<
@@ -576,7 +584,8 @@ export const environmentMoveStopPreviewV10 = defineRpcContract({
  *
  * - `from_this_computer`: its value was on this computer before Personal
  *   wrote it there, or the host cannot tell where it came from;
- * - `changed_here`: this computer holds its own value over it;
+ * - `changed_here`: a value Personal wrote was edited on this computer since.
+ *   An older host also answers it for a value this computer held as its own;
  * - `depended_on`: other items depend on it, named in `usedBy` (empty for
  *   every other origin).
  *
@@ -834,24 +843,6 @@ export const environmentMoveStopRequestSchemaV12 = lazySchema(() =>
 );
 export type EnvironmentMoveStopRequestV12 = z.infer<
   typeof environmentMoveStopRequestSchemaV12
->;
-
-export const environmentMoveProfileResultSchema = lazySchema(() =>
-  z.object({
-    providerId: providerIdSchema,
-    profileId: z.string().min(1),
-    signIn: z.enum([
-      "not-needed",
-      "skipped",
-      "installed",
-      "installation-pending",
-      "sign-in-unavailable",
-      "installation-failed",
-    ]),
-  }),
-);
-export type EnvironmentMoveProfileResult = z.infer<
-  typeof environmentMoveProfileResultSchema
 >;
 
 /** Absent/null promises no per-folder result; only an active stop returns an array. */

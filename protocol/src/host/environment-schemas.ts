@@ -134,7 +134,10 @@ const emptyRequestSchema = lazySchema(() => z.object({}));
 
 // ── environment.status ──────────────────────────────────────────────────────
 
-/** Remote access on this host (closed). */
+/**
+ * Remote access on this host (closed). A current host always reports `on`;
+ * the field stays for released apps.
+ */
 export const remoteAccessStateSchema = lazySchema(() =>
   z.enum(["on", "off", "turning_off"]),
 );
@@ -261,6 +264,28 @@ export type EnvironmentUploadReceipt = z.infer<
   typeof environmentUploadReceiptSchema
 >;
 
+/**
+ * `environment.readNow`: a save this computer's own client made at authn in
+ * `environmentId`, handed to its host. `applied` once a read the host began
+ * after the call was applied, so a child the host spawns next starts with
+ * that save; false at once when the host serves another environment or none,
+ * and false when it could not read then (its binding in doubt, or that read
+ * failed).
+ */
+export const environmentReadNowRequestSchema = lazySchema(() =>
+  z.object({ environmentId: z.string().min(1) }),
+);
+export type EnvironmentReadNowRequest = z.infer<
+  typeof environmentReadNowRequestSchema
+>;
+
+export const environmentReadNowResponseSchema = lazySchema(() =>
+  z.object({ applied: z.boolean() }),
+);
+export type EnvironmentReadNowResponse = z.infer<
+  typeof environmentReadNowResponseSchema
+>;
+
 export const environmentStatusRequestSchema = emptyRequestSchema;
 export type EnvironmentStatusRequest = z.infer<
   typeof environmentStatusRequestSchema
@@ -373,7 +398,11 @@ export const environmentMoveAttemptOutcomeSchema = lazySchema(() => {
       state: z.literal("needs_person"),
       reason: z.string().min(1),
     }),
-    z.object({ ...ids, state: z.literal("done") }),
+    z.object({
+      ...ids,
+      state: z.literal("done"),
+      movedItemCount: z.number().int().nonnegative().optional(),
+    }),
   ]);
 });
 export type EnvironmentMoveAttemptOutcome = z.infer<
@@ -381,12 +410,85 @@ export type EnvironmentMoveAttemptOutcome = z.infer<
 >;
 
 /**
+ * Where a started attempt takes the computer: Personal (a Move) or a team (a
+ * give). The host names it from the attempt's own record, never from what
+ * the computer looks like.
+ */
+export const environmentMoveTargetSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("personal") }),
+    z.object({
+      kind: z.literal("team"),
+      environmentId: z.string().min(1),
+      teamId: z.string().min(1),
+    }),
+  ]),
+);
+export type EnvironmentMoveTarget = z.infer<typeof environmentMoveTargetSchema>;
+
+/**
+ * The attempt `environment.status` reports: its outcome and its `target`.
+ * `target` is null when the attempt's record does not say (it has ended and
+ * its record is gone) and from a host that does not report it.
+ */
+export const environmentStatusMoveSchema = lazySchema(() =>
+  z.intersection(
+    environmentMoveAttemptOutcomeSchema,
+    z.object({
+      target: environmentMoveTargetSchema.nullable().default(null),
+    }),
+  ),
+);
+export type EnvironmentStatusMove = z.infer<typeof environmentStatusMoveSchema>;
+
+/** What a Stop did with one Personal sign-in folder; ids and the outcome only. */
+export const environmentMoveProfileResultSchema = lazySchema(() =>
+  z.object({
+    providerId: providerIdSchema,
+    profileId: z.string().min(1),
+    signIn: z.enum([
+      "not-needed",
+      "skipped",
+      "installed",
+      "installation-pending",
+      "sign-in-unavailable",
+      "installation-failed",
+    ]),
+  }),
+);
+export type EnvironmentMoveProfileResult = z.infer<
+  typeof environmentMoveProfileResultSchema
+>;
+
+/**
+ * The last Stop's sign-in results, as its own answer carried them, for an app
+ * whose answer was lost. `pending` while a Stop that keeps Personal sign-ins
+ * is still releasing them; `ended` once the Stop's results are known (none for
+ * a Stop that kept no sign-ins). Null with `stoppedAt` null, and for a stop
+ * this computer recorded no results for: there is nothing to say.
+ */
+export const environmentStopResultsSchema = lazySchema(() =>
+  z.discriminatedUnion("state", [
+    z.object({ state: z.literal("pending") }),
+    z.object({
+      state: z.literal("ended"),
+      profileResults: z.array(environmentMoveProfileResultSchema),
+    }),
+  ]),
+);
+export type EnvironmentStopResults = z.infer<
+  typeof environmentStopResultsSchema
+>;
+
+/**
  * Null until a start, never `not_found`; an attempt staged and never started
- * leaves it null. A `@1.2` answer upgrades with null.
+ * leaves it null. A `@1.2` answer upgrades with null. `stopResults` is null
+ * from a host that does not record them.
  */
 export const environmentStatusResponseSchemaV13 = lazySchema(() =>
   environmentStatusResponseSchemaV12.extend({
-    move: environmentMoveAttemptOutcomeSchema.nullable().default(null),
+    move: environmentStatusMoveSchema.nullable().default(null),
+    stopResults: environmentStopResultsSchema.nullable().default(null),
   }),
 );
 export type EnvironmentStatusResponseV13 = z.infer<
@@ -608,125 +710,6 @@ export const environmentReviewRecordResponseSchema = lazySchema(() =>
 );
 export type EnvironmentReviewRecordResponse = z.infer<
   typeof environmentReviewRecordResponseSchema
->;
-
-// ── Local overrides ─────────────────────────────────────────────────────────
-
-/**
- * What a local override replaces on this host: a variable, or one harness's
- * env override ("Keep dev-box's value on dev-box").
- */
-export const localOverrideTargetSchema = lazySchema(() =>
-  z.discriminatedUnion("kind", [
-    z.object({ kind: z.literal("variable"), key: z.string().min(1) }),
-    z.object({
-      kind: z.literal("env_override"),
-      providerId: providerIdSchema,
-      key: z.string().min(1),
-    }),
-  ]),
-);
-export type LocalOverrideTarget = z.infer<typeof localOverrideTargetSchema>;
-
-export const localOverrideSchema = lazySchema(() =>
-  z.object({
-    target: localOverrideTargetSchema,
-    os: environmentOsSchema,
-    value: z.string(),
-    setAt: z.number(),
-  }),
-);
-export type LocalOverride = z.infer<typeof localOverrideSchema>;
-
-export const environmentLocalOverridesRequestSchema = emptyRequestSchema;
-export type EnvironmentLocalOverridesRequest = z.infer<
-  typeof environmentLocalOverridesRequestSchema
->;
-
-/** `environment.localOverrides@1.0`: this host's machine facts. */
-export const environmentLocalOverridesResponseSchema = lazySchema(() =>
-  z.object({ overrides: z.array(localOverrideSchema) }),
-);
-export type EnvironmentLocalOverridesResponse = z.infer<
-  typeof environmentLocalOverridesResponseSchema
->;
-
-/**
- * `config.env.localOverride.set@1.0`: a value that applies on this host only.
- * As released, with the inert grant field.
- */
-export const configEnvLocalOverrideSetRequestSchema = lazySchema(() =>
-  z.object({
-    target: localOverrideTargetSchema,
-    value: z.string(),
-    executableWriteGrant: releasedExecutableWriteGrantSchema,
-  }),
-);
-export type ConfigEnvLocalOverrideSetRequest = z.infer<
-  typeof configEnvLocalOverrideSetRequestSchema
->;
-
-/** `config.env.localOverride.clear@1.0`: back to the environment's value. */
-export const configEnvLocalOverrideClearRequestSchema = lazySchema(() =>
-  z.object({ target: localOverrideTargetSchema }),
-);
-export type ConfigEnvLocalOverrideClearRequest = z.infer<
-  typeof configEnvLocalOverrideClearRequestSchema
->;
-
-/** Both answer the host's overrides after the write, or `needs_grant`. */
-export const configEnvLocalOverrideResponseSchema = lazySchema(() =>
-  z.discriminatedUnion("outcome", [
-    z.object({
-      outcome: z.literal("saved"),
-      overrides: z.array(localOverrideSchema),
-    }),
-    z.object({ outcome: z.literal("needs_grant") }),
-  ]),
-);
-export type ConfigEnvLocalOverrideResponse = z.infer<
-  typeof configEnvLocalOverrideResponseSchema
->;
-
-// ── host.remoteAccess.set ───────────────────────────────────────────────────
-
-/**
- * `host.remoteAccess.set@1.0`: the deliberate enable, and the visible Off.
- * Off answers `turning_off` until the host confirms its sessions are closed;
- * the page then reads `environment.status`.
- */
-export const hostRemoteAccessSetRequestSchema = lazySchema(() =>
-  z.object({ enabled: z.boolean() }),
-);
-export type HostRemoteAccessSetRequest = z.infer<
-  typeof hostRemoteAccessSetRequestSchema
->;
-
-export const hostRemoteAccessSetResponseSchema = lazySchema(() =>
-  z.object({ state: remoteAccessStateSchema }),
-);
-export type HostRemoteAccessSetResponse = z.infer<
-  typeof hostRemoteAccessSetResponseSchema
->;
-
-/**
- * `host.remoteAccess.set@2.0` turns remote access off only; turning it on is
- * the app's call to authn. The request is strict, so an `enabled` key is
- * refused rather than stripped and read as Off.
- */
-export const hostRemoteAccessSetRequestSchemaV20 = lazySchema(() =>
-  z.object({}).strict(),
-);
-export type HostRemoteAccessSetRequestV20 = z.infer<
-  typeof hostRemoteAccessSetRequestSchemaV20
->;
-
-/** `environment.status`'s `remoteAccess` keeps its three states. */
-export const hostRemoteAccessSetResponseSchemaV20 = lazySchema(() =>
-  z.object({ state: z.literal("off") }),
-);
-export type HostRemoteAccessSetResponseV20 = z.infer<
-  typeof hostRemoteAccessSetResponseSchemaV20
 >;
 
 // ── host.status.refresh ─────────────────────────────────────────────────────

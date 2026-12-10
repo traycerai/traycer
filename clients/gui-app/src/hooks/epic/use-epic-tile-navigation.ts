@@ -3,11 +3,13 @@ import { useEpicNestedFocusNavigation } from "@/hooks/epic/use-epic-nested-focus
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 import {
   MANUAL_TILE_OPEN,
+  openTileReportingPlacement,
   openTileWithNavigation,
 } from "@/lib/canvas/tile-open/open-tile";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
+import type { PlacedFocusTarget } from "@/stores/epics/canvas/store";
 
 export interface EpicTileNavigation {
   /**
@@ -34,6 +36,15 @@ export interface EpicTileNavigation {
     intent: TileOpenIntent,
     provenance: NestedFocusProvenance,
   ) => NestedFocusTarget | null;
+  /**
+   * {@link openTile}, also returning the placement the canvas decided: the
+   * instance the open created, under the id it landed with, or the tile
+   * already open that it resolved to.
+   */
+  readonly openTileReportingPlacement: (
+    intent: TileOpenIntent,
+    provenance: NestedFocusProvenance,
+  ) => PlacedFocusTarget;
 }
 
 export function useEpicTileNavigation(): EpicTileNavigation {
@@ -53,5 +64,24 @@ export function useEpicTileNavigation(): EpicTileNavigation {
     [mobileTarget, navigateNested],
   );
 
-  return useMemo(() => ({ openTile }), [openTile]);
+  const openTileReportingPlacementForHook = useCallback(
+    (
+      intent: TileOpenIntent,
+      provenance: NestedFocusProvenance,
+    ): PlacedFocusTarget =>
+      openTileReportingPlacement(intent, navigateNested, {
+        ...MANUAL_TILE_OPEN,
+        provenance,
+        mobileTarget,
+      }),
+    [mobileTarget, navigateNested],
+  );
+
+  return useMemo(
+    () => ({
+      openTile,
+      openTileReportingPlacement: openTileReportingPlacementForHook,
+    }),
+    [openTile, openTileReportingPlacementForHook],
+  );
 }

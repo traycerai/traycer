@@ -64,8 +64,12 @@ vi.mock("@/lib/composer/landing-image-store", async (importOriginal) => {
     await importOriginal<typeof import("@/lib/composer/landing-image-store")>();
   // Default to the REAL implementation so every test not deliberately
   // overriding it still gets genuine digest verification and a real write.
-  putState.impl = (hash, bytes) =>
-    actual.startImageRestore().putAtHash(hash, bytes);
+  putState.impl = (hash, bytes) => {
+    const restore = actual.startImageRestore();
+    return restore.putAtHash(hash, bytes).finally(() => {
+      restore.end();
+    });
+  };
   return {
     ...actual,
     startImageRestore: () => ({
@@ -74,6 +78,7 @@ vi.mock("@/lib/composer/landing-image-store", async (importOriginal) => {
         if (impl === null) throw new Error("putAtHash impl unset");
         return impl(hash, bytes);
       },
+      end: () => undefined,
     }),
   };
 });
@@ -339,8 +344,12 @@ describe("cloud-draft-image-recovery - stalled write-back (F4)", () => {
     const actual = await vi.importActual<
       typeof import("@/lib/composer/landing-image-store")
     >("@/lib/composer/landing-image-store");
-    putState.impl = (hash, bytes) =>
-      actual.startImageRestore().putAtHash(hash, bytes);
+    putState.impl = (hash, bytes) => {
+      const restore = actual.startImageRestore();
+      return restore.putAtHash(hash, bytes).finally(() => {
+        restore.end();
+      });
+    };
   });
 
   it("a write-back that never settles yields null to the caller within the 10s bound", async () => {

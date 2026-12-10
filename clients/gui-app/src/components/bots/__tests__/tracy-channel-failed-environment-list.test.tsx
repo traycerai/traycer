@@ -179,6 +179,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   binding.auth = null;
   endBotTabSurfaceCase(queryClient);
@@ -187,7 +188,8 @@ afterEach(() => {
 describe("<BotTabSurface /> on a listed channel", () => {
   it("a listed channel whose environment list keeps failing reads it a bounded number of times", async () => {
     // Answers on a later task, as a network read does, so a loop of reads
-    // cannot starve the timer the case waits on.
+    // cannot starve the fake clock the case advances.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const listEnvironments = vi.fn(
       () =>
         new Promise<{ readonly kind: "unauthorized" }>((resolve) => {
@@ -212,7 +214,7 @@ describe("<BotTabSurface /> on a listed channel", () => {
       </StrictMode>,
     );
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      await vi.advanceTimersByTimeAsync(1_500);
     });
 
     // The route's observer reads once, and the channel body's observer, which

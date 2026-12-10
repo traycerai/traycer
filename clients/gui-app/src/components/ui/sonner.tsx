@@ -1,5 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { useTheme } from "next-themes";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { Toaster as Sonner, type ToasterProps } from "sonner";
 import { DismissableLayer } from "radix-ui/internal";
 import {
@@ -11,6 +16,7 @@ import {
 import { ProgressToastIcon } from "@/components/ui/progress-toast-icon";
 import { cn } from "@/lib/utils";
 import { isMobileApp } from "@/lib/mobile-app";
+import { getResolvedTheme, subscribeResolvedTheme } from "@/lib/theme-applier";
 import { APP_HEADER_HEIGHT } from "@/components/layout/header/app-header-height";
 import {
   listTileRects,
@@ -22,9 +28,9 @@ import {
   type ToasterAnchor,
   type ToasterSize,
 } from "@/components/ui/toaster-anchor";
-// Where the close button sits on a touch device. A stylesheet, not classes:
-// sonner injects its own CSS unlayered, which outranks every Tailwind utility
-// (see the file).
+// Unlayered overrides for sonner's runtime-injected stylesheet (touch close
+// button placement, modal pointer-events, and description colour - see the
+// file).
 import "./sonner.css";
 
 const TOAST_CLASS_NAME = cn("cn-toast", "group/toast");
@@ -73,6 +79,8 @@ const TOAST_CANCEL_BUTTON_CLASS_NAME = cn(
 const INTERACTIVE_ELEMENT_SELECTOR =
   "button, a, input, textarea, select, [role='button']";
 const NOTIFICATION_TOAST_ACTION_SELECTOR = "[data-notification-toast-action]";
+const ERROR_TOAST_TEXT_SELECTOR =
+  "[data-sonner-toast]:is([data-type='error'], [data-type='warning']) :is([data-title], [data-description])";
 // The outer `<section>` sonner renders is a static, zero-height wrapper -
 // the fixed, painted surface is one `<ol data-sonner-toaster>` per toast
 // position, and sonner (2.0.8) mounts each only once a toast exists for
@@ -96,8 +104,11 @@ const MOBILE_APP_TOASTER_TOP = `calc(var(--safe-area-inset-top) + ${APP_HEADER_H
 const MOBILE_APP_TOASTER_OFFSET = { top: MOBILE_APP_TOASTER_TOP };
 
 const Toaster = ({ ...props }: ToasterProps) => {
-  const { theme = "system" } = useTheme();
-  const toasterTheme = normalizeToasterTheme(theme);
+  const resolvedTheme = useSyncExternalStore(
+    subscribeResolvedTheme,
+    getResolvedTheme,
+    getResolvedTheme,
+  );
   const sectionRef = useRef<HTMLElement | null>(null);
   // Sonner mounts the `<ol>` only while a toast exists (see the selector
   // comment above), so this is also the "is a toast currently visible" flag
@@ -151,10 +162,10 @@ const Toaster = ({ ...props }: ToasterProps) => {
     <DismissableLayer.Branch
       data-slot="toaster-branch"
       onClick={activateNotificationToastSurface}
+      onPointerDownCapture={allowErrorToastTextSelection}
     >
       <Sonner
         ref={sectionRef}
-        theme={toasterTheme}
         className="toaster group"
         icons={{
           success: <CircleCheckIcon className="size-4" />,
@@ -179,6 +190,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
           },
         }}
         {...props}
+        theme={props.theme ?? resolvedTheme}
         closeButton={props.closeButton ?? true}
         position={
           props.position ?? (mobileApp ? MOBILE_APP_TOASTER_ANCHOR : anchor)
@@ -195,6 +207,19 @@ const Toaster = ({ ...props }: ToasterProps) => {
   );
 };
 
+function allowErrorToastTextSelection(
+  event: React.PointerEvent<HTMLDivElement>,
+): void {
+  if (event.pointerType !== "mouse" || event.button !== 0) return;
+  const target = event.target;
+  if (!(target instanceof Element)) return;
+  if (target.closest(INTERACTIVE_ELEMENT_SELECTOR) !== null) return;
+  if (target.closest(ERROR_TOAST_TEXT_SELECTOR) === null) return;
+
+  // Sonner can start a swipe and disable selection before any text is highlighted.
+  event.stopPropagation();
+}
+
 function activateNotificationToastSurface(
   event: React.MouseEvent<HTMLDivElement>,
 ): void {
@@ -210,19 +235,6 @@ function activateNotificationToastSurface(
 
   if (action === undefined || action === null) return;
   action.click();
-}
-
-function normalizeToasterTheme(
-  theme: string | undefined,
-): ToasterProps["theme"] {
-  if (isValidToasterTheme(theme)) return theme;
-  return "system";
-}
-
-function isValidToasterTheme(
-  theme: string | undefined,
-): theme is "light" | "dark" | "system" {
-  return theme === "light" || theme === "dark" || theme === "system";
 }
 
 export { Toaster };

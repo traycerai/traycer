@@ -167,7 +167,6 @@ function renderPanel(input: {
     activeDescendant: undefined,
     catalogHarnesses: CATALOG,
     fallbackHarnesses: CATALOG,
-    offeredAgents: null,
     profilesByHarnessId: new Map<
       GuiHarnessId,
       ReadonlyArray<ProviderProfile>
@@ -190,6 +189,8 @@ function renderPanel(input: {
     onOpenProviderSettings: noop,
     onOpenHostUpdates: noop,
     onClosePicker: noop,
+    onSignInProfile: null,
+    onRetryModels: null,
     listRef,
     listKey: "list",
     visibleRows,

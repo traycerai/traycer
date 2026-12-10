@@ -3,6 +3,7 @@ import { DEFAULT_ACCOUNT_CONTEXT } from "@traycer/protocol/common/schemas";
 import { useRefreshProviderRateLimitsOnMount } from "@/hooks/host/use-refresh-provider-rate-limits-on-mount";
 import { useProviderRateLimitFetchScope } from "@/hooks/rate-limits/use-provider-rate-limit-fetch-scope";
 import { fetchProviderRateLimits } from "@/lib/rate-limits/provider-rate-limit-fetch";
+import { refetchProvidersListAfterRefresh } from "@/lib/rate-limits/refetch-providers-list-after-refresh";
 import {
   rateLimitFetchLane,
   type RateLimitProviderId,
@@ -22,6 +23,8 @@ import {
  *     flight so the click is not answered from the host's gauge.
  *   - `httpFetch` (openrouter, kilocode, ...): a plain GET with no subprocess,
  *     so it just refetches its own query.
+ *   - Either way, once the read settles the host's `providers.list` is
+ *     refetched, which is where a profile's Updated time comes from.
  *
  * - **Spinner state (`isRefreshing`)**: `query.isFetching` on THIS provider's
  *   own query key, whoever triggered it - the fetch function, a direct
@@ -69,15 +72,15 @@ export function useProviderRateLimitRefresh({
 
   const refresh = useCallback(async (): Promise<void> => {
     if (!fetchEligible) return;
-    if (lane === "ephemeralProcess") {
-      await fetchProviderRateLimits(
-        fetchScope,
-        { providerId, accountContext: DEFAULT_ACCOUNT_CONTEXT, profileId },
-        { force: true },
-      );
-      return;
-    }
-    await refetch();
+    await refetchProvidersListAfterRefresh(fetchScope, [
+      lane === "ephemeralProcess"
+        ? fetchProviderRateLimits(
+            fetchScope,
+            { providerId, accountContext: DEFAULT_ACCOUNT_CONTEXT, profileId },
+            { force: true },
+          )
+        : refetch(),
+    ]);
   }, [fetchEligible, fetchScope, lane, profileId, providerId, refetch]);
 
   return { refresh, isRefreshing: fetchEligible && isFetching };

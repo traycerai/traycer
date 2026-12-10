@@ -1,22 +1,30 @@
 import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-host";
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { useMutation } from "@tanstack/react-query";
-import { toast } from "sonner";
+import { useEffect, useState, type ReactNode } from "react";
+import {
+  onPressedSignIn,
+  pressedSignInEnded,
+  type PressedCloudSave,
+  useAuthSavePress,
+  useEnvironmentHandOver,
+} from "@/hooks/environment/use-environment-cloud";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useAuthService } from "@/lib/host";
+import { toastSaveFailure } from "@/lib/host-error-toast";
 import { environmentMutationKeys } from "@/lib/query-keys";
 import type {
   ProviderId,
   ProviderProfile,
-  ProviderProfileAccentColor,
 } from "@traycer/protocol/host/provider-schemas";
 import type { EnvironmentConfigurationItemWriteResponse } from "@traycer/protocol/host/environment/configuration-contracts";
 import { ProfileDropdown } from "@/components/providers/profile-dropdown";
 import {
   profileAuthStatusText,
-  profilePersonNoticeText,
+  profileSignInWithheld,
   resolvedProfileRow,
   resolveProfilePin,
+  type ProfilePinResolution,
 } from "@/components/providers/provider-profile-model";
+import { profileStatusText } from "@traycer-clients/shared/providers/profile-status";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -36,7 +44,6 @@ import {
 } from "./team-provider-records";
 import { TeamProfileEditor } from "./team-profile-editor";
 import { TeamProfileLoginDialog } from "./team-profile-login-dialog";
-import { useTeamProfileColor } from "@/hooks/environment/team/use-team-profile-color";
 import { TeamReadFailed } from "./team-read-failed";
 
 export function TeamSyncedProviderProfiles(props: {
@@ -58,28 +65,45 @@ export function TeamSyncedProviderProfiles(props: {
   const canEdit = canManageTeamProviderAccounts(source);
   const viewingHostId = useTeamViewingHost().viewingHost?.hostId ?? null;
   const auth = useAuthService();
-  const put = useMutation({
-    mutationKey: environmentMutationKeys.providersSetEnabled(),
-    retry: false,
-    mutationFn: async (request: {
+  const handOver = useEnvironmentHandOver();
+  const press = useAuthSavePress(auth);
+  const put = usePressCapturedMutation<
+    void,
+    Error,
+    {
       readonly environmentId: string;
       readonly profileId: string;
       readonly enabled: boolean;
-    }) => {
-      const result = await auth.setProfileRecordEnabled(
-        request.environmentId,
-        providerIdToGuiHarnessId(props.providerId),
-        { profileId: request.profileId, enabled: request.enabled },
-        null,
-      );
-      if (result.kind === "forbidden")
-        throw new Error("You don't have permission to do that.");
-      if (result.kind === "conflict")
-        throw new Error("This connection changed. Refresh and try again.");
-      if (result.kind === "failed")
-        throw new Error("Couldn't update profile availability.");
     },
-    onError: (error: Error) => toast.error(error.message),
+    PressedCloudSave
+  >(press, {
+    mutationKey: environmentMutationKeys.providersSetEnabled(),
+    retry: false,
+    mutationFn: (request, pressed) =>
+      onPressedSignIn(
+        pressed,
+        "profile-records.set-enabled",
+        "Couldn't update profile availability.",
+        async () => {
+          const result = await auth.setProfileRecordEnabled(
+            // A team page names its environment; no computer's placement chose it.
+            { environmentId: request.environmentId, expectedHost: null },
+            providerIdToGuiHarnessId(props.providerId),
+            { profileId: request.profileId, enabled: request.enabled },
+            null,
+          );
+          if (result.kind === "forbidden")
+            throw new Error("You don't have permission to do that.");
+          if (result.kind === "conflict")
+            throw new Error("This connection changed. Refresh and try again.");
+          if (result.kind === "failed")
+            throw new Error("Couldn't update profile availability.");
+          // This page reads the cloud's list; a computer runs from its own copy.
+          if (!pressedSignInEnded(pressed))
+            await handOver(request.environmentId);
+        },
+      ),
+    onError: (error) => toastSaveFailure(error, error.message),
     onSettled: () => records?.reread(),
   });
   const [pickedId, setPickedId] = useState<string | null>(null);
@@ -93,38 +117,18 @@ export function TeamSyncedProviderProfiles(props: {
   const [acceptedRequest, setAcceptedRequest] =
     useState<typeof signInRequest>(null);
   const [session, setSession] = useState(0);
-  // A completed sign-in can close before its row is listed.
-  const pendingColors = useRef(new Map<string, ProviderProfileAccentColor>());
-  const [pendingColorAsked, setPendingColorAsked] = useState(0);
-  const colorWrite = useTeamProfileColor(() => {});
-  const environmentId = source.kind === "pool" ? source.environmentId : null;
-  useEffect(() => {
-    if (environmentId === null || pendingColors.current.size === 0) return;
-    for (const [profileId, color] of pendingColors.current) {
-      const target = resolveTeamProfile(records, props.providerId, profileId);
-      if (target.kind !== "row" && target.kind !== "removed") continue;
-      pendingColors.current.delete(profileId);
-      if (target.kind === "row" && target.profile.accentColor !== color)
-        void colorWrite.save(
-          environmentId,
-          props.providerId,
-          target.profile.profileId,
-          color,
-        );
-    }
-  }, [pendingColorAsked, records, environmentId, props.providerId, colorWrite]);
   useEffect(() => {
     if (acceptedRequest !== null && acceptedRequest === signInRequest) {
       onSignInHandled();
     }
   }, [acceptedRequest, signInRequest, onSignInHandled]);
-  if (source.kind !== "pool") return null;
-  const { profiles, selected, edited } = teamProfileSelection(
+  const { profiles, selected, edited } = useTeamProfileSelection(
     records,
     props.providerId,
     pickedId,
     editingId,
   );
+  if (source.kind !== "pool") return null;
   const editedRow =
     edited?.target.kind === "row" ? edited.target.profile : null;
   const requestedLogin = resolveRequestedTeamLogin({
@@ -137,7 +141,10 @@ export function TeamSyncedProviderProfiles(props: {
   });
   if (requestedLogin !== null && signInRequest !== acceptedRequest) {
     setAcceptedRequest(signInRequest);
-    setLogin(requestedLogin);
+    // An account that reads waiting withholds the sign-in. The request is
+    // still consumed, so it cannot start one when the row changes later.
+    if (!profileSignInWithheld(requestedLogin.profile))
+      setLogin(requestedLogin);
   }
   const activeLogin = login;
   const startLogin = (
@@ -207,11 +214,6 @@ export function TeamSyncedProviderProfiles(props: {
             }
           }}
           onSelect={setPickedId}
-          onCompletedUnlisted={(profileId, color) => {
-            if (color === undefined) return;
-            pendingColors.current.set(profileId, color);
-            setPendingColorAsked((asked) => asked + 1);
-          }}
           onAddAsNew={() => {
             startLogin(
               null,
@@ -343,6 +345,7 @@ function TeamSelectedProviderProfile(props: {
   return (
     <>
       <ProfileDropdown
+        unresolvedTriggerProfile={null}
         providerLabel={props.providerLabel}
         profiles={props.profiles}
         pin={resolveProfilePin(props.profiles, [], props.profile.profileId)}
@@ -363,17 +366,19 @@ function TeamSelectedProviderProfile(props: {
         admissionByProfileId={null}
         showTerminalBadge={false}
         terminalComputerName={null}
+        offersSignIns={false}
       />
       <div className="flex flex-wrap items-center gap-2">
         <p className="min-w-0 flex-1 text-ui-xs text-muted-foreground">
-          {profilePersonNoticeText(props.profile) ??
+          {profileStatusText(props.profile, false) ??
             (props.profile.apiKey?.configured === true
               ? "API key set"
               : profileAuthStatusText(props.profile))}
         </p>
         {props.canEdit ? (
           <>
-            {props.profile.apiKey?.configured === true ? null : (
+            {props.profile.apiKey?.configured === true ||
+            profileSignInWithheld(props.profile) ? null : (
               <Button
                 type="button"
                 size="xs"
@@ -398,12 +403,49 @@ function TeamSelectedProviderProfile(props: {
   );
 }
 
+interface TeamProfileSelection {
+  readonly profiles: readonly ProviderProfile[];
+  readonly selected: ProviderProfile | null;
+  readonly edited: {
+    readonly openedId: string;
+    readonly target: ProfilePinResolution;
+  } | null;
+}
+
+/**
+ * With nothing picked, the account first shown stays shown until it is gone: a record that arrives
+ * ahead of it in the list never takes the Use switch, Manage or Sign in from under the person. An
+ * answered read with no account forgets it; a read not answered yet keeps it.
+ */
+function useTeamProfileSelection(
+  records: TeamProviderRecords | null,
+  providerId: ProviderId,
+  pickedId: string | null,
+  editingId: string | null,
+): TeamProfileSelection {
+  const [shownId, setShownId] = useState<string | null>(null);
+  const selection = teamProfileSelection(
+    records,
+    providerId,
+    pickedId ?? shownId,
+    editingId,
+  );
+  const answered =
+    records !== null && !records.readPending && !records.readFailed;
+  const nextShownId =
+    pickedId !== null || (selection.selected === null && !answered)
+      ? shownId
+      : (selection.selected?.profileId ?? null);
+  if (nextShownId !== shownId) setShownId(nextShownId);
+  return selection;
+}
+
 function teamProfileSelection(
   records: TeamProviderRecordsRead | null,
   providerId: ProviderId,
   pickedId: string | null,
   editingId: string | null,
-) {
+): TeamProfileSelection {
   const profiles =
     records?.providers.find((provider) => provider.providerId === providerId)
       ?.profiles ?? [];

@@ -1,5 +1,7 @@
 import { ChatStickyOffsetContext } from "@/components/chat/chat-sticky-offset-context";
 import { useArtifactExpanded } from "@/components/artifacts/artifact-expanded-context";
+import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { ArtifactExpandButton } from "@/components/artifacts/artifact-expand-button";
 import {
   useContext,
@@ -11,6 +13,7 @@ import {
   useState,
   type ReactNode,
   type Ref,
+  type RefObject,
 } from "react";
 import { ArrowLeft, House, Minus, MoreHorizontal, Plus } from "lucide-react";
 import {
@@ -81,15 +84,89 @@ function useControlsInset(
   useLayoutEffect(() => {
     if (!active || controls === null) return;
     // An observer reports once as it starts, so this also takes the first
-    // measurement, before the page's first paint.
-    const observer = new ResizeObserver(() =>
-      setMeasured(Math.ceil(controls.offsetTop + controls.offsetHeight)),
-    );
+    // measurement, before the page's first paint. Ignore 0-height observations
+    // while an ancestor is `display:none` so the page keeps its inset instead
+    // of jumping when visibility returns.
+    const observer = new ResizeObserver(() => {
+      if (controls.offsetHeight === 0) return;
+      setMeasured(Math.ceil(controls.offsetTop + controls.offsetHeight));
+    });
     observer.observe(controls);
     return () => observer.disconnect();
   }, [controls, active]);
   if (!active || chipInFlow) return 0;
   return measured ?? estimate;
+}
+
+/**
+ * Remembers the reader's last scroll position on the current page and asks the
+ * bridge to restore it after an edit reloads the page or after visibility
+ * returns from a `display:none` ancestor (where Chromium drops iframe scroll).
+ * Moving to a different page drops the saved scroll so the target opens at its
+ * top.
+ */
+function useHtmlScrollRestore(options: {
+  readonly bridgeRef: RefObject<SandboxBridgeHost | null>;
+  readonly provenPage: ProvenPage | null;
+  readonly ready: boolean;
+}): {
+  readonly onNavigate: (path: string) => void;
+  readonly onHtmlScroll: (scroll: SandboxHtmlScroll) => void;
+} {
+  const { bridgeRef, provenPage, ready } = options;
+  // Both default to `true`, so an isolated render behaves as on screen. Read
+  // separately so the second hook is never called conditionally.
+  const paneVisible = usePaneVisible();
+  const tabSelected = useTabBodySelected();
+  const onScreen = paneVisible && tabSelected;
+  const scrollRef = useRef<{
+    readonly path: string;
+    readonly scroll: SandboxHtmlScroll;
+  } | null>(null);
+  // Track which `provenPage` was last restored while on screen: a reload that
+  // finished while hidden still restores unconditionally once visible, whereas
+  // returning to the same document only restores if Chromium dropped its
+  // scroll to 0 under `display:none`.
+  const restoredPageRef = useRef<ProvenPage | null>(null);
+  const wasOnScreenRef = useRef(onScreen);
+  const restoreScroll = useEffectEvent((onlyIfAtTop: boolean) => {
+    const kept = scrollRef.current;
+    if (!ready || provenPage === null || kept?.path !== provenPage.path) return;
+    bridgeRef.current?.restoreHtmlScroll(kept.scroll, { onlyIfAtTop });
+  });
+  useEffect(() => {
+    if (!onScreen) {
+      wasOnScreenRef.current = false;
+      return;
+    }
+    if (!ready || provenPage === null) return;
+    const returned = !wasOnScreenRef.current;
+    wasOnScreenRef.current = true;
+    const isNewPage = restoredPageRef.current !== provenPage;
+    restoredPageRef.current = provenPage;
+    if (isNewPage) {
+      restoreScroll(false);
+    } else if (returned) {
+      restoreScroll(true);
+    }
+  }, [provenPage, ready, onScreen]);
+  return {
+    onNavigate: (path) => {
+      if (scrollRef.current?.path !== path) scrollRef.current = null;
+    },
+    onHtmlScroll: (scroll) => {
+      // Ignore reports from a hidden pane or from a replacement document whose
+      // deferred restore has not yet been dispatched (e.g. a background reload
+      // zoomed while unselected), while still accepting trailing reports from a
+      // concealed document that has not reloaded.
+      if (
+        provenPage !== null &&
+        paneVisible &&
+        restoredPageRef.current === provenPage
+      )
+        scrollRef.current = { path: provenPage.path, scroll };
+    },
+  };
 }
 
 /** Back and Home's state, or `null` where there is no other page to be on. */
@@ -419,49 +496,6 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
   }
   const { currentPath } = current;
 
-  // An edit to the artifact loads a fresh document, which opens where the
-  // reader was on the one it replaced. Moving to another page drops it, so
-  // that page, and this one when the reader comes back, open at the top as a
-  // link's target does.
-  const scrollRef = useRef<{
-    readonly path: string;
-    readonly scroll: SandboxHtmlScroll;
-  } | null>(null);
-  const pageNavigation: SandboxPageNavigation = {
-    path: currentPath,
-    visit: current.visit,
-    onNavigate: (path) => {
-      if (scrollRef.current?.path !== path) scrollRef.current = null;
-      setProvenPage({ path });
-      setHistory((previous) =>
-        path === previous.currentPath
-          ? { ...previous, missing: false, unreachable: false }
-          : {
-              ...previous,
-              currentPath: path,
-              backStack: [...previous.backStack, previous.currentPath],
-              missing: false,
-              unreachable: false,
-            },
-      );
-    },
-    // One load has one answer, so each of these displaces the other rather
-    // than stacking a second overlay on the first.
-    onPageMissing: () => {
-      setHistory((previous) => ({
-        ...previous,
-        missing: true,
-        unreachable: false,
-      }));
-    },
-    onPageUnreachable: () => {
-      setHistory((previous) => ({
-        ...previous,
-        missing: false,
-        unreachable: true,
-      }));
-    },
-  };
   const goBack = (): void => {
     setHistory((previous) => {
       const target = previous.backStack.at(-1);
@@ -559,15 +593,43 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
     // row would stay zoom-disabled until something else happened to send a view.
     // `tellReadyPage` reads the live scale, so the reader keeps theirs.
   }, [provenPage, commentingHere, fills]);
-  const restoreScroll = useEffectEvent(() => {
-    const kept = scrollRef.current;
-    if (!ready || provenPage === null || kept?.path !== provenPage.path) return;
-    bridgeRef.current?.restoreHtmlScroll(kept.scroll);
-  });
   // After the view above: the offsets were taken at the reader's zoom.
-  useEffect(() => {
-    restoreScroll();
-  }, [provenPage]);
+  const scrollRestore = useHtmlScrollRestore({ bridgeRef, provenPage, ready });
+  const pageNavigation: SandboxPageNavigation = {
+    path: currentPath,
+    visit: current.visit,
+    onNavigate: (path) => {
+      scrollRestore.onNavigate(path);
+      setProvenPage({ path });
+      setHistory((previous) =>
+        path === previous.currentPath
+          ? { ...previous, missing: false, unreachable: false }
+          : {
+              ...previous,
+              currentPath: path,
+              backStack: [...previous.backStack, previous.currentPath],
+              missing: false,
+              unreachable: false,
+            },
+      );
+    },
+    // One load has one answer, so each of these displaces the other rather
+    // than stacking a second overlay on the first.
+    onPageMissing: () => {
+      setHistory((previous) => ({
+        ...previous,
+        missing: true,
+        unreachable: false,
+      }));
+    },
+    onPageUnreachable: () => {
+      setHistory((previous) => ({
+        ...previous,
+        missing: false,
+        unreachable: true,
+      }));
+    },
+  };
   const pages = pageNavigationFor(source.manifest, current);
   const zoom = fills ? { ready, scale } : null;
   const pageInsetTop = useControlsInset(controlsElement, fills, coarsePointer);
@@ -619,10 +681,7 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
             scaleRef.current = next;
             setScale(next);
           }}
-          onHtmlScroll={(scroll) => {
-            if (provenPage !== null)
-              scrollRef.current = { path: provenPage.path, scroll };
-          }}
+          onHtmlScroll={scrollRestore.onHtmlScroll}
           onTextSelection={(selection) => onTextSelection?.(selection)}
           onArtifactLink={openArtifactLink}
           pageNavigation={pageNavigation}

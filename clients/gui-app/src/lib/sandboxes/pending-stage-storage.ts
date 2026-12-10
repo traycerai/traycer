@@ -49,6 +49,15 @@ function retryFor(stage: Record<string, unknown>, value: unknown): boolean {
   return record(value) && value.clientRequestId === stage.clientRequestId;
 }
 
+function normalizeSavedStage(
+  stage: Record<string, unknown>,
+): Record<string, unknown> {
+  const { failure } = stage;
+  return record(failure) && failure.kind === "agent-not-offered"
+    ? { ...stage, failure: { kind: "no-provider" } }
+    : stage;
+}
+
 /**
  * Retry is a mailbox, not permission to mutate the owner's stage. Its separate
  * record survives stale stage writes and never overwrites creation progress.
@@ -80,8 +89,15 @@ function createPendingRetryStorage(
         return null;
       const stages: Record<string, unknown> = {};
       const records = snapshot.state[field];
-      for (const [key, stage] of Object.entries(records)) {
-        if (key.startsWith(RETRY_REGISTER_PREFIX) || !record(stage)) continue;
+      for (const [key, stored] of Object.entries(records)) {
+        if (key.startsWith(RETRY_REGISTER_PREFIX) || !record(stored)) continue;
+        let stage = stored;
+        if (field === "bySurface") stage = normalizeSavedStage(stored);
+        else if (record(stored.stopStage))
+          stage = {
+            ...stored,
+            stopStage: normalizeSavedStage(stored.stopStage),
+          };
         const retry = records[`${RETRY_REGISTER_PREFIX}${key}`];
         stages[key] = matches(stage, retry)
           ? { ...stage, retryRequest: retry }

@@ -55,6 +55,7 @@ const PRIVATE_COLLECTION_DECISIONS = {
   byAction: "temporary draft handoff dedupe map",
   running: "temporary background-work projection",
   pending: "temporary interview projection",
+  ADDRESS_OPEN_REFUSAL_CODES: "shared immutable set of two refusal codes",
   EMPTY_COLD_REWRITTEN_IDS: "shared immutable empty singleton",
   EMPTY_UNCONFIRMED_SEND_ACTION_IDS: "shared immutable empty singleton",
   NO_SWEPT_ACTION_IDS: "shared immutable empty singleton",

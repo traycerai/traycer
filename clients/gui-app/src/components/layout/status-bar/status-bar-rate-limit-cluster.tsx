@@ -40,6 +40,7 @@ import {
   fetchProviderRateLimits,
   type ProviderRateLimitFetchScope,
 } from "@/lib/rate-limits/provider-rate-limit-fetch";
+import { refetchProvidersListAfterRefresh } from "@/lib/rate-limits/refetch-providers-list-after-refresh";
 import {
   manualRateLimitRetryWithheld,
   rateLimitAccountLedgerKey,
@@ -136,7 +137,7 @@ export function StatusBarRateLimitCluster(props: {
     // however the read ends. It does not move the date - a reserved click is
     // refused, not stamped.
     if (!reserveManualRateLimitRetry(key)) return;
-    void readOneAccount({
+    const read = readOneAccount({
       fetchScope,
       httpRefetches: refresh.httpRefetches,
       target,
@@ -148,6 +149,7 @@ export function StatusBarRateLimitCluster(props: {
       .finally(() => {
         releaseManualRateLimitRetry(key);
       });
+    void refetchProvidersListAfterRefresh(fetchScope, [read]);
   };
   return (
     <>
@@ -528,20 +530,21 @@ function StatusBarRateLimitRefresh(props: {
   // driven by the observers' own fetching state, not by awaiting a round whose
   // slowest target would hold every other one's spinner.
   const refreshAll = (): Promise<void> => {
-    props.refresh.ephemeralTargets.forEach((target) => {
-      void fetchProviderRateLimits(
-        fetchScope,
-        {
-          providerId: target.providerId,
-          accountContext: DEFAULT_ACCOUNT_CONTEXT,
-          profileId: target.profileId,
-        },
-        { force: true },
-      );
-    });
-    props.refresh.httpRefetches.forEach((entry) => {
-      void entry.refetch();
-    });
+    const reads = [
+      ...props.refresh.ephemeralTargets.map((target) =>
+        fetchProviderRateLimits(
+          fetchScope,
+          {
+            providerId: target.providerId,
+            accountContext: DEFAULT_ACCOUNT_CONTEXT,
+            profileId: target.profileId,
+          },
+          { force: true },
+        ),
+      ),
+      ...props.refresh.httpRefetches.map((entry) => entry.refetch()),
+    ];
+    void refetchProvidersListAfterRefresh(fetchScope, reads);
     return Promise.resolve();
   };
   return (

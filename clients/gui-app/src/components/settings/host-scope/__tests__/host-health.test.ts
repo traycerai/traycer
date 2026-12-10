@@ -118,7 +118,6 @@ describe("deriveHostHealth — the two actionable local states", () => {
     // The distinction that matters: an offline registry row would have said
     // "Offline" and left the reader with nothing to do about it.
     expect(health.label).not.toBe("Offline");
-    expect(health.live).toBe(false);
   });
 
   it("says Not installed when the local machine has no host at all", () => {
@@ -152,7 +151,6 @@ describe("deriveHostHealth — the two actionable local states", () => {
     });
 
     expect(health.state).toBe("online");
-    expect(health.live).toBe(true);
   });
 
   it("falls back to the registry while the local snapshot is unresolved", () => {
@@ -191,15 +189,9 @@ describe("deriveHostHealth — connectivity mapping for a remote row", () => {
   /**
    * `connectable` is a cloud lease with a 15-minute TTL and nothing in
    * this app has dialled the machine, so the row states the report rather than
-   * asserting liveness — and, more importantly, draws NO green dot.
-   *
-   * The dot is the part this pins hardest. `deriveHostPresence` has always
-   * carried the invariant "no green dot without live evidence", and its own
-   * `connectable` arm violated it by naming the stale lease as live evidence.
-   * A host that died dirty therefore kept a green Online for up to a quarter of
-   * an hour, extended further by the 60s keep-warm linger.
+   * asserting liveness: never "Online", and the idle tone.
    */
-  it("maps a never-dialled connectable host to Reported reachable, with NO live dot", () => {
+  it("maps a never-dialled connectable host to Reported reachable", () => {
     const health = deriveHostHealth({
       ...BASE,
       item: registryItem("connectable"),
@@ -209,9 +201,7 @@ describe("deriveHostHealth — connectivity mapping for a remote row", () => {
 
     expect(health.state).toBe("reported-reachable");
     expect(health.label).toBe("Reported reachable");
-    // The overclaim, in both of its forms.
     expect(health.label).not.toBe("Online");
-    expect(health.live).toBe(false);
     // Not a fault either — nothing is wrong, we simply have not looked.
     expect(health.tone).toBe("idle");
   });
@@ -233,7 +223,6 @@ describe("deriveHostHealth — connectivity mapping for a remote row", () => {
 
     expect(health.state).toBe("offline");
     expect(health.label).toBe("Offline");
-    expect(health.live).toBe(false);
   });
 
   it("maps the retired local-only wire value to Status unknown, and never Offline", () => {
@@ -247,7 +236,6 @@ describe("deriveHostHealth — connectivity mapping for a remote row", () => {
     expect(health.state).toBe("unknown");
     expect(health.label).toBe("Status unknown");
     expect(health.label).not.toBe("Offline");
-    expect(health.live).toBe(false);
   });
 
   it("maps unknown to Status unknown, and never Offline", () => {
@@ -273,7 +261,6 @@ describe("deriveHostHealth — connectivity mapping for a remote row", () => {
 
     expect(health.state).toBe("offline");
     expect(health.label).toBe("Offline");
-    expect(health.live).toBe(false);
   });
 
   it("lets live-session evidence outrank a connectivity of offline", () => {
@@ -286,7 +273,6 @@ describe("deriveHostHealth — connectivity mapping for a remote row", () => {
     });
 
     expect(health.state).toBe("online");
-    expect(health.live).toBe(true);
   });
 });
 
@@ -457,7 +443,6 @@ describe("hostRowHealth — every own health under each demotion", () => {
         expect(health.state).toBe("update-required");
         expect(health.label).toBe("Update required");
         expect(health.detail).toBe(HOST_UPDATE_REQUIRED_DETAIL);
-        expect(health.live).toBe(false);
       } else {
         expect(health).toBe(own);
       }
@@ -479,7 +464,6 @@ describe("hostRowHealth — every own health under each demotion", () => {
       });
 
       expect(health.label).toBe(label);
-      expect(health.live).toBe(false);
     },
   );
 });

@@ -154,14 +154,19 @@ function recordClient(
   calls: Array<{ readonly environmentId: string; readonly action: string }>,
 ): ProviderKeyRecordClient {
   return {
-    changeProviderKeyRecord: (environmentId, providerId, change, signal) => {
-      calls.push({ environmentId, action: change.action });
+    changeProviderKeyRecord: (target, providerId, change, signal) => {
+      calls.push({
+        environmentId: target.environmentId,
+        action: change.action,
+      });
       return changeProviderKeyRecordViaHttp(
         AUTHN_BASE,
         BEARER,
-        environmentId,
+        () => true,
+        target.environmentId,
         providerId,
         change,
+        target.expectedHost,
         signal,
       );
     },
@@ -274,6 +279,7 @@ describe("changeProviderApiKey shared flow", () => {
           apiKey: API_KEY,
         },
         null,
+        null,
       );
       const clear = await changeProviderApiKey(
         rig.host,
@@ -282,6 +288,7 @@ describe("changeProviderApiKey shared flow", () => {
         {
           action: "clear",
         },
+        null,
         null,
       );
 
@@ -390,6 +397,7 @@ describe("changeProviderApiKey shared flow", () => {
         apiKey: API_KEY,
       },
       null,
+      null,
     );
 
     const legacy = callParams(rig, "providers.setApiKey");
@@ -433,6 +441,7 @@ describe("changeProviderApiKey shared flow", () => {
         apiKey: API_KEY,
       },
       null,
+      null,
     );
     await changeProviderApiKey(
       rig.host,
@@ -441,6 +450,7 @@ describe("changeProviderApiKey shared flow", () => {
       {
         action: "clear",
       },
+      null,
       null,
     );
 
@@ -484,6 +494,7 @@ describe("changeProviderApiKey shared flow", () => {
         action: "clear",
       },
       null,
+      null,
     );
 
     expect(
@@ -520,6 +531,7 @@ describe("changeProviderApiKey shared flow", () => {
         action: "clear",
       },
       null,
+      null,
     );
 
     expect(
@@ -545,6 +557,7 @@ describe("changeProviderApiKey shared flow", () => {
         recordClient(recordCalls),
         "cursor",
         { action: "clear" },
+        null,
         null,
       ),
     ).rejects.toMatchObject({ code: "FORBIDDEN" });
@@ -577,6 +590,7 @@ describe("changeProviderApiKey shared flow", () => {
         "cursor",
         { action: "set", apiKey: API_KEY },
         EXPECTED_ENVIRONMENT_ID,
+        null,
       ),
     );
     const clearFailure = await failureInfo(
@@ -586,6 +600,7 @@ describe("changeProviderApiKey shared flow", () => {
         "cursor",
         { action: "clear" },
         EXPECTED_ENVIRONMENT_ID,
+        null,
       ),
     );
 
@@ -626,6 +641,7 @@ describe("changeProviderApiKey shared flow", () => {
         "cursor",
         { action: "set", apiKey: API_KEY },
         EXPECTED_ENVIRONMENT_ID,
+        null,
       ),
     );
     const clearFailure = await failureInfo(
@@ -635,6 +651,7 @@ describe("changeProviderApiKey shared flow", () => {
         "cursor",
         { action: "clear" },
         EXPECTED_ENVIRONMENT_ID,
+        null,
       ),
     );
 
@@ -674,6 +691,7 @@ describe("changeProviderApiKey shared flow", () => {
         "cursor",
         { action: "set", apiKey: API_KEY },
         EXPECTED_ENVIRONMENT_ID,
+        null,
       ),
     );
     const clearFailure = await failureInfo(
@@ -683,6 +701,7 @@ describe("changeProviderApiKey shared flow", () => {
         "cursor",
         { action: "clear" },
         EXPECTED_ENVIRONMENT_ID,
+        null,
       ),
     );
 
@@ -725,6 +744,7 @@ describe("changeProviderApiKey shared flow", () => {
       recordClient(recordCalls),
       "cursor",
       { action: "clear" },
+      null,
       null,
     );
 
@@ -769,6 +789,7 @@ describe("changeProviderApiKey shared flow", () => {
           action: "clear",
         },
         null,
+        null,
       ),
     ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
     expect(fetchMock.mock.calls.length === 0 && recordCalls.length === 0).toBe(
@@ -802,6 +823,7 @@ describe("changeProviderApiKey shared flow", () => {
       "cursor",
       { action: "set", apiKey: API_KEY },
       null,
+      null,
     );
     expect(
       bareRig.messenger.calls.some(
@@ -828,6 +850,7 @@ describe("changeProviderApiKey shared flow", () => {
         {
           action: "clear",
         },
+        null,
         null,
       ),
     ).rejects.toMatchObject({ code: "RPC_ERROR" });
@@ -868,6 +891,7 @@ describe("changeProviderApiKey shared flow", () => {
             action: "set",
             apiKey: API_KEY,
           },
+          null,
           null,
         ),
       );
@@ -925,6 +949,7 @@ describe("changeProviderApiKey shared flow", () => {
           apiKey: API_KEY,
         },
         null,
+        null,
       ),
     );
 
@@ -973,6 +998,7 @@ describe("changeProviderApiKey shared flow", () => {
           action: "set",
           apiKey: API_KEY,
         },
+        null,
         null,
       ),
     );
@@ -1026,6 +1052,7 @@ describe("changeProviderApiKey shared flow", () => {
       "cursor",
       { action: "set", apiKey: API_KEY },
       null,
+      null,
     );
     await started;
     const replacement = requestContext(true);
@@ -1075,6 +1102,7 @@ describe("changeProviderApiKey shared flow", () => {
         "cursor",
         change,
         null,
+        null,
       );
 
       expect(outcome).toEqual({ response: null, result: "unavailable" });
@@ -1105,6 +1133,7 @@ describe("changeProviderApiKey shared flow", () => {
       recordClient([]),
       "cursor",
       { action: "set", apiKey: API_KEY },
+      null,
       null,
     );
 
@@ -1153,6 +1182,7 @@ describe("changeProviderApiKey shared flow", () => {
         recordClient([]),
         "cursor",
         { action: "set", apiKey: API_KEY },
+        null,
         null,
       ),
     );
@@ -1209,6 +1239,7 @@ describe("changeProviderApiKey shared flow", () => {
         "cursor",
         { action: "set", apiKey: API_KEY },
         null,
+        null,
       ),
     );
 
@@ -1234,6 +1265,7 @@ describe("changeProviderApiKey shared flow", () => {
         "cursor",
         { action: "set", apiKey: API_KEY },
         null,
+        null,
       ),
     );
 
@@ -1258,6 +1290,7 @@ describe("changeProviderApiKey shared flow", () => {
       "cursor",
       { action: "set", apiKey: API_KEY },
       null,
+      null,
     );
 
     expect(outcome).toEqual({ response: null, result: "unavailable" });
@@ -1279,6 +1312,7 @@ describe("changeProviderApiKey shared flow", () => {
       recordClient([]),
       "cursor",
       { action: "set", apiKey: API_KEY },
+      null,
       null,
     );
 
@@ -1327,6 +1361,7 @@ describe("changeProviderApiKey shared flow", () => {
       "cursor",
       { action: "set", apiKey: API_KEY },
       null,
+      null,
     );
 
     expect(outcome).toEqual({ response: null, result: "unavailable" });
@@ -1364,6 +1399,7 @@ describe("changeProviderApiKey shared flow", () => {
         "cursor",
         { action: "set", apiKey: API_KEY },
         null,
+        null,
       ),
     );
 
@@ -1393,6 +1429,7 @@ describe("changeProviderApiKey shared flow", () => {
         "cursor",
         { action: "clear" },
         null,
+        null,
       ),
     );
 
@@ -1418,9 +1455,11 @@ describe("changeProviderApiKey shared flow", () => {
       changeProviderKeyRecordViaHttp(
         AUTHN_BASE,
         BEARER,
+        () => true,
         ENVIRONMENT_FROM_HOST,
         "cursor",
         change,
+        null,
         null,
       );
 
@@ -1479,6 +1518,7 @@ describe("changeProviderApiKey shared flow", () => {
       "cursor",
       { action: "set", apiKey: API_KEY },
       null,
+      null,
     ).then((result) => {
       completed = true;
       return result;
@@ -1531,6 +1571,7 @@ describe("changeProviderApiKey shared flow", () => {
         recordClient([]),
         "cursor",
         { action: "set", apiKey: API_KEY },
+        null,
         null,
       );
       expect(outcome.result === result).toBe(true);

@@ -259,6 +259,13 @@ function recoverCrashedRenderer(
   if (appIsQuitting) return;
   const window = BrowserWindow.fromWebContents(webContents);
   if (window === null || window.isDestroyed()) return;
+  // Only a window's own renderer - the app shell - is reloaded here.
+  // `fromWebContents` also answers the window that EMBEDS a contents: a real
+  // tab's `<webview>` guest resolves to the app window it is drawn in, and
+  // reloading that window for a site's crash took every tab and pane with
+  // it. A guest's crash is its tab's: browser-view-manager's
+  // `handleRenderProcessGone` marks the tab dead and its tile says so.
+  if (window.webContents.id !== webContents.id) return;
 
   const now = Date.now();
   const existing = rendererReloadHistoryByWebContents.get(webContents.id);

@@ -152,6 +152,7 @@ function inlineEditState(dirty: boolean): InlineEditState {
 function renderInlineEdit(dirty: boolean) {
   const editing = chatMessageEditingForInlineEdit({
     editing: inlineEditState(dirty),
+    isActive: true,
     canModifyMessages: true,
     editSettings: SETTINGS,
     mentionRoots: [],
@@ -198,6 +199,7 @@ describe("chatMessageEditingForInlineEdit", () => {
     };
     const editing = chatMessageEditingForInlineEdit({
       editing: { ...inlineEditState(true), currentContent: fileOnly },
+      isActive: true,
       canModifyMessages: true,
       editSettings: SETTINGS,
       mentionRoots: [],

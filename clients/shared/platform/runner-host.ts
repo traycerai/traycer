@@ -58,6 +58,7 @@ import type {
   TraycerModelsFetchResult,
   SandboxCostsFetchResult,
   SandboxCostFetchResult,
+  SandboxFetchResult,
   SandboxCreateFetchResult,
   SandboxListFetchResult,
   SandboxLifecycleVerbFetchResult,
@@ -221,6 +222,60 @@ export interface IDeviceDictationHost {
     readonly callbacks: DeviceDictationCallbacks;
   }): DeviceDictationSession;
 }
+
+/**
+ * The kind of screen in front of the person, as a crash report names it: one
+ * fixed word from the app's own navigation, so reports group by it. Never an
+ * id or a title. Inside a task, the kind of the tile the phone shows; `task`
+ * is a task with no tile open, and `other` a tile with no kind of its own.
+ */
+export type VisibleScreenKind =
+  | "sign_in"
+  | "onboarding"
+  | "home"
+  | "new_task"
+  | "task_history"
+  | "tracy"
+  | "settings"
+  | "sample_workspace"
+  | "notifications"
+  | "task"
+  | "chat"
+  | "canvas"
+  | "page"
+  | "document"
+  | "file"
+  | "terminal"
+  | "browser"
+  | "diff"
+  | "pull_request"
+  | "simulator"
+  | "graph"
+  | "other";
+
+/**
+ * A canvas's boards, and how many of them are live: rendered as a page
+ * rather than a placeholder, which is what a canvas costs in memory.
+ */
+export interface CanvasBoardCounts {
+  readonly boards: number;
+  readonly liveBoards: number;
+  /**
+   * Whether the canvas is drawn in a page of its own (the iOS canvas page),
+   * which paints boards at the size they are shown. False everywhere else,
+   * and on iOS when that page could not be opened: the canvas is then drawn
+   * in the app's page and every board costs its full size.
+   */
+  readonly inCanvasPage: boolean;
+}
+
+/**
+ * The screen in front of the person (see {@link VisibleScreenKind}). A
+ * canvas carries its counts, or `null` until its editor has published them.
+ */
+export type VisibleScreen =
+  | { readonly kind: "canvas"; readonly counts: CanvasBoardCounts | null }
+  | { readonly kind: Exclude<VisibleScreenKind, "canvas"> };
 
 /**
  * Composite runner-host surface consumed by `gui-app` on standalone desktop
@@ -552,6 +607,11 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     bearerToken: string,
     sandboxId: string,
   ): Promise<SandboxCostFetchResult>;
+  /** One sandbox by id, a destroyed one included. Never throws. */
+  getSandbox(
+    bearerToken: string,
+    sandboxId: string,
+  ): Promise<SandboxFetchResult>;
   getSandboxCatalogue(
     bearerToken: string,
     context: SandboxCatalogueReadinessRequest | null,
@@ -593,6 +653,13 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * dictation. Shells with no such item take no action.
    */
   setVoiceSessionIndicator(indicator: VoiceSessionIndicator): Promise<void>;
+  /**
+   * Tells the shell which screen is in front of the person, each time it
+   * changes, so the shell's own crash reports can say what was open. The
+   * phone shells put it on every report, theirs and their native SDKs'.
+   * Shells with no crash reports of their own take no action.
+   */
+  reportVisibleScreen(screen: VisibleScreen): void;
   createSandbox(
     bearerToken: string,
     request: SandboxCreateRequest,

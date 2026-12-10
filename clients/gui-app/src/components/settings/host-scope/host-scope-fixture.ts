@@ -67,7 +67,6 @@ export function hostScopeOptionFixture(
       label: "Online",
       detail: null,
       tone: "live",
-      live: true,
     },
     updateState: "current",
     entry: null,
@@ -170,6 +169,7 @@ export function hostScopeFixture(overrides: Partial<HostScope>): HostScope {
     isLoading: false,
     listsFailed: false,
     retryLists: () => undefined,
+    accountHasRegisteredHost: false,
     retryEntryStatus: null,
     nowMs: 0,
     ...overrides,
@@ -228,8 +228,43 @@ export function hostOptionsFixture(
     listsFailed: false,
     retryLists: () => undefined,
     nowMs: 0,
+    localHost: { running: false, settingUp: false, takingDown: false },
     ...overrides,
   };
+}
+
+/** A team's physical computer, connectable; `isLocalMachine` says whether this app runs on it. */
+export function teamComputerOptionFixture(
+  hostId: string,
+  isLocalMachine: boolean,
+): HostScopeOption {
+  return hostScopeOptionFixture({
+    hostId,
+    name: hostId,
+    kind: "machine",
+    isLocalMachine,
+    isActive: false,
+    connectable: true,
+    item: {
+      hostId,
+      displayName: hostId,
+      platform: "linux-x64",
+      kind: "machine",
+      publicKey: "pk",
+      createdAt: new Date(0).toISOString(),
+      updatePolicy: "manual",
+      status: {
+        connectivity: "connectable",
+        viewerReachability: "unknown",
+        clientCloud: "ok",
+        updateState: "current",
+        appVersion: "1.4.2",
+        lastSeenAt: new Date(0).toISOString(),
+      },
+      owner: { kind: "team", id: "team-a", name: "Alpha" },
+    },
+    sandbox: null,
+  });
 }
 
 export function noHostsScopeModule() {

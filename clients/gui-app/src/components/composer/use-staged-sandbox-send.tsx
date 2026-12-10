@@ -58,6 +58,7 @@ import { sandboxShapeLabel } from "@/lib/sandboxes/sandbox-strings";
 import { startSandboxWake } from "@/lib/sandboxes/sandbox-wake";
 import {
   runStagedSandbox,
+  stagedWakeRefusalMessage,
   type StagedRunRequest,
   type StagedSandboxRunDeps,
 } from "@/lib/sandboxes/staged-sandbox-run";
@@ -548,6 +549,7 @@ export function useSetupLineFacts(
     stageRow === undefined ? null : stageRow.state === "awake";
   const sandboxResting =
     stageRow?.state === "suspended" || stageRow?.state === "stopped";
+  const sandboxWakeRefusalMessage = stagedWakeRefusalMessage(stage, stageRow);
   const operation = useSandboxOperation(stageSandboxId ?? "");
   const sandboxStoppable = stopOffered(
     stage,
@@ -586,10 +588,10 @@ export function useSetupLineFacts(
         regionLabel: "",
         shapeLabel: "",
         smallerShapeAffordable: false,
-        offeredAgents: catalogue?.offeredAgents ?? null,
         sandboxAwake,
         sandboxStoppable,
         sandboxResting,
+        sandboxWakeRefusalMessage,
       };
     }
     const { shape, configuration } = stage.target;
@@ -622,10 +624,10 @@ export function useSetupLineFacts(
           stageBalanceMc(user, configuration, teamBalanceMc),
           smallest.awakeMcPerHour,
         ),
-      offeredAgents: catalogue.offeredAgents ?? null,
       sandboxAwake,
       sandboxStoppable,
       sandboxResting,
+      sandboxWakeRefusalMessage,
     };
   }, [
     catalogue,
@@ -634,6 +636,7 @@ export function useSetupLineFacts(
     sandboxAwake,
     sandboxResting,
     sandboxStoppable,
+    sandboxWakeRefusalMessage,
     stage,
     teamBalanceMc,
     user,
@@ -657,7 +660,7 @@ function useSandboxGetStagedReadinessLine(
 
 /**
  * What a staged resubmit did: `true` its create went out, `false` it was
- * refused because no agent runs on the new host, `"not-sent"` it can be
+ * refused because the selected agent is unavailable, `"not-sent"` it can be
  * retried, or, while the send is still being prepared (its images read and
  * inlined), a promise of whether it reached its create.
  */

@@ -43,6 +43,10 @@ import { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host/host-write-outcome";
 export { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host/host-write-outcome";
 export { toastHostUnknownOutcome } from "@/lib/host/host-write-notice";
 import { REMOVED_PROFILE_PIN_TEXT } from "@/components/providers/profile-sync-copy";
+import {
+  ConfigurationNotReadError,
+  SettingsSaveSignInEndedError,
+} from "@/lib/environment/settings-save-follow";
 
 /**
  * One stable id for every PRE-SEND transport notice, across every call site.
@@ -320,6 +324,26 @@ export function toastHostRefusalWithGuidance(
   );
 }
 
+/**
+ * A profile refused for its state, by the code a host sends this client. The
+ * host's sentence names the next step and no account, so it is the whole
+ * toast, with no report action: nothing is broken. No button: a toast cannot
+ * be sure Settings would show the accounts of the computer that refused.
+ * Returns whether it toasted.
+ */
+function toastedProfileRefusal(error: HostRpcError): boolean {
+  switch (error.code) {
+    case "PROFILE_NOT_FOUND":
+    case "PROFILE_DISABLED":
+    case "PROFILE_NOT_READY":
+    case "PROFILE_NOT_INHERITED":
+      toast.error(error.message);
+      return true;
+    default:
+      return false;
+  }
+}
+
 const SIMULATOR_UNAVAILABLE_GUIDANCE_PREFIX =
   /^simulator unavailable \(state=(?:off|installing|unsupported)\):\s*/;
 
@@ -341,6 +365,14 @@ export function toastFromHostError(
   // saying "couldn't do X" for something they themselves cancelled is no
   // better.
   if (isSilentHostError(error)) return;
+  // Nothing went wrong on any computer, so there is nothing to report. Told
+  // only on the page that pressed, while it is open to the account that did.
+  if (error instanceof SettingsSaveSignInEndedError) {
+    if (!error.notice.shows()) return;
+    const shown = toast.error(fallback);
+    error.notice.hold(() => toast.dismiss(shown));
+    return;
+  }
   if (error instanceof HostBelowMinimumError) {
     hostUpdateNeededToast();
     return;
@@ -354,6 +386,7 @@ export function toastFromHostError(
     transportNoticeToast(error, fallback);
     return;
   }
+  if (toastedProfileRefusal(error)) return;
   // Failed installs and hub failures carry diagnostic text and stay
   // reportable. Only the actionable states carry guidance for the person.
   if (
@@ -391,6 +424,18 @@ function isTaskStillSettingUp(refusal: EpicShareRefusal): boolean {
     refusal.kind === "promotion-pending" &&
     (refusal.reason === "busy" || refusal.reason === "recent-attempt")
   );
+}
+
+/**
+ * A save's own failure line. One whose sign-in ended shows only where its
+ * notice does (`toastFromHostError`).
+ */
+export function toastSaveFailure(error: unknown, text: string): void {
+  if (error instanceof SettingsSaveSignInEndedError) {
+    toastFromHostError(error, text);
+    return;
+  }
+  toast.error(text);
 }
 
 /**
@@ -635,6 +680,7 @@ export function toastFromHostErrorWithDetail(
     transportNoticeToast(error, fallback);
     return;
   }
+  if (toastedProfileRefusal(error)) return;
   const message = hostErrorToastMessageWithDetail(error, fallback);
   emitHostFatalErrorNotification(error, message);
   const dedupeKey = hostErrorDedupeKey(error);
@@ -830,6 +876,10 @@ function hostErrorToastMessage(error: HostRpcError, fallback: string) {
   if (error.code === "removed-by-person") return REMOVED_PROFILE_PIN_TEXT;
   // The host refused an account its environment holds, in its own words.
   if (error.code === "environment-managed") return error.message;
+  // A save whose computer left the environment its page read: nothing was saved.
+  if (error.code === "host-left-environment") return error.message;
+  // A save whose computer hasn't read its configuration yet: try again soon.
+  if (error instanceof ConfigurationNotReadError) return error.message;
   if (isLastOwnerRevokeError(error.message)) {
     return "Can't revoke the only Owner. Transfer ownership first.";
   }

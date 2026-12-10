@@ -35,7 +35,10 @@ export class ScriptedPreferenceRecords {
   write(request: SetItemRequest): PreferenceRecordValue | null {
     const key = recordKey(request.id);
     const current = this.values.get(key) ?? null;
-    let next: PreferenceRecordValue | null = request.value ?? current;
+    // Main ignores `value` when an edit is present: the edit applies to the
+    // record main already holds.
+    let next: PreferenceRecordValue | null =
+      request.edit === undefined ? (request.value ?? current) : current;
     if (request.edit !== undefined) {
       const outcome = preferenceEditOutcome(current, request.edit);
       if (outcome.kind === "applied") next = outcome.record;

@@ -106,18 +106,14 @@ public class HostPageActivity extends ComponentActivity {
         linked = bindService(
             new Intent(this, HostPageLinkService.class), link, Context.BIND_AUTO_CREATE | Context.BIND_IMPORTANT);
         int proxyPort = intent.getIntExtra(EXTRA_PROXY_PORT, -1);
-        ProxyConfig config = new ProxyConfig.Builder()
+        ProxyConfig.Builder proxy = new ProxyConfig.Builder()
             .addProxyRule("127.0.0.1:" + proxyPort)
             // Before the loopback rules: Chromium reads bypass rules last
             // first, and a trailing `<-loopback>` would send loopback direct
             // under reverse bypass.
-            .removeImplicitRules()
-            .addBypassRule("localhost")
-            .addBypassRule("*.localhost")
-            .addBypassRule("127.0.0.1")
-            .addBypassRule("[::1]")
-            .setReverseBypassEnabled(true)
-            .build();
+            .removeImplicitRules();
+        for (String rule : HostPageProxy.PROXIED_HOST_RULES) proxy.addBypassRule(rule);
+        ProxyConfig config = proxy.setReverseBypassEnabled(true).build();
         ProxyController.getInstance().setProxyOverride(config, Runnable::run, () -> runOnUiThread(() -> {
             if (!isFinishing() && !isDestroyed()) present(intent);
         }));
@@ -139,6 +135,7 @@ public class HostPageActivity extends ComponentActivity {
 
             @Override
             public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_HOST_PAGE, detail.didCrash(), getLifecycle());
                 destroyWebView();
                 end("failed");
                 return true;

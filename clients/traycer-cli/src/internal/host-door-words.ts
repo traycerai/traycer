@@ -50,6 +50,16 @@ export function signedOutCliError(): CliError {
   });
 }
 
+/** authn's directory did not confirm whose this computer is. */
+export function ownershipUnconfirmedCliError(): CliError {
+  return cliError({
+    code: CLI_ERROR_CODES.CLOUD_UNREACHABLE,
+    message: HOST_OWNERSHIP_UNCONFIRMED_MESSAGE,
+    details: null,
+    exitCode: 1,
+  });
+}
+
 export function storedCredentialRejectedCliError(): CliError {
   return cliError({
     code: CLI_ERROR_CODES.AUTH_REJECTED,

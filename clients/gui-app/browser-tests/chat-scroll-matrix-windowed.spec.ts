@@ -4,12 +4,19 @@ import {
   expectPositionKept,
   intentOf,
   readView,
-  settle,
-  startTimeline,
   type ChatScrollView,
   type ReaderIntent,
 } from "./support/chat-scroll-oracle";
-import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures";
+import {
+  open,
+  openAtRest,
+  pointAtTranscript,
+  readingOrdinal,
+  restHydrated,
+  wheel,
+  withTimeline,
+} from "./support/chat-scroll-windowed-line";
+import { nextFrames } from "./support/fixtures";
 
 /**
  * WINDOWED family of the scroll scenario matrix: the transcript line
@@ -21,72 +28,6 @@ import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures";
  * timeline and the host's frames.
  */
 
-const SCROLL = '[data-testid="chat-messages-scroll"]';
-const TIMELINE_TAIL_LINES = 60;
-const FRAME_LOG_TAIL_LINES = 30;
-
-/** Opens the windowed line; resolves with the time the transcript mounted
- *  (the probe is written in its first layout effect). */
-async function open(page: Page, query: string): Promise<number> {
-  await page.setViewportSize({ width: 900, height: 700 });
-  await page.goto(`${fixture("chat-scroll-model")}?line=windowed${query}`);
-  await page.waitForFunction(
-    () =>
-      "__chatScrollProbe" in window &&
-      window.__chatScrollProbe.line() === "windowed",
-    undefined,
-    { polling: "raf" },
-  );
-  return Date.now();
-}
-
-async function openAtRest(page: Page, query: string): Promise<void> {
-  await open(page, query);
-  await nextFrames(page, 30);
-  const view = await settle(page, 12);
-  expect(view.mode, "mounted following the tail").toBe("following-end");
-}
-
-async function withTimeline(
-  page: Page,
-  body: () => Promise<void>,
-): Promise<void> {
-  const stop = await startTimeline(page);
-  try {
-    await body();
-  } catch (error) {
-    const lines = (await stop()).split("\n").slice(-TIMELINE_TAIL_LINES);
-    const frames = (
-      await page.evaluate(() => window.__chatScrollProbe.frameLog())
-    ).slice(-FRAME_LOG_TAIL_LINES);
-    const message = error instanceof Error ? error.message : String(error);
-    throw new Error(
-      `${message}\n  TIMELINE (last ${String(lines.length)} changes)\n${lines.join("\n")}` +
-        `\n  HOST FRAMES (last ${String(frames.length)})\n${frames.join("\n")}`,
-    );
-  }
-}
-
-async function pointAtTranscript(page: Page): Promise<void> {
-  const box = await page.locator(SCROLL).boundingBox();
-  if (box === null) throw new Error("no scroll node");
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-}
-
-/** Wheels by each of `deltaYs`, `gapFrames` frames apart, and returns once
- *  the page has received them all. */
-async function wheel(
-  page: Page,
-  deltaYs: readonly number[],
-  gapFrames: number,
-): Promise<void> {
-  await wheelsDelivered(
-    page,
-    deltaYs.map((deltaY) => ({ deltaX: 0, deltaY })),
-    gapFrames,
-  );
-}
-
 /** A trackpad flick DOWN: 40 notches of 40px, one per frame, then a
  *  decaying momentum tail. */
 async function wheelDownBurst(page: Page): Promise<void> {
@@ -96,20 +37,6 @@ async function wheelDownBurst(page: Page): Promise<void> {
     1,
   );
   await nextFrames(page, 1);
-}
-
-/** Waits until the row at the top of the viewport is hydrated, then rests. */
-async function restHydrated(page: Page): Promise<ChatScrollView> {
-  await expect
-    .poll(
-      () =>
-        page.evaluate(
-          () => window.__chatScrollProbe.readingRow()?.placeholder ?? true,
-        ),
-      { message: "the reading row hydrates", timeout: 8_000 },
-    )
-    .toBe(false);
-  return settle(page, 12);
 }
 
 /** Wheels far up into the scrollback that was cold at mount. */
@@ -130,14 +57,6 @@ function intentFrom(view: ChatScrollView): ReaderIntent {
   const intent = intentOf(view);
   expect(intent.kind, "the reader is parked away from the tail").toBe("at");
   return intent;
-}
-
-async function readingOrdinal(page: Page): Promise<number | null> {
-  return page.evaluate(() => {
-    const probe = window.__chatScrollProbe;
-    const id = probe.readingRow()?.messageId ?? null;
-    return id === null ? null : probe.ordinalOf(id);
-  });
 }
 
 async function pickItem(page: Page, index: number): Promise<ReaderIntent> {

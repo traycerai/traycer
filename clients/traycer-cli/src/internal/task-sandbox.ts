@@ -1,8 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import type {
-  SandboxCatalogue,
-  SandboxSummary,
-} from "@traycer/protocol/host/sandbox-control";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import {
   modelMatchIsCovered,
   resolveModelBySlug,
@@ -14,7 +11,9 @@ import {
   createAnswerNeedsFreshKey,
   createSandboxViaHttp,
   ensureSandboxAwake,
+  sandboxWakeCapacityRefusalMessage,
   SANDBOX_WAKE_TIMEOUT_DETAIL,
+  WINDOWS_SANDBOX_CREATE_READY_TIMEOUT_MS,
   fetchSandboxCatalogueViaHttp,
   fetchTraycerModelsViaHttp,
   isSandboxAsleep,
@@ -121,7 +120,7 @@ export async function planTaskSandbox(
   if (catalogue.kind !== "ok") {
     throw sandboxError("couldn't read sandbox sizes and prices. Try again.");
   }
-  await requireOfferedAgent(cloud, proxy, catalogue.catalogue, selection);
+  await checkTraycerSandboxModel(cloud, proxy, selection);
   const environmentId = environment?.environmentId ?? null;
   const defaultsEnvironment = environmentId ?? cloud.user.environments.personal;
   await checkedTaskBearer(cloud);
@@ -174,17 +173,11 @@ export async function planTaskSandbox(
   };
 }
 
-async function requireOfferedAgent(
+async function checkTraycerSandboxModel(
   cloud: TaskCloud,
   proxy: string | null,
-  catalogue: SandboxCatalogue,
   selection: SandboxRunSelection,
 ): Promise<void> {
-  if (catalogue.offeredAgents?.includes(selection.harnessId) === false) {
-    throw sandboxError(
-      "the selected harness isn't offered on sandboxes. Choose a different --harness.",
-    );
-  }
   if (selection.harnessId !== "traycer" || selection.model === null) return;
   const models = await cloud.sendTask({
     signal: null,
@@ -318,21 +311,13 @@ export async function readyTaskSandbox(
   const initial = accepted ?? (await read(null));
   if (initial === null || initial === undefined) throw unreachableTaskHost();
   if (selection !== null && !initial.frozen && isSandboxAsleep(initial.state)) {
-    const catalogue = await cloud.sendTask({
-      signal: null,
-      bearer: null,
-      send: (token) =>
-        fetchSandboxCatalogueViaHttp(config.serverBaseUrl, token, proxy, null),
-      isUnauthorized: isUnauthorized401,
-    });
-    if (catalogue.kind !== "ok") {
-      throw sandboxError(
-        "couldn't check which agents this sandbox offers. Try again.",
-      );
-    }
-    await requireOfferedAgent(cloud, proxy, catalogue.catalogue, selection);
+    await checkTraycerSandboxModel(cloud, proxy, selection);
   }
   let last = initial;
+  const createReadyTimeoutMs =
+    initial.os === "windows"
+      ? WINDOWS_SANDBOX_CREATE_READY_TIMEOUT_MS
+      : CREATE_READY_TIMEOUT_MS;
   const answer = await ensureSandboxAwake({
     initial: {
       sandboxId: initial.id,
@@ -375,7 +360,7 @@ export async function readyTaskSandbox(
     now: Date.now,
     pollIntervalMs: WAKE_POLL_INTERVAL_MS,
     timeoutMs: Math.max(
-      initial.state === "creating" ? CREATE_READY_TIMEOUT_MS : WAKE_TIMEOUT_MS,
+      initial.state === "creating" ? createReadyTimeoutMs : WAKE_TIMEOUT_MS,
       initial.wakeBudgetMs ?? 0,
     ),
     startBudget: (ms) => startWakeBudget(ms, wakeLifetime),
@@ -405,7 +390,10 @@ export async function readyTaskSandbox(
           "the sandbox didn't become ready in time. Run the same command to check again.",
         );
       }
-      throw sandboxError("couldn't wake the sandbox.");
+      throw sandboxError(
+        sandboxWakeCapacityRefusalMessage(answer.failureCode) ??
+          "couldn't wake the sandbox.",
+      );
     case "wake-not-available":
       throw sandboxError("couldn't wake the sandbox.");
   }

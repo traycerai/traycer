@@ -1,3 +1,4 @@
+import { everyAnswerProposes } from "@/lib/environment/settings-save-follow";
 import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
@@ -12,6 +13,10 @@ import { PROVIDER_INVALIDATIONS } from "@/hooks/providers/invalidations";
 import { hostQueryKeys, providersMutationKeys } from "@/lib/query-keys";
 import { retireProfileUsage } from "@/lib/rate-limits/retire-profile-usage";
 import { toastFromHostError } from "@/lib/host-error-toast";
+import { useSettingsSave } from "@/hooks/environment/use-settings-save";
+import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
+import { PROFILE_SAVE_KINDS } from "@/hooks/providers/provider-profile-save-request";
+import { providerStateAnswer } from "@/hooks/providers/provider-state-answer";
 
 export interface RemoveProviderProfileRequest {
   readonly providerId: RequestOfMethod<
@@ -37,6 +42,8 @@ export function useRemoveProviderProfileForClient(
   client: HostClient<HostRpcRegistry> | null,
 ): RemoveProviderProfileMutationResult {
   const queryClient = useQueryClient();
+  const prepareSave = useSettingsSave(client, PROFILE_SAVE_KINDS);
+  const cloudSource = useEnvironmentCloud();
   return useHostMutation<
     HostRpcRegistry,
     "providers.setEnabled",
@@ -54,6 +61,22 @@ export function useRemoveProviderProfileForClient(
           profileId: variables.profileId,
         },
       }) satisfies RequestOfMethod<HostRpcRegistry, "providers.setEnabled">,
+    followSettingsSave: {
+      source: cloudSource,
+      follow: (request, sentOn, pressedOn) =>
+        prepareSave(
+          { method: "providers.setEnabled", request },
+          sentOn.getActiveHostId(),
+          pressedOn,
+        ),
+      proposes: everyAnswerProposes,
+      answerSaved: ({ request, client: savedOn }) =>
+        providerStateAnswer(
+          savedOn,
+          request.providerId,
+          "providers.setEnabled",
+        ),
+    },
     options: {
       mutationKey: providersMutationKeys.removeProfile(),
       onMutate: () => ({ hostId: client?.getActiveHostId() ?? null }),

@@ -13,6 +13,9 @@
  *   hold.
  * - HTML and canvas tabs have a separate three-tab LRU which stays mounted
  *   while the pane is hidden, preserving script state across editor switches.
+ *   HTML tabs conceal via `visibility` rather than `display:none` so their
+ *   iframes keep their layout boxes and scroll positions across inner tab
+ *   switches.
  * - Terminal surfaces (`terminal`) are PINNED: they are
  *   always mounted while their tab is open and never count against - nor can
  *   they be evicted by - the LRU. A PTY's scrollback cannot be rebuilt from
@@ -88,11 +91,19 @@ export function isPersistentTerminalSurface(tab: EpicCanvasTileRef): boolean {
 
 /**
  * Whether a concealed layer for `tab` must keep its layout box rather than
- * collapse out of flow. True for terminals (xterm needs its dimensions) and
- * for retained chats (a zero-width reflow republishes bogus item sizes).
+ * collapse out of flow. True for terminals (xterm needs its dimensions),
+ * retained chats (a zero-width reflow republishes bogus item sizes), and HTML
+ * tabs (Chromium drops an iframe's scroll position when an ancestor applies
+ * `display:none`). Canvas tabs stay `display:none`: React Flow styles every
+ * node with `visibility:visible` and `pointer-events:all`, which would paint
+ * and catch clicks through a `visibility:hidden` wrapper.
  */
 export function concealsWithoutCollapsing(tab: EpicCanvasTileRef): boolean {
-  return isPersistentTerminalSurface(tab) || isRetainablePaneChat(tab);
+  return (
+    isPersistentTerminalSurface(tab) ||
+    isRetainablePaneChat(tab) ||
+    tab.type === "html"
+  );
 }
 
 export interface UseMountedPaneTabsInput {

@@ -297,7 +297,9 @@ describe("landing-image-gc", () => {
 
     // Pasted image: bytes in IDB + session, node synchronously in this draft's
     // keyed live runtime.
-    const pasted = await m.store.startImageWrite().put(bytesOf([10, 11, 12]));
+    const imageWrite = m.store.startImageWrite();
+    const pasted = await imageWrite.put(bytesOf([10, 11, 12]));
+    imageWrite.end();
     m.draft.useLandingDraftStore.setState({
       drafts: [
         makeDraft(m, { id: "live", content: EMPTY_DOC, lastTouchedAt: 1 }),
@@ -330,9 +332,12 @@ describe("landing-image-gc", () => {
     m.gc.markLandingDraftsReady();
     await flush();
 
-    // Bytes pasted (IDB + session) but the node has NOT been inserted yet, so the
-    // hash is in neither the persisted drafts nor the live editor.
-    const pasted = await m.store.startImageWrite().put(bytesOf([20, 21, 22]));
+    // Bytes stored (IDB + session) by a write its caller ended without inserting
+    // the node: the hash is in neither the persisted drafts nor the live editor,
+    // and no write holds it, so the session alone stands between it and a sweep.
+    const imageWrite = m.store.startImageWrite();
+    const pasted = await imageWrite.put(bytesOf([20, 21, 22]));
+    imageWrite.end();
 
     await m.gc.reconcile();
     await flush();
@@ -364,7 +369,9 @@ describe("landing-image-gc", () => {
     // Reconcile is now parked on the gated keys(). A paste completes: bytes land in
     // IDB + session, but the node is NOT inserted, so the hash is in neither the
     // persisted drafts nor the live editor.
-    const pasted = await m.store.startImageWrite().put(bytesOf([40, 41, 42]));
+    const imageWrite = m.store.startImageWrite();
+    const pasted = await imageWrite.put(bytesOf([40, 41, 42]));
+    imageWrite.end();
     releaseKeys();
     await reconcilePromise;
     await flush();
@@ -493,7 +500,9 @@ describe("landing-image-gc", () => {
     m.gc.markLandingDraftsReady();
     await flush();
 
-    const hash = await m.store.startImageWrite().put(bytesOf([1, 2, 3, 4]));
+    const imageWrite = m.store.startImageWrite();
+    const hash = await imageWrite.put(bytesOf([1, 2, 3, 4]));
+    imageWrite.end();
     m.store.releaseSession(hash);
     expect(m.store.measuredLandingImageSize(hash)).toBe(4);
 
@@ -528,7 +537,9 @@ describe("landing-image-gc", () => {
     // A size imported for bytes that are gone would also make a put of the same
     // bytes skip writing its row, leaving a stored image with none.
     expect(storedSizeRow(hash)).toBeUndefined();
-    await m.store.startImageWrite().put(bytesOf([1, 2, 3, 4]));
+    const rewrite = m.store.startImageWrite();
+    await rewrite.put(bytesOf([1, 2, 3, 4]));
+    rewrite.end();
     await flush();
     expect(storedSizeRow(hash)).toBe(4);
   });
@@ -554,7 +565,9 @@ describe("landing-image-gc", () => {
     m.gc.markLandingDraftsReady();
     await flush();
 
-    const hash = await m.store.startImageWrite().put(bytesOf([30, 31, 32]));
+    const imageWrite = m.store.startImageWrite();
+    const hash = await imageWrite.put(bytesOf([30, 31, 32]));
+    imageWrite.end();
     m.draft.useLandingDraftStore.setState({
       drafts: [
         makeDraft(m, {
@@ -587,7 +600,9 @@ describe("landing-image-gc", () => {
     await flush();
 
     const bytes = bytesOf([30, 31, 32]);
-    const hash = await m.store.startImageWrite().put(bytes);
+    const imageWrite = m.store.startImageWrite();
+    const hash = await imageWrite.put(bytes);
+    imageWrite.end();
     m.draft.useLandingDraftStore.setState({
       drafts: [
         makeDraft(m, {
@@ -664,11 +679,12 @@ describe("landing-image-gc", () => {
       return Promise.resolve();
     });
 
-    const successHash = await m.store.startImageWrite().put(successBytes);
+    // One write for the batch, which the ingest's rejected path ends.
+    const imageWrite = m.store.startImageWrite();
+    const successHash = await imageWrite.put(successBytes);
     expect(successHash).toBe(successHashExpected);
-    await expect(m.store.startImageWrite().put(failBytes)).rejects.toThrow(
-      "idb write failed",
-    );
+    await expect(imageWrite.put(failBytes)).rejects.toThrow("idb write failed");
+    imageWrite.end();
 
     // (a) Failed hash is NOT left present with no durable bytes (image write rollback).
     expect(m.store.hasLandingImageBytes(failedHash)).toBe(false);
@@ -698,6 +714,35 @@ describe("landing-image-gc", () => {
       idb.dataFor(store).set(idbStringKey(key), value);
       return Promise.resolve();
     });
+  });
+
+  it("a hash an open write holds survives the release-then-reclaim chain until the write ends", async () => {
+    const m = await loadModules({ desktop: true });
+    m.draft.useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    m.gc.markLandingDraftsReady();
+    m.gc.markLandingEditorMounted();
+    await flush();
+
+    const imageWrite = m.store.startImageWrite();
+    const hash = await imageWrite.put(bytesOf([61, 62, 63]));
+
+    m.gc.scheduleLandingImageReconcile();
+    await vi.advanceTimersByTimeAsync(250);
+    await flush();
+    m.gc.scheduleLandingImageReconcile();
+    await vi.advanceTimersByTimeAsync(250);
+    await flush();
+    expect(m.store.sessionObjectUrl(hash)).not.toBeNull();
+    expect(await m.store.imageHashKeys()).toContain(hash);
+
+    imageWrite.end();
+    m.gc.scheduleLandingImageReconcile();
+    await vi.advanceTimersByTimeAsync(250);
+    await flush();
+    await vi.advanceTimersByTimeAsync(250);
+    await flush();
+    expect(m.store.sessionObjectUrl(hash)).toBeNull();
+    expect(await m.store.imageHashKeys()).not.toContain(hash);
   });
 
   it("[B1+B2] later empty-inbound guard preserves roots; mount then reaps unreferenced restored bytes", async () => {

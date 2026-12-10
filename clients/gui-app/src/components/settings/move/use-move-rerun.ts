@@ -1,3 +1,4 @@
+import { useEnvironmentStatusQuery } from "@/hooks/environment/use-environment-status-lifecycle";
 import { useState } from "react";
 import type { UseMutationResult } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -11,7 +12,6 @@ import {
   useHostScopedMutationForClient,
   type HostScopedMutationContext,
 } from "@/hooks/host/use-host-scoped-mutation";
-import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import type { HostRpcRegistry } from "@/lib/host";
 import {
@@ -20,6 +20,10 @@ import {
   moveStoppedReason,
 } from "@/lib/environment/move-in-progress";
 import { environmentMutationKeys } from "@/lib/query-keys";
+import {
+  moveItemCounts,
+  moveStoppedText,
+} from "@/components/settings/panels/host-overview-settings-card-model";
 
 /** Starts a stopped move again (`environment.setup.retry`), which applies nothing twice. */
 export function useMoveRetryMutation(
@@ -45,17 +49,21 @@ export interface MoveRerun {
   readonly planReadable: boolean;
   /** A Retry's re-run went on with the accepted move instead of asking again. */
   readonly resumed: boolean;
-  /** The refusal shown before the Retry, again once its re-run stopped before asking. */
-  readonly stoppedAgain: string | null;
+  /** A Retry's re-run stopped before it asked again. */
+  readonly stoppedAgain: boolean;
   /** The move, or a Retry's re-run of it, stopped: it refuses every plan until it runs again. */
   readonly stopped: boolean;
+  /**
+   * The stopped move in the app's own words, once this opening's status says
+   * it stopped (on a computer with or without `environment.setup.retry`).
+   */
+  readonly stoppedLine: string | null;
   readonly pending: boolean;
-  readonly rerun: (refusal: string, started: () => void) => void;
+  readonly rerun: (started: () => void) => void;
 }
 
 interface Rerun {
   readonly attemptId: string;
-  readonly refusal: string;
   readonly answeredAt: number;
 }
 
@@ -80,14 +88,36 @@ function rerunReading(
   const setup = status.setup;
   if (setup === null) return "waiting";
   if (moveStoppedReason(setup.state) !== null) return "stopped_again";
-  if (setup.state === "done") return "resumed";
   const resuming =
     status.move?.state === "retry" || status.move?.state === "running";
   if (moveAwaitsConsent(status)) return resuming ? "waiting" : "asks";
-  return setup.state === "running" &&
+  return moveWentOn(status) ? "resumed" : "waiting";
+}
+
+/**
+ * The move is under way past the person's word, or has finished: it moves
+ * settings or applies them, or its setup is done. A move waiting for its
+ * word, or stopped, is neither.
+ */
+function moveWentOn(status: EnvironmentStatusResponseV13): boolean {
+  const setup = status.setup;
+  if (setup === null) return false;
+  if (setup.state === "done") return true;
+  return (
+    setup.state === "running" &&
     (setup.stage === "moving_settings" || setup.stage === "applying")
-    ? "resumed"
-    : "waiting";
+  );
+}
+
+/** `Moving stopped: it timed out. 3 items left.`, as the Overview and the move's progress say it. */
+function stoppedMoveLine(
+  status: EnvironmentStatusResponseV13 | null,
+): string | null {
+  if (status === null || status.setup === null) return null;
+  const reason = moveStoppedReason(status.setup.state);
+  if (reason === null) return null;
+  const { applied, total } = moveItemCounts(status);
+  return moveStoppedText(reason, total - applied);
 }
 
 /**
@@ -100,11 +130,8 @@ export function useMoveRerun(
   hostId: string,
 ): MoveRerun {
   const statusServed = useHostMethodSupport(hostId, "environment.status");
-  const statusRead = useHostQuery<HostRpcRegistry, "environment.status">({
-    cacheKeyIdentity: undefined,
+  const statusRead = useEnvironmentStatusQuery(hostId, {
     client,
-    method: "environment.status",
-    params: {},
     // Read again on every opening, so Retry need not wait for the next poll.
     options: { enabled: statusServed === true, poll: true, staleTime: 0 },
   });
@@ -114,34 +141,31 @@ export function useMoveRerun(
   const retry = useMoveRetryMutation(client);
   const [rerun, setRerun] = useState<Rerun | null>(null);
   const reading = rerunReading(rerun, status, statusRead.dataUpdatedAt);
+  // A re-run can stop before it reaches the move; the host retries any stopped stage.
+  // A status cached before the sheet opened is not read as stopped, even
+  // when this opening's own read failed and left that status in place.
+  const seenStopped =
+    reading === "stopped_again" ||
+    (status !== null &&
+      statusRead.isFetchedAfterMount &&
+      !statusRead.isError &&
+      moveHasStopped(status));
+  const stopped = retryable && seenStopped;
   return {
     planKey: rerun === null ? undefined : [rerun.attemptId],
     planReadable: rerun === null || reading === "asks",
     resumed: reading === "resumed",
-    stoppedAgain:
-      rerun !== null && reading === "stopped_again" ? rerun.refusal : null,
-    // A re-run can stop before it reaches the move; the host retries any stopped stage.
-    // A status cached before the sheet opened is not read as stopped, even
-    // when this opening's own read failed and left that status in place.
-    stopped:
-      retryable &&
-      (reading === "stopped_again" ||
-        (status !== null &&
-          statusRead.isFetchedAfterMount &&
-          !statusRead.isError &&
-          moveHasStopped(status))),
+    stoppedAgain: reading === "stopped_again",
+    stopped,
+    stoppedLine: seenStopped ? stoppedMoveLine(status) : null,
     pending: retry.isPending,
-    rerun: (refusal, started) => {
+    rerun: (started) => {
       retry.mutate(
         {},
         {
           onSuccess: (answer) => {
             started();
-            setRerun({
-              attemptId: answer.attemptId,
-              refusal,
-              answeredAt: Date.now(),
-            });
+            setRerun({ attemptId: answer.attemptId, answeredAt: Date.now() });
           },
         },
       );

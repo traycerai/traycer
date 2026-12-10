@@ -10,6 +10,7 @@ import {
   teamProfileRecordHttpBoundary,
   teamProfileRecordsBody,
   type TeamAwaitLoginWireAnswer,
+  type TeamStartLoginWireAnswer,
   type TeamBoundaryPageHarness,
   type TeamProfileRecordWireRow,
 } from "./team-configuration-test-support";
@@ -35,12 +36,18 @@ export async function mountTeamProviders(options: {
   readonly records: readonly TeamProfileRecordWireRow[];
   readonly revision: () => string;
   readonly answerAfterRequest: () => TeamAwaitLoginWireAnswer;
+  readonly startAnswer?: TeamStartLoginWireAnswer;
+  readonly startAnswerAt?: (startIndex: number) => TeamStartLoginWireAnswer;
+  readonly answerAfterStart?: (
+    startIndex: number,
+  ) => TeamAwaitLoginWireAnswer | Promise<TeamAwaitLoginWireAnswer>;
 }): Promise<TeamBoundaryPageHarness> {
   teamProfileRecordHttpBoundary.list = {
     status: 200,
     body: teamProfileRecordsBody([...options.records]),
   };
   let awaits = 0;
+  let starts = 0;
   const harness = mountTeamPageThroughBoundary(
     "admin",
     {
@@ -55,13 +62,19 @@ export async function mountTeamProviders(options: {
         offersSignIns: true,
       }),
       "providers.startLogin": () => {
+        starts += 1;
         awaits = 0;
-        return teamLoginStartedAnswer();
+        return (
+          options.startAnswerAt?.(starts) ??
+          options.startAnswer ??
+          teamLoginStartedAnswer()
+        );
       },
       "providers.awaitLogin": () => {
         awaits += 1;
         return awaits === 1
-          ? teamAwaitLoginSignInRequestAnswer()
+          ? ((starts > 1 ? options.answerAfterStart?.(starts) : undefined) ??
+              teamAwaitLoginSignInRequestAnswer())
           : options.answerAfterRequest();
       },
     },

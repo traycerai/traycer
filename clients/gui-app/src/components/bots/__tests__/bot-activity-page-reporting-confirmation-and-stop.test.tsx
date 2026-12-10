@@ -69,10 +69,16 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", async () =>
     await import("@/components/bots/__tests__/bot-activity-page-mocks")
   ).hostClientForHostIdMock(),
 );
-vi.mock("@/hooks/host/use-host-queries", async () =>
-  (
+vi.mock("@/hooks/host/use-host-queries", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/host/use-host-queries")>()),
+  ...(
     await import("@/components/bots/__tests__/bot-activity-page-mocks")
   ).hostQueriesMock(),
+}));
+vi.mock("@/hooks/notifications/use-fleet-notification-indicators", async () =>
+  (
+    await import("@/components/bots/__tests__/bot-activity-page-mocks")
+  ).fleetNotificationIndicatorsMock(),
 );
 
 installPageCaseLifecycle();

@@ -9,6 +9,7 @@ import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-exp
 import { UserMessageBody } from "@/components/chat/chat-message-user-body";
 import { TombstonedProfileProvider } from "@/components/chat/tombstoned-profile-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { removedEntry } from "@/components/providers/__tests__/profile-pin-fixtures";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 
 /**
@@ -135,10 +136,20 @@ function plainUserMessage(sessionAnchor: ChatSessionAnchor): ChatMessageModel {
   };
 }
 
-function renderAnchoredMessage(anchorHostId: string) {
+function renderAnchoredMessage(anchorHostId: string, removed: boolean) {
   return render(
     <TombstonedProfileProvider
-      removedProfiles={[]}
+      removedProfiles={
+        removed
+          ? [
+              removedEntry({
+                providerId: "claude-code",
+                profileId: "removed-uuid",
+                aliases: [],
+              }),
+            ]
+          : []
+      }
       providers={[claudeStateWithoutProfile()]}
       hostId={THIS_HOST}
     >
@@ -158,13 +169,13 @@ describe("cross-host profile provenance footer", () => {
   afterEach(() => cleanup());
 
   it("drops the removal claim for a turn that ran on another host", () => {
-    renderAnchoredMessage(OTHER_HOST);
+    renderAnchoredMessage(OTHER_HOST, false);
     expect(screen.getByText("Ran on Work")).not.toBeNull();
     expect(screen.queryByText("Ran on Work (removed)")).toBeNull();
   });
 
   it("still reports a genuine deletion on the host that owned the profile", () => {
-    renderAnchoredMessage(THIS_HOST);
+    renderAnchoredMessage(THIS_HOST, true);
     expect(screen.getByText("Ran on Work (removed)")).not.toBeNull();
     expect(screen.queryByText("Ran on Work")).toBeNull();
   });

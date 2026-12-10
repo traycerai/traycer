@@ -745,7 +745,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     } else {
       process.env.HOME = previousHome;
     }
-    rmSync(homeDir, { recursive: true, force: true });
+    // homeDir stays with the run's temp root: a disposed store can still finish a write into it.
   });
 
   it("a held history read cannot reapply the prior receipt after a newer local sign-out", async () => {
@@ -3728,6 +3728,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         expect(receipts).toEqual([expect.objectContaining({ accountHash })]);
       } finally {
         stop();
+        cli.dispose();
       }
     },
     WATCHER_DELIVERY_TIMEOUT_MS + TEST_TIMEOUT_BUFFER_MS,

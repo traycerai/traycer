@@ -16,6 +16,9 @@ import { WorktreeDeleteStreamClient } from "@traycer-clients/shared/host-transpo
 import { WorktreeDeleteBatchStreamClient } from "@traycer-clients/shared/host-transport/worktree-delete-batch-stream-client";
 import type { DurableStreamTransport } from "@/lib/host/durable-stream-transport";
 import { openOwnedDurableStreamClient } from "@/lib/host/owned-durable-stream-client";
+import { useWritePress } from "@/hooks/use-write-press";
+import type { WorktreeDeleteStreamOpener } from "@/lib/host/use-worktree-delete-stream-transport";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import {
   Analytics,
   AnalyticsEvent,
@@ -86,6 +89,9 @@ const REATTACHED_MESSAGE =
 // the authority on whether this worktree was removed.
 const DROPPED_AFTER_START_MESSAGE =
   "Lost connection to the host before this delete was confirmed. Check the refreshed list to see whether this worktree was removed.";
+// Its press's sign-in ended before its stream opened, so nothing was sent.
+const SIGN_IN_ENDED_MESSAGE =
+  "The sign-in ended before this delete was sent. Delete it again.";
 
 export interface WorktreeDeleteRunRecord {
   readonly key: string;
@@ -460,7 +466,7 @@ const pendingSettledCallbacks = new Set<() => void>();
  */
 export function useWorktreeDeleteRun(
   hostId: string,
-  openStreamTransport: (hostId: string) => DurableStreamTransport,
+  openStreamTransport: WorktreeDeleteStreamOpener,
   onSettled: () => void,
 ): {
   readonly target: WorktreeHostEntry | null;
@@ -500,6 +506,7 @@ export function useWorktreeDeleteRun(
   useEffect(() => {
     onSettledRef.current = onSettled;
   }, [onSettled]);
+  const press = useWritePress();
 
   const visibleRuns = runs.filter((record) => record.hostId === hostId);
   const visibleRecord =
@@ -539,17 +546,19 @@ export function useWorktreeDeleteRun(
       // Freeze the settle callback at start so a host swap mid-delete can't
       // redirect the cache invalidation to the wrong host scope (the live
       // `onSettledRef` would otherwise rebind to the newly-selected host).
+      // Every stream of this action, the fallback's queued ones included,
+      // opens on this press: none opens once its sign-in ended.
       startWorktreeDeleteCommand({
         hostId,
         batchKey,
         backgrounded,
         targets,
         begin,
-        openStreamTransport,
+        openStreamTransport: openStreamTransport(press()),
         onSettled: onSettledRef.current,
       });
     },
-    [begin, hostId, openStreamTransport],
+    [begin, hostId, openStreamTransport, press],
   );
   const start = useCallback(
     (
@@ -1136,11 +1145,41 @@ function startQueuedDelete(item: QueuedWorktreeDelete): void {
     );
     clientRefs.set(item.key, client);
   } catch (error) {
-    useWorktreeDeleteRunStore
-      .getState()
-      .failRun(item.key, startStreamErrorMessage(error), undefined);
+    if (error instanceof SettingsSaveSignInEndedError) {
+      refuseEndedTarget(item.key, error);
+    } else {
+      useWorktreeDeleteRunStore
+        .getState()
+        .failRun(item.key, startStreamErrorMessage(error), undefined);
+    }
     settle();
   }
+}
+
+/**
+ * A target whose stream was refused because its press's sign-in ended: nothing
+ * was sent. Said only where that press's notice shows, as a failure that ends
+ * with the notice; elsewhere its record goes unsaid.
+ */
+function refuseEndedTarget(
+  key: string,
+  ended: SettingsSaveSignInEndedError,
+): void {
+  const store = useWorktreeDeleteRunStore.getState();
+  if (!ended.notice.shows()) {
+    store.clear(key);
+    return;
+  }
+  store.failRun(key, SIGN_IN_ENDED_MESSAGE, undefined);
+  const runNow = (): WorktreeDeleteRunState | undefined =>
+    useWorktreeDeleteRunStore
+      .getState()
+      .runs.find((record) => record.key === key)?.run;
+  const refused = runNow();
+  // Only this refusal: the same worktree may have been pressed again since.
+  ended.notice.hold(() => {
+    if (refused !== undefined && runNow() === refused) store.clear(key);
+  });
 }
 
 function startStreamErrorMessage(error: unknown): string {

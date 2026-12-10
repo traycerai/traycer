@@ -53,22 +53,34 @@ describe("isProfileLifecycleRejection", () => {
   });
 });
 
-describe("isRemovedProfileRefusal", () => {
-  it("accepts the unknown-profile sentence under removed-by-person", () => {
-    expect(
-      isRemovedProfileRefusal(
-        "removed-by-person",
-        'No profile "work-2" is registered for provider "codex".',
-      ),
-    ).toBe(true);
-  });
-
-  it.each(LIFECYCLE_MESSAGES.slice(1))(
-    "rejects another lifecycle sentence under removed-by-person (%s)",
-    (message) => {
-      expect(isRemovedProfileRefusal("removed-by-person", message)).toBe(false);
+describe("isProfileLifecycleRejection by code", () => {
+  it.each(["PROFILE_NOT_FOUND", "PROFILE_NOT_READY"])(
+    "accepts %s with any message",
+    (code) => {
+      expect(isProfileLifecycleRejection(code, "any sentence at all")).toBe(
+        true,
+      );
     },
   );
+
+  it.each(["PROFILE_DISABLED", "PROFILE_NOT_INHERITED"])(
+    "rejects %s",
+    (code) => {
+      expect(isProfileLifecycleRejection(code, "any sentence at all")).toBe(
+        false,
+      );
+    },
+  );
+});
+
+describe("isRemovedProfileRefusal", () => {
+  it.each([
+    'No profile "work-2" is registered for provider "codex".',
+    ...LIFECYCLE_MESSAGES.slice(1),
+    "any other sentence",
+  ])("accepts removed-by-person whatever the message (%s)", (message) => {
+    expect(isRemovedProfileRefusal("removed-by-person", message)).toBe(true);
+  });
 
   it("rejects the unknown-profile sentence under RPC_ERROR", () => {
     expect(

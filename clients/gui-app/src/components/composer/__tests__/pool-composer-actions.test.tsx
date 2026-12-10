@@ -245,6 +245,15 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => ({
       sandboxControlUnavailableReason: () => harness.controlUnavailable,
       listSandboxes: harness.listSandboxes,
       runSandboxVerb: harness.runSandboxVerb,
+      chosenSignIn: () => ({
+        identityGeneration: harness.originGeneration,
+        accountGeneration: 0,
+        sessionFamily: null,
+        userId: "viewer",
+      }),
+      signInCurrent: (chosen: { readonly identityGeneration: number }) =>
+        harness.originCurrent &&
+        chosen.identityGeneration === harness.originGeneration,
     },
     directory: {
       findById: (hostId: string) =>

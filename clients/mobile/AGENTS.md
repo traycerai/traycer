@@ -113,12 +113,172 @@ device. Android sets no `android:screenOrientation`.
   (`""` = off, the local default); sourcemaps are emitted only when
   `SENTRY_ORG` / `SENTRY_PROJECT` / `SENTRY_AUTH_TOKEN` are all exported, and
   the upload plugin deletes them before `cap sync` copies `dist/web` into the
-  app. Every event and breadcrumb passes the shared scrub
+  app. The release is `traycer-mobile@<VITE_APP_VERSION>` on both platforms,
+  from one helper, `mobileSentryReleaseFromEnv` (`scripts/sentry-upload.ts`;
+  an upload without the version fails the build): baked as `sentryRelease`
+  and set explicitly at `init`, upload or not, and handed to the native SDKs
+  by `capacitor.config.ts` at `cap sync`, so the two layers cannot disagree.
+  After `init` the native shells tag each event with the `commit` of the
+  checkout a shipped bundle was built from, and add Sentry's standard
+  `device`, `os`, `app` and `browser` contexts from the Device and App
+  plugins: model, maker, emulator, system name and version, WebView version,
+  bundle id, version and build number. Never the device's name or an
+  identifier. Push registration failures keep exactly these fields on their
+  otherwise closed report. The SDK's `fetch` breadcrumbs miss every request
+  the shell sends natively (each `redirect: "manual"` fetch, the environment
+  transport), so `nativeRequest` records those itself in the same shape, on
+  the native platform only. Every trail URL is then cut to its origin
+  (`projectBreadcrumb`, `src/report-egress.ts`): a path names the person, team, environment,
+  organisation or session it acts on, and no list of route words can tell a
+  word from a value in a parameter's place. The router keeps an in-memory
+  history, so the trail has no navigation entries. A tap or a keystroke is
+  named by its element's tag and `data-testid` and its ancestors'
+  (`tapTargetOf`), never by the SDK's own description, which adds each
+  element's `aria-label` and `title`, where a task's name can be.
+  The bar for what a phone report carries, set by the product owner: never
+  an email address, a credential or secret (what the shared scrub catches),
+  a raw object dumped into a report, or the path and query of a trail URL;
+  always an error's own wording as written - code names, file names,
+  numbers, versions and opaque internal ids - with the trail, the build and
+  phone details, and the tags the app's own code sets. The phone's only way
+  out is its transport (`src/report-egress.ts`), wherever this entry runs
+  with a DSN - the installed app, and the dev browser tab when a developer
+  exports one: every envelope is rebuilt there from named fields, so a field
+  nobody listed (the user, request headers, an extra object) never leaves.
+  Release and environment come from the baked config, the build and phone
+  details from what the shell approved, names (breadcrumb categories,
+  mechanism types, drop reasons, `push.failure`) only from fixed enums, and
+  frames only from files of the exact `/assets/<name>-<hash>.js` shape the
+  build emits on the app's own origin. Free text (`src/report-text-mask.ts`)
+  keeps its wording, with the shared credential redaction applied and emails
+  in any script masked, under a length cap; a console line gui-app's logger
+  wrote keeps only its record's labels (source, level, message, an error's
+  name and message). `beforeSend` and `beforeBreadcrumb` run the same
+  projections first, then the shared scrub. `beforeSend` alone also reports a
+  page rejection whose reason is not an Error by its type, as the worker
+  does: only it sees the reason. The installed app adds
+  `webWorkerIntegration` after `init`, which is what makes gui-app report the
+  epic runtime worker's failures (`worker-error-reports.ts`: it opts each
+  worker in, then reports its debug ids, reduced rejections and bridge
+  `fatal` from a closed set of fields); the desktop and the dev browser tab
+  add none, so their workers never even register. Uploading builds stamp
+  worker chunks with debug ids too (`worker.plugins`,
+  `scripts/sentry-upload.ts`), so the page build's upload sends their maps
+  and its cleanup deletes them.
+  Each report also names the screen in front: gui-app calls
+  `IRunnerHost.reportVisibleScreen` whenever it changes
+  (`VisibleScreenPublisher`; inside a task, the tile in use: of two side by
+  side, the one last touched), and
+  `approveVisibleScreen` (`src/sentry.ts`) sets the `screen` tag, one fixed
+  word, and for a canvas the `screen_details` context, `boards` and
+  `live_boards` only. Leaving a screen replaces both: the counts are cleared
+  before the tag changes and set after it, so no report pairs a screen with
+  another's counts. In the installed app
+  the page's scopes forward every tag, context (not `device`, `os`, `app`,
+  which native owns) and trail entry to the native SDKs through the
+  `TraycerCrashContext` plugin (`src/native-crash-context.ts`, after
+  `@sentry/capacitor`'s `scopeSync.js`), fire and forget. The trail entry
+  forwarded is the one `beforeBreadcrumb` returned; the native allow-lists
+  keep it whole when its category is one of `PAGE_BREADCRUMB_CATEGORIES`.
+  Every event and breadcrumb passes the shared scrub
   (`clients/shared/platform/sentry-scrub.ts`, the same hooks the desktop
   renderer installs) - not optional, the link-login code rides in a query
   string. `@sentry/browser` and NOT `@sentry/capacitor`, deliberately - the
-  header comment in `src/sentry.ts` has the version-carrier reason. WebView
-  layer only; native crashes are not reported yet.
+  header comment in `src/sentry.ts` has the version-carrier reason. App runs
+  are counted once, as `@sentry/capacitor` counts them: on Android by the
+  native SDK, so the page there keeps no sessions (`pageCountsAppRuns`); on
+  iOS and in the dev browser tab by the page's sessions, one per page load.
+- Native crash reporting - Sentry's own native SDKs, added directly beside
+  the page's: iOS `Sentry` (static, on the App target; pinned exactly) in
+  `ios/App/App/CrashReporting.swift`, started from `AppDelegate` before the
+  bridge; Android `sentry-android-core` (pinned exactly in
+  `android/app/build.gradle`, no NDK) in `NativeCrashReporting.java`, started
+  from `TraycerApplication` in every app process (main and `:hostpage`),
+  with its allow-list in `CrashReportProjection.java`. Their settings are
+  `plugins.TraycerCrashReporting` in `capacitor.config.ts` (`dsn`,
+  `release`, `environment`, `commit`), computed by the page's own helpers so
+  both layers report alike; an empty `dsn` is off. Errors only: crashes and
+  freezes (iOS: app hangs over 2 s and watchdog terminations; Android:
+  ANRs from Android's own exit record from Android 11 and native crashes
+  from it from Android 12, read at the next launch by the main process only,
+  and below Android 11 ANRs from a watchdog in every process), and on
+  Android the app runs as sessions, counted by the main process with the
+  SDK's distinct id cleared, so no session carries its installation id; a
+  page restart in use, which ends the app, leaves the SDK's crash marker so
+  the next start closes its run as crashed (`markRunCrashed`), and one in the
+  background, where the SDK's 30 s timer may already be ending the run, leaves
+  the run as the SDK closes it. No
+  sessions on iOS (every sentry-cocoa session carries its installation id,
+  stable per install), and no tracing, replay, screenshots, network
+  breadcrumbs or client reports. Android's main process tells an exit of
+  `:hostpage` apart by its record's time (`isHostPageExit`) and reports it as
+  `screen: host_page`, without the main page's `screen_details`, `browser` or
+  forwarded trail; the SDK still lets it close the main process's previous
+  session, which it decides from the exit's hint alone.
+  `beforeSend` rebuilds every event from an allow-list: the exception's type,
+  its wording and the stack, threads with their names, the page's approved
+  `device` / `os` / `app` fields plus the memory readings the SDK takes
+  (Android: `memory_size`, `free_memory`, `low_memory`), the `commit` and
+  `webview` tags, what the page forwards through `TraycerCrashContext` (iOS
+  `CrashContextPlugin.swift`, Android `CrashContextPlugin.java`, main process
+  only) by its shape - the `screen` tag, one fixed word, the `browser` and
+  `screen_details` contexts, numbers and short fixed strings
+  (`screen_details` only beside the `canvas` screen, since the scope saved on
+  disk keeps tags and contexts apart), and its trail
+  entries whole - lifecycle breadcrumbs, binary paths cut to the file name, and
+  `sdk.settings.infer_ip: "never"` (without it Sentry stores the IP of an Apple
+  event; Android's SDK sends no such setting and no IP is stored for its
+  events). They meet the page's bar above this way: native crash wording and
+  thread names are sent as written, with email addresses in any script masked as
+  `<email>`, and nothing else masked: our own native code keeps credentials,
+  object dumps and URL paths out of its messages, and the SDK's and the
+  platform's wording is sent as it is. A lifecycle breadcrumb, live or
+  persisted, leaves only with one of the SDK's states or a class-name `screen`,
+  and the type, level and time the SDK gives it. Each change in memory pressure
+  the app sees is a `memory.pressure` entry, so a report shows whether the
+  system warned before it ended the app or its page, how early and how hard:
+  only its time and `level` leave (iOS: `normal`, `warning` or `critical`, from
+  a dispatch source; Android: the `onTrimMemory` level, all but
+  `TRIM_MEMORY_UI_HIDDEN`). The SDK's own `LOW_MEMORY` entry names no level
+  and does not leave. A fingerprint leaves only from
+  a fixed list: the web view report's, built from its own checked tags, and on
+  Android also the SDK's own ANR fingerprints. Keep it closed: a field it does
+  not name never leaves the phone, save one exception on Android, whose
+  serializer adds `sdk.packages` and `sdk.integrations` (the SDK's own module
+  names, the same in every install) after `beforeSend`. One more report,
+  `Web view content process ended: <screen>` (iOS adds ` (in background)`;
+  Android adds what it states and the app's state, e.g. ` (crashed)` or
+  ` (killed, in background)`) at level
+  error with tags `webview` (`main` / `host_page`), `screen` and `app_state`
+  (`in_use` / `background`; Android adds `render_process`: `crashed` /
+  `killed`), grouped by platform, screen and those states, when a web view's
+  content process dies. iOS states no reason, and counts an end as in the
+  background when it is reported while the app is in the background, or within
+  10 s of the app's return from it (iOS reports a process it reclaimed while the
+  app was suspended only once the app is back) unless the main page has called
+  `TraycerCrashContext` since that return, which shows its process was alive
+  after it; so an end in use within those 10 s before the page has called, and
+  any such end of the host page, which never calls, reads as background. The
+  host page's report drops the main page's `screen_details` and `browser` and
+  keeps its trail. Android counts it as in the background when the activity
+  showing the web view (`MainActivity`, or `HostPageActivity` in `:hostpage`)
+  is not resumed as the callback runs: Android calls it at once. Before the
+  page names a screen the report's is `unknown`, and `:hostpage`'s is always
+  `host_page`. Recovery is what it was
+  (iOS: `SandboxNavigationGuard` forwards to Capacitor's handler,
+  `HostPageViewController` closes the page; Android:
+  `WebContentProcessGoneListener` lets WebView end the app as before, and
+  `HostPageActivity` closes the page). On Android the process ends right after
+  the callback (WebView ends the app; the host page ends `:hostpage`), so
+  `WebContentProcessGone.java` writes the report, already projected, into that
+  process's SDK envelope cache, and its next start (the app's, or the next host
+  page's) sends it. WebView's abort after a crash, a native crash on Android
+  12+, is always dropped. `:hostpage` keeps its own SDK cache folder. Native
+  stacks are unreadable in Sentry
+  unless the release lane uploads the archive's dSYMs (Release builds
+  `dwarf-with-dsym`) and the R8 mapping under the UUID it passes as the
+  Gradle property `sentryProguardUuid` (the manifest's
+  `io.sentry.proguard-uuid`; empty in local builds).
 - `src/web/index.css` — its `@source` for `gui-app` is required or shared
   utility classes vanish from the bundle. `mobile.css` — mobile-only overrides.
 - `scripts/dev-run.ts` + `dev-ios.ts` / `dev-android.ts` — slot-consuming

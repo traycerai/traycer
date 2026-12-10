@@ -117,6 +117,7 @@ describe("HostOverviewPanel — the bound control takes the page's gates (ticket
           sessions: null,
           updatesExternallyManaged: null,
           previousExit: null,
+          recordsHub: false,
         }),
         ...overrides,
       },
@@ -297,6 +298,7 @@ describe("HostOverviewPanel — the Defer promise follows the continuation (tick
           sessions: null,
           updatesExternallyManaged: null,
           previousExit: null,
+          recordsHub: false,
         }),
       },
     });
@@ -353,6 +355,7 @@ describe("HostOverviewPanel — the Defer promise follows the continuation (tick
           sessions: null,
           updatesExternallyManaged: null,
           previousExit: null,
+          recordsHub: false,
         }),
       },
     });
@@ -443,6 +446,7 @@ describe("HostOverviewPanel — a RECOVERABLE region retirement does not spend t
           sessions: null,
           updatesExternallyManaged: null,
           previousExit: null,
+          recordsHub: false,
         }),
         "host.update.check": () => {
           checkCalls += 1;
@@ -561,6 +565,7 @@ describe("HostOverviewPanel — a manual activate open during the held gate spen
           sessions: null,
           updatesExternallyManaged: null,
           previousExit: null,
+          recordsHub: false,
         }),
         // The first ask is held open; every later one answers at once.
         "host.update.check": () =>
@@ -685,6 +690,7 @@ describe("update dispatch onError — mayHaveReachedHost decides the latch and t
       sessions: null,
       updatesExternallyManaged: null,
       previousExit: null,
+      recordsHub: false,
     };
   }
 

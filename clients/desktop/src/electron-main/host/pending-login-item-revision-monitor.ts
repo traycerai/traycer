@@ -25,8 +25,9 @@ import type {
 // desktop cli-lock, so this poll loop and a renderer-triggered ensure can
 // never interleave SMAppService cycles. That method already owns every
 // precondition (pending marker, reachability, idle probe, quarantine) - this
-// monitor only owns the interval, the failure budget, and stopping once the
-// controller reports the refresh quarantined for the session.
+// monitor only owns the interval and the failure budget, and clears the
+// interval once the budget is spent or the controller reports the refresh
+// quarantined for the session.
 
 const PENDING_REVISION_POLL_INTERVAL_MS = 30_000;
 // A small bound, not a hot-loop backstop: a refresh cycle that keeps
@@ -68,19 +69,18 @@ export function startPendingLoginItemRevisionMonitor(
   let ticking = false;
   let disposed = false;
   let failedAttempts = 0;
-  let budgetExhausted = false;
 
   const tick = async (): Promise<void> => {
     // A tick that outlives its interval must not stack a second concurrent
     // tick on top of it.
-    if (ticking || disposed || budgetExhausted) return;
+    if (ticking || disposed) return;
     // Once the controller has quarantined the refresh for this session
     // (requires-approval pre-flight, or a cycle that ran and did not land
     // enabled), every further attempt would just resolve `null` (nothing to
     // do) - stop ticking rather than churn a no-op call every 30s forever.
     // The marker survives on disk for the next launch's attempt.
     if (deps.hostController.isPendingRevisionRefreshQuarantined()) {
-      budgetExhausted = true;
+      clearInterval(timer);
       log.info(
         "[pending-login-item-revision-monitor] refresh quarantined for this session - stopping; the marker will be retried at the next launch",
       );
@@ -110,7 +110,7 @@ export function startPendingLoginItemRevisionMonitor(
     } catch (err) {
       failedAttempts += 1;
       if (failedAttempts >= MAX_REFRESH_ATTEMPTS_WITHOUT_SUCCESS) {
-        budgetExhausted = true;
+        clearInterval(timer);
         log.warn(
           "[pending-login-item-revision-monitor] refresh attempt budget exhausted for this session - leaving the marker for the next ensure/relaunch",
           { failedAttempts, err },

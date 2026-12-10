@@ -552,7 +552,7 @@ function renderList(args: {
   return render(
     <Wrapper>
       <WorktreesList
-        openStreamTransport={() => stubOpenStreamTransport()}
+        openStreamTransport={() => () => stubOpenStreamTransport()}
         hostId={args.hostId}
         worktrees={args.worktrees}
         enrichedByPath={args.enrichedByPath ?? fullyEnriched(args.worktrees)}
@@ -578,7 +578,7 @@ function renderListWithToolbar(toolbarProps: ToolbarTestProps): void {
   render(
     <Wrapper>
       <WorktreesList
-        openStreamTransport={() => stubOpenStreamTransport()}
+        openStreamTransport={() => () => stubOpenStreamTransport()}
         hostId="host-a"
         worktrees={WORKTREES}
         enrichedByPath={fullyEnriched(WORKTREES)}
@@ -618,7 +618,7 @@ function rerenderWorktreeList(
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <WorktreesList
-          openStreamTransport={() => stubOpenStreamTransport()}
+          openStreamTransport={() => () => stubOpenStreamTransport()}
           hostId="host-a"
           worktrees={worktrees}
           enrichedByPath={fullyEnriched(worktrees)}
@@ -1123,7 +1123,7 @@ describe("WorktreesList delete flow", () => {
       <QueryClientProvider client={queryClient}>
         <TooltipProvider>
           <WorktreesList
-            openStreamTransport={() => stubOpenStreamTransport()}
+            openStreamTransport={() => () => stubOpenStreamTransport()}
             hostId="host-a"
             worktrees={[seededRow]}
             enrichedByPath={fullyEnriched([seededRow])}
@@ -1273,7 +1273,7 @@ describe("WorktreesList delete flow", () => {
       <QueryClientProvider client={queryClient}>
         <TooltipProvider>
           <WorktreesList
-            openStreamTransport={() => stubOpenStreamTransport()}
+            openStreamTransport={() => () => stubOpenStreamTransport()}
             hostId="host-a"
             worktrees={[worktree]}
             enrichedByPath={fullyEnriched([worktree])}
@@ -2587,7 +2587,7 @@ describe("WorktreesList delete flow", () => {
   });
 
   it("scopes list-refresh pruning and quiescent-success pruning to the host that owns the run", () => {
-    const openStreamTransport = () => stubOpenStreamTransport();
+    const openStreamTransport = () => () => stubOpenStreamTransport();
     const hostATarget = entry({
       worktreePath: "/wt/host-a-1",
       branch: "feat-host-a-1",
@@ -3063,7 +3063,7 @@ describe("WorktreesList delete flow", () => {
       <QueryClientProvider client={queryClient}>
         <TooltipProvider>
           <WorktreesList
-            openStreamTransport={() => stubOpenStreamTransport()}
+            openStreamTransport={() => () => stubOpenStreamTransport()}
             hostId="host-b"
             worktrees={WORKTREES}
             enrichedByPath={fullyEnriched(WORKTREES)}
@@ -3261,7 +3261,7 @@ describe("WorktreesList delete flow", () => {
       <QueryClientProvider client={queryClient}>
         <TooltipProvider>
           <WorktreesList
-            openStreamTransport={() => stubOpenStreamTransport()}
+            openStreamTransport={() => () => stubOpenStreamTransport()}
             hostId="host-a"
             worktrees={WORKTREES.filter(
               (worktree) => worktree.worktreePath !== "/wt/clean",
@@ -3394,7 +3394,7 @@ describe("WorktreesList confirm-time re-check", () => {
       <QueryClientProvider client={queryClient}>
         <TooltipProvider>
           <WorktreesList
-            openStreamTransport={() => stubOpenStreamTransport()}
+            openStreamTransport={() => () => stubOpenStreamTransport()}
             hostId="host-a"
             worktrees={worktrees}
             enrichedByPath={fullyEnriched(worktrees)}
@@ -5196,7 +5196,7 @@ describe("WorktreesList virtualization + per-viewport enrichment", () => {
       <QueryClientProvider client={new QueryClient()}>
         <TooltipProvider>
           <WorktreesList
-            openStreamTransport={() => stubOpenStreamTransport()}
+            openStreamTransport={() => () => stubOpenStreamTransport()}
             hostId="host-a"
             worktrees={args.worktrees}
             enrichedByPath={args.enrichedByPath}
@@ -5859,7 +5859,7 @@ describe("WorktreesList status-aware delete safety", () => {
       <QueryClientProvider client={args.queryClient}>
         <TooltipProvider>
           <WorktreesList
-            openStreamTransport={() => stubOpenStreamTransport()}
+            openStreamTransport={() => () => stubOpenStreamTransport()}
             hostId="host-a"
             worktrees={args.worktrees}
             enrichedByPath={args.enrichedByPath}

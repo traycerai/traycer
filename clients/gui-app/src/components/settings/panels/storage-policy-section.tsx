@@ -175,6 +175,7 @@ function StoragePolicySectionBody(props: {
       os: null,
       value: { ...shown, [field]: value },
       revision: policy.storage.revision,
+      from: null,
     });
   };
   const writeSnapshots = (value: SnapshotPolicyValue): void => {
@@ -186,6 +187,7 @@ function StoragePolicySectionBody(props: {
       os: null,
       value,
       revision: policy.snapshots.revision,
+      from: null,
     });
   };
   const spinner = (field: StorageControl): ReactNode =>

@@ -46,6 +46,8 @@ import { windowsTitleBarOverlayHeight } from "./windows-title-bar-overlay";
 
 const STRUCTURED_RENDERER_LOG_PREFIX = "[traycer-gui]";
 
+let firstWindowShownLogged = false;
+
 export interface MainWindowOptions {
   readonly devWindowTitle: string | null;
   readonly preloadPath: string;
@@ -198,6 +200,14 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
     }
     window.show();
     appIconBadgeWindows.shown(options.windowId);
+    // The first window's first paint, for a packaged build's cold-start
+    // timeline (it logs at INFO). Only a time: ms since this process started.
+    if (!firstWindowShownLogged) {
+      firstWindowShownLogged = true;
+      log.info("[window] shown", {
+        msSinceStart: Math.round(performance.now()),
+      });
+    }
   });
 
   window.webContents.on("did-fail-load", (_event, errorCode) => {

@@ -5,6 +5,7 @@
  * retry, the loud `unsupported-format` mark, `too-large`, and the retry's
  * own carriage of the send's staged worktree intent.
  */
+import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
@@ -425,7 +426,7 @@ function emitIdleHostEvidence(callbacks: ChatStreamCallbacks): void {
 /** Seeds a real, locally-stored image and a confirmed upload for it, and
  * returns its digest. */
 async function seedConfirmedImage(): Promise<string> {
-  await startImageWrite().put(IMAGE_BYTES);
+  await putAndEnd(startImageWrite(), IMAGE_BYTES);
   const hash = await imageHash();
   const seeded = await putDraftBlobs(HOST_ID, OK_CLIENT, [hash], OWNER_ID);
   expect(seeded).toEqual([hash]);
@@ -437,7 +438,7 @@ async function seedConfirmedImage(): Promise<string> {
  * digest (and so never collide in the once-per-host upload memo). */
 async function seedSecondConfirmedImage(): Promise<string> {
   const bytes = new Uint8Array([9, 9, 9, 9, 9]);
-  await startImageWrite().put(bytes);
+  await putAndEnd(startImageWrite(), bytes);
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   const hash = Array.from(new Uint8Array(digest), (byte) =>
     byte.toString(16).padStart(2, "0"),

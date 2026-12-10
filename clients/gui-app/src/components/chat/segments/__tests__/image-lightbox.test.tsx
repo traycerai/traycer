@@ -426,6 +426,40 @@ describe("<ImageLightbox /> actions", () => {
     ).not.toBeNull();
   });
 
+  it("returns focus to where it was, not to the image, when a mouse click opened the viewer", async () => {
+    renderWithRunner(
+      <>
+        <button type="button">Outside</button>
+        <ImageLightbox
+          src="blob:http://localhost/raster-focus"
+          alt="focus me"
+          mediaType="image/png"
+          suggestedName={null}
+          className={undefined}
+        >
+          <img src="blob:http://localhost/raster-focus" alt="thumb" />
+        </ImageLightbox>
+      </>,
+    );
+    const outside = screen.getByRole("button", { name: "Outside" });
+    outside.focus();
+    const opener = screen.getByRole("button", { name: "Open focus me" });
+    // jsdom moves no focus on a press, so the press's own default is what
+    // keeps focus off the image in a browser.
+    const press = createEvent.mouseDown(opener);
+    fireEvent(opener, press);
+    expect(press.defaultPrevented).toBe(true);
+
+    fireEvent.click(opener);
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.keyDown(dialog, { key: "Escape" });
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(document.activeElement).toBe(outside);
+  });
+
   it("routes svg mediaType into the sanitized SVG lightbox path, not a raw dialog img", async () => {
     renderWithRunner(
       <ImageLightbox

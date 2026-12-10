@@ -632,6 +632,7 @@ export function inlineEditIsPending(
 
 export function chatMessageEditingForInlineEdit(input: {
   readonly editing: InlineEditState | null;
+  readonly isActive: boolean;
   readonly canModifyMessages: boolean;
   readonly editSettings: ChatRunSettings | null;
   readonly mentionRoots: ReadonlyArray<string>;
@@ -648,6 +649,7 @@ export function chatMessageEditingForInlineEdit(input: {
   const editing = input.editing;
   const pending = inlineEditIsPending(editing);
   return {
+    isActive: input.isActive,
     initialContent: editing.initialContent,
     currentContent: editing.currentContent,
     pending,

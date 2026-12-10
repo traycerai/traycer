@@ -7,9 +7,7 @@ import {
 import {
   AVAILABLE_HOST_ROW_SURFACE_STATE,
   hostOptionKindLabel,
-  hostEntryTakesCredentials,
   hostOptionPickerGroup,
-  hostTakesCredentials,
   type HostPickerGroup,
   hostOptionStatusWord,
   hostOptionUpdateBadge,
@@ -60,7 +58,6 @@ function option(overrides: {
       label: "irrelevant to the word",
       detail: null,
       tone: "idle",
-      live: false,
     },
   });
 }
@@ -312,7 +309,6 @@ describe("hostOptionStatusWord - a sandbox's lifecycle word against its health",
         label: "irrelevant to the word",
         detail: null,
         tone: "idle",
-        live: false,
       },
       sandbox: {
         state: input.state,
@@ -410,7 +406,6 @@ describe("sandboxWordYieldsToHealth", () => {
         label: "irrelevant",
         detail: null,
         tone: "idle",
-        live: false,
       },
       sandbox: {
         state: input.state,
@@ -481,20 +476,4 @@ describe("hostOptionPickerGroup by directory kind", () => {
       }
     }
   });
-
-  it.each(KINDS)(
-    "a %s entry takes credentials unless it is the pool",
-    (kind) => {
-      const takes = kind !== "pool";
-      expect(hostEntryTakesCredentials(entryOf(kind))).toBe(takes);
-      expect(
-        hostTakesCredentials(
-          hostScopeOptionFixture({
-            hostId: `host-${kind}`,
-            entry: entryOf(kind),
-          }),
-        ),
-      ).toBe(takes);
-    },
-  );
 });

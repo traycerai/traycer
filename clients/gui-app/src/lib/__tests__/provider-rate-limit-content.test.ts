@@ -473,14 +473,30 @@ describe("formatChatCredentialNotice", () => {
     ],
   ])("words %s", (_name, credential, parts) => {
     expect(
-      formatChatCredentialNotice(credential).map((part) => [
+      formatChatCredentialNotice("claude-code", credential).map((part) => [
         part.text,
         part.code,
       ]),
     ).toEqual(parts);
-    expect(chatCredentialNoticeText(credential)).toBe(
+    expect(chatCredentialNoticeText("claude-code", credential)).toBe(
       parts.map(([text]) => text).join(""),
     );
+  });
+
+  it("names the Antigravity plan for an Antigravity account", () => {
+    expect(
+      formatChatCredentialNotice("antigravity", {
+        kind: "api-key",
+        source: "GEMINI_API_KEY",
+      }).map((part) => [part.text, part.code]),
+    ).toEqual([
+      ["Chats here are billed to ", false],
+      ["GEMINI_API_KEY", true],
+      [
+        ", not your Antigravity plan, so there are no plan limits to show.",
+        false,
+      ],
+    ]);
   });
 });
 

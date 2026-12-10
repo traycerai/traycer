@@ -147,6 +147,7 @@ export function ComposerQueueDockFixture(): ReactElement {
     heldManagedCommands: [],
     backgroundFailureToken: null,
     portForwardCount: 0,
+    sandboxes: [],
     queue,
     todo,
   });
@@ -218,6 +219,7 @@ export function ComposerQueueDockFixture(): ReactElement {
     filesChangedHasContent: chrome.hotspots.filesChanged.hasContent,
     activeAgentsHasContent: activeAgentsVisible,
     backgroundHasContent: backgroundVisible,
+    sandboxesHasContent: false,
     queueItemCount: queue.items.length,
   });
   return (
@@ -243,6 +245,8 @@ export function ComposerQueueDockFixture(): ReactElement {
               runningManagedCommandCount={0}
               heldManagedCommandCount={0}
               portForwardCount={0}
+              sandboxes={[]}
+              sandboxRow={() => null}
               backgroundStopPendingTaskIds={SAMPLE_NO_PENDING_STOPS}
               backgroundStopAllPending={false}
               backgroundSessionStopPending={false}

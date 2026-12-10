@@ -17,7 +17,8 @@
  *   path from the root to the touched node (untouched siblings bail out on
  *   identity-equal props).
  */
-import { Fragment, memo, type ComponentType } from "react";
+import { Fragment, memo, use, type ComponentType } from "react";
+import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import type {
   SizesByGroupId,
   TileLayoutNode,
@@ -66,6 +67,9 @@ interface SplitNodeViewProps {
 
 const SplitNodeView = memo(function SplitNodeView(props: SplitNodeViewProps) {
   const { node, sizesByGroupId, PaneComponent, onResizeGroup } = props;
+  const presentation = use(EpicSessionPresentationContext);
+  const readOnly =
+    presentation?.kind === "establishing" || presentation?.kind === "failed";
   if (node.kind === "pane") {
     return <PaneComponent pane={node} />;
   }
@@ -86,6 +90,7 @@ const SplitNodeView = memo(function SplitNodeView(props: SplitNodeViewProps) {
         <Fragment key={child.id}>
           {index > 0 ? (
             <SplitResizeHandle
+              inert={readOnly}
               groupId={node.id}
               index={index - 1}
               direction={node.direction}

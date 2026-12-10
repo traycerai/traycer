@@ -553,7 +553,13 @@ describe("stopHost outcome mapping", () => {
         code: "E_HOST_NOT_SERVICE_RUN",
       },
     );
-    expect(log.info).toHaveBeenCalledTimes(1);
+    expect(
+      vi
+        .mocked(log.info)
+        .mock.calls.filter(
+          ([message]) => message === "[host-controller] host stop refused",
+        ),
+    ).toHaveLength(1);
     expect(log.warn).not.toHaveBeenCalled();
   });
 });

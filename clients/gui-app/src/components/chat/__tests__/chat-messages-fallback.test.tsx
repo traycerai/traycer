@@ -1097,6 +1097,7 @@ function chatScene(
           scrollRequest={null}
           onScrollRequestSettled={null}
           onReaderMoved={null}
+          layoutHandleRef={null}
           composerOverlayHeight={80}
         />
       </div>

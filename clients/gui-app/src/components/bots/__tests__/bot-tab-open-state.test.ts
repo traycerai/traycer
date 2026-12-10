@@ -164,7 +164,7 @@ describe("botPausedCopy", () => {
     ).not.toContain("delivered");
   });
 
-  it("says only what the reader gets for the two answers that cannot show the conversation, and never that the machine is gone", () => {
+  it("describes the channel when reachability is hidden or an older host sends the sandbox pause", () => {
     for (const reason of [
       "bound-to-sandbox",
       "bound-host-not-observable",

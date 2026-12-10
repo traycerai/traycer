@@ -61,6 +61,7 @@ function actionsFor(viewOnly: boolean): CanvasNodeActions {
     updateNote: () => undefined,
     editingNote: null,
     setEditingNote: () => undefined,
+    growNoteHeight: () => undefined,
     fitBoardHeight,
     fullscreen: () => undefined,
   };

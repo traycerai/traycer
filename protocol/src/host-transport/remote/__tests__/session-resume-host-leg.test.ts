@@ -25,7 +25,8 @@ import {
 } from "../../../framework/index";
 import { SERVES_EVERY_INSTALLED_MAJOR } from "../../../framework/capability-manifest";
 import { buildStreamManifest } from "../../../framework/stream-compat";
-import { loopbackTunnelOpenV10 } from "../../../host/loopback-tunnel";
+import { loopbackTunnelOpenForSessionV10 } from "../../../host/loopback-tunnel";
+import { streamMethodIsTunnel } from "../../../host/tunnel-stream";
 import {
   defineStreamRpcContract,
   defineVersionedStreamRpcRegistry,
@@ -140,10 +141,10 @@ const rpcRegistry: VersionedRpcRegistry = defineFloorAwareVersionedRpcRegistry(
 
 const streamRegistry: VersionedStreamRpcRegistry =
   defineVersionedStreamRpcRegistry({
-    "loopbackTunnel.open": {
+    "loopbackTunnel.openForSession": {
       1: {
         latestMinor: 0,
-        versions: { 0: { contract: loopbackTunnelOpenV10 } },
+        versions: { 0: { contract: loopbackTunnelOpenForSessionV10 } },
       },
     },
     "cursor.subscribe": {
@@ -754,7 +755,10 @@ class FakeHost {
       connection.streamIds.push(message.streamId);
       this.subscribedStreams.push(message.streamId);
       for (const resolve of this.subscriptionWaiters) resolve();
-      if (this.autoTick && json.method !== "loopbackTunnel.open") {
+      if (
+        this.autoTick &&
+        !(typeof json.method === "string" && streamMethodIsTunnel(json.method))
+      ) {
         await this.tickOn(connection, 0);
       }
       return;
@@ -799,6 +803,27 @@ class FakeHost {
       connection.ledger.append(plaintext);
       await this.sealAndDeliver(connection, plaintext);
     }
+  }
+
+  async sendServerStreamFrame(
+    streamId: number,
+    json: Record<string, unknown>,
+  ): Promise<void> {
+    const connection = this.connections.at(-1);
+    if (connection === undefined) throw new Error("no host connection");
+    await this.sendMux(connection, {
+      type: MuxFrameType.STREAM_FRAME,
+      streamId,
+      qos: QosClass.BULK,
+      json,
+      binary: null,
+    });
+  }
+
+  async sendRawServerFrame(frame: EncodeMuxFrameInput): Promise<void> {
+    const connection = this.connections.at(-1);
+    if (connection === undefined) throw new Error("no host connection");
+    await this.sealAndDeliver(connection, encodeMuxFrame(frame));
   }
 
   private async sealAndDeliver(
@@ -1185,9 +1210,7 @@ describe("RemoteSession host-leg resume", () => {
       advertiseTunnelStreams: false,
     });
     const subscribedBefore = fixture.host.subscribedStreams.length;
-    const denied = fixture.session.subscribe("loopbackTunnel.open", {
-      epicId: "epic",
-      grantId: "grant",
+    const denied = fixture.session.subscribe("loopbackTunnel.openForSession", {
       port: 3000,
       address: "localhost",
     });
@@ -1198,15 +1221,15 @@ describe("RemoteSession host-leg resume", () => {
     denied.onStatusChange((status, reason) =>
       transitions.push({ status, reason }),
     );
-    expect(fixture.session.getMethodSupport("loopbackTunnel.open")).toBe(
-      "unsupported",
-    );
     expect(
-      fixture.session.getMethodSchemaVersion("loopbackTunnel.open"),
+      fixture.session.getMethodSupport("loopbackTunnel.openForSession"),
+    ).toBe("unsupported");
+    expect(
+      fixture.session.getMethodSchemaVersion("loopbackTunnel.openForSession"),
     ).toBeNull();
-    expect(fixture.publishedStreamVersions.has("loopbackTunnel.open")).toBe(
-      false,
-    );
+    expect(
+      fixture.publishedStreamVersions.has("loopbackTunnel.openForSession"),
+    ).toBe(false);
     expect(fixture.host.subscribedStreams).toHaveLength(subscribedBefore);
     expect(transitions).toContainEqual(
       expect.objectContaining({
@@ -1219,37 +1242,110 @@ describe("RemoteSession host-leg resume", () => {
     );
   });
 
-  it("negotiates loopback tunnel with tunnel.streams and sends its SUBSCRIBE at BULK QoS", async () => {
+  it("negotiates loopbackTunnel.openForSession with tunnel.streams and sends its SUBSCRIBE at BULK QoS", async () => {
     const fixture = await readyFixture({
       ...LIVE,
       advertiseTunnelStreams: true,
     });
     const subscribedBefore = fixture.host.subscribedStreams.length;
-    fixture.session.subscribe("loopbackTunnel.open", {
-      epicId: "epic",
-      grantId: "grant",
+    fixture.session.subscribe("loopbackTunnel.openForSession", {
       port: 3000,
       address: "127.0.0.1",
     });
     await until(
       () => fixture.host.subscribedStreams.length === subscribedBefore + 1,
     );
-    expect(fixture.session.getMethodSupport("loopbackTunnel.open")).toBe(
-      "supported",
-    );
     expect(
-      fixture.session.getMethodSchemaVersion("loopbackTunnel.open"),
+      fixture.session.getMethodSupport("loopbackTunnel.openForSession"),
+    ).toBe("supported");
+    expect(
+      fixture.session.getMethodSchemaVersion("loopbackTunnel.openForSession"),
     ).toEqual({ major: 1, minor: 0 });
-    expect(fixture.publishedStreamVersions.get("loopbackTunnel.open")).toEqual({
-      major: 1,
-      minor: 0,
-    });
+    expect(
+      fixture.publishedStreamVersions.get("loopbackTunnel.openForSession"),
+    ).toEqual({ major: 1, minor: 0 });
     const subscribe = fixture.host.clientFrames.findLast(
       (frame) =>
         frame.type === MuxFrameType.SUBSCRIBE &&
-        frame.method === "loopbackTunnel.open",
+        frame.method === "loopbackTunnel.openForSession",
     );
     expect(subscribe?.qos).toBe(QosClass.BULK);
+  });
+
+  it("sends loopbackTunnel.openForSession frames at BULK QoS and refuses chunked server frames on it", async () => {
+    const fixture = await readyFixture({
+      ...LIVE,
+      advertiseTunnelStreams: true,
+    });
+    const subscribedBefore = fixture.host.subscribedStreams.length;
+    const stream = fixture.session.subscribe("loopbackTunnel.openForSession", {
+      port: 3000,
+      address: "127.0.0.1",
+    });
+    const transitions: Array<{
+      status: StreamConnectionStatus;
+      reason: unknown;
+    }> = [];
+    const receivedKinds: string[] = [];
+    stream.onStatusChange((status, reason) =>
+      transitions.push({ status, reason }),
+    );
+    stream.onServerFrame((envelope) => {
+      if (typeof envelope.kind === "string") receivedKinds.push(envelope.kind);
+    });
+    await until(
+      () => fixture.host.subscribedStreams.length === subscribedBefore + 1,
+    );
+    const streamId = fixture.host.subscribedStreams.at(-1);
+    if (streamId === undefined) throw new Error("expected subscribed streamId");
+
+    await fixture.host.sendServerStreamFrame(streamId, {
+      kind: "accept",
+      hasBinaryPayload: false,
+    });
+    await until(() => receivedKinds.includes("accept"));
+
+    stream.sendClientFrame(
+      { kind: "data", hasBinaryPayload: true },
+      new Uint8Array([9]),
+    );
+    await until(() =>
+      fixture.host.clientFrames.some(
+        (frame) =>
+          frame.type === MuxFrameType.STREAM_FRAME &&
+          frame.streamId === streamId,
+      ),
+    );
+    const clientData = fixture.host.clientFrames.findLast(
+      (frame) =>
+        frame.type === MuxFrameType.STREAM_FRAME && frame.streamId === streamId,
+    );
+    expect(clientData?.qos).toBe(QosClass.BULK);
+
+    await fixture.host.sendRawServerFrame({
+      type: MuxFrameType.STREAM_FRAME,
+      streamId,
+      seq: 1,
+      qos: QosClass.BULK,
+      chunked: true,
+      chunkFirst: true,
+      chunkLast: false,
+      compressed: false,
+      json: null,
+      binary: new Uint8Array([1, 2, 3]),
+    });
+    await until(() => transitions.some((entry) => entry.status === "closed"));
+    expect(transitions).toContainEqual(
+      expect.objectContaining({
+        status: "closed",
+        reason: expect.objectContaining({
+          kind: "fatalError",
+          details: expect.objectContaining({
+            code: "STREAM_FRAME_NOT_ALLOWED",
+          }),
+        }),
+      }),
+    );
   });
 
   describe("resume on host_attached", () => {
@@ -1435,6 +1531,81 @@ describe("RemoteSession host-leg resume", () => {
       expect(host.connections).toHaveLength(1);
       expect(host.handshakes).toBe(1);
       expect(host.subscribedStreams).toHaveLength(1);
+    });
+
+    it("answers isHostAttached false inside the mask while isReady holds, and reports the host back on a resume inside it with no availability edge", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { host, session } = fixture;
+      const attached = vi.fn<() => void>();
+      session.subscribeHostAttached(attached);
+      expect(session.isHostAttached()).toBe(true);
+
+      host.detach();
+      await step(1_000);
+      expect(session.isReady()).toBe(true);
+      expect(session.isHostAttached()).toBe(false);
+      expect(attached).not.toHaveBeenCalled();
+
+      host.attach();
+      await until(() => session.isHostAttached());
+      expect(attached).toHaveBeenCalledTimes(1);
+      expect(fixture.recovered).not.toHaveBeenCalled();
+      expect(fixture.readinessLost).not.toHaveBeenCalled();
+    });
+
+    it("reports the host back once on a resume from down, with the availability edge", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { host, session } = fixture;
+      const attached = vi.fn<() => void>();
+      session.subscribeHostAttached(attached);
+
+      host.detach();
+      await step(RESUME_MASK_MS);
+      expect(session.isReady()).toBe(false);
+      expect(session.isHostAttached()).toBe(false);
+
+      host.attach();
+      await until(() => session.isHostAttached());
+      expect(attached).toHaveBeenCalledTimes(1);
+      expect(fixture.recovered).toHaveBeenCalledTimes(1);
+    });
+
+    it("fires host-attached once at the first ready boundary, right after the availability edge", async () => {
+      const fixture = await openFixture(LIVE, false);
+      const { session } = fixture;
+      expect(session.isHostAttached()).toBe(false);
+      const recoveredAtEdge: number[] = [];
+      session.subscribeHostAttached(() => {
+        recoveredAtEdge.push(fixture.recovered.mock.calls.length);
+      });
+
+      await until(() => session.isReady());
+      expect(session.isHostAttached()).toBe(true);
+      expect(recoveredAtEdge).toEqual([1]);
+      expect(fixture.recovered).toHaveBeenCalledTimes(1);
+    });
+
+    it("fires host-attached once at the ready boundary of a rebuild, right after the availability edge", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { host, session } = fixture;
+      const recoveredAtEdge: number[] = [];
+      session.subscribeHostAttached(() => {
+        recoveredAtEdge.push(fixture.recovered.mock.calls.length);
+      });
+
+      // Past the hold the host has discarded its side: the way back is a
+      // rebuild, a fresh connection that reaches its own ready boundary.
+      host.detach();
+      await step(RESUME_HOLD_MS);
+      expect(session.isReady()).toBe(false);
+      host.attach();
+      await advanceUntil(() => host.connections.length === 2, 10_000);
+      await advanceUntil(() => session.isReady(), 10_000);
+
+      expect(host.resumes).toEqual([]);
+      expect(session.isHostAttached()).toBe(true);
+      expect(recoveredAtEdge).toEqual([1]);
+      expect(fixture.recovered).toHaveBeenCalledTimes(1);
     });
 
     it("turns streams reconnecting exactly when the hold passes, with no host_attached, and a later host_attached rebuilds without a RESUME", async () => {

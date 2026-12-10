@@ -1,26 +1,33 @@
 import {
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
   type RefObject,
 } from "react";
+import { replaceEqualDeep } from "@tanstack/react-query";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import {
+  COMPOSER_HOST_REFRESH_EPOCH,
   EMPTY_COMPOSER_DRAFT,
+  type DraftState,
   EMPTY_COMPOSER_SELECTION,
   readComposerDraftSnapshot,
   selectComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 import { useAppliedClearCount } from "@/lib/persist/use-applied-clear-count";
+import { appliedClearCount } from "@/lib/persist/preference-storage";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
   bindComposerDraftHost,
   unbindComposerDraftHost,
 } from "@/lib/drafts/draft-mirror-coordinator";
+import {
+  containsFileAttachments,
+  containsPendingFileAttachment,
+} from "@/lib/composer/file-attachments";
 import { containsImageAtoms } from "@/lib/composer/image-atoms";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 
@@ -70,29 +77,23 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
       ? initialDraft.content
       : EMPTY_COMPOSER_DRAFT.content;
 
-  const draftContent = useComposerDraftStore(
-    (state) =>
-      selectComposerDraft(state.drafts, args.address)?.content ??
-      EMPTY_COMPOSER_DRAFT.content,
-  );
   const draftResetEpoch = useComposerDraftStore(
     (state) =>
       selectComposerDraft(state.drafts, args.address)?.resetEpoch ?? -1,
   );
-  const draftHasText = useMemo(
-    () =>
-      extractPlainTextFromComposerJSONContent(draftContent).trim().length > 0,
-    [draftContent],
-  );
+  // What the composer reads of the document is booleans, so a keystroke
+  // re-renders it only when one of them flips: the editor already shows the
+  // text, and the attachment strip reads the document itself.
+  const draftHasText = useDraftContentFact(args.address, hasText);
+  const draftHasImageAtoms = useDraftContentFact(args.address, hasImageAtoms);
+  const draftHasFiles = useDraftContentFact(args.address, hasFiles);
+  const draftHasPendingFile = useDraftContentFact(args.address, hasPendingFile);
   const draftAnnotationCount = useComposerDraftStore(
     (state) =>
       selectComposerDraft(state.drafts, args.address)?.browserAnnotations
         .length ?? 0,
   );
-  const draftHasImages = useMemo(
-    () => containsImageAtoms(draftContent) || draftAnnotationCount > 0,
-    [draftContent, draftAnnotationCount],
-  );
+  const draftHasImages = draftHasImageAtoms || draftAnnotationCount > 0;
 
   const handleDocumentChange = useCallback(
     (content: JsonContent, selection: { from: number; to: number }) => {
@@ -101,75 +102,71 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
     [args.address, setSnapshotInStore],
   );
 
+  // A caret moved by a document change is saved with that change, which
+  // `handleDocumentChange` receives next: saving it here first would write
+  // the row once more, with the old document under the new caret.
   const handleSelectionChange = useCallback(
-    (selection: { from: number; to: number }) => {
+    (selection: { from: number; to: number }, documentChanged: boolean) => {
+      if (documentChanged) return;
       setSelectionInStore(args.address, selection, args.hostId);
     },
     [args.address, args.hostId, setSelectionInStore],
   );
 
   // `resetEpoch` bumps (queue-edit restore, failed-send restore, a quote
-  // appended from elsewhere) can land while the editor is still constructing:
-  // the handle exists from the owner's first commit but its methods no-op
-  // until Tiptap's async `useEditor` resolves, so applying "into" it would
-  // silently swallow the reset. `isReady()` blocks that, and `editorReadyTick`
-  // (the owner's re-render signal for `onEditorReady`) re-runs the effect for
-  // the pending-epoch catch-up once the editor truly exists.
-  // `appliedResetEpochRef` keeps the apply idempotent per epoch; it stamps the
-  // LIVE epoch read alongside the content so a bump that lands between render
-  // and effect flush is not re-applied (which would re-fire `focus("end")`).
-  // `syncContent` (not `setContent`) pushes the store's already-recorded
-  // content into the editor WITHOUT re-emitting `onDocumentChange` - the store
-  // bumped `revision` itself when it recorded this replacement, so an echoed
-  // document-change here would double-count the one edit.
-  const appliedClearRef = useRef(mountedClear);
-  const appliedResetEpochRef = useRef(draftResetEpoch);
-  useEffect(() => {
-    if (
-      heardClear !== appliedClearRef.current ||
-      draftResetEpoch === appliedResetEpochRef.current
-    )
-      return;
-    const editor = args.editorRef.current;
-    if (editor === null || !editor.isReady()) return;
-    const current = selectComposerDraft(
-      useComposerDraftStore.getState().drafts,
-      args.address,
-    );
-    if (current === undefined)
-      editor.resetContent(
-        EMPTY_COMPOSER_DRAFT.content,
-        EMPTY_COMPOSER_DRAFT.selection,
-      );
-    else editor.syncContent(current.content, current.selection);
-    appliedResetEpochRef.current = current?.resetEpoch ?? -1;
-  }, [
-    args.editorRef,
-    args.address,
-    args.editorReadyTick,
-    draftResetEpoch,
-    heardClear,
-  ]);
-
+  // appended from elsewhere, a host's newer draft) can land while no live
+  // editor is behind the handle: Tiptap destroys the editor it built when the
+  // composer's effects did not run in time (Suspense hid it) and builds the
+  // next when they do, and the handle's methods no-op in between, so applying
+  // "into" it would silently swallow the reset. `isReady()` blocks that, and
+  // `editorReadyTick` (the owner's re-render signal for `onEditorReady`)
+  // re-runs the effect for the pending-epoch catch-up once the editor truly
+  // exists. `appliedResetEpochRef` keeps the apply idempotent per epoch; it
+  // stamps the LIVE epoch read alongside the content so a bump that lands
+  // between render and effect flush is not re-applied (which would re-fire
+  // `focus("end")`). `syncContent` (not `setContent`) pushes the store's
+  // already-recorded content into the editor WITHOUT re-emitting
+  // `onDocumentChange` - the store bumped `revision` itself when it recorded
+  // this replacement, so an echoed document-change here would double-count the
+  // one edit.
+  //
   // A clear in any window empties this composer at once, with no undo back
   // to what it held, so its next keystroke writes nothing the clear removed.
   // A replacement made since the clear is the draft's first content, and the
   // reset epochs start again with that draft.
-  useEffect(() => {
-    if (heardClear === appliedClearRef.current) return;
-    const editor = args.editorRef.current;
+  const appliedClearRef = useRef(mountedClear);
+  const appliedResetEpochRef = useRef(draftResetEpoch);
+  const { editorRef, address } = args;
+  const applyPendingDraft = useCallback(() => {
+    const editor = editorRef.current;
     if (editor === null || !editor.isReady()) return;
-    appliedClearRef.current = heardClear;
     const draft = selectComposerDraft(
       useComposerDraftStore.getState().drafts,
-      args.address,
+      address,
     );
-    editor.resetContent(
-      draft?.content ?? EMPTY_COMPOSER_DRAFT.content,
-      draft?.selection ?? EMPTY_COMPOSER_SELECTION,
-    );
+    const clears = appliedClearCount();
+    if (clears !== appliedClearRef.current) {
+      appliedClearRef.current = clears;
+      editor.resetContent(
+        draft?.content ?? EMPTY_COMPOSER_DRAFT.content,
+        draft?.selection ?? EMPTY_COMPOSER_SELECTION,
+      );
+    } else {
+      if ((draft?.resetEpoch ?? -1) === appliedResetEpochRef.current) return;
+      if (draft === undefined)
+        editor.resetContent(
+          EMPTY_COMPOSER_DRAFT.content,
+          EMPTY_COMPOSER_DRAFT.selection,
+        );
+      else if (shouldSyncDraft(editor, draft)) {
+        editor.syncContent(draft.content, draft.selection);
+      }
+    }
     appliedResetEpochRef.current = draft?.resetEpoch ?? -1;
-  }, [args.editorRef, args.address, args.editorReadyTick, heardClear]);
+  }, [editorRef, address]);
+  useEffect(() => {
+    applyPendingDraft();
+  }, [applyPendingDraft, args.editorReadyTick, draftResetEpoch, heardClear]);
 
   useEffect(() => {
     bindComposerDraftHost(args.address, args.hostId);
@@ -203,10 +200,62 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   return {
     initialContent,
     initialSelection,
-    draftContent,
     draftHasText,
     draftHasImages,
+    draftHasFiles,
+    draftHasPendingFile,
     handleDocumentChange,
     handleSelectionChange,
+    applyPendingDraft,
   };
+}
+
+/**
+ * `fact` of a document, computed once per document value. Every composer's
+ * selectors run on every draft store change, any chat's included, and a
+ * document they did not see change is answered from here.
+ */
+function factPerDocument(
+  fact: (content: JsonContent) => boolean,
+): (content: JsonContent) => boolean {
+  const known = new WeakMap<JsonContent, boolean>();
+  return (content) => {
+    const cached = known.get(content);
+    if (cached !== undefined) return cached;
+    const answer = fact(content);
+    known.set(content, answer);
+    return answer;
+  };
+}
+
+const hasText = factPerDocument(
+  (content) =>
+    extractPlainTextFromComposerJSONContent(content).trim().length > 0,
+);
+const hasImageAtoms = factPerDocument(containsImageAtoms);
+const hasFiles = factPerDocument(containsFileAttachments);
+const hasPendingFile = factPerDocument(containsPendingFileAttachment);
+
+/** `fact` of the document saved at `address`, the empty document when none. */
+function useDraftContentFact(
+  address: ChatDraftAddress,
+  fact: (content: JsonContent) => boolean,
+): boolean {
+  return useComposerDraftStore((state) =>
+    fact(
+      selectComposerDraft(state.drafts, address)?.content ??
+        EMPTY_COMPOSER_DRAFT.content,
+    ),
+  );
+}
+
+function shouldSyncDraft(
+  editor: ComposerPromptEditorHandle,
+  draft: DraftState,
+): boolean {
+  return (
+    draft[COMPOSER_HOST_REFRESH_EPOCH] !== draft.resetEpoch ||
+    !editor.hasFocus() ||
+    replaceEqualDeep(draft.content, editor.getJSON()) !== draft.content
+  );
 }

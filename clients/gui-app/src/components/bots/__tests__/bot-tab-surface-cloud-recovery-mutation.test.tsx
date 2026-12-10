@@ -516,6 +516,27 @@ afterEach(() => {
   redialRemoteSessionsFor.mockReset();
 });
 
+it("gives bot.open time to wake its bound sandbox and shows the channel after it answers", async () => {
+  const send = vi.spyOn(
+    MockHostMessenger.prototype,
+    "requestWithResponseTimeout",
+  );
+  try {
+    render(tree());
+    await settleMountOpensUntilIdle((open) => open.resolve(SERVING));
+
+    expect(send).toHaveBeenCalledWith(
+      "bot.open",
+      { botId: BOT_ID },
+      15 * 60_000,
+      expect.anything(),
+    );
+    expectChannelOnly();
+  } finally {
+    send.mockRestore();
+  }
+});
+
 describe("<BotTabSurface /> a ring while a re-open is in flight", () => {
   it.each([
     ["transiently", TRANSIENT],

@@ -9,8 +9,10 @@ import type {
   ProviderKeyRecordChangeResult,
 } from "@traycer-clients/shared/host-client/provider-api-key-change";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import { useEnvironmentHandOver } from "@/hooks/environment/use-environment-cloud";
 import type { CloudProviderKeyScope } from "@/hooks/providers/use-cloud-provider-api-key-query";
 import { useAuthService } from "@/lib/host";
+import type { EnvironmentHandOver } from "@/lib/environment/environment-cloud-calls";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { cloudProviderKeyKeys } from "@/lib/query-keys/cloud-provider-key-keys";
 
@@ -37,10 +39,15 @@ function abandonedKeyChange(
   });
 }
 
-/** A captured change owns its secret consumption and settlement reread. */
+/**
+ * A captured change owns its secret consumption and settlement reread. A key
+ * record it changed is handed over: this page reads the cloud's list, and a
+ * computer runs from its own copy.
+ */
 async function executeCloudProviderKeyChange(
   client: ProviderKeyRecordClient,
   captured: CapturedKeyChange,
+  handOver: EnvironmentHandOver,
   reread: () => Promise<void>,
 ): Promise<ProviderKeyRecordChangeResult> {
   if (!captured.onOriginSignIn()) throw abandonedKeyChange(false);
@@ -56,7 +63,8 @@ async function executeCloudProviderKeyChange(
   if (!captured.onOriginSignIn()) throw abandonedKeyChange(false);
   try {
     const result = await client.changeProviderKeyRecord(
-      captured.environmentId,
+      // The page names its environment; no computer's placement chose it.
+      { environmentId: captured.environmentId, expectedHost: null },
       captured.providerId,
       captured.action === "set"
         ? { action: "set", apiKey }
@@ -76,6 +84,9 @@ async function executeCloudProviderKeyChange(
         fatalDetails: null,
       });
     }
+    // The key is spent; it is not held while a computer reads.
+    apiKey = "";
+    if (result.kind === "record") await handOver(captured.environmentId);
     return result;
   } finally {
     apiKey = "";
@@ -95,6 +106,7 @@ export function useCloudProviderApiKeyMutation(
   CloudProviderKeyChange
 > {
   const auth = useAuthService();
+  const handOver = useEnvironmentHandOver();
   const queries = useQueryClient();
   const recordsKey = cloudProviderKeyKeys.records(
     scope.viewerId,
@@ -135,7 +147,7 @@ export function useCloudProviderApiKeyMutation(
       ),
       retry: false,
       mutationFn: (_variables, captured) =>
-        executeCloudProviderKeyChange(auth, captured, () =>
+        executeCloudProviderKeyChange(auth, captured, handOver, () =>
           queries.invalidateQueries({ queryKey: recordsKey, exact: true }),
         ),
       onError: (error, variables) =>
