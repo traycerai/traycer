@@ -13,7 +13,12 @@ import type {
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { RetryEpisodeOutcomeUnknownError } from "@traycer-clients/shared/host-transport/retrying-messenger";
-import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type {
+  HostClient,
+  HostRequester,
+  HostRequestDispatchOptions,
+} from "@traycer-clients/shared/host-client/host-client";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import type {
   ListTasksFacets,
   ListTasksResponse,
@@ -58,7 +63,6 @@ import {
   createLeftNoAnswer,
   createOutcomeIsDecidable,
 } from "@/lib/epics/epic-existence-poll";
-import { landingSendDeadlineSignal } from "@/lib/epics/held-landing-sends";
 import { reportEpicCreateRefusal } from "@/lib/epics/report-epic-create-refusal";
 import { hashOnlyImageHashes } from "@/lib/composer/image-atoms";
 import {
@@ -88,6 +92,44 @@ interface CreateEpicMutationContext {
   readonly teamSlug: string | null;
 }
 
+export interface EpicCreateDeadline {
+  readonly signal: AbortSignal | undefined;
+  readonly pastDeadline: () => boolean;
+}
+
+interface EpicCreateVariables {
+  readonly request: RequestOfMethod<HostRpcRegistry, "epic.create">;
+  readonly deadline: EpicCreateDeadline | null;
+}
+
+function clientForCreate(
+  client: HostClient<HostRpcRegistry>,
+  deadline: EpicCreateDeadline | null,
+): HostRequester<HostRpcRegistry> {
+  if (deadline === null) return client;
+  const dispatchSignal = guardHostDispatch(
+    new AbortController().signal,
+    () => !deadline.pastDeadline(),
+  );
+  return new Proxy(client, {
+    get(target, property) {
+      if (property === "requestWithOptions") {
+        return <Method extends keyof HostRpcRegistry & string>(
+          method: Method,
+          params: RequestOfMethod<HostRpcRegistry, Method>,
+          options: HostRequestDispatchOptions,
+        ) =>
+          target.requestWithOptions(method, params, {
+            ...options,
+            dispatchSignal,
+          });
+      }
+      const value: unknown = Reflect.get(target, property, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+
 /**
  * `epic.create` on an explicit client.
  *
@@ -108,7 +150,7 @@ export function useEpicCreateForClient(
 ): UseMutationResult<
   ResponseOfMethod<HostRpcRegistry, "epic.create">,
   HostRpcError,
-  RequestOfMethod<HostRpcRegistry, "epic.create">,
+  EpicCreateVariables,
   CreateEpicMutationContext
 > {
   const queryClient = useQueryClient();
@@ -118,11 +160,13 @@ export function useEpicCreateForClient(
   return useHostMutation<
     HostRpcRegistry,
     "epic.create",
-    CreateEpicMutationContext
+    CreateEpicMutationContext,
+    EpicCreateVariables
   >({
-    client,
+    client: ({ deadline }) =>
+      client === null ? null : clientForCreate(client, deadline),
     method: "epic.create",
-    mapVariables: (variables) => {
+    mapVariables: ({ request: variables }) => {
       const clientHostId = client?.getActiveHostId() ?? null;
       const chat = variables.chat ?? null;
       if (chat !== null && chat.hostId !== clientHostId) {
@@ -139,7 +183,7 @@ export function useEpicCreateForClient(
       }
       return variables;
     },
-    requiredHostMethodVersion: (variables) =>
+    requiredHostMethodVersion: ({ request: variables }) =>
       createFloorFor(variables.owner ?? null),
     // The epic this request is MINTING, which makes a replay of the frame the
     // same create rather than a second one. Only stable because hash-only
@@ -150,7 +194,7 @@ export function useEpicCreateForClient(
     // GUI ONLY, by construction: host-agent sessions advertise
     // `capabilities: []` and the transport strips the key there, so the
     // create-ambiguity fix does not reach the host-to-host path.
-    idempotencyKey: (variables) => variables.epic.id,
+    idempotencyKey: ({ request: variables }) => variables.epic.id,
     // The `missing-attachment-bytes` retry, and it lives HERE - inside the
     // mutation function, below every refusal arm - for a reason the arms
     // themselves make plain. Three of them fire on the first refusal they see:
@@ -170,13 +214,20 @@ export function useEpicCreateForClient(
     // person's (rebind the store) and its Repair button starts a NEW submit
     // with a fresh `epicId`; this one's remedy is the client's own and reuses
     // the id it already minted.
-    resolveResponse: async (response, variables, redispatch, press) => {
+    resolveResponse: async (
+      response,
+      { request: variables, deadline },
+      redispatch,
+      press,
+    ) => {
       if (response.refusal?.kind !== "missing-attachment-bytes") {
         return response;
       }
+      if (deadline?.pastDeadline() === true) return response;
       const finish = (result: typeof response): typeof response => {
         if (
           result.refusal?.kind === "missing-attachment-bytes" &&
+          deadline?.pastDeadline() !== true &&
           !writePressEnded(press)
         ) {
           reportEpicCreateRefusal(
@@ -214,15 +265,15 @@ export function useEpicCreateForClient(
         if (writePressEnded(press)) return finish(response);
         throw error;
       }
-      if (writePressEnded(press)) return finish(response);
+      if (writePressEnded(press) || deadline?.pastDeadline() === true)
+        return finish(response);
       return finish(await redispatch());
     },
     mapDispatchError: asCreateWithoutCloudVerdictError,
-    // A landing Send's create is cancelled at its deadline, so a host that
-    // comes back later never receives it from this window.
-    signalFor: (variables) => landingSendDeadlineSignal(variables.epic.id),
+    // The deadline detaches the waiter; the dispatch guard stops later sends.
+    signalFor: ({ deadline }) => deadline?.signal,
     options: {
-      onMutate: (variables) => {
+      onMutate: ({ request: variables }) => {
         Analytics.getInstance().track(AnalyticsEvent.TaskCreationStarted, {
           source: "direct_ui",
           mode: "chat",
@@ -234,7 +285,7 @@ export function useEpicCreateForClient(
           teamSlug: teamSlugFor(variables.owner ?? null),
         };
       },
-      onSuccess: (response, variables, ctx) => {
+      onSuccess: (response, { request: variables, deadline }, ctx) => {
         // A REFUSAL arrives here, not in `onError`: `epic.create@1.1` carries
         // it as an optional key on the ordinary response, because the method
         // is on `RELEASED_FLOOR_METHOD_NAMES` and a discriminated union would
@@ -246,6 +297,7 @@ export function useEpicCreateForClient(
         // never emits that pair, so reading the refusal first is what keeps a
         // shape the host cannot produce from being read as a create.
         if (response.refusal !== undefined) {
+          if (deadline?.pastDeadline() === true) return;
           Analytics.getInstance().track(AnalyticsEvent.TaskCreationFailed, {
             source: "direct_ui",
             mode: "chat",
@@ -292,7 +344,8 @@ export function useEpicCreateForClient(
         if (task === null || task === undefined) return;
         patchCreatedTaskIntoCloudTaskCaches(queryClient, ctx, task);
       },
-      onError: (error, variables, ctx) => {
+      onError: (error, { request: variables, deadline }, ctx) => {
+        if (deadline?.pastDeadline() === true) return;
         Analytics.getInstance().track(AnalyticsEvent.TaskCreationFailed, {
           source: "direct_ui",
           mode: "chat",
@@ -321,10 +374,7 @@ export function useEpicCreateForClient(
         // A stamped landing Send with no answer is not failed here: its
         // draft shows as sending until its deadline, when one look at the
         // host settles it and says so (`held-landing-sends.ts`).
-        if (
-          landingSendDeadlineSignal(variables.epic.id) !== undefined &&
-          createLeftNoAnswer(error)
-        ) {
+        if (deadline !== null && createLeftNoAnswer(error)) {
           return;
         }
         // The landing Send owns the one attempt-scoped poll for a chat create.
