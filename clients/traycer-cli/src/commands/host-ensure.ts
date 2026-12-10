@@ -12,6 +12,7 @@ import { probeHostReachable } from "@traycer-clients/shared/host-client/host-act
 import { hostHomeDir } from "../store/paths";
 import { readHostPidMetadata } from "../host/pid-metadata";
 import { ensureHost, type HostEnsureResult } from "../host/ensure";
+import { assertWindowsEnsureCanMutate } from "../host/windows-host-stop-handoff";
 import type { HostStartOrigin } from "../host/lifecycle-origin";
 import type { CommandFn, CommandResult } from "../runner/runner";
 import type { Environment } from "../runner/environment";
@@ -136,6 +137,7 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
           keepInstalled: args.keepInstalled,
           onProgress: (info) => ctx.progress(info),
           beforeMutate: async () => {
+            assertWindowsEnsureCanMutate();
             if (attended === null && preparedTeamToken === null) {
               authPreflight = await runSignInPreflight(
                 ctx,

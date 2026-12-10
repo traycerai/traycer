@@ -57,6 +57,12 @@ export const handoffRecordSchema = z.strictObject({
 
 export type WindowsHandoffRecord = z.infer<typeof handoffRecordSchema>;
 
+/** The foreground a wait-mode worker answers, as its record names it. */
+export type WindowsWaitingCaller = {
+  readonly pid: number;
+  readonly startIdentity: string;
+};
+
 export const handoffOutcomeSchema = z.strictObject({
   exitCode: z.number().int().nonnegative(),
   error: z
@@ -80,6 +86,7 @@ export const handoffOutcomeReceiptSchema = handoffOutcomeSchema.extend({
 export const hostHandoffFailureSchema = z.strictObject({
   command: hostStopCommandSchema,
   message: z.string(),
+  kind: z.literal("no-relaunch").optional(),
 });
 
 export type HostHandoffFailure = z.infer<typeof hostHandoffFailureSchema>;

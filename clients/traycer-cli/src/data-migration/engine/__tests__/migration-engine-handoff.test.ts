@@ -11,14 +11,14 @@ import { CLI_ERROR_CODES, cliError } from "../../../runner/errors";
 import type { WindowsHostStopHandoff } from "../../../service/windows-host-stop";
 import type { WindowsHandoffRequest } from "../../../service/windows-handoff-record";
 import type { MigrationEngineDeps } from "../engine-deps";
-import type { EngineResult } from "../engine-types";
+import { engineBlocker, type EngineResult } from "../engine-types";
 import {
   recoverAutomatic,
   resumeHandedOffMigration,
   resumeMigration,
   startMigration,
 } from "../migration-engine";
-import { readMoveReason } from "../move-reason";
+import { readMoveReason, recordMoveReason } from "../move-reason";
 import {
   assertDone,
   assertStopped,
@@ -533,6 +533,53 @@ describe.skipIf(process.platform === "win32")(
         await expectRolledBack(h, result, h.initial);
         expect(h.services.starts).toEqual([hostStartAt(h.sourceRoot)]);
         expect([...moveTask.armed]).toEqual([]);
+      });
+    });
+
+    describe("arming a move clears every earlier reason, its own included", () => {
+      it("a hand-off reason left on the planned move is gone once it is armed, so an interrupted run records its own", async () => {
+        const h = await scope.create();
+        const { request } = await handedOff(h);
+        await recordMoveReason(
+          h.bootstrapDir,
+          request.id,
+          engineBlocker(
+            "move-handoff-refused",
+            request.id,
+            "The move changed before it could start. Run `traycer data status`.",
+          ),
+        );
+        expect(readMoveReason(h.bootstrapDir, request.id)?.code).toBe(
+          "move-handoff-refused",
+        );
+        const moveTask = new FakeMoveTask(h.services);
+        const crash = crashAtCheckpoint({
+          target: "after-journal:quiescing",
+          occurrence: 1,
+          normalize: h.normalizeCheckpoint,
+        });
+        await expectCrash(
+          h,
+          resumeHandedOffMigration(
+            h.makeDeps({ moveTask, checkpoint: crash.checkpoint }),
+            request,
+          ),
+          crash,
+        );
+
+        // Armed: the stale reason is gone before anything else happens.
+        expect(readMoveReason(h.bootstrapDir, request.id)).toBeNull();
+
+        const result = assertDone(
+          await recoverAutomatic(h.makeDeps({ moveTask }), request.id),
+        );
+
+        expect(result.phase).toBe("rolled-back");
+        expect(readMoveReason(h.bootstrapDir, request.id)).toEqual({
+          code: expect.any(String),
+          message: "The move was interrupted.",
+          digest: null,
+        });
       });
     });
 

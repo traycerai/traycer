@@ -384,6 +384,21 @@ describe("hostStatusCommand - observational (CLI-001)", () => {
       ]);
     });
 
+    it("reports a completed command that did not relaunch without calling it unfinished", async () => {
+      const receipt = {
+        kind: "no-relaunch",
+        command: "host restart",
+        message: "host is now down pending activation",
+      };
+      mocks.readHandoffFailureMock.mockResolvedValue(receipt);
+      const result = await hostStatusCommand(makeCtx(makeRuntime({})));
+      expect(result.data).toMatchObject({ lastHandoffFailure: receipt });
+      expect(result.human).toContain(
+        "finished without relaunching: host is now down pending activation",
+      );
+      expect(result.human).not.toContain("did not finish");
+    });
+
     it("shows nothing, in the text or the payload, when the last one ran or none was handed off", async () => {
       const result = await hostStatusCommand(makeCtx(makeRuntime({})));
 

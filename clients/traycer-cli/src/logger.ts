@@ -84,6 +84,13 @@ export const noopLogger: ILogger = {
   error: () => undefined,
 };
 
+let cliLogFileSuspended = false;
+
+/** A data coordinator can outlive the data root its logger first resolved. */
+export function suspendCliLogFile(): void {
+  cliLogFileSuspended = true;
+}
+
 export function createCliLogger(environment: Environment): ILogger {
   // The log path derives from the data location record, which can be
   // unusable (a missing drive, a malformed record). Resolved at the first
@@ -100,6 +107,7 @@ export function createCliLogger(environment: Environment): ILogger {
     fields: LogFields,
     error: Error | null,
   ): void => {
+    if (cliLogFileSuspended) return;
     if (!logLevelAllows(threshold, level)) return;
     try {
       path ??= cliLogPath(environment);

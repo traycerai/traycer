@@ -11,6 +11,7 @@ import {
 } from "@traycer/protocol/config/data-migration-contracts";
 import { dataBootstrapDir } from "@traycer/protocol/config/data-root";
 import { CLI_ERROR_CODES } from "../../runner/errors";
+import { sweepWindowsHandoffsAfterRecovery } from "../../service/windows-host-stop";
 import {
   recoverAutomatic,
   restoreDamagedRecord,
@@ -108,6 +109,7 @@ export async function dataRecover(
       );
     }
     const result = await recoverAutomatic(engine, input.automatic);
+    await sweepWindowsHandoffsAfterRecovery(engine.homeDir);
     if (
       result.kind === "stopped" &&
       result.blockers[0]?.code === "coordinator-held"

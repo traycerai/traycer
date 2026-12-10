@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeContext } from "../../runner/runtime";
 import { noopLogger } from "../../logger";
+import {
+  assertWindowsEnsureCanMutate,
+  withWindowsEnsureUntilMutate,
+} from "../windows-host-stop-handoff";
 
 // Finding 1 (ticket-2 review round 1): a lock-free fast read can predict
 // "no install needed" (register/start only) and skip staging; if the
@@ -1076,6 +1080,64 @@ describe("provisionHost - beforeMutate gate", () => {
       "lock-exit",
     ]);
   });
+
+  it.each([
+    { name: "install", record: null, state: "not-installed", force: false },
+    {
+      name: "register",
+      record: sampleRecord("2.0.0"),
+      state: "not-installed",
+      force: false,
+    },
+    {
+      name: "start",
+      record: sampleRecord("2.0.0"),
+      state: "stopped",
+      force: false,
+    },
+    {
+      name: "forced replacement",
+      record: sampleRecord("2.0.0"),
+      state: "running",
+      force: true,
+    },
+  ] as const)(
+    "refuses $name before staging, lock, or service mutation in an input-bound ensure",
+    async ({ record, state, force }) => {
+      const install = vi.fn();
+      const start = vi.fn();
+      createServiceControllerMock.mockReturnValue({
+        status: async () => ({
+          state,
+          version: "2.0.0",
+          listenUrl: null,
+          pid: null,
+        }),
+        install,
+        start,
+        hostStartAdoptionLabel: vi.fn(
+          async (label: { id: string }) => label.id,
+        ),
+      });
+      readHostInstallRecordMock.mockResolvedValue(record);
+      await expect(
+        withWindowsEnsureUntilMutate(() =>
+          provisionHost(
+            makeOpts({
+              force,
+              beforeMutate: async () => assertWindowsEnsureCanMutate(),
+            }),
+          ),
+        ),
+      ).rejects.toMatchObject({
+        message: expect.stringContaining("needs input"),
+      });
+      expect(mocks.lockAcquisitions).toBe(0);
+      expect(stageHostInstallSourceMock).not.toHaveBeenCalled();
+      expect(install).not.toHaveBeenCalled();
+      expect(start).not.toHaveBeenCalled();
+    },
+  );
 
   it("beforeMutate: null does not crash a mutating run", async () => {
     createServiceControllerMock.mockReturnValue({

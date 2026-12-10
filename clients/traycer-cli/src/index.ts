@@ -34,7 +34,9 @@ import {
   selectsDataControlCommand,
 } from "./data-migration/commands/data-control-entry";
 import { runHandedOffDataMove } from "./data-migration/commands/data-migrate";
+import { withWindowsEnsureUntilMutate } from "./host/windows-host-stop-handoff";
 import {
+  clearWindowsHostHandoffFailure,
   handoffWindowsHostStop,
   refuseWindowsMaintenanceInJob,
   runWindowsHostStopWorker,
@@ -522,11 +524,12 @@ function withRunner(
       return;
     }
     const windowsStop = windowsHostStopCommand(commandPath);
-    if (
+    const windowsHostStop =
       process.platform === "win32" &&
       windowsStop !== null &&
-      (windowsStop !== "host apply" || optsBag.service !== false)
-    ) {
+      (windowsStop !== "host apply" || optsBag.service !== false);
+    let ensureUntilMutate = false;
+    if (windowsHostStop) {
       try {
         const handoff = await handoffWindowsHostStop(
           {
@@ -535,14 +538,19 @@ function withRunner(
             args: process.argv.slice(2),
             cwd: process.cwd(),
           },
-          async () =>
-            (windowsStop === "host install" || windowsStop === "host ensure") &&
-            (typeof optsBag.team === "string" ||
-              (optsBag.serviceRegister !== false &&
-                currentCliAuthMode() !== "managed" &&
-                (await resolveHostAuth("optional").catch(() => null)) ===
-                  null)),
+          async () => {
+            if (windowsStop !== "host install" && windowsStop !== "host ensure")
+              return false;
+            if (typeof optsBag.team === "string") return true;
+            const needsSignIn =
+              optsBag.serviceRegister !== false &&
+              currentCliAuthMode() !== "managed" &&
+              (await resolveHostAuth("optional").catch(() => null)) === null;
+            ensureUntilMutate = windowsStop === "host ensure" && needsSignIn;
+            return needsSignIn;
+          },
         );
+        ensureUntilMutate = false;
         if (handoff !== null) {
           await runCommand(async () => {
             if (handoff.wait === null) {
@@ -567,8 +575,14 @@ function withRunner(
           return;
         }
       } catch (error) {
-        await runCommand(() => Promise.reject(error), flags);
-        return;
+        if (
+          !ensureUntilMutate ||
+          !(error instanceof CliError) ||
+          error.code !== CLI_ERROR_CODES.INVALID_ARGUMENT
+        ) {
+          await runCommand(() => Promise.reject(error), flags);
+          return;
+        }
       }
     }
     // Linux: a command that is about to stop the host runs in a transient
@@ -603,20 +617,26 @@ function withRunner(
       await finishAndExit(relocation.exitCode);
       return;
     }
+    if (windowsHostStop) {
+      await runCommandWithExit(
+        ensureUntilMutate
+          ? (ctx) => withWindowsEnsureUntilMutate(() => guarded(ctx))
+          : guarded,
+        flags,
+        async (code) => {
+          if (code === 0)
+            await clearWindowsHostHandoffFailure().catch(() => undefined);
+          await finishAndExit(code);
+        },
+      );
+      return;
+    }
     await runCommand(guarded, flags);
   });
 }
 
 function hostStopHandoffMessage(command: string): string {
-  const action = `Traycer will run \`traycer ${command}\`.`;
-  const terminal = [
-    "host stop",
-    "host uninstall",
-    "host service uninstall",
-  ].includes(command)
-    ? "This terminal will close."
-    : "This terminal will close if Traycer stops, and Traycer will start again.";
-  return `${action} ${terminal} Check the result with \`traycer host status\`.`;
+  return `Traycer will run \`traycer ${command}\` outside this terminal. This terminal may close if Traycer stops. Check the result with \`traycer host status\`.`;
 }
 
 /**
@@ -4181,6 +4201,7 @@ async function executeWindowsHostStopRequest(
   process.chdir(request.cwd);
   process.argv.splice(2, process.argv.length - 2, ...request.args);
   installStdioErrorGuards();
+  installProcessFailureHandlers(createCliLogger(config.environment));
   const admission = await admitCliInvocation();
   if (admission.kind === "refused") {
     throw cliError({

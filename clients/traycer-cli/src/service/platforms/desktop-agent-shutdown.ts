@@ -1,6 +1,11 @@
 import type { RestartTargetHost } from "@traycer-clients/shared/host-lock/restart-target";
 import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
 import type { RequestOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  earlierRefusalOf,
+  finalRefusalOf,
+} from "@traycer-clients/shared/host-transport/retrying-messenger";
+import { isTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { randomUUID } from "node:crypto";
 import type { BeforeCooperativeCommit } from "../index";
 import {
@@ -21,7 +26,10 @@ import {
   type HostPidMetadata,
 } from "../../host/pid-metadata";
 import { isHostBelowCompatibilityFloor } from "../../host/compat-recovery";
-import { retryWindowsHostStopClaim } from "../../host/windows-host-stop-handoff";
+import {
+  isWindowsHostStopExitWorker,
+  retryWindowsHostStopClaim,
+} from "../../host/windows-host-stop-handoff";
 import { isProcessAlive } from "../../store/cli-lock";
 import {
   getPublishedProcessIdentityVerdict,
@@ -29,8 +37,11 @@ import {
 } from "../../store/process-identity";
 import {
   callHostRpcAtEndpoint,
+  callHostRpcAtExplicitEndpoint,
   callHostRpcAtEndpointRequiringCapability,
   callHostUpdateRpcAtEndpoint,
+  hostRpcToCliError,
+  PLAIN_DISPATCH,
 } from "../../internal/host-rpc";
 import { createCliLogger, type ILogger } from "../../logger";
 import { reportBoundedWait } from "../../runner/bounded-wait-progress";
@@ -281,6 +292,25 @@ class ShutdownClaimAddressedProcessError extends Error {
   }
 }
 
+class ShutdownClaimDeniedError extends CliError {
+  constructor() {
+    super({
+      code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+      message: "The host refused to shut down.",
+      details: null,
+      exitCode: 1,
+    });
+  }
+}
+
+function isShutdownClaimRefusal(error: unknown): boolean {
+  return (
+    isTargetAnswer(error) ||
+    isTargetAnswer(finalRefusalOf(error)) ||
+    isTargetAnswer(earlierRefusalOf(error))
+  );
+}
+
 export function isShutdownClaimAddressedProcessError(cause: unknown): boolean {
   return cause instanceof ShutdownClaimAddressedProcessError;
 }
@@ -409,6 +439,7 @@ async function beginShutdownClaim(
         )
       : callHostRpcAtEndpoint(method, params, endpoint);
   const transitionId = `cli-${operation}-${randomUUID()}`;
+  const exitWorker = isWindowsHostStopExitWorker();
   const failedRpc = (
     error: unknown,
   ): Extract<ShutdownClaimRefusal, { readonly kind: "unreachable" }> => {
@@ -429,6 +460,47 @@ async function beginShutdownClaim(
     });
     return { kind: "unreachable", cause };
   };
+  const releaseClaim = async (token: string): Promise<boolean> => {
+    reportBoundedWait("releasing the host's shutdown claim");
+    try {
+      const released = await sendShutdownRpc("lifecycle.releaseShutdown", {
+        token,
+      });
+      return "released" in released;
+    } catch (error) {
+      // A lost release is bounded by the grant's remaining lifetime.
+      logger.debug("Releasing the abandoned shutdown claim failed", {
+        environment,
+        operation,
+        cause: error instanceof Error ? error.message : String(error),
+      });
+      return false;
+    }
+  };
+  const reask = (
+    deadline: number,
+    params: RequestOfMethod<HostRpcRegistry, "lifecycle.claimShutdown">,
+  ) => {
+    const remaining = Math.ceil(deadline - performance.now());
+    if (remaining <= 0) throw new Error("The shutdown claim window elapsed.");
+    return callHostRpcAtExplicitEndpoint(
+      "lifecycle.claimShutdown",
+      params,
+      endpoint,
+      {
+        ...PLAIN_DISPATCH,
+        responseTimeoutMs: remaining,
+        signal: AbortSignal.timeout(remaining),
+        failFast: true,
+        ...(gate === undefined
+          ? {}
+          : {
+              reauthenticate: "before-request",
+              requiredLocalHostCapability: GUARDED_HOST_STOP_CAPABILITY,
+            }),
+      },
+    );
+  };
   try {
     const ttl = Math.min(ttlMs, SHUTDOWN_CLAIM_MAX_TTL_MS);
     // The remote expiry is set only after this instant, when the host grants it.
@@ -440,43 +512,49 @@ async function beginShutdownClaim(
       ...(restartCause === undefined ? {} : { restartCause }),
     };
     const claimed = await retryWindowsHostStopClaim(
-      async () => {
+      async (deadline) => {
         await verifyServiceMutationAuthority();
         reportBoundedWait("asking the host to shut down");
         expiresNoEarlierThan = performance.now() + ttl;
-        return gate === undefined
-          ? sendShutdownRpc("lifecycle.claimShutdown", params)
-          : callHostRpcAtEndpointRequiringCapability(
-              "lifecycle.claimShutdown",
-              params,
-              endpoint,
-              GUARDED_HOST_STOP_CAPABILITY,
-            );
+        const reply =
+          deadline === null
+            ? gate === undefined
+              ? sendShutdownRpc("lifecycle.claimShutdown", params)
+              : callHostRpcAtEndpointRequiringCapability(
+                  "lifecycle.claimShutdown",
+                  params,
+                  endpoint,
+                  GUARDED_HOST_STOP_CAPABILITY,
+                )
+            : reask(deadline, params);
+        return reply.catch((error: unknown) => {
+          if (
+            !isServiceMutationAuthorityError(error) &&
+            exitWorker &&
+            isShutdownClaimRefusal(error)
+          )
+            return { terminalRefusal: error };
+          throw error;
+        });
       },
-      (answer) => "denied" in answer,
+      // The strict update path parks on its first busy verdict.
+      (answer) =>
+        !requireExact && "denied" in answer && answer.denied === "busy",
+      async (answer) => {
+        if (!("granted" in answer)) return false;
+        await releaseClaim(answer.granted.token);
+        return true;
+      },
     );
+    if ("terminalRefusal" in claimed) throw claimed.terminalRefusal;
     if (gate !== undefined) gate.answered = true;
-    if ("denied" in claimed) return { kind: "busy" };
+    if ("denied" in claimed) {
+      if (claimed.denied === "busy") return { kind: "busy" };
+      throw new ShutdownClaimDeniedError();
+    }
     const { token } = claimed.granted;
-    const releaseClaim = async (): Promise<boolean> => {
-      reportBoundedWait("releasing the host's shutdown claim");
-      try {
-        const released = await sendShutdownRpc("lifecycle.releaseShutdown", {
-          token,
-        });
-        return "released" in released;
-      } catch (error) {
-        // A lost release is bounded by the grant's remaining lifetime.
-        logger.debug("Releasing the abandoned shutdown claim failed", {
-          environment,
-          operation,
-          cause: error instanceof Error ? error.message : String(error),
-        });
-        return false;
-      }
-    };
     const release = async (): Promise<void> => {
-      await releaseClaim();
+      await releaseClaim(token);
     };
     if (gate !== undefined) {
       try {
@@ -534,7 +612,7 @@ async function beginShutdownClaim(
             return { kind: "commit-denied" };
           }
         } catch (error) {
-          const released = await releaseClaim();
+          const released = await releaseClaim(token);
           if (!commitSent || released) {
             await undo?.();
           } else if (requireExact && !isServiceMutationAuthorityError(error)) {
@@ -560,6 +638,9 @@ async function beginShutdownClaim(
       },
     };
   } catch (error) {
+    if (error instanceof ShutdownClaimDeniedError) throw error;
+    if (exitWorker && isShutdownClaimRefusal(error))
+      throw hostRpcToCliError(error);
     return failedRpc(error);
   }
 }

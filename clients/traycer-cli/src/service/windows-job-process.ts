@@ -33,6 +33,13 @@ async function runProbe(
   ) {
     throw new Error("Invalid Windows process identity");
   }
+  // `Handle` throws InvalidOperationException for a process that exited after
+  // the lookup, whether or not another handle still holds it. To the wait, that
+  // is the caller exit it is waiting for; any other failure stays an error.
+  const openHandle =
+    waitForIdentity === null
+      ? "$handle = $p.Handle"
+      : "try { $handle = $p.Handle } catch [System.InvalidOperationException] { [Console]::WriteLine('gone'); exit 0 }";
   const script = `$ErrorActionPreference = 'Stop'
 ${WINDOWS_NATIVE_EMIT_SCRIPT}
 $native = New-TraycerNativeType 'TraycerJobProbe' @(
@@ -43,7 +50,7 @@ $native = New-TraycerNativeType 'TraycerJobProbe' @(
 try { $p = [System.Diagnostics.Process]::GetProcessById(${pid}) }
 catch [System.ArgumentException] { [Console]::WriteLine('gone'); exit 0 }
 try {
-  $handle = $p.Handle
+  ${openHandle}
   $times = [object[]]@($handle,[long]0,[long]0,[long]0,[long]0)
   if ($native.GetMethod('GetProcessTimes').Invoke($null,$times) -eq 0) { exit 1 }
   $created = $times[1].ToString([System.Globalization.CultureInfo]::InvariantCulture)

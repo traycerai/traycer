@@ -317,11 +317,12 @@ function renderHumanStatus(
   }
 
   if (output.lastHandoffFailure !== undefined) {
-    const { command, message } = output.lastHandoffFailure;
-    lines.push(
-      "",
-      `The last \`traycer ${command}\` did not finish: ${message}`,
-    );
+    const { command, kind, message } = output.lastHandoffFailure;
+    const result =
+      kind === "no-relaunch"
+        ? "finished without relaunching"
+        : "did not finish";
+    lines.push("", `The last \`traycer ${command}\` ${result}: ${message}`);
   }
 
   if (output.lastDownloadFailure !== null) {

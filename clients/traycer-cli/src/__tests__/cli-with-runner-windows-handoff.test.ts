@@ -10,6 +10,10 @@ import {
 import { Command } from "commander";
 import { buildProgramWithAgentRoles } from "../index";
 import * as cgroupRelocationModule from "../host/cgroup-relocation";
+import {
+  assertWindowsEnsureCanMutate,
+  windowsHostStopInputRequired,
+} from "../host/windows-host-stop-handoff";
 import * as hostApplyModule from "../commands/host-apply";
 import * as hostEnsureModule from "../commands/host-ensure";
 import * as hostFreePortModule from "../commands/host-free-port-and-restart";
@@ -96,6 +100,7 @@ describe("withRunner - Windows host-stop hand-off", () => {
   let originalPlatform: PropertyDescriptor | undefined;
   let originalArgv: string[];
   let handoffSpy: MockInstance;
+  let clearSpy: MockInstance;
   let relocationSpy: MockInstance;
   let cliLockSpy: MockInstance;
   let updateContenderSpy: MockInstance;
@@ -121,6 +126,9 @@ describe("withRunner - Windows host-stop hand-off", () => {
       return true;
     });
     handoffSpy = vi.spyOn(windowsHandoffModule, "handoffWindowsHostStop");
+    clearSpy = vi
+      .spyOn(windowsHandoffModule, "clearWindowsHostHandoffFailure")
+      .mockResolvedValue(undefined);
     relocationSpy = vi
       .spyOn(cgroupRelocationModule, "relocateOutOfHostCgroupIfNeeded")
       .mockResolvedValue({ kind: "not-needed" });
@@ -190,187 +198,198 @@ describe("withRunner - Windows host-stop hand-off", () => {
     readonly argv: readonly string[];
     readonly command: string;
     readonly body: BodyName;
-    readonly closes: boolean;
   }[] = [
     {
       argv: ["host", "restart"],
       command: "host restart",
       body: "restart",
-      closes: false,
     },
     {
       argv: ["host", "restart", "--force"],
       command: "host restart",
       body: "restart",
-      closes: false,
     },
     {
       argv: ["host", "stop"],
       command: "host stop",
       body: "stop",
-      closes: true,
     },
     {
       argv: ["host", "stop", "--force"],
       command: "host stop",
       body: "stop",
-      closes: true,
     },
     {
       argv: ["host", "update"],
       command: "host update",
       body: "update",
-      closes: false,
     },
     {
       argv: ["host", "update", "--force"],
       command: "host update",
       body: "update",
-      closes: false,
     },
     {
       argv: ["host", "free-port-and-restart"],
       command: "host free-port-and-restart",
       body: "freePort",
-      closes: false,
     },
     {
       argv: ["host", "uninstall"],
       command: "host uninstall",
       body: "uninstall",
-      closes: true,
     },
     {
       argv: ["host", "uninstall", "--all"],
       command: "host uninstall",
       body: "uninstall",
-      closes: true,
     },
     {
       argv: ["host", "service", "uninstall"],
       command: "host service uninstall",
       body: "serviceUninstall",
-      closes: true,
     },
     {
       argv: ["host", "install"],
       command: "host install",
       body: "install",
-      closes: false,
     },
     {
       argv: ["host", "install", "--no-service-register"],
       command: "host install",
       body: "install",
-      closes: false,
     },
     {
       argv: ["host", "ensure"],
       command: "host ensure",
       body: "ensure",
-      closes: false,
     },
     {
       argv: ["host", "apply"],
       command: "host apply",
       body: "apply",
-      closes: false,
     },
     {
       argv: ["host", "apply", "--force"],
       command: "host apply",
       body: "apply",
-      closes: false,
     },
   ];
 
-  describe.each(HOST_COMMANDS)(
-    "traycer $argv",
-    ({ argv, command, body, closes }) => {
-      const message = (): string =>
-        `Traycer will run \`traycer ${command}\`. ${
-          closes
-            ? "This terminal will close."
-            : "This terminal will close if Traycer stops, and Traycer will start again."
-        } Check the result with \`traycer host status\`.`;
+  describe.each(HOST_COMMANDS)("traycer $argv", ({ argv, command, body }) => {
+    const message = (): string =>
+      `Traycer will run \`traycer ${command}\` outside this terminal. This terminal may close if Traycer stops. Check the result with \`traycer host status\`.`;
 
-      it("asks for the hand-off with the typed command before anything else, and never runs the body when it is granted", async () => {
-        handoffSpy.mockResolvedValue({ wait: null });
+    it("asks for the hand-off with the typed command before anything else, and never runs the body when it is granted", async () => {
+      handoffSpy.mockResolvedValue({ wait: null });
 
-        await run(argv);
+      await run(argv);
 
-        expect(handoffSpy).toHaveBeenCalledTimes(1);
-        expect(handoffSpy).toHaveBeenCalledWith(
-          {
-            kind: "host",
-            command,
-            args: [...argv],
-            cwd: process.cwd(),
-          },
-          expect.any(Function),
-        );
-        expect(ranBodies()).toEqual([]);
-        expect(cliLockSpy).not.toHaveBeenCalled();
-        expect(updateContenderSpy).not.toHaveBeenCalled();
-        expect(relocationSpy).not.toHaveBeenCalled();
-        expect(exitMocks.calls).toEqual([0]);
-        expect(written()).toContain(message());
-      });
+      expect(handoffSpy).toHaveBeenCalledTimes(1);
+      expect(handoffSpy).toHaveBeenCalledWith(
+        {
+          kind: "host",
+          command,
+          args: [...argv],
+          cwd: process.cwd(),
+        },
+        expect.any(Function),
+      );
+      expect(ranBodies()).toEqual([]);
+      expect(cliLockSpy).not.toHaveBeenCalled();
+      expect(updateContenderSpy).not.toHaveBeenCalled();
+      expect(relocationSpy).not.toHaveBeenCalled();
+      expect(exitMocks.calls).toEqual([0]);
+      expect(written()).toContain(message());
+    });
 
-      it("runs the body here, once, after the hand-off was asked and declined", async () => {
-        handoffSpy.mockResolvedValue(null);
+    it("runs the body here, once, after the hand-off was asked and declined", async () => {
+      handoffSpy.mockResolvedValue(null);
 
-        await run(argv);
+      await run(argv);
 
-        expect(ranBodies()).toEqual([body]);
-        expect(bodies[body].mock.calls).toHaveLength(1);
-        expect(handoffSpy.mock.invocationCallOrder[0]).toBeLessThan(
-          bodies[body].mock.invocationCallOrder[0] ?? 0,
-        );
-        expect(exitMocks.calls).toEqual([0]);
-        expect(written()).toContain("the command body ran");
-      });
+      expect(ranBodies()).toEqual([body]);
+      expect(bodies[body].mock.calls).toHaveLength(1);
+      expect(handoffSpy.mock.invocationCallOrder[0]).toBeLessThan(
+        bodies[body].mock.invocationCallOrder[0] ?? 0,
+      );
+      expect(exitMocks.calls).toEqual([0]);
+      expect(written()).toContain("the command body ran");
+    });
 
-      it("refuses without running the body when the hand-off cannot be made", async () => {
-        handoffSpy.mockRejectedValue(
-          cliError({
-            code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+    it("refuses without running the body when the hand-off cannot be made", async () => {
+      handoffSpy.mockRejectedValue(
+        cliError({
+          code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+          message: "Traycer could not continue this command.",
+          details: null,
+          exitCode: 1,
+        }),
+      );
+
+      await run([...argv, "--json"]);
+
+      expect(ranBodies()).toEqual([]);
+      expect(exitMocks.calls).toEqual([1]);
+      expect(results()).toMatchObject([
+        {
+          status: "error",
+          error: {
+            code: "E_SERVICE_CONTROL_FAILED",
             message: "Traycer could not continue this command.",
-            details: null,
-            exitCode: 1,
-          }),
-        );
-
-        await run([...argv, "--json"]);
-
-        expect(ranBodies()).toEqual([]);
-        expect(exitMocks.calls).toEqual([1]);
-        expect(results()).toMatchObject([
-          {
-            status: "error",
-            error: {
-              code: "E_SERVICE_CONTROL_FAILED",
-              message: "Traycer could not continue this command.",
-            },
           },
-        ]);
-      });
+        },
+      ]);
+    });
 
-      it("under --json reports a granted hand-off as one truthful result, not two", async () => {
-        handoffSpy.mockResolvedValue({ wait: null });
+    it("under --json reports a granted hand-off as one truthful result, not two", async () => {
+      handoffSpy.mockResolvedValue({ wait: null });
 
-        await run([...argv, "--json"]);
+      await run([...argv, "--json"]);
 
-        expect(results()).toMatchObject([
-          {
-            status: "ok",
-            data: { handedOff: true, command },
-          },
-        ]);
-        expect(exitMocks.calls).toEqual([0]);
-      });
-    },
-  );
+      expect(results()).toMatchObject([
+        {
+          status: "ok",
+          data: { handedOff: true, command },
+        },
+      ]);
+      expect(exitMocks.calls).toEqual([0]);
+    });
+  });
+
+  describe("clearing local command status", () => {
+    it("clears the prior status after a successful local host command", async () => {
+      handoffSpy.mockResolvedValue(null);
+      await run(["host", "restart"]);
+      expect(clearSpy).toHaveBeenCalledTimes(1);
+      expect(exitMocks.calls).toEqual([0]);
+    });
+
+    it("leaves status after a local command fails", async () => {
+      handoffSpy.mockResolvedValue(null);
+      bodies.restart.mockImplementation(() => async () => ({
+        ...BODY_RESULT,
+        exitCode: 3,
+      }));
+      await run(["host", "restart"]);
+      expect(clearSpy).not.toHaveBeenCalled();
+      expect(exitMocks.calls).toEqual([3]);
+    });
+
+    it("keeps the successful exit if clearing fails", async () => {
+      handoffSpy.mockResolvedValue(null);
+      clearSpy.mockRejectedValue(new Error("cannot clear"));
+      await run(["host", "restart"]);
+      expect(clearSpy).toHaveBeenCalledTimes(1);
+      expect(exitMocks.calls).toEqual([0]);
+    });
+
+    it("does not clear for an apply without service registration", async () => {
+      await run(["host", "apply", "--no-service"]);
+      expect(clearSpy).not.toHaveBeenCalled();
+      expect(exitMocks.calls).toEqual([0]);
+    });
+  });
 
   describe("a command waiting for its worker's result", () => {
     const success: WindowsHandoffOutcome = {
@@ -534,6 +553,52 @@ describe("withRunner - Windows host-stop hand-off", () => {
       ).resolves.toBe(true);
     });
 
+    it.each([false, true])(
+      "signed-out ensure in an exit hand-off context: mutation %s",
+      async (mutates) => {
+        modeSpy.mockReturnValue("interactive");
+        authSpy.mockResolvedValue(null);
+        handoffSpy.mockImplementation(
+          async (_request: unknown, needsInput: () => Promise<boolean>) => {
+            if (await needsInput()) throw windowsHostStopInputRequired();
+            return { wait: null };
+          },
+        );
+        bodies.ensure.mockImplementation(() => async () => {
+          if (mutates) assertWindowsEnsureCanMutate();
+          return BODY_RESULT;
+        });
+
+        await run(["host", "ensure", "--json"]);
+        expect(bodies.ensure).toHaveBeenCalledTimes(1);
+        expect(exitMocks.calls).toEqual([mutates ? 1 : 0]);
+        if (mutates)
+          expect(results()).toMatchObject([
+            {
+              status: "error",
+              error: { code: CLI_ERROR_CODES.INVALID_ARGUMENT },
+            },
+          ]);
+      },
+    );
+
+    it("wait-mode fallback disarms the ensure mutation refusal", async () => {
+      modeSpy.mockReturnValue("interactive");
+      authSpy.mockResolvedValue(null);
+      handoffSpy.mockImplementation(
+        async (_request: unknown, needsInput: () => Promise<boolean>) => {
+          expect(await needsInput()).toBe(true);
+          return null;
+        },
+      );
+      bodies.ensure.mockImplementation(() => async () => {
+        assertWindowsEnsureCanMutate();
+        return BODY_RESULT;
+      });
+      await run(["host", "ensure"]);
+      expect(exitMocks.calls).toEqual([0]);
+    });
+
     it("is refused by the foreground when the hand-off refuses, before any body", async () => {
       handoffSpy.mockRejectedValue(
         cliError({
@@ -639,7 +704,7 @@ describe("host maintenance-lease inside a job", () => {
     );
   });
 
-  it("refuses through the lease's own protocol frame, and never serves it, inside a job", async () => {
+  it("refuses with the lease's own message, and never serves it, inside a job", async () => {
     refuseSpy.mockRejectedValue(
       cliError({
         code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,

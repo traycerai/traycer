@@ -1,3 +1,5 @@
+import { readFile, readdir } from "node:fs/promises";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   acquireMigrationCoordinatorLock,
@@ -9,11 +11,14 @@ import {
   type Sha256Digest,
 } from "@traycer/protocol/config/data-migration-contracts";
 import { CLI_ERROR_CODES, cliError } from "../../../runner/errors";
+import { withWindowsWaitingCaller } from "../../../host/windows-host-stop-handoff";
+import * as windowsJob from "../../../service/windows-job-process";
 import type { WindowsHostStopHandoff } from "../../../service/windows-host-stop";
 import type { WindowsHandoffOutcome } from "../../../service/windows-handoff-record";
 import type { MigrationEngineDeps } from "../../engine/engine-deps";
 import { startMigration } from "../../engine/migration-engine";
-import { readMoveReason } from "../../engine/move-reason";
+import { engineBlocker } from "../../engine/engine-types";
+import { readMoveReason, recordMoveReason } from "../../engine/move-reason";
 
 const production = vi.hoisted(() => ({
   deps: null as (() => unknown) | null,
@@ -412,6 +417,102 @@ describe.skipIf(process.platform === "win32")(
         expect([...moveTask.armed]).toEqual([]);
       });
 
+      it.each([
+        {
+          name: "matching image",
+          evidence: "image",
+          probe: "same",
+          waiting: true,
+          succeeds: true,
+        },
+        {
+          name: "open handle",
+          evidence: "handle",
+          probe: "same",
+          waiting: true,
+          succeeds: false,
+        },
+        {
+          name: "reused pid",
+          evidence: "image",
+          probe: "different",
+          waiting: true,
+          succeeds: false,
+        },
+        {
+          name: "failed probe",
+          evidence: "image",
+          probe: "fails",
+          waiting: true,
+          succeeds: false,
+        },
+        {
+          name: "exit worker",
+          evidence: "image",
+          probe: "same",
+          waiting: false,
+          succeeds: false,
+        },
+      ] as const)(
+        "waiting caller census: $name",
+        async ({ evidence, probe, waiting, succeeds }) => {
+          const harness = await scope.create();
+          const request = await plannedHandoff(harness);
+          harness.census.result = {
+            kind: "users",
+            users: [{ pid: 555, name: "traycer", evidence }],
+          };
+          production.deps = () => harness.makeDeps({});
+          const probeSpy = vi.spyOn(windowsJob, "probeWindowsJobProcess");
+          if (probe === "fails")
+            probeSpy.mockRejectedValue(new Error("unavailable"));
+          else
+            probeSpy.mockResolvedValue({
+              inJob: true,
+              startIdentity: probe === "same" ? "123" : "456",
+            });
+
+          const execute = () => runHandedOffDataMove(request);
+          const outcome = await (waiting
+            ? withWindowsWaitingCaller(
+                { pid: 555, startIdentity: "123" },
+                execute,
+              )
+            : execute());
+          if (succeeds) {
+            expect(outcome.exitCode).toBe(0);
+            expect(readActiveJournal(harness.bootstrapDir).phase).toBe(
+              "complete",
+            );
+          } else {
+            expect(outcome.exitCode).toBe(1);
+            expect(outcome.text.join("\n")).toContain(
+              "process-using-data-folder",
+            );
+          }
+          if (!waiting || evidence === "handle")
+            expect(probeSpy).not.toHaveBeenCalled();
+        },
+      );
+
+      it("a stale same-id worker cannot publish a refusal over a completed move", async () => {
+        const harness = await scope.create();
+        const request = await plannedHandoff(harness);
+        production.deps = () =>
+          harness.makeDeps({ moveTask: new FakeMoveTask(harness.services) });
+        const first = await runHandedOffDataMove(request);
+        expect(first.exitCode).toBe(0);
+        const completed = readActiveJournal(harness.bootstrapDir);
+        expect(completed.phase).toBe("complete");
+        expect(readMoveReason(harness.bootstrapDir, request.id)).toBeNull();
+
+        const stale = await runHandedOffDataMove(request);
+
+        expect(stale.exitCode).toBe(1);
+        expect(readActiveJournal(harness.bootstrapDir)).toEqual(completed);
+        expect(readMoveReason(harness.bootstrapDir, request.id)).toBeNull();
+      });
+
       it("reports a refusal as an error outcome carrying the stop and its reason", async () => {
         const harness = await scope.create();
         const request = await plannedHandoff(harness);
@@ -499,6 +600,119 @@ describe.skipIf(process.platform === "win32")(
         } finally {
           await held.lock.release();
         }
+      });
+
+      describe("a refusal before the engine ran records the move's own reason", () => {
+        const CHANGED_MESSAGE =
+          "The move changed before it could start. Run `traycer data status`.";
+
+        it("a journal whose revision differs from the request's", async () => {
+          const harness = await scope.create();
+          const request = await plannedHandoff(harness);
+          production.deps = () => harness.makeDeps({});
+
+          const outcome = await runHandedOffDataMove({
+            ...request,
+            revision: request.revision + 1,
+          });
+
+          expect(readMoveReason(harness.bootstrapDir, request.id)).toBeNull();
+          expect(outcome.exitCode).toBe(1);
+          expect(outcome.text.join("\n")).toContain(CHANGED_MESSAGE);
+          expect(readActiveJournal(harness.bootstrapDir).phase).toBe("planned");
+        });
+
+        async function lockHeld(harness: EngineHarness) {
+          const held = await acquireMigrationCoordinatorLock({
+            bootstrapDir: harness.bootstrapDir,
+            probe: harness.probe,
+          });
+          if (!held.acquired) throw new Error("the lock was not taken");
+          production.deps = () =>
+            harness.makeDeps({
+              waitForRetry: (ms) => {
+                waits.push(ms);
+                clock += ms;
+                return Promise.resolve();
+              },
+            });
+          return held.lock;
+        }
+
+        it("a coordinator lock held past the retry does not write a reason it cannot own", async () => {
+          const harness = await scope.create();
+          const request = await plannedHandoff(harness);
+          const lock = await lockHeld(harness);
+
+          try {
+            const outcome = await runHandedOffDataMove(request);
+
+            expect(readMoveReason(harness.bootstrapDir, request.id)).toBeNull();
+            expect(outcome.exitCode).toBe(1);
+            expect(outcome.text.join("\n")).toContain("migration");
+          } finally {
+            await lock.release();
+          }
+        });
+
+        it("records a precondition refusal for the still-active matching revision", async () => {
+          const harness = await scope.create();
+          const request = await plannedHandoff(harness);
+          await harness.admitThisProcess();
+          production.deps = () => harness.makeDeps({});
+          const outcome = await runHandedOffDataMove(request);
+          expect(outcome.exitCode).toBe(1);
+          expect(
+            readMoveReason(harness.bootstrapDir, request.id),
+          ).toMatchObject({
+            code: "move-handoff-refused",
+            message: expect.any(String),
+          });
+          expect(readActiveJournal(harness.bootstrapDir).phase).toBe("planned");
+        });
+
+        it("a reason already on record for the move is kept, byte for byte", async () => {
+          const harness = await scope.create();
+          const request = await plannedHandoff(harness);
+          await recordMoveReason(
+            harness.bootstrapDir,
+            request.id,
+            engineBlocker("busy-source", request.id, "a store is busy"),
+          );
+          const path = join(
+            harness.bootstrapDir,
+            `move-reason-${request.id}.json`,
+          );
+          const before = await readFile(path);
+          const lock = await lockHeld(harness);
+
+          try {
+            await runHandedOffDataMove(request);
+
+            expect(await readFile(path)).toEqual(before);
+          } finally {
+            await lock.release();
+          }
+        });
+
+        it("a refusal after the engine ran (the session impact changed): the engine's own reason, nothing extra", async () => {
+          const harness = await scope.create();
+          const request = await plannedHandoff(harness);
+          harness.maintenance.impacts = () => [freshContextImpact("s1")];
+          production.deps = () => harness.makeDeps({});
+
+          const outcome = await runHandedOffDataMove(request);
+
+          expect(outcome.exitCode).toBe(1);
+          expect(
+            readMoveReason(harness.bootstrapDir, request.id),
+          ).toMatchObject({ code: "session-impact-changed" });
+          expect(
+            (await readdir(harness.bootstrapDir)).filter((name) =>
+              name.startsWith("move-reason-"),
+            ),
+          ).toEqual([`move-reason-${request.id}.json`]);
+        });
       });
     });
   },

@@ -23,6 +23,7 @@ import { ownProcessStartIdentity } from "../../../store/process-identity";
 import { hostHomeDir, hostStopIntentPath } from "../../../store/paths";
 import {
   isServiceMutationAuthorityError,
+  ServiceMutationAuthorityError,
   verifyServiceStopTarget,
   withServiceMutationAuthority,
 } from "../../mutation-authority";
@@ -35,6 +36,8 @@ import { createLinuxController } from "../linux";
 import { serviceLabelFor } from "../../label";
 import { withStopIntent } from "../../index";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { markTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { prepareRequestPayload } from "@traycer-clients/shared/host-transport/ws-rpc-client";
 
 // HOME is redirected to a private temp dir BEFORE anything reads it:
@@ -130,13 +133,20 @@ vi.mock("../../../host/cgroup-relocation", async (importOriginal) => {
   return { ...actual, assertNotInsideHostUnit: async () => undefined };
 });
 
-vi.mock("../../../internal/host-rpc", () => ({
+vi.mock("../../../internal/host-rpc", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../internal/host-rpc")>()),
   callHostRpcAtEndpoint: MOCKS.callHostRpcAtEndpoint,
   callHostUpdateRpcAtEndpoint: (
     method: string,
     params: unknown,
     endpoint: unknown,
   ) => MOCKS.callHostRpcAtEndpoint(method, params, endpoint),
+  callHostRpcAtExplicitEndpoint: (
+    method: string,
+    params: unknown,
+    endpoint: unknown,
+    dispatch: unknown,
+  ) => MOCKS.callHostRpcAtEndpoint(method, params, endpoint, dispatch),
   callHostRpcAtEndpointRequiringCapability:
     MOCKS.callHostRpcAtEndpointRequiringCapability,
   requireHostRpcCapabilityAtEndpoint: MOCKS.requireHostRpcCapabilityAtEndpoint,
@@ -210,6 +220,33 @@ describe("parked stop speaks only to a guarded host generation", () => {
       metadata: host,
     });
     MOCKS.getPublishedProcessIdentityVerdict.mockResolvedValue("current");
+  });
+
+  it("a locally rejected guarded RPC uses the guard refusal", async () => {
+    const refusal = new Error("guard refusal");
+    const local = new HostRpcError({
+      code: "E_HOST_UNSUPPORTED",
+      message: "unsupported locally",
+      method: "lifecycle.claimShutdown",
+      requestId: "local",
+      fatalDetails: null,
+    });
+    MOCKS.callHostRpcAtEndpointRequiringCapability.mockRejectedValue(local);
+    const fallback = vi.fn();
+    await expect(
+      withGuardedHostStop(
+        "production",
+        host,
+        () => refusal,
+        async () => undefined,
+        false,
+        async () => {
+          if (!(await tryCooperativeServiceStop("production", "stop", null)))
+            fallback();
+        },
+      ),
+    ).rejects.toBe(refusal);
+    expect(fallback).not.toHaveBeenCalled();
   });
 
   it("never falls through to the service manager on an unreachable or unsupported claim", async () => {
@@ -522,6 +559,22 @@ describe("requestCooperativeShutdown", () => {
     expect(MOCKS.callHostRpcAtEndpoint).not.toHaveBeenCalled();
   });
 
+  it("an in-place local RPC rejection retains the service fallback outcome", async () => {
+    MOCKS.readHostPidMetadata.mockResolvedValue(LIVE_METADATA);
+    MOCKS.callHostRpcAtEndpoint.mockRejectedValue(
+      new HostRpcError({
+        code: "E_HOST_UNSUPPORTED",
+        message: "unsupported locally",
+        method: "lifecycle.claimShutdown",
+        requestId: "local",
+        fatalDetails: null,
+      }),
+    );
+    await expect(
+      tryCooperativeServiceStop("production", "stop", null),
+    ).resolves.toBe(false);
+  });
+
   it("maps a denied claim to busy and never commits", async () => {
     MOCKS.readHostPidMetadata.mockResolvedValue(LIVE_METADATA);
     MOCKS.verifyProcessIdentityAsync.mockResolvedValue("alive-same");
@@ -611,6 +664,74 @@ describe("requestCooperativeShutdown", () => {
       expect(MOCKS.callHostRpcAtEndpoint).toHaveBeenCalledTimes(1);
     });
 
+    it("a late granted re-ask is released and leaves the outcome busy", async () => {
+      let now = 1_000;
+      vi.spyOn(performance, "now").mockImplementation(() => now);
+      MOCKS.callHostRpcAtEndpoint.mockImplementation(async (method: string) => {
+        if (method === "lifecycle.releaseShutdown") return { released: true };
+        if (MOCKS.callHostRpcAtEndpoint.mock.calls.length === 1)
+          return { denied: "busy" };
+        now = 17_000;
+        return { granted: { token: "late-token" } };
+      });
+      await expect(inWorker()).resolves.toEqual({ kind: "busy" });
+      expect(
+        MOCKS.callHostRpcAtEndpoint.mock.calls.map((call) => call[0]),
+      ).toEqual([
+        "lifecycle.claimShutdown",
+        "lifecycle.claimShutdown",
+        "lifecycle.releaseShutdown",
+      ]);
+      expect(MOCKS.callHostRpcAtEndpoint.mock.calls[2]?.[1]).toEqual({
+        token: "late-token",
+      });
+      expect(MOCKS.callHostRpcAtEndpoint.mock.calls[1]?.[3]).toMatchObject({
+        signal: expect.any(AbortSignal),
+        responseTimeoutMs: expect.any(Number),
+      });
+      expect(
+        MOCKS.callHostRpcAtEndpoint.mock.calls[1]?.[3].responseTimeoutMs,
+      ).toBeLessThanOrEqual(15_000);
+      vi.restoreAllMocks();
+    });
+
+    it("a transport failure after busy retains busy and never commits", async () => {
+      MOCKS.callHostRpcAtEndpoint
+        .mockResolvedValueOnce({ denied: "busy" })
+        .mockRejectedValueOnce(new Error("connection lost"));
+      await expect(inWorker()).resolves.toEqual({ kind: "busy" });
+      expect(
+        MOCKS.callHostRpcAtEndpoint.mock.calls.map((call) => call[0]),
+      ).toEqual(["lifecycle.claimShutdown", "lifecycle.claimShutdown"]);
+    });
+
+    it("a real host refusal after busy is surfaced rather than retried or treated as transport", async () => {
+      const refusal = new HostRpcError({
+        code: "E_HOST_UNSUPPORTED",
+        message: "host refused",
+        method: "lifecycle.claimShutdown",
+        requestId: "remote",
+        fatalDetails: null,
+      });
+      markTargetAnswer(refusal);
+      MOCKS.callHostRpcAtEndpoint
+        .mockResolvedValueOnce({ denied: "busy" })
+        .mockRejectedValueOnce(refusal);
+      await expect(inWorker()).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UNSUPPORTED,
+      });
+      expect(MOCKS.callHostRpcAtEndpoint).toHaveBeenCalledTimes(2);
+    });
+
+    it("lost mutation authority after busy is propagated", async () => {
+      const failure = new ServiceMutationAuthorityError(new Error("lost"));
+      MOCKS.callHostRpcAtEndpoint
+        .mockResolvedValueOnce({ denied: "busy" })
+        .mockRejectedValueOnce(failure);
+      await expect(inWorker()).rejects.toBe(failure);
+      expect(MOCKS.callHostRpcAtEndpoint).toHaveBeenCalledTimes(2);
+    });
+
     it("outside the worker the same denial is final after one ask", async () => {
       MOCKS.callHostRpcAtEndpoint
         .mockResolvedValueOnce({ denied: "busy" })
@@ -689,6 +810,38 @@ describe("requestCooperativeShutdown", () => {
       },
     );
   });
+
+  it.each(["restart", "shutdown"] as const)(
+    "an unforced update's strict %s claim parks on its first busy reply",
+    async (intent) => {
+      const host = {
+        ...LIVE_METADATA,
+        processStartIdentity: "linux:fixture-boot 44",
+        processStartIdentityRead: "present" as const,
+      };
+      MOCKS.readHostPidMetadata.mockResolvedValue(host);
+      MOCKS.readHostPidMetadataEvidence.mockResolvedValue({
+        kind: "read",
+        metadata: host,
+      });
+      MOCKS.getPublishedProcessIdentityVerdict.mockResolvedValue("current");
+      MOCKS.callHostRpcAtEndpoint
+        .mockResolvedValueOnce({ denied: "busy" })
+        .mockResolvedValueOnce({ granted: { token: "should-not-be-used" } });
+      await expect(
+        asWindowsHostStopWorker("exit", () =>
+          requestStrictCooperativeShutdown(
+            "production",
+            intent,
+            null,
+            undefined,
+            undefined,
+          ),
+        ),
+      ).resolves.toEqual({ kind: "busy" });
+      expect(MOCKS.callHostRpcAtEndpoint).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("sends the typed update cause and strips it when downgraded to a 1.1 host", async () => {
     const exactHost = {

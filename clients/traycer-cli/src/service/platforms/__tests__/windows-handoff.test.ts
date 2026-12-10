@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { newMigrationId } from "@traycer/protocol/config/data-migration-contracts";
+import * as bootstrapRecords from "@traycer/protocol/config/data-bootstrap-records";
 import type { RunResult } from "../../process-runner";
 
 const osHome = vi.hoisted(() => ({ current: "", account: "" }));
@@ -79,6 +80,8 @@ const cli = vi.hoisted(() => ({
   path: "C:\\Program Files\\Traycer\\traycer.exe",
   sha256: "a".repeat(64),
   matches: true,
+  present: true,
+  digestPresent: true,
 }));
 vi.mock("../../../store/windows-cli-entry-image", async (importOriginal) => {
   const actual =
@@ -87,13 +90,17 @@ vi.mock("../../../store/windows-cli-entry-image", async (importOriginal) => {
     >();
   return {
     ...actual,
-    windowsCliEntryImage: () => ({ path: cli.path, sha256: cli.sha256 }),
+    windowsCliEntryImage: () =>
+      cli.present
+        ? { path: cli.path, sha256: cli.digestPresent ? cli.sha256 : null }
+        : null,
     windowsCliEntryImageMatches: () => Promise.resolve(cli.matches),
   };
 });
 
 const secure = vi.hoisted(() => ({
   ok: true,
+  throws: false,
   secured: [] as string[],
 }));
 vi.mock("@traycer/protocol/config/data-root-target", async (importOriginal) => {
@@ -106,6 +113,7 @@ vi.mock("@traycer/protocol/config/data-root-target", async (importOriginal) => {
     ...actual,
     ensurePrivateBootstrapDir: async (input: { bootstrapDir: string }) => {
       secure.secured.push(input.bootstrapDir);
+      if (secure.throws) throw new Error("security unavailable");
       if (!secure.ok)
         return { ok: false, code: "acl-failed", reason: "refused" };
       await makeDirectory(input.bootstrapDir, { recursive: true });
@@ -204,6 +212,7 @@ import {
 import {
   buildWindowsHandoffLauncherBytes,
   buildWindowsHandoffTaskXml,
+  setWindowsDefinitionDepsForTests,
 } from "../windows";
 import { windowsHandoffTaskName } from "../windows-task-gate";
 import {
@@ -213,11 +222,14 @@ import {
 } from "../../process-runner";
 import {
   handoffWindowsHostStop,
+  clearWindowsHostHandoffFailure,
+  sweepWindowsHandoffsAfterRecovery,
   readWindowsHostHandoffFailure,
   refuseWindowsMaintenanceInJob,
   runWindowsHostStopWorker,
   selectWindowsHostStopWorker,
   withdrawWindowsHandoff,
+  type WindowsHostStopHandoff,
 } from "../windows-handoff";
 
 // A pid no machine runs, so a published host is never mistaken for a live one.
@@ -425,6 +437,7 @@ class World {
   breakawayTrials = 0;
   tableScans = 0;
   workerRunning = false;
+  activeWorkerId: string | null = null;
   runs: string[] = [];
   runFails = false;
   /** Starts the worker when the hand-off task is run; null leaves it unstarted. */
@@ -461,6 +474,12 @@ class World {
     }
     const script = decoded(args);
     if (script.includes("AllowDemandStart")) {
+      if (
+        this.workerRunning &&
+        this.activeWorkerId !== null &&
+        script.includes(`Handoff-${this.activeWorkerId}`)
+      )
+        return ok("4");
       this.stateReads += 1;
       await this.onStateRead?.(this.stateReads);
       // A read that asks for run history says nothing for a task that never ran.
@@ -517,6 +536,7 @@ class World {
     const pending = join(this.bootstrapDir, `${HANDOFF_PREFIX}${id}.json`);
     if (this.tamper !== null && existsSync(pending)) await this.tamper(pending);
     this.workerRunning = true;
+    this.activeWorkerId = id;
     try {
       this.workerExit = await runWindowsHostStopWorker(id, async (request) => {
         this.executed.push(request);
@@ -528,6 +548,7 @@ class World {
       return this.workerExit;
     } finally {
       this.workerRunning = false;
+      this.activeWorkerId = null;
     }
   }
 
@@ -571,8 +592,12 @@ beforeEach(async () => {
   await publishHost(HOST_PID);
   cliLog.debug.mockClear();
   cli.matches = true;
+  cli.present = true;
+  cli.digestPresent = true;
+  cli.path = "C:\\Program Files\\Traycer\\traycer.exe";
   cli.sha256 = "a".repeat(64);
   secure.ok = true;
+  secure.throws = false;
   secure.secured.length = 0;
   faults.unlink.remaining = 0;
   faults.rename.remaining = 0;
@@ -1028,6 +1053,18 @@ describe("deciding whether a command is handed off", () => {
       ).resolves.toBeNull();
     });
 
+    it("the published direct host remains local when liveness is indeterminate", async () => {
+      world.table = DIRECT_HOST;
+      world.inJob = true;
+      hostIdentity.verdict = "indeterminate";
+
+      await expect(
+        handoffWindowsHostStop(RESTART, () => Promise.resolve(false)),
+      ).resolves.toBeNull();
+      expect(world.jobProbes).toEqual([]);
+      expect(world.executed).toEqual([]);
+    });
+
     it("the same table with the identity current is the host: it runs locally and starts no probe", async () => {
       world.table = REUSED_PARENT;
       world.inJob = true;
@@ -1170,6 +1207,173 @@ describe("deciding whether a command is handed off", () => {
     await expectNothingChanged();
   });
 
+  it.each([
+    "input",
+    "identity",
+    "profile",
+    "image",
+    "bootstrap",
+    "create",
+    "start",
+  ] as const)(
+    "a proven outside caller falls back locally when %s prevents hand-off",
+    async (failure) => {
+      world.table = BESIDE_HOST;
+      world.inJob = true;
+      if (failure === "identity") world.probeIdentity = "bad";
+      if (failure === "profile") osHome.account = join(osHome.current, "other");
+      if (failure === "image") cli.matches = false;
+      if (failure === "bootstrap") secure.ok = false;
+      if (failure === "create") world.scheduler.refuse = "/Create";
+      if (failure === "start") world.runFails = true;
+
+      await expect(
+        handoffWindowsHostStop(RESTART, () =>
+          Promise.resolve(failure === "input"),
+        ),
+      ).resolves.toBeNull();
+      await expectNothingChanged();
+    },
+  );
+
+  it.each([
+    "missing image",
+    "missing digest",
+    "percent in image",
+    "host task absent",
+    "launcher write",
+    "definition write",
+    "pending write",
+  ] as const)(
+    "pre-publication %s falls back in wait mode and refuses in exit mode",
+    async (failure) => {
+      const originalWrite = bootstrapRecords.writeFileAtomic;
+      const spy = vi
+        .spyOn(bootstrapRecords, "writeFileAtomic")
+        .mockImplementation((path, data) => {
+          const bad =
+            (failure === "launcher write" && path.endsWith(".vbs")) ||
+            (failure === "definition write" && path.endsWith(".xml")) ||
+            (failure === "pending write" &&
+              isPendingRecord(path.split(/[\\/]/u).at(-1) ?? ""));
+          return bad
+            ? Promise.reject(new Error("write denied"))
+            : originalWrite(path, data);
+        });
+      if (failure === "missing image") cli.present = false;
+      if (failure === "missing digest") cli.digestPresent = false;
+      if (failure === "percent in image") cli.path = "C:\\%TEMP%\\traycer.exe";
+      if (failure === "host task absent")
+        world.scheduler.tasks.delete(hostTaskName);
+      try {
+        world.table = BESIDE_HOST;
+        world.inJob = true;
+        await expect(
+          handoffWindowsHostStop(RESTART, () => Promise.resolve(false)),
+        ).resolves.toBeNull();
+        expect(world.executed).toEqual([]);
+        expect(
+          (await bootstrapFiles()).filter((name) =>
+            name.startsWith(HANDOFF_PREFIX),
+          ),
+        ).toEqual([]);
+        world.table = UNDER_HOST;
+        await expect(
+          handoffWindowsHostStop(RESTART, () => Promise.resolve(false)),
+        ).rejects.toThrow();
+        expect(world.executed).toEqual([]);
+        expect(
+          (await bootstrapFiles()).filter((name) =>
+            name.startsWith(HANDOFF_PREFIX),
+          ),
+        ).toEqual([]);
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
+
+  it("a security exception falls back in wait mode and remains an error in exit mode", async () => {
+    secure.throws = true;
+    world.table = BESIDE_HOST;
+    world.inJob = true;
+    await expect(
+      handoffWindowsHostStop(RESTART, () => Promise.resolve(false)),
+    ).resolves.toBeNull();
+    await expectNothingChanged();
+    world.table = UNDER_HOST;
+    await expect(
+      handoffWindowsHostStop(RESTART, () => Promise.resolve(false)),
+    ).rejects.toThrow("security unavailable");
+    await expectNothingChanged();
+  });
+
+  it.each(["foreign", "existing caller task"] as const)(
+    "a %s at the create gate is preserved in both modes",
+    async (kind) => {
+      const foreign = hostTaskXml("LeastPrivilege");
+      setWindowsDefinitionDepsForTests({
+        queryTaskXml: async (name) => {
+          if (name === hostTaskName) return { kind: "xml", xml: foreign };
+          if (name.includes("Handoff-")) {
+            const launcher = join(
+              world.bootstrapDir,
+              `${HANDOFF_PREFIX}${name.split("Handoff-")[1]}.vbs`,
+            );
+            const xml =
+              kind === "foreign"
+                ? foreign
+                : buildWindowsHandoffTaskXml(launcher, foreign);
+            world.scheduler.tasks.set(name, xml);
+            return { kind: "xml", xml };
+          }
+          return { kind: "absent" };
+        },
+        predictCli: () => Promise.reject(new Error("not used")),
+        resolveCli: () => Promise.reject(new Error("not used")),
+      });
+      world.table = BESIDE_HOST;
+      world.inJob = true;
+      await expect(
+        handoffWindowsHostStop(RESTART, () => Promise.resolve(false)),
+      ).resolves.toBeNull();
+      world.table = UNDER_HOST;
+      await expect(
+        handoffWindowsHostStop(RESTART, () => Promise.resolve(false)),
+      ).rejects.toThrow();
+      expect(
+        world.scheduler.commands.filter((command) => command[0] === "/Delete"),
+      ).toEqual([]);
+      expect(
+        [...world.scheduler.tasks.keys()].filter((name) =>
+          name.includes("Handoff-"),
+        ),
+      ).toHaveLength(2);
+      expect(
+        (await bootstrapFiles()).filter((name) =>
+          name.startsWith(HANDOFF_PREFIX),
+        ),
+      ).toEqual([]);
+    },
+  );
+
+  it("a percent in the launcher profile falls back in wait mode and refuses in exit mode", async () => {
+    osHome.current = join(osHome.current, "profile%name");
+    osHome.account = osHome.current;
+    world.bootstrapDir = join(osHome.current, ".traycer-bootstrap");
+    await publishHost(HOST_PID);
+    world.table = BESIDE_HOST;
+    world.inJob = true;
+    await expect(
+      handoffWindowsHostStop(RESTART, () => Promise.resolve(false)),
+    ).resolves.toBeNull();
+    world.table = UNDER_HOST;
+    await expect(
+      handoffWindowsHostStop(RESTART, () => Promise.resolve(false)),
+    ).rejects.toThrow("path contains %");
+    await expectNothingChanged();
+  });
+
   it("lets a command that needs input run where it needs no hand-off", async () => {
     world.table = NO_HOST;
 
@@ -1239,7 +1443,10 @@ describe("the hand-off task and its launcher", () => {
 
     await handoffWindowsHostStop(RESTART, () => Promise.resolve(false));
 
-    expect(secure.secured).toEqual([world.bootstrapDir]);
+    expect(secure.secured.length).toBeGreaterThan(0);
+    expect(secure.secured.every((path) => path === world.bootstrapDir)).toBe(
+      true,
+    );
     expect(action).toContain("wscript.exe");
     expect(action).toContain(`${HANDOFF_PREFIX}`);
     expect(action).toMatch(/-[0-9a-f-]{36}\.vbs/u);
@@ -1895,6 +2102,28 @@ describe("the transfer", () => {
     });
   });
 
+  it.each(["timeout", "worker proof refusal"] as const)(
+    "wait mode runs locally after a verified withdrawal: %s",
+    async (cause) => {
+      world.table = BESIDE_HOST;
+      world.inJob = true;
+      if (cause === "timeout") {
+        world.autoStart = false;
+        world.taskState = () => "4";
+      } else {
+        world.tamper = () => {
+          cli.sha256 = "b".repeat(64);
+          return Promise.resolve();
+        };
+      }
+
+      await expect(
+        handoffWindowsHostStop(RESTART, () => Promise.resolve(false)),
+      ).resolves.toBeNull();
+      await expectNothingChanged();
+    },
+  );
+
   it("states that it is unconfirmed, never that nothing stopped, when Windows will not prove the withdrawal", async () => {
     world.autoStart = false;
     faults.unlink.remaining = Number.POSITIVE_INFINITY;
@@ -2034,7 +2263,7 @@ describe("waiting for a worker's result", () => {
       Promise.resolve(false),
     );
 
-    expect(handoff?.wait).not.toBeNull();
+    expect(handoff?.wait).toEqual(expect.any(Function));
     await expect(handoff?.wait?.()).resolves.toEqual(world.outcome);
     expect(world.waits).toEqual([]);
     expect(
@@ -2063,7 +2292,7 @@ describe("waiting for a worker's result", () => {
     await expect(handoff?.wait?.()).resolves.toEqual(world.outcome);
   });
 
-  it("reports a worker that ended without a result as unconfirmed", async () => {
+  it("mirrors the error outcome a worker records when the command's body fails", async () => {
     world.table = BESIDE_HOST;
     world.inJob = true;
     world.duringExecute = () => Promise.reject(new Error("never settles here"));
@@ -2081,6 +2310,205 @@ describe("waiting for a worker's result", () => {
 
     expect(outcome?.exitCode).toBe(1);
     expect(outcome?.error?.message).toBe("never settles here");
+  });
+
+  it("publishes the worker result even if its failure status cannot be written", async () => {
+    world.table = BESIDE_HOST;
+    world.inJob = true;
+    world.outcome = { exitCode: 3, error: null, data: null, text: ["failed"] };
+    const write = bootstrapRecords.writeFileAtomic;
+    vi.spyOn(bootstrapRecords, "writeFileAtomic").mockImplementation(
+      (path, data) =>
+        path.includes("handoff-failure-")
+          ? Promise.reject(new Error("status denied"))
+          : write(path, data),
+    );
+
+    const handoff = await handoffWindowsHostStop(RESTART, () =>
+      Promise.resolve(false),
+    );
+    await expect(handoff?.wait?.()).resolves.toEqual(world.outcome);
+  });
+
+  it("records the failure status even when the result cannot be written", async () => {
+    world.table = BESIDE_HOST;
+    world.inJob = true;
+    world.outcome = { exitCode: 3, error: null, data: null, text: ["failed"] };
+    const write = bootstrapRecords.writeFileAtomic;
+    vi.spyOn(bootstrapRecords, "writeFileAtomic").mockImplementation(
+      (path, data) =>
+        path.endsWith(".result.json")
+          ? Promise.reject(new Error("result denied"))
+          : write(path, data),
+    );
+
+    const handoff = await handoffWindowsHostStop(RESTART, () =>
+      Promise.resolve(false),
+    );
+    await expect(handoff?.wait?.()).rejects.toThrow("Check Traycer's status");
+    await expect(readWindowsHostHandoffFailure()).resolves.toEqual({
+      command: "host restart",
+      message: "failed",
+    });
+  });
+
+  it("clears the earlier failure before publishing a successful result", async () => {
+    world.table = BESIDE_HOST;
+    world.inJob = true;
+    await mkdir(world.bootstrapDir, { recursive: true });
+    const failure = join(
+      world.bootstrapDir,
+      `handoff-failure-${label.id}.json`,
+    );
+    await writeFile(
+      failure,
+      JSON.stringify({ command: "host stop", message: "old failure" }),
+    );
+    const write = bootstrapRecords.writeFileAtomic;
+    let statusAtResult: boolean | null = null;
+    vi.spyOn(bootstrapRecords, "writeFileAtomic").mockImplementation(
+      (path, data) => {
+        if (path.endsWith(".result.json")) statusAtResult = existsSync(failure);
+        return write(path, data);
+      },
+    );
+
+    const handoff = await handoffWindowsHostStop(RESTART, () =>
+      Promise.resolve(false),
+    );
+    await expect(handoff?.wait?.()).resolves.toEqual(world.outcome);
+    expect(statusAtResult).toBe(false);
+  });
+
+  const UNCONFIRMED =
+    "Traycer could not continue this command outside the terminal. Check Traycer's status before trying again.";
+
+  async function withoutTheResult(): Promise<WindowsHostStopHandoff | null> {
+    world.table = BESIDE_HOST;
+    world.inJob = true;
+    const handoff = await handoffWindowsHostStop(RESTART, () =>
+      Promise.resolve(false),
+    );
+    // The worker claimed the record and ran the command; its result never arrived.
+    expect(world.executed).toHaveLength(1);
+    for (const name of await bootstrapFiles())
+      if (name.endsWith(".result.json"))
+        await rm(join(world.bootstrapDir, name));
+    return handoff;
+  }
+
+  it("reports the result as unconfirmed when the worker claimed the record and ended without writing one", async () => {
+    const handoff = await withoutTheResult();
+
+    expect(
+      (await bootstrapFiles()).filter((name) => name.endsWith(".json")),
+    ).toEqual([]);
+    expect(handoff?.wait).toEqual(expect.any(Function));
+    await expect(handoff?.wait?.()).rejects.toMatchObject({
+      message: UNCONFIRMED,
+    });
+  });
+
+  it("an unconfirmed task state reaches the bounded wait", async () => {
+    const handoff = await withoutTheResult();
+    const id = /Handoff-(.+)$/u.exec(world.runs.at(-1) ?? "")?.[1];
+    if (id === undefined) throw new Error("no hand-off task ran");
+    await writeFile(
+      join(world.bootstrapDir, `${HANDOFF_PREFIX}${id}.claimed.json`),
+      "{}",
+    );
+    world.taskState = () => "unreadable";
+    const before = clock.now;
+
+    await expect(handoff?.wait?.()).rejects.toMatchObject({
+      message: UNCONFIRMED,
+    });
+    expect(clock.now - before).toBeGreaterThanOrEqual(30_000);
+    expect(clock.now - before).toBeLessThan(32_000);
+  });
+
+  it("a running worker can finish after thirty seconds and its result is returned", async () => {
+    const handoff = await withoutTheResult();
+    const id = /Handoff-(.+)$/u.exec(world.runs.at(-1) ?? "")?.[1];
+    if (id === undefined) throw new Error("no hand-off task ran");
+    const prefix = join(world.bootstrapDir, `${HANDOFF_PREFIX}${id}`);
+    await writeFile(`${prefix}.claimed.json`, "{}");
+    world.taskState = () => "4";
+    const before = clock.now;
+    world.onStateRead = async () => {
+      if (clock.now - before >= 35_000)
+        await writeFile(
+          `${prefix}.result.json`,
+          JSON.stringify({
+            ...world.outcome,
+            workerAncestry: "outside-slot",
+            workerInJob: false,
+          }),
+        );
+    };
+
+    await expect(handoff?.wait?.()).resolves.toEqual(world.outcome);
+    expect(clock.now - before).toBeGreaterThanOrEqual(35_000);
+  });
+
+  it("unknown reads between active reads do not end the wait", async () => {
+    const handoff = await withoutTheResult();
+    const id = /Handoff-(.+)$/u.exec(world.runs.at(-1) ?? "")?.[1];
+    if (id === undefined) throw new Error("no hand-off task ran");
+    const prefix = join(world.bootstrapDir, `${HANDOFF_PREFIX}${id}`);
+    await writeFile(`${prefix}.claimed.json`, "{}");
+    const before = clock.now;
+    world.taskState = () => (world.stateReads % 2 === 0 ? "4" : "unreadable");
+    world.onStateRead = async () => {
+      if (clock.now - before >= 35_000)
+        await writeFile(
+          `${prefix}.result.json`,
+          JSON.stringify({
+            ...world.outcome,
+            workerAncestry: "outside-slot",
+            workerInJob: false,
+          }),
+        );
+    };
+
+    await expect(handoff?.wait?.()).resolves.toEqual(world.outcome);
+    expect(clock.now - before).toBeGreaterThanOrEqual(35_000);
+  });
+
+  it("returns a result written during the final task-state read", async () => {
+    const handoff = await withoutTheResult();
+    const id = /Handoff-(.+)$/u.exec(world.runs.at(-1) ?? "")?.[1];
+    if (id === undefined) throw new Error("no hand-off task ran");
+    const prefix = join(world.bootstrapDir, `${HANDOFF_PREFIX}${id}`);
+    await writeFile(`${prefix}.claimed.json`, "{}");
+    world.taskState = () => "3";
+    world.onStateRead = () =>
+      writeFile(
+        `${prefix}.result.json`,
+        JSON.stringify({
+          ...world.outcome,
+          workerAncestry: "outside-slot",
+          workerInJob: false,
+        }),
+      );
+
+    await expect(handoff?.wait?.()).resolves.toEqual(world.outcome);
+  });
+
+  it("reports the result as unconfirmed when the task finished and the claimed record is still there without a result", async () => {
+    const handoff = await withoutTheResult();
+    const id = /Handoff-(.+)$/u.exec(world.runs.at(-1) ?? "")?.[1];
+    if (id === undefined) throw new Error("no hand-off task ran");
+    await writeFile(
+      join(world.bootstrapDir, `${HANDOFF_PREFIX}${id}.claimed.json`),
+      "{}",
+    );
+    world.taskState = () => "3";
+
+    expect(handoff?.wait).toEqual(expect.any(Function));
+    await expect(handoff?.wait?.()).rejects.toMatchObject({
+      message: UNCONFIRMED,
+    });
   });
 });
 
@@ -2105,6 +2533,62 @@ describe("the worker's receipt for the other host commands", () => {
       command: "host restart",
       message: "The host has work in progress.",
     });
+  });
+
+  it.each(["host restart", "host free-port-and-restart"] as const)(
+    "a successful %s that did not restart leaves its explanation in status",
+    async (command) => {
+      const text =
+        "stopped service without relaunch because a packaged update is waiting for its explicit activation; the host is now down";
+      world.outcome = {
+        exitCode: 0,
+        error: null,
+        data:
+          command === "host restart"
+            ? { restarted: false, deferredForParkedActivation: false }
+            : { restartedLabel: null, deferredForParkedActivation: false },
+        text: [text],
+      };
+      const request: WindowsHandoffRequest = {
+        kind: "host",
+        command,
+        args: command.split(" "),
+        cwd: "C:\\work",
+      };
+      await handoffWindowsHostStop(request, () => Promise.resolve(false));
+      expect(world.executed).toEqual([request]);
+      await expect(readWindowsHostHandoffFailure()).resolves.toMatchObject({
+        kind: "no-relaunch",
+        command,
+        message: text,
+      });
+      world.outcome = {
+        exitCode: 0,
+        error: null,
+        data:
+          command === "host restart"
+            ? { restarted: true }
+            : { restartedLabel: label.id },
+        text: ["restarted"],
+      };
+      await handoffWindowsHostStop(request, () => Promise.resolve(false));
+      await expect(readWindowsHostHandoffFailure()).resolves.toBeNull();
+    },
+  );
+
+  it("a waiting caller receives the unchanged no-relaunch result", async () => {
+    world.table = BESIDE_HOST;
+    world.inJob = true;
+    world.outcome = {
+      exitCode: 0,
+      error: null,
+      data: { restarted: false, deferredForParkedActivation: true },
+      text: ["left service untouched pending activation"],
+    };
+    const handoff = await handoffWindowsHostStop(RESTART, () =>
+      Promise.resolve(false),
+    );
+    await expect(handoff?.wait?.()).resolves.toEqual(world.outcome);
   });
 
   it("clears the receipt after the next successful hand-off", async () => {
@@ -2261,7 +2745,7 @@ describe("the worker's receipt for the other host commands", () => {
       const failure = await readWindowsHostHandoffFailure();
       expect(failure).toEqual({
         command: "host restart",
-        message: "Traycer could not confirm the command finished.",
+        message: "Traycer could not start the command. Run it again.",
       });
       expect(await readFile(receiptPath(), "utf8")).not.toContain(
         "private-person",
@@ -2335,6 +2819,7 @@ describe("the worker's receipt for the other host commands", () => {
   it("reads no receipt off Windows", async () => {
     world.outcome = FAILED;
     await handoffWindowsHostStop(RESTART, () => Promise.resolve(false));
+    await expect(readWindowsHostHandoffFailure()).resolves.not.toBeNull();
     setPlatform("linux");
 
     await expect(readWindowsHostHandoffFailure()).resolves.toBeNull();
@@ -2349,8 +2834,16 @@ describe("refusing the maintenance lease inside a job", () => {
     await expect(refuseWindowsMaintenanceInJob()).resolves.toBeUndefined();
   });
 
-  it("refuses only in a job that refuses breakaway, with a live slot, through its own protocol's error", async () => {
+  it("lets a proven outside caller run locally even in a restrictive job", async () => {
     world.table = BESIDE_HOST;
+    world.inJob = true;
+    world.canBreakAway = false;
+
+    await expect(refuseWindowsMaintenanceInJob()).resolves.toBeUndefined();
+  });
+
+  it("refuses an unproven caller in a restrictive job through its own protocol's error", async () => {
+    world.table = INTERPRETER_PARENT;
     world.inJob = true;
     world.canBreakAway = false;
 
@@ -2542,7 +3035,7 @@ describe("the worker's claim by rename", () => {
     // its own text.
     await expect(readWindowsHostHandoffFailure()).resolves.toEqual({
       command: "host restart",
-      message: "Traycer could not confirm the command finished.",
+      message: "Traycer could not start the command. Run it again.",
     });
   });
 });
@@ -2652,6 +3145,158 @@ describe("sweeping abandoned hand-offs", () => {
   const RUNNING = "33333333-3333-4333-8333-333333333333";
   const REPLACED = "44444444-4444-4444-8444-444444444444";
   const OTHER = "55555555-5555-4555-8555-555555555555";
+
+  async function claimedWorker(
+    id: string,
+    request: WindowsHandoffRequest,
+  ): Promise<string[]> {
+    await mkdir(world.bootstrapDir, { recursive: true });
+    const prefix = join(world.bootstrapDir, `${HANDOFF_PREFIX}${id}`);
+    const launcher = `${prefix}.vbs`;
+    const claimed = `${prefix}.claimed.json`;
+    await writeFile(launcher, "launcher");
+    await writeFile(
+      claimed,
+      JSON.stringify({
+        request,
+        profile: osHome.current,
+        dataRoot: osHome.current,
+        slot: null,
+        imageSha256: "a".repeat(64),
+        callerPid: process.pid,
+        callerStartIdentity: CALLER_IDENTITY,
+        mode: "exit",
+      }),
+    );
+    world.scheduler.tasks.set(
+      windowsHandoffTaskName(id),
+      buildWindowsHandoffTaskXml(launcher, hostTaskXml("LeastPrivilege")),
+    );
+    return [claimed, launcher];
+  }
+
+  it("a dead host worker takes precedence over a stored failure", async () => {
+    await claimedWorker(DEAD, RESTART);
+    await writeFile(
+      join(world.bootstrapDir, `handoff-failure-${label.id}.json`),
+      JSON.stringify({ command: "host stop", message: "older failure" }),
+    );
+
+    await expect(readWindowsHostHandoffFailure()).resolves.toEqual({
+      command: "host restart",
+      message: "Traycer could not confirm the command finished.",
+    });
+  });
+
+  it.each(["running", "never ran", "absent", "pending", "result"] as const)(
+    "does not report a dead worker when %s",
+    async (state) => {
+      const [claimed] = await claimedWorker(DEAD, RESTART);
+      if (state === "running") world.taskState = () => "4";
+      if (state === "never ran") world.lastRun = "never-run-result";
+      if (state === "absent")
+        world.scheduler.tasks.delete(windowsHandoffTaskName(DEAD));
+      if (state === "pending")
+        await writeFile(claimed.replace(".claimed.json", ".json"), "pending");
+      if (state === "result")
+        await writeFile(
+          claimed.replace(".claimed.json", ".result.json"),
+          "result",
+        );
+
+      await expect(readWindowsHostHandoffFailure()).resolves.toBeNull();
+    },
+  );
+
+  it.each(["secured", "security refused", "not Windows"] as const)(
+    "automatic recovery sweep: %s",
+    async (state) => {
+      const request: WindowsHandoffRequest = {
+        kind: "move",
+        id: newMigrationId(),
+        revision: 1,
+        acceptedDigest: null,
+        plannedDigest: null,
+      };
+      const paths = await claimedWorker(DEAD, request);
+      if (state === "security refused") secure.ok = false;
+      if (state === "not Windows") setPlatform("linux");
+      await sweepWindowsHandoffsAfterRecovery(osHome.current);
+      expect(paths.every((path) => existsSync(path))).toBe(state !== "secured");
+      expect(deleted(DEAD)).toBe(state === "secured");
+      await expect(readWindowsHostHandoffFailure()).resolves.toBeNull();
+    },
+  );
+
+  it("a worker that dies after another hand-off's launch sweep is retired on its success", async () => {
+    const paths = await claimedWorker(DEAD, RESTART);
+    let alive = true;
+    world.taskState = () => (alive ? "4" : "3");
+    world.duringExecute = () => {
+      alive = false;
+      return Promise.resolve();
+    };
+
+    await handoffWindowsHostStop(RESTART, () => Promise.resolve(false));
+
+    expect(paths.every((path) => !existsSync(path))).toBe(true);
+    expect(deleted(DEAD)).toBe(true);
+    await expect(readWindowsHostHandoffFailure()).resolves.toBeNull();
+  });
+
+  it("a successful hand-off preserves another still-running worker", async () => {
+    const paths = await claimedWorker(DEAD, RESTART);
+    world.taskState = () => "4";
+    await handoffWindowsHostStop(RESTART, () => Promise.resolve(false));
+    expect(paths.every((path) => existsSync(path))).toBe(true);
+    expect(deleted(DEAD)).toBe(false);
+  });
+
+  it("clears a dead worker and its status when a local command succeeds", async () => {
+    const paths = await claimedWorker(DEAD, RESTART);
+    await expect(readWindowsHostHandoffFailure()).resolves.toMatchObject({
+      command: "host restart",
+    });
+
+    await clearWindowsHostHandoffFailure();
+
+    expect(paths.every((path) => !existsSync(path))).toBe(true);
+    expect(deleted(DEAD)).toBe(true);
+    await expect(readWindowsHostHandoffFailure()).resolves.toBeNull();
+  });
+
+  it.each(["host", "move"] as const)(
+    "sweeps a fresh dead %s worker during a hand-off",
+    async (kind) => {
+      const request: WindowsHandoffRequest =
+        kind === "host"
+          ? RESTART
+          : {
+              kind: "move",
+              id: newMigrationId(),
+              revision: 1,
+              acceptedDigest: null,
+              plannedDigest: null,
+            };
+      const paths = await claimedWorker(DEAD, request);
+
+      world.autoStart = false;
+      await expect(
+        handoffWindowsHostStop(RESTART, () => Promise.resolve(false)),
+      ).rejects.toThrow();
+
+      expect(paths.every((path) => !existsSync(path))).toBe(true);
+      expect(deleted(DEAD)).toBe(true);
+      await expect(readWindowsHostHandoffFailure()).resolves.toEqual(
+        kind === "host"
+          ? {
+              command: "host restart",
+              message: "Traycer could not confirm the command finished.",
+            }
+          : null,
+      );
+    },
+  );
 
   it("removes a dead worker's old files and deletes its task through the gate", async () => {
     const paths = await abandoned(DEAD, OLD_MS, "registered");
@@ -2770,6 +3415,7 @@ describe("the caller's exact start stamp and the breakaway evidence", () => {
           : entry,
       );
 
+      world.probeFails = true;
       await expect(
         handoffWindowsHostStop(RESTART, () => Promise.resolve(false)),
       ).rejects.toMatchObject({
@@ -2779,6 +3425,27 @@ describe("the caller's exact start stamp and the breakaway evidence", () => {
 
       expect(world.scheduler.commands).toEqual([]);
       await expectNothingChanged();
+    },
+  );
+
+  it.each([null, "not-a-filetime"])(
+    "a missing or malformed scan stamp uses the native caller identity: %s",
+    async (stamp) => {
+      world.table = UNDER_HOST.map((entry) =>
+        entry.ProcessId === process.pid
+          ? { ...entry, CallerStartIdentity: stamp }
+          : entry,
+      );
+      world.probeIdentity = "133888888888888888";
+
+      const handoff = await handoffWindowsHostStop(RESTART, () =>
+        Promise.resolve(false),
+      );
+      expect(handoff?.wait).toBeNull();
+      expect(world.waits).toEqual([
+        { pid: process.pid, identity: "133888888888888888" },
+      ]);
+      expect(world.executed).toEqual([RESTART]);
     },
   );
 
@@ -3214,6 +3881,165 @@ describe("the worker proves the host's exit cannot end it, by ancestry", () => {
   });
 });
 
+describe("classification diagnostics", () => {
+  it.each([
+    {
+      name: "empty",
+      stdout: "",
+      exitCode: 0,
+      stderr: "",
+      expected: { scan: "exited-zero", refusal: "empty", stderr: "empty" },
+    },
+    {
+      name: "invalid JSON",
+      stdout: "private non-json",
+      exitCode: -1,
+      stderr: "ParserError private",
+      expected: {
+        scan: "no-exit-status",
+        refusal: "not-json",
+        stderr: "parse-error",
+      },
+    },
+    {
+      name: "row",
+      stdout: "[42]",
+      exitCode: 1,
+      stderr: "Access is denied",
+      expected: {
+        scan: "exited-non-zero",
+        refusal: "row-not-object",
+        row: 0,
+        rowCount: 1,
+        stderr: "access-denied",
+      },
+    },
+    {
+      name: "field",
+      stdout: JSON.stringify([
+        { ...rowAt(123, 1, false, 2), ProcessId: "private" },
+      ]),
+      exitCode: 0,
+      stderr: "",
+      expected: {
+        refusal: "field",
+        row: 0,
+        rowCount: 1,
+        field: "ProcessId",
+        shape: "string",
+      },
+    },
+    {
+      name: "duplicate",
+      stdout: JSON.stringify([
+        rowAt(123, 1, false, 2),
+        rowAt(123, 1, false, 2),
+      ]),
+      exitCode: 0,
+      stderr: "",
+      expected: { refusal: "duplicate-pid", row: 1, rowCount: 2 },
+    },
+  ])(
+    "reports $name without raw scan data",
+    async ({ stdout, exitCode, stderr, expected }) => {
+      const base = world.run;
+      runner.run = (command, args) =>
+        command === "powershell.exe"
+          ? Promise.resolve({ stdout, stderr, exitCode })
+          : base(command, args);
+      await handoffWindowsHostStop(RESTART, () => Promise.resolve(false));
+      const call = cliLog.debug.mock.calls.find(
+        ([message]) => message === "Windows hand-off classification",
+      );
+      expect(call?.[1]).toMatchObject({ tableRows: null, tableMiss: expected });
+      expect(JSON.stringify(call?.[1])).not.toContain("private");
+    },
+  );
+
+  it.each([
+    ["is not recognized as the name of a cmdlet", "command-not-found"],
+    ["module could not be loaded", "module-load"],
+    ["constrainedlanguage", "language-mode"],
+    ["invalid namespace", "wmi"],
+    ["other private failure", "other"],
+  ])(
+    "classifies scan stderr as %s without copying it",
+    async (stderr, classification) => {
+      const base = world.run;
+      runner.run = (command, args) =>
+        command === "powershell.exe"
+          ? Promise.resolve({ stdout: "", stderr, exitCode: 1 })
+          : base(command, args);
+      await handoffWindowsHostStop(RESTART, () => Promise.resolve(false));
+      const call = cliLog.debug.mock.calls.find(
+        ([message]) => message === "Windows hand-off classification",
+      );
+      expect(call?.[1]).toMatchObject({
+        tableMiss: {
+          stderr: classification,
+          stderrBytes: Buffer.byteLength(stderr),
+        },
+      });
+      expect(JSON.stringify(call?.[1])).not.toContain(stderr);
+    },
+  );
+
+  it("records the validated caller-to-host links and the host index", async () => {
+    world.table = LIVE_CHAIN;
+    await handoffWindowsHostStop(RESTART, () => Promise.resolve(false));
+    const call = cliLog.debug.mock.calls.find(
+      ([message]) => message === "Windows hand-off classification",
+    );
+    expect(call?.[1]).toMatchObject({
+      tableRows: LIVE_CHAIN.length,
+      tableMiss: null,
+      hostIndex: 3,
+      links: [
+        {
+          pid: process.pid,
+          parentPresent: true,
+          parentValidated: true,
+          parentAge: "older",
+          parentPublishedHost: false,
+        },
+        {
+          parentPresent: true,
+          parentValidated: true,
+          parentAge: "older",
+          parentPublishedHost: false,
+        },
+        {
+          parentPresent: true,
+          parentValidated: true,
+          parentAge: "older",
+          parentPublishedHost: false,
+        },
+        {
+          parentPid: HOST_PID,
+          parentPresent: true,
+          parentValidated: true,
+          parentAge: "older",
+          parentSlot: true,
+          parentPublishedHost: true,
+        },
+      ],
+    });
+  });
+
+  it("records a thrown scan by class without the error message", async () => {
+    world.table = "unreadable";
+    await handoffWindowsHostStop(RESTART, () => Promise.resolve(false));
+    const call = cliLog.debug.mock.calls.find(
+      ([message]) => message === "Windows hand-off classification",
+    );
+    expect(call?.[1]).toMatchObject({
+      tableRows: null,
+      tableMiss: { scan: "threw", error: "Error" },
+    });
+    expect(JSON.stringify(call?.[1])).not.toContain("the scan failed");
+  });
+});
+
 describe("the caller found through its validated parent chain to the published host", () => {
   it.each([
     { name: "in a job that refuses breakaway", inJob: true },
@@ -3262,7 +4088,7 @@ describe("the caller found through its validated parent chain to the published h
       Promise.resolve(false),
     );
 
-    expect(handoff?.wait).not.toBeNull();
+    expect(handoff?.wait).toEqual(expect.any(Function));
   });
 
   it("a verified direct host stays local even when the table has no caller stamp", async () => {

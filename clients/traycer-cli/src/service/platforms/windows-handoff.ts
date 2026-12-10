@@ -3,6 +3,7 @@ import { lstat, readdir, readFile, rename, rm, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, win32 } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { clientProcessIncarnationProbe } from "@traycer-clients/shared/host-lock/data-migration-admission";
 import { writeFileAtomic } from "@traycer/protocol/config/data-bootstrap-records";
 import {
   dataBootstrapDir,
@@ -14,12 +15,13 @@ import {
   runWindowsPowerShell,
 } from "@traycer/protocol/config/data-root-target";
 import { config } from "../../config";
-import { engineBlocker } from "../../data-migration/engine/engine-types";
-import { recordMoveReason } from "../../data-migration/engine/move-reason";
+import { recordHandedOffMoveRefusal } from "../../data-migration/engine/move-reason";
 import {
   asWindowsHostStopWorker,
   windowsHostStopHandoffMode,
   windowsHostStopInputRequired,
+  withWindowsWaitingCaller,
+  type WindowsHandoffMode,
 } from "../../host/windows-host-stop-handoff";
 import { createCliLogger } from "../../logger";
 import {
@@ -65,9 +67,10 @@ import {
   parseWindowsTaskExecAction,
   proveWindowsHandoffWorkerAncestry,
   windowsFailureClass,
-  windowsHandoffTaskFinished,
+  windowsHandoffTaskState,
   windowsHostStopTarget,
   windowsTaskRelocationDeps,
+  type WindowsHandoffTaskState,
 } from "./windows";
 import {
   gateWindowsTaskRun,
@@ -79,9 +82,12 @@ import {
 } from "./windows-task-gate";
 
 const CLAIM_WAIT_MS = 30_000;
+// How long a waiting caller goes without Task Scheduler confirming the worker.
+const UNCONFIRMED_WORKER_WAIT_MS = 30_000;
 const ABANDONED_HANDOFF_AGE_MS = 60 * 60 * 1_000;
 const TASK_STATE_POLL_MS = 1_000;
 const POLL_MS = 100;
+const UNFINISHED_COMMAND = "Traycer could not confirm the command finished.";
 const TASK_OPTIONS = {
   env: undefined,
   cwd: undefined,
@@ -96,9 +102,16 @@ function lastFailurePath(profile: string): string {
 
 export async function readWindowsHostHandoffFailure(): Promise<HostHandoffFailure | null> {
   if (process.platform !== "win32") return null;
+  const profile = homedir();
+  const label = serviceLabelFor(config.environment);
+  const names = await readdir(dataBootstrapDir(profile)).catch(() => []);
+  for await (const { request } of deadHandoffs(profile, label, names)) {
+    if (request.kind === "host")
+      return { command: request.command, message: UNFINISHED_COMMAND };
+  }
   try {
     const record = hostHandoffFailureSchema.safeParse(
-      JSON.parse(await readFile(lastFailurePath(homedir()), "utf8")),
+      JSON.parse(await readFile(lastFailurePath(profile), "utf8")),
     );
     return record.success ? record.data : null;
   } catch {
@@ -106,11 +119,81 @@ export async function readWindowsHostHandoffFailure(): Promise<HostHandoffFailur
   }
 }
 
+export async function clearWindowsHostHandoffFailure(): Promise<void> {
+  if (process.platform !== "win32") return;
+  await clearHandoffFailure(
+    homedir(),
+    serviceLabelFor(config.environment),
+    null,
+  );
+}
+
+async function clearHandoffFailure(
+  profile: string,
+  label: ServiceLabel,
+  currentId: string | null,
+): Promise<void> {
+  const exclude =
+    currentId === null
+      ? null
+      : `${handoffFilePrefix(label)}${currentId}.claimed.json`;
+  const names = (
+    await readdir(dataBootstrapDir(profile)).catch(() => [])
+  ).filter((name) => name !== exclude);
+  if (claimedHandoffIds(label, names).length > 0) {
+    try {
+      const secured = await secureWindowsHandoffBootstrap(profile);
+      if (secured.ok) await sweepDeadHandoffs(profile, label, names);
+    } catch {
+      // Clear the stored failure even when Scheduler cleanup is unavailable.
+    }
+  }
+  await rm(lastFailurePath(profile), { force: true }).catch(() => undefined);
+}
+
+export async function sweepWindowsHandoffsAfterRecovery(
+  profile: string,
+): Promise<void> {
+  if (process.platform !== "win32") return;
+  try {
+    const secured = await secureWindowsHandoffBootstrap(profile);
+    if (secured.ok) {
+      const names = await readdir(dataBootstrapDir(profile));
+      await sweepWindowsHandoffs(
+        profile,
+        serviceLabelFor(config.environment),
+        names,
+      );
+    }
+  } catch {
+    // Recovery's result is independent of retiring old hand-off files.
+  }
+}
+
+function secureWindowsHandoffBootstrap(profile: string) {
+  return ensurePrivateBootstrapDir({
+    bootstrapDir: dataBootstrapDir(profile),
+    platform: "win32",
+    commands: createWindowsDataRootCommands(runWindowsPowerShell),
+  });
+}
+
 export async function refuseWindowsMaintenanceInJob(): Promise<void> {
   if (process.platform !== "win32") return;
   const label = serviceLabelFor(config.environment);
-  const host = await windowsHostStopTarget(label, process.pid, runCommand);
-  if (host === null || !host.slotObserved || host.ancestry === "direct") return;
+  const host = await windowsHostStopTarget(
+    label,
+    process.pid,
+    runCommand,
+    createCliLogger(config.environment),
+  );
+  if (
+    host === null ||
+    !host.slotObserved ||
+    host.ancestry === "direct" ||
+    host.ancestry === "none"
+  )
+    return;
   const self = await probeWindowsJobProcess(runCommand, process.pid).catch(
     () => null,
   );
@@ -239,12 +322,12 @@ async function removeTask(
     if (preflight.task.kind === "caller") {
       finishedXml = preflight.task.xml;
       if (
-        !(await windowsHandoffTaskFinished(
+        (await windowsHandoffTaskState(
           target.handoffId,
           finishedXml,
           runCommand,
           false,
-        ))
+        )) !== "finished"
       )
         return false;
     }
@@ -259,15 +342,103 @@ async function removeTask(
   return true;
 }
 
-async function sweepAbandonedHandoffs(
+function claimedHandoffIds(
+  label: ServiceLabel,
+  names: readonly string[],
+): string[] {
+  const prefix = handoffFilePrefix(label);
+  const suffix = ".claimed.json";
+  const ids: string[] = [];
+  for (const name of names) {
+    if (!name.startsWith(prefix) || !name.endsWith(suffix)) continue;
+    const id = handoffIdSchema.safeParse(
+      name.slice(prefix.length, -suffix.length),
+    );
+    if (id.success) ids.push(id.data);
+  }
+  return ids;
+}
+
+async function* deadHandoffs(
   profile: string,
   label: ServiceLabel,
+  names: readonly string[],
+): AsyncGenerator<{
+  readonly id: string;
+  readonly request: WindowsHandoffRequest;
+}> {
+  const ownership = windowsTaskRelocationDeps().ownership;
+  for (const id of claimedHandoffIds(label, names)) {
+    const paths = handoffPaths(profile, label, id);
+    try {
+      if (
+        (await pendingExists(paths.pending)) ||
+        (await pendingExists(paths.outcome))
+      )
+        continue;
+      const parsed = handoffRecordSchema.safeParse(
+        JSON.parse(await readFile(paths.claimed, "utf8")),
+      );
+      if (!parsed.success) continue;
+      const target = handoffTarget(id, paths.launcher);
+      const gate = await gateWindowsTaskVerb(target, "delete", ownership);
+      if (gate.kind !== "permitted" || gate.task.kind !== "caller") continue;
+      if (
+        (await windowsHandoffTaskState(id, gate.task.xml, runCommand, true)) ===
+          "finished" &&
+        !(await pendingExists(paths.outcome))
+      )
+        yield { id, request: parsed.data.request };
+    } catch {
+      // An unreadable record or task cannot prove a worker ended.
+    }
+  }
+}
+
+async function sweepDeadHandoffs(
+  profile: string,
+  label: ServiceLabel,
+  names: readonly string[],
 ): Promise<void> {
-  const dir = dataBootstrapDir(profile);
+  for await (const { id, request } of deadHandoffs(profile, label, names)) {
+    const paths = handoffPaths(profile, label, id);
+    try {
+      if (
+        !(await removeTask(
+          handoffTarget(id, paths.launcher),
+          paths.launcher,
+          true,
+        ))
+      )
+        continue;
+      if (request.kind === "host") {
+        await writeFileAtomic(
+          lastFailurePath(profile),
+          JSON.stringify({
+            command: request.command,
+            message: UNFINISHED_COMMAND,
+          }),
+        );
+      }
+      await Promise.allSettled(
+        Object.values(paths).map((path) => rm(path, { force: true })),
+      );
+    } catch {
+      // The age pass can retry files that could not be retired here.
+    }
+  }
+}
+
+async function sweepWindowsHandoffs(
+  profile: string,
+  label: ServiceLabel,
+  names: readonly string[],
+): Promise<void> {
+  await sweepDeadHandoffs(profile, label, names);
   const prefix = handoffFilePrefix(label);
   const cutoff = Date.now() - ABANDONED_HANDOFF_AGE_MS;
   const ids = new Set<string>();
-  for (const name of await readdir(dir)) {
+  for (const name of names) {
     if (!name.startsWith(prefix)) continue;
     const suffix =
       /^(.*?)\.(?:json|claimed\.json|refused|result\.json|vbs|xml)$/u.exec(
@@ -371,9 +542,11 @@ async function claimWindowsHandoff(
 async function waitForOutcome(
   path: string,
   claimed: string,
-  finished: () => Promise<boolean>,
+  taskState: () => Promise<WindowsHandoffTaskState>,
 ): Promise<WindowsHandoffOutcome> {
   let nextTaskRead = performance.now() + TASK_STATE_POLL_MS;
+  // Only a read showing the worker's task queued or running extends the wait.
+  let confirmedAt = performance.now();
   for (;;) {
     const raw = await readFile(path, "utf8").catch(() => null);
     if (raw !== null) {
@@ -383,9 +556,16 @@ async function waitForOutcome(
       await rm(path, { force: true }).catch(() => undefined);
       return { exitCode, error, data, text };
     }
-    const readTask = performance.now() >= nextTaskRead;
-    if (readTask) nextTaskRead = performance.now() + TASK_STATE_POLL_MS;
-    if (!(await pendingExists(claimed)) || (readTask && (await finished()))) {
+    let ended = !(await pendingExists(claimed));
+    if (!ended && performance.now() >= nextTaskRead) {
+      const state = await taskState();
+      nextTaskRead = performance.now() + TASK_STATE_POLL_MS;
+      if (state === "active") confirmedAt = performance.now();
+      ended =
+        state === "finished" ||
+        performance.now() - confirmedAt >= UNCONFIRMED_WORKER_WAIT_MS;
+    }
+    if (ended) {
       const result = await readFile(path, "utf8").catch(() => null);
       if (result === null)
         throw refusal("Check Traycer's status before trying again.");
@@ -401,8 +581,29 @@ export async function handoffWindowsHostStop(
 ): Promise<WindowsHostStopHandoff | null> {
   if (process.platform !== "win32") return null;
   const label = serviceLabelFor(config.environment);
-  const host = await windowsHostStopTarget(label, process.pid, runCommand);
-  if (host === null || !host.slotObserved) return null;
+  // The data coordinator cannot write a CLI log in the folder it is moving.
+  const diagnostics =
+    request.kind === "host" ? createCliLogger(config.environment) : null;
+  const host = await windowsHostStopTarget(
+    label,
+    process.pid,
+    runCommand,
+    diagnostics,
+  );
+  // null: the job was not asked about; "probe-failed": asked, no answer.
+  let inRestrictedJob: boolean | "probe-failed" | null = null;
+  const decided = (mode: WindowsHandoffMode | null): void => {
+    diagnostics?.debug("Windows hand-off decision", {
+      ancestry: host?.ancestry ?? null,
+      slotObserved: host?.slotObserved ?? false,
+      inRestrictedJob,
+      mode,
+    });
+  };
+  if (host === null || !host.slotObserved) {
+    decided(null);
+    return null;
+  }
   const caller =
     host.ancestry === "direct" || host.ancestry === "indirect"
       ? null
@@ -410,20 +611,38 @@ export async function handoffWindowsHostStop(
   const mode = await windowsHostStopHandoffMode(
     process.platform,
     () => Promise.resolve(host.ancestry),
-    async () =>
-      caller?.inJob === true && (await windowsJobRefusesBreakaway(runCommand)),
+    async () => {
+      inRestrictedJob = "probe-failed";
+      if (caller === null) return false;
+      const restricted =
+        caller.inJob && (await windowsJobRefusesBreakaway(runCommand));
+      inRestrictedJob = restricted;
+      return restricted;
+    },
   );
+  decided(mode);
   if (mode === null) return null;
-  if (await requiresInput()) throw windowsHostStopInputRequired();
+  const decline = (reason: string): null => {
+    if (mode === "wait") return null;
+    throw refusal(reason);
+  };
+  if (await requiresInput()) {
+    if (mode === "wait") return null;
+    throw windowsHostStopInputRequired();
+  }
+  const identifiedCaller =
+    host.ancestry === "indirect" && host.callerStartIdentity === null
+      ? await probeWindowsJobProcess(runCommand, process.pid).catch(() => null)
+      : caller;
   const callerStartIdentity =
-    host.callerStartIdentity ?? caller?.startIdentity ?? null;
+    host.callerStartIdentity ?? identifiedCaller?.startIdentity ?? null;
   if (callerStartIdentity === null)
-    throw refusal(
+    return decline(
       "Windows could not identify this command. Run the command again.",
     );
   const profile = homedir();
   if (!confirmedWindowsServiceHome())
-    throw refusal(
+    return decline(
       "Traycer's host service runs under a different user profile.",
     );
   const dataRoot = resolveDataRoot(profile, "win32").root;
@@ -437,9 +656,9 @@ export async function handoffWindowsHostStop(
     image.sha256 === null ||
     !(await windowsCliEntryImageMatches(image.path))
   )
-    throw refusal("Run the command again using the installed Traycer CLI.");
+    return decline("Run the command again using the installed Traycer CLI.");
   if (image.path.includes("%") || paths.launcher.includes("%"))
-    throw refusal(
+    return decline(
       "Traycer's path contains %. Run the command from a terminal outside Traycer.",
     );
 
@@ -448,22 +667,25 @@ export async function handoffWindowsHostStop(
     ownership,
   );
   if (registered.kind !== "caller")
-    throw refusal(
+    return decline(
       "Windows could not confirm how Traycer starts on this computer.",
     );
-  const secured = await ensurePrivateBootstrapDir({
-    bootstrapDir: dataBootstrapDir(profile),
-    platform: "win32",
-    commands: createWindowsDataRootCommands(runWindowsPowerShell),
-  });
-  if (!secured.ok)
-    throw refusal(
+  const secured = await secureWindowsHandoffBootstrap(profile).catch(
+    (error: unknown) => {
+      if (mode !== "wait") throw error;
+      return null;
+    },
+  );
+  if (secured?.ok !== true)
+    return decline(
       "Windows could not secure this command. Run the command again.",
     );
-  await sweepAbandonedHandoffs(profile, label).catch(() => undefined);
+  const names = await readdir(dataBootstrapDir(profile)).catch(() => []);
+  await sweepWindowsHandoffs(profile, label, names).catch(() => undefined);
 
   let published = false;
   let claimed = false;
+  let launcherWritten = false;
   let registeredXml: string | null = null;
   let startFailure: string | null = null;
   let taskAction: HandoffTaskAction = "check";
@@ -477,6 +699,7 @@ export async function handoffWindowsHostStop(
       paths.launcher,
       buildWindowsHandoffLauncherBytes(image.path, profile, label.devSlot, id),
     );
+    launcherWritten = true;
     const xml = buildWindowsHandoffTaskXml(paths.launcher, registered.xml);
     await create.exec(
       runCommand,
@@ -524,7 +747,12 @@ export async function handoffWindowsHostStop(
       if (now >= deadline) break;
       if (now >= nextTaskRead) {
         if (
-          await windowsHandoffTaskFinished(id, registeredXml, runCommand, true)
+          (await windowsHandoffTaskState(
+            id,
+            registeredXml,
+            runCommand,
+            true,
+          )) === "finished"
         )
           break;
         nextTaskRead = performance.now() + TASK_STATE_POLL_MS;
@@ -549,14 +777,17 @@ export async function handoffWindowsHostStop(
         claimed = !(await withdrawWindowsHandoff(paths.pending, request.kind));
     } finally {
       await rm(paths.xml, { force: true }).catch(() => undefined);
-      if (!claimed)
+      if (!claimed && launcherWritten) {
         await removeTask(target, paths.launcher, false).catch(() => undefined);
+        if (!published)
+          await rm(paths.launcher, { force: true }).catch(() => undefined);
+      }
     }
   }
   if (!claimed) {
     const reason = await readFile(paths.refused, "utf8").catch(() => null);
     await rm(paths.refused, { force: true }).catch(() => undefined);
-    throw refusal(
+    return decline(
       reason ?? startFailure ?? "Nothing was stopped. Run the command again.",
     );
   }
@@ -567,8 +798,8 @@ export async function handoffWindowsHostStop(
         ? () =>
             waitForOutcome(paths.outcome, paths.claimed, () =>
               xml === null
-                ? Promise.resolve(false)
-                : windowsHandoffTaskFinished(id, xml, runCommand, false),
+                ? Promise.resolve("unknown")
+                : windowsHandoffTaskState(id, xml, runCommand, false),
             )
         : null,
   };
@@ -662,7 +893,15 @@ export async function runWindowsHostStopWorker(
     assertWorkerDataRoot(profile, record.dataRoot);
     moveRunning = record.request.kind === "move";
     outcome = await asWindowsHostStopWorker(record.mode, () =>
-      execute(record.request),
+      record.mode === "wait"
+        ? withWindowsWaitingCaller(
+            {
+              pid: record.callerPid,
+              startIdentity: record.callerStartIdentity,
+            },
+            () => execute(record.request),
+          )
+        : execute(record.request),
     );
   } catch (error) {
     outcome = windowsHandoffErrorOutcome(toCliError(error));
@@ -670,9 +909,69 @@ export async function runWindowsHostStopWorker(
       startFailure =
         error instanceof WindowsWorkerProofRefusal || error instanceof CliError
           ? error.message
-          : "Traycer could not confirm the command finished.";
+          : "Traycer could not start the command. Run it again.";
   }
   try {
+    // A successful hand-off retires earlier dead receipts before writing
+    // its own outcome, including a restart that deliberately did not relaunch.
+    // A move's failure goes where its hand-off line sent the person, `traycer data status`:
+    // the engine records its own, the worker one thrown before the move ran.
+    // A host command's returned failure is written only when its result has
+    // no other home (an update's is its attempt); one thrown before its body
+    // ran is written for every host command, since nothing else records it.
+    // Before the result, so a caller handed its result reads a status that
+    // already agrees with it; neither write's failure skips the other.
+    const last = lastFailurePath(profile);
+    try {
+      if (outcome.exitCode === 0) {
+        await clearHandoffFailure(profile, label, id);
+        if (
+          record.request.kind === "host" &&
+          typeof outcome.data === "object" &&
+          outcome.data !== null &&
+          ((record.request.command === "host restart" &&
+            "restarted" in outcome.data &&
+            outcome.data.restarted === false) ||
+            (record.request.command === "host free-port-and-restart" &&
+              "restartedLabel" in outcome.data &&
+              outcome.data.restartedLabel === null))
+        ) {
+          await writeFileAtomic(
+            last,
+            JSON.stringify({
+              command: record.request.command,
+              kind: "no-relaunch",
+              message: outcome.text.at(-1) ?? "Traycer did not restart.",
+            }),
+          );
+        }
+      } else if (record.request.kind === "move") {
+        if (startFailure !== null)
+          await recordHandedOffMoveRefusal(
+            dataBootstrapDir(profile),
+            clientProcessIncarnationProbe,
+            record.request,
+            startFailure,
+          );
+      } else if (
+        startFailure !== null ||
+        record.request.command !== "host update"
+      ) {
+        await writeFileAtomic(
+          last,
+          JSON.stringify({
+            command: record.request.command,
+            message:
+              startFailure ??
+              outcome.error?.message ??
+              outcome.text.at(-1) ??
+              UNFINISHED_COMMAND,
+          }),
+        );
+      }
+    } catch {
+      // A status that cannot be written must not keep the result from the caller.
+    }
     const worker = { workerAncestry, workerInJob };
     if (record.mode === "wait")
       await writeFileAtomic(
@@ -683,42 +982,6 @@ export async function runWindowsHostStopWorker(
       await writeFileAtomic(paths.outcome, JSON.stringify(worker)).catch(
         () => undefined,
       );
-    // Any handed-off command that finishes clears the line. A move's failure
-    // goes where its hand-off line sent the person, `traycer data status`:
-    // the engine records its own, the worker one thrown before the move ran.
-    // A host command's returned failure is written only when its result has
-    // no other home (an update's is its attempt); one thrown before its body
-    // ran is written for every host command, since nothing else records it.
-    const last = lastFailurePath(profile);
-    if (outcome.exitCode === 0) {
-      await rm(last, { force: true });
-    } else if (record.request.kind === "move") {
-      if (startFailure !== null)
-        await recordMoveReason(
-          dataBootstrapDir(profile),
-          record.request.id,
-          engineBlocker(
-            "move-handoff-refused",
-            record.request.id,
-            startFailure,
-          ),
-        );
-    } else if (
-      startFailure !== null ||
-      record.request.command !== "host update"
-    ) {
-      await writeFileAtomic(
-        last,
-        JSON.stringify({
-          command: record.request.command,
-          message:
-            startFailure ??
-            outcome.error?.message ??
-            outcome.text.at(-1) ??
-            "Traycer could not confirm the command finished.",
-        }),
-      );
-    }
   } finally {
     await removeTask(
       handoffTarget(id, paths.launcher),

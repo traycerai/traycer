@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ServiceMutationAuthorityError } from "../../service/mutation-authority";
 
 /** The clock the claim retry reads and sleeps on: a sleep moves it. */
-const clock = vi.hoisted(() => ({ now: 0 }));
+const clock = vi.hoisted(() => ({ now: 0, overshoot: 0 }));
 vi.mock("node:timers/promises", () => ({
   setTimeout: (ms: number): Promise<void> => {
-    clock.now += ms;
+    clock.now += ms + clock.overshoot;
     return Promise.resolve();
   },
 }));
@@ -114,12 +115,15 @@ describe("retryWindowsHostStopClaim", () => {
   const DENIED: Answer = { denied: true };
   const GRANTED: Answer = { denied: false };
   const isDenied = (answer: Answer): boolean => answer.denied;
+  const discard = (answer: Answer): Promise<boolean> =>
+    Promise.resolve(!answer.denied);
   // Host rule: a terminal is busy for 10 s after output; five more seconds
   // for the host to see the caller finish.
   const SETTLE_MS = 15_000;
 
   beforeEach(() => {
     clock.now = 1_000;
+    clock.overshoot = 0;
     vi.spyOn(performance, "now").mockImplementation(() => clock.now);
   });
 
@@ -145,9 +149,9 @@ describe("retryWindowsHostStopClaim", () => {
   it("outside the worker, a denied claim is the answer: asked once, never re-asked", async () => {
     const { claim, asked } = scripted([DENIED, GRANTED]);
 
-    await expect(retryWindowsHostStopClaim(claim, isDenied)).resolves.toBe(
-      DENIED,
-    );
+    await expect(
+      retryWindowsHostStopClaim(claim, isDenied, discard),
+    ).resolves.toBe(DENIED);
     expect(asked).toHaveLength(1);
   });
 
@@ -156,7 +160,7 @@ describe("retryWindowsHostStopClaim", () => {
 
     await expect(
       asWindowsHostStopWorker("exit", () =>
-        retryWindowsHostStopClaim(claim, isDenied),
+        retryWindowsHostStopClaim(claim, isDenied, discard),
       ),
     ).resolves.toBe(GRANTED);
     expect(asked).toHaveLength(1);
@@ -167,7 +171,7 @@ describe("retryWindowsHostStopClaim", () => {
 
     await expect(
       asWindowsHostStopWorker("exit", () =>
-        retryWindowsHostStopClaim(claim, isDenied),
+        retryWindowsHostStopClaim(claim, isDenied, discard),
       ),
     ).resolves.toBe(GRANTED);
     expect(asked).toEqual([1_000, 1_500, 2_000, 2_500]);
@@ -178,7 +182,7 @@ describe("retryWindowsHostStopClaim", () => {
 
     await expect(
       asWindowsHostStopWorker("exit", () =>
-        retryWindowsHostStopClaim(claim, isDenied),
+        retryWindowsHostStopClaim(claim, isDenied, discard),
       ),
     ).resolves.toBe(DENIED);
 
@@ -194,10 +198,40 @@ describe("retryWindowsHostStopClaim", () => {
 
     await expect(
       asWindowsHostStopWorker("wait", () =>
-        retryWindowsHostStopClaim(claim, isDenied),
+        retryWindowsHostStopClaim(claim, isDenied, discard),
       ),
     ).resolves.toBe(DENIED);
     expect(asked).toHaveLength(1);
+  });
+
+  it("keeps a denial when a subsequent claim fails", async () => {
+    const claim = vi
+      .fn<() => Promise<Answer>>()
+      .mockResolvedValueOnce(DENIED)
+      .mockRejectedValueOnce(new Error("host disconnected"));
+
+    await expect(
+      asWindowsHostStopWorker("exit", () =>
+        retryWindowsHostStopClaim(claim, isDenied, discard),
+      ),
+    ).resolves.toBe(DENIED);
+    expect(claim).toHaveBeenCalledTimes(2);
+  });
+
+  it("propagates lost mutation authority after a denial", async () => {
+    const failure = new ServiceMutationAuthorityError(
+      new Error("authority lost"),
+    );
+    const claim = vi
+      .fn<() => Promise<Answer>>()
+      .mockResolvedValueOnce(DENIED)
+      .mockRejectedValueOnce(failure);
+    await expect(
+      asWindowsHostStopWorker("exit", () =>
+        retryWindowsHostStopClaim(claim, isDenied, discard),
+      ),
+    ).rejects.toBe(failure);
+    expect(claim).toHaveBeenCalledTimes(2);
   });
 
   it("in the worker, only a denied answer is re-asked: a rejection ends the retry at once", async () => {
@@ -206,13 +240,85 @@ describe("retryWindowsHostStopClaim", () => {
 
     await expect(
       asWindowsHostStopWorker("exit", () =>
-        retryWindowsHostStopClaim(() => {
-          asked += 1;
-          return Promise.reject(failure);
-        }, isDenied),
+        retryWindowsHostStopClaim(
+          () => {
+            asked += 1;
+            return Promise.reject(failure);
+          },
+          isDenied,
+          discard,
+        ),
       ),
     ).rejects.toBe(failure);
     expect(asked).toBe(1);
+  });
+
+  it("does not start a wait when less than an interval remains", async () => {
+    const claim = vi
+      .fn<(deadline: number | null) => Promise<Answer>>()
+      .mockImplementation(async () => {
+        clock.now += 14_800;
+        return DENIED;
+      });
+    await expect(
+      asWindowsHostStopWorker("exit", () =>
+        retryWindowsHostStopClaim(claim, isDenied, discard),
+      ),
+    ).resolves.toBe(DENIED);
+    expect(claim).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not send a re-ask if a delayed wait crosses the deadline", async () => {
+    clock.overshoot = 600;
+    const claim = vi
+      .fn<(deadline: number | null) => Promise<Answer>>()
+      .mockImplementation(async () => {
+        clock.now += 14_000;
+        return DENIED;
+      });
+    await expect(
+      asWindowsHostStopWorker("exit", () =>
+        retryWindowsHostStopClaim(claim, isDenied, discard),
+      ),
+    ).resolves.toBe(DENIED);
+    expect(claim).toHaveBeenCalledTimes(1);
+    expect(clock.now).toBeGreaterThan(16_000);
+  });
+
+  it("releases a grant arriving after the deadline and returns busy", async () => {
+    const release = vi.fn(async (answer: Answer) => !answer.denied);
+    const claim = vi
+      .fn<(deadline: number | null) => Promise<Answer>>()
+      .mockResolvedValueOnce(DENIED)
+      .mockImplementationOnce(async () => {
+        clock.now += 15_000;
+        return GRANTED;
+      });
+    await expect(
+      asWindowsHostStopWorker("exit", () =>
+        retryWindowsHostStopClaim(claim, isDenied, release),
+      ),
+    ).resolves.toBe(DENIED);
+    expect(claim.mock.calls[0]).toEqual([null]);
+    expect(claim.mock.calls[1]).toEqual([16_000]);
+    expect(release).toHaveBeenCalledExactlyOnceWith(GRANTED);
+  });
+
+  it("does not discard a terminal refusal arriving at the deadline", async () => {
+    const terminal = { denied: false, refusal: true };
+    const claim = vi
+      .fn<() => Promise<Answer>>()
+      .mockResolvedValueOnce(DENIED)
+      .mockImplementationOnce(async () => {
+        clock.now += 15_000;
+        return terminal;
+      });
+    const release = vi.fn(async () => false);
+    await expect(
+      asWindowsHostStopWorker("exit", () =>
+        retryWindowsHostStopClaim(claim, isDenied, release),
+      ),
+    ).resolves.toBe(terminal);
   });
 
   it("the worker scope covers only the work run inside it", async () => {
@@ -220,9 +326,9 @@ describe("retryWindowsHostStopClaim", () => {
     const outside = scripted([DENIED]);
 
     const worker = asWindowsHostStopWorker("exit", () =>
-      retryWindowsHostStopClaim(inside.claim, isDenied),
+      retryWindowsHostStopClaim(inside.claim, isDenied, discard),
     );
-    const plain = retryWindowsHostStopClaim(outside.claim, isDenied);
+    const plain = retryWindowsHostStopClaim(outside.claim, isDenied, discard);
 
     await expect(plain).resolves.toBe(DENIED);
     await expect(worker).resolves.toBe(DENIED);

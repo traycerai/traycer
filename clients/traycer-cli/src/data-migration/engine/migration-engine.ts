@@ -1415,9 +1415,11 @@ async function forwardPlanned(
     quiescePlan.actions,
     { ...rootsOf(journal), bootstrapDir },
   );
+  // Arming clears every earlier reason, this move's own included, so any
+  // reason recorded after it is this run's.
   try {
     for (const id of listMigrationJournalIdsSync(bootstrapDir)) {
-      if (id !== journal.id) await removeMoveReason(bootstrapDir, id);
+      await removeMoveReason(bootstrapDir, id);
     }
   } catch {
     // Retiring diagnostics must not prevent an armed move from starting.
