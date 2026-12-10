@@ -1375,7 +1375,7 @@ describe("sandbox usage resource subscriptions", () => {
       coverage: "complete",
       windowDays: 7,
       timezone: "UTC",
-      fromAtMs: Date.UTC(2026, 11, 9),
+      fromAtMs: Date.UTC(2026, 11, 8),
       toAtMs: Date.UTC(2026, 11, 11),
       days: [
         { date: "2026-12-09", settledAmountMc: 12345 },
@@ -1395,21 +1395,16 @@ describe("sandbox usage resource subscriptions", () => {
       const series = Array.isArray(chart.series)
         ? chart.series
         : [chart.series];
-      expect(
-        series.some(
-          (entry) =>
-            entry?.data?.includes(12.345) === true &&
-            entry.data.includes(-0.25),
-        ),
-      ).toBe(true);
+      expect(series[0]?.data).toEqual([0, 12.345, -0.25]);
     });
     const exactTable = screen.getByRole("table", {
       name: "Settled sandbox charges",
     });
-    expect(within(exactTable).getAllByRole("row")).toHaveLength(3);
+    expect(within(exactTable).getAllByRole("row")).toHaveLength(4);
+    const filledDay = within(exactTable).getByRole("row", { name: /Dec 8/ });
+    expect(within(filledDay).getByText("$0.00")).toBeDefined();
     expect(within(exactTable).getByText("Dec 9")).toBeDefined();
     expect(within(exactTable).getByText("Dec 10")).toBeDefined();
-    expect(within(exactTable).queryByText("Dec 8")).toBeNull();
     expect(screen.getByTestId("usage-daily-chart-data-table")).toBe(exactTable);
     expect(screen.getAllByRole("table")).toHaveLength(1);
     expect(within(exactTable).getByText("$12.345")).toBeDefined();
@@ -1439,33 +1434,206 @@ describe("sandbox usage resource subscriptions", () => {
     expect(within(last).getByText("$2.50")).toBeDefined();
   });
 
-  it.each(["partial", "unavailable"] as const)(
-    "does not plot invented zero days for %s reporting",
-    async (coverage) => {
-      fake.dailyCharges =
-        coverage === "partial"
-          ? {
-              coverage: "partial",
-              windowDays: 7,
-              timezone: "UTC",
-              fromAtMs: Date.UTC(2026, 11, 4),
-              toAtMs: Date.UTC(2026, 11, 11),
-              days: [{ date: "2026-12-10", settledAmountMc: 12345 }],
-            }
-          : null;
-      mountUsage("sleeping", false, "task");
-      expect(
-        await screen.findByRole("heading", { name: "Daily sandbox cost" }),
-      ).toBeDefined();
-      const heading = screen.getByRole("heading", {
-        name: "Daily sandbox cost",
-      });
-      const section = heading.parentElement;
-      if (section === null) throw new Error("Missing daily cost section");
-      expect(within(section).getByText("Unavailable")).toBeDefined();
-      expect(within(section).queryByTestId("usage-daily-chart")).toBeNull();
-    },
-  );
+  it("shows partial daily values with gaps for unknown dates and preserves explicit zero", async () => {
+    fake.dailyCharges = {
+      coverage: "partial",
+      windowDays: 7,
+      timezone: "UTC",
+      fromAtMs: Date.UTC(2026, 11, 8),
+      toAtMs: Date.UTC(2026, 11, 12),
+      days: [
+        { date: "2026-12-09", settledAmountMc: 12345 },
+        { date: "2026-12-11", settledAmountMc: 0 },
+      ],
+    };
+    mountUsage("sleeping", false, "task");
+    const heading = await screen.findByRole("heading", {
+      name: "Daily sandbox cost",
+    });
+    const section = heading.parentElement;
+    if (section === null) throw new Error("Missing daily cost section");
+    expect(within(section).getByText("Partial coverage")).toBeDefined();
+    const table = await within(section).findByRole("table", {
+      name: "Settled sandbox charges",
+    });
+    const missingFirst = within(table).getByRole("row", { name: /Dec 8/ });
+    const known = within(table).getByRole("row", { name: /Dec 9/ });
+    const missingSecond = within(table).getByRole("row", { name: /Dec 10/ });
+    const zero = within(table).getByRole("row", { name: /Dec 11/ });
+    expect(within(missingFirst).getByText("Unavailable")).toBeDefined();
+    expect(within(known).getByText("$12.345")).toBeDefined();
+    expect(within(missingSecond).getByText("Unavailable")).toBeDefined();
+    expect(within(zero).getByText("$0.00")).toBeDefined();
+    expect(screen.getAllByRole("table")).toHaveLength(1);
+    await waitFor(() => {
+      const option = getEChartsMockInstances().at(-1)?.options.at(-1);
+      if (option === undefined) throw new Error("No daily chart option");
+      const chart = option as UsageChartOption;
+      const series = Array.isArray(chart.series)
+        ? chart.series
+        : [chart.series];
+      expect(series[0]?.data).toEqual([null, 12.345, null, 0]);
+      expect(series[0]?.showSymbol).toBe(true);
+      const tooltip = Array.isArray(chart.tooltip)
+        ? chart.tooltip[0]
+        : chart.tooltip;
+      const format = tooltip?.formatter;
+      if (typeof format !== "function")
+        throw new Error("Missing daily chart tooltip");
+      const point = {
+        componentType: "series",
+        componentSubType: "line",
+        componentIndex: 0,
+        seriesName: "Sandbox",
+        name: "Dec 9",
+        dataIndex: 1,
+        data: 12.345,
+        value: 12.345,
+        color: "var(--usage-series-1)",
+        $vars: [],
+      };
+      expect(format([point], "", () => undefined)).toContain("$12.345");
+      const missing = format(
+        [
+          {
+            ...point,
+            name: "Dec 8",
+            dataIndex: 0,
+            data: null,
+            value: undefined,
+          },
+        ],
+        "",
+        () => undefined,
+      );
+      expect(missing).toContain("Unavailable");
+      expect(missing).not.toContain("$0.00");
+      const explicitZero = format(
+        [{ ...point, name: "Dec 11", dataIndex: 3, data: 0, value: 0 }],
+        "",
+        () => undefined,
+      );
+      expect(explicitZero).toContain("$0.00");
+      expect(explicitZero).not.toContain("Unavailable");
+    });
+  });
+
+  it("keeps an isolated known day visible on a partial multi-day chart", async () => {
+    fake.dailyCharges = {
+      coverage: "partial",
+      windowDays: 7,
+      timezone: "UTC",
+      fromAtMs: Date.UTC(2026, 11, 8),
+      toAtMs: Date.UTC(2026, 11, 11),
+      days: [{ date: "2026-12-09", settledAmountMc: 1250 }],
+    };
+    mountUsage("sleeping", false, "task");
+    const table = await screen.findByRole("table", {
+      name: "Settled sandbox charges",
+    });
+    expect(
+      within(within(table).getByRole("row", { name: /Dec 9/ })).getByText(
+        "$1.25",
+      ),
+    ).toBeDefined();
+    await waitFor(() => {
+      const option = getEChartsMockInstances().at(-1)?.options.at(-1);
+      if (option === undefined) throw new Error("No daily chart option");
+      const chart = option as UsageChartOption;
+      const series = Array.isArray(chart.series)
+        ? chart.series
+        : [chart.series];
+      expect(series[0]?.data).toEqual([null, 1.25, null]);
+      expect(series[0]?.showSymbol).toBe(true);
+    });
+  });
+
+  it("renders an isolated partial point on a dense 90-day SVG chart", async () => {
+    const firstDay = Date.UTC(2026, 0, 1);
+    fake.dailyCharges = {
+      coverage: "partial",
+      windowDays: 90,
+      timezone: "UTC",
+      fromAtMs: firstDay,
+      toAtMs: firstDay + 90 * 86_400_000,
+      days: [{ date: "2026-01-02", settledAmountMc: 1250 }],
+    };
+    mountUsage("sleeping", false, "task");
+    await screen.findByTestId("usage-daily-chart");
+    let option: UsageChartOption | undefined;
+    await waitFor(() => {
+      const captured = getEChartsMockInstances().at(-1)?.options.at(-1);
+      if (captured === undefined) throw new Error("No daily chart option");
+      option = captured as UsageChartOption;
+      const series = Array.isArray(option.series)
+        ? option.series
+        : [option.series];
+      expect(series[0]?.data).toHaveLength(90);
+      expect(series[0]?.data?.[1]).toBe(1.25);
+    });
+    if (option === undefined) throw new Error("No daily chart option");
+    const [echarts, charts, components, renderers] = await Promise.all([
+      vi.importActual<typeof import("echarts/core")>("echarts/core"),
+      vi.importActual<typeof import("echarts/charts")>("echarts/charts"),
+      vi.importActual<typeof import("echarts/components")>(
+        "echarts/components",
+      ),
+      vi.importActual<typeof import("echarts/renderers")>("echarts/renderers"),
+    ]);
+    echarts.use([
+      charts.LineChart,
+      components.GridComponent,
+      components.TooltipComponent,
+      renderers.SVGRenderer,
+    ]);
+    const chart = echarts.init(null, null, {
+      renderer: "svg",
+      ssr: true,
+      width: 320,
+      height: 200,
+    });
+    try {
+      chart.setOption(option);
+      expect(chart.renderToSVGString()).toContain("<svg");
+      // ECharts keeps its series data accessor private in TypeScript but exposes it at runtime.
+      const call = (
+        target: object,
+        methodName: string,
+        args: readonly unknown[],
+      ): unknown => {
+        const method: unknown = Reflect.get(target, methodName);
+        if (typeof method !== "function")
+          throw new Error(`Missing ECharts ${methodName}`);
+        const result: unknown = Reflect.apply(method, target, args);
+        return result;
+      };
+      const model = call(chart, "getModel", []);
+      if (typeof model !== "object" || model === null)
+        throw new Error("Missing chart model");
+      const series = call(model, "getSeriesByIndex", [0]);
+      if (typeof series !== "object" || series === null)
+        throw new Error("Missing chart series");
+      const data = call(series, "getData", []);
+      if (typeof data !== "object" || data === null)
+        throw new Error("Missing series data");
+      expect(call(data, "getItemGraphicEl", [0])).toBeUndefined();
+      expect(call(data, "getItemGraphicEl", [1])).toBeDefined();
+    } finally {
+      chart.dispose();
+    }
+  });
+
+  it("does not plot daily charges when reporting is unavailable", async () => {
+    fake.dailyCharges = null;
+    mountUsage("sleeping", false, "task");
+    const heading = await screen.findByRole("heading", {
+      name: "Daily sandbox cost",
+    });
+    const section = heading.parentElement;
+    if (section === null) throw new Error("Missing daily cost section");
+    expect(within(section).getByText("Unavailable")).toBeDefined();
+    expect(within(section).queryByTestId("usage-daily-chart")).toBeNull();
+  });
 
   it("withholds a malformed complete window exceeding the allowed local dates", async () => {
     fake.dailyCharges = {

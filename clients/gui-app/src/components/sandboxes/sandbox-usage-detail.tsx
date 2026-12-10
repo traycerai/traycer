@@ -502,7 +502,6 @@ function SandboxDailyChargeChart(props: {
     );
   if (
     charges === null ||
-    charges.coverage !== "complete" ||
     charges.toAtMs <= charges.fromAtMs ||
     !Number.isFinite(new Date(charges.fromAtMs).getTime()) ||
     !Number.isFinite(new Date(charges.toAtMs - 1).getTime())
@@ -534,17 +533,24 @@ function SandboxDailyChargeChart(props: {
     );
   const dates = lastNCalendarDays(dayCount, timezone, charges.toAtMs - 1);
   const columns = dates.map((day) => {
-    const total = (amounts.get(day) ?? 0) / 1000;
+    const amount = amounts.get(day);
+    if (amount === undefined && charges.coverage === "partial")
+      return { day, total: 0, segments: [] };
+    const total = (amount ?? 0) / 1000;
     return { day, total, segments: [{ seriesKey: "Sandbox", value: total }] };
   });
   return (
     <section className="space-y-2">
       <h4 className="text-ui-sm font-semibold">Daily sandbox cost</h4>
+      {charges.coverage === "partial" ? (
+        <p className="text-ui-sm text-muted-foreground">Partial coverage</p>
+      ) : null}
       <UsageDailyChart
         columns={columns}
         scale={SANDBOX_CHART_SCALE}
         metric="cost"
         groupBy="sandbox"
+        missingAsGap={charges.coverage === "partial"}
         formatValue={(value) =>
           formatSandboxMillicredits(Math.round(value * 1000))
         }
