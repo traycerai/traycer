@@ -498,7 +498,7 @@ export async function attachFileAttachment(input: {
       press: input.press,
     });
     if (readFileAttachmentUploadStatus(attrs.id) !== "uploading") return;
-    if (outcome === "cancelled") {
+    if (outcome === "cancelled" || !fileUploadIsCurrent(signal, input.press)) {
       setUploadEntry(attrs.id, { status: "cancelled", controller });
       return;
     }
