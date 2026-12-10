@@ -867,6 +867,7 @@ describe("DraftRuntimeRegistry", () => {
     if (runtimeA === null || runtimeB === null)
       throw new Error("expected keyed draft runtimes");
     const failure = new Error("draft-a local write failed");
+    let failWrite = true;
     draftRuntimeRegistry.configure({
       read: (draftId) => {
         const draft = useLandingDraftStore
@@ -877,7 +878,10 @@ describe("DraftRuntimeRegistry", () => {
           : { content: draft.content, selection: draft.selection };
       },
       write: (draftId, nextContent, selection) => {
-        if (draftId === "draft-a") throw failure;
+        if (draftId === "draft-a" && failWrite) {
+          runtimeA.setSelection({ from: 1, to: 1 });
+          throw failure;
+        }
         useLandingDraftStore
           .getState()
           .setDraftContent(draftId, nextContent, selection);
@@ -904,7 +908,57 @@ describe("DraftRuntimeRegistry", () => {
         .getState()
         .drafts.find((draft) => draft.id === "draft-b")?.content,
     ).toEqual(incomingB.portable.content);
+    failWrite = false;
+    runtimeA.flush();
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === "draft-a"),
+    ).toMatchObject({
+      content: content("pending local A"),
+      selection: { from: 1, to: 1 },
+    });
   });
+
+  it.each(["single", "batch"] as const)(
+    "applies the accepted host caret when workspace changes through the %s path",
+    (path) => {
+      const initial = landingDocument("draft-a", 1, "same body");
+      expect(applyLandingHostDocument(initial, initial.portable.content)).toBe(true);
+      const runtime = draftRuntimeRegistry.attach("draft-a");
+      if (runtime === null) throw new Error("expected keyed draft runtime");
+      runtime.setSelection({ from: 5, to: 5 });
+      const hostSelection = { from: 2, to: 2 };
+      const changed = {
+        ...initial,
+        revision: 2,
+        workspace: {
+          folders: ["/project"],
+          folderInfoByPath: {
+            "/project": {
+              path: "/project",
+              name: "project",
+              repoIdentifier: null,
+              hostId: initial.ownerHostId,
+            },
+          },
+          primaryPath: "/project",
+        },
+        portable: { ...initial.portable, selection: hostSelection },
+      };
+      if (path === "single") {
+        expect(applyLandingHostDocument(changed, changed.portable.content)).toBe(true);
+      } else {
+        expect(applyLandingHostDocuments([changed])).toEqual([{ taken: true }]);
+      }
+      expect(runtime.store.getState().selection).toEqual(hostSelection);
+      vi.advanceTimersByTime(300);
+      expect(
+        useLandingDraftStore.getState().drafts.find((draft) => draft.id === "draft-a")?.selection,
+      ).toEqual(hostSelection);
+      expect(collectLandingDirtyWrites(initial.ownerHostId)).toEqual([]);
+    },
+  );
 
   it("discards a pending caret for the old body when a changed host body applies", () => {
     useLandingDraftStore.getState().createDraftWithId("draft-a", null);
