@@ -19,7 +19,10 @@ import { HostTransportFailureError } from "@traycer-clients/shared/host-transpor
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { GetTaskContextsResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
-import type { LandingSendStamp } from "@traycer-clients/shared/landing-send-operations";
+import type {
+  LandingSendStamp,
+  LandingSendsView,
+} from "@traycer-clients/shared/landing-send-operations";
 
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import { useLandingComposerActions } from "@/components/home/hooks/use-landing-composer-actions";
@@ -40,6 +43,7 @@ import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import {
   applyLandingDraftDesktopProjection,
   flushLandingDraftProjection,
+  landingDraftFingerprint,
   setLandingDraftDesktopProjectionBridge,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
@@ -337,6 +341,89 @@ describe("home Send across an account change", () => {
           },
         }),
     };
+  }
+
+  async function makeHeldListWithOtherDraftDelete(
+    host: AccountHost,
+    draftId: string,
+    stamp: LandingSendStamp,
+  ): Promise<{
+    readonly otherDraftId: string;
+    readonly view: LandingSendsView;
+  }> {
+    const main = desktopSends;
+    if (main === null) throw new Error("desktop landing sends main is missing");
+
+    const otherDraftId = "other-draft-with-pending-delete";
+    useLandingDraftStore.getState().createDraftWithId(otherDraftId, null);
+    await flushLandingDraftProjection();
+    const otherDraft = useLandingDraftStore
+      .getState()
+      .drafts.find(({ id }) => id === otherDraftId);
+    if (otherDraft === undefined)
+      throw new Error("other draft was not created");
+
+    const otherStamp: LandingSendStamp = {
+      ...stamp,
+      epicId: `${stamp.epicId}-other-draft`,
+      draftHostId: host.hostId,
+      sentAt: stamp.sentAt + 1,
+      fingerprint: landingDraftFingerprint(otherDraft),
+    };
+    expect(landingSendsPort.stampLandingSend(otherDraftId, otherStamp)).toBe(
+      "stamped",
+    );
+    const syncFailure = vi
+      .spyOn(main.fs, "syncDirectory")
+      .mockImplementationOnce(() => {
+        throw Object.assign(new Error("directory sync failed"), {
+          code: "EIO",
+        });
+      });
+    const settlement = landingSendsPort.settleLandingSend({
+      draftId: otherDraftId,
+      stamp: otherStamp,
+      outcome: "landed",
+    });
+    syncFailure.mockRestore();
+    expect(settlement).toBe("unavailable");
+
+    const view = landingSendsPort.readLandingSendStamps();
+    expect(view?.coverage).toBe("fresh-only");
+    expect(Object.hasOwn(view?.stamps ?? {}, draftId)).toBe(false);
+    expect(Object.hasOwn(view?.clearedStamps ?? {}, draftId)).toBe(false);
+    expect(view?.deliveries).toContainEqual(
+      expect.objectContaining({ draftId: otherDraftId, writePending: true }),
+    );
+    if (view === null) throw new Error("held main list was unavailable");
+    return { otherDraftId, view };
+  }
+
+  function observeSendSettlement(draftId: string): {
+    readonly result: Promise<{
+      readonly request: Parameters<
+        typeof landingSendsPort.settleLandingSend
+      >[0];
+      readonly response: ReturnType<typeof landingSendsPort.settleLandingSend>;
+    }>;
+    readonly restore: () => void;
+  } {
+    const completed = Promise.withResolvers<{
+      readonly request: Parameters<
+        typeof landingSendsPort.settleLandingSend
+      >[0];
+      readonly response: ReturnType<typeof landingSendsPort.settleLandingSend>;
+    }>();
+    const settle = landingSendsPort.settleLandingSend;
+    const spy = vi
+      .spyOn(landingSendsPort, "settleLandingSend")
+      .mockImplementation((request) => {
+        const response = settle(request);
+        if (request.draftId === draftId)
+          completed.resolve({ request, response });
+        return response;
+      });
+    return { result: completed.promise, restore: () => spy.mockRestore() };
   }
 
   it.each([
@@ -798,15 +885,29 @@ describe("home Send across an account change", () => {
     expect(host.sent()).toEqual([]);
     expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
 
-    vi.spyOn(landingSendsPort, "readLandingSendStamps").mockReturnValue(null);
+    const heldList = await makeHeldListWithOtherDraftDelete(
+      host,
+      draftId,
+      originalStamp,
+    );
+    const settlement = observeSendSettlement(draftId);
     await act(async () => {
       ownerRead.resolve();
       await completion;
+      await settlement.result;
     });
 
     expect(host.sent()).toEqual([]);
     expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
     expect(desktopSends?.stamps()[draftId]).toBeUndefined();
+    expect(heldList.view.coverage).toBe("fresh-only");
+    expect(heldList.view.deliveries).toContainEqual(
+      expect.objectContaining({ draftId: heldList.otherDraftId }),
+    );
+    expect(await settlement.result).toEqual({
+      request: { draftId, stamp: originalStamp, outcome: "given-up" },
+      response: "settled",
+    });
     expect(draftContainingPrompt()?.id).toBe(draftId);
     expect(vi.mocked(toast.error)).toHaveBeenCalledWith(
       "Couldn't create task.",
@@ -815,9 +916,84 @@ describe("home Send across an account change", () => {
       }),
     );
     expect(vi.mocked(toast.error)).toHaveBeenCalledTimes(1);
+    settlement.restore();
   });
 
-  it("keeps an absent exact stamp silent when the original press is current", async () => {
+  it("keeps the unreadable held-list silent when the original press ends", async () => {
+    const host = createAccountHost({
+      "epic.create": () => ({ roomInfo: null, task: null }),
+    });
+    host.signIn("user-a");
+    await installLandingSendsMain();
+    const ownerRead = holdOwnerRead(host.hostId);
+    const completion = observeSubmissionCompletion();
+    const { send } = mountLanding(host);
+    await ownerRead.started;
+
+    const draftId = useLandingDraftStore.getState().drafts.at(0)?.id;
+    if (draftId === undefined) throw new Error("draft was not created");
+    const editor = editorHandleForPrompt(PROMPT);
+    await editBoundDraftBeforeSubmit(draftId, editor.getJSON());
+    const stampAdmission = waitForMainLandingStamp(draftId);
+    send(editor);
+    const originalStamp = await stampAdmission;
+    const generation = signIn?.auth.chosenSignIn().identityGeneration;
+    expect(desktopSends?.stamps()[draftId]).toEqual(originalStamp);
+    expect(host.sent()).toEqual([]);
+    expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
+
+    const heldList = await makeHeldListWithOtherDraftDelete(
+      host,
+      draftId,
+      originalStamp,
+    );
+    const settlement = observeSendSettlement(draftId);
+    const heldRead = Promise.withResolvers<LandingSendsView | null>();
+    const signOutStarted = Promise.withResolvers<Promise<boolean>>();
+    const read = landingSendsPort.readLandingSendStamps;
+    vi.spyOn(landingSendsPort, "readLandingSendStamps").mockImplementation(
+      () => {
+        const view = read();
+        heldRead.resolve(view);
+        if (signIn === null) throw new Error("sign-in binding is missing");
+        signOutStarted.resolve(signIn.auth.signOut());
+        return view;
+      },
+    );
+
+    await act(async () => {
+      ownerRead.resolve();
+      await completion;
+      await settlement.result;
+    });
+    const [observedList, signOut] = await Promise.all([
+      heldRead.promise,
+      signOutStarted.promise,
+    ]);
+    await act(async () => {
+      await signOut;
+    });
+
+    expect(observedList?.coverage).toBe("fresh-only");
+    expect(observedList?.deliveries).toContainEqual(
+      expect.objectContaining({ draftId: heldList.otherDraftId }),
+    );
+    expect(signIn?.auth.chosenSignIn().identityGeneration).toBeGreaterThan(
+      generation ?? 0,
+    );
+    expect(host.sent()).toEqual([]);
+    expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
+    expect(desktopSends?.stamps()[draftId]).toBeUndefined();
+    expect(await settlement.result).toEqual({
+      request: { draftId, stamp: originalStamp, outcome: "given-up" },
+      response: "settled",
+    });
+    expect(draftContainingPrompt()?.id).toBe(draftId);
+    expect(vi.mocked(toast.error)).not.toHaveBeenCalled();
+    settlement.restore();
+  });
+
+  it("keeps a readable absent stamp silent when the original press is current", async () => {
     const host = createAccountHost({
       "epic.create": () => ({ roomInfo: null, task: null }),
     });
@@ -848,6 +1024,11 @@ describe("home Send across an account change", () => {
       }),
     ).toBe("settled");
     expect(desktopSends?.stamps()[draftId]).toBeUndefined();
+    const readableView = landingSendsPort.readLandingSendStamps();
+    expect(readableView?.coverage).toBe("complete");
+    expect(Object.hasOwn(readableView?.clearedStamps ?? {}, draftId)).toBe(
+      false,
+    );
 
     await act(async () => {
       ownerRead.resolve();
@@ -859,6 +1040,111 @@ describe("home Send across an account change", () => {
     expect(desktopSends?.stamps()[draftId]).toBeUndefined();
     expect(draftContainingPrompt()?.id).toBe(draftId);
     expect(vi.mocked(toast.error)).not.toHaveBeenCalled();
+  });
+
+  it("keeps a visible replacement stamp and its send silent", async () => {
+    const host = createAccountHost({
+      "epic.create": () => ({ roomInfo: null, task: null }),
+    });
+    host.signIn("user-a");
+    await installLandingSendsMain();
+    const ownerRead = holdOwnerRead(host.hostId);
+    const completion = observeSubmissionCompletion();
+    const { send } = mountLanding(host);
+    await ownerRead.started;
+
+    const draftId = useLandingDraftStore.getState().drafts.at(0)?.id;
+    if (draftId === undefined) throw new Error("draft was not created");
+    const editor = editorHandleForPrompt(PROMPT);
+    await editBoundDraftBeforeSubmit(draftId, editor.getJSON());
+    const stampAdmission = waitForMainLandingStamp(draftId);
+    send(editor);
+    const originalStamp = await stampAdmission;
+
+    expect(
+      landingSendsPort.settleLandingSend({
+        draftId,
+        stamp: originalStamp,
+        outcome: "given-up",
+      }),
+    ).toBe("settled");
+    const replacementStamp: LandingSendStamp = {
+      ...originalStamp,
+      epicId: `${originalStamp.epicId}-replacement`,
+      sentAt: originalStamp.sentAt + 1,
+    };
+    expect(
+      landingSendsPort.stampLandingSend(draftId, replacementStamp),
+    ).toBe("stamped");
+    const view = landingSendsPort.readLandingSendStamps();
+    expect(view?.coverage).toBe("complete");
+    expect(view?.stamps[draftId]).toEqual(replacementStamp);
+    expect(Object.hasOwn(view?.clearedStamps ?? {}, draftId)).toBe(false);
+    expect(host.sent()).toEqual([]);
+    expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
+
+    const settlement = observeSendSettlement(draftId);
+    await act(async () => {
+      ownerRead.resolve();
+      await completion;
+      await settlement.result;
+    });
+
+    expect(host.sent()).toEqual([]);
+    expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
+    expect(desktopSends?.stamps()[draftId]).toEqual(replacementStamp);
+    expect(await settlement.result).toEqual({
+      request: { draftId, stamp: originalStamp, outcome: "given-up" },
+      response: "stale",
+    });
+    expect(vi.mocked(toast.error)).not.toHaveBeenCalled();
+    settlement.restore();
+  });
+
+  it("keeps an explicitly cleared stamp silent", async () => {
+    const host = createAccountHost({
+      "epic.create": () => ({ roomInfo: null, task: null }),
+    });
+    host.signIn("user-a");
+    await installLandingSendsMain();
+    const ownerRead = holdOwnerRead(host.hostId);
+    const completion = observeSubmissionCompletion();
+    const { send } = mountLanding(host);
+    await ownerRead.started;
+
+    const draftId = useLandingDraftStore.getState().drafts.at(0)?.id;
+    if (draftId === undefined) throw new Error("draft was not created");
+    const editor = editorHandleForPrompt(PROMPT);
+    await editBoundDraftBeforeSubmit(draftId, editor.getJSON());
+    const stampAdmission = waitForMainLandingStamp(draftId);
+    send(editor);
+    const originalStamp = await stampAdmission;
+    const main = desktopSends;
+    if (main === null) throw new Error("desktop landing sends main is missing");
+
+    await main.service.clear({ requestId: "clear-stamped-send" });
+    const view = landingSendsPort.readLandingSendStamps();
+    expect(view?.coverage).toBe("complete");
+    expect(Object.hasOwn(view?.stamps ?? {}, draftId)).toBe(false);
+    expect(view?.clearedStamps[draftId]).toEqual(originalStamp);
+    expect(host.sent()).toEqual([]);
+    expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
+
+    const settlement = observeSendSettlement(draftId);
+    await act(async () => {
+      ownerRead.resolve();
+      await completion;
+      await settlement.result;
+    });
+
+    expect(host.sent()).toEqual([]);
+    expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
+    expect(await settlement.result).toEqual({
+      request: { draftId, stamp: originalStamp, outcome: "given-up" },
+      response: "stale",
+    });
+    expect(vi.mocked(toast.error)).not.toHaveBeenCalled();
+    settlement.restore();
   });
 
   it("does not create after the same user re-enters while owner is unresolved", async () => {

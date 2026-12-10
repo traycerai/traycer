@@ -846,7 +846,13 @@ export function useLandingComposerActions(
             draftRuntimeRegistry.complete(attempt);
             return false;
           }
-          if (stamp !== null && view === null) {
+          if (
+            stamp !== null &&
+            (view === null ||
+              (view.coverage === "fresh-only" &&
+                currentStamp === null &&
+                !Object.hasOwn(view.clearedStamps, attempt.draftId)))
+          ) {
             stopForUnreadableStamp();
             return false;
           }
