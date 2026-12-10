@@ -1,4 +1,3 @@
-import { replaceEqualDeep } from "@tanstack/react-query";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 /**
@@ -12,7 +11,21 @@ export const EMPTY_LANDING_DRAFT_CONTENT: JsonContent = {
   content: [{ type: "paragraph" }],
 };
 
-/** Compare JSON values structurally while preserving array order. */
+/** Compare JSON values without depending on object key order. */
 export function sameJsonContent(a: JsonContent, b: JsonContent): boolean {
-  return a === b || replaceEqualDeep(a, b) === a;
+  return a === b || canonicalJson(a) === canonicalJson(b);
+}
+
+function canonicalJson(content: JsonContent): string | undefined {
+  return JSON.stringify(content, (_key: string, value: unknown) => {
+    if (value === null || typeof value !== "object" || Array.isArray(value))
+      return value;
+    return Object.fromEntries(
+      Object.entries(value).sort(([left], [right]) => {
+        if (left < right) return -1;
+        if (left > right) return 1;
+        return 0;
+      }),
+    );
+  });
 }
