@@ -22,9 +22,9 @@ import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   CHAT_TITLE_KIND_LABELS,
-  chatTitleKindIn,
   type ChatTitleKind,
 } from "@/lib/bots-in-tasks/chat-title-kind";
+import { chatTitleKindIn } from "@/lib/bots-in-tasks/task-chat-census";
 
 interface MobileCurrentTileBarProps {
   readonly epicId: string;

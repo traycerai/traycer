@@ -41,7 +41,7 @@ import type {
   NestedFocusProvenance,
 } from "@/lib/epic-nested-focus-navigation";
 import type { AnalyticsSource } from "@/lib/analytics";
-import { chatTitleKindIn } from "@/lib/bots-in-tasks/chat-title-kind";
+import { chatTitleKindIn } from "@/lib/bots-in-tasks/task-chat-census";
 
 const CHAT_PROJECTION_WAIT_MS = 30_000;
 

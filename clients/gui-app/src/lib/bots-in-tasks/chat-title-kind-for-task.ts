@@ -1,5 +1,6 @@
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
-import { chatTitleKindIn, type ChatTitleKind } from "./chat-title-kind";
+import { type ChatTitleKind } from "./chat-title-kind";
+import { chatTitleKindIn } from "./task-chat-census";
 
 /**
  * {@link chatTitleKindIn} for a task by id, read from its open session the

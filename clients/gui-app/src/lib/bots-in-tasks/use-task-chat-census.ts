@@ -4,7 +4,7 @@ import type {
   OpenEpicState,
   OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
-import { taskChatCensus } from "./chat-title-kind";
+import { taskChatCensus } from "./task-chat-census";
 import { censusOf, type TaskChatCensus } from "./classify-task-chat";
 
 /** No task in context: no chat of it, artifacts not known. */

@@ -19,7 +19,7 @@ import type {
   OpenEpicState,
   OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
-import { chatTitleKindIn } from "@/lib/bots-in-tasks/chat-title-kind";
+import { chatTitleKindIn } from "@/lib/bots-in-tasks/task-chat-census";
 
 const PROJECTED_NODE_OPEN_WAIT_MS = 30_000;
 

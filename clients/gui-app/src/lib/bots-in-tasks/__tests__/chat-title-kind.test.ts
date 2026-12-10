@@ -7,10 +7,9 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
   CHAT_TITLE_KIND_LABELS,
   chatTitleKind,
-  chatTitleKindIn,
   statedChatTitleKind,
-  taskChatCensus,
 } from "../chat-title-kind";
+import { chatTitleKindIn, taskChatCensus } from "../task-chat-census";
 import { censusOf, type TaskChatSource } from "../classify-task-chat";
 import { NEW_THREAD_TITLE } from "../open-task-pane";
 

@@ -72,8 +72,8 @@ import { hostNameFromLabel } from "@/hooks/agent/use-host-reachability";
 import {
   chatTitleKind,
   statedChatTitleKind,
-  taskChatCensus,
 } from "@/lib/bots-in-tasks/chat-title-kind";
+import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 
 const EMPTY_IDS: ReadonlyArray<string> = [];
 const EMPTY_CLOUD_CHATS: ReadonlyArray<CloudChatSummary> = [];

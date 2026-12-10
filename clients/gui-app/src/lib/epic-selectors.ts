@@ -131,10 +131,12 @@ import {
 import { isChatPendingMove } from "@/stores/epics/open-epic/projection-helpers";
 import {
   chatTitleKind,
-  chatTitleKindIn,
-  taskChatCensus,
   type ChatTitleKind,
 } from "@/lib/bots-in-tasks/chat-title-kind";
+import {
+  chatTitleKindIn,
+  taskChatCensus,
+} from "@/lib/bots-in-tasks/task-chat-census";
 
 // ─── Type re-exports ──────────────────────────────────────────────────────
 

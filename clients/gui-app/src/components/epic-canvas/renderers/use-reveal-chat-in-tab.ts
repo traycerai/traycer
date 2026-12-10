@@ -1,6 +1,6 @@
 import { useCallback } from "react";
 import { v4 as uuidv4 } from "uuid";
-import { chatTitleKindIn } from "@/lib/bots-in-tasks/chat-title-kind";
+import { chatTitleKindIn } from "@/lib/bots-in-tasks/task-chat-census";
 
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";

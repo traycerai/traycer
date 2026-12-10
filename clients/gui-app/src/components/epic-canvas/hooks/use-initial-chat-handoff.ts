@@ -39,9 +39,9 @@ import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import {
   chatTitleKind,
-  taskChatCensus,
   type ChatTitleKind,
 } from "@/lib/bots-in-tasks/chat-title-kind";
+import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 
 /**

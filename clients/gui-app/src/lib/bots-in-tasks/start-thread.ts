@@ -64,7 +64,7 @@ import {
 import { chatPowersNotice } from "./chat-powers";
 import { readChatPowers } from "./use-chat-powers";
 import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
-import { chatTitleKindIn } from "./chat-title-kind";
+import { chatTitleKindIn } from "./task-chat-census";
 
 /** The bot message a thread is branched from. */
 export interface BotThreadAnchor {

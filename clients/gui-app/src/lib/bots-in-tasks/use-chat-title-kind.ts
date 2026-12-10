@@ -1,5 +1,6 @@
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
-import { chatTitleKindIn, type ChatTitleKind } from "./chat-title-kind";
+import { type ChatTitleKind } from "./chat-title-kind";
+import { chatTitleKindIn } from "./task-chat-census";
 
 /**
  * The kind a chat of the open task is named by, as the task panel reads it.
