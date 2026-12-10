@@ -32,16 +32,10 @@ export interface LandingTerminalDurableLifecycleResult {
 }
 
 /**
- * Dispatches at most once per authoritative missing/dormant episode. Entering
- * dormant or unknown opens the next episode, so one mounted tile can survive
- * any number of host restart/crash cycles without hot-looping on a stable
- * dormant failure.
- *
- * An answer that lands after the projection moved is not applied, since it
- * may describe a state the host has since left. Nor is it lost: unless a newer
- * request has gone out meanwhile, the episode is re-armed, so the current
- * projection is asked about again if it still needs it. What happens never
- * depends on whether the answer or the move arrived first.
+ * Dispatches at most once per authoritative missing/dormant episode. Seeing a
+ * running projection arms the next dormant episode, so one mounted tile can
+ * survive any number of host restart/crash cycles without hot-looping on a
+ * stable dormant failure.
  */
 export function useLandingTerminalDurableLifecycle(args: {
   readonly projectionStatus: "running" | "dormant" | "unknown" | "missing";
@@ -67,7 +61,6 @@ export function useLandingTerminalDurableLifecycle(args: {
   const dormantEpisodeRef = useRef(0);
   const dispatchedEpisodeRef = useRef<string | null>(null);
   const requestGenerationRef = useRef(0);
-  const lastDispatchedGenerationRef = useRef(0);
   const [retryGeneration, setRetryGeneration] = useState(0);
   const [requestSettled, setRequestSettled] = useState(false);
   const [requestError, setRequestError] = useState<Error | null>(null);
@@ -93,7 +86,7 @@ export function useLandingTerminalDurableLifecycle(args: {
       requestGenerationRef.current += 1;
       setRequestSettled(false);
       setRequestError(null);
-      if (projectionStatus === "dormant" || projectionStatus === "unknown") {
+      if (projectionStatus === "dormant") {
         dormantEpisodeRef.current += 1;
       }
     }
@@ -112,22 +105,13 @@ export function useLandingTerminalDurableLifecycle(args: {
     dispatchedEpisodeRef.current = episode;
     const requestGeneration = requestGenerationRef.current + 1;
     requestGenerationRef.current = requestGeneration;
-    lastDispatchedGenerationRef.current = requestGeneration;
     setPendingRequestGenerations((current) => [...current, requestGeneration]);
-    const superseded = (): boolean => {
-      if (requestGenerationRef.current === requestGeneration) return false;
-      if (lastDispatchedGenerationRef.current === requestGeneration) {
-        dispatchedEpisodeRef.current = null;
-        setRetryGeneration((current) => current + 1);
-      }
-      return true;
-    };
     void dispatch(action).then(
       (terminal) => {
         setPendingRequestGenerations((current) =>
           current.filter((generation) => generation !== requestGeneration),
         );
-        if (superseded()) return;
+        if (requestGenerationRef.current !== requestGeneration) return;
         adopt(terminal);
         setRequestError(null);
         setRequestSettled(true);
@@ -136,7 +120,7 @@ export function useLandingTerminalDurableLifecycle(args: {
         setPendingRequestGenerations((current) =>
           current.filter((generation) => generation !== requestGeneration),
         );
-        if (superseded()) return;
+        if (requestGenerationRef.current !== requestGeneration) return;
         setRequestError(
           error instanceof Error
             ? error
