@@ -13,7 +13,15 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import electronLog from "electron-log";
 import { sandboxHome } from "../../__tests__/sandbox-home";
 import { exitedChildPid } from "./child-pid-test-support";
@@ -16750,6 +16758,106 @@ describe("packaged-mac converge: an installed host that is down starts before it
     });
     expect(registerHostLoginItem).toHaveBeenCalledTimes(2);
     expect(events.filter((event) => event === "ensure")).toHaveLength(1);
+  });
+
+  describe("while another flow in this process holds the update-attempt lock", () => {
+    /** Takes the real lock, as the launch's registration repair does. */
+    async function holdUpdateLock(): Promise<() => Promise<void>> {
+      const held = await acquireUpdateAttemptLock({
+        hostHomeDir: getHostFsLayout("production").rootDir,
+        reason: "competing-registration-repair",
+        waitMs: 0,
+        pollIntervalMs: 10,
+      });
+      if (held.kind !== "acquired") {
+        throw new Error("failed to seed a held update lock for this test");
+      }
+      onTestFinished(() => held.handle.release());
+      return () => held.handle.release();
+    }
+
+    // `performance` too: the wait's bound is read from it.
+    function useFakeClock(): void {
+      vi.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+    }
+
+    /** Yields to real I/O until the controller is asleep on a timer, or `done`. */
+    async function untilAsleepOr(done: () => boolean): Promise<void> {
+      while (vi.getTimerCount() === 0 && !done()) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+    }
+
+    it("starts the host once the holder lets go, then checks it", async () => {
+      const { controller, events, spawned, holdReadiness } =
+        stageDownHost(noopEnsure);
+      const becomeReady = holdReadiness();
+      const release = await holdUpdateLock();
+      useFakeClock();
+      let settled = false;
+
+      const outcome = converge(controller).finally(() => {
+        settled = true;
+      });
+      await untilAsleepOr(() => settled);
+
+      expect(events).toEqual([]);
+      await release();
+      await vi.advanceTimersByTimeAsync(20);
+      await spawned;
+      expect(events).toEqual(["register", "ensure"]);
+      becomeReady();
+      await expect(outcome).resolves.toEqual({
+        kind: "ok",
+        value: { running: true, version: "1.7.0" },
+      });
+      expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
+    });
+
+    it("checks first when the holder outlasts the wait, and starts the host after the check", async () => {
+      let release = async (): Promise<void> => {};
+      let checking = false;
+      const { controller, events } = stageDownHost(async () => {
+        checking = true;
+        await release();
+        return noopEnsure();
+      });
+      release = await holdUpdateLock();
+      useFakeClock();
+
+      const outcome = converge(controller);
+      while (!checking) {
+        await untilAsleepOr(() => checking);
+        if (!checking) await vi.advanceTimersByTimeAsync(20);
+      }
+
+      await expect(outcome).resolves.toEqual({
+        kind: "ok",
+        value: { running: true, version: "1.7.0" },
+      });
+      expect(events).toEqual(["ensure", "register", "ready", "publish"]);
+    });
+  });
+
+  it("returns a start an update attempt refused as it is, without starting again after the check", async () => {
+    const { controller } = stageDownHost(noopEnsure);
+    writeActivationPark({ attemptId: "parked", generation: 1, sequence: 1 });
+    let serviceStarts = 0;
+    vi.mocked(streamBundledTraycerCliJson).mockImplementation(async (opts) => {
+      if (opts.args[1] === "ensure") return noopEnsure();
+      serviceStarts += 1;
+      throw new TraycerCliError("E_HOST_UPDATE_ATTEMPT_ACTIVE", "parked");
+    });
+
+    await expect(converge(controller)).resolves.toMatchObject({
+      kind: "deferred",
+    });
+    expect(serviceStarts).toBe(1);
   });
 
   it("starts first over the pid.json a killed host left, with no supervisor alive", async () => {

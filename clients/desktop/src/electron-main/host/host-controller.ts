@@ -62,6 +62,7 @@ import {
   RECOMMENDED_ATTEMPT_STALENESS_MS,
   readHostUpdateLastAttempt,
   writeHostUpdateLastAttempt,
+  isUpdateAttemptLockHeldInProcess,
   type HostUpdateAttemptIdentity,
   type HostUpdateAttemptRecord,
   type UpdateMutationCapability,
@@ -271,6 +272,15 @@ function restartTargetArgs(target: RestartTargetHost | null): string[] {
 // job launchd no longer has loaded, the start that is left is a register.
 const SERVICE_CONTROL_FAILED_CODE = "E_SERVICE_CONTROL_FAILED";
 const LOCK_BUSY_MESSAGE = "Another Traycer process is managing the host.";
+// How long the start-first path waits for another flow in this process to
+// release the update-attempt lock before it starts the host. The lock refuses
+// a second holder in one process at once (`held-in-process`) rather than wait
+// on itself, and the launch's competing-registration repair holds it for
+// about a tenth of a second on every macOS launch, just as the launch
+// converge starts the host. A holder still there after this falls back to
+// the check-first order.
+const IN_PROCESS_UPDATE_HOLDER_WAIT_MS = 2_000;
+const IN_PROCESS_UPDATE_HOLDER_POLL_MS = 20;
 
 /**
  * Why the CLI refused an apply because this account cannot start the service
@@ -4460,8 +4470,11 @@ export class HostController {
   /**
    * The start-first order of {@link convergeReadyPackagedMac}: the check is
    * spawned once the start's register step has run (or the start has ended
-   * without one) and runs alongside the host's boot. Each outcome is the one
-   * the check-first order gives for the same ensure answer:
+   * without one) and runs alongside the host's boot. The start first waits,
+   * briefly, for another flow in this process to release the update-attempt
+   * lock, which turns a second holder in one process away rather than queue
+   * it. Each outcome is the one the check-first order gives for the same
+   * ensure answer:
    *
    * - a refused ensure reports its refusal; the host it could not check keeps
    *   running;
@@ -4472,7 +4485,7 @@ export class HostController {
    *   being started, so a relaunch can already have brought them up;
    * - a no-op ensure leaves the start's outcome, and a host that went down
    *   meanwhile is started again, as the check-first order starts a host it
-   *   finds down.
+   *   finds down. A start the lock turned away is made then too.
    */
   private async startInstalledHostThenEnsure(): Promise<
     MutationOutcome<ConvergeReadyOk>
@@ -4481,9 +4494,8 @@ export class HostController {
       "[host-controller] starting the installed host before its bytes check",
     );
     const registered = Promise.withResolvers<void>();
-    const start = this.activatePackagedMacForConverge(
-      false,
-      registered.resolve,
+    const start = this.inProcessUpdateHolderReleased().then(() =>
+      this.activatePackagedMacForConverge(false, registered.resolve),
     );
     await Promise.race([
       registered.promise,
@@ -4507,7 +4519,13 @@ export class HostController {
       }
       return this.activatePackagedMacForConverge(false, null);
     }
-    if (started.kind !== "ok") return started;
+    if (started.kind !== "ok") {
+      // A start the lock turned away is made now that the check has run, as
+      // the check-first order makes it.
+      return started.kind === "deferred" && started.message === LOCK_BUSY_MESSAGE
+        ? this.activatePackagedMacForConverge(false, null)
+        : started;
+    }
     const version = await readRunningRuntimeVersion(
       this.layout,
       this.reachabilityProbe,
@@ -4515,6 +4533,20 @@ export class HostController {
     return version === null
       ? this.activatePackagedMacForConverge(false, null)
       : { kind: "ok", value: { running: true, version } };
+  }
+
+  /**
+   * Resolves once no other flow in this process holds this host home's
+   * update-attempt lock, or after `IN_PROCESS_UPDATE_HOLDER_WAIT_MS`.
+   */
+  private async inProcessUpdateHolderReleased(): Promise<void> {
+    const deadline = performance.now() + IN_PROCESS_UPDATE_HOLDER_WAIT_MS;
+    while (
+      isUpdateAttemptLockHeldInProcess(this.layout.rootDir) &&
+      performance.now() < deadline
+    ) {
+      await sleep(IN_PROCESS_UPDATE_HOLDER_POLL_MS);
+    }
   }
 
   /** The reachable host's runtime version when it is the installed one, else null. */
