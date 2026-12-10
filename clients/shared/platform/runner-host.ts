@@ -164,6 +164,13 @@ export type VisibleScreenKind =
 export interface CanvasBoardCounts {
   readonly boards: number;
   readonly liveBoards: number;
+  /**
+   * Whether the canvas is drawn in a page of its own (the iOS canvas page),
+   * which paints boards at the size they are shown. False everywhere else,
+   * and on iOS when that page could not be opened: the canvas is then drawn
+   * in the app's page and every board costs its full size.
+   */
+  readonly inCanvasPage: boolean;
 }
 
 /**

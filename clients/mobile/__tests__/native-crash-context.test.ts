@@ -295,7 +295,7 @@ describe("approveVisibleScreen", () => {
         readonly value: unknown;
       };
 
-  const canvasCounts = { boards: 200, live_boards: 8 };
+  const canvasCounts = { boards: 200, live_boards: 8, canvas_page: false };
 
   function recordCalls(): BridgeCall[] {
     const calls: BridgeCall[] = [];
@@ -328,7 +328,7 @@ describe("approveVisibleScreen", () => {
     approveVisibleScreen({ kind: "chat" });
     approveVisibleScreen({
       kind: "canvas",
-      counts: { boards: 200, liveBoards: 8 },
+      counts: { boards: 200, liveBoards: 8, inCanvasPage: false },
     });
     approveVisibleScreen({ kind: "notifications" });
 

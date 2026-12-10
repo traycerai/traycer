@@ -463,10 +463,12 @@ export function CanvasArtifactEditor({
     settledViewport,
     playingBoard,
   });
+  const [drawnInCanvasPage, setDrawnInCanvasPage] = useState(false);
   usePublishVisibleCanvasCounts(
     artifactId,
     snapshot.order.length,
     liveBoards.size,
+    drawnInCanvasPage,
   );
   useLayoutEffect(() => {
     const stage = stageRef.current;
@@ -1200,6 +1202,7 @@ export function CanvasArtifactEditor({
                     height: presentation.height,
                   }}
                   zoom={shownViewport.zoom}
+                  onDrawnInCanvasPage={setDrawnInCanvasPage}
                 >
                   <ReactFlow<CanvasFlowNode>
                     nodes={nodes}

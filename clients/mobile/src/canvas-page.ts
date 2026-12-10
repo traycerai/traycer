@@ -37,8 +37,15 @@ function isFramePoster(value: unknown): value is FramePoster {
  * out as wide as the app.
  */
 export function openCanvasPage(): CanvasPage | null {
+  // Each way this gives up is logged: the canvas is then drawn in the app's
+  // page, as before the canvas page, and nothing else on screen says so.
   const view = window.open(CANVAS_PAGE_ADDRESS);
-  if (view === null) return null;
+  if (view === null) {
+    console.warn(
+      "[canvas-page] not opened: window.open gave no window; the canvas is drawn in the app's page",
+    );
+    return null;
+  }
   const page = view.document;
   const colorScheme = document.head.querySelector('meta[name="color-scheme"]');
   if (colorScheme !== null) page.head.append(colorScheme.cloneNode());
@@ -51,6 +58,9 @@ export function openCanvasPage(): CanvasPage | null {
   page.head.append(poster);
   const postToFrame: unknown = Reflect.get(view, "postToFrame");
   if (!isFramePoster(postToFrame)) {
+    console.warn(
+      "[canvas-page] not opened: the page's script did not run; the canvas is drawn in the app's page",
+    );
     view.close();
     return null;
   }

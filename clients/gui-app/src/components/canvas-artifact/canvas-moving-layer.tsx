@@ -24,6 +24,12 @@ interface CanvasMovingLayerProps {
   readonly style: CSSProperties;
   /** The scale the content is drawn at: React Flow's zoom. */
   readonly zoom: number;
+  /**
+   * Told whether the content is drawn in the canvas page. Each canvas says it
+   * for itself: one whose page could not be opened stays in the app's page
+   * even while another canvas has opened one.
+   */
+  readonly onDrawnInCanvasPage: (drawn: boolean) => void;
   readonly children: ReactNode;
 }
 
@@ -52,10 +58,16 @@ export function CanvasMovingLayer({
   className,
   style,
   zoom,
+  onDrawnInCanvasPage,
   children,
 }: CanvasMovingLayerProps) {
   return canvasPageAvailable() ? (
-    <InCanvasPage className={className} style={style} zoom={zoom}>
+    <InCanvasPage
+      className={className}
+      style={style}
+      zoom={zoom}
+      onDrawnInCanvasPage={onDrawnInCanvasPage}
+    >
       {children}
     </InCanvasPage>
   ) : (
@@ -105,6 +117,7 @@ function InCanvasPage({
   className,
   style,
   zoom,
+  onDrawnInCanvasPage,
   children,
 }: CanvasMovingLayerProps) {
   const [placement, setPlacement] = useState<Placement | "app-page" | null>(
@@ -114,12 +127,14 @@ function InCanvasPage({
   // The hole reaching the app's page opens the canvas page and places the
   // content there. Until then the content is not built at all: built in the
   // app's page and moved, every board's frame would load twice. A page that
-  // cannot be opened leaves the canvas in the app's page, as elsewhere.
+  // cannot be opened leaves the canvas in the app's page, as elsewhere. Both
+  // ways return a cleanup: a ref that returns none is called again with null
+  // as the hole goes, which would lease the page for a hole that is gone.
   const holeRef = useCallback((hole: HTMLDivElement) => {
     const lease = leaseCanvasPage();
     if (lease === null) {
       setPlacement("app-page");
-      return;
+      return () => setPlacement(null);
     }
     const placed = placeInCanvasPage(hole, lease);
     setPlacement(placed);
@@ -137,6 +152,9 @@ function InCanvasPage({
     if (placement !== null && placement !== "app-page")
       placement.setShown(shown);
   }, [placement, shown]);
+  useLayoutEffect(() => {
+    onDrawnInCanvasPage(placement !== null && placement !== "app-page");
+  }, [placement, onDrawnInCanvasPage]);
   return (
     <>
       <div ref={holeRef} className={className} style={style}>
