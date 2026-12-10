@@ -60,6 +60,7 @@ import { ChatLowerDock } from "@/components/chat/chat-lower-dock";
 import {
   queuedPromptMessageIds,
   queueWithoutPersistedPrompts,
+  splitWaitingPersonSends,
 } from "@/components/chat/chat-queue-utils";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -1008,14 +1009,17 @@ export function Fixture(): ReactElement {
     { ...state, queueTurnContinuity: false },
     turnStatus,
   );
-  const queue = queueWithoutPersistedPrompts(
+  // As the tile does: in a bot's chat (`?courier`) the person's waiting
+  // messages are sent messages in the transcript, not queue rows.
+  const queueSplit = splitWaitingPersonSends(
     projectQueueWithPendingCancellations(
       queueWithDrainingPrompts(state),
       state.pendingActions,
       state.acceptedActions,
     ),
-    state.messages,
+    COURIER,
   );
+  const queue = queueWithoutPersistedPrompts(queueSplit.panel, state.messages);
   const queuedPromptIds = queuedPromptMessageIds(state.queue.items);
   const rendered = useRenderedMessages(
     {
@@ -1027,6 +1031,7 @@ export function Fixture(): ReactElement {
       pendingTurn: state.pendingTurn,
       turnObservedAt: state.turnObservedAt,
       queuedPromptMessageIds: queuedPromptIds,
+      waitingPersonSends: queueSplit.waiting,
       withdrawnMessageId: null,
       liveAssistantMessage: state.liveAssistantMessage,
       activeTurn: state.activeTurn,

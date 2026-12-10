@@ -246,6 +246,28 @@ const chatLocateTestState = vi.hoisted(() => ({
   }>,
 }));
 
+/**
+ * The queue dock's own cases run in a chat that is neither a bot nor a thread,
+ * where a person's queued message stays a row in the dock. A bot's or a
+ * thread's chat draws it as a sent message in the transcript instead (the
+ * cases that say so use the real answer).
+ */
+const dockChat = vi.hoisted(() => ({ forced: false }));
+
+vi.mock("@/components/courier/use-courier-chat", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/components/courier/use-courier-chat")
+    >();
+  return {
+    ...actual,
+    useIsCourierChat: (chatId: string): boolean => {
+      const real = actual.useIsCourierChat(chatId);
+      return dockChat.forced ? false : real;
+    },
+  };
+});
+
 vi.mock(
   "@traycer-clients/shared/host-client/host-rpc-routing",
   async (importOriginal) => {
@@ -3943,6 +3965,7 @@ describe("<ChatTile />", () => {
 
   afterEach(() => {
     cleanup();
+    dockChat.forced = false;
     // A task's top-level chat is a bot, drawn as a conversation unless this
     // device shows it in Detailed view. The cases about the full transcript
     // switch that on, and the device keeps it, so each case ends with it off.
@@ -9648,6 +9671,7 @@ describe("<ChatTile />", () => {
 
   describe("a queued send that took the transcript first", () => {
     it("is drawn once while the host queues it, and once while its dock row is carried", async () => {
+      dockChat.forced = true;
       renderChatTile();
       await waitForChatTileLoaded();
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
@@ -9858,6 +9882,7 @@ describe("<ChatTile />", () => {
     }
 
     it("a carried dock row is display-only while the host's own queued row stays actionable", async () => {
+      dockChat.forced = true;
       const hostItem: ChatQueuedItem = {
         kind: "prompt",
         queueItemId: "queue-host-queued",
@@ -9963,6 +9988,7 @@ describe("<ChatTile />", () => {
     });
 
     it("lists the activated front prompt above the prompt still queued behind it", async () => {
+      dockChat.forced = true;
       const behind: ChatQueuedItem = {
         kind: "prompt",
         queueItemId: "queue-behind",
@@ -10979,6 +11005,7 @@ describe("<ChatTile />", () => {
     });
 
     it("sends no steer from the restart question armed before the label, and says why", async () => {
+      dockChat.forced = true;
       recordNegotiatedHostManifest(HOST_ID, {
         "agent.gui.listHarnesses": agentGuiListHarnessesV91.schemaVersion,
       });
@@ -11995,6 +12022,7 @@ describe("<ChatTile />", () => {
   });
 
   it("clamps a queued steer-now send off the harness row when it does not list auto", async () => {
+    dockChat.forced = true;
     recordNegotiatedHostManifest(HOST_ID, {
       "agent.gui.listHarnesses": agentGuiListHarnessesV91.schemaVersion,
     });
@@ -12090,6 +12118,7 @@ describe("<ChatTile />", () => {
   });
 
   it("asks before a queued steer the host would restart the turn for, and sends it confirmed", async () => {
+    dockChat.forced = true;
     recordNegotiatedHostManifest(HOST_ID, {
       "agent.gui.listHarnesses": agentGuiListHarnessesV91.schemaVersion,
     });
@@ -12225,6 +12254,7 @@ describe("<ChatTile />", () => {
   });
 
   it("passes auto through a queued steer-now send when the harness row lists it", async () => {
+    dockChat.forced = true;
     recordNegotiatedHostManifest(HOST_ID, {
       "agent.gui.listHarnesses": agentGuiListHarnessesV91.schemaVersion,
     });
@@ -12316,6 +12346,7 @@ describe("<ChatTile />", () => {
   });
 
   it("clamps a queued steer-now send confirmed through the restart dialog", async () => {
+    dockChat.forced = true;
     recordNegotiatedHostManifest(HOST_ID, {
       "agent.gui.listHarnesses": agentGuiListHarnessesV91.schemaVersion,
     });
@@ -13341,6 +13372,7 @@ describe("<ChatTile />", () => {
   });
 
   it("renders queued messages with compact row actions", async () => {
+    dockChat.forced = true;
     chatHarness.teardown();
     const queueItems: ChatQueuedItem[] = [
       {
@@ -13452,7 +13484,128 @@ describe("<ChatTile />", () => {
     });
   });
 
+  describe("a bot's chat, a person's message waiting for its turn", () => {
+    const REASON = "This input cannot be safely steered.";
+
+    function waitingPrompt(
+      id: string,
+      changes: Partial<Extract<ChatQueuedItem, { kind: "prompt" }>>,
+    ): ChatQueuedItem {
+      return {
+        kind: "prompt" as const,
+        queueItemId: `queue-${id}`,
+        messageId: `message-${id}`,
+        message: {
+          kind: "user",
+          content: QUEUED_CONTENT,
+          browserAnnotations: [],
+        },
+        sender: { type: "user", userId: "owner-1" },
+        settings: QUEUED_SETTINGS,
+        accountContext: { type: "PERSONAL" as const },
+        sentFromHostId: null,
+        delivery: "same_turn",
+        status: "pending",
+        targetTurnId: "turn-1",
+        steerRequest: null,
+        fallbackReason: null,
+        createdAt: 2,
+        updatedAt: 2,
+        ...changes,
+      };
+    }
+
+    const AGENT_PROMPT = waitingPrompt("agent", {
+      message: {
+        kind: "agent",
+        content: QUEUED_CONTENT,
+        fromAgentId: "agent-1",
+        senderTitle: "Reviewer",
+        senderHarnessId: null,
+        reply: { expectsReply: false },
+      },
+      sender: {
+        type: "agent",
+        harnessId: "claude",
+        agentId: "agent-1",
+        displayName: "Reviewer",
+        reply: { expectsReply: false },
+        inReplyTo: null,
+      },
+      delivery: "next_turn",
+      targetTurnId: null,
+      createdAt: 4,
+      updatedAt: 4,
+    });
+
+    const TWO_WAITING: ChatQueuedItem[] = [
+      waitingPrompt("same-turn", {}),
+      waitingPrompt("fallback", {
+        delivery: "next_turn",
+        status: "fallback",
+        targetTurnId: null,
+        fallbackReason: REASON,
+        createdAt: 3,
+        updatedAt: 3,
+      }),
+    ];
+
+    async function openWith(items: ChatQueuedItem[]): Promise<void> {
+      chatHarness.teardown();
+      chatHarness.installWithSettings("owner", items, QUEUED_SETTINGS);
+      renderChatTile();
+      await waitForChatTileLoaded();
+    }
+
+    it("is a sent message with Sending in the conversation, and no row in the queue", async () => {
+      await openWith(TWO_WAITING);
+
+      expect(screen.queryByTestId("queued-message-rows")).toBeNull();
+      expect(screen.queryAllByTestId("queued-message-row")).toHaveLength(0);
+      expect(screen.getAllByText("Sending…")).toHaveLength(2);
+      expect(screen.getAllByText("Queued prompt").length).toBeGreaterThan(0);
+      // A message the host downgraded to run next says only Sending.
+      expect(screen.queryByText(REASON)).toBeNull();
+    });
+
+    it("is a sent message with You - Sending in the Detailed view, and no row in the queue", async () => {
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      await openWith(TWO_WAITING);
+
+      expect(screen.queryAllByTestId("queued-message-row")).toHaveLength(0);
+      expect(screen.getAllByText(/You - Sending/)).toHaveLength(2);
+      expect(screen.queryByText(REASON)).toBeNull();
+    });
+
+    it("keeps a paused message in the queue, with Resume, and does not say Sending for it", async () => {
+      await openWith([waitingPrompt("paused", { status: "paused" })]);
+
+      expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
+      expect(screen.getByRole("button", { name: /Resume/ })).toBeTruthy();
+      expect(screen.queryByText("Sending…")).toBeNull();
+    });
+
+    it("keeps an agent's message in the queue, and does not say Sending for it", async () => {
+      await openWith([AGENT_PROMPT]);
+
+      expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
+      expect(screen.queryByText("Sending…")).toBeNull();
+    });
+
+    it("splits a mixed queue: the person's waiting message is a sent message, the rest stay rows", async () => {
+      await openWith([
+        ...TWO_WAITING,
+        AGENT_PROMPT,
+        waitingPrompt("paused", { status: "paused", createdAt: 5 }),
+      ]);
+
+      expect(screen.getAllByTestId("queued-message-row")).toHaveLength(2);
+      expect(screen.getAllByText("Sending…")).toHaveLength(2);
+    });
+  });
+
   it("caps queued message list height and scrolls internally", async () => {
+    dockChat.forced = true;
     chatHarness.teardown();
     chatHarness.install(
       "owner",
@@ -13490,6 +13643,7 @@ describe("<ChatTile />", () => {
   });
 
   it("shows read-only queue chrome for viewers", async () => {
+    dockChat.forced = true;
     chatHarness.teardown();
     const queueItems: ChatQueuedItem[] = [
       {
@@ -13544,6 +13698,7 @@ describe("<ChatTile />", () => {
   });
 
   it("updates queued item settings from composer toolbar while editing", async () => {
+    dockChat.forced = true;
     chatHarness.teardown();
     chatHarness.install("owner", [
       {
@@ -13619,6 +13774,7 @@ describe("<ChatTile />", () => {
   // → queueSettingsUpdate remains covered by the settings-update test above.
 
   it("cancels queued edit mode from the composer and clears the queued content when there was no previous draft", async () => {
+    dockChat.forced = true;
     useComposerDraftStore.setState({ drafts: {} });
     chatHarness.teardown();
     chatHarness.install("owner", [
@@ -13677,6 +13833,7 @@ describe("<ChatTile />", () => {
   });
 
   it("cancels queued edit mode from the composer and restores the previous draft", async () => {
+    dockChat.forced = true;
     chatHarness.teardown();
     chatHarness.install("owner", [
       {
@@ -13736,6 +13893,7 @@ describe("<ChatTile />", () => {
   });
 
   it("keeps the original draft snapshot when switching queued items before cancelling edit", async () => {
+    dockChat.forced = true;
     chatHarness.teardown();
     chatHarness.install("owner", [
       {
@@ -16314,6 +16472,7 @@ describe("<ChatTile />", () => {
     });
 
     it("B7 - a queue edit whose prompt persisted while hidden is closed", async () => {
+      dockChat.forced = true;
       const tile = renderHiddenStreamingTile();
       await waitForChatTileLoaded();
       emitStreamingSnapshot({

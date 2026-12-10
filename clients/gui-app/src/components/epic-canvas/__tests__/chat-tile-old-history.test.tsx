@@ -47,6 +47,8 @@ import {
   cleanUpQueueEditTileTest,
   emitChatSnapshot,
   EPIC_ID,
+  queuedPromptItem,
+  QUEUED_CONTENT,
   hostState,
   renderChatTile,
   resetQueueEditTileTest,
@@ -90,7 +92,10 @@ function laneHostId(): string {
   return host;
 }
 
-function publishBot(oldHistory: ChatOldHistory | undefined): void {
+function publishBot(
+  oldHistory: ChatOldHistory | undefined,
+  revision: number,
+): void {
   const handle = __getOpenEpicRegistryForTests().get(EPIC_ID);
   if (handle === null) throw new Error("expected live epic handle");
   const record: ChatRecordSummaryV17 &
@@ -106,7 +111,7 @@ function publishBot(oldHistory: ChatOldHistory | undefined): void {
     archived: false,
     archivedAt: null,
     runSettingsSummary: null,
-    revision: 2,
+    revision,
     visibility: "private",
     origin: "own",
     docResident: false,
@@ -223,7 +228,7 @@ async function openTile(
   await waitFor(() => {
     expect(__getOpenEpicRegistryForTests().get(EPIC_ID)).not.toBeNull();
   });
-  publishBot(oldHistory);
+  publishBot(oldHistory, 2);
   act(() => {
     forgetChatCreatedHere(CHAT_ARTIFACT.id);
   });
@@ -449,5 +454,73 @@ describe("find in an old chat drawn as a conversation", () => {
     const registered = await openWithFind(undefined);
 
     expect(registered.adapters).toBe(0);
+  });
+});
+
+describe("her message sent while an old turn is still running", () => {
+  const HER_ITEM_ID = "her";
+  const HER_MESSAGE_ID = `message-${HER_ITEM_ID}`;
+  const FOLDED_AT_HER_MESSAGE: ChatOldHistory = {
+    version: 1,
+    state: "folded",
+    messageId: HER_MESSAGE_ID,
+    at: CUT_AT,
+  };
+
+  /** The host queues her message and, accepting it, folds the old conversation at it. */
+  function hostQueuesAndFolds(): void {
+    // A later revision of the chat's record: the host's fold after its accept.
+    publishBot(FOLDED_AT_HER_MESSAGE, 3);
+    act(() => {
+      emitChatSnapshot(chatHarness.callbacks(), "owner", [
+        { ...queuedPromptItem(HER_ITEM_ID, QUEUED_CONTENT), createdAt: 9_000 },
+      ]);
+    });
+  }
+
+  it("waits below the fold as a sent message, and is not drawn in the queue", async () => {
+    hostState.turnRunning = true;
+    await openTile({ version: 1, state: "unfolded" }, PLAIN);
+    await settleLegendList();
+    expect(screen.queryByTestId("old-history-fold")).toBeNull();
+    expect(screen.getByText("Host chat content")).not.toBeNull();
+
+    hostQueuesAndFolds();
+    await settleLegendList();
+
+    const fold = await screen.findByTestId("old-history-fold");
+    // The old turn's rows are behind the fold; hers is below it, not in it.
+    expect(screen.queryByText("Host chat content")).toBeNull();
+    const row = document.querySelector(`[data-message-id="${HER_MESSAGE_ID}"]`);
+    if (row === null) throw new Error("expected her waiting row");
+    expect(fold.contains(row)).toBe(false);
+    expect(within(row as HTMLElement).getByText("Sending…")).not.toBeNull();
+    expect(row.textContent).toContain("edited queue item");
+    expect(screen.queryAllByTestId("queued-message-row")).toHaveLength(0);
+  });
+
+  it("is one row, no longer waiting, once the host has stored it, and the old turn stays behind the fold", async () => {
+    hostState.turnRunning = true;
+    await openTile({ version: 1, state: "unfolded" }, PLAIN);
+    await settleLegendList();
+    hostQueuesAndFolds();
+    await settleLegendList();
+    expect(await screen.findByTestId("old-history-fold")).not.toBeNull();
+
+    hostState.begunQueuedMessageIds = [HER_MESSAGE_ID];
+    act(() => {
+      emitChatSnapshot(chatHarness.callbacks(), "owner", []);
+    });
+    await settleLegendList();
+
+    expect(
+      document.querySelectorAll(`[data-message-id="${HER_MESSAGE_ID}"]`),
+    ).toHaveLength(1);
+    expect(screen.queryByText("Sending…")).toBeNull();
+    expect(
+      document.querySelector(`[data-message-id="${HER_MESSAGE_ID}"]`)
+        ?.textContent,
+    ).toContain("edited queue item");
+    expect(screen.queryByText("Host chat content")).toBeNull();
   });
 });
