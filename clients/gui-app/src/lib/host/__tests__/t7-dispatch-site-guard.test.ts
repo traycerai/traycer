@@ -653,7 +653,7 @@ const methodCensus: readonly (readonly [
       "sendOnPress(write, PREPARE_ARTIFACT_IMAGE_METHOD, null, run)",
       "write,\n            PREPARE_ARTIFACT_IMAGE_METHOD,\n            ADD_FAILED,\n            null,",
       "write,\n          PREPARE_ARTIFACT_IMAGE_METHOD,\n          ADD_FAILED,\n          reason.answer,",
-      "sendOnPress(write, FINISH_ARTIFACT_IMAGE_METHOD, null, () =>\n                operations.commit",
+      "sendOnPress(write, FINISH_ARTIFACT_IMAGE_METHOD, null, () =>\n              operations.commit",
       "sendOnPress(write, FINISH_ARTIFACT_IMAGE_METHOD, null, () =>\n          operations.abort",
     ],
   ],

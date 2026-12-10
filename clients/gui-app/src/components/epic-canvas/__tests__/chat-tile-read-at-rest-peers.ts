@@ -6,6 +6,7 @@ import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/hos
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { HostRpcRegistry } from "@traycer/protocol/host";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
   createTwoPeerHostClient,
   offlineComputerHandlers,
@@ -31,6 +32,7 @@ export interface ReadAtRestPeers extends TwoPeerHostClient {
 
 export function createReadAtRestPeers(
   queryClient: QueryClient,
+  userId: string,
 ): ReadAtRestPeers {
   const client = createTwoPeerHostClient({
     queryClient,
@@ -47,6 +49,12 @@ export function createReadAtRestPeers(
       client.computer.setHandlers(handlers);
     },
   };
+  peers.spine.setRequestContext(
+    createRequestContextFixture({
+      origin: "renderer",
+      identity: { userId, username: userId, providerHandle: null },
+    }),
+  );
   readAtRestState.peers = peers;
   return peers;
 }

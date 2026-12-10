@@ -537,7 +537,7 @@ async function openChat(input: {
     | null;
 }): Promise<Opened> {
   const queryClient = new QueryClient();
-  const peers = createReadAtRestPeers(queryClient);
+  const peers = createReadAtRestPeers(queryClient, SAVED_CREATOR_USER_ID);
   peers.setPoolHandlers(input.poolHandlers);
   if (input.computerHandlers !== null) {
     peers.setComputerHandlers(input.computerHandlers);
@@ -1117,7 +1117,10 @@ describe("a feedback draft in a chat Traycer cloud serves", () => {
     access: ChatAccessFixture,
     computerHandlers: Parameters<ReadAtRestPeers["setComputerHandlers"]>[0],
   ): Promise<ReadAtRestPeers> {
-    const peers = createReadAtRestPeers(new QueryClient());
+    const peers = createReadAtRestPeers(
+      new QueryClient(),
+      SAVED_CREATOR_USER_ID,
+    );
     peers.setComputerHandlers(computerHandlers);
     snapshotMessages.push(assistantMessageWithFeedbackDraft());
     await mountOnThePoolBoundTo(HOST_ID, OWNER_LIVE, access, SOURCE);

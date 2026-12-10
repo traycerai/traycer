@@ -25,6 +25,7 @@ import { McpAppRow } from "@/components/chat/segments/mcp-app-row";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { SandboxAppRequestHandler } from "@/lib/sandbox/bridge-host";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   ResolvedThemeContext,
   type ResolvedThemeContextValue,
@@ -92,6 +93,7 @@ vi.mock("@/components/sandbox/sandbox-frame", () => ({
 const EPIC_ID = "epic-1";
 const CHAT_ID = "chat-1";
 const COMPUTER_ID = COMPUTER_ENTRY.hostId;
+const VIEWER_ID = "mcp-viewer";
 const SERVER = "Sheets";
 
 // The chat's computer is the tab's bound host; the cloud serves the chat. The
@@ -146,7 +148,7 @@ function renderRow(input: {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { gcTime: Infinity } },
   });
-  const peers = createReadAtRestPeers(queryClient);
+  const peers = createReadAtRestPeers(queryClient, VIEWER_ID);
   peers.setPoolHandlers({
     "epic.readArtifactObject": () => ({
       kind: "text",
@@ -192,12 +194,20 @@ function askAsApp(method: string, params: unknown): Promise<unknown> {
 
 beforeEach(() => {
   mocks.frame.props = null;
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId: VIEWER_ID, userName: VIEWER_ID, email: "viewer@example.com" },
+      { userId: VIEWER_ID, username: VIEWER_ID },
+      [],
+    );
 });
 
 afterEach(() => {
   cleanup();
   mocks.requester.current = null;
   readAtRestState.peers = null;
+  useAuthStore.getState().setSignedOut();
 });
 
 describe("<McpAppRow /> in a chat whose computer is unreachable", () => {
