@@ -20,6 +20,7 @@ import {
   watch,
   type FSWatcher,
 } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { basename, dirname, join } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -242,8 +243,7 @@ describe("FileTokenStore watcher self-healing (synthetic stream errors)", () => 
 });
 
 describe("FileTokenStore watched directory spelling", () => {
-  // `tmpdir()` is used as given: on a Windows runner it carries an 8.3 short
-  // segment, which is the spelling the Windows case needs.
+  // The directory remains under Vitest's owned temp root until its workers stop.
   let tempDir: string;
   const stores: FileTokenStore[] = [];
 
@@ -254,7 +254,6 @@ describe("FileTokenStore watched directory spelling", () => {
   afterEach(() => {
     for (const store of stores) store.dispose();
     stores.length = 0;
-    rmSync(tempDir, { recursive: true, force: true });
   });
 
   it("watches the real directory of a data root reached through a symlinked parent", async () => {
@@ -283,9 +282,16 @@ describe("FileTokenStore watched directory spelling", () => {
   // Without the long spelling, libuv aborts the whole process on the first
   // event under a short (8.3) directory name.
   it.runIf(process.platform === "win32")(
-    "survives a watch event under the temp directory as Windows spells it",
+    "survives a watch event under a verified short temp path",
     async () => {
-      sandboxHome(tempDir);
+      const shortTempDir = execFileSync(
+        "cmd.exe",
+        ["/d", "/c", `for %I in ("${tempDir}") do @echo %~sI`],
+        { encoding: "utf8" },
+      ).trim();
+      expect(shortTempDir.toLowerCase()).not.toBe(tempDir.toLowerCase());
+      expect(shortTempDir).toMatch(/~\d/u);
+      sandboxHome(shortTempDir);
       const store = new FileTokenStore({
         environment: "development",
         authnBaseUrl: "http://authn.watch-spelling.test",

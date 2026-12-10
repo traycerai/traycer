@@ -11,13 +11,14 @@ import { realpathSync } from "node:fs";
  * path is the long form. Elsewhere a directory watch already follows links, so
  * the resolved path watches the same directory.
  *
- * A path that cannot be resolved is returned as given, so its watch fails the
- * way it always did.
+ * On Windows a failed lookup must fail the install: the directory could appear
+ * before watch opens it, leaving a short path armed without resolution.
  */
 export function resolveWatchPath(dir: string): string {
   try {
     return realpathSync.native(dir);
-  } catch {
+  } catch (error) {
+    if (process.platform === "win32") throw error;
     return dir;
   }
 }
