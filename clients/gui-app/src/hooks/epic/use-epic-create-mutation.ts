@@ -34,7 +34,6 @@ import { useHostMutation } from "@/hooks/host/use-host-query";
 import {
   blobClientOnPress,
   writePressEnded,
-  writePressTold,
 } from "@/hooks/use-write-press";
 import {
   EPIC_CREATE_TEAM_OWNER_MINOR,
@@ -181,13 +180,12 @@ export function useEpicCreateForClient(
       const finish = (result: typeof response): typeof response => {
         if (
           result.refusal?.kind === "missing-attachment-bytes" &&
-          writePressTold(press)
+          !writePressEnded(press)
         ) {
-          const shown = reportEpicCreateRefusal(
+          reportEpicCreateRefusal(
             result.refusal,
             client?.getActiveHostId() ?? null,
           );
-          press.notice.hold(() => toast.dismiss(shown));
         }
         return result;
       };

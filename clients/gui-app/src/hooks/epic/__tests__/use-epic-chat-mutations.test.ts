@@ -835,6 +835,8 @@ describe("useEpicCreateChatForPendingSandbox", () => {
       currentPress(),
     );
     expect(uploads()).toHaveLength(1);
+    expect(redispatch).toHaveBeenCalledTimes(1);
+    redispatch.mockClear();
 
     await expect(
       resolveResponse(
@@ -843,8 +845,9 @@ describe("useEpicCreateChatForPendingSandbox", () => {
         redispatch,
         pressOf(false),
       ),
-    ).rejects.toThrow();
+    ).resolves.toEqual(MISSING_BYTES);
     expect(uploads()).toHaveLength(1);
+    expect(redispatch).not.toHaveBeenCalled();
   });
 });
 

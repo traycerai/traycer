@@ -1,8 +1,7 @@
 import { toast } from "sonner";
 
 /**
- * The ids of on-screen toasts that hold the only copy of a user's draft, or
- * act on one.
+ * The ids of on-screen toasts that hold the only copy of a user's draft.
  *
  * These are the one toast kind with NO lifetime: a `SEND_NOT_RECORDED` notice
  * inlines text nothing else holds any more, so it is minted with an infinite
@@ -24,10 +23,6 @@ import { toast } from "sonner";
  *    loss this notice exists to prevent;
  *  - a host switch is the same account on another machine, so there is nothing
  *    to protect the draft from.
- *
- * The Drafts list's Undo offer is tracked too, though it expires on its own:
- * its action restores the outgoing account's deleted draft, so it closes at the
- * change and the draft stays deleted.
  *
  * Transient chat notices are not tracked. They carry no draft body and expire
  * on their own timer, so their exposure is already bounded; tracking them would

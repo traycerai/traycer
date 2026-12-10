@@ -1,9 +1,11 @@
 import { refreshSandboxCostQueries } from "@/hooks/sandboxes/refresh-sandbox-cost-queries";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
-  useMutation,
-  useQueryClient,
-  type UseMutationResult,
-} from "@tanstack/react-query";
+  onWritePress,
+  useWritePress,
+  type WritePress,
+} from "@/hooks/use-write-press";
+import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import { SANDBOX_REFUSAL_CODE_NOT_FOUND } from "@traycer/protocol/host/sandbox-control";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { useHostBinding, type HostDirectoryService } from "@/lib/host";
@@ -51,26 +53,39 @@ export function useSandboxKeep(
   const binding = useHostBinding();
   const queryClient = useQueryClient();
   const runnerHost = useRunnerHost();
-  const mutation = useMutation({
+  const press = useWritePress();
+  const mutation = usePressCapturedMutation<
+    SandboxKeepOutcome,
+    Error,
+    void,
+    WritePress,
+    SandboxKeepContext
+  >(press, {
     mutationKey: sandboxMutationKeys.keep(sandboxId),
     onMutate: (): SandboxKeepContext => ({
       directory: binding === null ? null : binding.directory,
       userId: signedInUserId(),
     }),
-    mutationFn: async (): Promise<SandboxKeepOutcome> => {
-      if (binding === null) {
-        throw new Error("Sign in to keep this sandbox.");
-      }
-      const result = await binding.auth.keepSandbox(sandboxId);
-      if (result.kind === "ok") return "kept";
-      if (
-        result.kind === "refused" &&
-        result.code === SANDBOX_REFUSAL_CODE_NOT_FOUND
-      ) {
-        return "gone";
-      }
-      throw new Error(sandboxFailureMessage(result));
-    },
+    mutationFn: (_variables, write) =>
+      onWritePress(
+        write,
+        "sandboxes.keep",
+        "Couldn't keep the sandbox.",
+        async (): Promise<SandboxKeepOutcome> => {
+          if (binding === null) {
+            throw new Error("Sign in to keep this sandbox.");
+          }
+          const result = await binding.auth.keepSandbox(sandboxId);
+          if (result.kind === "ok") return "kept";
+          if (
+            result.kind === "refused" &&
+            result.code === SANDBOX_REFUSAL_CODE_NOT_FOUND
+          ) {
+            return "gone";
+          }
+          throw new Error(sandboxFailureMessage(result));
+        },
+      ),
     onSettled: (_data, _error, _variables, context) => {
       if (!settledForStartingAccount(context)) return;
       void context.directory?.refresh();
