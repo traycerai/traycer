@@ -62,7 +62,6 @@ import {
   RECOMMENDED_ATTEMPT_STALENESS_MS,
   readHostUpdateLastAttempt,
   writeHostUpdateLastAttempt,
-  isUpdateAttemptLockHeldInProcess,
   type HostUpdateAttemptIdentity,
   type HostUpdateAttemptRecord,
   type UpdateMutationCapability,
@@ -272,15 +271,11 @@ function restartTargetArgs(target: RestartTargetHost | null): string[] {
 // job launchd no longer has loaded, the start that is left is a register.
 const SERVICE_CONTROL_FAILED_CODE = "E_SERVICE_CONTROL_FAILED";
 const LOCK_BUSY_MESSAGE = "Another Traycer process is managing the host.";
-// How long the start-first path waits for another flow in this process to
-// release the update-attempt lock before it starts the host. The lock refuses
-// a second holder in one process at once (`held-in-process`) rather than wait
-// on itself, and the launch's competing-registration repair holds it for
-// about a tenth of a second on every macOS launch, just as the launch
-// converge starts the host. A holder still there after this falls back to
-// the check-first order.
-const IN_PROCESS_UPDATE_HOLDER_WAIT_MS = 2_000;
-const IN_PROCESS_UPDATE_HOLDER_POLL_MS = 20;
+// The start-first path's start found, under the lock, that the host is no
+// longer down: another holder of the lock started it, or launchd is admitting
+// it. Never leaves `startInstalledHostThenEnsure`.
+const HOST_NO_LONGER_DOWN_MESSAGE =
+  "The host was started while this start waited for the lock.";
 
 /**
  * Why the CLI refused an apply because this account cannot start the service
@@ -2563,6 +2558,13 @@ export class HostController {
      * lock can still publish between here and there.
      */
     target: RestartTargetHost | null,
+    /**
+     * The start-first path's start: it found the host down before it waited
+     * for the lock, and another holder (the pending-revision monitor's cycle,
+     * say) can have started it meanwhile. So it starts nothing unless the host
+     * is still down, rather than boot out the one that holder started.
+     */
+    onlyIfStillDown: boolean,
   ): Promise<LockedMacActivationStep> {
     // Re-read install/pid state after acquisition (lock rule 3) - a
     // superseding mutation may have landed while we waited.
@@ -2575,6 +2577,12 @@ export class HostController {
           message: "No host installed.",
           errorCode: null,
         },
+      };
+    }
+    if (onlyIfStillDown && !(await this.isInstalledHostDown())) {
+      return {
+        phase: "terminal",
+        outcome: { kind: "deferred", message: HOST_NO_LONGER_DOWN_MESSAGE },
       };
     }
     if (target !== null && !(await this.restartTargetIsCurrent(target))) {
@@ -3130,6 +3138,11 @@ export class HostController {
         waitMs: this.desktopLockWaitMs,
         pollIntervalMs: this.desktopLockPollIntervalMs,
         admission: "desktop-activation-maintenance",
+        // The start-first path, the one caller with an `afterRegister`, holds
+        // no lock when it asks. At a cold launch it asks while the launch's
+        // own competing-registration repair holds this lock in this process,
+        // and waits for that release rather than being turned away.
+        ...(afterRegister === null ? {} : { awaitInProcessHolder: true }),
       },
       async (capability): Promise<LockedMacActivationStep> => {
         const stepStartedMs = performance.now();
@@ -3142,6 +3155,7 @@ export class HostController {
           postCommitContinuation,
           publishStartGrant,
           target,
+          afterRegister !== null,
         );
         log.info("[host-controller] activation register step done", {
           phase: step.phase,
@@ -3384,6 +3398,7 @@ export class HostController {
           postCommitContinuation,
           false,
           null,
+          false,
         ),
     );
     if (outcome.kind === "nonterminal-attempt") {
@@ -4470,11 +4485,11 @@ export class HostController {
   /**
    * The start-first order of {@link convergeReadyPackagedMac}: the check is
    * spawned once the start's register step has run (or the start has ended
-   * without one) and runs alongside the host's boot. The start first waits,
-   * briefly, for another flow in this process to release the update-attempt
-   * lock, which turns a second holder in one process away rather than queue
-   * it. Each outcome is the one the check-first order gives for the same
-   * ensure answer:
+   * without one) and runs alongside the host's boot. The start waits for
+   * another holder of the update lock in this process, as it waits for one
+   * in another process, and starts nothing if that holder left the host up.
+   * Each outcome is the one the check-first order gives for the same ensure
+   * answer:
    *
    * - a refused ensure reports its refusal; the host it could not check keeps
    *   running;
@@ -4485,7 +4500,7 @@ export class HostController {
    *   being started, so a relaunch can already have brought them up;
    * - a no-op ensure leaves the start's outcome, and a host that went down
    *   meanwhile is started again, as the check-first order starts a host it
-   *   finds down. A start the lock turned away is made then too.
+   *   finds down.
    */
   private async startInstalledHostThenEnsure(): Promise<
     MutationOutcome<ConvergeReadyOk>
@@ -4494,8 +4509,9 @@ export class HostController {
       "[host-controller] starting the installed host before its bytes check",
     );
     const registered = Promise.withResolvers<void>();
-    const start = this.inProcessUpdateHolderReleased().then(() =>
-      this.activatePackagedMacForConverge(false, registered.resolve),
+    const start = this.activatePackagedMacForConverge(
+      false,
+      registered.resolve,
     );
     await Promise.race([
       registered.promise,
@@ -4519,13 +4535,12 @@ export class HostController {
       }
       return this.activatePackagedMacForConverge(false, null);
     }
-    if (started.kind !== "ok") {
-      // A start the lock turned away is made now that the check has run, as
-      // the check-first order makes it.
-      return started.kind === "deferred" && started.message === LOCK_BUSY_MESSAGE
-        ? this.activatePackagedMacForConverge(false, null)
-        : started;
-    }
+    // A start that found the host already up under the lock answers as the
+    // check-first order does after a no-op check: from the host as it is now.
+    const startedElsewhere =
+      started.kind === "deferred" &&
+      started.message === HOST_NO_LONGER_DOWN_MESSAGE;
+    if (started.kind !== "ok" && !startedElsewhere) return started;
     const version = await readRunningRuntimeVersion(
       this.layout,
       this.reachabilityProbe,
@@ -4533,20 +4548,6 @@ export class HostController {
     return version === null
       ? this.activatePackagedMacForConverge(false, null)
       : { kind: "ok", value: { running: true, version } };
-  }
-
-  /**
-   * Resolves once no other flow in this process holds this host home's
-   * update-attempt lock, or after `IN_PROCESS_UPDATE_HOLDER_WAIT_MS`.
-   */
-  private async inProcessUpdateHolderReleased(): Promise<void> {
-    const deadline = performance.now() + IN_PROCESS_UPDATE_HOLDER_WAIT_MS;
-    while (
-      isUpdateAttemptLockHeldInProcess(this.layout.rootDir) &&
-      performance.now() < deadline
-    ) {
-      await sleep(IN_PROCESS_UPDATE_HOLDER_POLL_MS);
-    }
   }
 
   /** The reachable host's runtime version when it is the installed one, else null. */
@@ -7111,6 +7112,7 @@ export class HostController {
             // segment, as a lost authority is: the tombstone is withdrawn and
             // the record terminalized with its bytes left placed.
             target,
+            false,
           );
           if (step.phase === "registered") return { kind: "activated" };
           if (step.phase === "parked") {

@@ -13,15 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  onTestFinished,
-  vi,
-} from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import electronLog from "electron-log";
 import { sandboxHome } from "../../__tests__/sandbox-home";
 import { exitedChildPid } from "./child-pid-test-support";
@@ -371,6 +363,29 @@ const statusReadGate = vi.hoisted(() => ({
   hold: null as ((read: string) => Promise<void>) | null,
 }));
 
+// Says when the update-attempt lock is asked for, and under which reason. By
+// then the lock has already seen whether this process holds it.
+const updateLockAsk = vi.hoisted(() => ({
+  onAsk: null as ((reason: string) => void) | null,
+}));
+
+vi.mock("@traycer-clients/shared/host-update/lock", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@traycer-clients/shared/host-update/lock")
+    >();
+  return {
+    ...actual,
+    acquireUpdateAttemptLock: (
+      ...args: Parameters<typeof actual.acquireUpdateAttemptLock>
+    ) => {
+      const acquisition = actual.acquireUpdateAttemptLock(...args);
+      updateLockAsk.onAsk?.(args[0].reason);
+      return acquisition;
+    },
+  };
+});
+
 vi.mock("../host-state", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../host-state")>();
   return {
@@ -440,6 +455,7 @@ import {
   readHostLoginItemStatus,
   readParkedRegistrationTakeover,
   registerHostLoginItem,
+  retireCompetingCliRegistrationAtLaunchGuarded,
   unregisterHostLoginItemGuarded,
 } from "../../app/host-login-item";
 import {
@@ -447,6 +463,7 @@ import {
   resolveBundledCliPath,
 } from "../../cli/cli-discovery";
 import { waitForHostReady } from "../host-readiness";
+import { retireCompetingCliRegistrationWithContender } from "../launch-repair-contender";
 import {
   publishLocalHostUnresponsive,
   setLocalHostStillUnresponsiveCheck,
@@ -575,6 +592,7 @@ const SUPERVISOR_RUN_PORT = {
 beforeEach(() => {
   compatibilityFloor.useReleaseFloor = false;
   statusReadGate.hold = null;
+  updateLockAsk.onAsk = null;
   attemptReadHook.afterRead = null;
   attemptOpenGap.path = null;
   attemptOpenGap.step = null;
@@ -16760,88 +16778,176 @@ describe("packaged-mac converge: an installed host that is down starts before it
     expect(events.filter((event) => event === "ensure")).toHaveLength(1);
   });
 
-  describe("while another flow in this process holds the update-attempt lock", () => {
-    /** Takes the real lock, as the launch's registration repair does. */
-    async function holdUpdateLock(): Promise<() => Promise<void>> {
+  describe("beside another holder of the update lock in this process", () => {
+    const START = "host-controller-activate";
+    const REPAIR = "desktop-launch-registration-repair";
+    const REPAIRED = { kind: "acquired", result: "not-applicable" };
+
+    /** Resolves once the update-attempt lock is asked for under `reason`. */
+    function lockAskedFor(reason: string): Promise<void> {
+      const asked = deferred<void>();
+      updateLockAsk.onAsk = (askedBy) => {
+        if (askedBy === reason) asked.resolve();
+      };
+      return asked.promise;
+    }
+
+    function repair() {
+      return retireCompetingCliRegistrationWithContender({
+        hostHomeDir: getHostFsLayout("production").rootDir,
+        lockPath: cliLockPath("production"),
+        waitMs: DESKTOP_LOCK_WAIT_MS,
+        pollIntervalMs: DESKTOP_LOCK_POLL_INTERVAL_MS,
+      });
+    }
+
+    it("starts nothing when the holder it waited for brought the host up", async () => {
+      const { controller, events } = stageDownHost(noopEnsure);
+      // The pending-revision monitor's cycle, say.
       const held = await acquireUpdateAttemptLock({
         hostHomeDir: getHostFsLayout("production").rootDir,
-        reason: "competing-registration-repair",
+        reason: "pending-revision-refresh",
         waitMs: 0,
         pollIntervalMs: 10,
       });
       if (held.kind !== "acquired") {
         throw new Error("failed to seed a held update lock for this test");
       }
-      onTestFinished(() => held.handle.release());
-      return () => held.handle.release();
-    }
+      const startAsked = lockAskedFor(START);
 
-    // `performance` too: the wait's bound is read from it.
-    function useFakeClock(): void {
-      vi.useFakeTimers({
-        toFake: ["setTimeout", "clearTimeout", "performance"],
-      });
-      onTestFinished(() => {
-        vi.useRealTimers();
-      });
-    }
+      const outcome = converge(controller);
+      try {
+        await startAsked;
+        writePidMetadata("production", { version: "1.7.0", pid: process.pid });
+        await held.handle.release();
 
-    /** Yields to real I/O until the controller is asleep on a timer, or `done`. */
-    async function untilAsleepOr(done: () => boolean): Promise<void> {
-      while (vi.getTimerCount() === 0 && !done()) {
-        await new Promise<void>((resolve) => setImmediate(resolve));
+        await expect(outcome).resolves.toEqual({
+          kind: "ok",
+          value: { running: true, version: "1.7.0" },
+        });
+        expect(events).toEqual(["ensure"]);
+        expect(unregisterHostLoginItemGuarded).not.toHaveBeenCalled();
+      } finally {
+        await held.handle.release();
+        await outcome;
       }
-    }
+    });
 
-    it("starts the host once the holder lets go, then checks it", async () => {
+    it("starts the host once a repair that holds the lock has released it", async () => {
       const { controller, events, spawned, holdReadiness } =
         stageDownHost(noopEnsure);
       const becomeReady = holdReadiness();
-      const release = await holdUpdateLock();
-      useFakeClock();
-      let settled = false;
-
-      const outcome = converge(controller).finally(() => {
-        settled = true;
+      const inRepair = deferred<void>();
+      const finishRepair = deferred<void>();
+      vi.mocked(
+        retireCompetingCliRegistrationAtLaunchGuarded,
+      ).mockImplementationOnce(async () => {
+        inRepair.resolve();
+        await finishRepair.promise;
+        return "not-applicable";
       });
-      await untilAsleepOr(() => settled);
-
-      expect(events).toEqual([]);
-      await release();
-      await vi.advanceTimersByTimeAsync(20);
-      await spawned;
-      expect(events).toEqual(["register", "ensure"]);
-      becomeReady();
-      await expect(outcome).resolves.toEqual({
-        kind: "ok",
-        value: { running: true, version: "1.7.0" },
-      });
-      expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
-    });
-
-    it("checks first when the holder outlasts the wait, and starts the host after the check", async () => {
-      let release = async (): Promise<void> => {};
-      let checking = false;
-      const { controller, events } = stageDownHost(async () => {
-        checking = true;
-        await release();
-        return noopEnsure();
-      });
-      release = await holdUpdateLock();
-      useFakeClock();
+      const repaired = repair();
+      await inRepair.promise;
+      const startAsked = lockAskedFor(START);
 
       const outcome = converge(controller);
-      while (!checking) {
-        await untilAsleepOr(() => checking);
-        if (!checking) await vi.advanceTimersByTimeAsync(20);
-      }
+      try {
+        await startAsked;
 
-      await expect(outcome).resolves.toEqual({
-        kind: "ok",
-        value: { running: true, version: "1.7.0" },
-      });
-      expect(events).toEqual(["ensure", "register", "ready", "publish"]);
+        expect(events).toEqual([]);
+        finishRepair.resolve();
+        await spawned;
+        expect(events).toEqual(["register", "ensure"]);
+        becomeReady();
+        await expect(outcome).resolves.toEqual({
+          kind: "ok",
+          value: { running: true, version: "1.7.0" },
+        });
+        await expect(repaired).resolves.toEqual(REPAIRED);
+        expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
+      } finally {
+        // A job left running would reach the next test's mocks.
+        finishRepair.resolve();
+        becomeReady();
+        await Promise.all([outcome, repaired]);
+      }
     });
+
+    it("has a repair that arrives while the start holds the lock wait for it, then run", async () => {
+      const { controller, events, spawned, holdReadiness } =
+        stageDownHost(noopEnsure);
+      const becomeReady = holdReadiness();
+      const inRegister = deferred<void>();
+      const finishRegister = deferred<void>();
+      const register = vi.mocked(registerHostLoginItem).getMockImplementation();
+      vi.mocked(registerHostLoginItem).mockImplementationOnce(
+        async (...args) => {
+          const result = await register!(...args);
+          inRegister.resolve();
+          await finishRegister.promise;
+          return result;
+        },
+      );
+      const outcome = converge(controller);
+      try {
+        await inRegister.promise;
+        const repairAsked = lockAskedFor(REPAIR);
+
+        const repaired = repair();
+        await repairAsked;
+
+        finishRegister.resolve();
+        await expect(repaired).resolves.toEqual(REPAIRED);
+        await spawned;
+        expect(events).toEqual(["register", "ensure"]);
+        becomeReady();
+        await expect(outcome).resolves.toEqual({
+          kind: "ok",
+          value: { running: true, version: "1.7.0" },
+        });
+        expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
+      } finally {
+        // A job left running would reach the next test's mocks.
+        finishRegister.resolve();
+        becomeReady();
+        await outcome;
+      }
+    });
+  });
+
+  it("defers over an update lock another process holds, and does not start after the check", async () => {
+    const lockPath = updateAttemptLockPath(
+      getHostFsLayout("production").rootDir,
+    );
+    const { events } = stageDownHost(async () => {
+      // Free by now, so a second start would register.
+      rmSync(lockPath);
+      return noopEnsure();
+    });
+    mkdirSync(getHostFsLayout("production").rootDir, { recursive: true });
+    writeFileSync(
+      lockPath,
+      JSON.stringify({
+        pid: process.ppid,
+        reason: "another-process",
+        startedAt: "2026-01-01T00:00:00.000Z",
+        hostname: null,
+        token: "foreign-token",
+        processStartedAtMs: null,
+        processStartIdentity: null,
+      }),
+    );
+    const controller = newControllerWithLockTiming(
+      "production",
+      async () => true,
+      150,
+      25,
+    );
+
+    await expect(converge(controller)).resolves.toMatchObject({
+      kind: "deferred",
+    });
+    expect(events).toEqual(["ensure"]);
   });
 
   it("returns a start an update attempt refused as it is, without starting again after the check", async () => {
