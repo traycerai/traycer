@@ -675,6 +675,7 @@ it("keeps the outgoing cut when the prepared successor reconnects and retries wh
   rig.computerAway();
   await rig.send();
   prepare.release();
+  await rig.send();
   expect(handoff.installed()).toBeNull();
   expect(handoff.handoff.ownsBinding(handoff.outgoing)).toBe(true);
   expect(
