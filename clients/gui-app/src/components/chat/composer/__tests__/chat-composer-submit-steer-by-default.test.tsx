@@ -61,6 +61,7 @@ interface Mount {
   readonly modelSlug?: string;
   readonly permission?: "supervised" | "full_access";
   readonly stagedWorktreeIntent?: boolean;
+  readonly queueEditTargetId?: string;
   readonly steerEnabled?: boolean;
   readonly steerProtocolSupported?: boolean;
 }
@@ -114,7 +115,7 @@ function mount(input: Mount) {
       onSubmitMessage,
       onSideChat: null,
       targetHostId: null,
-      queueEditTargetId: null,
+      queueEditTargetId: input.queueEditTargetId ?? null,
       getDraftBlobBridgeSupported: () => false,
     }),
   );
@@ -232,6 +233,48 @@ describe("a bot's or a thread's chat, a send while a turn runs", () => {
     expect(result.current.steerConflict.open).toBe(false);
   });
 
+  it.each(["enter", "mod-enter"] as const)(
+    "saves a queue edit from %s as a plain save, with no restart dialog, even when the model differs",
+    (source) => {
+      const { result, onSubmitMessage } = mount({
+        activeTurn: RUNNING_TURN,
+        steerByDefault: true,
+        queueEditTargetId: "queue-item-1",
+        modelSlug: "claude-opus",
+      });
+
+      act(() => {
+        result.current.submitDraft(source);
+      });
+
+      const sent = sentOnce(onSubmitMessage);
+      expect(sent.deliveryPolicy).toBe("auto");
+      expect(sent.settings).toMatchObject({ model: "claude-opus" });
+      expect(sent.restartConfirmed).toBe(false);
+      expect(result.current.steerConflict.open).toBe(false);
+    },
+  );
+
+  it.each(["enter", "mod-enter"] as const)(
+    "saves a queue edit from %s as a plain save when the settings are the turn's",
+    (source) => {
+      const { result, onSubmitMessage } = mount({
+        activeTurn: RUNNING_TURN,
+        steerByDefault: true,
+        queueEditTargetId: "queue-item-1",
+      });
+
+      act(() => {
+        result.current.submitDraft(source);
+      });
+
+      const sent = sentOnce(onSubmitMessage);
+      expect(sent.deliveryPolicy).toBe("auto");
+      expect(sent.restartConfirmed).toBe(false);
+      expect(result.current.steerConflict.open).toBe(false);
+    },
+  );
+
   it("sends to run next when the host's protocol does not speak the steer", () => {
     const { result, onSubmitMessage } = mount({
       activeTurn: RUNNING_TURN,
@@ -278,6 +321,20 @@ describe("any other chat", () => {
     const { result, onSubmitMessage } = mount({
       activeTurn: RUNNING_TURN,
       steerByDefault: false,
+    });
+
+    act(() => {
+      result.current.submitDraft("mod-enter");
+    });
+
+    expect(sentOnce(onSubmitMessage).deliveryPolicy).toBe("after_safe_point");
+  });
+
+  it("keeps Mod-Enter on a queue edit as the steer, as before", () => {
+    const { result, onSubmitMessage } = mount({
+      activeTurn: RUNNING_TURN,
+      steerByDefault: false,
+      queueEditTargetId: "queue-item-1",
     });
 
     act(() => {

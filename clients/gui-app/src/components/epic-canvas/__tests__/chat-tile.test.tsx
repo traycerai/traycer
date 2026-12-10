@@ -15006,6 +15006,74 @@ describe("<ChatTile />", () => {
     ).toEqual(PENDING_DRAFT_CONTENT);
   });
 
+  // A bot's or a thread's chat runs a send once the turn has ended, so the
+  // question about leaving the folder never lists the chat's own running turn
+  // as something that will stop.
+  async function loadBusyChat(
+    managedCommands: ManagedCommand[],
+  ): Promise<void> {
+    renderChatTile();
+    await waitForChatTileLoaded();
+    act(() => {
+      emitChatSnapshotWithMessages({
+        callbacks: chatHarness.callbacks(),
+        access: "owner",
+        queueItems: [],
+        settings: SESSION_SETTINGS,
+        messages: [hostUserMessage()],
+        activeTurn: runningActiveTurn(),
+        managedCommands,
+      });
+    });
+  }
+
+  it("in a bot's chat, a send during a running turn asks about the shell and not about the turn", async () => {
+    stageChatWorktreeDraft("/wt/a");
+    await loadBusyChatWithShell();
+
+    submitComposerWithEnter();
+
+    expect(await screen.findByTestId("teardown-commit-dialog")).toBeTruthy();
+    const labels = screen.getAllByTestId("teardown-holder-label");
+    expect(labels).toHaveLength(1);
+    expect(labels[0].textContent).toContain("Shell");
+    expect(screen.getByTestId("teardown-disclosure").textContent).not.toMatch(
+      /agent is still working|Agent .* will be stopped/,
+    );
+  });
+
+  it("in a bot's chat, a send during a running turn with no shell asks nothing and goes out with the folder change", async () => {
+    stageChatWorktreeDraft("/wt/a");
+    await loadBusyChat([]);
+
+    submitComposerWithEnter();
+
+    await waitFor(() => {
+      expect(chatHarness.sent).toHaveLength(1);
+    });
+    expect(screen.queryByTestId("teardown-commit-dialog")).toBeNull();
+    const frame = chatHarness.sent[0];
+    if (frame.kind !== "send") throw new Error("expected send frame");
+    expect(frame.worktreeIntent?.entries[0]).toMatchObject({
+      kind: "import",
+      worktreePath: "/wt/a",
+    });
+  });
+
+  it("in any other chat, a send during a running turn still lists the turn with the shell", async () => {
+    dockChat.forced = true;
+    stageChatWorktreeDraft("/wt/a");
+    await loadBusyChatWithShell();
+
+    submitComposerWithEnter();
+
+    expect(await screen.findByTestId("teardown-commit-dialog")).toBeTruthy();
+    expect(screen.getAllByTestId("teardown-holder-label")).toHaveLength(2);
+    expect(screen.getByTestId("teardown-disclosure").textContent).toMatch(
+      /agent is still working/,
+    );
+  });
+
   it("gates a next-step click on a staged rebind with the teardown dialog", async () => {
     stageChatWorktreeDraft("/wt/a");
     // The agent's own prose is drawn in the Detailed view alone.
