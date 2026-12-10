@@ -140,15 +140,8 @@ SESSION.store.setState({
 });
 
 const VIEW_TAB_ID = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
-// The task's canvas holds its bot's tab, so an agent's chat has a pane to
-// open into, as in a task on screen.
-useEpicCanvasStore.getState().openBotsPaneTileInTab(VIEW_TAB_ID, {
-  id: "agents-bot-release",
-  instanceId: "agents-bot-release-tile",
-  type: "chat",
-  name: "Release helper",
-  hostId: HOST_ID,
-});
+// The task's canvas has no pane yet, as a task just opened: a press on an
+// agent places its chat tile itself.
 const seededCanvas = useEpicCanvasStore.getState();
 
 function openedChatIds(): ReadonlyArray<string> {

@@ -50,15 +50,6 @@ const answers = vi.hoisted(() => ({
   byHost: new Map<string, HostNotificationsIndicatorStateResponse>(),
 }));
 
-/** What a press on an agent row opened. */
-const opened = vi.hoisted(() => ({ calls: [] as unknown[] }));
-
-vi.mock("@/lib/commands/actions/open-into-target", () => ({
-  openTileIntoTargetGroup: (input: unknown) => {
-    opened.calls.push(input);
-  },
-}));
-
 vi.mock("@/hooks/notifications/use-fleet-notification-indicators", () => ({
   useFleetNotificationIndicators: (input: {
     readonly scopes: ReadonlyArray<{
@@ -289,7 +280,6 @@ beforeEach(() => {
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   answers.byHost.clear();
-  opened.calls = [];
 });
 
 afterEach(() => {
@@ -519,39 +509,31 @@ describe("an agent the task's chats are being updated under", () => {
     expect(row.tagName.toLowerCase()).not.toBe("button");
     expect(within(row).getByText("Couldn't be updated")).not.toBeNull();
     expect(within(row).getByRole("button")).not.toBeNull();
-    opened.calls = [];
     fireEvent.click(within(row).getByText("kindless-agent"));
-    expect(opened.calls).toEqual([]);
+    expect(openChatTiles()).toEqual([]);
   });
 });
+
+/** The chat tiles open in the task's canvas, as `[chat id, name, host id]`. */
+function openChatTiles(): ReadonlyArray<readonly [string, string, string]> {
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+  if (canvas === undefined) throw new Error("no canvas");
+  return Object.values(canvas.tilesByInstanceId).flatMap((ref) =>
+    ref !== undefined && ref.type === "chat"
+      ? [[ref.id, ref.name, ref.hostId] as const]
+      : [],
+  );
+}
 
 describe("pressing an agent's row", () => {
-  it("opens the agent's chat into the canvas's active pane, focusing a tab already open for it", () => {
+  it("opens the agent's chat as a tab of the task's canvas, once however often it is pressed", () => {
     warm(twoBotsOneWithAgents());
-    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
-    if (canvas === undefined) throw new Error("no canvas");
     showAgentsTab();
+    expect(openChatTiles()).toEqual([]);
 
     fireEvent.click(agentRow("agent-two"));
+    fireEvent.click(agentRow("agent-two"));
 
-    expect(opened.calls).toHaveLength(1);
-    expect(opened.calls[0]).toMatchObject({
-      tabId,
-      groupId: canvas.activePaneId ?? firstPaneIdOf(canvas),
-      dedupe: true,
-      ref: {
-        id: "agent-two",
-        type: "chat",
-        name: "Agent two",
-        hostId: HOST,
-      },
-    });
+    expect(openChatTiles()).toEqual([["agent-two", "Agent two", HOST]]);
   });
 });
-
-function firstPaneIdOf(canvas: { readonly root: unknown }): string | null {
-  const root = canvas.root;
-  if (typeof root !== "object" || root === null) return null;
-  const id: unknown = Reflect.get(root, "id");
-  return typeof id === "string" ? id : null;
-}
