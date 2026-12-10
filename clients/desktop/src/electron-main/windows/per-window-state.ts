@@ -925,10 +925,17 @@ export class PerWindowState {
       windowId,
     );
     if (token === undefined || token === null) return null;
-    const draft: PerWindowLandingDraft =
-      previous === undefined
-        ? this.orderLocalContentEdit({ ...offered, settings: null }, undefined)
-        : { ...previous, content: offered.content, localContentEdit: true };
+    let draft: PerWindowLandingDraft;
+    if (previous === undefined) {
+      draft = this.orderLocalContentEdit(
+        { ...offered, settings: null },
+        undefined,
+      );
+    } else {
+      // A row given a local edit is no longer a clean copy of a cloud draft.
+      const { cloudCopy: _cloudCopy, ...kept } = previous;
+      draft = { ...kept, content: offered.content, localContentEdit: true };
+    }
     return { token, windowId, draft, upgrade: previousFingerprint !== null };
   }
 
@@ -1255,6 +1262,7 @@ export class PerWindowState {
     const {
       ownershipEpoch: _ownership,
       mirrorHostId: _host,
+      cloudCopy: _cloudCopy,
       ...retained
     } = draft;
     return {

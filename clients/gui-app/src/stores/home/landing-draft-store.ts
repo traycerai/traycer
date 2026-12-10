@@ -95,6 +95,7 @@ import {
 import { registerLandingDraftRootSource } from "@/lib/composer/landing-image-budget";
 import { stripBase64ImageNodesWithSelection } from "@/lib/composer/strip-base64-image-nodes";
 import { draftRuntimeRegistry } from "./draft-runtime-registry";
+import { draftDocumentIsCloudHead } from "@/lib/drafts/cloud-draft-apply";
 import { readStagedSandbox } from "@/stores/composer/staged-sandbox-store";
 import { landingDraftOwnSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import {
@@ -233,6 +234,14 @@ export interface LandingDraftTab {
    */
   readonly sandboxSetupStage?: SandboxSetupDraftStage;
   readonly sandboxSetupFixFile?: SandboxSetupFixFile;
+  /**
+   * Desktop only: the row was made from a cloud listing's copy and has never
+   * been edited here, so the absence sweep may drop it after a rebuild has
+   * cleared its origin (`landingDraftIsCleanCloudCopy`). Only a cloud copy
+   * sets it, on a row it creates; nothing sets it again on a row that was
+   * ever edited here.
+   */
+  readonly cloudCopy?: true;
 }
 
 export type LandingDraftAdoption =
@@ -2232,7 +2241,7 @@ function projectLandingMirrorState(
   draft: LandingDraftTab,
 ): Pick<
   DesktopPerWindowLandingDraft,
-  "mirrorHostId" | "localContentEdit" | "localContentEditId"
+  "mirrorHostId" | "localContentEdit" | "localContentEditId" | "cloudCopy"
 > {
   const mirrorHostId =
     draft.ownerHostId ??
@@ -2245,6 +2254,7 @@ function projectLandingMirrorState(
     ...((draft.localContentGeneration ?? 0) > draft.syncedGeneration
       ? { localContentEdit: true }
       : {}),
+    ...(landingDraftIsCleanCloudCopy(draft) ? { cloudCopy: true } : {}),
   };
 }
 
@@ -2804,6 +2814,7 @@ type DesktopLandingMirrorFields = Pick<
   | "supersedes"
   | "publication"
   | "confirmedHostBlobHashes"
+  | "cloudCopy"
 >;
 
 function freshLandingMirrorFields(): Omit<
@@ -2880,16 +2891,27 @@ function parseLandingAdoption(value: unknown): LandingDraftAdoption {
 function restoreDesktopLandingMirrorFields(
   saved: Pick<
     DesktopPerWindowLandingDraft,
-    "mirrorHostId" | "localContentEdit" | "retainedEdit"
+    | "mirrorHostId"
+    | "localContentEdit"
+    | "localContentEditId"
+    | "retainedEdit"
+    | "cloudCopy"
   >,
 ): DesktopLandingMirrorFields {
   const { mirrorHostId } = saved;
   const localContentEdit =
     saved.localContentEdit === true || saved.retainedEdit === true;
-  const mirror = {
+  const mirror: DesktopLandingMirrorFields = {
     ...freshLandingMirrorFields(),
     generation: localContentEdit ? 1 : 0,
     localContentGeneration: localContentEdit ? 1 : undefined,
+    // The saved row keeps no origin: this mark is what lets the absence
+    // sweep still drop an unedited cloud copy.
+    ...(saved.cloudCopy === true &&
+    !localContentEdit &&
+    saved.localContentEditId === undefined
+      ? { cloudCopy: true }
+      : {}),
   };
   return mirrorHostId === undefined
     ? mirror
@@ -2920,6 +2942,7 @@ function mirrorFieldsFromExisting(
     supersedes: existing.supersedes,
     publication: existing.publication,
     confirmedHostBlobHashes: existing.confirmedHostBlobHashes,
+    ...(existing.cloudCopy === true ? { cloudCopy: true } : {}),
   };
 }
 
@@ -3001,15 +3024,19 @@ export function restoreLandingMirrorsAfterAccountChange(): void {
   applyingDesktopProjection = true;
   try {
     useLandingDraftStore.setState((state) => ({
-      drafts: state.drafts.map((draft) => ({
-        ...draft,
-        ...restoreDesktopLandingMirrorFields({
-          ...projectLandingMirrorState(draft),
-          ...(draft.retainedContentEditId === undefined
-            ? {}
-            : { retainedEdit: true }),
-        }),
-      })),
+      drafts: state.drafts.map((draft) => {
+        // Rebuilt from the saved fields alone, as a launch would have it.
+        const { cloudCopy: _cloudCopy, ...rest } = draft;
+        return {
+          ...rest,
+          ...restoreDesktopLandingMirrorFields({
+            ...projectLandingMirrorState(draft),
+            ...(draft.retainedContentEditId === undefined
+              ? {}
+              : { retainedEdit: true }),
+          }),
+        };
+      }),
     }));
   } finally {
     applyingDesktopProjection = wasApplyingProjection;
@@ -3074,6 +3101,11 @@ export function landingDraftRememberSynced(
     collectedGeneration < draft.localContentGeneration
       ? {}
       : { localContentGeneration: undefined }),
+    // A row synced while it held a local edit was edited here: it never
+    // counts as a clean cloud copy again, even once it is clean.
+    ...(draft.cloudCopy === true && draft.generation > draft.syncedGeneration
+      ? { cloudCopy: undefined }
+      : {}),
   };
   if (shallow({ ...draft, ...synced }, draft)) return;
   useLandingDraftStore.setState((state) => ({
@@ -3329,7 +3361,45 @@ function landingRowFromHostDocument(
     ),
     returnedSandbox: keptReturnedSandbox(existing),
     namedHostId: keptNamedHostId(existing),
+    ...(hostDocumentLeavesCloudCopy(document, content, existing)
+      ? { cloudCopy: true }
+      : {}),
   };
+}
+
+/**
+ * Desktop only: whether the row a host document makes is an unedited copy of
+ * a cloud draft. A cloud listing's copy marks a row it creates. A row already
+ * marked keeps the mark through a later cloud copy, and through any copy whose
+ * content it already shows. No other row gains it: one that existed unmarked
+ * may have been edited here.
+ */
+function hostDocumentLeavesCloudCopy(
+  document: DraftDocument,
+  content: JsonContent,
+  existing: LandingDraftTab | undefined,
+): boolean {
+  if (!landingDraftsUseDesktopProjection()) return false;
+  if (existing === undefined) return draftDocumentIsCloudHead(document);
+  return (
+    landingDraftIsCleanCloudCopy(existing) &&
+    (draftDocumentIsCloudHead(document) ||
+      sameJsonContent(existing.content, content))
+  );
+}
+
+/**
+ * The row is still the unedited copy a cloud listing brought: marked, and
+ * holding no local edit of any kind.
+ */
+export function landingDraftIsCleanCloudCopy(draft: LandingDraftTab): boolean {
+  return (
+    draft.cloudCopy === true &&
+    draft.generation <= draft.syncedGeneration &&
+    draft.localContentGeneration === undefined &&
+    draft.localContentEditId === undefined &&
+    draft.retainedContentEditId === undefined
+  );
 }
 
 function importedLandingEditWins(

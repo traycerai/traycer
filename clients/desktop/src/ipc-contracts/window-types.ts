@@ -145,6 +145,11 @@ export interface PerWindowLandingDraft {
   readonly sandboxSetupOrigin?: JsonValue;
   /** The new sandbox a setup draft was opened staged for, as opaque JSON. */
   readonly sandboxSetupStage?: JsonValue;
+  /**
+   * An unedited copy of a draft a cloud listing brought; present only while
+   * true. A row with a local edit never carries it.
+   */
+  readonly cloudCopy?: true;
 }
 
 export interface PerWindowSnapshot {

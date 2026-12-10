@@ -123,6 +123,8 @@ export interface DesktopPerWindowLandingDraft {
   readonly sandboxSetupOrigin?: DesktopJsonValue;
   /** The new sandbox a setup draft was opened staged for; present only while set. */
   readonly sandboxSetupStage?: DesktopJsonValue;
+  /** An unedited copy of a draft a cloud listing brought; present only while true. */
+  readonly cloudCopy?: true;
 }
 
 export interface DesktopPerWindowSnapshot {
