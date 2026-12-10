@@ -1,12 +1,15 @@
 import { renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
   McpAppRpcContext,
   useMcpAppRpc,
   type McpAppRpc,
 } from "@/lib/sandbox/mcp-app-rpc";
+import { createRealSignInBinding } from "@/hooks/environment/__tests__/real-sign-in-binding";
+import type { AuthService } from "@/lib/auth/auth-service";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 const HOST_ID = "host-7";
 const BLOCK = { epicId: "epic-1", chatId: "chat-1", blockId: "block-1" };
@@ -15,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   request: vi.fn<(method: string, params: unknown) => Promise<string>>(),
   createRequesterForHostId: vi.fn<(hostId: string) => object>(),
   hasBinding: true,
+  auth: null as AuthService | null,
 }));
 
 // The tab's host client is built from the app-wide binding by host id.
@@ -23,6 +27,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   useHostBinding: () =>
     mocks.hasBinding
       ? {
+          auth: mocks.auth,
           hostClient: {
             createRequesterForHostId: mocks.createRequesterForHostId,
           },
@@ -45,9 +50,25 @@ function tabWrapper(hostId: string | null, override: McpAppRpc | null) {
 beforeEach(() => {
   mocks.hasBinding = true;
   mocks.request.mockReset().mockResolvedValue("answer");
-  mocks.createRequesterForHostId
-    .mockReset()
-    .mockReturnValue({ request: mocks.request });
+  mocks.createRequesterForHostId.mockReset().mockReturnValue({
+    request: mocks.request,
+    // A real requester's request goes out as the signed-in account.
+    getRequestContextUserId: () =>
+      useAuthStore.getState().contextMetadata?.userId ?? null,
+  });
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId: "user-a", userName: "user-a", email: "user-a@example.com" },
+      { userId: "user-a", username: "user-a" },
+      [],
+    );
+});
+
+afterEach(() => {
+  mocks.auth = null;
+  useAuthStore.getState().setSignedOut();
+  vi.unstubAllGlobals();
 });
 
 describe("useMcpAppRpc inside a tab with no override", () => {
@@ -119,5 +140,59 @@ describe("useMcpAppRpc with no host to ask", () => {
         structuredContent: null,
       }),
     ).rejects.toMatchObject({ message: "Host client unavailable" });
+  });
+});
+
+describe("useMcpAppRpc once the sign-in the app was shown under ended", () => {
+  const call = { ...BLOCK, name: "show", arguments: {}, approvalToken: null };
+  const read = { ...BLOCK, uri: "ui://dash/view" };
+  const context = { ...BLOCK, content: null, structuredContent: null };
+
+  it("refuses every call while another account is signed in", async () => {
+    const signIn = await createRealSignInBinding();
+    try {
+      mocks.auth = signIn.auth;
+      const { result } = renderHook(() => useMcpAppRpc(), {
+        wrapper: tabWrapper(HOST_ID, null),
+      });
+
+      await signIn.switchTo("user-b");
+
+      await expect(result.current.callTool(call)).rejects.toMatchObject({
+        method: "chat.mcpApp.callTool",
+      });
+      await expect(result.current.readResource(read)).rejects.toMatchObject({
+        method: "chat.mcpApp.readResource",
+      });
+      await expect(
+        result.current.updateModelContext(context),
+      ).rejects.toMatchObject({ method: "chat.mcpApp.updateModelContext" });
+      expect(mocks.request).not.toHaveBeenCalled();
+    } finally {
+      signIn.dispose();
+    }
+  });
+
+  it("sends every call again once the same account signs back in", async () => {
+    const signIn = await createRealSignInBinding();
+    try {
+      mocks.auth = signIn.auth;
+      const { result } = renderHook(() => useMcpAppRpc(), {
+        wrapper: tabWrapper(HOST_ID, null),
+      });
+
+      await signIn.reenter();
+      await result.current.callTool(call);
+      await result.current.readResource(read);
+      await result.current.updateModelContext(context);
+
+      expect(mocks.request.mock.calls).toEqual([
+        ["chat.mcpApp.callTool", call],
+        ["chat.mcpApp.readResource", read],
+        ["chat.mcpApp.updateModelContext", context],
+      ]);
+    } finally {
+      signIn.dispose();
+    }
   });
 });

@@ -24,6 +24,20 @@ import {
   useSettingsStore,
 } from "@/stores/settings/settings-store";
 import { BrowserCreatePicker } from "../browser-create-picker";
+import {
+  createRealSignInBinding,
+  type RealSignInBinding,
+} from "@/hooks/environment/__tests__/real-sign-in-binding";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
+
+const bound = vi.hoisted(
+  (): { binding: RealSignInBinding["binding"] | null } => ({ binding: null }),
+);
+vi.mock("@/lib/host/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
+  useHostBinding: () => bound.binding,
+}));
 
 interface FakeHost {
   hostId: string;
@@ -181,7 +195,12 @@ describe("BrowserCreatePicker", () => {
     vi.mocked(toastFromHostError).mockReset();
     vi.mocked(reportableErrorToast).mockReset();
   });
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    bound.binding = null;
+    useAuthStore.getState().setSignedOut();
+    vi.unstubAllGlobals();
+  });
 
   it("lists every available device, suggests the task's host first, and states unknown and offline", async () => {
     await openPicker();
@@ -323,6 +342,50 @@ describe("BrowserCreatePicker", () => {
       sessionId: "browser-session-1",
       tabId: "browser-tab-1",
     });
+  });
+
+  it("opens no tab once the sign-in ended while the owner's stream was going live", async () => {
+    const signIn = await createRealSignInBinding();
+    try {
+      bound.binding = signIn.binding;
+      useSettingsStore.setState({
+        tilePlacement: { ...DEFAULT_TILE_PLACEMENT_SETTINGS, browser: "pip" },
+      });
+      state.openTab.mockResolvedValue({
+        sessionId: "browser-session-1",
+        tabId: "browser-tab-1",
+        handoffToken: null,
+      });
+      const live = Promise.withResolvers<void>();
+      state.withOwner.mockImplementation(
+        async (
+          hostId: string,
+          action: (sessions: BrowserSessionsState) => Promise<unknown>,
+        ) => {
+          await live.promise;
+          return action(fakeBrowserSessionsState(hostId));
+        },
+      );
+      const user = await openPicker();
+      await user.click(screen.getByRole("menuitem", { name: /Work Mac/ }));
+      await waitFor(() => expect(state.withOwner).toHaveBeenCalledTimes(1));
+
+      await signIn.switchTo("user-b");
+      live.resolve();
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+      expect(state.openTab).not.toHaveBeenCalled();
+      expect(state.openTile).not.toHaveBeenCalled();
+      // The toast is mocked here: the ended press is handed to it with a
+      // notice that no longer shows, which is what keeps it silent.
+      const [failure] = vi.mocked(toastFromHostError).mock.calls[0] ?? [];
+      expect(failure).toBeInstanceOf(SettingsSaveSignInEndedError);
+      if (!(failure instanceof SettingsSaveSignInEndedError))
+        throw new Error("expected the ended press");
+      expect(failure.notice.shows()).toBe(false);
+    } finally {
+      signIn.dispose();
+    }
   });
 
   it("keeps desktop Add browser inert on a cold pool with no dialable owner", () => {

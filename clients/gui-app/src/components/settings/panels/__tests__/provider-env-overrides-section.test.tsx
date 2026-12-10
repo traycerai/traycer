@@ -19,6 +19,21 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
   };
 });
 
+const signInBound = vi.hoisted(
+  (): { binding: RealSignInBinding["binding"] | null } => ({ binding: null }),
+);
+vi.mock("@/lib/host/runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/host/runtime")>();
+  return {
+    ...actual,
+    // A press reads its sign-in from here; every other reader keeps the real one.
+    useHostBinding: () => {
+      const real = actual.useHostBinding();
+      return signInBound.binding ?? real;
+    },
+  };
+});
+
 const navigation = vi.hoisted(() => ({
   toSection: vi.fn<(id: string) => boolean>(() => true),
 }));
@@ -104,6 +119,11 @@ import {
   environmentStatusFixture,
 } from "@/lib/environment/__tests__/environment-test-support";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { profileResponse } from "@/components/settings/environment/__tests__/team-chat-auto-archive-test-support";
+import {
+  createRealSignInBinding,
+  type RealSignInBinding,
+} from "@/hooks/environment/__tests__/real-sign-in-binding";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { queryKeys } from "@/lib/query-keys";
 import type { EnvOverrideValue } from "../env-override-editor";
@@ -172,6 +192,8 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
 
 afterEach(() => {
   cleanup();
+  signInBound.binding = null;
+  vi.unstubAllGlobals();
   resetNegotiatedManifests();
   scopeOverrides.current = {};
   hostBindingMock.current = null;
@@ -653,6 +675,104 @@ describe("ProviderEnvOverridesSection on a Personal page with a held value", () 
       undefined,
     );
   }
+
+  describe("a write whose sign-in ended while its first leg was held", () => {
+    const KEY = "ANTHROPIC_API_KEY";
+    const OWN_VALUE: LocalOverride = {
+      target: { kind: "env_override", providerId: "claude-code", key: KEY },
+      os: "any",
+      value: "sk-ant-ownvalue1234567890example",
+      setAt: 1,
+    };
+    const ROW: readonly EnvOverrideValue[] = [{ key: KEY, value: HELD_VALUE }];
+
+    async function heldFirstLeg(
+      signIn: RealSignInBinding,
+      press: () => Promise<void>,
+    ): Promise<{
+      readonly queryClient: QueryClient;
+      readonly release: () => void;
+    }> {
+      signInBound.binding = signIn.binding;
+      const held = Promise.withResolvers<void>();
+      mocks.setOverrideMutate.mockReturnValueOnce(held.promise);
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      mountOnPersonalPage(
+        [],
+        { localOverrides: [OWN_VALUE], secrets: [] },
+        <ProviderEnvOverridesSection
+          providerId="claude-code"
+          overrides={ROW}
+          envOverrideScope="harness-and-native-config"
+        />,
+        queryClient,
+      );
+      // The page's cloud reads fake `fetch`; the auth service's own profile
+      // reads, which carry its bearer, keep answering as the account in use.
+      const cloudFetch = globalThis.fetch;
+      vi.stubGlobal(
+        "fetch",
+        (input: string | URL | Request, init: RequestInit | undefined) => {
+          const bearer = new Headers(init?.headers).get("Authorization");
+          return bearer === "Bearer token-a" || bearer === "Bearer token-b"
+            ? Promise.resolve(
+                profileResponse(
+                  bearer === "Bearer token-b" ? "user-b" : "user-a",
+                ),
+              )
+            : cloudFetch(input, init);
+        },
+      );
+      await press();
+      await waitFor(() =>
+        expect(mocks.setOverrideMutate).toHaveBeenCalledTimes(1),
+      );
+      await signIn.switchTo("user-b");
+      return { queryClient, release: () => held.resolve() };
+    }
+
+    it("never clears the computer's own value after Use everywhere", async () => {
+      const signIn = await createRealSignInBinding();
+      try {
+        const { queryClient, release } = await heldFirstLeg(
+          signIn,
+          async () => {
+            fireEvent.click(
+              await screen.findByRole("button", { name: "Use everywhere" }),
+            );
+          },
+        );
+        release();
+        await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+        expect(clearOverride).not.toHaveBeenCalled();
+      } finally {
+        signIn.dispose();
+      }
+    });
+
+    it("never deletes the old name after a rename", async () => {
+      const signIn = await createRealSignInBinding();
+      try {
+        const { queryClient, release } = await heldFirstLeg(
+          signIn,
+          async () => {
+            const name = await screen.findByLabelText(`Name for ${KEY}`);
+            fireEvent.change(name, { target: { value: "ANTHROPIC_TOKEN" } });
+            fireEvent.blur(name);
+          },
+        );
+        release();
+        await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+        expect(mocks.deleteOverrideMutate).not.toHaveBeenCalled();
+      } finally {
+        signIn.dispose();
+      }
+    });
+  });
 
   describe("a provider variable beside the Personal secrets", () => {
     const TOKEN_ROW: readonly EnvOverrideValue[] = [

@@ -4,6 +4,7 @@ import { useHostMutation } from "@/hooks/host/use-host-query";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { reconcileAuthoritativeEpicTitleInCloudTaskCaches } from "@/lib/cloud-epic-tasks-query/cache";
 import { settleUnknownEpicTitleWrite } from "@/lib/epic-title-write-settlement";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type { RequestOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -58,7 +59,10 @@ export function useEpicUpdateTitle() {
         toast.success("Epic renamed");
       },
       onError: (error, _variables, ctx) => {
+        // A rename whose sign-in ended is said only where its notice shows,
+        // never as an unknown outcome to whoever is signed in now.
         if (
+          error instanceof SettingsSaveSignInEndedError ||
           !settleUnknownEpicTitleWrite(
             error,
             queryClient,

@@ -1,8 +1,10 @@
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
-  useMutation,
-  useQueryClient,
-  type UseMutationResult,
-} from "@tanstack/react-query";
+  onWritePress,
+  useWritePress,
+  type WritePress,
+} from "@/hooks/use-write-press";
+import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import type { CreditOffer } from "@traycer/protocol/auth/credit-offers";
 import type {
   ClaimCreditOfferFetchResult,
@@ -69,14 +71,21 @@ export function useAuthClaimCreditOffer(): UseMutationResult<
   const auth = useAuthService();
   const queryClient = useQueryClient();
 
-  return useMutation({
+  const press = useWritePress();
+  return usePressCapturedMutation(press, {
     mutationKey: authMutationKeys.claimCreditOffer(),
     onMutate: (): ClaimCreditOfferMutationContext => ({
       auth,
       userId: useAuthStore.getState().contextMetadata?.userId ?? null,
     }),
-    mutationFn: async (campaignId: string) =>
-      unwrapClaimCreditOfferResult(await auth.claimCreditOffer(campaignId)),
+    mutationFn: (campaignId: string, write: WritePress) =>
+      onWritePress(
+        write,
+        "creditOffers.claim",
+        CREDITS_PAGE.claimFailed,
+        async () =>
+          unwrapClaimCreditOfferResult(await auth.claimCreditOffer(campaignId)),
+      ),
     onSuccess: (outcome, _campaignId, context) => {
       if (
         outcome.kind !== "claimed" ||

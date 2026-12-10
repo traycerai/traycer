@@ -1,5 +1,11 @@
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import {
+  sendOnPress,
+  useWritePress,
+  type WritePress,
+} from "@/hooks/use-write-press";
 import { useState, type ReactNode } from "react";
 import { AppliedProviderItemDetails } from "@/components/settings/environment/applied-provider-item-details";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
@@ -69,35 +75,50 @@ export function ProviderEnvOverridesSection(props: {
     scope: { id: "config.env.localOverride" },
     invalidateMethods: ["environment.localOverrides", "providers.list"],
   });
-  const useEverywhere = useMutation({
-    mutationFn: async (entry: {
-      readonly key: string;
-      readonly value: string;
-    }) => {
+  // Each write below sends its second leg after its first answers, so both
+  // legs go out on the press's sign-in, never on one made since.
+  const press = useWritePress();
+  const useEverywhere = usePressCapturedMutation<
+    void,
+    Error,
+    { readonly key: string; readonly value: string },
+    WritePress
+  >(press, {
+    mutationFn: async (entry, write) => {
       submittedValue.set(entry.value);
-      await setOverride.mutateAsync({
-        providerId,
-        key: entry.key,
-        executableWriteGrant: null,
-      });
-      await clearOwnValue.mutateAsync({
-        target: { kind: "env_override", providerId, key: entry.key },
-      });
+      await sendOnPress(write, "providers.setEnvOverride", null, () =>
+        setOverride.mutateAsync({
+          providerId,
+          key: entry.key,
+          executableWriteGrant: null,
+        }),
+      );
+      await sendOnPress(write, "config.env.localOverride.clear", null, () =>
+        clearOwnValue.mutateAsync({
+          target: { kind: "env_override", providerId, key: entry.key },
+        }),
+      );
     },
   });
-  const commitOverride = useMutation({
+  const commitOverride = usePressCapturedMutation<
+    void,
+    Error,
+    { readonly oldKey: string; readonly newKey: string },
+    WritePress
+  >(press, {
     onSettled: submittedValue.clear,
-    mutationFn: async (entry: {
-      readonly oldKey: string;
-      readonly newKey: string;
-    }) => {
-      await setOverride.mutateAsync({
-        providerId,
-        key: entry.newKey,
-        executableWriteGrant: null,
-      });
+    mutationFn: async (entry, write) => {
+      await sendOnPress(write, "providers.setEnvOverride", null, () =>
+        setOverride.mutateAsync({
+          providerId,
+          key: entry.newKey,
+          executableWriteGrant: null,
+        }),
+      );
       if (entry.oldKey.length > 0 && entry.oldKey !== entry.newKey) {
-        await deleteOverride.mutateAsync({ providerId, key: entry.oldKey });
+        await sendOnPress(write, "providers.deleteEnvOverride", null, () =>
+          deleteOverride.mutateAsync({ providerId, key: entry.oldKey }),
+        );
       }
     },
   });

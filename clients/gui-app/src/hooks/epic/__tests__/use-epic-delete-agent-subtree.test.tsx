@@ -3,6 +3,20 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useEpicDeleteAgentSubtree } from "@/hooks/epic/use-epic-delete-agent-subtree";
+import {
+  createRealSignInBinding,
+  type RealSignInBinding,
+} from "@/hooks/environment/__tests__/real-sign-in-binding";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
+
+const bound = vi.hoisted(
+  (): { binding: RealSignInBinding["binding"] | null } => ({ binding: null }),
+);
+vi.mock("@/lib/host/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
+  useHostBinding: () => bound.binding,
+}));
 
 const deletionRuntime = vi.hoisted(() => {
   const calls: Array<{
@@ -153,6 +167,9 @@ const CONFIRMED_IDS = ["chat-grandchild", "chat-child", "root"] as const;
 describe("useEpicDeleteAgentSubtree", () => {
   afterEach(() => {
     cleanup();
+    bound.binding = null;
+    useAuthStore.getState().setSignedOut();
+    vi.unstubAllGlobals();
   });
 
   beforeEach(() => {
@@ -215,6 +232,39 @@ describe("useEpicDeleteAgentSubtree", () => {
     ]);
     expect(deletionRuntime.calls[0]?.hostId).toBe("host-grandchild");
     expect(deletionRuntime.calls[1]?.hostId).toBe("host-child");
+  });
+
+  it("sends no later delete once the sign-in ended while an earlier one was held, and the error stays unshown", async () => {
+    const signIn = await createRealSignInBinding();
+    try {
+      bound.binding = signIn.binding;
+      deletionRuntime.setHoldFirstChat(true);
+      const { result } = renderHook(() => useEpicDeleteAgentSubtree(), {
+        wrapper,
+      });
+      act(() => {
+        void result.current.deleteSubtree("root", CONFIRMED_IDS);
+      });
+      await waitFor(() => expect(deletionRuntime.calls).toHaveLength(1));
+
+      await signIn.switchTo("user-b");
+      act(() => {
+        deletionRuntime.releaseFirst();
+      });
+      await waitFor(() => expect(result.current.mutation.isError).toBe(true));
+
+      expect(deletionRuntime.calls.map(({ id }) => id)).toEqual([
+        "chat-grandchild",
+      ]);
+      expect(
+        reportedSaveFailure(
+          result.current.mutation.error,
+          "Couldn't confirm deletion.",
+        ),
+      ).toBeNull();
+    } finally {
+      signIn.dispose();
+    }
   });
 
   it("stops on the first rejected delete and rolls back that member", async () => {

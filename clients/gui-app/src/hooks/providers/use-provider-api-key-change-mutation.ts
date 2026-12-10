@@ -1,8 +1,4 @@
-import {
-  useMutation,
-  useQueryClient,
-  type UseMutationResult,
-} from "@tanstack/react-query";
+import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { traycerInfo } from "@traycer-clients/shared/platform/traycer-info";
 import {
@@ -14,7 +10,19 @@ import {
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { readServingTierHostId } from "@/lib/host/app-serving-decision";
-import { useHostClient, useAuthService } from "@/lib/host";
+import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
+import {
+  useHostClient,
+  useAuthService,
+  type HostRpcRegistry,
+} from "@/lib/host";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import {
+  failedOnPress,
+  sendOnPress,
+  useWritePress,
+  type WritePress,
+} from "@/hooks/use-write-press";
 import { expectedHostOf } from "@/lib/host/expected-host";
 import { withHostMutationLifecycleBoundary } from "@/hooks/host/use-host-query";
 import { withHostQueryErrorBoundary } from "@/lib/query/host-query-error-boundary";
@@ -49,7 +57,12 @@ interface ProviderApiKeyChangeMutationArgs<Variables> {
   };
 }
 
-/** Provider-key edits include the client's broker request in the mutation's lifetime. */
+/**
+ * Provider-key edits include the client's broker request in the mutation's
+ * lifetime. Every host leg goes out only on the press's sign-in: the legacy
+ * set or clear follows the begin's answer, where the change's own context
+ * check does not reach.
+ */
 export function useProviderApiKeyChangeMutation<Variables>(
   args: ProviderApiKeyChangeMutationArgs<Variables>,
 ): UseMutationResult<
@@ -62,50 +75,18 @@ export function useProviderApiKeyChangeMutation<Variables>(
   const queryClient = useQueryClient();
   const auth = useAuthService();
   const openLink = useOpenLink();
-  return useMutation<
+  const capturePress = useWritePress();
+  return usePressCapturedMutation<
     ProviderApiKeyChangeResponse,
     HostRpcError,
     Variables,
+    WritePress,
     { readonly hostId: string | null }
-  >(
-    withHostMutationLifecycleBoundary(args.method, {
+  >(capturePress, {
+    ...withHostMutationLifecycleBoundary(args.method, {
       mutationKey: args.mutationKey,
       retry: false,
       onMutate: () => ({ hostId: client.getActiveHostId() }),
-      mutationFn: (variables) =>
-        withHostQueryErrorBoundary(args.method, async () => {
-          const { providerId, change } = args.changeOf(variables);
-          const outcome = await changeProviderApiKey(
-            client,
-            auth,
-            providerId,
-            change,
-            args.expectedEnvironmentId,
-            expectedHostOf(client, client.getActiveHostId(), queryClient),
-          );
-          if (
-            outcome.result !== null &&
-            outcome.result !== "installed" &&
-            outcome.result !== "unchanged"
-          ) {
-            toastFromHostError(
-              new HostRpcError({
-                code: "RPC_ERROR",
-                requestId: "provider-key-change",
-                method: args.method,
-                message: "Provider key change did not settle",
-                fatalDetails: null,
-              }),
-              (outcome.result === "unavailable"
-                ? UNAVAILABLE_CHANGE_MESSAGES
-                : PARTIAL_CHANGE_MESSAGES)[change.action],
-            );
-          }
-          return {
-            state: outcome.response?.state ?? null,
-            keyChangeResult: outcome.result,
-          };
-        }),
       onSuccess: () => {
         Analytics.getInstance().track(
           AnalyticsEvent.ProviderConfigurationChanged,
@@ -158,5 +139,51 @@ export function useProviderApiKeyChangeMutation<Variables>(
         }
       },
     }),
-  );
+    mutationFn: (variables, write) =>
+      withHostQueryErrorBoundary(args.method, () =>
+        failedOnPress(write, args.method, null, async () => {
+          const onPress: Pick<
+            HostRequester<HostRpcRegistry>,
+            "request" | "getRequestContext"
+          > = {
+            request: (method, params) =>
+              sendOnPress(write, method, null, () =>
+                client.request(method, params),
+              ),
+            getRequestContext: () => client.getRequestContext(),
+          };
+          const { providerId, change } = args.changeOf(variables);
+          const outcome = await changeProviderApiKey(
+            onPress,
+            auth,
+            providerId,
+            change,
+            args.expectedEnvironmentId,
+            expectedHostOf(client, client.getActiveHostId(), queryClient),
+          );
+          if (
+            outcome.result !== null &&
+            outcome.result !== "installed" &&
+            outcome.result !== "unchanged"
+          ) {
+            toastFromHostError(
+              new HostRpcError({
+                code: "RPC_ERROR",
+                requestId: "provider-key-change",
+                method: args.method,
+                message: "Provider key change did not settle",
+                fatalDetails: null,
+              }),
+              (outcome.result === "unavailable"
+                ? UNAVAILABLE_CHANGE_MESSAGES
+                : PARTIAL_CHANGE_MESSAGES)[change.action],
+            );
+          }
+          return {
+            state: outcome.response?.state ?? null,
+            keyChangeResult: outcome.result,
+          };
+        }),
+      ),
+  });
 }

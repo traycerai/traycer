@@ -22,6 +22,11 @@ import type { OrganizationDialog } from "@/components/organization/organization-
 import { OrganizationDialogHost } from "@/components/organization/organization-dialogs";
 import { OrganizationContext } from "@/hooks/organization/organization-context";
 import { useHostClient } from "@/lib/host";
+import {
+  createRealSignInBinding,
+  type RealSignInBinding,
+} from "@/hooks/environment/__tests__/real-sign-in-binding";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { captureOrganizationDialogOpener } from "@/components/organization/organization-dialog-focus";
 import {
   DropdownMenu,
@@ -65,6 +70,7 @@ const state = vi.hoisted(() => {
     }),
     openDialog,
     command,
+    editAppearance: () => Promise.resolve(),
     refresh: () => Promise.resolve(),
   };
   const collaboratorRows: Array<{
@@ -86,6 +92,14 @@ const state = vi.hoisted(() => {
     },
   };
 });
+
+const bound = vi.hoisted(
+  (): { binding: RealSignInBinding["binding"] | null } => ({ binding: null }),
+);
+vi.mock("@/lib/host/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
+  useHostBinding: () => bound.binding,
+}));
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -307,6 +321,9 @@ function appliedLabel(definition: LabelDefinition): TaskLabel {
 
 afterEach(() => {
   cleanup();
+  bound.binding = null;
+  useAuthStore.getState().setSignedOut();
+  vi.unstubAllGlobals();
   queryClient.clear();
   resetOrganization();
 });
@@ -658,6 +675,43 @@ describe("organization dialogs", () => {
     await waitFor(() => expect(screen.queryByLabelText("Name")).toBeNull());
     expect(screen.getByRole("button", { name: "Create label" })).toBeTruthy();
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("sends no attach once the sign-in ended while the label's catalog command was held", async () => {
+    const signIn = await createRealSignInBinding();
+    try {
+      bound.binding = signIn.binding;
+      const user = userEvent.setup();
+      state.view.taskLabels = {
+        "task-1": { labels: [], removed: [] },
+      };
+      const heldCreate = Promise.withResolvers<void>();
+      state.command.mockImplementation((action) =>
+        action.kind === "catalog" ? heldCreate.promise : Promise.resolve(),
+      );
+      const onClose = vi.fn();
+      render(
+        <OrganizationDialogHost
+          dialog={{ kind: "labels", taskId: "task-1", canEdit: true }}
+          onClose={onClose}
+        />,
+      );
+      await user.click(screen.getByRole("button", { name: "Create label" }));
+      await user.type(screen.getByLabelText("Name"), "Fresh label");
+      await user.click(
+        screen.getByRole("button", { name: "Create and apply" }),
+      );
+      await waitFor(() => expect(state.command).toHaveBeenCalledTimes(1));
+
+      await signIn.switchTo("user-b");
+      heldCreate.resolve();
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+      expect(state.command).toHaveBeenCalledTimes(1);
+      expect(onClose).not.toHaveBeenCalled();
+    } finally {
+      signIn.dispose();
+    }
   });
 
   it("blocks a case-insensitive duplicate when creating a label", async () => {

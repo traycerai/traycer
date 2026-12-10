@@ -1,4 +1,4 @@
-import { createContext, use, useMemo } from "react";
+import { createContext, use, useMemo, useState } from "react";
 import type {
   ChatMcpAppCallToolRequest,
   ChatMcpAppCallToolResponse,
@@ -9,8 +9,10 @@ import type {
 } from "@traycer/protocol/host/chat/mcp-app";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
+import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
 import { useHostBinding } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 /**
  * The `chat.mcpApp.*` calls an MCP App row makes, typed by the protocol
@@ -20,7 +22,10 @@ import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
  * {@link McpAppRpcContext}. Production calls go to the host the tab is bound
  * to. A host
  * without the methods answers `E_HOST_UNSUPPORTED` itself, and the row shows
- * the app read-only from its stored result.
+ * the app read-only from its stored result. Every call, reads included, goes
+ * out only as the account the app was shown to, as a queued write does
+ * (`sendsAsQueueOwner`): while another account is signed in it is refused,
+ * and once that account signs back in the app works again.
  */
 export interface McpAppRpc {
   readonly callTool: (
@@ -40,6 +45,11 @@ export function useMcpAppRpc(): McpAppRpc {
   const override = use(McpAppRpcContext);
   const hostId = use(TabHostContext);
   const binding = useHostBinding();
+  // Taken once, at the row's first render: another account signing in later
+  // never takes the app over.
+  const [shownTo] = useState(
+    () => useAuthStore.getState().contextMetadata?.userId ?? null,
+  );
   return useMemo<McpAppRpc>(() => {
     if (override !== null) return override;
     const client =
@@ -53,12 +63,27 @@ export function useMcpAppRpc(): McpAppRpc {
         updateModelContext: () => unavailable("chat.mcpApp.updateModelContext"),
       };
     }
+    // Asked with no await before the request takes its context.
+    const asShownTo = <T>(
+      method: string,
+      send: () => Promise<T>,
+    ): Promise<T> =>
+      sendsAsQueueOwner(client, shownTo)
+        ? send()
+        : Promise.reject(hostClientUnavailableError(method));
     return {
-      callTool: (params) => client.request("chat.mcpApp.callTool", params),
+      callTool: (params) =>
+        asShownTo("chat.mcpApp.callTool", () =>
+          client.request("chat.mcpApp.callTool", params),
+        ),
       readResource: (params) =>
-        client.request("chat.mcpApp.readResource", params),
+        asShownTo("chat.mcpApp.readResource", () =>
+          client.request("chat.mcpApp.readResource", params),
+        ),
       updateModelContext: (params) =>
-        client.request("chat.mcpApp.updateModelContext", params),
+        asShownTo("chat.mcpApp.updateModelContext", () =>
+          client.request("chat.mcpApp.updateModelContext", params),
+        ),
     };
-  }, [override, hostId, binding]);
+  }, [override, hostId, binding, shownTo]);
 }

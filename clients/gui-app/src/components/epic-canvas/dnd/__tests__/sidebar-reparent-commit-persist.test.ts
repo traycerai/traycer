@@ -22,6 +22,7 @@
  * the routing suite uses — so peek returns the live handle. The rest of the
  * registry stays real.
  */
+import { shownWritePress } from "@/hooks/__tests__/shown-write-press";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
 import * as Y from "yjs";
@@ -144,6 +145,7 @@ describe("commitSidebarReparentDrop persists an artifact reparent on a live doc"
     expect(childBefore.get("parentId")).toBeNull();
 
     await commitSidebarReparentDrop({
+      press: shownWritePress(),
       epicId: "epic-1",
       sourceNodeId: child,
       newParentId: parent,

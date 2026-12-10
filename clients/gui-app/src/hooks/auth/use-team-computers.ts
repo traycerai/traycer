@@ -94,8 +94,8 @@ export function useTeamComputerClaim(
     mutationFn: async (hostId, pressed) => {
       if (auth === null || userId === null)
         throw new Error("Sign in to claim this computer.");
-      const result = await failedOnPress(pressed, CLAIM_METHOD, () =>
-        sendOnPress(pressed, CLAIM_METHOD, () =>
+      const result = await failedOnPress(pressed, CLAIM_METHOD, null, () =>
+        sendOnPress(pressed, CLAIM_METHOD, null, () =>
           auth.releaseTeamComputer(hostId, environmentId),
         ),
       );

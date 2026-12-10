@@ -12,6 +12,12 @@ import {
 } from "@traycer/protocol/host/index";
 import type { ManagedCommand } from "@traycer/protocol/host/managed-command/unary-schemas";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import {
+  createRealSignInBinding,
+  type RealSignInBinding,
+} from "@/hooks/environment/__tests__/real-sign-in-binding";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { toast } from "sonner";
 
 /**
  * `managedCommand.configure`, driven against a real `HostClient` and a mock
@@ -23,6 +29,14 @@ import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 
 vi.mock("sonner", () => ({
   toast: { error: vi.fn(), warning: vi.fn(), success: vi.fn(), info: vi.fn() },
+}));
+
+const bound = vi.hoisted(
+  (): { binding: RealSignInBinding["binding"] | null } => ({ binding: null }),
+);
+vi.mock("@/lib/host/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
+  useHostBinding: () => bound.binding,
 }));
 
 vi.mock("@/lib/host", () => ({
@@ -126,6 +140,9 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   hostClient.dispose();
+  bound.binding = null;
+  useAuthStore.getState().setSignedOut();
+  vi.unstubAllGlobals();
 });
 
 describe("useManagedCommandConfigure", () => {
@@ -352,5 +369,53 @@ describe("useManagedCommandConfigure", () => {
       expect(a.result.current.isSuccess).toBe(true);
       expect(b.result.current.isSuccess).toBe(true);
     });
+  });
+
+  it("never sends a write whose sign-in ended while it waited its turn", async () => {
+    const signIn: RealSignInBinding = await createRealSignInBinding();
+    try {
+      bound.binding = signIn.binding;
+      const target = {
+        hostId: mockLocalHostEntry.hostId,
+        commandId: COMMAND_ID,
+      };
+      const row = renderHook(() => useManagedCommandConfigure(target), {
+        wrapper,
+      });
+      const header = renderHook(() => useManagedCommandConfigure(target), {
+        wrapper,
+      });
+      const variables = {
+        hostId: mockLocalHostEntry.hostId,
+        epicId: EPIC_ID,
+        commandId: COMMAND_ID,
+      };
+      act(() => {
+        row.result.current.mutate({
+          ...variables,
+          relaunchOnHostRestart: true,
+        });
+        header.result.current.mutate({
+          ...variables,
+          relaunchOnHostRestart: false,
+        });
+      });
+      await waitFor(() => {
+        expect(received).toEqual([true]);
+      });
+
+      await signIn.switchTo("user-b");
+      act(() => {
+        gates[0].release();
+      });
+      await waitFor(() => {
+        expect(header.result.current.isError).toBe(true);
+      });
+
+      expect(received).toEqual([true]);
+      expect(toast.error).not.toHaveBeenCalled();
+    } finally {
+      signIn.dispose();
+    }
   });
 });

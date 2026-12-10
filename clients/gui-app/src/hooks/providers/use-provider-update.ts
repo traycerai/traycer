@@ -2,7 +2,6 @@ import { useCallback } from "react";
 import {
   CancelledError,
   queryOptions,
-  useMutation,
   useQueryClient,
   type QueryClient,
 } from "@tanstack/react-query";
@@ -21,6 +20,13 @@ import { useProvidersRefreshPackDiscoveryForClient } from "@/hooks/providers/use
 import type { HostRpcRegistry } from "@/lib/host";
 import { providerCliIdForHarness } from "@/lib/provider-ordering";
 import { providersListQueryKey, providersMutationKeys } from "@/lib/query-keys";
+import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import {
+  sendOnPress,
+  useWritePress,
+  type WritePress,
+} from "@/hooks/use-write-press";
 
 export interface ProviderUpdate {
   /** Updates the harness's provider on the host; `null` where the host cannot. */
@@ -38,6 +44,9 @@ interface UpdatePress {
 }
 
 type ProvidersList = ResponseOfMethod<HostRpcRegistry, "providers.list">;
+
+/** The row's words for a press whose sign-in ended; any other failure keeps the host's. */
+const UPDATE_FAILED = "Couldn't update provider.";
 
 /** Tells one press's own list reads from every other press's. */
 let pressCount = 0;
@@ -82,19 +91,36 @@ export function useProviderUpdateForClient(
   );
   const refresh = useProvidersRefreshPackDiscoveryForClient(client, null);
   const ensure = useProvidersEnsurePackForClient(client);
-  const press = useMutation({
+  const capturePress = useWritePress();
+  const press = usePressCapturedMutation<
+    UpdatePress,
+    Error,
+    UpdatePress,
+    WritePress
+  >(capturePress, {
     mutationKey: providersMutationKeys.updateProvider(hostId),
-    mutationFn: (variables: UpdatePress): Promise<UpdatePress> => {
+    mutationFn: (variables, write): Promise<UpdatePress> => {
       if (client === null) {
         return Promise.reject(new Error("No host to update the provider on."));
       }
+      // The check and the update each wait for what came before them, so
+      // both go out only on the press's sign-in.
       return runPress(
         {
           client,
           queryClient,
           canRefresh,
-          refresh: (packId) => refresh.mutateAsync({ packId }),
-          ensure: (providerId) => ensure.mutateAsync({ providerId }),
+          refresh: (packId) =>
+            sendOnPress(
+              write,
+              "providers.refreshPackDiscovery",
+              UPDATE_FAILED,
+              () => refresh.mutateAsync({ packId }),
+            ),
+          ensure: (providerId) =>
+            sendOnPress(write, "providers.ensurePack", UPDATE_FAILED, () =>
+              ensure.mutateAsync({ providerId }),
+            ),
         },
         variables,
       );
@@ -123,7 +149,9 @@ export function useProviderUpdateForClient(
     update: canEnsure ? update : null,
     ...presentPress(
       ours && press.isPending,
-      ours ? (press.error?.message ?? null) : null,
+      ours && press.error !== null
+        ? (reportedSaveFailure(press.error, UPDATE_FAILED)?.message ?? null)
+        : null,
       installSlot(listed.data, following),
     ),
   };

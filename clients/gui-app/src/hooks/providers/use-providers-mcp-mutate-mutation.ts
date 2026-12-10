@@ -231,15 +231,19 @@ export function useProvidersMcpMutate(
         };
         const sendToComputer = async (): Promise<McpMutateAnswer> => ({
           kind: "host",
-          response: await sendOnPress(write, "providers.nativeMutate", () =>
-            requiresAccountFloor
-              ? pressedClient.requestWithSignalRequiringHostMethodVersion(
-                  "providers.nativeMutate",
-                  request,
-                  undefined,
-                  ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
-                )
-              : pressedClient.request("providers.nativeMutate", request),
+          response: await sendOnPress(
+            write,
+            "providers.nativeMutate",
+            null,
+            () =>
+              requiresAccountFloor
+                ? pressedClient.requestWithSignalRequiringHostMethodVersion(
+                    "providers.nativeMutate",
+                    request,
+                    undefined,
+                    ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
+                  )
+                : pressedClient.request("providers.nativeMutate", request),
           ),
         });
         // The list as this computer holds it once it has the service's value.
@@ -248,7 +252,7 @@ export function useProvidersMcpMutate(
         const savedByService = async (): Promise<McpMutateAnswer> => ({
           kind: "service",
           data: mapProvidersListToMcpServers({
-            response: await sendOnPress(write, "providers.list", () =>
+            response: await sendOnPress(write, "providers.list", null, () =>
               requiresAccountFloor
                 ? pressedClient.requestWithSignalRequiringHostMethodVersion(
                     "providers.list",
@@ -266,6 +270,7 @@ export function useProvidersMcpMutate(
         const answer = await failedOnPress(
           write,
           "providers.nativeMutate",
+          null,
           async () =>
             sendFollowedSave<McpMutateAnswer>(
               pendingOnPress(

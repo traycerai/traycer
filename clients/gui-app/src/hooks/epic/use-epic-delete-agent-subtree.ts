@@ -1,5 +1,4 @@
 import { useRef } from "react";
-import { useMutation } from "@tanstack/react-query";
 import { useEpicDeleteChatInBatch } from "@/hooks/epic/use-epic-chat-mutations";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { agentSubtreeDeleteIds } from "@/lib/epic-tree-cascade";
@@ -9,6 +8,15 @@ import {
 } from "@/lib/epics/agent-subtree-delete";
 import { prepareAgentDelete } from "@/lib/epics/prepare-agent-delete";
 import { epicMutationKeys } from "@/lib/query-keys";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import {
+  failedOnPress,
+  pressEndedError,
+  sendOnPress,
+  useWritePress,
+  type WritePress,
+} from "@/hooks/use-write-press";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 
 interface SubtreeDeleteInput {
@@ -16,83 +24,108 @@ interface SubtreeDeleteInput {
   readonly confirmedIds: readonly string[];
 }
 
+const DELETE_METHOD = "epic.deleteChat";
+const DELETE_UNCONFIRMED = "Couldn't confirm deletion.";
+
 /**
  * Reuse the single-agent mutations and bookkeeping in child-before-parent order.
  * The dialog renders one progress error; members suppress individual error toasts.
+ * Each delete waits for the one before it, and goes out only on the sign-in
+ * the person pressed on.
  */
 export function useEpicDeleteAgentSubtree() {
   const handle = useOpenEpicHandle();
   const sessionHostId = useEpicSessionHostId();
   const deleteChat = useEpicDeleteChatInBatch();
   const running = useRef(false);
-  const mutation = useMutation<void, Error, SubtreeDeleteInput>({
+  const press = useWritePress();
+  const mutation = usePressCapturedMutation<
+    void,
+    Error,
+    SubtreeDeleteInput,
+    WritePress
+  >(press, {
     mutationKey: epicMutationKeys.deleteAgentSubtree(),
     retry: false,
-    mutationFn: async ({ nodeId, confirmedIds }) => {
-      const state = handle.store.getState();
-      const ids = agentSubtreeDeleteIds(state.tree, nodeId);
-      const confirmed = new Set(confirmedIds);
-      if (
-        ids.length !== confirmed.size ||
-        ids.some((id) => !confirmed.has(id))
-      ) {
-        throw new Error(
-          "The nested agents changed. Review the updated count and try again.",
-        );
-      }
-      const blockedReason = agentSubtreeDeleteBlockedReason(
-        state,
+    mutationFn: (input, write) =>
+      failedOnPress(write, DELETE_METHOD, DELETE_UNCONFIRMED, () =>
+        deleteSubtreeOnPress(input, write),
+      ),
+  });
+  async function deleteSubtreeOnPress(
+    { nodeId, confirmedIds }: SubtreeDeleteInput,
+    write: WritePress,
+  ): Promise<void> {
+    const state = handle.store.getState();
+    const ids = agentSubtreeDeleteIds(state.tree, nodeId);
+    const confirmed = new Set(confirmedIds);
+    if (ids.length !== confirmed.size || ids.some((id) => !confirmed.has(id))) {
+      throw new Error(
+        "The nested agents changed. Review the updated count and try again.",
+      );
+    }
+    const blockedReason = agentSubtreeDeleteBlockedReason(
+      state,
+      handle.epicId,
+      ids,
+      sessionHostId,
+    );
+    if (blockedReason !== null) throw new Error(blockedReason);
+    const targets = agentSubtreeDeleteTargets(state, ids, sessionHostId);
+    let deletedCount = 0;
+    for (const target of targets) {
+      // A member can start working or lose its route while an earlier delete waits.
+      const reason = agentSubtreeDeleteBlockedReason(
+        handle.store.getState(),
         handle.epicId,
-        ids,
+        ids.slice(deletedCount),
         sessionHostId,
       );
-      if (blockedReason !== null) throw new Error(blockedReason);
-      const targets = agentSubtreeDeleteTargets(state, ids, sessionHostId);
-      let deletedCount = 0;
-      for (const target of targets) {
-        // A member can start working or lose its route while an earlier delete waits.
-        const reason = agentSubtreeDeleteBlockedReason(
-          handle.store.getState(),
-          handle.epicId,
-          ids.slice(deletedCount),
-          sessionHostId,
+      if (reason !== null) {
+        throw new Error(
+          `Deleted ${deletedCount} of ${targets.length} agents; stopped at “${target.name}”: ${reason}`,
         );
-        if (reason !== null) {
-          throw new Error(
-            `Deleted ${deletedCount} of ${targets.length} agents; stopped at “${target.name}”: ${reason}`,
-          );
-        }
-        const rollback = prepareAgentDelete(target.id);
-        const progress = `Deleted ${deletedCount} of ${targets.length} agents; stopped at “${target.name}”: `;
-        // Results are dependent: never delete a parent after a child's refusal.
-        const response = await deleteChat
-          .mutateAsync({
+      }
+      const rollback = prepareAgentDelete(target.id);
+      const progress = `Deleted ${deletedCount} of ${targets.length} agents; stopped at “${target.name}”: `;
+      // Results are dependent: never delete a parent after a child's refusal.
+      const response = await sendOnPress(
+        write,
+        DELETE_METHOD,
+        DELETE_UNCONFIRMED,
+        () =>
+          deleteChat.mutateAsync({
             epicId: handle.epicId,
             chatId: target.id,
             hostId: target.hostId,
-          })
-          .catch((error: unknown) => {
-            rollback();
-            const reason =
-              error instanceof Error
-                ? error.message
-                : "Couldn't confirm deletion.";
-            throw new Error(`${progress}${reason}`);
-          });
-        if (response.outcome === "requested") {
-          if (!response.deleted) rollback();
-          throw new Error(
-            `${progress}Deletion was requested on its host and is not confirmed yet.`,
+          }),
+      ).catch((error: unknown) => {
+        rollback();
+        // The press's own failure, in the dialog's words for it.
+        if (error instanceof SettingsSaveSignInEndedError)
+          throw pressEndedError(
+            write,
+            DELETE_METHOD,
+            DELETE_UNCONFIRMED,
+            error.answer,
           );
-        }
-        if (!response.deleted) {
-          rollback();
-          throw new Error(`${progress}Deletion was refused.`);
-        }
-        deletedCount += 1;
+        const reason =
+          error instanceof Error ? error.message : DELETE_UNCONFIRMED;
+        throw new Error(`${progress}${reason}`);
+      });
+      if (response.outcome === "requested") {
+        if (!response.deleted) rollback();
+        throw new Error(
+          `${progress}Deletion was requested on its host and is not confirmed yet.`,
+        );
       }
-    },
-  });
+      if (!response.deleted) {
+        rollback();
+        throw new Error(`${progress}Deletion was refused.`);
+      }
+      deletedCount += 1;
+    }
+  }
   const deleteSubtree = (
     nodeId: string,
     confirmedIds: readonly string[],
