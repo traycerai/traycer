@@ -919,7 +919,6 @@ function ComputerLandingComposer(
       draftId,
     });
   const appliedRecoveryRevision = useRef<number | undefined>(undefined);
-  const pendingHostProjection = useRef<{ bodyChanged: boolean } | null>(null);
   const syncRecoveredContent = useCallback(() => {
     const snapshot = runtimeStore.getState();
     const editor = editorRef.current;
@@ -935,7 +934,7 @@ function ComputerLandingComposer(
     runtime?.confirmRecoveryUpgrade(snapshot.recoveryRevision);
   }, [runtime, runtimeStore]);
   const syncHostProjection = useCallback(() => {
-    const pending = pendingHostProjection.current;
+    const pending = runtime?.pendingHostProjection() ?? null;
     const editor = editorRef.current;
     if (pending === null || editor?.isReady() !== true) return;
     const snapshot = runtimeStore.getState();
@@ -952,35 +951,16 @@ function ComputerLandingComposer(
       )
     )
       return;
-    pendingHostProjection.current = null;
+    if (runtime?.consumeHostProjection(pending) !== true) return;
     if (recoveryRevision !== undefined) {
       appliedRecoveryRevision.current = recoveryRevision;
-      runtime?.confirmRecoveryUpgrade(recoveryRevision);
+      runtime.confirmRecoveryUpgrade(recoveryRevision);
     }
   }, [runtime, runtimeStore]);
   useLayoutEffect(() => {
     if (runtime === null) return;
-    const stop = runtime.store.subscribe((next, previous) => {
-      if (!runtime.isApplyingHostDocument()) {
-        if (
-          pendingHostProjection.current !== null &&
-          runtime.hasPendingRecovery() &&
-          next.contentRevision !== previous.contentRevision
-        )
-          pendingHostProjection.current = null;
-        else if (
-          pendingHostProjection.current !== null &&
-          next.contentRevision !== previous.contentRevision
-        )
-          pendingHostProjection.current = { bodyChanged: true };
-        return;
-      }
-      pendingHostProjection.current = {
-        bodyChanged:
-          pendingHostProjection.current?.bodyChanged === true ||
-          next.contentRevision !== previous.contentRevision,
-      };
-      syncHostProjection();
+    const stop = runtime.store.subscribe(() => {
+      if (runtime.isApplyingHostDocument()) syncHostProjection();
     });
     const current = runtime.store.getState();
     const sameSelection =
@@ -989,27 +969,31 @@ function ComputerLandingComposer(
         initialSelection !== null &&
         current.selection.from === initialSelection.from &&
         current.selection.to === initialSelection.to);
-    if (
+    if (runtime.pendingHostProjection() !== null) {
+      syncHostProjection();
+    } else if (
       !runtime.hasPendingRecovery() &&
       appliedRecoveryRevision.current !== current.contentRevision &&
       (current.contentRevision !== initialContentRevision.current ||
         !sameSelection)
     ) {
-      pendingHostProjection.current = {
-        bodyChanged: current.contentRevision !== initialContentRevision.current,
-      };
+      runtime.queueHostProjection(
+        current.contentRevision !== initialContentRevision.current,
+      );
       syncHostProjection();
     }
     return stop;
   }, [initialSelection, runtime, syncHostProjection]);
   useLayoutEffect(() => {
-    if (pendingHostProjection.current === null) syncRecoveredContent();
-  }, [syncRecoveredContent, runtimeState.recoveryRevision]);
+    if (runtime === null || runtime.pendingHostProjection() === null)
+      syncRecoveredContent();
+  }, [runtime, syncRecoveredContent, runtimeState.recoveryRevision]);
   const onEditorReady = useCallback(() => {
     syncHostProjection();
-    if (pendingHostProjection.current === null) syncRecoveredContent();
+    if (runtime === null || runtime.pendingHostProjection() === null)
+      syncRecoveredContent();
     reingestPendingImages();
-  }, [syncRecoveredContent, syncHostProjection, reingestPendingImages]);
+  }, [runtime, syncRecoveredContent, syncHostProjection, reingestPendingImages]);
   const attachmentPending = composerAttachmentsHoldSend(
     paste,
     containsPendingFileAttachment(runtimeState.content),
