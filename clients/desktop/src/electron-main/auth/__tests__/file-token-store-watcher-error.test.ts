@@ -293,47 +293,57 @@ describe("FileTokenStore watched directory spelling", () => {
         throw new Error("temporary native lookup failure");
       })
       .mockImplementation(nativeRealpath);
+    const watched: string[] = [];
+    const retry = Promise.withResolvers<() => void>();
+    const setTimeout = globalThis.setTimeout;
+    const timerSpy = vi
+      .spyOn(globalThis, "setTimeout")
+      .mockImplementation((callback, delay, ...args) => {
+        if (delay === 1_000 && typeof callback === "function") {
+          retry.resolve(() => callback(...args));
+          return setTimeout(() => undefined, 60_000);
+        }
+        return setTimeout(callback, delay, ...args);
+      });
+    let store: FileTokenStore;
     Object.defineProperty(process, "platform", {
       configurable: true,
       value: "win32",
     });
-
-    const watched: string[] = [];
-    const store = new FileTokenStore({
-      environment: "development",
-      authnBaseUrl: "http://authn.watch-spelling.test",
-      watchImpl: (dir, listener) => {
-        watched.push(dir);
-        return watch(dir, listener);
-      },
-    });
-    stores.push(store);
     try {
-      expect(watched).toEqual([]);
-      await writeCredentialsFile(
-        cliCredentialsPath("development"),
-        {
-          token: "written-during-resolution-failure",
-          refreshToken: "rt",
-          savedAt: new Date().toISOString(),
-          user: { id: "u1", email: "a@x", name: "A" },
+      store = new FileTokenStore({
+        environment: "development",
+        authnBaseUrl: "http://authn.watch-spelling.test",
+        watchImpl: (dir, listener) => {
+          watched.push(dir);
+          return watch(dir, listener);
         },
-        0,
-      );
-      const delivered = Promise.withResolvers<TokenStoreChange>();
-      store.subscribe(delivered.resolve);
-      await vi.waitFor(
-        () => {
-          expect(watched).toEqual([canonical]);
-        },
-        { timeout: 5_000 },
-      );
-      expect((await delivered.promise).present).toBe(true);
+      });
     } finally {
+      timerSpy.mockRestore();
       resolve.mockRestore();
       if (platform === undefined) Reflect.deleteProperty(process, "platform");
       else Object.defineProperty(process, "platform", platform);
     }
+    stores.push(store);
+    const delivered = Promise.withResolvers<TokenStoreChange>();
+    expect(watched).toEqual([]);
+    store.subscribe(delivered.resolve);
+    await writeCredentialsFile(
+      cliCredentialsPath("development"),
+      {
+        token: "written-during-resolution-failure",
+        refreshToken: "rt",
+        savedAt: new Date().toISOString(),
+        user: { id: "u1", email: "a@x", name: "A" },
+      },
+      0,
+    );
+    expect(watched).toEqual([]);
+    const reinstall = await retry.promise;
+    reinstall();
+    expect(watched).toEqual([canonical]);
+    expect((await delivered.promise).present).toBe(true);
   });
 
   // Without the long spelling, libuv aborts the whole process on the first
