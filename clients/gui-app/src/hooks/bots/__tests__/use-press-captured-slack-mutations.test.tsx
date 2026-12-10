@@ -1,4 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ChosenSignIn } from "@/lib/auth/auth-service";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -19,9 +20,8 @@ import {
 } from "@/hooks/bots/use-bot-slack-mutations";
 
 interface PressTestAuth {
-  getIdentityGeneration(): number;
-  chosenSignIn(): { identityGeneration: number; userId: string | null };
-  isIdentityCurrent(generation: number): boolean;
+  chosenSignIn(): ChosenSignIn;
+  signInCurrent(chosen: ChosenSignIn): boolean;
   registerSlackApp(
     request: SlackAppRegisterRequest,
   ): Promise<SlackAppWriteResult>;
@@ -71,12 +71,13 @@ afterEach(() => {
 
 function pressTestAuth(): PressTestAuth {
   return {
-    getIdentityGeneration: () => generation.value,
     chosenSignIn: () => ({
       identityGeneration: generation.value,
+      accountGeneration: 0,
+      sessionFamily: null,
       userId: "viewer",
     }),
-    isIdentityCurrent: (pressedAt) => pressedAt === generation.value,
+    signInCurrent: (chosen) => chosen.identityGeneration === generation.value,
     registerSlackApp: () => {
       dispatches.push("register");
       return Promise.resolve<SlackAppWriteResult>({ kind: "ok", app: APP });

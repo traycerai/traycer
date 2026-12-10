@@ -26,6 +26,7 @@ import type {
 import {
   ITEM_ROUTE_KINDS,
   MANAGED_PROFILE_IDENTITY_CAPABILITY,
+  managedProfileEntryId,
   authnHarnessConnectionsResponseSchema,
   authnHarnessDisconnectResponseSchema,
   authnItemConflictSchema,
@@ -86,32 +87,39 @@ export async function readConfigurationRevision(
   );
 }
 
+/** `capabilities` is what this reader declares to authn; none reads the released value shapes. */
 export async function readConfigurationItems(
   cloud: EnvironmentCloud,
   environmentId: string,
+  capabilities: readonly string[],
 ): Promise<EnvironmentConfigurationItemsResponse> {
-  return readConfigurationItemsWithSettlement(cloud, environmentId, false);
+  return readConfigurationItemsWithSettlement(
+    cloud,
+    environmentId,
+    false,
+    capabilities,
+  );
 }
 
 export async function readConfigurationItemsSettled(
   cloud: EnvironmentCloud,
   environmentId: string,
 ): Promise<EnvironmentConfigurationItemsResponse> {
-  return readConfigurationItemsWithSettlement(cloud, environmentId, true);
+  return readConfigurationItemsWithSettlement(cloud, environmentId, true, []);
 }
 
 async function readConfigurationItemsWithSettlement(
   cloud: EnvironmentCloud,
   environmentId: string,
   settleAll: boolean,
+  capabilities: readonly string[],
 ): Promise<EnvironmentConfigurationItemsResponse> {
   const reads = ITEM_ROUTE_KINDS.map(async (kind) => {
-    const answer = await sendSettings(
-      cloud,
-      "GET",
-      `${environmentPath(environmentId)}/items?kind=${encodeURIComponent(kind)}`,
-      null,
-    );
+    const path = `${environmentPath(environmentId)}/items?kind=${encodeURIComponent(kind)}`;
+    const answer =
+      capabilities.length === 0
+        ? await sendSettings(cloud, "GET", path, null)
+        : await readSettingsWithCapabilities(cloud, path, capabilities);
     // An older authn has no route for a newer kind: that kind has no rows, and every
     // other kind still reads.
     if (
@@ -819,7 +827,7 @@ function managedProfileValue(
   return value.data;
 }
 
-/** authn never chains `mergedInto`, so one hop reaches the family's entry. */
+/** The binding of the family entry `profileId` belongs to. */
 export async function readManagedProfileBinding(
   cloud: EnvironmentCloud,
   environmentId: string,
@@ -836,11 +844,11 @@ export async function readManagedProfileBinding(
   );
   const own = managedProfileValue(items, harnessId, profileId);
   if (own === null) return null;
-  const entryProfileId = own.mergedInto ?? profileId;
+  const entryProfileId = managedProfileEntryId(own, profileId);
   const entry =
-    own.mergedInto === undefined
+    entryProfileId === profileId
       ? own
-      : managedProfileValue(items, harnessId, own.mergedInto);
+      : managedProfileValue(items, harnessId, entryProfileId);
   if (entry === null) return null;
   return {
     entryProfileId,

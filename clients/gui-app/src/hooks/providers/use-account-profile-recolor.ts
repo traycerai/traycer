@@ -9,10 +9,10 @@ import { expectedHostOf } from "@/lib/host/expected-host";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
 import { providersMutationKeys } from "@/lib/query-keys";
 import {
-  handOverToHost,
   onPressedSignIn,
   pressedSignInEnded,
   useAuthSavePress,
+  useHandOverFromClient,
   type PressedCloudSave,
 } from "@/hooks/environment/use-environment-cloud";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
@@ -44,6 +44,7 @@ export function useAccountProfileRecolorForClient(
   );
   const usesRecord = profileUsesRecord(profile);
   const reader = useCachedProviderProfilesReader(pinnedClient, providerId);
+  const handOver = useHandOverFromClient();
   const press = useAuthSavePress(auth);
   const record = usePressCapturedMutation<
     void,
@@ -81,7 +82,7 @@ export function useAccountProfileRecolorForClient(
           // The list re-read below comes from the computer's own copy, which has
           // this write only once the computer has read the cloud's list again.
           if (result.kind === "ok" && !pressedSignInEnded(pressed))
-            await handOverToHost(pinnedClient, environmentId);
+            await handOver(pinnedClient, environmentId);
           await reader.rereadList();
           if (result.kind === "forbidden")
             throw new Error("You don't have permission to do that.");

@@ -59,12 +59,21 @@ import {
   useConfigurationIsPersonal,
 } from "./configuration-source";
 import { ConfigurationReadFailed, TeamReadFailed } from "./team-read-failed";
+import {
+  accountProfileRows,
+  answeredProfileRecords,
+} from "./account-profile-rows";
+import {
+  useCloudProviderApiKeyQuery,
+  useCloudProviderKeyScope,
+} from "@/hooks/providers/use-cloud-provider-api-key-query";
 
 type TeamRoutingSnapshot = {
   readonly policy: FallbackPolicy;
   readonly revision: number | null;
+  /** One per account; a policy names an account by any of its profile ids. */
   readonly profiles: readonly {
-    readonly key: string;
+    readonly profileIds: readonly string[];
     readonly name: string;
     readonly enabled: boolean;
   }[];
@@ -74,15 +83,30 @@ export function TeamModelRouting(): ReactNode {
   const personal = useConfigurationIsPersonal();
   const query = useConfigurationModelRoutingQuery();
   const read = useBoundedRead(query);
+  const records = answeredProfileRecords(
+    useCloudProviderApiKeyQuery(useCloudProviderKeyScope()),
+  );
   const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
   let editor: ReactNode = null;
-  if (query.data !== undefined) {
+  if (query.data !== undefined && !records.waiting) {
+    const snapshot: TeamRoutingSnapshot = {
+      policy: query.data.policy,
+      revision: query.data.revision,
+      profiles: accountProfileRows(
+        query.data.profileItems,
+        records.providers,
+      ).map((row) => ({
+        profileIds: row.profileIds,
+        name: row.item.profile.name,
+        enabled: row.item.profile.enabled,
+      })),
+    };
     editor =
-      query.data.revision === null ? (
-        <TeamRoutingDefaults snapshot={query.data} onIssue={setIssue} />
+      snapshot.revision === null ? (
+        <TeamRoutingDefaults snapshot={snapshot} onIssue={setIssue} />
       ) : (
-        <FallbackConflictAnnouncementsProvider key={query.data.revision}>
-          <TeamRoutingEditor snapshot={query.data} onIssue={setIssue} />
+        <FallbackConflictAnnouncementsProvider key={snapshot.revision}>
+          <TeamRoutingEditor snapshot={snapshot} onIssue={setIssue} />
         </FallbackConflictAnnouncementsProvider>
       );
   }
@@ -97,7 +121,9 @@ export function TeamModelRouting(): ReactNode {
       bodyClassName="flex flex-col gap-4 overflow-visible rounded-none border-none bg-transparent"
     >
       <ConfigurationWriteFeedback issue={issue} />
-      {read.pending ? <MutedAgentSpinner /> : null}
+      {read.pending || (query.data !== undefined && records.waiting) ? (
+        <MutedAgentSpinner />
+      ) : null}
       {read.failed ? (
         <ConfigurationReadFailed page="model routing" onRetry={read.retry} />
       ) : null}
@@ -211,7 +237,7 @@ function TeamRoutingEditor(props: {
   );
   const labelFor = (profileId: string): string =>
     props.snapshot.profiles.find((profile) =>
-      profile.key.endsWith(`:${profileId}`),
+      profile.profileIds.includes(profileId),
     )?.name ?? "Unavailable account";
   const changed =
     JSON.stringify(policy) !== JSON.stringify(props.snapshot.policy);

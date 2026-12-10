@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
   afterEach,
@@ -26,13 +32,21 @@ import {
   type AnalyticsDraftSurface,
 } from "@/lib/analytics";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
-import type { DraftInventoryRow } from "@/lib/drafts/draft-inventory";
+import type {
+  DraftInventoryFilter,
+  DraftInventoryRow,
+  DraftInventoryScope,
+} from "@/lib/drafts/draft-inventory";
 import {
   releaseDraftMirrorSession,
   resetDraftMirrorCoordinatorForTests,
 } from "@/lib/drafts/draft-mirror-coordinator";
 import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
+import {
+  composerDraftRememberSynced,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 
@@ -92,16 +106,28 @@ function newChatRow(
 }
 
 const inventoryMock = vi.hoisted(() => ({
+  real: false,
   rows: [] as DraftInventoryRow[],
   calls: [] as Array<{ scope: unknown; filter: unknown }>,
   servingPeerHostId: null as string | null,
 }));
-vi.mock("@/hooks/drafts/use-draft-inventory", () => ({
-  useDraftInventory: (scope: unknown, filter: unknown) => {
-    inventoryMock.calls.push({ scope, filter });
-    return inventoryMock.rows;
-  },
-}));
+vi.mock("@/hooks/drafts/use-draft-inventory", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/hooks/drafts/use-draft-inventory")>();
+  const useStubbedInventory = () => inventoryMock.rows;
+  return {
+    useDraftInventory: (
+      scope: DraftInventoryScope,
+      filter: DraftInventoryFilter,
+    ) => {
+      inventoryMock.calls.push({ scope, filter });
+      const useInventory = inventoryMock.real
+        ? actual.useDraftInventory
+        : useStubbedInventory;
+      return useInventory(scope, filter);
+    },
+  };
+});
 vi.mock("@/lib/host/serving-decision", () => ({
   useServingPeerHostId: () => inventoryMock.servingPeerHostId,
 }));
@@ -153,6 +179,7 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 
 beforeEach(() => {
   vi.spyOn(Analytics.getInstance(), "track").mockImplementation(() => true);
+  inventoryMock.real = false;
   inventoryMock.rows = [];
   inventoryMock.calls = [];
   inventoryMock.servingPeerHostId = null;
@@ -230,6 +257,37 @@ describe("<DraftsDialog />", () => {
       scope: { surface: "landing", activeDraftId: null },
       filter: "all",
     });
+  });
+
+  it("follows a chat draft as it is typed", () => {
+    inventoryMock.real = true;
+    mountDraftSession("host-a", []);
+    onTestFinished(() => {
+      releaseDraftMirrorSession("host-a");
+      resetDraftMirrorCoordinatorForTests();
+      useComposerDraftStore.setState({ drafts: {} });
+    });
+    const address = { epicId: "epic-1", chatId: "chat-1" };
+    const type = (text: string) => {
+      useComposerDraftStore.getState().setSnapshot(address, typed(text), null);
+    };
+    type("Ask about the");
+    // A chat draft is listed once a host this window is connected to owns it.
+    const [draft] = Object.values(useComposerDraftStore.getState().drafts);
+    if (draft === undefined || draft.draftId === null) {
+      throw new Error("expected the chat draft to be saved");
+    }
+    composerDraftRememberSynced(draft.draftId, 1, draft.generation, "host-a");
+    renderDialog({ activeEpicId: null, onClose: noop });
+    expect(screen.getByRole("option").textContent).toContain("Ask about the");
+
+    act(() => {
+      type("Ask about the rollout");
+    });
+
+    expect(screen.getByRole("option").textContent).toContain(
+      "Ask about the rollout",
+    );
   });
 
   it("resolves the row actions against the dialog's own hostId", () => {

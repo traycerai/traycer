@@ -38,11 +38,24 @@ const auth = vi.hoisted(() => ({
     >(),
 }));
 
+/** The window around the surface: its bound computer and the app's active one. */
+const surroundings = vi.hoisted(() => ({
+  binding: null as {
+    readonly hostClient: HostClient<HostRpcRegistry>;
+    readonly hostId: string;
+  } | null,
+  activeHostId: null as string | null,
+}));
+
 // The gate's Enable profile writes a shared account's record through the
 // person's session.
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
-  useHostBinding: () => ({ auth }),
+  useHostBinding: () => ({ auth, ...surroundings.binding }),
+}));
+
+vi.mock("@/hooks/host/use-effective-host-id", () => ({
+  useEffectiveHostId: () => surroundings.activeHostId,
 }));
 
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
@@ -64,9 +77,16 @@ const HOST_B: HostDirectoryEntry = {
   label: "Host B",
 };
 
+const HOST_C: HostDirectoryEntry = {
+  ...HOST_A,
+  hostId: "host-C",
+  label: "Host C",
+};
+
 function findTestHost(hostId: string): HostDirectoryEntry | null {
   if (hostId === HOST_A.hostId) return HOST_A;
   if (hostId === HOST_B.hostId) return HOST_B;
+  if (hostId === HOST_C.hostId) return HOST_C;
   return null;
 }
 
@@ -231,7 +251,11 @@ function wrapperFor(queryClient: QueryClient) {
 }
 
 describe("useProvidersSetProfileEnabledForClient host-scoped mutation", () => {
-  afterEach(() => cleanup());
+  afterEach(() => {
+    cleanup();
+    surroundings.binding = null;
+    surroundings.activeHostId = null;
+  });
 
   it("optimistically updates and rolls back only the captured host's exact list key while pending is shared", async () => {
     const queryClient = createAppQueryClient();
@@ -690,6 +714,76 @@ describe("useProvidersSetProfileEnabledForClient host-scoped mutation", () => {
         "Saved. Host A hasn't picked up the change yet.",
       ),
     );
+    warning.mockRestore();
+  });
+
+  it("hands a composer's record Enable to its computer and the active one, and reports on the composer's", async () => {
+    const queryClient = createAppQueryClient();
+    const warning = vi.spyOn(toast, "warning");
+    auth.setProfileRecordEnabled.mockReset();
+    auth.setProfileRecordEnabled.mockResolvedValue({ kind: "ok" });
+    const messenger: MockHostMessenger<HostRpcRegistry> =
+      new MockHostMessenger<HostRpcRegistry>({
+        registry: hostRpcRegistry,
+        requestId: () => "req-record-enable-composer",
+        handlers: {
+          "providers.list": () => recordProvidersList(false),
+          // Only the composer's computer is behind. The messenger records a
+          // call just before it runs the handler.
+          "environment.readNow": () => ({
+            applied:
+              messenger.calls[messenger.calls.length - 1].authority.endpoint
+                .hostId !== HOST_B.hostId,
+          }),
+        },
+      });
+    const spine = new HostClient<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      invalidator: createHostQueryInvalidator(queryClient),
+      findHostById: findTestHost,
+      messenger,
+    });
+    spine.setRequestContext(
+      createRequestContextFixture({
+        origin: "renderer",
+        bearerToken: "tok-record-enable-composer",
+      }),
+    );
+    const clientB = spine.createRequester(HOST_B);
+    surroundings.binding = {
+      hostClient: spine.createRequester(HOST_C),
+      hostId: HOST_C.hostId,
+    };
+    surroundings.activeHostId = HOST_A.hostId;
+    queryClient.setQueryData(
+      hostQueryKeys.method<HostRpcRegistry, "providers.list">(
+        HOST_B.hostId,
+        "providers.list",
+        { native: null },
+      ),
+      recordProvidersList(false),
+    );
+    const gate = renderHook(
+      () => useProfileEligibilityGate(clientB, "claude", "work", true),
+      { wrapper: wrapperFor(queryClient) },
+    );
+
+    act(() => gate.result.current.enableProfile());
+
+    await waitFor(() =>
+      expect(warning).toHaveBeenCalledExactlyOnceWith(
+        "Saved. Host B hasn't picked up the change yet.",
+      ),
+    );
+    expect(
+      messenger.calls
+        .filter((call) => call.method === "environment.readNow")
+        .map((call) => [call.authority.endpoint.hostId, call.params])
+        .sort(([a], [b]) => String(a).localeCompare(String(b))),
+    ).toEqual([
+      [HOST_A.hostId, { environmentId: "record-environment" }],
+      [HOST_B.hostId, { environmentId: "record-environment" }],
+    ]);
     warning.mockRestore();
   });
 
