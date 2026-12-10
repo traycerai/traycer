@@ -74,6 +74,14 @@ import {
 } from "@/hooks/epic/use-epic-node-mutations";
 import { toastFromOwnerHostBatchWriteFailuresWithUnconfirmed } from "@/lib/owner-host-write-error-toast";
 
+import { UNARY_CAPABILITY_IDEMPOTENCY_KEY } from "@traycer/protocol/framework/ws-protocol";
+import {
+  FakePoolEndpoint,
+  realPoolMessengerStack,
+  wireFatal,
+} from "@/lib/registries/test-support/epic-session-pool-test-support";
+import { retireAllRemoteSessions } from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
+
 vi.mock("@/lib/reportable-error-toast", () => ({
   reportableErrorToast: vi.fn(),
 }));
@@ -3886,4 +3894,85 @@ describe("artifact write echo holds through the real records lane and queue", ()
       }
     },
   );
+});
+
+describe("a keyed rename the pool asks to resend, with no replacement", () => {
+  it("commits on the third send of one key, applied once, with no notice", async () => {
+    const endpoint = new FakePoolEndpoint("wss://pool.test/lost-05b", {
+      omittedStreamMethods: [],
+      acknowledgeOpen: true,
+    });
+    endpoint.advertisedCapabilities = [UNARY_CAPABILITY_IDEMPOTENCY_KEY];
+    const keys: unknown[] = [];
+    let applied = 0;
+    endpoint.requestHandler = (socket, streamId, json) => {
+      keys.push(json.idempotencyKey);
+      if (keys.length === 1) {
+        socket.sendFatal(0, wireFatal("HOST_RESTARTING", true));
+      } else if (keys.length === 2) {
+        socket.sendFatal(streamId, wireFatal("TASK_READ_UNAVAILABLE", true));
+      } else {
+        applied += 1;
+        socket.sendResponse(streamId, {
+          requestId: json.requestId,
+          method: json.method,
+          result: {},
+          error: null,
+        });
+      }
+    };
+    const messenger = realPoolMessengerStack(endpoint, "lost-05b-user");
+    const queryClient = new QueryClient();
+    const spine = new HostClient<typeof hostRpcRegistry>({
+      registry: hostRpcRegistry,
+      invalidator: createHostQueryInvalidator(queryClient),
+      findHostById: (hostId) => (hostId === POOL_HOST ? POOL_ENTRY : null),
+      messenger,
+    });
+    spine.setRequestContext(
+      createRequestContextFixture({
+        origin: "renderer",
+        bearerToken: "pool-write-test-token",
+      }),
+    );
+    const requester = spine.createRequesterForHostId(POOL_HOST);
+    const rig = makeRig(POOL_HOST, async (commandId, intent) => {
+      try {
+        return await dispatchEpicWriteCommand(
+          { epicId: EPIC_ID, requester: () => requester },
+          commandId,
+          intent,
+        );
+      } catch (error: unknown) {
+        return classifyEpicWriteCommandFailure(error);
+      }
+    });
+    try {
+      await seedArtifactScenario(rig, RENAME_HOLD);
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      const commandId = await enqueueArtifactWrite(
+        rig.handle,
+        RENAME_HOLD.intent,
+      );
+      const result = rig.handle.store.getState().waitForWriteCommand(commandId);
+      const settled = { value: false };
+      void result.then(() => {
+        settled.value = true;
+      });
+      while (!settled.value) await vi.advanceTimersByTimeAsync(250);
+      expect(await result).toMatchObject({
+        state: "committed",
+        resolution: { kind: "committed" },
+      });
+      expect(keys).toEqual([commandId, commandId, commandId]);
+      expect(applied).toBe(1);
+      expect(toastMock).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      rig.handle.dispose();
+      spine.dispose();
+      queryClient.clear();
+      retireAllRemoteSessions();
+    }
+  });
 });
