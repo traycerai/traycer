@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
 import { Toaster } from "@/components/ui/sonner";
@@ -33,6 +33,12 @@ function activeIds(): Array<string | number> {
   return toast.getToasts().map((entry) => entry.id);
 }
 
+async function renderPendingToasts(): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0);
+  });
+}
+
 beforeEach(() => {
   toast.dismiss();
   authNotice.error = null;
@@ -46,10 +52,12 @@ afterEach(() => {
   useAuthStore.getState().setSignedOut();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 describe("the app toaster across account changes", () => {
   it("dismisses an existing success and ordinary failure on account switch", async () => {
+    vi.useFakeTimers();
     render(<Toaster />);
     let success: string | number = "";
     let failure: string | number = "";
@@ -57,21 +65,21 @@ describe("the app toaster across account changes", () => {
       success = toast.success("Saved");
       failure = toast.error("Couldn't save");
     });
-    await screen.findByText("Saved");
-    await screen.findByText("Couldn't save");
+    await renderPendingToasts();
+    expect(screen.getByText("Saved")).toBeTruthy();
+    expect(screen.getByText("Couldn't save")).toBeTruthy();
     expect(activeIds()).toEqual(expect.arrayContaining([success, failure]));
 
     act(() => signedIn("user-b"));
 
     expect(activeIds()).not.toContain(success);
     expect(activeIds()).not.toContain(failure);
-    await waitFor(() => {
-      expect(screen.queryByText("Saved")).toBeNull();
-      expect(screen.queryByText("Couldn't save")).toBeNull();
-    });
+    expect(screen.queryByText("Saved")).toBeNull();
+    expect(screen.queryByText("Couldn't save")).toBeNull();
   });
 
   it("keeps a toast raised immediately after the account change", async () => {
+    vi.useFakeTimers();
     render(<Toaster />);
     const old = toast.error("Old account");
     let next: string | number = "";
@@ -79,7 +87,8 @@ describe("the app toaster across account changes", () => {
       signedIn("user-b");
       next = toast.success("New account");
     });
-    await screen.findByText("New account");
+    await renderPendingToasts();
+    expect(screen.getByText("New account")).toBeTruthy();
     expect(activeIds()).not.toContain(old);
     expect(activeIds()).toContain(next);
   });
@@ -127,6 +136,7 @@ describe("the app toaster across account changes", () => {
   });
 
   it("keeps the session-expired toast raised by the sign-out", async () => {
+    vi.useFakeTimers();
     render(
       <>
         <Toaster />
@@ -136,7 +146,8 @@ describe("the app toaster across account changes", () => {
     const old = toast.success("Old account");
     authNotice.error = AUTH_ERROR_SESSION_EXPIRED;
     act(() => useAuthStore.getState().setSignedOut());
-    await screen.findByText("Session expired - sign in again.");
+    await renderPendingToasts();
+    expect(screen.getByText("Session expired - sign in again.")).toBeTruthy();
     expect(activeIds()).not.toContain(old);
     expect(
       toast
@@ -153,6 +164,7 @@ describe("the app toaster across account changes", () => {
   it("keeps toasts when the same account rotates its token and republishes its profile", async () => {
     const signIn = await createRealSignInBinding();
     try {
+      vi.useFakeTimers();
       render(<Toaster />);
       let success: string | number = "";
       let failure: string | number = "";
@@ -160,8 +172,9 @@ describe("the app toaster across account changes", () => {
         success = toast.success("Saved");
         failure = toast.error("Couldn't save");
       });
-      await screen.findByText("Saved");
-      await screen.findByText("Couldn't save");
+      await renderPendingToasts();
+      expect(screen.getByText("Saved")).toBeTruthy();
+      expect(screen.getByText("Couldn't save")).toBeTruthy();
       const profileFetch = globalThis.fetch;
       vi.stubGlobal(
         "fetch",
@@ -175,15 +188,21 @@ describe("the app toaster across account changes", () => {
               )
             : profileFetch(input, init),
       );
-      const result = await signIn.runnerHost.tokenStore.rotate({
-        token: "token-a",
-        userId: "user-a",
+      const adopted = Promise.withResolvers<void>();
+      const subscription = signIn.auth.onSessionSnapshotChange((snapshot) => {
+        if (snapshot.token === "rotated-a") adopted.resolve();
       });
-      expect(result.outcome).toBe("applied");
-      await waitFor(() =>
-        expect(signIn.auth.getCurrentSessionSnapshot().token).toBe("rotated-a"),
-      );
-      expect(signIn.auth.getCurrentSessionSnapshot().token).toBe("rotated-a");
+      try {
+        const result = await signIn.runnerHost.tokenStore.rotate({
+          token: "token-a",
+          userId: "user-a",
+        });
+        expect(result.outcome).toBe("applied");
+        await adopted.promise;
+        expect(signIn.auth.getCurrentSessionSnapshot().token).toBe("rotated-a");
+      } finally {
+        subscription.dispose();
+      }
       act(() => signedIn("user-a"));
       expect(activeIds()).toEqual(expect.arrayContaining([success, failure]));
     } finally {
@@ -194,12 +213,14 @@ describe("the app toaster across account changes", () => {
   it("dismisses toasts when another window's account is projected here", async () => {
     const signIn = await createRealSignInBinding();
     try {
+      vi.useFakeTimers();
       render(<Toaster />);
       let old: string | number = "";
       act(() => {
         old = toast.success("Saved");
       });
-      await screen.findByText("Saved");
+      await renderPendingToasts();
+      expect(screen.getByText("Saved")).toBeTruthy();
       await act(async () => {
         await signIn.projectSwitchTo("user-b");
       });
