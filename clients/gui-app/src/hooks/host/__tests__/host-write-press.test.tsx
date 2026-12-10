@@ -350,6 +350,29 @@ describe("a host write's failure once its press's sign-in ended", () => {
     expect(hostWriteFailureOutcome(error, HOST_ID)).toBe("refused");
   });
 
+  it("reads not-sent when the transport cancelled the request before it was sent as the sign-in ended", async () => {
+    harness = await mountHarness();
+    const held = harness;
+    const { result } = renderTitleWrite(held);
+
+    act(() => result.current.mutate(rename(held)));
+    await waitFor(() => expect(held.sent).toHaveLength(1));
+    await held.signIn.reenter();
+    held.sent[0]?.fail(
+      new HostRequestAbortedError({
+        message: "Remote unary was aborted before it was sent",
+        requestId: "abort-presend",
+        method: "epic.updateTitle",
+        mayHaveDispatched: false,
+      }),
+    );
+
+    await waitFor(() => expect(mutationStatus(held)).toBe("error"));
+    const error = failureOf(held, result);
+    expect(mayHaveReachedHost(error)).toBe(false);
+    expect(hostWriteFailureOutcome(error, HOST_ID)).toBe("not-sent");
+  });
+
   it("reads unknown when the request was aborted after it was dispatched", async () => {
     harness = await mountHarness();
     const held = harness;

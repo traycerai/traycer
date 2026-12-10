@@ -51,7 +51,8 @@ export function useTeamProfileColor(
             null,
           );
           // This page reads the cloud's list; a computer runs from its own copy.
-          if (result.kind === "ok") await handOver(request.environmentId);
+          if (result.kind === "ok" && !pressedSignInEnded(request.pressed))
+            await handOver(request.environmentId);
           if (
             result.kind === "failed" ||
             (result.kind !== "ok" && pressedSignInEnded(request.pressed))

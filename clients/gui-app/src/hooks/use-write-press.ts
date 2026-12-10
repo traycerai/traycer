@@ -4,9 +4,9 @@ import {
   isTargetAnswer,
   markMayHaveReachedHost,
   markNeverSent,
-  wasRequestNotSent,
 } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { useSaveNotice } from "@/hooks/environment/use-save-notice";
+import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import type { DraftBlobClient } from "@/lib/drafts/draft-blob-transport";
 import { pressSignIn, type PressSignIn } from "@/lib/auth/press-sign-in";
 import {
@@ -30,8 +30,10 @@ export interface WritePress {
 
 /**
  * Whether any leg of a press may have left: each send handed to the
- * transport, less those the transport attests never left. A press can send
- * again after an answer, so this is the press's, not its last leg's.
+ * transport, less those whose failure shows they never left
+ * (`hostWriteFailureOutcome`), such as a request the transport cancelled
+ * before sending it. A press can send again after an answer, so this is the
+ * press's, not its last leg's.
  */
 export class PressLegs {
   private sent = 0;
@@ -44,7 +46,10 @@ export class PressLegs {
   send<T>(leg: () => Promise<T>): Promise<T> {
     this.sent += 1;
     const unsent = (error: unknown): never => {
-      if (error instanceof HostRpcError && wasRequestNotSent(error))
+      if (
+        error instanceof HostRpcError &&
+        hostWriteFailureOutcome(error, null) === "not-sent"
+      )
         this.sent -= 1;
       throw error;
     };

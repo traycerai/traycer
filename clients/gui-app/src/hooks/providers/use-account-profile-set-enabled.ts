@@ -26,6 +26,7 @@ import {
 import {
   handOverToHost,
   onPressedSignIn,
+  pressedSignInEnded,
   useAuthSavePress,
   type PressedCloudSave,
 } from "@/hooks/environment/use-environment-cloud";
@@ -100,19 +101,25 @@ export function useAccountProfileSetEnabledForClient(
             { profileId: variables.profileId, enabled: variables.enabled },
             context.abortSignal,
           );
-          return settleOnComputer(
+          const pickedUp = await settleOnComputer(
             queryClient,
             {
               client: pinnedClient,
               hostId,
               environmentId: variables.environmentId,
+              signInCurrent: () => !pressedSignInEnded(pressed),
             },
             result,
           );
+          // Said only where the press may still be told.
+          return (
+            !pickedUp &&
+            (!pressedSignInEnded(pressed) || pressed.notice.shows())
+          );
         },
       ),
-    onSuccess: (pickedUp) => {
-      if (pickedUp || hostId === null) return;
+    onSuccess: (notPickedUp) => {
+      if (!notPickedUp || hostId === null) return;
       const computer = hostLabelAtSentenceStart(
         hostNameFromLabel(hostLabel, hostId),
       );
@@ -137,8 +144,8 @@ export function useAccountProfileSetEnabledForClient(
  * The computer runs and refuses turns from its own copy of the list, and
  * nothing else tells it of the write until the cloud's ring reaches it. It
  * reads the list again before the switch redraws from it, so the switch
- * settles on the cloud's answer instead of snapping back. Resolves whether the
- * computer has read the write.
+ * settles on the cloud's answer instead of snapping back, only while the
+ * press's sign-in holds. Resolves whether the computer has read the write.
  */
 async function settleOnComputer(
   queryClient: QueryClient,
@@ -146,11 +153,13 @@ async function settleOnComputer(
     readonly client: HostClient<HostRpcRegistry>;
     readonly hostId: string;
     readonly environmentId: string;
+    readonly signInCurrent: () => boolean;
   },
   result: ProfileRecordEnablementResult,
 ): Promise<boolean> {
   const pickedUp =
     result.kind === "ok" &&
+    computer.signInCurrent() &&
     (await handOverToHost(computer.client, computer.environmentId));
   if (result.kind !== "failed")
     await queryClient.invalidateQueries({

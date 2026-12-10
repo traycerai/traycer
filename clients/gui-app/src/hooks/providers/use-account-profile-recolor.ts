@@ -11,6 +11,7 @@ import { providersMutationKeys } from "@/lib/query-keys";
 import {
   handOverToHost,
   onPressedSignIn,
+  pressedSignInEnded,
   useAuthSavePress,
   type PressedCloudSave,
 } from "@/hooks/environment/use-environment-cloud";
@@ -79,7 +80,7 @@ export function useAccountProfileRecolorForClient(
           );
           // The list re-read below comes from the computer's own copy, which has
           // this write only once the computer has read the cloud's list again.
-          if (result.kind === "ok")
+          if (result.kind === "ok" && !pressedSignInEnded(pressed))
             await handOverToHost(pinnedClient, environmentId);
           await reader.rereadList();
           if (result.kind === "forbidden")

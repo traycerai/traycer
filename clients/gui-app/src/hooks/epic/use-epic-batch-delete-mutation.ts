@@ -57,6 +57,7 @@ import {
   withHostMutationLifecycleBoundary,
 } from "@/hooks/host/use-host-query";
 import {
+  PressLegs,
   useWritePress,
   writePressTold,
   type WritePress,
@@ -790,8 +791,12 @@ export function useEpicBatchDelete(): UseMutationResult<
     const outcomes =
       poolIds === undefined
         ? [await readDeleteLegOutcome(variables, route, false, write)]
-        : await Promise.all([
-            readDeleteLegOutcome(variables, route, true, write),
+        : // Two independent writes: each leg is judged by what it sent.
+          await Promise.all([
+            readDeleteLegOutcome(variables, route, true, {
+              ...write,
+              legs: new PressLegs(),
+            }),
             readDeleteLegOutcome(
               { ...variables, ids: poolIds },
               {
@@ -801,7 +806,7 @@ export function useEpicBatchDelete(): UseMutationResult<
                 refusedIds: [],
               },
               true,
-              write,
+              { ...write, legs: new PressLegs() },
             ),
           ]);
     if (poolIds === undefined && outcomes[0].indeterminate === null) {

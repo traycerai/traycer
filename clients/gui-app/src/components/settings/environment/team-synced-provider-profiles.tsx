@@ -2,6 +2,7 @@ import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-ho
 import { useEffect, useState, type ReactNode } from "react";
 import {
   onPressedSignIn,
+  pressedSignInEnded,
   type PressedCloudSave,
   useAuthSavePress,
   useEnvironmentHandOver,
@@ -98,7 +99,8 @@ export function TeamSyncedProviderProfiles(props: {
           if (result.kind === "failed")
             throw new Error("Couldn't update profile availability.");
           // This page reads the cloud's list; a computer runs from its own copy.
-          await handOver(request.environmentId);
+          if (!pressedSignInEnded(pressed))
+            await handOver(request.environmentId);
         },
       ),
     onError: (error) => toastSaveFailure(error, error.message),

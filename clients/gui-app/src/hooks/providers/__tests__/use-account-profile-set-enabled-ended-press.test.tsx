@@ -67,6 +67,8 @@ interface Harness {
   /** Answers the next held authn read of the items. */
   readonly answers: Array<(response: Response) => void>;
   readonly hostReads: Array<() => void>;
+  /** The computer's `environment.readNow` requests, in the order sent. */
+  readonly readNowCount: () => number;
 }
 
 let harness: Harness | null = null;
@@ -109,42 +111,45 @@ async function mountHarness(): Promise<Harness> {
       });
     },
   );
+  const messenger = new MockHostMessenger<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    requestId: () => "host-read",
+    handlers: {
+      "environment.readNow": () => ({ applied: true }),
+      "environment.host.read": () =>
+        new Promise<EnvironmentHostReadResponseV11>((resolve) => {
+          hostReads.push(() =>
+            resolve({
+              hostId: mockRemoteHostEntry.hostId,
+              environment: {
+                environmentId: ENVIRONMENT_ID,
+                ownerKind: "organization",
+                ownerId: "team-a",
+                roomId: "room-a",
+                label: "Acme",
+              },
+              explicit: true,
+              enrolledByUserId: "u-1",
+              canUnbind: false,
+              sharingGeneration: 7,
+            }),
+          );
+        }),
+    },
+  });
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: createHostQueryInvalidator(queryClient),
     findHostById: (hostId) =>
       hostId === mockRemoteHostEntry.hostId ? mockRemoteHostEntry : null,
-    messenger: new MockHostMessenger<HostRpcRegistry>({
-      registry: hostRpcRegistry,
-      requestId: () => "host-read",
-      handlers: {
-        "environment.host.read": () =>
-          new Promise<EnvironmentHostReadResponseV11>((resolve) => {
-            hostReads.push(() =>
-              resolve({
-                hostId: mockRemoteHostEntry.hostId,
-                environment: {
-                  environmentId: ENVIRONMENT_ID,
-                  ownerKind: "organization",
-                  ownerId: "team-a",
-                  roomId: "room-a",
-                  label: "Acme",
-                },
-                explicit: true,
-                enrolledByUserId: "u-1",
-                canUnbind: false,
-                sharingGeneration: 7,
-              }),
-            );
-          }),
-      },
-    }),
+    messenger,
   });
   spine.setRequestContext(
     createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
   );
   recordNegotiatedHostManifest(mockRemoteHostEntry.hostId, {
     "environment.host.read": { major: 1, minor: 1 },
+    "environment.readNow": { major: 1, minor: 1 },
   });
   return {
     signIn,
@@ -153,6 +158,9 @@ async function mountHarness(): Promise<Harness> {
     items,
     answers,
     hostReads,
+    readNowCount: () =>
+      messenger.calls.filter((call) => call.method === "environment.readNow")
+        .length,
   };
 }
 
@@ -281,5 +289,65 @@ describe("a profile record write whose press's sign-in ended between its legs", 
     held.answers[0]?.(itemsJson());
 
     await waitFor(() => expect(held.items).toEqual(["GET", "PUT"]));
+  });
+
+  it.each([
+    {
+      name: "says nothing to another account",
+      end: (held: Harness) => held.signIn.switchTo("user-b"),
+      told: false,
+    },
+    {
+      name: "tells the same account signed in again, whose page is open, that the computer has not picked it up",
+      end: (held: Harness) => held.signIn.reenter(),
+      told: true,
+    },
+  ])(
+    "asks the computer to read nothing once the sign-in ended after the service took the write, and $name",
+    async ({ end, told }) => {
+      harness = await mountHarness();
+      const held = harness;
+      const { signIn } = held;
+      const write = signIn.auth.setProfileRecordEnabled.bind(signIn.auth);
+      vi.spyOn(signIn.auth, "setProfileRecordEnabled").mockImplementation(
+        async (...args) => {
+          const answered = await write(...args);
+          await end(held);
+          return answered;
+        },
+      );
+      const { result } = renderSetEnabled(held);
+
+      press(result.current.mutate);
+      await waitFor(() => expect(held.items).toEqual(["GET"]));
+      held.answers[0]?.(itemsJson());
+      await waitFor(() => expect(held.items).toEqual(["GET", "PUT"]));
+      held.answers[1]?.(new Response(null, { status: 204 }));
+
+      await waitFor(() => expect(mutationStatus(held)).toBe("success"));
+      expect(held.readNowCount()).toBe(0);
+      const warnings = storedToastTitles().filter(
+        (title) =>
+          typeof title === "string" &&
+          title.endsWith("hasn't picked up the change yet."),
+      );
+      expect(warnings).toHaveLength(told ? 1 : 0);
+    },
+  );
+
+  it("asks the computer to read once the write landed on the sign-in that holds", async () => {
+    harness = await mountHarness();
+    const held = harness;
+    const { result } = renderSetEnabled(held);
+
+    press(result.current.mutate);
+    await waitFor(() => expect(held.items).toEqual(["GET"]));
+    held.answers[0]?.(itemsJson());
+    await waitFor(() => expect(held.items).toEqual(["GET", "PUT"]));
+    held.answers[1]?.(new Response(null, { status: 204 }));
+
+    await waitFor(() => expect(mutationStatus(held)).toBe("success"));
+    expect(held.readNowCount()).toBe(1);
+    expect(storedToastTitles()).toEqual([]);
   });
 });

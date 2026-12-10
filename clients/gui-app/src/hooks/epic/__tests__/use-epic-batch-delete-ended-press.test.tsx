@@ -47,7 +47,10 @@ const mocks = vi.hoisted(() => ({
   toastError: vi.fn(),
   toastMessage: vi.fn(),
   toastFromHostError: vi.fn(),
-  reportableWarningToast: vi.fn(),
+  reportableWarningToast:
+    vi.fn<
+      typeof import("@/lib/reportable-error-toast").reportableWarningToast
+    >(),
   reportableErrorToast: vi.fn(),
   toastHostUnknownOutcome: vi.fn(),
   publishDeletedEpicNotification: vi.fn(),
@@ -292,6 +295,42 @@ describe("a History delete over a computer and the pool whose sign-in ended betw
       );
     },
   );
+
+  it("judges each leg by what it sent: the pool's answer stands and the computer leg cancelled before it was sent fails as not sent", async () => {
+    const pressed = press(MIXED_HISTORY);
+    await waitFor(() => expect(hosts.state.held).toHaveLength(2));
+    const computer = hosts.state.held.find(
+      (leg) => leg.hostId === "computer-1",
+    );
+    const pool = hosts.state.held.find((leg) => leg.hostId === POOL_HOST_ID);
+    if (computer === undefined || pool === undefined) throw new Error("legs");
+
+    act(() => pressed.held.endOnSameAccount());
+    pool.resolve({
+      results: [{ taskId: "cloud-1", success: true, home: "cloud" }],
+    });
+    computer.reject(
+      new HostRequestAbortedError({
+        message: "Remote unary was aborted before it was sent",
+        requestId: "abort-presend",
+        method: "epic.batchDelete",
+        mayHaveDispatched: false,
+      }),
+    );
+    await pressed.settled;
+
+    expect(mocks.publishDeletedEpicNotification).toHaveBeenCalledWith(
+      expect.objectContaining({ epicIds: ["cloud-1"] }),
+    );
+    expect(mocks.reportableWarningToast).toHaveBeenCalledTimes(1);
+    expect(mocks.reportableWarningToast.mock.calls[0]?.[0]).toBe(
+      "Deleted 1 of 2; 1 failed.",
+    );
+    expect(
+      mocks.reportableWarningToast.mock.calls[0]?.[1]?.description,
+    ).toContain("sign-in ended before it was sent");
+    expect(mocks.toastHostUnknownOutcome).not.toHaveBeenCalled();
+  });
 
   it("fails each task of a leg refused before it was sent as not sent, with the reason", async () => {
     const held = createEndablePressBinding();
