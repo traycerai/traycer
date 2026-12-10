@@ -72,15 +72,50 @@ function typescriptEntriesAreJavascript(): Plugin {
   };
 }
 
+/** Exposes keyed reads to the windowed fixture without calling getId. */
+function legendListIntegrityProbe(): Plugin {
+  return {
+    name: "traycer:browser-tests-legend-list-integrity",
+    transform(code, id) {
+      if (!id.split("?")[0]?.endsWith("/@legendapp/list/react.mjs")) return;
+      const scroller =
+        "getScrollableNode: () => refScroller.current.getScrollableNode(),";
+      if (!code.includes(scroller)) {
+        throw new Error("LegendList scroller handle changed");
+      }
+      return code.replace(
+        scroller,
+        `getScrollableNode: () => {
+        const node = refScroller.current.getScrollableNode();
+        window.__registerChatSliceIntegrity?.(node, () => ({
+          rows: state.props.data,
+          sizes: state.sizesKnown,
+          elementByKey: (key) => ctx.viewRefs.get(findContainerId(ctx, key))?.current,
+        }));
+        return node;
+      },`,
+      );
+    },
+  };
+}
+
 const specModules = modulesSpecsImport();
 const fixturePages = readdirSync(path.join(GUI_APP_ROOT, FIXTURE_DIR))
   .filter((name) => name.endsWith(".html"))
   .map((name) => path.join(FIXTURE_DIR, name));
 
 export default mergeConfig(base, {
-  plugins: [sandboxAssets(), typescriptEntriesAreJavascript()],
+  plugins: [
+    sandboxAssets(),
+    typescriptEntriesAreJavascript(),
+    legendListIntegrityProbe(),
+  ],
   cacheDir: `node_modules/.vite/browser-tests-${port}`,
-  optimizeDeps: { entries: ["src/__tests__/browser/*.html"] },
+  optimizeDeps: {
+    entries: ["src/__tests__/browser/*.html"],
+    exclude: ["@legendapp/list/react"],
+    include: ["@legendapp/list > use-sync-external-store/shim"],
+  },
   server: {
     watch: null,
     warmup: { clientFiles: ["./src/__tests__/browser/*.tsx"] },

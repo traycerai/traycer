@@ -21,7 +21,6 @@ import {
   type UseNavigateResult,
 } from "@tanstack/react-router";
 import {
-  useMutation,
   useQueryClient,
   type QueryClient,
   type UseMutationResult,
@@ -64,6 +63,14 @@ import {
   useHostMutation,
   withHostMutationLifecycleBoundary,
 } from "@/hooks/host/use-host-query";
+import {
+  PressLegs,
+  useWritePress,
+  writePressTold,
+  type WritePress,
+} from "@/hooks/use-write-press";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import { withHostMutationErrorBoundary } from "@/lib/query/host-query-error-boundary";
 import { epicMutationKeys, hostQueryKeys } from "@/lib/query-keys";
 import { invalidateWorktreeListingAndBindingCaches } from "@/hooks/worktree/invalidations";
@@ -325,10 +332,27 @@ interface IndeterminateDeleteLeg {
   readonly error: HostRpcError | null;
 }
 
+interface DeleteLegOutcome {
+  readonly results: readonly BatchDeleteItemResult[];
+  readonly indeterminate: IndeterminateDeleteLeg | null;
+}
+
 const indeterminateDeleteLegs = new WeakMap<
   BatchDeleteEpicVariables,
   readonly IndeterminateDeleteLeg[]
 >();
+
+/**
+ * Each dispatch's press, recorded before its first leg: its worktree cleanup
+ * opens on it, and its toasts are said only where it may still be told.
+ */
+const batchDeletePresses = new WeakMap<BatchDeleteEpicVariables, WritePress>();
+
+/** Whether a dispatch's outcome may be said: always for one that never ran. */
+function batchDeleteTold(variables: BatchDeleteEpicVariables): boolean {
+  const press = batchDeletePresses.get(variables);
+  return press === undefined || writePressTold(press);
+}
 
 type DeleteNavigationTarget = HeaderTab | null | undefined;
 
@@ -342,6 +366,9 @@ const EPIC_DELETE_SIGNED_OUT_MESSAGE =
 
 export const EPIC_DELETE_ACCOUNT_CHANGED_MESSAGE =
   "This task was not deleted because the signed-in account changed after you chose it. Choose it again to delete it.";
+
+export const EPIC_DELETE_SIGN_IN_ENDED_MESSAGE =
+  "This task was not deleted because the sign-in ended before it was sent. Choose it again to delete it.";
 
 /**
  * The ids each dispatch did not send, answered "not deleted" with the reason,
@@ -497,6 +524,36 @@ function toastDeleteFailureWithRefusals(
 }
 
 /**
+ * What a delete that settled with no result says. Refused before any request,
+ * nothing was sent, so it says why.
+ */
+function toastBatchDeleteFailure(
+  error: HostRpcError,
+  ids: ReadonlyArray<string>,
+  refused: ReadonlyArray<BatchDeleteItemResult>,
+  epicTitlesById: Readonly<Record<string, string>>,
+): void {
+  if (refused.length > 0 && refused.length === ids.length) {
+    const parts = epicDeleteToastParts({
+      failures: refused,
+      successes: 0,
+      total: ids.length,
+      deletedIds: [],
+      epicTitlesById,
+    });
+    emitEpicDeleteToast(parts.level, parts.message, parts.detail);
+    return;
+  }
+  if (refused.length > 0) {
+    toastDeleteFailureWithRefusals(error, ids, refused, epicTitlesById);
+    return;
+  }
+  // The one request failed. When it never reached the host, nothing on it
+  // was changed - neither the ids it carried nor any refused above.
+  toastFromOwnerHostWriteError(error, "Couldn't delete tasks.");
+}
+
+/**
  * Reads the account `useEpicBatchDelete` would send a delete as, now. It is
  * the same host client, so the account a caller binds a delete to
  * (`BatchDeleteEpicVariables.boundUserId`) is read exactly as
@@ -597,12 +654,14 @@ export function useEpicBatchDelete(): UseMutationResult<
     batchDeleteRoutes.set(variables, route);
     return route;
   };
+  const press = useWritePress();
   const activePathname = useRouterState({
     select: (state) => state.location.pathname,
   });
   function dispatchDeleteLeg(
     variables: BatchDeleteEpicVariables,
     route: EpicBatchDeleteRoute,
+    write: WritePress,
   ): Promise<BatchDeleteResponse> {
     let client: HostClient<HostRpcRegistry> | null = activeClient;
     if (route.kind !== "direct" || variables.history !== undefined) {
@@ -648,7 +707,7 @@ export function useEpicBatchDelete(): UseMutationResult<
         },
       },
       variables,
-      null,
+      { write, settings: null },
     ).then(
       (response) => {
         if (retryKey !== null) settleWriteRetryKey(retryKey, null);
@@ -665,12 +724,10 @@ export function useEpicBatchDelete(): UseMutationResult<
     variables: BatchDeleteEpicVariables,
     route: EpicBatchDeleteRoute,
     split: boolean,
-  ): Promise<{
-    readonly results: readonly BatchDeleteItemResult[];
-    readonly indeterminate: IndeterminateDeleteLeg | null;
-  }> {
+    write: WritePress,
+  ): Promise<DeleteLegOutcome> {
     try {
-      const response = await dispatchDeleteLeg(variables, route);
+      const response = await dispatchDeleteLeg(variables, route, write);
       if (!split && route.hostId !== POOL_HOST_ID)
         return { results: response.results, indeterminate: null };
       const expected = new Set([...route.sentIds, ...route.refusedIds]);
@@ -685,52 +742,84 @@ export function useEpicBatchDelete(): UseMutationResult<
           : null,
       };
     } catch (cause) {
-      const refused = epicDeleteRefusedResults.get(variables) ?? [];
-      const refusedIds = new Set(refused.map((item) => item.taskId));
-      const pendingIds = route.sentIds.filter((id) => !refusedIds.has(id));
-      if (pendingIds.length === 0) {
-        if (!split) throw cause;
-        return { results: refused, indeterminate: null };
-      }
-      const error = toHostRpcError(cause, "epic.batchDelete");
-      if (!split && route.hostId !== POOL_HOST_ID) throw error;
-      const outcome = hostWriteFailureOutcome(error, route.hostId);
-      if (outcome === "unknown") {
-        return {
-          results: refused,
-          indeterminate: { hostId: route.hostId, error },
-        };
-      }
-      if (!split) throw error;
-      const errorMessage =
-        isOwnerHostUnreachableFailure(error) ||
-        (outcome === "not-sent" && error.code === "RPC_ERROR")
-          ? OWNER_HOST_UNREACHABLE_NOTICE
-          : (batchRefusalAdvice([error], "")[0] ?? "Couldn't delete tasks.");
+      return deleteLegFailure(variables, route, split, cause);
+    }
+  }
+
+  /**
+   * A leg whose press's sign-in ended is judged by what it sent, as any leg
+   * is: one that may have reached its host is recorded as indeterminate before
+   * its failure surfaces, and failing one leg never discards the other's
+   * results.
+   */
+  function deleteLegFailure(
+    variables: BatchDeleteEpicVariables,
+    route: EpicBatchDeleteRoute,
+    split: boolean,
+    cause: unknown,
+  ): DeleteLegOutcome {
+    const refused = epicDeleteRefusedResults.get(variables) ?? [];
+    const refusedIds = new Set(refused.map((item) => item.taskId));
+    const pendingIds = route.sentIds.filter((id) => !refusedIds.has(id));
+    if (pendingIds.length === 0) {
+      if (!split) throw cause;
+      return { results: refused, indeterminate: null };
+    }
+    const error = toHostRpcError(cause, "epic.batchDelete");
+    if (
+      !split &&
+      route.hostId !== POOL_HOST_ID &&
+      !(error instanceof SettingsSaveSignInEndedError)
+    )
+      throw error;
+    const outcome = hostWriteFailureOutcome(error, route.hostId);
+    if (outcome === "unknown") {
       return {
-        results: [
-          ...refused,
-          ...pendingIds.map((taskId) => ({
-            taskId,
-            success: false,
-            errorMessage,
-          })),
-        ],
-        indeterminate: null,
+        results: refused,
+        indeterminate: { hostId: route.hostId, error },
       };
     }
+    if (!split) throw error;
+    // An ended press's leg fails as its host's answer, or, unanswered, as
+    // never sent.
+    const failure =
+      error instanceof SettingsSaveSignInEndedError ? error.answer : error;
+    let errorMessage = EPIC_DELETE_SIGN_IN_ENDED_MESSAGE;
+    if (failure !== null) {
+      errorMessage =
+        isOwnerHostUnreachableFailure(failure) ||
+        (outcome === "not-sent" && failure.code === "RPC_ERROR")
+          ? OWNER_HOST_UNREACHABLE_NOTICE
+          : (batchRefusalAdvice([failure], "")[0] ?? "Couldn't delete tasks.");
+    }
+    return {
+      results: [
+        ...refused,
+        ...pendingIds.map((taskId) => ({
+          taskId,
+          success: false,
+          errorMessage,
+        })),
+      ],
+      indeterminate: null,
+    };
   }
 
   async function deleteWithOutcomes(
     variables: BatchDeleteEpicVariables,
     route: EpicBatchDeleteRoute,
     poolIds: readonly string[] | undefined,
+    write: WritePress,
   ): Promise<BatchDeleteResponse> {
     const outcomes =
       poolIds === undefined
-        ? [await readDeleteLegOutcome(variables, route, false)]
-        : await Promise.all([
-            readDeleteLegOutcome(variables, route, true),
+        ? [await readDeleteLegOutcome(variables, route, false, write)]
+        : // Two independent writes: each leg is judged by what it sent.
+          await Promise.all([
+            readDeleteLegOutcome(variables, route, true, {
+              ...write,
+              legs: new PressLegs(),
+            }),
             readDeleteLegOutcome(
               { ...variables, ids: poolIds },
               {
@@ -740,6 +829,7 @@ export function useEpicBatchDelete(): UseMutationResult<
                 refusedIds: [],
               },
               true,
+              { ...write, legs: new PressLegs() },
             ),
           ]);
     if (poolIds === undefined && outcomes[0].indeterminate === null) {
@@ -780,6 +870,7 @@ export function useEpicBatchDelete(): UseMutationResult<
       variables.history?.listPeerId ?? null,
       ...legs.map((leg) => leg.hostId),
     ]);
+    if (!batchDeleteTold(variables)) return true;
     for (const index of legs.keys()) {
       toastHostUnknownOutcome(
         `${ctx?.progressToastId ?? nextEpicDeleteProgressToastId()}:unknown:${index}`,
@@ -788,20 +879,14 @@ export function useEpicBatchDelete(): UseMutationResult<
     return true;
   }
 
-  return useMutation<
+  return usePressCapturedMutation<
     BatchDeleteResponse,
     HostRpcError,
     BatchDeleteEpicVariables,
+    WritePress,
     BatchDeleteEpicMutationContext
-  >(
-    withHostMutationLifecycleBoundary("epic.batchDelete", {
-      mutationFn: (variables) =>
-        withHostMutationErrorBoundary("epic.batchDelete", async () => {
-          const route = routeFor(variables);
-          const poolIds = mixedHistoryPoolIds.get(variables);
-          indeterminateDeleteLegs.delete(variables);
-          return deleteWithOutcomes(variables, route, poolIds);
-        }),
+  >(press, {
+    ...withHostMutationLifecycleBoundary("epic.batchDelete", {
       mutationKey: epicMutationKeys.batchDelete(),
       onMutate: (variables) => {
         const hostId =
@@ -883,22 +968,31 @@ export function useEpicBatchDelete(): UseMutationResult<
         // The outcome toast takes the progress toast's place. Dismiss-then-emit
         // rather than an update by id: Sonner MERGES updates that reuse an id,
         // so the outcome would inherit the progress toast's infinite lifetime
-        // and spinner unless every emitter below reset both.
+        // and spinner unless every emitter below reset both. Each is said
+        // only where the press may still be told, asked when it is said.
         const cleanupHostId =
           variables.history === undefined ? ctx.hostId : destination.hostId;
-        if (cleanupHostId === null || eligibleWorktreePaths.length === 0) {
+        const write = batchDeletePresses.get(variables);
+        if (
+          cleanupHostId === null ||
+          eligibleWorktreePaths.length === 0 ||
+          write === undefined
+        ) {
           toast.dismiss(ctx.progressToastId);
-          emitEpicDeleteToast(
-            epicToast.level,
-            epicToast.message,
-            epicToast.detail,
-          );
+          if (batchDeleteTold(variables)) {
+            emitEpicDeleteToast(
+              epicToast.level,
+              epicToast.message,
+              epicToast.detail,
+            );
+          }
         } else {
           // The Task(s) are already deleted; stream the approved worktree
           // removals and report a single combined summary once they settle.
           // Deletion is never blocked or delayed on this cleanup - a slow or
           // failing worktree delete only affects its own toast line. Bind the
-          // cleanup to the computer that confirmed the deletion.
+          // cleanup to the computer that confirmed the deletion, and to the
+          // press: once its sign-in ended no removal opens.
           const hostId = cleanupHostId;
           const progressToastId = ctx.progressToastId;
           // Same toast, next phase: the Task(s) are gone and the approved
@@ -906,13 +1000,17 @@ export function useEpicBatchDelete(): UseMutationResult<
           // up: an update by id re-creates a toast the person has closed, and
           // a dismissed progress toast stays dismissed (as the worktree
           // delete bridge keeps it). The summary below is shown either way.
-          if (toast.getToasts().some((entry) => entry.id === progressToastId)) {
+          if (!batchDeleteTold(variables)) {
+            toast.dismiss(progressToastId);
+          } else if (
+            toast.getToasts().some((entry) => entry.id === progressToastId)
+          ) {
             progressToast(
               worktreeCleanupProgressToastMessage(eligibleWorktreePaths.length),
               { id: progressToastId, duration: Infinity },
             );
           }
-          void runWorktreeCleanup(openStreamTransport, {
+          void runWorktreeCleanup(openStreamTransport(write), {
             hostId,
             paths: eligibleWorktreePaths,
             source: "task_cleanup",
@@ -921,7 +1019,8 @@ export function useEpicBatchDelete(): UseMutationResult<
           }).then(
             (outcome) => {
               toast.dismiss(progressToastId);
-              emitTaskDeleteSummaryToast(epicToast, outcome);
+              if (batchDeleteTold(variables))
+                emitTaskDeleteSummaryToast(epicToast, outcome);
               invalidateWorktreeCachesForHost(queryClient, hostId);
             },
             () => {
@@ -929,6 +1028,7 @@ export function useEpicBatchDelete(): UseMutationResult<
               // expected to reject; if it ever does, the Task deletion still
               // happened, so say so rather than leave the spinner up.
               toast.dismiss(progressToastId);
+              if (!batchDeleteTold(variables)) return;
               emitEpicDeleteToast(
                 epicToast.level,
                 epicToast.message,
@@ -955,42 +1055,36 @@ export function useEpicBatchDelete(): UseMutationResult<
                 EPIC_DELETE_SIGNED_OUT_MESSAGE,
               )
             : []);
-        if (refused.length > 0 && refused.length === variables.ids.length) {
-          // Refused before any request: nothing was sent, so say why.
-          const parts = epicDeleteToastParts({
-            failures: refused,
-            successes: 0,
-            total: variables.ids.length,
-            deletedIds: [],
-            epicTitlesById: ctx?.epicTitlesById ?? {},
-          });
-          emitEpicDeleteToast(parts.level, parts.message, parts.detail);
-          return;
-        }
-        // Refresh the same list scopes as settlement so their retained rows
-        // reflect any concurrent list changes.
-        if (ctx !== undefined) {
+        // Refused before any request, nothing was sent, so nothing to
+        // refresh. Otherwise refresh the same list scopes as settlement so
+        // their retained rows reflect any concurrent list changes.
+        const refusedAll =
+          refused.length > 0 && refused.length === variables.ids.length;
+        if (!refusedAll && ctx !== undefined) {
           invalidateBatchDeleteHostScopes(queryClient, [
             ctx.hostId,
             batchDeleteDestinations.get(variables)?.hostId ?? null,
             activeHostIdOrNull(),
           ]);
         }
-        if (refused.length > 0) {
-          toastDeleteFailureWithRefusals(
-            error,
-            variables.ids,
-            refused,
-            ctx?.epicTitlesById ?? {},
-          );
-          return;
-        }
-        // The one request failed. When it never reached the host, nothing on
-        // it was changed - neither the ids it carried nor any refused above.
-        toastFromOwnerHostWriteError(error, "Couldn't delete tasks.");
+        if (!batchDeleteTold(variables)) return;
+        toastBatchDeleteFailure(
+          error,
+          variables.ids,
+          refused,
+          ctx?.epicTitlesById ?? {},
+        );
       },
     }),
-  );
+    mutationFn: (variables, write) =>
+      withHostMutationErrorBoundary("epic.batchDelete", async () => {
+        batchDeletePresses.set(variables, write);
+        const route = routeFor(variables);
+        const poolIds = mixedHistoryPoolIds.get(variables);
+        indeterminateDeleteLegs.delete(variables);
+        return deleteWithOutcomes(variables, route, poolIds, write);
+      }),
+  });
 }
 
 /**

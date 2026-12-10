@@ -159,6 +159,12 @@ function makeBindingHarness(
   const authService = new AuthService({ runnerHost });
   const auth = Object.assign(authService, {
     environmentCloud: () => options.cloud,
+    // This harness signs in through the auth store, so the coordinator's
+    // account is read from there.
+    chosenSignIn: () => ({
+      ...AuthService.prototype.chosenSignIn.call(authService),
+      userId: useAuthStore.getState().contextMetadata?.userId ?? null,
+    }),
   });
   const directoryService = createAuthBoundHostDirectory({
     auth: authService,

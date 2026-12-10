@@ -72,6 +72,7 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
+import { untilClockless } from "@/stores/bots/__tests__/bot-box-draft-persist-support";
 import * as landingImageStore from "@/lib/composer/landing-image-store";
 import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
 import { HANDOFF_IMAGE_RESOLUTION_TIMEOUT_MS } from "@/lib/drafts/unrecorded-prompt-handoff";
@@ -3424,6 +3425,32 @@ describe("a message for an existing chat whose sandbox rests", () => {
       expect(sendFrames()).toHaveLength(1);
     });
 
+    it("sends nothing while the dispatch host's context is another account's, and sends once it is the owner's", async () => {
+      seedAwakeMessage();
+      mocks.requestContextUserId = "user-other";
+      session.openAsOwner();
+      mount();
+
+      // A refused dispatch does nothing observable after its check, so this
+      // bounded wait is the proof that nothing was sent.
+      await expect(
+        waitFor(() => {
+          expect(sendFrames()).toHaveLength(1);
+        }),
+      ).rejects.toThrow();
+      expect(
+        Object.hasOwn(usePendingSandboxSendStore.getState().sends, SEND_ID),
+      ).toBe(true);
+
+      mocks.requestContextUserId = "user-1";
+      cleanup();
+      mount();
+
+      await waitFor(() => {
+        expect(sendFrames()).toHaveLength(1);
+      });
+    });
+
     it("owns a rejection of its message: one staged Not sent, no automatic second send, and the composer is not restored behind it", async () => {
       seedAwakeMessage();
       session.openAsOwner();
@@ -3588,6 +3615,22 @@ describe("a message for an existing chat whose sandbox rests", () => {
     });
   });
 });
+
+/**
+ * Image bytes are read from IndexedDB on the real event loop, which this
+ * file's fake clock does not drive, so a wait on a read yields turns until
+ * its result lands (`untilClockless`), touching neither clock. It stops when
+ * its case ends, so a case that times out never reads a later case's state.
+ */
+async function untilLanded(landed: () => boolean): Promise<void> {
+  const caseState = { ended: false };
+  onTestFinished(() => {
+    caseState.ended = true;
+  });
+  await untilClockless(() => caseState.ended || landed());
+  if (caseState.ended)
+    throw new Error("the case ended before its result landed");
+}
 
 describe("a send whose message carries images, delivered on its sandbox", () => {
   const IMAGE_BYTES = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 7]);
@@ -3950,11 +3993,10 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
           );
       });
 
-      await waitFor(() => {
-        expect(
-          usePendingSandboxSendStore.getState().sends[SEND_ID],
-        ).toBeUndefined();
-      });
+      await untilLanded(
+        () =>
+          !Object.hasOwn(usePendingSandboxSendStore.getState().sends, SEND_ID),
+      );
       const recovered = useLandingDraftStore
         .getState()
         .drafts.find(
@@ -4036,11 +4078,10 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
       fireEvent.click(
         screen.getByRole("button", { name: "Cancel the message" }),
       );
-      await waitFor(() => {
-        expect(
-          usePendingSandboxSendStore.getState().sends[SEND_ID],
-        ).toBeUndefined();
-      });
+      await untilLanded(
+        () =>
+          !Object.hasOwn(usePendingSandboxSendStore.getState().sends, SEND_ID),
+      );
       if (failure === "timed-out") held.resolve(undefined);
       expect(
         recovered().map((draft) =>
@@ -4090,6 +4131,12 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     });
     client.setRequestContext(
       createRequestContextFixture({
+        // The send goes out only as the account that queued it.
+        identity: {
+          userId: "user-1",
+          username: "user-1",
+          providerHandle: null,
+        },
         origin: "renderer",
         bearerToken: "synthetic",
       }),
@@ -4159,9 +4206,8 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     answerHost(SANDBOX_HOST, CODEX_READY);
     mount();
 
-    await waitFor(() => {
-      expect(createChatCalls()).toHaveLength(1);
-    });
+    await untilLanded(() => createChatCalls().length > 0);
+    expect(createChatCalls()).toHaveLength(1);
     const { content, attachmentsByHash } = sentMessage();
     const [node] = imageNodes(content);
     expect(imageNodes(content)).toHaveLength(1);
@@ -4189,9 +4235,7 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     answerHost(SANDBOX_HOST, CODEX_READY);
     mount();
 
-    await waitFor(() => {
-      expect(createChatCalls()).toHaveLength(1);
-    });
+    await untilLanded(() => createChatCalls().length > 0);
     expect(mocks.wire).toEqual([`drafts.putBlob:${hash}`, "epic.createChat"]);
     const { content, attachmentsByHash } = sentMessage();
     expect(attachmentsByHash).toBe(true);
@@ -4200,31 +4244,26 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
   });
 
   it("sends nothing and offers Retry when an image's bytes are nowhere on this device", async () => {
-    const restoreLocks = installImmediateExclusiveLocks();
-    try {
-      seed({
-        ...SEEDED,
-        send: { content: withImage("f".repeat(64)) },
-        phase: "handoff",
-        created: true,
-      });
-      answerHost(SANDBOX_HOST, CODEX_READY);
-      mount();
+    onTestFinished(installImmediateExclusiveLocks());
+    seed({
+      ...SEEDED,
+      send: { content: withImage("f".repeat(64)) },
+      phase: "handoff",
+      created: true,
+    });
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
 
-      await waitFor(() => {
-        expect(readStagedSandbox(SURFACE)?.failure).toEqual({
-          kind: "not-sent",
-        });
-      });
-      expect(createChatCalls()).toEqual([]);
-      const line = screen.getByTestId("sandbox-refusal-line");
-      expect(within(line).getByRole("button", { name: "Retry" })).toBeDefined();
-      expect(
-        within(line).getByRole("button", { name: "Use Task host" }),
-      ).toBeDefined();
-    } finally {
-      restoreLocks();
-    }
+    await untilLanded(
+      () => (readStagedSandbox(SURFACE)?.failure ?? null) !== null,
+    );
+    expect(readStagedSandbox(SURFACE)?.failure).toEqual({ kind: "not-sent" });
+    expect(createChatCalls()).toEqual([]);
+    const line = screen.getByTestId("sandbox-refusal-line");
+    expect(within(line).getByRole("button", { name: "Retry" })).toBeDefined();
+    expect(
+      within(line).getByRole("button", { name: "Use Task host" }),
+    ).toBeDefined();
   });
 });
 

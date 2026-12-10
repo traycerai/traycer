@@ -14,6 +14,7 @@ vi.mock("sonner", () => {
     toast: Object.assign(base, {
       error: vi.fn(),
       success: vi.fn(),
+      dismiss: vi.fn(),
     }),
   };
 });
@@ -49,6 +50,11 @@ import {
   isUnknownOutcomeTransportFailure,
   HOST_UNSUPPORTED_MESSAGE,
 } from "@/lib/host-error-toast";
+import {
+  ConfigurationNotReadError,
+  SettingsSaveSignInEndedError,
+} from "@/lib/environment/settings-save-follow";
+import { useSaveNotice } from "@/hooks/environment/use-save-notice";
 import { HOST_UPDATE_SKEW_COPY } from "@/lib/host/version-skew-copy";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
@@ -251,6 +257,70 @@ describe("toastFromHostError", () => {
     expect(toast.error).toHaveBeenCalledWith(
       "These settings no longer apply to this computer. Nothing was saved.",
     );
+  });
+
+  it("shows its own sentence for a computer that has not read its configuration yet, and the fallback for a plain error of the same words", () => {
+    const message =
+      "This computer hasn't read your configuration yet. Try again in a moment.";
+    toastFromHostError(
+      new ConfigurationNotReadError("environment.configuration.item.write"),
+      "Couldn't remove profile.",
+    );
+    expect(toast.error).toHaveBeenLastCalledWith(message);
+
+    toastFromHostError(
+      makeError("RPC_ERROR", message),
+      "Couldn't remove profile.",
+    );
+    expect(toast.error).toHaveBeenLastCalledWith("Couldn't remove profile.");
+  });
+
+  describe("a save whose sign-in ended", () => {
+    const priorMetadata = useAuthStore.getState().contextMetadata;
+
+    afterEach(() => {
+      useAuthStore.setState({ contextMetadata: priorMetadata });
+    });
+
+    function endedOnAnOpenPage(): {
+      readonly error: SettingsSaveSignInEndedError;
+      readonly closePage: () => void;
+    } {
+      useAuthStore.setState({
+        contextMetadata: { userId: "user-a", username: "user-a" },
+      });
+      const page = renderHook(() => useSaveNotice());
+      return {
+        error: new SettingsSaveSignInEndedError(
+          "providers.setEnabled",
+          page.result.current(),
+          null,
+          null,
+        ),
+        closePage: page.unmount,
+      };
+    }
+
+    it("toasts exactly the page's fallback while its page is open, with no report-issue action even where one is offered", () => {
+      const { error } = endedOnAnOpenPage();
+      useDesktopDialogStore.setState({ reportIssueAvailable: true });
+      try {
+        toastFromHostError(error, "Couldn't remove profile.");
+      } finally {
+        useDesktopDialogStore.setState({ reportIssueAvailable: false });
+      }
+      expect(toast.error).toHaveBeenCalledTimes(1);
+      expect(toast.error).toHaveBeenCalledWith("Couldn't remove profile.");
+    });
+
+    it("toasts nothing once its page has closed", () => {
+      const { error, closePage } = endedOnAnOpenPage();
+      closePage();
+
+      toastFromHostError(error, "Couldn't remove profile.");
+
+      expect(toast.error).not.toHaveBeenCalled();
+    });
   });
 
   it("shows last-owner copy when the host message preserves that reason", () => {

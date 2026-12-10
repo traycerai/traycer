@@ -10,6 +10,7 @@ import type {
 import type { ConfigurationItemPutRefusal } from "@traycer-clients/shared/environment/configuration-settings";
 import { useBoundedRead } from "@/hooks/environment/team/use-bounded-read";
 import { useConfigurationItemMutations } from "@/hooks/environment/team/use-configuration-item-mutations";
+import { isUntoldSaveFailure } from "@/lib/environment/settings-save-follow";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
 import {
   configurationShellValueSchema,
@@ -130,6 +131,17 @@ export function pendingWriteInScope(
   return writes.pending !== null && scope(writes.pending.write)
     ? writes.pending
     : null;
+}
+
+function writeFailure(
+  write: ConfigurationItemWrite,
+  error: unknown,
+): ConfigurationItemWriteFailure | null {
+  if (isUntoldSaveFailure(error)) return null;
+  return {
+    write,
+    message: error instanceof Error ? error.message : String(error),
+  };
 }
 
 export function failureInScope(
@@ -508,17 +520,11 @@ export function useConfigurationItemWrites(
             })
           : removeRefusal(await remove.mutateAsync(request));
     } catch (error) {
+      const failure = writeFailure(write, error);
       setState((current) =>
         current.scope !== scope || current.pending?.write !== write
           ? current
-          : {
-              ...current,
-              pending: null,
-              failure: {
-                write,
-                message: error instanceof Error ? error.message : String(error),
-              },
-            },
+          : { ...current, pending: null, failure },
       );
       if (active.current === write) active.current = null;
       return;

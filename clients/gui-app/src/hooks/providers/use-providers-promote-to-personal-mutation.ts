@@ -15,6 +15,7 @@ import { readServingTierHostId } from "@/lib/host/app-serving-decision";
 import type {
   HostRpcError,
   RequiredHostMethodVersion,
+  ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
   NativePromoteToPersonalMutationV15,
@@ -32,6 +33,14 @@ import {
 import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { withHostMutationLifecycleBoundary } from "@/hooks/host/use-host-query";
+import {
+  failedOnPress,
+  pressEndedError,
+  sendOnPress,
+  useWritePress,
+  writePressEnded,
+  type WritePress,
+} from "@/hooks/use-write-press";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
@@ -73,6 +82,7 @@ type CapturedPromoteRequest =
   | {
       readonly kind: "ready";
       readonly hostId: string | null;
+      readonly write: WritePress;
       readonly operation: EnvironmentCloud | null;
       readonly intentRequired: boolean;
     }
@@ -102,7 +112,9 @@ interface RecordedIntent {
  * is not asked for once that sign-in is gone. A skill is promoted with no intent.
  *
  * A refusal is an answer, not a transport error: it comes back as
- * `refused` with its words, and only a failed send toasts.
+ * `refused` with its words, and only a failed send toasts. Every leg goes only
+ * while the click's sign-in is current. Once it has ended the click fails as
+ * that press, with no inline refusal: told only where its notice shows.
  */
 export function useProvidersPromoteToPersonal(
   environmentName: string,
@@ -114,6 +126,7 @@ export function useProvidersPromoteToPersonal(
 > {
   const client = useHostClient();
   const cloud = useEnvironmentCloud();
+  const press = useWritePress();
   const queries = useQueryClient();
   const [capturedRequests] = useState(
     () => new WeakMap<PromoteToEnvironmentVariables, CapturedPromoteRequest>(),
@@ -127,52 +140,69 @@ export function useProvidersPromoteToPersonal(
         if (captured === undefined)
           throw new Error("Missing promote request capture.");
         if (captured.kind === "failed") throw captured.error;
-        let intent: RecordedIntent | null = null;
-        if (captured.intentRequired) {
-          const operation = captured.operation;
-          if (operation === null || !operation.onOriginSignIn())
-            return intentOutcome(null, environmentName);
-          const operationId = crypto.randomUUID();
-          const recorded = await recordIntent(
-            client,
-            operation,
-            operationId,
-            variables.name,
-          );
-          if (recorded === null || !operation.onOriginSignIn())
-            return intentOutcome(null, environmentName);
-          intent = { environmentId: recorded, operationId, operation };
-        }
-        const promote: NativePromoteToPersonalMutationV15 = {
-          kind: "promoteToPersonal",
-          entryKind: variables.entryKind,
-          scope: variables.scope,
-          workspaceRoot: variables.workspaceRoot,
-          name: variables.name,
-          intentOperationId: intent?.operationId ?? null,
-        };
-        const request: ProvidersNativeMutateRequestV15 = {
-          providerId: variables.providerId,
-          mutation: promote,
-          executableWriteGrant: null,
-          expectedEnvironmentId: variables.expectedEnvironmentId,
-        };
-        if (intent !== null && !intent.operation.onOriginSignIn())
-          return intentOutcome(null, environmentName);
-        const { result } = await client.request(METHOD, request);
-        if (!result.ok) {
-          return {
-            kind: "refused",
-            text: promoteRefusalText(
-              result.code,
-              result.detail,
-              environmentName,
-            ),
-            refreshLists: false,
+        const { write, operation } = captured;
+        // The intent's operation was taken at the same press: either ending
+        // ends the click.
+        const ended = (): boolean =>
+          writePressEnded(write) ||
+          (operation !== null && !operation.onOriginSignIn());
+        const run = async (): Promise<PromoteToEnvironmentOutcome> => {
+          let intent: RecordedIntent | null = null;
+          if (captured.intentRequired) {
+            if (operation === null) return intentOutcome(null, environmentName);
+            const operationId = crypto.randomUUID();
+            // A read, not one of the press's legs: checked, but not counted.
+            if (ended()) throw pressEndedError(write, METHOD, null);
+            const binding = await client.request("environment.host.read", {});
+            const recorded = await recordIntent(
+              binding,
+              operation,
+              operationId,
+              variables.name,
+            );
+            if (recorded === null) return intentOutcome(null, environmentName);
+            intent = { environmentId: recorded, operationId, operation };
+          }
+          const promote: NativePromoteToPersonalMutationV15 = {
+            kind: "promoteToPersonal",
+            entryKind: variables.entryKind,
+            scope: variables.scope,
+            workspaceRoot: variables.workspaceRoot,
+            name: variables.name,
+            intentOperationId: intent?.operationId ?? null,
           };
-        }
-        if (intent === null) return { kind: "added" };
-        return intentOutcome(await readIntentState(intent), environmentName);
+          const request: ProvidersNativeMutateRequestV15 = {
+            providerId: variables.providerId,
+            mutation: promote,
+            executableWriteGrant: null,
+            expectedEnvironmentId: variables.expectedEnvironmentId,
+          };
+          if (ended()) throw pressEndedError(write, METHOD, null);
+          const { result } = await sendOnPress(write, METHOD, () =>
+            client.request(METHOD, request),
+          );
+          if (!result.ok) {
+            return {
+              kind: "refused",
+              text: promoteRefusalText(
+                result.code,
+                result.detail,
+                environmentName,
+              ),
+              refreshLists: false,
+            };
+          }
+          if (intent === null) return { kind: "added" };
+          return intentOutcome(await readIntentState(intent), environmentName);
+        };
+        return failedOnPress(write, METHOD, async () => {
+          const outcome = await run();
+          // A refusal shows inline to whoever is on the page now, so once the
+          // click's sign-in ended it is the press's failure instead.
+          if (outcome.kind === "refused" && ended())
+            throw pressEndedError(write, METHOD, null);
+          return outcome;
+        });
       }),
     [capturedRequests, client, environmentName],
   );
@@ -258,6 +288,7 @@ export function useProvidersPromoteToPersonal(
       capturedRequests.set(request, {
         kind: "ready",
         hostId,
+        write: press(),
         operation,
         intentRequired,
       });
@@ -292,12 +323,11 @@ function takesIntent(client: HostRequester<HostRpcRegistry>): boolean {
 
 /** null when the computer cannot name its generation or authn did not hold the intent. */
 async function recordIntent(
-  client: HostRequester<HostRpcRegistry>,
+  binding: ResponseOfMethod<HostRpcRegistry, "environment.host.read">,
   operation: EnvironmentCloud,
   operationId: string,
   serverName: string,
 ): Promise<string | null> {
-  const binding = await client.request("environment.host.read", {});
   if (binding.sharingGeneration === null) return null;
   const environmentId = binding.environment.environmentId;
   try {

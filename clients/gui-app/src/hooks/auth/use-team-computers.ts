@@ -1,11 +1,17 @@
 import { refreshComputerPlacementReads } from "@/hooks/environment/environment-host-list-key";
-import {
-  queryOptions,
-  useMutation,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { TeamComputerFailure } from "@traycer-clients/shared/host-client/team-computers";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import {
+  failedOnPress,
+  sendOnPress,
+  useWritePress,
+  type WritePress,
+} from "@/hooks/use-write-press";
+import {
+  isUntoldSaveFailure,
+  SettingsSaveSignInEndedError,
+} from "@/lib/environment/settings-save-follow";
 import { useHostBinding } from "@/lib/host";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { authMutationKeys, authQueryKeys } from "@/lib/query-keys";
@@ -59,6 +65,19 @@ export function useTeamComputers(environmentId: string) {
   return { read, claim };
 }
 
+const CLAIM_METHOD = "teamComputer.claim";
+
+/**
+ * What a claim's failure says where it is shown: nothing once its press's
+ * sign-in ended and its notice no longer shows, and the claim's own words
+ * where it does.
+ */
+export function claimFailureText(error: Error | null): string | null {
+  if (error === null || isUntoldSaveFailure(error)) return null;
+  return error instanceof SettingsSaveSignInEndedError
+    ? "Couldn't claim this computer."
+    : error.message;
+}
 export function useTeamComputerClaim(
   environmentId: string,
   onClaimed: (() => void) | undefined,
@@ -68,17 +87,18 @@ export function useTeamComputerClaim(
   const runnerHost = useRunnerHost();
   const queryClient = useQueryClient();
   const auth = binding?.auth ?? null;
-  return useMutation({
+  const press = useWritePress();
+  return usePressCapturedMutation<void, Error, string, WritePress>(press, {
     mutationKey: authMutationKeys.claimTeamComputer(environmentId),
     retry: false,
-    mutationFn: async (hostId: string) => {
-      if (
-        auth === null ||
-        userId === null ||
-        useAuthStore.getState().contextMetadata?.userId !== userId
-      )
+    mutationFn: async (hostId, pressed) => {
+      if (auth === null || userId === null)
         throw new Error("Sign in to claim this computer.");
-      const result = await auth.releaseTeamComputer(hostId, environmentId);
+      const result = await failedOnPress(pressed, CLAIM_METHOD, () =>
+        sendOnPress(pressed, CLAIM_METHOD, () =>
+          auth.releaseTeamComputer(hostId, environmentId),
+        ),
+      );
       if (result.kind === "ok") {
         noteHostMembershipChanged(hostId);
         // This person made the claim: it is not a teammate's to tell them.

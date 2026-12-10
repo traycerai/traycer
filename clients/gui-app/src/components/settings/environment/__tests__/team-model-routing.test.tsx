@@ -13,13 +13,16 @@ import type { EnvironmentHostRecordV12 } from "@traycer/protocol/host/environmen
 import { TeamModelRouting } from "@/components/settings/environment/team-model-routing";
 import {
   configurationItem,
+  mountPersonalProvidersThroughBoundary,
   mountTeamPage,
   personalPoolSource,
   poolSource,
   requireTeamEnvironmentAuthnBinding,
   requireTeamHostClient,
   resetTeamPageHarness,
+  teamProfileRecordHttpBoundary,
 } from "./team-configuration-test-support";
+import { ONE_ACCOUNT_SCENARIOS } from "./team-one-account-record-test-support";
 
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
@@ -126,6 +129,57 @@ const NATIVE_ROUTING_WRITES = [
 ] as const;
 
 describe("TeamModelRouting", () => {
+  it.each(ONE_ACCOUNT_SCENARIOS)(
+    "names one Personal account for $record",
+    async ({ items, list, listedName }) => {
+      teamProfileRecordHttpBoundary.list = { status: 200, body: list };
+      teamProfileRecordHttpBoundary.items = {
+        status: 200,
+        body: { items: [routing(true, 9), ...items] },
+      };
+      const harness = mountPersonalProvidersThroughBoundary({
+        "environment.host.list": () => ({ hosts: [host] }),
+      });
+      render(<TeamModelRouting />, { wrapper: harness.Wrapper });
+
+      expect((await screen.findByText(/^Accounts:/)).textContent).toBe(
+        `Accounts: ${listedName}.`,
+      );
+      expect(
+        screen.getByText("No other accounts to switch to yet."),
+      ).toBeTruthy();
+    },
+  );
+
+  it("shows the read-failed line when a Personal profile's value cannot be read", async () => {
+    teamProfileRecordHttpBoundary.list = {
+      status: 200,
+      body: { enabled: false },
+    };
+    teamProfileRecordHttpBoundary.items = {
+      status: 200,
+      body: {
+        items: [
+          routing(true, 9),
+          configurationItem({
+            kind: "managed_profile",
+            key: "claude:6f1d8b24-9a3e-4c57-b0d2-7e4a1c9f5b83",
+            value: {},
+          }),
+        ],
+      },
+    };
+    const harness = mountPersonalProvidersThroughBoundary({
+      "environment.host.list": () => ({ hosts: [host] }),
+    });
+    render(<TeamModelRouting />, { wrapper: harness.Wrapper });
+
+    expect(
+      await screen.findByText("Couldn't read Personal's model routing."),
+    ).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
+  });
+
   it("reads the team's routing from its cloud fallback_policy item", async () => {
     const harness = mountTeamPage(poolSource("viewer"), {
       "environment.configuration.items": () => ({ items: [routing(true, 9)] }),

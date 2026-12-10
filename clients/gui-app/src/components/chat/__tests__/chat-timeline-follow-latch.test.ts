@@ -8,7 +8,7 @@ import {
   vi,
   type Mock,
 } from "vitest";
-import type { LegendListRef, LegendListState } from "@legendapp/list/react";
+import type { LegendListRef } from "@legendapp/list/react";
 import { SANDBOX_SCROLL_GESTURE_EVENT } from "@/lib/sandbox/bridge-host";
 import {
   CHAT_TIMELINE_FOLLOW_CORRECTION_MAX_ATTEMPTS,
@@ -21,6 +21,10 @@ import {
   type ChatTimelineFollowLatch,
   type ChatTimelineReaderAnchorCapture,
 } from "@/components/chat/chat-timeline-follow-latch";
+import {
+  makeFakeListState,
+  makeUnimplementedListRef,
+} from "./legend-list-ref-fixture";
 
 describe("isChatTimelineGeometryMeasurable", () => {
   it("is false for hidden/unmeasured (clientHeight 0) geometry", () => {
@@ -202,14 +206,6 @@ function fireTouch(
   node.dispatchEvent(event);
 }
 
-/** Throws if ever actually invoked - only `getScrollableNode`/`scrollToEnd`
- *  are exercised by the latch under test; every other member of the (large)
- *  `LegendListRef` interface is stubbed just to keep this a real, uncast
- *  `LegendListRef` value. */
-function notImplemented(): never {
-  throw new Error("not implemented in this test double");
-}
-
 const DEFAULT_FOLLOW_LATCH_OPTIONS = {
   onFollowIntentChange: undefined,
   onReaderGesture: undefined,
@@ -252,56 +248,6 @@ interface FakeListRef {
 const FAKE_LAST_ROW_KEY = "last-row";
 const FAKE_LAST_ROW_TOP_PX = 1000;
 
-/** The slice of the list's state the latch reads - its rows and where they
- *  sit - over a state otherwise at rest. */
-function makeFakeListState(list: {
-  readonly rowTops: ReadonlyMap<string, number>;
-  readonly contentLength: number;
-  readonly rowElements: ReadonlyMap<string, HTMLElement>;
-  readonly renderedEnd: number | null;
-  readonly rowSizes: ReadonlyMap<string, number>;
-}) {
-  const { rowTops, contentLength, rowElements, renderedEnd, rowSizes } = list;
-  const keys = [...rowTops.keys()];
-  const state: LegendListState = {
-    activeStickyIndex: -1,
-    contentLength,
-    data: keys,
-    elementAtIndex: (index) => rowElements.get(keys[index]) ?? null,
-    end: renderedEnd ?? keys.length - 1,
-    endBuffered: 0,
-    isAtEnd: false,
-    isAtStart: false,
-    isNearEnd: false,
-    isNearStart: false,
-    isEndReached: false,
-    isStartReached: false,
-    isWithinMaintainScrollAtEndThreshold: false,
-    getAverageItemSizes: () => ({}),
-    indexByKey: (key) => {
-      const index = keys.indexOf(key);
-      return index === -1 ? undefined : index;
-    },
-    keyAtIndex: (index) => keys[index],
-    listen: () => () => undefined,
-    listenToPosition: () => () => undefined,
-    positionAtIndex: (index) => rowTops.get(keys[index]),
-    positionByKey: (key) => rowTops.get(key),
-    scroll: 0,
-    scrollAdjustPending: 0,
-    scrollLength: 0,
-    scrollVelocity: 0,
-    // The list answers `sizesKnown.get(...)`, so a row it has never
-    // measured has no size - it does not fall back to the estimate it lays
-    // the row out with, and it answers `undefined` rather than a number.
-    sizeAtIndex: (index) => rowSizes.get(keys[index]),
-    sizes: new Map(),
-    start: 0,
-    startBuffered: 0,
-  };
-  return state;
-}
-
 function makeFakeListRef(node: HTMLDivElement): FakeListRef {
   const rowTops = new Map<string, number>([
     [FAKE_LAST_ROW_KEY, FAKE_LAST_ROW_TOP_PX],
@@ -315,14 +261,7 @@ function makeFakeListRef(node: HTMLDivElement): FakeListRef {
   const scrollToEnd = vi.fn((): Promise<void> => Promise.resolve());
   const scrollToOffset = vi.fn((): Promise<void> => Promise.resolve());
   const current: LegendListRef = {
-    cancelPendingScroll,
-    clearCaches: notImplemented,
-    flashScrollIndicators: notImplemented,
-    getAnimatableRef: () => node,
-    getNativeScrollRef: () => node,
-    getScrollableNode: () => node,
-    getScrollResponder: () => null,
-    getState: () =>
+    ...makeUnimplementedListRef(node, () =>
       makeFakeListState({
         rowTops,
         contentLength,
@@ -330,18 +269,11 @@ function makeFakeListRef(node: HTMLDivElement): FakeListRef {
         renderedEnd,
         rowSizes,
       }),
-    reportContentInset: notImplemented,
-    recheckReaderAnchor: notImplemented,
+    ),
+    cancelPendingScroll,
     retireReaderAnchor,
-    scrollIndexIntoView: notImplemented,
-    scrollItemIntoView: notImplemented,
     scrollToEnd,
-    scrollToIndex: notImplemented,
-    scrollToItem: notImplemented,
     scrollToOffset,
-    setItemSize: notImplemented,
-    setScrollProcessingEnabled: notImplemented,
-    setVisibleContentAnchorOffset: notImplemented,
   };
   return {
     current,
@@ -5516,6 +5448,67 @@ describe("useChatTimelineFollowLatch", () => {
     expect(listRef.scrollToEnd).toHaveBeenCalledTimes(1);
   });
 
+  it("releases follow for a wheel up that scrolled to the top before its dispatch", () => {
+    const node = shim.makeNode({
+      scrollTop: 1000,
+      scrollHeight: 1500,
+      clientHeight: 500,
+    });
+    const listRef = makeFakeListRef(node);
+    const onFollowIntentChange = vi.fn<(follow: boolean) => void>();
+    const { result } = renderHook(() =>
+      useChatTimelineFollowLatch(listRef, true, true, {
+        ...DEFAULT_FOLLOW_LATCH_OPTIONS,
+        onFollowIntentChange,
+      }),
+    );
+    fireNativeScroll(node);
+
+    // A passive wheel: the browser has moved the view, and the list measures
+    // the rows it drew there before the scroll is reported.
+    shim.setGeometry(node, { scrollTop: 0 });
+    node.dispatchEvent(new WheelEvent("wheel", { deltaY: -120 }));
+    shim.setGeometry(node, { scrollHeight: 1700 });
+    result.current.followEndIfPermitted();
+
+    expect(listRef.scrollToEnd).not.toHaveBeenCalled();
+    expect(listRef.scrollToOffset).not.toHaveBeenCalled();
+    expect(node.scrollTop).toBe(0);
+    expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
+
+    fireNativeScroll(node);
+    flushAnimationFrame();
+
+    expect(listRef.scrollToEnd).not.toHaveBeenCalled();
+    expect(node.scrollTop).toBe(0);
+    expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it("does not block follow for an upward wheel at a top the view was already at", () => {
+    const node = shim.makeNode({
+      scrollTop: 0,
+      scrollHeight: 500,
+      clientHeight: 500,
+    });
+    const listRef = makeFakeListRef(node);
+    const { result } = renderHook(() =>
+      useChatTimelineFollowLatch(
+        listRef,
+        true,
+        true,
+        DEFAULT_FOLLOW_LATCH_OPTIONS,
+      ),
+    );
+    fireNativeScroll(node);
+
+    // The content outgrows the view under a reader who has not moved.
+    shim.setGeometry(node, { scrollHeight: 1500 });
+    node.dispatchEvent(new WheelEvent("wheel", { deltaY: -120 }));
+    result.current.followEndIfPermitted();
+
+    expect(listRef.scrollToEnd).toHaveBeenCalledTimes(1);
+  });
+
   it("clears an immovable gesture arm when a strict-bottom observation proves no departure", () => {
     const node = shim.makeNode({
       scrollTop: 1000,
@@ -8947,6 +8940,30 @@ describe("useChatTimelineFollowLatch", () => {
       expectDeparted(mounted);
     });
 
+    // Retiring the end command can finish the list's first-paint scroll, and
+    // the list then hands over the scroll report it held back while it
+    // painted, inside the retirement.
+    it("leaves the reader where they panned when retiring the end command reports their move again", () => {
+      const mounted = followingWithLiveLedger();
+      shim.setGeometry(mounted.node, { scrollHeight: 1700 });
+      mounted.result.current.followEndIfPermitted();
+      // The correction's write reaches the end, which ends the correction;
+      // the end command it queued is still the list's.
+      fireNativeScroll(mounted.node);
+      mounted.listRef.cancelPendingScroll.mockImplementation((): boolean => {
+        mounted.result.current.observeLiveGeometry();
+        return true;
+      });
+
+      shim.setGeometry(mounted.node, { scrollTop: 1150 });
+      fireNativeScroll(mounted.node);
+
+      expect(mounted.listRef.cancelPendingScroll).toHaveBeenCalledTimes(1);
+      expectDeparted(mounted);
+      expect(mounted.listRef.scrollToEnd).toHaveBeenCalledTimes(1);
+      expect(mounted.node.scrollTop).toBe(1150);
+    });
+
     it("does not depart a reader whose owned free navigation still owns the view", () => {
       const mounted = followingWithLiveLedger();
       shim.setGeometry(mounted.node, { scrollTop: 970 });
@@ -10346,6 +10363,7 @@ describe("useChatTimelineFollowLatch", () => {
           head: "Alpha heading",
           offsetInRow: 5,
           screenOffset: 5,
+          rowWidth: 300,
         },
         rows: [
           { rowId: "a", segmentId: null, screenTop: 0 },

@@ -264,7 +264,7 @@ export function useSimulatorListModel(epicId: string): SimulatorListModel {
   );
   const options = useHostOptions();
   const localHostId = useReactiveLocalHostId();
-  const nowMs = useNowMs(COUNTDOWN_TICK_MS);
+  const nowMs = useNowMs(COUNTDOWN_TICK_MS, true);
   const records = catalog?.scope === "cloud" ? catalog.records : null;
   const hosts = useMemo(
     () => new Map(options.hosts.map((host) => [host.hostId, host])),

@@ -70,6 +70,11 @@ import {
   useTeamProviderRecordsRead,
 } from "./team-provider-records";
 import { TeamSyncedProviderProfiles } from "./team-synced-provider-profiles";
+import {
+  accountProfileRows,
+  answeredProfileRecords,
+  type AnsweredProfileRecords,
+} from "./account-profile-rows";
 import { ProviderRowDetails } from "@/components/settings/details/provider-row-details";
 import { EnvironmentProviderSkillsTab } from "./environment-skills";
 import {
@@ -81,6 +86,7 @@ import { ConfigurationReadFailed } from "./team-read-failed";
 import { PROVIDER_ENV_TAB_SUBTITLE } from "@/components/settings/panels/provider-env-subtitle";
 import {
   canManageTeamProviderAccounts,
+  useConfigurationIsPersonal,
   useConfigurationSource,
 } from "./configuration-source";
 
@@ -138,6 +144,7 @@ function useTeamSignInIntent(
 
 export function TeamProviders(): ReactNode {
   const source = useConfigurationSource();
+  const personal = useConfigurationIsPersonal();
   const canSignIn = canManageTeamProviderAccounts(source);
   const keyScope = useCloudProviderKeyScope();
   const keyQuery = useCloudProviderApiKeyQuery(keyScope);
@@ -174,8 +181,13 @@ export function TeamProviders(): ReactNode {
   );
   useTeamSignInIntent(scope, onSignInIntent);
   const [seenRailKey, setSeenRailKey] = useState<string | null>(null);
-  const rows = providerRailRows({
+  const listing = accountProfileListing({
     items: query.data,
+    records: answeredProfileRecords(keyQuery),
+    personal,
+  });
+  const rows = providerRailRows({
+    items: listing.railItems,
     plans: plansQuery.data?.plans ?? null,
     secrets: secretsQuery.data?.secrets ?? null,
     keyRecords: keyQuery.isError ? null : (keyQuery.data ?? null),
@@ -212,9 +224,8 @@ export function TeamProviders(): ReactNode {
     scope,
   });
   const harness = providerIdToGuiHarnessId(providerId);
-  const profiles = items.filter(
+  const profiles = listing.rows.filter(
     (item) =>
-      item.kind === "managed_profile" &&
       configurationProfileValueSchema.parse(item.value).harnessId === harness,
   );
   const savedPacks = items.filter((item) => item.kind === "pack_policy");
@@ -242,10 +253,10 @@ export function TeamProviders(): ReactNode {
         os={os}
         onOsChange={setOs}
         issue={issue}
-        readPending={read.pending}
+        readPending={read.pending || listing.waiting}
         readFailed={read.failed}
         onRetry={read.retry}
-        ready={query.data !== undefined}
+        ready={listing.ready}
         rows={rows}
         onSelect={(next) => {
           const focus = useProvidersFocusStore.getState();
@@ -563,6 +574,30 @@ function providerRailAdjustment(input: {
     return { railKey: input.railKey, providerId: firstConfigured.providerId };
   }
   return { railKey: input.railKey, providerId: input.providerId };
+}
+
+/**
+ * The page's `managed_profile` rows, one per account. Personal draws its rows
+ * from items, so it waits for the first record list on the page's spinner.
+ */
+function accountProfileListing(input: {
+  readonly items: readonly ConfigurationItem[] | undefined;
+  readonly records: AnsweredProfileRecords;
+  readonly personal: boolean;
+}): {
+  readonly rows: readonly ConfigurationItem[];
+  /** Undefined until the items read answers, as the rail reads it. */
+  readonly railItems: readonly ConfigurationItem[] | undefined;
+  readonly waiting: boolean;
+  readonly ready: boolean;
+} {
+  if (input.items === undefined)
+    return { rows: [], railItems: undefined, waiting: false, ready: false };
+  const rows = accountProfileRows(input.items, input.records.providers).map(
+    (row) => row.item,
+  );
+  const waiting = input.personal && input.records.waiting;
+  return { rows, railItems: rows, waiting, ready: !waiting };
 }
 
 function providerRailRows(input: {

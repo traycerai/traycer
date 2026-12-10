@@ -95,7 +95,7 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
 }));
 
 vi.mock("@/lib/host/use-worktree-delete-stream-transport", () => ({
-  useWorktreeDeleteStreamTransportFactory: () => () => null,
+  useWorktreeDeleteStreamTransportFactory: () => () => () => null,
 }));
 
 import { toast } from "sonner";

@@ -17,6 +17,7 @@ import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import type { HostRpcRegistry } from "@/lib/host";
 import {
   buildUsageOwnerOptions,
+  USAGE_MY_OWNER,
   USAGE_NO_ENVIRONMENT_OWNER,
   type UsageOwnerOption,
 } from "@/lib/usage-analytics/usage-owner-scope";
@@ -84,10 +85,15 @@ export function useUsageOwnerControl(
   client: HostClient<HostRpcRegistry> | null,
   hostId: string | null,
   takesOwnerScope: boolean,
+  combinedPersonal: boolean,
 ): UsageOwnerControl {
   const servedByCloud = hostId === POOL_HOST_ID;
   const asking =
-    takesOwnerScope && client !== null && hostId !== null && !servedByCloud;
+    takesOwnerScope &&
+    !combinedPersonal &&
+    client !== null &&
+    hostId !== null &&
+    !servedByCloud;
   const statusSupported = useHostMethodSupport(hostId, "environment.status");
   const status = useHostQuery<HostRpcRegistry, "environment.status">({
     cacheKeyIdentity: undefined,
@@ -118,8 +124,8 @@ export function useUsageOwnerControl(
   const hostListsCanAnswer =
     authorized && viewerId.length > 0 && cloud !== null;
   const options = useMemo(
-    () => buildUsageOwnerOptions(environments ?? []),
-    [environments],
+    () => buildUsageOwnerOptions(environments ?? [], combinedPersonal),
+    [environments, combinedPersonal],
   );
   const answer = usageOwnerDefault({
     hostId,
@@ -136,11 +142,12 @@ export function useUsageOwnerControl(
     answer.kind === "environment" ? answer.environmentId : null;
   // Held stable so the dashboard's request memos move only when the owner does.
   const defaultOwner = useMemo((): UsageOwnerScope | null => {
+    if (combinedPersonal) return USAGE_MY_OWNER;
     if (answer.kind === "pending") return null;
     return answerEnvironmentId === null
       ? USAGE_NO_ENVIRONMENT_OWNER
       : { kind: "environment", environmentId: answerEnvironmentId };
-  }, [answer.kind, answerEnvironmentId]);
+  }, [combinedPersonal, answer.kind, answerEnvironmentId]);
   const picker = useMemo(
     (): UsageOwnerControl => ({ kind: "picker", options, defaultOwner }),
     [options, defaultOwner],

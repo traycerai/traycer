@@ -818,7 +818,9 @@ function describeFatalCopy(
   }
   return {
     paneTitle: "This agent could not be opened.",
-    detail: reason,
+    // The pool's reason for an index close names the index's state ("off",
+    // "unindexed"), not anything the reader can act on.
+    detail: details.code === "CHAT_INDEX_UNAVAILABLE" ? null : reason,
     reportTitle: "This agent could not be opened",
     offersHostUpdate: false,
     offersTryAgain: true,
