@@ -61,6 +61,7 @@ vi.mock("@/hooks/terminal/use-plain-terminal-authority", () => ({
   useHostPlainTerminalAuthority: () => ({
     capability: { status: "legacy" },
     canMutate: false,
+    query: stubHostQueryResult(undefined),
   }),
 }));
 
@@ -76,6 +77,7 @@ vi.mock("@/lib/terminals/resolve-plain-terminal-owner-client", () => ({
 }));
 
 import { TerminalsPanelBody } from "../epic-terminal-sidebar";
+import { stubHostQueryResult } from "@/lib/host/test-support/stub-host-query-result";
 
 function wrapper(node: ReactNode): ReactNode {
   const queryClient = new QueryClient({
