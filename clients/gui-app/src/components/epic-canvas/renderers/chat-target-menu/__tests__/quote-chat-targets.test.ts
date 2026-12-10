@@ -88,7 +88,7 @@ describe("resolveQuoteChatTargets", () => {
     expect(targets.map((target) => target.chatId)).toEqual(SIDEBAR_ORDER);
   });
 
-  it("excludes archived chats, which the sidebar already hides", () => {
+  it("excludes archived agents, which the sidebar already hides", () => {
     const withArchived = chatsSlice([
       chat({ id: "chat-live", title: "Kickoff", archivedAt: null }),
       chat({ id: "chat-gone", title: "Old", archivedAt: 5 }),

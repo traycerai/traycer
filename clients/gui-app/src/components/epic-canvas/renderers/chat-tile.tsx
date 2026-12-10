@@ -4693,13 +4693,13 @@ function useChatTileSessionViewModel(
         onHistoryUnavailable: (reason) => {
           toast(
             reason === "no-checkpoint"
-              ? "This agent hasn't replied yet, so the side chat starts without its history."
-              : "This host can't fork chat history yet, so the side chat starts without it.",
+              ? "This agent hasn't replied yet, so the side conversation starts without its history."
+              : "This host can't fork conversation history yet, so the side conversation starts without it.",
           );
         },
       });
       if (cancel === null) {
-        toast.error("Couldn't start the side chat. Try again.");
+        toast.error("Couldn't start the side conversation. Try again.");
         return false;
       }
       sideChatCancelsRef.current.add(cancel);

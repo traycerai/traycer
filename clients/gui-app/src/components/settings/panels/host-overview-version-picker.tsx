@@ -156,7 +156,7 @@ export function VersionPicker(
             role="status"
             className="border-t border-border/40 px-4 py-3 text-ui-sm text-muted-foreground"
           >
-            Older versions that can't open this device's chats or local tasks
+            Older versions that can't open this device's agents or local tasks
             can still be installed with Install anyway, at the cost of access to
             them until the host is updated again.
           </p>

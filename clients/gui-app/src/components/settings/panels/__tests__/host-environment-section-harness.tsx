@@ -654,7 +654,7 @@ export async function pressClaim(): Promise<{
   );
   const dialog = await screen.findByRole("dialog");
   expect(
-    await within(dialog).findByText("2 chats are running and will stop."),
+    await within(dialog).findByText("2 agents are running and will stop."),
   ).toBeTruthy();
   fireEvent.click(
     within(dialog).getByRole("button", { name: "Claim this computer" }),

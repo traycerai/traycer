@@ -394,7 +394,7 @@ describe("TierStepHint - last-run tuples that this host does not own", () => {
     // unconditional "on this host" suffix and this goes red.
     expect(screen.queryByText(/on this host/)).toBeNull();
     expect(
-      screen.getByText(/— the model you last started a chat with\./),
+      screen.getByText(/— the model you last started a conversation with\./),
     ).toBeDefined();
   });
 
@@ -422,7 +422,7 @@ describe("TierStepHint - last-run tuples that this host does not own", () => {
     // and lose a true statement here.
     expect(
       screen.getByText(
-        /— the model you last started a chat with on this host\./,
+        /— the model you last started a conversation with on this host\./,
       ),
     ).toBeDefined();
   });

@@ -16,6 +16,7 @@ import {
 } from "@/lib/composer/file-attachment-upload";
 import {
   okPut,
+  testWritePress,
   targetFor,
 } from "@/lib/composer/__tests__/file-attachment-fixtures";
 import {
@@ -101,6 +102,7 @@ function attachTo(input: {
       type: "video/quicktime",
     }),
     target: targetFor("host-1"),
+    press: testWritePress().press,
     put: input.put,
     insert: input.insert,
     settle: settleInEditor,

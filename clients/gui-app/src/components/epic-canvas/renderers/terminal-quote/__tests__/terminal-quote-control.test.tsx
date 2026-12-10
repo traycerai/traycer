@@ -61,7 +61,7 @@ function renderControl(targets: ReadonlyArray<TerminalQuoteChatTarget>) {
 }
 
 async function openPanel(): Promise<void> {
-  await userEvent.click(screen.getByRole("button", { name: "Send to chat" }));
+  await userEvent.click(screen.getByRole("button", { name: "Send to agent" }));
 }
 
 describe("TerminalQuoteControl", () => {
@@ -83,7 +83,7 @@ describe("TerminalQuoteControl", () => {
     expect(onSendToNewChat).not.toHaveBeenCalled();
     expect(
       screen.getAllByRole("menuitem").map((item) => item.textContent),
-    ).toEqual(["KickoffLast used", "New chat"]);
+    ).toEqual(["KickoffLast used", "New agent"]);
   });
 
   it("bands open chats above the rest, and heads each band", async () => {
@@ -105,10 +105,10 @@ describe("TerminalQuoteControl", () => {
     await openPanel();
 
     expect(screen.getByText("Open")).toBeTruthy();
-    expect(screen.getByText("Other chats")).toBeTruthy();
+    expect(screen.getByText("Other agents")).toBeTruthy();
     expect(
       screen.getAllByRole("menuitem").map((item) => item.textContent),
-    ).toEqual(["KickoffLast used", "Docs", "New chat"]);
+    ).toEqual(["KickoffLast used", "Docs", "New agent"]);
 
     await userEvent.click(screen.getByRole("menuitem", { name: /Docs/ }));
     expect(onSendToChat).toHaveBeenCalledWith("chat-2");
@@ -133,14 +133,14 @@ describe("TerminalQuoteControl", () => {
     await openPanel();
 
     expect(screen.queryByText("Open")).toBeNull();
-    expect(screen.queryByText("Other chats")).toBeNull();
+    expect(screen.queryByText("Other agents")).toBeNull();
   });
 
-  it("keeps New chat reachable when the Task has no chats", async () => {
+  it("keeps New agent reachable when the task has no agents", async () => {
     const { onSendToNewChat } = renderControl([]);
 
     await openPanel();
-    await userEvent.click(screen.getByRole("menuitem", { name: "New chat" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "New agent" }));
 
     expect(onSendToNewChat).toHaveBeenCalledOnce();
   });
@@ -212,7 +212,7 @@ describe("TerminalQuoteControl", () => {
     );
   });
 
-  it("pins New chat below the scrolling roster", async () => {
+  it("pins New agent below the scrolling roster", async () => {
     renderControl(
       Array.from({ length: 30 }, (_, index) =>
         target({
@@ -225,7 +225,7 @@ describe("TerminalQuoteControl", () => {
     );
 
     await openPanel();
-    const newChat = screen.getByRole("menuitem", { name: "New chat" });
+    const newChat = screen.getByRole("menuitem", { name: "New agent" });
     const roster = screen.getByRole("menuitem", {
       name: "Agent 0",
     }).parentElement;

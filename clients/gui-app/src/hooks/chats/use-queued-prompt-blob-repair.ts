@@ -1,3 +1,8 @@
+import {
+  blobClientOnPress,
+  useWritePress,
+  writePressEnded,
+} from "@/hooks/use-write-press";
 import { useEffect, useRef } from "react";
 import { toast } from "sonner";
 import { queuedPreparationFailureFromEventMetadata } from "@traycer/protocol/persistence/epic/chat-events";
@@ -155,6 +160,7 @@ export function useQueuedPromptBlobRepair(input: {
   readonly resumeQueue: () => string | null;
 }): void {
   const { hostId, client, events, queue, canAct, resumeQueue } = input;
+  const takeWritePress = useWritePress();
   /**
    * THE QUEUE AS IT IS NOW, not as it was when the pass started.
    *
@@ -263,9 +269,10 @@ export function useQueuedPromptBlobRepair(input: {
       // The paused episode this pass belongs to. A resume that lands in a
       // LATER episode is answering a pause the user has since replaced.
       const episodeAtStart = pausedEpisodeRef.current;
+      const press = takeWritePress();
       void repairQueuedPromptBlobs({
         hostId,
-        client,
+        client: blobClientOnPress(press, client),
         missingHashes: failure.missingHashes,
         // Read HERE rather than captured in the effect's closure: the
         // confirmations this repair records are keyed by account, and the
@@ -275,6 +282,10 @@ export function useQueuedPromptBlobRepair(input: {
         ownerUserId: currentDraftBlobOwnerId(),
       }).then(
         (verdict) => {
+          if (writePressEnded(press)) {
+            releaseAttempt();
+            return;
+          }
           if (verdict === "repaired") {
             // RE-CHECKED AT FULFILMENT against the live queue, because the
             // world moved while the bytes were uploading and `resumeQueue` is
@@ -318,7 +329,7 @@ export function useQueuedPromptBlobRepair(input: {
           // above: nothing resumed, so nothing can loop, so the attempt is not
           // spent.
           releaseAttempt();
-          toast.error("Couldn't attach an image");
+          if (!writePressEnded(press)) toast.error("Couldn't attach an image");
         },
       );
     }
@@ -330,5 +341,5 @@ export function useQueuedPromptBlobRepair(input: {
     // out of this list nothing re-runs the scan and the repair never starts at
     // all. An unmount/remount hides that, which is exactly why the pin for this
     // flips it on the SAME mount.
-  }, [canAct, client, events, hostId, queue, resumeQueue]);
+  }, [canAct, client, events, hostId, queue, resumeQueue, takeWritePress]);
 }

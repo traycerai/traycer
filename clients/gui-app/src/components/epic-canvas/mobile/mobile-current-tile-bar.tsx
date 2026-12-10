@@ -226,7 +226,7 @@ function MobileCurrentTileBarBody(
     // conversation on another machine.
     key: `chat:${tile.hostId}:${tile.id}`,
     rank: SURFACE_SYNC_RANK.chat,
-    label: "Chat",
+    label: "Agent",
     spell: isChat ? chatSpell : NO_STREAM_SYNCING_SPELL,
     wake: isChat ? chatSync.wake : null,
   });

@@ -98,10 +98,10 @@ export function SnapshotErrorBanner(props: SnapshotErrorBannerProps) {
           </Button>
           <ReportIssueAction
             context={createReportIssueContext({
-              title: "Failed to load epic",
-              message: "The Epic snapshot could not be loaded.",
+              title: "Failed to load task",
+              message: "The task snapshot could not be loaded.",
               code: props.error.code,
-              source: "Epic snapshot",
+              source: "Task snapshot",
             })}
             presentation="text"
             className={undefined}
@@ -224,5 +224,5 @@ function errorTitle(
   if (clockOffsetMs !== null) {
     return "System clock is incorrect";
   }
-  return versionSkewTitle ?? "Failed to load epic";
+  return versionSkewTitle ?? "Failed to load task";
 }

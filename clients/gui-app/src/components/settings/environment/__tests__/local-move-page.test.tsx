@@ -168,7 +168,7 @@ describe("LocalMovePageOr", () => {
     [
       "storage",
       "Storage",
-      "Keep chats in the cloud instead of on disk, and clear out tasks nobody has used.",
+      "Keep agents in the cloud instead of on disk, and clear out tasks nobody has used.",
       "Move Old laptop to Personal to choose this once for every computer you use.",
     ],
   ] as const)(

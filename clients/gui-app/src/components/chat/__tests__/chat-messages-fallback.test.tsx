@@ -1447,7 +1447,7 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     );
     await flushAnnouncer();
     const holdText = liveRegionText();
-    expect(holdText).toContain(`The chat will switch to ${TARGET_IDENTITY}.`);
+    expect(holdText).toContain(`The agent will switch to ${TARGET_IDENTITY}.`);
     // The card's count clause as a sentence; never a sentence the card cut.
     expect(holdText).toContain("2 queued messages move with it.");
     expect(holdText).not.toContain(FRESH_SESSION_HELPER);
@@ -1489,7 +1489,9 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
       undefined,
     );
     await flushAnnouncer();
-    expect(liveRegionText()).toBe(`Switching this chat to ${TARGET_IDENTITY}.`);
+    expect(liveRegionText()).toBe(
+      `Switching this agent to ${TARGET_IDENTITY}.`,
+    );
 
     // Traversal settles; a host-authored `fallback_applied` notice lands on
     // a message that is NEW to `props.messages` (this fixture never seeds
@@ -1621,11 +1623,11 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     // (`pending.current.map(e => e.text).join(' ')`), it does not
     // replace-latest.
     const holdIndex = batched.indexOf(
-      `The chat will switch to ${TARGET_IDENTITY}.`,
+      `The agent will switch to ${TARGET_IDENTITY}.`,
     );
     const choosingIndex = batched.indexOf("Countdown paused.");
     const switchingIndex = batched.indexOf(
-      `Switching this chat to ${TARGET_IDENTITY}.`,
+      `Switching this agent to ${TARGET_IDENTITY}.`,
     );
     expect(holdIndex).toBeGreaterThanOrEqual(0);
     expect(choosingIndex).toBeGreaterThanOrEqual(0);
@@ -1736,7 +1738,7 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     expect(
       countSentenceOccurrences(
         commits,
-        `Switching this chat to ${TARGET_IDENTITY}.`,
+        `Switching this agent to ${TARGET_IDENTITY}.`,
       ),
     ).toBe(1);
     // The region itself never accumulates old announcements once a newer
@@ -1746,7 +1748,7 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     const finalText = liveRegionText();
     expect(
       finalText.includes("Fallback integration chat finished responding.") ||
-        finalText.includes(`Switching this chat to ${TARGET_IDENTITY}.`),
+        finalText.includes(`Switching this agent to ${TARGET_IDENTITY}.`),
     ).toBe(true);
   });
 
@@ -1800,7 +1802,7 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     );
     await flushAnnouncer();
     expect(liveRegionText()).toContain(
-      `Switching this chat to ${TARGET_IDENTITY}.`,
+      `Switching this agent to ${TARGET_IDENTITY}.`,
     );
     // Falsification: a pill wrongly wired to ANY announcement (rather than
     // specifically the completion observer's latch) would flip visible
@@ -2152,7 +2154,7 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     });
     await flushAnnouncer();
     expect(liveRegionText()).toBe(
-      `Switched this chat to ${MANUAL_SWITCH_TARGET_IDENTITY}.`,
+      `Switched this agent to ${MANUAL_SWITCH_TARGET_IDENTITY}.`,
     );
     // Falsification: route this through a per-call `mutate(vars, { onSuccess })`
     // handler instead of the hook-level `onSuccess` - TanStack skips per-call
@@ -2197,7 +2199,7 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     // remount the `<span>`, so this identity check is what a call-count
     // assertion alone cannot catch.
     expect(liveRegionText()).toBe(
-      `Switched this chat to ${MANUAL_SWITCH_TARGET_IDENTITY}.`,
+      `Switched this agent to ${MANUAL_SWITCH_TARGET_IDENTITY}.`,
     );
     expect(liveRegionSpan()).not.toBe(firstSpan);
     expect(runManualRungState.callCount.current).toBeGreaterThanOrEqual(2);
@@ -2231,7 +2233,7 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     }); // sequence 2, a real switch - the high-water mark
     await flushAnnouncer();
     expect(liveRegionText()).toBe(
-      `Switched this chat to ${MANUAL_SWITCH_TARGET_IDENTITY}.`,
+      `Switched this agent to ${MANUAL_SWITCH_TARGET_IDENTITY}.`,
     );
     const spokenNode = liveRegionSpan();
     expect(spokenNode).not.toBeNull();
@@ -2268,7 +2270,7 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     // record with identical wording, since a NEW span carrying the SAME
     // text would still pass a text-only assertion.
     expect(liveRegionText()).toBe(
-      `Switched this chat to ${MANUAL_SWITCH_TARGET_IDENTITY}.`,
+      `Switched this agent to ${MANUAL_SWITCH_TARGET_IDENTITY}.`,
     );
     // Falsification: drop `manual.sequence > lastSequence` in
     // `observeManualFallbackAction` (chat-messages.tsx ~1034, called from
@@ -2513,7 +2515,9 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     // `reportingRef.current.publishUnattended(message)` call from
     // `useFallbackRunManualRung`'s `onSuccess` (use-fallback-actions.ts) and
     // THIS assertion must go red.
-    expect(liveRegionText()).toBe("That's already been decided for this chat.");
+    expect(liveRegionText()).toBe(
+      "That's already been decided for this agent.",
+    );
   });
 
   describe("MF11: the destination menu's OWN pick loses its surface to the waiting card's real waiting -> switching transition", () => {
@@ -2589,7 +2593,7 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
       // That is reasoned hardening this harness cannot express; recorded as a
       // limit of the harness rather than dressed up as a pin.
       expect(
-        countSentenceOccurrences(commits, "This chat already resumed."),
+        countSentenceOccurrences(commits, "This agent already resumed."),
       ).toBe(1);
       expect(
         harness.handle.store.getState().unattendedFallbackOutcome?.sequence,
@@ -2599,7 +2603,7 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
       // outcome exactly once.
       await flushAnnouncer();
       expect(
-        countSentenceOccurrences(commits, "This chat already resumed."),
+        countSentenceOccurrences(commits, "This agent already resumed."),
       ).toBe(1);
     });
 
@@ -2673,7 +2677,7 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
         within(screen.getByRole("dialog"))
           .getAllByRole("status")
           .some(
-            (region) => region.textContent === "This chat already resumed.",
+            (region) => region.textContent === "This agent already resumed.",
           ),
       ).toBe(true);
     });
@@ -3306,13 +3310,13 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
         undefined,
       );
     });
-    expect(countSentenceOccurrences(commits, "The chat will switch to")).toBe(
+    expect(countSentenceOccurrences(commits, "The agent will switch to")).toBe(
       1,
     );
     expect(
       countSentenceOccurrences(
         commits,
-        `The chat will switch to Astra Mini · high on ${TARGET_PROFILE_LABEL}.`,
+        `The agent will switch to Astra Mini · high on ${TARGET_PROFILE_LABEL}.`,
       ),
     ).toBe(1);
     expect(commits.join(" ")).not.toContain(TARGET_TUPLE.model);
@@ -3346,7 +3350,7 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
       agentMode: "regular",
       profileId: "acct-south",
     };
-    const B_SENTENCE = `Switching this chat to Claude Code · Opus 5 on ${TARGET_PROFILE_LABEL}.`;
+    const B_SENTENCE = `Switching this agent to Claude Code · Opus 5 on ${TARGET_PROFILE_LABEL}.`;
 
     function waitingOnA(): PendingFallback {
       return pendingFallback({
@@ -3404,7 +3408,7 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
       // Falsification: drain the deferred frame with resolvers asked only
       // about the final (fallback-free) state and this reads
       // "Switching this chat to Claude Code · claude-opus-5 on acct-sou."
-      expect(countSentenceOccurrences(commits, "Switching this chat to")).toBe(
+      expect(countSentenceOccurrences(commits, "Switching this agent to")).toBe(
         1,
       );
       expect(countSentenceOccurrences(commits, B_SENTENCE)).toBe(1);
@@ -3441,7 +3445,7 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
         setTurnState(harness, undefined, undefined, undefined);
       });
       expect(commits).toEqual([
-        `Switching this chat to Claude Code · ${B_TUPLE.model} on ${TARGET_PROFILE_LABEL}.`,
+        `Switching this agent to Claude Code · ${B_TUPLE.model} on ${TARGET_PROFILE_LABEL}.`,
       ]);
     });
 
@@ -3472,12 +3476,12 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
       });
       const joined = commits.join(" ");
       expect(countSentenceOccurrences(commits, B_SENTENCE)).toBe(1);
-      expect(countSentenceOccurrences(commits, "The chat will switch to")).toBe(
-        1,
-      );
+      expect(
+        countSentenceOccurrences(commits, "The agent will switch to"),
+      ).toBe(1);
       expect(joined).toContain("Grok Code Fast");
       expect(joined.indexOf(B_SENTENCE)).toBeLessThan(
-        joined.indexOf("The chat will switch to"),
+        joined.indexOf("The agent will switch to"),
       );
       expect(joined).not.toContain(B_TUPLE.model);
       expect(joined).not.toContain(C_TUPLE.model);
@@ -3495,8 +3499,8 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
   describe("manual-switch catalogue-label hold", () => {
     const RESOLVED_MANUAL_MODEL_LABEL = "Astra Mini";
     const MANUAL_SWITCH_RESOLVED_IDENTITY = `Codex · ${RESOLVED_MANUAL_MODEL_LABEL} · high on ${TARGET_PROFILE_LABEL}`;
-    const SWITCHED_SLUG_SENTENCE = `Switched this chat to ${MANUAL_SWITCH_TARGET_IDENTITY}.`;
-    const SWITCHED_RESOLVED_SENTENCE = `Switched this chat to ${MANUAL_SWITCH_RESOLVED_IDENTITY}.`;
+    const SWITCHED_SLUG_SENTENCE = `Switched this agent to ${MANUAL_SWITCH_TARGET_IDENTITY}.`;
+    const SWITCHED_RESOLVED_SENTENCE = `Switched this agent to ${MANUAL_SWITCH_RESOLVED_IDENTITY}.`;
     // `MANUAL_LABEL_HOLD_MS` in chat-messages.tsx. Literal on purpose.
     const MANUAL_LABEL_HOLD_MS = 10_000;
 
@@ -3534,7 +3538,7 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
       renderChat(baselineEpoch, undefined);
       publishHeldSwitch(harness);
       await flushAnnouncer();
-      expect(liveRegionText()).not.toContain("Switched this chat to");
+      expect(liveRegionText()).not.toContain("Switched this agent to");
       expect(liveRegionText()).not.toContain(TARGET_TUPLE.model);
     });
 
@@ -3552,13 +3556,13 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
       const chat = renderChat(baselineEpoch, undefined);
       publishHeldSwitch(harness);
       await flushAnnouncer();
-      expect(liveRegionText()).not.toContain("Switched this chat to");
+      expect(liveRegionText()).not.toContain("Switched this agent to");
 
       act(() => {
         vi.advanceTimersByTime(MANUAL_LABEL_HOLD_MS - 1_000);
       });
       await flushAnnouncer();
-      expect(liveRegionText()).not.toContain("Switched this chat to");
+      expect(liveRegionText()).not.toContain("Switched this agent to");
 
       modelLabelOverride.value = new Map([
         [
@@ -3591,7 +3595,7 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
       renderChat(baselineEpoch, undefined);
       publishHeldSwitch(harness);
       await flushAnnouncer();
-      expect(liveRegionText()).not.toContain("Switched this chat to");
+      expect(liveRegionText()).not.toContain("Switched this agent to");
 
       const commits = await captureLiveRegionCommits(() => {
         vi.advanceTimersByTime(MANUAL_LABEL_HOLD_MS);
@@ -3656,7 +3660,7 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
       const chat = renderChat(baselineEpoch, undefined);
       publishHeldSwitch(harness);
       await flushAnnouncer();
-      expect(liveRegionText()).not.toContain("Switched this chat to");
+      expect(liveRegionText()).not.toContain("Switched this agent to");
 
       // The advance re-observes, and the hold survives it: the catalogue is
       // still unsettled and the deadline still has a millisecond to run. The
@@ -3665,7 +3669,7 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
         vi.advanceTimersByTime(MANUAL_LABEL_HOLD_MS - 1);
         await Promise.resolve();
       });
-      expect(liveRegionText()).not.toContain("Switched this chat to");
+      expect(liveRegionText()).not.toContain("Switched this agent to");
 
       expect(vi.getTimerCount()).toBe(1);
       chat.unmount();
@@ -3700,14 +3704,14 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
       await flushAnnouncer();
       publishHeldSwitch(harness);
       await flushAnnouncer();
-      expect(liveRegionText()).not.toContain("Switched this chat to");
+      expect(liveRegionText()).not.toContain("Switched this agent to");
 
       const commits = await captureLiveRegionCommits(() => {
         harness.callbacks().onConnectionStatus("open", null, null, null);
         vi.advanceTimersByTime(MANUAL_LABEL_HOLD_MS + 5_000);
       });
       expect(countSentenceOccurrences(commits, SWITCHED_SLUG_SENTENCE)).toBe(0);
-      expect(liveRegionText()).not.toContain("Switched this chat to");
+      expect(liveRegionText()).not.toContain("Switched this agent to");
 
       // There is deliberately NO further assertion that the event was
       // "consumed rather than left pending". It cannot be observed from here,
@@ -3754,7 +3758,7 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
       // above; the difference is not the settle, it is whose news it is.
       publishHeldSwitch(harness);
       await flushAnnouncer();
-      expect(liveRegionText()).not.toContain("Switched this chat to");
+      expect(liveRegionText()).not.toContain("Switched this agent to");
 
       harness.callbacks().onConnectionStatus("connecting", null, null, null);
       await flushAnnouncer();
@@ -3772,7 +3776,7 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
       expect(
         countSentenceOccurrences(whileUnready, SWITCHED_RESOLVED_SENTENCE),
       ).toBe(0);
-      expect(liveRegionText()).not.toContain("Switched this chat to");
+      expect(liveRegionText()).not.toContain("Switched this agent to");
 
       const commits = await captureLiveRegionCommits(() => {
         harness.callbacks().onConnectionStatus("open", null, null, null);
@@ -3813,17 +3817,17 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
       renderChat(baselineEpoch, undefined);
       publishHeldSwitch(harness);
       await flushAnnouncer();
-      expect(liveRegionText()).not.toContain("Switched this chat to");
+      expect(liveRegionText()).not.toContain("Switched this agent to");
 
       harness.callbacks().onConnectionStatus("connecting", null, null, null);
       await flushAnnouncer();
-      expect(liveRegionText()).not.toContain("Switched this chat to");
+      expect(liveRegionText()).not.toContain("Switched this agent to");
 
       act(() => {
         vi.advanceTimersByTime(MANUAL_LABEL_HOLD_MS + 5_000);
       });
       await flushAnnouncer();
-      expect(liveRegionText()).not.toContain("Switched this chat to");
+      expect(liveRegionText()).not.toContain("Switched this agent to");
 
       const commits = await captureLiveRegionCommits(() => {
         harness.callbacks().onConnectionStatus("open", null, null, null);

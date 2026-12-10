@@ -156,9 +156,6 @@ const mocks = vi.hoisted(() => {
       cancelQueries: vi.fn(() => Promise.resolve()),
       fetchQuery: vi.fn(),
       getQueryData: vi.fn(() => mocks.plainCollection),
-      // `useIsMutatingOf` reads the cache through this mocked export, so it
-      // must see the real client's cache that the panel's `useMutation` writes.
-      getMutationCache: () => testQueryClient.getMutationCache(),
     },
     onChangeListeners: [] as Array<
       (event: {
@@ -213,7 +210,7 @@ vi.mock("@tanstack/react-query", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@tanstack/react-query")>();
   return {
     ...actual,
-    useQueryClient: () => mocks.queryClient,
+    useQueryClient: () => testQueryClient,
   };
 });
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
@@ -531,15 +528,7 @@ function panelUi() {
   return panelUiForDraft(TEST_LANDING_PAGE_ID);
 }
 
-/**
- * A REAL client, unlike the hand-rolled `mocks.queryClient` the panel's own
- * `useQueryClient()` reads. The panel opens browser tabs through `useMutation`,
- * which resolves the client through react-query's own internal reference
- * rather than through this suite's mocked export - so the fake never reaches
- * it and it needs a provider. `useIsMutatingOf` does read the mocked export,
- * which hands it this client's mutation cache. Re-made per test, because the
- * pending count spans the whole client.
- */
+/** A fresh real client per test, with the panel's query methods controlled below. */
 let testQueryClient = new QueryClient();
 
 function panelUiForDraft(draftId: string | null) {
@@ -934,6 +923,7 @@ describe("<LandingTerminalPanel />", () => {
         queries: { retry: false },
       },
     });
+    Object.assign(testQueryClient, mocks.queryClient);
   });
 
   afterEach(() => {

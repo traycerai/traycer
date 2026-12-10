@@ -315,7 +315,7 @@ export function hostStoreFormatRestriction(
   if (chatDb.survey === "pending") {
     return {
       kind: "pending",
-      reason: "Checking chat stores…",
+      reason: "Checking agent data stores…",
       detail: null,
       confirmation: null,
     };
@@ -493,7 +493,7 @@ function unsupportedFloorRestriction(
   return {
     kind: "floor-unsupported",
     reason: "Update this host before installing an older version",
-    detail: `This host is too old to check whether v${version} can open this device's chats, so it can't be downgraded from here. Update the host first; older versions become available once it can check.`,
+    detail: `This host is too old to check whether v${version} can open this device's agents, so it can't be downgraded from here. Update the host first; older versions become available once it can check.`,
     confirmation: null,
   };
 }
@@ -501,9 +501,9 @@ function unsupportedFloorRestriction(
 function unknownTargetRestriction(version: string): HostStoreFormatRestriction {
   return {
     kind: "unknown",
-    reason: "Chat store format not published",
-    detail: `v${version} doesn't publish which chat store format it reads, so this device's data can't be verified against it.`,
-    confirmation: `v${version} doesn't publish which chat store format it reads, so Traycer can't verify it can open this device's chats.`,
+    reason: "Agent data store format not published",
+    detail: `v${version} doesn't publish which agent data store format it reads, so this device's data can't be verified against it.`,
+    confirmation: `v${version} doesn't publish which agent data store format it reads, so Traycer can't verify it can open this device's agents.`,
   };
 }
 
@@ -512,12 +512,12 @@ function unreadableStoresRestriction(
 ): HostStoreFormatRestriction {
   return {
     kind: "failed",
-    reason: "Chat stores couldn't be read",
+    reason: "Agent data stores couldn't be read",
     // Already direction-neutral, and it has to stay that way: an install whose
     // own formats nobody can place sends upgrades down this branch too.
     detail:
-      "This device's chat stores couldn't be read, so installing this version may lose access to those chats.",
-    confirmation: `This device's chat stores couldn't be read, so Traycer can't verify v${version} can open them.`,
+      "This device's agent data stores couldn't be read, so installing this version may lose access to those agents.",
+    confirmation: `This device's agent data stores couldn't be read, so Traycer can't verify v${version} can open them.`,
   };
 }
 
@@ -546,7 +546,7 @@ function newerStoresRestriction(
     onDiskMax === null ? "in a newer format" : `written in format ${onDiskMax}`;
   const targetDescription =
     targetFormat === NO_CHAT_STORE
-      ? `v${version} doesn't read chat stores`
+      ? `v${version} doesn't read agent data stores`
       : `v${version} reads format ${targetFormat}`;
   // The consent this dialog collects is about losing access to chats, so the
   // stores whose fate is UNKNOWN belong in it as much as the proven ones -
@@ -566,8 +566,8 @@ function newerStoresRestriction(
   return {
     kind: "blocked",
     reason: newerStoresReason(targetFormat, onDiskMax),
-    detail: `Can't open chat stores written by a newer host; installing anyway loses access to those chats until ${remedy} is installed.`,
-    confirmation: `This device has chat stores ${formatDescription}. ${targetDescription}, so it can't open those chats, and it may fail to start until ${remedy} is installed.${unreadableSentence} Nothing is deleted; ${remedy} opens them again.`,
+    detail: `Can't open agent data stores written by a newer host; installing anyway loses access to those agents until ${remedy} is installed.`,
+    confirmation: `This device has agent data stores ${formatDescription}. ${targetDescription}, so it can't open those agents, and it may fail to start until ${remedy} is installed.${unreadableSentence} Nothing is deleted; ${remedy} opens them again.`,
   };
 }
 
@@ -583,12 +583,12 @@ function newerStoresReason(
   onDiskMax: number | null,
 ): string {
   if (targetFormat === NO_CHAT_STORE) {
-    return "Doesn't read this device's chat stores";
+    return "Doesn't read this device's agent data stores";
   }
   if (onDiskMax === null) {
-    return `Reads format ${targetFormat}; this device has newer chat stores`;
+    return `Reads format ${targetFormat}; this device has newer agent data stores`;
   }
-  return `Reads chat store format ${targetFormat}; this device has ${onDiskMax}`;
+  return `Reads agent data store format ${targetFormat}; this device has ${onDiskMax}`;
 }
 
 /** The authoritative refusal may name epics a cached status had not seen. */
@@ -606,13 +606,13 @@ export function describeHostStoreFloorRpcRefusal(
     // them a second time here would list the same epics twice under two
     // headings; `blocked` is the arm where they would otherwise vanish behind
     // the proven-newer ones.
-    return `Can't install ${refusal.targetVersion}: ${epics} ${refusal.epicCount === 1 ? "uses" : "use"} a newer chat store (${maximum}; ${targetFormatDescription(refusal.targetVersion, refusal.targetChatDb)}).${describeUnreadableClause(refusal)} ${overrideGuidance(refusal.targetVersion)}`;
+    return `Can't install ${refusal.targetVersion}: ${epics} ${refusal.epicCount === 1 ? "uses" : "use"} a newer agent data store (${maximum}; ${targetFormatDescription(refusal.targetVersion, refusal.targetChatDb)}).${describeUnreadableClause(refusal)} ${overrideGuidance(refusal.targetVersion)}`;
   }
   const affected = refusal.epicCount > 0 ? ` for ${epics}` : "";
   const reason =
     refusal.reason === "target-format-unknown"
-      ? "the target's chat store format is unknown"
-      : `the chat stores could not be read${affected}`;
+      ? "the target's agent data store format is unknown"
+      : `the agent data stores could not be read${affected}`;
   return `Can't install ${refusal.targetVersion}: ${reason}. ${overrideGuidance(refusal.targetVersion)}`;
 }
 
@@ -649,7 +649,7 @@ function describeEpicGroup(count: number, epicIds: readonly string[]): string {
   const omitted = count > epicIds.length ? ", …" : "";
   const named =
     epicIds.length === 0 ? "" : ` (${epicIds.join(", ")}${omitted})`;
-  return `${count} ${count === 1 ? "epic" : "epics"}${named}`;
+  return `${count} ${count === 1 ? "task" : "tasks"}${named}`;
 }
 
 function targetFormatDescription(
@@ -658,7 +658,7 @@ function targetFormatDescription(
 ): string {
   if (format === null) return `${version}'s readable format is unknown`;
   return format === NO_CHAT_STORE
-    ? `${version} does not read chat stores`
+    ? `${version} does not read agent data stores`
     : `${version} reads ${format}`;
 }
 
@@ -666,5 +666,5 @@ function overrideGuidance(version: string): string {
   // Direction-neutral for the same reason the restriction copy above is: the
   // refusal this renders can now arrive on an upgrade, where "update forward"
   // names nothing.
-  return `Install a version that can open them instead, or choose Install anyway for v${version} to proceed and lose access to affected chats until one is installed.`;
+  return `Install a version that can open them instead, or choose Install anyway for v${version} to proceed and lose access to affected agents until one is installed.`;
 }

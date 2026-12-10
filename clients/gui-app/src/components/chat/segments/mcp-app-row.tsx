@@ -93,6 +93,7 @@ import {
 import type { SandboxPermission } from "@/lib/sandbox/sandbox-url";
 import { deriveToolInputSummary } from "@/lib/segment-summary";
 import { cn } from "@/lib/utils";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { insertAppMessageDraft } from "@/stores/composer/app-message-draft-store";
 import { TouchActionsSheet } from "./touch-actions-sheet";
 
@@ -144,9 +145,14 @@ function grantedPermissions(
 export function McpAppRow(props: McpAppRowProps): ReactNode {
   const scope = useChatAttachmentScope();
   const readOnly = useContext(ChatStatusReadOnlyContext);
+  // Shown again, as the account now signed in, when that account changes.
+  const account = useAuthStore(
+    (state) => state.contextMetadata?.userId ?? null,
+  );
   if (scope === null || readOnly) return props.fallback;
   return (
     <LiveMcpApp
+      key={account}
       id={props.id}
       app={props.app}
       fallback={props.fallback}
@@ -892,21 +898,21 @@ const UNREACHABLE_COPY: Record<
   offline: (server) => ({
     title: `This app can't reach ${server} right now`,
     detail:
-      "The chat's agent session is on a host that is offline. The app still shows its last result.",
+      "The agent session is on a host that is offline. The app still shows its last result.",
   }),
   "not-owner": () => ({
-    title: "Only the chat's owner can use this app",
+    title: "Only the agent's owner can use this app",
     detail: "The app still shows its last result.",
   }),
   "session-changed": () => ({
     title: "This app's agent session has ended",
     detail:
-      "The chat moved to a new agent session after this app ran. The app still shows its last result.",
+      "The agent started a new session after this app ran. The app still shows its last result.",
   }),
   unsupported: () => ({
     title: "This app can't run tools here",
     detail:
-      "The chat's agent or its host does not serve apps. The app still shows its last result.",
+      "The agent or its host does not serve apps. The app still shows its last result.",
   }),
 };
 

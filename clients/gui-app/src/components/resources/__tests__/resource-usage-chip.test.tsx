@@ -602,7 +602,7 @@ describe("EpicResourceChip", () => {
         />
       </>,
     );
-    expect(screen.queryByLabelText(/Epic resource usage/)).toBeNull();
+    expect(screen.queryByLabelText(/Task resource usage/)).toBeNull();
 
     act(() => {
       stub
@@ -612,7 +612,7 @@ describe("EpicResourceChip", () => {
 
     expect(
       screen.getByLabelText(
-        /Epic resource usage: 2\.5% CPU \(0\.4 of 16 cores\)/,
+        /Task resource usage: 2\.5% CPU \(0\.4 of 16 cores\)/,
       ),
     ).not.toBeNull();
   });
@@ -638,7 +638,7 @@ describe("EpicResourceChip", () => {
       );
     });
 
-    const chip = screen.getByLabelText(/Epic resource usage: CPU unavailable/);
+    const chip = screen.getByLabelText(/Task resource usage: CPU unavailable/);
     expect(chip.textContent).toBe("—");
   });
 });

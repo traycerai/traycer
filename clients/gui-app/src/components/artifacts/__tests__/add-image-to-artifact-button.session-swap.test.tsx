@@ -39,15 +39,21 @@ const prepareBytes = vi.hoisted(() => vi.fn());
 const commit = vi.hoisted(() => vi.fn());
 const abort = vi.hoisted(() => vi.fn());
 
-vi.mock("@/hooks/artifacts/use-artifact-image-operations", () => ({
-  useArtifactImageOperations: () => ({
-    supported: true,
-    prepareBytes,
-    prepareRemote,
-    commit,
-    abort,
+vi.mock(
+  "@/hooks/artifacts/use-artifact-image-operations",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/artifacts/use-artifact-image-operations")
+    >()),
+    useArtifactImageOperations: () => ({
+      supported: true,
+      prepareBytes,
+      prepareRemote,
+      commit,
+      abort,
+    }),
   }),
-}));
+);
 
 vi.mock("@/lib/epic-selectors", () => ({
   useOpenEpicId: () => EPIC_ID,

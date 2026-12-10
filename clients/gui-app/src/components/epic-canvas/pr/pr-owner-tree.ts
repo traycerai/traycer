@@ -12,7 +12,7 @@ import type { EpicTreeIndex } from "@/lib/epic-selectors";
 export const PR_OWNER_COLLECTION_NOUNS: {
   readonly plural: string;
   readonly capitalized: string;
-} = { plural: "chats", capitalized: "Chats" };
+} = { plural: "agents", capitalized: "Agents" };
 
 /**
  * One owner in the overflow popover, with the owners nested UNDER it.

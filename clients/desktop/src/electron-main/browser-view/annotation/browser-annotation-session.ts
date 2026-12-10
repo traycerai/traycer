@@ -132,7 +132,7 @@ export class BrowserAnnotationSession {
     if (current !== null) {
       if (await current) return;
       throw new Error(
-        "Couldn't save the annotation to a chat draft. Try again before resizing.",
+        "Couldn't save the annotation to an agent draft. Try again before resizing.",
       );
     }
     if (this.markCount === 0) return;
@@ -146,7 +146,7 @@ export class BrowserAnnotationSession {
     }
     if (request === null || !(await this.captureAttach(request))) {
       throw new Error(
-        "Couldn't save the annotation to a chat draft. Choose a chat and check the marks before resizing.",
+        "Couldn't save the annotation to an agent draft. Choose an agent and check the marks before resizing.",
       );
     }
   }

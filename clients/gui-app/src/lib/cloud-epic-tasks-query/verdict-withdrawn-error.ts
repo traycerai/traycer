@@ -9,7 +9,7 @@
 export class CloudEpicTasksVerdictWithdrawnError extends Error {
   constructor() {
     super(
-      "Cloud epic tasks request refused: the session no longer holds a cloud verdict.",
+      "Cloud task request refused: the session no longer holds a cloud verdict.",
     );
     this.name = "CloudEpicTasksVerdictWithdrawnError";
   }

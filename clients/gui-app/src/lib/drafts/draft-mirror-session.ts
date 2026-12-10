@@ -1,3 +1,8 @@
+import {
+  sendOnPress,
+  writePressEnded,
+  type WritePress,
+} from "@/hooks/use-write-press";
 import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { anyAbortSignal } from "@traycer-clients/shared/auth/request-abort";
 import { accountBucketHash } from "@traycer-clients/shared/auth/account-bucket-hash";
@@ -662,6 +667,10 @@ export type DraftDeleteOutcome =
  * frames, debounced upsert, delete. Unreachable / `E_HOST_UNSUPPORTED` leaves
  * the sink's local persist as the source of truth.
  */
+function deletePressEnded(press: WritePress | null): boolean {
+  return press !== null && writePressEnded(press);
+}
+
 export class DraftMirrorSession {
   readonly hostId: string;
   private readonly rpc: DraftsHostRpc;
@@ -885,7 +894,7 @@ export class DraftMirrorSession {
    * can still find the row.
    */
   async deleteOnHost(draftId: string): Promise<boolean> {
-    return (await this.deleteOnHostOutcome(draftId)) !== "failed";
+    return (await this.deleteOnHostOutcome(draftId, null)) !== "failed";
   }
 
   /**
@@ -893,16 +902,20 @@ export class DraftMirrorSession {
    * does not hold the row) is "done" for the send; the sink decides what
    * it means for the receipt.
    */
-  async deleteOnHostOutcome(draftId: string): Promise<DraftDeleteOutcome> {
-    return this.deleteOwedOnHost(draftId, undefined);
+  async deleteOnHostOutcome(
+    draftId: string,
+    press: WritePress | null,
+  ): Promise<DraftDeleteOutcome> {
+    return this.deleteOwedOnHost(draftId, undefined, press);
   }
 
   deleteOwedOnHost(
     draftId: string,
     editAccount: string | undefined,
+    press: WritePress | null,
   ): Promise<DraftDeleteOutcome> {
     return this.removeOnHost(draftId, () =>
-      this.runDeleteOnHost(draftId, null, editAccount),
+      this.runDeleteOnHost(draftId, null, editAccount, press),
     );
   }
 
@@ -925,6 +938,7 @@ export class DraftMirrorSession {
             draftId,
             accountId,
             accountBucketHash(accountId),
+            null,
           ),
     );
   }
@@ -1010,6 +1024,7 @@ export class DraftMirrorSession {
     draftId: string,
     deliveryAccountId: string | null,
     editAccount: string | undefined,
+    press: WritePress | null,
   ): Promise<DraftDeleteOutcome> {
     const signal = draftMirrorWriteSignal();
     this.clearTimer(draftId);
@@ -1019,13 +1034,19 @@ export class DraftMirrorSession {
     if (
       !draftMirrorWriteIsCurrent(signal) ||
       this.closed ||
+      deletePressEnded(press) ||
       (deliveryAccountId !== null && this.sessionOwnerChanged())
     )
       return "failed";
     if (this.capabilityMissing) return "unsupported";
     try {
-      const response = await this.rpc.delete(draftId, signal, editAccount);
-      if (!draftMirrorWriteIsCurrent(signal)) return "failed";
+      const response = await (press === null
+        ? this.rpc.delete(draftId, signal, editAccount)
+        : sendOnPress(press, "drafts.delete", null, () =>
+            this.rpc.delete(draftId, signal, editAccount),
+          ));
+      if (!draftMirrorWriteIsCurrent(signal) || deletePressEnded(press))
+        return "failed";
       if (!response.deleted) return "absent";
       this.held.set(draftId, {
         kind: "tombstone",
@@ -1472,7 +1493,7 @@ export class DraftMirrorSession {
       if (!draftMirrorWriteIsCurrent(signal)) return;
       const outcome = pending.retract
         ? await this.retractOwedOnHost(pending.draftId, pending.editAccount)
-        : await this.deleteOwedOnHost(pending.draftId, pending.editAccount);
+        : await this.deleteOwedOnHost(pending.draftId, pending.editAccount, null);
       if (outcome !== "failed") {
         this.sink.settleDelete(this.hostId, pending.draftId, outcome);
       }

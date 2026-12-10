@@ -70,7 +70,7 @@ describe("createHostCloudChatReadPort", () => {
     expect(refusal).toBeInstanceOf(HostRpcError);
     if (!(refusal instanceof HostRpcError)) throw new Error("unreachable");
     expect(refusal.method).toBe("epic.readCloudChatPart");
-    expect(refusal.message).toContain("no longer holds a cloud verdict");
+    expect(refusal.requestId).toBe("client-pre-flight");
     // Only the head reached the wire.
     expect(wire.reached).toEqual(["epic.resolveCloudChatHead"]);
   });

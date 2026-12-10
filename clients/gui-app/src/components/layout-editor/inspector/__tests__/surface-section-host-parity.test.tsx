@@ -176,7 +176,7 @@ interface AreaCase {
 const CASES: ReadonlyArray<AreaCase> = [
   {
     area: "chat",
-    areaLabel: "Chat",
+    areaLabel: "Agent",
     disclosingRegion: "contextUsage",
     styleLabel: "Chip style",
     optionLabel: "Ring only",

@@ -1681,7 +1681,7 @@ describe("chat-queue-reconciler", () => {
       "A message was not recorded, and another unsent message is already " +
       "waiting in the composer.";
     const DRIFT =
-      " It was going to run with model gpt-5-codex; the chat uses different " +
+      " It was going to run with model gpt-5-codex; the agent uses different " +
       "settings now, so a resend will not match unless you set them back.";
     const MARKER = "\n\nCopy the message below to resend it:\n";
 

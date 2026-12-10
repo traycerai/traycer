@@ -748,7 +748,7 @@ describe("toastFromHostError", () => {
         "E_HOST_STORAGE_FULL",
         "The host computer is out of disk space.",
       ),
-      "Couldn't create epic.",
+      "Couldn't create task.",
     );
     expect(toast.error).toHaveBeenCalledWith(
       "The host computer is out of disk space. Free some space on it, then try again.",
@@ -1398,7 +1398,7 @@ describe("toastFromHostErrorOnFork", () => {
     );
 
     expect(vi.mocked(toast.error).mock.calls[0]?.[0]).toBe(
-      "This epic is busy right now, so it hasn't finished reaching the cloud. Let the current work settle, then invite again.",
+      "This task is busy right now, so it hasn't finished reaching the cloud. Let the current work settle, then invite again.",
     );
   });
 
