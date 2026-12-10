@@ -2454,10 +2454,6 @@ recheckReaderAnchor(ctx);`,
       );
     });
 
-    // While an animated scroll runs, the list defers the visible-content
-    // adjusts into `pendingAdjust`. A new command replaces the one the list
-    // holds, and nothing committed them: the new end target was then computed
-    // from positions the screen had not taken, and landed short.
     it(`${file} reads the list-relative viewport during an unreported size adjustment`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       const start = source.indexOf("const readLiveRangeOffset =");
@@ -2485,6 +2481,39 @@ recheckReaderAnchor(ctx);`,
       ).toBe(440);
     });
 
+    it(`${file} keeps a no-write hold on the live range and rechecks final sticky geometry`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const start = source.indexOf("const liveRangeAfterLayout =");
+      const end = source.indexOf("let startBuffered = null;", start);
+      expect(start).toBeGreaterThanOrEqual(0);
+      expect(end).toBeGreaterThan(start);
+      for (const scenario of [
+        { readerTookPass: true, didMVCPAdjustScroll: false, expected: 940 },
+        { readerTookPass: false, didMVCPAdjustScroll: false, expected: 940 },
+        { readerTookPass: true, didMVCPAdjustScroll: true, expected: 540 },
+      ]) {
+        const updateScroll2 = vi.fn();
+        const resolveStickyState = vi.fn();
+        runInNewContext(`let stickyState; ${source.slice(start, end)}`, {
+          ...scenario,
+          state: { scroll: 540 },
+          nativeScrollState: 940,
+          liveRangeAtStart: 940,
+          readLiveRangeOffset: () => 940,
+          dataChanged: false,
+          updateScroll2,
+          updateScrollRange: vi.fn(),
+          resolveStickyState,
+        });
+        expect(updateScroll2).toHaveBeenCalledWith(scenario.expected);
+        expect(resolveStickyState).toHaveBeenCalledOnce();
+      }
+    });
+
+    // While an animated scroll runs, the list defers the visible-content
+    // adjusts into `pendingAdjust`. A new command replaces the one the list
+    // holds, and nothing committed them: the new end target was then computed
+    // from positions the screen had not taken, and landed short.
     it(`${file} commits the adjusts a replaced scroll command deferred`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       expect(source).toContain(
