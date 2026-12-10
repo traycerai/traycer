@@ -194,7 +194,7 @@ describe("settleDetachedEpicTitleCommit", () => {
         // `callOrNullOnTeardown` answers `null` only for a disposed bridge and
         // RETHROWS a decode failure or a worker that threw.
         Promise.reject(new Error("worker threw")),
-        "Epic tabs",
+        "Task tabs",
       );
       await drainRejections();
 
@@ -218,7 +218,7 @@ describe("settleDetachedEpicTitleCommit", () => {
     try {
       settleDetachedEpicTitleCommit(
         Promise.reject(new EpicSessionEndedError("disposed")),
-        "Epic tabs",
+        "Task tabs",
       );
       await drainRejections();
 
@@ -233,7 +233,7 @@ describe("settleDetachedEpicTitleCommit", () => {
   });
 
   it("stays silent for a commit that resolves", async () => {
-    settleDetachedEpicTitleCommit(Promise.resolve(), "Epic tabs");
+    settleDetachedEpicTitleCommit(Promise.resolve(), "Task tabs");
     await drainRejections();
     expect(reportableErrorToast).not.toHaveBeenCalled();
   });
