@@ -6,6 +6,7 @@
  * canvas starts at the top of its column: how the task is syncing, and the
  * task's Usage and cleanup, are in the task panel's More menu.
  */
+import { EpicUsageRequestDialog } from "@/components/epic-canvas/panels/epic-usage-entry-point";
 import { useCloseRealTabsWhenNotEditable } from "@/hooks/browser/use-close-real-tabs-when-not-editable";
 import { use, useEffect, useMemo, useState } from "react";
 import { TileCanvas } from "@/components/epic-canvas/canvas/tile-canvas";
@@ -189,6 +190,9 @@ function EpicShellSessionBody(
     <SnapshotLoadingProvider value={snapshotContextValue}>
       {props.active ? <EpicConnectionToasts epicId={props.epicId} /> : null}
       {props.active ? <ChatMigrationProgressWindow /> : null}
+      {/* The task's one Usage dialog for a sandbox's request: the status row
+          that held it on its own is in the task panel's menu here. */}
+      {props.active ? <EpicUsageRequestDialog epicId={props.epicId} /> : null}
       {/* This epic's resource chips lease its stream themselves, so the pane
           opens one only to feed an old host's global fallback while a global
           monitor is up. */}

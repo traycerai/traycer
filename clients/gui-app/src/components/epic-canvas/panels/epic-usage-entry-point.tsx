@@ -62,15 +62,34 @@ export function EpicUsageEntryPoint(props: {
 }): ReactNode {
   return (
     <StatusRowChromeBoundary label="usage entry point">
-      <EpicUsageEntryPointBody epicId={props.epicId} />
+      <EpicUsageEntryPointBody epicId={props.epicId} button />
+    </StatusRowChromeBoundary>
+  );
+}
+
+/**
+ * {@link EpicUsageEntryPoint} without its button: the Usage dialog a sandbox's
+ * request opens (`openSandboxUsageFromCard`, `openSandboxUsage`), on that
+ * sandbox, with the same request handling. Mounted once per open task, where
+ * a layout shows Usage elsewhere than in a status row.
+ */
+export function EpicUsageRequestDialog(props: {
+  readonly epicId: string;
+}): ReactNode {
+  return (
+    <StatusRowChromeBoundary label="usage request dialog">
+      <EpicUsageEntryPointBody epicId={props.epicId} button={false} />
     </StatusRowChromeBoundary>
   );
 }
 
 function EpicUsageEntryPointBody(props: {
   readonly epicId: string;
+  /** Whether it draws the Usage button, which opens the task's overview. */
+  readonly button: boolean;
 }): ReactNode {
-  const target = useEpicUsageTarget();
+  const offered = useEpicUsageTarget();
+  const target = props.button ? offered : null;
   // A selected sandbox's usage opens even where Usage is not offered: its
   // dialog asks the session host while there is one, never the effective
   // host the client hook falls back to.
@@ -226,6 +245,16 @@ function EpicUsageMenuDialogBody(props: {
   readonly onOpenChange: (open: boolean) => void;
 }): ReactNode {
   const target = useEpicUsageTarget();
+  // A sandbox picked in this dialog is a request the task's one request
+  // dialog (`EpicUsageRequestDialog`) opens on, with its way back to the
+  // overview: this one closes rather than stay under it.
+  const requested = useSandboxUsageNavigation(
+    (state) => state.request?.epicId === props.epicId,
+  );
+  const { open, onOpenChange } = props;
+  useEffect(() => {
+    if (open && requested) onOpenChange(false);
+  }, [onOpenChange, open, requested]);
   if (target === null) return null;
   return (
     <EpicUsageDialog
