@@ -92,8 +92,9 @@ interface ReplayDiagnostics {
   readonly requestCountUnchanged: boolean;
 }
 
+/** What the replace mutation resolves with: the answer, under `answer`. */
 interface MutationOutcome {
-  readonly kind: string;
+  readonly answer: { readonly kind: string };
 }
 
 interface SubmittedInputReference {
@@ -270,14 +271,17 @@ function isMutationOutcome(value: unknown): value is MutationOutcome {
   return (
     typeof value === "object" &&
     value !== null &&
-    "kind" in value &&
-    typeof value.kind === "string"
+    "answer" in value &&
+    typeof value.answer === "object" &&
+    value.answer !== null &&
+    "kind" in value.answer &&
+    typeof value.answer.kind === "string"
   );
 }
 
 function latestMutationKind(queryClient: QueryClient): string | null {
   const data = latestMutation(queryClient).state.data;
-  return isMutationOutcome(data) ? data.kind : null;
+  return isMutationOutcome(data) ? data.answer.kind : null;
 }
 
 function latestSubmittedInput(message: string): SubmittedInputReference | null {
@@ -324,7 +328,7 @@ async function replayRetainedMutation(
     return {
       refused: false,
       returnedUnauthorized:
-        isMutationOutcome(outcome) && outcome.kind === "unauthorized",
+        isMutationOutcome(outcome) && outcome.answer.kind === "unauthorized",
       errorContainsSecret: false,
       requestCountUnchanged: boundary.calls.length === countBeforeReplay,
     };

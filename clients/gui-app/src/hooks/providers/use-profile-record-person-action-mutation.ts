@@ -8,6 +8,7 @@ import {
 import {
   handOverToHost,
   onPressedSignIn,
+  pressedSignInEnded,
   useAuthSavePress,
   type PressedCloudSave,
 } from "@/hooks/environment/use-environment-cloud";
@@ -88,7 +89,8 @@ export function useProfileRecordPersonAction(
           if (result.kind !== "ok") throw new Error(result.message);
           // The list re-read on success comes from the computer's own copy,
           // which has this write only once it has read the cloud's list again.
-          await handOverToHost(client, environmentId);
+          if (!pressedSignInEnded(pressed))
+            await handOverToHost(client, environmentId);
           return result;
         },
       ),
