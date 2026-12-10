@@ -5,6 +5,7 @@ import {
   skeletonEntry,
   windowOf,
 } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
+import { unacceptedLocalSend } from "@/stores/chats/__tests__/unaccepted-local-send";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import {
   isOldHistoryRow,
@@ -28,7 +29,7 @@ function userRow(id: string, createdAt: number, pending: boolean): ChatMessage {
   return {
     ...row(id, createdAt),
     role: "user",
-    statusLabel: pending ? "Pending" : null,
+    statusLabel: pending ? "Sending" : null,
   };
 }
 
@@ -115,6 +116,34 @@ describe("oldHistoryCut", () => {
   });
 });
 
+// The send the product itself builds while the host has not accepted it,
+// through `useRenderedMessages`, so these follow whatever it labels the row.
+describe("a local send the host has not accepted yet, as the transcript builds it", () => {
+  it("is never old, even when the cut is later than its own clock", () => {
+    const send = unacceptedLocalSend({
+      messageId: "her-first",
+      text: "Sending now",
+      timestamp: 1,
+    });
+
+    expect(send.id).toBe("her-first");
+    expect(isOldHistoryRow({ kind: "fold", before: 4_000 }, send)).toBe(false);
+  });
+
+  it("is not taken for her row: the fold falls back to the host's accept time", () => {
+    const send = unacceptedLocalSend({
+      messageId: "her-first",
+      text: "Sending now",
+      timestamp: 99_999,
+    });
+
+    expect(send.id).toBe("her-first");
+    expect(
+      oldHistoryCut({ oldHistory: FOLDED, messages: [send], window: null }),
+    ).toEqual({ kind: "fold", before: 5_000 });
+  });
+});
+
 describe("isOldHistoryRow", () => {
   const FOLD: OldHistoryCut = { kind: "fold", before: 4_000 };
 
@@ -139,9 +168,9 @@ describe("isOldHistoryRow", () => {
     expect(isOldHistoryRow(FOLD, userRow("settled", 1, false))).toBe(true);
   });
 
-  it("does not take a pending label on an assistant row for a pending send", () => {
+  it("does not take a status label on an assistant row for a pending send", () => {
     expect(
-      isOldHistoryRow(FOLD, { ...row("a", 1), statusLabel: "Pending" }),
+      isOldHistoryRow(FOLD, { ...row("a", 1), statusLabel: "Sending" }),
     ).toBe(true);
   });
 });

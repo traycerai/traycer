@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import type { ChatMessage } from "@/stores/composer/chat-store";
+import { unacceptedLocalSend } from "./unaccepted-local-send";
 import {
   OLD_HISTORY_FOLD_KEY,
   transcriptListRows,
@@ -162,12 +163,11 @@ describe("transcriptListRows with an old chat's fold", () => {
   });
 
   it("keeps a send still on its way out of the fold, whatever its own clock says", () => {
-    const pending: ChatMessage = {
-      ...at("pending-send", 1),
-      role: "user",
-      persistentMessageId: null,
-      statusLabel: "Pending",
-    };
+    const pending = unacceptedLocalSend({
+      messageId: "pending-send",
+      text: "Sending now",
+      timestamp: 1,
+    });
     const rows = transcriptListRows({
       splitLongTurns: true,
       window: sevenRowWindow(),

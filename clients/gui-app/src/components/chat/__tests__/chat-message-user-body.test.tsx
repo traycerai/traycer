@@ -67,6 +67,7 @@ import { resetLandingImageBudgetReservationsForTesting } from "@/lib/composer/la
 import { formatFullTimestamp, formatMessageTime } from "@/lib/relative-time";
 import { useWorkspaceFoldersStore } from "@/stores/workspace/workspace-folders-store";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
+import { unacceptedLocalSend } from "@/stores/chats/__tests__/unaccepted-local-send";
 import { PaneFocusProbeContext } from "@/components/epic-tabs/pane-visibility-context";
 import {
   focusRegisteredActiveComposer,
@@ -2828,7 +2829,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
           })}
           message={{
             ...plainUserMessage("Investigate this failure."),
-            statusLabel: "Pending",
+            statusLabel: "Sending",
           }}
         />
       </Conversation>,
@@ -2837,6 +2838,73 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     screen.getByText("Sending…");
     openMore();
     expect(menuItemNames()).toEqual(["Copy text"]);
+  });
+
+  // The label a local send carries is whatever the transcript's producer gives
+  // it, so the row comes from `useRenderedMessages`, not from a literal here.
+  it("draws the product's own unaccepted local send as Sending…, fainter, with More only", () => {
+    const send = unacceptedLocalSend({
+      messageId: "message-sending",
+      text: "Investigate this failure.",
+      timestamp: 1,
+    });
+
+    render(
+      <Conversation bubbles>
+        <UserMessageBody actions={null} message={send} />
+      </Conversation>,
+    );
+
+    screen.getByText("Sending…");
+    expect(document.querySelector(".opacity-55")).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Reply" })).toBeNull();
+    openMore();
+    expect(menuItemNames()).toEqual(["Copy text"]);
+  });
+
+  it("draws a stored message the host is setting up as Setting up…, not fainter, and keeps Reply", () => {
+    render(
+      <Conversation bubbles>
+        <UserMessageBody
+          actions={deliveryUserActions("preparing")}
+          message={plainUserMessage("Investigate this failure.")}
+        />
+      </Conversation>,
+    );
+
+    screen.getByText("Setting up…");
+    expect(document.querySelector(".opacity-55")).toBeNull();
+    screen.getByRole("button", { name: "Reply" });
+  });
+
+  it("draws a stored message the host has not started as Sending…, not fainter, and keeps Reply", () => {
+    render(
+      <Conversation bubbles>
+        <UserMessageBody
+          actions={deliveryUserActions("pending")}
+          message={plainUserMessage("Investigate this failure.")}
+        />
+      </Conversation>,
+    );
+
+    screen.getByText("Sending…");
+    expect(document.querySelector(".opacity-55")).toBeNull();
+    screen.getByRole("button", { name: "Reply" });
+  });
+
+  it("draws an ordinary message with no status mark and not fainter", () => {
+    render(
+      <Conversation bubbles>
+        <UserMessageBody
+          actions={null}
+          message={plainUserMessage("Investigate this failure.")}
+        />
+      </Conversation>,
+    );
+
+    expect(screen.queryByText(/…$/u)).toBeNull();
+    expect(document.querySelector(".opacity-55")).toBeNull();
+    screen.getByRole("button", { name: "Reply" });
   });
 
   it("shows no confirm or edit for a delete the Detailed view left waiting, and the Detailed view still has it", () => {

@@ -6,6 +6,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { unacceptedLocalSend } from "@/stores/chats/__tests__/unaccepted-local-send";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import { CHAT_ANCHOR_SETTLE_FALLBACK_MS } from "@/components/chat/chat-messages";
 import {
@@ -164,10 +165,11 @@ describe("an old chat once the person writes again", () => {
   });
 
   it("never folds a send still on its way, whatever its own clock says", async () => {
-    const pending: ChatMessage = {
-      ...userRow(4, "Sending now", 1),
-      statusLabel: "Pending",
-    };
+    const pending = unacceptedLocalSend({
+      messageId: "message-4",
+      text: "Sending now",
+      timestamp: 1,
+    });
     mount(scene(FOLDED, [...TRANSCRIPT, pending]));
     await settle();
 
