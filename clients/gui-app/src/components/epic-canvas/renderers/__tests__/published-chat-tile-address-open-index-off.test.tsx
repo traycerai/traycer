@@ -22,6 +22,7 @@ import {
   readChatOpenExpectation,
 } from "@/lib/chats/chat-open-expectations";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import type { StreamCloseReason } from "@traycer-clients/shared/host-transport/i-stream-session";
 
 installPublishedChatTileHooks();
 
@@ -42,7 +43,6 @@ describe("an open by address whose pool close is CHAT_INDEX_UNAVAILABLE", () => 
     canvasChatNode,
     createCanvasAuthority,
     deliverWindow,
-    FATAL_INDEX_UNAVAILABLE,
     REMOTE_POOL_INCOMPATIBLE_DETAILS,
     OWNER_NODE,
     renderCanvas,
@@ -94,10 +94,7 @@ describe("an open by address whose pool close is CHAT_INDEX_UNAVAILABLE", () => 
   }
 
   /** Mount the placed tile and have the pool close its stream with `fatal`. */
-  async function openAndClose(
-    instanceId: string,
-    fatal: Parameters<ChatStreamCallbacks["onConnectionStatus"]>[1],
-  ) {
+  async function openAndClose(instanceId: string, fatal: StreamCloseReason) {
     createCanvasAuthority("dead");
     useAppLocalNotificationsStore.getState().activateIdentity("u-1");
     await clearChatPartCache(undefined);
@@ -127,10 +124,36 @@ describe("an open by address whose pool close is CHAT_INDEX_UNAVAILABLE", () => 
     return { ...placed, node, pool, callbacks };
   }
 
-  const INDEX_OFF = {
-    ...FATAL_INDEX_UNAVAILABLE,
-    details: { ...FATAL_INDEX_UNAVAILABLE.details, reason: FATAL_REASON_OFF },
-  } as typeof FATAL_INDEX_UNAVAILABLE;
+  const INDEX_OFF: StreamCloseReason = {
+    kind: "fatalError",
+    signInVerdict: null,
+    details: {
+      code: "CHAT_INDEX_UNAVAILABLE",
+      reason: FATAL_REASON_OFF,
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+    },
+  };
+
+  // No upgrade guidance, so the generic fatal surface is the one drawn.
+  const INCOMPATIBLE_CLOSE: StreamCloseReason = {
+    kind: "fatalError",
+    signInVerdict: null,
+    details: { ...REMOTE_POOL_INCOMPATIBLE_DETAILS, upgradeGuidance: null },
+  };
+
+  /** A fresh pool handshake retries the tile's stream; the retried stream. */
+  async function retryPoolStream(): Promise<ChatStreamCallbacks> {
+    const streamsBeforeRetry = canvas.canvasStreamCallbacks.length;
+    await renegotiateCurrentPoolSession(chatSubscribeV18.schemaVersion);
+    await advanceLegendListTime(0);
+    return waitFor(() => {
+      expect(canvas.canvasStreamCallbacks).toHaveLength(streamsBeforeRetry + 1);
+      const retried = canvas.canvasStreamCallbacks.at(-1);
+      if (retried === undefined) throw new Error("expected the retried stream");
+      return retried;
+    });
+  }
 
   it("shows the published transcript read at the expectation's owner, with no fatal tile", async () => {
     const notificationIdsBefore = [
@@ -184,18 +207,12 @@ describe("an open by address whose pool close is CHAT_INDEX_UNAVAILABLE", () => 
     const streamsBeforeRetry = canvas.canvasStreamCallbacks.length;
     expect(readChatOpenExpectation(address)?.expected).toEqual(expected);
 
-    await renegotiateCurrentPoolSession(chatSubscribeV18.schemaVersion);
-    await advanceLegendListTime(0);
-    await waitFor(() =>
-      expect(canvas.canvasStreamCallbacks).toHaveLength(streamsBeforeRetry + 1),
-    );
+    const retried = await retryPoolStream();
     expect(pool.store.getState().fatalClose).toBeNull();
     expect(screen.queryByText(FATAL_TITLE)).toBeNull();
     expect(screen.queryByText(FATAL_REASON_OFF)).toBeNull();
     expect(screen.queryByText("here is the change")).not.toBeNull();
 
-    const retried = canvas.canvasStreamCallbacks.at(-1);
-    if (retried === undefined) throw new Error("expected the retried stream");
     const deliverLive = (callbacks: ChatStreamCallbacks) => {
       const handshake = canvas.poolSessionFixtures.at(0)?.currentHandshake();
       const onHandshake = callbacks.onPoolStreamHandshake;
@@ -240,18 +257,26 @@ describe("an open by address whose pool close is CHAT_INDEX_UNAVAILABLE", () => 
   });
 
   it("keeps the fatal tile and shows no transcript for a non-index close", async () => {
-    await openAndClose("address-open-incompatible", {
-      kind: "fatalError",
-      signInVerdict: null,
-      details: {
-        ...REMOTE_POOL_INCOMPATIBLE_DETAILS,
-        // No upgrade guidance, so the generic fatal surface is the one drawn.
-        upgradeGuidance: null,
-      },
-    });
+    await openAndClose("address-open-incompatible", INCOMPATIBLE_CLOSE);
     await advanceLegendListTime(TILE_CONTENT_BUDGET_MS);
     expect(await screen.findByText(FATAL_TITLE)).not.toBeNull();
     expect(screen.queryByText("here is the change")).toBeNull();
     expect(cloudResolverRequests).toHaveLength(0);
+  });
+
+  it("keeps the identity-checked copy when the still-unconfirmed open's retried stream closes with another fatal", async () => {
+    const { pool } = await openAndClose(
+      "address-open-index-off-later-close",
+      INDEX_OFF,
+    );
+    expect(await screen.findByText("here is the change")).not.toBeNull();
+    const retried = await retryPoolStream();
+    act(() =>
+      retried.onConnectionStatus("closed", INCOMPATIBLE_CLOSE, null, null),
+    );
+    expect(pool.store.getState().fatalClose?.code).toBe("INCOMPATIBLE");
+    await advanceLegendListTime(TILE_CONTENT_BUDGET_MS);
+    expect(screen.queryByText("here is the change")).not.toBeNull();
+    expect(screen.queryByText(FATAL_TITLE)).toBeNull();
   });
 });
