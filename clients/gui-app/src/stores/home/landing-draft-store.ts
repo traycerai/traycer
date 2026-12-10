@@ -249,7 +249,10 @@ export function isOpenLandingDraft(draft: LandingDraftTab): boolean {
   );
 }
 
-/** Local persist cap for adopted mirrors; unadopted drafts are never LRU'd. */
+/**
+ * Adopted mirrors past which empty ones are trimmed; a mirror with content
+ * and every unadopted draft are kept.
+ */
 export const MAX_LOCAL_ADOPTED_LANDING_MIRRORS = 30;
 
 // Defined in the dependency-free leaf `./landing-draft-content` (so the store
@@ -3609,9 +3612,13 @@ function evictAdoptedLandingMirrors(
   const overflow = adopted.length - MAX_LOCAL_ADOPTED_LANDING_MIRRORS;
   if (overflow <= 0) return drafts;
   const recoveryIds = recoveryDraftIds();
+  // Drafts lists read only these rows, so a row the list would show is
+  // never trimmed: only empty mirrors go.
   const evictable = adopted.filter(
     (draft) =>
-      !recoveryIds.has(draft.id) && !landingDraftPinsLocalImageBytes(draft),
+      isEmptyLandingDraftContent(draft.content) &&
+      !recoveryIds.has(draft.id) &&
+      !landingDraftPinsLocalImageBytes(draft),
   );
   const evictIds = new Set(
     [...evictable]
