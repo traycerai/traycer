@@ -280,9 +280,10 @@ export function durablePrimaryPartition(): string | null {
  * Names the verified account `primary` browses as, or null for none. True
  * when that changed. The previous account's observer stops listening, and
  * what it had not reported yet - a window still open, a read of its jar in
- * flight - is reported as that account's. The jar-plane streams send none of
- * it once that account has left: they keep each removal in it for the
- * account's homes, held and sent there once the account is current again.
+ * flight - is reported as that account's, however late it lands. The
+ * jar-plane streams send it only on a connection of that account carrying its
+ * jar; otherwise they keep each removal in it for the account's homes, held
+ * and sent there once a connection carries the jar again.
  * The new account's jar is observed at once if it is already open this run,
  * and otherwise when it is.
  */

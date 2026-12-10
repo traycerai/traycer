@@ -4333,6 +4333,20 @@ describe("a removal from this desktop's own jar", () => {
       );
   }
 
+  /** Signs `userId` in, and answers the 2.7 stream restarted for it. */
+  async function signInAs(
+    harness: RegistryHarness,
+    userId: string,
+  ): Promise<FakeStreamSession> {
+    const restarted = harness.nextClient();
+    harness.userId = userId;
+    harness.rotateBearer();
+    const session = (await restarted).sessions[0];
+    if (session === undefined) throw new Error("the stream was not restarted");
+    session.negotiatedSchemaVersion = { major: 2, minor: 7 };
+    return session;
+  }
+
   /** What an observed sign-in arriving on `session` now is held to. */
   function heldOnArrival(
     harness: RegistryHarness,
@@ -4535,12 +4549,7 @@ describe("a removal from this desktop's own jar", () => {
         hostId,
         7,
       );
-      harness.userId = "user-2";
-      harness.rotateBearer();
-      await settle();
-      const next = harness.clients[1]?.sessions[0];
-      if (next === undefined) throw new Error("the stream was not restarted");
-      next.negotiatedSchemaVersion = { major: 2, minor: 7 };
+      const next = await signInAs(harness, "user-2");
       next.emitStatus("open");
       next.emit(snapshotFrame(), null);
 
@@ -4557,12 +4566,7 @@ describe("a removal from this desktop's own jar", () => {
         },
       ]);
 
-      harness.userId = "user-1";
-      harness.rotateBearer();
-      await settle();
-      const back = harness.clients[2]?.sessions[0];
-      if (back === undefined) throw new Error("the stream was not restarted");
-      back.negotiatedSchemaVersion = { major: 2, minor: 7 };
+      const back = await signInAs(harness, "user-1");
       back.emitStatus("open");
       back.emit(snapshotFrame(), null);
 
@@ -4597,15 +4601,57 @@ describe("a removal from this desktop's own jar", () => {
       OPEN_REQUEST.hostId,
       6,
     );
-    harness.userId = "user-2";
-    harness.rotateBearer();
-    await settle();
+    await signInAs(harness, "user-2");
 
     harness.jar.emitDelta(signOut);
 
     expect(harness.jar.primaryRemovals).toEqual([]);
     registry.dispose();
   });
+
+  it.each([
+    { when: "before its connection opens", openFirst: false },
+    {
+      when: "on its open connection, before that carries the jar",
+      openFirst: true,
+    },
+  ])(
+    "keeps a removal its jar reports once the account is back, $when, and sends it there first",
+    async ({ openFirst }) => {
+      const harness = createRegistryHarness();
+      const registry = new BrowserSessionsRegistry(harness.deps);
+      await openStreamWithVersion(
+        harness,
+        registry,
+        "window-a",
+        OPEN_REQUEST.hostId,
+        7,
+      );
+      await signInAs(harness, "user-2");
+      const back = await signInAs(harness, "user-1");
+
+      // What the observer a switch retired still held lands only now.
+      if (openFirst) back.emitStatus("open");
+      harness.jar.emitDelta(signOut);
+      if (!openFirst) back.emitStatus("open");
+      back.emit(snapshotFrame(), null);
+
+      const [kept] = harness.jar.primaryRemovals;
+      expect(back.framesOfKind("primaryProfileDelta")).toEqual([
+        {
+          kind: "primaryProfileDelta",
+          hasBinaryPayload: false,
+          ...signOut,
+          removalId: kept?.removal.removalId,
+          removalsOnly: true,
+        },
+      ]);
+      expect(heldOnArrival(harness, back)).toMatchObject({
+        unansweredRemovalSites: ["example.com"],
+      });
+      registry.dispose();
+    },
+  );
 
   it("sends a 2.6 home its removals unnamed, and holds them to no answer", async () => {
     const harness = createRegistryHarness();
