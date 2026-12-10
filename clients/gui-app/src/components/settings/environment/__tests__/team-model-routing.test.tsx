@@ -22,7 +22,12 @@ import {
   resetTeamPageHarness,
   teamProfileRecordHttpBoundary,
 } from "./team-configuration-test-support";
-import { ONE_ACCOUNT_SCENARIOS } from "./team-one-account-record-test-support";
+import {
+  ACCOUNT_NAMES,
+  ONE_ACCOUNT_SCENARIOS,
+  REAL_SHAPE,
+  REMOVED_FOLDED,
+} from "./team-one-account-record-test-support";
 
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
@@ -150,6 +155,44 @@ describe("TeamModelRouting", () => {
       ).toBeTruthy();
     },
   );
+
+  it("names each Personal account once when a computer's offered ids are aliased", async () => {
+    teamProfileRecordHttpBoundary.list = {
+      status: 200,
+      body: REAL_SHAPE.list,
+    };
+    teamProfileRecordHttpBoundary.items = {
+      status: 200,
+      body: { items: [routing(true, 9), ...REAL_SHAPE.items] },
+    };
+    const harness = mountPersonalProvidersThroughBoundary({
+      "environment.host.list": () => ({ hosts: [host] }),
+    });
+    render(<TeamModelRouting />, { wrapper: harness.Wrapper });
+
+    expect((await screen.findByText(/^Accounts:/)).textContent).toBe(
+      `Accounts: ${[...ACCOUNT_NAMES, "Grok account", "Unlinked grok"].join(", ")}.`,
+    );
+  });
+
+  it("names no Personal account that was removed", async () => {
+    teamProfileRecordHttpBoundary.list = {
+      status: 200,
+      body: REMOVED_FOLDED.list,
+    };
+    teamProfileRecordHttpBoundary.items = {
+      status: 200,
+      body: { items: [routing(true, 9), ...REMOVED_FOLDED.items] },
+    };
+    const harness = mountPersonalProvidersThroughBoundary({
+      "environment.host.list": () => ({ hosts: [host] }),
+    });
+    render(<TeamModelRouting />, { wrapper: harness.Wrapper });
+
+    expect((await screen.findByText(/^Accounts:/)).textContent).toBe(
+      "Accounts: Account 02.",
+    );
+  });
 
   it("shows the read-failed line when a Personal profile's value cannot be read", async () => {
     teamProfileRecordHttpBoundary.list = {

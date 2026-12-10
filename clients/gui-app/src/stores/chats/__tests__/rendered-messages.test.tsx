@@ -4986,7 +4986,7 @@ describe("useRenderedMessages setup card integration", () => {
     const m1Rows = result.current.filter((message) => message.id === "m1");
     expect(m1Rows).toHaveLength(1);
     // The persisted row wins (real send metadata, statusLabel null), not the
-    // pending echo (statusLabel "Pending").
+    // pending echo (statusLabel "Sending").
     expect(m1Rows[0].statusLabel).toBeNull();
   });
 
