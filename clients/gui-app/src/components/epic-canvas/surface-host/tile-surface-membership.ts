@@ -169,11 +169,9 @@ function computeRetainedTopLevelRefKeys(): ReadonlyArray<string> {
   const { items, activeItemId } = useTabsStore.getState();
   const headerTabs = getHeaderTabs();
   const knownRefKeys = new Set(headerTabs.map(tabRefKey));
-  const availableRefKeys = items
-    .flatMap(flattenStripItemRefs)
-    .map(tabRefKey)
-    .filter((key, index, keys) => keys.indexOf(key) === index)
-    .filter((key) => knownRefKeys.has(key));
+  const availableRefKeys = [
+    ...new Set(items.flatMap(flattenStripItemRefs).map(tabRefKey)),
+  ].filter((key) => knownRefKeys.has(key));
   const activeItem = items.find((item) => item.id === activeItemId) ?? null;
   const activeRefKeys =
     activeItem === null
