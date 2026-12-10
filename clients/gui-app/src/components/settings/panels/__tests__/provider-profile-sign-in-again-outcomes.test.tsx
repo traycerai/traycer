@@ -227,7 +227,9 @@ describe("ProfileEditDialog startInReauth sign-in outcomes", () => {
     }
     expect(name.value).toBe(PROFILE_LABEL);
     expect(recordedMethodNames(harness.calls)).toEqual([...SIGN_IN_METHODS]);
+    // The save scope reads the computer's binding on mount; nothing is sent.
     expect(recordedMethodNames(harness.messenger.calls)).toEqual([
+      "environment.host.read",
       ...SIGN_IN_METHODS,
     ]);
     expect(methodCount(harness.calls, "providers.startLogin")).toBe(1);
