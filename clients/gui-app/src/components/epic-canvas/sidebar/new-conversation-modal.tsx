@@ -171,6 +171,7 @@ import {
   unbindNewChatDraftHost,
 } from "@/lib/drafts/draft-mirror-coordinator";
 import { isProjectingDraftRecord } from "@/lib/persist/preference-storage";
+import { sameDraftHostContent } from "@/stores/home/landing-draft-content";
 import {
   settleDesktopChatDraftSend,
   trackDesktopChatDraftSend,
@@ -1611,11 +1612,13 @@ function ComputerNewConversationModalBody(
     };
   });
   const projectedDraftChanged = useRef(false);
+  const hostDraftChanged = useRef(false);
   const syncProjectedDraft = useCallback(() => {
     const editor = editorRef.current;
     if (!projectedDraftChanged.current || editor === null || !editor.isReady())
       return;
     projectedDraftChanged.current = false;
+    hostDraftChanged.current = false;
     const patch =
       useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
     editor.resetContent(
@@ -1623,29 +1626,58 @@ function ComputerNewConversationModalBody(
       patch?.selection ?? null,
     );
   }, [epicId, seed.content]);
+  const syncHostDraft = useCallback(() => {
+    const editor = editorRef.current;
+    if (!hostDraftChanged.current || editor === null || !editor.isReady())
+      return;
+    hostDraftChanged.current = false;
+    const patch =
+      useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
+    if (
+      patch?.content === null ||
+      patch?.content === undefined ||
+      patch.generation > patch.syncedGeneration
+    )
+      return;
+    editor.syncContent(patch.content, patch.selection);
+  }, [epicId]);
   const syncRetiredDraft = useEffectEvent(syncProjectedDraft);
+  const syncAcceptedHostDraft = useEffectEvent(syncHostDraft);
   useLayoutEffect(
     () =>
       useNewConversationModalStore.subscribe((state, previous) => {
         const before = previous.draftPatchesByEpicId[epicId];
         const after = state.draftPatchesByEpicId[epicId];
+        if (before === after) return;
+        if (isProjectingDraftRecord(NEW_CONVERSATION_DRAFTS_KEY)) {
+          projectedDraftChanged.current = true;
+          syncRetiredDraft();
+          return;
+        }
         if (
-          !isProjectingDraftRecord(NEW_CONVERSATION_DRAFTS_KEY) ||
-          before === after
+          before?.draftId === null ||
+          before?.draftId === undefined ||
+          after?.draftId !== before.draftId ||
+          after.content === null ||
+          after.generation !== before.generation ||
+          after.generation > after.syncedGeneration ||
+          after.revision === before.revision ||
+          sameDraftHostContent(before.content ?? initialContent, after.content)
         )
           return;
-        projectedDraftChanged.current = true;
-        syncRetiredDraft();
+        hostDraftChanged.current = true;
+        syncAcceptedHostDraft();
       }),
-    [epicId],
+    [epicId, initialContent],
   );
   // A clear applied while the editor was being created removed the draft it
   // was created from: it starts afresh before its pending images are read.
   const handleEditorReady = useCallback(() => {
     catchUpOnClear();
     syncProjectedDraft();
+    syncHostDraft();
     reingestPendingImages();
-  }, [catchUpOnClear, reingestPendingImages, syncProjectedDraft]);
+  }, [catchUpOnClear, reingestPendingImages, syncHostDraft, syncProjectedDraft]);
   const attachmentPending = composerAttachmentsHoldSend(
     paste,
     hasPendingFileAttachment,

@@ -32,6 +32,7 @@ import {
 } from "react";
 import { v4 as uuidv4 } from "uuid";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { DraftDocument } from "@traycer/protocol/host";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 
 import {
@@ -52,6 +53,12 @@ import {
   resetLandingImageBudgetReservationsForTesting,
 } from "@/lib/composer/landing-image-budget";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
+import {
+  applyIncomingDraftDocument,
+  bindLandingAdoptionHost,
+  collectDraftMirrorDirtyWrites,
+  resetDraftMirrorCoordinatorForTests,
+} from "@/lib/drafts/draft-mirror-coordinator";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
   emptyLandingDraftWorkspaceSnapshot,
@@ -751,6 +758,46 @@ function KeyedLandingComposerHarness(): ReactElement {
   );
 }
 
+function typed(text: string): JsonContent {
+  return {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+  };
+}
+
+function landingDocument(
+  draftId: string,
+  revision: number,
+  content: JsonContent,
+): DraftDocument {
+  return {
+    kind: "landing",
+    draftId,
+    revision,
+    lastTouchedAt: revision,
+    ownerHostId: "host-test",
+    origin: "own",
+    adoption: { state: "adopted", hostId: "host-test" },
+    target: { epicId: null, chatId: null, blockId: null },
+    workspace: emptyLandingDraftWorkspaceSnapshot(),
+    supersedes: null,
+    publication: {
+      status: "unpublished",
+      lastPublishedAt: null,
+      publishedRevision: null,
+      halted: null,
+    },
+    portable: {
+      content,
+      selection: { from: 1, to: 1 },
+      runSettings: null,
+      composerMode: "chat",
+      blobHashes: [],
+      closed: false,
+    },
+  };
+}
+
 function WindowHostLatches(props: {
   readonly startPageAwaitingHost: boolean;
   readonly hasBeenDefaultHostReady: boolean;
@@ -929,6 +976,70 @@ describe("a Start page opened before the host was ever ready (real editor)", () 
     expect(
       JSON.stringify(mocks.submit.mock.calls[0]?.[0].editor.getJSON()),
     ).toContain("draft before pool and across pool");
+  });
+});
+
+describe("mounted landing editor host body updates", () => {
+  afterEach(() => resetDraftMirrorCoordinatorForTests());
+
+  it("shows a changed host body after moving the caret and sends edits from it", async () => {
+    resetDraftMirrorCoordinatorForTests();
+    bindLandingAdoptionHost("host-test");
+    const draftId = "mounted-landing-draft";
+    const localContent = typed("local body");
+    const hostContent = typed("host body");
+    await applyIncomingDraftDocument(
+      landingDocument(draftId, 1, localContent),
+    );
+
+    render(
+      <LandingComposer
+        draftId={draftId}
+        pendingCreateId={null}
+        initialSettings={null}
+        workspaceControls={() => null}
+      />,
+    );
+    await waitForEditorReady();
+    const editor = screen.getByRole("textbox", {
+      name: "Ask Traycer anything. @ mention for context",
+    });
+    const handle = mocks.capturedHandle.current;
+    if (handle === null) throw new Error("the landing editor is not mounted");
+    act(() => handle.focusAtEnd("hold-view"));
+    await waitFor(() => {
+      const draft = useLandingDraftStore
+        .getState()
+        .drafts.find((entry) => entry.id === draftId);
+      expect(draft?.selection).not.toEqual({ from: 1, to: 1 });
+    });
+    await applyIncomingDraftDocument(
+      landingDocument(draftId, 2, hostContent),
+    );
+
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find((entry) => entry.id === draftId)?.content,
+    ).toEqual(hostContent);
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find((entry) => entry.id === draftId)?.selection,
+    ).toEqual({ from: 1, to: 1 });
+    expect(editorDocument()).toEqual(hostContent);
+    await userEvent.type(editor, " typed");
+    act(() => draftRuntimeRegistry.flush(draftId));
+    await waitFor(() => {
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.find((entry) => entry.id === draftId)?.content,
+      ).toEqual(editorDocument());
+    });
+    expect(
+      JSON.stringify(collectDraftMirrorDirtyWrites("host-test")),
+    ).toContain("host body typed");
   });
 });
 
