@@ -193,11 +193,18 @@ export class DraftRuntime {
 
   /** Drain a real local edit before deciding whether a host body may land. */
   prepareHostDocument(): void {
-    if (this.pending?.kind === "document") this.flush();
+    const pending = this.pending;
+    if (pending?.kind !== "document") return;
+    try {
+      this.flush();
+    } catch (error: unknown) {
+      this.pending ??= pending;
+      throw error;
+    }
   }
 
   /** Retire stale transient state before a committed close can detach us. */
-  prepareHostClose(content: JsonContent, replacedBody: boolean): void {
+  prepareHostClose(content: JsonContent, takesHostSelection: boolean): void {
     if (this.pending?.kind === "document") return;
     this.hostProjection = null;
     const sameBody = sameDraftHostContent(
@@ -205,7 +212,7 @@ export class DraftRuntime {
       content,
     );
     if (!sameBody) this.confirmRecovery = null;
-    if (!sameBody || replacedBody) {
+    if (!sameBody || takesHostSelection) {
       if (this.timer !== null) clearTimeout(this.timer);
       this.timer = null;
       this.pending = null;
@@ -236,7 +243,7 @@ export class DraftRuntime {
   applyHostDocument(
     content: JsonContent,
     selection: DraftSelection | null,
-    replacedBody: boolean,
+    takesHostSelection: boolean,
   ): void {
     if (this.pending?.kind === "document") {
       this.flush();
@@ -244,7 +251,7 @@ export class DraftRuntime {
     }
     const current = this.store.getState();
     const sameBody = sameDraftHostContent(current.content, content);
-    if (!replacedBody && sameBody) return;
+    if (!takesHostSelection && sameBody) return;
     if (!sameBody) this.confirmRecovery = null;
     if (this.timer !== null) clearTimeout(this.timer);
     this.timer = null;
@@ -516,9 +523,9 @@ export class DraftRuntimeRegistry {
   prepareHostClose(
     draftId: string,
     content: JsonContent,
-    replacedBody: boolean,
+    takesHostSelection: boolean,
   ): void {
-    this.runtimes.get(draftId)?.prepareHostClose(content, replacedBody);
+    this.runtimes.get(draftId)?.prepareHostClose(content, takesHostSelection);
   }
 
   hasRuntime(draftId: string): boolean {
@@ -529,11 +536,11 @@ export class DraftRuntimeRegistry {
     draftId: string,
     content: JsonContent,
     selection: DraftSelection | null,
-    replacedBody: boolean,
+    takesHostSelection: boolean,
   ): void {
     this.runtimes
       .get(draftId)
-      ?.applyHostDocument(content, selection, replacedBody);
+      ?.applyHostDocument(content, selection, takesHostSelection);
   }
 
   close(draftId: string): void {

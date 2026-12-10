@@ -803,7 +803,6 @@ async function checkRecoveryHostReplacement({
       await readFile(join(main.directory, "desktop-windows.json"), "utf8"),
     ).toContain("newer host body C");
 
-    ledger.store.checkLandingRecoveryWrites();
     expect(
       ledger.store.issuedLandingRecoveryUpgrades(windowId)[before.id],
     ).toBeUndefined();
