@@ -9,6 +9,7 @@ import {
 import type { RefObject } from "react";
 import type {
   ChatActiveTurn,
+  ChatQueueDeliveryPolicy,
   ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 
@@ -85,6 +86,23 @@ import { captureComposerDraftDeliveries } from "@/lib/drafts/draft-mirror-coordi
 import type { DesktopDraftDelivery } from "@/lib/persist/landing-sends-port";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 
+/**
+ * A default steer the running turn could take only by restarting goes after
+ * the turn instead: in a bot's or a thread's chat, a person's send never
+ * restarts a turn. Every other policy is kept.
+ */
+function defaultSteerOrNextTurn(input: {
+  readonly policy: ChatQueueDeliveryPolicy;
+  readonly steerByDefault: boolean;
+  readonly wouldRestart: () => boolean;
+}): ChatQueueDeliveryPolicy {
+  return input.steerByDefault &&
+    input.policy === "after_safe_point" &&
+    input.wouldRestart()
+    ? "auto"
+    : input.policy;
+}
+
 interface UseChatComposerSubmitArgs {
   readonly taskId: string;
   /** This composer's chat in its task: where its draft is kept. */
@@ -110,6 +128,15 @@ interface UseChatComposerSubmitArgs {
   readonly steerCapable: boolean;
   /** App-wide opt-out preference (default ON - decision 17). */
   readonly steerEnabled: boolean;
+  /**
+   * A bot's or a thread's chat: every send while a turn runs is steered into
+   * it, whichever key sent it. A send the running turn could take only by
+   * restarting (its settings differ, or it switches folders) runs after the
+   * turn instead: a person's send never restarts a turn there.
+   */
+  readonly steerByDefault?: boolean;
+  /** Whether a folder change is staged to ride the next send. */
+  readonly hasStagedWorktreeIntent?: () => boolean;
   /**
    * Whether the tab's negotiated `chat.subscribe` protocol version understands
    * `after_safe_point` (host handshake minor >= 5). `false` degrades `Mod-Enter`
@@ -250,6 +277,8 @@ export function useChatComposerSubmit(
     activeTurnStatus,
     steerCapable,
     steerEnabled,
+    steerByDefault = false,
+    hasStagedWorktreeIntent,
     steerProtocolSupported,
     getActiveTurnForSteer,
     hasPendingApprovals,
@@ -528,6 +557,7 @@ export function useChatComposerSubmit(
     activeTurnStatus,
     steerCapable,
     steerEnabled,
+    steerByDefault,
     steerProtocolSupported,
   });
   useLayoutEffect(() => {
@@ -535,9 +565,16 @@ export function useChatComposerSubmit(
       activeTurnStatus,
       steerCapable,
       steerEnabled,
+      steerByDefault,
       steerProtocolSupported,
     };
-  }, [activeTurnStatus, steerCapable, steerEnabled, steerProtocolSupported]);
+  }, [
+    activeTurnStatus,
+    steerCapable,
+    steerEnabled,
+    steerByDefault,
+    steerProtocolSupported,
+  ]);
 
   const submitDraft = useCallback(
     (source: ChatComposerSubmitSource): void => {
@@ -749,11 +786,19 @@ export function useChatComposerSubmit(
         // asked to steer on a line that no longer offers it. The synchronous
         // path reads the same ref on the same render, so nothing changes there.
         const liveSteerInputs = steerInputsRef.current;
-        const deliveryPolicy = resolveSubmitDeliveryPolicy({
-          source,
-          activeTurnStatus: liveSteerInputs.activeTurnStatus,
-          steerEnabled: liveSteerInputs.steerEnabled,
-          steerProtocolSupported: liveSteerInputs.steerProtocolSupported,
+        const deliveryPolicy = defaultSteerOrNextTurn({
+          policy: resolveSubmitDeliveryPolicy({
+            source,
+            activeTurnStatus: liveSteerInputs.activeTurnStatus,
+            steerEnabled: liveSteerInputs.steerEnabled,
+            steerProtocolSupported: liveSteerInputs.steerProtocolSupported,
+            steerByDefault: liveSteerInputs.steerByDefault,
+          }),
+          steerByDefault: liveSteerInputs.steerByDefault,
+          wouldRestart: () =>
+            hasStagedWorktreeIntent?.() === true ||
+            decideSteerSettings(getActiveTurnForSteer(), settings).kind ===
+              "interrupt_restart",
         });
         const sendInput: ChatComposerSubmitInput = {
           content: submittedContent,
@@ -1100,6 +1145,7 @@ export function useChatComposerSubmit(
       onSideChat,
       pickerStore,
       getActiveTurnForSteer,
+      hasStagedWorktreeIntent,
       queueEditTargetId,
       getDraftBlobBridgeSupported,
       getQueuedSteerRestartConfirmationSupported,

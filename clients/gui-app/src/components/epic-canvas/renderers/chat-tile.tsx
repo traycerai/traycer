@@ -128,7 +128,9 @@ import {
 import {
   queuedPromptMessageIds,
   queueWithoutPersistedPrompts,
+  splitWaitingPersonSends,
 } from "@/components/chat/chat-queue-utils";
+import { useIsCourierChat } from "@/components/courier/use-courier-chat";
 import { ChatMarkdownLinkProvider } from "@/components/chat/chat-markdown-link-provider";
 import { ChatViewerContext } from "@/components/chat/chat-status-capabilities";
 import {
@@ -3431,6 +3433,13 @@ function useChatTileSessionViewModel(
       state.drainingQueueItems,
     ],
   );
+  // In a bot's or a thread's chat the person's waiting messages are sent
+  // messages in the transcript, not queue rows; the panel keeps the rest.
+  const steerByDefault = useIsCourierChat(node.id);
+  const queueSplit = useMemo(
+    () => splitWaitingPersonSends(projectedQueue, steerByDefault),
+    [projectedQueue, steerByDefault],
+  );
   // The raw queue, including a row a pending cancel has hidden from the panel.
   // The optimistic chat row yields to any host queue item for the same prompt.
   const queuedPromptIds = useMemo(
@@ -3749,6 +3758,7 @@ function useChatTileSessionViewModel(
       pendingTurn: state.pendingTurn,
       turnObservedAt: state.turnObservedAt,
       queuedPromptMessageIds: queuedPromptIds,
+      waitingPersonSends: queueSplit.waiting,
       withdrawnMessageId: withdrawnMessageDeliveryId(state.messageDelivery),
       liveAssistantMessage: transcript.liveAssistantMessage,
       activeTurn: state.activeTurn,
@@ -5696,7 +5706,7 @@ function useChatTileSessionViewModel(
       editingItemId: activeEditingQueueItemId,
       editChangesWorkspace: queueEditWorkspace?.changesWorkspace === true,
       editFoldersBlocked: queueEditWorkspace?.foldersBlocked === true,
-      value: projectedQueue,
+      value: queueSplit.panel,
       resumeRequested: pendingQueueIntent.resumeRequested,
       keepPausedRequested: pendingQueueIntent.keepPausedRequested,
       onPause: chatActions.pauseQueue,
@@ -5715,7 +5725,7 @@ function useChatTileSessionViewModel(
       editingQueueItem,
       activeEditingQueueItemId,
       queueEditWorkspace,
-      projectedQueue,
+      queueSplit.panel,
       pendingQueueIntent,
       chatActions.pauseQueue,
       chatActions.resumeQueue,

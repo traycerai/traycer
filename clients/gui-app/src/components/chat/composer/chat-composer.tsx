@@ -12,6 +12,7 @@ import {
   type ComposerToolbarStore,
 } from "@/stores/composer/composer-toolbar-store";
 import { readStagedWorktreeIntent } from "@/stores/worktree/worktree-intent-staging-store";
+import { useIsCourierChat } from "@/components/courier/use-courier-chat";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import {
   memo,
@@ -1146,6 +1147,21 @@ function ChatComposerImpl(props: ChatComposerProps) {
   );
 
   const steerEnabled = useSettingsStore((s) => s.steerOnModEnterEnabled);
+  // A bot's or a thread's chat has no queue to choose: a send while a turn
+  // runs is steered into it, from Enter as from Mod-Enter, and the stored
+  // Mod-Enter preference is not read there.
+  const steerByDefault = useIsCourierChat(taskId);
+  const hasStagedWorktreeIntent = useCallback(
+    () =>
+      readStagedWorktreeIntent({
+        surface: "owner",
+        hostId: tabHostId,
+        epicId: currentEpicId,
+        ownerKind: "chat",
+        ownerId: taskId,
+      }) !== null,
+    [currentEpicId, tabHostId, taskId],
+  );
   const { submitDraft, steerConflict, annotationPreparationPending } =
     useChatComposerSubmit({
       taskId,
@@ -1156,6 +1172,8 @@ function ChatComposerImpl(props: ChatComposerProps) {
       activeTurnStatus,
       steerCapable,
       steerEnabled,
+      steerByDefault,
+      hasStagedWorktreeIntent,
       steerProtocolSupported,
       getActiveTurnForSteer,
       hasPendingApprovals,
@@ -1195,6 +1213,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     steerCapable,
     steerEnabled,
     steerProtocolSupported,
+    steerByDefault,
   });
   const queueEditNote = queueEditNoteFor({
     queueEditChangesWorkspace,
