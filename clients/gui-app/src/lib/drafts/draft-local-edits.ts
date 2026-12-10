@@ -1,4 +1,4 @@
-type DraftLocalEditListener = (draftId: string) => void;
+type DraftLocalEditListener = (draftId: string, authored: boolean) => void;
 type DraftLocalDeleteListener = (draftId: string) => void;
 type DraftLocalFlushListener = (draftId: string) => void;
 
@@ -44,7 +44,16 @@ export function landingPlacementHostId(): string | null {
 }
 
 export function notifyDraftLocalEdit(draftId: string): void {
-  editListener?.(draftId);
+  editListener?.(draftId, true);
+}
+
+/**
+ * A row that arrived here already dirty (read back from storage, projected
+ * from another window, imported): routed like an edit, but the edit was not
+ * made here, so the account it records is left as it is.
+ */
+export function notifyDraftArrivedDirty(draftId: string): void {
+  editListener?.(draftId, false);
 }
 
 export function notifyDraftLocalDelete(draftId: string): void {

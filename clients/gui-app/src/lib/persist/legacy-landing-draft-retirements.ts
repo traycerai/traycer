@@ -9,6 +9,7 @@ const retirementSchema = z.object({
   ownerResolved: z.boolean(),
   retract: z.boolean().default(false),
   confirmedAt: z.number().optional(),
+  editAccount: z.string().optional(),
 });
 
 export type LegacyLandingDraftRetirement = z.infer<typeof retirementSchema>;

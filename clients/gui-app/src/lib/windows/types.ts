@@ -113,6 +113,8 @@ export interface DesktopPerWindowLandingDraft {
   readonly mirrorHostId?: string;
   /** This window has edited content the owning host has not acknowledged. */
   readonly localContentEdit?: true;
+  /** The account that made that edit, as its bucket hash; only with it. */
+  readonly editAccount?: string;
   /** Identity of the current content edit, kept through a matching host ACK. */
   readonly localContentEditId?: string;
   /** A window edit saved under a new ID by delivery reconciliation. */

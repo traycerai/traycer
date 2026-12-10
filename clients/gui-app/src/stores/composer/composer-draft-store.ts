@@ -39,6 +39,10 @@ import {
 } from "@/lib/drafts/draft-ids";
 import { notifyDraftLocalEdit } from "@/lib/drafts/draft-local-edits";
 import {
+  currentDraftEditAccount,
+  owedByAnotherAccount,
+} from "@/lib/drafts/draft-edit-account";
+import {
   chatDraftAddressFromKey,
   chatDraftKey,
   writableChatDraftKey,
@@ -114,6 +118,11 @@ export interface DraftState {
   readonly lastTouchedAt: number;
   readonly generation: number;
   readonly syncedGeneration: number;
+  /**
+   * The account that made the unsent edit, as its bucket hash. Saved only
+   * while the edit is owed; only that account's session saves the row.
+   */
+  readonly editAccount?: string;
   /** Host that currently owns the row; null until a host document applies. */
   readonly ownerHostId: string | null;
   readonly origin: "own" | "replica" | null;
@@ -146,6 +155,11 @@ export interface PendingSubmittedDraftDelete {
    * persisted before the field existed are deletes.
    */
   readonly retract: boolean;
+  /**
+   * The account that owes the request, as its bucket hash; only its session
+   * sends it. Entries persisted before the field existed are anyone's.
+   */
+  readonly editAccount?: string;
 }
 
 interface ComposerDraftStore {
@@ -429,6 +443,17 @@ function sendFenceMoves(moves: ReadonlyArray<FenceMove>): void {
   });
 }
 
+/** A request through `hostId`, owed by the signed-in account. */
+function owedHostRequest(
+  hostId: string,
+  retract: boolean,
+): PendingSubmittedDraftDelete {
+  const editAccount = currentDraftEditAccount();
+  return editAccount === null
+    ? { hostId, retract }
+    : { hostId, retract, editAccount };
+}
+
 function isDraftSelection(value: unknown): value is DraftSelection {
   return (
     isRecord(value) &&
@@ -626,7 +651,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
                 ? state.pendingSubmittedDraftDeletes
                 : {
                     ...state.pendingSubmittedDraftDeletes,
-                    [draftId]: { hostId, retract: false },
+                    [draftId]: owedHostRequest(hostId, false),
                   },
             drafts: {
               ...state.drafts,
@@ -643,6 +668,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
                 supersedes: null,
                 publication: null,
                 syncedGeneration: current.generation,
+                editAccount: undefined,
               },
             },
           };
@@ -656,7 +682,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           return {
             pendingSubmittedDraftDeletes: {
               ...state.pendingSubmittedDraftDeletes,
-              [draftId]: { hostId, retract: true },
+              [draftId]: owedHostRequest(hostId, true),
             },
           };
         });
@@ -838,6 +864,8 @@ export function recordComposerAuthoredEdit(address: ChatDraftAddress): void {
 function persistedDraftRow(draft: DraftState): DraftState {
   return {
     ...draft,
+    editAccount:
+      draft.generation > draft.syncedGeneration ? draft.editAccount : undefined,
     browserAnnotations: draft.browserAnnotations.filter(
       (record) => record.source.kind === "browser",
     ),
@@ -905,7 +933,13 @@ function savedFences(persistedState: unknown): {
     // A fence keyed by the retired prefixed id guards the same row the host
     // now holds under the derived id.
     const fencedId = migratedLegacyComposerDraftId(draftId);
-    const fence = { hostId, retract: value.retract === true };
+    const fence = {
+      hostId,
+      retract: value.retract === true,
+      ...(typeof value.editAccount === "string"
+        ? { editAccount: value.editAccount }
+        : {}),
+    };
     if (fencedId !== draftId) {
       movedFences.push({ from: draftId, to: fencedId, fence });
     }
@@ -942,6 +976,8 @@ function parsePersistedComposerDrafts(
       lastTouchedAt: normalizedNonNegative(value.lastTouchedAt),
       generation: 1,
       syncedGeneration: 0,
+      editAccount:
+        typeof value.editAccount === "string" ? value.editAccount : undefined,
       ownerHostId: normalizedNullableId(value.ownerHostId),
       origin: normalizedOrigin(value.origin),
       supersedes: migratedNullableId(normalizedNullableId(value.supersedes)),
@@ -1139,15 +1175,48 @@ export function pendingSubmittedDraftDelete(
   );
 }
 
-/** Every entry still pending a request through `hostId`, with its kind. */
+/**
+ * Every entry still pending a request through `hostId`, with its kind,
+ * except the ones another account owes.
+ */
 export function pendingSubmittedDraftDeletesForHost(
   hostId: string,
 ): readonly PendingHostDelete[] {
   return Object.entries(
     useComposerDraftStore.getState().pendingSubmittedDraftDeletes,
   ).flatMap(([draftId, pending]) =>
-    pending?.hostId === hostId ? [{ draftId, retract: pending.retract }] : [],
+    pending?.hostId === hostId && !owedByAnotherAccount(pending.editAccount)
+      ? [{ draftId, retract: pending.retract }]
+      : [],
   );
+}
+
+/**
+ * Record the account that made the row's unsent edit; a row with nothing
+ * unsent records none. Not an edit itself: the row keeps its generation and
+ * its edit time. `false` when no row holds `draftId`.
+ */
+export function setComposerDraftEditAccount(
+  draftId: string,
+  editAccount: string,
+): boolean {
+  const key = findComposerDraftKeyByDraftId(draftId);
+  if (key === null) return false;
+  const draft = useComposerDraftStore.getState().drafts[key];
+  // `persist` writes the whole store after every `set`, an unchanged one too.
+  if (
+    draft !== undefined &&
+    draft.generation > draft.syncedGeneration &&
+    draft.editAccount !== editAccount
+  )
+    useComposerDraftStore.setState((state) => {
+      const current = state.drafts[key];
+      if (current === undefined) return state;
+      return {
+        drafts: { ...state.drafts, [key]: { ...current, editAccount } },
+      };
+    });
+  return true;
 }
 
 export function composerDraftRememberSynced(
@@ -1200,6 +1269,7 @@ export function composerDraftRememberSynced(
           syncedGeneration: clearDirty
             ? current.generation
             : current.syncedGeneration,
+          editAccount: clearDirty ? undefined : current.editAccount,
           // The host holds the row (and the retraction debt) from the first
           // ACK on: the one-shot pointer must not ride a later write.
           supersedes: hostRevision > 0 ? null : current.supersedes,
@@ -1291,6 +1361,7 @@ export function applyComposerHostDocument(document: DraftDocument): boolean {
           revision: current.revision + 1,
           generation: current.generation,
           syncedGeneration: current.generation,
+          editAccount: undefined,
           ownerHostId: document.ownerHostId,
           origin: document.origin,
           publication: document.publication,
@@ -1317,6 +1388,7 @@ export function applyComposerHostDelete(draftId: string): void {
           revision: current.revision + 1,
           generation: current.generation,
           syncedGeneration: current.generation,
+          editAccount: undefined,
           hostRevision: 0,
         },
       },

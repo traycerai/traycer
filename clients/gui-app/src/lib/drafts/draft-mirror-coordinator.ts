@@ -51,6 +51,10 @@ import {
   resetDraftBlobTransportForTests,
 } from "./draft-blob-transport";
 import {
+  currentDraftEditAccount,
+  owedByAnotherAccount,
+} from "./draft-edit-account";
+import {
   blobHashesFromContent,
   blobHashesOfDocument,
 } from "./draft-write-codec";
@@ -91,6 +95,7 @@ import {
   rememberLandingBlobsOnHost,
   reopenLandingDraftView,
   restoreLandingMirrorsAfterAccountChange,
+  setLandingDraftEditAccount,
   useLandingDraftStore,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
@@ -108,6 +113,7 @@ import {
   pendingSubmittedDraftDeleteHostId,
   pendingSubmittedDraftDeletesForHost,
   readComposerDraftSnapshot,
+  setComposerDraftEditAccount,
   useComposerDraftStore,
   type DraftState,
 } from "@/stores/composer/composer-draft-store";
@@ -120,6 +126,7 @@ import {
   findInterviewByDraftId,
   interviewDraftIsDirty,
   interviewDraftRememberSynced,
+  setInterviewDraftEditAccount,
 } from "@/stores/composer/interview-draft-store";
 import {
   applyNewChatHostDelete,
@@ -130,6 +137,7 @@ import {
   findNewChatByDraftId,
   newChatDraftIsDirty,
   newChatDraftRememberSynced,
+  setNewChatDraftEditAccount,
   type NewConversationModalDraftPatch,
 } from "@/stores/epics/new-conversation-modal-store";
 import {
@@ -1362,9 +1370,14 @@ function readLocalOrdinaryDraft(draftId: string): LocalOrdinaryDraft | null {
       };
 }
 
+/**
+ * Every dirty row this host's session writes. A row whose unsent edit another
+ * account made is left dirty and untouched: that account's session saves it.
+ */
 function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
   const out: DraftDirtyWrite[] = [];
   for (const { draft } of collectLandingDirtyWrites(hostId)) {
+    if (owedByAnotherAccount(draft.editAccount)) continue;
     out.push({
       generation: draft.generation,
       write: landingComposerWrite(draft),
@@ -1373,6 +1386,7 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
   for (const { address, draft } of collectComposerDirtyWrites()) {
     if (composerHostByDraftKey.get(chatDraftKey(address)) !== hostId) continue;
     if (draft.draftId === null) continue;
+    if (owedByAnotherAccount(draft.editAccount)) continue;
     out.push({
       generation: draft.generation,
       write: chatComposerWrite(address, draft.draftId, draft),
@@ -1385,6 +1399,7 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
     ) {
       continue;
     }
+    if (owedByAnotherAccount(draft.editAccount)) continue;
     out.push({
       generation: draft.generation,
       write: interviewDraftWrite({
@@ -1403,6 +1418,7 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
   for (const { epicId, patch } of collectNewChatDirtyWrites()) {
     if (newChatHostByEpicId.get(epicId) !== hostId) continue;
     if (patch.draftId === null) continue;
+    if (owedByAnotherAccount(patch.editAccount)) continue;
     // The host a write is sent to owns the row. Nothing else records it on
     // this plane - the upsert path only calls `rememberSynced`, never an
     // `applyUpsert` - so without this a modal that published normally kept
@@ -1457,7 +1473,22 @@ function sessionForDraft(draftId: string): DraftMirrorSession | null {
   return sessions.get(hostId)?.session ?? null;
 }
 
-function routeLocalEdit(draftId: string): void {
+/**
+ * Record the signed-in account on the row holding `draftId`, found in the
+ * order `hostIdForDraft` looks, so only that account's session saves the edit.
+ * Signed out, nothing is recorded and the row keeps what it had.
+ */
+function recordDraftEditAccount(draftId: string): void {
+  const editAccount = currentDraftEditAccount();
+  if (editAccount === null) return;
+  if (setLandingDraftEditAccount(draftId, editAccount)) return;
+  if (setComposerDraftEditAccount(draftId, editAccount)) return;
+  if (setInterviewDraftEditAccount(draftId, editAccount)) return;
+  setNewChatDraftEditAccount(draftId, editAccount);
+}
+
+function routeLocalEdit(draftId: string, authored: boolean): void {
+  if (authored) recordDraftEditAccount(draftId);
   const landing = useLandingDraftStore
     .getState()
     .drafts.find((draft) => draft.id === draftId);
@@ -1492,9 +1523,11 @@ function routeLocalDelete(draftId: string): void {
   // A foreign row (still in the store: the notice precedes its removal) is
   // not this placement's to `drafts.delete`. Its cloud row is retracted on
   // the user's authority through the placement host instead; the owner
-  // host tombstones its own row from there. The receipt records the
-  // retract so the placement host's session retries it until the host
-  // answers; a host without `drafts.retract` leaves the owner's row
+  // host tombstones its own row from there. The retract is recorded for the
+  // account that owes it and retried until the host answers: on the desktop
+  // in main's delete record, which the delivery driver sends for that
+  // account only; elsewhere on the receipt, which the placement host's
+  // session retries. A host without `drafts.retract` leaves the owner's row
   // (lossy, not broken).
   if (
     explicitHostId === null &&
@@ -1503,7 +1536,8 @@ function routeLocalDelete(draftId: string): void {
   ) {
     if (landingAdoptionHostId !== null) {
       retireLandingDraftForRetract(draftId, landingAdoptionHostId);
-      void retractDraftThroughHost(landingAdoptionHostId, draftId);
+      if (!desktopLandingSends())
+        void retractDraftThroughHost(landingAdoptionHostId, draftId);
     }
     return;
   }
@@ -1997,6 +2031,7 @@ export async function adoptUnadoptedLandingDraftsForHost(
   const uploads: Promise<void>[] = [];
   for (const draft of collectUnadoptedLandingDrafts()) {
     if (wanted !== null && !wanted.has(draft.id)) continue;
+    if (owedByAnotherAccount(draft.editAccount)) continue;
     adoptLandingDraft(draft.id, hostId);
     if (client === undefined) continue;
     const hashes = blobHashesFromContent(draft.content);
@@ -2101,7 +2136,8 @@ export async function submitComposerDraft(
  * Send (or re-send) the pending delete/retract a submit or a drafts-list
  * delete recorded for `draftId`, through the session of the host its receipt
  * names. No session, no request - the receipt stays pending for whichever
- * session mounts next. Exported for the drafts list, whose rows belong to
+ * session mounts next. A receipt another account owes is left for that
+ * account's session. Exported for the drafts list, whose rows belong to
  * composers that are not mounted: it fences the row exactly as submit does and
  * then needs that same receipt acted on.
  */
@@ -2109,7 +2145,7 @@ export async function retrySubmittedDraftDelete(
   draftId: string,
 ): Promise<void> {
   const pending = pendingSubmittedDraftDelete(draftId);
-  if (pending === null) return;
+  if (pending === null || owedByAnotherAccount(pending.editAccount)) return;
   const session = sessions.get(pending.hostId)?.session;
   if (session === undefined) return;
   const outcome = pending.retract
