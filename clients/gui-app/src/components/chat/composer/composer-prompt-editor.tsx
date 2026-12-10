@@ -17,6 +17,7 @@ import {
 } from "react";
 import { markStartupComposerReady } from "@/lib/perf/startup-marks";
 import { isAndroid, isiOS, isSafari, type Editor } from "@tiptap/core";
+import { skipTrailingNodeMeta } from "@tiptap/extensions/trailing-node";
 import { EditorContent, useEditor, type UseEditorOptions } from "@tiptap/react";
 import { closeHistory } from "@tiptap/pm/history";
 import { EditorState, Selection, type Transaction } from "@tiptap/pm/state";
@@ -983,6 +984,8 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
         withEditorGuard(applyingContentRef, () => {
           const chain = editor.chain().command(({ tr }) => {
             tr.setMeta("addToHistory", false);
+            tr.setMeta("preventUpdate", true);
+            tr.setMeta(skipTrailingNodeMeta, true);
             return true;
           });
           if (normalized !== null)
