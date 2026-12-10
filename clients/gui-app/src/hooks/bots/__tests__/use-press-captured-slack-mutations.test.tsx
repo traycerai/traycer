@@ -20,6 +20,7 @@ import {
 
 interface PressTestAuth {
   getIdentityGeneration(): number;
+  chosenSignIn(): { identityGeneration: number; userId: string | null };
   isIdentityCurrent(generation: number): boolean;
   registerSlackApp(
     request: SlackAppRegisterRequest,
@@ -71,6 +72,10 @@ afterEach(() => {
 function pressTestAuth(): PressTestAuth {
   return {
     getIdentityGeneration: () => generation.value,
+    chosenSignIn: () => ({
+      identityGeneration: generation.value,
+      userId: "viewer",
+    }),
     isIdentityCurrent: (pressedAt) => pressedAt === generation.value,
     registerSlackApp: () => {
       dispatches.push("register");

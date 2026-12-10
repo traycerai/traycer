@@ -7,7 +7,9 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { onlineManager, type QueryClient } from "@tanstack/react-query";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EnvironmentConfigurationItem } from "@traycer/protocol/host/environment/configuration-contracts";
 import { TeamProviders } from "@/components/settings/environment/team-providers";
@@ -22,6 +24,7 @@ import { reachableHost } from "./mcp-skills-test-support";
 import {
   authnAnswer,
   configurationItem,
+  controlTeamSignIn,
   mountTeamPage,
   type TeamPageHarness,
   personalPoolSource,
@@ -1548,5 +1551,96 @@ describe("A cloud page's failed read", () => {
         harness.paramsOf("environment.configuration.items").length,
       ).toBeGreaterThan(reads);
     });
+  });
+});
+
+describe("A team variable save held before it is sent", () => {
+  const SAVE_FAILED = "Couldn't save these settings.";
+  const PUT = "environment.configuration.items.put";
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** The page with NODE_ENV edited and its save held offline, pressed by the signed-in account. */
+  async function pressHeldSave() {
+    const harness = mountTeamPage(poolSource("editor"), {
+      "environment.configuration.items": () => ({
+        items: [variable("NODE_ENV", "production", 3)],
+      }),
+      [PUT]: () => ({ outcome: "saved", revision: 4 }),
+      "environment.host.list": () => ({ hosts: [] }),
+    });
+    const signIn = controlTeamSignIn(harness);
+    signIn.switchTo("user-me");
+    const toastError = vi.spyOn(toast, "error");
+    const view = render(<TeamVariablesAndShells />, {
+      wrapper: harness.Wrapper,
+    });
+    const field = await screen.findByLabelText("Value for NODE_ENV");
+    await userEvent.type(field, "!");
+    onlineManager.setOnline(false);
+    fireEvent.blur(field);
+    await waitFor(() =>
+      expect(harness.queryClient.isMutating()).toBeGreaterThan(0),
+    );
+    return {
+      harness,
+      signIn,
+      toastError,
+      closeEditor: () => view.rerender(<div />),
+    };
+  }
+
+  async function release(harness: { queryClient: QueryClient }) {
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+  }
+
+  it("says so on the page, and sends nothing, when the account signed in again before the release", async () => {
+    const { harness, signIn, toastError } = await pressHeldSave();
+
+    signIn.reenter();
+    await release(harness);
+
+    expect(toastError).toHaveBeenCalledWith(SAVE_FAILED);
+    expect(screen.getAllByText(SAVE_FAILED).length).toBeGreaterThan(0);
+    expect(harness.paramsOf(PUT)).toEqual([]);
+  });
+
+  it("tells the next account nothing, and sends nothing as them, when the window switched before the release", async () => {
+    const { harness, signIn, toastError } = await pressHeldSave();
+
+    signIn.switchTo("user-b");
+    await release(harness);
+
+    expect(toastError).not.toHaveBeenCalled();
+    expect(screen.queryByText(SAVE_FAILED)).toBeNull();
+    expect(harness.paramsOf(PUT)).toEqual([]);
+  });
+
+  it("tells nothing, and sends nothing, when the editor was closed before the release", async () => {
+    const { harness, signIn, toastError, closeEditor } = await pressHeldSave();
+
+    closeEditor();
+    signIn.reenter();
+    await release(harness);
+
+    expect(toastError).not.toHaveBeenCalled();
+    expect(harness.paramsOf(PUT)).toEqual([]);
+  });
+
+  it("takes the toast down when the editor closes after it was shown", async () => {
+    const { harness, signIn, toastError, closeEditor } = await pressHeldSave();
+    const dismiss = vi.spyOn(toast, "dismiss");
+    signIn.reenter();
+    await release(harness);
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith(SAVE_FAILED));
+    const shown: unknown = toastError.mock.results[0]?.value;
+    expect(dismiss).not.toHaveBeenCalledWith(shown);
+
+    closeEditor();
+
+    expect(dismiss).toHaveBeenCalledWith(shown);
   });
 });

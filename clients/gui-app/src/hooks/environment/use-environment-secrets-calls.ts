@@ -10,8 +10,12 @@ import type {
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
+  beginEnvironmentCloudOperation,
+  onPressedSignIn,
+  useCloudSavePress,
   useEnvironmentCloudQuery,
-  useEnvironmentCloudOperation,
+  useEnvironmentHandOver,
+  type PressedCloudSave,
 } from "@/hooks/environment/use-environment-cloud";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
 import { useConfigurationSource } from "@/components/settings/environment/configuration-source";
@@ -77,7 +81,10 @@ export function useSecretsRead<Method extends SecretsMethod>(args: {
   });
 }
 
-/** A Secrets press keeps its own sender; typed values remain dispatch-time reads. */
+/**
+ * A Secrets press keeps its own sender; typed values remain dispatch-time
+ * reads. Once its sign-in has ended it fails with the page's `failedText`.
+ */
 export function useSecretsOperationMutation<
   TData,
   TVariables,
@@ -91,10 +98,31 @@ export function useSecretsOperationMutation<
       variables: TVariables,
       send: EnvironmentCloudSend,
     ) => Promise<TData>;
+    readonly failedText: string;
   },
 ): UseMutationResult<TData, HostRpcError, TVariables, TContext> {
-  const begin = useEnvironmentCloudOperation();
-  return usePressCapturedMutation(begin, args);
+  const press = useCloudSavePress();
+  const handOver = useEnvironmentHandOver();
+  const { mutationFn, failedText, ...options } = args;
+  return usePressCapturedMutation<
+    TData,
+    HostRpcError,
+    TVariables,
+    PressedCloudSave,
+    TContext
+  >(() => press(null), {
+    ...options,
+    mutationFn: (variables, pressed) =>
+      onPressedSignIn(pressed, "environment.secrets", failedText, (cloud) =>
+        mutationFn(
+          variables,
+          beginEnvironmentCloudOperation(
+            cloud === null ? null : () => cloud,
+            handOver,
+          ),
+        ),
+      ),
+  });
 }
 
 export function useSecretsWrite<
@@ -103,6 +131,7 @@ export function useSecretsWrite<
 >(args: {
   readonly method: Method;
   readonly mutationKey: ReadonlyArray<unknown>;
+  readonly failedText: string;
   readonly onMutate?: (() => TContext) | undefined;
   readonly onSuccess?:
     | ((
@@ -125,6 +154,7 @@ export function useSecretsWrite<
   >({
     mutationKey: args.mutationKey,
     mutationFn: (request, send) => send(method, request),
+    failedText: args.failedText,
     onMutate: args.onMutate,
     onSuccess: args.onSuccess,
   });

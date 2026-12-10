@@ -180,6 +180,8 @@ export function buildProfileRenameCommand(opts: {
           nameProfileRecordViaHttp(
             baseUrl,
             token,
+            // A CLI command runs on the one sign-in it read.
+            () => true,
             recordEnvironmentId,
             providerId,
             profileId,
@@ -288,6 +290,8 @@ async function setRecordEnabled(
     setProfileRecordEnabledViaHttp(
       baseUrl,
       token,
+      // A CLI command runs on the one sign-in it read.
+      () => true,
       environmentId,
       GUI_HARNESS_BY_PROVIDER_ID[providerId],
       profileId,
@@ -389,6 +393,8 @@ export function buildProfileRemoveCommand(opts: {
           removeProfileRecordViaHttp(
             baseUrl,
             token,
+            // A CLI command runs on the one sign-in it read.
+            () => true,
             target.environmentId,
             providerId,
             profileId,

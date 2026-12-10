@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   applyReviewChoice,
   type ReviewChoiceOutcome,
@@ -9,10 +9,13 @@ import type { HeldApplyChoice } from "@/components/settings/move/retrospective-c
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
 import {
   invalidateEnvironmentReads,
-  useEnvironmentCloud,
+  onPressedSignIn,
+  useCloudSavePress,
   useEnvironmentHandOver,
+  type PressedCloudSave,
 } from "@/hooks/environment/use-environment-cloud";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { environmentCloudHostError } from "@/lib/environment/environment-cloud-calls";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 import { toastFromHostError } from "@/lib/host-error-toast";
@@ -27,35 +30,41 @@ export function useEnvironmentReviewHeldApplyMutation(
   entries: readonly ReviewHeldEntry[],
 ) {
   const queryClient = useQueryClient();
-  const cloud = useEnvironmentCloud();
+  const press = useCloudSavePress();
   const handOver = useEnvironmentHandOver();
   const { environmentId } = usePersonalEnvironment(true);
-  return useMutation<
+  return usePressCapturedMutation<
     ReviewChoiceOutcome,
     HostRpcError,
-    { readonly heldId: string; readonly choice: HeldApplyChoice }
-  >({
+    { readonly heldId: string; readonly choice: HeldApplyChoice },
+    PressedCloudSave
+  >(() => press(null), {
     mutationKey: environmentMutationKeys.reviewApplyChoice(),
-    mutationFn: ({ heldId, choice }) =>
-      withHostQueryErrorBoundary(METHOD, async () => {
-        cloudVerdictPreflight(METHOD)();
-        if (cloud === null || environmentId === null)
-          throw hostClientUnavailableError(METHOD);
-        const entry = entries.find((row) => row.entryId === heldId);
-        if (entry === undefined) return { outcome: "gone" };
-        try {
-          const applied = await applyReviewChoice(
-            cloud(),
-            environmentId,
-            entry,
-            choice,
-          );
-          await handOver(environmentId);
-          return applied;
-        } catch (error) {
-          throw environmentCloudHostError(METHOD, error);
-        }
-      }),
+    mutationFn: ({ heldId, choice }, pressed) =>
+      onPressedSignIn(pressed, METHOD, null, (cloud) =>
+        withHostQueryErrorBoundary(
+          METHOD,
+          async (): Promise<ReviewChoiceOutcome> => {
+            cloudVerdictPreflight(METHOD)();
+            if (cloud === null || environmentId === null)
+              throw hostClientUnavailableError(METHOD);
+            const entry = entries.find((row) => row.entryId === heldId);
+            if (entry === undefined) return { outcome: "gone" };
+            try {
+              const applied = await applyReviewChoice(
+                cloud,
+                environmentId,
+                entry,
+                choice,
+              );
+              await handOver(environmentId);
+              return applied;
+            } catch (error) {
+              throw environmentCloudHostError(METHOD, error);
+            }
+          },
+        ),
+      ),
     onSettled: () => {
       void invalidateEnvironmentReads(queryClient, ["environment.review"]);
     },
