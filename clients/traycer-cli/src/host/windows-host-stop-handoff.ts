@@ -14,7 +14,7 @@ export type WindowsHostAncestry =
 
 const handedOffWorker = new AsyncLocalStorage<{
   readonly mode: WindowsHandoffMode;
-  updateRefusalWithoutStatus: boolean;
+  updateFailureWithoutStatus: boolean;
 }>();
 const waitingCaller = new AsyncLocalStorage<WindowsWaitingCaller>();
 const ensureUntilMutate = new AsyncLocalStorage<boolean>();
@@ -26,7 +26,7 @@ export function asWindowsHostStopWorker<T>(
   mode: WindowsHandoffMode,
   run: () => T,
 ): T {
-  return handedOffWorker.run({ mode, updateRefusalWithoutStatus: false }, run);
+  return handedOffWorker.run({ mode, updateFailureWithoutStatus: false }, run);
 }
 
 export function isWindowsHostStopWorker(): boolean {
@@ -37,13 +37,13 @@ export function isWindowsHostStopExitWorker(): boolean {
   return handedOffWorker.getStore()?.mode === "exit";
 }
 
-export function noteUpdateRefusalWithoutStatus(): void {
+export function noteUpdateFailureWithoutStatus(): void {
   const worker = handedOffWorker.getStore();
-  if (worker?.mode === "exit") worker.updateRefusalWithoutStatus = true;
+  if (worker?.mode === "exit") worker.updateFailureWithoutStatus = true;
 }
 
-export function updateRefusalNeedsHandoffStatus(): boolean {
-  return handedOffWorker.getStore()?.updateRefusalWithoutStatus === true;
+export function updateFailureNeedsHandoffStatus(): boolean {
+  return handedOffWorker.getStore()?.updateFailureWithoutStatus === true;
 }
 
 export function withWindowsWaitingCaller<T>(

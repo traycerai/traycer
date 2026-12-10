@@ -6,7 +6,7 @@ import {
   handoffOutcomeSchema,
   handoffRecordSchema,
   handoffRequestSchema,
-  hostHandoffFailureSchema,
+  hostHandoffFailureReceiptSchema,
   windowsHandoffErrorOutcome,
   windowsHostStopCommand,
 } from "../windows-handoff-record";
@@ -211,12 +211,15 @@ describe("the worker's outcome and receipt", () => {
     });
   });
 
-  it("holds only the command and message of a failed hand-off", () => {
+  it("reads a legacy failure receipt and rejects command arguments", () => {
     expect(
-      hostHandoffFailureSchema.parse({ command: "host stop", message: "busy" }),
+      hostHandoffFailureReceiptSchema.parse({
+        command: "host stop",
+        message: "busy",
+      }),
     ).toEqual({ command: "host stop", message: "busy" });
     expect(
-      hostHandoffFailureSchema.safeParse({
+      hostHandoffFailureReceiptSchema.safeParse({
         command: "host stop",
         message: "busy",
         argv: ["--token", "x"],

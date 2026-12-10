@@ -83,13 +83,17 @@ export const handoffOutcomeReceiptSchema = handoffOutcomeSchema.extend({
   workerInJob: z.boolean().nullable(),
 });
 
-export const hostHandoffFailureSchema = z.strictObject({
+const hostHandoffFailureSchema = z.strictObject({
   command: hostStopCommandSchema,
   message: z.string(),
   kind: z.literal("no-relaunch").optional(),
 });
 
 export type HostHandoffFailure = z.infer<typeof hostHandoffFailureSchema>;
+
+export const hostHandoffFailureReceiptSchema = hostHandoffFailureSchema.extend({
+  supersededDeadWorkerIds: z.array(handoffIdSchema).optional(),
+});
 
 export function windowsHandoffErrorOutcome(
   error: CliError,

@@ -18,7 +18,7 @@ import { config } from "../../config";
 import { recordHandedOffMoveRefusal } from "../../data-migration/engine/move-reason";
 import {
   asWindowsHostStopWorker,
-  updateRefusalNeedsHandoffStatus,
+  updateFailureNeedsHandoffStatus,
   windowsHostStopHandoffMode,
   windowsHostStopInputRequired,
   withWindowsWaitingCaller,
@@ -49,7 +49,7 @@ import {
   handoffIdSchema,
   handoffOutcomeReceiptSchema,
   handoffRecordSchema,
-  hostHandoffFailureSchema,
+  hostHandoffFailureReceiptSchema,
   windowsHandoffErrorOutcome,
   type HostHandoffFailure,
   type WindowsHandoffOutcome,
@@ -105,51 +105,48 @@ export async function readWindowsHostHandoffFailure(): Promise<HostHandoffFailur
   if (process.platform !== "win32") return null;
   const profile = homedir();
   const label = serviceLabelFor(config.environment);
+  const parsed = await readFile(lastFailurePath(profile), "utf8")
+    .then((raw) => hostHandoffFailureReceiptSchema.safeParse(JSON.parse(raw)))
+    .catch(() => null);
+  const receipt = parsed?.success === true ? parsed.data : null;
+  const superseded = new Set(receipt?.supersededDeadWorkerIds);
   const names = await readdir(dataBootstrapDir(profile)).catch(() => []);
-  for await (const { request } of deadHandoffs(profile, label, names)) {
+  const ids = claimedHandoffIds(label, names).filter(
+    (id) => !superseded.has(id),
+  );
+  for await (const { request } of deadHandoffs(profile, label, ids)) {
     if (request.kind === "host")
       return { command: request.command, message: UNFINISHED_COMMAND };
   }
-  try {
-    const record = hostHandoffFailureSchema.safeParse(
-      JSON.parse(await readFile(lastFailurePath(profile), "utf8")),
-    );
-    return record.success ? record.data : null;
-  } catch {
-    return null;
-  }
+  if (receipt === null) return null;
+  const { command, kind, message } = receipt;
+  return kind === undefined ? { command, message } : { command, kind, message };
 }
 
 export async function clearWindowsHostHandoffFailure(): Promise<void> {
   if (process.platform !== "win32") return;
-  await clearHandoffFailure(
+  await finishSuccessfulHandoff(
     homedir(),
     serviceLabelFor(config.environment),
+    null,
     null,
   );
 }
 
-async function clearHandoffFailure(
+async function finishSuccessfulHandoff(
   profile: string,
   label: ServiceLabel,
   currentId: string | null,
+  receipt: HostHandoffFailure | null,
 ): Promise<void> {
-  const exclude =
-    currentId === null
-      ? null
-      : `${handoffFilePrefix(label)}${currentId}.claimed.json`;
-  const names = (
-    await readdir(dataBootstrapDir(profile)).catch(() => [])
-  ).filter((name) => name !== exclude);
-  if (claimedHandoffIds(label, names).length > 0) {
-    try {
-      const secured = await secureWindowsHandoffBootstrap(profile);
-      if (secured.ok) await sweepDeadHandoffs(profile, label, names, null);
-    } catch {
-      // Clear the stored failure even when Scheduler cleanup is unavailable.
-    }
-  }
-  await rm(lastFailurePath(profile), { force: true }).catch(() => undefined);
+  // Settle the receipt before Scheduler work. A later outcome can publish
+  // while the sweep is in progress.
+  const last = lastFailurePath(profile);
+  if (receipt === null) await rm(last, { force: true }).catch(() => undefined);
+  else
+    await writeFileAtomic(last, JSON.stringify(receipt)).catch(() => undefined);
+  for await (const dead of otherDeadHandoffs(profile, label, currentId))
+    await retireDeadHandoff(profile, label, dead);
 }
 
 export async function sweepWindowsHandoffsAfterRecovery(
@@ -373,17 +370,31 @@ function claimedHandoffIds(
   return ids;
 }
 
-async function* deadHandoffs(
-  profile: string,
-  label: ServiceLabel,
-  names: readonly string[],
-): AsyncGenerator<{
+async function sameResultlessClaim(
+  paths: { readonly outcome: string; readonly claimed: string },
+  raw: string,
+): Promise<boolean> {
+  // A waiter may remove its result once the worker has removed the claim.
+  return (
+    !(await pendingExists(paths.outcome)) &&
+    (await readFile(paths.claimed, "utf8")) === raw
+  );
+}
+
+type DeadHandoff = {
   readonly id: string;
   readonly request: WindowsHandoffRequest;
   readonly xml: string;
-}> {
+  readonly raw: string;
+};
+
+async function* deadHandoffs(
+  profile: string,
+  label: ServiceLabel,
+  ids: readonly string[],
+): AsyncGenerator<DeadHandoff> {
   const ownership = windowsTaskRelocationDeps().ownership;
-  for (const id of claimedHandoffIds(label, names)) {
+  for (const id of ids) {
     const paths = handoffPaths(profile, label, id);
     try {
       if (
@@ -391,9 +402,8 @@ async function* deadHandoffs(
         (await pendingExists(paths.outcome))
       )
         continue;
-      const parsed = handoffRecordSchema.safeParse(
-        JSON.parse(await readFile(paths.claimed, "utf8")),
-      );
+      const raw = await readFile(paths.claimed, "utf8");
+      const parsed = handoffRecordSchema.safeParse(JSON.parse(raw));
       if (!parsed.success) continue;
       const target = handoffTarget(id, paths.launcher);
       const gate = await gateWindowsTaskVerb(target, "delete", ownership);
@@ -401,53 +411,52 @@ async function* deadHandoffs(
       if (
         (await windowsHandoffTaskState(id, gate.task.xml, runCommand, true)) ===
           "finished" &&
-        !(await pendingExists(paths.outcome))
+        (await sameResultlessClaim(paths, raw))
       )
-        yield { id, request: parsed.data.request, xml: gate.task.xml };
+        yield { id, request: parsed.data.request, xml: gate.task.xml, raw };
     } catch {
       // An unreadable record or task cannot prove a worker ended.
     }
   }
 }
 
-async function sweepDeadHandoffs(
+async function* otherDeadHandoffs(
   profile: string,
   label: ServiceLabel,
-  names: readonly string[],
-  failurePath: string | null,
-): Promise<ReadonlySet<string>> {
-  const dead = new Set<string>();
-  for await (const { id, request, xml } of deadHandoffs(
-    profile,
-    label,
-    names,
-  )) {
-    dead.add(id);
-    const paths = handoffPaths(profile, label, id);
-    try {
-      if (request.kind === "host" && failurePath !== null) {
-        await writeFileAtomic(
-          failurePath,
-          JSON.stringify({
-            command: request.command,
-            message: UNFINISHED_COMMAND,
-          }),
-        );
-      }
-      if (
-        !(await removeTask(handoffTarget(id, paths.launcher), paths.launcher, {
-          expectedXml: xml,
-        }))
-      )
-        continue;
+  currentId: string | null,
+): AsyncGenerator<DeadHandoff> {
+  const names = await readdir(dataBootstrapDir(profile)).catch(() => []);
+  const ids = claimedHandoffIds(label, names).filter((id) => id !== currentId);
+  if (ids.length === 0) return;
+  const secured = await secureWindowsHandoffBootstrap(profile).catch(
+    () => null,
+  );
+  if (secured?.ok === true) yield* deadHandoffs(profile, label, ids);
+}
+
+async function retireDeadHandoff(
+  profile: string,
+  label: ServiceLabel,
+  dead: DeadHandoff,
+): Promise<void> {
+  const paths = handoffPaths(profile, label, dead.id);
+  try {
+    if (
+      (await sameResultlessClaim(paths, dead.raw)) &&
+      (await removeTask(
+        handoffTarget(dead.id, paths.launcher),
+        paths.launcher,
+        {
+          expectedXml: dead.xml,
+        },
+      ))
+    )
       await Promise.allSettled(
         Object.values(paths).map((path) => rm(path, { force: true })),
       );
-    } catch {
-      // Keep the evidence for a later sweep if the status could not be saved.
-    }
+  } catch {
+    // A later sweep can retry task and file cleanup.
   }
-  return dead;
 }
 
 async function handoffFilesAreOld(
@@ -472,12 +481,17 @@ async function sweepWindowsHandoffs(
   label: ServiceLabel,
   names: readonly string[],
 ): Promise<void> {
-  const dead = await sweepDeadHandoffs(
+  const dead = new Set<string>();
+  for await (const handoff of deadHandoffs(
     profile,
     label,
-    names,
-    lastFailurePath(profile),
-  );
+    claimedHandoffIds(label, names),
+  )) {
+    dead.add(handoff.id);
+    // The task and claim are what host status reads for an unfinished worker.
+    if (handoff.request.kind === "move")
+      await retireDeadHandoff(profile, label, handoff);
+  }
   const prefix = handoffFilePrefix(label);
   const cutoff = Date.now() - ABANDONED_HANDOFF_AGE_MS;
   const ids = new Set<string>();
@@ -940,7 +954,7 @@ export async function runWindowsHostStopWorker(
           () => execute(record.request),
         );
       const result = await execute(record.request);
-      updateNeedsHandoffStatus = updateRefusalNeedsHandoffStatus();
+      updateNeedsHandoffStatus = updateFailureNeedsHandoffStatus();
       return result;
     });
   } catch (error) {
@@ -952,8 +966,6 @@ export async function runWindowsHostStopWorker(
           : "Traycer could not start the command. Run it again.";
   }
   try {
-    // A successful hand-off retires earlier dead receipts before writing
-    // its own outcome, including a restart that deliberately did not relaunch.
     // A move's failure goes where its hand-off line sent the person, `traycer data status`:
     // the engine records its own, the worker one thrown before the move ran.
     // Detached updates that deliberately leave another attempt's status
@@ -963,7 +975,7 @@ export async function runWindowsHostStopWorker(
     const last = lastFailurePath(profile);
     try {
       if (outcome.exitCode === 0) {
-        await clearHandoffFailure(profile, label, id);
+        let receipt: HostHandoffFailure | null = null;
         if (
           record.request.kind === "host" &&
           typeof outcome.data === "object" &&
@@ -975,15 +987,13 @@ export async function runWindowsHostStopWorker(
               "restartedLabel" in outcome.data &&
               outcome.data.restartedLabel === null))
         ) {
-          await writeFileAtomic(
-            last,
-            JSON.stringify({
-              command: record.request.command,
-              kind: "no-relaunch",
-              message: outcome.text.at(-1) ?? "Traycer did not restart.",
-            }),
-          );
+          receipt = {
+            command: record.request.command,
+            kind: "no-relaunch",
+            message: outcome.text.at(-1) ?? "Traycer did not restart.",
+          };
         }
+        await finishSuccessfulHandoff(profile, label, id, receipt);
       } else if (record.request.kind === "move") {
         if (startFailure !== null)
           await recordHandedOffMoveRefusal(
@@ -997,6 +1007,12 @@ export async function runWindowsHostStopWorker(
         record.request.command !== "host update" ||
         updateNeedsHandoffStatus
       ) {
+        // Only retire failures already observed before this receipt was
+        // published. A worker that dies later still has its own evidence.
+        const predecessors: DeadHandoff[] = [];
+        for await (const dead of otherDeadHandoffs(profile, label, id)) {
+          if (dead.request.kind === "host") predecessors.push(dead);
+        }
         await writeFileAtomic(
           last,
           JSON.stringify({
@@ -1006,8 +1022,13 @@ export async function runWindowsHostStopWorker(
               outcome.error?.message ??
               outcome.text.at(-1) ??
               UNFINISHED_COMMAND,
+            ...(predecessors.length === 0
+              ? {}
+              : { supersededDeadWorkerIds: predecessors.map(({ id }) => id) }),
           }),
         );
+        for (const dead of predecessors)
+          await retireDeadHandoff(profile, label, dead);
       }
     } catch {
       // A status that cannot be written must not keep the result from the caller.

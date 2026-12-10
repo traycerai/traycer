@@ -506,7 +506,7 @@ describe("hostStatusCommand - observational (CLI-001)", () => {
     } as const;
     const write = (
       attempt: Omit<HostUpdateLastAttempt, "recordedAt">,
-    ): Promise<void> =>
+    ): Promise<boolean> =>
       writeHostUpdateLastAttempt(hostHomeDir("production"), attempt, {
         info: vi.fn(),
       });

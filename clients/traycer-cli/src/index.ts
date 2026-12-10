@@ -34,7 +34,10 @@ import {
   selectsDataControlCommand,
 } from "./data-migration/commands/data-control-entry";
 import { runHandedOffDataMove } from "./data-migration/commands/data-migrate";
-import { withWindowsEnsureUntilMutate } from "./host/windows-host-stop-handoff";
+import {
+  noteUpdateFailureWithoutStatus,
+  withWindowsEnsureUntilMutate,
+} from "./host/windows-host-stop-handoff";
 import {
   clearWindowsHostHandoffFailure,
   handoffWindowsHostStop,
@@ -211,6 +214,7 @@ import {
 } from "./runner/exit";
 import { parsePositiveIntegerArg } from "./runner/parse-positive-integer-arg";
 import {
+  processFatalCommandError,
   runCommand,
   runCommandWithExit,
   type CommandFn,
@@ -511,16 +515,25 @@ function withRunner(
         },
         flags,
         async (code) => {
-          const fatal = isProcessFatal();
-          if (fatal || worker.outcome?.exitCode !== code)
+          const outcome = worker.outcome;
+          if (isProcessFatal()) {
+            if (worker.command === "host update")
+              noteUpdateFailureWithoutStatus();
+            worker.outcome = windowsHandoffErrorOutcome(
+              processFatalCommandError(
+                outcome?.error === null ? outcome : null,
+              ),
+            );
+          } else if (outcome?.exitCode !== code) {
             worker.outcome = windowsHandoffErrorOutcome(
               cliError({
                 code: CLI_ERROR_CODES.UNEXPECTED,
                 message: "Traycer could not confirm the command finished.",
                 details: null,
-                exitCode: fatal ? 1 : code,
+                exitCode: code,
               }),
             );
+          }
         },
       );
       return;

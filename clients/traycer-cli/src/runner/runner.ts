@@ -5,6 +5,7 @@ import { errorFromUnknown } from "../logger";
 import { withBoundedWaitProgress } from "./bounded-wait-progress";
 import {
   CLI_ERROR_CODES,
+  cliError,
   type CliError,
   EXPECTED_CLI_ERROR_CODES,
   toCliError,
@@ -59,6 +60,20 @@ export interface CommandResult {
 }
 
 export type CommandFn = (ctx: CommandContext) => Promise<CommandResult>;
+
+export function processFatalCommandError(
+  result: Pick<CommandResult, "exitCode" | "data"> | null,
+): CliError {
+  return cliError({
+    code: CLI_ERROR_CODES.UNEXPECTED,
+    message: "the CLI process failed while this command was running",
+    details:
+      result === null
+        ? null
+        : { commandExitCode: result.exitCode, commandResult: result.data },
+    exitCode: 1,
+  });
+}
 
 // Drives a single command end-to-end:
 //   1. Resolve runtime flags + env into a RuntimeContext.
@@ -193,12 +208,9 @@ export async function runCommandWithExit(
     if (result.human !== null) {
       output.human(result.human);
     }
-    output.emitError(
-      CLI_ERROR_CODES.UNEXPECTED,
-      "the CLI process failed while this command was running",
-      { commandExitCode: result.exitCode, commandResult: result.data },
-    );
-    await finish(1);
+    const error = processFatalCommandError(result);
+    output.emitError(error.code, error.message, error.details);
+    await finish(error.exitCode);
     return;
   }
   runtime.logger.info("CLI command completed", {

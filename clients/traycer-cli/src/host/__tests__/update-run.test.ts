@@ -17,7 +17,7 @@ import {
 import { HOST_STORE_FORMAT_REFUSAL_MESSAGE } from "@traycer-clients/shared/host-update/store-format-refusal-copy";
 import {
   asWindowsHostStopWorker,
-  updateRefusalNeedsHandoffStatus,
+  updateFailureNeedsHandoffStatus,
 } from "../windows-host-stop-handoff";
 import { SERVICE_RUNS_ANOTHER_HOME } from "../../service/home-binding";
 import type { stopHostForRestartWithAttempt } from "../update-mutation";
@@ -2090,7 +2090,7 @@ describe("runHostUpdate - bound intents", () => {
               versionRequest: "2.0.0",
               onUpdateLockWait: (notice) => notices.push(notice),
             }).catch((error: unknown) => {
-              needsHandoffStatus = updateRefusalNeedsHandoffStatus();
+              needsHandoffStatus = updateFailureNeedsHandoffStatus();
               throw error;
             }),
           ),
@@ -10934,6 +10934,33 @@ describe("runHostUpdate - every exit records the attempt", () => {
       attemptId: null,
     });
   });
+
+  it.each([false, true])(
+    "requests hand-off status only when a refused update diagnostic write fails: %s",
+    async (writeFails) => {
+      await seedInstalled("1.0.0");
+      if (writeFails)
+        await mkdir(join(currentHome.value, "update-last-attempt.json"));
+      let fallback = false;
+      await expect(
+        asWindowsHostStopWorker("exit", () =>
+          runUpdate({
+            versionRequest: "2.0.0",
+            registryClient: unreachableRegistry(),
+          }).catch((error: unknown) => {
+            fallback = updateFailureNeedsHandoffStatus();
+            throw error;
+          }),
+        ),
+      ).rejects.toThrow();
+      expect(fallback).toBe(writeFails);
+      if (!writeFails)
+        expect(await last()).toMatchObject({
+          outcome: "refused",
+          targetVersion: "2.0.0",
+        });
+    },
+  );
 
   it("a claim the executor rejects is refused", async () => {
     await seedInstalled("1.0.0");

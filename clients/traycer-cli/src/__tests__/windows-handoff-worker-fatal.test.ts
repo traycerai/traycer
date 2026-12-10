@@ -9,6 +9,8 @@ const state = vi.hoisted(() => ({
   before: [] as object[],
   calls: [] as string[],
   commandExit: 0,
+  command: "host restart" as "host restart" | "host update",
+  needsStatus: false,
 }));
 vi.mock("../service/windows-host-stop", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../service/windows-host-stop")>()),
@@ -18,11 +20,16 @@ vi.mock("../service/windows-host-stop", async (importOriginal) => ({
     execute: (request: WindowsHandoffRequest) => Promise<WindowsHandoffOutcome>,
   ) => {
     try {
-      const outcome = await execute({
-        kind: "host",
-        command: "host restart",
-        args: ["host", "restart"],
-        cwd: process.cwd(),
+      const worker = await import("../host/windows-host-stop-handoff");
+      const outcome = await worker.asWindowsHostStopWorker("exit", async () => {
+        const result = await execute({
+          kind: "host",
+          command: state.command,
+          args: state.command.split(" "),
+          cwd: process.cwd(),
+        });
+        state.needsStatus = worker.updateFailureNeedsHandoffStatus();
+        return result;
       });
       state.done.resolve(outcome);
       return outcome.exitCode;
@@ -49,23 +56,31 @@ vi.mock("../runner/exit", async (importOriginal) => ({
   finishAndExit: () => Promise.resolve(),
   finishAfterProcessFatal: () => Promise.resolve(),
 }));
+async function runBody() {
+  state.calls.push("stop");
+  await new Promise<void>((resolve) =>
+    setImmediate(() => {
+      const handler = process
+        .listeners("uncaughtException")
+        .find((listener) => !state.before.includes(listener));
+      if (handler === undefined)
+        throw new Error("worker did not install fatal handler");
+      handler(new Error("worker fatal"), "uncaughtException");
+      resolve();
+    }),
+  );
+  state.calls.push("start");
+  return {
+    data: { restarted: true },
+    human: "finished",
+    exitCode: state.commandExit,
+  };
+}
 vi.mock("../commands/host-restart", () => ({
-  buildHostRestartCommand: () => async () => {
-    state.calls.push("stop");
-    await new Promise<void>((resolve) =>
-      setImmediate(() => {
-        const handler = process
-          .listeners("uncaughtException")
-          .find((listener) => !state.before.includes(listener));
-        if (handler === undefined)
-          throw new Error("worker did not install fatal handler");
-        handler(new Error("worker fatal"), "uncaughtException");
-        resolve();
-      }),
-    );
-    state.calls.push("start");
-    return { data: null, human: "finished", exitCode: state.commandExit };
-  },
+  buildHostRestartCommand: () => runBody,
+}));
+vi.mock("../commands/host-update", () => ({
+  buildHostUpdateCommand: () => runBody,
 }));
 
 const originalArgv = [...process.argv];
@@ -88,6 +103,8 @@ it.each([0, 1])(
     state.done = Promise.withResolvers<unknown>();
     state.calls = [];
     state.commandExit = code;
+    state.command = "host restart";
+    state.needsStatus = false;
     state.before = [
       ...process.listeners("uncaughtException"),
       ...process.listeners("unhandledRejection"),
@@ -105,7 +122,38 @@ it.each([0, 1])(
     expect(state.calls).toEqual(["stop", "start"]);
     expect(outcome).toMatchObject({
       exitCode: 1,
-      error: { message: "Traycer could not confirm the command finished." },
+      error: {
+        code: "E_UNEXPECTED",
+        details: { commandExitCode: code, commandResult: { restarted: true } },
+      },
     });
   },
 );
+
+it("a fatal detached update requests a hand-off status after its command completes", async () => {
+  vi.resetModules();
+  state.done = Promise.withResolvers<unknown>();
+  state.calls = [];
+  state.commandExit = 0;
+  state.command = "host update";
+  state.needsStatus = false;
+  state.before = [
+    ...process.listeners("uncaughtException"),
+    ...process.listeners("unhandledRejection"),
+  ];
+  process.argv = [
+    process.execPath,
+    "traycer",
+    "--windows-host-stop-worker",
+    "77777777-7777-4777-8777-777777777777",
+  ];
+  vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+  await import("../index");
+  await expect(state.done.promise).resolves.toMatchObject({
+    exitCode: 1,
+    error: { code: "E_UNEXPECTED" },
+  });
+  expect(state.calls).toEqual(["stop", "start"]);
+  expect(state.needsStatus).toBe(true);
+});
