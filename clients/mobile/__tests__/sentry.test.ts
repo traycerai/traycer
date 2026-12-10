@@ -1984,7 +1984,7 @@ describe("what leaves the phone", () => {
     const sent = startClientWith([webWorkerIntegration({ worker: [] })]);
     approveVisibleScreen({
       kind: "canvas",
-      counts: { boards: 200, liveBoards: 3 },
+      counts: { boards: 200, liveBoards: 3, inCanvasPage: true },
     });
     // The teardown queues this render, which withdraws the counts, and then
     // reports the fatal. Captured in place, the fatal still has both.
@@ -2003,6 +2003,7 @@ describe("what leaves the phone", () => {
     expect(fieldOf(fieldOf(fatal, "contexts"), "screen_details")).toEqual({
       boards: 200,
       live_boards: 3,
+      canvas_page: true,
     });
   });
 });

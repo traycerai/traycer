@@ -4,14 +4,16 @@ import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-sel
 import { useVisibleCanvasCountsStore } from "@/stores/visible-canvas-counts-store";
 
 /**
- * Publishes this canvas's board counts while it is on screen, for the phone's
- * crash reports (`useVisibleCanvasCountsStore`), and takes them back when it
- * is hidden or unmounts.
+ * Publishes this canvas's board counts while it is on screen, with whether it
+ * is drawn in the canvas page, for the phone's crash reports
+ * (`useVisibleCanvasCountsStore`), and takes them back when it is hidden or
+ * unmounts.
  */
 export function usePublishVisibleCanvasCounts(
   artifactId: string,
   boards: number,
   liveBoards: number,
+  inCanvasPage: boolean,
 ): void {
   const paneVisible = usePaneVisible();
   const tabSelected = useTabBodySelected();
@@ -22,6 +24,7 @@ export function usePublishVisibleCanvasCounts(
       byArtifactId: new Map(state.byArtifactId).set(artifactId, {
         boards,
         liveBoards,
+        inCanvasPage,
       }),
     }));
     return () => {
@@ -31,5 +34,5 @@ export function usePublishVisibleCanvasCounts(
         return { byArtifactId };
       });
     };
-  }, [artifactId, visible, boards, liveBoards]);
+  }, [artifactId, visible, boards, liveBoards, inCanvasPage]);
 }

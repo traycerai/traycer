@@ -217,6 +217,50 @@ function openOnFakeClock() {
   return open().page;
 }
 
+describe("openCanvasPage giving up", () => {
+  function warnings() {
+    return vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  }
+
+  it("says so when the app is given no window", () => {
+    const warn = warnings();
+    vi.spyOn(window, "open").mockReturnValue(null);
+
+    expect(openCanvasPage()).toBeNull();
+    expect(warn.mock.calls).toEqual([
+      [
+        "[canvas-page] not opened: window.open gave no window; the canvas is drawn in the app's page",
+      ],
+    ]);
+  });
+
+  it("says so, and closes the window, when the page's script does not run", () => {
+    const warn = warnings();
+    const { view, close } = stubWindowOpen();
+    // The script's definition goes nowhere, as if it had never run.
+    Object.defineProperty(view, "postToFrame", {
+      get: () => undefined,
+      set: () => undefined,
+    });
+
+    expect(openCanvasPage()).toBeNull();
+    expect(warn.mock.calls).toEqual([
+      [
+        "[canvas-page] not opened: the page's script did not run; the canvas is drawn in the app's page",
+      ],
+    ]);
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("says nothing when the page opens", () => {
+    const warn = warnings();
+
+    open();
+
+    expect(warn).not.toHaveBeenCalled();
+  });
+});
+
 describe("openCanvasPage sharpness", () => {
   it("sends a change once it has held for 150 ms", () => {
     const page = openOnFakeClock();
