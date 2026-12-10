@@ -123,13 +123,18 @@ export type LandingSendOutcome = "landed" | "given-up";
 const CREATE_FAILED = "Couldn't create the epic.";
 
 /** This window's creates in flight, each cancelled at its send's deadline. */
-const deadlines = new Map<string, AbortController>();
+const deadlines = new Map<string, { controller: AbortController; at: number }>();
 
 /** The signal that cancels this window's create of `epicId` at its deadline. */
 export function landingSendDeadlineSignal(
   epicId: string,
 ): AbortSignal | undefined {
-  return deadlines.get(epicId)?.signal;
+  return deadlines.get(epicId)?.controller.signal;
+}
+
+export function landingSendDeadlineCheck(epicId: string): (() => boolean) | undefined {
+  const deadline = deadlines.get(epicId);
+  return deadline === undefined ? undefined : () => Date.now() >= deadline.at;
 }
 
 /** This window's Send, from the composer's side. */
@@ -254,7 +259,8 @@ function armLandingSendDeadline(
   stamp: LandingSendStamp,
 ): () => void {
   const controller = new AbortController();
-  deadlines.set(stamp.epicId, controller);
+  const deadline = { controller, at: deadlineOf(stamp) };
+  deadlines.set(stamp.epicId, deadline);
   const cancel = (): void => {
     controller.abort();
   };
@@ -262,7 +268,7 @@ function armLandingSendDeadline(
   const disarm = (): void => {
     clearTimeout(timer);
     stop();
-    if (deadlines.get(stamp.epicId) === controller)
+    if (deadlines.get(stamp.epicId) === deadline)
       deadlines.delete(stamp.epicId);
   };
   const stop = useLandingSendStamps.subscribe((state) => {

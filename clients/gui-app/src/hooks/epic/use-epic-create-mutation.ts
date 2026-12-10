@@ -3,6 +3,7 @@ import {
   type QueryClient,
   type UseMutationResult,
 } from "@tanstack/react-query";
+import { useRef } from "react";
 import {
   HostMethodVersionUnsatisfiedError,
   HostRpcError,
@@ -58,7 +59,8 @@ import {
   createOutcomeIsDecidable,
   pollEpicExistence,
 } from "@/lib/epics/epic-existence-poll";
-import { landingSendDeadlineSignal } from "@/lib/epics/held-landing-sends";
+import { landingSendDeadlineCheck, landingSendDeadlineSignal } from "@/lib/epics/held-landing-sends";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { reportEpicCreateRefusal } from "@/lib/epics/report-epic-create-refusal";
 import { hashOnlyImageHashes } from "@/lib/composer/image-atoms";
 import {
@@ -77,6 +79,7 @@ import {
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 
 interface CreateEpicMutationContext {
+  readonly pastDeadline: (() => boolean) | undefined;
   readonly hostId: string | null;
   readonly userId: string | null;
   /**
@@ -111,6 +114,7 @@ export function useEpicCreateForClient(
   CreateEpicMutationContext
 > {
   const queryClient = useQueryClient();
+  const deadlines = useRef(new WeakMap<object, () => boolean>());
   // The label the composer's own inline refusal names the device by, so the
   // toast says the sentence the composer shows for that device.
   const hostEntries = useHostDirectoryList().data ?? null;
@@ -194,9 +198,15 @@ export function useEpicCreateForClient(
       return redispatch();
     },
     mapDispatchError: asCreateWithoutCloudVerdictError,
-    // A landing Send's create is cancelled at its deadline, so a host that
-    // comes back later never receives it from this window.
     signalFor: (variables) => landingSendDeadlineSignal(variables.epic.id),
+    dispatchSignalFor: (variables) => {
+      const pastDeadline = landingSendDeadlineCheck(variables.epic.id);
+      if (pastDeadline !== undefined) deadlines.current.set(variables, pastDeadline);
+      else deadlines.current.delete(variables);
+      return pastDeadline === undefined
+        ? undefined
+        : guardHostDispatch(new AbortController().signal, () => !pastDeadline());
+    },
     options: {
       onMutate: (variables) => {
         Analytics.getInstance().track(AnalyticsEvent.TaskCreationStarted, {
@@ -205,6 +215,7 @@ export function useEpicCreateForClient(
           workspace_count: variables.workspaces.length,
         });
         return {
+          pastDeadline: deadlines.current.get(variables),
           hostId: client?.getActiveHostId() ?? null,
           userId: client?.getRequestContextUserId() ?? null,
           teamSlug: teamSlugFor(variables.owner ?? null),
@@ -222,6 +233,7 @@ export function useEpicCreateForClient(
         // never emits that pair, so reading the refusal first is what keeps a
         // shape the host cannot produce from being read as a create.
         if (response.refusal !== undefined) {
+          if (ctx.pastDeadline?.() === true) return;
           Analytics.getInstance().track(AnalyticsEvent.TaskCreationFailed, {
             source: "direct_ui",
             mode: "chat",
@@ -268,6 +280,7 @@ export function useEpicCreateForClient(
         patchCreatedTaskIntoCloudTaskCaches(queryClient, ctx, task);
       },
       onError: (error, variables, ctx) => {
+        if (ctx?.pastDeadline?.() === true) return;
         Analytics.getInstance().track(AnalyticsEvent.TaskCreationFailed, {
           source: "direct_ui",
           mode: "chat",
@@ -335,6 +348,7 @@ export function useEpicCreateForClient(
           epicId: variables.epic.id,
         }).then(
           (verdict) => {
+            if (ctx?.pastDeadline?.() === true) return;
             // Silence ONLY on a positive find. `absent` and `unknown` are
             // different facts warranting the same words: the first says the
             // create did not land, the second says the poll could not tell -
@@ -348,6 +362,7 @@ export function useEpicCreateForClient(
           },
           // A poll that rejected could not tell either.
           () => {
+            if (ctx?.pastDeadline?.() === true) return;
             toastCreateOutcomeUnknown(error);
           },
         );
