@@ -67,7 +67,11 @@ describe("FileTokenStore watcher self-healing (synthetic stream errors)", () => 
   const decoyDirs: string[] = [];
 
   beforeEach(() => {
-    homeDir = mkdtempSync(join(tmpdir(), "traycer-watcher-error-test-"));
+    // Long form: a Windows temp directory can be an 8.3 short path, and libuv
+    // aborts the process on a watch event under one.
+    homeDir = realpathSync.native(
+      mkdtempSync(join(tmpdir(), "traycer-watcher-error-test-")),
+    );
     sandboxHome(homeDir);
   });
 
@@ -183,7 +187,9 @@ describe("FileTokenStore watcher self-healing (synthetic stream errors)", () => 
       // can surface the snapshot. (Watching the real dir made this vacuous:
       // the chmod that heals the read is itself an event in that dir, and it
       // delivered the change even with the retry deleted.)
-      const decoyDir = mkdtempSync(join(tmpdir(), "traycer-watch-decoy-"));
+      const decoyDir = realpathSync.native(
+        mkdtempSync(join(tmpdir(), "traycer-watch-decoy-")),
+      );
       decoyDirs.push(decoyDir);
       const created: FSWatcher[] = [];
       const store = new FileTokenStore({
