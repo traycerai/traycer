@@ -119,5 +119,15 @@ export function countingCoverage(
       containmentCheck();
       return actual.snapshotContainsBodyProof(...args);
     },
+    snapshotHoldsHistory: (a: YjsModule.Snapshot, b: YjsModule.Snapshot) => {
+      containmentCheck();
+      return actual.snapshotHoldsHistory(a, b);
+    },
+    snapshotExtendsNatively: (
+      ...args: Parameters<typeof actual.snapshotExtendsNatively>
+    ) => {
+      containmentCheck();
+      return actual.snapshotExtendsNatively(...args);
+    },
   };
 }

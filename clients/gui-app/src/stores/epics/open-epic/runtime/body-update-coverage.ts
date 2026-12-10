@@ -56,6 +56,24 @@ export function sharesHistory(
   return false;
 }
 
+/**
+ * Whether a write typed on `before`, ending at `after`, can go to
+ * `destination` as it was typed. A write typed on the empty document is
+ * contained in every document; `destination` shares its history only if it
+ * holds some of the write itself. One that holds none of it, but holds the
+ * same words, holds them under other items, and a native write adds them
+ * twice.
+ */
+export function snapshotExtendsNatively(
+  destination: Y.Snapshot,
+  before: Y.Snapshot,
+  after: Y.Snapshot,
+): boolean {
+  return before.sv.size > 0
+    ? snapshotContainsSnapshot(destination, before)
+    : sharesHistory(destination.sv, after.sv);
+}
+
 export function snapshotContainsBodyUpdate(
   covered: Y.Snapshot,
   update: Uint8Array,

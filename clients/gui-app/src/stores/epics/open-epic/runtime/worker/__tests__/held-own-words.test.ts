@@ -795,6 +795,28 @@ describe.each(paths)(
   },
 );
 
+describe.each(paths)(
+  "a writer's own formatting the server's copy lacks, on the %s path",
+  (path) => {
+    it("keeps the writer's paragraph when the server's holds its words without its bold", () => {
+      const writer = writerOf([P(base)]);
+      writer.edit(() =>
+        withParagraph(writer.doc, [0], (paragraph) => {
+          const leaf = paragraph.get(0);
+          if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+          leaf.insert(leaf.length, typed, { bold: {} });
+        }),
+      );
+      const head = replica(201, [P(base + typed)]);
+      const { after } = stage(path, head, writer.held, new OwedBodyWork());
+      expect(shape(after)).toEqual([
+        html(P(base + typed)),
+        `<paragraph>${base}<bold>${typed}</bold></paragraph>`,
+      ]);
+    });
+  },
+);
+
 describe("a live carry onto a second computer's document that holds the writer's paragraph as equal text", () => {
   it("keeps that paragraph alone when its formatting differs", () => {
     const writer = writerOf([P(base)]);

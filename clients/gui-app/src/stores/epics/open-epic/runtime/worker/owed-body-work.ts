@@ -19,7 +19,7 @@ import {
   snapshotContainsBodyProof,
   snapshotContainsSnapshot,
   snapshotHoldsHistory,
-  sharesHistory,
+  snapshotExtendsNatively,
   type BodyBatchProof,
 } from "../body-update-coverage";
 
@@ -542,24 +542,6 @@ function addsNewStruct(
   return false;
 }
 
-/**
- * Whether a write typed on `before`, ending at `after`, can go to
- * `destination` as it was typed. A write typed on the empty document is
- * contained in every document; `destination` shares its history only if it
- * holds some of the write itself. One that holds none of it, but holds the
- * same words, holds them under other items, and a native write adds them
- * twice.
- */
-function extendsNatively(
-  destination: Y.Snapshot,
-  before: Y.Snapshot,
-  after: Y.Snapshot,
-): boolean {
-  return before.sv.size > 0
-    ? snapshotContainsSnapshot(destination, before)
-    : sharesHistory(destination.sv, after.sv);
-}
-
 /** A native cut that continues the previous one, or the authority itself. */
 function continuedInterval(
   interval: BodyCarryInterval | undefined,
@@ -573,7 +555,7 @@ function continuedInterval(
     after === null ||
     !snapshotContainsSnapshot(after, before) ||
     (previous === null
-      ? !extendsNatively(authority, before, after)
+      ? !snapshotExtendsNatively(authority, before, after)
       : !Y.equalSnapshots(previous, before)) ||
     !addsNewStruct(before, after, resident)
   )
@@ -1217,7 +1199,7 @@ export class OwedBodyWork {
       const native =
         authority !== null &&
         nativeBasis !== null &&
-        extendsNatively(nativeBasis, from, to);
+        snapshotExtendsNatively(nativeBasis, from, to);
       let written: Chunk | null;
       let blocks: BodyBlockTargets | undefined;
       if (native) {
@@ -1346,7 +1328,7 @@ export class OwedBodyWork {
       const available = pendingWrites.has(write) ? seed : saved;
       if (available === null) return false;
       if (write.native)
-        return extendsNatively(available, write.before, write.after);
+        return snapshotExtendsNatively(available, write.before, write.after);
       return (
         snapshotContainsBodyProof(available, write.proof) ||
         snapshotHoldsHistory(available, write.destination)

@@ -1,4 +1,4 @@
-import type { Fragment, Node as ProseMirrorNode } from "@tiptap/pm/model";
+import type { Fragment, Mark, Node as ProseMirrorNode } from "@tiptap/pm/model";
 import {
   canonicalJsonStringify,
   isJsonValue,
@@ -567,9 +567,10 @@ function theirsThenOurs(
  * name them. Placing the authored paragraph beside it would show those words
  * twice. Text added before the end of the writer's could have taken the
  * writer's characters' places, so it proves nothing. A writer who removed or
- * replaced text is not held by a seed that still has it. All must hold text
- * only: a hard break or another inline element is not text, and its change
- * stays the merge's to place.
+ * replaced text is not held by a seed that still has it, nor is a writer's
+ * mark the seed's characters lack. All must hold text only: a hard break or
+ * another inline element is not text, and its change stays the merge's to
+ * place.
  */
 function holdsAuthoredText(
   base: Block | undefined,
@@ -587,8 +588,39 @@ function holdsAuthoredText(
     addsInOnePlace(ours, before) &&
     addsInOnePlace(theirs, ours) &&
     sharedPrefix(theirs, ours) >=
-      sharedPrefix(ours, before) + ours.length - before.length
+      sharedPrefix(ours, before) + ours.length - before.length &&
+    holdsAuthoredMarks(authored, seed, ours, theirs)
   );
+}
+
+/** Each character's marks, in a paragraph that holds text only. */
+function characterMarks(block: Block): (readonly Mark[])[] {
+  const value = block.body.values.get(block.child);
+  const marks: (readonly Mark[])[] = [];
+  if (!value || !("type" in value)) return marks;
+  value.forEach((child) => {
+    marks.push(...Array.from(child.text ?? "", () => child.marks));
+  });
+  return marks;
+}
+
+/**
+ * Every mark on the writer's characters is on the seed's characters too,
+ * matched as `addsInOnePlace` matched them: the shared prefix, then the end.
+ */
+function holdsAuthoredMarks(
+  authored: Block,
+  seed: Block,
+  ours: readonly string[],
+  theirs: readonly string[],
+): boolean {
+  const own = characterMarks(authored);
+  const kept = characterMarks(seed);
+  const prefix = sharedPrefix(theirs, ours);
+  return own.every((marks, index) => {
+    const at = index < prefix ? index : theirs.length - (ours.length - index);
+    return marks.every((mark) => mark.isInSet(kept[at] ?? []));
+  });
 }
 
 /** `longer` is `shorter`, or `shorter` with text added in one place. */
