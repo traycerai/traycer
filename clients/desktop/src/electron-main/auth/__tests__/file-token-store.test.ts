@@ -13,6 +13,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   statSync,
   watch,
@@ -704,7 +705,11 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
   }
 
   beforeEach(async () => {
-    homeDir = mkdtempSync(join(tmpdir(), "traycer-file-token-store-"));
+    // Long form: a Windows temp directory can be an 8.3 short path, and libuv
+    // aborts the process on a watch event under one.
+    homeDir = realpathSync.native(
+      mkdtempSync(join(tmpdir(), "traycer-file-token-store-")),
+    );
     previousHome = process.env.HOME;
     sandboxHome(homeDir);
     diskWriteFault.metaTempPrefix = null;
