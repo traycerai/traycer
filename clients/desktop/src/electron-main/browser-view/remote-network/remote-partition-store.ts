@@ -1,12 +1,13 @@
 import { app, session } from "electron";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readdir, readFile, rename } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import {
   browserCookieKeySchema,
-  type BrowserCookieKey,
+  browserRemovedCookieKeySchema,
   type BrowserRemotePartitionCookiesDelta,
+  type BrowserRemovedCookieKey,
   type BrowserStorageCookie,
 } from "@traycer/protocol/host/browser/contracts";
 import { describeLogError, log } from "../../app/logger";
@@ -50,12 +51,94 @@ export const MAX_PENDING_REMOTE_REMOVALS = 16_384;
 /** Removed keys per replayed delta frame, so no single frame grows with the queue. */
 export const PENDING_REMOVAL_DELTA_BATCH = 500;
 
+// The released row shape: a desktop older than `browser.sessions@2.7` reads
+// these rows strictly, so the value digest a removal names is kept apart (see
+// REMOVAL_DIGESTS_FILE_NAME).
 const pendingRemovalSchema = z.strictObject({
   domain: z.string().min(1),
   key: browserCookieKeySchema,
   capturedAt: z.number(),
 });
 type PendingRemotePartitionRemoval = z.infer<typeof pendingRemovalSchema>;
+/**
+ * A pending removal with the values it names, as the two files hold them:
+ * `null` names no value, so it ends any copy of its key.
+ */
+interface PendingRemovalCopy {
+  readonly removal: PendingRemotePartitionRemoval;
+  readonly valueDigests: readonly string[] | null;
+}
+
+/**
+ * The value digest each pending removal names (`browser.sessions@2.7`), kept
+ * beside the index rather than in its rows. A desktop older than 2.7 reads
+ * the index strictly: a row with a field it does not know is unreadable, and
+ * an unreadable row costs that home's sign-ins on this Mac. It never reads
+ * this file. A row with no digest here names no value, as every removal did
+ * before 2.7, so a lost or stale file only makes a removal unconditional.
+ * Keyed by {@link pendingRemovalDigestId}.
+ */
+const REMOVAL_DIGESTS_FILE_NAME =
+  "browser-remote-partition-removal-digests.json";
+const removalDigestsSchema = z.strictObject({
+  /**
+   * The values a row names: one as a string, as a desktop before lists wrote
+   * and still reads, or several as a list, when one window ended several
+   * copies of its key (a rotation and a sign-out).
+   */
+  digests: z.record(z.string(), z.union([z.string(), z.array(z.string())])),
+});
+type RemovalDigests = z.infer<typeof removalDigestsSchema>;
+const EMPTY_REMOVAL_DIGESTS: RemovalDigests = { digests: {} };
+
+/**
+ * The removals this desktop named and sent a home on `browser.sessions@2.7`,
+ * each kept until that home answers `remotePartitionRemovalApplied` for it:
+ * only the answer proves the home's slice holds it. Kept apart from the
+ * index, which an older desktop reads strictly. Keys and value digests only;
+ * no cookie value is kept.
+ *
+ * Losing or corrupting this file fails open: a removal it held is not sent
+ * again, and no longer holds back a sign-in its home sends for that site.
+ */
+const UNANSWERED_REMOVALS_FILE_NAME =
+  "browser-remote-partition-unanswered-removals.json";
+/**
+ * Unanswered removals kept per home. A newer removal of a copy of a key (the
+ * same value, or any when it names none) retires an older one's claim on that
+ * copy, and a removal naming no copy it still claims goes, so only removals
+ * of distinct copies count. Past it the oldest goes first.
+ */
+const MAX_UNANSWERED_REMOTE_REMOVALS = 1_024;
+const unansweredRemovalSchema = z.strictObject({
+  userId: z.string().min(1),
+  hostId: z.string().min(1),
+  removalId: z.string().min(1),
+  domain: z.string().min(1),
+  removedKeys: z.array(browserRemovedCookieKeySchema),
+  capturedAt: z.number(),
+});
+type UnansweredRemoval = z.infer<typeof unansweredRemovalSchema>;
+const unansweredRemovalsSchema = z.strictObject({
+  removals: z.array(unansweredRemovalSchema),
+});
+type UnansweredRemovals = z.infer<typeof unansweredRemovalsSchema>;
+const EMPTY_UNANSWERED_REMOVALS: UnansweredRemovals = { removals: [] };
+
+/**
+ * This desktop install's id, named on every Remove all it sends a home on
+ * `browser.sessions@2.7` (`writerId`), so the home keeps each desktop's
+ * Remove all apart. Minted once, the same for every home and window, and
+ * kept across restarts; Clear local app state mints a new one. A lost or
+ * unreadable file mints a new one too, which can only make a Remove all sent
+ * again apply again.
+ */
+const WRITER_FILE_NAME = "browser-remote-partition-writer.json";
+const writerSchema = z.strictObject({
+  writerId: z.string().min(1).nullable(),
+});
+type Writer = z.infer<typeof writerSchema>;
+const NO_WRITER: Writer = { writerId: null };
 
 const indexEntrySchema = z.strictObject({
   userId: z.string().min(1),
@@ -95,8 +178,21 @@ const EMPTY_INDEX: RemotePartitionIndex = { entries: [] };
 
 let store: StrictJsonFileStore<RemotePartitionIndex> | null = null;
 let persisted: readonly RemotePartitionEntry[] = [];
+let digestStore: StrictJsonFileStore<RemovalDigests> | null = null;
+/** Every pending row's digests, as {@link REMOVAL_DIGESTS_FILE_NAME} holds them. */
+let removalDigests: ReadonlyMap<string, readonly string[]> = new Map();
+let unansweredStore: StrictJsonFileStore<UnansweredRemovals> | null = null;
+/** Oldest first, as {@link UNANSWERED_REMOVALS_FILE_NAME} holds them. */
+let unanswered: readonly UnansweredRemoval[] = [];
+let writerStore: StrictJsonFileStore<Writer> | null = null;
+let writerId: string | null = null;
 /** In-memory partitions opened this run: nothing on disk, so no index row. */
 const inMemory = new Map<string, RemotePartitionEntry>();
+/**
+ * In-memory partitions whose clear has started and not yet succeeded: what
+ * they hold is from before the removal, so no tab may be placed on one.
+ */
+const inMemoryOwingClear = new Set<string>();
 /**
  * Runs before a partition's data is cleared: the network module closes its
  * guests, its sockets and its listener there, so nothing is still using the
@@ -135,6 +231,33 @@ export async function initRemotePartitionStore(
     EMPTY_INDEX,
     (value) => indexSchema.safeParse(value).data ?? EMPTY_INDEX,
   );
+  digestStore = createJsonFileStore<RemovalDigests>(
+    join(dirname(filePath), REMOVAL_DIGESTS_FILE_NAME),
+    EMPTY_REMOVAL_DIGESTS,
+    (value) =>
+      removalDigestsSchema.safeParse(value).data ?? EMPTY_REMOVAL_DIGESTS,
+  );
+  removalDigests = new Map(
+    Object.entries((await digestStore.load()).digests).map(([id, digests]) => [
+      id,
+      typeof digests === "string" ? [digests] : digests,
+    ]),
+  );
+  unansweredStore = createJsonFileStore<UnansweredRemovals>(
+    join(dirname(filePath), UNANSWERED_REMOVALS_FILE_NAME),
+    EMPTY_UNANSWERED_REMOVALS,
+    (value) =>
+      unansweredRemovalsSchema.safeParse(value).data ??
+      EMPTY_UNANSWERED_REMOVALS,
+  );
+  unanswered = (await unansweredStore.load()).removals;
+  writerStore = createJsonFileStore<Writer>(
+    join(dirname(filePath), WRITER_FILE_NAME),
+    NO_WRITER,
+    (value) => writerSchema.safeParse(value).data ?? NO_WRITER,
+  );
+  writerId =
+    (await writerStore.load()).writerId ?? (await mintWriterId(writerStore));
   const read = await readIndexRows(filePath);
   persisted = read.entries;
   if (read.damaged && (await setDamagedIndexAside(filePath))) {
@@ -191,6 +314,37 @@ async function readIndexRows(filePath: string): Promise<{
     });
   }
   return { entries, damaged: dropped > 0 };
+}
+
+/** Kept in memory when it cannot be written, so this run still names one desktop. */
+async function mintWriterId(
+  target: StrictJsonFileStore<Writer>,
+): Promise<string> {
+  const minted = randomUUID();
+  try {
+    await target.saveStrict({ writerId: minted });
+  } catch (error) {
+    log.warn("[remote-network] desktop writer id not written", {
+      error: describeLogError(error),
+    });
+  }
+  return minted;
+}
+
+/** This desktop install's id, named on every Remove all it sends a home. */
+export function remotePartitionWriterId(): string {
+  if (writerId === null) {
+    throw new Error("remote partition store is not initialised");
+  }
+  return writerId;
+}
+
+/** Clear local app state: this desktop names itself anew to every home. */
+export async function renewRemotePartitionWriterId(): Promise<void> {
+  if (writerStore === null) {
+    throw new Error("remote partition store is not initialised");
+  }
+  writerId = await mintWriterId(writerStore);
 }
 
 /** Keeps the damaged index for diagnosis; answers whether it was moved. */
@@ -269,6 +423,11 @@ export function isPersistedRemotePartition(partition: string): boolean {
   return partition.startsWith(PERSISTED_PREFIX);
 }
 
+/** See {@link removeRemotePartitions}. */
+export function remotePartitionOwesClear(partition: string): boolean {
+  return inMemoryOwingClear.has(partition);
+}
+
 /**
  * Per-session in-memory partition for an `isolated` session whose home is a
  * remote computer. Not persisted and never written to the remote partition
@@ -313,6 +472,60 @@ function runSerialized<T>(action: () => Promise<T>): Promise<T> {
     () => undefined,
   );
   return run;
+}
+
+/** One pending row as both files name it: partition, domain, key and time. */
+function pendingRemovalDigestId(
+  partition: string,
+  removal: PendingRemotePartitionRemoval,
+): string {
+  return [
+    partition,
+    removal.domain,
+    cookieKeyId(removal.key),
+    String(removal.capturedAt),
+  ].join("\u0000");
+}
+
+/**
+ * Writes the digests of the rows the index now holds, with `recorded` for rows
+ * just recorded (`null` for one that names no value), and drops every other.
+ * After the index, and best-effort: a digest that fails to reach disk leaves
+ * its removal naming no value after a restart, never a removal lost.
+ */
+async function writeRemovalDigests(
+  recorded: ReadonlyMap<string, readonly string[] | null>,
+): Promise<void> {
+  const live = new Set(
+    persisted.flatMap((entry) =>
+      entry.pendingRemovals.map((removal) =>
+        pendingRemovalDigestId(entry.partition, removal),
+      ),
+    ),
+  );
+  const next = new Map(removalDigests);
+  for (const [id, digests] of recorded) {
+    if (digests === null) next.delete(id);
+    else next.set(id, digests);
+  }
+  removalDigests = new Map([...next].filter(([id]) => live.has(id)));
+  if (digestStore === null) return;
+  try {
+    await digestStore.saveStrict({
+      digests: Object.fromEntries(
+        [...removalDigests].map(([id, digests]) => [
+          id,
+          digests.length === 1 && digests[0] !== undefined
+            ? digests[0]
+            : [...digests],
+        ]),
+      ),
+    });
+  } catch (error) {
+    log.warn("[remote-network] pending removal digests not written", {
+      error: describeLogError(error),
+    });
+  }
 }
 
 function emptyEntry(entry: RemotePartitionRecordInput): RemotePartitionEntry {
@@ -412,6 +625,7 @@ export function recordPendingRemotePartitionForget(
     );
     await store.saveStrict({ entries: next });
     persisted = next;
+    await writeRemovalDigests(new Map());
   });
 }
 
@@ -454,6 +668,38 @@ export function acknowledgeRemotePartitionForget(
 }
 
 /**
+ * Each removal handed to {@link recordPendingRemotePartitionRemovals} whose
+ * write has not settled: the queue's writes wait on each other, and
+ * `persisted` holds it only once its own has run.
+ */
+const queuingRemovals = new Set<{
+  readonly userId: string;
+  readonly hostId: string;
+  readonly site: string;
+}>();
+
+/**
+ * The sites of `(userId, hostId)`'s partition with a removal waiting for a
+ * connection to carry it home: queued, or on its way into the queue.
+ */
+export function pendingRemotePartitionRemovalSites(
+  userId: string,
+  hostId: string,
+): readonly string[] {
+  const sites = new Set<string>();
+  for (const queuing of queuingRemovals) {
+    if (queuing.userId === userId && queuing.hostId === hostId) {
+      sites.add(queuing.site);
+    }
+  }
+  const entry = persisted.find(
+    (candidate) => candidate.userId === userId && candidate.hostId === hostId,
+  );
+  for (const removal of entry?.pendingRemovals ?? []) sites.add(removal.domain);
+  return [...sites];
+}
+
+/**
  * Records pending cookie removals for a persisted remote partition while no
  * live write-back stream can carry them, and prunes any pending removal whose
  * key reappeared in `presentCookies`.
@@ -462,11 +708,11 @@ export function recordPendingRemotePartitionRemovals(input: {
   readonly userId: string;
   readonly hostId: string;
   readonly domain: string;
-  readonly removedKeys: readonly BrowserCookieKey[];
+  readonly removedKeys: readonly BrowserRemovedCookieKey[];
   readonly presentCookies: readonly BrowserStorageCookie[];
   readonly capturedAt: number;
 }): Promise<void> {
-  return runSerialized(async () => {
+  const recorded = runSerialized(async () => {
     const index = persisted.findIndex(
       (entry) => entry.userId === input.userId && entry.hostId === input.hostId,
     );
@@ -482,7 +728,8 @@ export function recordPendingRemotePartitionRemovals(input: {
     const presentIds = new Set(
       input.presentCookies.map((cookie) => cookieKeyId(cookie)),
     );
-    const merged = new Map<string, PendingRemotePartitionRemoval>();
+    // The pending removals of each key, each with the value it names.
+    const pendingByKey = new Map<string, PendingRemovalCopy[]>();
     let pruned = false;
     for (const item of existing.pendingRemovals) {
       const id = cookieKeyId(item.key);
@@ -494,32 +741,84 @@ export function recordPendingRemotePartitionRemovals(input: {
         pruned = true;
         continue;
       }
-      merged.set(`${item.domain}\u0000${id}`, item);
+      const keyId = `${item.domain}\u0000${id}`;
+      pendingByKey.set(keyId, [
+        ...(pendingByKey.get(keyId) ?? []),
+        {
+          removal: item,
+          valueDigests:
+            removalDigests.get(
+              pendingRemovalDigestId(existing.partition, item),
+            ) ?? null,
+        },
+      ]);
     }
     let added = false;
-    for (const key of input.removedKeys) {
+    const recordedDigests = new Map<string, readonly string[] | null>();
+    for (const { valueDigest, ...key } of input.removedKeys) {
       const id = cookieKeyId(key);
       if (presentIds.has(id)) continue;
-      const mapKey = `${input.domain}\u0000${id}`;
-      const prior = merged.get(mapKey);
-      const capturedAt =
-        prior === undefined
-          ? input.capturedAt
-          : Math.max(prior.capturedAt, input.capturedAt);
-      merged.set(mapKey, {
-        domain: input.domain,
-        key,
-        capturedAt,
-      });
+      const keyId = `${input.domain}\u0000${id}`;
+      const priors = pendingByKey.get(keyId) ?? [];
+      // A removal ends one copy of its key, or any copy when it names no
+      // value. It takes over the pending removals of the copies it also ends,
+      // and their time, and leaves every other copy's: the home may still hold
+      // that one. One row per key per time, so a row at the time it lands on
+      // keeps every value both name; a row naming no value still names none.
+      // Never collapsed to no value: a home whose own page wrote another copy
+      // since keeps it.
+      const remaining = (
+        prior: PendingRemovalCopy,
+      ): readonly string[] | null => {
+        if (valueDigest === null) return [];
+        if (prior.valueDigests === null) return null;
+        return prior.valueDigests.filter((digest) => digest !== valueDigest);
+      };
+      let capturedAt = input.capturedAt;
+      for (const prior of priors) {
+        if (
+          valueDigest === null ||
+          (prior.valueDigests?.includes(valueDigest) ?? false)
+        ) {
+          capturedAt = Math.max(capturedAt, prior.removal.capturedAt);
+        }
+      }
+      let valueDigests: readonly string[] | null =
+        valueDigest === null ? null : [valueDigest];
+      const kept: PendingRemovalCopy[] = [];
+      for (const prior of priors) {
+        const rest = remaining(prior);
+        if (rest !== null && rest.length === 0) continue;
+        if (prior.removal.capturedAt === capturedAt) {
+          valueDigests =
+            rest === null || valueDigests === null
+              ? null
+              : [...new Set([...valueDigests, ...rest])];
+          continue;
+        }
+        kept.push({ removal: prior.removal, valueDigests: rest });
+      }
+      const removal = { domain: input.domain, key, capturedAt };
+      const copies = [...kept, { removal, valueDigests }];
+      pendingByKey.set(keyId, copies);
+      for (const copy of copies) {
+        recordedDigests.set(
+          pendingRemovalDigestId(existing.partition, copy.removal),
+          copy.valueDigests,
+        );
+      }
       added = true;
     }
     if (!pruned && !added) return;
     if (store === null) {
       throw new Error("remote partition store is not initialised");
     }
-    const sorted = [...merged.values()].sort(
-      (a, b) => a.capturedAt - b.capturedAt || a.domain.localeCompare(b.domain),
-    );
+    const sorted = [...pendingByKey.values()]
+      .flatMap((entries) => entries.map((entry) => entry.removal))
+      .sort(
+        (a, b) =>
+          a.capturedAt - b.capturedAt || a.domain.localeCompare(b.domain),
+      );
     const capped =
       sorted.length > MAX_PENDING_REMOTE_REMOVALS
         ? sorted.slice(sorted.length - MAX_PENDING_REMOTE_REMOVALS)
@@ -533,10 +832,22 @@ export function recordPendingRemotePartitionRemovals(input: {
     );
     await store.saveStrict({ entries: next });
     persisted = next;
+    await writeRemovalDigests(recordedDigests);
+  });
+  if (input.removedKeys.length === 0) return recorded;
+  const queuing = {
+    userId: input.userId,
+    hostId: input.hostId,
+    site: input.domain,
+  };
+  queuingRemovals.add(queuing);
+  return recorded.finally(() => {
+    queuingRemovals.delete(queuing);
   });
 }
 
 function groupPendingRemovalsByDomain(
+  partition: string,
   removals: readonly PendingRemotePartitionRemoval[],
 ): readonly BrowserRemotePartitionCookiesDelta[] {
   const buckets = new Map<
@@ -544,20 +855,28 @@ function groupPendingRemovalsByDomain(
     {
       readonly domain: string;
       readonly capturedAt: number;
-      readonly removedKeys: BrowserCookieKey[];
+      readonly removedKeys: BrowserRemovedCookieKey[];
     }
   >();
   for (const item of removals) {
     const key = `${item.domain}\u0000${item.capturedAt}`;
+    // One removal per value the row names, or one naming none.
+    const digests: readonly (string | null)[] = removalDigests.get(
+      pendingRemovalDigestId(partition, item),
+    ) ?? [null];
+    const removedKeys = digests.map((valueDigest): BrowserRemovedCookieKey => ({
+      ...item.key,
+      valueDigest,
+    }));
     const existing = buckets.get(key);
     if (existing === undefined) {
       buckets.set(key, {
         domain: item.domain,
         capturedAt: item.capturedAt,
-        removedKeys: [item.key],
+        removedKeys,
       });
     } else {
-      existing.removedKeys.push(item.key);
+      existing.removedKeys.push(...removedKeys);
     }
   }
   return [...buckets.values()]
@@ -579,6 +898,7 @@ function groupPendingRemovalsByDomain(
             start + PENDING_REMOVAL_DELTA_BATCH,
           ),
           capturedAt: bucket.capturedAt,
+          removalId: null,
         });
       }
       return deltas;
@@ -605,6 +925,7 @@ export function flushPendingRemotePartitionWriteBack(
     const existing = persisted[index];
     if (existing === undefined) return true;
     const pendingRemovalDeltas = groupPendingRemovalsByDomain(
+      existing.partition,
       existing.pendingRemovals,
     );
     if (
@@ -632,8 +953,116 @@ export function flushPendingRemotePartitionWriteBack(
     );
     await store.saveStrict({ entries: next });
     persisted = next;
+    await writeRemovalDigests(new Map());
     return true;
   });
+}
+
+function isOfHome(
+  removal: UnansweredRemoval,
+  userId: string,
+  hostId: string,
+): boolean {
+  return removal.userId === userId && removal.hostId === hostId;
+}
+
+function saveUnansweredRemovals(): Promise<void> {
+  return runSerialized(async () => {
+    if (unansweredStore === null) {
+      throw new Error("remote partition store is not initialised");
+    }
+    await unansweredStore.saveStrict({ removals: [...unanswered] });
+  });
+}
+
+/**
+ * A removal just sent to `(userId, hostId)` under `removalId`. It is held at
+ * once, so the next read of {@link unansweredRemotePartitionRemovals} names
+ * it, and is on disk once this resolves.
+ */
+export function recordUnansweredRemotePartitionRemoval(input: {
+  readonly userId: string;
+  readonly hostId: string;
+  readonly removalId: string;
+  readonly delta: BrowserRemotePartitionCookiesDelta;
+}): Promise<void> {
+  const { userId, hostId, removalId, delta } = input;
+  // The values this removal names per key; `null` names none, so ends any.
+  const renamed = new Map<string, Set<string | null>>();
+  for (const key of delta.removedKeys) {
+    const id = cookieKeyId(key);
+    const values = renamed.get(id) ?? new Set<string | null>();
+    values.add(key.valueDigest);
+    renamed.set(id, values);
+  }
+  // An older removal keeps its claim on a copy this one does not end.
+  const endsCopyOf = (key: BrowserRemovedCookieKey): boolean => {
+    const values = renamed.get(cookieKeyId(key));
+    return (
+      values !== undefined && (values.has(null) || values.has(key.valueDigest))
+    );
+  };
+  const narrowed = unanswered.flatMap((removal) => {
+    if (!isOfHome(removal, userId, hostId)) return [removal];
+    const removedKeys = removal.removedKeys.filter((key) => !endsCopyOf(key));
+    if (removedKeys.length === removal.removedKeys.length) return [removal];
+    return removedKeys.length === 0 ? [] : [{ ...removal, removedKeys }];
+  });
+  const ofHome = narrowed.filter((removal) =>
+    isOfHome(removal, userId, hostId),
+  );
+  const overflow = ofHome.length + 1 - MAX_UNANSWERED_REMOTE_REMOVALS;
+  const dropped = new Set(overflow > 0 ? ofHome.slice(0, overflow) : []);
+  unanswered = [
+    ...narrowed.filter((removal) => !dropped.has(removal)),
+    {
+      userId,
+      hostId,
+      removalId,
+      domain: delta.domain,
+      removedKeys: [...delta.removedKeys],
+      capturedAt: delta.capturedAt,
+    },
+  ];
+  return saveUnansweredRemovals();
+}
+
+/**
+ * The removals `(userId, hostId)` has not answered, oldest first, each as the
+ * delta that names it, with the keys no newer one names. They carry no
+ * cookies: the attach snapshot that follows them carries what the partition
+ * holds now.
+ */
+export function unansweredRemotePartitionRemovals(
+  userId: string,
+  hostId: string,
+): readonly (BrowserRemotePartitionCookiesDelta & {
+  readonly removalId: string;
+})[] {
+  return unanswered
+    .filter((removal) => isOfHome(removal, userId, hostId))
+    .map((removal) => ({
+      domain: removal.domain,
+      cookies: [],
+      removedKeys: removal.removedKeys,
+      capturedAt: removal.capturedAt,
+      removalId: removal.removalId,
+    }));
+}
+
+/** The home answered `removalId`, or never can: it is no longer sent. */
+export function retireRemotePartitionRemoval(
+  userId: string,
+  hostId: string,
+  removalId: string,
+): Promise<void> {
+  const next = unanswered.filter(
+    (removal) =>
+      !isOfHome(removal, userId, hostId) || removal.removalId !== removalId,
+  );
+  if (next.length === unanswered.length) return Promise.resolve();
+  unanswered = next;
+  return saveUnansweredRemovals();
 }
 
 /**
@@ -651,7 +1080,9 @@ export function flushPendingRemotePartitionWriteBack(
  *
  * Every selected partition is attempted, whatever the ones before it did, and
  * the first failure is re-thrown at the end; a partition whose clear failed
- * keeps its row, so the next removal tries it again.
+ * keeps its row, so the next removal tries it again. An in-memory one also
+ * owes that clear ({@link remotePartitionOwesClear}) from the moment its
+ * removal starts until one succeeds.
  */
 export function removeRemotePartitions(
   select: (entry: RemotePartitionEntry) => boolean,
@@ -672,12 +1103,15 @@ async function removeNow(
   let failure: { readonly error: unknown } | null = null;
   const removed = new Set<string>();
   for (const entry of chosen) {
+    const inMemoryEntry = !isPersistedRemotePartition(entry.partition);
+    if (inMemoryEntry) inMemoryOwingClear.add(entry.partition);
     try {
       await beforeRemove(entry.partition);
       const partitionSession = session.fromPartition(entry.partition);
       await partitionSession.clearStorageData();
       await partitionSession.clearCache();
       removed.add(entry.partition);
+      if (inMemoryEntry) inMemoryOwingClear.delete(entry.partition);
     } catch (error) {
       failure ??= { error };
       log.warn("[remote-network] partition removal failed", {
@@ -696,11 +1130,26 @@ async function removeNow(
   for (const partition of removed) inMemory.delete(partition);
   const next = persisted.filter((entry) => !removed.has(entry.partition));
   if (next.length !== persisted.length) {
-    if (store === null) {
+    if (store === null || unansweredStore === null) {
       throw new Error("remote partition store is not initialised");
     }
+    const removedRows = persisted.filter((entry) =>
+      removed.has(entry.partition),
+    );
     await store.saveStrict({ entries: next });
     persisted = next;
+    await writeRemovalDigests(new Map());
+    // Its unanswered removals go with the row, as its pending ones do.
+    const keptRemovals = unanswered.filter(
+      (removal) =>
+        !removedRows.some((entry) =>
+          isOfHome(removal, entry.userId, entry.hostId),
+        ),
+    );
+    if (keptRemovals.length !== unanswered.length) {
+      unanswered = keptRemovals;
+      await unansweredStore.saveStrict({ removals: [...unanswered] });
+    }
   }
   if (
     sweep !== null &&

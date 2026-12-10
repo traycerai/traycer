@@ -6,6 +6,7 @@ import {
   type ReactNode,
 } from "react";
 import { toast } from "sonner";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { create } from "zustand";
 import { Check, ChevronRight, Wrench } from "lucide-react";
 import {
@@ -729,7 +730,14 @@ function applyPreset(presetId: LayoutPresetId, reveal: () => void): void {
       toast.dismiss(PRESET_TOAST_ID);
     }
   });
-  presetToastWatch = stopWatching;
+  const stopWatchingAccount = useAuthStore.subscribe((next, previous) => {
+    if (next.contextMetadata?.userId !== previous.contextMetadata?.userId)
+      stopWatchingPresetToast();
+  });
+  presetToastWatch = () => {
+    stopWatching();
+    stopWatchingAccount();
+  };
   toast(
     `${PRESET_LABELS[presetId]} applied. Placement, order and panels kept.`,
     {

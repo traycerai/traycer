@@ -1116,13 +1116,13 @@ export const CHAT_HEAD_DOCUMENT_CORRUPTION_MESSAGES: Readonly<
   Record<ChatHeadDocumentCorruptionReason, string>
 > = {
   "malformed-json":
-    "This chat's stored record is damaged and could not be read.",
+    "This agent's stored record is damaged and could not be read.",
   "parts-envelope-missing":
-    "This chat's stored record is incomplete and could not be opened.",
+    "This agent's stored record is incomplete and could not be opened.",
   "schema-rejected":
-    "This chat's stored record is not in a form this version can read.",
+    "This agent's stored record is not in a form this version can read.",
   "parts-envelope-mismatch":
-    "This chat's stored record disagrees with itself and could not be opened.",
+    "This agent's stored record disagrees with itself and could not be opened.",
 };
 
 function corruptDocument(
@@ -1326,7 +1326,7 @@ export function gateChatHeadVersion(
     return {
       ok: false,
       reason: "reader-below-minimum",
-      message: `This chat requires a reader on ${minimum.major}.${minimum.minor} or newer; this reader is ${readerSupports.major}.${readerSupports.minor}`,
+      message: `This agent requires a reader on ${minimum.major}.${minimum.minor} or newer; this reader is ${readerSupports.major}.${readerSupports.minor}`,
     };
   }
 

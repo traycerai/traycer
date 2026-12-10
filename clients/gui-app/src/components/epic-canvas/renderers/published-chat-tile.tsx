@@ -335,7 +335,7 @@ function copyReadOnlyNotice(
   if (composer.kind === "wake") return null;
   if (line?.place === "slot") return line.text;
   if (line?.state.kind === "unreachable")
-    return "This chat stays readable while its sandbox reconnects.";
+    return "This conversation stays readable while its sandbox reconnects.";
   return copyNotice;
 }
 

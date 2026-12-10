@@ -547,7 +547,7 @@ describe("useLeftPanelStore", () => {
     ).toEqual({});
   });
 
-  it('migrates legacy "Show archived" preferences to All chats', async () => {
+  it('migrates legacy "Show archived" preferences to All agents', async () => {
     window.localStorage.setItem(
       PERSIST_KEY,
       JSON.stringify({

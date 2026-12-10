@@ -22,6 +22,7 @@ import type {
 } from "@traycer-clients/shared/platform/runner-host";
 import { authenticatedUserResponseRecordV100 } from "@traycer/protocol/auth/registry";
 import { cliCredentialsPath } from "@traycer/protocol/config/paths";
+import { inspectCredentialsFile } from "@traycer/protocol/config/credentials";
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
@@ -882,15 +883,10 @@ export function authProjection(value: unknown): DesktopAuthProjection | null {
 export async function credentialsUser(
   environment: string,
 ): Promise<string | null> {
-  let text: string;
-  try {
-    text = await readFile(cliCredentialsPath(environment), "utf8");
-  } catch (error) {
-    if (objectField(error, "code") === "ENOENT") return null;
-    throw error;
-  }
-  const id = objectField(objectField(JSON.parse(text), "user"), "id");
-  return typeof id === "string" ? id : null;
+  const file = await inspectCredentialsFile(cliCredentialsPath(environment));
+  if (file.kind === "present") return file.credentials.user.id;
+  if (file.kind === "absent") return null;
+  throw new Error("existing credentials file is malformed");
 }
 
 export async function seedDistinct(
@@ -987,12 +983,15 @@ export async function mountWindow(
   await act(async () => {
     await Promise.resolve();
   });
+  let unmounted = false;
   return {
     service,
     auth,
     surface,
     staging,
     unmount: () => {
+      if (unmounted) return;
+      unmounted = true;
       stopEdge();
       view?.unmount();
       service.dispose();
@@ -1078,9 +1077,8 @@ export async function waitUntilHeld(
 }
 
 export async function waitInflight(bus: AuthBus): Promise<void> {
-  await vi.waitFor(() => {
-    expect(bus.inflight()).toBe(0);
-  });
+  if (bus.inflight() === 0) return;
+  await once(bus.verificationEvents, "idle");
 }
 
 export async function beginSignIn(
@@ -1819,14 +1817,16 @@ export interface LaneObservation {
 
 export async function runQueuedRetirement(): Promise<LaneObservation> {
   const built = await openHeldLane();
+  let blocking: Promise<unknown> | null = null;
   try {
     const oldAdmissionId = built.admissions.current().admissionId;
-    const blocking = built.bridge.setItem({
+    blocking = built.bridge.setItem({
       requestId: "lane-hold",
       id: { key: SURFACE, accountId: "user-1" },
       value: surfacePick("lane-hold"),
       admissionId: oldAdmissionId,
     });
+    void blocking.catch(() => undefined);
     await vi.waitFor(() => {
       expect(built.hold.held).toBe(1);
     });
@@ -1861,8 +1861,14 @@ export async function runQueuedRetirement(): Promise<LaneObservation> {
       reloadedSurface,
     };
   } finally {
+    built.hold.left = 0;
     if (built.hold.release !== null) releaseHold(built.hold);
-    built.disposeRemovalIpc();
+    try {
+      await Promise.allSettled([blocking]);
+      await built.service.flush();
+    } finally {
+      built.disposeRemovalIpc();
+    }
   }
 }
 
@@ -2064,15 +2070,16 @@ export async function throwingSignOut(desktop: boolean): Promise<ThrowOutcome> {
         expect(await credentialsUser(pair.file.environment)).toBeNull();
       });
     }
+    return {
+      status: windowFace(opened).status,
+      credentialPresent: (await host.tokenStore.get()) !== null,
+    };
   } finally {
     restoreRemove();
     restoreRemove = () => undefined;
     disposeMainRemoval();
+    if (desktopPair.value === null) opened.unmount();
   }
-  return {
-    status: windowFace(opened).status,
-    credentialPresent: (await host.tokenStore.get()) !== null,
-  };
 }
 
 export async function openThrowingWindow(

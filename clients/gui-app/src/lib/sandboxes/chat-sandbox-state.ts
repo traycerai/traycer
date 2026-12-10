@@ -223,7 +223,7 @@ export function wakeOf(view: ChatSandboxView): RestingChatSandbox | undefined {
 
 /** A sandbox whose state this device cannot tell yet. */
 function unknownSandboxLine(name: string): string {
-  return `${name} isn't available — this chat stays readable.`;
+  return `${name} isn't available — this conversation stays readable.`;
 }
 
 /** A moving sandbox's line, as its row and setup line say it. */

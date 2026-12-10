@@ -20,8 +20,10 @@ import {
 import type {
   BrowserViewElectronTabCdpDispatch,
   BrowserViewEnsureTab,
+  BrowserViewHomePartitionGate,
   BrowserViewNativeTabTransfer,
   BrowserViewOrphanTabRelease,
+  BrowserViewPrimaryJarGate,
 } from "../browser-view/browser-view-port";
 import { describeLogError, log } from "../app/logger";
 import type { NativeCaptureSource } from "../browser-view/capture/native-capture-source";
@@ -168,6 +170,15 @@ export interface ElectronTabsOptions {
    * exactly as an observed frame is.
    */
   readonly connectionId: () => string | null;
+  /**
+   * The forget-ledger revision the live connection has acked, 0 off it. Read
+   * as a create arrives and carried on its seed: see `BrowserViewSeed`.
+   */
+  readonly forgetLedgerAcked: () => number;
+  /** Read as a create arrives and carried on its seed: see `BrowserViewSeed`. */
+  readonly primaryJarGate: () => BrowserViewPrimaryJarGate;
+  /** Read as a create arrives and carried on its seed: see `BrowserViewSeed`. */
+  readonly homePartitionGate: () => BrowserViewHomePartitionGate | null;
   readonly sendFrame: (frame: BrowserSessionsClientFrame) => void;
   /**
    * The renderer's half of a native tab: identity only, never the seed. It is
@@ -728,7 +739,14 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
           profile: frame.profile,
           remoteRoute: options.remoteRoute,
           seedStorageState:
-            frame.profile === "isolated" ? null : frame.seedStorageState,
+            frame.profile === "isolated" || frame.seedStorageState === null
+              ? null
+              : {
+                  ...frame.seedStorageState,
+                  forgetLedgerAcked: options.forgetLedgerAcked(),
+                  primaryJar: options.primaryJarGate(),
+                  homePartition: options.homePartitionGate(),
+                },
           connectionId: options.connectionId(),
         })
         .then((provisioned) => {

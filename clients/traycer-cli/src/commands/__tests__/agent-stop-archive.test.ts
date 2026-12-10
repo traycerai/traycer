@@ -346,7 +346,7 @@ describe("agent archive command function", () => {
     if (!(error instanceof CliError)) throw new Error("unreachable");
     expect(error.code).toBe(CLI_ERROR_CODES.AGENT_RECORD_NOT_FOUND);
     expect(error.message).toBe(
-      "traycer: no agent with id agent_missing in this epic.",
+      "traycer: no agent with id agent_missing in this task.",
     );
   });
 

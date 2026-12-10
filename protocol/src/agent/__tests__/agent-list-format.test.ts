@@ -126,7 +126,7 @@ describe("formatAgentListResponse heading", () => {
 
     expect("epicId" in stripped).toBe(false);
     expect(formatAgentListResponse(stripped).split("\n")[0]).toBe(
-      "Agents in epic (relative to you):",
+      "Agents in this task (relative to you):",
     );
   });
 });
@@ -256,7 +256,7 @@ describe("formatAgentListResponse categorization", () => {
     expect(output).toContain("child gui/claude");
     expect(output).not.toContain('child "');
     // Legend documents the quoted-title token.
-    expect(output).toContain('"<title>": the agent\'s chat/session title');
+    expect(output).toContain('"<title>": the agent\'s title');
   });
 
   it("marks host-enriched archived rows and explains reactivation", () => {
@@ -271,7 +271,7 @@ describe("formatAgentListResponse categorization", () => {
 
     expect(output).toContain("done [archived] gui/claude");
     expect(output).toContain(
-      "[archived]: the agent/chat is archived and treated as inactive until its next user or A2A message",
+      "[archived]: the agent is archived and treated as inactive until its next user or A2A message",
     );
   });
 
@@ -291,7 +291,7 @@ describe("formatAgentListResponse categorization", () => {
     expect(parsed.agents[1].archived).toBe(true);
     expect(output).toContain("done [archived] gui/claude");
     expect(output).toContain(
-      "[archived]: the agent/chat is archived and treated as inactive until its next user or A2A message",
+      "[archived]: the agent is archived and treated as inactive until its next user or A2A message",
     );
   });
 
@@ -430,7 +430,7 @@ describe("formatAgentListResponse categorization", () => {
     // ...but every row carries the enrichment key, so the legend must still
     // explain what the marker would mean.
     expect(output).toContain(
-      "[archived]: the agent/chat is archived and treated as inactive until its next user or A2A message",
+      "[archived]: the agent is archived and treated as inactive until its next user or A2A message",
     );
   });
 
@@ -447,7 +447,7 @@ describe("formatAgentListResponse categorization", () => {
 
     expect(output).toContain("Sending is unavailable in this session");
     expect(output).toContain(
-      "[archived]: the agent/chat is archived and treated as inactive until its next user or A2A message",
+      "[archived]: the agent is archived and treated as inactive until its next user or A2A message",
     );
   });
 
@@ -736,7 +736,7 @@ describe("session state token", () => {
     );
 
     expect(output).toContain(
-      "A row with no session token is one this host cannot observe (another machine's agent, a GUI chat, or a record older than the field), which is not the same as stopped",
+      "A row with no session token is one this host cannot observe (another machine's agent, a GUI agent, or a record older than the field), which is not the same as stopped",
     );
     expect(output).toContain(
       "is display detail only: all four resume identically",
@@ -925,7 +925,7 @@ describe("activity token", () => {
 });
 
 const ARCHIVED_LEGEND =
-  "[archived]: the agent/chat is archived and treated as inactive until its next user or A2A message";
+  "[archived]: the agent is archived and treated as inactive until its next user or A2A message";
 const SHRINK = "archived='exclude' / detail='compact' to shrink the listing.";
 
 /** The agent ids a rendered listing prints, in order, whatever the tree connector. */
@@ -1405,7 +1405,7 @@ describe("formatAgentListPage", () => {
       "me",
     );
     const expected = [
-      "Agents in epic (relative to you):",
+      "Agents in this task (relative to you):",
       "You:",
       "me [self] gui/claude profile: unobservable mode: unobservable",
       "",
@@ -1414,8 +1414,8 @@ describe("formatAgentListPage", () => {
       "",
       "Legend:",
       "[self]: this agent, i.e. the caller of agent.list",
-      "[archived]: the agent/chat is archived and treated as inactive until its next user or A2A message",
-      '"<title>": the agent\'s chat/session title (omitted when untitled)',
+      "[archived]: the agent is archived and treated as inactive until its next user or A2A message",
+      '"<title>": the agent\'s title (omitted when untitled)',
       "R: the agent has a readable transcript",
       "S: the agent can be sent messages to",
       "R/S: the agent has a readable transcript and can be sent messages to",

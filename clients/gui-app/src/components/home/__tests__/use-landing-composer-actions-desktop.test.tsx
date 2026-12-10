@@ -460,7 +460,7 @@ describe("useLandingComposerActions", () => {
       submitDraft(result, "draft-unsaved");
       await waitFor(() => {
         expect(toast.error).toHaveBeenCalledWith(
-          "Couldn't create epic.",
+          "Couldn't create task.",
           expect.objectContaining({
             description: "Your message couldn't be saved. Try again.",
           }),
@@ -540,7 +540,7 @@ describe("useLandingComposerActions", () => {
           expect(createCalls()).toEqual([]);
           expect(desktop.stamps()).toEqual({});
           expect(toast.error).toHaveBeenCalledWith(
-            "Couldn't create epic.",
+            "Couldn't create task.",
             expect.objectContaining({
               description: "Your message couldn't be saved. Try again.",
             }),

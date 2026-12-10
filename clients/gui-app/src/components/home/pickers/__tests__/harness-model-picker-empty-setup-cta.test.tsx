@@ -461,7 +461,7 @@ describe("<ModelRowsState /> provider setup CTA (reasonix)", () => {
     expect(code).toBeDefined();
     expect(
       screen.getByText(
-        "Choose “Set up in terminal” from a chat's model picker or the start page's. It opens Reasonix's setup wizard on the host that composer runs on.",
+        "Choose “Set up in terminal” from an agent's model picker or the start page's. It opens Reasonix's setup wizard on the host that composer runs on.",
       ),
     ).toBeDefined();
     expect(
@@ -586,7 +586,7 @@ describe("<ModelRowsState /> provider setup CTA (reasonix)", () => {
     ]);
     expect(
       screen.queryByText(
-        "Choose “Set up in terminal” from a chat's model picker or the start page's. It opens Reasonix's setup wizard on the host that composer runs on.",
+        "Choose “Set up in terminal” from an agent's model picker or the start page's. It opens Reasonix's setup wizard on the host that composer runs on.",
       ),
     ).toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
@@ -632,7 +632,7 @@ describe("<ModelRowsState /> provider setup CTA (reasonix)", () => {
     );
     expect(
       screen.queryByText(
-        "Choose “Set up in terminal” from a chat's model picker or the start page's. It opens Reasonix's setup wizard on the host that composer runs on.",
+        "Choose “Set up in terminal” from an agent's model picker or the start page's. It opens Reasonix's setup wizard on the host that composer runs on.",
       ),
     ).toBeNull();
 
@@ -718,7 +718,7 @@ describe("<ModelRowsState /> provider setup CTA (reasonix)", () => {
     ).toBeNull();
     const steps = screen.getAllByRole("listitem");
     expect(steps[0]?.textContent).toBe(
-      "Choose “Set up in terminal” from a chat's model picker or the start page's. It opens Reasonix's setup wizard on the host that composer runs on.",
+      "Choose “Set up in terminal” from an agent's model picker or the start page's. It opens Reasonix's setup wizard on the host that composer runs on.",
     );
   });
 

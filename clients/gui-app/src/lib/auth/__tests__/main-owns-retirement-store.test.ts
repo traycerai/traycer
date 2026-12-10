@@ -433,9 +433,16 @@ describe("main owns retirement: store ownership", () => {
     async () => {
       const pair = await shared.bootOnB();
       const dispose = shared.registerDesktopStateRemovalIpc(pair);
+      let signInProducer: Promise<void> | null = null;
       try {
         pair.bus.holdTokens.add("fresh-a-token");
-        await shared.beginSignIn(pair.first, pair.host, "fresh-a-token");
+        signInProducer = shared.beginSignIn(
+          pair.first,
+          pair.host,
+          "fresh-a-token",
+        );
+        void signInProducer.catch(() => undefined);
+        await signInProducer;
         await shared.waitUntilHeld(pair.bus, pair.first, "fresh-a-token");
         await pair.file.store.deleteIfAccount("user-1", undefined);
         pair.bus.releaseHolds();
@@ -449,8 +456,19 @@ describe("main owns retirement: store ownership", () => {
         expect(await shared.accountPresent(pair.main, "user-2")).toBe(true);
         expect(await shared.accountAbsent(pair.main, "user-1")).toBe(true);
       } finally {
-        pair.bus.releaseHolds();
-        dispose();
+        pair.bus.holdTokens.delete("fresh-a-token");
+        try {
+          pair.first.unmount();
+        } finally {
+          pair.bus.releaseHolds();
+          try {
+            if (signInProducer !== null)
+              await signInProducer.catch(() => undefined);
+            await shared.waitInflight(pair.bus);
+          } finally {
+            dispose();
+          }
+        }
       }
     },
     shared.TEST_TIMEOUT_MS,
@@ -460,13 +478,16 @@ describe("main owns retirement: store ownership", () => {
     "2b. removing A1 while B verification is pending preserves B",
     async () => {
       const built = await shared.openHeldLane();
+      let blocking: Promise<unknown> | null = null;
+      let pendingB: Promise<unknown> | null = null;
       try {
-        const blocking = built.bridge.setItem({
+        blocking = built.bridge.setItem({
           requestId: "hold-before-pending-b",
           id: { key: shared.SURFACE, accountId: "user-1" },
           value: shared.surfacePick("held-a1-write"),
           admissionId: built.admissions.current().admissionId,
         });
+        void blocking.catch(() => undefined);
         await vi.waitFor(() => {
           expect(built.hold.held).toBe(1);
         });
@@ -476,9 +497,10 @@ describe("main owns retirement: store ownership", () => {
           shared.ACCOUNT_B,
         );
         built.bus.holdTokens.add("account-b-token");
-        const pendingB = built.bus
+        pendingB = built.bus
           .api()
           .set(shared.signedInSnapshot("account-b-token", shared.PROFILE_B));
+        void pendingB.catch(() => undefined);
         await vi.waitFor(() => {
           expect(built.bus.heldCount()).toBeGreaterThan(0);
         });
@@ -502,9 +524,15 @@ describe("main owns retirement: store ownership", () => {
           await shared.readDirectorySurface(built.directory, "user-2"),
         ).toEqual(shared.surfacePick("saved-b"));
       } finally {
+        built.hold.left = 0;
         if (built.hold.release !== null) shared.releaseHold(built.hold);
         built.bus.releaseHolds();
-        built.disposeRemovalIpc();
+        try {
+          await Promise.allSettled([blocking, pendingB]);
+          await built.service.flush();
+        } finally {
+          built.disposeRemovalIpc();
+        }
       }
     },
     shared.TEST_TIMEOUT_MS,

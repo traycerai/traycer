@@ -122,7 +122,7 @@ function ChatUsageDialogBody(props: {
   return (
     <UsageDialogFrame
       title={`Usage — ${target.chatTitle}`}
-      description="Cost and token usage for this chat's full history."
+      description="Cost and token usage for this agent's full history."
       headerControls={null}
       footer={null}
     >
@@ -166,7 +166,7 @@ function ChatUsageDialogContent(props: {
     return (
       <UsageDialogEmpty
         headline="No usage recorded"
-        hint="Turns in this chat haven't reported any usage yet."
+        hint="Turns in this agent haven't reported any usage yet."
         // Same qualification the loaded branch's figure carries: on the local
         // plane "no usage" is a claim about this machine only.
         note={servedByScopeNote(servedBy, null)}

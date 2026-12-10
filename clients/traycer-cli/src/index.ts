@@ -353,7 +353,7 @@ function assertLifecycleOriginCommands(program: Command): void {
  * deliberately leave the floor standing.
  */
 const ACCEPT_STORE_FORMAT_LOSS_HELP =
-  "Install the selected host even when a chat store or the task store on this machine was written in a newer format than it reads. Those chats, and all local tasks, are unavailable for as long as that host is installed, and a host that meets a chat store it cannot open may crash-loop rather than report it. Never implied by --force or --allow-downgrade.";
+  "Install the selected host even when an agent data store or the task store on this machine was written in a newer format than it reads. Those agents, and all local tasks, are unavailable for as long as that host is installed, and a host that meets an agent data store it cannot open may crash-loop rather than report it. Never implied by --force or --allow-downgrade.";
 
 function attemptAdoptionNonce(opts: Record<string, unknown>): string | null {
   const value = opts.attemptAdoption;
@@ -989,7 +989,7 @@ function registerAuthCommands(program: Command): void {
     program
       .command("logout")
       .description(
-        "Sign out: forget the stored credentials and delete cached published-chat content",
+        "Sign out: forget the stored credentials and delete cached published agent content",
       )
       .addHelpText(
         "after",
@@ -1000,7 +1000,7 @@ function registerAuthCommands(program: Command): void {
           "    other clients read the same file, so they lose the session too, as",
           "    each notices the change. A Traycer Host that is already running",
           "    holds its own delegated credential and keeps it until it stops.",
-          "  - The local published-chat cache. Every entry is a copy of bytes the",
+          "  - The local published agent cache. Every entry is a copy of bytes the",
           "    cloud still holds, so this only costs a re-fetch after signing in.",
           "",
           "Exit codes:",
@@ -1867,7 +1867,7 @@ function registerHostCommands(program: Command): void {
     host
       .command("store-formats", { hidden: true })
       .description(
-        "Internal: report the on-disk chat store format stamp of every epic under this environment's host data root, plus what the installed host reads. Read-only - it never migrates a store.",
+        "Internal: report the on-disk agent data store format stamp of every task under this environment's host data root, plus what the installed host reads. Read-only - it never migrates a store.",
       ),
     () => buildHostStoreFormatsCommand(),
   );
@@ -2571,6 +2571,11 @@ function registerServiceCommands(host: Command): void {
         "Run the host with administrator rights. Needs --start-at-boot.",
       )
       .addOption(new Option("--desktop-register-over-park").hideHelp())
+      .addOption(
+        new Option("--only-if-host-down")
+          .hideHelp()
+          .conflicts(["expectHostPid", "expectHostStartIdentity"]),
+      )
       .addOption(attemptAdoptionOption())
       .addOption(expectHostPidOption())
       .addOption(expectHostStartIdentityOption())
@@ -2585,7 +2590,10 @@ function registerServiceCommands(host: Command): void {
         startAtBoot: opts.startAtBoot === true,
         runAsAdministrator: opts.runAsAdministrator === true,
         desktopRegisterOverPark: opts.desktopRegisterOverPark === true,
-        expectedHost: expectedRestartHostArg("host service install", opts),
+        expectedHost:
+          opts.onlyIfHostDown === true
+            ? "down"
+            : expectedRestartHostArg("host service install", opts),
       })(ctx),
   );
 

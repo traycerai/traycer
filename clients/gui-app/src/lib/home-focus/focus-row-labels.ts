@@ -35,29 +35,6 @@ export function focusTierWord(tier: FocusAgentRow["tier"]): string {
   return AGENT_TIER_WORDS[tier];
 }
 
-/**
- * What a row calls an agent it has no name for.
- *
- * `title` is `null` for every agent in an unmounted task - the activity stream
- * carries ids, tiers and parentage for every task on the host, and names for
- * none of them. Those agents are not rows (a cold task is one row, see
- * `selectTaskGroupBody`), but `via <parent>` and the Stop-all list still name
- * agents, so the fallback is a NAME rather than the lowercase `agent` it used
- * to be, which only ever appeared mid-sentence.
- *
- * Read off the surface where the surface is known, which is the one other fact
- * the row could put here. The named case covers a MOUNTED agent whose
- * projection has not filled a title in yet; `Agent` is the rarer mounted agent
- * whose projection has no surface yet either.
- */
-const AGENT_SURFACE_NAMES: Readonly<
-  Record<NonNullable<FocusAgentRow["surface"]>, string>
-> = {
-  chat: "Chat",
-};
-
 export function focusAgentDisplayName(agent: FocusAgentRow): string {
-  if (agent.title !== null) return agent.title;
-  if (agent.surface === null) return "Agent";
-  return AGENT_SURFACE_NAMES[agent.surface];
+  return agent.title ?? "Agent";
 }

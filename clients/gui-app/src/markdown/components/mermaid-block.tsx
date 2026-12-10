@@ -223,7 +223,7 @@ function MermaidRenderSession(props: {
                 title: "Mermaid parse error",
                 message: null,
                 code: null,
-                source: "Chat diagram",
+                source: "Message diagram",
               })}
               presentation="icon"
               className={undefined}

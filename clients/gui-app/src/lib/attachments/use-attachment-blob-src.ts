@@ -438,7 +438,7 @@ export function useEpicImageFetcher(): ScopedImageBytesFetcher {
   const fetch = useCallback<ImageBytesFetcher>(
     async (h, signal) => {
       if (handle === null) {
-        throw new Error("No open-epic handle to fetch image attachment");
+        throw new Error("Open the task to load this attachment.");
       }
       if (installedArm === "lanes") {
         const fromHost = await readArtifactAttachmentFromHost(
@@ -479,7 +479,7 @@ export function useEpicImageFetcher(): ScopedImageBytesFetcher {
       scopeKey: viewerScopeKey,
       fetch: async (hash, callerSignal) => {
         if (handle === null) {
-          throw new Error("No open-epic handle to fetch image attachment");
+          throw new Error("Open the task to load this attachment.");
         }
         // A new byte source must not join a read parked on the previous arm.
         const armAbort = acquireArmAbort(handle, installedArm);

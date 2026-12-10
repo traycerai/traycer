@@ -612,7 +612,7 @@ describe("sandbox confirm dialogs", () => {
   });
   describe("Destroy, by what runs on the sandbox", () => {
     const TAIL =
-      "The disk is not recoverable; files on it were never synced anywhere. Published chats stay readable.";
+      "The disk is not recoverable; files on it were never synced anywhere. Published conversations stay readable.";
 
     it("names the live split, then lists the named sessions and gives the caption, with no count line", () => {
       mocks.report = liveSessionReport(

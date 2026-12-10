@@ -161,5 +161,5 @@ function startPageStatus(
   if (scope.kind === "independent") {
     return "No local servers detected. Start one in a terminal here or enter a URL above.";
   }
-  return "No local servers detected. Start one in this epic or enter a URL above.";
+  return "No local servers detected. Start one in this task or enter a URL above.";
 }

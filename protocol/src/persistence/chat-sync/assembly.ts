@@ -170,15 +170,15 @@ export const CHAT_ASSEMBLY_CORRUPTION_MESSAGES: Readonly<
   Record<ChatAssemblyIntegrityReason, string>
 > = {
   "byte-length-mismatch":
-    "Part of this chat's stored copy is incomplete and could not be opened.",
+    "Part of this agent's stored copy is incomplete and could not be opened.",
   "digest-mismatch":
-    "Part of this chat's stored copy did not match its expected contents and could not be opened.",
+    "Part of this agent's stored copy did not match its expected contents and could not be opened.",
   "malformed-json":
-    "Part of this chat's stored copy is damaged and could not be read.",
+    "Part of this agent's stored copy is damaged and could not be read.",
   "schema-rejected":
-    "This chat's stored copy is not in a form this version can read.",
+    "This agent's stored copy is not in a form this version can read.",
   "head-mismatch":
-    "Part of this chat's stored copy belongs to a different chat and could not be opened.",
+    "Part of this agent's stored copy belongs to a different agent and could not be opened.",
 };
 
 function corrupt(

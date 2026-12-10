@@ -219,23 +219,23 @@ describe("PrOwnerBadges overflow", () => {
     renderBadges(chatOwners(12));
 
     // "+9" alone does not say what it is or how many there are in total.
-    expect(screen.getByLabelText("Show all 12 chats")).toBeTruthy();
+    expect(screen.getByLabelText("Show all 12 agents")).toBeTruthy();
   });
 
-  it("labels a set of terminal-agent owners as chats", () => {
+  it("labels a set of terminal-agent owners as agents", () => {
     renderBadges(terminalAgentOwners(12));
 
-    expect(screen.getByLabelText("Show all 12 chats")).toBeTruthy();
+    expect(screen.getByLabelText("Show all 12 agents")).toBeTruthy();
     fireEvent.click(screen.getByTestId("pr-owner-overflow"));
-    expect(screen.getByText("Chats this PR came from")).toBeTruthy();
+    expect(screen.getByText("Agents this PR came from")).toBeTruthy();
   });
 
-  it("labels a mixed chat and terminal-agent set as chats", () => {
+  it("labels a mixed chat and terminal-agent set as agents", () => {
     renderBadges([...chatOwners(6), ...terminalAgentOwners(6)]);
 
-    expect(screen.getByLabelText("Show all 12 chats")).toBeTruthy();
+    expect(screen.getByLabelText("Show all 12 agents")).toBeTruthy();
     fireEvent.click(screen.getByTestId("pr-owner-overflow"));
-    expect(screen.getByText("Chats this PR came from")).toBeTruthy();
+    expect(screen.getByText("Agents this PR came from")).toBeTruthy();
   });
 });
 
@@ -250,7 +250,7 @@ describe("PrOwnerBadges deleted owners", () => {
     renderBadges(chatOwners(3));
 
     expect(screen.getAllByTestId("pr-owner-badge")).toHaveLength(2);
-    expect(screen.queryByText("Removed chat")).toBeNull();
+    expect(screen.queryByText("Removed agent")).toBeNull();
   });
 
   it("counts only surviving owners in the +N chip and its accessible name", () => {
@@ -260,7 +260,7 @@ describe("PrOwnerBadges deleted owners", () => {
     // 12 owners, 2 deleted: the chip must promise the 10 the popover can list,
     // not the 12 the host still has bindings for.
     expect(screen.getByTestId("pr-owner-overflow").textContent).toBe("+7");
-    expect(screen.getByLabelText("Show all 10 chats")).toBeTruthy();
+    expect(screen.getByLabelText("Show all 10 agents")).toBeTruthy();
   });
 
   it("keeps the visible chips full when an early owner is deleted", () => {
@@ -279,7 +279,7 @@ describe("PrOwnerBadges deleted owners", () => {
     fireEvent.click(screen.getByTestId("pr-owner-overflow"));
 
     expect(screen.getAllByTestId("pr-owner-row")).toHaveLength(11);
-    expect(screen.queryByText("Removed chat")).toBeNull();
+    expect(screen.queryByText("Removed agent")).toBeNull();
   });
 
   it("renders nothing at all when every owner has been deleted", () => {
@@ -374,7 +374,7 @@ describe("PrOwnerBadges overflow hierarchy", () => {
     expect(screen.queryAllByRole("treeitem")).toHaveLength(0);
     const list = screen.getByTestId("pr-owner-overflow-list");
     expect(list.tagName).toBe("UL");
-    expect(list.getAttribute("aria-label")).toBe("Chats this PR came from");
+    expect(list.getAttribute("aria-label")).toBe("Agents this PR came from");
     // The nesting itself survives the role removal.
     expect(
       list.querySelectorAll('[data-testid="pr-owner-child-group"]'),

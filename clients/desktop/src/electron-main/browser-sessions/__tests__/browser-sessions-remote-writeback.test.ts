@@ -5,6 +5,8 @@ import { join } from "node:path";
 import type {
   BrowserPrimaryProfileDelta,
   BrowserRemotePartitionCookiesDelta,
+  BrowserRemovedCookieKey,
+  BrowserSessionsClientFrameV26,
   BrowserSessionsServerFrame,
   BrowserStorageCookie,
 } from "@traycer/protocol/host/browser/contracts";
@@ -82,11 +84,19 @@ import {
   recordPendingRemotePartitionForget,
   recordPendingRemotePartitionRemovals,
   recordRemotePartition,
+  recordUnansweredRemotePartitionRemoval,
   remotePartitionEntryFor,
   remotePartitionFor,
+  remotePartitionWriterId,
   removeRemotePartitions,
+  retireRemotePartitionRemoval,
+  unansweredRemotePartitionRemovals,
 } from "../../browser-view/remote-network/remote-partition-store";
-import { BrowserSessionsRegistry } from "../browser-sessions-owner";
+import type { BrowserViewHomePartitionGate } from "../../browser-view/browser-view-port";
+import {
+  BrowserSessionsRegistry,
+  type BrowserSessionsRemotePartitionPort,
+} from "../browser-sessions-owner";
 
 const OPEN_BASE = {
   scope: { kind: "epic", epicId: "epic-1" } as const,
@@ -155,11 +165,7 @@ function makeCookie(name: string, domain: string): BrowserStorageCookie {
 function makeDelta(
   domain: string,
   cookies: readonly BrowserStorageCookie[],
-  removedKeys: readonly {
-    readonly domain: string;
-    readonly name: string;
-    readonly path: string;
-  }[],
+  removedKeys: readonly BrowserRemovedCookieKey[],
   capturedAt: number,
 ): BrowserRemotePartitionCookiesDelta {
   return {
@@ -167,6 +173,19 @@ function makeDelta(
     cookies: [...cookies],
     removedKeys: [...removedKeys],
     capturedAt,
+    removalId: null,
+  };
+}
+
+/** `delta` as the 2.6 home these streams negotiate receives it: no removal id. */
+function deltaFrameAt26(
+  delta: BrowserRemotePartitionCookiesDelta,
+): BrowserSessionsClientFrameV26 {
+  const { removalId: _removalId, ...fields } = delta;
+  return {
+    kind: "remotePartitionCookiesDelta",
+    hasBinaryPayload: false,
+    ...fields,
   };
 }
 
@@ -302,6 +321,147 @@ async function provisionRemoteTab(
     sessionId: provisioned.sessionId,
     tabId: provisioned.tabId,
     registrationId: provisioned.registrationId,
+  };
+}
+
+/** The write-back port over the real store, for a home's partition holding nothing. */
+function partitionsKeepingRemovals(
+  harness: RegistryHarness,
+): BrowserSessionsRemotePartitionPort {
+  return {
+    ...harness.deps.remotePartitions,
+    captureCookies: async () => [],
+    flushPendingWriteBack: flushPendingRemotePartitionWriteBack,
+    acknowledgeForget: acknowledgeRemotePartitionForget,
+    pendingForgetAt: (userId, hostId) =>
+      remotePartitionEntryFor(userId, hostId)?.pendingForgetAt ?? null,
+    recordUnansweredRemoval: recordUnansweredRemotePartitionRemoval,
+    unansweredRemovals: unansweredRemotePartitionRemovals,
+    retireRemoval: retireRemotePartitionRemoval,
+    writerId: remotePartitionWriterId,
+  };
+}
+
+/**
+ * A personal home of `user-1`'s, behind a registry over the real store and
+ * `overrides`.
+ */
+function registryForHome(
+  hostId: string,
+  registries: BrowserSessionsRegistry[],
+  overrides: Partial<BrowserSessionsRemotePartitionPort>,
+): {
+  readonly harness: RegistryHarness;
+  readonly registry: BrowserSessionsRegistry;
+} {
+  const harness = createRegistryHarness();
+  const home = makeRemoteDirectoryEntry({
+    hostId,
+    kind: "personal",
+    ownerId: "user-1",
+    ownerKind: "user",
+  });
+  harness.publishDirectoryEntry(hostId, home);
+  harness.resolveHost = async (candidate) =>
+    candidate === hostId ? home : null;
+  harness.deps = {
+    ...harness.deps,
+    remotePartitions: { ...partitionsKeepingRemovals(harness), ...overrides },
+  };
+  const registry = new BrowserSessionsRegistry(harness.deps);
+  registries.push(registry);
+  return { harness, registry };
+}
+
+const GONE_KEY: BrowserRemovedCookieKey = {
+  domain: "gone.test",
+  name: "sid",
+  path: "/",
+  valueDigest: null,
+};
+
+function removalIdsSent(session: FakeStreamSession): readonly string[] {
+  return session
+    .framesOfKind("remotePartitionCookiesDelta")
+    .map((frame) => z.object({ removalId: z.string() }).parse(frame).removalId);
+}
+
+/** What the next create on `session` is held to in the home's partition. */
+async function homePartitionOfCreate(
+  harness: RegistryHarness,
+  session: FakeStreamSession,
+  tabId: string,
+): Promise<BrowserViewHomePartitionGate | null> {
+  const index = harness.tabs.ensured.length;
+  session.emit(
+    {
+      kind: "createElectronTab",
+      hasBinaryPayload: false,
+      requestId: `req-${tabId}`,
+      sessionId: "sess-seeded",
+      tabId,
+      requestedUrl: "https://gone.test/",
+      reason: "session-bootstrap",
+      profile: "primary",
+      seedStorageState: { cookies: [], origins: [] },
+    },
+    null,
+  );
+  await vi.waitFor(() => expect(harness.tabs.ensured).toHaveLength(index + 1));
+  return (
+    harness.tabs.ensured[index]?.input.seedStorageState?.homePartition ?? null
+  );
+}
+
+function forgetAnswer(forgottenAt: number): BrowserSessionsServerFrame {
+  return {
+    kind: "remotePartitionForgetApplied",
+    hasBinaryPayload: false,
+    forgottenAt,
+  };
+}
+
+/**
+ * A Remove all of a home's partition as main tracks it, per home: made, and
+ * answered on the first connection that hears it.
+ */
+function forgetsOfHome(): {
+  readonly start: (registry: BrowserSessionsRegistry, at: number) => void;
+  readonly port: Partial<BrowserSessionsRemotePartitionPort>;
+} {
+  let made: number | null = null;
+  let answered: number | null = null;
+  return {
+    start: (registry, at) => {
+      made = at;
+      registry.holdRemotePartitionForget("user-1", "remote-forget", at);
+    },
+    port: {
+      pendingForgetAt: () =>
+        made !== null && (answered === null || made > answered) ? made : null,
+      acknowledgeForget: async (_userId, _hostId, forgottenAt) => {
+        answered = Math.max(answered ?? forgottenAt, forgottenAt);
+      },
+    },
+  };
+}
+
+function writeBackKinds(session: FakeStreamSession): readonly string[] {
+  return session.sentFrames
+    .map((frame) => frame.kind)
+    .filter(
+      (kind) =>
+        kind === "forgetRemotePartitionCookies" ||
+        kind === "remotePartitionCookiesDelta" ||
+        kind === "remotePartitionCookiesSnapshot",
+    );
+}
+
+function removalAnswer(removalId: string): BrowserSessionsServerFrame {
+  return {
+    kind: "remotePartitionRemovalApplied",
+    hasBinaryPayload: false,
+    removalId,
   };
 }
 
@@ -446,9 +606,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       registry.sendRemotePartitionCookiesDelta("user-1", "remote-a", deltaA),
     ).toBe(true);
     expect(
-      registry.sendForgetRemotePartitionCookies("user-1", "remote-a", {
-        forgottenAt: 2_000,
-      }),
+      registry.sendForgetRemotePartitionCookies("user-1", "remote-a", 2_000),
     ).toBe(true);
 
     // Wrong user never sends to user-1's stream.
@@ -456,9 +614,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       registry.sendRemotePartitionCookiesDelta("user-2", "remote-a", deltaA),
     ).toBe(false);
     expect(
-      registry.sendForgetRemotePartitionCookies("user-2", "remote-a", {
-        forgottenAt: 2_000,
-      }),
+      registry.sendForgetRemotePartitionCookies("user-2", "remote-a", 2_000),
     ).toBe(false);
 
     // Local host NEVER receives any remote partition frame.
@@ -482,11 +638,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
 
     // remote-a receives its own delta and forget, and NEVER primaryProfileDelta or forgetLogins from them.
     expect(remoteASession.framesOfKind("remotePartitionCookiesDelta")).toEqual([
-      {
-        kind: "remotePartitionCookiesDelta",
-        hasBinaryPayload: false,
-        ...deltaA,
-      },
+      deltaFrameAt26(deltaA),
     ]);
     expect(remoteASession.framesOfKind("forgetRemotePartitionCookies")).toEqual(
       [
@@ -611,7 +763,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
     teamHomeSession.emit(snapshotFrame(), null);
     teamSandboxSession.emit(snapshotFrame(), null);
 
-    expect(registry.forgetLoginsOnEveryHost()).toBe(0);
+    expect(registry.forgetLoginsOnEveryHost("user-1")).toBe(0);
     expect(sandboxSession.framesOfKind("forgetLogins")).toEqual([]);
     expect(teamHomeSession.framesOfKind("forgetLogins")).toEqual([]);
     expect(teamSandboxSession.framesOfKind("forgetLogins")).toEqual([]);
@@ -631,17 +783,17 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       ),
     ).toBe(true);
     expect(
-      registry.sendForgetRemotePartitionCookies("user-1", "personal-sandbox", {
-        forgottenAt: 200,
-      }),
+      registry.sendForgetRemotePartitionCookies(
+        "user-1",
+        "personal-sandbox",
+        200,
+      ),
     ).toBe(true);
     expect(
       registry.sendRemotePartitionCookiesDelta("user-1", "team-home", sbDelta),
     ).toBe(false);
     expect(
-      registry.sendForgetRemotePartitionCookies("user-1", "team-home", {
-        forgottenAt: 200,
-      }),
+      registry.sendForgetRemotePartitionCookies("user-1", "team-home", 200),
     ).toBe(false);
     expect(
       registry.sendRemotePartitionCookiesDelta(
@@ -651,9 +803,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       ),
     ).toBe(false);
     expect(
-      registry.sendForgetRemotePartitionCookies("user-1", "team-sandbox", {
-        forgottenAt: 200,
-      }),
+      registry.sendForgetRemotePartitionCookies("user-1", "team-sandbox", 200),
     ).toBe(false);
 
     expect(
@@ -694,7 +844,12 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       hostId: "remote-attach",
       domain: "offline-cleared.test",
       removedKeys: [
-        { domain: "offline-cleared.test", name: "old_sid", path: "/" },
+        {
+          domain: "offline-cleared.test",
+          name: "old_sid",
+          path: "/",
+          valueDigest: null,
+        },
       ],
       presentCookies: [],
       capturedAt: 1_000,
@@ -709,6 +864,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
     harness.deps = {
       ...harness.deps,
       remotePartitions: {
+        ...harness.deps.remotePartitions,
         flushPartition: async () => {
           flushObserverCalls += 1;
         },
@@ -1041,9 +1197,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       ),
     ).toBe(false);
     expect(
-      registry.sendForgetRemotePartitionCookies("user-1", "remote-v24", {
-        forgottenAt: 20,
-      }),
+      registry.sendForgetRemotePartitionCookies("user-1", "remote-v24", 20),
     ).toBe(false);
 
     // Pending forget stays persisted on disk across restart.
@@ -1077,6 +1231,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
     harness.deps = {
       ...harness.deps,
       remotePartitions: {
+        ...harness.deps.remotePartitions,
         flushPartition: async () => undefined,
         forgetEpoch: () => epoch,
         captureCookies: () => {
@@ -1146,7 +1301,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
     const bufferedDelta = makeDelta(
       "buffered.test",
       [],
-      [{ domain: "buffered.test", name: "sid", path: "/" }],
+      [{ domain: "buffered.test", name: "sid", path: "/", valueDigest: null }],
       9_000,
     );
     expect(
@@ -1184,7 +1339,14 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       userId: "user-1",
       hostId: "remote-accept",
       domain: "queued.test",
-      removedKeys: [{ domain: "queued.test", name: "queued_sid", path: "/" }],
+      removedKeys: [
+        {
+          domain: "queued.test",
+          name: "queued_sid",
+          path: "/",
+          valueDigest: null,
+        },
+      ],
       presentCookies: [],
       capturedAt: 888,
     });
@@ -1237,9 +1399,11 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       ),
     ).toBe(false);
     expect(
-      registry.sendForgetRemotePartitionCookies("user-1", "remote-accept", {
-        forgottenAt: 1_001,
-      }),
+      registry.sendForgetRemotePartitionCookies(
+        "user-1",
+        "remote-accept",
+        1_001,
+      ),
     ).toBe(false);
 
     // Explicit refusal (accepted: false) leaves attach unrun and pending queue intact on disk.
@@ -1257,9 +1421,11 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       ),
     ).toBe(false);
     expect(
-      registry.sendForgetRemotePartitionCookies("user-1", "remote-accept", {
-        forgottenAt: 1_003,
-      }),
+      registry.sendForgetRemotePartitionCookies(
+        "user-1",
+        "remote-accept",
+        1_003,
+      ),
     ).toBe(false);
 
     await initRemotePartitionStore(browserRemotePartitionsFilePath());
@@ -1756,9 +1922,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       ),
     ).toBe(false);
     expect(
-      registry.sendForgetRemotePartitionCookies("user-1", "remote-v25", {
-        forgottenAt: 20,
-      }),
+      registry.sendForgetRemotePartitionCookies("user-1", "remote-v25", 20),
     ).toBe(false);
     expect(v25Session.framesOfKind("remotePartitionCookiesDelta")).toEqual([]);
     expect(v25Session.framesOfKind("forgetRemotePartitionCookies")).toEqual([]);
@@ -1860,11 +2024,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
           frame.kind === "remotePartitionReleaseFlushed",
       ),
     ).toEqual([
-      {
-        kind: "remotePartitionCookiesDelta",
-        hasBinaryPayload: false,
-        ...signIn,
-      },
+      deltaFrameAt26(signIn),
       {
         kind: "remotePartitionReleaseFlushed",
         hasBinaryPayload: false,
@@ -2053,6 +2213,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       harness.deps = {
         ...harness.deps,
         remotePartitions: {
+          ...harness.deps.remotePartitions,
           flushPartition: async () => undefined,
           forgetEpoch: () => 0,
           captureCookies,
@@ -2118,7 +2279,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       const removal = makeDelta(
         "masked.test",
         [],
-        [{ domain: "masked.test", name: "sid", path: "/" }],
+        [{ domain: "masked.test", name: "sid", path: "/", valueDigest: null }],
         4_000,
       );
 
@@ -2164,7 +2325,14 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
         userId: "user-1",
         hostId: "remote-masked-sync",
         domain: "offline.test",
-        removedKeys: [{ domain: "offline.test", name: "old_sid", path: "/" }],
+        removedKeys: [
+          {
+            domain: "offline.test",
+            name: "old_sid",
+            path: "/",
+            valueDigest: null,
+          },
+        ],
         presentCookies: [],
         capturedAt: 1_000,
       });
@@ -2197,7 +2365,14 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
           makeDelta(
             "buffered.test",
             [],
-            [{ domain: "buffered.test", name: "sid", path: "/" }],
+            [
+              {
+                domain: "buffered.test",
+                name: "sid",
+                path: "/",
+                valueDigest: null,
+              },
+            ],
             2_000,
           ),
         ),
@@ -2324,11 +2499,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
         cookies: attachCookies,
         capturedAt: expect.any(Number),
       },
-      {
-        kind: "remotePartitionCookiesDelta",
-        hasBinaryPayload: false,
-        ...signIn,
-      },
+      deltaFrameAt26(signIn),
     ]);
     expect(recordedPending).toEqual([]);
   });
@@ -2502,11 +2673,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
         cookies: attachCookies,
         capturedAt: expect.any(Number),
       },
-      {
-        kind: "remotePartitionCookiesDelta",
-        hasBinaryPayload: false,
-        ...signIn,
-      },
+      deltaFrameAt26(signIn),
       {
         kind: "remotePartitionReleaseFlushed",
         hasBinaryPayload: false,
@@ -2624,11 +2791,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
         cookies: attachCookies,
         capturedAt: expect.any(Number),
       },
-      {
-        kind: "remotePartitionCookiesDelta",
-        hasBinaryPayload: false,
-        ...signIn,
-      },
+      deltaFrameAt26(signIn),
       {
         kind: "remotePartitionReleaseFlushed",
         hasBinaryPayload: false,
@@ -2637,5 +2800,561 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
         registrationId: capability.registrationId,
       },
     ]);
+  });
+
+  describe("a removal's answer", () => {
+    it("names each removal it sends a 2.7 home, and holds its site against each create until the home answers it", async () => {
+      const capturedAt = Date.now();
+      const { harness, registry } = registryForHome(
+        "remote-answer",
+        registries,
+        {},
+      );
+      const { session } = await openAcceptedPrimaryRemoteStream(
+        harness,
+        registry,
+        {
+          windowId: "win-1",
+          hostId: "remote-answer",
+          minor: 7,
+          tabId: "tab-1",
+        },
+      );
+      await vi.waitFor(() =>
+        expect(
+          session.framesOfKind("remotePartitionCookiesSnapshot"),
+        ).toHaveLength(1),
+      );
+
+      expect(
+        registry.sendRemotePartitionCookiesDelta(
+          "user-1",
+          "remote-answer",
+          makeDelta("gone.test", [], [GONE_KEY], capturedAt),
+        ),
+      ).toBe(true);
+      const [removalId] = removalIdsSent(session);
+      if (removalId === undefined) throw new Error("expected a named removal");
+      expect(
+        unansweredRemotePartitionRemovals("user-1", "remote-answer"),
+      ).toEqual([
+        {
+          domain: "gone.test",
+          cookies: [],
+          removedKeys: [GONE_KEY],
+          capturedAt,
+          removalId,
+        },
+      ]);
+      expect(
+        await homePartitionOfCreate(harness, session, "tab-before-answer"),
+      ).toMatchObject({ unansweredRemovalSites: ["gone.test"] });
+
+      session.emit(removalAnswer(removalId), null);
+
+      expect(
+        unansweredRemotePartitionRemovals("user-1", "remote-answer"),
+      ).toEqual([]);
+      expect(
+        await homePartitionOfCreate(harness, session, "tab-after-answer"),
+      ).toMatchObject({ unansweredRemovalSites: [] });
+    });
+
+    it("holds a site whose removal waits in the attach's buffer against a create arriving meanwhile, until it is sent", async () => {
+      let releaseCapture: (
+        cookies: readonly BrowserStorageCookie[],
+      ) => void = () => undefined;
+      const capture = new Promise<readonly BrowserStorageCookie[]>(
+        (resolve) => {
+          releaseCapture = resolve;
+        },
+      );
+      let captureAsked = false;
+      const { harness, registry } = registryForHome(
+        "remote-buffered",
+        registries,
+        {
+          captureCookies: () => {
+            captureAsked = true;
+            return capture;
+          },
+        },
+      );
+      const { session } = await openAcceptedPrimaryRemoteStream(
+        harness,
+        registry,
+        {
+          windowId: "win-1",
+          hostId: "remote-buffered",
+          minor: 7,
+          tabId: "tab-1",
+        },
+      );
+      await vi.waitFor(() => expect(captureAsked).toBe(true));
+
+      // The attach is reading the partition: the removal waits behind it.
+      expect(
+        registry.sendRemotePartitionCookiesDelta(
+          "user-1",
+          "remote-buffered",
+          makeDelta("gone.test", [], [GONE_KEY], Date.now()),
+        ),
+      ).toBe(true);
+      expect(removalIdsSent(session)).toEqual([]);
+      expect(
+        await homePartitionOfCreate(harness, session, "tab-buffered"),
+      ).toMatchObject({
+        unansweredRemovalSites: [],
+        unsentRemovalSites: ["gone.test"],
+      });
+
+      releaseCapture([]);
+      await vi.waitFor(() => expect(removalIdsSent(session)).toHaveLength(1));
+      expect(
+        await homePartitionOfCreate(harness, session, "tab-sent"),
+      ).toMatchObject({
+        unansweredRemovalSites: ["gone.test"],
+        unsentRemovalSites: [],
+      });
+    });
+
+    it("holds a site whose removal the partition made and has not yet sent home against a create arriving now", async () => {
+      const { harness, registry } = registryForHome(
+        "remote-unsent",
+        registries,
+        {},
+      );
+      const { session } = await openAcceptedPrimaryRemoteStream(
+        harness,
+        registry,
+        {
+          windowId: "win-1",
+          hostId: "remote-unsent",
+          minor: 7,
+          tabId: "tab-1",
+        },
+      );
+      await vi.waitFor(() =>
+        expect(
+          session.framesOfKind("remotePartitionCookiesSnapshot"),
+        ).toHaveLength(1),
+      );
+
+      harness.unsentPartitionRemovalSites = ["gone.test"];
+
+      expect(
+        await homePartitionOfCreate(harness, session, "tab-unsent"),
+      ).toMatchObject({
+        unansweredRemovalSites: [],
+        unsentRemovalSites: ["gone.test"],
+      });
+    });
+
+    it("sends a 2.7 home each removal it has not answered again at the next attach, under the same id and ahead of the snapshot", async () => {
+      const capturedAt = Date.now();
+      const { harness, registry } = registryForHome(
+        "remote-resend",
+        registries,
+        {},
+      );
+      const { session } = await openAcceptedPrimaryRemoteStream(
+        harness,
+        registry,
+        {
+          windowId: "win-1",
+          hostId: "remote-resend",
+          minor: 7,
+          tabId: "tab-1",
+        },
+      );
+      await vi.waitFor(() =>
+        expect(
+          session.framesOfKind("remotePartitionCookiesSnapshot"),
+        ).toHaveLength(1),
+      );
+      registry.sendRemotePartitionCookiesDelta(
+        "user-1",
+        "remote-resend",
+        makeDelta(
+          "gone.test",
+          [makeCookie("kept", "gone.test")],
+          [GONE_KEY],
+          capturedAt,
+        ),
+      );
+      const [removalId] = removalIdsSent(session);
+
+      // Rebuilt before the answer: whatever was in flight is gone.
+      session.emitStatus("reconnecting");
+      session.emitStatus("open");
+      await vi.waitFor(() =>
+        expect(
+          session.framesOfKind("remoteDesktopLifecycleReady"),
+        ).toHaveLength(2),
+      );
+      session.emit(acceptanceFrame("win-1", true), null);
+      expect(
+        await homePartitionOfCreate(harness, session, "tab-on-new-connection"),
+      ).toMatchObject({ unansweredRemovalSites: ["gone.test"] });
+      await vi.waitFor(() =>
+        expect(
+          session.framesOfKind("remotePartitionCookiesSnapshot"),
+        ).toHaveLength(2),
+      );
+
+      expect(session.framesOfKind("remotePartitionCookiesDelta")[1]).toEqual({
+        kind: "remotePartitionCookiesDelta",
+        hasBinaryPayload: false,
+        domain: "gone.test",
+        cookies: [],
+        removedKeys: [GONE_KEY],
+        capturedAt,
+        removalId,
+      });
+      expect(
+        session.sentFrames
+          .map((frame) => frame.kind)
+          .filter(
+            (kind) =>
+              kind === "remotePartitionCookiesDelta" ||
+              kind === "remotePartitionCookiesSnapshot",
+          )
+          .slice(-2),
+      ).toEqual([
+        "remotePartitionCookiesDelta",
+        "remotePartitionCookiesSnapshot",
+      ]);
+    });
+
+    it("holds a removal's site on every window's connection to the home until each hears the answer", async () => {
+      const { harness, registry } = registryForHome(
+        "remote-shared",
+        registries,
+        {},
+      );
+      const { session: first } = await openAcceptedPrimaryRemoteStream(
+        harness,
+        registry,
+        {
+          windowId: "win-1",
+          hostId: "remote-shared",
+          minor: 7,
+          tabId: "tab-1",
+        },
+      );
+      const { session: second } = await openAcceptedPrimaryRemoteStream(
+        harness,
+        registry,
+        {
+          windowId: "win-2",
+          hostId: "remote-shared",
+          minor: 7,
+          tabId: "tab-2",
+        },
+      );
+      await vi.waitFor(() => {
+        expect(
+          first.framesOfKind("remotePartitionCookiesSnapshot"),
+        ).toHaveLength(1);
+        expect(
+          second.framesOfKind("remotePartitionCookiesSnapshot"),
+        ).toHaveLength(1);
+      });
+
+      registry.sendRemotePartitionCookiesDelta(
+        "user-1",
+        "remote-shared",
+        makeDelta("gone.test", [], [GONE_KEY], Date.now()),
+      );
+      const [removalId] = removalIdsSent(first);
+      if (removalId === undefined) throw new Error("expected a named removal");
+      expect(second.framesOfKind("remotePartitionCookiesDelta")).toEqual([]);
+
+      // The home answers on each connection it holds, and the two answers
+      // reach this desktop apart.
+      first.emit(removalAnswer(removalId), null);
+      expect(
+        await homePartitionOfCreate(harness, second, "tab-second-unanswered"),
+      ).toMatchObject({ unansweredRemovalSites: ["gone.test"] });
+      second.emit(removalAnswer(removalId), null);
+      expect(
+        await homePartitionOfCreate(harness, second, "tab-second-answered"),
+      ).toMatchObject({ unansweredRemovalSites: [] });
+    });
+
+    it("sends a 2.6 home its removals as before: unnamed, kept for no answer, and holding no create back", async () => {
+      const { harness, registry } = registryForHome(
+        "remote-26",
+        registries,
+        {},
+      );
+      const { session } = await openAcceptedPrimaryRemoteStream(
+        harness,
+        registry,
+        { windowId: "win-1", hostId: "remote-26", minor: 6, tabId: "tab-1" },
+      );
+      await vi.waitFor(() =>
+        expect(
+          session.framesOfKind("remotePartitionCookiesSnapshot"),
+        ).toHaveLength(1),
+      );
+      registry.sendRemotePartitionCookiesDelta(
+        "user-1",
+        "remote-26",
+        makeDelta("gone.test", [], [GONE_KEY], Date.now()),
+      );
+
+      expect(session.framesOfKind("remotePartitionCookiesDelta")).toHaveLength(
+        1,
+      );
+      expect(unansweredRemotePartitionRemovals("user-1", "remote-26")).toEqual(
+        [],
+      );
+      expect(
+        await homePartitionOfCreate(harness, session, "tab-2"),
+      ).toMatchObject({ unansweredRemovalSites: null });
+    });
+
+    it("sends again at a connection's attach the removals it holds, though another connection's answer retired them first", async () => {
+      const { harness, registry } = registryForHome(
+        "remote-late",
+        registries,
+        {},
+      );
+      const { session: first } = await openAcceptedPrimaryRemoteStream(
+        harness,
+        registry,
+        { windowId: "win-1", hostId: "remote-late", minor: 7, tabId: "tab-1" },
+      );
+      await vi.waitFor(() =>
+        expect(
+          first.framesOfKind("remotePartitionCookiesSnapshot"),
+        ).toHaveLength(1),
+      );
+      const second = await openRemoteStream(harness, registry, {
+        windowId: "win-2",
+        hostId: "remote-late",
+        minor: 7,
+        scope: OPEN_BASE.scope,
+      });
+      registry.sendRemotePartitionCookiesDelta(
+        "user-1",
+        "remote-late",
+        makeDelta("gone.test", [], [GONE_KEY], Date.now()),
+      );
+      const [removalId] = removalIdsSent(first);
+      if (removalId === undefined) throw new Error("expected a named removal");
+
+      // The first connection's answer retires it before the second attaches.
+      first.emit(removalAnswer(removalId), null);
+      expect(
+        unansweredRemotePartitionRemovals("user-1", "remote-late"),
+      ).toEqual([]);
+      await acceptRemoteDesktop(second, "win-2", true);
+      await vi.waitFor(() =>
+        expect(
+          second.framesOfKind("remotePartitionCookiesSnapshot"),
+        ).toHaveLength(1),
+      );
+
+      expect(removalIdsSent(second)).toEqual([removalId]);
+      expect(
+        await homePartitionOfCreate(harness, second, "tab-second-held"),
+      ).toMatchObject({ unansweredRemovalSites: ["gone.test"] });
+      second.emit(removalAnswer(removalId), null);
+      expect(
+        await homePartitionOfCreate(harness, second, "tab-second-answered"),
+      ).toMatchObject({ unansweredRemovalSites: [] });
+    });
+  });
+
+  describe("a Remove all's answer", () => {
+    it("names this desktop on every Remove all it sends a 2.7 home, the same on every window: pending on disk at attach, and live", async () => {
+      const { harness, registry } = registryForHome(
+        "remote-writer",
+        registries,
+        // Held by no connection, so each sends it from disk at its attach.
+        { pendingForgetAt: () => null },
+      );
+      await recordRemotePartition({
+        userId: "user-1",
+        hostId: "remote-writer",
+        partition: remotePartitionFor("user-1", "remote-writer"),
+      });
+      await recordPendingRemotePartitionForget("user-1", "remote-writer", 800);
+      const windows: FakeStreamSession[] = [];
+      for (const n of [1, 2]) {
+        const { session } = await openAcceptedPrimaryRemoteStream(
+          harness,
+          registry,
+          {
+            windowId: `win-${n}`,
+            hostId: "remote-writer",
+            minor: 7,
+            tabId: `tab-${n}`,
+          },
+        );
+        await vi.waitFor(() =>
+          expect(
+            session.framesOfKind("remotePartitionCookiesSnapshot"),
+          ).toHaveLength(1),
+        );
+        windows.push(session);
+      }
+      expect(
+        registry.sendForgetRemotePartitionCookies(
+          "user-1",
+          "remote-writer",
+          900,
+        ),
+      ).toBe(true);
+
+      const forget = (forgottenAt: number): unknown => ({
+        kind: "forgetRemotePartitionCookies",
+        hasBinaryPayload: false,
+        forgottenAt,
+        writerId: remotePartitionWriterId(),
+      });
+      expect(
+        windows.map((session) =>
+          session.framesOfKind("forgetRemotePartitionCookies"),
+        ),
+      ).toEqual([[forget(800), forget(900)], [forget(800)]]);
+    });
+
+    it("holds a Remove all on every live connection to the home from its start, until each hears its own answer", async () => {
+      const forgets = forgetsOfHome();
+      const { harness, registry } = registryForHome(
+        "remote-forget",
+        registries,
+        forgets.port,
+      );
+      const { session: first } = await openAcceptedPrimaryRemoteStream(
+        harness,
+        registry,
+        {
+          windowId: "win-1",
+          hostId: "remote-forget",
+          minor: 7,
+          tabId: "tab-1",
+        },
+      );
+      const { session: second } = await openAcceptedPrimaryRemoteStream(
+        harness,
+        registry,
+        {
+          windowId: "win-2",
+          hostId: "remote-forget",
+          minor: 7,
+          tabId: "tab-2",
+        },
+      );
+
+      forgets.start(registry, 900);
+      first.emit(forgetAnswer(900), null);
+
+      // The second connection may still carry a create the home built before
+      // it applied the forget.
+      expect(
+        await homePartitionOfCreate(harness, second, "tab-second-held"),
+      ).toMatchObject({ forgetUnanswered: true });
+      expect(
+        await homePartitionOfCreate(harness, first, "tab-first-answered"),
+      ).toMatchObject({ forgetUnanswered: false });
+      second.emit(forgetAnswer(900), null);
+      expect(
+        await homePartitionOfCreate(harness, second, "tab-second-answered"),
+      ).toMatchObject({ forgetUnanswered: false });
+    });
+
+    it("holds a pending Remove all on each connection that opens, and sends it there ahead of every removal, so it hears its own answer", async () => {
+      const forgets = forgetsOfHome();
+      const { harness, registry } = registryForHome(
+        "remote-forget",
+        registries,
+        forgets.port,
+      );
+      forgets.start(registry, 900);
+      await recordUnansweredRemotePartitionRemoval({
+        userId: "user-1",
+        hostId: "remote-forget",
+        removalId: "removal-after-forget",
+        delta: makeDelta("gone.test", [], [GONE_KEY], 1_000),
+      });
+      const { session: first } = await openAcceptedPrimaryRemoteStream(
+        harness,
+        registry,
+        {
+          windowId: "win-1",
+          hostId: "remote-forget",
+          minor: 7,
+          tabId: "tab-1",
+        },
+      );
+      const { session: second } = await openAcceptedPrimaryRemoteStream(
+        harness,
+        registry,
+        {
+          windowId: "win-2",
+          hostId: "remote-forget",
+          minor: 7,
+          tabId: "tab-2",
+        },
+      );
+      await vi.waitFor(() => {
+        for (const session of [first, second]) {
+          expect(
+            session.framesOfKind("remotePartitionCookiesSnapshot"),
+          ).toHaveLength(1);
+        }
+      });
+
+      for (const session of [first, second]) {
+        expect(writeBackKinds(session)).toEqual([
+          "forgetRemotePartitionCookies",
+          "remotePartitionCookiesDelta",
+          "remotePartitionCookiesSnapshot",
+        ]);
+        expect(session.framesOfKind("forgetRemotePartitionCookies")).toEqual([
+          {
+            kind: "forgetRemotePartitionCookies",
+            hasBinaryPayload: false,
+            forgottenAt: 900,
+            writerId: remotePartitionWriterId(),
+          },
+        ]);
+        expect(removalIdsSent(session)).toEqual(["removal-after-forget"]);
+      }
+      first.emit(forgetAnswer(900), null);
+      expect(
+        await homePartitionOfCreate(harness, second, "tab-second-held"),
+      ).toMatchObject({ forgetUnanswered: true });
+      second.emit(forgetAnswer(900), null);
+      expect(
+        await homePartitionOfCreate(harness, second, "tab-second-answered"),
+      ).toMatchObject({ forgetUnanswered: false });
+
+      // Opened once a connection has heard it answered, a connection holds
+      // none and sends none.
+      const { session: third } = await openAcceptedPrimaryRemoteStream(
+        harness,
+        registry,
+        {
+          windowId: "win-3",
+          hostId: "remote-forget",
+          minor: 7,
+          tabId: "tab-3",
+        },
+      );
+      await vi.waitFor(() =>
+        expect(
+          third.framesOfKind("remotePartitionCookiesSnapshot"),
+        ).toHaveLength(1),
+      );
+      expect(third.framesOfKind("forgetRemotePartitionCookies")).toEqual([]);
+      expect(
+        await homePartitionOfCreate(harness, third, "tab-third"),
+      ).toMatchObject({ forgetUnanswered: false });
+    });
   });
 });

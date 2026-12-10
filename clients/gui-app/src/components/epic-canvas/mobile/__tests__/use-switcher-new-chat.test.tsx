@@ -274,7 +274,7 @@ describe("useSwitcherNewChat", () => {
     expect(onOpened).not.toHaveBeenCalled();
   });
 
-  it("keeps the phone New chat button disabled on the pool until the pinned placement is ready, then creates on that computer", async () => {
+  it("keeps the phone New agent button disabled on the pool until the pinned placement is ready, then creates on that computer", async () => {
     const authority = mountTestSelectionAuthority({
       hosts: [
         {
@@ -287,7 +287,7 @@ describe("useSwitcherNewChat", () => {
     });
     render(<NewChatButtonHarness />);
 
-    const button = screen.getByRole("button", { name: "New chat" });
+    const button = screen.getByRole("button", { name: "New agent" });
     expect(button.hasAttribute("disabled")).toBe(true);
     fireEvent.click(button);
     expect(spies.mutate).not.toHaveBeenCalled();

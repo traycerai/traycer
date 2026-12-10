@@ -38,7 +38,7 @@ export function describeCloudChatRefusal(
     case "unpublished":
       return {
         title: "Not published yet",
-        body: "This chat has not been published to the cloud. It will appear here once the device that owns it syncs.",
+        body: "This agent has not been published to the cloud. It will appear here once the device that owns it syncs.",
         isRetryable: false,
       };
     case "needs-newer-app":
@@ -51,17 +51,17 @@ export function describeCloudChatRefusal(
       };
     case "ambiguous-identity":
       return {
-        title: "This chat could not be identified",
+        title: "This agent could not be identified",
         // Deliberately does NOT name the resolved owner. Chat ids are
         // host-minted and can collide, so the row that came back belongs to
         // someone else - and telling this reader whose is a disclosure the
         // refusal exists to prevent.
-        body: "Another chat in this task shares this one's id, so it could not be opened safely. Try opening it from the list again.",
+        body: "Another agent in this task shares this one's id, so it could not be opened safely. Try opening it from the list again.",
         isRetryable: false,
       };
     case "corrupt":
       return {
-        title: "This chat could not be opened",
+        title: "This agent could not be opened",
         // The protocol's fixed per-reason phrase. The diagnostic - digests,
         // parser complaints - is host-internal and is logged, never rendered.
         body: outcome.message,

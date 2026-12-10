@@ -636,7 +636,7 @@ export function useLandingComposerActions(
           // host never created. Same teardown as the rejection arm, minus the
           // rethrow: the call sites' own refusal branches settle the attempt,
           // and turning this into a rejection would route a refused create
-          // into `onError`'s generic "Couldn't create epic." toast, discarding
+          // into `onError`'s generic "Couldn't create task." toast, discarding
           // the host's message and the repair the typed arm exists to offer.
           if (response.refusal !== undefined) {
             // UNCONDITIONAL, and it has to be: `onSuccess` returned at the
@@ -1377,7 +1377,7 @@ export function useLandingComposerActions(
                 title: "Could not attach image",
                 message: null,
                 code: null,
-                source: "Chat composer",
+                source: "Composer",
               },
             );
             draftRuntimeRegistry.complete(attempt);
@@ -1415,7 +1415,7 @@ export function useLandingComposerActions(
               title: "Could not attach image",
               message: "Image storage was unavailable.",
               code: null,
-              source: "Chat composer",
+              source: "Composer",
             },
           );
           draftRuntimeRegistry.complete(attempt);
@@ -1575,7 +1575,7 @@ export function useLandingComposerActions(
                 title: "Could not attach image",
                 message: null,
                 code: null,
-                source: "Chat composer",
+                source: "Composer",
               },
             );
             draftRuntimeRegistry.complete(attempt);
@@ -1606,7 +1606,7 @@ export function useLandingComposerActions(
               title: "Could not attach image",
               message: "Image storage was unavailable.",
               code: null,
-              source: "Chat composer",
+              source: "Composer",
             },
           );
           draftRuntimeRegistry.complete(attempt);
@@ -2041,7 +2041,7 @@ function placeCreatedDraftEpic(input: {
     useEpicCanvasStore
       .getState()
       .openEpicTabInBackground(input.epicId, input.epicTitle);
-    toast.info("Epic created in the background.");
+    toast.info("Task created in the background.");
     return;
   }
 
@@ -2054,7 +2054,7 @@ function placeCreatedEpicInBackground(epicId: string, epicTitle: string): void {
   useEpicCanvasStore.getState().markEpicTitlePending(epicId, epicTitle);
   scheduleLandingImageReconcile();
   useEpicCanvasStore.getState().openEpicTabInBackground(epicId, epicTitle);
-  toast.info("Epic created in the background.");
+  toast.info("Task created in the background.");
 }
 
 function placementOwnedFocusedRoute(
@@ -2111,13 +2111,13 @@ function beginComposerLandingSend(input: {
 /** A message this device could not save, or not stamp, is not sent. */
 function reportMessageNotSaved(): void {
   reportableErrorToast(
-    "Couldn't create epic.",
+    "Couldn't create task.",
     { description: "Your message couldn't be saved. Try again." },
     {
-      title: "Could not create Epic",
+      title: "Could not create task",
       message: "The initial message could not be saved.",
       code: null,
-      source: "Epic creation",
+      source: "Task creation",
     },
   );
 }
@@ -2170,7 +2170,7 @@ function settleUnlandedLandingEpic(input: {
     .getState()
     .markFailed(
       { hostId: input.hostId, userId: input.userId, epicId: input.epicId },
-      "Couldn't create the epic.",
+      "Couldn't create the task.",
     );
 }
 
@@ -2196,16 +2196,16 @@ function refuseWorkspaceOfAnotherHost(
     return false;
   }
   reportableErrorToast(
-    "Couldn't create epic.",
+    "Couldn't create task.",
     {
       description:
         "The active device changed while this was being prepared. Try again.",
     },
     {
-      title: "Could not create Epic",
+      title: "Could not create task",
       message: "Active device changed mid-submission.",
       code: null,
-      source: "Epic creation",
+      source: "Task creation",
     },
   );
   return true;

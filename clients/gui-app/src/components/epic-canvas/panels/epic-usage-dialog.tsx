@@ -155,7 +155,7 @@ export function EpicUsageDialog(props: EpicUsageDialogProps): ReactNode {
       fileName: `traycer-usage-${String(windowDays)}d.png`,
       heading: "Usage",
       subheading: "Cost and token usage for this task.",
-      errorSource: "Epic usage dialog",
+      errorSource: "Task usage dialog",
       analyticsSource: "epic_dialog",
     });
 
@@ -544,7 +544,7 @@ function EpicUsageEmptyState(props: {
   return (
     <UsageDialogEmpty
       headline={`No model usage in the last ${String(props.windowDays)} days`}
-      hint="Chats and agents in this epic haven't recorded usage in this window."
+      hint="Agents in this task haven't recorded model usage in this window."
       // A local-plane read only speaks for THIS machine, so an unqualified
       // "no usage" would overclaim - the same note `UsageCostFigure` carries
       // on the loaded branch (`hostScopeName` null for the reason below).
@@ -694,7 +694,7 @@ function EpicUsageLoadedBody(props: {
       </div>
       <div>
         <h3 className="mb-2 text-ui-sm font-medium text-foreground">
-          By chat / agent
+          By agent
         </h3>
         <UsageChatBreakdown
           rows={summary.chatBuckets}

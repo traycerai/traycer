@@ -137,7 +137,7 @@ export function idlePresetsWithin(
  * an epic nothing holds open is swept when a host next opens it.
  */
 export const CHAT_AUTO_ARCHIVE_ON_FOOTNOTE =
-  "Archived when a host next opens the task. A new message brings a chat back.";
+  "Archived when a host next opens the task. A new message brings an agent back.";
 
 const DURATION_UNITS: ReadonlyArray<{
   readonly seconds: number;

@@ -497,7 +497,6 @@ import {
   remotePartitionFor,
   removeRemotePartitions,
 } from "../../browser-view/remote-network/remote-partition-store";
-import { BROWSER_COOKIE_REMOVAL_GRACE_MS } from "../../browser-view/storage/browser-cookie-change-observer";
 import { RemoteNetworks } from "../../browser-view/remote-network/remote-networks";
 import { FINAL_PRIMARY_PROFILE_FLUSH_TIMEOUT_MS } from "../../browser-sessions/browser-sessions-owner";
 import { EpicWindowOwnership } from "../../windows/epic-window-ownership";
@@ -959,35 +958,24 @@ describe("RunnerIpcBridge eager remote-partition flush (quit, sleep/lock, forget
     const remoteJar = getSession(remotePartition);
     const sandboxJar = getSession(sandboxPartition);
 
-    // Seed before grace window expires so clear-site names the session-cookie removal.
     remoteJar.setLocal(
       makeSessionCookie({ name: "clear_me", domain: "clear-site.test" }),
     );
-    const basePerf = performance.now();
-    const perfSpy = vi
-      .spyOn(performance, "now")
-      .mockReturnValue(basePerf + BROWSER_COOKIE_REMOVAL_GRACE_MS + 1_000);
-    try {
-      await invoke(RunnerHostInvoke.browserViewClearSavedLoginSite, {
-        domain: "clear-site.test",
-      });
-      await vi.waitFor(() =>
-        expect(
-          remoteSession.framesOfKind("remotePartitionCookiesDelta"),
-        ).toHaveLength(1),
-      );
+    await invoke(RunnerHostInvoke.browserViewClearSavedLoginSite, {
+      domain: "clear-site.test",
+    });
+    await vi.waitFor(() =>
       expect(
-        remoteSession.framesOfKind("remotePartitionCookiesDelta")[0],
-      ).toMatchObject({
-        domain: "clear-site.test",
-        cookies: [],
-        removedKeys: [
-          { domain: "clear-site.test", name: "clear_me", path: "/" },
-        ],
-      });
-    } finally {
-      perfSpy.mockRestore();
-    }
+        remoteSession.framesOfKind("remotePartitionCookiesDelta"),
+      ).toHaveLength(1),
+    );
+    expect(
+      remoteSession.framesOfKind("remotePartitionCookiesDelta")[0],
+    ).toMatchObject({
+      domain: "clear-site.test",
+      cookies: [],
+      removedKeys: [{ domain: "clear-site.test", name: "clear_me", path: "/" }],
+    });
 
     // Now sign in inside the coalescing window on remote-a and sandbox-1, then run Forget All.
     remoteJar.setLocal(makeCookie({ name: "r_sid", domain: "example.test" }));
@@ -1023,6 +1011,44 @@ describe("RunnerIpcBridge eager remote-partition flush (quit, sleep/lock, forget
     expect(remoteSession.framesOfKind("forgetLogins")).toHaveLength(1);
     expect(sandboxSession.framesOfKind("forgetLogins")).toEqual([]);
   });
+  it("tells a personal sandbox a Remove all, hears its ack, and tells it nothing more at its next attach", async () => {
+    const { sandboxSession, invoke } = await setupBridgeAndOpenHosts();
+    const digestOf = (frame: unknown) =>
+      z
+        .object({ forgetAllAt: z.number().nullable(), revision: z.number() })
+        .parse(frame);
+
+    expect(
+      await invoke(RunnerHostInvoke.browserViewForgetLogins, undefined),
+    ).toBe(true);
+    const told = digestOf(
+      sandboxSession.framesOfKind("primaryProfileForgetLedger").at(-1),
+    );
+    expect(told.forgetAllAt).not.toBeNull();
+
+    sandboxSession.emit(
+      {
+        kind: "primaryProfileForgetLedgerAck",
+        hasBinaryPayload: false,
+        revision: told.revision,
+      },
+      null,
+    );
+    const sent = sandboxSession.framesOfKind(
+      "primaryProfileForgetLedger",
+    ).length;
+    sandboxSession.emitStatus("reconnecting");
+    sandboxSession.emitStatus("open");
+
+    const atAttach = sandboxSession.framesOfKind("primaryProfileForgetLedger");
+    expect(atAttach).toHaveLength(sent + 1);
+    expect(atAttach.at(-1)).toMatchObject({
+      forgetAllAt: null,
+      domains: [],
+      revision: told.revision,
+    });
+  });
+
   it("flushes local last-tab close before retiring primary ownership, and queues clearRemoteSiteForUser offline once no primary tab remains", async () => {
     const { remoteSession, invoke } = await setupBridgeAndOpenHosts();
     const remotePartition = remotePartitionFor("user-1", "remote-a");
@@ -1060,61 +1086,51 @@ describe("RunnerIpcBridge eager remote-partition flush (quit, sleep/lock, forget
         domain: "offline-clear.test",
       }),
     );
-    const basePerf = performance.now();
-    const perfSpy = vi
-      .spyOn(performance, "now")
-      .mockReturnValue(basePerf + BROWSER_COOKIE_REMOVAL_GRACE_MS + 1_000);
-    try {
-      await invoke(RunnerHostInvoke.browserViewClearSavedLoginSite, {
-        domain: "offline-clear.test",
-      });
-      expect(
-        remoteSession.framesOfKind("remotePartitionCookiesDelta"),
-      ).toHaveLength(1);
+    await invoke(RunnerHostInvoke.browserViewClearSavedLoginSite, {
+      domain: "offline-clear.test",
+    });
+    expect(
+      remoteSession.framesOfKind("remotePartitionCookiesDelta"),
+    ).toHaveLength(1);
 
-      const persistedSchema = z.object({
-        entries: z.array(
-          z.object({
-            hostId: z.string(),
-            pendingRemovals: z.array(
-              z.object({
+    const persistedSchema = z.object({
+      entries: z.array(
+        z.object({
+          hostId: z.string(),
+          pendingRemovals: z.array(
+            z.object({
+              domain: z.string(),
+              key: z.object({
                 domain: z.string(),
-                key: z.object({
-                  domain: z.string(),
-                  name: z.string(),
-                  path: z.string(),
-                }),
+                name: z.string(),
+                path: z.string(),
               }),
-            ),
-          }),
-        ),
-      });
-      await vi.waitFor(
-        async () => {
-          const persisted = persistedSchema.parse(
-            JSON.parse(
-              await readFile(browserRemotePartitionsFilePath(), "utf8"),
-            ),
-          );
-          const remoteEntry = persisted.entries.find(
-            (entry) => entry.hostId === "remote-a",
-          );
-          expect(remoteEntry?.pendingRemovals).toEqual([
-            expect.objectContaining({
-              domain: "offline-clear.test",
-              key: {
-                domain: "offline-clear.test",
-                name: "offline_clear_sid",
-                path: "/",
-              },
             }),
-          ]);
-        },
-        { timeout: 4_000 },
-      );
-    } finally {
-      perfSpy.mockRestore();
-    }
+          ),
+        }),
+      ),
+    });
+    await vi.waitFor(
+      async () => {
+        const persisted = persistedSchema.parse(
+          JSON.parse(await readFile(browserRemotePartitionsFilePath(), "utf8")),
+        );
+        const remoteEntry = persisted.entries.find(
+          (entry) => entry.hostId === "remote-a",
+        );
+        expect(remoteEntry?.pendingRemovals).toEqual([
+          expect.objectContaining({
+            domain: "offline-clear.test",
+            key: {
+              domain: "offline-clear.test",
+              name: "offline_clear_sid",
+              path: "/",
+            },
+          }),
+        ]);
+      },
+      { timeout: 4_000 },
+    );
   });
 
   it("lets a window close and a quit go on once a stalled remote partition flush passes the final-flush deadline", async () => {

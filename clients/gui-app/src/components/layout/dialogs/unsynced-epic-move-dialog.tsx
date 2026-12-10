@@ -66,7 +66,7 @@ export function UnsyncedEpicMoveDialog(props: {
         }}
       >
         <DialogHeader>
-          <DialogTitle>You have unsynced changes for this Epic.</DialogTitle>
+          <DialogTitle>You have unsynced changes for this task.</DialogTitle>
           <DialogDescription>
             Wait for sync before moving it, or discard local edits and open it
             in a new window now.

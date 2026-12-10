@@ -1,4 +1,5 @@
 import { app } from "electron";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { z } from "zod";
 import {
@@ -58,6 +59,11 @@ import {
  * Two files would be two answers to "what does this machine remember about the
  * user's logins".
  *
+ * ONE LEDGER PER ACCOUNT. Each account browses on its own durable jar, so
+ * each has its own ledger, kept in one file under a hash of the account id.
+ * Only the verified account's ledger is read or written; with no such account
+ * the ledger is an empty one held in memory, for the throwaway jar.
+ *
  * KNOWN LIMITATION, accepted (single primary desktop is the supported model):
  * this ledger is per machine, and a forget performed here
  * is never pushed to another desktop of the same user. A second desktop keeps
@@ -65,7 +71,14 @@ import {
  * attach, and the host's replay can then hand it back to this one. Two
  * desktops converge on the union of what they hold, not on the forget.
  */
-const FORGET_LEDGER_FILE_NAME = "browser-forget-ledger.json";
+const FORGET_LEDGERS_FILE_NAME = "browser-forget-ledgers.json";
+
+/**
+ * Accounts whose ledger this file keeps, the least recently signed in dropped
+ * first. A dropped account's next sign-in starts from an empty ledger, which
+ * under-tells its homes rather than over-telling them.
+ */
+const MAX_LEDGER_ACCOUNTS = 16;
 
 /**
  * Hosts whose acked revision this file remembers. Far above the number of
@@ -161,6 +174,20 @@ const recordSchema = z.strictObject({
 });
 type ForgetLedgerRecord = z.infer<typeof recordSchema>;
 
+const ledgersFileSchema = z.strictObject({
+  /** Each account's ledger, the most recently signed in last. */
+  accounts: z.array(
+    z.strictObject({
+      /** sha256 of the account id, hex. */
+      account: z.string(),
+      record: recordSchema,
+    }),
+  ),
+});
+type ForgetLedgersFile = z.infer<typeof ledgersFileSchema>;
+
+const EMPTY_LEDGERS_FILE: ForgetLedgersFile = { accounts: [] };
+
 const EMPTY_RECORD: ForgetLedgerRecord = {
   revision: 0,
   clearedThrough: 0,
@@ -183,7 +210,11 @@ export interface BrowserForgetLedgerAck {
   readonly sentRevision: number;
 }
 
-let store: StrictJsonFileStore<ForgetLedgerRecord> | null = null;
+let store: StrictJsonFileStore<ForgetLedgersFile> | null = null;
+/** Every account's ledger as last written, the current one included. */
+let ledgers: ForgetLedgersFile = EMPTY_LEDGERS_FILE;
+/** The hashed id of the account whose ledger `ledger` is, or null for none. */
+let ledgerAccount: string | null = null;
 let ledger: ForgetLedgerRecord = EMPTY_RECORD;
 /**
  * The acked revision of each LIVE stream incarnation, in memory only.
@@ -212,6 +243,7 @@ const completedClears = new Set<number>();
  */
 let headlessOriginKeyIds = new Set<string>();
 const changeListeners = new Set<() => void>();
+const recordListeners = new Set<() => void>();
 /**
  * Open {@link deferBrowserForgetLedgerNotifications} scopes, and whether a
  * bump happened inside one. The ledger itself is never deferred - every
@@ -223,35 +255,127 @@ let deferredNotificationDepth = 0;
 let notificationPending = false;
 
 export function browserForgetLedgerFilePath(): string {
-  return join(app.getPath("userData"), FORGET_LEDGER_FILE_NAME);
+  return join(app.getPath("userData"), FORGET_LEDGERS_FILE_NAME);
 }
 
 /**
- * `on-ready`, beside the saved-logins pref. A missing or unparseable file reads
- * back as an EMPTY ledger at revision 0 - nothing forgotten, nobody acked -
- * rather than wedging: a corrupt ledger must not be able to stop the user
- * signing in, and the worst it costs is that hosts are not re-told about
+ * What the single ledger every account shared, before each had its own,
+ * still owed when it was retired: for each home it named, the forgets above
+ * that home's acked revision (null when it was caught up), and for every home
+ * it never named, all of it - what such a home would have been sent on its
+ * next attach. Under that ledger's revision. `null` when `raw` is not such a
+ * ledger.
+ */
+export function legacyForgetsOwed(raw: unknown): LegacyForgetsOwed | null {
+  const parsed = recordSchema.safeParse(raw);
+  if (!parsed.success) return null;
+  const legacy = clampedLoadedRecord(parsed.data);
+  return {
+    homes: legacy.ackedByHost.map((acked) => ({
+      hostId: acked.hostId,
+      digest: nonEmpty(digestAbove(legacy, acked.revision)),
+    })),
+    unnamed: nonEmpty(digestAbove(legacy, 0)),
+  };
+}
+
+/** See {@link legacyForgetsOwed}. */
+export interface LegacyForgetsOwed {
+  readonly homes: readonly {
+    readonly hostId: string;
+    readonly digest: BrowserForgetLedger | null;
+  }[];
+  readonly unnamed: BrowserForgetLedger | null;
+}
+
+function nonEmpty(digest: BrowserForgetLedger): BrowserForgetLedger | null {
+  return digest.forgetAllAt === null && digest.domains.length === 0
+    ? null
+    : digest;
+}
+
+/**
+ * `on-ready`, beside the saved-logins pref. The account already selected, if
+ * any, reads its ledger from the file; otherwise none is current until
+ * {@link selectBrowserForgetLedgerAccount} names one. A missing or
+ * unparseable file reads back as no ledgers at all - nothing forgotten, nobody
+ * acked - rather than wedging: a corrupt ledger must not be able to stop the
+ * user signing in, and the worst it costs is that hosts are not re-told about
  * forgets this machine can no longer name.
  */
 export async function initBrowserForgetLedger(filePath: string): Promise<void> {
-  store = createJsonFileStore<ForgetLedgerRecord>(
+  store = createJsonFileStore<ForgetLedgersFile>(
     filePath,
-    EMPTY_RECORD,
-    (value) => recordSchema.safeParse(value).data ?? EMPTY_RECORD,
+    EMPTY_LEDGERS_FILE,
+    (value) => ledgersFileSchema.safeParse(value).data ?? EMPTY_LEDGERS_FILE,
   );
-  completedClears.clear();
-  openBrackets.clear();
+  const loaded = await store.load();
+  ledgers = {
+    accounts: loaded.accounts.slice(-MAX_LEDGER_ACCOUNTS).map((entry) => ({
+      account: entry.account,
+      record: clampedLoadedRecord(entry.record),
+    })),
+  };
+  startLedger(recordOf(ledgerAccount));
   deferredNotificationDepth = 0;
   notificationPending = false;
-  const loaded = await store.load();
-  // Clamped to the SAME bounds the write path applies. The schema puts none on
-  // these three lists, and every limit in this file lives on a mutation
-  // (`trimDomains`, MAX_ACKED_HOSTS, MAX_HEADLESS_ORIGIN_KEYS) - so a file
-  // grown past them, whether by an older build or by hand, is loaded whole and
-  // only comes back under the bound the next time that particular list is
-  // written. Clamping on load makes the bound a property of the ledger rather
-  // than of the last mutation to touch it.
-  ledger = {
+  log.info("[browser-view] forget ledgers loaded", {
+    accounts: ledgers.accounts.length,
+  });
+}
+
+/**
+ * Makes `userId`'s ledger the one every read and write below uses, or an
+ * empty in-memory one for `null` (nobody verified, so `primary` is the
+ * throwaway jar). True when that changed.
+ *
+ * Synchronous on purpose: a host stream reads its digest the moment it
+ * attaches, and an account's ledger that was still loading would read as
+ * "nothing was ever forgotten" - the one wrong answer this file has.
+ *
+ * What belongs to a connection or a capture goes with the account: every
+ * connection that acked the previous ledger was the previous account's. The
+ * streams are not told: a digest goes only to a connection of the account
+ * it is for, and each new connection reads its own.
+ */
+export function selectBrowserForgetLedgerAccount(
+  userId: string | null,
+): boolean {
+  const account =
+    userId === null ? null : createHash("sha256").update(userId).digest("hex");
+  if (account === ledgerAccount) return false;
+  keepCurrentLedger();
+  ledgerAccount = account;
+  startLedger(recordOf(account));
+  return true;
+}
+
+function recordOf(account: string | null): ForgetLedgerRecord {
+  return (
+    ledgers.accounts.find((entry) => entry.account === account)?.record ??
+    EMPTY_RECORD
+  );
+}
+
+function startLedger(record: ForgetLedgerRecord): void {
+  ledger = record;
+  ackedByConnectionId.clear();
+  completedClears.clear();
+  openBrackets.clear();
+  reindexHeadlessOriginKeys();
+}
+
+/**
+ * Clamped to the SAME bounds the write path applies. The schema puts none on
+ * these three lists, and every limit in this file lives on a mutation
+ * (`trimDomains`, MAX_ACKED_HOSTS, MAX_HEADLESS_ORIGIN_KEYS) - so a file grown
+ * past them, whether by an older build or by hand, is loaded whole and only
+ * comes back under the bound the next time that particular list is written.
+ * Clamping on load makes the bound a property of the ledger rather than of
+ * the last mutation to touch it.
+ */
+function clampedLoadedRecord(loaded: ForgetLedgerRecord): ForgetLedgerRecord {
+  return {
     ...loaded,
     domains: trimDomains(normalizedLoadedDomains(loaded.domains)),
     ackedByHost: loaded.ackedByHost.slice(-MAX_ACKED_HOSTS),
@@ -259,12 +383,6 @@ export async function initBrowserForgetLedger(filePath: string): Promise<void> {
       -MAX_HEADLESS_ORIGIN_KEYS,
     ),
   };
-  reindexHeadlessOriginKeys();
-  log.info("[browser-view] forget ledger loaded", {
-    revision: ledger.revision,
-    domains: ledger.domains.length,
-    forgetAll: ledger.forgetAll !== null,
-  });
 }
 
 /**
@@ -696,18 +814,25 @@ export function withoutUnclearedForgets(
 export function browserForgetLedgerDigestForHost(
   hostId: string,
 ): BrowserForgetLedger {
-  const acked = ackedRevisionForHost(hostId);
-  const forgetAll = ledger.forgetAll;
+  return digestAbove(ledger, ackedRevisionForHost(hostId));
+}
+
+/** What `record` holds above `acked`, under its current top revision. */
+function digestAbove(
+  record: ForgetLedgerRecord,
+  acked: number,
+): BrowserForgetLedger {
+  const forgetAll = record.forgetAll;
   return {
     forgetAllAt:
       forgetAll !== null && forgetAll.revision > acked ? forgetAll.at : null,
-    domains: ledger.domains
+    domains: record.domains
       .filter((entry) => entry.revision > acked)
       .map((entry) => ({
         domain: entry.domain,
         forgottenAt: entry.forgottenAt,
       })),
-    revision: ledger.revision,
+    revision: record.revision,
   };
 }
 
@@ -771,12 +896,21 @@ export function releaseBrowserForgetLedgerConnection(
 }
 
 /**
- * Is this observation for a site the user forgot at a revision this connection
- * has not confirmed pruning?
+ * The revision this connection has acked pruning through, 0 before its first
+ * ack. A write from a home reads it as the write ARRIVES, because a stream is
+ * ordered: what the home sent before this ack, it built before it pruned.
+ */
+export function browserForgetLedgerConnectionAck(connectionId: string): number {
+  return ackedByConnectionId.get(connectionId) ?? 0;
+}
+
+/**
+ * Is this write from a home for a site the user forgot at a revision above
+ * `acked`, what its connection had acked when the write arrived?
  *
  * This is the whole no-resurrection gate, and it answers on facts only: the
- * ledger says the site was forgotten at revision R, the connection has acked
- * through A, and an observation is refused exactly when R > A. Before a
+ * ledger says the site was forgotten at revision R, the write's connection had
+ * acked through A, and the write is refused exactly when R > A. Before a
  * connection's first ack, A is 0 and everything the ledger covers is refused -
  * which is right, because a host that has told this machine nothing has told it
  * nothing about the forget either.
@@ -785,10 +919,10 @@ export function releaseBrowserForgetLedgerConnection(
  * no per-domain row to stand on.
  */
 export function isBrowserForgetLedgerPendingAck(input: {
-  readonly connectionId: string;
+  readonly acked: number;
   readonly domain: string;
 }): boolean {
-  const acked = ackedByConnectionId.get(input.connectionId) ?? 0;
+  const { acked } = input;
   const forgetAll = ledger.forgetAll;
   if (forgetAll !== null && forgetAll.revision > acked) return true;
   // Collapsed the same way every other jar path collapses a domain, so a
@@ -891,7 +1025,7 @@ export async function releaseHeadlessOriginCookieKeys(
   try {
     // `saveStrict` rather than `save`: same queue, but the failure reaches
     // here instead of being swallowed as a generic store warning.
-    await store?.saveStrict(ledger);
+    await saveLedger((file) => store?.saveStrict(file));
   } catch (error) {
     // No cookie name or domain: a warn line is the user's browsing history if
     // it carries one.
@@ -916,6 +1050,18 @@ export function onBrowserForgetLedgerChanged(listener: () => void): {
     dispose: () => {
       changeListeners.delete(listener);
     },
+  };
+}
+
+/**
+ * Calls `listener` as each forget is recorded, until the returned stop: a
+ * Remove all or a site's, one inside a
+ * {@link deferBrowserForgetLedgerNotifications} scope included.
+ */
+export function onBrowserForgetRecorded(listener: () => void): () => void {
+  recordListeners.add(listener);
+  return () => {
+    recordListeners.delete(listener);
   };
 }
 
@@ -966,6 +1112,7 @@ function mutate(next: ForgetLedgerRecord): void {
   ledger = next;
   reindexHeadlessOriginKeys();
   if (!bumped) return;
+  for (const listener of [...recordListeners]) listener();
   if (deferredNotificationDepth > 0) {
     notificationPending = true;
     return;
@@ -982,7 +1129,35 @@ function mutate(next: ForgetLedgerRecord): void {
  * them.
  */
 function persist(): Promise<void> {
-  return store?.save(ledger) ?? Promise.resolve();
+  return saveLedger((file) => store?.save(file));
+}
+
+/**
+ * Writes the current account's ledger back to the file. The account-less
+ * ledger is never written: it belongs to the throwaway jar, which nothing
+ * outlives.
+ */
+function saveLedger(
+  write: (file: ForgetLedgersFile) => Promise<void> | undefined,
+): Promise<void> {
+  if (!keepCurrentLedger()) return Promise.resolve();
+  return write(ledgers) ?? Promise.resolve();
+}
+
+/**
+ * Puts the current account's ledger in `ledgers`, as its most recently
+ * signed-in account. False for the account-less ledger, which is kept nowhere.
+ */
+function keepCurrentLedger(): boolean {
+  const account = ledgerAccount;
+  if (account === null) return false;
+  ledgers = {
+    accounts: [
+      ...ledgers.accounts.filter((entry) => entry.account !== account),
+      { account, record: ledger },
+    ].slice(-MAX_LEDGER_ACCOUNTS),
+  };
+  return true;
 }
 
 /**

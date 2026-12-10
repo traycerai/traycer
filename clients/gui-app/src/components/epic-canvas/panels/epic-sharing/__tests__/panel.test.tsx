@@ -1043,7 +1043,7 @@ describe("<SharingPanel /> My agents", () => {
     fireEvent.click(screen.getByTestId("epic-sharing-my-agents-switch"));
     const confirm = screen.getByTestId("epic-sharing-my-agents-confirm");
     expectScrollableDialogLayout(confirm);
-    expect(confirm.textContent).toContain("2 of your agent chats");
+    expect(confirm.textContent).toContain("2 of your agents");
 
     fireEvent.click(
       screen.getByTestId("epic-sharing-my-agents-confirm-action"),

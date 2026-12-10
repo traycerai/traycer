@@ -12,7 +12,7 @@ describe("<AutoJudgeUnattendedDenialSegment />", () => {
 
     expect(
       screen.getByText(
-        "Refused without asking. This chat was running for another agent, so there was nobody to ask.",
+        "Refused without asking. This agent was running for another agent, so there was nobody to ask.",
       ),
     ).toBeTruthy();
   });
@@ -27,7 +27,7 @@ describe("<AutoJudgeUnattendedDenialSegment />", () => {
 
     expect(
       screen.getByText(
-        "Refused without asking. This chat was running for another agent, so there was nobody to ask. Force push — This rewrites remote history.",
+        "Refused without asking. This agent was running for another agent, so there was nobody to ask. Force push — This rewrites remote history.",
       ),
     ).toBeTruthy();
   });

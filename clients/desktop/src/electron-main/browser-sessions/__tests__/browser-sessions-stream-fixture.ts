@@ -1,6 +1,7 @@
 import type {
   BrowserForgetLedger,
   BrowserPrimaryProfileDelta,
+  BrowserPrimaryProfileRemovedCookieKey,
 } from "@traycer/protocol/host/browser/contracts";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import type {
@@ -15,6 +16,7 @@ import type {
   BrowserSessionsJarPort,
   BrowserSessionsRegistryDeps,
 } from "../browser-sessions-owner";
+import type { BrowserPrimaryUnansweredRemoval } from "../../browser-view/storage/browser-primary-unanswered-removals";
 import type { BrowserPrimaryProfileCaptureResult } from "../../browser-view/storage/browser-storage-state";
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 export {
@@ -26,11 +28,14 @@ import type {
   BrowserViewEnsureTab,
   BrowserViewNativeTabTransfer,
   BrowserViewOrphanTabRelease,
+  BrowserViewPrimaryJarGate,
 } from "../../browser-view/browser-view-port";
 
 export interface JarRecorder {
   readonly observed: Array<{
     readonly connectionId: string;
+    readonly forgetLedgerAcked: number;
+    readonly primaryJar: BrowserViewPrimaryJarGate;
     readonly hostId: string;
     readonly domain: string;
     readonly cookieNames: readonly string[];
@@ -46,9 +51,31 @@ export interface JarRecorder {
   readonly unwrapped: string[];
   readonly attested: Array<{ readonly hostId: string; readonly nonce: string }>;
   captures: number;
+  /** What `readRemovalGeneration` answers: the primary jar's removal count. */
+  removalGeneration: number;
+  /** The sites the primary jar removed whose delta has not gone out yet. */
+  unsentRemovalSites: readonly string[];
+  /** The primary jar's unanswered removals the port keeps, oldest first. */
+  readonly primaryRemovals: BrowserPrimaryUnansweredRemoval[];
   ledger: BrowserForgetLedger;
+  /** What the ledger every account shared still owes each home, or null. */
+  legacyForgets: BrowserForgetLedger | null;
+  /**
+   * The account whose jar and ledger `primary` holds. The jar is read, and
+   * its digest and deltas reach a stream, only for this account.
+   */
+  jarAccount: string;
   emitLedgerChange: () => void;
+  /** A delta of the jar of {@link jarAccount}, ending no session cookie. */
   emitDelta: (delta: BrowserPrimaryProfileDelta) => void;
+  /**
+   * A delta of the jar of {@link jarAccount} as its observer emits it: the
+   * `emit` a suite hands a real `BrowserCookieChangeObserver`.
+   */
+  emitObservedDelta: (
+    delta: BrowserPrimaryProfileDelta,
+    sessionCookieRemovals: readonly BrowserPrimaryProfileRemovedCookieKey[],
+  ) => void;
   readonly port: BrowserSessionsJarPort;
   /**
    * When true, `capturePrimaryProfile` returns a promise that only settles
@@ -87,7 +114,13 @@ export interface JarRecorder {
 
 export function createJarRecorder(): JarRecorder {
   const ledgerListeners = new Set<() => void>();
-  const deltaListeners = new Set<(delta: BrowserPrimaryProfileDelta) => void>();
+  const deltaListeners = new Set<
+    (
+      delta: BrowserPrimaryProfileDelta,
+      userId: string,
+      sessionCookieRemovals: readonly BrowserPrimaryProfileRemovedCookieKey[],
+    ) => void
+  >();
   const pendingCaptures: Array<() => void> = [];
   let barrierWaiters: Array<() => void> = [];
   /**
@@ -122,6 +155,9 @@ export function createJarRecorder(): JarRecorder {
     unwrapped: [],
     attested: [],
     captures: 0,
+    removalGeneration: 0,
+    unsentRemovalSites: [],
+    primaryRemovals: [],
     deferCaptures: false,
     failNextCapture: null,
     deferBarrier: false,
@@ -139,21 +175,32 @@ export function createJarRecorder(): JarRecorder {
       for (const resolve of waiters) resolve();
     },
     ledger: { forgetAllAt: null, domains: [], revision: 0 },
+    legacyForgets: null,
+    jarAccount: "user-1",
     emitLedgerChange: () => {
       for (const listener of ledgerListeners) listener();
     },
     emitDelta: (delta) => {
-      for (const listener of deltaListeners) listener(delta);
+      recorder.emitObservedDelta(delta, []);
+    },
+    emitObservedDelta: (delta, sessionCookieRemovals) => {
+      for (const listener of deltaListeners) {
+        listener(delta, recorder.jarAccount, sessionCookieRemovals);
+      }
     },
     port: {
-      capturePrimaryProfile: () => readPrimaryProfile(),
+      capturePrimaryProfile: (userId) =>
+        userId === recorder.jarAccount
+          ? readPrimaryProfile()
+          : Promise.resolve(null),
       // No barrier held by default: a host-issued capture (and the final
       // capture) reads at once. A suite that sets `deferBarrier` holds every
       // awaiter open until it calls `releaseBarrier`. `waitMs === null` waits
       // however long the barrier holds; a bounded wait answers `null` - and
       // counts a bounded-wait timeout - if `releaseBarrier` has not been
       // called by then.
-      capturePrimaryProfileBehindBarrier: (waitMs) => {
+      capturePrimaryProfileBehindBarrier: (userId, waitMs) => {
+        if (userId !== recorder.jarAccount) return Promise.resolve(null);
         if (!recorder.deferBarrier) return readPrimaryProfile();
         if (waitMs === null) {
           return new Promise<BrowserPrimaryProfileCaptureResult | null>(
@@ -185,6 +232,8 @@ export function createJarRecorder(): JarRecorder {
       applyObservedProfile: (input) => {
         recorder.observed.push({
           connectionId: input.connectionId,
+          forgetLedgerAcked: input.forgetLedgerAcked,
+          primaryJar: input.primaryJar,
           hostId: input.hostId,
           domain: input.domain,
           cookieNames: input.cookies.map((cookie) => cookie.name),
@@ -210,9 +259,45 @@ export function createJarRecorder(): JarRecorder {
           jarEligible: true,
         });
       },
-      readForgetLedger: () => recorder.ledger,
-      recordForgetLedgerAck: (ack) => {
-        recorder.acks.push(ack);
+      readForgetLedger: (userId) =>
+        userId === recorder.jarAccount ? recorder.ledger : null,
+      // The ledger's per-connection watermark: the highest ack this
+      // connection made, worth no more than what it was sent.
+      readForgetLedgerAck: (connectionId) =>
+        Math.max(
+          0,
+          ...recorder.acks
+            .filter((ack) => ack.connectionId === connectionId)
+            .map((ack) => Math.min(ack.revision, ack.sentRevision)),
+        ),
+      readRemovalGeneration: () => recorder.removalGeneration,
+      readUnsentRemovalSites: () => recorder.unsentRemovalSites,
+      recordUnansweredPrimaryRemoval: (sent) => {
+        const held = recorder.primaryRemovals.some(
+          (kept) =>
+            kept.userId === sent.userId &&
+            kept.hostId === sent.hostId &&
+            kept.removal.removalId === sent.removal.removalId,
+        );
+        if (!held) recorder.primaryRemovals.push(sent);
+        return Promise.resolve();
+      },
+      unansweredPrimaryRemovals: (userId, hostId) =>
+        recorder.primaryRemovals
+          .filter((kept) => kept.userId === userId && kept.hostId === hostId)
+          .map((kept) => kept.removal),
+      retireUnansweredPrimaryRemoval: (userId, hostId, removalId) => {
+        const index = recorder.primaryRemovals.findIndex(
+          (kept) =>
+            kept.userId === userId &&
+            kept.hostId === hostId &&
+            kept.removal.removalId === removalId,
+        );
+        if (index >= 0) recorder.primaryRemovals.splice(index, 1);
+        return Promise.resolve();
+      },
+      recordForgetLedgerAck: ({ userId, ...ack }) => {
+        if (userId === recorder.jarAccount) recorder.acks.push(ack);
         return Promise.resolve();
       },
       releaseForgetLedgerConnection: (connectionId) => {
@@ -226,6 +311,9 @@ export function createJarRecorder(): JarRecorder {
           },
         };
       },
+      readLegacyForgets: (userId) =>
+        userId === recorder.jarAccount ? recorder.legacyForgets : null,
+      recordLegacyForgetAck: () => Promise.resolve(),
       onPrimaryProfileDelta: (listener) => {
         deltaListeners.add(listener);
         return {
@@ -374,6 +462,8 @@ export interface RegistryHarness {
   localHostId: string | null;
   /** The signed-in user main reads for itself; null while signed out. */
   userId: string | null;
+  /** The sites of a home's partition with a removal not yet sent home. */
+  unsentPartitionRemovalSites: readonly string[];
   /** What every transport answers for `isHostAttached`; false is the resume mask. */
   hostAttached: boolean;
   publishLocalHost: (hostId: string) => void;
@@ -457,6 +547,7 @@ export function createRegistryHarness(): RegistryHarness {
     invalidated,
     localHostId: "host-1",
     userId: "user-1",
+    unsentPartitionRemovalSites: [],
     hostAttached: true,
     resolveHost: () => Promise.resolve(LOCAL_HOST_ENTRY),
     directoryResets: { count: 0 },
@@ -507,6 +598,13 @@ export function createRegistryHarness(): RegistryHarness {
         flushPendingWriteBack: async () => true,
         recordPendingRemovals: async () => undefined,
         acknowledgeForget: async () => undefined,
+        pendingForgetAt: () => null,
+        removalGeneration: () => 0,
+        unsentRemovalSites: () => harness.unsentPartitionRemovalSites,
+        recordUnansweredRemoval: async () => undefined,
+        unansweredRemovals: () => [],
+        retireRemoval: async () => undefined,
+        writerId: () => "desktop-writer",
       },
       tabs: tabs.port,
       nativeCapture: null,

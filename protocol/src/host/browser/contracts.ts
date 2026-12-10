@@ -368,6 +368,69 @@ export const browserCookieKeySchema = lazySchema(() =>
 export type BrowserCookieKey = z.infer<typeof browserCookieKeySchema>;
 
 /**
+ * A key the sender watched leave its own jar, and which copy of the cookie it
+ * was (`browser.sessions@2.7`).
+ *
+ * `valueDigest` is the removed cookie's value as
+ * `cookie-value-digest.ts` hashes it, taken from the removal event itself. A
+ * home removes its own copy of the key only when that copy hashes the same:
+ * a tab restored with a stale copy of a session, signed out by the site,
+ * must not end the newer session the home holds under the same key. `null`
+ * from a sender that predates 2.7, whose removal stays unconditional.
+ */
+export const browserRemovedCookieKeySchema = lazySchema(() =>
+  z
+    .object({
+      domain: z.string(),
+      name: z.string(),
+      path: z.string(),
+      valueDigest: z.string().nullable().default(null),
+    })
+    .strict(),
+);
+export type BrowserRemovedCookieKey = z.infer<
+  typeof browserRemovedCookieKeySchema
+>;
+
+/**
+ * A key the sender watched leave its shared `primary` jar
+ * (`browser.sessions@2.7`).
+ *
+ * `withinRemovalGrace` marks a removal made in the first minute after the
+ * sender's observer attached. A home on 2.7 or later reads nothing into it. A
+ * home on 2.6 or older was built expecting removals from that minute to be
+ * held back, so a sender drops marked removals when it projects a frame for
+ * such a home (`projectBrowserSessionsClientFrameToV26`).
+ */
+export const browserPrimaryProfileRemovedCookieKeySchema = lazySchema(() =>
+  z
+    .object({
+      ...browserRemovedCookieKeySchema.shape,
+      withinRemovalGrace: z.boolean().default(false),
+    })
+    .strict(),
+);
+export type BrowserPrimaryProfileRemovedCookieKey = z.infer<
+  typeof browserPrimaryProfileRemovedCookieKeySchema
+>;
+
+/** Frozen 2.0-2.6 `primaryProfileDelta` shape (keys without a value digest). */
+export const browserPrimaryProfileDeltaV26Schema = lazySchema(() =>
+  z
+    .object({
+      domain: z.string(),
+      cookies: z.array(browserStorageCookieSchema),
+      removedKeys: z.array(browserCookieKeySchema),
+      /** When the window opened, from the sender's clock. */
+      issuedAt: z.number(),
+    })
+    .strict(),
+);
+export type BrowserPrimaryProfileDeltaV26 = z.infer<
+  typeof browserPrimaryProfileDeltaV26Schema
+>;
+
+/**
  * One coalescing window's worth of cookie change for a single registrable
  * domain (`registrable-domain.ts` derives it on both ends). The two lists
  * answer two different questions and neither can stand in for the other.
@@ -382,16 +445,15 @@ export type BrowserCookieKey = z.infer<typeof browserCookieKeySchema>;
  * reconciliation buries cookies for all sorts of innocent reasons (a headless
  * context contributed a cookie this desktop never had), so the host propagates
  * a sign-out to live sessions from `removedKeys` alone and never from what a
- * merge happened to tombstone.
+ * merge happened to tombstone. A session cookie's removal is named only to a
+ * home on `browser.sessions@2.7` or later; an older home learns of it by
+ * absence, as it always has.
  */
 export const browserPrimaryProfileDeltaSchema = lazySchema(() =>
   z
     .object({
-      domain: z.string(),
-      cookies: z.array(browserStorageCookieSchema),
-      removedKeys: z.array(browserCookieKeySchema),
-      /** When the window opened, from the sender's clock. */
-      issuedAt: z.number(),
+      ...browserPrimaryProfileDeltaV26Schema.shape,
+      removedKeys: z.array(browserPrimaryProfileRemovedCookieKeySchema),
     })
     .strict(),
 );
@@ -417,13 +479,8 @@ export type BrowserRemotePartitionCookiesSnapshot = z.infer<
   typeof browserRemotePartitionCookiesSnapshotSchema
 >;
 
-/**
- * One coalescing window's worth of cookie changes and witnessed removals for a
- * single registrable domain on a remote desktop partition. Unlike
- * `primaryProfileDelta`, this never removes by absence and covers session-cookie
- * removals too.
- */
-export const browserRemotePartitionCookiesDeltaSchema = lazySchema(() =>
+/** Frozen 2.6 `remotePartitionCookiesDelta` shape (keys without a value digest). */
+export const browserRemotePartitionCookiesDeltaV26Schema = lazySchema(() =>
   z
     .object({
       domain: z.string(),
@@ -434,18 +491,61 @@ export const browserRemotePartitionCookiesDeltaSchema = lazySchema(() =>
     })
     .strict(),
 );
+export type BrowserRemotePartitionCookiesDeltaV26 = z.infer<
+  typeof browserRemotePartitionCookiesDeltaV26Schema
+>;
+
+/**
+ * One coalescing window's worth of cookie changes and witnessed removals for a
+ * single registrable domain on a remote desktop partition. Unlike
+ * `primaryProfileDelta`, this never removes by absence.
+ */
+export const browserRemotePartitionCookiesDeltaSchema = lazySchema(() =>
+  z
+    .object({
+      ...browserRemotePartitionCookiesDeltaV26Schema.shape,
+      removedKeys: z.array(browserRemovedCookieKeySchema),
+      /**
+       * Names this delta's removals, so the home can say its slice holds them
+       * (`remotePartitionRemovalApplied`): a UUID the desktop mints exactly
+       * when `removedKeys` is non-empty, `null` otherwise. The desktop sends
+       * the delta unchanged until that answer arrives. A delta with removals
+       * and no id is applied as before and never answered.
+       */
+      removalId: z.string().nullable().default(null),
+    })
+    .strict(),
+);
 export type BrowserRemotePartitionCookiesDelta = z.infer<
   typeof browserRemotePartitionCookiesDeltaSchema
 >;
 
 /**
  * Instruction to empty this home's own remote-partition slice without touching
- * the home's store key or main-jar copy.
+ * the home's store key or main-jar copy. Frozen 2.6 shape, which its answer
+ * `remotePartitionForgetApplied` echoes; 2.7 adds the writer.
  */
-export const browserForgetRemotePartitionCookiesSchema = lazySchema(() =>
+const browserForgetRemotePartitionCookiesV26Schema = lazySchema(() =>
   z
     .object({
       forgottenAt: z.number(),
+    })
+    .strict(),
+);
+
+/** {@link browserForgetRemotePartitionCookiesV26Schema} naming its desktop. */
+export const browserForgetRemotePartitionCookiesSchema = lazySchema(() =>
+  z
+    .object({
+      ...browserForgetRemotePartitionCookiesV26Schema.shape,
+      /**
+       * The desktop install that sent this forget: one random id, the same
+       * on every home and window, so the home keeps each desktop's latest
+       * forget apart and reads that desktop's re-send as a re-send. `null`
+       * from a sender that names none. Unauthenticated: a wrong id can only
+       * make a forget apply, or make that desktop's own re-send read as one.
+       */
+      writerId: z.string().min(1).nullable().default(null),
     })
     .strict(),
 );
@@ -1174,6 +1274,27 @@ const electronTabStateFrameSchema = lazySchema(() =>
     .strict(),
 );
 
+/**
+ * Unsolicited: the client's persistent `primary` jar reported cookie changes
+ * for one registrable domain and coalesced them into a window (keychain
+ * refactor ticket 06). There is no request to answer and no `userId` - the
+ * identity is the stream's authenticated user, and the host hears the frame
+ * only from a JAR-AUTHORIZED subscriber: one that answered
+ * `desktopIdentityChallenge` with a signature this host has enrolled
+ * (browser-security-hardening H09). Lifecycle election is a different
+ * question and gates nothing here. Frozen 2.0-2.6 shape; 2.7 adds the value
+ * digest to each removed key.
+ */
+const browserSessionsPrimaryProfileDeltaFrameV26Schema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("primaryProfileDelta"),
+      ...textFrameFields,
+      ...browserPrimaryProfileDeltaV26Schema.shape,
+    })
+    .strict(),
+);
+
 export const browserSessionsClientFrameV20Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z
@@ -1316,21 +1437,7 @@ export const browserSessionsClientFrameV20Schema = lazySchema(() =>
         reason: z.string().nullable(),
       })
       .strict(),
-    z
-      .object({
-        // Unsolicited: the client's persistent `primary` jar reported cookie
-        // changes for one registrable domain and coalesced them into a window
-        // (keychain refactor ticket 06). There is no request to answer and no
-        // `userId` - the identity is the stream's authenticated user, and the
-        // host hears the frame only from a JAR-AUTHORIZED subscriber: one that
-        // answered `desktopIdentityChallenge` with a signature this host has
-        // enrolled (browser-security-hardening H09). Lifecycle election is a
-        // different question and gates nothing here.
-        kind: z.literal("primaryProfileDelta"),
-        ...textFrameFields,
-        ...browserPrimaryProfileDeltaSchema.shape,
-      })
-      .strict(),
+    browserSessionsPrimaryProfileDeltaFrameV26Schema,
     z
       .object({
         // The desktop's answer to `desktopIdentityChallenge`
@@ -2052,17 +2159,61 @@ const browserSessionsServerFrameV26Arms = [
         // naming it arrives.
         kind: z.literal("remotePartitionForgetApplied"),
         ...textFrameFields,
-        ...browserForgetRemotePartitionCookiesSchema.shape,
+        ...browserForgetRemotePartitionCookiesV26Schema.shape,
       })
       .strict(),
   ),
 ] as const;
 
-/** The live `browser.sessions` server line, `@2.6`. */
-export const browserSessionsServerFrameSchema = lazySchema(() =>
+/** The frozen `browser.sessions` server line `@2.6`. */
+export const browserSessionsServerFrameV26Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...browserSessionsServerFrameV25Schema.options,
     ...browserSessionsServerFrameV26Arms,
+  ]),
+);
+export type BrowserSessionsServerFrameV26 = z.infer<
+  typeof browserSessionsServerFrameV26Schema
+>;
+
+// --- browser.sessions@2.7 server line: removal answers --------------------
+
+const browserSessionsServerFrameV27Arms = [
+  lazySchema(() =>
+    z
+      .object({
+        // Answers a `remotePartitionCookiesDelta` that named its removals,
+        // once this home's slice durably holds, for each key it removed, that
+        // removal or a newer write of the key. `removalId` is the desktop's,
+        // unchanged. Sent on every live connection of the account: a desktop
+        // holding no such id ignores it.
+        kind: z.literal("remotePartitionRemovalApplied"),
+        ...textFrameFields,
+        removalId: z.string(),
+      })
+      .strict(),
+  ),
+  lazySchema(() =>
+    z
+      .object({
+        // Answers a `primaryProfileDelta` that named its removals, once this
+        // home has applied them to its store: durably, or by replay when the
+        // store is sealed. `removalId` is the desktop's, unchanged. Sent on
+        // every live connection of the account: a desktop holding no such id
+        // ignores it.
+        kind: z.literal("primaryProfileRemovalApplied"),
+        ...textFrameFields,
+        removalId: z.string(),
+      })
+      .strict(),
+  ),
+] as const;
+
+/** The live `browser.sessions` server line, `@2.7`. */
+export const browserSessionsServerFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...browserSessionsServerFrameV26Schema.options,
+    ...browserSessionsServerFrameV27Arms,
   ]),
 );
 export type BrowserSessionsServerFrame = z.infer<
@@ -2112,6 +2263,37 @@ export type ElectronTabGuestClosedReason = z.infer<
   typeof electronTabGuestClosedReasonSchema
 >;
 
+/**
+ * Per-domain gains, updates, and witnessed removals (including session
+ * cookies) from a remote desktop partition holding a primary tab. Frozen 2.6
+ * shape; 2.7 adds the value digest to each removed key.
+ */
+const browserSessionsRemotePartitionCookiesDeltaFrameV26Schema = lazySchema(
+  () =>
+    z
+      .object({
+        kind: z.literal("remotePartitionCookiesDelta"),
+        ...textFrameFields,
+        ...browserRemotePartitionCookiesDeltaV26Schema.shape,
+      })
+      .strict(),
+);
+
+/**
+ * Clears this account's remote-partition slice on this home without touching
+ * the store key or main-jar copy. Frozen 2.6 shape; 2.7 names the desktop.
+ */
+const browserSessionsForgetRemotePartitionCookiesFrameV26Schema = lazySchema(
+  () =>
+    z
+      .object({
+        kind: z.literal("forgetRemotePartitionCookies"),
+        ...textFrameFields,
+        ...browserForgetRemotePartitionCookiesV26Schema.shape,
+      })
+      .strict(),
+);
+
 const browserSessionsClientFrameV26Arms = [
   lazySchema(() =>
     z
@@ -2123,28 +2305,8 @@ const browserSessionsClientFrameV26Arms = [
       })
       .strict(),
   ),
-  lazySchema(() =>
-    z
-      .object({
-        // Per-domain gains, updates, and witnessed removals (including session
-        // cookies) from a remote desktop partition holding a primary tab.
-        kind: z.literal("remotePartitionCookiesDelta"),
-        ...textFrameFields,
-        ...browserRemotePartitionCookiesDeltaSchema.shape,
-      })
-      .strict(),
-  ),
-  lazySchema(() =>
-    z
-      .object({
-        // Clears this account's remote-partition slice on this home without
-        // touching the store key or main-jar copy.
-        kind: z.literal("forgetRemotePartitionCookies"),
-        ...textFrameFields,
-        ...browserForgetRemotePartitionCookiesSchema.shape,
-      })
-      .strict(),
-  ),
+  browserSessionsRemotePartitionCookiesDeltaFrameV26Schema,
+  browserSessionsForgetRemotePartitionCookiesFrameV26Schema,
   lazySchema(() =>
     z
       .object({
@@ -2190,11 +2352,71 @@ const browserSessionsClientFrameV26Arms = [
   ),
 ] as const;
 
-/** The live `browser.sessions` client line, `@2.6`. */
-export const browserSessionsClientFrameSchema = lazySchema(() =>
+export const browserSessionsClientFrameV26Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...browserSessionsClientFrameV25Schema.options,
     ...browserSessionsClientFrameV26Arms,
+  ]),
+);
+export type BrowserSessionsClientFrameV26 = z.infer<
+  typeof browserSessionsClientFrameV26Schema
+>;
+
+// --- browser.sessions@2.7: a removal names the copy it ended --------------
+//
+// No new frame kind: the two delta arms are replaced by ones whose removed
+// keys carry `valueDigest` and whose removals name themselves (`removalId`),
+// a primary one sent again saying it carries its removals alone
+// (`removalsOnly`), and the forget arm by one naming its desktop
+// (`writerId`). A 2.6 peer's strict arms reject those keys, so a sender
+// projects with `projectBrowserSessionsClientFrameToV26`, which drops them.
+
+/** The live `browser.sessions` client line, `@2.7`. */
+export const browserSessionsClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z
+      .object({
+        kind: z.literal("primaryProfileDelta"),
+        ...textFrameFields,
+        ...browserPrimaryProfileDeltaSchema.shape,
+        /**
+         * Names this delta's removals, so the home can say its store holds
+         * them (`primaryProfileRemovalApplied`): a UUID the desktop mints
+         * exactly when `removedKeys` is non-empty, `null` otherwise. Until
+         * that answer, the desktop takes no sign-in for the delta's site from
+         * that home. A delta with removals and no id is applied as before and
+         * never answered.
+         */
+        removalId: z.string().nullable().default(null),
+        /**
+         * `true` on a named delta the desktop sends again, unanswered, on a
+         * new connection: it carries its removals alone, so the home applies
+         * those and buries nothing by absence. `false` on every delta as it
+         * happens, whose `cookies` are the domain's complete picture, empty
+         * included.
+         */
+        removalsOnly: z.boolean().default(false),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("remotePartitionCookiesDelta"),
+        ...textFrameFields,
+        ...browserRemotePartitionCookiesDeltaSchema.shape,
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("forgetRemotePartitionCookies"),
+        ...textFrameFields,
+        ...browserForgetRemotePartitionCookiesSchema.shape,
+      })
+      .strict(),
+    ...withoutArms(browserSessionsClientFrameV26Schema.options, [
+      browserSessionsPrimaryProfileDeltaFrameV26Schema,
+      browserSessionsRemotePartitionCookiesDeltaFrameV26Schema,
+      browserSessionsForgetRemotePartitionCookiesFrameV26Schema,
+    ]),
   ]),
 );
 export type BrowserSessionsClientFrame = z.infer<
@@ -2289,17 +2511,35 @@ export function projectBrowserSessionInfoToV24(
 }
 
 /**
- * A live server frame as a 2.5 peer may receive it, or `null` for a 2.6 frame
+ * A live server frame as a 2.6 peer may receive it, or `null` for a 2.7 frame
+ * kind. Frames 2.6 already spoke pass through unchanged.
+ */
+export function projectBrowserSessionsServerFrameToV26(
+  frame: BrowserSessionsServerFrame,
+): BrowserSessionsServerFrameV26 | null {
+  switch (frame.kind) {
+    case "remotePartitionRemovalApplied":
+    case "primaryProfileRemovalApplied":
+      return null;
+    default:
+      return frame;
+  }
+}
+
+/**
+ * A live server frame as a 2.5 peer may receive it, or `null` for a 2.6+ frame
  * kind. Frames 2.5 already spoke pass through unchanged.
  */
 export function projectBrowserSessionsServerFrameToV25(
   frame: BrowserSessionsServerFrame,
 ): BrowserSessionsServerFrameV25 | null {
-  switch (frame.kind) {
+  const v26 = projectBrowserSessionsServerFrameToV26(frame);
+  if (v26 === null) return null;
+  switch (v26.kind) {
     case "remotePartitionForgetApplied":
       return null;
     default:
-      return frame;
+      return v26;
   }
 }
 
@@ -2334,18 +2574,78 @@ export function projectBrowserSessionsServerFrameToV24(
 
 /**
  * A live client frame as a 2.5 peer may receive it, or `null` for a 2.6 frame
- * kind. Frames 2.5 already spoke pass through unchanged.
+ * kind. Frames 2.5 already spoke pass through as a 2.6 peer receives them.
  */
 export function projectBrowserSessionsClientFrameToV25(
   frame: BrowserSessionsClientFrame,
 ): BrowserSessionsClientFrameV25 | null {
-  switch (frame.kind) {
+  const v26 = projectBrowserSessionsClientFrameToV26(frame);
+  switch (v26.kind) {
     case "remotePartitionCookiesSnapshot":
     case "remotePartitionCookiesDelta":
     case "forgetRemotePartitionCookies":
     case "remotePartitionReleaseFlushed":
     case "electronTabGuestClosed":
       return null;
+    default:
+      return v26;
+  }
+}
+
+/**
+ * A primary-jar delta as a peer on 2.6 or older takes it, `@1` included: keys
+ * without the 2.7 value digest, no removal id or removals-only mark, and no
+ * removal made within the sender's first minute, which a sender on those
+ * lines held back (`withinRemovalGrace`).
+ */
+export function projectBrowserPrimaryProfileDeltaToV26(
+  frame: Extract<BrowserSessionsClientFrame, { kind: "primaryProfileDelta" }>,
+): Extract<BrowserSessionsClientFrameV26, { kind: "primaryProfileDelta" }> {
+  return {
+    kind: frame.kind,
+    hasBinaryPayload: frame.hasBinaryPayload,
+    domain: frame.domain,
+    cookies: frame.cookies,
+    removedKeys: frame.removedKeys.flatMap(
+      ({ domain, name, path, withinRemovalGrace }) =>
+        withinRemovalGrace ? [] : [{ domain, name, path }],
+    ),
+    issuedAt: frame.issuedAt,
+  };
+}
+
+/**
+ * A live client frame as a 2.6 peer may receive it: removed keys without the
+ * 2.7 value digest, which that peer's strict arms reject, a delta without its
+ * removal id or removals-only mark, and a forget without its writer.
+ * The removal is then unconditional, as every removal was before 2.7, and
+ * never answered.
+ */
+export function projectBrowserSessionsClientFrameToV26(
+  frame: BrowserSessionsClientFrame,
+): BrowserSessionsClientFrameV26 {
+  switch (frame.kind) {
+    case "primaryProfileDelta":
+      return projectBrowserPrimaryProfileDeltaToV26(frame);
+    case "remotePartitionCookiesDelta":
+      return {
+        kind: frame.kind,
+        hasBinaryPayload: frame.hasBinaryPayload,
+        domain: frame.domain,
+        cookies: frame.cookies,
+        removedKeys: frame.removedKeys.map(({ domain, name, path }) => ({
+          domain,
+          name,
+          path,
+        })),
+        capturedAt: frame.capturedAt,
+      };
+    case "forgetRemotePartitionCookies":
+      return {
+        kind: frame.kind,
+        hasBinaryPayload: frame.hasBinaryPayload,
+        forgottenAt: frame.forgottenAt,
+      };
     default:
       return frame;
   }
@@ -2517,6 +2817,10 @@ export const BROWSER_SESSIONS_JAR_SERVER_FRAME_KINDS = [
   // 2.6: the answer to a remote partition's forget retires main's pending
   // forget, and main is the only reader.
   "remotePartitionForgetApplied",
+  // 2.7: so does the answer to one of its removals, and to one of the
+  // primary jar's.
+  "remotePartitionRemovalApplied",
+  "primaryProfileRemovalApplied",
 ] as const;
 
 export type BrowserSessionsJarServerFrame = Extract<
@@ -2696,6 +3000,23 @@ export const browserSessionsV25 = defineStreamRpcContract({
 export const browserSessionsV26 = defineStreamRpcContract({
   method: "browser.sessions",
   schemaVersion: { major: 2, minor: 6 } as const,
+  openRequestSchema: browserSessionsOpenRequestSchema,
+  serverFrameSchema: browserSessionsServerFrameV26Schema,
+  clientFrameSchema: browserSessionsClientFrameV26Schema,
+});
+
+/**
+ * A witnessed cookie removal names the copy it ended (`valueDigest` on the
+ * removed keys of `primaryProfileDelta` and `remotePartitionCookiesDelta`), so
+ * a home removes its own copy only when it is that same copy. The removals
+ * of both deltas name themselves (`removalId`), and the home answers once it
+ * holds them (`remotePartitionRemovalApplied`, `primaryProfileRemovalApplied`).
+ * A primary delta sent again unanswered carries its removals alone
+ * (`removalsOnly`).
+ */
+export const browserSessionsV27 = defineStreamRpcContract({
+  method: "browser.sessions",
+  schemaVersion: { major: 2, minor: 7 } as const,
   openRequestSchema: browserSessionsOpenRequestSchema,
   serverFrameSchema: browserSessionsServerFrameSchema,
   clientFrameSchema: browserSessionsClientFrameSchema,

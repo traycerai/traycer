@@ -178,7 +178,7 @@ function ReturnToPreferredRow(props: ReturnToPreferredRowProps): ReactNode {
           id={descriptionId}
           className="max-w-[72ch] text-pretty text-ui-sm text-muted-foreground"
         >
-          Switching back also starts a new agent session using this chat&apos;s
+          Switching back also starts a new agent session using this agent&apos;s
           history.
         </p>
       </div>
