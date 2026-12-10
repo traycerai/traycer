@@ -155,6 +155,7 @@ interface CapturedMutationArgs {
     response: CreateChatResponseV12,
     variables: CreateChatMutationInput,
     redispatch: () => Promise<CreateChatResponseV12>,
+    fence: HostAccountFence,
   ) => Promise<CreateChatResponseV12>;
 }
 
@@ -202,6 +203,7 @@ import type {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import type { HostAccountFence } from "@/lib/host/host-account-fence";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import {
   EPIC_CREATE_SEED_HOLD_TIMEOUT_MS,
@@ -547,7 +549,7 @@ describe("useEpicCreateChatForHostClient", () => {
 });
 
 describe("useEpicCreateChatForPendingSandbox", () => {
-  it("fences mapping, attachment repair, and lifecycle effects to the captured account", async () => {
+  it("fences mapping and lifecycle effects to the captured account, and repairs attachments under the mutation's fence", async () => {
     signInAs("user-1");
     const { wrapper, queryClient } = makeWrapperWithClient();
     const client = makeChatMutationClient("host-test", queryClient);
@@ -631,33 +633,29 @@ describe("useEpicCreateChatForPendingSandbox", () => {
     if (resolveResponse === undefined) {
       throw new Error("expected createChat response repair");
     }
-    const result = await resolveResponse(refusal, variables, redispatch);
 
-    expect(result).toEqual(refusal);
-    expect(redispatch).not.toHaveBeenCalled();
-    expect(invalidateDraftBlobConfirmations).not.toHaveBeenCalled();
-    expect(putDraftBlobs).not.toHaveBeenCalled();
     expect(beginPendingChatCreation).not.toHaveBeenCalled();
     expect(clearPendingChatCreation).not.toHaveBeenCalled();
     expect(invalidation).not.toHaveBeenCalled();
     expect(toast.error).not.toHaveBeenCalled();
 
+    // The mutation layer owns the account check on the re-upload and the
+    // redispatch; what this hook owes is that the re-upload runs under it.
     signInAs("user-1");
-    const upload = Promise.withResolvers<void>();
-    putDraftBlobs.mockImplementationOnce(() => upload.promise);
-    const repair = resolveResponse(refusal, variables, redispatch);
-    await waitFor(() => expect(putDraftBlobs).toHaveBeenCalledTimes(1));
+    const fence: HostAccountFence = { account: "user-1", admits: () => true };
+    await expect(
+      resolveResponse(refusal, variables, redispatch, fence),
+    ).resolves.toEqual({ chatId: "chat-2" });
+    expect(invalidateDraftBlobConfirmations).toHaveBeenCalledTimes(1);
+    expect(putDraftBlobs).toHaveBeenCalledExactlyOnceWith(
+      "host-test",
+      client,
+      ["a".repeat(64)],
+      fence,
+    );
+    expect(redispatch).toHaveBeenCalledTimes(1);
 
     signInAs("user-2");
-    await act(async () => {
-      upload.resolve();
-      await repair;
-    });
-
-    expect(await repair).toEqual(refusal);
-    expect(redispatch).not.toHaveBeenCalled();
-    expect(invalidateDraftBlobConfirmations).toHaveBeenCalledTimes(1);
-    expect(putDraftBlobs).toHaveBeenCalledTimes(1);
     callbacks.onSuccess(refusal, variables, {
       hostId: "host-test",
       ownerUserId: "user-1",

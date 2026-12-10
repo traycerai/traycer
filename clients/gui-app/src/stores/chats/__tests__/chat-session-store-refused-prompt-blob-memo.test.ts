@@ -5,6 +5,7 @@ import type {
   ChatRunSettings,
   ChatSubscribeClientFrame,
 } from "@traycer/protocol/host/agent/gui/subscribe";
+import { startHostAccountFence } from "@/lib/host/host-account-fence";
 import { SEND_NOT_RECORDED_NOTICE_CODE } from "@/stores/chats/chat-queue-reconciler";
 import type { ChatEvent } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
@@ -130,7 +131,14 @@ function uploadClient(): UploadClient {
   }) as HostRequester<HostRpcRegistry>["requestWithOptions"];
   const request = (() =>
     Promise.resolve({})) as HostRequester<HostRpcRegistry>["request"];
-  return { client: { request, requestWithOptions }, putCalls };
+  return {
+    client: {
+      request,
+      requestWithOptions,
+      getRequestContextUserId: () => OWNER_ID,
+    },
+    putCalls,
+  };
 }
 
 interface Harness {
@@ -395,7 +403,12 @@ describe("a refused prompt's restore retracts this host's blob acks", () => {
     const upload = uploadClient();
     // The state the whole defect needs: this renderer has SEEN an ack for
     // these bytes, which is what makes its submit path skip the upload.
-    await putDraftBlobs(HOST_ID, upload.client, [SHA256], OWNER_ID);
+    await putDraftBlobs(
+      HOST_ID,
+      upload.client,
+      [SHA256],
+      startHostAccountFence(upload.client),
+    );
     expect(isDraftBlobConfirmed(HOST_ID, SHA256, OWNER_ID)).toBe(true);
     expect(upload.putCalls).toEqual([SHA256]);
 
@@ -433,7 +446,7 @@ describe("a refused prompt's restore retracts this host's blob acks", () => {
       hostId: HOST_ID,
       client: resend.client,
       plan: { eligible: [SHA256], ineligible: [], hasInlineHashedNode: false },
-      ownerUserId: OWNER_ID,
+      fence: startHostAccountFence(resend.client),
       onProgress: null,
     });
 
@@ -453,7 +466,12 @@ describe("a refused prompt's restore retracts this host's blob acks", () => {
    */
   it("a refused EDIT retracts its acks too, though it restores no prompt", async () => {
     const upload = uploadClient();
-    await putDraftBlobs(HOST_ID, upload.client, [SHA256], OWNER_ID);
+    await putDraftBlobs(
+      HOST_ID,
+      upload.client,
+      [SHA256],
+      startHostAccountFence(upload.client),
+    );
     expect(isDraftBlobConfirmed(HOST_ID, SHA256, OWNER_ID)).toBe(true);
 
     harness = createHarness();
@@ -475,7 +493,7 @@ describe("a refused prompt's restore retracts this host's blob acks", () => {
       hostId: HOST_ID,
       client: resend.client,
       plan: { eligible: [SHA256], ineligible: [], hasInlineHashedNode: false },
-      ownerUserId: OWNER_ID,
+      fence: startHostAccountFence(resend.client),
       onProgress: null,
     });
 
@@ -495,7 +513,12 @@ describe("a refused prompt's restore retracts this host's blob acks", () => {
    */
   it("an edit refused unsupported-format marks the digest unbridgeable", async () => {
     const upload = uploadClient();
-    await putDraftBlobs(HOST_ID, upload.client, [SHA256], OWNER_ID);
+    await putDraftBlobs(
+      HOST_ID,
+      upload.client,
+      [SHA256],
+      startHostAccountFence(upload.client),
+    );
     expect(isDraftBlobUnbridgeable(HOST_ID, SHA256)).toBe(false);
 
     harness = createHarness();
@@ -523,7 +546,12 @@ describe("a refused prompt's restore retracts this host's blob acks", () => {
    */
   it("an edit refused not-on-host still never retries silently", async () => {
     const upload = uploadClient();
-    await putDraftBlobs(HOST_ID, upload.client, [SHA256], OWNER_ID);
+    await putDraftBlobs(
+      HOST_ID,
+      upload.client,
+      [SHA256],
+      startHostAccountFence(upload.client),
+    );
 
     harness = createHarness();
     emitOwnerSnapshot(harness.callbacks());
@@ -547,14 +575,19 @@ describe("a refused prompt's restore retracts this host's blob acks", () => {
     // that it no longer does is a change in behaviour and not a fixture that
     // never had an ack to begin with.
     const upload = uploadClient();
-    await putDraftBlobs(HOST_ID, upload.client, [SHA256], OWNER_ID);
+    await putDraftBlobs(
+      HOST_ID,
+      upload.client,
+      [SHA256],
+      startHostAccountFence(upload.client),
+    );
 
     const resend = uploadClient();
     await confirmAttachmentsByHash({
       hostId: HOST_ID,
       client: resend.client,
       plan: { eligible: [SHA256], ineligible: [], hasInlineHashedNode: false },
-      ownerUserId: OWNER_ID,
+      fence: startHostAccountFence(resend.client),
       onProgress: null,
     });
 
@@ -570,7 +603,12 @@ describe("a refused prompt's restore retracts this host's blob acks", () => {
     // which is exactly how the first version of this fix looked correct while
     // sitting on a door the refusal never opens.
     const upload = uploadClient();
-    await putDraftBlobs(HOST_ID, upload.client, [SHA256], OWNER_ID);
+    await putDraftBlobs(
+      HOST_ID,
+      upload.client,
+      [SHA256],
+      startHostAccountFence(upload.client),
+    );
 
     harness = createHarness();
     emitOwnerSnapshot(harness.callbacks());
@@ -589,8 +627,18 @@ describe("a refused prompt's restore retracts this host's blob acks", () => {
     // different fact, and dropping it would cost that host a re-upload of
     // bytes it still holds.
     const upload = uploadClient();
-    await putDraftBlobs(HOST_ID, upload.client, [SHA256], OWNER_ID);
-    await putDraftBlobs("host-b", upload.client, [SHA256], OWNER_ID);
+    await putDraftBlobs(
+      HOST_ID,
+      upload.client,
+      [SHA256],
+      startHostAccountFence(upload.client),
+    );
+    await putDraftBlobs(
+      "host-b",
+      upload.client,
+      [SHA256],
+      startHostAccountFence(upload.client),
+    );
 
     harness = createHarness();
     emitOwnerSnapshot(harness.callbacks());
@@ -789,7 +837,12 @@ function ackCancel(
 describe("cancelling a queued row whose setup failed returns it to the composer", () => {
   it("hands the prompt back, forgets its hashes, and only once the host accepts", async () => {
     const upload = uploadClient();
-    await putDraftBlobs(HOST_ID, upload.client, [SHA256], OWNER_ID);
+    await putDraftBlobs(
+      HOST_ID,
+      upload.client,
+      [SHA256],
+      startHostAccountFence(upload.client),
+    );
     expect(isDraftBlobConfirmed(HOST_ID, SHA256, OWNER_ID)).toBe(true);
 
     harness = createHarness();
@@ -816,7 +869,7 @@ describe("cancelling a queued row whose setup failed returns it to the composer"
       hostId: HOST_ID,
       client: resend.client,
       plan: { eligible: [SHA256], ineligible: [], hasInlineHashedNode: false },
-      ownerUserId: OWNER_ID,
+      fence: startHostAccountFence(resend.client),
       onProgress: null,
     });
     expect(resend.putCalls).toEqual([SHA256]);
@@ -828,7 +881,12 @@ describe("cancelling a queued row whose setup failed returns it to the composer"
     // in the dock, so handing a copy to the composer would fork it - the same
     // reason the queued guard declines in the first place.
     const upload = uploadClient();
-    await putDraftBlobs(HOST_ID, upload.client, [SHA256], OWNER_ID);
+    await putDraftBlobs(
+      HOST_ID,
+      upload.client,
+      [SHA256],
+      startHostAccountFence(upload.client),
+    );
 
     harness = createHarness();
     emitOwnerSnapshot(harness.callbacks());
@@ -855,7 +913,12 @@ describe("cancelling a queued row whose setup failed returns it to the composer"
     // first version of this did not compile: the agent member carries no
     // `browserAnnotations`, which the restore contract needs.
     const upload = uploadClient();
-    await putDraftBlobs(HOST_ID, upload.client, [SHA256], OWNER_ID);
+    await putDraftBlobs(
+      HOST_ID,
+      upload.client,
+      [SHA256],
+      startHostAccountFence(upload.client),
+    );
 
     harness = createHarness();
     emitOwnerSnapshot(harness.callbacks());
@@ -878,7 +941,12 @@ describe("cancelling a queued row whose setup failed returns it to the composer"
    */
   it("settles a cancel whose ack died with the connection: row gone on reconnect means the prompt comes back", async () => {
     const upload = uploadClient();
-    await putDraftBlobs(HOST_ID, upload.client, [SHA256], OWNER_ID);
+    await putDraftBlobs(
+      HOST_ID,
+      upload.client,
+      [SHA256],
+      startHostAccountFence(upload.client),
+    );
 
     harness = createHarness();
     emitOwnerSnapshot(harness.callbacks());
@@ -900,7 +968,12 @@ describe("cancelling a queued row whose setup failed returns it to the composer"
 
   it("settles it the other way when the row survived the reconnect: nothing restored, slot released", async () => {
     const upload = uploadClient();
-    await putDraftBlobs(HOST_ID, upload.client, [SHA256], OWNER_ID);
+    await putDraftBlobs(
+      HOST_ID,
+      upload.client,
+      [SHA256],
+      startHostAccountFence(upload.client),
+    );
 
     harness = createHarness();
     emitOwnerSnapshot(harness.callbacks());
@@ -932,7 +1005,12 @@ describe("cancelling a queued row whose setup failed returns it to the composer"
     // stashes. A version of this that dropped the document and still appended
     // a toast would satisfy the message assertion below and lose the text.
     const upload = uploadClient();
-    await putDraftBlobs(HOST_ID, upload.client, [SHA256], OWNER_ID);
+    await putDraftBlobs(
+      HOST_ID,
+      upload.client,
+      [SHA256],
+      startHostAccountFence(upload.client),
+    );
 
     harness = createHarness();
     emitOwnerSnapshot(harness.callbacks());
@@ -981,7 +1059,12 @@ describe("cancelling a queued row whose setup failed returns it to the composer"
     // message they no longer want; returning it to the composer would undo the
     // gesture they just made.
     const upload = uploadClient();
-    await putDraftBlobs(HOST_ID, upload.client, [SHA256], OWNER_ID);
+    await putDraftBlobs(
+      HOST_ID,
+      upload.client,
+      [SHA256],
+      startHostAccountFence(upload.client),
+    );
 
     harness = createHarness();
     emitOwnerSnapshot(harness.callbacks());

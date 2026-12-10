@@ -36,6 +36,11 @@ import {
 import { reinlineRefusedSendContent } from "@/lib/drafts/draft-image-retry-content";
 import { currentDraftBlobOwnerId } from "@/lib/drafts/draft-blob-transport";
 import {
+  startHostAccountFence,
+  type HostAccountFence,
+} from "@/lib/host/host-account-fence";
+import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import {
   holdComposerContentImageRoots,
   releaseComposerContentImageRoots,
   withHeldComposerContentImageRoots,
@@ -266,6 +271,9 @@ export function useChatComposerSubmit(
     getQueuedSteerRestartConfirmationSupported,
   } = args;
   const appendMessage = useChatStore((state) => state.appendMessage);
+  // Whose account a Send is made as: the client of the host this composer
+  // submits to.
+  const accountClient = useHostClientForHostId(targetHostId);
   const { connectionStatus } = use(QueuedMessageStagesContext);
   // LIVE, for the same reason `submitBlockedRef` is: the re-checks that run
   // after an awaited read log from a continuation that holds the closure of the
@@ -402,7 +410,9 @@ export function useChatComposerSubmit(
   const submitReentry = useRef<{
     readonly source: ChatComposerSubmitSource;
     readonly account: ComposerSubmitAccount | null;
+    readonly fence: HostAccountFence;
   } | null>(null);
+  const startingReentryFence = useRef<HostAccountFence | null>(null);
   const [submitReentryTick, setSubmitReentryTick] = useState(0);
   const handledSubmitReentryTick = useRef(0);
 
@@ -541,6 +551,14 @@ export function useChatComposerSubmit(
 
   const submitDraft = useCallback(
     (source: ChatComposerSubmitSource): void => {
+      // The account this Send is made as, taken at the press before any wait.
+      // A re-entry is the same Send, so it keeps its press's.
+      const reentryFence = startingReentryFence.current;
+      startingReentryFence.current = null;
+      const fence =
+        reentryFence === null
+          ? startHostAccountFence(accountClient)
+          : reentryFence;
       // The checks that decide whether there is a message to send at all. A
       // blocked submit runs them too, so an empty composer raises no notice.
       //
@@ -1008,6 +1026,10 @@ export function useChatComposerSubmit(
                 }
                 return;
               }
+              // The Send's hand-over to its message, after the image and
+              // annotation reads: a Send made as one account is never sent as
+              // the next. It ends here unsent, the text still in the composer.
+              if (!fence.admits()) return;
               submitPreparedDraft(annotationImages, draftImageBase64ByHash);
             },
           });
@@ -1054,7 +1076,11 @@ export function useChatComposerSubmit(
           // existed to produce - one send, current text. Recorded because the
           // direct call this replaced could not be dropped, so the property is
           // new.
-          submitReentry.current = { source, account: submittedAccount };
+          submitReentry.current = {
+            source,
+            account: submittedAccount,
+            fence,
+          };
           setSubmitReentryTick((tick) => tick + 1);
         },
       ).catch((error: unknown) => {
@@ -1080,6 +1106,7 @@ export function useChatComposerSubmit(
       // captured at this render is stale by the time an awaited image read
       // returns. Listing them would rebuild the callback for values it no
       // longer reads.
+      accountClient,
       submitSideChat,
       draftAddress,
       editorRef,
@@ -1140,6 +1167,13 @@ export function useChatComposerSubmit(
       submitReentryAttempt.current = 0;
       return;
     }
+    // The re-entered Send's hand-over: the wait it follows can outlast the
+    // account the Send was made as, and then it ends unsent.
+    if (!reentry.fence.admits()) {
+      submitReentryAttempt.current = 0;
+      return;
+    }
+    startingReentryFence.current = reentry.fence;
     submitDraft(reentry.source);
   }, [submitReentryTick, submitDraft, targetHostId, toolbarStore]);
 

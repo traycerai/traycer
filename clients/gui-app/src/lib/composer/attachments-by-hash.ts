@@ -58,6 +58,7 @@ import {
   type DraftBlobUploadProgressListener,
 } from "@/lib/drafts/draft-blob-transport";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
+import type { HostAccountFence } from "@/lib/host/host-account-fence";
 
 /**
  * How many distinct hashes one create may reference.
@@ -198,17 +199,17 @@ export interface ConfirmedAttachmentsByHash {
  * put the bytes there, so "does this host hold it" is only answerable together
  * with "for whom" - a `null` owner confirms nothing and every eligible hash
  * falls to `inline`, which is the correct answer for a window with no signed-in
- * account rather than a degenerate one. It arrives as a parameter rather than
- * being read from the auth store here because this is a leaf: its own suite
- * drives it with no store mounted, and a leaf that reaches for ambient state
- * cannot be tested without one. The create surfaces pass
- * `currentDraftBlobOwnerId()`.
+ * account rather than a degenerate one. It arrives as the Send's own fence
+ * rather than being read from the auth store here because this is a leaf: its
+ * own suite drives it with no store mounted, and a leaf that reaches for
+ * ambient state cannot be tested without one. The fence is the Send's, so an
+ * upload the Send's account no longer signed in would make is not sent.
  */
 export async function confirmAttachmentsByHash(input: {
   readonly hostId: string;
   readonly client: DraftBlobClient;
   readonly plan: AttachmentsByHashPlan;
-  readonly ownerUserId: string | null;
+  readonly fence: HostAccountFence;
   /**
    * Upload progress for the surface that is waiting on it, or `null`. The
    * landing composer shows "k of N" from it; a surface with nowhere to put it
@@ -216,22 +217,23 @@ export async function confirmAttachmentsByHash(input: {
    */
   readonly onProgress: DraftBlobUploadProgressListener | null;
 }): Promise<ConfirmedAttachmentsByHash> {
+  const ownerUserId = input.fence.account;
   const pending = input.plan.eligible.filter(
-    (hash) => !isDraftBlobConfirmed(input.hostId, hash, input.ownerUserId),
+    (hash) => !isDraftBlobConfirmed(input.hostId, hash, ownerUserId),
   );
   if (pending.length > 0) {
     await putDraftBlobsWithProgress({
       hostId: input.hostId,
       client: input.client,
       hashes: pending,
-      ownerUserId: input.ownerUserId,
+      fence: input.fence,
       onProgress: input.onProgress,
     });
   }
   const byHash = new Set<string>();
   const inline: string[] = [...input.plan.ineligible];
   for (const hash of input.plan.eligible) {
-    if (isDraftBlobConfirmed(input.hostId, hash, input.ownerUserId)) {
+    if (isDraftBlobConfirmed(input.hostId, hash, ownerUserId)) {
       byHash.add(hash);
       continue;
     }

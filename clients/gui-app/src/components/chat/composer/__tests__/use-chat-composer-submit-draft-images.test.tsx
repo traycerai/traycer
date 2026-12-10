@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatActiveTurn } from "@traycer/protocol/host/agent/gui/subscribe";
 
+import { startHostAccountFence } from "@/lib/host/host-account-fence";
 import { useChatComposerSubmit } from "@/components/chat/composer/use-chat-composer-submit";
 import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-composer";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
@@ -36,6 +37,11 @@ import {
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import { STUB_ANNOTATION_ELEMENT } from "@/lib/browser-view/annotation/__tests__/browser-annotation-fixtures";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
+
+vi.mock(
+  "@/hooks/host/use-host-client-for-host-id",
+  () => import("./composer-account-client"),
+);
 
 const resolveMocks = vi.hoisted(() => ({
   resolveDraftImageBytes: vi.fn<
@@ -483,6 +489,7 @@ const OK_CLIENT: DraftBlobClient = {
     Promise.resolve({
       ok: true as const,
     })) as HostRequester<HostRpcRegistry>["requestWithOptions"],
+  getRequestContextUserId: () => GATE_OWNER,
 };
 
 async function seedConfirmedHash(): Promise<string> {
@@ -492,7 +499,7 @@ async function seedConfirmedHash(): Promise<string> {
     GATE_HOST,
     OK_CLIENT,
     [hash],
-    GATE_OWNER,
+    startHostAccountFence(OK_CLIENT),
   );
   expect(confirmed).toEqual([hash]);
   return hash;

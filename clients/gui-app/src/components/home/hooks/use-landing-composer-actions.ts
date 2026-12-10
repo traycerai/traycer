@@ -135,10 +135,13 @@ import {
   type AttachmentsByHashPlan,
 } from "@/lib/composer/attachments-by-hash";
 import {
-  currentDraftBlobOwnerId,
   DRAFT_BLOB_UPLOAD_CONCURRENCY,
   type DraftBlobUploadProgress,
 } from "@/lib/drafts/draft-blob-transport";
+import {
+  startHostAccountFence,
+  type HostAccountFence,
+} from "@/lib/host/host-account-fence";
 import { mapWithConcurrency } from "@/lib/map-with-concurrency";
 import {
   createLeftNoAnswer,
@@ -347,6 +350,8 @@ interface FinalizeLandingSubmissionInput {
    * could answer with a host the user was never shown.
    */
   readonly hostId: string;
+  /** The account the Send was pressed as. */
+  readonly fence: HostAccountFence;
 }
 
 /**
@@ -1181,19 +1186,22 @@ export function useLandingComposerActions(
   // stamp is taken only against the content the create sends.
   const flushThenFinalize = useCallback(
     (input: FinalizeLandingSubmissionInput): void => {
+      // The Send's hand-over to its create. An upload, a byte read or main's
+      // copy of the draft may have been awaited since the press, and a Send
+      // made as one account is never sent as the next: it ends here unsent,
+      // its text still in the draft.
+      const finalize = (): void => {
+        if (input.fence.admits()) finalizePreparedSubmission(input);
+        else draftRuntimeRegistry.complete(input.attempt);
+      };
       if (!desktopLandingSends()) {
-        finalizePreparedSubmission(input);
+        finalize();
         return;
       }
-      void flushLandingDraftProjection().then(
-        () => {
-          finalizePreparedSubmission(input);
-        },
-        () => {
-          reportMessageNotSaved();
-          draftRuntimeRegistry.complete(input.attempt);
-        },
-      );
+      void flushLandingDraftProjection().then(finalize, () => {
+        reportMessageNotSaved();
+        draftRuntimeRegistry.complete(input.attempt);
+      });
     },
     [finalizePreparedSubmission],
   );
@@ -1300,12 +1308,13 @@ export function useLandingComposerActions(
       readonly attempt: DraftSubmissionAttempt;
       readonly client: HostClient<HostRpcRegistry>;
       readonly editorContent: JsonContent;
+      readonly fence: HostAccountFence;
       readonly hostId: string;
       readonly plan: AttachmentsByHashPlan;
       readonly text: string;
       readonly workspaceContext: LandingWorkspaceContext;
     }) => {
-      const { attempt, editorContent, hostId, plan } = input;
+      const { attempt, editorContent, fence, hostId, plan } = input;
       // BEFORE the upload, on the eligible set: an eligible set already over
       // the cap can never come back under it, so this keeps an oversized
       // request off the wire without paying for the uploads first. The
@@ -1333,10 +1342,10 @@ export function useLandingComposerActions(
         hostId,
         client: input.client,
         plan,
-        // Read here, not inside the leaf: a confirmation is recorded against
-        // the account that uploaded, and a `null` owner (no signed-in account
-        // in this window) confirms nothing, which inlines everything.
-        ownerUserId: currentDraftBlobOwnerId(),
+        // The Send's own, not read inside the leaf: a confirmation is recorded
+        // against the account that uploaded, and a `null` account (no one
+        // signed in in this window) confirms nothing, which inlines everything.
+        fence,
         onProgress: setAttachmentUpload,
       })
         .then(async (confirmed) => {
@@ -1352,6 +1361,7 @@ export function useLandingComposerActions(
               workspaceContext: input.workspaceContext,
               attempt,
               hostId,
+              fence,
             });
             return;
           }
@@ -1404,6 +1414,7 @@ export function useLandingComposerActions(
             workspaceContext: input.workspaceContext,
             attempt,
             hostId,
+            fence,
           });
         })
         .catch(() => {
@@ -1440,6 +1451,8 @@ export function useLandingComposerActions(
     ): boolean => {
       const { editor } = args;
       if (editor === null) return false;
+      // Taken at the press, before any wait: the account this Send is made as.
+      const fence = startHostAccountFence(submitClient);
 
       const normalized = normalizeComposerContentWithSelection(
         editor.getJSON(),
@@ -1494,6 +1507,7 @@ export function useLandingComposerActions(
           workspaceContext,
           attempt,
           hostId,
+          fence,
         });
         return true;
       }
@@ -1521,6 +1535,7 @@ export function useLandingComposerActions(
           attempt,
           client: submitClient,
           editorContent,
+          fence,
           hostId,
           plan,
           text,
@@ -1542,6 +1557,7 @@ export function useLandingComposerActions(
           workspaceContext,
           attempt,
           hostId,
+          fence,
         });
         return true;
       }
@@ -1593,6 +1609,7 @@ export function useLandingComposerActions(
             workspaceContext,
             attempt,
             hostId,
+            fence,
           });
         })
         .catch(() => {

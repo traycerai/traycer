@@ -16,6 +16,7 @@ import type { ComposerBodyProps } from "@/components/home/composer/composer-body
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
+import { signedInAccount } from "@/lib/host/__tests__/signed-in-account";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import { SurfacePresentationBoundary } from "@/components/layout/surface-presentation-boundary";
@@ -410,7 +411,10 @@ vi.mock("@/hooks/host/use-composer-placement", () => {
   // `stubHostClient`, so closing over it would read a TDZ binding.
   const target = {
     resolvedHostId: "host-1",
-    client: { getActiveHostId: () => "host-1" },
+    client: {
+      getRequestContextUserId: signedInAccount,
+      getActiveHostId: () => "host-1",
+    },
     hostLabel: "Local",
     isPinned: false,
     namedHostDead: false,

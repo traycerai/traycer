@@ -24,7 +24,8 @@ export const UNUSED_REQUESTER: FileAttachmentUploadClient = {
   getActiveHost: unused,
   getActiveHostId: unused,
   getRequestContext: unused,
-  getRequestContextUserId: unused,
+  // Read by the upload itself: the account the file was attached as.
+  getRequestContextUserId: () => "user-file-uploads",
   onChange: unused,
   request: unused,
   requestWithIdempotencyKey: unused,

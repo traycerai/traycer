@@ -69,6 +69,7 @@ import {
 import { HostBelowMinimumError } from "@/lib/host/host-below-minimum-error";
 import { HOST_UPDATE_SKEW_COPY } from "@/lib/host/version-skew-copy";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
+import { signedInAccount } from "@/lib/host/__tests__/signed-in-account";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   readStagedSandbox,
@@ -218,6 +219,7 @@ vi.mock("@/hooks/sandboxes/use-team-sandbox-harness-blocked", () => {
 interface PlacementTargetShape {
   readonly resolvedHostId: string | null;
   readonly client: {
+    readonly getRequestContextUserId: () => string | null;
     readonly getActiveHostId: () => string | null;
     readonly request: (method: string, payload: unknown) => Promise<unknown>;
   } | null;
@@ -230,6 +232,7 @@ function usablePlacement(): PlacementTargetShape {
   return {
     resolvedHostId: "host-a",
     client: {
+      getRequestContextUserId: () => signedInAccount(),
       getActiveHostId: () => "host-a",
       request: (method, payload) => testState.hostRequest(method, payload),
     },
@@ -298,6 +301,7 @@ const testState = vi.hoisted(() => ({
     current: {
       resolvedHostId: "host-a",
       client: {
+        getRequestContextUserId: () => signedInAccount(),
         getActiveHostId: () => "host-a",
         request: (method: string, payload: unknown) =>
           testState.hostRequest(method, payload),

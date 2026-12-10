@@ -187,6 +187,7 @@ type PlacementTarget = {
   readonly resolvedHostId: string;
   readonly client: {
     readonly getActiveHostId: () => string;
+    readonly getRequestContextUserId: () => string;
     readonly request: (method: string, params: unknown) => Promise<unknown>;
     readonly requestWithOptions: (
       method: string,
@@ -210,6 +211,7 @@ function makePlacementTarget(
     resolvedHostId: hostId,
     client: {
       getActiveHostId: () => hostId,
+      getRequestContextUserId: () => USER_ID,
       request: vi.fn<(method: string, params: unknown) => Promise<unknown>>(),
       requestWithOptions: () => Promise.resolve({}),
     },
