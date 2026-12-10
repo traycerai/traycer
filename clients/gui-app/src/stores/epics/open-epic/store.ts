@@ -4459,19 +4459,6 @@ export function createOpenEpicStore(
         origin,
         revision: origin.readAcknowledgedCarryRevision?.(artifactId),
       }));
-      // Retiring a source does not create a new pool obligation.
-      if (
-        poolProofTarget !== null &&
-        revisions.some(
-          ({ origin, revision }) =>
-            origin.hostId === POOL_HOST_ID &&
-            !poolProofRevisions.some(
-              (previous) =>
-                previous.origin === origin && previous.revision === revision,
-            ),
-        )
-      )
-        resetPoolProofWait();
       for (const origin of capturedArchives.keys())
         if (!revisions.some((item) => item.origin === origin))
           capturedArchives.delete(origin);
@@ -4511,10 +4498,27 @@ export function createOpenEpicStore(
       seed: ArtifactBodyTakeoverSeed;
       resumed: boolean;
     }): boolean {
-      // The continuation retains its qualified sources and the same target.
-      if (resumed) return false;
       const outstanding = (cut: AcknowledgedBodyCarry) =>
         isUncoveredBodyCarry(heldContext.work, cut.binding, cut);
+      const poolRevisions = revisions.filter(
+        ({ origin }) =>
+          origin.hostId === POOL_HOST_ID &&
+          archives.get(origin)?.archive.some(outstanding) === true,
+      );
+      // Only new outstanding acknowledgements create a new pool obligation.
+      if (
+        poolProofTarget !== null &&
+        poolRevisions.some(
+          ({ origin, revision }) =>
+            !poolProofRevisions.some(
+              (previous) =>
+                previous.origin === origin && previous.revision === revision,
+            ),
+        )
+      )
+        resetPoolProofWait();
+      // The continuation retains its qualified sources and the same target.
+      if (resumed) return false;
       const awaits = revisions.some(({ origin }) => {
         if (origin.hostId !== POOL_HOST_ID) return false;
         const source = archives.get(origin);
@@ -4550,7 +4554,7 @@ export function createOpenEpicStore(
       }
       if (poolProofExpired) return false;
       poolProofTarget = target;
-      poolProofRevisions = revisions;
+      poolProofRevisions = poolRevisions;
       poolProofTimer ??= bodyScheduler.schedule(
         HELD_BODY_RESTORE_HOLD_MS,
         () => {

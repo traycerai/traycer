@@ -267,12 +267,12 @@ async function startHeldMove(name: string, heldKeys: number) {
   const attempts = watchAttempts();
   const stale = attempts.nextPrepare();
   const proofTimeout = captureTimeouts([5_000], "store.ts");
-  await rig.computerSeeds({
-    paragraphs: ["published words vn2a"],
-    position: 71,
-    makeBody: makeBodyFromUpdate(lagging),
-  });
   try {
+    await rig.computerSeeds({
+      paragraphs: ["published words vn2a"],
+      position: 71,
+      makeBody: makeBodyFromUpdate(lagging),
+    });
     await waitFor(() => expect(proofTimeout.pending(5_000)).toBe(1));
     expect(proofTimeout.fire(5_000)).toBe(1);
   } finally {

@@ -232,12 +232,12 @@ async function holdCommittingAttempt(name: string, heldKeys: number) {
   for (const key of held) rig.typeWithoutSending(edits.append(0, key));
   const gate = holdPrepareResults();
   const proofTimeout = captureTimeouts([5_000], "store.ts");
-  await rig.computerSeeds({
-    paragraphs: ["published words vn2a"],
-    position: 71,
-    makeBody: makeBodyFromUpdate(lagging),
-  });
   try {
+    await rig.computerSeeds({
+      paragraphs: ["published words vn2a"],
+      position: 71,
+      makeBody: makeBodyFromUpdate(lagging),
+    });
     await waitFor(() => expect(proofTimeout.pending(5_000)).toBe(1));
     expect(proofTimeout.fire(5_000)).toBe(1);
   } finally {
