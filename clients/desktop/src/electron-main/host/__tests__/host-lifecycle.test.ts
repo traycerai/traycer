@@ -70,7 +70,7 @@ vi.mock("node:fs", async (importOriginal) => {
   };
 });
 
-import { watch } from "node:fs";
+import { realpathSync, watch } from "node:fs";
 import {
   canReachHostWebsocketUrl,
   HostLifecycle,
@@ -593,11 +593,12 @@ describe("HostLifecycle.bootstrap (metadata-first)", () => {
       // on a delivered edge, because FSEvents can drop a write that lands in
       // the first few ms after `watch()` (see `HostLifecycle.installWatcher`).
       const watchMock = vi.mocked(watch);
+      const watchedDir = realpathSync.native(dir);
       const rootWatchCallIndex = watchMock.mock.calls.findIndex(
-        ([target]) => target === dir,
+        ([target]) => target === watchedDir,
       );
       expect(watchMock.mock.calls.map((call) => String(call[0]))).toContain(
-        dir,
+        watchedDir,
       );
       expect(watchMock.mock.results[rootWatchCallIndex]?.type).toBe("return");
 

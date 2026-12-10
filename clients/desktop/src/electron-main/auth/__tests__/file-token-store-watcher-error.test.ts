@@ -12,13 +12,17 @@
  */
 import {
   chmodSync,
+  mkdirSync,
   mkdtempSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   watch,
   type FSWatcher,
 } from "node:fs";
-import { basename, join } from "node:path";
+import { spawnSync } from "node:child_process";
+import process from "node:process";
+import { basename, dirname, join } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cliCredentialsPath } from "@traycer/protocol/config/paths";
@@ -241,6 +245,177 @@ describe("FileTokenStore watcher self-healing (synthetic stream errors)", () => 
         chmodSync(credsPath, 0o600);
         warn.mockRestore();
       }
+    },
+  );
+});
+
+describe("FileTokenStore watched directory spelling", () => {
+  // The directory remains under Vitest's owned temp root until its workers stop.
+  let tempDir: string;
+  const stores: FileTokenStore[] = [];
+
+  beforeEach(() => {
+    tempDir = mkdtempSync(join(tmpdir(), "traycer-watch-spelling-test-"));
+  });
+
+  afterEach(() => {
+    for (const store of stores) store.dispose();
+    stores.length = 0;
+  });
+
+  it("watches the real directory of a data root reached through a symlinked parent", async () => {
+    const real = join(tempDir, "real");
+    const alias = join(tempDir, "alias");
+    mkdirSync(real);
+    symlinkSync(real, alias, "junction");
+    sandboxHome(alias);
+    const watched: string[] = [];
+    const store = new FileTokenStore({
+      environment: "development",
+      authnBaseUrl: "http://authn.watch-spelling.test",
+      watchImpl: (dir, listener) => {
+        watched.push(dir);
+        return watch(dir, listener);
+      },
+    });
+    stores.push(store);
+
+    const configured = dirname(cliCredentialsPath("development"));
+    const canonical = realpathSync.native(configured);
+    expect(canonical).not.toBe(configured);
+    expect(watched).toEqual([canonical]);
+  });
+
+  it("retries after native path resolution fails and catches up", async () => {
+    sandboxHome(tempDir);
+    const credentialsDir = dirname(cliCredentialsPath("development"));
+    mkdirSync(credentialsDir, { recursive: true, mode: 0o700 });
+    const canonical = realpathSync.native(credentialsDir);
+    const nativeRealpath = realpathSync.native;
+    const platform = Object.getOwnPropertyDescriptor(process, "platform");
+    const resolve = vi
+      .spyOn(realpathSync, "native")
+      .mockImplementationOnce(() => {
+        throw new Error("temporary native lookup failure");
+      })
+      .mockImplementation(nativeRealpath);
+    const watched: string[] = [];
+    const retry = Promise.withResolvers<() => void>();
+    const setTimeout = globalThis.setTimeout;
+    let placeholder: NodeJS.Timeout | undefined;
+    const timerSpy = vi
+      .spyOn(globalThis, "setTimeout")
+      .mockImplementation((callback, delay, ...args) => {
+        if (delay === 1_000 && typeof callback === "function") {
+          retry.resolve(() => callback(...args));
+          placeholder = setTimeout(() => undefined, 60_000);
+          return placeholder;
+        }
+        return setTimeout(callback, delay, ...args);
+      });
+    const clearPlaceholder = (): void => {
+      if (placeholder !== undefined) {
+        clearTimeout(placeholder);
+        placeholder = undefined;
+      }
+    };
+    let store: FileTokenStore;
+    Object.defineProperty(process, "platform", {
+      configurable: true,
+      value: "win32",
+    });
+    try {
+      store = new FileTokenStore({
+        environment: "development",
+        authnBaseUrl: "http://authn.watch-spelling.test",
+        watchImpl: (dir, listener) => {
+          watched.push(dir);
+          return watch(dir, listener);
+        },
+      });
+    } catch (error) {
+      clearPlaceholder();
+      throw error;
+    } finally {
+      timerSpy.mockRestore();
+      resolve.mockRestore();
+      if (platform === undefined) Reflect.deleteProperty(process, "platform");
+      else Object.defineProperty(process, "platform", platform);
+    }
+    stores.push(store);
+    const delivered = Promise.withResolvers<TokenStoreChange>();
+    try {
+      expect(watched).toEqual([]);
+      store.subscribe(delivered.resolve);
+      await writeCredentialsFile(
+        cliCredentialsPath("development"),
+        {
+          token: "written-during-resolution-failure",
+          refreshToken: "rt",
+          savedAt: new Date().toISOString(),
+          user: { id: "u1", email: "a@x", name: "A" },
+        },
+        0,
+      );
+      expect(watched).toEqual([]);
+      const reinstall = await retry.promise;
+      clearPlaceholder();
+      reinstall();
+      expect(watched).toEqual([canonical]);
+      expect((await delivered.promise).present).toBe(true);
+    } finally {
+      clearPlaceholder();
+    }
+  });
+
+  // Without the long spelling, libuv aborts the whole process on the first
+  // event under a short (8.3) directory name.
+  it.runIf(process.platform === "win32")(
+    "survives a watch event under a verified short temp path",
+    async () => {
+      const result = spawnSync(
+        "cmd.exe",
+        ["/d", "/c", "for %I in (.) do @echo %~fsI"],
+        {
+          cwd: tempDir,
+          encoding: "utf8",
+          windowsVerbatimArguments: true,
+        },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      const shortTempDir = result.stdout.trim();
+      const canonicalTempDir = realpathSync.native(tempDir);
+      expect(
+        shortTempDir.toLowerCase() !== canonicalTempDir.toLowerCase() &&
+          /~\d/u.test(shortTempDir),
+        `Windows must provide a usable short path alias for ${canonicalTempDir}`,
+      ).toBe(true);
+      expect(realpathSync.native(shortTempDir).toLowerCase()).toBe(
+        canonicalTempDir.toLowerCase(),
+      );
+      sandboxHome(shortTempDir);
+      const store = new FileTokenStore({
+        environment: "development",
+        authnBaseUrl: "http://authn.watch-spelling.test",
+        watchImpl: undefined,
+      });
+      stores.push(store);
+      expect(await store.get()).toBeNull();
+      const delivered = Promise.withResolvers<TokenStoreChange>();
+      store.subscribe(delivered.resolve);
+
+      await writeCredentialsFile(
+        cliCredentialsPath("development"),
+        {
+          token: "written-under-watch",
+          refreshToken: "rt",
+          savedAt: new Date().toISOString(),
+          user: { id: "u1", email: "a@x", name: "A" },
+        },
+        0,
+      );
+
+      expect((await delivered.promise).present).toBe(true);
     },
   );
 });
