@@ -325,14 +325,39 @@ function useOpenLandingDrafts(): readonly LandingDraftTab[] {
   );
 }
 
+/**
+ * Drafts by id, built once per drafts array: every strip tab reads its draft
+ * from the store on each landing-store change, and a scan per tab made each
+ * change cost tabs x drafts. The store replaces the array on every change, so
+ * an index is never stale. The first row for an id wins, as `find` did.
+ */
+const landingDraftIndexes = new WeakMap<
+  ReadonlyArray<LandingDraftTab>,
+  ReadonlyMap<string, LandingDraftTab>
+>();
+
+function landingDraftById(
+  drafts: ReadonlyArray<LandingDraftTab>,
+  id: string,
+): LandingDraftTab | null {
+  let index = landingDraftIndexes.get(drafts);
+  if (index === undefined) {
+    const built = new Map<string, LandingDraftTab>();
+    for (const draft of drafts) {
+      if (!built.has(draft.id)) built.set(draft.id, draft);
+    }
+    landingDraftIndexes.set(drafts, built);
+    index = built;
+  }
+  return index.get(id) ?? null;
+}
+
 export function useHeaderTabForRef(ref: TabRef | null): HeaderTab | null {
   const epic = useEpicCanvasStore((state) =>
     ref?.kind === "epic" ? (state.tabsById[ref.id] ?? null) : null,
   );
   const cachedDraft = useLandingDraftStore((state) =>
-    ref?.kind === "draft"
-      ? (state.drafts.find((candidate) => candidate.id === ref.id) ?? null)
-      : null,
+    ref?.kind === "draft" ? landingDraftById(state.drafts, ref.id) : null,
   );
   const draft = useLandingDraftRetirements(() =>
     cachedDraft !== null && isOpenLandingDraft(cachedDraft)

@@ -249,7 +249,11 @@ export function isOpenLandingDraft(draft: LandingDraftTab): boolean {
   );
 }
 
-/** Local persist cap for adopted mirrors; unadopted drafts are never LRU'd. */
+/**
+ * How many synced own drafts the window's localStorage tier keeps (web and
+ * mobile). It bounds that write only: the store and the strip keep every draft
+ * the host holds, and the host listing returns the rest after a reload.
+ */
 export const MAX_LOCAL_ADOPTED_LANDING_MIRRORS = 30;
 
 // Defined in the dependency-free leaf `./landing-draft-content` (so the store
@@ -1834,8 +1838,13 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       // persisted mid-ingest would otherwise restore its caret against a
       // document one node shorter than the one those positions were measured
       // in.
+      // With local persistence off (desktop, whose window file holds the
+      // drafts) nothing is written, so nothing is serialized either.
       partialize: (state) => ({
-        drafts: state.drafts.map((draft) => ({
+        drafts: (localPersistenceEnabled
+          ? persistedLandingMirrors(state.drafts, state.activeDraftId)
+          : []
+        ).map((draft) => ({
           ...draft,
           settings:
             draft.settings === null
@@ -3405,7 +3414,7 @@ export function applyLandingHostDocument(
   const next = landingRowFromHostDocument(document, content, existing);
   useLandingDraftStore.setState((state) => {
     const without = state.drafts.filter((draft) => draft.id !== next.id);
-    const drafts = evictAdoptedLandingMirrors([...without, next]);
+    const drafts = [...without, next];
     const activeDraftId =
       next.closed && state.activeDraftId === next.id
         ? null
@@ -3591,12 +3600,18 @@ export function rememberLandingBlobsOnHost(
   }));
 }
 
-function evictAdoptedLandingMirrors(
+/**
+ * The drafts the localStorage tier writes: every draft except the oldest
+ * synced own mirrors past {@link MAX_LOCAL_ADOPTED_LANDING_MIRRORS}, which the
+ * host listing restores. Unadopted, dirty, active, recovery and
+ * image-pinned drafts are always written.
+ */
+function persistedLandingMirrors(
   drafts: ReadonlyArray<LandingDraftTab>,
+  activeId: string | null,
 ): ReadonlyArray<LandingDraftTab> {
-  const activeId = useLandingDraftStore.getState().activeDraftId;
   // Only confirmed own mirrors count. A restored replica knows its host
-  // before the listing supplies its origin and must not evict an own row.
+  // before the listing supplies its origin and must not displace an own row.
   const adopted = drafts.filter(
     (draft) =>
       draft.adoption.state === "adopted" &&
@@ -3607,17 +3622,17 @@ function evictAdoptedLandingMirrors(
   const overflow = adopted.length - MAX_LOCAL_ADOPTED_LANDING_MIRRORS;
   if (overflow <= 0) return drafts;
   const recoveryIds = recoveryDraftIds();
-  const evictable = adopted.filter(
+  const unwritable = adopted.filter(
     (draft) =>
       !recoveryIds.has(draft.id) && !landingDraftPinsLocalImageBytes(draft),
   );
-  const evictIds = new Set(
-    [...evictable]
+  const unwrittenIds = new Set(
+    [...unwritable]
       .sort((left, right) => left.lastTouchedAt - right.lastTouchedAt)
       .slice(0, overflow)
       .map((draft) => draft.id),
   );
-  return drafts.filter((draft) => !evictIds.has(draft.id));
+  return drafts.filter((draft) => !unwrittenIds.has(draft.id));
 }
 
 /**

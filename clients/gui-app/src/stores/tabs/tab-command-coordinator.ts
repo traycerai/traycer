@@ -2269,8 +2269,11 @@ export class TabCommandCoordinator {
         isSourceBackedTabKind(ref.kind) && !knownKeys.has(tabRefKey(ref)),
     );
     const withoutMissing = removals.reduce(layoutWithRemovedRef, layout);
+    const placedKeys = new Set(
+      withoutMissing.items.flatMap(flattenStripItemRefs).map(tabRefKey),
+    );
     const additions = knownSources.filter(
-      (ref) => findStripItemForRef(withoutMissing, ref) === null,
+      (ref) => !placedKeys.has(tabRefKey(ref)),
     );
     const withAdditions = additions.reduce(createLayoutItem, withoutMissing);
     const keepSelection =
