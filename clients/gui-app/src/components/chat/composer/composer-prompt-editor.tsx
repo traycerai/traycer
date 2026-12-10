@@ -212,6 +212,12 @@ export interface ComposerPromptEditorHandle {
     content: JsonContent,
     selection: { readonly from: number; readonly to: number } | null,
   ) => void;
+  /** Apply an accepted host draft without focusing, callbacks, or an undo step. */
+  readonly projectHostDraft: (
+    content: JsonContent,
+    selection: { readonly from: number; readonly to: number } | null,
+    bodyChanged: boolean,
+  ) => boolean;
   /**
    * As {@link syncContent}, and the undo history starts again from this
    * document: for a clear, which no undo or redo may reverse.
@@ -625,17 +631,11 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     [],
   );
 
-  useEffect(() => {
-    if (editor === null || editor.isDestroyed) return;
-    onEditorReadyRef.current?.();
-    markStartupComposerReady();
-  }, [editor]);
-
   // The caret restored here was read from the draft at mount, so it is not
   // reported back: a newer draft that arrived while the editor was being
   // built keeps its own caret.
   useEffect(() => {
-    if (editor === null || editor.isDestroyed) return;
+    if (editor === null || editor.isDestroyed || caretPlacedRef.current) return;
     const selection = initialSelectionRef.current;
     if (selection === null) return;
     caretPlacedRef.current = true;
@@ -645,6 +645,12 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
         to: selection.to,
       }),
     );
+  }, [editor]);
+
+  useEffect(() => {
+    if (editor === null || editor.isDestroyed) return;
+    onEditorReadyRef.current?.();
+    markStartupComposerReady();
   }, [editor]);
 
   // Text typed while the window was starting lands where typing after the
@@ -800,7 +806,8 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     }
     if (
       !initialAutofocusSelectionPreparedRef.current &&
-      initialSelectionRef.current === null
+      initialSelectionRef.current === null &&
+      !caretPlacedRef.current
     ) {
       editor.commands.setTextSelection(editor.state.doc.content.size);
     }
@@ -955,6 +962,45 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       }
     },
     [applyContent, editor],
+  );
+
+  const projectHostDraft = useCallback(
+    (
+      content: JsonContent,
+      selection: { readonly from: number; readonly to: number } | null,
+      bodyChanged: boolean,
+    ) => {
+      if (editor === null || editor.isDestroyed) return false;
+      const normalized = bodyChanged
+        ? normalizeComposerContentWithSelection(content, selection)
+        : null;
+      const targetSelection =
+        normalized?.selection ?? (bodyChanged ? null : selection);
+      if (bodyChanged) bumpComposerDraftGeneration(editor);
+      caretPlacedRef.current = true;
+      let applied = false;
+      withEditorGuard(projectingContentRef, () =>
+        withEditorGuard(applyingContentRef, () => {
+          const chain = editor.chain().command(({ tr }) => {
+            tr.setMeta("addToHistory", false);
+            return true;
+          });
+          if (normalized !== null)
+            chain.setContent(normalized.content, { emitUpdate: false });
+          if (targetSelection === null) {
+            chain.command(({ tr }) => {
+              tr.setSelection(Selection.atEnd(tr.doc));
+              return true;
+            });
+          } else {
+            chain.setTextSelection(targetSelection);
+          }
+          applied = chain.run();
+        }),
+      );
+      return applied;
+    },
+    [editor],
   );
 
   const resetContent = useCallback(
@@ -1149,6 +1195,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       draftGeneration,
       setContent,
       syncContent,
+      projectHostDraft,
       resetContent,
       insertImageAttachments,
       insertMentionAttachment,
@@ -1177,6 +1224,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       isEmpty,
       isReady,
       removeImageAttachmentById,
+      projectHostDraft,
       resetContent,
       rewriteImageAttachmentHashById,
       setContent,

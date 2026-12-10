@@ -133,6 +133,7 @@ function fakeEditor(
     clear: () => undefined,
     setContent: () => undefined,
     syncContent: () => undefined,
+    projectHostDraft: () => true,
     resetContent: () => undefined,
     insertFileAttachment: () => false,
     settleFileAttachment: () => false,
@@ -164,6 +165,10 @@ function mutableFakeEditor(
       ...fakeEditor(initial, initialIncarnation),
       getJSON: () => content,
       getEditorIncarnation: () => incarnation,
+      projectHostDraft: (nextContent: JsonContent) => {
+        content = nextContent;
+        return true;
+      },
       clear: () => {
         state.clearCount += 1;
       },
