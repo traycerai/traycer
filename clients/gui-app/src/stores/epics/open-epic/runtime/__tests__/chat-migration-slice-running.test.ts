@@ -163,3 +163,73 @@ describe("the chat migration slice's run under way", () => {
     expect(second.running?.runId).toBe(4);
   });
 });
+
+describe("the runs this binding saw under way", () => {
+  it("is empty before any frame", () => {
+    expect([...(SNAPSHOT.seenRunning ?? [])]).toEqual([]);
+  });
+
+  it("an updating frame adds its run, once however often it is stated", () => {
+    const first = applyFrame(SNAPSHOT, START);
+    const again = applyFrame(first, { ...START, seq: 6 });
+
+    expect([...(first.seenRunning ?? [])]).toEqual([3]);
+    expect([...(again.seenRunning ?? [])]).toEqual([3]);
+  });
+
+  it("a result does not remove it", () => {
+    const running = applyFrame(SNAPSHOT, START);
+
+    const finished = applyFrame(
+      running,
+      frame({ seq: 6, runId: 3, outcome: "done" }),
+    );
+
+    expect([...(finished.seenRunning ?? [])]).toEqual([3]);
+  });
+
+  it("a run that arrives only as a result was not seen", () => {
+    const finished = applyFrame(
+      SNAPSHOT,
+      frame({ seq: 6, runId: 3, outcome: "done" }),
+    );
+
+    expect([...(finished.seenRunning ?? [])]).toEqual([]);
+  });
+
+  it("another run's updating frame adds a second run beside the first", () => {
+    const first = applyFrame(SNAPSHOT, START);
+
+    const second = applyFrame(first, { ...START, seq: 6, runId: 4 });
+
+    expect([...(second.seenRunning ?? [])].toSorted()).toEqual([3, 4]);
+  });
+
+  it("a snapshot of the same generation keeps them", () => {
+    const running = applyFrame(SNAPSHOT, START);
+
+    const resnapshot = snapshot(running, GENERATION);
+
+    expect([...(resnapshot.seenRunning ?? [])]).toEqual([3]);
+  });
+
+  it("a snapshot of another generation drops them", () => {
+    const running = applyFrame(SNAPSHOT, START);
+
+    expect([...(snapshot(running, "generation-2").seenRunning ?? [])]).toEqual(
+      [],
+    );
+    expect([...(snapshot(running, null).seenRunning ?? [])]).toEqual([]);
+  });
+
+  it("carries the host's progress with a result, and none when the host sends none", () => {
+    const counted = applyFrame(SNAPSHOT, {
+      ...START,
+      progress: { done: 3, total: 12 },
+    });
+    const bare = applyFrame(SNAPSHOT, START);
+
+    expect(counted.running?.progress).toEqual({ done: 3, total: 12 });
+    expect(bare.running?.progress ?? null).toBeNull();
+  });
+});

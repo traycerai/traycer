@@ -23,7 +23,8 @@ import "@/index.css";
  * task store, driven by the status lane's frames through the lane arm's
  * adapter and replica, in the real `CanvasColumn` above a plain canvas, with a
  * message box beside it for the focus case. `window.__chatMigrationWindowProbe`
- * sends the frames of a run: `start` (a run under way, `updating`) and
+ * sends the frames of a run: `start` (a run under way, `updating`),
+ * `progress` (the same run again, with the count of chats updated so far) and
  * `finish` (the run ends, with two chats it could not check); `canvasClicks`
  * counts the clicks that landed on the canvas.
  *
@@ -34,6 +35,11 @@ import "@/index.css";
 interface ChatMigrationWindowProbe {
   readonly ready: true;
   readonly start: (runId: number) => Promise<void>;
+  readonly progress: (
+    runId: number,
+    done: number,
+    total: number,
+  ) => Promise<void>;
   readonly finish: (runId: number) => Promise<void>;
   readonly setTheme: (mode: "light" | "dark") => void;
   readonly canvasClicks: () => number;
@@ -75,6 +81,7 @@ function deliver(
   runId: number,
   outcome: ResultFrame["outcome"],
   counts: ResultFrame["counts"],
+  progress: ResultFrame["progress"],
 ): Promise<void> {
   seq += 1;
   rig.deliverStatusTransition({
@@ -92,6 +99,7 @@ function deliver(
     setAsideChatIds: [],
     hasBinaryPayload: false,
     counts,
+    progress,
   });
   return rig.handle.flush();
 }
@@ -136,19 +144,36 @@ createRoot(container).render(
 window.__chatMigrationWindowProbe = {
   ready: true,
   start: (runId) =>
-    deliver(runId, "updating", {
-      labelled: 0,
-      unchecked: 0,
-      setAside: 0,
-      waiting: 0,
-    }),
+    deliver(
+      runId,
+      "updating",
+      {
+        labelled: 0,
+        unchecked: 0,
+        setAside: 0,
+        waiting: 0,
+      },
+      null,
+    ),
+  progress: (runId, done, total) =>
+    deliver(
+      runId,
+      "updating",
+      { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
+      { done, total },
+    ),
   finish: (runId) =>
-    deliver(runId, "done", {
-      labelled: 9,
-      unchecked: 2,
-      setAside: 0,
-      waiting: 0,
-    }),
+    deliver(
+      runId,
+      "done",
+      {
+        labelled: 9,
+        unchecked: 2,
+        setAside: 0,
+        waiting: 0,
+      },
+      null,
+    ),
   setTheme: (mode) => {
     useSettingsStore.getState().setTheme(mode);
   },
