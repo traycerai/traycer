@@ -29,6 +29,11 @@ export interface CanvasWheelCamera {
    */
   readonly follow: (viewport: Viewport) => boolean;
   /**
+   * Where a wheel or pinch has put the camera while React Flow has yet to be
+   * told; null when no such gesture is under way.
+   */
+  readonly current: () => Viewport | null;
+  /**
    * Another camera move takes over: hand React Flow the zoom the reader has
    * been shown, then forget where the wheel left the camera and stop the
    * settle it was waiting for.
@@ -279,6 +284,7 @@ export function useCanvasWheelCamera({
     [flow, awaitQuiet],
   );
   const settling = useCallback((): boolean => settleTimer.current !== null, []);
+  const current = useCallback((): Viewport | null => camera.current, []);
   const onShown = useCallback(
     (viewport: Viewport): void => {
       shown.current = viewport;
@@ -297,7 +303,7 @@ export function useCanvasWheelCamera({
     },
     [paintLayer, releaseLayer],
   );
-  return { push, follow, cancel, settling, onShown };
+  return { push, follow, current, cancel, settling, onShown };
 }
 
 function sameViewport(a: Viewport, b: Viewport): boolean {

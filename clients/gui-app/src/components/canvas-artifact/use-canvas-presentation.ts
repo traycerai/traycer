@@ -19,12 +19,14 @@ import type { CanvasFullscreenSizing } from "./canvas-fullscreen";
 import { useCanvasFullscreenSurface } from "./use-canvas-fullscreen-surface";
 import {
   useCanvasMemorySteps,
-  useMemoryPressureNotice,
   useRememberShownCanvas,
   withoutSteppedBack,
 } from "./use-canvas-memory-steps";
 import { canvasPageAvailable } from "@/lib/canvas-page";
-import { useMemoryPressureStore } from "@/stores/memory-pressure-store";
+import {
+  type MemoryPressureLevel,
+  useMemoryPressureStore,
+} from "@/stores/memory-pressure-store";
 
 /**
  * How long a board may take to empty its canvases before its frame goes
@@ -190,16 +192,36 @@ export function useCanvasPresentation({
     release,
     level === "normal",
   );
+  // A step judges what is on screen at that moment, mid-gesture included, so
+  // it keeps the boards the person is looking at, not the ones the settled
+  // view still names: nothing while hidden, only the board in full screen
+  // while one is.
+  const onScreenAt = useCallback(
+    (camera: Viewport): readonly string[] => {
+      if (!visible) return [];
+      if (activeFullscreen !== null) return [activeFullscreen];
+      return boardsOnScreen(snapshot.boards, pageBoards, {
+        x: -camera.x / camera.zoom,
+        y: -camera.y / camera.zoom,
+        w: size.width / camera.zoom,
+        h: size.height / camera.zoom,
+      });
+    },
+    [visible, activeFullscreen, snapshot.boards, pageBoards, size],
+  );
+  const { step } = memory;
   // The board in full screen is the one kept, even while its frame waits for
   // another to finish releasing.
-  useMemoryPressureNotice((level) =>
-    memory.step(
-      level,
-      activeFullscreen === null
-        ? liveBoards
-        : new Set([...liveBoards, activeFullscreen]),
-      onScreen,
-    ),
+  const stepMemory = useCallback(
+    (level: MemoryPressureLevel, camera: Viewport): void =>
+      step(
+        level,
+        activeFullscreen === null
+          ? liveBoards
+          : new Set([...liveBoards, activeFullscreen]),
+        onScreenAt(camera),
+      ),
+    [step, activeFullscreen, liveBoards, onScreenAt],
   );
   useRememberShownCanvas(artifactId, liveBoards, visible);
   const { resume } = memory;
@@ -295,6 +317,7 @@ export function useCanvasPresentation({
     pausedBoards: memory.steps.paused,
     resumeBoard,
     showPausedBoard,
+    stepMemory,
     onBridge,
     onBoardStatus,
     renderedBoards,

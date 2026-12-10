@@ -85,6 +85,7 @@ import type { CanvasFrameEvents } from "./canvas-frame";
 import "@xyflow/react/dist/style.css";
 import { X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useMemoryPressureNotice } from "./use-canvas-memory-steps";
 
 function resolveCanvasPage(
   snapshot: CanvasLayoutSnapshot,
@@ -739,6 +740,7 @@ function CanvasEditorSurface({
     pausedBoards,
     resumeBoard,
     showPausedBoard,
+    stepMemory,
     onBridge,
     onBoardStatus,
     renderedBoards,
@@ -866,6 +868,7 @@ function CanvasEditorSurface({
   const {
     push: pushWheelStep,
     follow: followPinch,
+    current: pinchCamera,
     cancel: cancelWheelSettlement,
     settling: wheelSettling,
     onShown: onShownViewport,
@@ -879,6 +882,12 @@ function CanvasEditorSurface({
     onMove: setViewport,
     onSettle: setSettledViewport,
   });
+  // Each memory pressure notice steps the canvas back from what is on screen
+  // now: the camera a pinch has moved before React Flow is told, else the
+  // one React Flow is drawing, mid-pan included.
+  useMemoryPressureNotice((level) =>
+    stepMemory(level, pinchCamera() ?? flow?.getViewport() ?? viewport),
+  );
   const centerBoard = useCallback(
     (path: string): void => {
       const board = snapshot.boards[path];
