@@ -751,7 +751,9 @@ jobs:
           esac
           relevant=$(git diff -z --name-only --no-renames "$range" | tr '\0' '\n' | awk '
             /^protocol\/src\/config\// ||
-            /^clients\/shared\/(auth|platform|test-fixtures)\// ||
+            /^clients\/shared\// ||
+            /^clients\/gui-app\/src\/lib\/persist\// ||
+            /^clients\/desktop\/src\/ipc-contracts\// ||
             /^clients\/desktop\/src\/electron-main\/(auth|ipc|desktop-state|windows|app|__tests__)\// ||
             /^(protocol|clients\/desktop)\/vitest.*\.ts$/ ||
             /^scripts\/(vitest-run-temp|test-worker-environment|test-poll-lasts-its-test)\.ts$/ ||

@@ -90,15 +90,15 @@ describe("Windows credential change filter", () => {
     }
   };
 
-  const runFilter = (directory, output, prBase) =>
+  const runFilter = (directory, output, event, base) =>
     spawnSync("bash", ["-c", run], {
       cwd: directory,
       encoding: "utf8",
       env: {
         ...process.env,
-        EVENT: "pull_request",
-        PR_BASE: prBase,
-        PUSH_BASE: "",
+        EVENT: event,
+        PR_BASE: event === "pull_request" ? base : "",
+        PUSH_BASE: event === "push" ? base : "",
         GITHUB_OUTPUT: output,
       },
     });
@@ -109,6 +109,10 @@ describe("Windows credential change filter", () => {
       "clients/shared/auth/auth-validation.ts",
       "clients/desktop/src/electron-main/ipc/auth-token-store-ipc.ts",
       "clients/shared/platform/watch-path.ts",
+      "clients/shared/undelivered-sends-operations.ts",
+      "clients/shared/landing-send-operations.ts",
+      "clients/desktop/src/ipc-contracts/ipc-channels.ts",
+      "clients/gui-app/src/lib/persist/preference-migrations.ts",
       "protocol/vitest.config.ts",
       "scripts/test-worker-environment.ts",
       "protocol/src/config/__tests__/credentials.test.ts",
@@ -122,14 +126,55 @@ describe("Windows credential change filter", () => {
         git("commit", "-qm", `change ${path}`);
         const output = join(directory, "github-output");
         writeFileSync(output, "");
-        const result = runFilter(directory, output, base);
+        const result = runFilter(directory, output, "pull_request", base);
         expect(result.status, `${path}: ${result.stderr}`).toBe(0);
         expect(readFileSync(output, "utf8"), path).toContain("run=true");
       });
     }
   });
 
-  it("runs when a pull request has no usable base and skips unrelated changes", () => {
+  it("runs for each relevant push path and skips unrelated push changes", () => {
+    const paths = [
+      "protocol/src/config/data-root.ts",
+      "clients/shared/auth/auth-validation.ts",
+      "clients/shared/platform/watch-path.ts",
+      "clients/shared/undelivered-sends-operations.ts",
+      "clients/shared/landing-send-operations.ts",
+      "clients/desktop/src/electron-main/ipc/auth-token-store-ipc.ts",
+      "clients/desktop/src/ipc-contracts/ipc-channels.ts",
+      "clients/gui-app/src/lib/persist/preference-migrations.ts",
+      "protocol/vitest.config.ts",
+      "scripts/test-worker-environment.ts",
+      "protocol/src/config/__tests__/credentials.test.ts",
+    ];
+    for (const path of paths) {
+      withRepo(({ directory, git, base }) => {
+        const file = join(directory, path);
+        mkdirSync(join(file, ".."), { recursive: true });
+        writeFileSync(file, "change\n");
+        git("add", "--", path);
+        git("commit", "-qm", `change ${path}`);
+        const output = join(directory, "github-output");
+        writeFileSync(output, "");
+        const result = runFilter(directory, output, "push", base);
+        expect(result.status, `${path}: ${result.stderr}`).toBe(0);
+        expect(readFileSync(output, "utf8"), path).toContain("run=true");
+      });
+    }
+
+    withRepo(({ directory, git, base }) => {
+      writeFileSync(join(directory, "unrelated.ts"), "change\n");
+      git("add", "unrelated.ts");
+      git("commit", "-qm", "unrelated");
+      const output = join(directory, "github-output");
+      writeFileSync(output, "");
+      const result = runFilter(directory, output, "push", base);
+      expect(result.status, result.stderr).toBe(0);
+      expect(readFileSync(output, "utf8")).toContain("run=false");
+    });
+  });
+
+  it("runs when a pull request has a missing or invalid base", () => {
     withRepo(({ directory, git, base }) => {
       const output = join(directory, "github-output");
       writeFileSync(join(directory, "unrelated.ts"), "change\n");
@@ -137,14 +182,19 @@ describe("Windows credential change filter", () => {
       git("commit", "-qm", "unrelated");
 
       writeFileSync(output, "");
-      const missingBase = runFilter(directory, output, "");
+      const missingBase = runFilter(directory, output, "pull_request", "");
       expect(missingBase.status).toBe(0);
       expect(readFileSync(output, "utf8")).toContain("run=true");
 
       writeFileSync(output, "");
-      const unrelated = runFilter(directory, output, base);
-      expect(unrelated.status, unrelated.stderr).toBe(0);
-      expect(readFileSync(output, "utf8")).toContain("run=false");
+      const invalidBase = runFilter(
+        directory,
+        output,
+        "pull_request",
+        "missing-base",
+      );
+      expect(invalidBase.status, invalidBase.stderr).toBe(0);
+      expect(readFileSync(output, "utf8")).toContain("run=true");
     });
   });
 });
