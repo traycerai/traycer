@@ -65,6 +65,7 @@ import {
   publishedHostProcessGone,
   readHostPidMetadata,
   readHostPidMetadataEvidence,
+  readHostPidMetadataEvidenceAt,
   removeHostPidMetadata,
 } from "../../host/pid-metadata";
 import {
@@ -461,7 +462,7 @@ async function installService(
   // (`WINDOWS_TASK_OWNERSHIP_READ_BOUND_MS` counts none). A read that failed
   // stays failed for this install, and a task that is present then refuses as
   // unconfirmed.
-  const callerSid = taskUserSidReader();
+  const callerSid = taskUserSidReader(WINDOWS_CALLER_SID_TIMEOUT_MS);
   if (options.windowsBootRunLevel !== null && callerSid === null) {
     throw cliError({
       code: CLI_ERROR_CODES.SERVICE_INSTALL_FAILED,
@@ -1420,7 +1421,9 @@ async function askHostToStandDown(
     throw cliError({
       code: CLI_ERROR_CODES.HOST_BUSY,
       message:
-        "The host has work in progress. Retry once it finishes, or use --force to stop it anyway.",
+        request.operation === "uninstall"
+          ? "The host has work in progress. Retry once it finishes."
+          : "The host has work in progress. Retry once it finishes, or use --force to stop it anyway.",
       details: { label: label.id },
       exitCode: 1,
     });
@@ -1740,27 +1743,58 @@ export async function windowsDataMoveStopTarget(
   readonly slotObserved: boolean;
 }> {
   const { rows } = await readSlotProcessTable(hostHomes, run, pid);
-  const scope = handoffSlotAncestry(rows, pid);
+  const published = new Set<number>();
+  let unknown = false;
+  if (rows !== null) {
+    const pids = new Set(rows.map((row) => row.processId));
+    const evidence = await Promise.all(
+      hostHomes.map(async (home) => {
+        const record = await readHostPidMetadataEvidenceAt(
+          join(home, "pid.json"),
+          null,
+        );
+        if (record.kind === "absent") return;
+        if (record.kind === "unreadable") return "unknown";
+        const { pid, processStartIdentity } = record.metadata;
+        const verdict = await getPublishedProcessIdentityVerdict(
+          pid,
+          processStartIdentity,
+        );
+        if (verdict === "dead" || verdict === "mismatch") return;
+        return verdict === "current" && pids.has(pid) ? pid : "unknown";
+      }),
+    );
+    for (const host of evidence) {
+      if (host === "unknown") unknown = true;
+      else if (host !== undefined) published.add(host);
+    }
+  }
+  const scope = handoffSlotAncestry(
+    rows?.map((row) =>
+      published.has(row.processId) ? { ...row, slot: true } : row,
+    ) ?? null,
+    pid,
+  );
   return {
     // Even a direct host child cannot coordinate quiescence from that tree.
     ancestry:
       scope === "inside-slot"
         ? "indirect"
-        : scope === null
+        : scope === null || unknown
           ? "unknown"
           : "none",
     callerStartIdentity:
       rows?.find((row) => row.processId === pid)?.callerStartIdentity ?? null,
-    slotObserved: scope !== "no-live-slot",
+    slotObserved: scope !== "no-live-slot" || unknown,
   };
 }
 
 export async function proveWindowsHandoffWorkerAncestry(
-  hostHomes: string | readonly string[],
+  hostHome: string,
   pid: number,
   run: ProcessRunner,
 ): Promise<"outside-slot" | "no-live-slot" | null> {
-  const { rows } = await readSlotProcessTable(hostHomes, run, null);
+  const { rows } = await readSlotProcessTable(hostHome, run, null);
   const scope = handoffSlotAncestry(rows, pid);
   return scope === "inside-slot" ? null : scope;
 }
@@ -3107,11 +3141,27 @@ export async function windowsHandoffTaskState(
   run: ProcessRunner,
   requireRun: boolean,
 ): Promise<WindowsHandoffTaskState> {
+  return readHandoffTaskState(
+    id,
+    xml,
+    run,
+    requireRun,
+    WINDOWS_SCHTASKS_QUERY_TIMEOUT_MS,
+  );
+}
+
+async function readHandoffTaskState(
+  id: string,
+  xml: string,
+  run: ProcessRunner,
+  requireRun: boolean,
+  timeoutMs: number,
+): Promise<WindowsHandoffTaskState> {
   const state = await readRegisteredTaskStartState(
     windowsHandoffTaskName(id),
     createHash("sha256").update(xml, "utf8").digest("hex"),
     run,
-    WINDOWS_SCHTASKS_QUERY_TIMEOUT_MS,
+    timeoutMs,
     requireRun,
   );
   if (state === "ready" || state === "disabled" || state === "demand-disabled")
@@ -5063,7 +5113,9 @@ ${trigger}
 // name at all (the old `TODO(microsoft-account-sid)`; not measured on an
 // MSA-linked account, since no lane has one).
 function resolveTaskUserId(): string {
-  return resolveTaskUserIdFrom(taskUserSidReader());
+  return resolveTaskUserIdFrom(
+    taskUserSidReader(WINDOWS_CALLER_SID_TIMEOUT_MS),
+  );
 }
 
 /** `resolveTaskUserId` for a caller that has already read its SID. */
@@ -5078,7 +5130,9 @@ function resolveTaskUserIdFrom(callerSid: string | null): string {
  * not in the expected shape). Spawned once per process at most: see
  * {@link readCurrentUserSidMemoised}.
  */
-function readCurrentUserSidFromWhoami(): string | null {
+const WINDOWS_CALLER_SID_TIMEOUT_MS = 10_000;
+
+function readCurrentUserSidFromWhoami(timeoutMs: number): string | null {
   if (process.platform !== "win32") return null;
   let stdout: string;
   try {
@@ -5090,7 +5144,7 @@ function readCurrentUserSidFromWhoami(): string | null {
       {
         encoding: "utf8",
         windowsHide: true,
-        timeout: 10_000,
+        timeout: timeoutMs,
         stdio: ["ignore", "pipe", "pipe"],
       },
     );
@@ -5108,18 +5162,19 @@ function readCurrentUserSidFromWhoami(): string | null {
 // PRINCIPAL is never cached anywhere (`readWindowsTaskOwnership`).
 let memoisedCallerSid: string | null = null;
 
-function readCurrentUserSidMemoised(): string | null {
+function readCurrentUserSidMemoised(timeoutMs: number): string | null {
   if (memoisedCallerSid !== null) return memoisedCallerSid;
-  const sid = readCurrentUserSidFromWhoami();
+  const sid = readCurrentUserSidFromWhoami(timeoutMs);
   if (sid !== null) memoisedCallerSid = sid;
   return sid;
 }
 
-let taskUserSidReader: () => string | null = readCurrentUserSidMemoised;
+let taskUserSidReader: (timeoutMs: number) => string | null =
+  readCurrentUserSidMemoised;
 
 /** Test-only override for the SID reader; `null` restores `whoami`. */
 export function setWindowsTaskUserSidReaderForTests(
-  reader: (() => string | null) | null,
+  reader: ((timeoutMs: number) => string | null) | null,
 ): void {
   memoisedCallerSid = null;
   taskUserSidReader = reader ?? readCurrentUserSidMemoised;
@@ -5136,6 +5191,8 @@ export function setWindowsTaskUserSidReaderForTests(
 
 async function resolveAccountSidViaPowerShell(
   account: string,
+  timeoutMs: number,
+  decodeAsUtf8: true | undefined,
 ): Promise<string | null> {
   if (process.platform !== "win32") return null;
   let result: RunResult;
@@ -5151,7 +5208,8 @@ async function resolveAccountSidViaPowerShell(
       {
         env: { ...process.env, TRAYCER_TASK_PRINCIPAL_ACCOUNT: account },
         cwd: undefined,
-        timeoutMs: WINDOWS_ACCOUNT_SID_LOOKUP_TIMEOUT_MS,
+        timeoutMs,
+        ...(decodeAsUtf8 === true ? { decodeAsUtf8 } : {}),
         tolerateNonZeroExit: true,
       },
     );
@@ -5163,12 +5221,11 @@ async function resolveAccountSidViaPowerShell(
   return isSidShaped(sid) ? sid : null;
 }
 
-let accountSidResolver: (account: string) => Promise<string | null> =
-  resolveAccountSidViaPowerShell;
+let accountSidResolver = resolveAccountSidViaPowerShell;
 
 /** Test-only override for the account-name lookup; `null` restores the OS's. */
 export function setWindowsAccountSidResolverForTests(
-  resolver: ((account: string) => Promise<string | null>) | null,
+  resolver: typeof resolveAccountSidViaPowerShell | null,
 ): void {
   accountSidResolver = resolver ?? resolveAccountSidViaPowerShell;
 }
@@ -5195,13 +5252,18 @@ function taskOwnershipDeps(
 ): WindowsTaskOwnershipDeps {
   return {
     queryTaskXml: windowsDefinitionDeps.queryTaskXml,
-    callerSid: () => taskUserSidReader(),
+    callerSid: () => taskUserSidReader(WINDOWS_CALLER_SID_TIMEOUT_MS),
     recognizesAction:
       label === null
         ? null
         : async (xml) =>
             (await recognizeWindowsTaskAction(label, xml)) !== null,
-    resolveAccountSid: (account) => accountSidResolver(account),
+    resolveAccountSid: (account) =>
+      accountSidResolver(
+        account,
+        WINDOWS_ACCOUNT_SID_LOOKUP_TIMEOUT_MS,
+        undefined,
+      ),
     taskHiddenFromCaller: (taskName) => taskHiddenProbe(taskName),
   };
 }
@@ -5461,6 +5523,18 @@ const SCHEDULED_TASK_XML_READ =
 export async function queryScheduledTaskXml(
   taskName: string,
 ): Promise<ScheduledTaskXmlQuery> {
+  return readScheduledTaskXml(
+    taskName,
+    WINDOWS_SCHTASKS_QUERY_TIMEOUT_MS,
+    undefined,
+  );
+}
+
+async function readScheduledTaskXml(
+  taskName: string,
+  timeoutMs: number,
+  decodeAsUtf8: true | undefined,
+): Promise<ScheduledTaskXmlQuery> {
   let result: RunBytesResult;
   try {
     result = await runCommandForBytes(
@@ -5469,7 +5543,8 @@ export async function queryScheduledTaskXml(
       {
         env: { ...process.env, TRAYCER_TASK_NAME: taskName },
         cwd: undefined,
-        timeoutMs: WINDOWS_SCHTASKS_QUERY_TIMEOUT_MS,
+        timeoutMs,
+        ...(decodeAsUtf8 === true ? { decodeAsUtf8 } : {}),
       },
     );
   } catch (cause) {
@@ -6137,6 +6212,45 @@ export function windowsTaskRelocationDeps(): {
     queryTaskXml: windowsDefinitionDeps.queryTaskXml,
     predictCli: windowsDefinitionDeps.predictCli,
     ownership: taskOwnershipDeps(null),
+  };
+}
+
+/** Observation can use only the time left in the caller's Scheduler budget. */
+export function windowsHandoffTaskObservation(deadline: number): {
+  readonly ownership: WindowsTaskOwnershipDeps;
+  readonly state: (id: string, xml: string) => Promise<WindowsHandoffTaskState>;
+} {
+  const remaining = (): number => Math.floor(deadline - performance.now());
+  const run: ProcessRunner = (command, args, options) =>
+    runCommand(command, args, { ...options, decodeAsUtf8: true });
+  return {
+    ownership: {
+      recognizesAction: null,
+      // Only a positively read, owned task can prove an interruption.
+      taskHiddenFromCaller: () => Promise.resolve(false),
+      queryTaskXml: (name) => {
+        const timeoutMs = remaining();
+        if (timeoutMs <= 0)
+          return Promise.resolve({
+            kind: "failed",
+            reason: "observation timed out",
+          });
+        return windowsDefinitionDeps.queryTaskXml === queryScheduledTaskXml
+          ? readScheduledTaskXml(name, timeoutMs, true)
+          : windowsDefinitionDeps.queryTaskXml(name);
+      },
+      callerSid: () => {
+        const timeoutMs = remaining();
+        return timeoutMs > 0 ? taskUserSidReader(timeoutMs) : null;
+      },
+      resolveAccountSid: (account) => {
+        const timeoutMs = remaining();
+        return timeoutMs > 0
+          ? accountSidResolver(account, timeoutMs, true)
+          : Promise.resolve(null);
+      },
+    },
+    state: (id, xml) => readHandoffTaskState(id, xml, run, true, remaining()),
   };
 }
 
