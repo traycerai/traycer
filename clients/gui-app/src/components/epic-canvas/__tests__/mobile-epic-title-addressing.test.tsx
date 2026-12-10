@@ -9,7 +9,11 @@ import {
   waitFor,
 } from "@testing-library/react";
 import type { ReactElement } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  onlineManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host";
@@ -47,6 +51,8 @@ import {
   TITLE_TEST_PINNED_HOST_ID,
   TITLE_TEST_USER_ID,
 } from "@/lib/test-support/epic-title-requester-fixture";
+import { createRealSignInBinding } from "@/hooks/environment/__tests__/real-sign-in-binding";
+import { HostRuntimeContext } from "@/lib/host/runtime";
 
 const titleRequesterState = vi.hoisted(() => ({
   client: null as HostClient<HostRpcRegistry> | null,
@@ -154,6 +160,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  onlineManager.setOnline(true);
+  vi.unstubAllGlobals();
   headerHostProjection.hostId = undefined;
   titleRequesterState.client = null;
   resetTitleRequesterFixture();
@@ -449,6 +457,71 @@ describe("MobileEpicHeaderTitle requester fallback", () => {
       expect(failureToast).toHaveBeenCalledWith("Couldn't rename task.");
     });
     expect(titleUpdateCalls(requesterFixture.messenger)).toEqual([]);
+  });
+
+  it("sends no held rename, and says nothing to the next account, once the sign-in it was committed on ended", async () => {
+    const signIn = await createRealSignInBinding();
+    try {
+      // The auth service signs its own account in; the rows are this one's.
+      signInTaskTitleTestUser();
+      const queryClient = new QueryClient({
+        defaultOptions: {
+          queries: { retry: false },
+          mutations: { retry: false },
+        },
+      });
+      const requesterFixture = createTitleRequesterFixture();
+      titleRequesterState.client = requesterFixture.client;
+      mountPoolServingWithHomeOffline();
+      seedPoolCloudHistoryRow(queryClient, EPIC_ID);
+      const session = registerEditableEpicSession({
+        epicId: EPIC_ID,
+        title: "Task title",
+        userId: TITLE_TEST_USER_ID,
+        hostId: TITLE_TEST_HOME_HOST_ID,
+        writes: [],
+      });
+      handleHostIds.set(session.handle, TITLE_TEST_HOME_HOST_ID);
+      const tabRef = openFocusedEpicTab();
+      const projection = renderHook(() => useHeaderTabForRef(tabRef));
+      // A press reads its sign-in from the runtime this wraps the title in.
+      renderWithQueryClient(
+        <HostRuntimeContext.Provider value={signIn.binding}>
+          <MobileEpicHeaderTitle epicId={EPIC_ID} title="Task title" />
+        </HostRuntimeContext.Provider>,
+        queryClient,
+      );
+      const input = openMobileTitleEdit();
+      act(() => {
+        session.release();
+      });
+      await waitFor(() => {
+        expect(projection.result.current).toMatchObject({ hostId: null });
+      });
+      const noticesBefore = toast.getToasts().length;
+      onlineManager.setOnline(false);
+      submitMobileTitle(input, "Never sent");
+      await waitFor(() =>
+        expect(queryClient.getMutationCache().getAll()[0]?.state.isPaused).toBe(
+          true,
+        ),
+      );
+
+      await signIn.switchTo("user-b");
+      act(() => {
+        onlineManager.setOnline(true);
+      });
+      await waitFor(() =>
+        expect(
+          queryClient.getMutationCache().getAll()[0]?.state.status,
+        ).not.toBe("pending"),
+      );
+
+      expect(titleUpdateCalls(requesterFixture.messenger)).toEqual([]);
+      expect(toast.getToasts()).toHaveLength(noticesBefore);
+    } finally {
+      signIn.dispose();
+    }
   });
 
   it("keeps the existing live-session queue ahead of any addressed unary", async () => {

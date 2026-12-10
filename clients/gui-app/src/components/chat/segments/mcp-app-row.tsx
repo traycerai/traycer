@@ -93,6 +93,7 @@ import {
 import type { SandboxPermission } from "@/lib/sandbox/sandbox-url";
 import { deriveToolInputSummary } from "@/lib/segment-summary";
 import { cn } from "@/lib/utils";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { insertAppMessageDraft } from "@/stores/composer/app-message-draft-store";
 import { TouchActionsSheet } from "./touch-actions-sheet";
 
@@ -144,9 +145,14 @@ function grantedPermissions(
 export function McpAppRow(props: McpAppRowProps): ReactNode {
   const scope = useChatAttachmentScope();
   const readOnly = useContext(ChatStatusReadOnlyContext);
+  // Shown again, as the account now signed in, when that account changes.
+  const account = useAuthStore(
+    (state) => state.contextMetadata?.userId ?? null,
+  );
   if (scope === null || readOnly) return props.fallback;
   return (
     <LiveMcpApp
+      key={account}
       id={props.id}
       app={props.app}
       fallback={props.fallback}

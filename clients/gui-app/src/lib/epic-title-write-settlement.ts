@@ -18,7 +18,6 @@ import {
 import { noticeWriteEndedWithReplacedSession } from "@/lib/registries/notice-write-ended-with-replaced-session";
 import { rereadEpicTitlesFromHost } from "@/lib/cloud-epic-tasks-query/cache";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
-import { toastIndeterminateHostWrite } from "@/lib/owner-host-write-error-toast";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import { appLogger } from "@/lib/logger";
 
@@ -33,7 +32,6 @@ export function settleUnknownEpicTitleWrite(
     hostWriteFailureOutcome(error, hostId) !== "unknown"
   )
     return false;
-  toastIndeterminateHostWrite();
   if (userId !== null) {
     void rereadEpicTitlesFromHost(queryClient, { hostId, userId });
   }

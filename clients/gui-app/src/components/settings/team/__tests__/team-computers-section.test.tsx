@@ -37,6 +37,7 @@ import { dashboardRunnerHost } from "@/components/settings/host-scope/__tests__/
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { RunnerHostContext } from "@/providers/runner-host-context";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 
 const ENVIRONMENT_ID = "env-a";
 const OTHER_ENVIRONMENT_ID = "env-b";
@@ -210,12 +211,14 @@ async function openClaimDialog(user: UserEvent) {
 }
 
 /** A claim pressed, then its dialog closed by Escape while the claim is out. */
-async function closeClaimWhilePending(): Promise<
-  PromiseWithResolvers<TeamComputerReleaseResult>
-> {
+async function closeClaimWhilePending() {
   const pending = Promise.withResolvers<TeamComputerReleaseResult>();
   releaseTeamComputer.mockReturnValue(pending.promise);
-  mountSection(ENVIRONMENT_ID, "editor", `handle-${ENVIRONMENT_ID}`);
+  const { harness } = mountSection(
+    ENVIRONMENT_ID,
+    "editor",
+    `handle-${ENVIRONMENT_ID}`,
+  );
   const user = userEvent.setup();
   await screen.findByRole("button", { name: "Claim this computer" });
   const dialog = await openClaimDialog(user);
@@ -231,7 +234,7 @@ async function closeClaimWhilePending(): Promise<
   );
   await user.keyboard("{Escape}");
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  return pending;
+  return { pending, harness };
 }
 
 beforeEach(() => {
@@ -480,7 +483,7 @@ describe("TeamComputersSection", () => {
   });
 
   it("closes a pending claim on Escape and lets the claim finish", async () => {
-    const pending = await closeClaimWhilePending();
+    const { pending } = await closeClaimWhilePending();
 
     expect(releaseTeamComputer).toHaveBeenCalledOnce();
     await act(async () => {
@@ -494,7 +497,7 @@ describe("TeamComputersSection", () => {
   });
 
   it("toasts a claim failure answered after its dialog closes", async () => {
-    const pending = await closeClaimWhilePending();
+    const { pending } = await closeClaimWhilePending();
 
     await act(async () => {
       pending.reject(new Error("The claim request failed."));
@@ -506,6 +509,22 @@ describe("TeamComputersSection", () => {
     );
     expect(toasts.error).toHaveBeenCalledOnce();
     expect(noteHostMembershipChanged).not.toHaveBeenCalled();
+  });
+
+  it("does not toast an ended claim after its dialog closes", async () => {
+    const { pending, harness } = await closeClaimWhilePending();
+    const error = new SettingsSaveSignInEndedError(
+      "teamComputer.claim",
+      { shows: () => false, hold: () => undefined },
+      null,
+      null,
+    );
+    await act(async () => {
+      pending.reject(error);
+      await pending.promise.catch(() => undefined);
+    });
+    await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+    expect(toasts.error).not.toHaveBeenCalled();
   });
 
   it.each([

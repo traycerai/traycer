@@ -1,9 +1,11 @@
 import { refreshSandboxCostQueries } from "@/hooks/sandboxes/refresh-sandbox-cost-queries";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
-  useMutation,
-  useQueryClient,
-  type UseMutationResult,
-} from "@tanstack/react-query";
+  onWritePress,
+  useWritePress,
+  type WritePress,
+} from "@/hooks/use-write-press";
+import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import {
   SANDBOX_REFUSAL_CODE_NOT_FOUND,
@@ -68,37 +70,48 @@ export function useSandboxVerb(
   const binding = useHostBinding();
   const queryClient = useQueryClient();
   const runnerHost = useRunnerHost();
-  const mutation = useMutation({
+  const press = useWritePress();
+  const mutation = usePressCapturedMutation<
+    SandboxVerbOutcome,
+    Error,
+    SandboxLifecycleVerb,
+    WritePress,
+    SandboxVerbContext
+  >(press, {
     mutationKey: sandboxMutationKeys.verb(sandboxId),
     onMutate: (): SandboxVerbContext => ({
       directory: binding === null ? null : binding.directory,
       userId: signedInUserId(),
     }),
-    mutationFn: async (
-      verb: SandboxLifecycleVerb,
-    ): Promise<SandboxVerbOutcome> => {
-      if (binding === null) {
-        throw new Error("Sign in to change this sandbox.");
-      }
-      const result = await binding.auth.runSandboxVerb(
-        sandboxId,
-        verb,
+    mutationFn: (verb, write) =>
+      onWritePress(
+        write,
+        "sandboxes.verb",
         null,
-        SANDBOX_VERB_FETCH_TIMEOUT_MS,
-      );
-      if (result.kind === "ok") {
-        return result.settled
-          ? { kind: "settled", state: result.state }
-          : { kind: "moving" };
-      }
-      if (
-        result.kind === "refused" &&
-        result.code === SANDBOX_REFUSAL_CODE_NOT_FOUND
-      ) {
-        return { kind: "gone" };
-      }
-      throw new SandboxOperationError(result);
-    },
+        async (): Promise<SandboxVerbOutcome> => {
+          if (binding === null) {
+            throw new Error("Sign in to change this sandbox.");
+          }
+          const result = await binding.auth.runSandboxVerb(
+            sandboxId,
+            verb,
+            null,
+            SANDBOX_VERB_FETCH_TIMEOUT_MS,
+          );
+          if (result.kind === "ok") {
+            return result.settled
+              ? { kind: "settled", state: result.state }
+              : { kind: "moving" };
+          }
+          if (
+            result.kind === "refused" &&
+            result.code === SANDBOX_REFUSAL_CODE_NOT_FOUND
+          ) {
+            return { kind: "gone" };
+          }
+          throw new SandboxOperationError(result);
+        },
+      ),
     onSettled: (_data, _error, _verb, context) => {
       // Settled, not success: a `sandbox_busy` refusal puts the row back to
       // `awake` and a conflict means it moved, so the lists are stale either
