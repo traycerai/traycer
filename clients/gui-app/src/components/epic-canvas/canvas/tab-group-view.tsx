@@ -1,6 +1,6 @@
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import { useChatTileComposing } from "@/components/chat/composer/composer-composition";
-import { useServedByCloud } from "@/lib/host/serving-decision";
+import { useServingPeerHostId } from "@/lib/host/serving-decision";
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import {
@@ -803,8 +803,8 @@ function resolveChatFallbackDecision(args: {
   readonly isChat: boolean;
   readonly isSameHost: boolean;
   readonly hostUnreachable: boolean;
-  /** Traycer cloud serves the app (`useServedByCloud`). */
-  readonly cloudServes: boolean;
+  /** The pool can answer a published-chat read. */
+  readonly poolReady: boolean;
   readonly confirmedAbsent: boolean;
   /**
    * The serving pool cannot stream this chat. Read the copy on the same peer.
@@ -858,10 +858,9 @@ function resolveChatFallbackDecision(args: {
     hostUnreachable: args.hostUnreachable,
     isSameHost: args.isSameHost,
   });
-  // A copy shown because its host is unreachable is read from Traycer cloud
-  // while the cloud serves: the pool answers a chat at rest, and the host the
-  // tab was opened on is the one that cannot.
-  const readsFromPool = substitute && args.hostUnreachable && args.cloudServes;
+  // The owner cannot answer; a ready pool can serve the published copy even
+  // after a computer takes over the app.
+  const readsFromPool = substitute && args.hostUnreachable && args.poolReady;
   return { substitute, bannerReason, ownerUserId, readsFromPool };
 }
 
@@ -1764,12 +1763,17 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
     copyOwnerUserId,
     admission,
   });
-  const cloudServes = useServedByCloud();
+  const servingHostId = useServingPeerHostId();
+  const viewer = useAuthStore((state) => state.profile?.userId ?? null);
+  const { handshake } = useReadyPoolChatHandshake(
+    isChat && hostUnreachable,
+    viewer,
+  );
   const decision = resolveChatFallbackDecision({
     isChat,
     isSameHost,
     hostUnreachable,
-    cloudServes,
+    poolReady: servingHostId === POOL_HOST_ID || handshake !== null,
     confirmedAbsent,
     poolCopy: poolCopy.episode !== null,
     poolCopyOwnerUserId: copyOwnerUserId,
@@ -1786,6 +1790,8 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
     decision,
     activeTab,
     activeHostId,
+    servingHostId,
+    hostUnreachable,
     epicId,
     addressEntry,
     instanceConfirmed,
@@ -2063,6 +2069,8 @@ function usePublishedFallbackTileRef(args: {
   readonly decision: ChatFallbackDecision;
   readonly activeTab: EpicCanvasTileRef;
   readonly activeHostId: string | null;
+  readonly servingHostId: string | null;
+  readonly hostUnreachable: boolean;
   readonly epicId: string;
   readonly addressEntry: ChatOpenExpectationEntry | null;
   readonly instanceConfirmed: boolean;
@@ -2106,7 +2114,16 @@ function usePublishedFallbackTileRef(args: {
   // set-state-in-effect, both unsafe under concurrent rendering and both refused
   // by `react-hooks/*` here.
   const [mountReadingHostId] = useState<string | null>(() => activeHostId);
-  const readingHostId = readsFromPool ? POOL_HOST_ID : mountReadingHostId;
+  let readingHostId = mountReadingHostId;
+  if (readsFromPool) {
+    readingHostId = POOL_HOST_ID;
+  } else if (
+    args.hostUnreachable &&
+    args.servingHostId !== null &&
+    args.servingHostId !== activeTab.hostId
+  ) {
+    readingHostId = args.servingHostId;
+  }
   return useMemo(
     () =>
       substitute && ownerUserId !== null && readingHostId !== null
