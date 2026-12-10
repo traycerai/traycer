@@ -44,6 +44,7 @@ const MIGRATED_CALLERS: readonly string[] = [
   "clients/traycer-cli/src/installer/apply.ts",
   "clients/traycer-cli/src/installer/install.ts",
   "clients/traycer-cli/src/installer/download-stage.ts",
+  "clients/traycer-cli/src/host/resume-interrupted-mac-update.ts",
   // Already passing an identity whole before this change, and not
   // `bafc226ec`'s. Found by the discovery scan below, which is the point of
   // having one: the first version of these lists was hand-written and this
