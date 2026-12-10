@@ -407,11 +407,14 @@ export function registerBrowserViewIpc(
    * the caller does not record a clear that did not happen.
    *
    * `forgettingUserId` is the account whose ledger holds the forget: its
-   * homes' partitions are forgotten too.
+   * homes' partitions are forgotten too. False when a switch of account ran
+   * from `epoch` on, before the jar was free: the forget then stays pending in
+   * that account's ledger, which runs it once the account is current again.
    */
   const forgetEveryBrowserLogin = async (
     forgettingUserId: string | null,
-  ): Promise<void> => {
+    epoch: number,
+  ): Promise<boolean> => {
     // Opened here, outside the suppression: the durable jar must be cleared
     // even with saved logins off or no tile opened this run, and opening it is
     // what installs the observer the suppression mutes.
@@ -420,68 +423,75 @@ export function registerBrowserViewIpc(
     // one of them: an observed merge for ANY domain that is mid-flight
     // finishes first, and one that arrives during the forget waits until the
     // jar is empty rather than writing into a clear.
-    await jarSerializer.runOnEveryDomain(
-      async () =>
-        suppressAllBrowserPrimaryProfileDeltas(async () => {
-          let failure: { readonly error: unknown } | null = null;
-          for (const primarySession of jars) {
-            try {
-              await primarySession.clearStorageData();
-            } catch (error) {
-              // The tiles still have to be recreated: they are sitting on a jar
-              // the host no longer holds a key for, and leaving them there is
-              // worse. The other jar still gets its turn for the same reason.
-              failure ??= { error };
-              log.warn("[browser-view] primary session clear failed", {
-                error: describeLogError(error),
-              });
-            }
+    const forgot = await jarSerializer.runOnEveryDomain(async () => {
+      if (!primaryJarServes(forgettingUserId) || primaryJarEpoch !== epoch) {
+        return false;
+      }
+      await suppressAllBrowserPrimaryProfileDeltas(async () => {
+        let failure: { readonly error: unknown } | null = null;
+        for (const primarySession of jars) {
+          try {
+            await primarySession.clearStorageData();
+          } catch (error) {
+            // The tiles still have to be recreated: they are sitting on a jar
+            // the host no longer holds a key for, and leaving them there is
+            // worse. The other jar still gets its turn for the same reason.
+            failure ??= { error };
+            log.warn("[browser-view] primary session clear failed", {
+              error: describeLogError(error),
+            });
           }
-          // Remote partitions must be suppressed, cleared, and forgotten BEFORE
-          // closing/recreating native tabs: closing a live remote primary guest
-          // flushes onPartitionLastTabClosed and emits tabReleased immediately.
-          if (forgettingUserId !== null) {
-            try {
-              await forgetRemoteLoginsForUser(
-                forgettingUserId,
-                (hostId, forgottenAt) =>
-                  sessions.sendForgetRemotePartitionCookies(
-                    forgettingUserId,
-                    hostId,
-                    forgottenAt,
-                  ),
-                (hostId, forgottenAt) => {
-                  sessions.holdRemotePartitionForget(
-                    forgettingUserId,
-                    hostId,
-                    forgottenAt,
-                  );
-                },
-              );
-            } catch (error) {
-              failure ??= { error };
-              log.warn("[browser-view] remote partition clear failed", {
-                error: describeLogError(error),
-              });
-            }
+        }
+        // Remote partitions must be suppressed, cleared, and forgotten BEFORE
+        // closing/recreating native tabs: closing a live remote primary guest
+        // flushes onPartitionLastTabClosed and emits tabReleased immediately.
+        if (forgettingUserId !== null) {
+          try {
+            await forgetRemoteLoginsForUser(
+              forgettingUserId,
+              (hostId, forgottenAt) =>
+                sessions.sendForgetRemotePartitionCookies(
+                  forgettingUserId,
+                  hostId,
+                  forgottenAt,
+                ),
+              (hostId, forgottenAt) => {
+                sessions.holdRemotePartitionForget(
+                  forgettingUserId,
+                  hostId,
+                  forgottenAt,
+                );
+              },
+            );
+          } catch (error) {
+            failure ??= { error };
+            log.warn("[browser-view] remote partition clear failed", {
+              error: describeLogError(error),
+            });
           }
-          // Unconditional, unlike `clearBrowserSiteEverywhere`'s prune, and for
-          // the reason that prune is conditional: a whole-jar clear names no
-          // origins, so dropping this memory starves no retry - while KEEPING it
-          // after a failed clear would let the next capture upload to the host
-          // the very localStorage it just shredded its slice for.
-          primaryProfileSnapshots.reset();
-          sessions.reportGuestsClosed(
-            await manager.recreateNativeTabsOnCurrentPartition(),
-            "replaced",
-          );
-          // Surfaced only once the tiles are back, and surfaced at all so the
-          // caller is not told the logins are gone when a jar still holds them.
-          if (failure !== null) throw failure.error;
-        }),
-      BARRIER_ACTION_TIMEOUT_MS,
+        }
+        // Unconditional, unlike `clearBrowserSiteEverywhere`'s prune, and for
+        // the reason that prune is conditional: a whole-jar clear names no
+        // origins, so dropping this memory starves no retry - while KEEPING it
+        // after a failed clear would let the next capture upload to the host
+        // the very localStorage it just shredded its slice for.
+        primaryProfileSnapshots.reset();
+        sessions.reportGuestsClosed(
+          await manager.recreateNativeTabsOnCurrentPartition(),
+          "replaced",
+        );
+        // Surfaced only once the tiles are back, and surfaced at all so the
+        // caller is not told the logins are gone when a jar still holds them.
+        if (failure !== null) throw failure.error;
+      });
+      return true;
+    }, BARRIER_ACTION_TIMEOUT_MS);
+    log.info(
+      forgot
+        ? "[browser-view] forgot the saved browser logins"
+        : "[browser-view] an account switch overtook forget-all; it stays pending",
     );
-    log.info("[browser-view] forgot the saved browser logins");
+    return forgot;
   };
   /**
    * The ONE validated write path a host reaches this jar through.
@@ -1016,7 +1026,9 @@ export function registerBrowserViewIpc(
     });
     try {
       if (forgetAll !== null) {
-        await forgetEveryBrowserLogin(accountId);
+        if (!(await forgetEveryBrowserLogin(accountId, primaryJarEpoch))) {
+          return;
+        }
         await markBrowserForgetLedgerCleared(forgetAll.revision);
       }
       // Each entry marked with ITS OWN revision, as it completes. Marking the
@@ -1046,8 +1058,6 @@ export function registerBrowserViewIpc(
   setBrowserPrimaryAccount(followedPrimaryAccountId);
   selectBrowserForgetLedgerAccount(followedPrimaryAccountId);
   selectLegacyForgetsAccount(followedPrimaryAccountId);
-  /** Re-run for each account's ledger as it becomes current. */
-  let forgetLedgerReconciled = reconcileForgetLedger(followedPrimaryAccountId);
   /**
    * The account whose jar, ledger and remembered origins `primary` holds:
    * `followedPrimaryAccountId` once the switch to it has run. Each switch
@@ -1055,6 +1065,11 @@ export function registerBrowserViewIpc(
    */
   let primaryJarAccountId = followedPrimaryAccountId;
   let primaryJarEpoch = 0;
+  /**
+   * Re-run for each account's ledger as it becomes current. After the jar's
+   * account and epoch above: the re-run reads both.
+   */
+  let forgetLedgerReconciled = reconcileForgetLedger(followedPrimaryAccountId);
   /**
    * Whether `primary` is `userId`'s jar, with no switch away from it queued.
    * A home's stream, and an act a person confirmed, reach the jar and the
@@ -2040,16 +2055,17 @@ export function registerBrowserViewIpc(
       }
       const epoch = primaryJarEpoch;
       const revision = await recordForgetAllBrowserLogins();
-      // A switch that lands from here on leaves the forget pending in this
-      // account's ledger, which re-runs it when the account is current again.
-      if (primaryJarEpoch === epoch) {
-        await forgetEveryBrowserLogin(accountId);
+      // A switch that lands from here on, up to the forget's turn on the jar,
+      // leaves the forget pending in this account's ledger, which re-runs it
+      // when the account is current again.
+      if (
+        (await forgetEveryBrowserLogin(accountId, epoch)) &&
+        primaryJarEpoch === epoch
+      ) {
         // Only once the jars are actually empty. Recorded after rather than
         // with the forget, so a crash in between leaves the clear pending and
         // the next launch re-runs it.
-        if (primaryJarEpoch === epoch) {
-          await markBrowserForgetLedgerCleared(revision);
-        }
+        await markBrowserForgetLedgerCleared(revision);
       }
       // The host frames go out from HERE, not from a renderer: the
       // stream is main's, and a `forgetLogins` frame shreds the sending
