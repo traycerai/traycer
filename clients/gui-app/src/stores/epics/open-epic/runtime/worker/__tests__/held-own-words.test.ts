@@ -795,6 +795,62 @@ describe.each(paths)(
   },
 );
 
+describe.each(paths)(
+  "a writer's own formatting the server's copy lacks, on the %s path",
+  (path) => {
+    it.each([
+      ["bold", { bold: {} }],
+      ["comment anchor", { threadAnchor: { threadId: "thread-1" } }],
+    ] as const)(
+      "keeps the writer's paragraph when the writer removed a %s the server's still has",
+      (_name, mark) => {
+        const writer = writerOf([P("Intro")]);
+        withParagraph(writer.doc, [0], (paragraph) => {
+          const leaf = paragraph.get(0);
+          if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+          leaf.format(0, 5, mark);
+        });
+        writer.edit(() =>
+          withParagraph(writer.doc, [0], (paragraph) => {
+            const leaf = paragraph.get(0);
+            if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+            leaf.format(
+              0,
+              5,
+              Object.fromEntries(Object.keys(mark).map((key) => [key, null])),
+            );
+          }),
+        );
+        const head = replica(201, [P("Intro more")]);
+        withParagraph(head, [0], (paragraph) => {
+          const leaf = paragraph.get(0);
+          if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+          leaf.format(0, 5, mark);
+        });
+        const { after } = stage(path, head, writer.held, new OwedBodyWork());
+        expect(shape(after)).toEqual([...shape(head), html(P("Intro"))]);
+      },
+    );
+
+    it("keeps the writer's paragraph when the server's holds its words without its bold", () => {
+      const writer = writerOf([P(base)]);
+      writer.edit(() =>
+        withParagraph(writer.doc, [0], (paragraph) => {
+          const leaf = paragraph.get(0);
+          if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+          leaf.insert(leaf.length, typed, { bold: {} });
+        }),
+      );
+      const head = replica(201, [P(base + typed)]);
+      const { after } = stage(path, head, writer.held, new OwedBodyWork());
+      expect(shape(after)).toEqual([
+        html(P(base + typed)),
+        `<paragraph>${base}<bold>${typed}</bold></paragraph>`,
+      ]);
+    });
+  },
+);
+
 describe("a live carry onto a second computer's document that holds the writer's paragraph as equal text", () => {
   it("keeps that paragraph alone when its formatting differs", () => {
     const writer = writerOf([P(base)]);
@@ -813,5 +869,89 @@ describe("a live carry onto a second computer's document that holds the writer's
     );
     expect(shape(after)).toEqual(shape(head));
     expect(update).toBeNull();
+  });
+});
+
+describe.each(paths)(
+  "an editor replica with nothing typed, placed again onto a re-seeded document, on the %s path",
+  (path) => {
+    it("keeps the server's paragraph alone when only the server's copy carries a mark", () => {
+      const writer = writerOf([]);
+      writer.edit(() =>
+        writer.doc.getXmlFragment(bodyName).insert(0, [build(P("Start."))]),
+      );
+      const head = replica(201, [P("Start.")]);
+      withParagraph(head, [0], (paragraph) => {
+        const leaf = paragraph.get(0);
+        if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+        leaf.format(0, 5, { bold: {} });
+      });
+      const { after, update } = stage(
+        path,
+        head,
+        writer.held,
+        new OwedBodyWork(),
+      );
+      expect(shape(after)).toEqual(shape(head));
+      expect(update).toBeNull();
+    });
+  },
+);
+
+describe("a carry from an empty document", () => {
+  /** The writer's carry onto `head`, with the server's copy known or not. */
+  function carryOnto(
+    head: Y.Doc,
+    held: readonly Held[],
+    known: boolean,
+  ): { readonly after: Y.Doc; readonly update: Uint8Array | null } {
+    const candidate = copy(head, 901);
+    const staged = stageBodyCarries(
+      artifactId,
+      {
+        candidate,
+        authority: known ? Y.snapshot(head) : null,
+        attempt: new BodyCarryAttempt(),
+      },
+      held.map(({ capture, cut }) => ({
+        work: new OwedBodyWork(),
+        sourceBinding: binding,
+        source: capture,
+        authored: cut,
+      })),
+    );
+    const after = copy(head, 902);
+    if (staged.update !== null) Y.applyUpdate(after, staged.update);
+    return { after, update: staged.update };
+  }
+
+  it("adds no empty paragraph when the server's copy is known and holds the writer's per-key words from the same history, with later words", () => {
+    const writer = writerOf([]);
+    writer.enter(0);
+    writer.type([0], "Doc B");
+    const head = copy(writer.doc, 201);
+    appendAt(head, [0], " later");
+
+    const { after, update } = carryOnto(head, writer.held, true);
+
+    expect(shape(after)).toEqual(["<paragraph>Doc B later</paragraph>"]);
+    expect(update === null || update.byteLength === 0).toBe(true);
+  });
+
+  it("today's result with an unknown server copy: the writer's one cut from empty and later words from the same history keep both paragraphs and write", () => {
+    const writer = writerOf([]);
+    writer.edit(() =>
+      writer.doc.getXmlFragment(bodyName).insert(0, [build(P("Doc B start."))]),
+    );
+    const head = copy(writer.doc, 201);
+    appendAt(head, [0], " later");
+
+    const { after, update } = carryOnto(head, writer.held, false);
+
+    expect(shape(after)).toEqual([
+      "<paragraph>Doc B start. later</paragraph>",
+      "<paragraph>Doc B start.</paragraph>",
+    ]);
+    expect(update).not.toBeNull();
   });
 });

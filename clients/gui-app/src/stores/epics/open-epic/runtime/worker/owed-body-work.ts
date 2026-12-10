@@ -18,6 +18,8 @@ import {
   readBodyBatchProof,
   snapshotContainsBodyProof,
   snapshotContainsSnapshot,
+  snapshotHoldsHistory,
+  snapshotExtendsNatively,
   type BodyBatchProof,
 } from "../body-update-coverage";
 
@@ -553,7 +555,7 @@ function continuedInterval(
     after === null ||
     !snapshotContainsSnapshot(after, before) ||
     (previous === null
-      ? !snapshotContainsSnapshot(authority, before)
+      ? !snapshotExtendsNatively(authority, before, after)
       : !Y.equalSnapshots(previous, before)) ||
     !addsNewStruct(before, after, resident)
   )
@@ -1197,7 +1199,7 @@ export class OwedBodyWork {
       const native =
         authority !== null &&
         nativeBasis !== null &&
-        snapshotContainsSnapshot(nativeBasis, from);
+        snapshotExtendsNatively(nativeBasis, from, to);
       let written: Chunk | null;
       let blocks: BodyBlockTargets | undefined;
       if (native) {
@@ -1326,10 +1328,10 @@ export class OwedBodyWork {
       const available = pendingWrites.has(write) ? seed : saved;
       if (available === null) return false;
       if (write.native)
-        return snapshotContainsSnapshot(available, write.before);
+        return snapshotExtendsNatively(available, write.before, write.after);
       return (
         snapshotContainsBodyProof(available, write.proof) ||
-        snapshotContainsSnapshot(available, write.destination)
+        snapshotHoldsHistory(available, write.destination)
       );
     };
     // "settled": no later edit of this chain can change what it did here.
