@@ -210,15 +210,6 @@ export function useEpicTerminalsPanel(args: {
     computerNeeded ? null : hostClient,
   );
   const taskHomeFor = useTaskHomeDirectoryFor(epicId);
-  // Manual escape hatch for a stranded error state: host-scoped queries get
-  // no automatic retry/refetch routes (transport already retried), so without
-  // this the only recoveries are accidental (collapse/re-expand remounts the
-  // body) or the stream-driven `availability-recovered` invalidation.
-  const refetchList = list.refetch;
-  const retry = useCallback(() => {
-    if (sessionHostId !== null) redialHostForRetry(sessionHostId);
-    void refetchList();
-  }, [refetchList, sessionHostId]);
   const activeHostId =
     sessionHostId === null || computerNeeded
       ? UNKNOWN_HOST_PLACEHOLDER
@@ -227,6 +218,21 @@ export function useEpicTerminalsPanel(args: {
     hostId: activeHostId,
     scope: { kind: "epic", epicId },
   });
+  // Manual escape hatch for a stranded error state: host-scoped queries get
+  // no automatic retry/refetch routes (transport already retried), so without
+  // this the only recoveries are accidental (collapse/re-expand remounts the
+  // body) or the stream-driven `availability-recovered` invalidation.
+  // A durable read that failed holds no collection: that is the list's
+  // error, with its Retry, not a load that never ends.
+  const durableFailed =
+    durableAuthority.query.isError && durableAuthority.collection === undefined;
+  const refetchList = list.refetch;
+  const refetchDurable = durableAuthority.query.refetch;
+  const retry = useCallback(() => {
+    if (sessionHostId !== null) redialHostForRetry(sessionHostId);
+    void refetchList();
+    if (durableFailed) void refetchDurable();
+  }, [durableFailed, refetchDurable, refetchList, sessionHostId]);
   const durableMutations = useHostPlainTerminalMutations(durableAuthority);
   const resolveOwnerClient = useResolvePlainTerminalOwnerHostClient();
   const directory = useHostDirectory();
@@ -389,8 +395,8 @@ export function useEpicTerminalsPanel(args: {
     fleetGapPending: incompleteFleet && !fleetGapSettled,
     rowCount: rows.length,
     listPending: list.isPending,
-    listFailed: list.isError,
-    durableUnread: durableAuthority.collection === undefined,
+    listFailed: list.isError || durableFailed,
+    durableUnread: durableAuthority.collection === undefined && !durableFailed,
   });
   return {
     computerNeeded,
@@ -398,8 +404,9 @@ export function useEpicTerminalsPanel(args: {
     failedCreates,
     isLoading: listState.isLoading,
     isError: listState.isError,
-    errorMessage: list.error?.message ?? null,
-    isRetrying: list.isFetching,
+    errorMessage:
+      list.error?.message ?? durableAuthority.query.error?.message ?? null,
+    isRetrying: list.isFetching || durableAuthority.query.isFetching,
     retry,
     hostId: activeHostId,
     prepareOpenRow,

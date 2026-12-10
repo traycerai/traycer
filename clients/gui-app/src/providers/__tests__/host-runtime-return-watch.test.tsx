@@ -1,9 +1,7 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
-import { act, useEffect, type ReactNode } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { cleanup, screen } from "@testing-library/react";
+import { act, type ReactNode } from "react";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
@@ -16,48 +14,31 @@ import {
   type FakeAuthorityClock,
   type TestAuthority,
 } from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
-import { createInProcessSelectionAuthorityClient } from "@traycer-clients/shared/host-selection/in-process-selection-authority";
 import {
   CONFIRMED_DEATH_REFUSAL_STREAK,
   FAILOVER_CANDIDATE_STABILITY_MS,
   RETURN_TO_TARGET_STABILITY_MS,
-  silentAuthorityLog,
 } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import { poolSessionPresence } from "@traycer-clients/shared/host-transport/remote/pool-session-presence";
 import { retireAllRemoteSessions } from "@traycer-clients/shared/host-transport/remote/index";
 import { FakeRelayHost } from "@traycer-clients/shared/host-transport/remote/__tests__/fake-relay-host";
-import {
-  admitTaggedRemoteOpen,
-  CURRENT_PACKAGED_HOST_ADMISSION_FIXTURE,
-} from "@traycer-clients/shared/test-fixtures/tagged-host-admission";
-import {
-  buildConnectionManifest,
-  SERVES_EVERY_INSTALLED_MAJOR,
-} from "@traycer/protocol/framework/capability-manifest";
-import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
-import { buildStreamManifest } from "@traycer/protocol/framework/stream-compat";
-import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
-import type { IStreamWebSocketFactory } from "@traycer-clients/shared/host-transport/ws-stream-factory";
 import { REMOTE_SESSION_LINGER_MS } from "@traycer/protocol/host-transport/remote/config";
 import {
-  HostRuntimeProvider,
-  hostRpcRegistry,
-  useHostBinding,
-} from "@/lib/host";
+  configureFakeRelay,
+  FAKE_TIMERS,
+  installAttachGrantFetch,
+  mountRuntimeWindow,
+  signedInRunnerHost,
+  USER_ID,
+  type WatchRunnerHost,
+} from "./host-runtime-relay-fixture";
+import type { IStreamWebSocketFactory } from "@traycer-clients/shared/host-transport/ws-stream-factory";
+import { relayFactoryHarness } from "./relay-factory-harness";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
-import { RunnerHostContext } from "@/providers/runner-host-context";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { installAuthValidationFetch } from "../../../__tests__/test-browser-apis";
-
-const relayFactoryHarness = vi.hoisted(() => {
-  const harness: { delegate: IStreamWebSocketFactory | null } = {
-    delegate: null,
-  };
-  return harness;
-});
 
 vi.mock(
   "@traycer-clients/shared/host-transport/whatwg-stream-ws-factory",
@@ -66,9 +47,11 @@ vi.mock(
       await load<
         typeof import("@traycer-clients/shared/host-transport/whatwg-stream-ws-factory")
       >();
+    const harnessModule = await import("./relay-factory-harness");
     return {
       ...actual,
       createWhatwgStreamWebSocketFactory: () => {
+        const { relayFactoryHarness } = harnessModule;
         const original = actual.createWhatwgStreamWebSocketFactory();
         const factory: IStreamWebSocketFactory = {
           create: (url, priority) => {
@@ -103,36 +86,12 @@ vi.mock("@/lib/app-version", () => ({
 
 const REMOTE_ID = "remote-r";
 const SERVING_ID = "remote-serving";
-const USER_ID = "user-1";
-const FAKE_TIMERS = [
-  "Date",
-  "setTimeout",
-  "clearTimeout",
-  "setInterval",
-  "clearInterval",
-] as const;
-
-class WatchRunnerHost extends MockRunnerHost {
-  override readonly poolBaseUrl = "wss://pool.test/v1/session";
-
-  constructor() {
-    super({
-      signInUrl: "https://auth.traycer.invalid/sign-in",
-      authnBaseUrl: "https://authn.traycer.invalid",
-      localHost: null,
-      hosts: [],
-      workspaceFolderPickerPaths: undefined,
-      hasLocalHost: false,
-      traycerCli: undefined,
-    });
-  }
-}
 
 let relay: FakeRelayHost;
 let authority: TestAuthority;
 let clock: FakeAuthorityClock;
 let listed: "connectable" | "offline";
-let attachGrantFetches: number;
+let grantFetches: () => number;
 let binding: HostRuntimeBinding<HostRpcRegistry> | null;
 let restoreFetch: (() => void) | null;
 let poolSessionSeq: number;
@@ -154,63 +113,18 @@ function rowFor(): RemoteHostDirectoryEntry {
   };
 }
 
-function BindingProbe() {
-  const current = useHostBinding();
-  useEffect(() => {
-    binding = current;
-  }, [current]);
-  return null;
-}
-
 /** Mounts the real provider for this window and waits until it has attached to the authority. */
-async function mountWindow(runnerHost: MockRunnerHost, children: ReactNode) {
-  const authorityClient = createInProcessSelectionAuthorityClient(
-    authority.engine,
-    silentAuthorityLog,
-  );
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      queries: { retry: false, queryKeyHashFn: hashAppQueryKey },
-      mutations: { retry: false },
+function mountWindow(runnerHost: WatchRunnerHost, children: ReactNode) {
+  return mountRuntimeWindow({
+    runnerHost,
+    authority,
+    rows: () => [...listedRows, rowFor()],
+    awaitedHostId: REMOTE_ID,
+    children,
+    onBinding: (current) => {
+      binding = current;
     },
   });
-  Object.defineProperty(runnerHost, "selectionAuthority", {
-    configurable: true,
-    value: authorityClient,
-  });
-  const view = render(
-    <RunnerHostContext.Provider value={runnerHost}>
-      <QueryClientProvider client={queryClient}>
-        <HostRuntimeProvider
-          registry={hostRpcRegistry}
-          fallback={null}
-          messengerFactory={null}
-          invalidator={null}
-          requestId={null}
-          remoteFetcher={() =>
-            Promise.resolve({
-              kind: "hosts",
-              entries: [...listedRows, rowFor()],
-            })
-          }
-        >
-          <BindingProbe />
-          {children}
-        </HostRuntimeProvider>
-      </QueryClientProvider>
-    </RunnerHostContext.Provider>,
-  );
-  await vi.waitFor(() => {
-    expect(useSelectionAuthorityStore.getState().attached).toBe(true);
-    expect(binding?.directory.findById(REMOTE_ID)).not.toBeNull();
-  });
-  return {
-    unmount: () => {
-      view.unmount();
-      queryClient.clear();
-      authorityClient.dispose();
-    },
-  };
 }
 
 /** The pool serves this window. */
@@ -258,53 +172,19 @@ async function attachRemote(): Promise<void> {
 beforeEach(() => {
   vi.useFakeTimers({ toFake: [...FAKE_TIMERS] });
   relay = new FakeRelayHost();
-  const floorMethods = new Set<string>(RELEASED_FLOOR_METHOD_NAMES);
-  relay.floorRpcManifest = {};
-  relay.optionalRpcManifest = {};
-  for (const [method, version] of Object.entries(
-    buildConnectionManifest(hostRpcRegistry, SERVES_EVERY_INSTALLED_MAJOR),
-  )) {
-    const advertised = { major: version.major, minor: version.minor };
-    if (floorMethods.has(method)) relay.floorRpcManifest[method] = advertised;
-    else relay.optionalRpcManifest[method] = advertised;
-  }
-  relay.streamManifest = buildStreamManifest(
-    hostStreamRpcRegistry,
-    SERVES_EVERY_INSTALLED_MAJOR,
-  );
-  relay.admitOpen = (open) =>
-    admitTaggedRemoteOpen(CURRENT_PACKAGED_HOST_ADMISSION_FIXTURE, open);
+  configureFakeRelay(relay);
   relayFactoryHarness.delegate = relay.factory;
   clock = createFakeAuthorityClock(Date.now());
   listed = "connectable";
-  attachGrantFetches = 0;
   binding = null;
   poolSessionSeq = 0;
   listedRows = [];
   const restoreValidation = installAuthValidationFetch();
   const validationFetch = globalThis.fetch;
-  Object.defineProperty(globalThis, "fetch", {
-    configurable: true,
-    writable: true,
-    value: (input: RequestInfo | URL, init: RequestInit | undefined) => {
-      const url = input instanceof Request ? input.url : String(input);
-      if (url.endsWith(`/api/v3/hosts/${REMOTE_ID}/attach-grant`)) {
-        attachGrantFetches += 1;
-        return Promise.resolve(
-          new Response(
-            JSON.stringify({
-              grant: "fixture-relay-pass",
-              expires_in: 300,
-              session_grant: "fixture-host-token",
-              session_grant_expires_in: 300,
-            }),
-            { status: 200, headers: { "Content-Type": "application/json" } },
-          ),
-        );
-      }
-      return validationFetch(input, init);
-    },
-  });
+  grantFetches = installAttachGrantFetch(
+    REMOTE_ID,
+    validationFetch,
+  ).grantFetches;
   restoreFetch = restoreValidation;
   authority = createTestAuthority({
     initialFleet: {
@@ -329,15 +209,6 @@ afterEach(() => {
   useAuthStore.getState().setSignedOut();
   vi.useRealTimers();
 });
-
-async function signedInRunnerHost(): Promise<WatchRunnerHost> {
-  const runnerHost = new WatchRunnerHost();
-  await runnerHost.tokenStore.signIn(
-    { token: "user-token", refreshToken: "user-token-refresh" },
-    { id: USER_ID, email: "test@example.com", name: "Test User" },
-  );
-  return runnerHost;
-}
 
 describe("return watch through the host runtime provider", () => {
   it("returns to a computer that was away for longer than a session lingers", async () => {
@@ -415,7 +286,7 @@ describe("return watch through the host runtime provider", () => {
     poolServes();
     await advance(REMOTE_SESSION_LINGER_MS + 1_000);
     expect(relay.attachGrants).toHaveLength(0);
-    expect(attachGrantFetches).toBe(0);
+    expect(grantFetches()).toBe(0);
 
     listed = "connectable";
     await act(async () => {
@@ -529,7 +400,7 @@ describe("return watch of a computer whose lease died offline while its row read
 
     expect(remoteLease()).toMatchObject({ status: "dead" });
     expect(relay.attachGrants).toHaveLength(0);
-    expect(attachGrantFetches).toBe(0);
+    expect(grantFetches()).toBe(0);
 
     listed = "connectable";
     await act(async () => {

@@ -2031,24 +2031,14 @@ function BotTabContent(props: {
                     onViewChange={onViewChange}
                     activityCount={activeTasks.rows.length}
                   />
-                  {streamError === null ? null : (
-                    // A fatal close AFTER a snapshot: the last reading stays on
-                    // screen, marked as such, and the retry sits on top of it.
-                    <ErrorNotice
-                      text={`Couldn't reach this bot: ${streamError}`}
-                      onRetry={onRetry}
-                      hostId={hostId}
-                      className="mx-4 mt-2"
-                    />
-                  )}
-                  {reopenFailure === null ? null : (
-                    <ReopenFailureNotice
-                      failure={reopenFailure}
-                      onReopen={onReopen}
-                      pending={reopenPending}
-                      hostId={hostId}
-                    />
-                  )}
+                  <OpenChannelNotices
+                    hostId={hostId}
+                    streamError={streamError}
+                    onRetry={onRetry}
+                    reopenFailure={reopenFailure}
+                    onReopen={onReopen}
+                    reopenPending={reopenPending}
+                  />
                   {pausedReason === null ? null : (
                     <PausedBanner
                       reason={pausedReason}
@@ -2173,7 +2163,8 @@ function ChannelOpening(props: {
  * account lists it and it is offline; else `null`. A channel on it cannot be
  * loaded until it is back, so the surface says that in place of its
  * connecting dots and of a failed read, with no Retry that would only redial
- * it. The channel loads by itself when the computer returns.
+ * it, and above a channel already open, whose reading it keeps. The channel
+ * loads by itself when the computer returns.
  */
 function useOfflineSurfaceHostLabel(hostId: string): string | null {
   const reachability = useHostReachability(hostId);
@@ -2252,6 +2243,55 @@ function retryFailedReads(
   return () => {
     for (const read of failed) read.retry();
   };
+}
+
+/**
+ * What sits above an open channel whose reading is kept: a stream that closed
+ * after its snapshot, a re-open that failed, or, while neither has happened,
+ * the offline line for a computer the account lists offline. That computer's
+ * stream may never close, so the line is drawn off its reachability, not off
+ * a failure.
+ */
+function OpenChannelNotices(props: {
+  readonly hostId: string;
+  readonly streamError: string | null;
+  readonly onRetry: () => void;
+  readonly reopenFailure: BotTabOpenFailure | null;
+  readonly onReopen: () => void;
+  readonly reopenPending: boolean;
+}): ReactNode {
+  const { hostId, streamError, reopenFailure } = props;
+  const offlineHostLabel = useOfflineSurfaceHostLabel(hostId);
+  if (streamError === null && reopenFailure === null) {
+    return offlineHostLabel === null ? null : (
+      <BotHostOfflineNotice
+        hostLabel={offlineHostLabel}
+        className="mx-4 mt-2"
+      />
+    );
+  }
+  return (
+    <>
+      {streamError === null ? null : (
+        // A fatal close AFTER a snapshot: the last reading stays on screen,
+        // marked as such, and the retry sits on top of it.
+        <ErrorNotice
+          text={`Couldn't reach this bot: ${streamError}`}
+          onRetry={props.onRetry}
+          hostId={hostId}
+          className="mx-4 mt-2"
+        />
+      )}
+      {reopenFailure === null ? null : (
+        <ReopenFailureNotice
+          failure={reopenFailure}
+          onReopen={props.onReopen}
+          pending={props.reopenPending}
+          hostId={hostId}
+        />
+      )}
+    </>
+  );
 }
 
 /** A re-open that failed over a held answer, drawn above the channel. */

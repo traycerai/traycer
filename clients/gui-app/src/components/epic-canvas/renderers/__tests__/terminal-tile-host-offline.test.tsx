@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import type { ReactNode } from "react";
 import { create } from "zustand";
 import type { TerminalSessionExitReason } from "@traycer/protocol/host/terminal/unary-schemas";
@@ -29,6 +35,8 @@ const testState = vi.hoisted(() => ({
   navigateNested: vi.fn(),
   sandboxEntry: null as HostDirectoryEntry | null,
   closedNotification: vi.fn(),
+  listReadFailure: null as Error | null,
+  retryListRead: vi.fn(),
   readySessionHostIds: new Set<string>(),
   onSessionLost: vi.fn(),
   handleArgs: [] as Array<{
@@ -201,6 +209,8 @@ vi.mock("@/hooks/terminal/use-epic-terminal-authority", () => ({
     migrationPending: false,
     migrationError: null,
     retryMigration: () => undefined,
+    listReadFailure: testState.listReadFailure,
+    retryListRead: testState.retryListRead,
     create: { mutateAsync: vi.fn(), isPending: false },
     ensureRunning: { mutateAsync: vi.fn(), isPending: false },
     rename: { mutate: vi.fn(), isPending: false },
@@ -337,6 +347,8 @@ describe("<TerminalTile /> bound to a computer the account lists offline", () =>
     testState.closeMutateAsync.mockReset();
     testState.onSessionLost.mockReset();
     testState.closedNotification.mockReset();
+    testState.listReadFailure = null;
+    testState.retryListRead.mockReset();
     testState.sandboxEntry = null;
     testState.readySessionHostIds.clear();
     testState.handleArgs = [];
@@ -395,6 +407,23 @@ describe("<TerminalTile /> bound to a computer the account lists offline", () =>
     expect(screen.queryByText(OFFLINE_LINE)).toBeNull();
     expect(testState.handleArgs.length).toBeGreaterThan(0);
     expect(testState.closedNotification).not.toHaveBeenCalled();
+  });
+
+  it("says the terminal failed to start, with Retry that asks the list read again, when the list read failed with no collection", () => {
+    testState.listReadFailure = new Error(
+      "Remote session dropped before the response arrived",
+    );
+    renderTile([listedComputerEntry(HOST_ID, "Work Mac", "connectable")]);
+
+    expect(
+      screen.getByText(
+        "Failed to start terminal: Remote session dropped before the response arrived",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText("Starting terminal session…")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(testState.retryListRead).toHaveBeenCalledTimes(1);
   });
 
   it("renders the live tile and files nothing while the computer is online", () => {

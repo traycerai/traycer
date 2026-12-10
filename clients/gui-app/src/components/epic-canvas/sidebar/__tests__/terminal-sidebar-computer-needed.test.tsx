@@ -73,6 +73,7 @@ vi.mock("@/hooks/terminal/use-plain-terminal-authority", () => ({
       scope: { kind: "epic", epicId: "epic-1" },
       capability: { status: "unknown" },
       canMutate: false,
+      query: stubHostQueryResult(undefined),
       collection: undefined,
       coverage: null,
     };
@@ -89,6 +90,7 @@ vi.mock("@/lib/terminals/resolve-plain-terminal-owner-client", () => ({
 }));
 
 import { TerminalsPanelBody } from "../epic-terminal-sidebar";
+import { stubHostQueryResult } from "@/lib/host/test-support/stub-host-query-result";
 
 function renderBody(): void {
   const queryClient = new QueryClient({

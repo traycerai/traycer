@@ -330,6 +330,20 @@ function ReachableTerminalTile(
       />
     );
   }
+  // A failed list read holds no collection, so nothing would ever start the
+  // terminal: say so, with Retry, rather than "Starting…" for good.
+  if (controller.listReadFailure !== null) {
+    return (
+      <TerminalStartError
+        tileId={props.tileId}
+        message={controller.listReadFailure.message}
+        onRetry={() => {
+          redialHostForRetry(supportedNode.hostId);
+          controller.retryListRead();
+        }}
+      />
+    );
+  }
   if (
     isLegacyEpicTerminalRef(supportedNode) &&
     (controller.migrationPending || controller.projection === undefined)

@@ -106,6 +106,8 @@ vi.mock("@/hooks/terminal/use-epic-terminal-authority", () => ({
     migrationPending: false,
     migrationError: null,
     retryMigration: () => undefined,
+    listReadFailure: null,
+    retryListRead: () => undefined,
     create: {},
     ensureRunning: {},
     rename: {},

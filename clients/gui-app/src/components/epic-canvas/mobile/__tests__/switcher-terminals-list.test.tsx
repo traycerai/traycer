@@ -211,6 +211,7 @@ vi.mock("@/hooks/terminal/use-plain-terminal-authority", () => ({
           ? { status: "capable", schemaVersion: { major: 2, minor: 1 } }
           : { status: authority.capability },
       canMutate: authority.canMutate,
+      query: stubHostQueryResult(undefined),
       collection: durableCollection.value,
       coverage: durableCollection.value?.coverage ?? null,
     };
@@ -281,6 +282,7 @@ vi.mock("@/components/ui/dropdown-menu", () => ({
 }));
 
 import { SwitcherTerminalsList } from "@/components/epic-canvas/mobile/switcher-terminals-list";
+import { stubHostQueryResult } from "@/lib/host/test-support/stub-host-query-result";
 
 function durableTerminal(args: {
   readonly hostId: string;
