@@ -132,9 +132,9 @@ describe("FallbackBehaviorGroup inline guidance", () => {
     );
 
     const explanations = [
-      "Traycer waits this long before switching, so you can cancel from the chat. Opening the menu to choose another account or model pauses the countdown.",
+      "Traycer waits this long before switching, so you can cancel in the conversation. Opening the menu to choose another account or model pauses the countdown.",
       "If the limit resets later than this, Traycer skips waiting and moves on to the next step.",
-      "Switching back also starts a new agent session using this chat's history.",
+      "Switching back also starts a new agent session using this agent's history.",
       "Messages waiting to run move back to the original account or model.",
     ];
     expect(screen.queryByText("Help")).toBeNull();
@@ -156,7 +156,7 @@ describe("FallbackBehaviorGroup inline guidance", () => {
     const controls = [
       [
         "Time to cancel a switch",
-        "Traycer waits this long before switching, so you can cancel from the chat. Opening the menu to choose another account or model pauses the countdown.",
+        "Traycer waits this long before switching, so you can cancel in the conversation. Opening the menu to choose another account or model pauses the countdown.",
       ],
       [
         "Longest wait for a usage limit to reset",

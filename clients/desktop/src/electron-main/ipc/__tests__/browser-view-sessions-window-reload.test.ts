@@ -100,6 +100,9 @@ vi.mock("../../app/cert-trust", () => ({
 }));
 
 vi.mock("../../browser-view/browser-session", () => ({
+  browserPrimaryRemovalGeneration: () => 0,
+  browserPrimaryUnsentRemovalSites: () => [],
+  browserPrimarySiteRemovedSince: () => false,
   createBrowserViewWebPreferences: vi.fn((request: unknown) => ({ request })),
   cancelBrowserViewDownload: vi.fn(),
   setBrowserViewOnScreenProbe: vi.fn(),
@@ -107,7 +110,8 @@ vi.mock("../../browser-view/browser-session", () => ({
   clearBrowserViewPendingCertificateError: vi.fn(),
   ensureBrowserViewSession: vi.fn(),
   ensureBrowserViewSessionForPartition: vi.fn(),
-  BROWSER_VIEW_PARTITION: "persist:traycer-browser",
+  durablePrimaryPartition: () => "persist:traycer-browser",
+  setBrowserPrimaryAccount: vi.fn(() => true),
   BROWSER_VIEW_EPHEMERAL_PARTITION: "traycer-browser-ephemeral",
   onBrowserPrimaryProfileDelta: vi.fn(() => () => undefined),
   onBrowserViewCertificateError: vi.fn(() => () => undefined),

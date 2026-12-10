@@ -47,7 +47,11 @@ import type {
 import { DesktopStateStore } from "../../windows/desktop-state-store";
 import { PerWindowState } from "../../windows/per-window-state";
 import { registerDesktopStateIpc } from "../desktop-state-ipc";
-import { removeRemotePartitions } from "../../browser-view/remote-network/remote-partition-store";
+import {
+  initRemotePartitionStore,
+  remotePartitionWriterId,
+  removeRemotePartitions,
+} from "../../browser-view/remote-network/remote-partition-store";
 
 vi.mock(
   "../../browser-view/remote-network/remote-partition-store",
@@ -293,6 +297,9 @@ async function withHarnessUsingRoutes(
 ): Promise<void> {
   const directory = await mkdtemp(
     join(tmpdir(), "traycer-desktop-state-admissions-"),
+  );
+  await initRemotePartitionStore(
+    join(directory, "browser-remote-partitions.json"),
   );
   const clock = new FakeClock(START_MS);
   const fs = createTrackedFs(control);
@@ -1369,6 +1376,21 @@ describe("desktop state account ipc", () => {
       expect(replied).toBe(false);
       removal.resolve();
       expect(await cleared).toMatchObject({ requestId: "accepted-clear" });
+    });
+  });
+
+  it("names this desktop anew to every home once local app state is cleared", async () => {
+    await withHarness(new FsControl(), async (harness) => {
+      const { bridge, session } = harness;
+      session.set(signedIn(ACCOUNT_A, EMAIL_A));
+      await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "before-clear");
+      const before = remotePartitionWriterId();
+
+      await invoke(bridge, RunnerHostInvoke.desktopStateClear, CONTENTS_1, {
+        requestId: "clear-renews-writer",
+      });
+
+      expect(remotePartitionWriterId()).not.toBe(before);
     });
   });
 

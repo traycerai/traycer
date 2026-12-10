@@ -2244,7 +2244,7 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
         title: "Could not add image",
         message: "The image storage budget was exceeded.",
         code: null,
-        source: "Chat composer",
+        source: "Composer",
       },
     );
     // No pending image was admitted — read back through the live editor

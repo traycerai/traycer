@@ -56,7 +56,7 @@ const sharedFile = path.join(
 function filterKeeps(paths: ReadonlyArray<string>): ReadonlyArray<string> {
   const { status, stdout } = spawnSync(
     "awk",
-    [firstGroup(/\| awk '([\s\S]*?)'/)],
+    [firstGroup(/macos-packaging-changes:[\s\S]*?\| awk '([\s\S]*?)'/)],
     { input: `${paths.join("\n")}\n`, encoding: "utf8" },
   );
   expect(status).toBe(0);

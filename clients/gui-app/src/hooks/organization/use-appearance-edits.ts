@@ -10,8 +10,14 @@ import type {
   OrganizationAction,
   OrganizationView,
 } from "@traycer/protocol/host/organization/contracts";
-
-type AppearanceAction = Extract<OrganizationAction, { kind: "appearance" }>;
+import type { AppearanceAction } from "@/hooks/organization/organization-context";
+import { sendOnPress, type WritePress } from "@/hooks/use-write-press";
+import { toastFromHostError } from "@/lib/host-error-toast";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
+import {
+  sendsAsQueueOwner,
+  type QueuedWriteSender,
+} from "@/lib/auth/queued-write-owner";
 
 interface AppearancePatch {
   color?: string | null;
@@ -44,6 +50,9 @@ interface AppearanceSends {
     readonly sent: Promise<void>;
   } | null;
 }
+
+/** What an edit made while its sign-in held says once it would go out on another. */
+const ACCOUNT_CHANGED = "Organization account changed.";
 
 const NO_LAYERS: Layers = new Map();
 
@@ -153,16 +162,22 @@ function withPendingAppearances(
  *
  * `send` resolves with the id of the command it sent. A host or account
  * change discards every layer; a command from before it settles nothing.
+ *
+ * An edit sent at once goes out on the press it was made with. A queued
+ * command is a queued write: it goes out only as the account that queued it
+ * (`sendsAsQueueOwner` on `sender`), so it finishes once that account is
+ * signed back in and is dropped while another account, or none, is.
  */
 export function useAppearanceEdits(args: {
   readonly scope: string;
   readonly view: OrganizationView | undefined;
   readonly send: (action: OrganizationAction) => Promise<string>;
+  readonly sender: QueuedWriteSender;
 }): {
   readonly view: OrganizationView | undefined;
-  readonly edit: (action: AppearanceAction) => Promise<void>;
+  readonly edit: (action: AppearanceAction, press: WritePress) => Promise<void>;
 } {
-  const { scope, view, send } = args;
+  const { scope, view, send, sender } = args;
   const [layers, setLayers] = useState<Layers>(NO_LAYERS);
   const nextLayerId = useRef(0);
   const sends = useRef(new Map<string, AppearanceSends>());
@@ -185,7 +200,7 @@ export function useAppearanceEdits(args: {
   }
 
   const edit = useCallback(
-    (action: AppearanceAction): Promise<void> => {
+    (action: AppearanceAction, press: WritePress): Promise<void> => {
       const { taskId } = action;
       const patch = patchOf(action);
       const tasks = sends.current;
@@ -231,9 +246,10 @@ export function useAppearanceEdits(args: {
       const start = (
         owner: AppearanceSends,
         next: AppearancePatch,
+        dispatch: (command: AppearanceAction) => Promise<string>,
       ): Promise<void> => {
         const baseVersion = rowOf(latestView.current, taskId)?.version ?? null;
-        const sent = send({ kind: "appearance", taskId, ...next });
+        const sent = dispatch({ kind: "appearance", taskId, ...next });
         owner.sending = sent;
         const release = (): void => {
           if (
@@ -262,8 +278,19 @@ export function useAppearanceEdits(args: {
           queued: null,
         };
         tasks.set(taskId, opened);
-        return start(opened, patch);
+        return start(opened, patch, (command) => {
+          let started = false;
+          return sendOnPress(press, "organization.command", null, () => {
+            started = true;
+            return send(command);
+          }).catch((error: unknown) => {
+            if (!started && error instanceof SettingsSaveSignInEndedError)
+              toastFromHostError(error, "Couldn't save organization changes.");
+            throw error;
+          });
+        });
       }
+      const queuedBy = sender.getRequestContextUserId();
       const merged = { ...patch };
       const done = (): void => undefined;
       const sent = slot.sending.then(done, done).then(() => {
@@ -271,14 +298,18 @@ export function useAppearanceEdits(args: {
         // A host or account change replaced the queues and discarded this
         // edit's layer while it waited. Sending it now would put an edit the
         // person can no longer see on top of whatever they chose since.
-        if (sends.current !== tasks)
-          throw new Error("Organization account changed.");
-        return start(slot, merged);
+        if (sends.current !== tasks) throw new Error(ACCOUNT_CHANGED);
+        // Asked with no await before `send` takes its press.
+        return start(slot, merged, (command) =>
+          sendsAsQueueOwner(sender, queuedBy)
+            ? send(command)
+            : Promise.reject(new Error(ACCOUNT_CHANGED)),
+        );
       });
       slot.queued = { layerId, patch: merged, sent };
       return sent;
     },
-    [send],
+    [send, sender],
   );
 
   const drawn = useMemo(

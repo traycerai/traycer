@@ -46,7 +46,7 @@ describe("the shared unknown-outcome toast in Sonner's store", () => {
   it("drops a refused retry's guidance line when a later uncertainty-only notice replaces it", () => {
     toastUnknownOutcomeAfterRefusedRetry(
       refusal("FORBIDDEN"),
-      "Couldn't create epic.",
+      "Couldn't create task.",
     );
     expect(storedUnknownOutcomeToast().description).toBe(
       "The retry was refused: You don't have permission to do that.",
@@ -68,11 +68,11 @@ describe("the shared unknown-outcome toast in Sonner's store", () => {
     // The helper's own no-guidance branch, after guidance was shown again.
     toastUnknownOutcomeAfterRefusedRetry(
       refusal("FORBIDDEN"),
-      "Couldn't create epic.",
+      "Couldn't create task.",
     );
     toastUnknownOutcomeAfterRefusedRetry(
       refusal("E_IDEMPOTENCY_OUTCOME_UNKNOWN"),
-      "Couldn't create epic.",
+      "Couldn't create task.",
     );
     expect(storedUnknownOutcomeToast().description).toBeUndefined();
   });

@@ -1,10 +1,10 @@
 ---
 title: "Pull Requests"
 description: "See the pull requests your Task's agents opened, check their CI and reviews, and send review feedback back to an agent."
-keywords: ['pull requests', 'pr', 'github', 'gh', 'checks', 'review required', 'fix in chat', 'quote']
+keywords: ['pull requests', 'pr', 'github', 'gh', 'checks', 'review required', 'fix in messages', 'quote']
 ---
 
-The **Pull Requests** panel lists the GitHub pull requests for the branches your Task's chats worked on, with their checks and review state. From a pull request you can send a failing check or a review comment straight to the agent that wrote the branch.
+The **Pull Requests** panel lists the GitHub pull requests for the branches your Task's agents worked on, with their checks and review state. From a pull request you can send a failing check or a review comment straight to the agent that wrote the branch.
 
 <Note>
   The panel reads pull requests through the GitHub CLI on the host. Install `gh` on that machine and run `gh auth login`. Without it, the panel shows "GitHub CLI unavailable" and keeps showing the rows it already has, which may be out of date.
@@ -12,7 +12,7 @@ The **Pull Requests** panel lists the GitHub pull requests for the branches your
 
 ## When The Panel Appears
 
-The panel appears in the rail once Traycer finds a pull request for one of the Task's chats. To keep it in the rail before then, right-click the rail and check **Pull Requests**; the menu notes "No PRs yet". See [Show and hide panels](/panels#show-and-hide-panels).
+The panel appears in the rail once Traycer finds a pull request for one of the Task's agents. To keep it in the rail before then, right-click the rail and check **Pull Requests**; the menu notes "No PRs yet". See [Show and hide panels](/panels#show-and-hide-panels).
 
 ## The Panel
 
@@ -20,7 +20,7 @@ The panel appears in the rail once Traycer finds a pull request for one of the T
 - **Repositories.** Pull requests are grouped by repository. Click a repository's header to collapse it.
 - **Stacks.** Stacked pull requests appear together, with the top layer first and the base branch below. A count such as “2 of 5” shows how many layers are visible; layers outside this Task are marked separately.
 - **Filter.** The panel header shows which pull requests are listed: **Open** (the default), **Merged**, **Closed** or **All**. Click it to choose another. If the filter hides every row, click **Show all**. The choice is remembered across Tasks in the app.
-- **Nothing yet.** If none of the Task's chats has a pull request, the panel says so.
+- **Nothing yet.** If none of the Task's agents has a pull request, the panel says so.
 
 If the host is too old for the panel, it shows "Update required to view pull requests". Update the host from [Overview](/settings/host).
 
@@ -37,7 +37,7 @@ Each row has four lines:
    - The comment count and when the pull request last changed.
 2. **Title.**
 3. **Branches**, as `base ← head`.
-4. **Chats.** The chats the pull request came from. Click one to open it, or hover the row to see them all.
+4. **Agents.** The agents the pull request came from. Click one to open it, or hover the row to see them all.
 
 **Not live** marks a pull request on a GitHub server that Traycer doesn't refresh, such as GitHub Enterprise. Its row shows the last data Traycer found.
 
@@ -53,13 +53,13 @@ Click a row to open the pull request in a tile. Its header shows the state (**Op
 | **Files** | The changed files. You can open a diff when this machine has a worktree for the pull request. |
 | **Commits** | The pull request's commits. |
 
-A side card sums up **Health**, **Reviewers**, **Change** and the **Chats** the pull request came from.
+A side card sums up **Health**, **Reviewers**, **Change** and the **Agents** the pull request came from.
 
 ## Send Feedback To An Agent
 
 The pull request view sends feedback to the agent the pull request came from. If that agent is gone, it uses the Task's most recently active agent.
 
-- **Fix in chat.** Each item under **Overview** has a **Fix in chat** button. It puts the full item, such as a failing check's output or a reviewer's comments, into that agent's composer and opens the chat, ready for you to send.
+- **Fix in messages.** Each item under **Overview** has a **Fix in messages** button. It puts the full item, such as a failing check's output or a reviewer's comments, into that agent's composer and opens the agent, ready for you to send.
 - **Quote.** The description, each comment and review thread, and each changed file have a quote button. It adds that item to the same composer without leaving the pull request, so you can collect several before you go.
 
 Nothing is sent until you send it from the composer.

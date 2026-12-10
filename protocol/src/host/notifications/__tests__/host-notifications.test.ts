@@ -1541,7 +1541,7 @@ describe("collab.* kinds are cloud-only: cloudFeed@1.9+ only, every other surfac
       }),
     ).toEqual({
       title: "Collaboration",
-      body: "Alice invited you to an epic",
+      body: "Alice invited you to a task",
     });
     expect(
       formatHostNotificationPresentation({
@@ -1557,7 +1557,7 @@ describe("collab.* kinds are cloud-only: cloudFeed@1.9+ only, every other surfac
       }),
     ).toEqual({
       title: "Collaboration",
-      body: 'Alice changed your role in an epic to "editor"',
+      body: 'Alice changed your role in a task to "editor"',
     });
     expect(
       formatHostNotificationPresentation({
@@ -1575,7 +1575,7 @@ describe("collab.* kinds are cloud-only: cloudFeed@1.9+ only, every other surfac
       }),
     ).toEqual({
       title: "Collaboration",
-      body: "Bob mentioned you in a comment on an epic",
+      body: "Bob mentioned you in a comment on a task",
     });
     expect(
       formatHostNotificationPresentation({
@@ -1586,7 +1586,7 @@ describe("collab.* kinds are cloud-only: cloudFeed@1.9+ only, every other surfac
       }),
     ).toEqual({
       title: "Collaboration",
-      body: "Your access to an epic was removed",
+      body: "Your access to a task was removed",
     });
   });
 });

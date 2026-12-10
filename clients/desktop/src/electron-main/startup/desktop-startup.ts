@@ -15,7 +15,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { initLogger, log } from "../app/logger";
+import { describeLogError, initLogger, log } from "../app/logger";
 import {
   DRAFT_IMAGES_DIRECTORY_NAME,
   DraftImageStore,
@@ -221,6 +221,7 @@ import {
   trimUnusedChromiumFeatures,
 } from "../app/lifecycle";
 import {
+  acceptKeyringlessKeystore,
   browserSavedLoginsFilePath,
   initBrowserSavedLogins,
 } from "../browser-view/storage/browser-saved-logins";
@@ -228,6 +229,14 @@ import {
   browserForgetLedgerFilePath,
   initBrowserForgetLedger,
 } from "../browser-view/storage/browser-forget-ledger";
+import {
+  browserPrimaryUnansweredRemovalsFilePath,
+  initBrowserPrimaryUnansweredRemovals,
+} from "../browser-view/storage/browser-primary-unanswered-removals";
+import {
+  keepLegacyBrowserForgets,
+  retireLegacyBrowserJar,
+} from "../browser-view/storage/browser-legacy-jar";
 import { installProductionProxyAuthHandler } from "../app/proxy-auth";
 import {
   browserRemotePartitionsFilePath,
@@ -685,6 +694,9 @@ async function runOnReady(state: BootState): Promise<void> {
     timed("on-ready", "user-agent", () => configureUserAgent()),
     timed("on-ready", "host-resolver-doh", () => configureHostResolverDoH()),
     timed("on-ready", "harden-session", () => hardenDefaultSession()),
+    // Before anything is wrapped: a Linux desktop with no keyring keeps keys
+    // under safeStorage's fixed key, as Chrome does there.
+    timed("on-ready", "browser-keystore", () => acceptKeyringlessKeystore()),
     // One file read: whether this machine saves browser logins. On by default.
     timed("on-ready", "browser-saved-logins", () =>
       initBrowserSavedLogins(browserSavedLoginsFilePath()),
@@ -701,6 +713,28 @@ async function runOnReady(state: BootState): Promise<void> {
     timed("on-ready", "browser-forget-ledger", () =>
       initBrowserForgetLedger(browserForgetLedgerFilePath()),
     ),
+    // The sign-outs from this desktop's own jar each home has not answered:
+    // read before any host stream can attach, so each connection holds them.
+    timed("on-ready", "browser-primary-unanswered-removals", () =>
+      initBrowserPrimaryUnansweredRemovals(
+        browserPrimaryUnansweredRemovalsFilePath(),
+      ),
+    ),
+    // Once, on the first start where each account has its own jar: the jar
+    // every account shared, and its ledger, go. What that ledger still owes,
+    // and to which accounts, is kept first, and read on every start before
+    // any host stream can attach. The clear is not awaited: no account browses on
+    // that jar, so nothing waits for it to empty.
+    timed("on-ready", "browser-legacy-jar", async () => {
+      await keepLegacyBrowserForgets(state.config.environment);
+      void retireLegacyBrowserJar(state.config.environment).catch(
+        (error: unknown) => {
+          log.warn("[browser-view] retiring the shared browser jar failed", {
+            error: describeLogError(error),
+          });
+        },
+      );
+    }),
     timed("on-ready", "spell-check", () => enableSpellCheck()),
     timed("on-ready", "notification-handler", () =>
       installNotificationActivationHandler(),

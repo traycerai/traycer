@@ -656,7 +656,7 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
         chat: { status: "reconnecting", hasContent: true, wake: chatWakeSpy },
       });
       expect(published()?.spell.syncing).toBe(true);
-      expect(published()?.label).toBe("Chat");
+      expect(published()?.label).toBe("Agent");
       expect(published()?.rank).toBe(SURFACE_SYNC_RANK.chat);
     });
 

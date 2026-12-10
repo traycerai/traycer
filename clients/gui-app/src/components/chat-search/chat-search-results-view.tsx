@@ -1,6 +1,6 @@
 /**
  * The result list of the global chat search dialog:
- * title matches under "Chats", a divider labelled "matches
+ * title matches under "Agents", a divider labelled "matches
  * in messages", then message matches grouped by chat.
  *
  * Presentational. The pages are fetched and folded by the panel
@@ -131,14 +131,14 @@ export function ChatSearchResultsView(props: ChatSearchResultsViewProps) {
     <div className="flex flex-col pb-2">
       {exhausted ? (
         <p className="px-3 py-6 text-center text-ui-sm text-muted-foreground">
-          No chats match.
+          No agents match.
         </p>
       ) : null}
 
       {chatsShown ? (
-        <section aria-label="Chats">
+        <section aria-label="Agents">
           <h3 className="px-3 pt-2 pb-1 text-ui-xs font-medium tracking-wide text-muted-foreground uppercase">
-            Chats
+            Agents
           </h3>
           <ul className="flex flex-col">
             {chatMatches.map((match) => {
@@ -159,7 +159,7 @@ export function ChatSearchResultsView(props: ChatSearchResultsViewProps) {
           {chatMatches.length === 0 ? <EmptyPageNote /> : null}
           <SectionContinuation
             error={chatsError}
-            label="Show more chats"
+            label="Show more agents"
             disabled={loadingMore}
             onShowMore={loadMoreChats}
           />
@@ -357,7 +357,7 @@ export function MessageMatchRow(props: ChatSearchMessageMatchRowProps) {
           {...navProps}
           onKeyDown={onKeyDown}
           className={ROW_BUTTON_CLASS}
-          aria-label={`Open chat ${displayChatTitle(match.title)} at its best match`}
+          aria-label={`Open agent ${displayChatTitle(match.title)} at its best match`}
           onClick={() =>
             onOpen({
               epicId: match.epicId,
@@ -742,5 +742,5 @@ export function ChatSearchHighlightedText(props: {
 }
 
 function displayChatTitle(title: string): string {
-  return title.trim().length === 0 ? "Untitled chat" : title;
+  return title.trim().length === 0 ? "Untitled agent" : title;
 }

@@ -12,6 +12,7 @@ import {
   handSend,
   created,
   claim,
+  dispatchFor,
   handoffFor,
   recordKey,
   seedLegacyHandoff,
@@ -164,16 +165,74 @@ describe("undelivered sends on the desktop", () => {
     created(first, id);
     main.hold("w1");
     main.hold("w2");
+    const sendRecordKey = recordKey(SENDS, id);
+    const initialRecord = main.read(sendRecordKey);
+    if (initialRecord === null) throw new Error("send was not stored");
+    const windowsThatWrote = new Set<string>();
+    const callMain = main.store.call.bind(main.store);
+    // Each renderer decides from the same pre-claim record before its first
+    // write; main still handles both writes and their read-backs normally.
+    const mainCall = vi
+      .spyOn(main.store, "call")
+      .mockImplementation((request, caller) => {
+        if (request.kind === "write" && caller.windowId !== null)
+          windowsThatWrote.add(caller.windowId);
+        const result = callMain(request, caller);
+        if (
+          request.kind === "get" &&
+          request.key === sendRecordKey &&
+          caller.windowId !== null &&
+          !windowsThatWrote.has(caller.windowId) &&
+          result.response.kind === "value"
+        )
+          return {
+            ...result,
+            response: { ...result.response, value: initialRecord },
+          };
+        return result;
+      });
 
-    const claims = [
-      await claim(first, id, "chat-1"),
-      await claim(second, id, "chat-2"),
-    ];
-
-    expect(claims).toEqual([true, false]);
-    expect(stored(main, SENDS, id)).toMatchObject({
-      dispatch: { input: { chatId: "chat-1" } },
+    const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
+    Object.defineProperty(navigator, "locks", {
+      configurable: true,
+      value: undefined,
     });
+    const bothReady = Promise.withResolvers<void>();
+    let readyCount = 0;
+    const claimAtBarrier = async (
+      window: typeof first,
+      chatId: string,
+    ): Promise<boolean> => {
+      const ownership = window.ownership.holdPendingSandboxSendOwnership(id);
+      await ownership.ready;
+      readyCount += 1;
+      if (readyCount === 2) bothReady.resolve();
+      await bothReady.promise;
+      try {
+        return window.pending.usePendingSandboxSendStore
+          .getState()
+          .beginDispatch(id, dispatchFor(chatId));
+      } finally {
+        ownership.release();
+      }
+    };
+
+    try {
+      const claims = await Promise.all([
+        claimAtBarrier(first, "chat-1"),
+        claimAtBarrier(second, "chat-2"),
+      ]);
+      expect([...windowsThatWrote].sort()).toEqual(["w1", "w2"]);
+      expect(claims.filter(Boolean)).toHaveLength(1);
+      expect(stored(main, SENDS, id)).toMatchObject({
+        dispatch: { input: { chatId: claims[0] ? "chat-1" : "chat-2" } },
+      });
+    } finally {
+      if (originalLocks === undefined)
+        Reflect.deleteProperty(navigator, "locks");
+      else Object.defineProperty(navigator, "locks", originalLocks);
+      mainCall.mockRestore();
+    }
   });
 
   it("imports Local Storage once, and never a copy left behind", async () => {
@@ -433,9 +492,41 @@ describe("undelivered sends on the desktop", () => {
     expect(createdKey).not.toBeNull();
     expect(stored(main, STAGES, surface)).toMatchObject({
       clientRequestId: createdKey,
+      phase: "handoff",
+      createdSandboxId: "sbx-1",
+      createdHostId: SANDBOX_HOST,
+      failure: null,
     });
+    expect(
+      window.staged.useStagedSandboxStore.getState().bySurface[surface],
+    ).toMatchObject({
+      phase: "handoff",
+      createdSandboxId: "sbx-1",
+      createdHostId: SANDBOX_HOST,
+      failure: null,
+    });
+
+    const rejectedWritesBeforeDispatch = fs.rejectedWriteData.length;
     fs.failWrites = true;
     expect(await claim(window, id, "chat-1")).toBe(false);
+    const rejectedDispatches = fs.rejectedWriteData
+      .slice(rejectedWritesBeforeDispatch)
+      .flatMap((data) => {
+        const envelope = z
+          .object({
+            body: z.object({ entries: z.record(z.string(), z.string()) }),
+          })
+          .parse(JSON.parse(data));
+        const sendKey = recordKey(SENDS, id);
+        if (!Object.hasOwn(envelope.body.entries, sendKey)) return [];
+        const serializedSend = envelope.body.entries[sendKey];
+        const send = z
+          .object({ dispatch: z.unknown() })
+          .loose()
+          .parse(JSON.parse(serializedSend));
+        return [send.dispatch];
+      });
+    expect(rejectedDispatches).toContainEqual(dispatchFor("chat-1"));
     fs.failWrites = false;
     await main.close();
     const relaunched = await start(main.directory, nodeUndeliveredSendsFs);

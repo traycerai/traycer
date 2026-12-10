@@ -128,7 +128,7 @@ function AnchoredDraftSendToChat(props: AnchoredDraftSendToChatProps) {
             send.isPending ||
             (targets.length === 0 && !newChat.supported)
           }
-          aria-label="Send to chat"
+          aria-label="Send to agent"
         >
           {send.isPending ? (
             <AgentSpinningDots
@@ -139,7 +139,7 @@ function AnchoredDraftSendToChat(props: AnchoredDraftSendToChatProps) {
           ) : (
             <MessageSquareShare aria-hidden="true" />
           )}
-          Send to chat
+          Send to agent
           <ChevronDown className="text-muted-foreground" aria-hidden="true" />
         </Button>
       }

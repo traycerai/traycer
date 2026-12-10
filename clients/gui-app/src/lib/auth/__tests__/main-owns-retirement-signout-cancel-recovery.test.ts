@@ -181,6 +181,7 @@ describe("main owns retirement: sign-out lifecycle", () => {
       };
 
       let pendingSignOut: Promise<boolean> | null = null;
+      let siblingSet: Promise<unknown> | null = null;
       try {
         await shared.beginSignIn(pair.first, pair.host, accountAToken);
         await vi.waitFor(() => {
@@ -188,11 +189,14 @@ describe("main owns retirement: sign-out lifecycle", () => {
         });
 
         pendingSignOut = pair.first.service.signOut();
+        void pendingSignOut.catch(() => false);
         await cancelStarted.promise;
 
-        const siblingSet = pair.bus
+        const startedSiblingSet = pair.bus
           .api()
           .set(shared.signedInSnapshot(accountAToken, shared.PROFILE_A));
+        siblingSet = startedSiblingSet;
+        void startedSiblingSet.catch(() => undefined);
         expect(pair.bus.sets.at(-1)?.token).toBe(accountAToken);
         releaseRestore.resolve();
         await expect(restoreCommitted.promise).resolves.toMatchObject({
@@ -210,7 +214,7 @@ describe("main owns retirement: sign-out lifecycle", () => {
         });
 
         jwksReply.resolve(jwksResponse([signingKey.publicJwk]));
-        await expect(siblingSet).resolves.toMatchObject({
+        await expect(startedSiblingSet).resolves.toMatchObject({
           outcome: "superseded",
         });
         await shared.waitInflight(pair.bus);
@@ -240,10 +244,15 @@ describe("main owns retirement: sign-out lifecycle", () => {
         ).toEqual(shared.surfacePick("saved-b"));
       } finally {
         jwksReply.resolve(jwksResponse([signingKey.publicJwk]));
+        releaseRestore.resolve();
         releaseCancelReply.resolve();
-        if (pendingSignOut !== null) await pendingSignOut.catch(() => false);
-        mainIpc.dispose();
-        disposeRemoval();
+        try {
+          await Promise.allSettled([siblingSet, pendingSignOut]);
+          await shared.waitInflight(pair.bus);
+        } finally {
+          mainIpc.dispose();
+          disposeRemoval();
+        }
       }
     },
     shared.TEST_TIMEOUT_MS,

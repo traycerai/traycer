@@ -428,7 +428,7 @@ describe("hostStoreFormatRestriction", () => {
       ),
     ).toEqual({
       kind: "pending",
-      reason: "Checking chat stores…",
+      reason: "Checking agent data stores…",
       detail: null,
       confirmation: null,
     });
@@ -471,7 +471,7 @@ describe("hostStoreFormatRestriction", () => {
       ),
     ).toEqual({
       kind: "pending",
-      reason: "Checking chat stores…",
+      reason: "Checking agent data stores…",
       detail: null,
       confirmation: null,
     });
@@ -506,11 +506,11 @@ describe("hostStoreFormatRestriction", () => {
     const restriction = hostStoreFormatRestriction(offer({}));
     expect(restriction).toEqual({
       kind: "blocked",
-      reason: "Reads chat store format 8; this device has 9",
+      reason: "Reads agent data store format 8; this device has 9",
       detail:
-        "Can't open chat stores written by a newer host; installing anyway loses access to those chats until a host that reads format 9 is installed.",
+        "Can't open agent data stores written by a newer host; installing anyway loses access to those agents until a host that reads format 9 is installed.",
       confirmation:
-        "This device has chat stores written in format 9. v1.2.0 reads format 8, so it can't open those chats, and it may fail to start until a host that reads format 9 is installed. Nothing is deleted; a host that reads format 9 opens them again.",
+        "This device has agent data stores written in format 9. v1.2.0 reads format 8, so it can't open those agents, and it may fail to start until a host that reads format 9 is installed. Nothing is deleted; a host that reads format 9 opens them again.",
     });
   });
 
@@ -530,11 +530,11 @@ describe("hostStoreFormatRestriction", () => {
       ),
     ).toEqual({
       kind: "failed",
-      reason: "Chat stores couldn't be read",
+      reason: "Agent data stores couldn't be read",
       detail:
-        "This device's chat stores couldn't be read, so installing this version may lose access to those chats.",
+        "This device's agent data stores couldn't be read, so installing this version may lose access to those agents.",
       confirmation:
-        "This device's chat stores couldn't be read, so Traycer can't verify v1.2.0 can open them.",
+        "This device's agent data stores couldn't be read, so Traycer can't verify v1.2.0 can open them.",
     });
   });
 
@@ -549,11 +549,11 @@ describe("hostStoreFormatRestriction", () => {
       ),
     ).toEqual({
       kind: "unknown",
-      reason: "Chat store format not published",
+      reason: "Agent data store format not published",
       detail:
-        "v1.3.0 doesn't publish which chat store format it reads, so this device's data can't be verified against it.",
+        "v1.3.0 doesn't publish which agent data store format it reads, so this device's data can't be verified against it.",
       confirmation:
-        "v1.3.0 doesn't publish which chat store format it reads, so Traycer can't verify it can open this device's chats.",
+        "v1.3.0 doesn't publish which agent data store format it reads, so Traycer can't verify it can open this device's agents.",
     });
   });
 
@@ -576,7 +576,7 @@ describe("hostStoreFormatRestriction", () => {
       ),
     ).toEqual({
       kind: "pending",
-      reason: "Checking chat stores…",
+      reason: "Checking agent data stores…",
       detail: null,
       confirmation: null,
     });
@@ -676,11 +676,11 @@ describe("hostStoreFormatRestriction", () => {
       ),
     ).toEqual({
       kind: "unknown",
-      reason: "Chat store format not published",
+      reason: "Agent data store format not published",
       detail:
-        "v1.3.0 doesn't publish which chat store format it reads, so this device's data can't be verified against it.",
+        "v1.3.0 doesn't publish which agent data store format it reads, so this device's data can't be verified against it.",
       confirmation:
-        "v1.3.0 doesn't publish which chat store format it reads, so Traycer can't verify it can open this device's chats.",
+        "v1.3.0 doesn't publish which agent data store format it reads, so Traycer can't verify it can open this device's agents.",
     });
   });
 
@@ -713,7 +713,7 @@ describe("hostStoreFormatRestriction", () => {
       kind: "floor-unsupported",
       reason: "Update this host before installing an older version",
       detail:
-        "This host is too old to check whether v1.2.0 can open this device's chats, so it can't be downgraded from here. Update the host first; older versions become available once it can check.",
+        "This host is too old to check whether v1.2.0 can open this device's agents, so it can't be downgraded from here. Update the host first; older versions become available once it can check.",
       confirmation: null,
     });
   });
@@ -728,7 +728,7 @@ describe("hostStoreFormatRestriction", () => {
       kind: "floor-unsupported",
       reason: "Update this host before installing an older version",
       detail:
-        "This host is too old to check whether v1.2.0 can open this device's chats, so it can't be downgraded from here. Update the host first; older versions become available once it can check.",
+        "This host is too old to check whether v1.2.0 can open this device's agents, so it can't be downgraded from here. Update the host first; older versions become available once it can check.",
       confirmation: null,
     });
   });
@@ -757,7 +757,7 @@ describe("hostStoreFormatRestriction", () => {
       kind: "floor-unsupported",
       reason: "Update this host before installing an older version",
       detail:
-        "This host is too old to check whether v1.3.0 can open this device's chats, so it can't be downgraded from here. Update the host first; older versions become available once it can check.",
+        "This host is too old to check whether v1.3.0 can open this device's agents, so it can't be downgraded from here. Update the host first; older versions become available once it can check.",
       confirmation: null,
     });
   });
@@ -801,7 +801,7 @@ describe("describeHostStoreFloorRpcRefusal", () => {
     );
     expect(description).not.toContain("could not be read");
     expect(description).toBe(
-      "Can't install 1.2.0: 2 epics (epic-a, epic-b) use a newer chat store (format 9; 1.2.0 reads 8). Install a version that can open them instead, or choose Install anyway for v1.2.0 to proceed and lose access to affected chats until one is installed.",
+      "Can't install 1.2.0: 2 tasks (epic-a, epic-b) use a newer agent data store (format 9; 1.2.0 reads 8). Install a version that can open them instead, or choose Install anyway for v1.2.0 to proceed and lose access to affected agents until one is installed.",
     );
   });
 
@@ -815,10 +815,10 @@ describe("describeHostStoreFloorRpcRefusal", () => {
       }),
     );
     expect(description).toContain(
-      "2 epics (epic-a, epic-b) use a newer chat store",
+      "2 tasks (epic-a, epic-b) use a newer agent data store",
     );
     expect(description).toContain(
-      "2 epics (epic-c, epic-d) could not be read.",
+      "2 tasks (epic-c, epic-d) could not be read.",
     );
     expect(
       description.indexOf("Install a version that can open them instead"),
@@ -837,7 +837,7 @@ describe("describeHostStoreFloorRpcRefusal", () => {
       }),
     );
     expect(description).toContain(
-      `14 epics (${unreadableEpicIds.join(", ")}, …) could not be read.`,
+      `14 tasks (${unreadableEpicIds.join(", ")}, …) could not be read.`,
     );
   });
 
@@ -848,7 +848,7 @@ describe("describeHostStoreFloorRpcRefusal", () => {
         unreadableEpicIds: ["epic-c"],
       }),
     );
-    expect(description).toContain("1 epic (epic-c) could not be read.");
+    expect(description).toContain("1 task (epic-c) could not be read.");
     expect(description).not.toContain("1 epics");
   });
 
@@ -879,7 +879,7 @@ describe("hostStoreFormatRestrictionFromRpc", () => {
     );
     expect(restriction.kind).toBe("blocked");
     expect(restriction.confirmation).toContain(
-      "2 epics (epic-c, epic-d) couldn't be read, so Traycer can't verify v1.2.0 can open them.",
+      "2 tasks (epic-c, epic-d) couldn't be read, so Traycer can't verify v1.2.0 can open them.",
     );
     expect(restriction.confirmation).toMatch(
       /Nothing is deleted; a host that reads format 9 opens them again\.$/,
@@ -892,7 +892,7 @@ describe("hostStoreFormatRestrictionFromRpc", () => {
     );
     expect(restriction.confirmation).not.toContain("couldn't be read");
     expect(restriction.confirmation).toBe(
-      "This device has chat stores written in format 9. v1.2.0 reads format 8, so it can't open those chats, and it may fail to start until a host that reads format 9 is installed. Nothing is deleted; a host that reads format 9 opens them again.",
+      "This device has agent data stores written in format 9. v1.2.0 reads format 8, so it can't open those agents, and it may fail to start until a host that reads format 9 is installed. Nothing is deleted; a host that reads format 9 opens them again.",
     );
   });
 });

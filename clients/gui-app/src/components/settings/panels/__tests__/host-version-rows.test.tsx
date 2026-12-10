@@ -51,13 +51,14 @@ describe("HostVersionRows store-format actions", () => {
         {
           ...baseRow,
           version: "1.2.0",
-          unavailableReason: "Checking chat stores…",
+          unavailableReason: "Checking agent data stores…",
           unavailableDetail: null,
         },
         {
           ...baseRow,
           version: "1.3.0-rc.2",
-          unavailableReason: "Reads chat store format 8; this device has 9",
+          unavailableReason:
+            "Reads agent data store format 8; this device has 9",
           unavailableDetail:
             "Installing anyway may lose access to newer chats.",
           newerData: true,

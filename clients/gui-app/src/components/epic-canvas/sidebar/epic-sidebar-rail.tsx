@@ -419,7 +419,7 @@ function EpicLeftPanelRailContent(props: EpicLeftPanelRailContentProps) {
             ref={setRailRootRef}
             onContextMenuCapture={handleRailContextMenuCapture}
             role="toolbar"
-            aria-label="Epic left panels"
+            aria-label="Task left panels"
             aria-orientation={orientation}
             data-epic-sidebar-rail
             data-testid="epic-sidebar-rail"

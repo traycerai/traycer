@@ -18,7 +18,7 @@ import {
   renderHistoryPanel,
   targetedTitleWriteError,
 } from "@/lib/history-composition/test-support/history-answering-peer-integration";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   act,
   fireEvent,
@@ -26,9 +26,16 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  onlineManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import { markTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
+import {
+  HostTransportFailureError,
+  markTargetAnswer,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
 import { type ListTasksResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -45,6 +52,10 @@ import * as rowPeer from "@/lib/history-composition/history-row-peer";
 import { settledComputerCloudPageAt16 } from "@/lib/history-composition/test-support/history-wire-fixtures";
 import { registerEditableEpicSession } from "@/stores/epics/open-epic/test-support/editable-epic-session-fixture";
 import type { EpicWriteCommandIntent } from "@/stores/epics/open-epic/runtime/epic-write-command";
+import {
+  createRealSignInBinding,
+  type RealSignInBinding,
+} from "@/hooks/environment/__tests__/real-sign-in-binding";
 
 describe("History routes its loader, hook, and retained pages through one answering peer", () => {
   it("renames a pool History row through the pool while its home computer is offline", async () => {
@@ -90,7 +101,7 @@ describe("History routes its loader, hook, and retained pages through one answer
 
     await waitFor(() => {
       expect(titleUpdateCalls(messenger)).toHaveLength(1);
-      expect(renameSuccess).toHaveBeenCalledWith("Epic renamed");
+      expect(renameSuccess).toHaveBeenCalledWith("Task renamed");
     });
     const request = titleUpdateCalls(messenger)[0];
     expect(request.hostId).toBe(POOL_HOST_ID);
@@ -234,7 +245,7 @@ describe("History routes its loader, hook, and retained pages through one answer
 
     await waitFor(() => {
       expect(titleUpdateCalls(messenger)).toHaveLength(1);
-      expect(renameError).toHaveBeenCalledWith("Couldn't rename epic.");
+      expect(renameError).toHaveBeenCalledWith("Couldn't rename task.");
     });
     expect(titleUpdateCalls(messenger)[0]).toMatchObject({
       hostId: POOL_HOST_ID,
@@ -321,7 +332,7 @@ describe("History routes its loader, hook, and retained pages through one answer
           },
         },
       ]);
-      expect(renameSuccess).toHaveBeenCalledWith("Epic renamed");
+      expect(renameSuccess).toHaveBeenCalledWith("Task renamed");
     });
     const computerPage = queryClient.getQueryData<ListTasksResponse>(
       cloudEpicTasksQueryKey(TEAM_HOST_ID, USER_ID, LIST_CLOUD_TASKS_REQUEST),
@@ -465,7 +476,7 @@ describe("History routes its loader, hook, and retained pages through one answer
 
     await waitFor(() => {
       expect(titleUpdateCalls(messenger)).toHaveLength(1);
-      expect(renameError).toHaveBeenCalledWith("Couldn't rename epic.");
+      expect(renameError).toHaveBeenCalledWith("Couldn't rename task.");
     });
     expect(titleUpdateCalls(messenger)[0]?.hostId).toBe(TEAM_HOST_ID);
   });
@@ -691,7 +702,7 @@ describe("History routes its loader, hook, and retained pages through one answer
 
     await waitFor(() => {
       expect(titleUpdateCalls(messenger)).toHaveLength(1);
-      expect(renameError).toHaveBeenCalledWith("Couldn't rename epic.");
+      expect(renameError).toHaveBeenCalledWith("Couldn't rename task.");
     });
     expect(titleUpdateCalls(messenger)[0]).toMatchObject({
       hostId: POOL_HOST_ID,
@@ -796,5 +807,129 @@ describe("History routes its loader, hook, and retained pages through one answer
     commitHistoryRename(input, "Must stay local");
 
     expect(titleUpdateCalls(messenger)).toEqual([]);
+  });
+});
+
+describe("a History rename whose sign-in ends before its answer", () => {
+  let signIn: RealSignInBinding | null = null;
+
+  afterEach(() => {
+    signIn?.dispose();
+    signIn = null;
+    vi.unstubAllGlobals();
+  });
+
+  /** The History panel, its presses taken on a sign-in a test can end. */
+  async function renderRenameOnRealSignIn(
+    title: string,
+    requestId: string,
+    updateTitle: (() => Promise<{ updated: true }>) | undefined,
+  ) {
+    const real = await createRealSignInBinding();
+    signIn = real;
+    // The auth service signs its own account in; History reads this one's rows.
+    useAuthStore.getState().setSignedIn(
+      {
+        userId: USER_ID,
+        userName: "History user",
+        email: "history@example.com",
+      },
+      { userId: USER_ID, username: "history-user" },
+      [],
+    );
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    const messenger = historyRenameMessenger(
+      requestId,
+      [serverHistoryTaskLight(title, null, directOwnerPermission())],
+      [],
+      updateTitle,
+    );
+    const binding = await makeBinding(
+      queryClient,
+      messenger,
+      TEAM_HOST_ID,
+      undefined,
+    );
+    stageHistoryRenameMethods([TEAM_HOST_ID, POOL_HOST_ID]);
+    await mountServingPeer({ kind: "pool" }, [], TEAM_HOST_ID);
+    renderHistoryPanel(queryClient, { ...binding, auth: real.auth });
+    const input = await beginDesktopHistoryRename(title);
+    const status = (): string | undefined =>
+      queryClient.getMutationCache().getAll()[0]?.state.status;
+    return { real, queryClient, messenger, input, status };
+  }
+
+  it("sends no rename, and says nothing to the next account, when it ends while the write is held", async () => {
+    const { real, queryClient, messenger, input, status } =
+      await renderRenameOnRealSignIn(
+        "pool-held-title-row",
+        "history-title-held",
+        undefined,
+      );
+    const noticesBefore = toast.getToasts().length;
+    onlineManager.setOnline(false);
+    commitHistoryRename(input, "Never sent");
+    await waitFor(() =>
+      expect(queryClient.getMutationCache().getAll()[0]?.state.isPaused).toBe(
+        true,
+      ),
+    );
+
+    await real.switchTo("user-b");
+    act(() => {
+      onlineManager.setOnline(true);
+    });
+    await waitFor(() => expect(status()).toBe("error"));
+
+    expect(titleUpdateCalls(messenger)).toEqual([]);
+    expect(toast.getToasts()).toHaveLength(noticesBefore);
+    expect(
+      queryClient.getQueryState(
+        cloudEpicTasksQueryKey(POOL_HOST_ID, USER_ID, LIST_CLOUD_TASKS_REQUEST),
+      )?.isInvalidated,
+    ).toBe(false);
+  });
+
+  it("re-reads the original title scope without an unknown notice when the answer is lost after it ended", async () => {
+    const answer = Promise.withResolvers<{ updated: true }>();
+    const { real, queryClient, messenger, input, status } =
+      await renderRenameOnRealSignIn(
+        "pool-lost-title-row",
+        "history-title-lost",
+        () => answer.promise,
+      );
+    const noticesBefore = toast.getToasts().length;
+    commitHistoryRename(input, "Answer lost");
+    await waitFor(() => expect(titleUpdateCalls(messenger)).toHaveLength(1));
+
+    await real.switchTo("user-b");
+    answer.reject(
+      new HostTransportFailureError({
+        code: "RPC_ERROR",
+        message: "the answer was lost",
+        requestId: "history-title-lost",
+        method: "epic.updateTitle",
+        fatalDetails: null,
+      }),
+    );
+    await waitFor(() => expect(status()).toBe("error"));
+
+    expect(toast.getToasts()).toHaveLength(noticesBefore);
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryState(
+          cloudEpicTasksQueryKey(
+            POOL_HOST_ID,
+            USER_ID,
+            LIST_CLOUD_TASKS_REQUEST,
+          ),
+        )?.isInvalidated,
+      ).toBe(true),
+    );
   });
 });

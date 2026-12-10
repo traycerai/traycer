@@ -85,29 +85,34 @@ export async function setBrowserSavedLoginsEnabled(
 }
 
 /**
- * Does this machine's keystore actually ENCRYPT what it is handed?
- *
- * On Linux `safeStorage` falls back to a `basic_text` backend that obfuscates
- * rather than encrypts, and a machine like that must not be handed anything
- * that is supposed to be at rest under an OS keystore. One predicate, so the
- * store-key wrap and the desktop identity refuse for one cause rather than
- * two. `getSelectedStorageBackend` is Linux-only, so it is asked only there.
+ * `on-ready`, before anything is wrapped or unwrapped: lets `safeStorage` keep
+ * a key on a Linux desktop with no keyring, as Chrome keeps its cookies there,
+ * under a fixed key that obfuscates rather than encrypts (owner ruling "Save
+ * like Chrome does"). Process-wide, and a no-op off Linux. The account caches
+ * refuse that `basic_text` backend by name, so they still save nothing there.
  */
-export function isKeystoreEncrypting(): boolean {
-  if (!safeStorage.isEncryptionAvailable()) return false;
-  if (process.platform !== "linux") return true;
-  return safeStorage.getSelectedStorageBackend() !== "basic_text";
+export function acceptKeyringlessKeystore(): void {
+  safeStorage.setUsePlainTextEncryption(true);
+}
+
+/**
+ * Can this machine's keystore keep a key at rest? On a Linux desktop with no
+ * keyring it can, as `basic_text`, once {@link acceptKeyringlessKeystore} has
+ * run; only a machine where `safeStorage` has nothing at all cannot. One
+ * predicate, so the store-key wrap and the desktop identity refuse for one
+ * cause rather than two.
+ */
+export function isKeystoreAvailable(): boolean {
+  return safeStorage.isEncryptionAvailable();
 }
 
 /**
  * `safeStorage.encryptString(rawKey)`, base64 for the wire: the desktop half of
  * the host's store-key handshake.
  *
- * Refused outright when the keystore does not actually encrypt: a `basic_text`
- * Linux keyring round-trips, so a wrap would SUCCEED and hand the host a blob
- * anyone holding the file can open, with the custody model silently degraded
- * to obfuscation. `null` is a defined answer - the host stays sealed, which is
- * the honest state for such a machine.
+ * Refused outright when this machine has no keystore to keep it under. `null`
+ * is a defined answer - the host stays sealed, which is the honest state for
+ * such a machine.
  *
  * Every blob that leaves here is recorded in the wrap ledger under the account
  * AND the host it was wrapped for - the pair is the ledger's eviction key -
@@ -120,9 +125,9 @@ export function wrapStoreKey(
   userId: string,
   hostId: string,
 ): string | null {
-  if (!isKeystoreEncrypting()) {
+  if (!isKeystoreAvailable()) {
     log.warn(
-      "[browser-view] refusing to wrap the store key: this machine's keystore does not encrypt",
+      "[browser-view] refusing to wrap the store key: this machine has no keystore",
     );
     return null;
   }
