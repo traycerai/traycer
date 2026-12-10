@@ -19,6 +19,7 @@ import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-inp
 import { deriveToolInputSummary } from "@traycer/protocol/host/agent/gui/tool-input-summary";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
 import { chatFindA2ASendBodyUnitId } from "@/components/chat/chat-find-projection";
+import { a2aSendDeliveryView } from "@/components/chat/segments/a2a-send-delivery";
 import { ToolSegment } from "@/components/chat/segments/tool-segment";
 import { SPOKEN_TEXT_ATTR } from "@/lib/speech/spoken-reply-dom";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
@@ -145,6 +146,14 @@ function delivery(state: AgentMessageDelivery["state"]): AgentMessageDelivery {
   };
 }
 
+/** The children of `element` a sighted reader sees: not the screen-reader-only ones. */
+function visibleChildren(element: HTMLElement): HTMLElement[] {
+  return [...element.children].filter(
+    (child): child is HTMLElement =>
+      child instanceof HTMLElement && !child.classList.contains("sr-only"),
+  );
+}
+
 function root(): HTMLElement {
   return screen.getByTestId("person-message-text");
 }
@@ -163,9 +172,15 @@ describe("a message to the person, in the card variant", () => {
     expect(
       within(text).getByRole("link", { name: "the diff" }).getAttribute("href"),
     ).toBe("https://example.com");
-    expect(text.textContent).toBe("I finished the change; see the diff.");
+    // What is seen is the message and nothing else; the card's words for a
+    // screen reader are there, unseen.
+    expect(visibleChildren(text).map((child) => child.textContent)).toEqual([
+      "I finished the change; see the diff.",
+    ]);
     expect(screen.queryByText("Message to you")).toBeNull();
-    expect(screen.queryByText("Sent message")).toBeNull();
+    // The card's words for a screen reader stay, unseen (below); no button
+    // by that name, nor any button at all.
+    expect(screen.queryByRole("button", { name: /Sent message/ })).toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
     expect(screen.queryByRole("button", { name: "Copy message" })).toBeNull();
     // No card around it: nothing here carries a border, and the sr-only
@@ -190,12 +205,59 @@ describe("a message to the person, in the card variant", () => {
   });
 });
 
+describe("what a screen reader is told of a message to the person", () => {
+  function srLabelOf(): HTMLElement {
+    const label = root().querySelector(".sr-only");
+    if (!(label instanceof HTMLElement)) throw new Error("expected a label");
+    return label;
+  }
+
+  it("is that it was sent, in words only a screen reader gets", () => {
+    renderSend({ delivery: delivery("delivered") });
+
+    expect(srLabelOf().textContent).toBe("Sent message");
+    expect(srLabelOf().classList.contains("sr-only")).toBe(true);
+    expect(root().querySelectorAll(".sr-only")).toHaveLength(1);
+  });
+
+  it("is that it was sent when the send carries no delivery at all", () => {
+    renderSend({});
+
+    expect(srLabelOf().textContent).toBe("Sent message");
+  });
+
+  it.each(["expired", "failed"] as const)(
+    "is the delivery's own words when it is %s, not that it was sent",
+    (state) => {
+      renderSend({ delivery: delivery(state) });
+
+      const expected = a2aSendDeliveryView(delivery(state), null)?.srLabel;
+      expect(expected).toBe("Undelivered message");
+      expect(srLabelOf().textContent).toBe(expected);
+      expect(within(root()).queryByText("Sent message")).toBeNull();
+    },
+  );
+
+  it("adds no visible words: the plain text reads as the message alone", () => {
+    renderSend({ delivery: delivery("delivered") });
+
+    const [words, ...others] = visibleChildren(root());
+    expect(words.textContent).toBe("I finished the change; see the diff.");
+    expect(others).toEqual([]);
+    expect(root().textContent).toBe(
+      "Sent messageI finished the change; see the diff.",
+    );
+  });
+});
+
 describe("what a message to the person says beyond its words", () => {
   it("says nothing for a settled, delivered send", () => {
     renderSend({ delivery: delivery("delivered") });
 
-    // The words alone: one child, no status, note, refusal or error line.
-    expect(root().children).toHaveLength(1);
+    // The words, plus the screen-reader label, and nothing else: no status,
+    // note, refusal or error line.
+    expect(root().children).toHaveLength(2);
+    expect(visibleChildren(root())).toHaveLength(1);
   });
 
   it("shows a live pulse while it is still sending", () => {
