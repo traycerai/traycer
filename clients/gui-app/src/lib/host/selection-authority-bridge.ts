@@ -76,8 +76,8 @@ export interface SelectionAuthorityBridgeOptions {
  *     kernel is what reconciles the attach snapshot against replayed events
  *     per slice, so it - not the raw stream - is the authority on what this
  *     window currently believes.
- *  2. A raw `client.onSelectionChanged` drives narration (analytics + the G4
- *     following-surface reset). It exists because the kernel snapshot cannot
+ *  2. A raw `client.onSelectionChanged` drives narration and analytics. It
+ *     exists because the kernel snapshot cannot
  *     carry `cause`: the engine's `resolveCause` is not reconstructible from
  *     the tuple (a `fleet-shift` can legally leave `effective !== target`,
  *     which a phase-transition guess would mis-report as a failover), and
@@ -124,12 +124,8 @@ export function mountSelectionAuthorityBridge(
    * Both paths call this because neither ordering can be assumed. Registration
    * order used to decide it: this bridge subscribed to the raw stream before
    * `kernel.start()` installed the kernel's, and buffered delivery preserves
-   * insertion order, so `notifyEffectiveHostChanged` and the analytics event
-   * both ran while the store and the directory still held the PREVIOUS
-   * revision - a G4 subscriber re-reading either during its own reset saw
-   * pre-move state. Gating on the applied revision instead of on subscription
-   * order makes the invariant (store -> selectById -> fan-out) hold whichever
-   * listener the client happens to call first.
+   * insertion order, so narration ran while the store still held the previous
+   * revision. Gating on the applied revision avoids that ordering dependency.
    */
   const flushNarration = (appliedSelectionRevision: number): void => {
     const pending = pendingNarration;
@@ -148,7 +144,17 @@ export function mountSelectionAuthorityBridge(
     // off that bind from reading a superseded `effectiveHostId`. P4.2 deleted
     // the slot, and with it the second home for "which host is effective":
     // every consumer resolves this store's id through a pinned requester.
+    const previous = servingComputerIdOf(
+      useSelectionAuthorityStore.getState().servingPeer,
+    );
+    const next = servingComputerIdOf(snapshot.servingPeer);
     useSelectionAuthorityStore.getState().applyKernelSnapshot(snapshot);
+    // Compare applied snapshots: older authorities omit previousServingPeer,
+    // and an attach can change the serving computer without a selection event.
+    if (previous !== next) {
+      serviceMemory.lastNotifiedHostId = null;
+      notifyEffectiveHostChanged(previous, next);
+    }
     flushNarration(snapshot.selectionRevision);
   };
 
@@ -254,14 +260,6 @@ function narrate(
       targetHostId: change.targetHostId,
     });
   }
-  // A `null`-selection surface follows the computer that serves
-  // (`useEffectiveHostId`), so it re-points and resets its host-dependent
-  // state when that computer moves, not when a pick that still connects does.
-  // Pinned instances ignore this by construction.
-  notifyEffectiveHostChanged(
-    servingComputerIdOf(move.previous),
-    servingComputerIdOf(move.next),
-  );
   const switched =
     takeover ??
     servingSwitch(change, move, effectiveChanged) ??
@@ -271,8 +269,7 @@ function narrate(
   if (ownActivation) memory.activatedPick = null;
   if (change.cause === "activate") finishActivation(move, memory);
   if (switched !== null && !ownActivation) {
-    memory.lastNotifiedHostId = switched.toHostId;
-    toastSelectionSwitched({
+    const shown = toastSelectionSwitched({
       ...(change.returnedToDepartedHost
         ? { returnedToDepartedHost: true }
         : {}),
@@ -280,9 +277,7 @@ function narrate(
       previousEffectiveHostId: switched.fromHostId,
       hostLabel: hostLabels.labelFor(switched.toHostId),
     });
-  }
-  if (move.next?.kind !== "computer") {
-    memory.lastNotifiedHostId = null;
+    if (shown) memory.lastNotifiedHostId = switched.toHostId;
   }
   if (effectiveChanged) trackEffectiveMove(change.cause);
 }

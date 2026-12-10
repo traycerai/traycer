@@ -10,7 +10,13 @@ import {
 
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { servingBehaviour } from "@traycer-clients/shared/cloud-chat/__tests__/__fixtures__/published-cloud-chat";
+import {
+  assistantMessage,
+  DEFAULT_PUBLISH,
+  publishCloudChat,
+  servingBehaviour,
+  userMessage,
+} from "@traycer-clients/shared/cloud-chat/__tests__/__fixtures__/published-cloud-chat";
 import { chatSubscribeV17 } from "@traycer/protocol/host/agent/gui/contracts";
 import { poolHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
@@ -432,14 +438,31 @@ describe("TabGroupView with the live and published chat renderers", () => {
       servingPeer: { kind: "computer", hostId: "host-1" },
     });
     const readsBeforeBServed = readsByHost.length;
+    fixtureState.cloudResolverFixture = await publishCloudChat({
+      ...DEFAULT_PUBLISH,
+      cohorts: [
+        [
+          userMessage("m-new-user"),
+          assistantMessage("m-new", [
+            {
+              type: "text",
+              blockId: "fresh-text",
+              status: "completed",
+              timestamp: 3,
+              text: "Fresh after B",
+            },
+          ]),
+        ],
+      ],
+    });
     await clearChatPartCache(undefined);
-    await fixtureState.queryClient.invalidateQueries({
+    void fixtureState.queryClient.invalidateQueries({
       predicate: (query) => query.queryKey.includes("cloud-chat"),
     });
     await waitFor(() =>
       expect(readsByHost.length).toBeGreaterThan(readsBeforeBServed),
     );
-    expect(await screen.findByText("here is the change")).not.toBeNull();
+    expect(await screen.findByText("Fresh after B")).not.toBeNull();
     expect(readsByHost).toContain(POOL_ID);
     expect(readsByHost).not.toContain(OWNER_NODE.hostId);
     expect(readsByHost).not.toContain("host-1");
