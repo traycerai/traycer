@@ -2245,7 +2245,6 @@ function retryFailedReads(
   };
 }
 
-/** A re-open that failed over a held answer, drawn above the channel. */
 /**
  * What sits above an open channel whose reading is kept: a stream that closed
  * after its snapshot, a re-open that failed, or, while neither has happened,
@@ -2295,6 +2294,7 @@ function OpenChannelNotices(props: {
   );
 }
 
+/** A re-open that failed over a held answer, drawn above the channel. */
 function ReopenFailureNotice(props: {
   readonly failure: BotTabOpenFailure;
   readonly onReopen: () => void;

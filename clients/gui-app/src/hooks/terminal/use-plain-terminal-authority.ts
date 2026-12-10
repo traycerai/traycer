@@ -320,9 +320,10 @@ function acquireSharedPlainTerminalStream(args: {
     args.streamBinding?.pin();
     const ownerMap = owners;
     let created: SharedPlainTerminalStreamOwner | null = null;
-    // A host that ends the stream while its session stays up (a restarted
-    // host closing the first subscription after its return) is asked once
-    // more per ready edge; one that keeps ending it waits for the next edge.
+    // At most one re-open per ready edge: the edge's own, for a stream it
+    // finds stranded, or else one for a stream the host ends while its
+    // session stays up (a restarted host closing the first subscription
+    // after its return). A host that keeps ending it waits for the next edge.
     let reopenedThisEdge = false;
     const reopenIfStranded = (): void => {
       if (created === null || ownerMap.get(args.ownerKey) !== created) return;
@@ -360,7 +361,7 @@ function acquireSharedPlainTerminalStream(args: {
         if (created === null || ownerMap.get(args.ownerKey) !== created) {
           return;
         }
-        reopenedThisEdge = false;
+        reopenedThisEdge = created.opened.needsReopen();
         reopenIfStranded();
         args.rereadIfUnsettled();
       }),
