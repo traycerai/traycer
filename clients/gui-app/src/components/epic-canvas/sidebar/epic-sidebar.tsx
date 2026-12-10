@@ -5,9 +5,8 @@ import {
 } from "@/stores/host/selection-authority-store";
 import { isCommentArtifactKind } from "@/lib/comments/artifact-comment-kind";
 import { pruneRecoveryTiles } from "@/lib/tab-recovery/history";
-import { chatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
-import type { TaskChatCensus } from "@/lib/bots-in-tasks/classify-task-chat";
-import { useTaskChatCensus } from "@/lib/bots-in-tasks/use-task-chat-census";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 /**
  * This is the main orchestrator that composes extracted sub-components:
  * - epic-sidebar-header.tsx: header with collapse/drag
@@ -1558,20 +1557,20 @@ function SharingPanelBody(props: LeftPanelBodyProps) {
 // its stored title is empty.
 function epicArtifactRecordDisplayTitle(
   record: EpicArtifactProjection | EpicChatProjection,
-  census: TaskChatCensus,
+  chatKind: ChatTitleKind,
 ): string {
   if ("kind" in record) return displayTitle(record.title, record.kind);
-  return displayTitle(record.title, chatTitleKind(record, census));
+  return displayTitle(record.title, chatKind);
 }
 
 function CommentsPanelSubtitle(props: LeftPanelSlotProps) {
   const activeArtifactId = useActiveEpicArtifactId(props.tabId);
   const artifactRecord = useEpicArtifact(activeArtifactId);
-  const census = useTaskChatCensus();
+  const chatKind = useChatTitleKind(artifactRecord?.id ?? null);
   if (artifactRecord === null) return null;
   return (
     <p className="truncate text-overline text-muted-foreground">
-      {epicArtifactRecordDisplayTitle(artifactRecord, census)}
+      {epicArtifactRecordDisplayTitle(artifactRecord, chatKind)}
     </p>
   );
 }

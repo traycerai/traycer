@@ -39,9 +39,10 @@ import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import {
   chatTitleKind,
+  taskChatCensus,
   type ChatTitleKind,
 } from "@/lib/bots-in-tasks/chat-title-kind";
-import { useTaskChatCensus } from "@/lib/bots-in-tasks/use-task-chat-census";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 
 /**
  * How long a `pending` handoff may sit with no projected chat before the
@@ -144,12 +145,13 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
   const handoffCreatedAt = handoff?.createdAt ?? 0;
   const projectedChatId = projectedChat?.id ?? null;
   const projectedChatTitle = projectedChat?.title ?? null;
-  const census = useTaskChatCensus();
   // What the tab is named until the chat has a title. Before the chat
   // projects, the task panel's reading of a chat with no parent - which is
-  // what a handoff creates - names it.
-  const projectedChatTitleKind = useMemo<ChatTitleKind>(() => {
-    if (projectedChat !== null) return chatTitleKind(projectedChat, census);
+  // what a handoff creates - names it. Selected as the kind alone, so a change
+  // to another chat of the task re-renders this only when the kind moves.
+  const projectedChatTitleKind = useMaybeEpicStore<ChatTitleKind>((state) => {
+    if (projectedChat !== null)
+      return chatTitleKind(projectedChat, taskChatCensus(state));
     if (handoffChatId === null) return "chat";
     return chatTitleKind(
       {
@@ -159,9 +161,9 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
         updatedAt: 0,
         archivedAt: null,
       },
-      census,
+      taskChatCensus(state),
     );
-  }, [projectedChat, handoffChatId, census]);
+  }, "chat");
   const adoptableChatId = adoptableChat?.id ?? null;
 
   // Bounded wait for the folded chat to exist at all. The tab is eager-opened

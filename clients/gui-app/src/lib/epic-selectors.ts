@@ -2087,15 +2087,30 @@ export function useEpicTabDisplayTitle(
  * The tab's saved name, except that a chat tab saved under an untitled name -
  * "Untitled agent" from before a bot or thread had its own, or another kind's
  * - reads its kind's name now.
+ *
+ * Only where this task holds the chat, its own record is still untitled, and
+ * its kind is settled. The saved name alone cannot tell an untitled chat from
+ * one a person named "New bot"; its record can, since a typed title lives
+ * there. A chat with no row here - before the task's chats load, after a host
+ * restart, a teammate's or a cloud-only chat - keeps its saved name, which was
+ * chosen from what was known of it when it was opened.
  */
 function useChatTabSnapshotName(node: EpicTabDisplayTitleNode): string {
   return useMaybeEpicStore<string>(
-    (s) =>
-      node.type === "chat" && isUntitledChatName(node.name)
-        ? displayTitle("", chatTitleKindIn(s, node.id))
-        : node.name,
+    (s) => untitledChatTabName(s, node) ?? node.name,
     node.name,
   );
+}
+
+function untitledChatTabName(
+  state: OpenEpicState,
+  node: EpicTabDisplayTitleNode,
+): string | null {
+  if (node.type !== "chat" || !isUntitledChatName(node.name)) return null;
+  if (!Object.hasOwn(state.chats.byId, node.id)) return null;
+  if (state.chats.byId[node.id].title.length > 0) return null;
+  const kind = chatTitleKindIn(state, node.id);
+  return kind === "chat" ? null : displayTitle("", kind);
 }
 
 /** Whether a chat tab's saved name is an untitled fallback rather than a title. */
@@ -2105,7 +2120,9 @@ function isUntitledChatName(name: string): boolean {
     name === displayTitle("", "bot") ||
     name === displayTitle("", "thread") ||
     // The fallback older clients saved.
-    name === "Untitled chat"
+    name === "Untitled chat" ||
+    // The name the drafts list opens an untitled chat under.
+    name === "Agent"
   );
 }
 

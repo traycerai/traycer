@@ -38,9 +38,8 @@ import { usePresentPrOwners } from "@/hooks/pr/use-present-pr-owners";
 import { displayTitle } from "@/lib/display-title";
 import { cn } from "@/lib/utils";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
-import { chatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
-import type { TaskChatCensus } from "@/lib/bots-in-tasks/classify-task-chat";
-import { useTaskChatCensus } from "@/lib/bots-in-tasks/use-task-chat-census";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 
 const DELETED_OWNER_LABEL = "Removed agent";
 const OwnerIcon = EPIC_NODE_ICONS.chat;
@@ -66,7 +65,7 @@ function usePrOwnerResolution(args: {
   readonly openOwner: () => void;
 } {
   const chat = useChatById(args.owner.ownerId);
-  const census = useTaskChatCensus();
+  const titleKind = useChatTitleKind(args.owner.ownerId);
   // A chat predating the per-node `hostId` field falls back to the host the
   // CALLER nominated, exactly as the sidebar's own node opener does - a tile
   // ref has no null host, and refusing to open would be worse than the fallback
@@ -74,7 +73,7 @@ function usePrOwnerResolution(args: {
   const nodeHostId = useEpicNodeHostId(args.owner.ownerId);
   const hostId = nodeHostId ?? args.fallbackHostId;
   const { openTile } = useEpicTileNavigation();
-  const label = resolvePrOwnerLabel(chat, census);
+  const label = resolvePrOwnerLabel(chat, titleKind);
   const { epicId } = args;
   const { ownerId } = args.owner;
   const openOwner = useCallback((): void => {
@@ -101,11 +100,9 @@ function usePrOwnerResolution(args: {
 
 function resolvePrOwnerLabel(
   chat: EpicChatProjection | null,
-  census: TaskChatCensus,
+  titleKind: ChatTitleKind,
 ): string | null {
-  return chat === null
-    ? null
-    : displayTitle(chat.title, chatTitleKind(chat, census));
+  return chat === null ? null : displayTitle(chat.title, titleKind);
 }
 
 /**
@@ -118,9 +115,9 @@ export function PrOwnerLabel(props: {
   readonly className: string | undefined;
 }): ReactNode {
   const chat = useChatById(props.owner?.ownerId ?? null);
-  const census = useTaskChatCensus();
+  const titleKind = useChatTitleKind(props.owner?.ownerId ?? null);
   if (props.owner === null) return null;
-  const label = resolvePrOwnerLabel(chat, census) ?? DELETED_OWNER_LABEL;
+  const label = resolvePrOwnerLabel(chat, titleKind) ?? DELETED_OWNER_LABEL;
   return (
     <span
       className={cn(

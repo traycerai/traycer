@@ -36,12 +36,37 @@ type TaskChatsState = Pick<
   "chats" | "artifacts" | "deletedArtifacts"
 >;
 
+interface CachedCensus {
+  readonly artifactIds: readonly string[];
+  readonly deletedArtifactIds: readonly string[];
+  readonly census: TaskChatCensus;
+}
+
+/**
+ * The last census built per chat id list. A census reads ids only, and each id
+ * list keeps its reference until a chat or an artifact is added or removed, so
+ * every reader of an unchanged task shares one.
+ */
+const censusByChatIds = new WeakMap<readonly string[], CachedCensus>();
+
 /** The open task's chats and artifacts, as the task panel reads its chats. */
 export function taskChatCensus(state: TaskChatsState): TaskChatCensus {
-  return censusOf({
-    chatIds: state.chats.allIds,
-    artifactIds: taskArtifactIds(state),
+  const chatIds = state.chats.allIds;
+  const cached = censusByChatIds.get(chatIds);
+  if (
+    cached !== undefined &&
+    cached.artifactIds === state.artifacts.allIds &&
+    cached.deletedArtifactIds === state.deletedArtifacts.allIds
+  ) {
+    return cached.census;
+  }
+  const census = censusOf({ chatIds, artifactIds: taskArtifactIds(state) });
+  censusByChatIds.set(chatIds, {
+    artifactIds: state.artifacts.allIds,
+    deletedArtifactIds: state.deletedArtifacts.allIds,
+    census,
   });
+  return census;
 }
 
 /**
