@@ -75,6 +75,7 @@ import type {
   fetchTraycerModelsViaHttp,
   fetchSandboxCostsViaHttp,
   fetchSandboxCostViaHttp,
+  fetchSandboxViaHttp,
   getSandboxAutomationViaHttp,
   keepSandboxViaHttp,
   listSandboxesViaHttp,
@@ -161,6 +162,9 @@ const fetchSandboxCostsViaHttpMock = vi.hoisted(() =>
 );
 const fetchSandboxCostViaHttpMock = vi.hoisted(() =>
   vi.fn<typeof fetchSandboxCostViaHttp>(async () => NETWORK_ERROR),
+);
+const fetchSandboxViaHttpMock = vi.hoisted(() =>
+  vi.fn<typeof fetchSandboxViaHttp>(async () => NETWORK_ERROR),
 );
 const fetchSandboxCatalogueViaHttpMock = vi.hoisted(() =>
   vi.fn<typeof fetchSandboxCatalogueViaHttp>(async () => NETWORK_ERROR),
@@ -278,6 +282,7 @@ vi.mock(
     listSandboxesViaHttp: listSandboxesViaHttpMock,
     fetchSandboxCostsViaHttp: fetchSandboxCostsViaHttpMock,
     fetchSandboxCostViaHttp: fetchSandboxCostViaHttpMock,
+    fetchSandboxViaHttp: fetchSandboxViaHttpMock,
     fetchSandboxCatalogueViaHttp: fetchSandboxCatalogueViaHttpMock,
     fetchTraycerModelsViaHttp: fetchTraycerModelsViaHttpMock,
     createSandboxViaHttp: createSandboxViaHttpMock,
@@ -996,6 +1001,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.attachTaskEnvironment,
           RunnerHostInvoke.getSandboxCosts,
           RunnerHostInvoke.getSandboxCost,
+          RunnerHostInvoke.getSandbox,
           RunnerHostInvoke.getSandboxCatalogue,
           RunnerHostInvoke.getTraycerModels,
           RunnerHostInvoke.getTeamChatAutoArchive,
@@ -1249,6 +1255,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.browserViewGuestFrameRehideResult,
           RunnerHostInvoke.browserViewGuestHeldInputReport,
           RunnerHostInvoke.browserViewPagePromptAnswer,
+          RunnerHostInvoke.browserViewPasskeyPickerAnswer,
           RunnerHostInvoke.browserViewAgentFocusReport,
           RunnerHostInvoke.browserViewAttachSurface,
           RunnerHostInvoke.browserViewDetachSurface,
@@ -1263,6 +1270,8 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.browserViewCancelAnnotation,
           RunnerHostInvoke.browserViewSetAnnotationTargetChatLabel,
           RunnerHostInvoke.browserViewAnnotationAttachResult,
+          // Real tabs: closes one task's real tabs in the calling window.
+          RunnerHostInvoke.browserViewCloseRealTabsOfTask,
           // Keychain refactor tickets 07 and 08: the tile-menu clear-site and
           // the whole-jar forget. The host-driven eviction of one site went with
           // the `primaryProfileEvict` frame (universal-sign-in ticket 08).
@@ -1992,6 +2001,7 @@ describe("RunnerIpcBridge", () => {
       [RunnerHostInvoke.listSandboxes, listSandboxesViaHttpMock, []],
       [RunnerHostInvoke.getSandboxCosts, fetchSandboxCostsViaHttpMock, []],
       [RunnerHostInvoke.getSandboxCost, fetchSandboxCostViaHttpMock, ["sbx_1"]],
+      [RunnerHostInvoke.getSandbox, fetchSandboxViaHttpMock, ["sbx_1"]],
       [
         RunnerHostInvoke.getSandboxCatalogue,
         fetchSandboxCatalogueViaHttpMock,
@@ -2472,6 +2482,7 @@ describe("RunnerIpcBridge", () => {
       profileId: "profile-1",
       harnessId: "claude",
       key: apiKey,
+      expectedHostId: null,
     };
     const httpRequestBody = JSON.stringify({
       kind: "api_key",

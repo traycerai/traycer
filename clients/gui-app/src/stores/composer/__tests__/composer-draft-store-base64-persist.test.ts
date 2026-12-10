@@ -122,6 +122,7 @@ describe("composer draft store: base64 strip at the persist boundary", () => {
     // for the b64 absence property, proving the seam that fires the write
     // matches what we drove directly above.
     const fromStorage = persistedDraftsFromLocalStorage();
+    expect(fromStorage[chatDraftKey(epic1Chat(taskId))]).toBeDefined();
     expect(
       containsB64String(fromStorage[chatDraftKey(epic1Chat(taskId))]),
     ).toBe(false);

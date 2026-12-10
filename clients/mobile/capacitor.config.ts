@@ -1,5 +1,9 @@
 import type { CapacitorConfig } from "@capacitor/cli";
 import { KeyboardResize } from "@capacitor/keyboard";
+import { checkoutCommit } from "./scripts/checkout-commit";
+import { resolveMobileEnvironment } from "./scripts/mobile-environment";
+import { sentryDsnFromEnv } from "./scripts/sentry-dsn";
+import { mobileSentryReleaseFromEnv } from "./scripts/sentry-upload";
 
 /**
  * Capacitor configuration for the Traycer mobile runner.
@@ -45,6 +49,40 @@ const pageInspection =
     ? { webContentsDebuggingEnabled: true }
     : {};
 
+/**
+ * Crash reporting for the native layer, read by the iOS and Android shells at
+ * launch from `capacitor.config.json`, before the bridge or the page exist.
+ * `cap sync` evaluates this file in the same release-lane step, and with the
+ * same environment, as the web build, so each value comes from the helper the
+ * page's own value comes from and the two layers report alike. An empty `dsn`
+ * leaves native reporting off, as an empty one does for the page.
+ *
+ * A DSN without a version fails, as the sourcemap upload does: a native build
+ * that reports would otherwise file its crashes under no release.
+ */
+function nativeCrashReporting(env: NodeJS.ProcessEnv): {
+  dsn: string;
+  release: string;
+  environment: string;
+  commit: string;
+} {
+  const dsn = sentryDsnFromEnv(env);
+  const environment = resolveMobileEnvironment(env.TRAYCER_MOBILE_ENV);
+  const release = mobileSentryReleaseFromEnv(env);
+  if (dsn.length > 0 && release.length === 0) {
+    throw new Error(
+      "VITE_APP_VERSION is required with TRAYCER_MOBILE_SENTRY_DSN: it names the native Sentry release",
+    );
+  }
+  return {
+    dsn,
+    release,
+    environment,
+    // Only a shipped bundle names its commit, as on the page (`vite.config.ts`).
+    commit: environment === "dev" ? "" : checkoutCommit(__dirname),
+  };
+}
+
 const config: CapacitorConfig = {
   appId: "com.traycer.app",
   appName: "Traycer",
@@ -76,6 +114,7 @@ const config: CapacitorConfig = {
     Keyboard: {
       resize: KeyboardResize.None,
     },
+    TraycerCrashReporting: nativeCrashReporting(process.env),
   },
 };
 

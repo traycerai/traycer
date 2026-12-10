@@ -1,22 +1,14 @@
-import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type {
   ComposerHostNoticeAction,
   ComposerHostNoticeState,
 } from "@/components/home/composer/composer-host-notice";
 import { openActiveModelPickerForHarness } from "@/lib/commands/active-model-picker-registry";
 import {
-  guiHarnessIdToProviderId,
-  providerDisplayName,
-} from "@/lib/provider-ordering";
-import {
-  agentNotOfferedOnSandboxesLine,
   CANCEL_THE_MESSAGE,
   CHOOSE_ANOTHER_HOST,
-  COULDNT_CHECK_SANDBOX_AGENTS,
   DETAILS,
   modelNotOnSandboxLine,
   OPEN_TERMINAL_INSTEAD,
-  RETRY,
 } from "@/lib/sandboxes/sandbox-strings";
 import type { StagedSandbox } from "@/stores/composer/staged-sandbox-store";
 
@@ -29,28 +21,8 @@ export function stagedSandboxCheckingNotice(
   return notice?.pending === true ? notice : null;
 }
 
-/**
- * The catalogue read ended with nothing to go on - failed, timed out or never
- * allowed - so which agents sandboxes run is unknown. That is never permission:
- * Send is held, nothing is created or woken, and Retry reads the catalogue
- * again. A catalogue that answered without naming its agents (an older server)
- * is an answer, not this.
- */
-export function sandboxAgentsUncheckedNotice(
-  onRetry: () => void,
-): ComposerHostNoticeState {
-  return {
-    kind: "refused",
-    message: COULDNT_CHECK_SANDBOX_AGENTS,
-    action: { label: RETRY, onAction: onRetry },
-  };
-}
-
 export interface SandboxAgentRemedies {
-  /** Opens a model picker on the agents sandboxes offer (`null`: unknown). */
-  readonly onChooseModel?: (
-    offeredAgents: ReadonlyArray<string> | null,
-  ) => void;
+  readonly onChooseModel?: () => void;
   readonly onOpenTerminalInstead?: () => void;
   readonly onChooseAnotherHost?: () => void;
   /** Its label, where it does not open a host chooser. */
@@ -89,29 +61,15 @@ function sandboxAgentSecondaryActions(
   return actions;
 }
 
-export function sandboxAgentDisplayName(harnessId: GuiHarnessId): string {
-  const providerId = guiHarnessIdToProviderId(harnessId);
-  return providerId === null ? harnessId : providerDisplayName(providerId);
-}
-
-/**
- * A pick the sandbox cannot run, whatever the reason. A rejected pick stays
- * selected until the person chooses its replacement, so every such refusal
- * leads with "Choose a model", which opens on what sandboxes offer
- * (`offeredAgents`, the cloud catalogue's list), never on the rail of the
- * host the picker reads. `extra` is a remedy only this refusal has, after
- * the exits.
- */
 export function sandboxAgentRefusedNotice(
   message: string,
-  offeredAgents: ReadonlyArray<string> | null,
   remedies: SandboxAgentRemedies,
   extra: ComposerHostNoticeAction | null,
 ): ComposerHostNoticeState {
   const chooseModel =
     remedies.onChooseModel ??
-    ((offered: ReadonlyArray<string> | null) => {
-      openActiveModelPickerForHarness("traycer", null, offered);
+    (() => {
+      openActiveModelPickerForHarness("traycer", null);
     });
   const exits = sandboxAgentSecondaryActions(remedies);
   return {
@@ -119,7 +77,7 @@ export function sandboxAgentRefusedNotice(
     message,
     action: {
       label: "Choose a model",
-      onAction: () => chooseModel(offeredAgents),
+      onAction: chooseModel,
     },
     secondaryActions: extra === null ? exits : [...exits, extra],
   };
@@ -128,25 +86,10 @@ export function sandboxAgentRefusedNotice(
 /** A Traycer model the sandbox's catalog does not list; the same remedies. */
 export function sandboxModelNotOfferedNotice(
   modelName: string,
-  offeredAgents: ReadonlyArray<string> | null,
   remedies: SandboxAgentRemedies,
 ): ComposerHostNoticeState {
   return sandboxAgentRefusedNotice(
     modelNotOnSandboxLine(modelName),
-    offeredAgents,
-    remedies,
-    null,
-  );
-}
-
-export function sandboxAgentNotOfferedNotice(
-  harnessId: GuiHarnessId,
-  offeredAgents: ReadonlyArray<string> | null,
-  remedies: SandboxAgentRemedies,
-): ComposerHostNoticeState {
-  return sandboxAgentRefusedNotice(
-    agentNotOfferedOnSandboxesLine(sandboxAgentDisplayName(harnessId)),
-    offeredAgents,
     remedies,
     null,
   );

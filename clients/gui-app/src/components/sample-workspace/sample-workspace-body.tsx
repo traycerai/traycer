@@ -1,6 +1,20 @@
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { resolveMinimapVisibleItemCapacity } from "@/components/minimap/minimap-track-geometry";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import { CHAT_SANDBOXES_ROW_CLASS } from "@/components/chat/chat-sandboxes-panel";
+import {
+  SandboxStatusRow,
+  SandboxStatusRowButtonsView,
+} from "@/components/sandboxes/sandbox-status-row";
+import {
+  sandboxCardOffer,
+  sandboxIdleTag,
+  sandboxShapeTags,
+  sandboxStatusPills,
+  sandboxStatusQuiet,
+  sandboxStatusTimer,
+} from "@/lib/sandboxes/sandbox-status-row";
 import {
   useLayoutRegion,
   useRegionGhost,
@@ -60,6 +74,7 @@ import {
   SAMPLE_NO_PENDING_STOPS,
   SAMPLE_QUEUE,
   SAMPLE_RESTORE,
+  SAMPLE_SANDBOXES,
   SAMPLE_SELF_AGENT,
   SAMPLE_TILE_ID,
   SAMPLE_TODO,
@@ -116,6 +131,11 @@ export function SampleWorkspaceBody() {
     regionId: "background",
     instanceId: SAMPLE_TILE_ID,
   });
+  const sandboxesValues = useRegionValues("sandboxes");
+  const sandboxes = useLayoutRegion({
+    regionId: "sandboxes",
+    instanceId: SAMPLE_TILE_ID,
+  });
   // Todo is a dock region with the same Full row / Chip / Hidden semantics as
   // the other three (L-139), so the canvas has to draw it the same way.
   const todoValues = useRegionValues("todo");
@@ -149,6 +169,13 @@ export function SampleWorkspaceBody() {
       hasContent: true,
       ghost: background.ghost,
     },
+    sandboxes: {
+      hotspotRef: sandboxes.ref,
+      editing: sandboxes.editing,
+      shown: sandboxesValues.shown === "shown",
+      hasContent: true,
+      ghost: sandboxes.ghost,
+    },
     todo: {
       hotspotRef: todo.ref,
       editing: todo.editing,
@@ -174,6 +201,11 @@ export function SampleWorkspaceBody() {
     background: dockMemberFolded({
       values: backgroundValues,
       ghost: background.ghost,
+      hasContent: true,
+    }),
+    sandboxes: dockMemberFolded({
+      values: sandboxesValues,
+      ghost: sandboxes.ghost,
       hasContent: true,
     }),
     todo: dockMemberFolded({
@@ -239,6 +271,8 @@ export function SampleWorkspaceBody() {
                   dockOrder={dockOrder}
                   hotspots={hotspots}
                   backgroundItems={SAMPLE_BACKGROUND_ITEMS}
+                  sandboxes={SAMPLE_SANDBOXES}
+                  sandboxRow={sampleSandboxRow}
                   runningManagedCommandCount={0}
                   heldManagedCommandCount={0}
                   portForwardCount={0}
@@ -378,6 +412,45 @@ export function SampleWorkspaceBody() {
         {sidebarSide === "right" ? <SampleWorkspaceSidebar /> : null}
       </div>
     </ComposerTileIdProvider>
+  );
+}
+
+/**
+ * A sample sandbox as the row a chat draws for a real one: the same status
+ * row and the same buttons, fed from the same table, going nowhere. The wired
+ * row is not mounted here because its buttons would act on a sandbox that
+ * does not exist.
+ */
+function sampleSandboxRow(sandbox: SandboxSummary): ReactNode {
+  // A sample sandbox is the person's own, which offers Add credits when out.
+  const offer = sandboxCardOffer(sandbox, true);
+  const shape = sandboxShapeTags(sandbox);
+  const idleTag = sandboxIdleTag(sandbox, sandbox.idleMinutes);
+  return (
+    <SandboxStatusRow
+      density="row"
+      name={sandbox.displayName}
+      pills={sandboxStatusPills(sandbox)}
+      timer={sandboxStatusTimer(sandbox, null)}
+      details={idleTag === null ? shape : [...shape, idleTag]}
+      actions={
+        offer.open ? (
+          <SandboxStatusRowButtonsView
+            name={sandbox.displayName}
+            offer={offer}
+            pendingVerb={null}
+            onOpen={sampleNoop}
+            onRest={sampleNoop}
+            onWake={sampleNoop}
+            onDestroy={sampleNoop}
+          />
+        ) : null
+      }
+      notice={null}
+      quiet={sandboxStatusQuiet(sandbox.state)}
+      className={CHAT_SANDBOXES_ROW_CLASS}
+      testId="sample-sandboxes-row"
+    />
   );
 }
 

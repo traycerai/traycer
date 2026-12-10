@@ -56,7 +56,9 @@ import {
   todoBlockSchema,
   toolCallBlockSchema,
   toolCallBlockSchemaPreFeedbackOrigin,
+  toolCallBlockSchemaPreRemoteShell,
   toolCallBlockSchemaPreSandboxSetupProposal,
+  toolCallBlockSchemaPreSandbox,
   toolCallBlockSchemaPreArtifact,
   toolCallBlockSchemaPreBotSendReceipt,
   toolCallBlockSchemaPreFeedbackDraft,
@@ -265,6 +267,20 @@ const openContentBlockSchemaPreSandboxSetupProposal = lazySchema(() =>
   z.discriminatedUnion("type", [
     ...openBlockOptionsBeforeToolCall,
     toolCallBlockSchemaPreSandboxSetupProposal,
+    ...openBlockOptionsAfterToolCall,
+  ]),
+);
+const openContentBlockSchemaPreSandbox = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    ...openBlockOptionsBeforeToolCall,
+    toolCallBlockSchemaPreSandbox,
+    ...openBlockOptionsAfterToolCall,
+  ]),
+);
+const openContentBlockSchemaPreRemoteShell = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    ...openBlockOptionsBeforeToolCall,
+    toolCallBlockSchemaPreRemoteShell,
     ...openBlockOptionsAfterToolCall,
   ]),
 );
@@ -531,6 +547,23 @@ export const openMessageSchemaPreSandboxSetupProposal = lazySchema(() =>
     openUserMessageSchema,
     openAssistantMessageSchema.extend({
       blocks: z.array(openContentBlockSchemaPreSandboxSetupProposal),
+    }),
+  ]),
+);
+export const openMessageSchemaPreSandbox = lazySchema(() =>
+  z.discriminatedUnion("role", [
+    openUserMessageSchema,
+    openAssistantMessageSchema.extend({
+      blocks: z.array(openContentBlockSchemaPreSandbox),
+    }),
+  ]),
+);
+/** The open rows `chat.subscribe@1.50` ships: the shell stamp names no host. */
+export const openMessageSchemaPreRemoteShell = lazySchema(() =>
+  z.discriminatedUnion("role", [
+    openUserMessageSchema,
+    openAssistantMessageSchema.extend({
+      blocks: z.array(openContentBlockSchemaPreRemoteShell),
     }),
   ]),
 );

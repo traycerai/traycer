@@ -724,3 +724,36 @@ unchanged, and the live stamped leaf is used by the chat store and chat-sync.
 `chat.subscribe@1.48` carries the optional stamp in tool completions and
 message blocks. Earlier negotiated streams receive the ordinary tool call.
 The offer's task links belong to the origin host's local offer record.
+
+### Sandbox creation stamps (chat-sync 1.17)
+
+For each sandbox the agent creates, the host writes its own completed tool-call
+block, stamped with the sandbox's identity and size. The card appears below the
+agent's tool row when the agent has one. For `chat.subscribe` peers below 1.50,
+the host drops the live completion and omits the card block from snapshots and
+ranges. An older app reading a stored chat directly draws the block as a plain
+tool row. Older readers retain unknown block fields in the raw message envelope,
+and the minimum reader floor is unchanged.
+
+### Shell card stamps (chat-sync 1.18)
+
+The shell stamp on a tool-call block (`managedCommand`) accepts three optional
+fields. `hostId` names the host that runs the shell, on a start and on a
+restart stamp, for a shell on the chat's own host as well as on another one.
+On a start stamp, `lastStatus` is the last lifecycle state the chat's host
+learned, and `deleted` says the shell was deleted. The host rewrites the two
+on the stored block as the shell changes, so a card still shows where the shell
+ran and how it ended after the shell's record is removed. A restart stamp
+accepts `deleted` as well: the host sets it on the shell's restart blocks when
+the shell is deleted, and rewrites nothing else on them.
+
+A block written before 1.18 omits all three and parses as it is. A reader with
+the previous interpreted schema strips the keys and draws the card from the
+live shell list alone; the raw message envelope keeps them, and the minimum
+reader floor is unchanged. A fork or a clone copies the stamp as it stood and
+is not rewritten afterwards, so a copied `running` is not proof the shell runs.
+
+Epic 4.0 retains its frozen pre-HTML chat message leaf, and its surface is
+unchanged. `chat.subscribe@1.51` carries the fields in tool completions and
+message blocks. Below 1.51 the host strips them, and omits from the shell list
+every shell that runs on another host.

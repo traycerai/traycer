@@ -125,9 +125,8 @@ export function endCase(): void {
 }
 
 /**
- * The box's editor of a render's tree, once the render's effects have run: the
- * editor is created in an effect (`immediatelyRender: false`), so what it
- * waits on is the act queue, not a clock.
+ * The box's editor of a render's tree, once the render's effects have run, so
+ * what it waits on is the act queue, not a clock.
  */
 export async function settledBoxInput(): Promise<HTMLElement> {
   await ui.rtl.act(async () => {});

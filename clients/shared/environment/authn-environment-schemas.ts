@@ -167,6 +167,56 @@ export const authnHarnessDisconnectResponseSchema = lazySchema(() =>
 /** Equals `MANAGED_PROFILE_IDENTITY_CAPABILITY` in the internal repository. */
 export const MANAGED_PROFILE_IDENTITY_CAPABILITY = "managed_profile_identity";
 
+const managedProfileValueRecordSchema = lazySchema(() =>
+  z.record(z.string(), z.json()),
+);
+
+/**
+ * The `managed_profile` fields authn owns and answers only to a reader that
+ * declares {@link MANAGED_PROFILE_IDENTITY_CAPABILITY}. Equals the fields
+ * `projectManagedProfileValue` strips in the internal repository, which names
+ * them in place and has no constant for them.
+ */
+const MANAGED_PROFILE_SERVER_OWNED_FIELDS: ReadonlySet<string> = new Set([
+  "bindingVersion",
+  "custodyVersion",
+  "spendScopeKey",
+  "custodianSignOutCause",
+  "mergedInto",
+]);
+
+/**
+ * A `managed_profile` value as a reader without that capability reads it. A
+ * write built from it sends none of authn's fields, so authn keeps the stored
+ * ones.
+ */
+export function releasedManagedProfileValue(
+  value: unknown,
+): z.infer<typeof managedProfileValueRecordSchema> {
+  return Object.fromEntries(
+    Object.entries(managedProfileValueRecordSchema.parse(value)).filter(
+      ([field]) => !MANAGED_PROFILE_SERVER_OWNED_FIELDS.has(field),
+    ),
+  );
+}
+
+const foldedManagedProfileSchema = lazySchema(() =>
+  z.object({ mergedInto: z.string() }),
+);
+
+/**
+ * The profile id whose item authn reads `profileId`'s account from: the entry
+ * a folded member's value names, else `profileId` itself. authn never chains
+ * `mergedInto`, so one hop reaches it.
+ */
+export function managedProfileEntryId(
+  value: unknown,
+  profileId: string,
+): string {
+  const folded = foldedManagedProfileSchema.safeParse(value);
+  return folded.success ? folded.data.mergedInto : profileId;
+}
+
 export const authnManagedProfileBindingSchema = lazySchema(() =>
   z.object({
     bindingVersion: credentialVersionSchema.optional(),
@@ -285,10 +335,19 @@ export const authnUndoConflictSchema = lazySchema(() =>
   }),
 );
 
-/** A seat stored on the retired Viewer role answers `null`, which reads as `viewer`. */
+/** A seat stored on the Viewer role answers `viewer` or `null`; both read as `viewer`. */
 export const authnMemberRoleSchema = lazySchema(() =>
   z
     .enum(["admin", "editor", "viewer"])
     .nullable()
     .transform((role) => role ?? "viewer"),
+);
+
+/** The reader's own seat, as a team's members read (`.../members`) states it. */
+export const authnOwnSeatSchema = lazySchema(() =>
+  z.object({
+    viewer: z.object({
+      effectiveRole: authnMemberRoleSchema,
+    }),
+  }),
 );

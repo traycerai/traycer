@@ -124,6 +124,8 @@ function readyRemoteSession(): FakeRemoteSession {
     onClosed: () => () => undefined,
     subscribeAvailabilityRecovered: () => () => undefined,
     subscribeReadinessLost: () => () => undefined,
+    isHostAttached: () => !closed,
+    subscribeHostAttached: () => () => undefined,
     getMethodSupport: () => "supported",
     getMethodSchemaVersion: () => ({ major: 1, minor: 0 }),
     subscribeMethodSupport: () => () => undefined,

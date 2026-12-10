@@ -132,7 +132,8 @@ describe("traycer host doctor exit code", () => {
     });
     if (issue === null) throw new Error("expected an issue");
     vi.resetModules();
-    vi.doMock("../../doctor", () => ({
+    vi.doMock("../../doctor", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("../../doctor")>()),
       runDoctor: async () => ({ issues: [issue] }),
     }));
     vi.doMock("../../host/lifecycle-snapshot", () => ({

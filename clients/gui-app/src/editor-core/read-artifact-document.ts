@@ -7,6 +7,11 @@ type TrackArtifactNode = (element: Y.XmlElement, node: ProseMirrorNode) => void;
 export interface ReadArtifactDocumentOptions {
   /** Called with each decoded element, so replay can record its binding. */
   readonly trackNode: TrackArtifactNode | undefined;
+  /** Keep the boundaries of Y text leaves before ProseMirror joins adjacent runs. */
+  readonly trackText?: (
+    text: Y.XmlText,
+    nodes: readonly ProseMirrorNode[],
+  ) => void;
   /**
    * Element names this read leaves out of the decoded document instead of
    * failing on them. Leaving an element out changes only the decoded copy;
@@ -32,17 +37,24 @@ const OVERLAPPING_MARK_SUFFIX = /--[a-zA-Z0-9+/=]{8}$/;
 function readMarks(schema: Schema, attributes: unknown): Mark[] {
   if (attributes === undefined) return [];
   if (!isRecord(attributes)) throw new Error("Invalid body text attributes");
-  return Object.entries(attributes).map(([name, value]) => {
-    const markName = name.replace(OVERLAPPING_MARK_SUFFIX, "");
-    if (!Object.hasOwn(schema.marks, markName))
-      throw new UndeclaredArtifactContentError("mark", markName);
-    // The binding accepts scalar flags for marks such as bold. They supply
-    // no named attributes, so let the schema apply defaults or reject them.
-    return schema.mark(markName, isRecord(value) ? value : undefined);
-  });
+  return Object.entries(attributes).map(([name, value]) =>
+    readArtifactMark(schema, name, value),
+  );
 }
 
-function readText(schema: Schema, text: Y.XmlText): ProseMirrorNode[] {
+export function readArtifactMark(
+  schema: Schema,
+  name: string,
+  value: unknown,
+): Mark {
+  const markName = name.replace(OVERLAPPING_MARK_SUFFIX, "");
+  if (!Object.hasOwn(schema.marks, markName))
+    throw new UndeclaredArtifactContentError("mark", markName);
+  // Scalar flags for marks such as bold supply no named attributes.
+  return schema.mark(markName, isRecord(value) ? value : undefined);
+}
+
+function readArtifactText(schema: Schema, text: Y.XmlText): ProseMirrorNode[] {
   const delta: unknown = text.toDelta();
   if (!Array.isArray(delta)) throw new Error("Invalid body text delta");
   return delta.map((operation: unknown) => {
@@ -70,7 +82,9 @@ function readElement(
     if (!(child instanceof Y.XmlText))
       throw new Error("Invalid body element child");
 
-    for (const node of readText(schema, child)) content.push(node);
+    const text = readArtifactText(schema, child);
+    options.trackText?.(child, text);
+    for (const node of text) content.push(node);
   }
   if (!Object.hasOwn(schema.nodes, element.nodeName))
     throw new UndeclaredArtifactContentError("node", element.nodeName);

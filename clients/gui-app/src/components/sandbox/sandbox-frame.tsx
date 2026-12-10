@@ -20,6 +20,8 @@ import {
 } from "react";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { getClientAppVersionLabel } from "@/lib/app-version";
+import { inAppPage, postToFrame } from "@/lib/canvas-page";
+import { attachGuestFramePressRelay } from "@/lib/guest-frame-press-relay";
 import { readCssVar } from "@/lib/css-color";
 import { getResolvedTheme, subscribeResolvedTheme } from "@/lib/theme-applier";
 import { isMac } from "@/lib/keybindings/platform";
@@ -348,13 +350,14 @@ function hostContextFor(
 /**
  * Re-dispatch a chord the page forwarded, as if it had been pressed on the
  * frame element: the app's keybinding provider listens on `window` in the
- * capture phase, so the event reaches it exactly like a native keydown.
+ * capture phase, so the event reaches it exactly like a native keydown. A
+ * frame in a canvas page is pressed where the app's page hears it.
  */
 function replayShortcut(
   iframe: HTMLIFrameElement,
   press: SandboxShortcutPress,
 ) {
-  iframe.dispatchEvent(
+  inAppPage(iframe).dispatchEvent(
     new KeyboardEvent("keydown", {
       key: press.key,
       code: press.code,
@@ -566,7 +569,12 @@ export function SandboxFrame(props: SandboxFrameProps) {
   const onShortcut = useEffectEvent((press: SandboxShortcutPress) => {
     const iframe = frameRef.current;
     if (iframe === null) return;
-    if (iframe.ownerDocument.activeElement !== iframe) return;
+    const page = iframe.ownerDocument;
+    if (page.activeElement !== iframe) return;
+    // A canvas page goes on naming the frame it last focused after the app's
+    // page takes the focus, so a frame there has the keyboard only while its
+    // page has the focus too.
+    if (page !== document && !page.hasFocus()) return;
     replayShortcut(iframe, press);
   });
   const onScrollGesture = useEffectEvent(
@@ -771,7 +779,7 @@ export function SandboxFrame(props: SandboxFrameProps) {
               styles: { variables: served.theme.variables },
             },
       hostVersion: getClientAppVersionLabel(),
-      post: (message) => iframe.contentWindow?.postMessage(message, "*"),
+      post: (message) => postToFrame(iframe, message),
       events: {
         onHtmlZoom,
         onHtmlScroll,
@@ -801,7 +809,15 @@ export function SandboxFrame(props: SandboxFrameProps) {
     const handleLoad = (): void => bridge.frameLoaded();
     win.addEventListener("message", handleMessage);
     iframe.addEventListener("load", handleLoad);
+    // A frame in another page (a canvas page) announces a press into it in
+    // that page; the relay for this page (`useGuestFramePressRelay`) never
+    // hears it.
+    const detachPressRelay =
+      win === window
+        ? null
+        : attachGuestFramePressRelay(() => frameRef.current, win.document);
     return () => {
+      detachPressRelay?.();
       win.removeEventListener("message", handleMessage);
       iframe.removeEventListener("load", handleLoad);
       bridge.dispose();

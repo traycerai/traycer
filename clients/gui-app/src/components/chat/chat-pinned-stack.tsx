@@ -41,6 +41,11 @@ interface TodoCounts {
 
 export function PinnedTodoPanel(props: {
   readonly todo: PinnedTodoSnapshot;
+  /**
+   * This chat's turn is running. The list outlives the turn that wrote it, so
+   * an item it left in progress is not, by itself, work going on.
+   */
+  readonly turnRunning: boolean;
   readonly scrollRegionMaxHeightClass: string;
   /** A hairline above this panel, because a sibling drew before it in the
    *  dock's shared frame (L-97). */
@@ -100,6 +105,7 @@ export function PinnedTodoPanel(props: {
             <LivePulse
               size="xs"
               tone="active"
+              running={props.turnRunning}
               ariaLabel="Todo in progress"
               className={undefined}
             />

@@ -1,6 +1,14 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { useState, type ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type Mock,
+} from "vitest";
 import {
   KEYBOARD_FOCUS_OWNER_PROPS,
   useKeyboardFocusLayoutWithin,
@@ -194,6 +202,49 @@ describe("useShortKeyboardViewport", () => {
     raiseNativeKeyboard(IPHONE_17);
     render(<ShortProbe />);
     expect(isShort()).toBe(false);
+  });
+
+  describe("outside the phone shell", () => {
+    function desktopWithShortKeyboardViewport(): {
+      readonly clientHeightReads: Mock<() => number>;
+      readonly viewport: FakeVisualViewport;
+    } {
+      setPhoneLayoutOnly(false);
+      window.innerWidth = 1280;
+      // Open native keyboard over a window that would read as short.
+      raiseNativeKeyboard(IPHONE_17);
+      const clientHeightReads = vi.fn(() => IPHONE_17.height);
+      Object.defineProperty(document.documentElement, "clientHeight", {
+        get: clientHeightReads,
+        configurable: true,
+      });
+      const viewport = new FakeVisualViewport();
+      viewport.height = 100;
+      installVisualViewport(viewport);
+      return { clientHeightReads, viewport };
+    }
+
+    it("reads no layout height, whatever the keyboard and viewport say", () => {
+      const { clientHeightReads } = desktopWithShortKeyboardViewport();
+      render(<ShortProbe />);
+      expect(isShort()).toBe(false);
+      expect(clientHeightReads).not.toHaveBeenCalled();
+    });
+
+    it("listens to no visual viewport resize or scroll", () => {
+      const { viewport } = desktopWithShortKeyboardViewport();
+      const addListener = vi.spyOn(viewport, "addEventListener");
+      render(<ShortProbe />);
+      expect(addListener).not.toHaveBeenCalled();
+    });
+
+    it("keeps the focus layout out of a focused scope with the keyboard up", () => {
+      const { clientHeightReads } = desktopWithShortKeyboardViewport();
+      render(<Owners />);
+      focus("Reply");
+      expect(within("reply")).toBe(false);
+      expect(clientHeightReads).not.toHaveBeenCalled();
+    });
   });
 
   describe("on Android, which resizes the window and writes no inset", () => {

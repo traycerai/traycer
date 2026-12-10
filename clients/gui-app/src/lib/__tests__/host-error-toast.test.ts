@@ -14,11 +14,14 @@ vi.mock("sonner", () => {
     toast: Object.assign(base, {
       error: vi.fn(),
       success: vi.fn(),
+      dismiss: vi.fn(),
     }),
   };
 });
 
 import { toast } from "sonner";
+import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
+import { recordHostOfFailedCall } from "@traycer-clients/shared/host-transport/host-failure-peer";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { HostBelowMinimumError } from "@/lib/host/host-below-minimum-error";
 import { TileDoorCoverLayer } from "@/components/hosts/tile-door-cover";
@@ -47,6 +50,11 @@ import {
   isUnknownOutcomeTransportFailure,
   HOST_UNSUPPORTED_MESSAGE,
 } from "@/lib/host-error-toast";
+import {
+  ConfigurationNotReadError,
+  SettingsSaveSignInEndedError,
+} from "@/lib/environment/settings-save-follow";
+import { useSaveNotice } from "@/hooks/environment/use-save-notice";
 import { HOST_UPDATE_SKEW_COPY } from "@/lib/host/version-skew-copy";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
@@ -236,6 +244,83 @@ describe("toastFromHostError", () => {
     expect(toast.error).toHaveBeenCalledWith(
       "Managed by your environment — sign in there.",
     );
+  });
+
+  it("shows the app's own sentence for a save whose computer left its environment", () => {
+    toastFromHostError(
+      makeError(
+        "host-left-environment",
+        "These settings no longer apply to this computer. Nothing was saved.",
+      ),
+      "Couldn't remove profile.",
+    );
+    expect(toast.error).toHaveBeenCalledWith(
+      "These settings no longer apply to this computer. Nothing was saved.",
+    );
+  });
+
+  it("shows its own sentence for a computer that has not read its configuration yet, and the fallback for a plain error of the same words", () => {
+    const message =
+      "This computer hasn't read your configuration yet. Try again in a moment.";
+    toastFromHostError(
+      new ConfigurationNotReadError("environment.configuration.item.write"),
+      "Couldn't remove profile.",
+    );
+    expect(toast.error).toHaveBeenLastCalledWith(message);
+
+    toastFromHostError(
+      makeError("RPC_ERROR", message),
+      "Couldn't remove profile.",
+    );
+    expect(toast.error).toHaveBeenLastCalledWith("Couldn't remove profile.");
+  });
+
+  describe("a save whose sign-in ended", () => {
+    const priorMetadata = useAuthStore.getState().contextMetadata;
+
+    afterEach(() => {
+      useAuthStore.setState({ contextMetadata: priorMetadata });
+    });
+
+    function endedOnAnOpenPage(): {
+      readonly error: SettingsSaveSignInEndedError;
+      readonly closePage: () => void;
+    } {
+      useAuthStore.setState({
+        contextMetadata: { userId: "user-a", username: "user-a" },
+      });
+      const page = renderHook(() => useSaveNotice());
+      return {
+        error: new SettingsSaveSignInEndedError(
+          "providers.setEnabled",
+          page.result.current(),
+          null,
+          null,
+        ),
+        closePage: page.unmount,
+      };
+    }
+
+    it("toasts exactly the page's fallback while its page is open, with no report-issue action even where one is offered", () => {
+      const { error } = endedOnAnOpenPage();
+      useDesktopDialogStore.setState({ reportIssueAvailable: true });
+      try {
+        toastFromHostError(error, "Couldn't remove profile.");
+      } finally {
+        useDesktopDialogStore.setState({ reportIssueAvailable: false });
+      }
+      expect(toast.error).toHaveBeenCalledTimes(1);
+      expect(toast.error).toHaveBeenCalledWith("Couldn't remove profile.");
+    });
+
+    it("toasts nothing once its page has closed", () => {
+      const { error, closePage } = endedOnAnOpenPage();
+      closePage();
+
+      toastFromHostError(error, "Couldn't remove profile.");
+
+      expect(toast.error).not.toHaveBeenCalled();
+    });
   });
 
   it("shows last-owner copy when the host message preserves that reason", () => {
@@ -1908,5 +1993,59 @@ describe("unary credential refusals through the renderer messenger chain", () =>
       id: "host-error:UNAUTHORIZED:UNAUTHORIZED",
       cancel: null,
     });
+  });
+});
+
+describe("profile refusals by code", () => {
+  const DISABLED_SENTENCE =
+    "Profile disabled — enable it or choose another profile";
+  const FALLBACK = "Couldn't start the agent.";
+
+  beforeEach(() => {
+    useDesktopDialogStore.setState({ reportIssueAvailable: true });
+  });
+
+  afterEach(() => {
+    useDesktopDialogStore.setState({ reportIssueAvailable: false });
+    vi.mocked(toast.error).mockClear();
+  });
+
+  const toasters = [
+    ["toastFromHostErrorWithDetail", toastFromHostErrorWithDetail],
+    ["toastFromHostError", toastFromHostError],
+  ] as const;
+
+  describe.each(toasters)("%s", (_name, toaster) => {
+    // An older host sends this sentence under RPC_ERROR; it keeps the
+    // fallback-plus-detail toast and its report action.
+    it("leaves the disabled sentence under RPC_ERROR as a reportable fallback", () => {
+      toaster(makeError("RPC_ERROR", DISABLED_SENTENCE), FALLBACK);
+
+      const [message, options] = vi.mocked(toast.error).mock.calls[0] ?? [];
+      expect(message).toBe(
+        toaster === toastFromHostErrorWithDetail
+          ? `${FALLBACK} ${DISABLED_SENTENCE}`
+          : FALLBACK,
+      );
+      expect(options?.cancel).toMatchObject({ label: "Report issue" });
+    });
+
+    // A computer recorded on the refusal adds no button: Settings may not
+    // show that computer's accounts.
+    it.each([
+      ["PROFILE_DISABLED", DISABLED_SENTENCE],
+      ["PROFILE_NOT_FOUND", "That profile no longer exists. Choose a profile."],
+    ] as const)(
+      "shows %s from a known computer as its sentence alone",
+      (code, sentence) => {
+        const error = makeError(code, sentence);
+        recordHostOfFailedCall(error, "host-b");
+
+        toaster(error, FALLBACK);
+
+        expect(toast.error).toHaveBeenCalledTimes(1);
+        expect(toast.error).toHaveBeenCalledWith(sentence);
+      },
+    );
   });
 });

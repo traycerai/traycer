@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   createArtifactBodyConvergence,
   type BodyProgressDestination,
@@ -257,7 +257,7 @@ describe("artifact body convergence", () => {
     expect(destination.placeCalls[1]?.proof).toBe(destination.proof);
   });
 
-  it("reports a synchronous place throw as blocked until proof changes", async () => {
+  it("reports a synchronous place throw and retries on a later host frame", () => {
     const { registry, failures } = createRegistry();
     const destination = new FakeDestination();
     const failure = new Error("stage failed");
@@ -267,15 +267,32 @@ describe("artifact body convergence", () => {
     };
     registry.add({ id: "throwing-cut" });
     registry.repoint(destination);
-    await Promise.resolve();
-    await Promise.resolve();
 
     expect(failures).toEqual([failure]);
-    destination.emit("proof");
+    destination.emit("capture");
     expect(destination.placeCalls).toHaveLength(1);
-
-    destination.proof = { id: "after-throw" };
     destination.emit("proof");
+    expect(destination.placeCalls).toHaveLength(2);
+  });
+
+  it("retries an ambiguous admission refusal when admission recovers before the answer", async () => {
+    const { registry } = createRegistry();
+    const destination = new FakeDestination();
+    let secondAttempt!: () => void;
+    const secondAttemptReached = new Promise<void>((resolve) => {
+      secondAttempt = resolve;
+    });
+    destination.placeBehavior = (_call, pending) => {
+      if (destination.placeCalls.length === 1) {
+        destination.emit("admission");
+        return Promise.resolve({ kind: "wait", for: "authority" });
+      }
+      secondAttempt();
+      return pending;
+    };
+    registry.add({ id: "admission-recovered-cut" });
+    registry.repoint(destination);
+    await secondAttemptReached;
     expect(destination.placeCalls).toHaveLength(2);
   });
 
@@ -419,6 +436,67 @@ describe("artifact body convergence", () => {
 
     expect(destination.placeCalls).toHaveLength(2);
     expect(destination.placeCalls[1]?.proof).toBe(destination.proof);
+  });
+
+  it("retries an unplaced cut only when new work or a proof frame arrives", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const { registry } = createRegistry();
+    const destination = new FakeDestination();
+    const proof = destination.proof;
+    const placements: Promise<BodyProgressResult>[] = [];
+    destination.placeBehavior = (_call, pending) => {
+      placements.push(pending);
+      return pending;
+    };
+    const first = { id: "unplaced-cut" };
+    const second = { id: "new-cut" };
+    const third = { id: "new-cut-during-placement" };
+    registry.add(first);
+    registry.repoint(destination);
+    destination.placeCalls[0].resolve({ kind: "unplaced" });
+    await placements[0];
+
+    expect(registry.progressForTests()).toMatchObject({
+      placing: false,
+      awaiting: "unplaced",
+    });
+    destination.emit("capture");
+    registry.add(first);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(destination.placeCalls).toHaveLength(1);
+
+    registry.add(second);
+    expect(destination.placeCalls.map(({ cuts }) => cuts)).toEqual([
+      [first],
+      [first, second],
+    ]);
+    registry.add(third);
+    destination.emit("capture");
+    expect(destination.placeCalls).toHaveLength(2);
+    expect(destination.placeCalls[1].signal.aborted).toBe(false);
+    destination.placeCalls[1].resolve({ kind: "unplaced" });
+    await placements[1];
+
+    expect(destination.placeCalls.slice(2).map(({ cuts }) => cuts)).toEqual([
+      [first, second, third],
+    ]);
+    destination.placeCalls[2].resolve({ kind: "unplaced" });
+    await placements[2];
+    destination.emit("capture");
+    expect(destination.placeCalls).toHaveLength(3);
+
+    destination.emit("proof");
+    expect(destination.placeCalls).toHaveLength(4);
+    expect(destination.placeCalls[3].proof).toBe(proof);
+    expect(destination.placeCalls[3].cuts).toEqual([first, second, third]);
+    destination.placeCalls[3].resolve({ kind: "unplaced" });
+    await placements[3];
+    expect(destination.placeCalls).toHaveLength(4);
+    expect(destination.acquireCount).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("retires exact coverage once and preserves a later edit", async () => {

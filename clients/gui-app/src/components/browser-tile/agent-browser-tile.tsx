@@ -24,6 +24,7 @@ import { BrowserTileFindAdapterBridge } from "@/components/epic-canvas/renderers
 import { BrowserTileCertificateInterstitial } from "@/components/epic-canvas/renderers/browser-tile-status-panels";
 import { OverGuestPage } from "@/components/browser-tile/over-guest-page";
 import { BrowserTileToolbar } from "@/components/epic-canvas/renderers/browser-tile-toolbar";
+import { BrowserPasskeyCard } from "./browser-passkey-card";
 import { BrowserPromptCard } from "./browser-prompt-card";
 import { BrowserStartPage } from "./browser-start-page";
 import { useBrowserAddressShortcut } from "@/lib/browser-view/tiles/browser-address-shortcut";
@@ -42,6 +43,7 @@ import {
 } from "@/components/epic-canvas/renderers/browser-sessions-context";
 import { PRIMARY_TILE_CHROME_CAPABILITIES } from "@/components/epic-canvas/renderers/tile-controller";
 import { useBrowserAnnotationSession } from "@/hooks/browser/use-browser-annotation-session";
+import { useRemoteBrowserComputerName } from "@/hooks/browser/use-remote-browser-computer-name";
 import { useElectronTabChrome } from "@/components/epic-canvas/renderers/use-electron-tile-chrome";
 import { isSameBrowserViewTile } from "@/lib/browser-view/tiles/browser-view-keys";
 import {
@@ -49,8 +51,13 @@ import {
   focusBrowserGuestOnceShown,
 } from "@/lib/browser-view/guest/persistent-browser-guest-host";
 import { resolveTileOverlay } from "@/components/epic-canvas/renderers/resolve-tile-overlay";
-import type { TileOverlaySurface } from "@/components/epic-canvas/renderers/resolve-tile-overlay";
 import type {
+  TileOverlaySurface,
+  TileOverlayView,
+} from "@/components/epic-canvas/renderers/resolve-tile-overlay";
+import { BROWSER_VIEW_CERTIFICATE_ERROR_REASON } from "@traycer-clients/shared/platform/browser-view";
+import type {
+  BrowserViewCertificateErrorChange,
   BrowserViewNativeTabStatusChange,
   BrowserViewStatus,
   BrowserViewViewportPresetId,
@@ -682,11 +689,20 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     };
   }, [bindSurface, bindingId, registrationId, showStartPage, tileKey, visible]);
 
-  const overlay = resolveTileOverlay(
+  const remoteComputerName = useRemoteBrowserComputerName(hostId);
+  const shownCertificateError = reportedCertificateError(
+    certificateError,
     effectiveStatus,
-    surfaceReady,
-    navigationStalled,
-    reading.documentCommitted,
+    effectiveStatusReason,
+  );
+  const overlay = withCertificateCard(
+    shownCertificateError !== null,
+    resolveTileOverlay(
+      effectiveStatus,
+      surfaceReady,
+      navigationStalled,
+      reading.documentCommitted,
+    ),
   );
 
   return (
@@ -708,7 +724,11 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
         tileKey={tileKey}
       />
       <BrowserTileToolbar
-        controller={{ ...chromeController, viewport: viewport.controller }}
+        controller={{
+          ...chromeController,
+          computerName: remoteComputerName,
+          viewport: viewport.controller,
+        }}
         loading={effectiveStatus === "loading"}
         pictureInPicture={{
           disabled: props.onConvertToPip === null,
@@ -759,9 +779,14 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
           registrationId={registrationId}
           focusPage={focusPage}
         />
+        <BrowserPasskeyCard
+          shown={shouldAttachSurface(visible, showStartPage)}
+          registrationId={registrationId}
+          focusPage={focusPage}
+        />
         <OverGuestPage registrationId={registrationId}>
           <BrowserTileCertificateInterstitial
-            certificateError={certificateError}
+            certificateError={shownCertificateError}
             proceeding={certificateProceeding}
             onProceed={proceedCertificate}
           />
@@ -769,6 +794,37 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
       </BrowserViewportFrame>
     </div>
   );
+}
+
+/**
+ * The certificate card, while the tab's status still reports its error. Main
+ * leaves that status only through another one - a navigation that commits, a
+ * new load, a crash - whoever drove the tab, so a card the tile's own
+ * controls never cleared stops showing then, and cannot hide a later dead
+ * surface.
+ */
+function reportedCertificateError(
+  certificateError: BrowserViewCertificateErrorChange | null,
+  status: BrowserViewStatus,
+  reason: string | null,
+): BrowserViewCertificateErrorChange | null {
+  if (status !== "dead") return null;
+  if (reason !== BROWSER_VIEW_CERTIFICATE_ERROR_REASON) return null;
+  return certificateError;
+}
+
+/**
+ * A certificate error arrives as a `dead` status and as its own card, which
+ * names the error and carries Proceed. The card is the whole surface for it:
+ * the tile's overlay is neither drawn nor in the way while the card is up, or
+ * its dead surface would sit over the card.
+ */
+function withCertificateCard(
+  certificateCardShown: boolean,
+  overlay: TileOverlayView,
+): TileOverlayView {
+  if (!certificateCardShown) return overlay;
+  return { visible: false, blocking: false, surface: "loading" };
 }
 
 /**
@@ -854,9 +910,7 @@ function ElectronTabSurfaceStatus(props: ElectronTabSurfaceStatusProps) {
   if (props.surface === "dead") {
     return (
       <>
-        <div className="text-ui-base font-medium">
-          Agent browser unavailable
-        </div>
+        <div className="text-ui-base font-medium">Browser tab unavailable</div>
         <ElectronTabSurfaceReason reason={props.reason} hostId={props.hostId} />
       </>
     );

@@ -1,7 +1,3 @@
-import {
-  isManagedCliAuth,
-  managedSignInRefusal,
-} from "../internal/managed-host-auth";
 import type { BotRecord } from "@traycer/protocol/host/bot/schemas";
 import {
   readHostOwnershipViaHttp,
@@ -18,7 +14,7 @@ import {
 } from "../internal/bot-host";
 import { resolveHostAuth } from "../internal/host-auth";
 import {
-  HOST_OWNERSHIP_UNCONFIRMED_MESSAGE,
+  ownershipUnconfirmedCliError,
   signedOutCliError,
 } from "../internal/host-door-words";
 import type { CommandFn } from "../runner/runner";
@@ -64,7 +60,6 @@ export interface BotListGroup {
  */
 export function buildBotListCommand(): CommandFn {
   return async () => {
-    if (isManagedCliAuth()) throw managedSignInRefusal();
     const [signedIn, bots] = await Promise.all([
       readSignInEnvironments(ownershipUnconfirmedCliError),
       listBots(),
@@ -195,15 +190,6 @@ async function environmentsOnThisComputer(
     },
   );
   return environmentsOf(signedIn.environments, read);
-}
-
-function ownershipUnconfirmedCliError(): CliError {
-  return cliError({
-    code: CLI_ERROR_CODES.CLOUD_UNREACHABLE,
-    message: HOST_OWNERSHIP_UNCONFIRMED_MESSAGE,
-    details: null,
-    exitCode: 1,
-  });
 }
 
 function environmentsOf(

@@ -6,6 +6,8 @@ import { useProviderTerminalLogin } from "@/hooks/providers/use-provider-termina
 import { useLandingProviderStartTerminalLogin } from "@/hooks/providers/use-landing-provider-terminal-login";
 import type { ProviderSetupGuidance } from "@/lib/providers/provider-setup-guidance";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
+import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
+import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 
 interface ProviderSetupTerminalActionProps {
   readonly providerId: ProviderId;
@@ -70,7 +72,7 @@ function EpicSetupTerminalButton(props: {
     <SetupTerminalButton
       guidance={props.guidance}
       isPending={login.isPending}
-      credentialRefusal={login.credentialRefusal}
+      unavailableHint={null}
       onStart={() => {
         props.onBeforeStart();
         login.start();
@@ -91,11 +93,13 @@ function LandingSetupTerminalButton(props: {
     hostId: props.runTargetHostId,
     launchedFromSessionId: null,
   });
+  // A Start page open before its host: the terminal is minted on that host.
+  const hostStarting = useHostReadinessController().startPageAwaitingHost;
   return (
     <SetupTerminalButton
       guidance={props.guidance}
       isPending={login.isPending}
-      credentialRefusal={login.credentialRefusal}
+      unavailableHint={hostStarting ? HOST_PROGRESS_IDLE_HEADING : null}
       onStart={() => {
         // Binds the start page BEFORE the request: the panel this terminal
         // opens into is mounted per bound draft, so resolving after the host
@@ -115,8 +119,11 @@ function LandingSetupTerminalButton(props: {
 function SetupTerminalButton(props: {
   readonly guidance: ProviderSetupGuidance;
   readonly isPending: boolean;
-  /** A sandbox: the button is disabled and this replaces the hint. */
-  readonly credentialRefusal: string | null;
+  /**
+   * Why the terminal cannot start now (a host still starting): the button is
+   * disabled and this replaces the hint.
+   */
+  readonly unavailableHint: string | null;
   readonly onStart: () => void;
 }): ReactNode {
   return (
@@ -125,14 +132,14 @@ function SetupTerminalButton(props: {
         type="button"
         size="sm"
         variant="secondary"
-        disabled={props.isPending || props.credentialRefusal !== null}
+        disabled={props.isPending || props.unavailableHint !== null}
         onClick={props.onStart}
       >
         {props.guidance.terminalActionLabel}
         {props.isPending ? <MutedAgentSpinner /> : null}
       </Button>
       <span className="text-left text-ui-xs text-muted-foreground">
-        {props.credentialRefusal ?? props.guidance.terminalHint}
+        {props.unavailableHint ?? props.guidance.terminalHint}
       </span>
     </div>
   );

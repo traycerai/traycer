@@ -59,6 +59,7 @@ function makeEnsureOptions(
     adoption: undefined,
     lifecycleOrigin: "terminal",
     beforeMutate: null,
+    beforeLifecycleMutation: null,
     ...overrides,
   };
 }

@@ -1,10 +1,4 @@
-import {
-  act,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-} from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createContext, use, useSyncExternalStore } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -264,74 +258,43 @@ describe("focus in a collaborative document tile", () => {
   });
 
   it.each(["comment anchors", "the placeholder"])(
-    "keeps the caret when %s rebuild the editor on the same document",
+    "keeps the caret when %s change on the same document",
     async (change) => {
       const { update } = await mountTile("focus-rebuild");
       const oldEditor = placeCaret();
       if (change === "comment anchors") projection.commentsUnavailable = true;
       else projection.children = ["child"];
       update(false);
-      expect(editorRoot()).not.toBe(oldEditor);
+      expect(editorRoot()).toBe(oldEditor);
       expectCaret();
     },
   );
 
-  it("gives the caret back after a read-only editor is replaced on the same document", async () => {
-    const { update } = await mountTile("focus-permission");
+  it("keeps the editor and caret through a read-only flip", async () => {
+    const { rig, update } = await mountTile("focus-permission");
     const oldEditor = placeCaret();
     projection.viewer = true;
+    act(() => {
+      rig.poolHandle.store.setState({
+        displayedWriterByArtifactId: { [rig.documents[0].artifactId]: "lost" },
+      });
+    });
     update(false);
     const readOnlyEditor = editorRoot();
-    expect(readOnlyEditor).not.toBe(oldEditor);
+    expect(readOnlyEditor).toBe(oldEditor);
     expect(readOnlyEditor.getAttribute("contenteditable")).toBe("false");
-    expect(document.activeElement).not.toBe(readOnlyEditor);
+    expect(document.activeElement).toBe(readOnlyEditor);
 
     projection.viewer = false;
+    act(() => {
+      rig.poolHandle.store.setState({
+        displayedWriterByArtifactId: {
+          [rig.documents[0].artifactId]: "writable",
+        },
+      });
+    });
     update(false);
     expect(editorRoot().getAttribute("contenteditable")).toBe("true");
-    expectCaret();
-  });
-
-  it.each(["no interaction", "a click elsewhere", "focus elsewhere"])(
-    "handles %s during the writer seal",
-    async (interaction) => {
-      const { rig } = await mountTile("focus-seal");
-      const editor = placeCaret();
-      const seal = rig.poolHandle.sealBodyWriter;
-      if (seal === undefined) throw new Error("Expected a body writer seal");
-      const release = seal(rig.documents[0].artifactId);
-      expect(editor.getAttribute("contenteditable")).toBe("false");
-      // jsdom keeps DOM focus when contenteditable is removed.
-      act(() => editor.blur());
-      if (interaction === "a click elsewhere") {
-        fireEvent.pointerDown(screen.getByTestId("outside"));
-      }
-      if (interaction === "focus elsewhere") {
-        const input = screen.getByRole("textbox", { name: "Chat input" });
-        act(() => {
-          input.focus();
-          input.blur();
-        });
-      }
-      act(release);
-      expect(editor.getAttribute("contenteditable")).toBe("true");
-      if (interaction === "no interaction") expectCaret();
-      else expect(document.activeElement).toBe(document.body);
-    },
-  );
-
-  it("keeps the caret through a rebuild before a sealed view has blurred", async () => {
-    const { rig, update } = await mountTile("focus-sealed-rebuild");
-    const oldEditor = placeCaret();
-    const seal = rig.poolHandle.sealBodyWriter;
-    if (seal === undefined) throw new Error("Expected a body writer seal");
-    const release = seal(rig.documents[0].artifactId);
-    expect(oldEditor.getAttribute("contenteditable")).toBe("false");
-    expect(document.activeElement).toBe(oldEditor);
-    projection.commentsUnavailable = true;
-    update(false);
-    expect(editorRoot()).not.toBe(oldEditor);
-    act(release);
     expectCaret();
   });
 
@@ -346,7 +309,7 @@ describe("focus in a collaborative document tile", () => {
     expectCaret();
   });
 
-  it("gives the next key to the recovered document after the canvas was inert", async () => {
+  it("keeps the displayed document focused and editable while the server changes", async () => {
     const { rig } = await mountTile("focus-inert");
     const computer = await rig.beginReturn({
       sessionIndex: 2,
@@ -357,14 +320,15 @@ describe("focus in a collaborative document tile", () => {
     const editor = placeCaret();
     act(() => rig.computerGoesAway());
     await waitFor(() => expect(rig.presentation().kind).toBe("establishing"));
-    expect(editor.closest("[inert]")).not.toBeNull();
-    // jsdom does not implement inert focus loss.
-    act(() => editor.blur());
+    expect(editor.isConnected).toBe(true);
+    expect(editor.closest("[inert]")).toBeNull();
+    expect(editor.getAttribute("contenteditable")).toBe("true");
+    expect(document.activeElement).toBe(editor);
+    await userEvent.keyboard("X");
+    expect(editorRoot().textContent).toBe("publishedX words");
+
     await rig.poolServesAgain(3);
     expect(rig.servingHostId()).toBe(POOL_HOST_ID);
     expect(editorRoot().closest("[inert]")).toBeNull();
-    expectCaret();
-    await userEvent.keyboard("X");
-    expect(editorRoot().textContent).toBe("publishedX words");
   });
 });

@@ -42,6 +42,7 @@ import { AccentDot } from "@/components/providers/accent-dot";
 import { ProfileOtherNameChips } from "@/components/providers/profile-other-name-chips";
 import {
   profileCommitId,
+  profileSignInWithheld,
   profileDisplayLabel,
   resolvedProfileRow,
   type RemovedProviderProfile,
@@ -100,6 +101,7 @@ import {
   type RateLimitProfileSelection,
 } from "@/hooks/rate-limits/use-rate-limit-profile-selection";
 import { fetchProviderRateLimits } from "@/lib/rate-limits/provider-rate-limit-fetch";
+import { refetchProvidersListAfterRefresh } from "@/lib/rate-limits/refetch-providers-list-after-refresh";
 import { HostSwitcher } from "@/components/settings/host-scope/host-switcher";
 import { isHostScopeUsable } from "@/components/settings/host-scope/host-scope-status";
 import { isHostSwitcherListInteraction } from "@/components/settings/host-scope/host-switcher-portal";
@@ -1288,6 +1290,7 @@ function RateLimitHostPickerRow({
         disabled={false}
         isLoading={scope.isLoading}
         listsFailed={scope.listsFailed}
+        accountHasHost={false}
         onRetryLists={scope.retryLists}
         updateViewForHost={null}
         composer={null}
@@ -1866,26 +1869,30 @@ function RateLimitRefreshAllButton({
 
   // Fire-and-forget, not awaited: httpFetch providers refresh via a direct
   // invalidation, each ephemeralProcess profile gets its own forced fetch, and
-  // Traycer refetches its subscription/usage queries. Returns
+  // Traycer refetches its subscription/usage queries. Once the provider reads
+  // settle, the list is refetched once for the cards' Updated times. Returns
   // an already-resolved promise so `RefreshIconButton` gets its
   // `() => Promise<void>` contract without gating the spinner on the fetches
   // themselves - `refreshing` (above) owns that.
   const refreshAll = (): Promise<void> => {
-    httpFetchRequests.forEach(({ providerId, profileId }) => {
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.hostMethod<
-          HostRpcRegistry,
-          "host.getRateLimitUsage"
-        >(hostId, "host.getRateLimitUsage", {
-          accountContext: DEFAULT_ACCOUNT_CONTEXT,
-          providerId,
-          profileId,
+    const reads = [
+      ...httpFetchRequests.map(({ providerId, profileId }) =>
+        queryClient.invalidateQueries({
+          queryKey: queryKeys.hostMethod<
+            HostRpcRegistry,
+            "host.getRateLimitUsage"
+          >(hostId, "host.getRateLimitUsage", {
+            accountContext: DEFAULT_ACCOUNT_CONTEXT,
+            providerId,
+            profileId,
+          }),
         }),
-      });
-    });
-    ephemeralProcessRequests.forEach((target) => {
-      void fetchProviderRateLimits(fetchScope, target, { force: true });
-    });
+      ),
+      ...ephemeralProcessRequests.map((target) =>
+        fetchProviderRateLimits(fetchScope, target, { force: true }),
+      ),
+    ];
+    void refetchProvidersListAfterRefresh(fetchScope, reads);
     if (traycerRefreshTarget.enabled) {
       void traycerRefreshTarget.refetch();
       traycerRefreshTarget.rateLimitAccountContexts.forEach(
@@ -2332,33 +2339,30 @@ function ProfileRateLimitProviderBlock({
   const isRefreshing = fetchEligibleQueries.some((query) => query.isFetching);
 
   const refresh = (): Promise<void> => {
-    if (lane === "ephemeralProcess") {
-      refreshEligibleTargets.forEach((target) => {
-        void fetchProviderRateLimits(
-          fetchScope,
-          {
-            providerId,
-            accountContext: DEFAULT_ACCOUNT_CONTEXT,
-            profileId: target.profileId,
-          },
-          { force: true },
-        );
-      });
-      return Promise.resolve();
-    }
-    refreshEligibleTargets.forEach((target) => {
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.hostMethod<
-          HostRpcRegistry,
-          "host.getRateLimitUsage"
-        >(hostId, "host.getRateLimitUsage", {
-          accountContext: DEFAULT_ACCOUNT_CONTEXT,
-          providerId,
-          profileId: target.profileId,
-        }),
-        exact: true,
-      });
-    });
+    const reads = refreshEligibleTargets.map((target) =>
+      lane === "ephemeralProcess"
+        ? fetchProviderRateLimits(
+            fetchScope,
+            {
+              providerId,
+              accountContext: DEFAULT_ACCOUNT_CONTEXT,
+              profileId: target.profileId,
+            },
+            { force: true },
+          )
+        : queryClient.invalidateQueries({
+            queryKey: queryKeys.hostMethod<
+              HostRpcRegistry,
+              "host.getRateLimitUsage"
+            >(hostId, "host.getRateLimitUsage", {
+              accountContext: DEFAULT_ACCOUNT_CONTEXT,
+              providerId,
+              profileId: target.profileId,
+            }),
+            exact: true,
+          }),
+    );
+    void refetchProvidersListAfterRefresh(fetchScope, reads);
     return Promise.resolve();
   };
 
@@ -2591,6 +2595,7 @@ function RateLimitProviderProfileUsageMessage({
     state.provider === "antigravity" &&
     state.reason === "not_signed_in"
   ) {
+    if (profile !== null && profileSignInWithheld(profile)) return null;
     return (
       <button
         type="button"
@@ -3172,7 +3177,12 @@ function RateLimitProviderBody({
       );
     case "unavailable":
       if (state.chatCredential !== null) {
-        return <ChatCredentialNotice credential={state.chatCredential} />;
+        return (
+          <ChatCredentialNotice
+            provider={state.provider}
+            credential={state.chatCredential}
+          />
+        );
       }
       return (
         <div className="flex flex-col items-start gap-1.5">

@@ -441,4 +441,48 @@ describe("file.downloadUrl through the registered handler", () => {
     );
     expect(sender.willDownloadListeners()).toBe(0);
   });
+
+  it("uses the filename's extension in save dialog filters for octet-stream files and falls back to All Files when extensionless", async () => {
+    const handler = handlers.get(RunnerHostInvoke.fileDownloadUrl);
+    if (handler === undefined) throw new Error("file download handler missing");
+
+    showSaveDialog.mockResolvedValueOnce({ canceled: true, filePath: "" });
+    await expect(
+      handler(eventFor(sender), {
+        url: URL_A,
+        name: "traycer-seed-deck.PPTX",
+        type: "application/octet-stream",
+      }),
+    ).resolves.toBeNull();
+    expect(showSaveDialog).toHaveBeenLastCalledWith({
+      defaultPath: "traycer-seed-deck.PPTX",
+      filters: [{ name: "File", extensions: ["pptx"] }],
+    });
+
+    showSaveDialog.mockResolvedValueOnce({ canceled: true, filePath: "" });
+    await expect(
+      handler(eventFor(sender), {
+        url: URL_A,
+        name: "Makefile",
+        type: "application/octet-stream",
+      }),
+    ).resolves.toBeNull();
+    expect(showSaveDialog).toHaveBeenLastCalledWith({
+      defaultPath: "Makefile",
+      filters: [{ name: "All Files", extensions: ["*"] }],
+    });
+
+    showSaveDialog.mockResolvedValueOnce({ canceled: true, filePath: "" });
+    await expect(
+      handler(eventFor(sender), {
+        url: URL_A,
+        name: "trailing-dot.",
+        type: "application/octet-stream",
+      }),
+    ).resolves.toBeNull();
+    expect(showSaveDialog).toHaveBeenLastCalledWith({
+      defaultPath: "trailing-dot.",
+      filters: [{ name: "All Files", extensions: ["*"] }],
+    });
+  });
 });

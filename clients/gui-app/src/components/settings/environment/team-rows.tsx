@@ -98,12 +98,10 @@ export function TeamRows(props: TeamRowsProps): ReactNode {
             label={team.label}
             badge={null}
             badgeTooltip={null}
-            subtitle={
-              !query.isError &&
-              mayChangeConfiguration(configurationRoleOf(team))
-                ? "You edit"
-                : "Read-only settings"
-            }
+            subtitle={teamRowSubtitle(
+              mayChangeConfiguration(configurationRoleOf(team)),
+              query.isError,
+            )}
             nested={false}
             disabled={false}
             testId={`environment-team-${team.environmentId}`}
@@ -142,4 +140,16 @@ export function TeamRows(props: TeamRowsProps): ReactNode {
       ) : null}
     </>
   );
+}
+
+/**
+ * A writer's row says "You edit" only from a read that answered; while the
+ * re-read has failed it claims nothing, under the failure notice above.
+ */
+function teamRowSubtitle(
+  mayChange: boolean,
+  readFailed: boolean,
+): string | null {
+  if (!mayChange) return "Read-only settings";
+  return readFailed ? null : "You edit";
 }

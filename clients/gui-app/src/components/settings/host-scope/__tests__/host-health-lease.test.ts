@@ -86,7 +86,6 @@ describe("deriveHostHealth — absence of evidence is not death", () => {
 
     expect(health.state).toBe("reported-reachable");
     expect(health.state).not.toBe("online");
-    expect(health.live).toBe(false);
   });
 
   it("falls through to the DTO when there is no lease and nothing has attached", () => {
@@ -160,7 +159,7 @@ describe("deriveHostHealth — absence of evidence is not death", () => {
 });
 
 describe("deriveHostHealth — the lease outranks the cloud DTO", () => {
-  it("says Online with a live dot for a ready lease", () => {
+  it("says Online for a ready lease", () => {
     const health = deriveHostHealth({
       ...BASE,
       lease: lease("ready"),
@@ -169,7 +168,6 @@ describe("deriveHostHealth — the lease outranks the cloud DTO", () => {
 
     expect(health.state).toBe("online");
     expect(health.label).toBe("Online");
-    expect(health.live).toBe(true);
   });
 
   /**
@@ -187,7 +185,6 @@ describe("deriveHostHealth — the lease outranks the cloud DTO", () => {
 
     expect(health.state).toBe("offline");
     expect(health.label).toBe("Offline");
-    expect(health.live).toBe(false);
   });
 
   /**
@@ -204,7 +201,6 @@ describe("deriveHostHealth — the lease outranks the cloud DTO", () => {
     });
 
     expect(health.state).toBe("online");
-    expect(health.live).toBe(true);
     expect(health.detail).toBe("Connection is unstable.");
   });
 
@@ -217,7 +213,6 @@ describe("deriveHostHealth — the lease outranks the cloud DTO", () => {
 
     expect(health.state).toBe("restarting");
     expect(health.label).toBe("Restarting…");
-    expect(health.live).toBe(false);
     // Not a fault in progress.
     expect(health.tone).toBe("idle");
   });

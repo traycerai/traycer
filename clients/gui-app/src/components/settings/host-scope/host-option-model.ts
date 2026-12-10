@@ -4,11 +4,7 @@ import {
   hostSandboxStateWord,
 } from "@traycer/protocol/host/host-status";
 import { isSandboxAsleep } from "@traycer-clients/shared/host-client/sandbox-control";
-import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
-import {
-  isRemoteHostDirectoryEntry,
-  isSandboxHostDirectoryEntry,
-} from "@traycer-clients/shared/host-client/remote-fetcher";
+import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import {
   formatPlatform,
@@ -731,51 +727,6 @@ export function awakeSandboxCount(hosts: readonly HostScopeOption[]): number {
 }
 
 /**
- * The one line every credential control shows, disabled, on a sandbox.
- */
-export const SANDBOX_CREDENTIALS_REFUSED = "Sandboxes don't take sign-ins";
-
-/**
- * Whether a credential (a sign-in, a provider's API key or env override, a
- * synced profile, an MCP server's auth) may be sent to this host. A sandbox
- * runs code the user did not write on a machine they do not hold, so it takes
- * none of them. The check is made BEFORE the RPC: the sandbox's own
- * `SANDBOX_HOST_REFUSES_CREDENTIALS` arrives only after the secret already
- * has. {@link hostEntryTakesCredentials} is the same rule over a directory
- * entry, for a surface that holds one instead of a picker row. The server
- * pool takes none either: it serves the cloud's reads and holds no one's
- * secrets.
- */
-export function hostTakesCredentials(host: HostScopeOption): boolean {
-  return host.sandbox === null && host.entry?.kind !== "pool";
-}
-
-/**
- * {@link hostTakesCredentials} over a directory entry. An unknown host
- * (`null`) is not refused here: with no directory row there is no route to
- * send through either.
- */
-export function hostEntryTakesCredentials(
-  entry: HostDirectoryEntry | null,
-): boolean {
-  return (
-    entry === null ||
-    (entry.kind !== "pool" && !isSandboxHostDirectoryEntry(entry))
-  );
-}
-
-/**
- * The rows a picker may offer as the TARGET of a credential: personal hosts
- * only ({@link hostTakesCredentials}), so a sandbox is never offered as a
- * step that would hand it a secret.
- */
-export function credentialTargetHostOptions(
-  hosts: readonly HostScopeOption[],
-): readonly HostScopeOption[] {
-  return hosts.filter(hostTakesCredentials);
-}
-
-/**
  * {@link groupHostOptions} flattened for a surface that draws one flat list
  * (the browser sidebar, a sweep): personal hosts first, then the person's own
  * pickable sandboxes, then each team's in team order, never a burst one.
@@ -793,12 +744,29 @@ export function pickableHostOptions(
 }
 
 /**
+ * A team's physical computer other than the one this app runs on. The
+ * selection authority never serves it as the app-wide host (`team-host`); a
+ * member reaches it in a tab. The account menu leaves it out and Settings'
+ * Activate is disabled for it.
+ */
+export function isTeamComputerElsewhere(host: HostScopeOption): boolean {
+  return (
+    host.sandbox === null &&
+    hostOptionTeamOwner(host) !== null &&
+    !host.isLocalMachine
+  );
+}
+
+/**
  * The rows the app-wide host may be switched to (the account menu): personal
- * hosts, then the person's own pickable sandboxes. A team's sandbox is never
- * one - it serves its team's environment, and the selection authority refuses
- * it - so offering it would be a pick that does nothing. A team sandbox whose
- * registry row has not arrived lands in the own-sandbox group (grouping reads
- * the row's owner), so the directory's `teamOwned` fact excludes it too.
+ * hosts, a team's computer only when it is the one this app runs on, then the
+ * person's own pickable sandboxes. A team's computer elsewhere is never one:
+ * the selection authority refuses it (`team-host`) and a member reaches it in
+ * a tab, so offering it would be a pick that does nothing. Nor is a team's
+ * sandbox - it serves its team's environment, and the authority refuses it.
+ * A team sandbox whose registry row has not arrived lands in the own-sandbox
+ * group (grouping reads the row's owner), so the directory's `teamOwned` fact
+ * excludes it too. The row the app is on (`keepHostId`) always stays.
  */
 export function appWideHostOptions(
   hosts: readonly HostScopeOption[],
@@ -807,7 +775,11 @@ export function appWideHostOptions(
   const groups = groupHostOptions(hosts, false, null, keepHostId);
   return [
     ...groups.personal,
-    ...groups.teams.flatMap((team) => team.computers),
+    ...groups.teams.flatMap((team) =>
+      team.computers.filter(
+        (host) => !isTeamComputerElsewhere(host) || host.hostId === keepHostId,
+      ),
+    ),
     ...groups.sandboxes.filter(
       (host) => host.sandbox === null || !host.sandbox.teamOwned,
     ),

@@ -48,7 +48,7 @@ import {
   type TileFindStateSnapshot,
 } from "@/stores/tile-find";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import type { ProviderId } from "@/components/home/data/landing-options";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 
@@ -94,7 +94,6 @@ function LeaderProbe() {
       data-mod-owner={leader.modOwnerScopeId ?? ""}
       data-alt-owner={leader.altOwnerScopeId ?? ""}
       data-mod-shift-owner={leader.modShiftOwnerScopeId ?? ""}
-      data-pathname={leader.pathname}
       data-tab-leader={tabLeader ?? ""}
       data-canvas-leader={canvasLeader ?? ""}
     />
@@ -1699,6 +1698,29 @@ describe("<KeybindingProvider /> visual leader hints", () => {
     });
 
     expectModHintVisible(false);
-    expect(probe().getAttribute("data-pathname")).toBe("/settings/general");
+  });
+
+  it("does not re-render leader consumers on a route change while no leader is held", () => {
+    const mutable = buildMutableRouterSource("/epics/e1");
+    const onCommit = vi.fn();
+    function CommitCountingConsumer() {
+      useLeaderState();
+      useEffect(() => {
+        onCommit();
+      });
+      return null;
+    }
+    render(
+      <KeybindingProvider router={mutable.router}>
+        <CommitCountingConsumer />
+      </KeybindingProvider>,
+    );
+    onCommit.mockClear();
+
+    act(() => {
+      mutable.setPathname("/settings/general");
+    });
+
+    expect(onCommit).not.toHaveBeenCalled();
   });
 });

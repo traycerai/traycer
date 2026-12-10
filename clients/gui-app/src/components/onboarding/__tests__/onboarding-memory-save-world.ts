@@ -1,14 +1,11 @@
 /**
  * A model of the host the memory act's save talks to, small enough to explore
  * exhaustively. Two configurations (A and B), a host bound to one of them, and
- * the three ways a host can answer `config.agentMemories.set`. Nothing here
+ * direct configuration writes. Nothing here
  * knows how the save keeps its evidence: that is whatever `io.record` was
  * given last, copied and keyed but never read.
  */
-import type {
-  ConfigAgentMemoriesResponse,
-  ConfigAgentMemoriesSetResponse,
-} from "@traycer/protocol/host/config/schemas";
+import type { ConfigAgentMemoriesResponse } from "@traycer/protocol/host/config/schemas";
 import {
   emptyMemoryDraft,
   memoryRowsFor,
@@ -30,24 +27,10 @@ import {
 export type Env = "A" | "B";
 export type Switchable = "claude-code" | "codex";
 const SWITCHABLE: ReadonlyArray<Switchable> = ["claude-code", "codex"];
-export type SetMode = "applied" | "saved" | "queued";
-type UploadState = "pending" | "refused" | "accepted";
-
-interface Upload {
-  readonly id: string;
-  readonly env: Env;
-  state: UploadState;
-}
 interface ConfigState {
   revision: number;
   value: boolean;
 }
-interface Receipt {
-  readonly uploadId: string;
-  readonly environmentId: Env;
-  readonly revision: number;
-}
-
 /**
  * What the act's host has said about the providers it can switch.
  * `unknown`: not yet (the act shows "Checking your providers").
@@ -74,12 +57,8 @@ export interface World {
   cfg: Record<Env, ConfigState>;
   received: Record<Env, ConfigState>;
   bound: Env;
-  mode: SetMode;
-  uploads: Upload[];
-  receipts: Receipt[];
   /** A set of this act the configuration saved at once (applied or saved). */
   wrote: Record<Env, boolean>;
-  nextId: number;
   /** What the host really holds of each provider's own memory. */
   providers: Record<Switchable, boolean>;
   failNext: boolean;
@@ -99,11 +78,7 @@ export function initialWorld(): World {
       B: { revision: 1, value: false },
     },
     bound: "A",
-    mode: "applied",
-    uploads: [],
-    receipts: [],
     wrote: { A: false, B: false },
-    nextId: 1,
     providers: { "claude-code": true, codex: true },
     failNext: false,
     evidence: NO_SAVE_EVIDENCE,
@@ -125,8 +100,6 @@ export function worldKey(world: World): string {
 
 export type WorldEvent =
   | { readonly kind: "save" }
-  | { readonly kind: "accept" }
-  | { readonly kind: "refuse" }
   | { readonly kind: "deliver" }
   | { readonly kind: "rebind" }
   | { readonly kind: "provider-fail" }
@@ -143,20 +116,12 @@ export type WorldEvent =
   /** A provider's own memory is turned back on elsewhere after discovery. */
   | { readonly kind: "elsewhere" }
   /** A later revision turns Traycer memories off and this host reads it. Only injected inside a save: no save can undo it. */
-  | { readonly kind: "overturn" }
-  | { readonly kind: "mode"; readonly mode: SetMode };
+  | { readonly kind: "overturn" };
 
 export function eventLabel(event: WorldEvent): string {
-  if (event.kind === "mode") return `mode:${event.mode}`;
   if (event.kind === "discover") return `discover:${event.outcome}`;
   if (event.kind === "toggle") return `toggle:${event.provider}`;
   return event.kind;
-}
-
-function oldestPending(world: World): Upload | undefined {
-  return world.uploads.find(
-    (upload) => upload.env === world.bound && upload.state === "pending",
-  );
 }
 
 /** What the person and the act's list read can do once the providers are known. */
@@ -190,16 +155,12 @@ export function applicableEvents(
     (!world.providers["claude-code"] || !world.providers.codex)
   )
     events.push({ kind: "elsewhere" });
-  if (oldestPending(world) !== undefined)
-    events.push({ kind: "accept" }, { kind: "refuse" });
   const config = world.cfg[world.bound];
   const received = world.received[world.bound];
   if (received.revision !== config.revision || received.value !== config.value)
     events.push({ kind: "deliver" });
   events.push({ kind: "rebind" });
   if (!world.failNext) events.push({ kind: "provider-fail" });
-  for (const mode of ["applied", "saved", "queued"] as const)
-    if (mode !== world.mode) events.push({ kind: "mode", mode });
   return events;
 }
 
@@ -239,25 +200,6 @@ function applyPersonEvent(world: World, event: WorldEvent): void {
 
 function applyHostEvent(world: World, event: WorldEvent): void {
   switch (event.kind) {
-    case "accept": {
-      const upload = oldestPending(world);
-      if (upload === undefined) return;
-      const config = world.cfg[upload.env];
-      config.revision += 1;
-      config.value = true;
-      upload.state = "accepted";
-      world.receipts.push({
-        uploadId: upload.id,
-        environmentId: upload.env,
-        revision: config.revision,
-      });
-      return;
-    }
-    case "refuse": {
-      const upload = oldestPending(world);
-      if (upload !== undefined) upload.state = "refused";
-      return;
-    }
     case "deliver":
       world.received[world.bound] = { ...world.cfg[world.bound] };
       return;
@@ -284,32 +226,15 @@ export function applyWorldEvent(world: World, event: WorldEvent): void {
   switch (event.kind) {
     case "save":
       throw new Error("a save is run, not applied");
-    case "accept":
-    case "refuse":
     case "deliver":
     case "rebind":
     case "provider-fail":
     case "overturn":
       applyHostEvent(world, event);
       return;
-    case "mode":
-      world.mode = event.mode;
-      return;
     default:
       applyPersonEvent(world, event);
   }
-}
-
-/** The act already has a write in this configuration, held or taken. */
-function actWriteIn(world: World, env: Env): boolean {
-  return (
-    world.wrote[env] ||
-    world.uploads.some(
-      (upload) =>
-        upload.env === env &&
-        (upload.state === "pending" || upload.state === "accepted"),
-    )
-  );
 }
 
 export type ViolationClass =
@@ -534,71 +459,25 @@ export async function runSave(
     },
     lookUp: async () => {
       sent("status");
-      const answer: UploadStatus = {
-        acceptedUploads: world.receipts.map((receipt) => ({
-          uploadId: receipt.uploadId,
-          environmentId: receipt.environmentId,
-          revision: receipt.revision,
-          kind: "agent_memory",
-          key: "memory",
-          os: "any",
-          acceptedAt: 0,
-        })),
-        pendingUploads: world.uploads
-          .filter((upload) => upload.state !== "accepted")
-          .map((upload) => ({
-            uploadId: upload.id,
-            kind: "agent_memory",
-            key: "memory",
-            os: "any",
-            queuedAt: 0,
-            receipt: upload.state,
-            code: null,
-          })),
-      };
+      const answer: UploadStatus = { acceptedUploads: [], pendingUploads: [] };
       lastRequest = { name: "status", receivedOn: false, rebound: false };
       await answered();
       return answer;
     },
-    set: async () => {
+    set: async (environmentId) => {
       sent("set");
       counts.sets += 1;
       if (counts.sets === 2) flag("S more than one set in one save");
-      const previous = lastRequest;
-      const window = previous?.name === "get" && previous.rebound;
-      if (window) exemptWindows += 1;
-      else if (actWriteIn(world, world.bound))
-        flag("I2 set while the configuration has this act's write");
-      const env = world.bound;
-      let answer: ConfigAgentMemoriesSetResponse;
-      if (world.mode === "queued") {
-        const id = `u${world.nextId}`;
-        world.nextId += 1;
-        world.uploads.push({ id, env, state: "pending" });
-        answer = {
-          enabled: false,
-          state: "queued",
-          revision: null,
-          environmentId: env,
-          uploadId: id,
-        };
-      } else {
-        const config = world.cfg[env];
-        config.revision += 1;
-        config.value = true;
-        world.wrote[env] = true;
-        if (world.mode === "applied") world.received[env] = { ...config };
-        answer = {
-          enabled: world.mode === "applied",
-          state: world.mode,
-          revision: config.revision,
-          environmentId: env,
-          uploadId: null,
-        };
-      }
+      if (environmentId !== "A" && environmentId !== "B")
+        throw new Error("unknown environment");
+      const config = world.cfg[environmentId];
+      config.revision += 1;
+      config.value = true;
+      world.wrote[environmentId] = true;
+      world.received[environmentId] = { ...config };
       lastRequest = { name: "set", receivedOn: false, rebound: false };
       await answered();
-      return answer;
+      return { kind: "written", revision: config.revision };
     },
     writeProvider: async (row) => {
       sent("provider");

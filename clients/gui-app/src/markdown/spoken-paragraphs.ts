@@ -13,16 +13,21 @@ import {
   TRAYCER_MERMAID_TAG,
   TRAYCER_WIREFRAME_TAG,
 } from "./plugins/const";
-import { PRODUCT_REHYPE_PLUGINS } from "./plugins/product-rehype-plugins";
 import {
-  isUuidReferenceCandidate,
-  rehypeTraycerAgentReferences,
-} from "./plugins/rehype-traycer-agent-references";
+  AGENT_REFERENCE_REHYPE_PLUGINS,
+  PRODUCT_REHYPE_PLUGINS,
+} from "./plugins/product-rehype-plugins";
+import { isUuidReferenceCandidate } from "./plugins/rehype-traycer-agent-references";
 import { extendAssistantImageSanitizeSchema } from "./plugins/rehype-sanitize-schema";
 import { parseTraycerNextStepsMarkdown } from "./traycer-next-steps";
 
-/** The label an agent or role reference shows, or `null` when unresolved. */
-export type AgentLabelResolver = (referenceId: string) => string | null;
+export type AgentReferenceDisplay = "text" | "code";
+
+/** The label a reference chip shows, or `null` when drawn as written. */
+export type AgentLabelResolver = (
+  referenceId: string,
+  display: AgentReferenceDisplay,
+) => string | null;
 
 /**
  * A reply's paragraphs, projected from its markdown for a row that does not
@@ -78,7 +83,7 @@ const BLOCK_PROCESSOR = unified()
   .use(remarkRehype, { allowDangerousHtml: true })
   .use(rehypeRaw)
   .use(PRODUCT_REHYPE_PLUGINS)
-  .use(rehypeTraycerAgentReferences)
+  .use(AGENT_REFERENCE_REHYPE_PLUGINS)
   .use(rehypeSanitize, SPEECH_SANITIZE_SCHEMA)
   .freeze();
 
@@ -132,11 +137,13 @@ function spokenParagraphs(
         current += " ";
         continue;
       }
-      // The chip in place of an agent or role id, as `AgentReferenceMarkdown`
+      // The chip in place of an id-shaped token, as `AgentReferenceMarkdown`
       // draws it for a reference in prose and for one in inline code.
-      const referenceId = agentReferenceId(node.tagName, node.properties, node);
-      if (referenceId !== null) {
-        current += resolveAgentLabel(referenceId) ?? referenceId;
+      const reference = agentReference(node.tagName, node.properties, node);
+      if (reference !== null) {
+        current +=
+          resolveAgentLabel(reference.referenceId, reference.display) ??
+          reference.referenceId;
         continue;
       }
       const block = BLOCK_ELEMENTS.has(node.tagName);
@@ -167,16 +174,24 @@ function shownChildren(node: Element): ReadonlyArray<ElementContent> {
   return summary === undefined ? [] : [summary];
 }
 
-function agentReferenceId(
+function agentReference(
   tagName: string,
   properties: Readonly<Record<string, unknown>>,
   node: { readonly children: ReadonlyArray<ElementContent> },
-): string | null {
+): {
+  readonly referenceId: string;
+  readonly display: AgentReferenceDisplay;
+} | null {
   if (tagName === TRAYCER_AGENT_TAG) {
     const id = properties["data-agent-id"];
-    return typeof id === "string" ? id : null;
+    if (typeof id !== "string") return null;
+    const display: AgentReferenceDisplay =
+      properties["data-display"] === "code" ? "code" : "text";
+    return { referenceId: id, display };
   }
   if (tagName !== "code" || properties.className !== undefined) return null;
   const text = textOf(node.children).trim();
-  return isUuidReferenceCandidate(text) ? text : null;
+  return isUuidReferenceCandidate(text)
+    ? { referenceId: text, display: "code" }
+    : null;
 }

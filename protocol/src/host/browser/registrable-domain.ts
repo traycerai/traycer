@@ -124,6 +124,21 @@ export function canonicalCookieHost(host: string): string | null {
   return canonical.length === 0 ? null : canonical;
 }
 
+/**
+ * A host as Chromium's cookie jar and a URL spell it: an IPv6 literal in
+ * brackets (`[::1]`), the form `GURL::host()` gives and a cookie of that
+ * host is filed under; any other host unchanged.
+ *
+ * {@link canonicalCookieHost} drops the brackets, so its `::1` must come back
+ * through this before it meets either: the jar's `get({ domain })` filter
+ * compares the domain as a string and finds no cookie under a bare literal,
+ * and a URL cannot carry an IPv6 host without them.
+ */
+export function cookieJarHost(host: string): string {
+  // Only an IPv6 literal survives the canonicaliser with a colon in it.
+  return host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+}
+
 const ASCII_ONLY_PATTERN = /^[\x00-\x7F]*$/u;
 const IPV6_LITERAL_PATTERN = /^[0-9a-f:.]+$/u;
 /**

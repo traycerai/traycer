@@ -22,6 +22,7 @@ import { buildProviderRateLimitEnvelope } from "@/lib/rate-limits/rate-limit-env
 import {
   RATE_LIMIT_READ_FOLLOW_UP_DELAY_MS,
   RATE_LIMIT_USAGE_RESPONSE_TIMEOUT_MS,
+  RATE_LIMIT_WAVE_STAGGER_MS,
 } from "@/lib/rate-limits/rate-limit-timing";
 import {
   HostTransportFailureError,
@@ -31,6 +32,7 @@ import {
   __resetProviderRateLimitFetchesForTests,
   collectProviderRateLimits,
   fetchProviderRateLimits,
+  fetchProviderRateLimitsWave,
   type ProviderRateLimitFetchScope,
   type ProviderRateLimitRequestFn,
 } from "@/lib/rate-limits/provider-rate-limit-fetch";
@@ -120,6 +122,18 @@ function makeControllableRequest() {
     });
   };
   return { request: vi.fn(request), calls, settlers };
+}
+
+// A response budget spent on a request that reached the host: the host may
+// still be reading.
+function transportFailure(): HostTransportFailureError {
+  return new HostTransportFailureError({
+    code: "RPC_ERROR",
+    message: "WebSocket frame timed out after 180000ms",
+    requestId: "req-1",
+    method: "host.getRateLimitUsage",
+    fatalDetails: null,
+  });
 }
 
 function newQueryClient(): QueryClient {
@@ -409,16 +423,6 @@ describe("fetchProviderRateLimits", () => {
   // pin that the fetch goes back for it rather than leaving the user with a
   // refresh that visibly failed and silently succeeded later.
   describe("collection after we stop waiting on a still-running read", () => {
-    function transportFailure(): HostTransportFailureError {
-      return new HostTransportFailureError({
-        code: "RPC_ERROR",
-        message: "WebSocket frame timed out after 180000ms",
-        requestId: "req-1",
-        method: "host.getRateLimitUsage",
-        fatalDetails: null,
-      });
-    }
-
     it("waits out the delay, then sends exactly one unforced collection request, and never surfaces isError while it is pending", async () => {
       vi.useFakeTimers();
       const queryClient = newQueryClient();
@@ -880,5 +884,389 @@ describe("fetchProviderRateLimits", () => {
         .getQueryCache()
         .find({ queryKey: keyFor("codex", null), exact: true })?.options.meta,
     ).toMatchObject({ hostRpcMethod: "host.getRateLimitUsage" });
+  });
+});
+
+describe("fetchProviderRateLimitsWave", () => {
+  const CODEX_AVAILABLE: ProviderRateLimits = {
+    provider: "codex",
+    available: true,
+    planType: null,
+    limitId: null,
+    limitName: null,
+    primary: { usedPercent: 10, resetsAt: null, durationMinutes: 300 },
+    secondary: null,
+    extraWindows: [],
+    credits: null,
+    individualLimit: null,
+    resetCredits: null,
+    rateLimitReachedType: null,
+  };
+  const PROVIDERS_LIST_KEYS = [
+    ["host", "host-1", "providers.list", {}],
+    ["host", "host-2", "providers.list", {}],
+  ];
+
+  beforeEach(() => {
+    __resetProviderRateLimitFetchesForTests();
+  });
+  afterEach(() => {
+    __resetProviderRateLimitFetchesForTests();
+    vi.useRealTimers();
+  });
+
+  /** A controllable request that also says when its nth call is made. */
+  function makeObservedRequest() {
+    const inner = makeControllableRequest();
+    const arrivals: PromiseWithResolvers<void>[] = [];
+    const arrival = (index: number): PromiseWithResolvers<void> => {
+      arrivals[index] ??= Promise.withResolvers<void>();
+      return arrivals[index];
+    };
+    const request: ProviderRateLimitRequestFn = (
+      method,
+      params,
+      responseTimeoutMs,
+    ) => {
+      const answer = inner.request(method, params, responseTimeoutMs);
+      arrival(inner.calls.length - 1).resolve();
+      return answer;
+    };
+    return {
+      request,
+      settlers: inner.settlers,
+      requested: (index: number): Promise<void> => arrival(index).promise,
+    };
+  }
+
+  /** A cached `providers.list` under each of two hosts, and a spy on invalidation. */
+  function clientWithProvidersLists() {
+    const queryClient = newQueryClient();
+    for (const key of PROVIDERS_LIST_KEYS)
+      queryClient.setQueryData(key, { providers: [] });
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    const invalidated = (): boolean[] =>
+      PROVIDERS_LIST_KEYS.map(
+        (key) => queryClient.getQueryState(key)?.isInvalidated === true,
+      );
+    return { queryClient, invalidate, invalidated };
+  }
+
+  it("asks for the next target only once the one before has settled", async () => {
+    const { queryClient } = clientWithProvidersLists();
+    const { request, settlers, requested } = makeObservedRequest();
+    const scope = scopeFor(HOST_ID, queryClient, request);
+    const targets = [target("codex", "work"), target("codex", "home")];
+
+    const wave = fetchProviderRateLimitsWave(scope, targets);
+    await requested(0);
+    // The first read is still in flight: the second has not been asked.
+    expect(settlers).toHaveLength(1);
+
+    settlers[0].ok();
+    await requested(1);
+    settlers[1].ok();
+    await wave;
+
+    expect(settlers).toHaveLength(2);
+  });
+
+  it("refetches providers.list once, after the last read, when any read of the wave brought usage back", async () => {
+    vi.useFakeTimers();
+    const { queryClient, invalidate, invalidated } = clientWithProvidersLists();
+    const { request, settlers, requested } = makeObservedRequest();
+    const scope = scopeFor(HOST_ID, queryClient, request);
+
+    const wave = fetchProviderRateLimitsWave(scope, [
+      target("codex", "work"),
+      target("codex", "home"),
+    ]);
+    await requested(0);
+    settlers[0].okWith({
+      totalTokens: 0,
+      remainingTokens: 0,
+      providerRateLimits: CODEX_AVAILABLE,
+    });
+    // The first read settled with usage `providers.list` can converge on, and
+    // converged nothing: the wave's last read has not answered.
+    await requested(1);
+    await wave;
+    expect(invalidate).not.toHaveBeenCalled();
+
+    settlers[1].okWith(unavailableResponse("timeout"));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(invalidated()).toEqual([true, true]);
+  });
+
+  it("leaves providers.list alone when no read of the wave brought usage back", async () => {
+    vi.useFakeTimers();
+    const { queryClient, invalidate, invalidated } = clientWithProvidersLists();
+    const { request, settlers, requested } = makeObservedRequest();
+    const scope = scopeFor(HOST_ID, queryClient, request);
+
+    const wave = fetchProviderRateLimitsWave(scope, [
+      target("codex", "work"),
+      target("claude-code", null),
+    ]);
+    await requested(0);
+    settlers[0].okWith(unavailableResponse("timeout"));
+    await requested(1);
+    settlers[1].okWith(response());
+    await wave;
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(invalidate).not.toHaveBeenCalled();
+    expect(invalidated()).toEqual([false, false]);
+  });
+
+  it("moves on to the next account once a read's own request has spent its budget, and that read's late collection converges providers.list on its own", async () => {
+    vi.useFakeTimers();
+    try {
+      const { queryClient, invalidate } = clientWithProvidersLists();
+      const asked: Array<{
+        readonly profileId: string | null;
+        readonly force: boolean | undefined;
+      }> = [];
+      const answers: Array<PromiseWithResolvers<RateLimitUsageResponse>> = [];
+      const arrivals: Array<PromiseWithResolvers<void>> = [];
+      const arrival = (index: number): PromiseWithResolvers<void> => {
+        arrivals[index] ??= Promise.withResolvers<void>();
+        return arrivals[index];
+      };
+      const request: ProviderRateLimitRequestFn = (_method, params) => {
+        asked.push({ profileId: params.profileId, force: params.force });
+        const answer = Promise.withResolvers<RateLimitUsageResponse>();
+        answers.push(answer);
+        arrival(asked.length - 1).resolve();
+        return answer.promise;
+      };
+      const scope = scopeFor(HOST_ID, queryClient, request);
+
+      const wave = fetchProviderRateLimitsWave(scope, [
+        target("codex", "work"),
+        target("codex", "home"),
+      ]);
+      await vi.advanceTimersByTimeAsync(0);
+      await arrival(0).promise;
+      // The first read's budget is spent while the host is still reading it:
+      // the wave asks for the next account now, not after the collection.
+      answers[0].reject(transportFailure());
+      await vi.advanceTimersByTimeAsync(0);
+      await arrival(1).promise;
+      expect(asked).toEqual([
+        { profileId: "work", force: false },
+        { profileId: "home", force: false },
+      ]);
+
+      answers[1].resolve(unavailableResponse("timeout"));
+      await wave;
+      expect(invalidate).not.toHaveBeenCalled();
+
+      // The first read is collected later from the host's gauge, unforced,
+      // and converges `providers.list` itself: the wave is over.
+      await vi.advanceTimersByTimeAsync(RATE_LIMIT_READ_FOLLOW_UP_DELAY_MS);
+      await arrival(2).promise;
+      expect(asked[2]).toEqual({ profileId: "work", force: false });
+      answers[2].resolve({
+        totalTokens: 0,
+        remainingTokens: 0,
+        providerRateLimits: CODEX_AVAILABLE,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(invalidate).toHaveBeenCalledTimes(1);
+      expect(
+        queryClient.getQueryData<ProviderRateLimitEnvelope>(
+          keyFor("codex", "work"),
+        )?.lastGood,
+      ).toEqual(CODEX_AVAILABLE);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  describe("stagger", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("starts the next account exactly RATE_LIMIT_WAVE_STAGGER_MS after a read that never answers, and converges once only after that read lands", async () => {
+      const { queryClient, invalidate } = clientWithProvidersLists();
+      const { request, settlers, requested } = makeObservedRequest();
+      const scope = scopeFor(HOST_ID, queryClient, request);
+
+      const wave = fetchProviderRateLimitsWave(scope, [
+        target("codex", "work"),
+        target("codex", "home"),
+      ]);
+      await requested(0);
+
+      await vi.advanceTimersByTimeAsync(RATE_LIMIT_WAVE_STAGGER_MS - 1);
+      expect(settlers).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await requested(1);
+      expect(settlers).toHaveLength(2);
+
+      // The wave is over once its last read has started; the fast second read
+      // answers, and the slow first one still holds the convergence.
+      await wave;
+      settlers[1].okWith({
+        totalTokens: 0,
+        remainingTokens: 0,
+        providerRateLimits: CODEX_AVAILABLE,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(invalidate).not.toHaveBeenCalled();
+
+      settlers[0].okWith(unavailableResponse("timeout"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(invalidate).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps reads that answer before the stagger strictly serial", async () => {
+      const { queryClient, invalidate } = clientWithProvidersLists();
+      const inner = makeObservedRequest();
+      let outstanding = 0;
+      let peak = 0;
+      const request: ProviderRateLimitRequestFn = (
+        method,
+        params,
+        responseTimeoutMs,
+      ) => {
+        outstanding += 1;
+        peak = Math.max(peak, outstanding);
+        return inner.request(method, params, responseTimeoutMs).finally(() => {
+          outstanding -= 1;
+        });
+      };
+      const scope = scopeFor(HOST_ID, queryClient, request);
+      const available = {
+        totalTokens: 0,
+        remainingTokens: 0,
+        providerRateLimits: CODEX_AVAILABLE,
+      };
+
+      const wave = fetchProviderRateLimitsWave(scope, [
+        target("codex", "a"),
+        target("codex", "b"),
+        target("codex", "c"),
+      ]);
+      await inner.requested(0);
+      await vi.advanceTimersByTimeAsync(RATE_LIMIT_WAVE_STAGGER_MS - 1);
+      expect(inner.settlers).toHaveLength(1);
+
+      inner.settlers[0].okWith(available);
+      await inner.requested(1);
+      expect(inner.settlers).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(RATE_LIMIT_WAVE_STAGGER_MS - 1);
+      expect(inner.settlers).toHaveLength(2);
+
+      inner.settlers[1].okWith(available);
+      await inner.requested(2);
+      inner.settlers[2].okWith(available);
+      await wave;
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(peak).toBe(1);
+      expect(invalidate).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("a wave that ends before its reads answer", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    it("lets the next wave start while a slow read is pending; that wave joins the pending read instead of asking again, and each wave converges once after its own reads", async () => {
+      const { queryClient, invalidate } = clientWithProvidersLists();
+      const asked: Array<string | null> = [];
+      const answers = new Map<
+        string | null,
+        PromiseWithResolvers<RateLimitUsageResponse>
+      >();
+      const arrivals = new Map<string | null, PromiseWithResolvers<void>>();
+      const arrival = (
+        profileId: string | null,
+      ): PromiseWithResolvers<void> => {
+        const known = arrivals.get(profileId);
+        if (known !== undefined) return known;
+        const fresh = Promise.withResolvers<void>();
+        arrivals.set(profileId, fresh);
+        return fresh;
+      };
+      const request: ProviderRateLimitRequestFn = (_method, params) => {
+        asked.push(params.profileId);
+        const answer = Promise.withResolvers<RateLimitUsageResponse>();
+        answers.set(params.profileId, answer);
+        arrival(params.profileId).resolve();
+        return answer.promise;
+      };
+      const scope = scopeFor(HOST_ID, queryClient, request);
+      const available = {
+        totalTokens: 0,
+        remainingTokens: 0,
+        providerRateLimits: CODEX_AVAILABLE,
+      };
+
+      const first = fetchProviderRateLimitsWave(scope, [target("codex", "a")]);
+      await arrival("a").promise;
+      // The only target's read has started: the wave is over, its read pending.
+      await first;
+      expect(invalidate).not.toHaveBeenCalled();
+
+      const second = fetchProviderRateLimitsWave(scope, [
+        target("codex", "a"),
+        target("codex", "b"),
+      ]);
+      // "a" is in flight: the second wave joins it and waits out the stagger
+      // before asking for "b".
+      await vi.advanceTimersByTimeAsync(RATE_LIMIT_WAVE_STAGGER_MS);
+      await arrival("b").promise;
+      await second;
+      expect(asked).toEqual(["a", "b"]);
+
+      // "b" answers first: neither wave's reads are all answered yet.
+      answers.get("b")?.resolve(available);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(invalidate).not.toHaveBeenCalled();
+
+      // "a" lands: the first wave's only read and the second's joined read
+      // are answered, so each wave converges once.
+      answers.get("a")?.resolve(available);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(asked).toEqual(["a", "b"]);
+      expect(invalidate).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("a read made outside a wave still refetches providers.list as soon as its own response lands", async () => {
+    const { queryClient, invalidate } = clientWithProvidersLists();
+    const { request, settlers, requested } = makeObservedRequest();
+    const scope = scopeFor(HOST_ID, queryClient, request);
+    const available = {
+      totalTokens: 0,
+      remainingTokens: 0,
+      providerRateLimits: CODEX_AVAILABLE,
+    };
+
+    const first = fetchProviderRateLimits(scope, target("codex", "work"), {
+      force: true,
+    });
+    const second = fetchProviderRateLimits(scope, target("codex", "home"), {
+      force: true,
+    });
+    await requested(1);
+    settlers[0].okWith(available);
+    await first;
+    expect(invalidate).toHaveBeenCalledTimes(1);
+
+    settlers[1].okWith(available);
+    await second;
+    expect(invalidate).toHaveBeenCalledTimes(2);
   });
 });

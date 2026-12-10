@@ -1,4 +1,8 @@
 import {
+  captureRendererBodyCut,
+  type RendererBodyBasis,
+} from "./worker/renderer-body-cut";
+import {
   bodyBatchContainsProof,
   readBodyBatchProof,
   snapshotContainsBodyProof,
@@ -6,16 +10,15 @@ import {
   snapshotContainsBodyUpdate,
   snapshotContainsSnapshot,
 } from "./body-update-coverage";
+import { completeSnapshot } from "./worker/owed-body-work";
 import { bodyOwesWork } from "./body-work-custody";
-import {
-  MAX_ARTIFACT_SEED_SNAPSHOT_BASE64_CHARS,
-  type ArtifactSeedCoverage,
-} from "@traycer/protocol/host/epic/artifact-subscribe";
 import type {
   Admission,
   ArtifactBodyCarryManifest,
+  ArtifactBodyReplaySource,
   AttachmentId,
   BodyTarget,
+  BodyOwnerCoverage,
   CompletionId,
   CutId,
   CutUse,
@@ -94,7 +97,6 @@ import type { EpicSessionFacts } from "./session-facts";
 import { isWritablePermissionRole } from "./session-facts";
 import {
   decodeBase64,
-  encodeBase64,
   encodeDocStateVectorBase64,
   isNonTrivialYUpdate,
   latestHostCoversDirtyWatermark,
@@ -143,7 +145,13 @@ export interface ArtifactRoomReplicaEntry {
    * bytes here and the caller already knows the id it is relaying for.
    */
   relayedLocalClientId: number | null;
-  docUpdateHandler: (update: Uint8Array, origin: unknown) => void;
+  beforeDocTransaction: (transaction: Y.Transaction) => void;
+  docUpdateHandler: (
+    update: Uint8Array,
+    origin: unknown,
+    doc: Y.Doc,
+    transaction: Y.Transaction,
+  ) => void;
   awarenessUpdateHandler: (
     changes: { added: number[]; updated: number[]; removed: number[] },
     origin: unknown,
@@ -187,18 +195,20 @@ export interface ArtifactRoomReplicaEntry {
    */
   pendingReconcileUpdate: Uint8Array | null;
   /** The one named-lane batch waiting for its own docAck. */
-  inFlightUpdate: Uint8Array | null;
+  inFlightUpdate: SentBodyBatch | null;
   /** Offered before attachment loss and still awaiting authority proof. */
   offeredUpdate: Uint8Array | null;
   /** Covered content at the same document lineage as outstanding local work. */
   coveredDoc: Y.Doc | null;
   lastLocalSequence: number;
   localWriteRevision: number;
+  /** Authority observed by the most recent outstanding edit. Materialize the
+   * snapshot only when that authority is about to advance. */
+  outgoingBasis: Y.Doc | Y.Snapshot | null;
   readonly lineageId: string;
   sourceAttachment: AttachmentId | null;
   /** A refused ordinary update still belongs to this offered attachment. */
   needsReadOnlyEditBasis: boolean;
-  readonly pendingReplays: Map<string, PendingBodyReplay>;
   readonly rendererCutCoverage: Map<number, RendererCutCoverage>;
   readonly carryWaiters: Map<(covered: boolean) => void, Uint8Array>;
   pendingCarrySeed: PendingCarrySeed | null;
@@ -245,12 +255,47 @@ type RendererCutProof =
   | { readonly kind: "ordinary"; readonly offered: BodyBatchProof }
   | { readonly kind: "replay"; readonly coverage: ReplayCoverage };
 
+interface SentBodyBatch {
+  readonly bytes: Uint8Array;
+  readonly cuts: Map<number, RendererCutCoverage>;
+}
+
+interface WorkerBodyEdit {
+  readonly cutId: CutId;
+  readonly docGuid: string;
+  readonly attachment: AttachmentId | null;
+  readonly sequence: number;
+  readonly before: RendererBodyBasis;
+  readonly after: RendererBodyBasis;
+  readonly snapshot: Y.Snapshot | null;
+}
+
+function workerEditSource(edit: WorkerBodyEdit): OwedSource {
+  const { rawUpdate: workerUpdate, ...source } = captureRendererBodyCut(
+    edit.docGuid,
+    edit.sequence,
+    edit.before,
+    edit.after.update,
+  );
+  return {
+    ...source,
+    workerUpdate,
+    cutId: edit.cutId,
+    ...(edit.attachment === null ? {} : { sourceAttachment: edit.attachment }),
+  };
+}
+
 interface RendererCutCoverage {
-  readonly binding: WriteBinding;
+  readonly binding: WriteBinding | undefined;
+  /** A worker-only operation keeps its own displayed basis until coverage. */
+  readonly workerSource?: WorkerBodyEdit;
   readonly proof: RendererCutProof;
 }
 
 interface PendingBodyReplay {
+  readonly binding?: WriteBinding | undefined;
+  readonly docGuid: string;
+  readonly lineage: string;
   readonly uses: readonly CutUse[];
   readonly coverage: ReplayCoverage;
 }
@@ -260,9 +305,6 @@ interface ArchivedBody {
   readonly docGuid: string;
   readonly entry: ArtifactRoomReplicaEntry;
   readonly throughLocalSequence: number;
-  readonly budgetId: CutId;
-  readonly rendererTails: readonly Uint8Array[];
-  readonly rendererBases: readonly Uint8Array[];
 }
 
 function hasReplayCoverage(
@@ -274,12 +316,7 @@ function hasReplayCoverage(
     : snapshotContainsSnapshot(snapshot, coverage.snapshot);
 }
 
-export interface ArtifactBodyReplaySource {
-  readonly sourceDocGuid: string;
-  readonly baseUpdate: Uint8Array;
-  readonly localUpdate: Uint8Array;
-  readonly includedLocalSequence: number;
-}
+export type { ArtifactBodyReplaySource } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 
 export interface ArtifactBodyReplaySettlement {
   readonly sourceDocGuid: string;
@@ -430,6 +467,7 @@ export interface ArtifactRoomColdState {
   readonly hostStateVector: string | null;
   readonly docGuid: string;
   readonly workerOwesBodyWork?: true;
+  readonly authoritySnapshot?: Uint8Array;
 }
 
 /**
@@ -557,7 +595,7 @@ export interface ArtifactRoomTier {
     artifactRoomId: string,
     sourceDocGuid: string | null,
   ): ArtifactBodyReplaySource | null;
-  cancelCarryWaiters(): void;
+  cancelCarryWaiters(artifactRoomId: string | undefined): void;
   cancelCarryAvailability(artifactRoomId: string): void;
   revokeCarryAdmissions(artifactRoomId: string): void;
   readCarryManifest(
@@ -584,8 +622,10 @@ export interface ArtifactRoomTier {
 
   /** Whether the tier holds any unsent or unacknowledged local body state. */
   hasDivergence(): boolean;
-  hasDirtyBody(artifactRoomId: string): boolean;
-  replacesDirtyBody(
+  holdsBody(artifactRoomId: string): boolean;
+  holdsBodyWork(artifactRoomId: string): boolean;
+  holdsNamedBody(): boolean;
+  replacesHeldBody(
     artifactRoomId: string,
     incomingGuid: string | null,
   ): boolean;
@@ -609,6 +649,7 @@ export interface ArtifactRoomTier {
     artifactRoomId: string,
     attachment: AttachmentId,
   ): void;
+  settleCarryOwners(input: BodyOwnerCoverage): void;
   writeEpoch(): number;
   readOwedSources(artifactRoomId: string): readonly OwedSource[];
   admitLocalEdit(
@@ -619,6 +660,7 @@ export interface ArtifactRoomTier {
       readonly update: Uint8Array;
       readonly localSequence: number;
       readonly binding?: WriteBinding | undefined;
+      readonly rendererOwned?: true | undefined;
     },
   ): BodyOwnership;
   admitReplay(
@@ -837,6 +879,7 @@ export function createArtifactRoomTier(
   } = sources;
 
   const replicas = new Map<string, ArtifactRoomReplicaEntry>();
+  const directEditBasis = new WeakMap<Y.Transaction, RendererBodyBasis>();
   const cold = new Map<string, ColdArtifactRoomEntry>();
   /** Outstanding materialization leases per room id. A room with a live lease
    * is never cooled - see `isPinned`. */
@@ -898,7 +941,17 @@ export function createArtifactRoomTier(
       entry.carryBaseline === null
         ? 0
         : Y.encodeStateAsUpdate(entry.carryBaseline).byteLength;
-    return bodyBytes + coveredBytes + carryBytes;
+    const bases = new Set<RendererBodyBasis>();
+    let owedBytes = 0;
+    for (const { workerSource } of entry.rendererCutCoverage.values()) {
+      let basis = workerSource?.after ?? null;
+      while (basis !== null && !bases.has(basis)) {
+        bases.add(basis);
+        owedBytes += basis.update.byteLength;
+        basis = basis.previous;
+      }
+    }
+    return bodyBytes + coveredBytes + carryBytes + owedBytes;
   }
 
   /**
@@ -947,8 +1000,17 @@ export function createArtifactRoomTier(
     string,
     { readonly docGuid: string; readonly binding: WriteBinding }
   >();
-  /** The highest chain position this server stated on each document. */
-  const statedPositions = new Map<string, number>();
+  const pendingByRoom = new Map<string, Map<string, PendingBodyReplay>>();
+  function enqueueReplay(
+    room: string,
+    id: string,
+    replay: PendingBodyReplay,
+  ): void {
+    const queue =
+      pendingByRoom.get(room) ?? new Map<string, PendingBodyReplay>();
+    queue.set(id, replay);
+    pendingByRoom.set(room, queue);
+  }
   const replacedBodies = new Map<string, Map<CutId, ArchivedBody>>();
   /** The rooms {@link publishOffered} last stated as offered. */
   const offeredRooms = new Set<string>();
@@ -969,6 +1031,23 @@ export function createArtifactRoomTier(
     const held = docGuidByRoom.get(artifactRoomId);
     if (held === undefined) return false;
     return held !== incomingGuid;
+  }
+
+  /** Keep the true source of an offline edit when a full seed independently
+   * rebuilds the body under the same GUID. The named grant will place the
+   * archived cut on the new replica before sending any bytes.
+   */
+  function fullSeedNeedsPlacement(input: ArtifactRoomSnapshotInput): boolean {
+    if (input.seed !== "full" || input.docGuid === null) return false;
+    const entry = replicas.get(input.artifactRoomId);
+    if (entry === undefined) return false;
+    const basis = freezeOutgoingBasis(entry);
+    if (basis === null) return false;
+    const incoming = Y.createSnapshot(
+      Y.decodeUpdate(input.snapshotBytes).ds,
+      Y.decodeStateVector(Y.encodeStateVectorFromUpdate(input.snapshotBytes)),
+    );
+    return !snapshotContainsSnapshot(incoming, basis);
   }
 
   /**
@@ -1005,6 +1084,34 @@ export function createArtifactRoomTier(
     entry.pendingBytesSinceCollapse = 0;
   }
 
+  function coverEditsFromSnapshot(
+    entry: ArtifactRoomReplicaEntry,
+    input: ArtifactRoomSnapshotInput,
+  ): void {
+    const {
+      artifactRoomId,
+      snapshotBytes,
+      hostStateVectorBase64,
+      seed,
+      docGuid,
+      publishedSeq,
+    } = input;
+    const deltaSeedHostVector =
+      seed === "delta-against-offer" ? hostStateVectorBase64 : null;
+    coverOfferedBatches(entry, snapshotBytes, deltaSeedHostVector);
+    coverAcknowledgedReplays(artifactRoomId, entry);
+    coverRendererCuts(artifactRoomId, entry, snapshotBytes, {
+      deltaSeedHostVector,
+      sentCuts: undefined,
+      // One event for the cuts and their position: the window can act on
+      // settled cuts before a later event arrives.
+      acknowledgement:
+        seed === "delta-against-offer"
+          ? null
+          : docAckOf(artifactRoomId, docGuid, publishedSeq),
+    });
+  }
+
   /**
    * Keep the last covered content incrementally. Local edits only touch the
    * live replica. The covered copy receives authority frames and the exact
@@ -1014,10 +1121,23 @@ export function createArtifactRoomTier(
     artifactRoomId: string,
     entry: ArtifactRoomReplicaEntry,
     update: Uint8Array,
+    mode: "full" | "incremental",
   ): void {
     if (docGuidByRoom.has(artifactRoomId)) {
-      entry.coveredDoc ??= new Y.Doc();
-      Y.applyUpdate(entry.coveredDoc, update);
+      // A full seed is the server's current copy even when its GUID survives
+      // a rollback. Keep the editable replica alive for reconciliation.
+      freezeOutgoingBasis(entry);
+      const previous = entry.coveredDoc;
+      const covered =
+        mode === "incremental" && previous !== null ? previous : new Y.Doc();
+      try {
+        Y.applyUpdate(covered, update);
+      } catch (error: unknown) {
+        if (covered !== previous) covered.destroy();
+        throw error;
+      }
+      entry.coveredDoc = covered;
+      if (previous !== covered) previous?.destroy();
     }
     if (entry.carryBaseline !== null)
       Y.applyUpdate(entry.carryBaseline, update);
@@ -1076,14 +1196,20 @@ export function createArtifactRoomTier(
     seedUpdate: Uint8Array,
     deltaSeedHostVector: string | null,
   ): void {
-    const { coveredDoc, offeredUpdate } = entry;
-    if (coveredDoc === null || offeredUpdate === null) return;
+    const { coveredDoc, offeredUpdate, inFlightUpdate } = entry;
+    if (
+      coveredDoc === null ||
+      (offeredUpdate === null && inFlightUpdate === null)
+    )
+      return;
     if (deltaSeedHostVector !== null) {
       const offered = new Y.Doc({ gc: false });
       const onHost = new Y.Doc();
       try {
         Y.applyUpdate(offered, Y.encodeStateAsUpdate(coveredDoc));
-        Y.applyUpdate(offered, offeredUpdate);
+        if (offeredUpdate !== null) Y.applyUpdate(offered, offeredUpdate);
+        if (inFlightUpdate !== null)
+          Y.applyUpdate(offered, inFlightUpdate.bytes);
         const hostVector = new Map<number, number>();
         for (const [client, clock] of Y.decodeStateVector(
           decodeBase64(deltaSeedHostVector),
@@ -1118,11 +1244,33 @@ export function createArtifactRoomTier(
     }
   }
 
+  function rememberOutgoingBasis(entry: ArtifactRoomReplicaEntry): void {
+    if (entry.coveredDoc !== null) entry.outgoingBasis = entry.coveredDoc;
+  }
+
+  function freezeOutgoingBasis(
+    entry: ArtifactRoomReplicaEntry,
+  ): Y.Snapshot | null {
+    if (entry.outgoingBasis instanceof Y.Doc)
+      entry.outgoingBasis = Y.snapshot(entry.outgoingBasis);
+    return entry.outgoingBasis;
+  }
+
+  function forgetSettledOutgoingBasis(entry: ArtifactRoomReplicaEntry): void {
+    if (
+      !hasLocalWork(entry) &&
+      !entry.needsReadOnlyEditBasis &&
+      entry.rendererCutCoverage.size === 0
+    )
+      entry.outgoingBasis = null;
+  }
+
   function recordCarryPlacement(
     entry: ArtifactRoomReplicaEntry,
     update: Uint8Array,
   ): void {
     if (entry.coveredDoc === null) return;
+    rememberOutgoingBasis(entry);
     if (entry.carryBaseline === null) {
       entry.carryBaseline = new Y.Doc();
       Y.applyUpdate(
@@ -1169,11 +1317,10 @@ export function createArtifactRoomTier(
       if (
         request.admission === "commit" &&
         admission.frozenSeed !== undefined &&
-        (request.update !== null ||
-          !Y.equalSnapshots(
-            admission.frozenSeed,
-            Y.decodeSnapshot(request.seedSnapshot),
-          ))
+        !Y.equalSnapshots(
+          admission.frozenSeed,
+          Y.decodeSnapshot(request.seedSnapshot),
+        )
       )
         return undefined;
       entry.carryAdmission = null;
@@ -1231,6 +1378,57 @@ export function createArtifactRoomTier(
         ? replicas.get(artifactRoomId)
         : undefined;
     return entry !== undefined && coveredSeedMatches(entry, seedSnapshot);
+  }
+
+  function settleCarryUpdate(
+    artifactId: string,
+    target: ArtifactRoomReplicaEntry,
+    update: Uint8Array,
+    { admission, seedSnapshot }: AcceptCarryRequest,
+  ): Promise<boolean> {
+    if (
+      target.coveredDoc !== null &&
+      Y.snapshotContainsUpdate(Y.snapshot(target.coveredDoc), update)
+    ) {
+      return Promise.resolve(true);
+    }
+    const current = Y.snapshot(target.doc);
+    const integrated = Y.snapshotContainsUpdate(current, update);
+    if (admission === "coverage") {
+      if (!integrated) return Promise.resolve(false);
+      return new Promise((resolve) => target.carryWaiters.set(resolve, update));
+    }
+    const apply = () => {
+      if (integrated) {
+        // A commit parked during a same-GUID reset may have arrived after
+        // the new attachment's first flush. Its exact retry can drain it.
+        flushPending(artifactId);
+        return;
+      }
+      recordCarryPlacement(target, update);
+      Y.applyUpdate(target.doc, update, BIN_AWARENESS_RELAYED_LOCAL_ORIGIN);
+    };
+    if (admission === "apply") {
+      if (
+        !integrated &&
+        (!Y.equalSnapshots(current, Y.decodeSnapshot(seedSnapshot)) ||
+          !canApplyCompleteBodyUpdate(target.doc, update))
+      )
+        return Promise.resolve(false);
+      apply();
+      return Promise.resolve(true);
+    }
+    return new Promise((resolve, reject) => {
+      target.carryWaiters.set(resolve, update);
+      try {
+        apply();
+      } catch (cause: unknown) {
+        target.carryWaiters.delete(resolve);
+        reject(
+          new Error("Could not apply the carried artifact edit", { cause }),
+        );
+      }
+    });
   }
 
   function reserveCarryAdmission(
@@ -1318,12 +1516,14 @@ export function createArtifactRoomTier(
     const offered = new Y.Doc();
     try {
       Y.applyUpdate(offered, Y.encodeStateAsUpdate(coveredDoc));
-      Y.applyUpdate(offered, inFlightUpdate);
+      Y.applyUpdate(offered, inFlightUpdate.bytes);
       if (entry.pendingReconcileUpdate !== null)
         Y.applyUpdate(offered, entry.pendingReconcileUpdate);
       for (const pending of entry.pendingUpdates)
         Y.applyUpdate(offered, pending);
-      return matches(Y.snapshot(offered), frozenSeed) ? inFlightUpdate : null;
+      return matches(Y.snapshot(offered), frozenSeed)
+        ? inFlightUpdate.bytes
+        : null;
     } finally {
       offered.destroy();
     }
@@ -1385,10 +1585,15 @@ export function createArtifactRoomTier(
       return false;
     }
     if (receipt.frozenSeed !== undefined) {
-      return (
-        isCurrent() &&
-        authorityCoversFrozenCarrySeed(prepared, receipt.frozenSeed)
-      );
+      if (
+        !isCurrent() ||
+        !authorityCoversFrozenCarrySeed(prepared, receipt.frozenSeed)
+      ) {
+        return false;
+      }
+      // A tail can arrive after an equality-only prepare. Once the frozen
+      // seed is revalidated, admit that write through the normal carry path.
+      return update === null ? true : undefined;
     }
     return undefined;
   }
@@ -1435,84 +1640,12 @@ export function createArtifactRoomTier(
       const archived = findArchivedCarryTarget(artifactId, entry);
       if (archived !== undefined) {
         budget?.chargeProvisional(
-          replayHolderKey(artifactId, archived.budgetId),
+          replayHolderKey(artifactId, archived.cutId),
           update.byteLength,
         );
       }
     }
     onDivergenceChanged();
-  }
-
-  function encodeSeedRequirement(
-    artifactId: string,
-    entry: ArtifactRoomReplicaEntry,
-    sourceDocGuid: string | null,
-  ): NonNullable<ArtifactBodyCarryManifest["seedRequirements"]>[number] {
-    const lineage = {
-      artifactId,
-      sourceDocGuid,
-      ...(entry.sourceAttachment === null
-        ? {}
-        : { sourceAttachment: entry.sourceAttachment }),
-      offered: holdsUnansweredOffer(entry),
-      publishedSeq:
-        sourceDocGuid === null
-          ? null
-          : (statedPositions.get(sourceDocGuid) ?? null),
-    };
-    const covered =
-      entry.coveredDoc ?? (hasLocalWork(entry) ? null : entry.doc);
-    const coveredUpdate =
-      covered === null ? null : Y.encodeStateAsUpdate(covered);
-    if (covered === null || coveredUpdate === null || sourceDocGuid === null) {
-      return { ...lineage, receipt: null, coveredUpdate };
-    }
-
-    let receipt: ArtifactSeedCoverage | null;
-    const { inFlightUpdate, offeredUpdate } = entry;
-    if (inFlightUpdate === null && offeredUpdate === null) {
-      receipt = encodeSeedCoverage(sourceDocGuid, covered);
-    } else {
-      const observed = new Y.Doc();
-      try {
-        Y.applyUpdate(observed, coveredUpdate);
-        if (offeredUpdate !== null) Y.applyUpdate(observed, offeredUpdate);
-        if (inFlightUpdate !== null) Y.applyUpdate(observed, inFlightUpdate);
-        receipt = encodeSeedCoverage(sourceDocGuid, observed);
-      } finally {
-        observed.destroy();
-      }
-    }
-    return { ...lineage, receipt, coveredUpdate };
-  }
-
-  function encodeSeedCoverage(
-    docGuid: string,
-    doc: Y.Doc,
-  ): ArtifactSeedCoverage | null {
-    const bytes = Y.encodeSnapshot(Y.snapshot(doc));
-    if (
-      Math.ceil(bytes.length / 3) * 4 >
-      MAX_ARTIFACT_SEED_SNAPSHOT_BASE64_CHARS
-    ) {
-      return null;
-    }
-    return { docGuid, snapshotBase64: encodeBase64(bytes) };
-  }
-
-  function encodeReplaySource(
-    entry: ArtifactRoomReplicaEntry,
-    sourceDocGuid: string,
-  ): ArtifactBodyReplaySource {
-    const localUpdate = Y.encodeStateAsUpdate(entry.doc);
-    const baseline = entry.carryBaseline ?? entry.coveredDoc;
-    return {
-      sourceDocGuid,
-      baseUpdate:
-        baseline === null ? localUpdate : Y.encodeStateAsUpdate(baseline),
-      localUpdate,
-      includedLocalSequence: entry.lastLocalSequence,
-    };
   }
 
   function sendRoomUpdate(
@@ -1530,7 +1663,10 @@ export function createArtifactRoomTier(
     }
     // The transport can consume the supplied bytes. Keep the exact sent batch
     // until its receipt, including edits that only change the delete set.
-    const receipt = update.slice();
+    const receipt: SentBodyBatch = {
+      bytes: update.slice(),
+      cuts: new Map(entry.rendererCutCoverage),
+    };
     entry.inFlightUpdate = receipt;
     const outcome = send({ kind: "room-update", artifactRoomId, update });
     if (outcome.kind !== "sent" && entry.inFlightUpdate === receipt) {
@@ -1555,6 +1691,7 @@ export function createArtifactRoomTier(
     entry: ArtifactRoomReplicaEntry,
     artifactRoomId: string,
     hostStateVectorBase64: string | null,
+    fullAuthority: Y.Doc | null,
   ): void {
     // If the local replica is ahead of the host's snapshot, ship a reconcile
     // update so offline edits round-trip.
@@ -1568,7 +1705,15 @@ export function createArtifactRoomTier(
       hostStateVectorBase64 === null
         ? Y.encodeStateAsUpdate(entry.doc)
         : Y.encodeStateAsUpdate(entry.doc, decodeBase64(hostStateVectorBase64));
-    const reconcileNeeded = isNonTrivialYUpdate(reconcileUpdate);
+    // A Yjs state-vector diff repeats deletions, including those already in
+    // the full server copy. Only missing operations need another wire batch.
+    const reconcileNeeded =
+      isNonTrivialYUpdate(reconcileUpdate) &&
+      !(
+        fullAuthority !== null &&
+        hostStateVectorBase64 !== null &&
+        snapshotContainsBodyUpdate(Y.snapshot(fullAuthority), reconcileUpdate)
+      );
     const canSendNow = session.canSendBodyWrites();
     // The OUTCOME, not the attempt. The branch below clears the queue on the
     // strength of "the reconcile subsumes it", and that is only true once the
@@ -1726,6 +1871,30 @@ export function createArtifactRoomTier(
     );
   }
 
+  function holdsBody(key: string): boolean {
+    return (
+      (leaseCountOf(key) > 0 &&
+        (replicas.has(key) || replacedBodies.has(key))) ||
+      holdsBodyWork(key)
+    );
+  }
+
+  function holdsBodyWork(key: string): boolean {
+    const entry = replicas.get(key);
+    const archives = replacedBodies.get(key);
+    if (
+      entry !== undefined &&
+      (entry.carryAdmission !== null || hasLocalWork(entry))
+    )
+      return true;
+    if (archives === undefined) return false;
+    for (const archive of archives.values()) {
+      if (hasArchivedWork(archive) || archive.entry.carryAdmission !== null)
+        return true;
+    }
+    return false;
+  }
+
   function hasCarryCustody(artifactRoomId: string): boolean {
     const live = replicas.get(artifactRoomId);
     if (
@@ -1797,10 +1966,10 @@ export function createArtifactRoomTier(
   ): void {
     cancelCarryWaiters(entry);
     releaseCarryBaseline(entry);
+    entry.outgoingBasis = null;
     entry.carryAdmission = null;
     entry.needsReadOnlyEditBasis = false;
     entry.offeredUpdate = null;
-    entry.pendingReplays.clear();
     entry.rendererCutCoverage.clear();
     clearPendingRoomUpdates(entry);
     entry.pendingReconcileUpdate = null;
@@ -1852,7 +2021,47 @@ export function createArtifactRoomTier(
     // This replica has no editor of its own (an editor's presence arrives
     // relayed, under `relayedLocalClientId`), so it announces nothing.
     replicaAwareness.setLocalState(null);
-    const docUpdateHandler = (update: Uint8Array, origin: unknown): void => {
+    const beforeDocTransaction = (transaction: Y.Transaction): void => {
+      if (
+        transaction.origin === BIN_STREAM_ORIGIN ||
+        transaction.origin === BIN_AWARENESS_RELAYED_LOCAL_ORIGIN ||
+        !docGuidByRoom.has(artifactRoomId) ||
+        !isWritablePermissionRole(session.permissionRole())
+      )
+        return;
+      const entry = replicas.get(artifactRoomId);
+      if (entry?.doc === replicaDoc)
+        directEditBasis.set(transaction, workerEditBasis(entry));
+    };
+    const recordDirectEdit = (
+      replica: ArtifactRoomReplicaEntry,
+      transaction: Y.Transaction,
+      update: Uint8Array,
+    ): void => {
+      const basis = directEditBasis.get(transaction);
+      const guid = docGuidByRoom.get(artifactRoomId);
+      if (basis !== undefined && guid !== undefined) {
+        noteHotGrowth(
+          artifactRoomId,
+          retainWorkerEdit(
+            replica,
+            {
+              docGuid: guid,
+              sequence: replica.lastLocalSequence + 1,
+              binding: undefined,
+            },
+            basis,
+            update,
+          ),
+        );
+      }
+    };
+    const docUpdateHandler = (
+      update: Uint8Array,
+      origin: unknown,
+      _doc: Y.Doc,
+      transaction: Y.Transaction,
+    ): void => {
       // Host-originated applies must not be echoed; locally-originated
       // edits become outbound `artifactRoomApplyUpdate` frames.
       if (origin === BIN_STREAM_ORIGIN) return;
@@ -1866,6 +2075,7 @@ export function createArtifactRoomTier(
           clearPendingRoomUpdates(replica);
           replica.pendingReconcileUpdate = null;
           replica.inFlightUpdate = null;
+          replica.outgoingBasis = null;
           replica.dirtyWatermarkStateVectorBase64 = null;
           publishOffered(artifactRoomId);
         }
@@ -1878,6 +2088,8 @@ export function createArtifactRoomTier(
       // Mark the replica dirty against the host's last-seen view.
       const replica = replicas.get(artifactRoomId);
       if (replica !== undefined) {
+        recordDirectEdit(replica, transaction, update);
+        rememberOutgoingBasis(replica);
         replica.localWriteRevision += 1;
         replica.dirtyWatermarkStateVectorBase64 = encodeDocStateVectorBase64(
           replica.doc,
@@ -1962,12 +2174,14 @@ export function createArtifactRoomTier(
         frame: encodeAwarenessUpdate(replicaAwareness, touched),
       });
     };
+    replicaDoc.on("beforeTransaction", beforeDocTransaction);
     replicaDoc.on("update", docUpdateHandler);
     replicaAwareness.on("update", awarenessUpdateHandler);
     return {
       doc: replicaDoc,
       awareness: replicaAwareness,
       relayedLocalClientId: null,
+      beforeDocTransaction,
       docUpdateHandler,
       awarenessUpdateHandler,
       pendingUpdates: [],
@@ -1979,10 +2193,10 @@ export function createArtifactRoomTier(
       coveredDoc: null,
       lastLocalSequence: 0,
       localWriteRevision: 0,
+      outgoingBasis: null,
       lineageId: crypto.randomUUID(),
       sourceAttachment: attachmentByRoom.get(artifactRoomId) ?? null,
       needsReadOnlyEditBasis: false,
-      pendingReplays: new Map(),
       rendererCutCoverage: new Map(),
       carryWaiters: new Map(),
       pendingCarrySeed: null,
@@ -1995,6 +2209,7 @@ export function createArtifactRoomTier(
   }
 
   function detachReplicaObservers(entry: ArtifactRoomReplicaEntry): void {
+    entry.doc.off("beforeTransaction", entry.beforeDocTransaction);
     entry.doc.off("update", entry.docUpdateHandler);
     entry.awareness.off("update", entry.awarenessUpdateHandler);
     entry.awareness.destroy();
@@ -2014,9 +2229,6 @@ export function createArtifactRoomTier(
       docGuid,
       entry,
       throughLocalSequence: entry.lastLocalSequence,
-      budgetId: cutId,
-      rendererTails: [],
-      rendererBases: [],
     });
     replacedBodies.set(artifactRoomId, cuts);
     budget?.settle(
@@ -2072,7 +2284,6 @@ export function createArtifactRoomTier(
       }
       // Past placements are represented by their original cuts. Keep their
       // bytes in this body's baseline so any edits authored here retain context.
-      entry.pendingReplays.clear();
       archiveReplica(artifactRoomId, docGuid, entry, undefined);
     } else {
       disposeReplaySource(entry);
@@ -2091,85 +2302,200 @@ export function createArtifactRoomTier(
     );
   }
 
+  /** A successor receipt clears the old transport copy without advancing the
+   * old host's covered document, which may have unrelated Yjs identities. */
+  function settleSourceOwners({
+    artifactId,
+    binding,
+    rendererSequences,
+    workerCuts,
+  }: BodyOwnerCoverage): void {
+    function settle(entry: ArtifactRoomReplicaEntry): boolean {
+      const before = entry.rendererCutCoverage.size;
+      for (const sequence of rendererSequences) {
+        const cut = entry.rendererCutCoverage.get(sequence);
+        if (cut?.binding === binding && cut.workerSource === undefined)
+          entry.rendererCutCoverage.delete(sequence);
+      }
+      for (const { cutId, throughLocalSequence } of workerCuts) {
+        const cut = entry.rendererCutCoverage.get(throughLocalSequence);
+        if (
+          cut?.workerSource?.cutId === cutId &&
+          (cut.binding === undefined || cut.binding === binding)
+        )
+          entry.rendererCutCoverage.delete(throughLocalSequence);
+      }
+      return before !== entry.rendererCutCoverage.size;
+    }
+    const live = replicas.get(artifactId);
+    if (live !== undefined) settle(live);
+    for (const archive of replacedBodies.get(artifactId)?.values() ?? []) {
+      if (
+        settle(archive.entry) &&
+        archive.entry.rendererCutCoverage.size === 0 &&
+        archive.entry.carryAdmission === null
+      )
+        removeReplaySource(artifactId, archive.cutId);
+    }
+  }
+
+  /** The old attachment can still have a transport copy of an external carry.
+   * A current ACK or full same-document seed can prove the entire copy saved. */
+  function releaseCoveredCarryCopies(
+    artifactId: string,
+    docGuid: string | null,
+    authority: Y.Doc | Uint8Array,
+  ): void {
+    const archives = replacedBodies.get(artifactId);
+    if (archives === undefined || docGuid === null) return;
+    const copies = [...archives.values()].filter(
+      ({ docGuid: guid, entry }) =>
+        guid === docGuid &&
+        entry.carryBaseline !== null &&
+        entry.carryAdmission === null &&
+        entry.rendererCutCoverage.size === 0,
+    );
+    if (copies.length === 0) return;
+    const covered =
+      authority instanceof Y.Doc
+        ? Y.snapshot(authority)
+        : completeSnapshot(authority);
+    if (covered === null) return;
+    for (const { cutId, entry } of copies) {
+      const frames = [
+        entry.inFlightUpdate?.bytes ?? null,
+        entry.offeredUpdate,
+        entry.pendingReconcileUpdate,
+        ...entry.pendingUpdates,
+      ].filter((frame) => frame !== null);
+      if (
+        frames.length > 0 &&
+        frames.every((frame) => snapshotContainsBodyUpdate(covered, frame))
+      )
+        removeReplaySource(artifactId, cutId);
+    }
+  }
+
   function hasArchivedWork(archive: ArchivedBody): boolean {
-    return hasLocalWork(archive.entry) || archive.rendererTails.length > 0;
+    return (
+      hasLocalWork(archive.entry) || archive.entry.rendererCutCoverage.size > 0
+    );
   }
 
   function liveCutId(entry: ArtifactRoomReplicaEntry): CutId {
     return `${entry.lineageId}:${entry.localWriteRevision}:${entry.lastLocalSequence}`;
   }
 
-  function encodeArchivedBody(archive: ArchivedBody): OwedSource {
-    const source = encodeReplaySource(archive.entry, archive.docGuid);
-    return {
-      ...source,
-      cutId: archive.cutId,
-      ...(archive.entry.sourceAttachment === null
-        ? {}
-        : { sourceAttachment: archive.entry.sourceAttachment }),
-      includedLocalSequence: archive.throughLocalSequence,
-      baseUpdate:
-        archive.rendererBases.length === 0
-          ? source.baseUpdate
-          : Y.mergeUpdates([source.baseUpdate, ...archive.rendererBases]),
-      localUpdate:
-        archive.rendererTails.length === 0
-          ? source.localUpdate
-          : Y.mergeUpdates([
-              source.localUpdate,
-              ...archive.rendererBases,
-              ...archive.rendererTails,
-            ]),
-    };
+  function relayArchivedUpdate(
+    artifactRoomId: string,
+    expectedDocGuid: string | null,
+    update: Uint8Array,
+    localSequence: number | undefined,
+  ): boolean {
+    if (expectedDocGuid === null) return false;
+    const archive = readArchivedBody(artifactRoomId, expectedDocGuid);
+    if (
+      archive === undefined ||
+      !isWritablePermissionRole(session.permissionRole())
+    )
+      return false;
+    const source = archive.entry;
+    if (!Y.snapshotContainsUpdate(Y.snapshot(source.doc), update)) {
+      const previous = workerEditBasis(source);
+      Y.applyUpdate(source.doc, update, BIN_STREAM_ORIGIN);
+      const retainedBytes = retainWorkerEdit(
+        source,
+        {
+          docGuid: expectedDocGuid,
+          sequence: localSequence ?? source.lastLocalSequence + 1,
+          binding: undefined,
+        },
+        previous,
+        update,
+      );
+      source.dirtyWatermarkStateVectorBase64 = encodeDocStateVectorBase64(
+        source.doc,
+      );
+      budget?.chargeProvisional(
+        replayHolderKey(artifactRoomId, archive.cutId),
+        update.byteLength + retainedBytes,
+      );
+    }
+    source.lastLocalSequence = Math.max(
+      source.lastLocalSequence,
+      localSequence ?? 0,
+    );
+    const cuts = replacedBodies.get(artifactRoomId);
+    cuts?.set(archive.cutId, {
+      ...archive,
+      throughLocalSequence: source.lastLocalSequence,
+    });
+    onDivergenceChanged();
+    return true;
   }
 
-  function recordRendererTails(
+  function prepareRendererTails(
     artifactRoomId: string,
     completion: ReplayCompletion,
     binding: WriteBinding | undefined,
-  ): readonly CutUse[] {
+  ): (() => readonly CutUse[]) | null {
     const tails = completion.rendererUpdates;
-    const cuts = replacedBodies.get(artifactRoomId);
-    if (tails === undefined || tails.length === 0 || cuts === undefined) {
-      return completion.sources;
-    }
-    const tailsById = new Map(tails.map((tail) => [tail.cutId, tail]));
-    const replacements = new Map<CutId, CutUse>();
-    const next = new Map<CutId, ArchivedBody>();
-    for (const [cutId, cut] of cuts) {
-      const tail = tailsById.get(cutId);
-      if (tail === undefined) {
-        next.set(cutId, cut);
-        continue;
+    if (!tails?.length) return () => completion.sources;
+    const archives = Array.from(
+      replacedBodies.get(artifactRoomId)?.values() ?? [],
+    );
+    const uses = new Map(completion.sources.map((use) => [use.cutId, use]));
+    const additions: (() => void)[] = [];
+    const bySource = Map.groupBy(tails, (tail) => tail.cutId);
+    for (const [cutId, edits] of bySource) {
+      const use = uses.get(cutId);
+      if (use === undefined) return null;
+      const archive = archives.find(
+        (item) =>
+          item.cutId === cutId ||
+          item.entry.rendererCutCoverage.get(use.throughLocalSequence)
+            ?.workerSource?.cutId === cutId,
+      );
+      if (archive === undefined) return null;
+      let basis = archive.entry.rendererCutCoverage.get(
+        use.throughLocalSequence,
+      )?.workerSource?.after ?? {
+        previous: null,
+        update: Y.encodeStateAsUpdate(archive.entry.doc),
+      };
+      // The kept read-only attachment supplies a basis without owning an edit.
+      if (archive.cutId === cutId) uses.delete(cutId);
+      for (const edit of edits) {
+        const sequence = Math.max(...edit.sequences);
+        if (archive.entry.rendererCutCoverage.has(sequence)) return null;
+        const before =
+          edit.basisUpdate === undefined
+            ? basis
+            : { previous: basis, update: edit.basisUpdate };
+        const workerCutId = workerEditId(archive.entry, sequence);
+        uses.set(workerCutId, {
+          cutId: workerCutId,
+          throughLocalSequence: sequence,
+        });
+        additions.push(() => {
+          const bytes = retainWorkerEdit(
+            archive.entry,
+            { docGuid: archive.docGuid, sequence, binding, archived: true },
+            before,
+            edit.update,
+          );
+          budget?.chargeProvisional(
+            replayHolderKey(artifactRoomId, archive.cutId),
+            bytes + (edit.basisUpdate?.byteLength ?? 0),
+          );
+        });
+        basis = { previous: before, update: edit.update };
       }
-      const replacementId = crypto.randomUUID();
-      const throughLocalSequence = tail.sequences.reduce(
-        (max, sequence) => Math.max(max, sequence),
-        cut.throughLocalSequence,
-      );
-      const rendererBases =
-        tail.basisUpdate === undefined
-          ? cut.rendererBases
-          : [...cut.rendererBases, tail.basisUpdate];
-      next.set(replacementId, {
-        ...cut,
-        cutId: replacementId,
-        throughLocalSequence,
-        rendererTails: [...cut.rendererTails, tail.update],
-        rendererBases,
-      });
-      trackRendererCuts(cut.entry, binding, tail.sequences, {
-        kind: "replay",
-        coverage: { kind: "update", update: tail.update },
-      });
-      replacements.set(cutId, { cutId: replacementId, throughLocalSequence });
-      budget?.chargeProvisional(
-        replayHolderKey(artifactRoomId, cut.budgetId),
-        tail.update.byteLength + (tail.basisUpdate?.byteLength ?? 0),
-      );
     }
-    replacedBodies.set(artifactRoomId, next);
-    return completion.sources.map((use) => replacements.get(use.cutId) ?? use);
+    return () => {
+      for (const add of additions) add();
+      return [...uses.values()];
+    };
   }
 
   function releaseCarryBaseline(entry: ArtifactRoomReplicaEntry): void {
@@ -2193,8 +2519,24 @@ export function createArtifactRoomTier(
     const source = cuts?.get(cutId);
     if (cuts === undefined || source === undefined) return;
     cuts.delete(cutId);
+    const queue = pendingByRoom.get(artifactRoomId);
+    for (const [id, replay] of queue ?? []) {
+      if (
+        replay.uses.every(
+          (use) =>
+            ![...cuts.values()].some(
+              (cut) =>
+                cut.cutId === use.cutId ||
+                cut.entry.rendererCutCoverage.get(use.throughLocalSequence)
+                  ?.workerSource?.cutId === use.cutId,
+            ),
+        )
+      )
+        queue?.delete(id);
+    }
+    if (queue?.size === 0) pendingByRoom.delete(artifactRoomId);
     if (cuts.size === 0) replacedBodies.delete(artifactRoomId);
-    budget?.release(replayHolderKey(artifactRoomId, source.budgetId));
+    budget?.release(replayHolderKey(artifactRoomId, source.cutId));
     disposeReplaySource(source.entry);
     publishOffered(artifactRoomId);
   }
@@ -2218,7 +2560,24 @@ export function createArtifactRoomTier(
     const cuts = replacedBodies.get(artifactRoomId);
     for (const { cutId, throughLocalSequence } of uses) {
       const source = cuts?.get(cutId);
-      if (source?.throughLocalSequence === throughLocalSequence) {
+      if (source === undefined) {
+        for (const archive of cuts?.values() ?? []) {
+          const owner =
+            archive.entry.rendererCutCoverage.get(throughLocalSequence);
+          if (owner?.workerSource?.cutId !== cutId) continue;
+          publishCoveredRendererCuts(
+            artifactRoomId,
+            archive.entry,
+            (cut) => cut === owner,
+            null,
+          );
+          if (archive.entry.rendererCutCoverage.size === 0)
+            removeReplaySource(artifactRoomId, archive.cutId);
+          break;
+        }
+        continue;
+      }
+      if (source.throughLocalSequence === throughLocalSequence) {
         removeReplaySource(artifactRoomId, cutId);
         publishCoveredRendererCuts(
           artifactRoomId,
@@ -2234,13 +2593,30 @@ export function createArtifactRoomTier(
     artifactRoomId: string,
     entry: ArtifactRoomReplicaEntry,
   ): void {
-    if (entry.pendingReplays.size === 0 || entry.coveredDoc === null) return;
+    if (
+      entry.coveredDoc === null ||
+      entry.coveredDoc.store.pendingStructs !== null ||
+      entry.coveredDoc.store.pendingDs !== null
+    )
+      return;
     const covered = Y.snapshot(entry.coveredDoc);
-    for (const [id, replay] of entry.pendingReplays) {
+    const targetGuid = docGuidByRoom.get(artifactRoomId);
+    const queue = pendingByRoom.get(artifactRoomId);
+    if (queue === undefined) return;
+    for (const [id, replay] of queue) {
+      if (replay.docGuid !== targetGuid) continue;
       if (!hasReplayCoverage(covered, replay.coverage)) continue;
-      entry.pendingReplays.delete(id);
+      queue.delete(id);
+      if (replay.binding !== undefined)
+        sources.onBodyCutCoverage?.({
+          docKey: artifactRoomId,
+          binding: replay.binding,
+          sequences: [],
+          archives: replay.uses,
+        });
       coverReplaySources(artifactRoomId, replay.uses);
     }
+    if (queue.size === 0) pendingByRoom.delete(artifactRoomId);
   }
 
   /**
@@ -2255,7 +2631,9 @@ export function createArtifactRoomTier(
     {
       deltaSeedHostVector,
       acknowledgement,
+      sentCuts,
     }: {
+      readonly sentCuts: ReadonlyMap<number, RendererCutCoverage> | undefined;
       readonly deltaSeedHostVector: string | null;
       readonly acknowledgement: BodyCutAcknowledgement | null;
     },
@@ -2273,16 +2651,36 @@ export function createArtifactRoomTier(
             batch.deletes,
             Y.decodeStateVector(decodeBase64(deltaSeedHostVector)),
           );
+    function coveredByAuthority(proof: RendererCutProof): boolean {
+      if (proof.kind === "replay")
+        return hasReplayCoverage(covered, proof.coverage);
+      return (
+        snapshotContainsBodyProof(covered, proof.offered) &&
+        (deltaSeed === null
+          ? bodyBatchContainsProof(batch, proof.offered)
+          : snapshotContainsBodyProof(deltaSeed, proof.offered))
+      );
+    }
     publishCoveredRendererCuts(
       docKey,
       entry,
-      ({ proof }) =>
-        proof.kind === "ordinary"
-          ? snapshotContainsBodyProof(covered, proof.offered) &&
-            (deltaSeed === null
-              ? bodyBatchContainsProof(batch, proof.offered)
-              : snapshotContainsBodyProof(deltaSeed, proof.offered))
-          : hasReplayCoverage(covered, proof.coverage),
+      (cut, sequence) => {
+        if (sentCuts === undefined) return coveredByAuthority(cut.proof);
+        const sent = sentCuts.get(sequence);
+        if (
+          sent !== undefined &&
+          sent.binding === cut.binding &&
+          coveredByAuthority(sent.proof)
+        )
+          return true;
+        // A subsequent replay can also adopt bytes already on the wire. Its
+        // placement is settled only when authority contains that replay.
+        return (
+          sent !== cut &&
+          cut.proof.kind === "replay" &&
+          hasReplayCoverage(covered, cut.proof.coverage)
+        );
+      },
       acknowledgement,
     );
   }
@@ -2296,18 +2694,25 @@ export function createArtifactRoomTier(
   function publishCoveredRendererCuts(
     docKey: string,
     entry: ArtifactRoomReplicaEntry,
-    isCovered: (cut: RendererCutCoverage) => boolean,
+    isCovered: (cut: RendererCutCoverage, sequence: number) => boolean,
     acknowledgement: BodyCutAcknowledgement | null,
   ): void {
     const byBinding = new Map<WriteBinding, number[]>();
     for (const [sequence, cut] of entry.rendererCutCoverage) {
-      if (!isCovered(cut)) continue;
+      if (!isCovered(cut, sequence)) continue;
       entry.rendererCutCoverage.delete(sequence);
+      if (cut.binding === undefined) continue;
       const sequences = byBinding.get(cut.binding) ?? [];
       sequences.push(sequence);
       byBinding.set(cut.binding, sequences);
     }
     for (const [binding, sequences] of byBinding) {
+      settleSourceOwners({
+        artifactId: docKey,
+        binding,
+        rendererSequences: sequences,
+        workerCuts: [],
+      });
       const ackedDoc = acknowledgement?.docGuid ?? null;
       if (ackedDoc !== null && acknowledgement?.publishedSeq === undefined)
         unpositionedAcks.set(docKey, { docGuid: ackedDoc, binding });
@@ -2345,21 +2750,132 @@ export function createArtifactRoomTier(
     sequences: readonly number[],
     proof: RendererCutProof,
   ): void {
-    if (binding === undefined || sources.onBodyCutCoverage === undefined)
-      return;
+    if (binding === undefined) return;
     const cut = { binding, proof };
-    for (const sequence of sequences)
-      entry.rendererCutCoverage.set(sequence, cut);
+    for (const sequence of sequences) {
+      if (entry.rendererCutCoverage.get(sequence)?.workerSource === undefined)
+        entry.rendererCutCoverage.set(sequence, cut);
+    }
+  }
+
+  // Applying the admission can send synchronously, before its cut proof is
+  // registered. Finish that same write's receipt once its owner is known.
+  function finishBatchAdmission(
+    entry: ArtifactRoomReplicaEntry,
+    previous: SentBodyBatch | null,
+    sequences: readonly number[],
+  ): void {
+    const receipt = entry.inFlightUpdate;
+    if (receipt === null || receipt === previous) return;
+    for (const sequence of sequences) {
+      const cut = entry.rendererCutCoverage.get(sequence);
+      if (cut !== undefined) receipt.cuts.set(sequence, cut);
+    }
+  }
+
+  function workerEditBasis(entry: ArtifactRoomReplicaEntry): RendererBodyBasis {
+    const previous = entry.rendererCutCoverage.get(
+      entry.lastLocalSequence,
+    )?.workerSource;
+    if (
+      previous !== undefined &&
+      previous.snapshot !== null &&
+      Y.equalSnapshots(previous.snapshot, Y.snapshot(entry.doc))
+    )
+      return previous.after;
+    return { update: Y.encodeStateAsUpdate(entry.doc), previous: null };
+  }
+
+  function workerEditId(
+    entry: ArtifactRoomReplicaEntry,
+    sequence: number,
+  ): CutId {
+    return `${entry.lineageId}:worker:${sequence}`;
+  }
+
+  function retainWorkerEdit(
+    entry: ArtifactRoomReplicaEntry,
+    edit: {
+      docGuid: string;
+      sequence: number;
+      binding: WriteBinding | undefined;
+      archived?: true;
+    },
+    before: RendererBodyBasis,
+    update: Uint8Array,
+  ): number {
+    const { docGuid, sequence, binding } = edit;
+    if (entry.rendererCutCoverage.has(sequence)) return 0;
+    entry.lastLocalSequence = Math.max(entry.lastLocalSequence, sequence);
+    entry.rendererCutCoverage.set(sequence, {
+      binding,
+      proof: { kind: "ordinary", offered: readBodyBatchProof(update) },
+      workerSource: {
+        cutId: workerEditId(entry, sequence),
+        docGuid,
+        attachment: entry.sourceAttachment,
+        sequence,
+        before,
+        after: { update, previous: before },
+        snapshot: edit.archived === true ? null : Y.snapshot(entry.doc),
+      },
+    });
+    return (
+      update.byteLength +
+      (before.previous === null ? before.update.byteLength : 0)
+    );
   }
 
   function includedReplayCuts(
+    room: string,
     entry: ArtifactRoomReplicaEntry,
   ): ReadonlySet<CutId> {
     const ids = new Set<CutId>();
-    for (const replay of entry.pendingReplays.values()) {
+    for (const replay of pendingByRoom.get(room)?.values() ?? []) {
+      if (replay.lineage !== entry.lineageId) continue;
       for (const { cutId } of replay.uses) ids.add(cutId);
     }
     return ids;
+  }
+
+  function* archiveCuts(room: string, sourceDocGuid: string | null) {
+    for (const archive of replacedBodies.get(room)?.values() ?? []) {
+      if (sourceDocGuid !== null && archive.docGuid !== sourceDocGuid) continue;
+      for (const {
+        workerSource,
+      } of archive.entry.rendererCutCoverage.values()) {
+        if (workerSource !== undefined) yield workerSource;
+      }
+      // A refused edit from a cutless client can still need its clean attachment.
+      if (!hasArchivedWork(archive) && leaseCountOf(room) > 0) yield archive;
+    }
+  }
+
+  function encodeArchiveCut(cut: WorkerBodyEdit | ArchivedBody): OwedSource {
+    if ("sequence" in cut) return workerEditSource(cut);
+    const bytes = Y.encodeStateAsUpdate(cut.entry.doc);
+    return {
+      sourceDocGuid: cut.docGuid,
+      includedLocalSequence: cut.throughLocalSequence,
+      cutId: cut.cutId,
+      ...(cut.entry.sourceAttachment === null
+        ? {}
+        : { sourceAttachment: cut.entry.sourceAttachment }),
+      baseUpdate: bytes,
+      localUpdate: bytes,
+    };
+  }
+
+  function* unofferedArchiveSources(
+    room: string,
+    sourceDocGuid: string | null,
+  ) {
+    const target = replicas.get(room);
+    const included =
+      target === undefined ? undefined : includedReplayCuts(room, target);
+    for (const cut of archiveCuts(room, sourceDocGuid)) {
+      if (!included?.has(cut.cutId)) yield encodeArchiveCut(cut);
+    }
   }
 
   function validReplayCutUses(
@@ -2368,21 +2884,16 @@ export function createArtifactRoomTier(
     uses: readonly CutUse[],
   ): boolean {
     if (uses.length === 0) return true;
-    const cuts = replacedBodies.get(artifactRoomId);
-    if (cuts === undefined) return false;
-    const included = includedReplayCuts(target);
+    const included = includedReplayCuts(artifactRoomId, target);
     let next = 0;
-    for (const [cutId, archive] of cuts) {
+    for (const source of archiveCuts(artifactRoomId, null)) {
       const use = uses.at(next);
-      if (use === undefined) break;
-      if (use.cutId !== cutId) continue;
-      if (
-        included.has(cutId) ||
-        use.throughLocalSequence !== archive.throughLocalSequence
-      ) {
+      if (use?.cutId !== source.cutId) continue;
+      const sequence =
+        "sequence" in source ? source.sequence : source.throughLocalSequence;
+      if (included.has(use.cutId) || use.throughLocalSequence !== sequence)
         return false;
-      }
-      next += 1;
+      next++;
     }
     return next === uses.length;
   }
@@ -2702,6 +3213,7 @@ export function createArtifactRoomTier(
       artifactRoomId,
       entry,
       Y.mergeUpdates(coldEntry.updates),
+      "full",
     );
     entry.latestHostStateVectorBase64 = coldEntry.latestHostStateVectorBase64;
     // Replay presence that arrived while the room was cold, so a peer already
@@ -2817,6 +3329,7 @@ export function createArtifactRoomTier(
       clearPendingRoomUpdates(entry);
       entry.pendingReconcileUpdate = null;
       entry.inFlightUpdate = null;
+      entry.outgoingBasis = null;
       entry.dirtyWatermarkStateVectorBase64 = null;
       publishOffered(artifactRoomId);
       onDivergenceChanged();
@@ -2954,17 +3467,23 @@ export function createArtifactRoomTier(
       return false;
     },
 
-    hasDirtyBody(artifactRoomId) {
-      const held = replicas.get(artifactRoomId);
-      return held !== undefined && hasLocalWork(held);
+    holdsBody,
+    holdsBodyWork,
+
+    holdsNamedBody() {
+      for (const key of docGuidByRoom.keys()) {
+        if (holdsBody(key)) return true;
+      }
+      for (const key of replacedBodies.keys()) {
+        if (!docGuidByRoom.has(key) && holdsBody(key)) return true;
+      }
+      return false;
     },
 
-    replacesDirtyBody(artifactRoomId, incomingGuid) {
-      const held = replicas.get(artifactRoomId);
+    replacesHeldBody(artifactRoomId, incomingGuid) {
       return (
-        held !== undefined &&
-        seedReplacesHeldDoc(artifactRoomId, incomingGuid) &&
-        hasLocalWork(held)
+        holdsBody(artifactRoomId) &&
+        seedReplacesHeldDoc(artifactRoomId, incomingGuid)
       );
     },
 
@@ -2994,33 +3513,24 @@ export function createArtifactRoomTier(
     noteRefusedReadOnlyEdit(artifactRoomId, attachment) {
       const entry = replicas.get(artifactRoomId);
       if (entry?.sourceAttachment === attachment) {
+        rememberOutgoingBasis(entry);
         entry.needsReadOnlyEditBasis = true;
       }
     },
 
     writeEpoch: () => writeEpoch,
 
-    readReplaySource(artifactRoomId, sourceDocGuid) {
-      const archive = readArchivedBody(artifactRoomId, sourceDocGuid);
-      return archive === undefined ? null : encodeArchivedBody(archive);
+    readReplaySource(room, sourceDocGuid) {
+      return unofferedArchiveSources(room, sourceDocGuid).next().value ?? null;
     },
 
-    readOwedSources(artifactRoomId) {
-      const cuts = replacedBodies.get(artifactRoomId);
-      if (cuts === undefined) return [];
-      const target = replicas.get(artifactRoomId);
-      const included =
-        target === undefined ? new Set<CutId>() : includedReplayCuts(target);
-      const sources: OwedSource[] = [];
-      for (const [cutId, archive] of cuts) {
-        if (!included.has(cutId)) sources.push(encodeArchivedBody(archive));
-      }
-      return sources;
+    readOwedSources(room) {
+      return [...unofferedArchiveSources(room, null)];
     },
 
     admitLocalEdit(
       artifactRoomId,
-      { docGuid, attachment, update, localSequence, binding },
+      { docGuid, attachment, update, localSequence, binding, rendererOwned },
     ) {
       const target = writableReplayTarget(artifactRoomId, docGuid);
       // Fresh transport can suspend the attachment while keeping its live
@@ -3028,6 +3538,9 @@ export function createArtifactRoomTier(
       const lineage =
         attachmentByRoom.get(artifactRoomId) ?? target?.sourceAttachment;
       if (target === undefined || lineage !== attachment) return "refused";
+      const workerBasis =
+        rendererOwned === true ? null : workerEditBasis(target);
+      const previousBatch = target.inFlightUpdate;
       let offered = update;
       const remember = (produced: Uint8Array): void => {
         offered = produced;
@@ -3045,12 +3558,23 @@ export function createArtifactRoomTier(
           localSequence,
         );
       }
-      if (result === "worker-owned") {
+      if (result === "worker-owned" && workerBasis !== null) {
+        noteHotGrowth(
+          artifactRoomId,
+          retainWorkerEdit(
+            target,
+            { docGuid: docGuid, sequence: localSequence, binding: binding },
+            workerBasis,
+            offered,
+          ),
+        );
+      } else if (result === "worker-owned") {
         trackRendererCuts(target, binding, [localSequence], {
           kind: "ordinary",
           offered: readBodyBatchProof(offered),
         });
       }
+      finishBatchAdmission(target, previousBatch, [localSequence]);
       return result;
     },
 
@@ -3065,6 +3589,13 @@ export function createArtifactRoomTier(
         return "refused";
       }
       validateReplayEvidence(completion);
+      const installTails = prepareRendererTails(
+        artifactRoomId,
+        completion,
+        binding,
+      );
+      if (installTails === null) return "refused";
+      const previousBatch = target.inFlightUpdate;
       const coverage = replayCoverage(completion, update);
       const result =
         coverage.kind === "update"
@@ -3072,17 +3603,38 @@ export function createArtifactRoomTier(
           : admissionForReplayCoverage(target, coverage);
       if (result === "refused") return result;
       if (result === "authority-covered") {
+        if (binding !== undefined) {
+          settleSourceOwners({
+            artifactId: artifactRoomId,
+            binding,
+            rendererSequences: completion.rendererSequences,
+            workerCuts: [],
+          });
+          if (completion.sources.length > 0)
+            sources.onBodyCutCoverage?.({
+              docKey: artifactRoomId,
+              binding,
+              sequences: [],
+              archives: completion.sources,
+            });
+        }
         coverReplaySources(artifactRoomId, completion.sources);
         onDivergenceChanged();
         return result;
       }
       if (completion.sources.length > 0) {
-        const uses = recordRendererTails(artifactRoomId, completion, binding);
+        const uses = installTails();
         if (completion.placement.kind === "write") {
           const carried = completion.placement.carriedUpdate;
           if (carried !== null) recordCarryPlacement(target, carried ?? update);
         }
-        target.pendingReplays.set(completion.id, { uses, coverage });
+        enqueueReplay(artifactRoomId, completion.id, {
+          binding,
+          docGuid,
+          lineage: target.lineageId,
+          uses,
+          coverage,
+        });
         coverAcknowledgedReplays(artifactRoomId, target);
       }
       const archivedSequences = new Set(
@@ -3096,11 +3648,17 @@ export function createArtifactRoomTier(
         ),
         { coverage, kind: "replay" },
       );
+      finishBatchAdmission(target, previousBatch, completion.rendererSequences);
       return result;
     },
 
-    cancelCarryWaiters() {
-      for (const entry of replicas.values()) cancelCarryWaiters(entry);
+    cancelCarryWaiters(artifactRoomId) {
+      if (artifactRoomId === undefined) {
+        for (const entry of replicas.values()) cancelCarryWaiters(entry);
+      } else {
+        const entry = replicas.get(artifactRoomId);
+        if (entry !== undefined) cancelCarryWaiters(entry);
+      }
     },
 
     cancelCarryAvailability(artifactRoomId) {
@@ -3126,78 +3684,62 @@ export function createArtifactRoomTier(
       }
     },
 
-    readCarryManifest({
-      includeSeedRequirements,
-      artifactId: requestedArtifactId,
-    }) {
-      const seedRequirements: NonNullable<
-        ArtifactBodyCarryManifest["seedRequirements"]
-      >[number][] = [];
+    settleCarryOwners(input) {
+      settleSourceOwners(input);
+      onDivergenceChanged();
+    },
+
+    readCarryManifest({ artifactId: requestedArtifactId }) {
       const bodies: ArtifactBodyCarryManifest["bodies"][number][] = [];
       let complete = true;
-      function capture(
+      const admissions = new Map<string, Map<string, Set<number>>>();
+      function collect(
         artifactId: string,
-        guid: string | undefined,
         entry: ArtifactRoomReplicaEntry,
-        cutId: CutId,
       ): void {
-        if (!hasLocalWork(entry)) return;
-        const base = entry.carryBaseline ?? entry.coveredDoc;
-        if (guid === undefined || base === null) {
-          complete = false;
-          return;
-        }
-        if (Y.equalSnapshots(Y.snapshot(base), Y.snapshot(entry.doc))) return;
-        bodies.push({
-          artifactId,
-          cutId,
-          source: encodeReplaySource(entry, guid),
-        });
-      }
-      // Order archived cuts before the live tail. A held renderer may
-      // still display an archived document while its successor seeds.
-      for (const [artifactId, cuts] of replacedBodies) {
         if (
           requestedArtifactId !== undefined &&
           artifactId !== requestedArtifactId
         )
-          continue;
-        for (const archive of cuts.values()) {
-          if (includeSeedRequirements === true) {
-            seedRequirements.push(
-              encodeSeedRequirement(artifactId, archive.entry, archive.docGuid),
-            );
-          }
-          if (archive.rendererTails.length === 0) {
-            capture(artifactId, archive.docGuid, archive.entry, archive.cutId);
-          } else {
+          return;
+        for (const [
+          sequence,
+          { binding, workerSource },
+        ] of entry.rendererCutCoverage) {
+          if (workerSource !== undefined) {
             bodies.push({
               artifactId,
-              cutId: archive.cutId,
-              source: encodeArchivedBody(archive),
+              cutId: workerSource.cutId,
+              source: workerEditSource(workerSource),
             });
+          } else if (binding !== undefined) {
+            const byBinding =
+              admissions.get(artifactId) ?? new Map<string, Set<number>>();
+            const sequences = byBinding.get(binding) ?? new Set<number>();
+            sequences.add(sequence);
+            byBinding.set(binding, sequences);
+            admissions.set(artifactId, byBinding);
           }
         }
-      }
-      for (const [artifactId, entry] of replicas) {
         if (
-          requestedArtifactId !== undefined &&
-          artifactId !== requestedArtifactId
+          hasLocalWork(entry) &&
+          !docGuidByRoom.has(artifactId) &&
+          entry.coveredDoc === null
         )
-          continue;
-        const guid = docGuidByRoom.get(artifactId);
-        if (includeSeedRequirements === true) {
-          seedRequirements.push(
-            encodeSeedRequirement(artifactId, entry, guid ?? null),
-          );
-        }
-        capture(artifactId, guid, entry, liveCutId(entry));
+          complete = false;
       }
-      return {
-        bodies,
-        complete,
-        ...(includeSeedRequirements === true ? { seedRequirements } : {}),
-      };
+      for (const [artifactId, archives] of replacedBodies)
+        for (const archive of archives.values())
+          collect(artifactId, archive.entry);
+      for (const [artifactId, entry] of replicas) collect(artifactId, entry);
+      const admittedCuts = [...admissions].flatMap(([artifactId, bindings]) =>
+        [...bindings].map(([binding, sequences]) => ({
+          artifactId,
+          binding,
+          sequences: [...sequences],
+        })),
+      );
+      return { bodies, complete, admittedCuts };
     },
 
     acceptExternalCarry(input, isCurrentAttachment) {
@@ -3233,51 +3775,30 @@ export function createArtifactRoomTier(
         if (admission === "commit") return Promise.resolve(false);
         return waitForCoveredCarrySeed(target, input, isCurrent);
       }
-      if (
-        target.coveredDoc !== null &&
-        Y.snapshotContainsUpdate(Y.snapshot(target.coveredDoc), update)
-      ) {
-        return Promise.resolve(true);
-      }
-      const apply = () => {
-        if (Y.snapshotContainsUpdate(Y.snapshot(target.doc), update)) {
-          // A commit parked during a same-GUID reset may have arrived after
-          // the new attachment's first flush. Its exact retry can drain it.
-          flushPending(artifactId);
-          return;
-        }
-        recordCarryPlacement(target, update);
-        Y.applyUpdate(target.doc, update, BIN_AWARENESS_RELAYED_LOCAL_ORIGIN);
-      };
-      return new Promise((resolve, reject) => {
-        target.carryWaiters.set(resolve, update);
-        try {
-          apply();
-        } catch (cause: unknown) {
-          target.carryWaiters.delete(resolve);
-          reject(
-            new Error("Could not apply the carried artifact edit", { cause }),
-          );
-        }
-      });
+      return settleCarryUpdate(artifactId, target, update, input);
     },
 
     settleReplay(artifactRoomId, settlement) {
       const { sourceDocGuid, targetDocGuid, throughLocalSequence, update } =
         settlement;
       const target = writableReplayTarget(artifactRoomId, targetDocGuid);
-      const source = readArchivedBody(artifactRoomId, sourceDocGuid);
+      const source = unofferedArchiveSources(
+        artifactRoomId,
+        sourceDocGuid,
+      ).next().value;
       if (
         target === undefined ||
         source === undefined ||
-        source.throughLocalSequence > throughLocalSequence
+        (source.workerUpdate === undefined
+          ? source.includedLocalSequence > throughLocalSequence
+          : source.includedLocalSequence !== throughLocalSequence)
       ) {
         return false;
       }
       const uses = [
         {
           cutId: source.cutId,
-          throughLocalSequence: source.throughLocalSequence,
+          throughLocalSequence: source.includedLocalSequence,
         },
       ];
       if (update === null) {
@@ -3293,7 +3814,9 @@ export function createArtifactRoomTier(
         return true;
       }
       recordCarryPlacement(target, update);
-      target.pendingReplays.set(source.cutId, {
+      enqueueReplay(artifactRoomId, source.cutId, {
+        docGuid: targetDocGuid,
+        lineage: target.lineageId,
         uses,
         coverage: { kind: "update", update },
       });
@@ -3310,6 +3833,13 @@ export function createArtifactRoomTier(
       if (docGuid === undefined) return null;
       return {
         update: Y.encodeStateAsUpdate(entry.doc),
+        ...(entry.coveredDoc !== null &&
+        entry.coveredDoc.store.pendingStructs === null &&
+        entry.coveredDoc.store.pendingDs === null
+          ? {
+              authoritySnapshot: Y.encodeSnapshot(Y.snapshot(entry.coveredDoc)),
+            }
+          : {}),
         // Always `"full"` here. `"delta-against-offer"` describes bytes encoded
         // AGAINST an offer, and this path encodes the whole document - naming
         // it delta would tell the receiver to merge into a replica it may not
@@ -3323,7 +3853,7 @@ export function createArtifactRoomTier(
           reconnectOffer: entry.offeredUpdate !== null,
           queuedBytes: entry.pendingUpdates.length > 0,
           reconcileBytes: entry.pendingReconcileUpdate !== null,
-          replayMembership: entry.pendingReplays.size > 0,
+          replayMembership: includedReplayCuts(artifactRoomId, entry).size > 0,
         })
           ? { workerOwesBodyWork: true as const }
           : {}),
@@ -3389,22 +3919,17 @@ export function createArtifactRoomTier(
         hostStateVectorBase64,
         seed,
         docGuid,
-        publishedSeq,
       } = input;
       // ── Doc identity, before anything is applied ──────────────────────────
       //
-      // A deleted-and-recreated artifact arrives under the SAME id with a new
-      // guid, and its history shares no ancestor with what this client holds.
-      // Merging the two is not a lossy merge, it is an unrecoverable one: Yjs
-      // would splice both histories into one document and no later frame can
-      // separate them again. So a stated change in identity replaces
-      // everything held for this room - hot replica, cold bytes and watermark
-      // alike - and the snapshot then installs as if the room were new.
-      //
-      // Only a stated-to-stated change counts. `null` on either side means no
-      // identity was claimed (the `@1` arm never claims one), and an unclaimed
-      // identity cannot have changed.
-      if (seedReplacesHeldDoc(artifactRoomId, docGuid)) {
+      // An identity change starts a new replica. A full seed can also rebuild
+      // the same named body without the history an outstanding edit used.
+      // Preserve that edit for placement before the live replica can emit a
+      // raw reconciliation against an unrelated document.
+      if (
+        seedReplacesHeldDoc(artifactRoomId, docGuid) ||
+        fullSeedNeedsPlacement(input)
+      ) {
         discardEverythingFor(artifactRoomId, true);
       }
       const hadPrior = replicas.has(artifactRoomId);
@@ -3413,6 +3938,8 @@ export function createArtifactRoomTier(
         docGuidByRoom.set(artifactRoomId, docGuid);
         attachmentByRoom.set(artifactRoomId, crypto.randomUUID());
       }
+      if (seed === "full")
+        releaseCoveredCarryCopies(artifactRoomId, docGuid, snapshotBytes);
       // A room nobody is editing never materializes: keep the bytes and let the
       // caller flip availability so the tile can render its state, and let the
       // first lease pay for the `Y.Doc`. There is nothing to reconcile on this
@@ -3444,24 +3971,22 @@ export function createArtifactRoomTier(
       // local replica, and dirty tracking drives a reconcile fan-out for any
       // local edits the host has not yet seen.
       const entry = getOrCreateReplica(artifactRoomId);
-      applyAuthorityUpdate(artifactRoomId, entry, snapshotBytes);
-      const deltaSeedHostVector =
-        seed === "delta-against-offer" ? hostStateVectorBase64 : null;
-      coverOfferedBatches(entry, snapshotBytes, deltaSeedHostVector);
-      coverAcknowledgedReplays(artifactRoomId, entry);
-      coverRendererCuts(artifactRoomId, entry, snapshotBytes, {
-        deltaSeedHostVector,
-        // One event for the cuts and their position: the window can act on
-        // settled cuts before a later event arrives.
-        acknowledgement:
-          seed === "delta-against-offer"
-            ? null
-            : docAckOf(artifactRoomId, docGuid, publishedSeq),
-      });
+      applyAuthorityUpdate(
+        artifactRoomId,
+        entry,
+        snapshotBytes,
+        seed === "full" ? "full" : "incremental",
+      );
+      coverEditsFromSnapshot(entry, input);
       if (hostStateVectorBase64 !== null) {
         entry.latestHostStateVectorBase64 = hostStateVectorBase64;
       }
-      reconcileAfterSnapshot(entry, artifactRoomId, hostStateVectorBase64);
+      reconcileAfterSnapshot(
+        entry,
+        artifactRoomId,
+        hostStateVectorBase64,
+        seed === "full" ? entry.coveredDoc : null,
+      );
       publishOffered(artifactRoomId);
       // A snapshot with no watermark proves nothing about what the host has
       // durably seen, so it cannot clear the dirty mark: the room stays dirty
@@ -3483,6 +4008,7 @@ export function createArtifactRoomTier(
       ) {
         entry.dirtyWatermarkStateVectorBase64 = null;
       }
+      forgetSettledOutgoingBasis(entry);
       if (!hadPrior) {
         notifyHot(artifactRoomId, measureReplicaBytes(entry));
         notifyCold(artifactRoomId, 0);
@@ -3518,7 +4044,7 @@ export function createArtifactRoomTier(
         notifyCold(artifactRoomId, coldEntry.bytes);
         return;
       }
-      applyAuthorityUpdate(artifactRoomId, entry, updateBytes);
+      applyAuthorityUpdate(artifactRoomId, entry, updateBytes, "incremental");
       if (hostStateVectorBase64 !== null) {
         entry.latestHostStateVectorBase64 = hostStateVectorBase64;
       }
@@ -3562,9 +4088,10 @@ export function createArtifactRoomTier(
       // watermark, which is why this is not a second notion of divergence.
       const entry = replicas.get(artifactRoomId);
       if (entry === undefined) return;
-      const batch = docGuid === null ? null : entry.inFlightUpdate;
+      const receipt = docGuid === null ? null : entry.inFlightUpdate;
       if (docGuid !== null) {
-        if (batch === null) return;
+        if (receipt === null) return;
+        const batch = receipt.bytes;
         const covered = Y.decodeStateVector(
           decodeBase64(coverageStateVectorBase64),
         );
@@ -3572,11 +4099,13 @@ export function createArtifactRoomTier(
           if ((covered.get(client) ?? 0) < clock) return;
         }
         if (entry.coveredDoc !== null) {
+          freezeOutgoingBasis(entry);
           Y.applyUpdate(entry.coveredDoc, batch);
           retireCoveredOffer(entry, entry.coveredDoc);
           if (entry.carryBaseline !== null)
             Y.applyUpdate(entry.carryBaseline, batch);
           noteHotGrowth(artifactRoomId, batch.byteLength);
+          releaseCoveredCarryCopies(artifactRoomId, docGuid, entry.coveredDoc);
         }
         entry.inFlightUpdate = null;
         coverAcknowledgedCarries(entry);
@@ -3584,6 +4113,7 @@ export function createArtifactRoomTier(
         coverRendererCuts(artifactRoomId, entry, batch, {
           deltaSeedHostVector: null,
           acknowledgement: docAckOf(artifactRoomId, docGuid, publishedSeq),
+          sentCuts: receipt.cuts,
         });
       }
       entry.latestHostStateVectorBase64 = coverageStateVectorBase64;
@@ -3600,17 +4130,14 @@ export function createArtifactRoomTier(
       flushPending(artifactRoomId);
       // After the flush: a queued batch that went out keeps the room offered.
       publishOffered(artifactRoomId);
-      if (batch !== null) reconsiderPendingCarrySeed(entry, batch);
+      if (receipt !== null) reconsiderPendingCarrySeed(entry, receipt.bytes);
+      forgetSettledOutgoingBasis(entry);
       if (!hasLocalWork(entry)) releaseCarryBaseline(entry);
       onDivergenceChanged();
       scheduleCooldown(artifactRoomId);
     },
 
     notePublishedPosition(artifactRoomId, docGuid, publishedSeq) {
-      statedPositions.set(
-        docGuid,
-        Math.max(statedPositions.get(docGuid) ?? 0, publishedSeq),
-      );
       const unpositioned = unpositionedAcks.get(artifactRoomId);
       if (unpositioned?.docGuid !== docGuid) return;
       const acknowledgement = docAckOf(artifactRoomId, docGuid, publishedSeq);
@@ -3660,35 +4187,12 @@ export function createArtifactRoomTier(
         expectedDocGuid !== undefined &&
         (expectedDocGuid !== statedGuid || entry === undefined)
       ) {
-        if (expectedDocGuid === null) return false;
-        const archive = readArchivedBody(artifactRoomId, expectedDocGuid);
-        if (
-          archive === undefined ||
-          !isWritablePermissionRole(session.permissionRole())
-        )
-          return false;
-        const source = archive.entry;
-        if (!Y.snapshotContainsUpdate(Y.snapshot(source.doc), update)) {
-          Y.applyUpdate(source.doc, update, BIN_STREAM_ORIGIN);
-          source.dirtyWatermarkStateVectorBase64 = encodeDocStateVectorBase64(
-            source.doc,
-          );
-          budget?.chargeProvisional(
-            replayHolderKey(artifactRoomId, archive.budgetId),
-            update.byteLength,
-          );
-        }
-        source.lastLocalSequence = Math.max(
-          source.lastLocalSequence,
-          localSequence ?? 0,
+        return relayArchivedUpdate(
+          artifactRoomId,
+          expectedDocGuid,
+          update,
+          localSequence,
         );
-        const cuts = replacedBodies.get(artifactRoomId);
-        cuts?.set(archive.cutId, {
-          ...archive,
-          throughLocalSequence: source.lastLocalSequence,
-        });
-        onDivergenceChanged();
-        return true;
       }
       if (entry === undefined) return false;
       // A LOCAL origin, which here means "anything but `BIN_STREAM_ORIGIN`".
@@ -3696,11 +4200,33 @@ export function createArtifactRoomTier(
       // than a second constant minted: both planes are answering the same
       // question - did this come from the main-thread editor? - and two
       // symbols for one fact is how the two ends drift apart.
+      const previousBatch = entry.inFlightUpdate;
+      const basis = statedGuid === null ? null : workerEditBasis(entry);
+      const previousRevision = entry.localWriteRevision;
       Y.applyUpdate(entry.doc, update, BIN_AWARENESS_RELAYED_LOCAL_ORIGIN);
+      if (
+        statedGuid !== null &&
+        basis !== null &&
+        entry.localWriteRevision !== previousRevision
+      )
+        noteHotGrowth(
+          artifactRoomId,
+          retainWorkerEdit(
+            entry,
+            {
+              docGuid: statedGuid,
+              sequence: localSequence ?? entry.lastLocalSequence + 1,
+              binding: undefined,
+            },
+            basis,
+            update,
+          ),
+        );
       entry.lastLocalSequence = Math.max(
         entry.lastLocalSequence,
         localSequence ?? 0,
       );
+      finishBatchAdmission(entry, previousBatch, [entry.lastLocalSequence]);
       return true;
     },
     relayLocalAwareness(artifactRoomId, awarenessBytes, localClientId) {
@@ -3804,7 +4330,7 @@ export function createArtifactRoomTier(
       if (entry.inFlightUpdate === null) return;
       // A reconnect snapshot will compute a single reconcile from the full
       // room. Retain the old batch through the gap even if its vector matches.
-      const offered = entry.inFlightUpdate;
+      const offered = entry.inFlightUpdate.bytes;
       entry.offeredUpdate =
         entry.offeredUpdate === null
           ? offered

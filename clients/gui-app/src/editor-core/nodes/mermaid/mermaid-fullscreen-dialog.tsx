@@ -1,4 +1,5 @@
 import { Copy, Download, Share2, X } from "lucide-react";
+import { useRef } from "react";
 import {
   Dialog,
   DialogClose,
@@ -48,13 +49,23 @@ export function MermaidFullscreenDialog(props: MermaidFullscreenDialogProps) {
   } = props;
   const ariaLabel =
     code.split("\n").find((l) => l.trim().length > 0) ?? "Mermaid diagram";
+  const contentRef = useRef<HTMLDivElement>(null);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
+        ref={contentRef}
         layout="banded"
         showCloseButton={false}
         className="w-[min(95vw,80rem)] sm:max-w-none max-w-[95vw] h-[min(90vh,60rem)] max-h-[90vh] overflow-hidden flex flex-col"
+        // The dialog takes focus itself. Radix would give it to Copy code, the
+        // first header button, whose tooltip opens on that focus as if it had
+        // been pressed, and the next Escape only closes the tooltip. Tab still
+        // reaches the header buttons.
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          contentRef.current?.focus();
+        }}
       >
         <DialogHeader className="flex flex-row items-center justify-between gap-2 shrink-0">
           <DialogTitle size="sm" className="truncate">

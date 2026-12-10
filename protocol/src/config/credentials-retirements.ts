@@ -23,7 +23,6 @@ import type {
 } from "./credentials-wal";
 
 const OWNER_ONLY = 0o600;
-export const MAX_ACCOUNT_RETIREMENTS = 64;
 export const ACCOUNT_HASH_PATTERN = /^[a-f0-9]{16}$/;
 const RETIREMENT_ID_PATTERN = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
@@ -34,14 +33,13 @@ export interface CredentialAccountRetirement {
   readonly epoch: number;
 }
 
+/** The newest completed sign-out of each account that has signed out here. */
 export interface CredentialRetirementHistory {
   readonly receipts: readonly CredentialAccountRetirement[];
-  readonly evictedThrough: number;
 }
 
 export const EMPTY_RETIREMENT_HISTORY: CredentialRetirementHistory = {
   receipts: [],
-  evictedThrough: 0,
 };
 
 interface RetirementIntent extends CredentialAccountRetirement {
@@ -55,9 +53,7 @@ export interface RetirementJournal extends CredentialRetirementHistory {
 export function completedRetirementHistory(
   journal: RetirementJournal,
 ): CredentialRetirementHistory | undefined {
-  return journal.pending === null
-    ? { receipts: journal.receipts, evictedThrough: journal.evictedThrough }
-    : undefined;
+  return journal.pending === null ? { receipts: journal.receipts } : undefined;
 }
 
 export function credentialsRetirementsPath(credentialsPath: string): string {
@@ -152,9 +148,6 @@ function parseJournal(raw: string): RetirementJournal {
     value === null ||
     !("receipts" in value) ||
     !Array.isArray(value.receipts) ||
-    value.receipts.length > MAX_ACCOUNT_RETIREMENTS ||
-    !("evictedThrough" in value) ||
-    !isEpoch(value.evictedThrough) ||
     !("pending" in value)
   )
     throw new Error("Invalid credential retirement journal");
@@ -173,7 +166,6 @@ function parseJournal(raw: string): RetirementJournal {
     value.pending.unavailable === true;
   return {
     receipts,
-    evictedThrough: value.evictedThrough,
     pending:
       pending !== null && unavailable
         ? { ...pending, unavailable: true }
@@ -398,17 +390,14 @@ async function reconcilePending(
     await syncFile(paths.metaPath);
     await syncDirectory(paths.metaPath);
   }
-  const receipts = [
-    ...journal.receipts.filter(
-      ({ accountHash }) => accountHash !== intent.accountHash,
-    ),
-    intent,
-  ];
-  const dropped =
-    receipts.length > MAX_ACCOUNT_RETIREMENTS ? receipts.shift() : undefined;
+  // One entry per account: its newest sign-out replaces an older one.
   const next = {
-    receipts,
-    evictedThrough: Math.max(journal.evictedThrough, dropped?.epoch ?? 0),
+    receipts: [
+      ...journal.receipts.filter(
+        ({ accountHash }) => accountHash !== intent.accountHash,
+      ),
+      intent,
+    ],
     pending: null,
   };
   await writeJournal(paths, next);

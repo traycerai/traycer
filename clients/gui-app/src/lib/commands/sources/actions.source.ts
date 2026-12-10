@@ -18,15 +18,14 @@ import { useTabRecoveryHistory } from "@/lib/tab-recovery/history";
  *   - `composer.dictation.toggle` (no `dispatchAction` handler - it's a
  *     press-and-hold action owned by a capture-phase hook, so a palette
  *     entry would be inert; toggling it is the mic button's job);
- *   - `composer.suggestion.accept` (no `dispatchAction` handler either - the
- *     chat composer matches it in its own editor while a suggestion shows);
  *   - actions this app cannot run (`isActionAvailable`): `desktopOnly` ones in
  *     the installed mobile app, where the surface they act on is never drawn,
  *     and the soundtrack's in a build with nothing to play;
  *   - `app.home.open` while the Home tab setting is off;
  *   - `app.tabs.vertical.collapse` while this window's tabs are at the top.
  */
-import { useMemo } from "react";
+import { useLayoutEffect, useMemo, useRef } from "react";
+import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
 import {
   ACTION_IDS,
   ACTION_META,
@@ -40,6 +39,11 @@ import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import { isHomeTabEnabled } from "@/stores/layout/layout-store";
 import type { CommandItem, ReactCommandSource } from "@/lib/commands/types";
 import { readServingPeerSnapshot } from "@/stores/host/selection-authority-store";
+import { useTabsStore } from "@/stores/tabs/store";
+import {
+  selectLandingTerminalSurfaceActive,
+  useLandingTerminalSurfaceActive,
+} from "@/components/home/terminal-panel/landing-terminal-surface-binding";
 
 export const actionsSource: ReactCommandSource = {
   id: "actions",
@@ -52,9 +56,20 @@ export const actionsSource: ReactCommandSource = {
     const placement = useTabStripPlacement();
     const collapseOffered = useSideStripCollapseOffered();
     const onPool = useServingPeerHostId() === POOL_HOST_ID;
+    // Only the Start page waits on its host: a restored tab on another host
+    // reached meanwhile keeps its new terminal and browser.
+    const awaitingHost = useHostReadinessController().startPageAwaitingHost;
+    const startPageActive = useLandingTerminalSurfaceActive();
+    const hostStarting = awaitingHost && startPageActive;
+    const awaitingHostRef = useRef(awaitingHost);
+    useLayoutEffect(() => {
+      awaitingHostRef.current = awaitingHost;
+    }, [awaitingHost]);
     const availability = useLandingNewTabAvailability();
-    const terminalDisabled = onPool && (availability?.terminalDisabled ?? true);
-    const browserDisabled = onPool && (availability?.browserDisabled ?? true);
+    const terminalDisabled =
+      hostStarting || (onPool && (availability?.terminalDisabled ?? true));
+    const browserDisabled =
+      hostStarting || (onPool && (availability?.browserDisabled ?? true));
     const stripCollapsible = placement !== "top" && collapseOffered;
     return useMemo<ReadonlyArray<CommandItem>>(() => {
       const items: Array<CommandItem> = [];
@@ -75,8 +90,10 @@ export const actionsSource: ReactCommandSource = {
             ...item,
             ...(disabled ? { disabled: true } : {}),
             readDisabled: () =>
-              readServingPeerSnapshot()?.kind === "pool" &&
-              (useLandingNewTabAvailability.getState()?.[kind] ?? true),
+              (awaitingHostRef.current &&
+                selectLandingTerminalSurfaceActive(useTabsStore.getState())) ||
+              (readServingPeerSnapshot()?.kind === "pool" &&
+                (useLandingNewTabAvailability.getState()?.[kind] ?? true)),
           });
         } else {
           items.push(item);
@@ -114,10 +131,6 @@ function isPaletteEligible(
   if (meta.id === "app.palette.open") return false;
   // No dispatchAction handler; handled by the capture-phase dictation hook.
   if (meta.id === "composer.dictation.toggle") return false;
-  // No dispatchAction handler either: the chat composer matches the chord in
-  // its own editor, and only while it shows a suggestion. A palette row would
-  // be inert.
-  if (meta.id === "composer.suggestion.accept") return false;
   // The composer source emits a context-gated "Change model…" entry (with the
   // active model as its subtitle); a second generic row here would duplicate it.
   if (meta.id === "composer.model-picker.toggle") return false;

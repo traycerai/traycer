@@ -1888,12 +1888,17 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
     });
 
     await waitFor(() => {
-      expect(useCloudNotificationsStore.getState().connectionState).toBe(
-        "unavailable",
-      );
+      expect(
+        useCloudNotificationsStore.getState().mutationOverlay.entryReads[
+          "entry-a"
+        ],
+      ).toBeUndefined();
     });
-    // The row stays present and the set-once marker remains optimistic while
-    // unavailable; no rollback timer makes perceived state depend on a poll.
+    // A write refusal never degrades the read stream's connectionState, and
+    // the painted optimistic marker stays until a later snapshot reconciles.
+    expect(useCloudNotificationsStore.getState().connectionState).toBe(
+      "connected",
+    );
     expect(
       useCloudNotificationsStore.getState().rows[
         cloudNotificationFeedId("entry-a")
@@ -2492,5 +2497,266 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
         "connected",
       );
     });
+  });
+
+  it("hides a cleared cloud row on applied and keeps it hidden across pre-write snapshots", async () => {
+    bindHostClient();
+    notificationFeedMode.value = "cloud";
+    hostRequestMock.mockImplementation((method: string) => {
+      if (method === "host.notifications.cloudFeed.clear") {
+        return Promise.resolve({ status: "applied", version: 12 });
+      }
+      return defaultHostRequest(method);
+    });
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [cloudDone("entry-a", 1, null), cloudDone("entry-b", 2, null)],
+      summary: { totalCount: 2, unreadCount: 2, attentionCount: 0 },
+      version: 10,
+    });
+    const { result } = renderHook(
+      () => ({
+        actions: useMergedNotificationsActions(),
+        rowA: useMergedNotificationRow(cloudNotificationFeedId("entry-a")),
+      }),
+      { wrapper: createWrapper() },
+    );
+    const captured = result.current.rowA;
+    if (captured === null) throw new Error("expected cloud row");
+
+    act(() => {
+      result.current.actions.clear(captured);
+    });
+
+    await waitFor(() => {
+      expect(
+        useCloudNotificationsStore.getState().rows[
+          cloudNotificationFeedId("entry-a")
+        ],
+      ).toBeUndefined();
+    });
+    expect(useCloudNotificationsStore.getState().summary).toEqual({
+      totalCount: 1,
+      unreadCount: 1,
+      attentionCount: 0,
+    });
+
+    // A pre-write snapshot at v11 still carrying entry-a must keep it hidden
+    // and must not report it as a fresh arrival.
+    let arrivals: ReadonlyArray<unknown> | null = null;
+    act(() => {
+      arrivals = useCloudNotificationsStore.getState().applySnapshot({
+        rows: [cloudDone("entry-a", 1, null), cloudDone("entry-b", 2, null)],
+        summary: { totalCount: 2, unreadCount: 2, attentionCount: 0 },
+        version: 11,
+      });
+    });
+    expect(arrivals).toEqual([]);
+    expect(
+      useCloudNotificationsStore.getState().rows[
+        cloudNotificationFeedId("entry-a")
+      ],
+    ).toBeUndefined();
+    expect(
+      useCloudNotificationsStore.getState().mutationOverlay.entryClears[
+        "entry-a"
+      ]?.floor,
+    ).toBe(12);
+
+    // Once the stream reaches v12, the overlay prunes cleanly.
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [cloudDone("entry-b", 2, null)],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
+        version: 12,
+      });
+    });
+    expect(
+      useCloudNotificationsStore.getState().mutationOverlay.entryClears[
+        "entry-a"
+      ],
+    ).toBeUndefined();
+  });
+
+  it("hides covered cloud rows on clearAll applied while preserving newer arrivals in pre-write snapshots", async () => {
+    bindHostClient();
+    notificationFeedMode.value = "cloud";
+    hostRequestMock.mockImplementation((method: string) => {
+      if (method === "host.notifications.cloudFeed.clearAll") {
+        return Promise.resolve({ status: "applied", version: 12 });
+      }
+      return defaultHostRequest(method);
+    });
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [cloudDone("entry-a", 1, null)],
+      // Includes 1 off-window unread row in addition to entry-a.
+      summary: { totalCount: 2, unreadCount: 2, attentionCount: 0 },
+      version: 10,
+    });
+    const { result } = renderHook(() => useMergedNotificationsActions(), {
+      wrapper: createWrapper(),
+    });
+
+    act(() => {
+      result.current.clearAll();
+    });
+
+    await waitFor(() => {
+      expect(useCloudNotificationsStore.getState().rows).toEqual({});
+    });
+    expect(useCloudNotificationsStore.getState().summary).toEqual({
+      totalCount: 0,
+      unreadCount: 0,
+      attentionCount: 0,
+    });
+
+    // A pre-write snapshot at v11 includes a brand-new row entry-new alongside
+    // the pre-clear entry-a and off-window row. Only entry-new survives.
+    const arrivalIds: string[] = [];
+    act(() => {
+      const arrivals = useCloudNotificationsStore.getState().applySnapshot({
+        rows: [cloudDone("entry-a", 1, null), cloudDone("entry-new", 3, null)],
+        summary: { totalCount: 3, unreadCount: 3, attentionCount: 0 },
+        version: 11,
+      });
+      expect(arrivals).not.toBeNull();
+      if (arrivals !== null) {
+        arrivalIds.push(...arrivals.map((row) => row.entryId));
+      }
+    });
+    expect(arrivalIds).toEqual(["entry-new"]);
+    expect(Object.keys(useCloudNotificationsStore.getState().rows)).toEqual([
+      cloudNotificationFeedId("entry-new"),
+    ]);
+    expect(useCloudNotificationsStore.getState().summary).toEqual({
+      totalCount: 1,
+      unreadCount: 1,
+      attentionCount: 0,
+    });
+  });
+
+  it("refuses cloud clearAll when the store version advanced past the rendered closure", async () => {
+    bindHostClient();
+    notificationFeedMode.value = "cloud";
+    const clearAllParams: unknown[] = [];
+    let signalClearAllDispatched: (() => void) | null = null;
+    const clearAllDispatched = new Promise<void>((resolve) => {
+      signalClearAllDispatched = resolve;
+    });
+    hostRequestMock.mockImplementation((method: string, params: unknown) => {
+      if (method === "host.notifications.cloudFeed.clearAll") {
+        clearAllParams.push(params);
+        signalClearAllDispatched?.();
+        return Promise.resolve({ status: "applied", version: 12 });
+      }
+      return defaultHostRequest(method);
+    });
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [cloudDone("entry-a", 1, null)],
+      summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
+      version: 10,
+    });
+    const { result } = renderHook(() => useMergedNotificationsActions(), {
+      wrapper: createWrapper(),
+    });
+    const staleClearAll = result.current.clearAll;
+
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [cloudDone("entry-a", 1, null), cloudDone("entry-b", 2, null)],
+        summary: { totalCount: 2, unreadCount: 2, attentionCount: 0 },
+        version: 11,
+      });
+    });
+
+    // Invoke the stale v10 closure first, then the fresh v11 closure through
+    // the same async mutation pipeline and await dispatch completion. If the
+    // stale guard were absent, observedVersion: 10 would dispatch ahead of 11.
+    await act(async () => {
+      staleClearAll();
+      result.current.clearAll();
+      await clearAllDispatched;
+    });
+
+    expect(clearAllParams).toEqual([{ observedVersion: 11 }]);
+  });
+
+  it("keeps pending individual reads eligible for unsupported markAllRead fallback and continues past a removed row", async () => {
+    bindHostClient();
+    notificationFeedMode.value = "cloud";
+    const firstManualRead: { resolve: ((value: unknown) => void) | null } = {
+      resolve: null,
+    };
+    let signalFinalFallbackDispatched: (() => void) | null = null;
+    const finalFallbackDispatched = new Promise<void>((resolve) => {
+      signalFinalFallbackDispatched = resolve;
+    });
+    const markReadCalls: string[] = [];
+    hostRequestMock.mockImplementation((method: string, params: unknown) => {
+      if (method === "host.notifications.cloudFeed.markAllRead") {
+        return Promise.resolve({ status: "unsupported", version: null });
+      }
+      if (method === "host.notifications.cloudFeed.markRead") {
+        const entryId =
+          typeof params === "object" &&
+          params !== null &&
+          "entryId" in params &&
+          typeof params.entryId === "string"
+            ? params.entryId
+            : "";
+        markReadCalls.push(entryId);
+        if (markReadCalls.length === 1 && entryId === "entry-a") {
+          return new Promise((resolve) => {
+            firstManualRead.resolve = resolve;
+          });
+        }
+        if (entryId === "entry-a") {
+          // Simulate entry-b disappearing before its fallback turn.
+          useCloudNotificationsStore.getState().applySnapshot({
+            rows: [
+              cloudDone("entry-a", 1, null),
+              cloudDone("entry-c", 3, null),
+            ],
+            summary: { totalCount: 2, unreadCount: 2, attentionCount: 0 },
+            version: 11,
+          });
+        }
+        if (entryId === "entry-c") {
+          signalFinalFallbackDispatched?.();
+        }
+        return Promise.resolve({ status: "applied", version: 12 });
+      }
+      return defaultHostRequest(method);
+    });
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [
+        cloudDone("entry-a", 1, null),
+        cloudDone("entry-b", 2, null),
+        cloudDone("entry-c", 3, null),
+      ],
+      summary: { totalCount: 3, unreadCount: 3, attentionCount: 0 },
+      version: 10,
+    });
+
+    const { result } = renderHook(
+      () => ({
+        actions: useMergedNotificationsActions(),
+        rowA: useMergedNotificationRow(cloudNotificationFeedId("entry-a")),
+      }),
+      { wrapper: createWrapper() },
+    );
+    const rowA = result.current.rowA;
+    if (rowA === null) throw new Error("expected entry-a");
+
+    // Start an in-flight manual read on entry-a, then click markAllAsRead.
+    // Fallback must still cover entry-a (pending, unconfirmed), skip entry-b
+    // once it disappears, and continue to entry-c.
+    await act(async () => {
+      result.current.actions.markAsRead(rowA);
+      result.current.actions.markAllAsRead();
+      await finalFallbackDispatched;
+    });
+
+    expect(markReadCalls).toEqual(["entry-a", "entry-a", "entry-c"]);
+    firstManualRead.resolve?.({ status: "unavailable", version: null });
   });
 });

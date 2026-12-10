@@ -2,7 +2,10 @@ import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-sco
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
-import { profileCommitId } from "@/components/providers/provider-profile-model";
+import {
+  profileCommitId,
+  profileSignInWithheld,
+} from "@/components/providers/provider-profile-model";
 import { useMemo, useState } from "react";
 import { useHostEnvironmentBindings } from "@/hooks/bots/use-host-environment-bindings-query";
 import type {
@@ -115,6 +118,7 @@ export function useProfileUsagePresentation({
         const canSignIn =
           hostId !== null &&
           profile !== undefined &&
+          !profileSignInWithheld(profile) &&
           (profile.kind !== "ambient" || ambientCanSignIn) &&
           profile.readability?.kind !== "unreadable" &&
           profile.presence?.kind !== "revoking";

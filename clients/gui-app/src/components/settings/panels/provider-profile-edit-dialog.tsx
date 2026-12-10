@@ -1,5 +1,12 @@
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
-import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
+import {
+  SettingsSaveSignInEndedError,
+  reportedSaveFailure,
+} from "@/lib/environment/settings-save-follow";
+import {
+  pressedSignInEnded,
+  useAuthSavePress,
+} from "@/hooks/environment/use-environment-cloud";
 import { useSignOutProviderProfile } from "@/hooks/providers/use-sign-out-provider-profile-mutation";
 import {
   brokeredProfileConnection,
@@ -17,6 +24,7 @@ import {
   type ProviderProfileAccentColor,
   type ProviderProfileApiKeyState,
 } from "@traycer/protocol/host/provider-schemas";
+import { providerApiKeyPlaceholder } from "@/lib/providers/provider-api-key-placeholder";
 import { CopyTextButton } from "@/components/copy-text-button";
 import {
   profileCommitId,
@@ -38,6 +46,7 @@ import { useAccountProfileRecolorForClient } from "@/hooks/providers/use-account
 import { useRemoveProviderProfile } from "@/hooks/providers/use-remove-provider-profile-mutation";
 import { useNameProfileRecordForClient } from "@/hooks/providers/use-name-profile-record-mutation";
 import { useRenameProviderProfile } from "@/hooks/providers/use-rename-provider-profile-mutation";
+import { SettingsSaveEditorProvider } from "@/providers/settings-save-editor-provider";
 import { useProvidersAnswerProfileNameForClient } from "@/hooks/providers/use-providers-answer-profile-name-mutation";
 import {
   listOffersSignIns,
@@ -59,14 +68,16 @@ import { useCachedProviderProfilesReader } from "@/hooks/providers/use-cached-pr
 import { useProviderProfileAddFlowStore } from "@/stores/settings/provider-profile-add-flow-store";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
-import { useHostClient, type HostRpcRegistry } from "@/lib/host";
+import {
+  useHostBinding,
+  useHostClient,
+  type HostRpcRegistry,
+} from "@/lib/host";
 import { redactEmail } from "@/lib/providers/redact-email";
 import {
   ProviderProfileReauthPanel,
   type ReauthSignInOutcomes,
 } from "./provider-profile-reauth-panel";
-import { CredentialRefusalNote } from "@/components/providers/credential-refusal-note";
-import { useHostCredentialRefusal } from "@/hooks/host/use-host-credential-refusal";
 import {
   usePersonalHostName,
   usePersonalHostState,
@@ -97,12 +108,46 @@ const PROFILE_REMOVE_PRESENTATION = {
   },
 } as const;
 
+/**
+ * One press for a whole Save. `begin` takes it as the Save starts; the
+ * recolour after its rename asks the answer `begin` gave, which is true while
+ * the Save's sign-in is current. Once it has ended, the colour is never sent
+ * and `notSent` holds it.
+ */
+function useSaveRecolorPress(): {
+  readonly begin: () => () => boolean;
+  readonly notSent: Error | null;
+} {
+  const savePress = useAuthSavePress(useHostBinding()?.auth ?? null);
+  const [notSent, setNotSent] = useState<Error | null>(null);
+  const begin = (): (() => boolean) => {
+    const pressed = savePress();
+    setNotSent(null);
+    return () => {
+      if (!pressedSignInEnded(pressed)) return true;
+      setNotSent(
+        new SettingsSaveSignInEndedError(
+          "profile-records.color",
+          pressed.notice,
+          null,
+          null,
+        ),
+      );
+      return false;
+    };
+  };
+  return { begin, notSent };
+}
+
 function ProfileEditErrors(props: {
   readonly renameError: Error | null;
   readonly recolorError: Error | null;
+  /** A Save's colour not sent because its sign-in ended after the rename. */
+  readonly recolorNotSent: Error | null;
   readonly removeError: Error | null;
 }): ReactNode {
-  const editError = props.renameError ?? props.recolorError;
+  const editError =
+    props.renameError ?? props.recolorNotSent ?? props.recolorError;
   return (
     <>
       {editError !== null ? (
@@ -332,13 +377,9 @@ function ProfileApiKeyForm(props: {
     onSaved,
   );
   const clearApiKey = useClearProviderProfileApiKey(onSaved);
-  // A sandbox never takes a key; removing one sends nothing secret, so
-  // Remove key stays.
-  const credentialRefusal = useHostCredentialRefusal(null);
   const { hostName, runsPersonal } = useKeyCustodyHost();
 
   const apiKey = props.apiKey;
-  const providerLabel = PROVIDER_DISPLAY_NAMES[props.providerId];
   const trimmed = props.draft.trim();
   const busy = setApiKey.isPending || clearApiKey.isPending || props.disabled;
   const saveLabel = apiKey.configured ? "Replace key" : "Add key";
@@ -348,7 +389,7 @@ function ProfileApiKeyForm(props: {
     // `min(1)` on the wire: an empty paste is a slip, and the host refuses it
     // rather than reading it as a clear. Refuse it here too so the slip never
     // becomes a round trip.
-    if (busy || trimmed.length === 0 || credentialRefusal !== null) return;
+    if (busy || trimmed.length === 0) return;
     // Drop the sibling's error before starting: the two are separate observers,
     // so a failure from one otherwise outlives the other's success and gets
     // rendered underneath a profile whose state contradicts it. Only the most
@@ -383,11 +424,11 @@ function ProfileApiKeyForm(props: {
           placeholder={
             apiKey.configured
               ? "Replace stored key…"
-              : `Paste your ${providerLabel} API key`
+              : providerApiKeyPlaceholder(props.providerId)
           }
           value={props.draft}
           onChange={(event) => props.onDraftChange(event.target.value)}
-          disabled={busy || credentialRefusal !== null}
+          disabled={busy}
           onKeyDown={(event) => {
             if (event.key === "Enter") onSave();
           }}
@@ -399,7 +440,7 @@ function ProfileApiKeyForm(props: {
           size="sm"
           variant="secondary"
           onClick={onSave}
-          disabled={busy || trimmed.length === 0 || credentialRefusal !== null}
+          disabled={busy || trimmed.length === 0}
         >
           {setApiKey.isPending ? <MutedAgentSpinner /> : null}
           {saveLabel}
@@ -426,7 +467,6 @@ function ProfileApiKeyForm(props: {
           </Button>
         ) : null}
       </div>
-      <CredentialRefusalNote refusal={credentialRefusal} />
       {/*
         A profile's key is never forwarded to Personal: it stays on the host
         that saved it, encrypted at rest (`encryptSecret`, AES-256-GCM, the key
@@ -786,7 +826,7 @@ function showUnavailableProfile(
   return unavailable && !switchingAccount && !removePending;
 }
 
-export function ProfileEditDialog(props: {
+interface ProfileEditDialogProps {
   readonly state: ProviderCliState;
   readonly profileRecordsEnvironmentId?: string;
   /** The account this edit was opened on, for the edit's whole life. */
@@ -807,7 +847,18 @@ export function ProfileEditDialog(props: {
     profileId: string | null,
     enabled: boolean,
   ) => void;
-}): ReactNode {
+}
+
+/** One editor: a Save that renames and recolours edits the colour over its own rename. */
+export function ProfileEditDialog(props: ProfileEditDialogProps): ReactNode {
+  return (
+    <SettingsSaveEditorProvider>
+      <ProfileEditDialogContent {...props} />
+    </SettingsSaveEditorProvider>
+  );
+}
+
+function ProfileEditDialogContent(props: ProfileEditDialogProps): ReactNode {
   const providerId = props.state.providerId;
   const [signInSettled, setSignInSettled] = useState(false);
   const signInOutcomes = useReauthSignInOutcomes(
@@ -863,6 +914,7 @@ export function ProfileEditDialog(props: {
     props.profile,
     props.profileRecordsEnvironmentId,
   );
+  const recolorPress = useSaveRecolorPress();
   const [switchingAccountOverride, setSwitchingAccount] = useState<
     boolean | null
   >(null);
@@ -918,11 +970,16 @@ export function ProfileEditDialog(props: {
 
   const commitProfile = (onSuccess: () => void): void => {
     if (savePending || invalid) return;
+    // One press for the whole Save. Its recolour after a rename starts only
+    // while the Save's sign-in is current, and takes its own press in that
+    // same tick, so both legs go on the Save's sign-in, recorded or not.
+    const mayRecolor = recolorPress.begin();
     const recolorIfNeeded = (): void => {
       if (accentColor === null || accentColor === committedAccentColor) {
         onSuccess();
         return;
       }
+      if (!mayRecolor()) return;
       recolorProfile.mutate(
         {
           providerId,
@@ -1098,9 +1155,22 @@ export function ProfileEditDialog(props: {
       />
 
       <ProfileEditErrors
-        renameError={reportedSaveFailure(renameProfile.error)}
-        recolorError={reportedSaveFailure(recolorProfile.error)}
-        removeError={removeProfile.error}
+        renameError={reportedSaveFailure(
+          renameProfile.error,
+          "Couldn't rename profile.",
+        )}
+        recolorError={reportedSaveFailure(
+          recolorProfile.error,
+          "Couldn't recolor profile.",
+        )}
+        recolorNotSent={reportedSaveFailure(
+          recolorPress.notSent,
+          "Couldn't recolor profile.",
+        )}
+        removeError={reportedSaveFailure(
+          removeProfile.error,
+          "Couldn't remove profile.",
+        )}
       />
     </ProfileEditDialogPresentation>
   );

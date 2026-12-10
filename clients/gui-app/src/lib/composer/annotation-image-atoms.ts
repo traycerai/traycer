@@ -8,6 +8,8 @@ import {
 } from "@/lib/composer/landing-image-store";
 import { appLogger } from "@/lib/logger";
 
+const CAPTURE_IMAGE_READ_TIMEOUT_MS = 5_000;
+
 /** A browser-annotation crop, shaped for `appendImageAttachmentAtoms`. */
 export type AnnotationImageAtom = {
   readonly id: string;
@@ -42,8 +44,29 @@ function atomFor(
  * The crops the records name, read from this window's image store. `null`
  * when one is missing: the send has nothing to attach for it, and the caller
  * says so instead of sending a card whose picture resolves nowhere.
+ * `"timed-out"` when the read is still unanswered at its deadline: the crop
+ * may yet arrive, so the caller keeps the capture for another send.
  */
 export async function resolveAnnotationImageAtoms(
+  records: ReadonlyArray<BrowserAnnotationRecord>,
+): Promise<ReadonlyArray<AnnotationImageAtom> | null | "timed-out"> {
+  if (records.length === 0) return [];
+  const deadline = Promise.withResolvers<"timed-out">();
+  const timer = setTimeout(
+    () => deadline.resolve("timed-out"),
+    CAPTURE_IMAGE_READ_TIMEOUT_MS,
+  );
+  try {
+    return await Promise.race([
+      readAnnotationImageAtoms(records),
+      deadline.promise,
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function readAnnotationImageAtoms(
   records: ReadonlyArray<BrowserAnnotationRecord>,
 ): Promise<ReadonlyArray<AnnotationImageAtom> | null> {
   const atoms: AnnotationImageAtom[] = [];
@@ -72,9 +95,8 @@ export async function resolveAnnotationImageAtoms(
 }
 
 /**
- * The same crops from the session cache alone, for a caller that cannot
- * await: a sidecar that lives only in this window (the new-conversation
- * modal's) was filled in this session, so its bytes are still in memory.
+ * Read crops already in memory without starting an IndexedDB read.
+ * A reloaded draft can resolve a cache miss asynchronously.
  */
 export function sessionAnnotationImageAtoms(
   records: ReadonlyArray<BrowserAnnotationRecord>,

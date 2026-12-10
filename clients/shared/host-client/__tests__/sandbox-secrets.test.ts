@@ -1229,6 +1229,7 @@ describe("replaceEnvironmentApiKeyViaHttp", () => {
     profileId: "profile.with.dots",
     harnessId: "claude",
     key: "synthetic-provider-key-DO-NOT-LOG",
+    expectedHostId: null,
   };
   const binding = {
     connections: [{ profileId: request.profileId, bindingVersion: 7 }],

@@ -120,6 +120,13 @@ export function getNegotiatedStreamMethodVersion(
   return versionsByHostId.get(hostId)?.get(method) ?? null;
 }
 
+/** The most recent complete stream handshake for a host, if one exists. */
+export function getNegotiatedStreamMethodVersions(
+  hostId: string,
+): ReadonlyMap<string, SchemaVersion> | null {
+  return versionsByHostId.get(hostId) ?? null;
+}
+
 /** Test seam: drops every recorded map. */
 export function resetNegotiatedStreamVersions(): void {
   versionsByHostId.clear();

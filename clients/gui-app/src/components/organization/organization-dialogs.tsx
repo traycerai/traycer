@@ -55,9 +55,10 @@ import {
   labelOwnerName,
 } from "./organization-label-owner";
 import { captureOrganizationDialogOpener } from "./organization-dialog-focus";
+import { usePoolWithoutComputer } from "@/lib/host/serving-decision";
 
 export type OrganizationDialog =
-  | { kind: "labels"; taskId: string; canEdit: boolean }
+  | { kind: "labels"; taskId: string; canEdit: boolean; poolFallback?: boolean }
   | { kind: "new-group"; taskId: string }
   | { kind: "manage-labels" };
 
@@ -106,6 +107,14 @@ function OrganizationDialogBody({
 }) {
   switch (dialog.kind) {
     case "labels":
+      if (dialog.poolFallback)
+        return (
+          <TabLabelsEditor
+            key={dialog.taskId}
+            taskId={dialog.taskId}
+            canEdit={dialog.canEdit}
+          />
+        );
       return (
         <TaskLabelsEditor
           key={dialog.taskId}
@@ -412,6 +421,26 @@ function LabelEditor(props: {
         </SaveButton>
       </DialogFooter>
     </form>
+  );
+}
+
+function TabLabelsEditor(props: {
+  readonly taskId: string;
+  readonly canEdit: boolean;
+}) {
+  const poolWithoutComputer = usePoolWithoutComputer();
+  const hasLabels = useOrganizationView(
+    (view) => view?.taskLabels[props.taskId] !== undefined,
+    Object.is,
+  );
+  // The pool checks this task's grant before returning label state; the server
+  // uses the same permission to read and change its organization.
+  const poolCanEdit = poolWithoutComputer && hasLabels;
+  return (
+    <TaskLabelsEditor
+      taskId={props.taskId}
+      canEdit={props.canEdit || poolCanEdit}
+    />
   );
 }
 

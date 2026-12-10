@@ -254,6 +254,7 @@ function baseInput(
     slashCatalog: null,
     mentionRoots: [],
     fallbackToGlobalMentionRoots: false,
+    isActive: true,
     currentEpicId: "epic-1",
     node: { id: "chat-1", instanceId: "tile-1", name: "Chat" },
     chatTitle: null,
@@ -1014,7 +1015,7 @@ describe("opening prompt delivery status beside the setup card or working row", 
       result.current.messageActionsFor({
         ...baseMessage(),
         persistentMessageId: null,
-        statusLabel: "Pending",
+        statusLabel: "Sending",
       }),
     ).toMatchObject({ type: "user", enabled: false, deliveryPhase: "pending" });
   });

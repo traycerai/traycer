@@ -2,9 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import {
+  createHostRpcTierPlan,
+  NO_POOL_HOST_RPC_TIER_PLAN,
+} from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import {
+  getNegotiatedHostMethods,
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -36,6 +42,8 @@ import type { ReactNode } from "react";
 
 interface HostState {
   client: HostClient<HostRpcRegistry> | null;
+  spine: HostClient<HostRpcRegistry> | null;
+  messenger: MockHostMessenger<HostRpcRegistry> | null;
 }
 
 interface ServingState {
@@ -43,7 +51,11 @@ interface ServingState {
   hostMarkReadFails: boolean;
 }
 
-const hostState = vi.hoisted<HostState>(() => ({ client: null }));
+const hostState = vi.hoisted<HostState>(() => ({
+  client: null,
+  spine: null,
+  messenger: null,
+}));
 const servingState = vi.hoisted<ServingState>(() => ({
   cloudOnly: false,
   hostMarkReadFails: false,
@@ -51,6 +63,23 @@ const servingState = vi.hoisted<ServingState>(() => ({
 const feedSupport = vi.hoisted<{ value: "supported" | "unsupported" }>(() => ({
   value: "supported",
 }));
+
+const poolPlan = createHostRpcTierPlan(poolEntry);
+
+vi.mock(
+  "@traycer-clients/shared/host-client/host-rpc-routing",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@traycer-clients/shared/host-client/host-rpc-routing")
+      >();
+    return {
+      ...actual,
+      readProcessHostRpcTierPlan: () =>
+        servingState.cloudOnly ? poolPlan : actual.NO_POOL_HOST_RPC_TIER_PLAN,
+    };
+  },
+);
 
 const mockAuth = {
   onChange: vi.fn((_handler: (status: string) => void) => ({
@@ -77,18 +106,18 @@ function requireHostClient(): HostClient<HostRpcRegistry> {
 // stubbed to the same client the streams here are opened on.
 vi.mock("@/hooks/notifications/use-notification-host", () => ({
   useNotificationResolveHostId: () =>
-    hostState.client === null ? null : mockLocalHostEntry.hostId,
+    servingState.cloudOnly ? null : mockLocalHostEntry.hostId,
   useNotificationResolveHost: () => ({
-    hostId: hostState.client === null ? null : mockLocalHostEntry.hostId,
-    client: hostState.client,
+    hostId: servingState.cloudOnly ? null : mockLocalHostEntry.hostId,
+    client: servingState.cloudOnly ? null : hostState.client,
   }),
 }));
 
 vi.mock("@/lib/host", () => ({
-  useHostBinding: () => ({ hostClient: requireHostClient(), directory }),
+  useHostBinding: () => ({ hostClient: hostState.spine, directory }),
   useHostClient: () => requireHostClient(),
   // The SPINE, a separate export.
-  useHostRuntimeClient: () => requireHostClient(),
+  useHostRuntimeClient: () => hostState.spine,
   useAuthService: () => mockAuth,
 }));
 
@@ -177,6 +206,7 @@ import { NotificationsSessionProvider } from "@/providers/notifications-session-
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  CLOUD_MUTATION_OVERLAY_TTL_MS,
   cloudNotificationFeedId,
   useCloudNotificationsStore,
 } from "@/stores/notifications/cloud-notifications-store";
@@ -251,54 +281,79 @@ async function cloudMarkReadHandler(): Promise<void> {
   }
 }
 
-function createHostClient(): HostClient<HostRpcRegistry> {
+function installHostClient(): void {
   let requestId = 0;
+  const messenger = new MockHostMessenger<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    requestId: () => {
+      requestId += 1;
+      return `request-${String(requestId)}`;
+    },
+    handlers: {
+      "host.notifications.cloudFeed.markRead": async (params) => {
+        calls.cloudMarkRead.push(params.entryId);
+        cloudMarkReadConcurrency.live += 1;
+        cloudMarkReadConcurrency.peak = Math.max(
+          cloudMarkReadConcurrency.peak,
+          cloudMarkReadConcurrency.live,
+        );
+        try {
+          await cloudMarkReadHandler();
+          return { status: "applied", version: 2 };
+        } finally {
+          cloudMarkReadConcurrency.live -= 1;
+        }
+      },
+      "host.notifications.markRead": (params) => {
+        calls.hostMarkRead.push(params);
+        if (servingState.hostMarkReadFails) {
+          throw new Error("host mark-read failed");
+        }
+        return {};
+      },
+      "host.notifications.indicatorState": () => ({
+        epics: {},
+        chats: {},
+        complete: true,
+        copyDelta: null,
+      }),
+    },
+  });
+  const plan = servingState.cloudOnly ? poolPlan : NO_POOL_HOST_RPC_TIER_PLAN;
+  const servingPeer = plan.pool ?? mockLocalHostEntry;
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: createHostQueryInvalidator(new QueryClient()),
-    findHostById: (hostId) =>
-      hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
-    messenger: new MockHostMessenger<HostRpcRegistry>({
-      registry: hostRpcRegistry,
-      requestId: () => {
-        requestId += 1;
-        return `request-${String(requestId)}`;
-      },
-      handlers: {
-        "host.notifications.cloudFeed.markRead": async (params) => {
-          calls.cloudMarkRead.push(params.entryId);
-          cloudMarkReadConcurrency.live += 1;
-          cloudMarkReadConcurrency.peak = Math.max(
-            cloudMarkReadConcurrency.peak,
-            cloudMarkReadConcurrency.live,
-          );
-          try {
-            await cloudMarkReadHandler();
-            return { status: "applied", version: 2 };
-          } finally {
-            cloudMarkReadConcurrency.live -= 1;
-          }
-        },
-        "host.notifications.markRead": (params) => {
-          calls.hostMarkRead.push(params);
-          if (servingState.hostMarkReadFails) {
-            throw new Error("host mark-read failed");
-          }
-          return {};
-        },
-        "host.notifications.indicatorState": () => ({
-          epics: {},
-          chats: {},
-          complete: true,
-          copyDelta: null,
-        }),
-      },
-    }),
+    findHostById: (hostId) => {
+      if (hostId === plan.pool?.hostId) return plan.pool;
+      if (hostId === mockLocalHostEntry.hostId) return mockLocalHostEntry;
+      return null;
+    },
+    messenger,
+    routing: {
+      plan,
+      selectedHostId: () =>
+        plan.pool === null ? mockLocalHostEntry.hostId : null,
+      serving: () => ({
+        servingPeer,
+        servingPeerMethods: getNegotiatedHostMethods(servingPeer.hostId),
+        servingPeerEnvironmentId: null,
+      }),
+    },
   });
   spine.setRequestContext(
     createRequestContextFixture({ origin: "renderer", bearerToken: "token" }),
   );
-  return spine.createRequester(mockLocalHostEntry);
+  hostState.spine = spine;
+  hostState.messenger = messenger;
+  hostState.client = spine.createRequesterForHostId(
+    servingState.cloudOnly ? null : mockLocalHostEntry.hostId,
+  );
+  if (plan.pool !== null) {
+    recordNegotiatedHostManifest(plan.pool.hostId, {
+      "host.notifications.cloudFeed.markRead": { major: 1, minor: 1 },
+    });
+  }
 }
 
 /** One visible cloud row. `severity` is what decides consumption; a
@@ -434,6 +489,7 @@ function readAtFor(entryId: string): number | null {
 }
 
 function renderProvider(): QueryClient {
+  installHostClient();
   const queryClient = new QueryClient();
   render(
     <QueryClientProvider client={queryClient}>
@@ -470,7 +526,6 @@ beforeEach(() => {
   feedSupport.value = "supported";
   servingState.cloudOnly = false;
   servingState.hostMarkReadFails = false;
-  hostState.client = createHostClient();
   // Mixed mode also requires `host.notifications.list@2.2`,
   // `host.notifications.markAllRead@1.1` and
   // `host.notifications.indicatorState@1.1` negotiated on the SERVING host
@@ -498,7 +553,10 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
   resetCloudEntityReadDriver();
+  hostState.spine?.dispose();
+  hostState.spine = null;
   hostState.client = null;
+  hostState.messenger = null;
   useAuthStore.setState(useAuthStore.getInitialState(), true);
   // `negotiated-manifest-registry` is process-global state shared with every
   // other suite in this worker - clearing it here is what keeps the
@@ -510,6 +568,21 @@ describe("cloud-mode view consumption", () => {
   it("marks cloud and app-local rows on initial focus and refocus without a bound computer", async () => {
     servingState.cloudOnly = true;
     const queryClient = renderProvider();
+    const messenger = hostState.messenger;
+    if (messenger === null) throw new Error("host messenger not created");
+    const cloudMarkReadDestinations = () =>
+      messenger.calls
+        .filter(
+          ({ method }) => method === "host.notifications.cloudFeed.markRead",
+        )
+        .map(({ authority, params }) => ({
+          hostId: authority.endpoint.hostId,
+          params,
+        }));
+    const initialMarkRead = {
+      hostId: poolEntry.hostId,
+      params: { entryId: "entry-initial" },
+    };
     applyCloudSnapshot(
       [
         cloudRow({
@@ -538,7 +611,7 @@ describe("cloud-mode view consumption", () => {
     focusEpic(EPIC_ID);
 
     await waitFor(() => {
-      expect(calls.cloudMarkRead).toEqual(["entry-initial"]);
+      expect(cloudMarkReadDestinations()).toEqual([initialMarkRead]);
       expect(
         useAppLocalNotificationsStore.getState().byId["local-initial"]?.readAt,
       ).toEqual(expect.any(Number));
@@ -581,7 +654,10 @@ describe("cloud-mode view consumption", () => {
     setWindowFocused(true);
 
     await waitFor(() => {
-      expect(calls.cloudMarkRead).toEqual(["entry-initial", "entry-refocus"]);
+      expect(cloudMarkReadDestinations()).toEqual([
+        initialMarkRead,
+        { hostId: poolEntry.hostId, params: { entryId: "entry-refocus" } },
+      ]);
       expect(
         useAppLocalNotificationsStore.getState().byId["local-refocus"]?.readAt,
       ).toEqual(expect.any(Number));
@@ -864,6 +940,34 @@ describe("cloud-mode view consumption", () => {
     await waitFor(() => {
       expect(useCloudNotificationsStore.getState().version).toBe(8);
     });
+    expect(calls.cloudMarkRead).toHaveLength(1);
+    // While the in-flight overlay is within its TTL, pre-write snapshots hold
+    // the row read without flicker.
+    expect(readAtFor("entry-done")).not.toBeNull();
+
+    // Once the overlay TTL elapses and the server still replays the row unread,
+    // the row reconciles to unread and the in-flight retry guard still prevents
+    // re-dispatching.
+    const expiredNow = Date.now() + CLOUD_MUTATION_OVERLAY_TTL_MS + 1;
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(expiredNow);
+    try {
+      applyCloudSnapshot(
+        [
+          cloudRow({
+            entryId: "entry-done",
+            originHostId: OTHER_HOST_ID,
+            severity: "done",
+            chatId: CHAT_ID,
+          }),
+        ],
+        9,
+      );
+      await waitFor(() => {
+        expect(useCloudNotificationsStore.getState().version).toBe(9);
+      });
+    } finally {
+      nowSpy.mockRestore();
+    }
     expect(calls.cloudMarkRead).toHaveLength(1);
     expect(readAtFor("entry-done")).toBeNull();
   });
@@ -1439,7 +1543,7 @@ describe("local-mode view consumption", () => {
    * fully negotiated but whose UNARY partition methods
    * (`host.notifications.list@2.2` / `host.notifications.markAllRead@1.1`)
    * are still below floor never fans a mark-read out to the cloud RPC this
-   * file's own `createHostClient` would otherwise record.
+   * file's own host client would otherwise record.
    */
   it("never fans out cloud mark-reads when the unary partition methods are below floor, even with a fully negotiated stream", async () => {
     recordNegotiatedHostManifest(mockLocalHostEntry.hostId, {

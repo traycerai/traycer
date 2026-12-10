@@ -24,6 +24,7 @@ function costRow(
     todayMillicredits: 0,
     todayAwakeMs: null,
     history: [],
+    keptFilesMillicredits: null,
     ...overrides,
   };
 }
@@ -87,7 +88,7 @@ describe("sandboxCostsRefetchInterval", () => {
       sandboxCostsRefetchInterval(
         costsOf(
           0,
-          costRow("a", { state: "suspended", frozen: true }),
+          costRow("a", { state: "suspended" }),
           costRow("b", { state: "stopped", currentRateMillicreditsPerHour: 2 }),
           costRow("c", { state: "suspended" }),
         ),
@@ -96,12 +97,21 @@ describe("sandboxCostsRefetchInterval", () => {
     ).toBe(60_000);
   });
 
-  it("does not poll when every row's rate is zero, whatever the awake burn field says", () => {
+  it("polls every minute for a frozen row, though its rate is zero", () => {
+    expect(
+      sandboxCostsRefetchInterval(
+        costsOf(0, costRow("a", { state: "suspended", frozen: true })),
+        false,
+      ),
+    ).toBe(60_000);
+  });
+
+  it("does not poll when every row is unfrozen at rate zero, whatever the awake burn field says", () => {
     expect(
       sandboxCostsRefetchInterval(
         costsOf(
           0,
-          costRow("a", { state: "suspended", frozen: true }),
+          costRow("a", { state: "suspended" }),
           costRow("b", { state: "awake" }),
         ),
         false,
@@ -133,7 +143,7 @@ describe("sandboxCostsRefetchInterval", () => {
     it("does not poll for data with zero accrual that did not fail", () => {
       expect(
         sandboxCostsRefetchInterval(
-          costsOf(0, costRow("a", { state: "suspended", frozen: true })),
+          costsOf(0, costRow("a", { state: "suspended" })),
           false,
         ),
       ).toBe(false);
@@ -151,7 +161,7 @@ describe("sandboxCostsRefetchInterval", () => {
     it("polls when the read failed even though the last good data showed zero accrual", () => {
       expect(
         sandboxCostsRefetchInterval(
-          costsOf(0, costRow("a", { state: "suspended", frozen: true })),
+          costsOf(0, costRow("a", { state: "suspended" })),
           true,
         ),
       ).toBe(60_000);

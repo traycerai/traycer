@@ -1,22 +1,29 @@
 import { randomUUID } from "node:crypto";
 import type {
   BrowserForgetLedger,
+  BrowserForgetRemotePartitionCookies,
   BrowserPrimaryProfileDelta,
+  BrowserRemotePartitionCookiesDelta,
   BrowserSessionsClientFrame,
   BrowserSessionsServerFrame,
   BrowserSessionsUxClientFrame,
   BrowserSessionsUxServerFrame,
+  BrowserStorageCookie,
+  ElectronTabGuestClosedReason,
 } from "@traycer/protocol/host/browser/contracts";
 import {
   BROWSER_PRIMARY_PROFILE_OBSERVED_MAX_COOKIES,
   NATIVE_CAPTURE_MAX_FRAME_BYTES,
   isBrowserSessionsJarServerFrame,
 } from "@traycer/protocol/host/browser/contracts";
+import { allowsBrowserLoginSync } from "@traycer-clients/shared/host-client/browser-login-ownership";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
   MINIMUM_HOST_VERSION,
   hostDirectoryEntryNeedsUpdate,
 } from "@traycer-clients/shared/host-client/minimum-host-version";
+import { isPersonalRemoteHost } from "@traycer-clients/shared/host-client/personal-remote-host";
+import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { BrowserSessionsStreamClient } from "@traycer-clients/shared/host-transport/browser-sessions-stream-client";
 import type {
   StreamCloseReason,
@@ -31,6 +38,7 @@ import {
   type BrowserSessionsLifecycle,
   type BrowserSessionsStreamEventEnvelope,
   type BrowserSessionsStreamKey,
+  type BrowserViewNativeTabCapability,
 } from "@traycer-clients/shared/platform/browser-view";
 import { describeLogError, log } from "../app/logger";
 import type { BrowserPrimaryProfileCaptureResult } from "../browser-view/storage/browser-storage-state";
@@ -197,6 +205,40 @@ type BrowserSessionsObservedCookies = Extract<
   BrowserSessionsServerFrame,
   { readonly kind: "primaryProfileObserved" }
 >["cookies"];
+type RemoteDesktopLifecycleAcceptanceFrame = Extract<
+  BrowserSessionsUxServerFrame,
+  { readonly kind: "remoteDesktopLifecycleAcceptance" }
+>;
+
+export interface BrowserRemotePartitionPendingWriteBack {
+  readonly pendingForgetAt: number | null;
+  readonly pendingRemovalDeltas: readonly BrowserRemotePartitionCookiesDelta[];
+}
+
+export interface BrowserSessionsRemotePartitionPort {
+  flushPartition(userId: string, hostId: string): Promise<void>;
+  forgetEpoch(userId: string, hostId: string): number;
+  captureCookies(
+    userId: string,
+    hostId: string,
+  ): Promise<readonly BrowserStorageCookie[] | null>;
+  flushPendingWriteBack(
+    userId: string,
+    hostId: string,
+    send: (pending: BrowserRemotePartitionPendingWriteBack) => boolean,
+  ): Promise<boolean>;
+  recordPendingRemovals(input: {
+    readonly userId: string;
+    readonly hostId: string;
+    readonly delta: BrowserRemotePartitionCookiesDelta;
+  }): Promise<void>;
+  /** The home answered `remotePartitionForgetApplied`: retire that pending forget. */
+  acknowledgeForget(
+    userId: string,
+    hostId: string,
+    forgottenAt: number,
+  ): Promise<void>;
+}
 
 export interface BrowserSessionsRegistryDeps {
   readonly directory: BrowserSessionsHostDirectory;
@@ -205,6 +247,7 @@ export interface BrowserSessionsRegistryDeps {
     userId: string,
   ) => BrowserSessionsHostTransport | null;
   readonly jar: BrowserSessionsJarPort;
+  readonly remotePartitions: BrowserSessionsRemotePartitionPort;
   readonly tabs: BrowserSessionsTabPort;
   /** `null` where this desktop offers no capture of its native tabs. */
   readonly nativeCapture: BrowserSessionsNativeCapturePort | null;
@@ -244,6 +287,18 @@ export interface BrowserSessionsRegistryDeps {
    * ending the jar plane one token lifetime after launch.
    */
   readonly subscribeBearerRotation: (listener: () => void) => () => void;
+  /**
+   * The account main was signed in as has left - another signed in, or the
+   * person signed out. Called once per departure, after each stream has
+   * released its own guests: closes what that account left in main beyond
+   * them, the guests no stream holds and the popups guests opened.
+   */
+  readonly closeDepartedAccountGuests: () => void;
+  /**
+   * OS human computer display label advertised on `remoteDesktopLifecycleReady`
+   * when talking to a personal remote host (`null` if unavailable).
+   */
+  readonly readDeviceLabel: () => Promise<string | null>;
   readonly emit: (
     windowId: string,
     envelope: BrowserSessionsStreamEventEnvelope,
@@ -269,13 +324,30 @@ export class BrowserSessionsRegistry {
   private readonly deps: BrowserSessionsRegistryDeps;
   private readonly stopLocalHostChanges: () => void;
   private readonly stopBearerRotations: () => void;
+  /** The account main was signed in as at the last bearer it was handed. */
+  private signedInUserId: string | null;
   private readonly stopDirectoryChanges: () => void;
   private readonly primaryProfileDeltas: { dispose: () => void };
   private forgetLedgerAckOrder = 0;
   private disposed = false;
+  private cachedDeviceLabel: {
+    settled: boolean;
+    value: string | null;
+  } = {
+    settled: false,
+    value: null,
+  };
+  private readonly deviceLabelPromise: Promise<string | null>;
 
   constructor(deps: BrowserSessionsRegistryDeps) {
     this.deps = deps;
+    this.deviceLabelPromise = Promise.resolve()
+      .then(() => deps.readDeviceLabel())
+      .catch(() => null)
+      .then((label) => {
+        this.cachedDeviceLabel = { settled: true, value: label };
+        return label;
+      });
     this.stopDirectoryChanges = deps.directory.subscribe(() => {
       for (const stream of this.streams.values()) stream.retireIfOwnerChanged();
     });
@@ -285,11 +357,17 @@ export class BrowserSessionsRegistry {
     this.stopLocalHostChanges = deps.subscribeLocalHostChange(() => {
       for (const stream of this.streams.values()) stream.retryLifecycleReady();
     });
+    this.signedInUserId = deps.userId();
     this.stopBearerRotations = deps.subscribeBearerRotation(() => {
       // BEFORE the streams are told, so a restart that follows resolves
       // against the new identity's registry rather than the old one's cache.
       deps.directory.reset();
+      const userId = deps.userId();
+      const departed =
+        this.signedInUserId !== null && userId !== this.signedInUserId;
+      this.signedInUserId = userId;
       for (const stream of this.streams.values()) stream.notifyBearerRotated();
+      if (departed) deps.closeDepartedAccountGuests();
     });
   }
 
@@ -343,6 +421,8 @@ export class BrowserSessionsRegistry {
           continuity: null,
           lifecycle: "failed",
           errorMessage: BROWSER_SESSIONS_WINDOW_CAP_MESSAGE,
+          remoteDesktopPlacementPending: false,
+          supportsReopenTabHere: false,
         },
       });
       return null;
@@ -352,6 +432,10 @@ export class BrowserSessionsRegistry {
       key,
       this.deps,
       demandOnly,
+      () =>
+        this.cachedDeviceLabel.settled
+          ? this.cachedDeviceLabel.value
+          : this.deviceLabelPromise,
       () => ++this.forgetLedgerAckOrder,
       () => {
         // A stream that will never reach a socket stops holding a place under
@@ -389,6 +473,21 @@ export class BrowserSessionsRegistry {
 
   close(windowId: string, key: BrowserSessionsStreamKey): void {
     this.streams.get(streamKeyId(windowId, key))?.releaseRenderer();
+  }
+
+  /**
+   * The live guests of the streams `windowId` itself holds for task `epicId`.
+   * Another window's streams, and every other task's, are not read.
+   */
+  liveTabsOfEpic(
+    windowId: string,
+    epicId: string,
+  ): readonly BrowserViewNativeTabCapability[] {
+    return [...this.streams.values()].flatMap((stream) =>
+      stream.windowId === windowId && stream.isForEpic(epicId)
+        ? stream.liveTabs()
+        : [],
+    );
   }
 
   send(
@@ -463,6 +562,104 @@ export class BrowserSessionsRegistry {
       kind: "forgetLogins",
       hasBinaryPayload: false,
     });
+  }
+
+  /**
+   * Retires a closed native tab's primary ownership on any matching stream
+   * after last-tab partition flush work finishes.
+   */
+  notifyNativeTabClosed(capability: BrowserViewNativeTabCapability): void {
+    for (const stream of this.streams.values()) {
+      stream.notifyNativeTabClosed(capability);
+    }
+  }
+
+  /**
+   * Tells each guest's home that this desktop destroyed it, and why: for a
+   * jar it switched or wiped, once that jar is in place, so the home places
+   * the tab again (`replaced`), or for a task no longer editable in its
+   * window, so it does not (`closedHere`). Only the stream holding the
+   * guest's birth sends anything.
+   */
+  reportGuestsClosed(
+    capabilities: readonly BrowserViewNativeTabCapability[],
+    reason: ElectronTabGuestClosedReason,
+  ): void {
+    for (const capability of capabilities) {
+      for (const stream of this.streams.values()) {
+        stream.reportGuestClosed(capability, reason);
+      }
+    }
+  }
+
+  /**
+   * Sends a coalesced remote partition cookie delta ONLY on an accepted
+   * personal remote stream belonging to `(userId, hostId)` that currently
+   * holds a live `primary` tab and whose attach sync has completed (or
+   * queues behind an attach sync currently reading its initial snapshot).
+   * Returns `false` otherwise so the caller queues removals offline, and
+   * also when it sent the delta with the host away (the resume mask): there
+   * the stream only queues it, and a relink that finds a fresh session
+   * discards that queue, so the removals must outlive it on disk too.
+   *
+   * A stream still settling a host-requested release of a `primary` tab is
+   * tried first, and keeps the delta even while its attach sync is still
+   * reading its snapshot: queued there, it goes out ahead of the release's
+   * `remotePartitionReleaseFlushed`. The home seeds the page it reopens in
+   * that tab's place only after that answer, and the answer follows this
+   * delta only on the same connection.
+   */
+  sendRemotePartitionCookiesDelta(
+    userId: string,
+    hostId: string,
+    delta: BrowserRemotePartitionCookiesDelta,
+  ): boolean {
+    let bufferingCandidate: BrowserSessionsStream | null = null;
+    const releasingFirst = [...this.streams.values()].sort(
+      (a, b) =>
+        Number(b.isReleasingPrimaryTab()) - Number(a.isReleasingPrimaryTab()),
+    );
+    for (const stream of releasingFirst) {
+      if (!stream.matchesRemotePartitionDeltaTarget(userId, hostId)) continue;
+      if (stream.sendRemotePartitionCookiesDeltaIfSynced(delta)) {
+        // Sent with the host away, the delta is only queued, so the caller
+        // keeps its removals for the next attach sync as well.
+        return stream.isHostAttached();
+      }
+      if (
+        stream.isReleasingPrimaryTab() &&
+        stream.enqueueRemotePartitionAttachDelta(delta)
+      ) {
+        return true;
+      }
+      if (
+        bufferingCandidate === null &&
+        stream.isBufferingRemotePartitionAttach()
+      ) {
+        bufferingCandidate = stream;
+      }
+    }
+    return (
+      bufferingCandidate !== null &&
+      bufferingCandidate.enqueueRemotePartitionAttachDelta(delta)
+    );
+  }
+
+  /**
+   * Sends `forgetRemotePartitionCookies` to a live `@2.6` personal remote
+   * stream belonging to `(userId, hostId)` whose remote lifecycle ready frame
+   * has gone out.
+   */
+  sendForgetRemotePartitionCookies(
+    userId: string,
+    hostId: string,
+    forget: BrowserForgetRemotePartitionCookies,
+  ): boolean {
+    for (const stream of this.streams.values()) {
+      if (!stream.matchesRemotePartitionTarget(userId, hostId)) continue;
+      if (stream.sendForgetRemotePartitionCookiesNow(forget)) return true;
+    }
+    return false;
   }
 
   /**
@@ -545,6 +742,13 @@ export class BrowserSessionsRegistry {
   }
 }
 
+/** One connection's attach sync, and the deltas it buffers while it reads. */
+interface RemotePartitionAttachRun {
+  readonly connectionId: string;
+  readonly queue: BrowserRemotePartitionCookiesDelta[];
+  buffering: boolean;
+}
+
 /**
  * One `browser.sessions` stream, owned by main on behalf of one window.
  *
@@ -559,6 +763,10 @@ class BrowserSessionsStream {
   readonly hostId: string;
   private readonly key: BrowserSessionsStreamKey;
   private readonly deps: BrowserSessionsRegistryDeps;
+  private readonly readCachedDeviceLabel: () =>
+    | string
+    | null
+    | Promise<string | null>;
   private readonly nextForgetLedgerAckOrder: () => number;
   private readonly onReleaseRequested: () => void;
   private rendererHeld = false;
@@ -592,7 +800,12 @@ class BrowserSessionsStream {
   private connectionStatus: StreamConnectionStatus = "connecting";
   private streamHeld = false;
   private snapshotReady = false;
-  private lifecycleReadySent = false;
+  private localLifecycleReadySent = false;
+  private remoteLifecycleReadyConnectionId: string | null = null;
+  private remoteLifecycleReadyInFlightConnectionId: string | null = null;
+  private nativeGuestReleaseSentConnectionId: string | null = null;
+  private remoteDesktopAcceptance: RemoteDesktopLifecycleAcceptanceFrame | null =
+    null;
   /**
    * Identity of the live stream incarnation, minted on every open and dropped
    * on every close. The observed-frame rate limiter and the forget ledger's
@@ -644,6 +857,20 @@ class BrowserSessionsStream {
   private openedOwnerKey: string | null = null;
   /** Whether that owner is this machine's own host. */
   private openedLocally: boolean | null = null;
+  /** Whether the route is authorized for primary-jar frames (`local` or personal physical remote). */
+  private openedJarAuthorized = false;
+  /** Whether the route targets a personal remote host/sandbox eligible for remote-partition write-back. */
+  private openedPersonalRemote = false;
+  private remotePartitionAttachSyncStartedConnectionId: string | null = null;
+  private remotePartitionAttachSyncedConnectionId: string | null = null;
+  /**
+   * The attach sync that owns this stream's attach state, while it runs. Only
+   * it buffers into its queue, and only it may change that state: a run that
+   * a newer one replaced drains nothing but its own queue.
+   */
+  private remotePartitionAttach: RemotePartitionAttachRun | null = null;
+  /** The latest attach sync, which a release's flush waits behind. */
+  private remotePartitionAttachSyncRun: Promise<void> | null = null;
 
   /** A registry refresh retires the old owner before another frame is used. */
   retireIfOwnerChanged(): void {
@@ -671,6 +898,14 @@ class BrowserSessionsStream {
   get holdsConnection(): boolean {
     return this.openedUserId !== null;
   }
+
+  isForEpic(epicId: string): boolean {
+    return this.key.scope.kind === "epic" && this.key.scope.epicId === epicId;
+  }
+
+  liveTabs(): readonly BrowserViewNativeTabCapability[] {
+    return this.electronTabs?.liveTabs() ?? [];
+  }
   /**
    * Ack slots per request id, in SEND order.
    *
@@ -691,6 +926,7 @@ class BrowserSessionsStream {
     key: BrowserSessionsStreamKey,
     deps: BrowserSessionsRegistryDeps,
     demandOnly: boolean,
+    readCachedDeviceLabel: () => string | null | Promise<string | null>,
     nextForgetLedgerAckOrder: () => number,
     onReleaseRequested: () => void,
   ) {
@@ -699,6 +935,7 @@ class BrowserSessionsStream {
     this.key = key;
     this.deps = deps;
     this.demandOnly = demandOnly;
+    this.readCachedDeviceLabel = readCachedDeviceLabel;
     this.nextForgetLedgerAckOrder = nextForgetLedgerAckOrder;
     this.onReleaseRequested = onReleaseRequested;
   }
@@ -723,6 +960,9 @@ class BrowserSessionsStream {
       null,
       null,
     );
+    if (this.remoteDesktopAcceptance !== null) {
+      this.emit({ kind: "frame", frame: this.remoteDesktopAcceptance });
+    }
     if (!this.snapshotReady) return;
     // A main-owned preparation can predate the renderer coordinator. Ask the
     // authoritative host for its inventory; do not keep another copy in main.
@@ -757,8 +997,9 @@ class BrowserSessionsStream {
   start(): void {
     if (this.disposed) return;
     this.preparationUnavailable = false;
-    this.emitStatus("connecting", null, null);
     const userId = this.deps.userId();
+    this.openedUserId = userId;
+    this.emitStatus("connecting", null, null);
     if (userId === null) {
       // Signed out: there is no identity to open a stream for. A sign-in
       // rotates the bearer, and that is what re-drives this. Deliberately not
@@ -771,7 +1012,6 @@ class BrowserSessionsStream {
       // the streams that matter once the user signs in.
       return;
     }
-    this.openedUserId = userId;
     // The incarnation this resolve belongs to. A directory read is one await
     // wide, and a bearer rotation inside it tears this stream down and starts
     // a second one; without the check both resolutions would `attach()`, and
@@ -788,6 +1028,16 @@ class BrowserSessionsStream {
         }
         this.openedOwnerKey = browserSessionsOwnerKey(target);
         this.openedLocally = target.kind === "local";
+        this.openedJarAuthorized =
+          target.kind === "local"
+            ? allowsBrowserLoginSync(target)
+            : isRemoteHostDirectoryEntry(target) &&
+              isPersonalRemoteHost(target);
+        this.openedPersonalRemote =
+          target.kind === "remote" &&
+          isRemoteHostDirectoryEntry(target) &&
+          target.owner?.kind !== "team" &&
+          (target.sandbox === null || target.sandbox.ownerTeamId === null);
         if (!this.ownerIsCurrent()) return;
         const transport = this.deps.openTransport(target, userId);
         if (transport === null) {
@@ -824,6 +1074,11 @@ class BrowserSessionsStream {
     this.electronTabs = createElectronTabs({
       hostId: this.hostId,
       windowId: this.windowId,
+      remoteRoute: this.openedLocally === false,
+      canAcceptCreate: () =>
+        this.openedLocally === true ||
+        (this.remoteDesktopAcceptance !== null &&
+          this.remoteDesktopAcceptance.accepted),
       tabs: this.deps.tabs,
       connectionId: () => this.connectionId,
       sendFrame: (frame) => {
@@ -834,6 +1089,10 @@ class BrowserSessionsStream {
       },
       onTabReleased: (capability) => {
         this.emit({ kind: "tabReleased", capability });
+      },
+      flushPrimaryRelease: () => this.flushRemotePartitionForRelease(),
+      onReleaseSettled: (frame) => {
+        this.answerReleaseFlushed(frame);
       },
       // Restore can replace the last birth in one synchronous step. Observe
       // the completed transition, not its temporary empty bookkeeping.
@@ -930,17 +1189,110 @@ class BrowserSessionsStream {
    * not open took nothing.
    */
   sendJarActionFrame(frame: BrowserSessionsClientFrame): boolean {
-    if (!this.ownerIsCurrent()) return false;
+    if (!this.openedJarAuthorized || !this.ownerIsCurrent()) return false;
     if (this.connectionStatus !== "open" || this.client === null) return false;
     this.client.sendClientFrame(frame);
     return true;
   }
 
+  matchesRemotePartitionTarget(userId: string, hostId: string): boolean {
+    return (
+      !this.disposed &&
+      this.openedUserId === userId &&
+      this.hostId === hostId &&
+      this.openedPersonalRemote &&
+      this.connectionStatus === "open" &&
+      this.client !== null &&
+      this.client.supportsRemotePartitionCookieWriteBack() &&
+      this.remoteDesktopAcceptance?.accepted === true &&
+      this.ownerIsCurrent()
+    );
+  }
+
+  holdsLivePrimaryTab(): boolean {
+    return this.electronTabs?.hasLivePrimaryTab() ?? false;
+  }
+
+  isReleasingPrimaryTab(): boolean {
+    return this.electronTabs?.isReleasingPrimaryTab() ?? false;
+  }
+
+  matchesRemotePartitionDeltaTarget(userId: string, hostId: string): boolean {
+    return (
+      this.matchesRemotePartitionTarget(userId, hostId) &&
+      this.holdsLivePrimaryTab()
+    );
+  }
+
+  notifyNativeTabClosed(capability: BrowserViewNativeTabCapability): void {
+    if (this.hostId !== capability.hostId) return;
+    this.electronTabs?.retireClosedPrimaryRegistration(capability);
+  }
+
+  reportGuestClosed(
+    capability: BrowserViewNativeTabCapability,
+    reason: ElectronTabGuestClosedReason,
+  ): void {
+    if (this.hostId !== capability.hostId) return;
+    this.electronTabs?.reportGuestClosed(capability, reason);
+  }
+
+  isBufferingRemotePartitionAttach(): boolean {
+    const run = this.remotePartitionAttach;
+    return (
+      run !== null &&
+      run.buffering &&
+      this.connectionId !== null &&
+      run.connectionId === this.connectionId
+    );
+  }
+
+  enqueueRemotePartitionAttachDelta(
+    delta: BrowserRemotePartitionCookiesDelta,
+  ): boolean {
+    const run = this.remotePartitionAttach;
+    if (run === null || !this.isBufferingRemotePartitionAttach()) return false;
+    run.queue.push(delta);
+    return true;
+  }
+
+  /** See {@link BrowserSessionsHostTransport.isHostAttached}. */
+  isHostAttached(): boolean {
+    return this.transport?.isHostAttached() ?? false;
+  }
+
+  sendRemotePartitionCookiesDeltaIfSynced(
+    delta: BrowserRemotePartitionCookiesDelta,
+  ): boolean {
+    if (
+      this.connectionId === null ||
+      this.remotePartitionAttachSyncedConnectionId !== this.connectionId ||
+      this.client === null
+    ) {
+      return false;
+    }
+    return this.client.sendRemotePartitionCookiesDelta(delta);
+  }
+
+  sendForgetRemotePartitionCookiesNow(
+    forget: BrowserForgetRemotePartitionCookies,
+  ): boolean {
+    if (
+      this.connectionId === null ||
+      this.remoteLifecycleReadyConnectionId !== this.connectionId ||
+      this.client === null
+    ) {
+      return false;
+    }
+    return this.client.sendForgetRemotePartitionCookies(forget);
+  }
+
   get primaryProfileReady(): boolean {
     return (
+      this.openedJarAuthorized &&
       this.ownerIsCurrent() &&
       (this.connectionStatus === "open" || this.streamHeld) &&
-      this.lifecycleReadySent
+      this.localLifecycleReadySent
     );
   }
 
@@ -984,7 +1336,10 @@ class BrowserSessionsStream {
       // forget ledger are all priced against `openedUserId` - so pushing the
       // new credential down the open socket would attest B's identity on a
       // connection the host still bills to A. Torn down and, when there is
-      // someone to open it for, started again for the new one.
+      // someone to open it for, started again for the new one. A's guests
+      // go first, accepted ones included: a teardown alone keeps those alive
+      // on A's jar, to be restored under B.
+      this.electronTabs?.closeEveryGuest();
       this.teardown();
       this.openedUserId = null;
       this.terminal = false;
@@ -1166,6 +1521,8 @@ class BrowserSessionsStream {
     this.generation += 1;
     this.openedOwnerKey = null;
     this.openedLocally = null;
+    this.openedJarAuthorized = false;
+    this.openedPersonalRemote = false;
     this.retireConnection();
     this.resolveCaptureAckWaiters();
     this.forgetLedgerChanges?.dispose();
@@ -1176,7 +1533,6 @@ class BrowserSessionsStream {
     this.client = null;
     this.connectionStatus = "connecting";
     this.snapshotReady = false;
-    this.lifecycleReadySent = false;
     this.teardownTransport();
     this.tearingDown = false;
     this.releaseIfUnused();
@@ -1209,12 +1565,45 @@ class BrowserSessionsStream {
     this.deps.emit(this.windowId, { key: this.key, event });
   }
 
+  private isRemoteDesktopPlacementPending(
+    lifecycle: BrowserSessionsLifecycle,
+  ): boolean {
+    if (this.openedLocally === true) return false;
+    if (lifecycle === "failed" || lifecycle === "closed") return false;
+    if (this.connectionStatus === "reconnecting" && !this.streamHeld) {
+      return false;
+    }
+    if (this.connectionStatus === "connecting") {
+      if (this.openedUserId === null) return false;
+      if (
+        this.openedLocally === null &&
+        this.hostId === this.deps.localHostId()
+      ) {
+        return false;
+      }
+      return this.remoteDesktopAcceptance === null;
+    }
+    return (
+      this.openedLocally === false &&
+      (this.client?.supportsRemoteDesktopPlacement() ?? false) &&
+      this.remoteDesktopAcceptance === null
+    );
+  }
+
   private emitStatus(
     lifecycle: BrowserSessionsLifecycle,
     errorMessage: string | null,
     continuity: StreamContinuity,
   ): void {
-    this.emit({ kind: "status", lifecycle, errorMessage, continuity });
+    this.emit({
+      kind: "status",
+      lifecycle,
+      errorMessage,
+      continuity,
+      remoteDesktopPlacementPending:
+        this.isRemoteDesktopPlacementPending(lifecycle),
+      supportsReopenTabHere: this.client?.supportsReopenTabHere() ?? false,
+    });
   }
 
   private handleConnectionStatus(
@@ -1235,7 +1624,9 @@ class BrowserSessionsStream {
       this.deps.directory.invalidate(this.hostId);
     }
     if (status === "open" && continuity !== "continued") {
+      this.retireRemotePartitionAttach();
       this.preparationUnavailable = false;
+      this.remoteDesktopAcceptance = null;
       this.connectionId = randomUUID();
       // A new incarnation has been told nothing yet, so it can ack nothing
       // yet either.
@@ -1244,6 +1635,9 @@ class BrowserSessionsStream {
       this.sendLifecycleReadyIfReady();
     } else if (status === "open") {
       this.sendLifecycleReadyIfReady();
+      // An attach sync that a held reconnect cut short starts again on the
+      // same connection; one that completed or is still running does not.
+      this.startRemotePartitionAttachSyncIfDue();
       if (
         this.deps.jar.readForgetLedger(this.hostId).revision >
         this.sentForgetLedgerRevision
@@ -1254,7 +1648,6 @@ class BrowserSessionsStream {
       this.retireConnection();
       this.resolveCaptureAckWaiters();
       this.electronTabs?.disconnect();
-      this.lifecycleReadySent = false;
       this.snapshotReady = false;
     }
     this.emitStatus(
@@ -1274,10 +1667,16 @@ class BrowserSessionsStream {
     const closed = this.connectionId;
     this.streamHeld = false;
     this.connectionId = null;
+    this.localLifecycleReadySent = false;
+    this.remoteLifecycleReadyConnectionId = null;
+    this.remoteLifecycleReadyInFlightConnectionId = null;
+    this.nativeGuestReleaseSentConnectionId = null;
+    this.remoteDesktopAcceptance = null;
     this.sentForgetLedgerRevision = 0;
     this.ackReceived = false;
     this.lastAckOrder = 0;
     this.standingCaptureRequestId = null;
+    this.retireRemotePartitionAttach();
     if (closed !== null) this.deps.jar.releaseForgetLedgerConnection(closed);
   }
 
@@ -1305,6 +1704,7 @@ class BrowserSessionsStream {
         this.electronTabs?.handleFrame(frame);
         return;
       case "capturePrimaryProfile":
+        if (!this.openedJarAuthorized) return;
         if (frame.standing) {
           this.standingCaptureRequestId = frame.requestId;
           return;
@@ -1317,22 +1717,31 @@ class BrowserSessionsStream {
         });
         return;
       case "primaryProfileCaptureAck":
+        if (!this.openedJarAuthorized) return;
         this.resolveCaptureAckWaiter(frame.requestId);
         return;
       case "primaryProfileObserved":
+        if (!this.openedJarAuthorized) return;
         this.applyObservedProfile(frame.domain, frame.cookies);
         return;
       case "storeKeyWrapRequest":
+        if (!this.openedJarAuthorized) return;
         this.answerStoreKeyWrap(frame.requestId, frame.rawKey);
         return;
       case "storeKeyUnwrapRequest":
+        if (!this.openedJarAuthorized) return;
         this.answerStoreKeyUnwrap(frame.requestId, frame.wrappedKey);
         return;
       case "desktopIdentityChallenge":
+        if (!this.openedJarAuthorized) return;
         this.answerIdentityChallenge(frame.requestId, frame.nonce);
         return;
       case "primaryProfileForgetLedgerAck":
+        if (!this.openedJarAuthorized) return;
         this.handleForgetLedgerAck(frame.revision);
+        return;
+      case "remotePartitionForgetApplied":
+        this.handleRemotePartitionForgetApplied(frame.forgottenAt);
         return;
       default:
         // A jar kind with no case here would be dropped without a trace.
@@ -1356,80 +1765,486 @@ class BrowserSessionsStream {
       this.sendLifecycleReadyIfReady();
       return;
     }
+    if (frame.kind === "remoteDesktopLifecycleAcceptance") {
+      if (
+        this.openedLocally !== false ||
+        frame.desktopWindowId !== this.windowId
+      ) {
+        return;
+      }
+      const wasPending = this.isRemoteDesktopPlacementPending(
+        browserSessionsLifecycle(this.connectionStatus, null),
+      );
+      this.remoteDesktopAcceptance = frame;
+      if (!frame.accepted) {
+        this.retireRemotePartitionAttach();
+      }
+      this.emit({ kind: "frame", frame });
+      if (wasPending && this.connectionStatus === "open") {
+        this.emitStatus(
+          browserSessionsLifecycle(this.connectionStatus, null),
+          null,
+          "continued",
+        );
+      }
+      this.startRemotePartitionAttachSyncIfDue();
+      return;
+    }
     this.emit({ kind: "frame", frame });
   }
 
-  private sendLifecycleReadyIfReady(): void {
-    const localHostId = this.deps.localHostId();
+  /**
+   * Starts this connection's attach sync once the home has accepted this
+   * window: at most one per connection, unless a held reconnect cut it short
+   * (see {@link runRemotePartitionAttachSync}).
+   */
+  private startRemotePartitionAttachSyncIfDue(): void {
+    const connectionId = this.connectionId;
     if (
-      // Wait for the local host id rather than advertising a null locality
-      // that can never be elected: readiness is sent once per connection, so
-      // a null sent now would stick for the whole connection.
-      localHostId === null ||
+      this.disposed ||
+      this.remoteDesktopAcceptance?.accepted !== true ||
+      connectionId === null ||
       this.connectionStatus !== "open" ||
-      !this.snapshotReady ||
-      this.lifecycleReadySent
+      !this.openedPersonalRemote ||
+      !(this.client?.supportsRemotePartitionCookieWriteBack() ?? false) ||
+      !this.ownerIsCurrent() ||
+      this.remotePartitionAttachSyncStartedConnectionId === connectionId
     ) {
       return;
     }
-    const supportsDemandPlacement =
-      this.client?.supportsDemandPlacement() ?? false;
-    if (this.demandOnly && !supportsDemandPlacement) {
-      if (!this.rendererHeld) {
-        this.failToOpen(
-          "Update this host to prepare a native browser automatically.",
+    this.remotePartitionAttachSyncStartedConnectionId = connectionId;
+    this.remotePartitionAttachSyncRun =
+      this.runRemotePartitionAttachSync(connectionId);
+  }
+
+  private sendLifecycleReadyIfReady(): void {
+    if (this.connectionStatus !== "open" || this.openedLocally === null) {
+      return;
+    }
+    const connectionId = this.connectionId;
+    if (connectionId === null) return;
+    if (
+      this.openedLocally === false &&
+      (this.client?.supportsRemoteDesktopPlacement() ?? false) &&
+      this.remoteLifecycleReadyConnectionId !== connectionId
+    ) {
+      const cached = this.readCachedDeviceLabel();
+      if (cached === null || typeof cached === "string") {
+        this.emitRemoteDesktopLifecycleReady(connectionId, cached);
+      } else if (
+        this.remoteLifecycleReadyInFlightConnectionId !== connectionId
+      ) {
+        this.remoteLifecycleReadyInFlightConnectionId = connectionId;
+        void this.sendRemoteDesktopLifecycleReady(connectionId, cached);
+      }
+    }
+    if (!this.snapshotReady) return;
+    const localHostId = this.deps.localHostId();
+    if (
+      this.openedJarAuthorized &&
+      localHostId !== null &&
+      !this.localLifecycleReadySent
+    ) {
+      const supportsDemandPlacement =
+        this.client?.supportsDemandPlacement() ?? false;
+      if (this.demandOnly && !supportsDemandPlacement) {
+        if (!this.rendererHeld) {
+          this.failToOpen(
+            "Update this host to prepare a native browser automatically.",
+          );
+          return;
+        }
+        // A renderer that adopted this stream can still use an older host's
+        // ordinary browser route, even though automatic preparation cannot.
+        this.notifyPreparationsUnavailable();
+        if (this.disposed) return;
+      }
+      this.localLifecycleReadySent = true;
+      // ONE synchronous burst, and the order in it is the attach ordering
+      // guarantee. `electronTabLifecycleReady` is what makes the host CHALLENGE
+      // this stream for a desktop identity; the ledger digest rides immediately
+      // behind it on the same ordered stream, and the store-key
+      // handshake begins a full attestation round trip after that - so the
+      // digest is always RECEIVED before the handshake completes, and therefore
+      // before the attach replay it must precede.
+      this.sendClientFrame({
+        kind:
+          this.demandOnly && supportsDemandPlacement
+            ? "electronTabLifecycleReadyOnDemand"
+            : "electronTabLifecycleReady",
+        hasBinaryPayload: false,
+        coLocatedHostId: localHostId,
+        desktopWindowId: this.windowId,
+      });
+      this.pushForgetLedger("attach");
+      if (
+        this.deps.nativeCapture !== null &&
+        this.openedLocally === true &&
+        (this.client?.supportsNativeCapture() ?? false)
+      ) {
+        this.sendClientFrame({
+          kind: "nativeCaptureRouteCapability",
+          hasBinaryPayload: false,
+          nativeCapture: {
+            formats: ["jpeg"],
+            maxFrameBytes: NATIVE_CAPTURE_MAX_FRAME_BYTES,
+          },
+        });
+      }
+      this.sendNativeGuestReleaseCapabilityOnce(connectionId);
+    }
+  }
+
+  private emitRemoteDesktopLifecycleReady(
+    connectionId: string,
+    deviceLabel: string | null,
+  ): void {
+    if (
+      this.disposed ||
+      this.connectionId !== connectionId ||
+      this.connectionStatus !== "open" ||
+      this.openedLocally !== false ||
+      !(this.client?.supportsRemoteDesktopPlacement() ?? false) ||
+      this.remoteLifecycleReadyConnectionId === connectionId ||
+      !this.ownerIsCurrent()
+    ) {
+      return;
+    }
+    this.remoteLifecycleReadyConnectionId = connectionId;
+    this.sendClientFrame({
+      kind: "remoteDesktopLifecycleReady",
+      hasBinaryPayload: false,
+      desktopWindowId: this.windowId,
+      deviceLabel,
+    });
+    this.sendNativeGuestReleaseCapabilityOnce(connectionId);
+  }
+
+  private retireRemotePartitionAttach(): void {
+    const run = this.remotePartitionAttach;
+    this.remotePartitionAttach = null;
+    if (run !== null) {
+      run.buffering = false;
+      const userId = this.openedUserId;
+      const queued = run.queue.splice(0);
+      if (userId !== null && queued.length > 0) {
+        this.persistDeltasAsPending(userId, queued);
+      }
+    }
+    this.remotePartitionAttachSyncStartedConnectionId = null;
+    this.remotePartitionAttachSyncedConnectionId = null;
+  }
+
+  private persistDeltasAsPending(
+    userId: string,
+    deltas: readonly BrowserRemotePartitionCookiesDelta[],
+  ): void {
+    for (const delta of deltas) {
+      void this.deps.remotePartitions
+        .recordPendingRemovals({ userId, hostId: this.hostId, delta })
+        .catch((error: unknown) => {
+          log.warn(
+            "[browser-sessions] persisting pending remote partition delta failed",
+            {
+              hostId: this.hostId,
+              error: describeLogError(error),
+            },
+          );
+        });
+    }
+  }
+
+  /**
+   * The home released one of this route's `primary` tabs, usually to reopen
+   * its page elsewhere ("Continue on phone"). What this home's partition still
+   * owes is sent now, behind any attach sync in progress and while the tab
+   * still counts as held, so it is admitted and routed here as the tab's own
+   * write-back. Never rejects: the release's answer follows either way.
+   */
+  private async flushRemotePartitionForRelease(): Promise<void> {
+    const userId = this.openedUserId;
+    if (userId === null || !this.openedPersonalRemote) return;
+    try {
+      await this.settledRemotePartitionAttach();
+      await this.deps.remotePartitions.flushPartition(userId, this.hostId);
+      // A delta the flush queued behind an attach sync still reading its
+      // snapshot goes out when that sync ends, so the answer waits for it.
+      await this.settledRemotePartitionAttach();
+    } catch (error) {
+      log.warn(
+        "[browser-sessions] flushing a remote partition after a release failed",
+        {
+          hostId: this.hostId,
+          error: describeLogError(error),
+        },
+      );
+    }
+  }
+
+  /** Resolves once no attach sync runs here, whichever one started last. */
+  private async settledRemotePartitionAttach(): Promise<void> {
+    for (;;) {
+      const running = this.remotePartitionAttachSyncRun;
+      await running;
+      if (this.remotePartitionAttachSyncRun === running) return;
+    }
+  }
+
+  /**
+   * A remote route's answer to a settled `releaseElectronTab`: everything the
+   * release owed has gone out on this connection ahead of it. Sent for every
+   * release, flushed or not, so a home waiting on it never waits out its bound
+   * for a tab this desktop had nothing to send for.
+   */
+  private answerReleaseFlushed(
+    frame: Extract<
+      BrowserSessionsServerFrame,
+      { readonly kind: "releaseElectronTab" }
+    >,
+  ): void {
+    if (this.disposed || this.openedLocally !== false) return;
+    this.client?.sendRemotePartitionReleaseFlushed({
+      sessionId: frame.sessionId,
+      tabId: frame.tabId,
+      registrationId: frame.registrationId,
+    });
+  }
+
+  /**
+   * The home's slice holds a forget this desktop sent it, so the pending one
+   * it answers is retired. Only from a personal remote home opened for the
+   * account that sent it: that is the only stream a forget goes out on.
+   */
+  private handleRemotePartitionForgetApplied(forgottenAt: number): void {
+    const userId = this.openedUserId;
+    if (userId === null || !this.openedPersonalRemote) return;
+    void this.deps.remotePartitions
+      .acknowledgeForget(userId, this.hostId, forgottenAt)
+      .catch((error: unknown) => {
+        log.warn(
+          "[browser-sessions] retiring a remote partition forget failed",
+          {
+            hostId: this.hostId,
+            error: describeLogError(error),
+          },
         );
+      });
+  }
+
+  /**
+   * One connection's attach sync: the pending forget and removals, then the
+   * whole-partition snapshot, then whatever changed while the snapshot was
+   * read. It owns a run, with its own queue and buffering flag, and changes
+   * the stream's attach state only while it is still the stream's current
+   * run, so a sync that a newer connection's replaced drains only what it
+   * buffered itself.
+   *
+   * A held reconnect cuts a sync short (the stream is not `open`) without
+   * retiring the connection. The started marker is then cleared, so the
+   * `continued` resume starts it again on the same connection. A sync that
+   * ends any other way is not retried until a new connection attaches.
+   */
+  private async runRemotePartitionAttachSync(
+    connectionId: string,
+  ): Promise<void> {
+    const userId = this.openedUserId;
+    if (userId === null) return;
+    const run: RemotePartitionAttachRun = {
+      connectionId,
+      queue: [],
+      buffering: false,
+    };
+    this.remotePartitionAttach = run;
+    const current = (): boolean => this.remotePartitionAttach === run;
+    const stillValid = (): boolean =>
+      current() &&
+      !this.disposed &&
+      this.openedUserId === userId &&
+      this.openedPersonalRemote &&
+      this.connectionId === connectionId &&
+      this.connectionStatus === "open" &&
+      this.client !== null &&
+      this.client.supportsRemotePartitionCookieWriteBack() &&
+      this.remoteDesktopAcceptance?.accepted === true &&
+      this.ownerIsCurrent();
+    const abandon = (): void => {
+      run.buffering = false;
+      const queued = run.queue.splice(0);
+      if (queued.length > 0) this.persistDeltasAsPending(userId, queued);
+      if (!current()) return;
+      this.remotePartitionAttach = null;
+      if (
+        !this.disposed &&
+        this.connectionId === connectionId &&
+        this.connectionStatus !== "open"
+      ) {
+        this.remotePartitionAttachSyncStartedConnectionId = null;
+      }
+    };
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (!stillValid()) {
+        abandon();
         return;
       }
-      // A renderer that adopted this stream can still use an older host's
-      // ordinary browser route, even though automatic preparation cannot.
-      this.notifyPreparationsUnavailable();
-      if (this.disposed) return;
+      try {
+        await this.deps.remotePartitions.flushPartition(userId, this.hostId);
+      } catch (error) {
+        log.warn(
+          "[browser-sessions] flushing remote partition observer failed",
+          {
+            hostId: this.hostId,
+            error: describeLogError(error),
+          },
+        );
+      }
+      if (!stillValid()) {
+        abandon();
+        return;
+      }
+      run.buffering = true;
+      run.queue.length = 0;
+      const epochBefore = this.deps.remotePartitions.forgetEpoch(
+        userId,
+        this.hostId,
+      );
+      const capturedAt = Date.now();
+      let snapshotCookies: readonly BrowserStorageCookie[] | null = null;
+      try {
+        snapshotCookies = await this.deps.remotePartitions.captureCookies(
+          userId,
+          this.hostId,
+        );
+      } catch (error) {
+        log.warn("[browser-sessions] remote partition attach snapshot failed", {
+          hostId: this.hostId,
+          error: describeLogError(error),
+        });
+        abandon();
+        return;
+      }
+      if (!stillValid()) {
+        abandon();
+        return;
+      }
+      if (
+        this.deps.remotePartitions.forgetEpoch(userId, this.hostId) !==
+        epochBefore
+      ) {
+        run.buffering = false;
+        run.queue.length = 0;
+        continue;
+      }
+      if (snapshotCookies === null) {
+        run.buffering = false;
+        run.queue.length = 0;
+        this.remotePartitionAttach = null;
+        this.remotePartitionAttachSyncedConnectionId = connectionId;
+        return;
+      }
+      let flushed = false;
+      let flushedRemovals: readonly BrowserRemotePartitionCookiesDelta[] = [];
+      try {
+        flushed = await this.deps.remotePartitions.flushPendingWriteBack(
+          userId,
+          this.hostId,
+          (pending) => {
+            if (!stillValid()) return false;
+            if (pending.pendingForgetAt !== null) {
+              const sentForget =
+                this.client?.sendForgetRemotePartitionCookies({
+                  forgottenAt: pending.pendingForgetAt,
+                }) ?? false;
+              if (!sentForget) return false;
+            }
+            for (const pendingDelta of pending.pendingRemovalDeltas) {
+              const sentDelta =
+                this.client?.sendRemotePartitionCookiesDelta(pendingDelta) ??
+                false;
+              if (!sentDelta) return false;
+            }
+            flushedRemovals = pending.pendingRemovalDeltas;
+            return true;
+          },
+        );
+      } catch (error) {
+        log.warn(
+          "[browser-sessions] remote partition pending write-back flush failed",
+          {
+            hostId: this.hostId,
+            error: describeLogError(error),
+          },
+        );
+        abandon();
+        return;
+      }
+      if (!flushed || !stillValid()) {
+        abandon();
+        return;
+      }
+      // The flush cleared what it sent; with the host away that only queued.
+      if (!this.isHostAttached()) {
+        this.persistDeltasAsPending(userId, flushedRemovals);
+      }
+      if (
+        this.deps.remotePartitions.forgetEpoch(userId, this.hostId) !==
+        epochBefore
+      ) {
+        run.buffering = false;
+        run.queue.length = 0;
+        continue;
+      }
+      const sentSnapshot =
+        this.client?.sendRemotePartitionCookiesSnapshot({
+          cookies: [...snapshotCookies],
+          capturedAt,
+        }) ?? false;
+      if (!sentSnapshot) {
+        abandon();
+        return;
+      }
+      run.buffering = false;
+      this.remotePartitionAttach = null;
+      this.remotePartitionAttachSyncedConnectionId = connectionId;
+      const queued = run.queue.splice(0);
+      for (const [index, delta] of queued.entries()) {
+        const sent =
+          this.holdsLivePrimaryTab() &&
+          (this.client?.sendRemotePartitionCookiesDelta(delta) ?? false);
+        if (!sent) {
+          this.persistDeltasAsPending(userId, queued.slice(index));
+          break;
+        }
+        if (!this.isHostAttached()) {
+          this.persistDeltasAsPending(userId, [delta]);
+        }
+      }
+      return;
     }
-    this.lifecycleReadySent = true;
-    // ONE synchronous burst, and the order in it is the attach ordering
-    // guarantee. `electronTabLifecycleReady` is what makes the host CHALLENGE
-    // this stream for a desktop identity; the ledger digest rides immediately
-    // behind it on the same ordered stream, and the store-key
-    // handshake begins a full attestation round trip after that - so the
-    // digest is always RECEIVED before the handshake completes, and therefore
-    // before the attach replay it must precede.
-    //
-    // The digest is now a LOCAL read in this process rather than a cached IPC
-    // result, so the burst stays synchronous with nothing deferred: the cache
-    // and its deferred-push machinery went away with the process boundary.
-    this.sendClientFrame({
-      kind:
-        this.demandOnly && supportsDemandPlacement
-          ? "electronTabLifecycleReadyOnDemand"
-          : "electronTabLifecycleReady",
-      hasBinaryPayload: false,
-      coLocatedHostId: localHostId,
-      // Which window this subscriber speaks for. Streams are keyed by window
-      // and never deduped across them, so this is the route identity the host
-      // elects per scope and echoes back on `BrowserTabInfo.boundWindowId`.
-      desktopWindowId: this.windowId,
-    });
-    this.pushForgetLedger("attach");
-    // Behind the digest, still inside the one burst: placement reads the
-    // route's capability, and nothing in the attach ordering waits on it.
-    if (
-      this.deps.nativeCapture !== null &&
-      this.openedLocally === true &&
-      (this.client?.supportsNativeCapture() ?? false)
-    ) {
-      this.sendClientFrame({
-        kind: "nativeCaptureRouteCapability",
-        hasBinaryPayload: false,
-        nativeCapture: {
-          formats: ["jpeg"],
-          maxFrameBytes: NATIVE_CAPTURE_MAX_FRAME_BYTES,
-        },
-      });
+    abandon();
+  }
+
+  private async sendRemoteDesktopLifecycleReady(
+    connectionId: string,
+    labelPromise: Promise<string | null>,
+  ): Promise<void> {
+    const generation = this.generation;
+    let deviceLabel: string | null = null;
+    try {
+      deviceLabel = await labelPromise;
+    } catch {
+      deviceLabel = null;
+    } finally {
+      if (this.remoteLifecycleReadyInFlightConnectionId === connectionId) {
+        this.remoteLifecycleReadyInFlightConnectionId = null;
+      }
     }
-    // Still inside the burst, so ahead of the identity attest, where the host
-    // registers this route and decides which stale guests to release on it.
-    // The stream client withholds it from a host below 2.3.
+    if (generation !== this.generation) return;
+    this.emitRemoteDesktopLifecycleReady(connectionId, deviceLabel);
+  }
+
+  private sendNativeGuestReleaseCapabilityOnce(connectionId: string): void {
+    if (this.nativeGuestReleaseSentConnectionId === connectionId) return;
+    this.nativeGuestReleaseSentConnectionId = connectionId;
     this.sendClientFrame({
       kind: "nativeGuestReleaseRouteCapability",
       hasBinaryPayload: false,

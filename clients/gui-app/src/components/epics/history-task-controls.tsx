@@ -206,8 +206,8 @@ function ActiveSelectionControls(props: {
         size="icon-sm"
         aria-label={
           props.selection.selectedCount > 0
-            ? `Delete ${props.selection.selectedCount} selected epics`
-            : "Delete selected epics"
+            ? `Delete ${props.selection.selectedCount} selected tasks`
+            : "Delete selected tasks"
         }
         data-testid="epics-list-delete-selected"
         disabled={

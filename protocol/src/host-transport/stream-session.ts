@@ -165,7 +165,12 @@ export type ServerFrameHandler = (
  *   order on a resume. Keep per-cycle state. Frames sent now queue.
  *   A stream held before its first frame arrived is the exception on both
  *   counts: frames sent now drop as on any `reconnecting`, and its first frame
- *   brings `open` with `null`, because that snapshot really is coming.
+ *   brings `open` with `null`, because that snapshot really is coming. Such a
+ *   stream also hears each claim mint that produces no grant while the
+ *   session relinks, as another `"held"` carrying the mint's `retryCause`. A
+ *   claim dial that fails after its mint succeeded tells it nothing. A relink
+ *   that outlasts `RESUME_HOLD_MS` turns it with `null`, and every later
+ *   failed mint of that relink does the same.
  * - `"continued"`, on `open`: the same subscription went on. No re-subscribe
  *   ran and no snapshot is coming, so this does not start a cycle.
  * - `null`, on every other transition, including a `reconnecting` that follows

@@ -1,3 +1,4 @@
+import { stableTestHostRequesterForEntry } from "@/lib/host/test-support/stable-host-requester";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type { StreamParamsProvider } from "@traycer-clients/shared/host-transport/i-stream-client";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
@@ -92,6 +93,7 @@ interface HostState {
 interface StreamState {
   client: WsStreamClient<HostStreamRpcRegistry> | null;
   cloudFeedSupport: StreamMethodSupport | null;
+  notificationsRoomSupport: StreamMethodSupport | null;
   useClientSupport: boolean;
 }
 
@@ -117,6 +119,7 @@ const hostState = vi.hoisted<HostState>(() => ({
 const streamState = vi.hoisted<StreamState>(() => ({
   client: null,
   cloudFeedSupport: null,
+  notificationsRoomSupport: "supported",
   useClientSupport: false,
 }));
 const servingHostFallbackState = vi.hoisted<ServingHostFallbackState>(() => ({
@@ -184,10 +187,15 @@ vi.mock("@/hooks/bots/use-bot-list-changed-subscription", () => ({
 // reaching for the app-wide binding. The app-wide pair is still exported for
 // the surfaces that legitimately use it, so both stay mocked here.
 vi.mock("@/lib/host/stream-runtime-context", () => ({
-  useStreamMethodSupport: (method: keyof HostStreamRpcRegistry & string) =>
-    streamState.useClientSupport
-      ? (streamState.client?.getMethodSupport(method) ?? null)
-      : streamState.cloudFeedSupport,
+  useStreamMethodSupport: (method: keyof HostStreamRpcRegistry & string) => {
+    if (streamState.useClientSupport) {
+      return streamState.client?.getMethodSupport(method) ?? null;
+    }
+    if (method === "notifications.subscribe") {
+      return streamState.notificationsRoomSupport;
+    }
+    return streamState.cloudFeedSupport;
+  },
   useStreamMethodSchemaVersion: (
     method: keyof HostStreamRpcRegistry & string,
   ) => {
@@ -201,10 +209,15 @@ vi.mock("@/lib/host/stream-runtime-context", () => ({
   useStreamMethodSupportFor: (
     client: WsStreamClient<HostStreamRpcRegistry> | null,
     method: keyof HostStreamRpcRegistry & string,
-  ) =>
-    streamState.useClientSupport
-      ? (client?.getMethodSupport(method) ?? null)
-      : streamState.cloudFeedSupport,
+  ) => {
+    if (streamState.useClientSupport) {
+      return client?.getMethodSupport(method) ?? null;
+    }
+    if (method === "notifications.subscribe") {
+      return streamState.notificationsRoomSupport;
+    }
+    return streamState.cloudFeedSupport;
+  },
   useStreamMethodSchemaVersionFor: (
     client: WsStreamClient<HostStreamRpcRegistry> | null,
     method: keyof HostStreamRpcRegistry & string,
@@ -225,11 +238,17 @@ vi.mock("@/lib/host/stream-runtime-context", () => ({
 // `streamState.client` pair keeps its old meaning: `id === null` means "no
 // local host", and assigning a NEW `streamState.client` object is what the
 // provider reads as a respawn that must teardown and reopen.
+const reactiveLocalEntries = new Map<string, HostDirectoryEntry>();
 vi.mock("@/hooks/host/use-reactive-local-host-entry", () => ({
-  useReactiveLocalHostEntry: (): HostDirectoryEntry | null =>
-    hostState.id === null
-      ? null
-      : { ...mockLocalHostEntry, hostId: hostState.id },
+  useReactiveLocalHostEntry: (): HostDirectoryEntry | null => {
+    if (hostState.id === null) return null;
+    let entry = reactiveLocalEntries.get(hostState.id);
+    if (entry === undefined) {
+      entry = { ...mockLocalHostEntry, hostId: hostState.id };
+      reactiveLocalEntries.set(hostState.id, entry);
+    }
+    return entry;
+  },
 }));
 
 vi.mock("@/hooks/host/use-host-stream-client-for", async () => {
@@ -326,7 +345,7 @@ vi.mock("@/hooks/host/use-host-client-for", () => ({
   useHostClientFor: (target: HostDirectoryEntry | null) =>
     target === null || hostState.client === null
       ? null
-      : hostState.client.createRequester(target),
+      : stableTestHostRequesterForEntry(hostState.client, target),
 }));
 
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
@@ -1664,6 +1683,7 @@ describe("<NotificationsSessionProvider />", () => {
     hostState.clientsById.clear();
     streamState.client = null;
     streamState.cloudFeedSupport = "unsupported";
+    streamState.notificationsRoomSupport = "supported";
     streamState.useClientSupport = false;
     servingHostFallbackState.hasLocalHost = null;
     servingHostFallbackState.boundHostId = null;
@@ -2698,6 +2718,82 @@ describe("<NotificationsSessionProvider />", () => {
       expect(
         useHostNotificationsStore.getState().byId["retained-local-row"],
       ).toBeDefined();
+    });
+  });
+
+  it("retains cloud overlays when the serving host switches within the same account", async () => {
+    const queryClient = new QueryClient();
+    const firstClient = new MockWsStreamClient();
+    const secondClient = new MockWsStreamClient();
+    hostState.id = "host-a";
+    streamState.client = firstClient;
+    streamState.cloudFeedSupport = "supported";
+
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <NotificationsSessionProvider>
+          <div />
+        </NotificationsSessionProvider>
+      </QueryClientProvider>,
+    );
+    act(() => {
+      resetAuth("signed-in", "alice@example.com", "alice@example.com");
+    });
+    await waitFor(() => {
+      expect(firstClient.subscribedMethods).toContain(
+        "host.notifications.cloudFeed.subscribe",
+      );
+    });
+
+    // Host A serves v10 and confirms a clear at v12.
+    act(() => {
+      const store = useCloudNotificationsStore.getState();
+      store.applySnapshot({
+        rows: [cloudRow("entry-cleared", 10)],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
+        version: 10,
+      });
+      store.confirmEntryClearOverlay({
+        entryId: "entry-cleared",
+        version: 12,
+        accountId: store.accountId,
+        overlayEpoch: store.overlayEpoch,
+      });
+    });
+    expect(useCloudNotificationsStore.getState().rows).toEqual({});
+
+    // Serving host switches from host-a to host-b for the same account.
+    act(() => {
+      hostState.id = "host-b";
+      streamState.client = secondClient;
+      view.rerender(
+        <QueryClientProvider client={queryClient}>
+          <NotificationsSessionProvider>
+            <div />
+          </NotificationsSessionProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await waitFor(() => {
+      expect(secondClient.subscribedMethods).toContain(
+        "host.notifications.cloudFeed.subscribe",
+      );
+    });
+
+    // Host B's first snapshot is still at v11 (before the v12 clear floor);
+    // the retained overlay must keep entry-cleared hidden.
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [cloudRow("entry-cleared", 10)],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
+        version: 11,
+      });
+    });
+    expect(useCloudNotificationsStore.getState().rows).toEqual({});
+    expect(useCloudNotificationsStore.getState().summary).toEqual({
+      totalCount: 0,
+      unreadCount: 0,
+      attentionCount: 0,
     });
   });
 
@@ -5213,6 +5309,7 @@ describe("<NotificationsSessionProvider />", () => {
       cloudSyncStatus: null,
       byEpic: new Map(),
       stateFrameSeenThisEpoch: false,
+      settled: false,
     });
     const reopenedLocalActivitySession = streamClient.sessionFor(
       "agent.activity.subscribe",
@@ -6365,28 +6462,6 @@ describe("<NotificationsSessionProvider />", () => {
       hostState.id = mockLocalHostEntry.hostId;
       streamState.client = streamClient;
       streamState.cloudFeedSupport = "supported";
-      // `@/hooks/host/use-host-client-for`'s mock (top of this file) calls
-      // `hostState.client.createRequester(target)` fresh on EVERY render,
-      // unlike the real `useHostClientFor`, which memoizes. That per-render
-      // identity change flows into `onFeedFrame`'s own deps
-      // (`servingHostClient`), so `onFeedFrame` - and, through it,
-      // `openForCurrentUser` - would be rebuilt on every render regardless of
-      // `openActivityLane`, masking exactly the staleness this case exists to
-      // catch. Pin `createRequester` to one stable instance so nothing but
-      // the auth transition below can invalidate `openForCurrentUser`.
-      // Narrowed into a local before use: `hostState.client` is nullable, and
-      // `vi.spyOn` on a possibly-null target is a type error rather than a
-      // runtime one - invisible to the runner, caught by the compile.
-      const spineClient = hostState.client;
-      if (spineClient === null) {
-        throw new Error("expected a bound host client for this case");
-      }
-      const stableServingHostClient =
-        spineClient.createRequester(mockLocalHostEntry);
-      vi.spyOn(spineClient, "createRequester").mockReturnValue(
-        stableServingHostClient,
-      );
-
       act(() => {
         resetAuth("signed-in", "alice@example.com", "alice@example.com");
         useAuthStore.getState().setSigningIn("device");
@@ -6433,15 +6508,8 @@ describe("<NotificationsSessionProvider />", () => {
       // own `useCallback` entry, KEEPING the effect entry, and this case went
       // red; that is what scopes the claim to the opener.
       //
-      // Whether the effect entry alone would flip it was NOT measured in
-      // either direction - stating otherwise would be inventing evidence. The
-      // source reading is that it would not, because the effect's deps also
-      // include `openForCurrentUser`, whose identity this transition already
-      // moves; but that is an inference from the dep arrays, not a run.
-      //
-      // It is retained on the ordinary ground that a dep array omitting a
-      // value its body calls is a defect regardless of whether some sibling
-      // dep happens to co-move today.
+      // Removing only the effect entry does not fail this case: the effect
+      // also depends on openForCurrentUser, whose identity changes here.
       expect(streamClient.subscribedMethods).toContain(
         "agent.activity.subscribe",
       );
@@ -6501,20 +6569,6 @@ describe("<NotificationsSessionProvider />", () => {
             ? activityVersion
             : { major: 1, minor: 2 },
       );
-      // Same pin as the retained-principal case above and for the same
-      // reason: this file's `useHostClientFor` mock builds a fresh requester
-      // on every render, and that identity churn rebuilds callbacks for
-      // reasons unrelated to the capability this case is moving.
-      const spineClient = hostState.client;
-      if (spineClient === null) {
-        throw new Error("expected a bound host client for this case");
-      }
-      const stableServingHostClient =
-        spineClient.createRequester(mockLocalHostEntry);
-      vi.spyOn(spineClient, "createRequester").mockReturnValue(
-        stableServingHostClient,
-      );
-
       const view = render(
         <QueryClientProvider client={queryClient}>
           <NotificationsSessionProvider>
@@ -6628,6 +6682,158 @@ describe("<NotificationsSessionProvider />", () => {
       expect(streamClient.sessionFor("host.notifications.feed.subscribe")).toBe(
         hostFeedSession,
       );
+    });
+  });
+
+  describe("legacy notifications.subscribe capability gate", () => {
+    it("skips opening notifications.subscribe in cloud mode when the serving host declares it unsupported", async () => {
+      const queryClient = new QueryClient();
+      const streamClient = new MockWsStreamClient();
+      hostState.id = mockLocalHostEntry.hostId;
+      streamState.client = streamClient;
+      streamState.cloudFeedSupport = "supported";
+      streamState.notificationsRoomSupport = "unsupported";
+
+      render(
+        <QueryClientProvider client={queryClient}>
+          <NotificationsSessionProvider>
+            <div />
+          </NotificationsSessionProvider>
+        </QueryClientProvider>,
+      );
+
+      act(() => {
+        resetAuth("signed-in", "alice@example.com", "alice@example.com");
+      });
+
+      await waitFor(() => {
+        expect([...streamClient.subscribedMethods].sort()).toEqual([
+          "agent.activity.subscribe",
+          "host.notifications.cloudFeed.subscribe",
+          "host.notifications.feed.subscribe",
+        ]);
+      });
+      expect(streamClient.subscribedMethods).not.toContain(
+        "notifications.subscribe",
+      );
+    });
+
+    it("disposes an already-open notifications.subscribe lane when support settles to unsupported", async () => {
+      const queryClient = new QueryClient();
+      const streamClient = new MockWsStreamClient();
+      hostState.id = mockLocalHostEntry.hostId;
+      streamState.client = streamClient;
+      streamState.cloudFeedSupport = "supported";
+      streamState.notificationsRoomSupport = "unknown";
+
+      const view = render(
+        <QueryClientProvider client={queryClient}>
+          <NotificationsSessionProvider>
+            <div />
+          </NotificationsSessionProvider>
+        </QueryClientProvider>,
+      );
+
+      act(() => {
+        resetAuth("signed-in", "alice@example.com", "alice@example.com");
+      });
+
+      await waitFor(() => {
+        expect(streamClient.subscribedMethods).toContain(
+          "notifications.subscribe",
+        );
+      });
+      const legacySession = streamClient.sessionFor("notifications.subscribe");
+      expect(legacySession.closeCount).toBe(0);
+
+      act(() => {
+        streamState.notificationsRoomSupport = "unsupported";
+        view.rerender(
+          <QueryClientProvider client={queryClient}>
+            <NotificationsSessionProvider>
+              <div />
+            </NotificationsSessionProvider>
+          </QueryClientProvider>,
+        );
+      });
+
+      await waitFor(() => {
+        expect(legacySession.closeCount).toBe(1);
+      });
+    });
+
+    it("reopens notifications.subscribe if host support returns while sibling lanes stay open", async () => {
+      const queryClient = new QueryClient();
+      const streamClient = new MockWsStreamClient();
+      hostState.id = mockLocalHostEntry.hostId;
+      streamState.client = streamClient;
+      streamState.cloudFeedSupport = "supported";
+      streamState.notificationsRoomSupport = "unknown";
+
+      const view = render(
+        <QueryClientProvider client={queryClient}>
+          <NotificationsSessionProvider>
+            <div />
+          </NotificationsSessionProvider>
+        </QueryClientProvider>,
+      );
+
+      act(() => {
+        resetAuth("signed-in", "alice@example.com", "alice@example.com");
+      });
+
+      await waitFor(() => {
+        expect(streamClient.subscribedMethods).toContain(
+          "notifications.subscribe",
+        );
+      });
+      const firstLegacySession = streamClient.sessionFor(
+        "notifications.subscribe",
+      );
+      const hostFeedSession = streamClient.sessionFor(
+        "host.notifications.feed.subscribe",
+      );
+      const cloudFeedSession = streamClient.sessionFor(
+        "host.notifications.cloudFeed.subscribe",
+      );
+
+      act(() => {
+        streamState.notificationsRoomSupport = "unsupported";
+        view.rerender(
+          <QueryClientProvider client={queryClient}>
+            <NotificationsSessionProvider>
+              <div />
+            </NotificationsSessionProvider>
+          </QueryClientProvider>,
+        );
+      });
+
+      await waitFor(() => {
+        expect(firstLegacySession.closeCount).toBe(1);
+      });
+      expect(hostFeedSession.closeCount).toBe(0);
+      expect(cloudFeedSession.closeCount).toBe(0);
+
+      act(() => {
+        streamState.notificationsRoomSupport = "supported";
+        view.rerender(
+          <QueryClientProvider client={queryClient}>
+            <NotificationsSessionProvider>
+              <div />
+            </NotificationsSessionProvider>
+          </QueryClientProvider>,
+        );
+      });
+
+      await waitFor(() => {
+        expect(
+          streamClient.subscribedMethods.filter(
+            (method) => method === "notifications.subscribe",
+          ),
+        ).toHaveLength(2);
+      });
+      expect(hostFeedSession.closeCount).toBe(0);
+      expect(cloudFeedSession.closeCount).toBe(0);
     });
   });
 });

@@ -119,6 +119,7 @@ function buildMessengerFactory(): MessengerFactory<HostRpcRegistry> {
           sessions: null,
           updatesExternallyManaged: null,
           previousExit: null,
+          recordsHub: false,
         }),
         "host.notifications.indicatorState": () => ({
           epics: {},

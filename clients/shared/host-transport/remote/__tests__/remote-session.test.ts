@@ -34,6 +34,7 @@ import {
 import {
   CLIENT_CAPABILITY_FINAL_STOP,
   CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1,
+  CLIENT_CAPABILITY_PROFILE_REFUSAL_CODES_V1,
 } from "@traycer/protocol/framework/ws-protocol";
 import {
   defineStreamRpcContract,
@@ -902,7 +903,16 @@ describe("RemoteSession client identity", () => {
         const accountWideMethods = Object.entries(HOST_UNARY_RPC_ROUTES).filter(
           ([, route]) => route === "account-wide",
         );
-        expect(accountWideMethods).toHaveLength(54);
+        expect(HOST_UNARY_RPC_ROUTES).toMatchObject({
+          "host.notifications.cloudFeed.clear": "addressed-peer",
+          "host.notifications.cloudFeed.clearAll": "addressed-peer",
+          "host.notifications.cloudFeed.markAllRead": "addressed-peer",
+          "host.notifications.cloudFeed.markRead": "addressed-peer",
+          "host.notifications.cloudFeed.resolve": "addressed-peer",
+          "organization.command": "account-wide-stream",
+          "organization.read": "account-wide-stream",
+          "organization.refresh": "account-wide-stream",
+        });
         const currentMethods = new Set(
           [...current].filter((method) => method in HOST_UNARY_RPC_ROUTES),
         );
@@ -2243,7 +2253,6 @@ describe("RemoteSession pending unary dispatch provenance", () => {
     { code: "TEAM_MEMBERSHIP_REQUIRED", state: "older-host", retryable: false },
     { code: "TEAM_MEMBERSHIP_UNAVAILABLE", state: null, retryable: false },
     { code: "INCOMPATIBLE", state: null, retryable: false },
-    { code: "REMOTE_ACCESS_OFF", state: null, retryable: false },
     { code: "HOST_RESTARTING", state: null, retryable: false },
     { code: "UNAUTHORIZED", state: null, retryable: true },
     { code: "TEAM_MEMBERSHIP_REQUIRED", state: null, retryable: true },
@@ -11773,7 +11782,7 @@ describe("RemoteSession probed silence verdict (D4)", () => {
 
 describe("RemoteSession sandbox session grant", () => {
   it(
-    "presents the session grant in authz v2 with an empty bearer, so no user credential reaches the sandbox",
+    "opens a sandbox session with the authz v2 grant and an empty account bearer",
     async () => {
       const relay = new FakeRelayHost();
       const lease = new MutableBearerLease("user-bearer-secret", "user-1");
@@ -11852,6 +11861,47 @@ describe("RemoteSession own-delete-verdict declaration", () => {
               : expect.not.arrayContaining(ownDeleteVerdict),
           );
         }
+      } finally {
+        session.close();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
+});
+
+describe("RemoteSession profile refusal codes declaration", () => {
+  it.each([
+    {
+      label: "lists the name when the client reads the codes",
+      options: { readsProfileRefusalCodes: true },
+      lists: true,
+    },
+    { label: "omits it when the option is absent", options: {}, lists: false },
+    {
+      label: "omits it when the option is false",
+      options: { readsProfileRefusalCodes: false },
+      lists: false,
+    },
+  ])(
+    "$label",
+    async ({ options, lists }) => {
+      const relay = new FakeRelayHost();
+      const lease = new MutableBearerLease("valid-token", "user-1");
+      const session = new RemoteSession({
+        ...buildSessionOptions(relay, lease, null),
+        ...options,
+      });
+      try {
+        session.start();
+        await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
+
+        const listed = relay.openCapabilities[0];
+        const code = [CLIENT_CAPABILITY_PROFILE_REFUSAL_CODES_V1];
+        expect(listed).toEqual(
+          lists
+            ? expect.arrayContaining(code)
+            : expect.not.arrayContaining(code),
+        );
       } finally {
         session.close();
       }

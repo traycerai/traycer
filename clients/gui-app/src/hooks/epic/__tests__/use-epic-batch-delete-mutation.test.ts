@@ -175,12 +175,12 @@ describe("deletedEpicSuccessToastMessage", () => {
       deletedEpicSuccessToastMessage(["epic-a"], {
         "epic-a": "Customer onboarding",
       }),
-    ).toBe('Epic "Customer onboarding" was deleted');
+    ).toBe('Task "Customer onboarding" was deleted');
   });
 
   it("falls back without the generic past-tense noun when the title is absent", () => {
     expect(deletedEpicSuccessToastMessage(["epic-a"], {})).toBe(
-      "Epic was deleted",
+      "Task was deleted",
     );
   });
 
@@ -190,7 +190,7 @@ describe("deletedEpicSuccessToastMessage", () => {
         "epic-a": "Customer onboarding",
         "epic-b": "Release notes",
       }),
-    ).toBe("2 epics deleted");
+    ).toBe("2 tasks deleted");
   });
 });
 
@@ -202,25 +202,25 @@ describe("epicDeleteProgressToastMessage", () => {
       epicDeleteProgressToastMessage(["epic-a"], {
         "epic-a": "Customer onboarding",
       }),
-    ).toBe('Deleting epic "Customer onboarding"…');
+    ).toBe('Deleting task "Customer onboarding"…');
   });
 
   it("does not name an epic when its title is unknown", () => {
     expect(epicDeleteProgressToastMessage(["epic-a"], {})).toBe(
-      "Deleting epic…",
+      "Deleting task…",
     );
   });
 
   it("treats a blank title as unknown rather than quoting nothing", () => {
     expect(
       epicDeleteProgressToastMessage(["epic-a"], { "epic-a": "   " }),
-    ).toBe("Deleting epic…");
+    ).toBe("Deleting task…");
   });
 
   it("trims the title it quotes", () => {
     expect(
       epicDeleteProgressToastMessage(["epic-a"], { "epic-a": "  Padded  " }),
-    ).toBe('Deleting epic "Padded"…');
+    ).toBe('Deleting task "Padded"…');
   });
 
   it("counts a bulk delete instead of naming anyone, titles known or not", () => {
@@ -228,7 +228,7 @@ describe("epicDeleteProgressToastMessage", () => {
       epicDeleteProgressToastMessage(["epic-a", "epic-b", "epic-c"], {
         "epic-a": "Customer onboarding",
       }),
-    ).toBe("Deleting 3 epics…");
+    ).toBe("Deleting 3 tasks…");
   });
 });
 
@@ -256,10 +256,10 @@ describe("emitEpicDeleteToast", () => {
     });
     clickWarningReportAction();
     expect(useDesktopDialogStore.getState().reportIssueContext).toEqual({
-      title: "Epic deletion incomplete",
+      title: "Task deletion incomplete",
       message: null,
       code: null,
-      source: "Epic deletion",
+      source: "Task deletion",
     });
     expect(
       JSON.stringify(useDesktopDialogStore.getState().reportIssueContext),
@@ -280,7 +280,7 @@ describe("emitEpicDeleteToast", () => {
 
     emitEpicDeleteToast(
       "warning",
-      "Epic was deleted · 1 worktree couldn't be removed",
+      "Task was deleted · 1 worktree couldn't be removed",
       "/wt/busy: The worktree is still in use by an agent.",
     );
 
@@ -289,10 +289,10 @@ describe("emitEpicDeleteToast", () => {
     );
     clickWarningReportAction();
     expect(useDesktopDialogStore.getState().reportIssueContext).toEqual({
-      title: "Epic deletion incomplete",
+      title: "Task deletion incomplete",
       message: null,
       code: null,
-      source: "Epic deletion",
+      source: "Task deletion",
     });
     expect(
       JSON.stringify(useDesktopDialogStore.getState().reportIssueContext),

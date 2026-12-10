@@ -171,7 +171,7 @@ function nextEpisode(): number {
  * cli_not_found, ...) gate out too: they carry no usage the host's gauge cache
  * could have captured, so `providers.list` has nothing new to converge on.
  */
-function isManagedProfileCapableRateLimitsResponse(
+export function isProvidersListConvergingResponse(
   response: RateLimitUsageResponse,
 ): boolean {
   const provider = response.providerRateLimits;
@@ -187,23 +187,20 @@ function isManagedProfileCapableRateLimitsResponse(
 
 /**
  * Converges the composer's rate-limit switch-prompt banner (which reads
- * `providers.list`) with whatever this `host.getRateLimitUsage` fetch just
- * learned: a profile the popover or the background poll just observed
- * crossing into (or out of) near/hard limit should not wait for
- * `providers.list`'s own unrelated refetch cadence to reflect that.
+ * `providers.list`) with what a `host.getRateLimitUsage` read just learned: a
+ * profile the popover or the background poll just observed crossing into (or
+ * out of) near/hard limit should not wait for `providers.list`'s own
+ * unrelated refetch cadence to reflect that.
  *
  * Invalidated by a broad key-prefix predicate rather than one exact `hostId`:
- * this fetch's own host (the default host, or whichever host the fetch's scope
- * names) is not necessarily the tab host the banner's
- * `providers.list` query is scoped to, and `providers.list` is a cheap
- * cache-only host read (no subprocess, no account probe), so invalidating it
- * across every currently-cached host scope is safe.
+ * the read's own host (the default host, or whichever host the read's scope
+ * names) is not necessarily the tab host the banner's `providers.list` query
+ * is scoped to. Each refetch is a host request that answers from the host's
+ * caches, but one can start a provider process (an account's sign-in or
+ * identity check, when its verdict is unsettled or its credentials changed),
+ * so a batch of reads converges once, not once per read.
  */
-function invalidateProvidersListForConvergence(
-  queryClient: QueryClient,
-  response: RateLimitUsageResponse,
-): void {
-  if (!isManagedProfileCapableRateLimitsResponse(response)) return;
+export function convergeProvidersList(queryClient: QueryClient): void {
   void queryClient.invalidateQueries({
     predicate: (query) =>
       query.queryKey.includes(PROVIDERS_LIST_METHOD_DISCRIMINATOR),
@@ -391,13 +388,15 @@ export function buildProviderRateLimitEnvelopeFromSnapshot(
  * for this purpose because it runs inside the same queryFn invocation that
  * will overwrite that slot.
  *
- * Also the single point where a resolved codex/claude-code/grok fetch converges
- * `providers.list` (`invalidateProvidersListForConvergence`) - every real
+ * Also where a resolved codex/claude-code/grok fetch converges
+ * `providers.list` (`convergeProvidersList`) - every real
  * `host.getRateLimitUsage` fetch for those providers folds through this
  * function (`fetchProviderRateLimits`'s own `queryFn`; every other observer of
  * these providers' query key stays `enabled: false`), so this is exactly
  * "whenever a rate-limit usage fetch resolves" without duplicating the
- * invalidation at each call site.
+ * invalidation at each call site. The one exception is the background poll's
+ * wave (`fetchProviderRateLimitsWave`), which builds its envelopes without it
+ * and converges once when its last read settles.
  */
 export function mapResponseToProviderRateLimitEnvelope(args: {
   readonly response: RateLimitUsageResponse;
@@ -407,7 +406,8 @@ export function mapResponseToProviderRateLimitEnvelope(args: {
   const previous = args.queryClient.getQueryData<ProviderRateLimitEnvelope>(
     args.queryKey,
   );
-  invalidateProvidersListForConvergence(args.queryClient, args.response);
+  if (isProvidersListConvergingResponse(args.response))
+    convergeProvidersList(args.queryClient);
   return buildProviderRateLimitEnvelope(previous, args.response, Date.now());
 }
 

@@ -8,6 +8,7 @@ import type {
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import { useHostScopedMutation } from "@/hooks/host/use-host-scoped-mutation";
 import { useSettingsSave } from "@/hooks/environment/use-settings-save";
+import { providerStateAnswer } from "@/hooks/providers/provider-state-answer";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { PROVIDER_INVALIDATIONS } from "@/hooks/providers/invalidations";
 import { providersMutationKeys } from "@/lib/query-keys";
@@ -39,6 +40,12 @@ export function useProvidersDeleteEnvOverride(): UseMutationResult<
           pressedOn,
         ),
       proposes: everyAnswerProposes,
+      answerSaved: ({ request, client: savedOn }) =>
+        providerStateAnswer(
+          savedOn,
+          request.providerId,
+          "providers.deleteEnvOverride",
+        ),
     },
   });
 }

@@ -1,3 +1,4 @@
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   act,
   cleanup,
@@ -7,7 +8,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { ReactElement, ReactNode } from "react";
+import { cloneElement, type ReactElement, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ReportIssueContext } from "@/lib/report-issue-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -90,6 +91,7 @@ type CancelLoginVariables = {
 // host before `providers.awaitLogin@2.2`.
 type AwaitLoginResult = {
   readonly codeRejected: boolean;
+  readonly signInRecordingEnded: null;
   readonly state:
     | { readonly auth: { readonly status: string } }
     | null
@@ -240,8 +242,6 @@ const mocks = vi.hoisted(() => ({
   realAwaitClient: null as HostClient<HostRpcRegistry> | null,
   useRealAwaitLogin: false,
   realAwaitLoginSuccess: false,
-  /** What `useHostCredentialRefusal` answers for the tab's host; `null` takes sign-ins. */
-  credentialRefusal: null as string | null,
 }));
 
 let authServiceForTest: AuthService | null = null;
@@ -262,17 +262,117 @@ function selectedAuthService(): AuthService {
   return mocks.authService;
 }
 
-vi.mock("@/hooks/host/use-host-credential-refusal", () => ({
-  useHostCredentialRefusal: () => mocks.credentialRefusal,
+const environmentSaveFixture = vi.hoisted(() => ({
+  enabled: false,
+  outcome: "saved" as "saved" | "conflict",
+  put: vi.fn(),
+  placement: "environment" as
+    | "environment"
+    | "pending"
+    | "failed"
+    | "local"
+    | "unmatched",
+  retry: vi.fn(),
+  failPut: false,
 }));
 
+vi.mock(
+  "@/hooks/environment/use-host-own-environment",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/environment/use-host-own-environment")
+      >();
+    return {
+      ...actual,
+      useHostOwnEnvironment: (
+        ...args: Parameters<typeof actual.useHostOwnEnvironment>
+      ) => {
+        const own = actual.useHostOwnEnvironment(...args);
+        // A disabled call (a provider with its own key store) keeps the
+        // real hook's answer.
+        if (!args[2]) return own;
+        if (!environmentSaveFixture.enabled)
+          return { ...own, resolved: true, failed: false, local: true };
+        return {
+          environmentId:
+            environmentSaveFixture.placement === "environment"
+              ? "env-test"
+              : null,
+          resolved:
+            environmentSaveFixture.placement === "environment" ||
+            environmentSaveFixture.placement === "local" ||
+            environmentSaveFixture.placement === "unmatched",
+          local: environmentSaveFixture.placement === "local",
+          failed: environmentSaveFixture.placement === "failed",
+          retry: environmentSaveFixture.retry,
+        };
+      },
+    };
+  },
+);
+vi.mock("@/hooks/environment/use-environment-cloud", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/environment/use-environment-cloud")
+    >();
+  return {
+    ...actual,
+    useEnvironmentCloudQuery: (
+      options: Parameters<typeof actual.useEnvironmentCloudQuery>[0],
+    ) => {
+      const result = actual.useEnvironmentCloudQuery({
+        ...options,
+        enabled: environmentSaveFixture.enabled ? false : options.enabled,
+      });
+      return environmentSaveFixture.enabled
+        ? {
+            ...result,
+            data: [
+              {
+                kind: "env_override",
+                key: "claude-code:ANTHROPIC_API_KEY",
+                os: null,
+                revision: 7,
+              },
+            ],
+            isLoading: false,
+          }
+        : result;
+    },
+  };
+});
+
 beforeEach(() => {
+  environmentSaveFixture.enabled = false;
+  environmentSaveFixture.outcome = "saved";
+  environmentSaveFixture.put.mockReset();
+  environmentSaveFixture.retry.mockReset();
+  environmentSaveFixture.placement = "environment";
+  environmentSaveFixture.failPut = false;
   activeSignInFetch = installSignInRequestFetchHarness();
   authServiceForTest = signInRequestAuthService(activeSignInFetch.client);
+  authServiceForTest.environmentCloud = () => ({
+    authnBaseUrl: "https://authn.example/",
+    bearer: { kind: "cloud", getBearerToken: () => "fixture-bearer" },
+    onOriginSignIn: () => true,
+    transport: (request) => {
+      environmentSaveFixture.put(request.body);
+      if (environmentSaveFixture.failPut)
+        return Promise.reject(new Error("fixture refusal"));
+      if (environmentSaveFixture.outcome === "conflict")
+        return Promise.resolve({
+          status: 409,
+          text: JSON.stringify({ code: "revision_conflict", current: null }),
+        });
+      return Promise.resolve({ status: 204, text: "" });
+    },
+  });
 });
 
 afterEach(() => {
-  mocks.credentialRefusal = null;
+  environmentSaveFixture.enabled = false;
+  useAuthStore.setState({ status: "signed-out" });
   mocks.tabClient = { id: "tab-client" };
   mocks.realAwaitClient = null;
   mocks.useRealAwaitLogin = false;
@@ -294,6 +394,11 @@ vi.mock("@/lib/host", async (importOriginal) => {
       return mocks.hostClient;
     },
     useAuthService: selectedAuthService,
+    useHostBinding: () => ({
+      hostId: "host-1",
+      hostClient: { request: () => Promise.resolve() },
+      auth: environmentSaveFixture.enabled ? currentAuthService() : null,
+    }),
   };
 });
 
@@ -320,7 +425,10 @@ vi.mock("@/lib/host/runtime", async (importActual) => {
   const actual = await importActual<typeof import("@/lib/host/runtime")>();
   return {
     ...actual,
-    useHostBinding: () => ({ hostClient: { id: "real-client" } }),
+    useHostBinding: () => ({
+      hostClient: { id: "real-client" },
+      auth: environmentSaveFixture.enabled ? currentAuthService() : null,
+    }),
     useAuthService: selectedAuthService,
   };
 });
@@ -1566,6 +1674,7 @@ describe("<ProviderReauthBanner />", () => {
           state: authenticated,
           existingProfileId: null,
           codeRejected: false,
+          signInRecordingEnded: null,
           refusal: null,
         }),
       ),
@@ -1716,6 +1825,7 @@ describe("<ProviderReauthBanner />", () => {
           },
           existingProfileId: null,
           codeRejected: false,
+          signInRecordingEnded: null,
           refusal: null,
         }),
       );
@@ -1731,6 +1841,7 @@ describe("<ProviderReauthBanner />", () => {
           state: null,
           existingProfileId: null,
           codeRejected: false,
+          signInRecordingEnded: null,
           refusal: null,
         }),
       );
@@ -2096,6 +2207,7 @@ describe("<ProviderReauthBanner />", () => {
       act(() => {
         awaitOptions.onSuccess({
           codeRejected: false,
+          signInRecordingEnded: null,
           state: { auth: { status: "authenticated" } },
         });
       });
@@ -2211,7 +2323,11 @@ describe("<ProviderReauthBanner />", () => {
 
     const [, firstAwaitOptions] = latestAwaitLoginCall();
     await act(() => {
-      firstAwaitOptions.onSuccess({ codeRejected: true, state: undefined });
+      firstAwaitOptions.onSuccess({
+        codeRejected: true,
+        signInRecordingEnded: null,
+        state: undefined,
+      });
       return Promise.resolve();
     });
     expect(mocks.startLoginMutate).toHaveBeenCalledTimes(2);
@@ -2240,6 +2356,7 @@ describe("<ProviderReauthBanner />", () => {
     act(() => {
       awaitOptions.onSuccess({
         codeRejected: true,
+        signInRecordingEnded: null,
         state: { auth: { status: "authenticated" } },
       });
     });
@@ -2275,7 +2392,11 @@ describe("<ProviderReauthBanner />", () => {
 
     const [, awaitOptions] = latestAwaitLoginCall();
     await act(() => {
-      awaitOptions.onSuccess({ codeRejected: true, state: undefined });
+      awaitOptions.onSuccess({
+        codeRejected: true,
+        signInRecordingEnded: null,
+        state: undefined,
+      });
       return Promise.resolve();
     });
 
@@ -2320,6 +2441,7 @@ describe("<ProviderReauthBanner />", () => {
     act(() => {
       awaitOptions.onSuccess({
         codeRejected: false,
+        signInRecordingEnded: null,
         state: { auth: { status: "unauthenticated" } },
       });
     });
@@ -2370,6 +2492,7 @@ describe("<ProviderReauthBanner />", () => {
     await act(() => {
       awaitOptions.onSuccess({
         codeRejected: false,
+        signInRecordingEnded: null,
         state: { auth: { status: "unauthenticated" } },
       });
       return Promise.resolve();
@@ -2560,6 +2683,280 @@ describe("<ProviderReauthBanner />", () => {
     expect(screen.queryByText("Starting Claude Code…")).toBeNull();
     expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
   });
+
+  it("saves a token to the tab host environment and probes after the write", async () => {
+    environmentSaveFixture.enabled = true;
+    useAuthStore.setState({ status: "signed-in" });
+    mocks.setEnvOverrideMutate.mockClear();
+    mocks.refreshProviders.mockClear();
+    render(
+      <ProviderReauthBanner
+        epicId={null}
+        viewTabId={null}
+        providerId="claude-code"
+        state={claudeState(CLAUDE_CAP)}
+        reason="provider_unauthenticated"
+        profileId={null}
+        profileLabel={null}
+        onContinueOnAmbient={null}
+      />,
+    );
+    fireEvent.change(
+      screen.getByPlaceholderText("Paste your ANTHROPIC_API_KEY"),
+      { target: { value: "  example-token  " } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(environmentSaveFixture.put).toHaveBeenCalledTimes(1),
+    );
+    expect(environmentSaveFixture.put).toHaveBeenCalledExactlyOnceWith({
+      key: "claude-code:ANTHROPIC_API_KEY",
+      os: null,
+      value: { value: "example-token" },
+      revision: 7,
+      upload: null,
+    });
+    expect(mocks.setEnvOverrideMutate).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(mocks.refreshProviders).toHaveBeenCalledTimes(1),
+    );
+  });
+
+  it("keeps the draft and shows feedback when the environment write conflicts", async () => {
+    environmentSaveFixture.enabled = true;
+    useAuthStore.setState({ status: "signed-in" });
+    environmentSaveFixture.outcome = "conflict";
+    mocks.refreshProviders.mockClear();
+    render(
+      <ProviderReauthBanner
+        epicId={null}
+        viewTabId={null}
+        providerId="claude-code"
+        state={claudeState(CLAUDE_CAP)}
+        reason="provider_unauthenticated"
+        profileId={null}
+        profileLabel={null}
+        onContinueOnAmbient={null}
+      />,
+    );
+    const input = screen.getByPlaceholderText<HTMLInputElement>(
+      "Paste your ANTHROPIC_API_KEY",
+    );
+    fireEvent.change(input, { target: { value: "  example-token  " } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(environmentSaveFixture.put).toHaveBeenCalledTimes(1),
+    );
+    expect(environmentSaveFixture.put).toHaveBeenCalledExactlyOnceWith({
+      key: "claude-code:ANTHROPIC_API_KEY",
+      os: null,
+      value: { value: "example-token" },
+      revision: 7,
+      upload: null,
+    });
+    expect(
+      await screen.findByText("Changed by another member a moment ago"),
+    ).toBeDefined();
+    expect(input.value).toBe("  example-token  ");
+    expect(mocks.refreshProviders).not.toHaveBeenCalled();
+  });
+
+  it("holds the token until placement resolves to the environment", async () => {
+    environmentSaveFixture.enabled = true;
+    environmentSaveFixture.placement = "pending";
+    useAuthStore.setState({ status: "signed-in" });
+    mocks.setEnvOverrideMutate.mockClear();
+    const banner = (
+      <ProviderReauthBanner
+        epicId={null}
+        viewTabId={null}
+        providerId="claude-code"
+        state={claudeState(CLAUDE_CAP)}
+        reason="provider_unauthenticated"
+        profileId={null}
+        profileLabel={null}
+        onContinueOnAmbient={null}
+      />
+    );
+    const view = render(banner);
+    fireEvent.change(
+      screen.getByPlaceholderText("Paste your ANTHROPIC_API_KEY"),
+      { target: { value: "example-token" } },
+    );
+    const save = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Save",
+    });
+    expect(save.disabled).toBe(true);
+    fireEvent.click(save);
+    expect(mocks.setEnvOverrideMutate).not.toHaveBeenCalled();
+    expect(environmentSaveFixture.put).not.toHaveBeenCalled();
+    environmentSaveFixture.placement = "environment";
+    view.rerender(cloneElement(banner));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(environmentSaveFixture.put).toHaveBeenCalledExactlyOnceWith({
+        key: "claude-code:ANTHROPIC_API_KEY",
+        os: null,
+        value: { value: "example-token" },
+        revision: 7,
+        upload: null,
+      }),
+    );
+    expect(mocks.setEnvOverrideMutate).not.toHaveBeenCalled();
+  });
+
+  it("refuses and retries a failed placement read", async () => {
+    environmentSaveFixture.enabled = true;
+    environmentSaveFixture.placement = "failed";
+    mocks.setEnvOverrideMutate.mockClear();
+    render(
+      <ProviderReauthBanner
+        epicId={null}
+        viewTabId={null}
+        providerId="claude-code"
+        state={claudeState(CLAUDE_CAP)}
+        reason="provider_unauthenticated"
+        profileId={null}
+        profileLabel={null}
+        onContinueOnAmbient={null}
+      />,
+    );
+    fireEvent.change(
+      screen.getByPlaceholderText("Paste your ANTHROPIC_API_KEY"),
+      { target: { value: "example-token" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(
+      await screen.findByText("Couldn't save these settings."),
+    ).toBeDefined();
+    expect(environmentSaveFixture.retry).toHaveBeenCalledTimes(1);
+    expect(mocks.setEnvOverrideMutate).not.toHaveBeenCalled();
+    expect(environmentSaveFixture.put).not.toHaveBeenCalled();
+  });
+
+  it("refuses to save when a team host has no matching environment", async () => {
+    environmentSaveFixture.enabled = true;
+    environmentSaveFixture.placement = "unmatched";
+    mocks.setEnvOverrideMutate.mockClear();
+    render(
+      <ProviderReauthBanner
+        epicId={null}
+        viewTabId={null}
+        providerId="claude-code"
+        state={claudeState(CLAUDE_CAP)}
+        reason="provider_unauthenticated"
+        profileId={null}
+        profileLabel={null}
+        onContinueOnAmbient={null}
+      />,
+    );
+    fireEvent.change(
+      screen.getByPlaceholderText("Paste your ANTHROPIC_API_KEY"),
+      { target: { value: "example-token" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(
+      await screen.findByText("Couldn't save these settings."),
+    ).toBeDefined();
+    expect(mocks.setEnvOverrideMutate).not.toHaveBeenCalled();
+    expect(environmentSaveFixture.put).not.toHaveBeenCalled();
+    expect(environmentSaveFixture.retry).not.toHaveBeenCalled();
+  });
+
+  it("saves on the host after placement resolves to Local", () => {
+    environmentSaveFixture.enabled = true;
+    environmentSaveFixture.placement = "pending";
+    mocks.setEnvOverrideMutate.mockClear();
+    const banner = (
+      <ProviderReauthBanner
+        epicId={null}
+        viewTabId={null}
+        providerId="claude-code"
+        state={claudeState(CLAUDE_CAP)}
+        reason="provider_unauthenticated"
+        profileId={null}
+        profileLabel={null}
+        onContinueOnAmbient={null}
+      />
+    );
+    const view = render(banner);
+    fireEvent.change(
+      screen.getByPlaceholderText("Paste your ANTHROPIC_API_KEY"),
+      { target: { value: "example-token" } },
+    );
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: "Save" }).disabled,
+    ).toBe(true);
+    environmentSaveFixture.placement = "local";
+    view.rerender(cloneElement(banner));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(
+      hasSingleSetEnvOverrideMutation(
+        mocks.setEnvOverrideMutate.mock.calls,
+        "claude-code",
+        "ANTHROPIC_API_KEY",
+        "example-token",
+      ),
+    ).toBe(true);
+    expect(environmentSaveFixture.put).not.toHaveBeenCalled();
+  });
+
+  it.each(["success", "error"] as const)(
+    "does not retain a token after a cloud put %s or unmount",
+    async (outcome) => {
+      environmentSaveFixture.enabled = true;
+      environmentSaveFixture.failPut = outcome === "error";
+      useAuthStore.setState({ status: "signed-in" });
+      const view = render(
+        <ProviderReauthBanner
+          epicId={null}
+          viewTabId={null}
+          providerId="claude-code"
+          state={claudeState(CLAUDE_CAP)}
+          reason="provider_unauthenticated"
+          profileId={null}
+          profileLabel={null}
+          onContinueOnAmbient={null}
+        />,
+      );
+      const queryClient = renderedClients.at(-1);
+      if (queryClient === undefined) throw new Error("Missing query client");
+      const token = "sk-ant-fixture-retention-000";
+      fireEvent.change(
+        screen.getByPlaceholderText("Paste your ANTHROPIC_API_KEY"),
+        { target: { value: token } },
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() =>
+        expect(
+          queryClient
+            .getMutationCache()
+            .getAll()
+            .some((mutation) => mutation.state.status === outcome),
+        ).toBe(true),
+      );
+      expect(environmentSaveFixture.put).toHaveBeenCalledWith(
+        expect.objectContaining({ value: { value: token } }),
+      );
+      expect(
+        JSON.stringify(
+          queryClient
+            .getMutationCache()
+            .getAll()
+            .map((mutation) => mutation.state),
+        ),
+      ).not.toContain(token);
+      view.unmount();
+      expect(
+        JSON.stringify(
+          queryClient
+            .getMutationCache()
+            .getAll()
+            .map((mutation) => mutation.state),
+        ),
+      ).not.toContain(token);
+    },
+  );
 
   it("saves a pasted token as an env override for the first credential var", () => {
     render(
@@ -2994,7 +3391,12 @@ describe("<ProviderReauthBanner /> when the provider refuses the sign-in", () =>
     await clickAuthenticate();
     const [, awaitOptions] = latestAwaitLoginCall();
     await act(() => {
-      awaitOptions.onSuccess({ codeRejected: false, state: null, refusal });
+      awaitOptions.onSuccess({
+        codeRejected: false,
+        signInRecordingEnded: null,
+        state: null,
+        refusal,
+      });
       return Promise.resolve();
     });
   }
@@ -3089,142 +3491,15 @@ describe("<ProviderReauthBanner /> when the provider refuses the sign-in", () =>
     const [, awaitOptions] = latestAwaitLoginCall();
 
     await act(() => {
-      awaitOptions.onSuccess({ codeRejected: false, state: null });
+      awaitOptions.onSuccess({
+        codeRejected: false,
+        signInRecordingEnded: null,
+        state: null,
+      });
       return Promise.resolve();
     });
 
     expect(screen.queryByText(HEADLINE)).toBeNull();
-    expect(screen.getByRole("button", { name: "Sign in" })).toBeDefined();
-  });
-});
-
-// The tab's host is a sandbox: it takes no credential, so no reconnect form
-// that would send one is offered; the Terminal-account fallback is not a
-// credential and stays.
-describe("<ProviderReauthBanner /> on a host that takes no credentials", () => {
-  const REFUSAL = "Sandboxes don't take sign-ins";
-
-  beforeEach(() => {
-    mocks.startLoginMutate.mockReset();
-    mocks.setApiKeyMutate.mockClear();
-    mocks.setEnvOverrideMutate.mockClear();
-    mocks.openSettings.mockClear();
-    mocks.hostKind = "local";
-    mocks.credentialRefusal = REFUSAL;
-  });
-
-  it("renders the provider's message plus the refusal, and no OAuth, terminal or token form, for provider_unauthenticated", () => {
-    render(
-      <ProviderReauthBanner
-        epicId={null}
-        viewTabId={null}
-        providerId="claude-code"
-        state={claudeState(CLAUDE_CAP)}
-        reason="provider_unauthenticated"
-        profileId={null}
-        profileLabel={null}
-        onContinueOnAmbient={null}
-      />,
-    );
-
-    expect(screen.getByText("Claude Code is signed out.")).toBeDefined();
-    expect(screen.getByTestId("credential-refusal").textContent).toBe(REFUSAL);
-    expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
-    expect(screen.queryByRole("button", { name: /terminal/i })).toBeNull();
-    expect(screen.queryByRole("textbox")).toBeNull();
-    expect(screen.queryByLabelText(/token|key/i)).toBeNull();
-    expect(mocks.startLoginMutate).not.toHaveBeenCalled();
-    expect(mocks.setApiKeyMutate).not.toHaveBeenCalled();
-    expect(mocks.setEnvOverrideMutate).not.toHaveBeenCalled();
-  });
-
-  it("offers no terminal sign-in either for a terminal-login provider", () => {
-    render(
-      <ProviderReauthBanner
-        epicId="epic-1"
-        viewTabId="tab-1"
-        providerId="copilot"
-        state={copilotState(COPILOT_TERMINAL_CAP)}
-        reason="provider_unauthenticated"
-        profileId={null}
-        profileLabel={null}
-        onContinueOnAmbient={null}
-      />,
-    );
-
-    expect(screen.getByTestId("credential-refusal").textContent).toBe(REFUSAL);
-    expect(screen.queryByRole("button", { name: /terminal/i })).toBeNull();
-  });
-
-  it("disables Sign in for profile_unauthenticated, shows the refusal, and keeps Continue on Terminal account enabled", () => {
-    const onContinueOnAmbient = vi.fn();
-    render(
-      <ProviderReauthBanner
-        epicId={null}
-        viewTabId={null}
-        providerId="claude-code"
-        state={claudeState(CLAUDE_CAP)}
-        reason="profile_unauthenticated"
-        profileId="work-profile"
-        profileLabel="Work"
-        onContinueOnAmbient={onContinueOnAmbient}
-      />,
-    );
-
-    const signIn = screen.getByRole<HTMLButtonElement>("button", {
-      name: "Sign in",
-    });
-    expect(signIn.disabled).toBe(true);
-    expect(screen.getByTestId("credential-refusal").textContent).toBe(REFUSAL);
-    const fallback = screen.getByRole<HTMLButtonElement>("button", {
-      name: "Continue on Terminal account",
-    });
-    expect(fallback.disabled).toBe(false);
-
-    fireEvent.click(signIn);
-    expect(mocks.openSettings).not.toHaveBeenCalled();
-    fireEvent.click(fallback);
-    expect(onContinueOnAmbient).toHaveBeenCalledTimes(1);
-  });
-
-  it("keeps Manage in Settings enabled for profile_missing: nothing is signed in from there", () => {
-    render(
-      <ProviderReauthBanner
-        epicId={null}
-        viewTabId={null}
-        providerId="claude-code"
-        state={claudeState(CLAUDE_CAP)}
-        reason="profile_missing"
-        profileId="removed-profile"
-        profileLabel={null}
-        onContinueOnAmbient={vi.fn()}
-      />,
-    );
-
-    expect(
-      screen.getByRole<HTMLButtonElement>("button", {
-        name: "Manage in Settings",
-      }).disabled,
-    ).toBe(false);
-    expect(screen.queryByTestId("credential-refusal")).toBeNull();
-  });
-
-  it("control: on a host that takes sign-ins the same banner offers Authenticate and no refusal", () => {
-    mocks.credentialRefusal = null;
-    render(
-      <ProviderReauthBanner
-        epicId={null}
-        viewTabId={null}
-        providerId="claude-code"
-        state={claudeState(CLAUDE_CAP)}
-        reason="provider_unauthenticated"
-        profileId={null}
-        profileLabel={null}
-        onContinueOnAmbient={null}
-      />,
-    );
-
-    expect(screen.queryByTestId("credential-refusal")).toBeNull();
     expect(screen.getByRole("button", { name: "Sign in" })).toBeDefined();
   });
 });
@@ -3283,6 +3558,7 @@ describe("ProviderReauthBanner sign-in request recording", () => {
       state: null,
       existingProfileId: null,
       codeRejected: false,
+      signInRecordingEnded: null,
       refusal: null,
       signInRequest: SIGN_IN_REQUEST_FIXTURE,
     });
@@ -3302,6 +3578,7 @@ describe("ProviderReauthBanner sign-in request recording", () => {
       },
       existingProfileId: null,
       codeRejected: false,
+      signInRecordingEnded: null,
       refusal: null,
     });
   }
@@ -3418,6 +3695,7 @@ describe("ProviderReauthBanner sign-in request recording", () => {
         state: null,
         existingProfileId: null,
         codeRejected: false,
+        signInRecordingEnded: null,
         refusal: null,
       }),
     ]);

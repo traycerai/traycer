@@ -2133,6 +2133,31 @@ describe("closedTilePayloadsByTabId", () => {
     });
   });
 
+  it("keeps the last 20 payloads of tiles closed together in one write", () => {
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab("epic-fifo-bulk", "FIFO Bulk");
+    const ids = Array.from({ length: 22 }, (_unused, i) => `inst-bulk-${i}`);
+    for (const instanceId of ids) {
+      store.openTileInTab(tabId, {
+        id: `art-${instanceId}`,
+        instanceId,
+        type: "spec",
+        name: instanceId,
+        hostId: TEST_HOST_ID,
+      });
+    }
+    const paneId = requireCanvas(tabId).activePaneId;
+    if (paneId === null) throw new Error("expected pane");
+
+    store.closeAllCanvasTabs(tabId, paneId);
+
+    expect(
+      Object.keys(
+        useEpicCanvasStore.getState().closedTilePayloadsByTabId[tabId] ?? {},
+      ),
+    ).toEqual(ids.slice(2));
+  });
+
   it("restoring at a full cache does not evict an unrelated payload (removal is layered before capture)", () => {
     const store = useEpicCanvasStore.getState();
     const tabId = store.openEpicTab("epic-fifo-restore", "FIFO Restore");

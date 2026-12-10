@@ -25,3 +25,8 @@ export const NotificationFeedModeContext = createContext<
  */
 export const NotificationFeedModeSettlingContext =
   createContext<boolean>(false);
+
+/** The peer selected for the cloud stream, shared with its mutations. */
+export const NotificationCloudFeedPeerContext = createContext<
+  string | null | undefined
+>(undefined);

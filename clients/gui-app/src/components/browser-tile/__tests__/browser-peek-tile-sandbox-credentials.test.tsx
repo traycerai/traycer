@@ -19,7 +19,6 @@ import {
   type FakeStreamSession,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
 import { BrowserPeekTile } from "@/components/browser-tile/browser-peek-tile";
-import { SANDBOX_CREDENTIALS_REFUSED } from "@/components/settings/host-scope/host-option-model";
 
 const toasts = vi.hoisted(() => ({ warning: vi.fn() }));
 
@@ -120,74 +119,7 @@ function submitAddress(url: string): void {
   fireEvent.submit(form);
 }
 
-describe("BrowserPeekTile address bar on a sandbox host", () => {
-  beforeEach(() => {
-    hookState.visible = true;
-    hookState.streamClient = new FakeStreamClient(true);
-    hookState.entry = null;
-    toasts.warning.mockClear();
-    clearScreencastOwner();
-  });
-
-  afterEach(() => {
-    cleanup();
-    clearScreencastOwner();
-  });
-
-  it("toasts the sandbox refusal, sends no navigation, and keeps the typed address", () => {
-    hookState.entry = remoteEntry("sandbox");
-    renderTile();
-    const stream = liveStream();
-
-    submitAddress(SIGN_IN_URL);
-    expect(
-      screen.getByRole<HTMLInputElement>("textbox", { name: "Browser address" })
-        .value,
-    ).toBe(SIGN_IN_URL);
-    expect(document.activeElement).not.toBe(
-      screen.getByRole("textbox", { name: "Browser IME input" }),
-    );
-    act(() => {
-      stream.emit(
-        { kind: "armed", hasBinaryPayload: false, armEpoch: 1 },
-        null,
-      );
-    });
-
-    expect(toasts.warning).toHaveBeenCalledTimes(1);
-    expect(toasts.warning).toHaveBeenCalledWith(SANDBOX_CREDENTIALS_REFUSED, {
-      description: "Remove the sign-in from this URL to open it here.",
-    });
-    // Nothing was requested: not a navigation, and not even the arm that a
-    // navigation from a cold tile would have made.
-    expect(framesOfKind(stream, "navigate")).toEqual([]);
-    expect(framesOfKind(stream, "arm")).toEqual([]);
-  });
-
-  it("still navigates a sandbox's tile to a plain URL", () => {
-    hookState.entry = remoteEntry("sandbox");
-    renderTile();
-    const stream = liveStream();
-
-    submitAddress("https://site.test/page");
-    act(() => {
-      stream.emit(
-        { kind: "armed", hasBinaryPayload: false, armEpoch: 1 },
-        null,
-      );
-    });
-
-    expect(toasts.warning).not.toHaveBeenCalled();
-    const navigations = framesOfKind(stream, "navigate");
-    expect(navigations).toHaveLength(1);
-    const url = navigations[0]?.url;
-    expect(typeof url === "string" && url.includes("site.test/page")).toBe(
-      true,
-    );
-  });
-});
-
-describe("BrowserPeekTile address bar on a personal host", () => {
+describe("BrowserPeekTile address bar", () => {
   beforeEach(() => {
     hookState.visible = true;
     hookState.streamClient = new FakeStreamClient(true);
@@ -201,6 +133,7 @@ describe("BrowserPeekTile address bar on a personal host", () => {
   });
 
   it.each([
+    ["a sandbox", () => remoteEntry("sandbox")],
     ["a remote personal host", () => remoteEntry("personal")],
     ["this computer's host", () => mockLocalHostEntry],
   ])("sends the navigation for a URL with a sign-in on %s", (_name, entry) => {
@@ -220,7 +153,7 @@ describe("BrowserPeekTile address bar on a personal host", () => {
     const navigations = framesOfKind(stream, "navigate");
     expect(navigations).toHaveLength(1);
     const url = navigations[0]?.url;
-    expect(typeof url === "string" && url.includes("u:p@site.test")).toBe(true);
+    expect(url).toBe(SIGN_IN_URL);
   });
 
   it("sends the navigation when the tile has no host row yet", () => {

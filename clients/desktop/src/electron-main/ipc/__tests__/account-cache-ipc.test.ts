@@ -102,7 +102,6 @@ function register(): RegisteredIpc {
     accountCacheGeneration: () => ledger.floor,
     issuedAccountCacheGeneration: () => ledger.floor,
     provenAccountCacheFloor: () => ledger.floor,
-    noteCachedAccount: () => undefined,
     onCacheAuthorityChanged: (listener) => {
       changed.add(listener);
       return () => {

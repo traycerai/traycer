@@ -705,8 +705,8 @@ export const botOpenRequestSchema = lazySchema(() =>
 export type BotOpenRequest = z.infer<typeof botOpenRequestSchema>;
 
 /**
- * Why this host claimed the bot: its bound host is not reachable now, or no
- * host was bound at all.
+ * Why this host claimed the bot: its bound host is known to be unreachable,
+ * whether it is a computer or a sandbox, or no host was bound.
  */
 export const botOpenClaimReasonSchema = lazySchema(() =>
   z.enum(["bound-host-unreachable", "no-bound-host"]),
@@ -718,8 +718,8 @@ export type BotOpenClaimReason = z.infer<typeof botOpenClaimReasonSchema>;
  *
  * - `host-not-in-environment`: this host is not a host of the bot's
  *   environment, so it may not run the bot;
- * - `bound-to-sandbox`: the bot runs on its environment's sandbox, which is
- *   never claimed away from, and the sandbox is not reachable from here;
+ * - `bound-to-sandbox`: legacy pause from hosts that did not claim bots
+ *   from an offline sandbox;
  * - `bound-host-not-observable`: the bot runs on another member's machine,
  *   whose reachability this account cannot see;
  * - `reachability-unknown`: whether the bound host is reachable, or what kind

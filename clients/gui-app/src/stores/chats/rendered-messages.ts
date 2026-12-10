@@ -144,7 +144,7 @@ type PlanContentBlock = Extract<OpenContentBlock, { type: "plan" }>;
  * known, in-progress and persisted assistant rows use `assistant:<turnId>` so
  * the message list updates completion in place instead of replacing the row.
  */
-const LIVE_ASSISTANT_ROW_ID = "assistant:live";
+export const LIVE_ASSISTANT_ROW_ID = "assistant:live";
 
 function isRenderablePlanBlock(block: PlanContentBlock): boolean {
   // Render a plan only once it carries content. A status-only block (e.g. an
@@ -4211,7 +4211,7 @@ function renderPendingUserMessage(
     ...senderAvatarField(ctx.resolveUserSenderAvatarUrl(message.sender)),
     ...senderUserIdField(ctx.resolveUserSenderId?.(message.sender) ?? null),
     assistantMeta: null,
-    statusLabel: "Pending",
+    statusLabel: "Sending",
     agentSenderInfo: agentSenderInfoFromSender(message.sender),
     agentMessage: null,
     runState: null,
@@ -5367,6 +5367,14 @@ function toolCallFeedbackDraftStamp(
   return feedbackDraft === undefined ? null : block.feedbackDraft;
 }
 
+/** The sandbox of the host's block for one, as the segment carries it; nothing for any other call or an older record that omits the field. */
+function toolCallSandboxField(
+  block: Extract<OpenContentBlock, { type: "tool_call" }>,
+): Pick<ToolSegment, "sandbox"> {
+  const sandbox = absentAsNull(block.sandbox);
+  return sandbox === null ? {} : { sandbox };
+}
+
 const BLOCK_HANDLERS: {
   [K in OpenContentBlock["type"]]: (
     block: Extract<OpenContentBlock, { type: K }>,
@@ -5449,6 +5457,7 @@ const BLOCK_HANDLERS: {
     ...(block.sandboxSetupProposal === undefined
       ? {}
       : { sandboxSetupProposal: block.sandboxSetupProposal }),
+    ...toolCallSandboxField(block),
   }),
   file_change: (block) => ({
     kind: "file_change",

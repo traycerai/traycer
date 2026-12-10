@@ -20,16 +20,9 @@ export function bindDesktopAccountRetirement(
   },
 ): () => void {
   const ready = (): boolean => service.sharedAccountRecordsReady();
-  records.undelivered.setAccountRetirementEvidence(ready, (entries) =>
-    service.legacySendAccountsToRetire(entries),
+  records.undelivered.setAccountRetirementEvidence(ready, () =>
+    service.legacySendAccountsToRetire(),
   );
-  const stopOwners = service.onAccountOwnerDiscovery((cutoff) => {
-    const sends = records.undelivered.accountOwnerHashes(cutoff);
-    const landing = records.landing.accountOwnerHashes(cutoff);
-    const windows = records.windows.accountOwnerHashes();
-    if (sends === null || landing === null || windows === null) return null;
-    return new Set([...sends, ...landing, ...windows]);
-  });
   records.landing.setAccountRetirementEvidence(ready);
   records.landing.bindDraftAccountSession(session);
   records.windows.setAccountRetirementEvidence(ready);
@@ -41,12 +34,11 @@ export function bindDesktopAccountRetirement(
       projection.profile === null
     )
       return;
-    const hash = credentialAccountHash(projection.profile.userId);
-    service.noteCachedAccount(hash);
     if (!ready()) {
       sessionChangedWhileHeld = true;
       return;
     }
+    const hash = credentialAccountHash(projection.profile.userId);
     records.undelivered.resumeAccount(hash);
     records.landing.resumeAccount(hash);
     records.windows.resumeAccount(hash);
@@ -91,7 +83,6 @@ export function bindDesktopAccountRetirement(
   return () => {
     stop();
     stopEvidence();
-    stopOwners();
     session.off("change", change);
   };
 }

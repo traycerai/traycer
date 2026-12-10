@@ -19,6 +19,7 @@ import {
 } from "@/lib/settings-details-entry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
 import { providerState, reachableHost } from "./mcp-skills-test-support";
 import type { SettingsSectionId } from "@/lib/settings-sections";
@@ -100,6 +101,7 @@ function seedLegacyProviderRecords(
     providers: [],
     removedProfiles: [],
     providerKeys: [],
+    accountAliases: [],
   });
 }
 
@@ -109,6 +111,8 @@ afterEach(() => {
   resetNegotiatedManifests();
   apiKeyPageHost.hostId = null;
   useSettingsEnvironmentPickStore.setState({ pick: null });
+  useProvidersFocusStore.getState().clearFocusHarnessId();
+  useProvidersFocusStore.getState().clearFocusTab();
   setSystemTabModalApi(null);
   vi.restoreAllMocks();
 });
@@ -404,6 +408,7 @@ describe("TeamProviders items", () => {
           os: "any",
           value: { value: "https://new.example" },
           revision: 7,
+          from: null,
         },
       ]);
     });
@@ -527,6 +532,7 @@ describe("TeamProviders items", () => {
         os: null,
         value: { pinnedVersion: "1.3.0", autoDownload: true },
         revision: 3,
+        from: null,
       },
     ]);
 
@@ -684,5 +690,60 @@ describe("TeamProviders items", () => {
     expect(
       harness.paramsOf("environment.configuration.items").length,
     ).toBeGreaterThan(0);
+  });
+
+  it("keeps a manual provider pick while a linked sign-in waits for hosts", async () => {
+    const hosts = Promise.withResolvers<{ hosts: [] }>();
+    const harness = mountTeamPage(poolSource("editor"), {
+      ...handlers(() => []),
+      "environment.host.list": () => hosts.promise,
+    });
+    useProvidersFocusStore.getState().setProfileFocus({
+      harnessId: "codex",
+      hostId: "host-b",
+      profileId: "work",
+      startSignIn: true,
+    });
+    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    await screen.findByRole("navigation", { name: "Providers" });
+    await userEvent.click(railButton("Cursor"));
+    expect(railButton("Cursor").getAttribute("aria-current")).toBe("true");
+    expect(useProvidersFocusStore.getState().focusHarnessId).toBeNull();
+    await act(async () => {
+      hosts.resolve({ hosts: [] });
+      await hosts.promise;
+    });
+    expect(railButton("Cursor").getAttribute("aria-current")).toBe("true");
+  });
+
+  it("opens a Providers link that lands here on its provider and keeps none of it for a later page", async () => {
+    // A chat's Sign in once Settings has placed it on this team (its computer
+    // serves the team, or could not be entered): the computer is spent, the
+    // provider, account, sign-in and tab are not. This target cannot be
+    // selected here, so a later visit must find nothing left.
+    useProvidersFocusStore.setState({
+      focusHarnessId: "cursor",
+      focusHostId: null,
+      focusTargetHostId: "host-chat",
+      focusProfileId: "profile-work",
+      startSignIn: true,
+      focusTab: "env",
+    });
+    const harness = mountTeamPage(
+      poolSource("editor"),
+      handlers(() => []),
+    );
+    render(<TeamProviders />, { wrapper: harness.Wrapper });
+
+    await screen.findByRole("navigation", { name: "Providers" });
+    expect(railButton("Cursor").getAttribute("aria-current")).toBe("true");
+    expect(useProvidersFocusStore.getState()).toMatchObject({
+      focusHarnessId: null,
+      focusHostId: null,
+      focusTargetHostId: null,
+      focusProfileId: null,
+      startSignIn: false,
+      focusTab: null,
+    });
   });
 });

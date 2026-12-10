@@ -92,6 +92,8 @@ import {
   chatSubscribeV147,
   chatSubscribeV148,
   chatSubscribeV149,
+  chatSubscribeV150,
+  chatSubscribeV151,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 
 // ─── GUI-surface catalog (`agent.gui.*`) ──────────────────────────────────
@@ -1063,9 +1065,8 @@ export const agentGuiListHarnessesUpgradeV92ToV100 = defineUpgradePath<
 });
 
 /**
- * `agent.gui.listHarnesses@10.1` - the row's `sandboxCredentialMode` and
- * `sandboxCredentialNote`: how a harness reaches its provider on a sandbox
- * host, where no user credential is stored.
+ * `agent.gui.listHarnesses@10.1` added the row's legacy
+ * `sandboxCredentialMode` and `sandboxCredentialNote`. Current hosts omit both.
  *
  * A MINOR, and with no `responseGrowthProjectionGated`: both are new KEYS,
  * which the within-major re-parse strips for a 10.0 peer (the 9.2
@@ -1091,9 +1092,7 @@ export const agentGuiListHarnessesUpgradeV100ToV101 = defineUpgradePath<
   from: { major: 10, minor: 0 },
   to: { major: 10, minor: 1 },
   upgradeRequest: (request) => request,
-  // Nothing to fill: both keys are optional on 10.1, and a 10.0 host is not a
-  // sandbox host that knows its launch states. Absent stays absent, which the
-  // picker already reads as "say nothing".
+  // Both legacy keys are optional on 10.1, so a 10.0 response upgrades as-is.
   upgradeResponse: (response) => response,
 });
 
@@ -1556,4 +1555,6 @@ export {
   chatSubscribeV147,
   chatSubscribeV148,
   chatSubscribeV149,
+  chatSubscribeV150,
+  chatSubscribeV151,
 };

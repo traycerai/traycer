@@ -13,6 +13,12 @@ import type {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { UsageSummaryPanel } from "@/components/usage-analytics/usage-summary-panel";
+import {
+  ENVIRONMENTS,
+  TEAM_ID,
+} from "@/components/usage-analytics/__tests__/usage-summary-fixtures";
+import type { UsageOwnerControl } from "@/hooks/usage-analytics/use-usage-owner-control";
+import { buildUsageOwnerOptions } from "@/lib/usage-analytics/usage-owner-scope";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { formatDateRangeLabel } from "@/lib/usage-analytics/format-metric-value";
@@ -185,9 +191,15 @@ function usageSummaryResponse(): UsageSummaryResponse {
   };
 }
 
+const FIXED_OWNER: UsageOwnerControl = {
+  kind: "fixed",
+  owner: { kind: "none" },
+};
+
 function renderPanel(
   handler: (request: UsageSummaryRequest) => UsageSummaryResponse,
-): void {
+  initial: UsageOwnerControl,
+): { readonly setControl: (control: UsageOwnerControl) => void } {
   // A client no longer binds an active host of its own: the host row lives in
   // `host-connection-registry` and a consumer addresses one host through a
   // REQUESTER, which is a routing view over this spine rather than a second
@@ -221,20 +233,22 @@ function renderPanel(
       <TooltipProvider>{props.children}</TooltipProvider>
     </QueryClientProvider>
   );
-  render(
+  const panel = (ownerControl: UsageOwnerControl): ReactNode => (
     <UsageSummaryPanel
       client={client}
       hostNames={new Map()}
       currentHostId={mockLocalHostEntry.hostId}
       plane={null}
-    />,
-    { wrapper },
+      ownerControl={ownerControl}
+    />
   );
+  const view = render(panel(initial), { wrapper });
+  return { setControl: (control) => view.rerender(panel(control)) };
 }
 
 describe("<UsageSummaryPanel /> image export", () => {
   it("enables both export buttons and renders the capture region once loaded", async () => {
-    renderPanel(usageSummaryResponse);
+    renderPanel(usageSummaryResponse, FIXED_OWNER);
     // Both reads, not just the primary one: `exportReady` also waits for the
     // activity lane to settle, so waiting on the cost figure alone would
     // assert on a pass where the buttons are still legitimately disabled.
@@ -253,7 +267,7 @@ describe("<UsageSummaryPanel /> image export", () => {
   });
 
   it("disables both export buttons until the query resolves, then enables them", async () => {
-    renderPanel(usageSummaryResponse);
+    renderPanel(usageSummaryResponse, FIXED_OWNER);
 
     // Synchronously after mount the query has not resolved yet, so
     // `query.data` is still `undefined` - `exportReady` gates on exactly
@@ -282,7 +296,7 @@ describe("<UsageSummaryPanel /> image export", () => {
     const blob = new Blob(["fake-png-bytes"], { type: "image/png" });
     mocks.captureUsageExportImageBlob.mockResolvedValue(blob);
     mocks.copyImageBlobPromiseToClipboard.mockResolvedValue(undefined);
-    renderPanel(usageSummaryResponse);
+    renderPanel(usageSummaryResponse, FIXED_OWNER);
     await screen.findByTestId("usage-cost-figure");
     const exportRegion = screen.getByTestId("usage-export-region");
 
@@ -306,7 +320,7 @@ describe("<UsageSummaryPanel /> image export", () => {
     const blob = new Blob(["fake-png-bytes"], { type: "image/png" });
     mocks.captureUsageExportImageBlob.mockResolvedValue(blob);
     mocks.copyImageBlobPromiseToClipboard.mockResolvedValue(undefined);
-    renderPanel(usageSummaryResponse);
+    renderPanel(usageSummaryResponse, FIXED_OWNER);
     await screen.findByTestId("usage-cost-figure");
     await screen.findByTestId("usage-activity-section");
 
@@ -332,7 +346,7 @@ describe("<UsageSummaryPanel /> image export", () => {
       }),
     );
     mocks.copyImageBlobPromiseToClipboard.mockResolvedValue(undefined);
-    renderPanel(usageSummaryResponse);
+    renderPanel(usageSummaryResponse, FIXED_OWNER);
     await screen.findByTestId("usage-cost-figure");
 
     await user.click(screen.getByTestId("usage-copy-image"));
@@ -354,7 +368,7 @@ describe("<UsageSummaryPanel /> image export", () => {
       name: "traycer-usage-30d.png",
       path: null,
     });
-    renderPanel(usageSummaryResponse);
+    renderPanel(usageSummaryResponse, FIXED_OWNER);
     await screen.findByTestId("usage-cost-figure");
     const exportRegion = screen.getByTestId("usage-export-region");
 
@@ -378,7 +392,7 @@ describe("<UsageSummaryPanel /> image export", () => {
   });
 
   it("offers no share control on a shell whose save route is already the download", async () => {
-    renderPanel(usageSummaryResponse);
+    renderPanel(usageSummaryResponse, FIXED_OWNER);
     await screen.findByTestId("usage-cost-figure");
 
     expect(screen.queryByTestId("usage-share-image")).toBeNull();
@@ -390,7 +404,7 @@ describe("<UsageSummaryPanel /> image export", () => {
     // download are two different acts - and WKWebView does honour an image
     // clipboard write, so Copy stays. All three controls.
     mocks.hasSeparateDownloadRoute.mockReturnValue(true);
-    renderPanel(usageSummaryResponse);
+    renderPanel(usageSummaryResponse, FIXED_OWNER);
     await screen.findByTestId("usage-cost-figure");
     await screen.findByTestId("usage-activity-section");
 
@@ -409,7 +423,7 @@ describe("<UsageSummaryPanel /> image export", () => {
     // route that works.
     mocks.hasSeparateDownloadRoute.mockReturnValue(true);
     mocks.useCanCopyImages.mockReturnValue(false);
-    renderPanel(usageSummaryResponse);
+    renderPanel(usageSummaryResponse, FIXED_OWNER);
     await screen.findByTestId("usage-cost-figure");
     await screen.findByTestId("usage-activity-section");
 
@@ -422,7 +436,7 @@ describe("<UsageSummaryPanel /> image export", () => {
     // The two capabilities are independent: losing Copy must not depend on
     // having gained Share.
     mocks.useCanCopyImages.mockReturnValue(false);
-    renderPanel(usageSummaryResponse);
+    renderPanel(usageSummaryResponse, FIXED_OWNER);
     await screen.findByTestId("usage-cost-figure");
 
     expect(screen.queryByTestId("usage-copy-image")).toBeNull();
@@ -440,7 +454,7 @@ describe("<UsageSummaryPanel /> image export", () => {
       name: "traycer-usage-30d.png",
       path: "file:///docs/Traycer/traycer-usage-30d.png",
     });
-    renderPanel(usageSummaryResponse);
+    renderPanel(usageSummaryResponse, FIXED_OWNER);
     await screen.findByTestId("usage-cost-figure");
     await screen.findByTestId("usage-activity-section");
 
@@ -457,5 +471,69 @@ describe("<UsageSummaryPanel /> image export", () => {
     // The share leg did not run again: the two controls are genuinely
     // separate routes, not one route under two labels.
     expect(mocks.saveBlobToDisk).toHaveBeenCalledTimes(1);
+  });
+
+  it("names a team owner's kind, never its label, in the subheading of a picker's export", async () => {
+    const user = userEvent.setup();
+    mocks.captureUsageExportImageBlob.mockResolvedValue(
+      new Blob(["fake-png-bytes"], { type: "image/png" }),
+    );
+    mocks.copyImageBlobPromiseToClipboard.mockResolvedValue(undefined);
+    renderPanel(usageSummaryResponse, {
+      kind: "picker",
+      options: buildUsageOwnerOptions(ENVIRONMENTS, false),
+      defaultOwner: { kind: "environment", environmentId: TEAM_ID },
+    });
+    await screen.findByTestId("usage-cost-figure");
+    await screen.findByTestId("usage-activity-section");
+    // The picker shows the team's own label; the image must not.
+    expect(screen.getByTestId("usage-owner-picker").textContent).toContain(
+      "acme",
+    );
+
+    await user.click(screen.getByTestId("usage-copy-image"));
+
+    await waitFor(() => {
+      expect(mocks.captureUsageExportImageBlob).toHaveBeenCalledWith(
+        expect.objectContaining({
+          subheading: `Team · ${EXPECTED_SUBHEADING}`,
+        }),
+      );
+    });
+  });
+
+  it("keeps export disabled while the default owner is pending, though the stand-in key's read is cached", async () => {
+    const { setControl } = renderPanel(usageSummaryResponse, FIXED_OWNER);
+    await screen.findByTestId("usage-cost-figure");
+    await screen.findByTestId("usage-activity-section");
+
+    // A picker with no default owner reads under the same `{ kind: "none" }`
+    // key the fixed control just filled, so its data is already cached.
+    setControl({
+      kind: "picker",
+      options: buildUsageOwnerOptions(ENVIRONMENTS, false),
+      defaultOwner: null,
+    });
+
+    expect(await screen.findByText("Loading usage…")).toBeTruthy();
+    expect(screen.queryByTestId("usage-export-region")).toBeNull();
+    const copyButton = screen.getByTestId("usage-copy-image");
+    expect(copyButton instanceof HTMLButtonElement && copyButton.disabled).toBe(
+      true,
+    );
+
+    setControl({
+      kind: "picker",
+      options: buildUsageOwnerOptions(ENVIRONMENTS, false),
+      defaultOwner: { kind: "environment", environmentId: TEAM_ID },
+    });
+    await screen.findByTestId("usage-activity-section");
+    await waitFor(() => {
+      const enabled = screen.getByTestId("usage-copy-image");
+      expect(enabled instanceof HTMLButtonElement && enabled.disabled).toBe(
+        false,
+      );
+    });
+    expect(screen.getByTestId("usage-export-region")).toBeTruthy();
   });
 });

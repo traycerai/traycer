@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentProps,
   type ReactNode,
 } from "react";
 import * as m from "motion/react-m";
@@ -16,8 +17,10 @@ import {
   type HeaderTabDndConfig,
 } from "../use-strip-tab-item";
 import { useStripItemDisplacement } from "../use-strip-item-displacement";
+import { stripItemPinPropsEqual, stripItemTabs } from "../tab-strip-rows";
 import {
   stripTabItemInputOf,
+  type SideStripHandlers,
   type SideStripItemProps,
 } from "./side-strip-item-input";
 import { SideSplitItem } from "./side-strip-split-item";
@@ -46,9 +49,32 @@ export const SideStripItem = memo(function SideStripItem(
 ): ReactNode {
   const item = useAppearanceHeaderStripItem(props.itemId);
   if (item === null) return null;
-  if (item.kind === "split") return <SideSplitItem {...props} item={item} />;
-  return <SideTabItem {...props} tab={item.tab} />;
+  if (item.kind === "split")
+    return <PinAwareSideSplitItem {...props} item={item} />;
+  return <PinAwareSideTabItem {...props} tab={item.tab} />;
 }, sideStripItemPropsEqual);
+
+/**
+ * {@link sideStripItemPropsEqual} one level down, where the item's tabs are
+ * known: the handlers' pin batch by each tab's reading, since the batch is
+ * rebuilt whenever the strip's task list changes.
+ */
+function sideItemPropsEqual<P extends SideStripItemProps>(
+  tabsOf: (props: P) => ReadonlyArray<HeaderTab>,
+): (prev: P, next: P) => boolean {
+  return (prev, next) => {
+    const { members: prevMembers, handlers: prevHandlers, ...prevRest } = prev;
+    const { members: nextMembers, handlers: nextHandlers, ...nextRest } = next;
+    return (
+      shallow(prevRest, nextRest) &&
+      stripTabMembersEqual(prevMembers, nextMembers) &&
+      stripItemPinPropsEqual<SideStripHandlers>(() => tabsOf(next))(
+        prevHandlers,
+        nextHandlers,
+      )
+    );
+  };
+}
 
 /** A lone tab: its reorder frame, displaced along y, around its row. */
 function SideTabItem(
@@ -124,3 +150,17 @@ function SideTabItem(
     </m.div>
   );
 }
+
+const PinAwareSideTabItem = memo(
+  SideTabItem,
+  sideItemPropsEqual<SideStripItemProps & { readonly tab: HeaderTab }>(
+    (props) => [props.tab],
+  ),
+);
+
+const PinAwareSideSplitItem = memo(
+  SideSplitItem,
+  sideItemPropsEqual<ComponentProps<typeof SideSplitItem>>((props) =>
+    stripItemTabs(props.item),
+  ),
+);

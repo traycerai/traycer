@@ -1,3 +1,4 @@
+import type { PreviousAccountHeld } from "@traycer-clients/shared/host-client/previous-account-words";
 import {
   HOST_DOOR_STATE_POLICY,
   type HostDoorState,
@@ -53,6 +54,7 @@ import {
 export type WindowNarrationCause =
   | "no-usable-host"
   | "cold-start"
+  | "local-record-stalled"
   | "door-state";
 
 type DoorCoverKind =
@@ -165,6 +167,11 @@ export function ownDoorCover(
  */
 export type WindowNarrationVariant =
   | { readonly kind: "offline" }
+  | {
+      readonly kind: "previous-account";
+      readonly hostId: string;
+      readonly held: PreviousAccountHeld;
+    }
   | DoorStateCoverVariant
   /** A newer host, never an older one; its own kind only so the card can show the code. */
   | { readonly kind: "unrecognised-refusal"; readonly code: string }
@@ -232,6 +239,7 @@ export type WindowNarrationState =
 export interface WindowNarrationInput {
   /** The effective host, else the target. */
   readonly doorState?: HostDoorState | null;
+  readonly previousAccount?: PreviousAccountHeld | null;
   readonly hostClaim?: HostClaimFacts | null;
   /**
    * Whether the authority's serving peer is the server pool. The pool serving
@@ -522,12 +530,37 @@ export function hostUpdateActionApplies(
   );
 }
 
-function doorStateCover(input: WindowNarrationInput): {
-  readonly cause: WindowNarrationCause;
-  readonly variant: WindowNarrationVariant;
-} | null {
+type DoorNarration = Pick<
+  Extract<WindowNarrationState, { kind: "narrating" }>,
+  "cause" | "variant"
+>;
+
+function heldClearingCover(input: WindowNarrationInput): DoorNarration | null {
+  const hostId = input.effectiveHostId ?? input.targetHostId;
+  const state = input.doorState;
+  if (state?.kind === "local-record-stalled" && state.hostId === hostId)
+    return input.hasBeenServed
+      ? null
+      : { cause: "local-record-stalled", variant: { kind: "offline" } };
+  const held = input.previousAccount ?? null;
+  return hostId === null || held === null
+    ? null
+    : {
+        cause: "door-state",
+        variant: { kind: "previous-account", hostId, held },
+      };
+}
+
+function doorStateCover(input: WindowNarrationInput): DoorNarration | null {
+  const clearing = heldClearingCover(input);
+  if (clearing !== null) return clearing;
   const state = input.doorState ?? null;
-  if (state === null || !HOST_DOOR_STATE_POLICY[state.kind].blocks) return null;
+  if (
+    state === null ||
+    state.kind === "local-record-stalled" ||
+    !HOST_DOOR_STATE_POLICY[state.kind].blocks
+  )
+    return null;
   const alreadyServing =
     input.hasBeenServed &&
     isServingLease(findLease(input.leases, input.effectiveHostId));

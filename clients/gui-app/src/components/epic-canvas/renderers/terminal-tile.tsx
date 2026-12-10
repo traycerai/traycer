@@ -1091,9 +1091,7 @@ function SignInRestartButton(props: {
       type="button"
       variant="outline"
       size="sm"
-      disabled={
-        terminalLogin.isPending || terminalLogin.credentialRefusal !== null
-      }
+      disabled={terminalLogin.isPending}
       onClick={terminalLogin.start}
     >
       Start again

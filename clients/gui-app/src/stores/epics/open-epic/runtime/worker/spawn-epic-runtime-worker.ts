@@ -64,6 +64,10 @@ import {
   takeBytesForTransfer,
 } from "@traycer-clients/shared/replica-runtime/worker/transferable-bytes";
 import { createMainAccountingBridge } from "./main-accounting-bridge";
+import {
+  enrollWorkerForErrorReports,
+  reportRuntimeWorkerFatal,
+} from "./worker-error-reports";
 import type { EpicRuntimeAccountingPort } from "../epic-runtime-accounting-port";
 
 /** The part of `Worker` this module uses. */
@@ -564,6 +568,10 @@ export function spawnEpicRuntimeWorker<TProjection>(
         return;
       case "fatal":
         surfaceFatal(event.message, event.stack);
+        // After the teardown, and here rather than in the relay: only this
+        // path is a throw the worker caught, and a worker fault already
+        // reaches the page's `onerror`.
+        reportRuntimeWorkerFatal(event.message, event.stack);
         return;
       default:
         assertNever(event);
@@ -812,6 +820,10 @@ export function createEpicRuntimeWorker(): RuntimeWorkerLike {
       name: "traycer-epic-runtime",
     },
   );
+  // Before anything else listens or is posted: on a shell that reports worker
+  // failures this opts the worker in, and claims its reports before the
+  // bridge sees them.
+  enrollWorkerForErrorReports(worker);
   // Forwarded rather than returned directly, and this is the ONE place the
   // DOM-event shape of a worker fault is known. Both events land on the same
   // listener because both mean the same thing to the spawner - no further

@@ -33,6 +33,13 @@ vi.mock("@/hooks/host/use-tab-host-client", () => ({
   useTabHostClient: () => holder.client,
 }));
 
+// The gate's Enable profile writes a shared account's record through the
+// person's session; these cases read eligibility and write nothing.
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useAuthService: () => ({}),
+}));
+
 vi.mock("sonner", () => ({
   toast: {
     error: () => "toast-1",

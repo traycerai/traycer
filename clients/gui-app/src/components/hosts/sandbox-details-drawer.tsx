@@ -10,7 +10,6 @@ import {
   sandboxSettingsFailed,
   sandboxSettingsStepsLine,
 } from "@traycer/protocol/host/sandbox-settings";
-import { unusedSettingLabel } from "@/components/settings/details/details-unused-setting";
 import { Button } from "@/components/ui/button";
 import {
   Sheet,
@@ -310,7 +309,7 @@ function SandboxDetailsSections(props: {
 
 /**
  * What the sandbox's host says of its configuration's settings: what applied
- * and what didn't, then each setting for an agent sandboxes don't run, apart.
+ * and any settings that failed to apply.
  * Read only while the sandbox is awake; reading it never wakes one.
  */
 function SandboxSettingsDeliverySection(props: {
@@ -322,7 +321,6 @@ function SandboxSettingsDeliverySection(props: {
   const steps = sandboxSettingsStepsLine(
     sandboxSettingsEvidence(items, props.summary.guestConfigured),
   );
-  const unused = items.filter((item) => item.status === "not_used");
   // The Support reference row above names a reference only for a mapped
   // failure code; a settings failure without one is SBX-0520.
   const reference =
@@ -330,7 +328,7 @@ function SandboxSettingsDeliverySection(props: {
     sandboxSupportReference(props.summary.failureCode) === null
       ? "SBX-0520"
       : null;
-  if (steps.length === 0 && unused.length === 0) return null;
+  if (steps.length === 0) return null;
   return (
     <section
       aria-label="Settings delivery"
@@ -343,15 +341,6 @@ function SandboxSettingsDeliverySection(props: {
         <p className="text-ui-xs text-muted-foreground">
           {`Support reference: ${reference}`}
         </p>
-      )}
-      {unused.length === 0 ? null : (
-        <ul className="flex list-none flex-col gap-1 p-0 text-ui-xs text-muted-foreground">
-          {unused.map((item) => (
-            <li key={item.key}>
-              {`${unusedSettingLabel(item.key)} · not used on sandboxes`}
-            </li>
-          ))}
-        </ul>
       )}
     </section>
   );

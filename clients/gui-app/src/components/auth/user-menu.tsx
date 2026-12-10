@@ -334,8 +334,9 @@ function useHostMenuSelection(activeHostId: string | null): {
 }
 
 /**
- * The account menu's Host section: every host, the check on the one this
- * window uses, and a click that switches to it. It is Settings' Activate in
+ * The account menu's Host section: every host the app may be switched to
+ * (`appWideHostOptions`), the check on the one this window uses, and a click
+ * that switches to it. It is Settings' Activate in
  * another place - the same write through `useMakeActiveHost` - drawn with the
  * shared `HostOptionRow` under `bind`, so an unreachable host is inert and
  * says so in the row's own word. Mounted only while the menu is open, so the
@@ -358,9 +359,10 @@ function UserMenuHostSection(props: {
     retryLists,
   } = useHostOptions();
   const servesFromPool = useServingPeerHostId() === POOL_HOST_ID;
-  // A picker of the app-wide host: no team's sandbox (the selection authority
-  // refuses one), no burst sandbox, and no sandbox the control plane has not
-  // yet confirmed is not one. The active host always keeps its row.
+  // A picker of the app-wide host: no team's computer but this app's own and
+  // no team's sandbox (the selection authority refuses both), no burst
+  // sandbox, and no sandbox the control plane has not yet confirmed is not
+  // one. The active host always keeps its row.
   const { pending, selected } = useHostMenuSelection(activeHostId);
   // The radio value displays the serving peer. Only computer rows can make a pick.
   const currentValue = servesFromPool ? POOL_HOST_ID : (selected ?? "");

@@ -1,7 +1,4 @@
-import {
-  ENVIRONMENT_SKILL_ARCHIVE_MAX_BYTES,
-  ENVIRONMENT_SKILL_READ_ONLY_REASON,
-} from "@traycer/protocol/host/environment/configuration-contracts";
+import { ENVIRONMENT_SKILL_ARCHIVE_MAX_BYTES } from "@traycer/protocol/host/environment/configuration-contracts";
 import { useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -10,7 +7,8 @@ import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { bytesToBase64Async } from "@/lib/composer/image-base64";
 import { useConfigurationSkillsUploadMutation } from "@/hooks/environment/team/use-skills-upload-mutation";
 import { useConfigurationSource } from "./configuration-source";
-import { readOnlyUploadRefusal } from "./mcp-skills-copy";
+import { useConfigurationName } from "./team-pick-label";
+import { skillUploadRefusal } from "./mcp-skills-copy";
 
 export function TeamSkillUpload(props: {
   readonly onNotServed: () => void;
@@ -18,6 +16,7 @@ export function TeamSkillUpload(props: {
   readonly importAction: ReactNode;
 }): ReactNode {
   const source = useConfigurationSource();
+  const configurationName = useConfigurationName();
   const mutation = useConfigurationSkillsUploadMutation();
   const [name, setName] = useState("");
   const [file, setFile] = useState<File | null>(null);
@@ -29,21 +28,27 @@ export function TeamSkillUpload(props: {
       return;
     }
     setProblem(null);
+    const skill = name.trim();
     try {
       const archive = await bytesToBase64Async(
         new Uint8Array(await file.arrayBuffer()),
       );
       mutation.mutate(
-        { environmentId: source.environmentId, name: name.trim(), archive },
+        { environmentId: source.environmentId, name: skill, archive },
         {
           onSuccess: (result) => {
             if (result.outcome === "not_served") props.onNotServed();
             else if (result.outcome === "saved") {
               setName("");
               setFile(null);
-            } else if (result.reason === ENVIRONMENT_SKILL_READ_ONLY_REASON)
-              setProblem(readOnlyUploadRefusal(name.trim()));
-            else setProblem("Couldn't add this skill.");
+            } else
+              setProblem(
+                skillUploadRefusal(
+                  { outcome: result.outcome, reason: result.reason },
+                  skill,
+                  configurationName,
+                ),
+              );
           },
         },
       );

@@ -232,4 +232,24 @@ describe("parseManagedCommandRowKey", () => {
 
     expect(parseManagedCommandRowKey(row.key)).toBeNull();
   });
+
+  it("files a shell on another computer under that computer, and keeps the chat's host for opening it", () => {
+    const chat = makeFocusBackgroundChat({
+      epicId: "epic-1",
+      chatId: "chat-1",
+      hostId: "host-1",
+      managedCommands: [
+        { ...makeManagedCommand({ id: "cmd-remote" }), hostId: "host-2" },
+      ],
+    });
+
+    const [row] = buildFocusBackground([chat], []);
+
+    expect(row).toMatchObject({ hostId: "host-2", chatHostId: "host-1" });
+    expect(parseManagedCommandRowKey(row.key)).toEqual({
+      hostId: "host-2",
+      epicId: "epic-1",
+      commandId: "cmd-remote",
+    });
+  });
 });

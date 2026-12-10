@@ -29,7 +29,18 @@ const runtimeMock = vi.hoisted(() => ({
   client: null as HostClient<HostRpcRegistry> | null,
 }));
 
+const signedIn = vi.hoisted(() => ({
+  chosenSignIn: () => ({
+    identityGeneration: 1,
+    accountGeneration: 0,
+    sessionFamily: null,
+    userId: "viewer",
+  }),
+  signInCurrent: () => true,
+}));
+
 vi.mock("@/lib/host/runtime", () => ({
+  useHostBinding: () => ({ auth: signedIn }),
   useHostClient: () => runtimeMock.client,
   // The SPINE, a separate export.
   useHostRuntimeClient: () => runtimeMock.client,

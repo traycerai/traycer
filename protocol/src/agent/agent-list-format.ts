@@ -21,6 +21,8 @@ export type AgentListDetail = "full" | "compact";
 
 export type AgentListRenderOptions = {
   readonly detail: AgentListDetail;
+  /** Text for a visible row's ID slot. The row keeps its storage identity. */
+  readonly renderRowId: ((row: AgentSummary) => string) | undefined;
   /**
    * The window of agent rows to print: `offset` rows are skipped (an integer,
    * 0 or more) and at most `limit` follow (an integer, 1 or more). `null`
@@ -35,7 +37,11 @@ export type AgentListRenderOptions = {
  * function with nothing cut.
  */
 export function formatAgentListResponse(response: ListAgentsResponse): string {
-  return formatAgentListPage(response, { detail: "full", page: null });
+  return formatAgentListPage(response, {
+    detail: "full",
+    page: null,
+    renderRowId: undefined,
+  });
 }
 
 /**
@@ -118,7 +124,7 @@ export function formatAgentListPage(
     );
   const footer = formatAgentListFooter(window, total);
   return `${formatAgentListHeading(response)}
-${formatAgentListBody(response, pageSections, window, total, showSend, options.detail)}
+${formatAgentListBody(response, pageSections, window, total, showSend, options)}
 
 ${formatAgentListLegend(
   options.detail,
@@ -211,7 +217,7 @@ function formatAgentListBody(
   window: AgentListPageWindow,
   total: number,
   showSend: boolean,
-  detail: AgentListDetail,
+  options: AgentListRenderOptions,
 ): string {
   if (response.agents.length === 0) {
     return `No agents found for scope '${response.scope}'.`;
@@ -224,7 +230,7 @@ function formatAgentListBody(
       const lines = section.rows
         .map(
           (row) =>
-            `${row.prefix}${formatAgentListLine(row.agent, showSend, detail)}${
+            `${row.prefix}${formatAgentListLine(row.agent, showSend, options.detail, renderedAgentId(row.agent, options.renderRowId))}${
               row.cycle ? " [cycle]" : ""
             }`,
         )
@@ -232,6 +238,20 @@ function formatAgentListBody(
       return section.heading === null ? lines : `${section.heading}\n${lines}`;
     })
     .join("\n\n");
+}
+
+function renderedAgentId(
+  agent: AgentSummary,
+  render: AgentListRenderOptions["renderRowId"],
+): string {
+  try {
+    const rendered = render?.(agent);
+    return rendered === undefined || rendered.trim() === ""
+      ? agent.id
+      : rendered;
+  } catch {
+    return agent.id;
+  }
 }
 
 /**
@@ -515,6 +535,7 @@ function formatAgentListLine(
   agent: AgentSummary,
   showSend: boolean,
   detail: AgentListDetail,
+  id: string,
 ): string {
   const self = agent.isSelf ? " [self]" : "";
   const archived = isArchivedAgent(agent) ? " [archived]" : "";
@@ -523,7 +544,7 @@ function formatAgentListLine(
     ? " [not reachable from this host]"
     : "";
   const parts = [
-    `${agent.id}${self}${archived}${unreachable}${formatTitleToken(agent)}`,
+    `${id}${self}${archived}${unreachable}${formatTitleToken(agent)}`,
     `${agent.surface}/${agent.harnessId ?? "-"}`,
   ];
   const full = detail === "full";

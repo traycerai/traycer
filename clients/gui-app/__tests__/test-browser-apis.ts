@@ -117,9 +117,13 @@ __setEpicRuntimeWorkerFactoryForTests(() => {
 vi.mock("@/lib/host/use-durable-stream-transport", async () => {
   const { fakeDurableStreamTransports } =
     await import("@/lib/host/test-support/fake-durable-stream-transport");
+  // A suite that does not model the attach attempt sees it end at once,
+  // recording nothing: the peer's line stays unknown.
+  const settledAttempt = (): Promise<"settled"> => Promise.resolve("settled");
   return {
     useDurableStreamTransportFactory: () =>
       fakeDurableStreamTransports().opener,
+    useSharedSessionAttempt: () => settledAttempt,
   };
 });
 

@@ -16,6 +16,7 @@ import {
   setWorktreeIntentEntryBranchName,
   setWorktreeIntentEntryScripts,
 } from "@/components/home/host-workspace-selector/worktree-intent-merge";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { worktreeFolderIntentReferencesRemoved } from "@/lib/worktree/removed-worktree-refs";
 
 /**
@@ -131,37 +132,6 @@ export function landingStagingSlot(
 /** An empty host segment is the unresolved-host bucket. */
 export function stagingKeyHostSegment(hostId: string | null): string {
   return hostId === null ? "" : encodeURIComponent(hostId);
-}
-
-/**
- * Deep equality over parsed-JSON values. `WorktreeIntent` is exactly that, so
- * structural identity is the whole question, and an absent key is distinct
- * from a present one (the `new`-branch union has an arm carrying
- * `collision`/`retryIdentity` and an arm without).
- */
-export function jsonValuesEqual(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if (typeof a !== "object" || typeof b !== "object") return false;
-  if (a === null || b === null) return false;
-  if (isUnknownArray(a) || isUnknownArray(b)) {
-    if (!isUnknownArray(a) || !isUnknownArray(b)) return false;
-    if (a.length !== b.length) return false;
-    return a.every((item, index) => jsonValuesEqual(item, b[index]));
-  }
-  if (!isUnknownRecord(a) || !isUnknownRecord(b)) return false;
-  const aKeys = Object.keys(a);
-  if (aKeys.length !== Object.keys(b).length) return false;
-  return aKeys.every(
-    (key) => Object.hasOwn(b, key) && jsonValuesEqual(a[key], b[key]),
-  );
-}
-
-function isUnknownArray(value: object): value is readonly unknown[] {
-  return Array.isArray(value);
-}
-
-function isUnknownRecord(value: object): value is Record<string, unknown> {
-  return !Array.isArray(value);
 }
 
 function putSlot(

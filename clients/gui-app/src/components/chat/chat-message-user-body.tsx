@@ -13,6 +13,7 @@ import {
 import {
   use,
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -89,6 +90,7 @@ import type {
   ChatMessageUserActions,
 } from "./chat-message";
 import { ChatMessageTimestamp } from "./chat-message-timestamp";
+import { userRowStatusLabel } from "./user-row-status-label";
 import { useSentMessageSelection } from "./sent-message-selection";
 import {
   createSentImageBytes,
@@ -101,6 +103,9 @@ import {
 import { UserMessageAttachmentGallery } from "./user-message-attachment-gallery";
 import { BrowserReferenceChips } from "./browser-reference-chips";
 import { ComposerArea } from "@/components/home/composer/composer-shell";
+import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import { chatTileCatalogActivity } from "@/components/epic-canvas/renderers/chat-tile-surface-activity";
+import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
 import { LivePulse } from "@/components/ui/live-pulse";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { A2APeerPicture } from "./segments/a2a-peer-picture";
@@ -236,8 +241,8 @@ export function UserMessageBody({
           agentMessage={message.agentMessage}
           agentSenderInfo={message.agentSenderInfo}
           sentAt={message.sentAt ?? message.createdAt}
+          status={userRowStatusLabel(message, actions)}
         />
-        <MessageDeliveryFooter actions={actions} />
       </>
     );
   }
@@ -256,12 +261,14 @@ function AgentMessageDisplayView({
   agentMessage,
   agentSenderInfo,
   sentAt,
+  status,
 }: {
   messageId: string;
   messageText: string;
   agentMessage: ChatMessageModel["agentMessage"];
   agentSenderInfo: NonNullable<ChatMessageModel["agentSenderInfo"]>;
   sentAt: number;
+  status: string | null;
 }): ReactNode {
   const tileInstanceId = useChatCollapsibleTileInstanceId();
   const collapsibleKey = useMemo(
@@ -337,10 +344,10 @@ function AgentMessageDisplayView({
         />
         {expectReply ? <ReplyExpectedIcon /> : null}
       </span>
-      <ChatMessageTimestamp
-        timestamp={sentAt}
-        separated={false}
-        instanceId={messageId}
+      <ReceivedHeaderStamp
+        status={status}
+        sentAt={sentAt}
+        messageId={messageId}
       />
     </>
   );
@@ -566,7 +573,6 @@ function UserMessageDisplayView({
           structuredContent={message.structuredContent}
         />
       </div>
-      <MessageDeliveryFooter actions={actions} />
       {profileProvenance !== null && tombstoneIdentity !== null ? (
         <UserMessageTombstonedProfileFooter
           profileId={tombstoneIdentity.profileId}
@@ -580,31 +586,25 @@ function UserMessageDisplayView({
   );
 }
 
-/**
- * Where the host is with a row it has not started yet - the chat's opening
- * prompt while its worktree and session are set up. Nothing to act on: once it
- * starts it is an ordinary message, and a withdrawn row has left the
- * transcript with its text back in the composer.
- */
-function MessageDeliveryFooter({
-  actions,
+/** Until the model has the message, its status stands where the time goes. */
+function ReceivedHeaderStamp({
+  status,
+  sentAt,
+  messageId,
 }: {
-  readonly actions: ChatMessageUserActions | null;
+  readonly status: string | null;
+  readonly sentAt: number;
+  readonly messageId: string;
 }): ReactNode {
-  const phase = actions?.deliveryPhase ?? null;
-  if (phase === null) return null;
+  if (status !== null) {
+    return <span className="shrink-0 text-muted-foreground/50">{status}</span>;
+  }
   return (
-    <div
-      className="mt-2 flex flex-wrap items-center justify-end gap-2 text-ui-xs text-muted-foreground"
-      role="status"
-    >
-      <span>{phase === "pending" ? "Sending" : "Setting up"}</span>
-      <AgentSpinningDots
-        className={undefined}
-        testId={undefined}
-        variant={undefined}
-      />
-    </div>
+    <ChatMessageTimestamp
+      timestamp={sentAt}
+      separated={false}
+      instanceId={messageId}
+    />
   );
 }
 
@@ -749,6 +749,7 @@ function UserMessageSteerBadge({
         <LivePulse
           size="xs"
           tone="active"
+          running
           ariaLabel="Steering queued message"
           className={undefined}
         />
@@ -772,6 +773,23 @@ function InlineUserMessageEditor({
   editing: ChatMessageEditing;
 }): ReactNode {
   const [pickerStore] = useState(() => createComposerPickerStore());
+  const editorRef = useRef<ComposerPromptEditorHandle | null>(null);
+  const paneFocused = usePaneFocused();
+  const tabSelected = useTabBodySelected();
+  const focused = chatTileCatalogActivity(
+    paneFocused,
+    tabSelected,
+    editing.isActive,
+  );
+  const focusedRef = useRef(focused);
+  useLayoutEffect(() => {
+    focusedRef.current = focused;
+  }, [focused]);
+  useEffect(() => {
+    if (focused) return;
+    editorRef.current?.dismissActiveSuggestion();
+    pickerStore.getState().close();
+  }, [focused, pickerStore]);
   const hostClient = useTabHostClient();
   const tabHostId = useTabHostId();
   const resolvedMentionRoots = useWorkspaceMentionRoots(
@@ -779,7 +797,6 @@ function InlineUserMessageEditor({
     editing.fallbackToGlobalMentionRoots,
     tabHostId,
   );
-  const editorRef = useRef<ComposerPromptEditorHandle | null>(null);
   const epicImagePresence = useEpicAttachmentBytesPresence();
   // Local partition OR epic replica. The epic map answers for a SENT image
   // only, so on its own it strips a pasted hash-only node whose bytes are
@@ -844,8 +861,7 @@ function InlineUserMessageEditor({
     profileId: editing.slashProfileId,
     mentionRoots: resolvedMentionRoots,
     currentEpicId: editing.currentEpicId,
-    // The inline editor mounts only while a message is being edited - active.
-    isActive: true,
+    isActive: focused,
     // An edited message is re-sent to THIS chat; there is no fork to offer.
     localSlashCommands: NO_LOCAL_SLASH_COMMANDS,
   });
@@ -919,6 +935,10 @@ function InlineUserMessageEditor({
     const scrollSnapshot = captureScrollSnapshot(containerRef.current);
     let attempt = 0;
     const focusWhenReady = (): void => {
+      if (!focusedRef.current) {
+        focusFrameRef.current = null;
+        return;
+      }
       editorRef.current?.focusAtEnd("hold-view");
       restoreScrollSnapshot(scrollSnapshot);
       attempt += 1;
@@ -956,7 +976,7 @@ function InlineUserMessageEditor({
         slashProviderId={editing.slashProviderId}
         hasPastedImageBytes={hasPastedImageBytes}
         ingestPastedComposerImages={ingestPastedComposerImages}
-        isActive
+        isActive={focused}
         disabled={editing.pending}
         placeholder="Edit message"
         editorClassName="max-h-[min(60vh,18rem)] min-h-9 overflow-y-auto text-ui leading-7 text-foreground"
@@ -968,7 +988,6 @@ function InlineUserMessageEditor({
         onDragOver={onDragOver}
         onDrop={onDrop}
         onKeyDown={handleEditorKeyDown}
-        interceptKeyDown={null}
         onFocus={NOOP}
         onBlur={NOOP}
         onEditorReady={reingestPendingImages}
@@ -976,6 +995,7 @@ function InlineUserMessageEditor({
     ),
     [
       editing,
+      focused,
       handleEditorKeyDown,
       ingestPastedComposerImages,
       onDragOver,

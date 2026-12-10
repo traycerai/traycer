@@ -93,19 +93,26 @@ export function useHiddenHeaderTabs(layout: TaskTabLayout) {
     if (element === null) return;
     const observer = new ResizeObserver(() => measure(true));
     const handleScroll = () => measure(false);
-    const observeChildren = () => {
-      observer.disconnect();
-      observer.observe(element);
-      if (element.parentElement !== null) {
-        observer.observe(element.parentElement);
+    // Only the strip's own items are observed, so only a change to that list
+    // moves an observation: observing a target delivers a notification, and
+    // re-observing every item on each mutation inside any tab measured the
+    // whole strip a second time.
+    const followItems = (records: ReadonlyArray<MutationRecord>) => {
+      for (const record of records) {
+        if (record.type !== "childList" || record.target !== element) continue;
+        for (const node of record.removedNodes) {
+          if (node instanceof Element) observer.unobserve(node);
+        }
+        for (const node of record.addedNodes) {
+          if (node instanceof Element) observer.observe(node);
+        }
       }
-      for (const child of element.children) observer.observe(child);
     };
     // Reordering tabs and collapsing groups can change visibility without
     // resizing the strip. Selection changes also refresh the active snapshot
     // so the next resize can preserve the newly selected tab's visibility.
-    const mutations = new MutationObserver(() => {
-      observeChildren();
+    const mutations = new MutationObserver((records) => {
+      followItems(records);
       measure(true);
     });
     mutations.observe(element, {
@@ -115,7 +122,11 @@ export function useHiddenHeaderTabs(layout: TaskTabLayout) {
       attributeFilter: ["aria-selected"],
     });
     element.addEventListener("scroll", handleScroll, { passive: true });
-    observeChildren();
+    observer.observe(element);
+    if (element.parentElement !== null) {
+      observer.observe(element.parentElement);
+    }
+    for (const child of element.children) observer.observe(child);
     return () => {
       observer.disconnect();
       mutations.disconnect();

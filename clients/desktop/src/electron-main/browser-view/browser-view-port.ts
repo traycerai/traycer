@@ -28,6 +28,13 @@ export interface BrowserViewEnsureTab extends BrowserViewNativeTabKey {
    * partition and never carries a seed.
    */
   readonly profile: BrowserSessionProfileKind;
+  /**
+   * True only when the `createElectronTab` frame arrived on a stream to a
+   * remote home computer. Decided by main from its own directory resolution,
+   * never from a host-sent field, and determines whether the guest lands in
+   * `rt-1`'s remote partition rather than local `primary`/`isolated`.
+   */
+  readonly remoteRoute: boolean;
   readonly seedStorageState: BrowserStorageState | null;
   /**
    * The live stream incarnation the `createElectronTab` frame arrived on - the
@@ -46,6 +53,12 @@ export interface BrowserViewEnsureTab extends BrowserViewNativeTabKey {
  * incarnation, or `null` for whichever guest holds the key, which spares a
  * guest born or restored on `connectionId`.
  */
+export interface BrowserSessionReleaseRequest {
+  readonly profile: BrowserSessionProfileKind;
+  readonly sessionId: string;
+  readonly partition: string;
+}
+
 export interface BrowserViewOrphanTabRelease extends BrowserViewNativeTabKey {
   readonly registrationId: string | null;
   readonly connectionId: string | null;
@@ -258,6 +271,7 @@ export interface BrowserViewWebContents {
   isDestroyed(): boolean;
   close(): void;
   reload(): void;
+  reloadIgnoringCache(): void;
   /** Cancels any pending navigation, without touching the committed page. */
   stop(): void;
   findInPage(text: string, options: BrowserViewFindInPageOptions): number;

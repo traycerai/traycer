@@ -38,7 +38,6 @@ import {
   RecordingLogger,
   type HeldWrite,
   type TrackedFs,
-  keptReceipts,
 } from "../../desktop-state/__tests__/desktop-state-test-support";
 import type {
   IpcManagedWindow,
@@ -48,6 +47,21 @@ import type {
 import { DesktopStateStore } from "../../windows/desktop-state-store";
 import { PerWindowState } from "../../windows/per-window-state";
 import { registerDesktopStateIpc } from "../desktop-state-ipc";
+import { removeRemotePartitions } from "../../browser-view/remote-network/remote-partition-store";
+
+vi.mock(
+  "../../browser-view/remote-network/remote-partition-store",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("../../browser-view/remote-network/remote-partition-store")
+      >();
+    return {
+      ...actual,
+      removeRemotePartitions: vi.fn(actual.removeRemotePartitions),
+    };
+  },
+);
 
 const START_MS = 1_735_689_600_000;
 const OPEN_IMPORT_WAIT_MS = 2_000;
@@ -993,13 +1007,12 @@ describe("desktop state account ipc", () => {
         },
         {
           readAccountRetirements: () =>
-            Promise.resolve(
-              keptReceipts(
+            Promise.resolve({
+              receipts:
                 evidence === "cold credential receipt"
                   ? [removedWhileClosed]
                   : [],
-              ),
-            ),
+            }),
           savedWindows: async (store, directory) => {
             if (evidence === "saved account-choice cutoff") {
               await writeFile(
@@ -1316,6 +1329,49 @@ describe("desktop state account ipc", () => {
     });
   });
 
+  it("deletes real tabs' remote storage only after the clear is accepted, and before it replies", async () => {
+    await withHarness(new FsControl(), async (harness) => {
+      const { bridge, service, session } = harness;
+      session.set(signedIn(ACCOUNT_A, EMAIL_A));
+      await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "before-clear");
+      const removals = vi.mocked(removeRemotePartitions);
+      removals.mockClear();
+
+      // A refused clear deletes nothing: the renderer reports that local
+      // state was not cleared, and the remote partitions must still be there.
+      const refused = vi
+        .spyOn(service, "clear")
+        .mockRejectedValueOnce(
+          new Error("desktop state cannot save retired keys; not cleared"),
+        );
+      await expect(
+        invoke(bridge, RunnerHostInvoke.desktopStateClear, CONTENTS_1, {
+          requestId: "refused-clear",
+        }),
+      ).rejects.toThrow("not cleared");
+      expect(removals).not.toHaveBeenCalled();
+      refused.mockRestore();
+
+      // An accepted clear removes them before its reply goes out.
+      const removal = Promise.withResolvers<void>();
+      removals.mockImplementationOnce(() => removal.promise);
+      let replied = false;
+      const cleared = invoke(
+        bridge,
+        RunnerHostInvoke.desktopStateClear,
+        CONTENTS_1,
+        { requestId: "accepted-clear" },
+      ).then((reply) => {
+        replied = true;
+        return reply;
+      });
+      await vi.waitFor(() => expect(removals).toHaveBeenCalledTimes(1));
+      expect(replied).toBe(false);
+      removal.resolve();
+      expect(await cleared).toMatchObject({ requestId: "accepted-clear" });
+    });
+  });
+
   it("preserves the last clear revision when a receipt renews the admission", async () => {
     await withHarness(new FsControl(), async (harness) => {
       const { accounts, bridge, service, session } = harness;
@@ -1339,7 +1395,7 @@ describe("desktop state account ipc", () => {
         id: "8b5fd151-a0a6-4c44-b7f8-fefa61ed8bbb",
         epoch: 1,
       };
-      await service.observeAccountRetirements(keptReceipts([receipt]));
+      await service.observeAccountRetirements({ receipts: [receipt] });
 
       expect(admissionFans(bridge).at(-1)).toMatchObject({
         accountId: afterClear.accountId,

@@ -25,6 +25,8 @@ import type {
   BrowserViewGuestInputHeld,
   BrowserViewPagePromptAnswer,
   BrowserViewPagePromptChange,
+  BrowserViewPasskeyPickerAnswer,
+  BrowserViewPasskeyPickerChange,
   BrowserViewGuestMountRequested,
   BrowserViewGuestReleaseRequested,
   BrowserViewGuestViewportRequested,
@@ -67,6 +69,10 @@ export class FakeBrowserViewBridge implements BrowserViewBridge {
     (request: BrowserViewGuestFrameRehideRequested) => void
   >();
   readonly pagePromptAnswers: BrowserViewPagePromptAnswer[] = [];
+  readonly passkeyPickerAnswers: BrowserViewPasskeyPickerAnswer[] = [];
+  private readonly passkeyPickerHandlers = new Set<
+    (change: BrowserViewPasskeyPickerChange) => void
+  >();
   private readonly pagePromptHandlers = new Set<
     (change: BrowserViewPagePromptChange) => void
   >();
@@ -187,6 +193,10 @@ export class FakeBrowserViewBridge implements BrowserViewBridge {
 
   forgetLogins(): Promise<boolean> {
     return Promise.resolve(true);
+  }
+
+  closeRealTabsOfTask(): Promise<void> {
+    return Promise.resolve();
   }
 
   clearSite(): Promise<void> {
@@ -489,6 +499,26 @@ export class FakeBrowserViewBridge implements BrowserViewBridge {
 
   emitPagePromptChange(change: BrowserViewPagePromptChange): void {
     for (const handler of this.pagePromptHandlers) handler(change);
+  }
+
+  onPasskeyPickerChange(
+    handler: (change: BrowserViewPasskeyPickerChange) => void,
+  ): { dispose: () => void } {
+    this.passkeyPickerHandlers.add(handler);
+    return {
+      dispose: () => {
+        this.passkeyPickerHandlers.delete(handler);
+      },
+    };
+  }
+
+  answerPasskeyPicker(input: BrowserViewPasskeyPickerAnswer): Promise<void> {
+    this.passkeyPickerAnswers.push(input);
+    return Promise.resolve();
+  }
+
+  emitPasskeyPickerChange(change: BrowserViewPasskeyPickerChange): void {
+    for (const handler of this.passkeyPickerHandlers) handler(change);
   }
 
   onGuestInputHeld(handler: (change: BrowserViewGuestInputHeld) => void): {

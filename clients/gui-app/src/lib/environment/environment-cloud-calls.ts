@@ -1,3 +1,4 @@
+import { MANAGED_PROFILE_IDENTITY_CAPABILITY } from "@traycer-clients/shared/environment/authn-environment-schemas";
 import type {
   AuthnSecretsCreateResponse,
   AuthnSecretsReplaceValueResponse,
@@ -14,14 +15,13 @@ import {
   listConfigurationMcpServers,
   listConfigurationPlans,
   putConfigurationItem,
+  type ConfigurationItemPutRefusal,
   putConfigurationPolicy,
-  readConfigurationHistory,
   readConfigurationItems,
   readConfigurationRevision,
   setConfigurationMcpServerEnabled,
   unlinkConfigurationPlan,
 } from "@traycer-clients/shared/environment/configuration-settings";
-import { listConfigurationHosts } from "@traycer-clients/shared/environment/configuration-hosts";
 import {
   inviteConfigurationMember,
   readConfigurationSeats,
@@ -48,36 +48,45 @@ import {
 import type { RpcErrorCode } from "@traycer/protocol/framework/index";
 import type { HostRpcRegistry } from "@/lib/host";
 
-/** Each answers the protocol's response for that method, so a screen keeps its data contract. */
-export type EnvironmentCloudMethod =
+/** Reads: each answers what authn holds and changes nothing. */
+type EnvironmentCloudReadMethod =
   | "environment.configuration.revision"
   | "environment.configuration.items"
+  | "environment.configuration.mcpServers.list"
+  | "environment.members.seats"
+  | "environment.plans.list"
+  | "environment.secrets.list"
+  | "environment.secrets.versions"
+  | "environment.secrets.rotation";
+
+/** Every other call is a write, handed to this computer's hosts once authn answers it. */
+type EnvironmentCloudWriteMethod =
   | "environment.configuration.items.put"
   | "environment.configuration.items.delete"
-  | "environment.configuration.mcpServers.list"
   | "environment.configuration.mcpServers.delete"
   | "environment.configuration.mcpServers.setEnabled"
   | "environment.configuration.policy.put"
-  | "environment.history"
-  | "environment.host.list"
-  | "environment.members.seats"
   | "environment.members.invite"
   | "environment.members.setRole"
   | "environment.members.remove"
   | "environment.members.noticeSeen"
-  | "environment.plans.list"
   | "environment.plans.unlink"
-  | "environment.secrets.list"
   | "environment.secrets.create"
   | "environment.secrets.verify"
   | "environment.secrets.replaceValue"
-  | "environment.secrets.versions"
   | "environment.secrets.undo"
   | "environment.secrets.destroy"
-  | "environment.secrets.rotation"
   | "environment.secrets.consent";
 
-/** Authn's value writes answer no host-side pending-upload arm. */
+/** Each answers the protocol's response for that method, so a screen keeps its data contract. */
+export type EnvironmentCloudMethod =
+  | EnvironmentCloudReadMethod
+  | EnvironmentCloudWriteMethod;
+
+/**
+ * Authn's value writes answer no host-side pending-upload arm. A put's
+ * refusal also says which row it named, which a rename needs.
+ */
 export type EnvironmentCloudResponse<Method extends EnvironmentCloudMethod> =
   ResponseOfMethod<HostRpcRegistry, Method> &
     (Method extends "environment.secrets.create"
@@ -85,6 +94,9 @@ export type EnvironmentCloudResponse<Method extends EnvironmentCloudMethod> =
       : unknown) &
     (Method extends "environment.secrets.replaceValue"
       ? AuthnSecretsReplaceValueResponse
+      : unknown) &
+    (Method extends "environment.configuration.items.put"
+      ? ConfigurationItemPutRefusal
       : unknown);
 
 type EnvironmentCloudCall<Method extends EnvironmentCloudMethod> = (
@@ -100,33 +112,46 @@ function namedEnvironment(environmentId: string | null): string {
   return environmentId;
 }
 
-const CALLS: {
-  readonly [Method in EnvironmentCloudMethod]: EnvironmentCloudCall<Method>;
+const READ_CALLS: {
+  readonly [Method in EnvironmentCloudReadMethod]: EnvironmentCloudCall<Method>;
 } = {
   "environment.configuration.revision": (cloud, request) =>
     readConfigurationRevision(cloud, request.environmentId),
+  // Settings resolves a folded profile to the item its account record reads, as authn does.
   "environment.configuration.items": (cloud, request) =>
-    readConfigurationItems(cloud, request.environmentId),
-  "environment.configuration.items.put": putConfigurationItem,
-  "environment.configuration.items.delete": deleteConfigurationItem,
+    readConfigurationItems(cloud, request.environmentId, [
+      MANAGED_PROFILE_IDENTITY_CAPABILITY,
+    ]),
   "environment.configuration.mcpServers.list": (cloud, request) =>
     listConfigurationMcpServers(cloud, request.environmentId),
+  "environment.members.seats": (cloud, request) =>
+    readConfigurationSeats(cloud, request.environmentId),
+  "environment.plans.list": (cloud, request) =>
+    listConfigurationPlans(cloud, request.environmentId),
+  "environment.secrets.list": (cloud, request) =>
+    listSecrets(cloud, namedEnvironment(request.environmentId)),
+  "environment.secrets.versions": (cloud, request) =>
+    readSecretVersions(cloud, namedEnvironment(request.environmentId), request),
+  "environment.secrets.rotation": (cloud, request) =>
+    readSecretRotation(cloud, namedEnvironment(request.environmentId), request),
+};
+
+const WRITE_CALLS: {
+  readonly [
+    Method in EnvironmentCloudWriteMethod
+  ]: EnvironmentCloudCall<Method>;
+} = {
+  "environment.configuration.items.put": putConfigurationItem,
+  "environment.configuration.items.delete": deleteConfigurationItem,
   "environment.configuration.mcpServers.delete": deleteConfigurationMcpServer,
   "environment.configuration.mcpServers.setEnabled":
     setConfigurationMcpServerEnabled,
   "environment.configuration.policy.put": putConfigurationPolicy,
-  "environment.history": readConfigurationHistory,
-  "environment.host.list": (cloud, request) =>
-    listConfigurationHosts(cloud, request.environmentId),
-  "environment.members.seats": (cloud, request) =>
-    readConfigurationSeats(cloud, request.environmentId),
   "environment.members.invite": inviteConfigurationMember,
   "environment.members.setRole": setConfigurationMemberRole,
   "environment.members.remove": removeConfigurationMember,
   "environment.members.noticeSeen": (cloud, request) =>
     recordConfigurationNoticeSeen(cloud, request.environmentId),
-  "environment.plans.list": (cloud, request) =>
-    listConfigurationPlans(cloud, request.environmentId),
   "environment.plans.unlink": (cloud, request) =>
     unlinkConfigurationPlan(
       cloud,
@@ -134,16 +159,12 @@ const CALLS: {
       request.profileId,
       request.expectedBindingVersion,
     ),
-  "environment.secrets.list": (cloud, request) =>
-    listSecrets(cloud, namedEnvironment(request.environmentId)),
   "environment.secrets.create": (cloud, request) =>
     createSecret(cloud, namedEnvironment(request.environmentId), request),
   "environment.secrets.verify": (cloud, request) =>
     verifySecret(cloud, namedEnvironment(request.environmentId), request),
   "environment.secrets.replaceValue": (cloud, request) =>
     replaceSecretValue(cloud, namedEnvironment(request.environmentId), request),
-  "environment.secrets.versions": (cloud, request) =>
-    readSecretVersions(cloud, namedEnvironment(request.environmentId), request),
   "environment.secrets.undo": (cloud, request) =>
     undoSecretVersion(cloud, namedEnvironment(request.environmentId), request),
   // The latest version may remove a secret's current version, as the host allows on @1.1.
@@ -154,8 +175,6 @@ const CALLS: {
       request,
       true,
     ),
-  "environment.secrets.rotation": (cloud, request) =>
-    readSecretRotation(cloud, namedEnvironment(request.environmentId), request),
   "environment.secrets.consent": (cloud, request) =>
     consentToSecret(cloud, namedEnvironment(request.environmentId), request),
 };
@@ -194,17 +213,49 @@ export type EnvironmentCloudSend = <Method extends EnvironmentCloudMethod>(
   request: RequestOfMethod<HostRpcRegistry, Method>,
 ) => Promise<EnvironmentCloudResponse<Method>>;
 
+/**
+ * A write authn answered in `environmentId`, handed to the computers a person
+ * launches on next, so a terminal or agent started there once the write
+ * settles has it. An answer that refuses the write is handed over too: it
+ * costs one read, and a refusal over someone else's change is worth one. It
+ * never fails: a host that cannot take it settles as today.
+ */
+export type EnvironmentHandOver = (environmentId: string) => Promise<void>;
+
+const CALLS: {
+  readonly [Method in EnvironmentCloudMethod]: EnvironmentCloudCall<Method>;
+} = { ...READ_CALLS, ...WRITE_CALLS };
+
+function isWriteMethod(
+  method: EnvironmentCloudMethod,
+): method is EnvironmentCloudWriteMethod {
+  return Object.hasOwn(WRITE_CALLS, method);
+}
+
+function environmentIdOf(request: object): string | null {
+  return "environmentId" in request && typeof request.environmentId === "string"
+    ? request.environmentId
+    : null;
+}
+
+/** A write is handed over (`handOver`) before it answers; a read never is. */
 export async function callEnvironmentCloud<
   Method extends EnvironmentCloudMethod,
 >(
   cloud: EnvironmentCloud,
   method: Method,
   request: RequestOfMethod<HostRpcRegistry, Method>,
+  handOver: EnvironmentHandOver,
 ): Promise<EnvironmentCloudResponse<Method>> {
   const call: EnvironmentCloudCall<Method> = CALLS[method];
+  let answer: EnvironmentCloudResponse<Method>;
   try {
-    return await call(cloud, request);
+    answer = await call(cloud, request);
   } catch (error) {
     throw environmentCloudHostError(method, error);
   }
+  const environmentId = environmentIdOf(request);
+  if (isWriteMethod(method) && environmentId !== null)
+    await handOver(environmentId);
+  return answer;
 }

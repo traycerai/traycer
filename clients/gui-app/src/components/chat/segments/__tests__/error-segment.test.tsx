@@ -766,21 +766,6 @@ describe("<ErrorSegment /> sandbox refusals", () => {
     expect(screen.queryByTestId("sandbox-refusal-host-detail")).toBeNull();
   });
 
-  it("renders SANDBOX_HOST_REFUSES_CREDENTIALS as an interruption with no detail line", () => {
-    const root = renderRow({
-      code: "SANDBOX_HOST_REFUSES_CREDENTIALS",
-      message:
-        "SANDBOX_HOST_REFUSES_CREDENTIALS: sandbox host 'build-box': refuses a provider key",
-    });
-
-    expect(root.getAttribute("data-failure-presentation")).toBe("interrupted");
-    expect(root.getAttribute("data-sandbox-refusal")).toBe("true");
-    expect(screen.getByText("Sandboxes don't take sign-ins")).toBeDefined();
-    expect(screen.getByText(/never holds your credentials/)).toBeDefined();
-    expect(screen.queryByTestId("sandbox-refusal-host-detail")).toBeNull();
-    expect(screen.queryByText(/refuses a provider key/)).toBeNull();
-  });
-
   it("shows no detail line on the frozen copy", () => {
     renderRow({ code: "SANDBOX_FROZEN", message: RAW_MESSAGE });
 

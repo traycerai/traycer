@@ -19,6 +19,7 @@ import {
   pendingImageDoc,
   relaunchAfterChromiumLoss,
   readAccountBoxes,
+  switchBotDraftAccount,
   typeInBox,
   draftKeysInLocalStorage,
   openLegacyComposerWindow,
@@ -532,16 +533,10 @@ describe("durable bot box drafts", () => {
     await main.flush();
 
     const w2 = await openDraftWindow(main, "w2");
-    await readAccountBoxes(w2, ACCOUNT_A);
-    w2.bots.useBotDraftsStore
-      .getState()
-      .retire(
-        (kept) => kept ?? { text: "", content: null, seedId: 0, replyTo: null },
-        { userId: ACCOUNT_B },
-      );
-    expect((await readAccountBoxes(w2, ACCOUNT_B))[BOT]?.[ANCHOR]?.text).toBe(
-      "b's draft",
-    );
+    await switchBotDraftAccount(w2, ACCOUNT_A);
+    expect(
+      (await switchBotDraftAccount(w2, ACCOUNT_B))[BOT]?.[ANCHOR]?.text,
+    ).toBe("b's draft");
   });
 
   it("keeps an image reference when Local Storage and IndexedDB are both lost", async () => {

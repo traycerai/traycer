@@ -6,10 +6,12 @@ import { withBoundedWaitProgress } from "./bounded-wait-progress";
 import {
   CLI_ERROR_CODES,
   type CliError,
+  CommandCancelled,
   EXPECTED_CLI_ERROR_CODES,
   toCliError,
 } from "./errors";
 import {
+  endBySignal,
   finishAndExit,
   isProcessFatal,
   markCommandSettled,
@@ -107,6 +109,12 @@ export async function runCommand(
     result = await withBoundedWaitProgress(ctx.progress, () => fn(ctx));
   } catch (err) {
     markCommandSettled();
+    if (err instanceof CommandCancelled) {
+      // No envelope and no line: a process the signal ended wrote neither.
+      runtime.logger.info("CLI command cancelled", { signal: err.signal });
+      await endBySignal(err.signal);
+      return;
+    }
     const cliErr = toCliError(err);
     // Classify BEFORE reporting. An expired token, a missing argument or a
     // busy host is a typed outcome this command already answers for, and

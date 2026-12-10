@@ -73,7 +73,7 @@ describe("FileTokenStore watcher self-healing (synthetic stream errors)", () => 
     for (const store of stores) store.dispose();
     stores.length = 0;
     vi.useRealTimers();
-    rmSync(homeDir, { recursive: true, force: true });
+    // homeDir stays with the run's temp root: a disposed store can still finish a write into it.
     for (const dir of decoyDirs) rmSync(dir, { recursive: true, force: true });
     decoyDirs.length = 0;
   });

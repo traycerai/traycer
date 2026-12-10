@@ -34,6 +34,7 @@ import {
   type MockHandlerMap,
 } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
@@ -255,7 +256,11 @@ function newSession(): OpenedStoreForTest {
     },
     writeCommand: (commandId, intent) =>
       dispatchEpicWriteCommand(
-        { epicId: EPIC_ID, requester: () => buildCommandRequester() },
+        {
+          epicId: EPIC_ID,
+          requester: () => buildCommandRequester(),
+          owner: AUTHENTICATED_USER_FIXTURE_ID,
+        },
         commandId,
         intent,
       ),

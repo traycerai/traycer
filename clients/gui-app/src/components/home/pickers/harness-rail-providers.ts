@@ -60,8 +60,8 @@ export interface RailEntry {
    *  missing an API key). Profile-level auth issues surface in the dropdown,
    *  not here. */
   readonly degraded: boolean;
-  /** `null`: no dropdown, or a pin to a removed account.
-   */
+  /** `null`: no dropdown, or a pin to the Terminal login with no row, a
+   *  removed account or an account the list does not resolve. */
   readonly accentDot: ProfileAccentDotInput | null;
   /** Non-null while this provider's managed pack is downloading or stuck on an
    *  error. The entry always stays VISIBLE and labelled - the dictation-mic
@@ -79,33 +79,34 @@ export function railEntryKey(harnessId: GuiHarnessId): string {
 }
 
 /**
- * Resolves which profile is "active" for a harness whose account dropdown is
- * drawn: the reducer's browsed `activeProfileId` if it belongs to this
- * harness, else the composer's already-committed `selectedProfileId` if the
- * list resolves it, else the harness's first selectable profile. An explicit
- * Terminal or removed selection stays selected when choosing a model.
+ * Resolves which profile is "active" for a harness: on the selected harness
+ * (`selectedProfileId` defined) its committed account, whatever the list says
+ * about it (listed, Terminal, removed, or an id the list does not resolve), so
+ * choosing a model or re-clicking the selected provider never replaces it and
+ * only an account row does. On another harness: the reducer's browsed account,
+ * else the harness's first selectable profile.
  */
 export function resolveActiveProfileForHarness(input: {
   readonly harnessId: GuiHarnessId;
   readonly profiles: ReadonlyArray<ProviderProfile>;
-  readonly removedProfiles: readonly RemovedProviderProfile[];
   readonly browsedProfileId: string | null | undefined;
   readonly selectedProfileId: string | null | undefined;
 }): string | null {
-  const { profiles, removedProfiles, browsedProfileId, selectedProfileId } =
-    input;
+  const { profiles, browsedProfileId, selectedProfileId } = input;
+  if (selectedProfileId !== undefined) return selectedProfileId;
+  // A Terminal pin resolves without the removed list.
   if (
     !profileDropdownShown(
       guiHarnessIdToProviderId(input.harnessId),
       profiles,
-      removedProfiles,
-      selectedProfileId ?? null,
+      NO_REMOVED_PROFILES,
+      null,
     )
   )
     return null;
   // A provider being picked for the first time can default to its only
   // signed-in saved account when Terminal is signed out.
-  if (browsedProfileId === undefined && selectedProfileId === undefined) {
+  if (browsedProfileId === undefined) {
     const sole = soleSignedInProfileFromRows(profiles);
     if (sole !== null) return sole;
   }
@@ -114,13 +115,6 @@ export function resolveActiveProfileForHarness(input: {
     (profile) => profileCommitId(profile) === browsedProfileId,
   );
   if (matchBrowsed !== undefined) return profileCommitId(matchBrowsed);
-  if (
-    selectedProfileId !== undefined &&
-    resolveProfilePin(profiles, removedProfiles, selectedProfileId).kind !==
-      "unknown"
-  ) {
-    return selectedProfileId;
-  }
   const first = profiles.at(0);
   return first === undefined ? null : profileCommitId(first);
 }
@@ -141,10 +135,7 @@ function resolveAccentDot(
   )
     return null;
   const pin = resolveProfilePin(profiles, removedProfiles, activeProfileId);
-  if (pin.kind === "removed" || pin.kind === "terminal") return null;
-  const dotProfile = pin.kind === "row" ? pin.profile : profiles.at(0);
-  if (dotProfile === undefined) return null;
-  return profileAccentDotInput(dotProfile);
+  return pin.kind === "row" ? profileAccentDotInput(pin.profile) : null;
 }
 
 function buildRailEntry(input: {
@@ -195,11 +186,6 @@ export interface VisibleRailEntriesInput {
    * falls back to its first selectable profile (typically ambient).
    */
   readonly activeProfileIdByHarnessId: ReadonlyMap<GuiHarnessId, string | null>;
-  /**
-   * The agents a sandbox refusal's remedy opened the picker on, or `null` for
-   * the host's own rail; see `offeredRailHarnesses`.
-   */
-  readonly offeredAgents: ReadonlyArray<string> | null;
 }
 
 /**
@@ -221,17 +207,13 @@ export function visibleRailEntries(
     profilesByHarnessId,
     removedProfilesByHarnessId,
     activeProfileIdByHarnessId,
-    offeredAgents,
   } = input;
-  const railHarnesses =
-    offeredAgents === null
-      ? visibleRailHarnesses(
-          harnesses,
-          fallbackHarnesses,
-          degradedHarnessIds,
-          preparingByHarnessId,
-        )
-      : offeredRailHarnesses(harnesses, fallbackHarnesses, offeredAgents);
+  const railHarnesses = visibleRailHarnesses(
+    harnesses,
+    fallbackHarnesses,
+    degradedHarnessIds,
+    preparingByHarnessId,
+  );
   return railHarnesses.map((harness) =>
     buildRailEntry({
       harness,
@@ -302,23 +284,6 @@ export function visibleRailHarnesses(
   };
   return sortGuiHarnessesByProviderOrder(visible).toSorted(
     (left, right) => deprioritized(left) - deprioritized(right),
-  );
-}
-
-/**
- * The rail a sandbox refusal's remedy opens on. It answers what the SANDBOX
- * runs, not what this host does, so this host's settings stop deciding what
- * shows: it lists exactly the offered agents, one this host has turned off
- * included, and nothing else.
- */
-function offeredRailHarnesses(
-  harnesses: ReadonlyArray<HarnessOption>,
-  fallbackHarnesses: ReadonlyArray<HarnessOption>,
-  offeredAgents: ReadonlyArray<string>,
-): ReadonlyArray<HarnessOption> {
-  const source = harnesses.length > 0 ? harnesses : fallbackHarnesses;
-  return sortGuiHarnessesByProviderOrder(
-    source.filter((harness) => offeredAgents.includes(harness.id)),
   );
 }
 
