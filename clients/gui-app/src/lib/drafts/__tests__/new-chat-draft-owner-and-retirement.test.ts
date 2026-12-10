@@ -283,7 +283,7 @@ describe("new-chat retired-id fence", () => {
     useNewConversationModalStore.getState().setContent(EPIC_ID, typed("later"));
     const draftId = currentDraftId();
 
-    useNewConversationModalStore.getState().clearDraft(EPIC_ID);
+    useNewConversationModalStore.getState().clearDraft(EPIC_ID, null);
     // The apply that was awaiting blob reads finally lands.
     applyNewChatHostDocument(hostDocument(draftId, typed("from the host")));
 
@@ -293,7 +293,7 @@ describe("new-chat retired-id fence", () => {
   it("leaves the identity an Undo minted in place when the old id's document lands", () => {
     useNewConversationModalStore.getState().setContent(EPIC_ID, typed("later"));
     const deletedId = currentDraftId();
-    useNewConversationModalStore.getState().clearDraft(EPIC_ID);
+    useNewConversationModalStore.getState().clearDraft(EPIC_ID, null);
 
     // Undo restores the content, which mints a fresh identity - the old id is
     // being tombstoned on the host.
