@@ -4193,7 +4193,8 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     answerHost(SANDBOX_HOST, CODEX_READY);
     mount();
 
-    await untilClockless(() => createChatCalls().length === 1);
+    await untilClockless(() => createChatCalls().length > 0);
+    expect(createChatCalls()).toHaveLength(1);
     const { content, attachmentsByHash } = sentMessage();
     const [node] = imageNodes(content);
     expect(imageNodes(content)).toHaveLength(1);
@@ -4221,7 +4222,8 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     answerHost(SANDBOX_HOST, CODEX_READY);
     mount();
 
-    await untilClockless(() => createChatCalls().length === 1);
+    await untilClockless(() => createChatCalls().length > 0);
+    expect(createChatCalls()).toHaveLength(1);
     expect(mocks.wire).toEqual([`drafts.putBlob:${hash}`, "epic.createChat"]);
     const { content, attachmentsByHash } = sentMessage();
     expect(attachmentsByHash).toBe(true);
