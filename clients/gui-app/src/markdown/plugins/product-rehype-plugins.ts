@@ -1,4 +1,5 @@
 import type { PluggableList } from "unified";
+import { rehypeBracketedHostLinks } from "./rehype-bracketed-host-links";
 import { rehypeCustomMermaid } from "./rehype-custom-mermaid";
 import { rehypeCustomWireframe } from "./rehype-custom-wireframe";
 import { rehypeTraycerAgentReferences } from "./rehype-traycer-agent-references";
@@ -13,6 +14,7 @@ import { rehypeTraycerTicket } from "./rehype-traycer-ticket";
 // Intentionally no Tailmark `repairs` for next-steps - custom repairs force the
 // full-document repair path, and TextSegment peels next-steps before render.
 export const PRODUCT_REHYPE_PLUGINS: PluggableList = [
+  rehypeBracketedHostLinks,
   rehypeCustomMermaid,
   rehypeCustomWireframe,
   rehypeTraycerChat,

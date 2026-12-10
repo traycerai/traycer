@@ -1188,6 +1188,7 @@ import {
   browserSessionsV24,
   browserSessionsV25,
   browserSessionsV26,
+  browserSessionsV27,
 } from "@traycer/protocol/host/browser/contracts";
 import { browserDesktopControlV10 } from "@traycer/protocol/host/browser/desktop-control";
 import { browserCatalogReadV10 } from "@traycer/protocol/host/browser/discovery-contracts";
@@ -16436,7 +16437,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 6,
+      latestMinor: 7,
       versions: {
         0: {
           contract: browserSessionsV20,
@@ -16471,6 +16472,14 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         // `projectBrowserSessionsClientFrameToV25`.
         6: {
           contract: browserSessionsV26,
+        },
+        // A witnessed cookie removal carries the removed value's digest, so a
+        // home removes only the copy it ended, and a remote partition's
+        // removal is answered once the home holds it. Emitted only at a
+        // negotiated 2.7; a sender projects for a 2.6 or older peer with
+        // `projectBrowserSessions*FrameToV26`.
+        7: {
+          contract: browserSessionsV27,
         },
       },
     },
