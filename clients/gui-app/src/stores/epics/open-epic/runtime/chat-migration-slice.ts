@@ -43,7 +43,15 @@ export interface ChatMigrationSlice {
    * once (`useChatMigrationResultShown`). Absent reads as none.
    */
   readonly seenRunning?: ReadonlySet<number>;
+  /**
+   * How many of the task's old chats were updated when this binding first
+   * saw each of those runs, by run id: the run's result is said only when it
+   * updated more (`chatMigrationResultKey`). Absent reads as none.
+   */
+  readonly doneWhenSeen?: ReadonlyMap<number, number>;
 }
+
+const NO_DONE_SEEN: ReadonlyMap<number, number> = new Map();
 
 const NO_RUNS_SEEN: ReadonlySet<number> = new Set();
 
@@ -92,6 +100,10 @@ function chatMigrationSnapshot(
       generation === slice.generation
         ? (slice.seenRunning ?? NO_RUNS_SEEN)
         : NO_RUNS_SEEN,
+    doneWhenSeen:
+      generation === slice.generation
+        ? (slice.doneWhenSeen ?? NO_DONE_SEEN)
+        : NO_DONE_SEEN,
   };
 }
 
@@ -115,7 +127,17 @@ function applyChatMigrationFrame(
     lastFinished: result.outcome === "updating" ? slice.lastFinished : result,
     running: result.outcome === "updating" ? result : null,
     seenRunning: withRunSeen(slice.seenRunning ?? NO_RUNS_SEEN, result),
+    doneWhenSeen: withDoneWhenSeen(slice.doneWhenSeen ?? NO_DONE_SEEN, result),
   };
+}
+
+/** `seen`, with what `result`'s run had updated when it was first seen under way. */
+function withDoneWhenSeen(
+  seen: ReadonlyMap<number, number>,
+  result: ChatMigrationResult,
+): ReadonlyMap<number, number> {
+  if (result.outcome !== "updating" || seen.has(result.runId)) return seen;
+  return new Map([...seen, [result.runId, result.progress?.done ?? 0]]);
 }
 
 /** `seen`, with `result`'s run when it is under way. */

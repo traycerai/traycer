@@ -94,13 +94,15 @@ const NO_RUNS_SEEN: ReadonlySet<number> = new Set();
 /**
  * The key of the last finished run whose result the row says for a while,
  * or `null`: a run this binding saw under way (not a result restated on a
- * later open), that ended `done`, not a quiet recheck, and updated a chat.
+ * later open), that ended `done`, not a quiet recheck, and updated a chat
+ * itself: the task's count grew from what it was when the run was first
+ * seen. The line says the task's count, as the running line does.
  */
 export function chatMigrationResultKey(
   laneHostId: string | null,
   slice: Pick<
     ChatMigrationSlice,
-    "generation" | "lastFinished" | "seenRunning"
+    "generation" | "lastFinished" | "seenRunning" | "doneWhenSeen"
   >,
 ): string | null {
   const finished = slice.lastFinished;
@@ -108,8 +110,9 @@ export function chatMigrationResultKey(
     return null;
   }
   if (finished.outcome !== "done" || finished.quiet) return null;
-  if ((finished.progress?.done ?? 0) === 0) return null;
   if (!(slice.seenRunning ?? NO_RUNS_SEEN).has(finished.runId)) return null;
+  const doneWhenSeen = slice.doneWhenSeen?.get(finished.runId) ?? 0;
+  if ((finished.progress?.done ?? 0) <= doneWhenSeen) return null;
   return `${laneHostId}\u0000${slice.generation}\u0000${String(finished.runId)}`;
 }
 
