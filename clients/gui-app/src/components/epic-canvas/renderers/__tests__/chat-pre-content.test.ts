@@ -1266,7 +1266,7 @@ describe("chatPreContentReport", () => {
       message:
         "stage=taking-too-long evidence=refused attempts=3 elapsedS=12 stream=reconnecting lease=ready strip=none",
       code: "SESSION_NOT_READY",
-      source: "Chat",
+      source: "Agent",
     });
   });
 
@@ -1314,7 +1314,7 @@ describe("chatPreContentReport", () => {
       title: "This agent could not be opened",
       message: "The agent could not be opened.",
       code: "CHAT_INVALID",
-      source: "Chat",
+      source: "Agent",
     });
   });
 
@@ -1340,7 +1340,7 @@ describe("chatPreContentReport", () => {
       title,
       message: "The agent could not be opened.",
       code,
-      source: "Chat",
+      source: "Agent",
     });
   });
 

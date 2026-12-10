@@ -645,7 +645,7 @@ describe("DesktopTrayController menu structure", () => {
     }
   });
 
-  it("renders a disabled 'No recent epics' item when the epic list is empty", () => {
+  it("renders a disabled 'No recent tasks' item when the epic list is empty", () => {
     new DesktopTrayController(makeWindow(), trayImage(), {
       onEpicSelected: null,
       onCommand: null,
@@ -658,7 +658,7 @@ describe("DesktopTrayController menu structure", () => {
     expect(labels).toContain("Quit Traycer");
 
     const placeholder = template.find(
-      (entry) => entry.label === "No recent epics",
+      (entry) => entry.label === "No recent tasks",
     );
     expect(placeholder?.enabled).toBe(false);
   });
@@ -708,7 +708,7 @@ describe("DesktopTrayController menu structure", () => {
       template.find((entry) => entry.label === "Second Epic")?.sublabel,
     ).toBe("yesterday");
 
-    // No "No recent epics" placeholder when epics are present.
+    // No "No recent tasks" placeholder when epics are present.
     expect(labels).not.toContain("No recent tasks");
   });
 

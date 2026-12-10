@@ -957,8 +957,8 @@ function SandboxDestroyAllIdleConfirmation(props: {
               <span key={target.id}>{target.displayName}</span>
             ))}
           </span>
-          Files on these sandboxes cannot be recovered; published agents stay
-          readable.
+          Files on these sandboxes cannot be recovered; published conversations
+          stay readable.
         </>
       }
       cascadeSummary={null}

@@ -236,16 +236,16 @@ describe("spawnEpicRuntimeWorker", () => {
       ),
     );
 
-    fixture.faultWorker("The task could not finish loading.");
+    fixture.faultWorker("Worker module failed to load");
 
     // Routed through the SAME path the bridge `fatal` takes: the relay is told
     // (which is what presents `failed` and its Retry), and the handshake
     // promise is rejected rather than left pending forever.
     expect(relay.fatal).toHaveBeenCalledWith(
-      "The task could not finish loading.",
+      "Worker module failed to load",
       null,
     );
-    await expect(handle.ready).rejects.toThrow("module failed to load");
+    await expect(handle.ready).rejects.toThrow("Worker module failed to load");
     handle.dispose();
   });
 
@@ -271,7 +271,7 @@ describe("spawnEpicRuntimeWorker", () => {
       ...createFakeWorkerTarget(pair),
       terminate,
       onWorkerFault: (listener) => {
-        listener("The task could not finish loading.");
+        listener("Worker module failed to load");
       },
     };
     const relay = { log: vi.fn(), fatal: vi.fn() };
@@ -287,13 +287,13 @@ describe("spawnEpicRuntimeWorker", () => {
     // The visible half still ran immediately, in the same order as a mid-life
     // fatal - the deferral moves the TEARDOWN, not the presentation.
     expect(relay.fatal).toHaveBeenCalledWith(
-      "The task could not finish loading.",
+      "Worker module failed to load",
       null,
     );
     // And the deferred teardown was discharged rather than dropped: a fatal
     // that only presented would leave the thread running.
     expect(terminate).toHaveBeenCalledTimes(1);
-    await expect(handle.ready).rejects.toThrow("module failed to load");
+    await expect(handle.ready).rejects.toThrow("Worker module failed to load");
   });
 
   it("disposes idempotently by sending shutdown before terminating", async () => {
@@ -311,7 +311,9 @@ describe("spawnEpicRuntimeWorker", () => {
     const events = mainEvents(fixture.pair);
     expect(events.at(-1)).toEqual({ kind: "shutdown" });
     expect(fixture.terminate).toHaveBeenCalledTimes(1);
-    await expect(handle.ready).rejects.toThrow("disposed before it was ready");
+    await expect(handle.ready).rejects.toThrow(
+      "The task closed before it finished loading.",
+    );
   });
 
   /** Opens `count` streams through the handle's bridge and returns the events. */
