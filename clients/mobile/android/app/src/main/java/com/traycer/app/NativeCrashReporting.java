@@ -3,6 +3,7 @@ package com.traycer.app;
 import android.app.ActivityManager;
 import android.app.Application;
 import android.app.ApplicationExitInfo;
+import android.content.ComponentCallbacks2;
 import android.content.Context;
 import android.os.Build;
 import android.os.Process;
@@ -10,6 +11,7 @@ import androidx.lifecycle.Lifecycle;
 import com.getcapacitor.CapConfig;
 import io.sentry.Breadcrumb;
 import io.sentry.Hint;
+import io.sentry.Sentry;
 import io.sentry.SentryEvent;
 import io.sentry.android.core.SentryAndroid;
 import io.sentry.android.core.SentryAndroidOptions;
@@ -19,6 +21,7 @@ import io.sentry.protocol.Browser;
 import io.sentry.util.HintUtils;
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
 import org.json.JSONObject;
 
@@ -187,6 +190,21 @@ final class NativeCrashReporting {
         List<Breadcrumb> kept = new ArrayList<>(event.getBreadcrumbs());
         kept.removeIf(breadcrumb -> CrashContextPlugin.PAGE_ORIGIN.equals(breadcrumb.getOrigin()));
         event.setBreadcrumbs(kept);
+    }
+
+    /**
+     * Puts each trim Android asks of this process into the trail, with its
+     * level and time, so a crash report shows whether Android warned before it
+     * ended the app or its page, how early, and at what level. The SDK's own
+     * entry for it (app component breadcrumbs, off above) keeps only the
+     * background levels, at most one a minute. `TRIM_MEMORY_UI_HIDDEN` is left
+     * out: it says the app went out of sight, which the lifecycle entries
+     * already show. From Android 14 the only other level Android sends is
+     * `TRIM_MEMORY_BACKGROUND`. Nothing is kept while reporting is off.
+     */
+    static void recordMemoryPressure(int trimLevel) {
+        if (trimLevel == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) return;
+        Sentry.addBreadcrumb(CrashReportProjection.memoryPressure(new Date(), trimLevel));
     }
 
     /** See {@link WebContentProcessGone#storeForNextStart}; nothing while reporting is off. */

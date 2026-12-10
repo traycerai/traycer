@@ -52,6 +52,8 @@ enum CrashReporting {
     private static var lastPageCall: Date?
     private static let lastPageCallLock = NSLock()
     private static var returnObserver: NSObjectProtocol?
+    /// Held for the life of the app: a released source stops delivering.
+    private static var memoryPressureSource: DispatchSourceMemoryPressure?
     /// How long after the app's return from the background the end of a page
     /// process still counts as one in the background. iOS delivers the end of
     /// a process it reclaimed while the app was suspended only once the app
@@ -129,6 +131,29 @@ enum CrashReporting {
         ) { _ in
             lastReturnFromBackground = Date()
         }
+        recordMemoryPressure()
+    }
+
+    /// Puts every change in memory pressure into the trail, with its level and
+    /// time, so a crash report shows whether iOS warned before it ended the app
+    /// or its page, how early, and at what level. UIKit's memory warning, which
+    /// the SDK records as `LOW_MEMORY`, comes with the same pressure but names
+    /// no level, so the projection leaves it out and keeps this entry.
+    /// A background queue, so a busy main thread cannot delay an entry's time.
+    private static func recordMemoryPressure() {
+        let source = DispatchSource.makeMemoryPressureSource(
+            eventMask: [.normal, .warning, .critical],
+            queue: .global(qos: .utility)
+        )
+        source.setEventHandler {
+            guard let event = memoryPressureSource?.data else { return }
+            let breadcrumb = Breadcrumb(level: .info, category: memoryPressureCategory)
+            breadcrumb.type = systemType
+            breadcrumb.setData(value: MemoryPressure(event).rawValue, key: "level")
+            SentrySDK.addBreadcrumb(breadcrumb)
+        }
+        memoryPressureSource = source
+        source.resume()
     }
 
     /// One report when a web view's content process ends: the page the person
@@ -235,6 +260,21 @@ enum CrashReporting {
     private static let appStates: Set<String> = ["foreground", "active", "inactive", "background"]
     /// The type the SDK gives both lifecycle entries.
     private static let lifecycleType = "navigation"
+    /// The app's own memory pressure entry (`recordMemoryPressure`).
+    private static let memoryPressureCategory = "memory.pressure"
+    private static let systemType = "system"
+
+    /// The level a memory pressure entry names: the most severe one the
+    /// dispatch source reports.
+    private enum MemoryPressure: String {
+        case normal
+        case warning
+        case critical
+
+        init(_ event: DispatchSource.MemoryPressureEvent) {
+            self = event.contains(.critical) ? .critical : event.contains(.warning) ? .warning : .normal
+        }
+    }
     /// How the SDK writes a breadcrumb's time, and how a persisted one is read.
     private static let timestampFormat: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
@@ -292,8 +332,8 @@ enum CrashReporting {
     /// read back from disk, in a list of its own that the SDK keeps off its
     /// public interface (`SentryEvent.serializedBreadcrumbs`) and appends to
     /// `breadcrumbs` when it serializes the event. They pass the same
-    /// allow-list as the live trail: the page's entries whole, lifecycle
-    /// entries written anew from what the schema kept.
+    /// allow-list as the live trail: the page's entries whole, native entries
+    /// written anew from what the schema kept.
     private static func projectPersistedBreadcrumbs(of event: Event) {
         let key = "serializedBreadcrumbs"
         guard event.responds(to: NSSelectorFromString(key)),
@@ -309,7 +349,7 @@ enum CrashReporting {
         if pageBreadcrumbCategories.contains(category) {
             return source.filter { persistedBreadcrumbKeys.contains($0.key) }
         }
-        guard let kept = lifecycleBreadcrumb(
+        guard let kept = nativeBreadcrumb(
                   category: category,
                   isInfo: source["level"] as? String == "info",
                   type: source["type"] as? String,
@@ -320,7 +360,7 @@ enum CrashReporting {
         return [
             "category": kept.category,
             "level": "info",
-            "type": lifecycleType,
+            "type": kept.type,
             "timestamp": timestampFormat.string(from: kept.timestamp),
             "data": [kept.dataKey: kept.dataValue],
         ]
@@ -464,8 +504,8 @@ enum CrashReporting {
         "category", "level", "timestamp", "type", "message", "data", "origin",
     ]
 
-    /// The page's trail entries whole; otherwise app and screen lifecycle
-    /// only, written anew from what the schema kept.
+    /// The page's trail entries whole; otherwise app and screen lifecycle and
+    /// memory pressure only, written anew from what the schema kept.
     static func projectBreadcrumb(_ source: Breadcrumb) -> Breadcrumb? {
         if pageBreadcrumbCategories.contains(source.category) {
             let breadcrumb = Breadcrumb(level: source.level, category: source.category)
@@ -478,7 +518,7 @@ enum CrashReporting {
             }
             return breadcrumb
         }
-        guard let kept = lifecycleBreadcrumb(
+        guard let kept = nativeBreadcrumb(
             category: source.category,
             isInfo: source.level == .info,
             type: source.type,
@@ -487,39 +527,44 @@ enum CrashReporting {
         ) else { return nil }
         let breadcrumb = Breadcrumb(level: .info, category: kept.category)
         breadcrumb.timestamp = kept.timestamp
-        breadcrumb.type = lifecycleType
+        breadcrumb.type = kept.type
         breadcrumb.setData(value: kept.dataValue, key: kept.dataKey)
         return breadcrumb
     }
 
-    /// A lifecycle breadcrumb that fits the schema, by either path.
-    private struct LifecycleBreadcrumb {
+    /// A native breadcrumb that fits the schema, by either path.
+    private struct NativeBreadcrumb {
         let category: String
+        let type: String
         let timestamp: Date
         let dataKey: String
         let dataValue: String
     }
 
-    /// The one schema for live and persisted breadcrumbs, the two entries
-    /// sentry-cocoa 9.36.1 records: `app.lifecycle` with one of its app
-    /// states, `ui.lifecycle` with the screen's class name, both type
-    /// `navigation` at level info with a time. Anything else drops the
-    /// breadcrumb, so free text can reach neither field.
-    private static func lifecycleBreadcrumb(
+    /// The one schema for live and persisted breadcrumbs: the two entries
+    /// sentry-cocoa 9.36.1 records, `app.lifecycle` with one of its app
+    /// states and `ui.lifecycle` with the screen's class name, both type
+    /// `navigation`, and the app's own `memory.pressure` with one of its
+    /// levels, type `system`; each at level info with a time. Anything else
+    /// drops the breadcrumb, so free text can reach no field.
+    private static func nativeBreadcrumb(
         category: String,
         isInfo: Bool,
         type: String?,
         timestamp: Date?,
         data: [String: Any]?
-    ) -> LifecycleBreadcrumb? {
-        guard isInfo, type == lifecycleType, let timestamp else { return nil }
+    ) -> NativeBreadcrumb? {
+        guard isInfo, let timestamp else { return nil }
         switch category {
         case "app.lifecycle":
-            guard let state = data?["state"] as? String, appStates.contains(state) else { return nil }
-            return LifecycleBreadcrumb(category: category, timestamp: timestamp, dataKey: "state", dataValue: state)
+            guard type == lifecycleType, let state = data?["state"] as? String, appStates.contains(state) else { return nil }
+            return NativeBreadcrumb(category: category, type: lifecycleType, timestamp: timestamp, dataKey: "state", dataValue: state)
         case "ui.lifecycle":
-            guard let screen = data?["screen"] as? String, isClassName(screen) else { return nil }
-            return LifecycleBreadcrumb(category: category, timestamp: timestamp, dataKey: "screen", dataValue: screen)
+            guard type == lifecycleType, let screen = data?["screen"] as? String, isClassName(screen) else { return nil }
+            return NativeBreadcrumb(category: category, type: lifecycleType, timestamp: timestamp, dataKey: "screen", dataValue: screen)
+        case memoryPressureCategory:
+            guard type == systemType, let level = data?["level"] as? String, MemoryPressure(rawValue: level) != nil else { return nil }
+            return NativeBreadcrumb(category: category, type: systemType, timestamp: timestamp, dataKey: "level", dataValue: level)
         default:
             return nil
         }
