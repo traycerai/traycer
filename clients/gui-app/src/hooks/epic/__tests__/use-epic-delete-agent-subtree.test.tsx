@@ -28,8 +28,11 @@ const deletionRuntime = vi.hoisted(() => {
   const rolledBackIds: string[] = [];
   let releaseFirst: (() => void) | null = null;
   let shouldHoldFirstChat = false;
+  let holdChatId: string | null = null;
+  let releaseHeldChat: (() => void) | null = null;
   let failureChatId: string | null = null;
   let refusedChatId: string | null = null;
+  let requestedChatId: string | null = null;
   let blockedReason: string | null = null;
   let blockedReasonAfterFirstDelete: string | null = null;
 
@@ -80,11 +83,21 @@ const deletionRuntime = vi.hoisted(() => {
     setHoldFirstChat(value: boolean) {
       shouldHoldFirstChat = value;
     },
+    setHoldChatId(id: string | null) {
+      holdChatId = id;
+      releaseHeldChat = null;
+    },
+    releaseHeldChat() {
+      releaseHeldChat?.();
+    },
     setFailureChatId(id: string | null) {
       failureChatId = id;
     },
     setRefusedChatId(id: string | null) {
       refusedChatId = id;
+    },
+    setRequestedChatId(id: string | null) {
+      requestedChatId = id;
     },
     setBlockedReason(reason: string | null) {
       blockedReason = reason;
@@ -114,7 +127,15 @@ const deletionRuntime = vi.hoisted(() => {
           releaseFirst = resolve;
         });
       }
+      if (input.chatId === holdChatId) {
+        await new Promise<void>((resolve) => {
+          releaseHeldChat = resolve;
+        });
+      }
       if (input.chatId === failureChatId) throw new Error("delete rejected");
+      if (input.chatId === requestedChatId) {
+        return { deleted: false, outcome: "requested" as const };
+      }
       if (input.chatId === refusedChatId) {
         return { deleted: false, outcome: "applied" as const };
       }
@@ -178,8 +199,10 @@ describe("useEpicDeleteAgentSubtree", () => {
     deletionRuntime.preparedIds.length = 0;
     deletionRuntime.rolledBackIds.length = 0;
     deletionRuntime.setHoldFirstChat(false);
+    deletionRuntime.setHoldChatId(null);
     deletionRuntime.setFailureChatId(null);
     deletionRuntime.setRefusedChatId(null);
+    deletionRuntime.setRequestedChatId(null);
     deletionRuntime.setBlockedReason(null);
     deletionRuntime.setBlockedReasonAfterFirstDelete(null);
     deletionRuntime.resetState();
@@ -426,6 +449,57 @@ describe("useEpicDeleteAgentSubtree", () => {
     expect(deletionRuntime.calls.map(({ id }) => id)).toEqual([
       "chat-grandchild",
     ]);
+  });
+
+  it.each([
+    ["preflight", "“chat-child” is working."],
+    [
+      "requested",
+      "Deletion was requested on its host and is not confirmed yet.",
+    ],
+    ["refused", "Deletion was refused."],
+  ])("keeps progress for a %s after the sign-in ends", async (kind, reason) => {
+    const signIn = await createRealSignInBinding();
+    try {
+      bound.binding = signIn.binding;
+      if (kind === "preflight") deletionRuntime.setHoldFirstChat(true);
+      else {
+        deletionRuntime.setHoldChatId("chat-child");
+        if (kind === "requested")
+          deletionRuntime.setRequestedChatId("chat-child");
+        else deletionRuntime.setRefusedChatId("chat-child");
+      }
+      const { result } = renderHook(() => useEpicDeleteAgentSubtree(), {
+        wrapper,
+      });
+      act(() => {
+        void result.current.deleteSubtree("root", CONFIRMED_IDS);
+      });
+      await waitFor(() =>
+        expect(deletionRuntime.calls).toHaveLength(
+          kind === "preflight" ? 1 : 2,
+        ),
+      );
+      await signIn.reenter();
+      act(() => {
+        if (kind === "preflight") {
+          deletionRuntime.setBlockedReasonAfterFirstDelete(reason);
+          deletionRuntime.releaseFirst();
+        } else deletionRuntime.releaseHeldChat();
+      });
+      await waitFor(() => expect(result.current.mutation.isError).toBe(true));
+      const error = result.current.mutation.error;
+      const message = `Deleted 1 of 3 agents; stopped at “chat-child”: ${reason}`;
+      expect(error?.message).toBe(message);
+      expect(reportedSaveFailure(error, message)?.message).toBe(message);
+      expect(deletionRuntime.calls.map(({ id }) => id)).toEqual(
+        kind === "preflight"
+          ? ["chat-grandchild"]
+          : ["chat-grandchild", "chat-child"],
+      );
+    } finally {
+      signIn.dispose();
+    }
   });
 
   it("refuses an incomplete chat-record snapshot before attempting any row", async () => {

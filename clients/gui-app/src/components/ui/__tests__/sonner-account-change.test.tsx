@@ -1,0 +1,174 @@
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
+import { Toaster } from "@/components/ui/sonner";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { createRealSignInBinding } from "@/hooks/environment/__tests__/real-sign-in-binding";
+import { AUTH_ERROR_SESSION_EXPIRED } from "@/lib/auth/auth-service";
+import { AuthSessionExpiredToastBridge } from "@/providers/auth-session-expired-toast-bridge";
+
+const authNotice = vi.hoisted(() => ({
+  error: null as string | null,
+  clear: vi.fn(),
+}));
+vi.mock("@/hooks/auth/use-auth-service-error", () => ({
+  useAuthServiceError: () => authNotice.error,
+}));
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useAuthService: () => ({ clearLastError: authNotice.clear }),
+}));
+
+function signedIn(userId: string): void {
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId, userName: userId, email: `${userId}@example.com` },
+      { userId, username: userId },
+      [],
+    );
+}
+
+function activeIds(): Array<string | number> {
+  return toast.getToasts().map((entry) => entry.id);
+}
+
+beforeEach(() => {
+  toast.dismiss();
+  authNotice.error = null;
+  authNotice.clear.mockReset();
+  signedIn("user-a");
+});
+
+afterEach(() => {
+  cleanup();
+  toast.dismiss();
+  useAuthStore.getState().setSignedOut();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("the app toaster across account changes", () => {
+  it("dismisses an existing success and ordinary failure on account switch", async () => {
+    render(<Toaster />);
+    let success: string | number = "";
+    let failure: string | number = "";
+    act(() => {
+      success = toast.success("Saved");
+      failure = toast.error("Couldn't save");
+    });
+    await screen.findByText("Saved");
+    await screen.findByText("Couldn't save");
+    expect(activeIds()).toEqual(expect.arrayContaining([success, failure]));
+
+    act(() => signedIn("user-b"));
+
+    expect(activeIds()).not.toContain(success);
+    expect(activeIds()).not.toContain(failure);
+    await waitFor(() => {
+      expect(screen.queryByText("Saved")).toBeNull();
+      expect(screen.queryByText("Couldn't save")).toBeNull();
+    });
+  });
+
+  it("keeps a toast raised immediately after the account change", async () => {
+    render(<Toaster />);
+    const old = toast.error("Old account");
+    let next: string | number = "";
+    act(() => {
+      signedIn("user-b");
+      next = toast.success("New account");
+    });
+    await screen.findByText("New account");
+    expect(activeIds()).not.toContain(old);
+    expect(activeIds()).toContain(next);
+  });
+
+  it("keeps the session-expired toast raised by the sign-out", async () => {
+    render(
+      <>
+        <Toaster />
+        <AuthSessionExpiredToastBridge />
+      </>,
+    );
+    const old = toast.success("Old account");
+    authNotice.error = AUTH_ERROR_SESSION_EXPIRED;
+    act(() => useAuthStore.getState().setSignedOut());
+    await screen.findByText("Session expired - sign in again.");
+    expect(activeIds()).not.toContain(old);
+    expect(
+      toast
+        .getToasts()
+        .some(
+          (entry) =>
+            "title" in entry &&
+            entry.title === "Session expired - sign in again.",
+        ),
+    ).toBe(true);
+    expect(authNotice.clear).toHaveBeenCalled();
+  });
+
+  it("keeps toasts when the same account rotates its token and republishes its profile", async () => {
+    const signIn = await createRealSignInBinding();
+    try {
+      render(<Toaster />);
+      let success: string | number = "";
+      let failure: string | number = "";
+      act(() => {
+        success = toast.success("Saved");
+        failure = toast.error("Couldn't save");
+      });
+      await screen.findByText("Saved");
+      await screen.findByText("Couldn't save");
+      const profileFetch = globalThis.fetch;
+      vi.stubGlobal(
+        "fetch",
+        (input: string | URL, init: RequestInit | undefined) =>
+          String(input).endsWith("/api/v3/auth/refresh")
+            ? Promise.resolve(
+                Response.json({
+                  token: "rotated-a",
+                  refreshToken: "rotated-a-refresh",
+                }),
+              )
+            : profileFetch(input, init),
+      );
+      const result = await signIn.runnerHost.tokenStore.rotate({
+        token: "token-a",
+        userId: "user-a",
+      });
+      expect(result.outcome).toBe("applied");
+      act(() => signedIn("user-a"));
+      expect(activeIds()).toEqual(expect.arrayContaining([success, failure]));
+    } finally {
+      signIn.dispose();
+    }
+  });
+
+  it("dismisses toasts when another window's account is projected here", async () => {
+    const signIn = await createRealSignInBinding();
+    try {
+      render(<Toaster />);
+      let old: string | number = "";
+      act(() => {
+        old = toast.success("Saved");
+      });
+      await screen.findByText("Saved");
+      await act(async () => {
+        await signIn.projectSwitchTo("user-b");
+      });
+      expect(activeIds()).not.toContain(old);
+    } finally {
+      signIn.dispose();
+    }
+  });
+
+  it("keeps the remaining toaster subscribed when another toaster unmounts", () => {
+    const first = render(<Toaster />);
+    render(<Toaster />);
+    first.unmount();
+    const old = toast.success("Saved");
+    act(() => signedIn("user-b"));
+    expect(activeIds()).not.toContain(old);
+  });
+});

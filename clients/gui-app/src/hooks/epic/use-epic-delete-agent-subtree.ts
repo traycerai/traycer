@@ -15,6 +15,7 @@ import {
   pressEndedError,
   sendOnPress,
   useWritePress,
+  writePressEnded,
   type WritePress,
 } from "@/hooks/use-write-press";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -26,6 +27,12 @@ interface SubtreeDeleteInput {
 
 const DELETE_METHOD = "epic.deleteChat";
 const DELETE_UNCONFIRMED = "Couldn't confirm deletion.";
+
+function failDeletion(write: WritePress, message: string): never {
+  if (writePressEnded(write))
+    throw pressEndedError(write, DELETE_METHOD, message, null);
+  throw new Error(message);
+}
 
 /**
  * Reuse the single-agent mutations and bookkeeping in child-before-parent order.
@@ -82,7 +89,8 @@ export function useEpicDeleteAgentSubtree() {
         sessionHostId,
       );
       if (reason !== null) {
-        throw new Error(
+        failDeletion(
+          write,
           `Deleted ${deletedCount} of ${targets.length} agents; stopped at “${target.name}”: ${reason}`,
         );
       }
@@ -121,13 +129,14 @@ export function useEpicDeleteAgentSubtree() {
       });
       if (response.outcome === "requested") {
         if (!response.deleted) rollback();
-        throw new Error(
+        failDeletion(
+          write,
           `${progress}Deletion was requested on its host and is not confirmed yet.`,
         );
       }
       if (!response.deleted) {
         rollback();
-        throw new Error(`${progress}Deletion was refused.`);
+        failDeletion(write, `${progress}Deletion was refused.`);
       }
       deletedCount += 1;
     }
