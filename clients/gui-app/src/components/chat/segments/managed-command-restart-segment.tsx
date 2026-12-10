@@ -1,5 +1,6 @@
 import { RotateCw } from "lucide-react";
 import type { ToolCallManagedCommandRestarted } from "@traycer/protocol/persistence/epic/content-blocks";
+import { ManagedCommandHostPill } from "@/components/managed-commands/managed-command-host-pill";
 import { ManagedCommandStatusDot } from "@/components/managed-commands/managed-command-status-dot";
 import { ManagedCommandTranscriptDoor } from "@/components/managed-commands/managed-command-transcript-door";
 import {
@@ -7,10 +8,7 @@ import {
   managedCommandRestartOutcomeLabel,
   managedCommandRestartTitle,
 } from "@/lib/managed-commands/managed-command-copy";
-import {
-  localManagedCommandDoor,
-  useManagedCommandDoor,
-} from "@/lib/managed-commands/use-managed-command-door";
+import { useManagedCommandDoor } from "@/lib/managed-commands/use-managed-command-door";
 import { useChatContainerId } from "@/components/chat/chat-container-context";
 import { useManagedCommandPresence } from "@/stores/managed-commands/managed-commands-for-chat";
 import { useMaybeChatTranscript } from "@/components/chat/chat-transcript-context";
@@ -54,13 +52,22 @@ export function ManagedCommandRestartSegment(
 ) {
   const { restart, variant } = props;
   const epicId = useChatContainerId();
+  const owner = useMaybeChatTranscript();
+  const chatHostId = owner?.hostId ?? null;
   const presence = useManagedCommandPresence({
     epicId,
     commandId: restart.commandId,
-    owner: useMaybeChatTranscript(),
+    owner,
   });
-  // A start/restart card only ever names a shell this host runs.
-  const openOutput = localManagedCommandDoor(useManagedCommandDoor());
+  const known =
+    presence.kind === "present" || presence.kind === "stale"
+      ? presence.command
+      : null;
+  // Same host rule as the start card: the live entry settles it, else the
+  // card's own stamp, else unknown.
+  const shellHostId =
+    known === null ? (restart.hostId ?? null) : (known.hostId ?? chatHostId);
+  const door = useManagedCommandDoor();
   const openScope = useChatOpenStoreScope();
   const open = useToolOpenStore((state) =>
     state.openIds.has(scopedChatOpenId(openScope, props.id)),
@@ -69,8 +76,9 @@ export function ManagedCommandRestartSegment(
 
   // Same reading as the start card's: only the owning chat's open stream
   // saying the shell is not there counts as gone; a set that has not arrived
-  // yet proves nothing.
-  const gone = presence.kind === "absent";
+  // yet proves nothing. A stream that lists open shells only never says so,
+  // and there the card's own deleted stamp does.
+  const gone = presence.kind === "absent" || restart.deleted === true;
 
   const header = (
     <>
@@ -84,6 +92,11 @@ export function ManagedCommandRestartSegment(
       <span className="min-w-0 flex-1 truncate text-ui-sm text-foreground/85">
         {managedCommandRestartTitle(restart)}
       </span>
+      <ManagedCommandHostPill
+        shellHostId={shellHostId}
+        chatHostId={chatHostId}
+        className="shrink-0"
+      />
       <span aria-hidden className="shrink-0 text-muted-foreground/40">
         ·
       </span>
@@ -123,9 +136,15 @@ export function ManagedCommandRestartSegment(
   const headerAction = (
     <ManagedCommandTranscriptDoor
       commandId={restart.commandId}
-      hostId={null}
+      hostId={shellHostId}
       gone={gone}
-      onOpen={openOutput}
+      onOpen={
+        door === null
+          ? null
+          : (cmdId) => {
+              door(cmdId, shellHostId);
+            }
+      }
       testId={`managed-command-restart-door-${restart.commandId}`}
     />
   );

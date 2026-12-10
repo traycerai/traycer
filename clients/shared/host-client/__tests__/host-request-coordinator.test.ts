@@ -566,6 +566,56 @@ describe("HostRequestCoordinator", () => {
     await expect(tail).resolves.toEqual({ value: "fresh" });
   });
 
+  it("cancels a floor-bearing latest read and starts its queued refresh", async () => {
+    const coordinator = makeCoordinator();
+    const requestAuthority = authority("host-a", "user-a");
+    const requestDomain = domain("same");
+    const started: string[] = [];
+    const base = {
+      hostId: "host-a",
+      userId: "user-a",
+      method: "latest.read" as const,
+      params: { path: "/indicator" },
+      callerContract: {
+        requiredHostMethodVersion: {
+          method: "host.getRateLimitUsage",
+          version: { major: 6, minor: 1 },
+        },
+      },
+      authority: requestAuthority,
+      authorityDomain: requestDomain,
+      signal: undefined,
+    };
+    const active = coordinator.request({
+      ...base,
+      execute: (captured) => {
+        started.push("active");
+        return new Promise<{ value: string }>((_resolve, reject) => {
+          captured.abortSignal.addEventListener(
+            "abort",
+            () => reject(new Error("cancelled raw read")),
+            { once: true },
+          );
+        });
+      },
+    });
+    const tail = coordinator.request({
+      ...base,
+      execute: () => {
+        started.push("tail");
+        return Promise.resolve({ value: "fresh" });
+      },
+    });
+    coordinator.cancelActiveRead("host-a", "user-a", "latest.read", {
+      path: "/indicator",
+    });
+    await flush();
+    expect(started).toEqual(["active", "tail"]);
+    await expect(active).rejects.toMatchObject({ reason: "waiter-cancelled" });
+    await expect(tail).resolves.toEqual({ value: "fresh" });
+    coordinator.dispose();
+  });
+
   it("batches compatible join callers and keeps an incompatible authority behind the active job", async () => {
     const coordinator = makeCoordinator();
     const active = deferred<{ value: string }>();

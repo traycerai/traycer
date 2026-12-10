@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import type { BrowserTabInfo } from "@traycer/protocol/host/browser/contracts";
 import { browserSearchUrl } from "@/lib/browser-view/browser-search";
 import {
-  browserTabFaviconUrl,
   browserTabHostname,
   disambiguateSecondaryLabels,
   nextSettledTabIdentity,
@@ -20,6 +19,7 @@ function tab(
     viewed: false,
     drivenBy: [],
     boundWindowId: null,
+    nativePlacement: null,
     ...overrides,
   };
 }
@@ -51,17 +51,6 @@ describe("browser-tab-display", () => {
     expect(browserTabHostname("not a URL")).toBeNull();
   });
 
-  it("builds origin favicons only for http and https urls", () => {
-    expect(browserTabFaviconUrl("http://app.example:8080/path")).toBe(
-      "http://app.example:8080/favicon.ico",
-    );
-    expect(browserTabFaviconUrl("https://app.example/path")).toBe(
-      "https://app.example/favicon.ico",
-    );
-    expect(browserTabFaviconUrl("about:blank")).toBeNull();
-    expect(browserTabFaviconUrl("not a URL")).toBeNull();
-  });
-
   it("holds settled identity through transient navigation and same-origin title gaps", () => {
     const first = nextSettledTabIdentity(
       null,
@@ -74,7 +63,6 @@ describe("browser-tab-display", () => {
     );
     expect(first.title).toBe("The Capital Grille");
     expect(first.url).toBe("https://thecapitalgrille.com");
-    expect(first.faviconUrl).toBe("https://thecapitalgrille.com/favicon.ico");
 
     const navigating = nextSettledTabIdentity(
       first,
@@ -121,9 +109,6 @@ describe("browser-tab-display", () => {
       }),
     );
     expect(cancelled).toEqual(first);
-    expect(cancelled.faviconUrl).toBe(
-      "https://thecapitalgrille.com/favicon.ico",
-    );
 
     const settledEmpty = nextSettledTabIdentity(
       navigating,
@@ -149,7 +134,6 @@ describe("browser-tab-display", () => {
     expect(crossOriginHostname).toMatchObject({
       title: "www.thecapitalgrille.com",
       url: "https://www.thecapitalgrille.com/menu",
-      faviconUrl: "https://www.thecapitalgrille.com/favicon.ico",
       hasDocumentTitle: false,
     });
 
@@ -165,7 +149,6 @@ describe("browser-tab-display", () => {
     expect(sameTitleOnNewOrigin).toMatchObject({
       title: "The Capital Grille",
       url: "https://thepier5.com",
-      faviconUrl: "https://thepier5.com/favicon.ico",
     });
   });
 
@@ -208,7 +191,6 @@ describe("browser-tab-display", () => {
     expect(pending).toMatchObject({
       title: "Browser",
       url: "https://www.thecapitalgrille.com",
-      faviconUrl: null,
       hasDocumentTitle: false,
     });
 
@@ -224,7 +206,6 @@ describe("browser-tab-display", () => {
     expect(pendingProvision).toMatchObject({
       title: "Browser",
       url: "https://www.thecapitalgrille.com",
-      faviconUrl: null,
       hasDocumentTitle: false,
     });
   });

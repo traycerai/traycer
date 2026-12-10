@@ -84,6 +84,7 @@ describe("HostOverviewPanel — bound-dispatch sequence: accept, park, auto-open
           sessions: null,
           updatesExternallyManaged: null,
           previousExit: null,
+          recordsHub: false,
         }),
         "host.update.check": () => ({
           outcome: "ok" as const,
@@ -205,6 +206,7 @@ describe("HostOverviewPanel — dispatch ownership: ACK racing the cache, an un-
           sessions: null,
           updatesExternallyManaged: null,
           previousExit: null,
+          recordsHub: false,
         }),
         "host.update.check": () => ({
           outcome: "ok" as const,
@@ -276,6 +278,7 @@ describe("HostOverviewPanel — dispatch ownership: ACK racing the cache, an un-
           sessions: null,
           updatesExternallyManaged: null,
           previousExit: null,
+          recordsHub: false,
         }),
       },
     });
@@ -327,6 +330,7 @@ describe("HostOverviewPanel — dispatch ownership: ACK racing the cache, an un-
           sessions: null,
           updatesExternallyManaged: null,
           previousExit: null,
+          recordsHub: false,
         }),
         "host.update.check": () => ({
           outcome: "ok" as const,
@@ -471,6 +475,7 @@ describe("HostOverviewPanel — dispatch ownership: unusable scope and unmount-b
           sessions: null,
           updatesExternallyManaged: null,
           previousExit: null,
+          recordsHub: false,
         }),
         "host.update.check": () => ({
           outcome: "ok" as const,
@@ -622,6 +627,7 @@ describe("HostOverviewPanel — an accepted host-service deregister clears the d
           sessions: null,
           updatesExternallyManaged: null,
           previousExit: null,
+          recordsHub: false,
         }),
         "host.update.check": () => ({
           outcome: "ok" as const,
@@ -728,6 +734,7 @@ describe("HostOverviewPanel — the dialog's Force bypasses the catalog gate (i)
           sessions: null,
           updatesExternallyManaged: null,
           previousExit: null,
+          recordsHub: false,
         }),
         // The catalog does NOT list "1.6.0" — the attempt's own target.
         // Falsifies: routing the dialog's Force through `installForce`
@@ -813,6 +820,7 @@ describe("HostOverviewPanel — the dialog's Force bypasses the catalog gate (i)
           sessions: null,
           updatesExternallyManaged: null,
           previousExit: null,
+          recordsHub: false,
         }),
         "host.update.check": () => ({
           outcome: "ok" as const,
@@ -932,6 +940,7 @@ describe("HostOverviewPanel — a host without the two methods keeps the legacy 
           sessions: null,
           updatesExternallyManaged: null,
           previousExit: null,
+          recordsHub: false,
         }),
         // Registered so "never called" is a fact about the page's routing and
         // not about a handler that was missing anyway.
@@ -1034,6 +1043,7 @@ describe("HostOverviewPanel — the bound methods' cli-failed and dispatch-indet
           sessions: null,
           updatesExternallyManaged: null,
           previousExit: null,
+          recordsHub: false,
         }),
         "host.update.check": () => ({
           outcome: "ok" as const,
@@ -1166,6 +1176,7 @@ describe("HostOverviewPanel — the bound methods' cli-failed and dispatch-indet
             sessions: null,
             updatesExternallyManaged: null,
             previousExit: null,
+            recordsHub: false,
           }),
           "host.update.check": () => ({
             outcome: "ok" as const,

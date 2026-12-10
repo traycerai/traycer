@@ -1,3 +1,4 @@
+import { ANTIGRAVITY_USAGE_REQUIREMENT } from "@/lib/rate-limits/antigravity-usage-capability";
 import { useMemo } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -54,7 +55,15 @@ export function useRunTargetHost(
       hostId,
       queryClient,
       request: (method, params, responseTimeoutMs) =>
-        client.requestWithResponseTimeout(method, params, responseTimeoutMs),
+        client.requestWithOptions(method, params, {
+          responseTimeoutMs,
+          idempotencyKey: null,
+          signal: undefined,
+          requiredHostMethodVersion:
+            params.providerId === "antigravity"
+              ? ANTIGRAVITY_USAGE_REQUIREMENT
+              : null,
+        }),
     };
   }, [client, readiness.hostId, readiness.isReady, queryClient]);
 

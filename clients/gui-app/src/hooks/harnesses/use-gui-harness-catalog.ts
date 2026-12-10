@@ -871,7 +871,8 @@ export function useRefreshHarnessCatalogForClient(
     // `authStatus` cannot stand in for it: the host fills that field from a
     // thirty-second cache and OMITS it once that expires. Nor is invalidating
     // the list enough - a plain refetch serves the last-known verdict while
-    // the host re-probes in the background - so this is the FORCED refresh
+    // the host re-probes in the background, or, for a Codex sign-in kept in
+    // unchanged files, does not ask again at all - so this is the FORCED refresh
     // the Settings and banner refresh buttons use, committed under this
     // host's classic key. Its failure is already toasted by the mutation and
     // must not withhold the catalog refetch below.

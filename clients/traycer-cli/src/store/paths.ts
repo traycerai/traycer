@@ -435,6 +435,18 @@ export function hostEnrollmentRecordPath(
   );
 }
 /**
+ * The enrollment record of one identity in the dev pool
+ * ({@link hostDevIdentityPoolRoot}), named by its subdirectory there.
+ */
+export function hostDevIdentityEnrollmentRecordPath(identity: string): string {
+  return join(
+    hostDevIdentityPoolRoot(),
+    identity,
+    HOST_IDENTITY_SUBDIR,
+    HOST_ENROLLMENT_FILENAME,
+  );
+}
+/**
  * Where `traycer host install --team` leaves a team computer's one-time install token
  * for the host to enroll with; the host deletes it once spent.
  */

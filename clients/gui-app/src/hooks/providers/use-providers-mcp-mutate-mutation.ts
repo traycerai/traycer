@@ -1,5 +1,12 @@
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
+  failedOnPress,
+  pendingOnPress,
+  sendOnPress,
+  useWritePress,
+  type WritePress,
+} from "@/hooks/use-write-press";
+import {
   captureSettingsSaveOrigin,
   type SettingsSaveOrigin,
 } from "@/lib/environment/settings-save-origin";
@@ -10,8 +17,13 @@ import type {
   HostRpcError,
   RequestOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
+  ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
+} from "@traycer/protocol/host";
 import type {
   ProvidersMcpMutateAction,
+  ProviderNativeAccountSelector,
   ProviderNativeScope,
   ProviderMcpServerTransportWrite,
 } from "@traycer/protocol/host/provider-native-schemas";
@@ -30,14 +42,27 @@ import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import {
   isProviderNativeRpcError,
   mapNativeMutateToMcpMutate,
+  mapProvidersListToMcpServers,
   type McpListData,
   type McpMutateData,
+  type ProvidersNativeMutateWireResponse,
 } from "@/hooks/providers/native-response-map";
 import { providersMutationKeys } from "@/lib/query-keys";
-import { providersNativeQueryKeys } from "@/lib/query-keys/providers-native-query-keys";
+import {
+  nativeMcpListParams,
+  providersNativeQueryKeys,
+} from "@/lib/query-keys/providers-native-query-keys";
 import { toastFromHostError } from "@/lib/host-error-toast";
 
 const SAVED_KINDS = ["mcp_server"] as const;
+
+/** The host's own answer, or the list read once a save the service took reached it. */
+type McpMutateAnswer =
+  | {
+      readonly kind: "host";
+      readonly response: ProvidersNativeMutateWireResponse;
+    }
+  | { readonly kind: "service"; readonly data: McpMutateData };
 
 // Count only mutation completions, including writes that structural sharing
 // makes referentially identical. Keep this out of shared list data and let the
@@ -54,6 +79,7 @@ export type McpMutateVariables = {
   readonly providerId: ProviderId;
   readonly scope: ProviderNativeScope;
   readonly workspaceRoot: string | null;
+  readonly account?: ProviderNativeAccountSelector | null;
   readonly mutation:
     | Exclude<ProvidersMcpMutateAction, { action: "add" | "update" }>
     | { readonly action: "add"; readonly name: string }
@@ -74,10 +100,12 @@ interface McpMutateSnapshot {
     readonly providerId: ProviderId;
     readonly scope: ProviderNativeScope;
     readonly workspaceRoot: string | null;
+    readonly account?: ProviderNativeAccountSelector | null;
   };
 }
 
 interface PressedMcpMutation {
+  readonly write: WritePress;
   readonly prepare: PrepareSettingsSave;
   readonly origin: SettingsSaveOrigin;
   readonly client: HostClient<HostRpcRegistry>;
@@ -127,6 +155,7 @@ export function useProvidersMcpMutate(
   const queryClient = useQueryClient();
   const prepareSave = useSettingsSave(client, SAVED_KINDS);
   const cloudSource = useEnvironmentCloud();
+  const press = useWritePress();
   return usePressCapturedMutation<
     McpMutateResult,
     HostRpcError,
@@ -135,6 +164,7 @@ export function useProvidersMcpMutate(
     McpMutateContext
   >(
     () => ({
+      write: press(),
       prepare: prepareSave,
       origin: captureSettingsSaveOrigin(cloudSource),
       client,
@@ -146,11 +176,12 @@ export function useProvidersMcpMutate(
       mutationKey: providersMutationKeys.mcpMutate(),
       onMutate: () => ({ hostId: client.getActiveHostId() }),
       mutationFn: async (variables, pressed) => {
-        const { client: pressedClient, hostId } = pressed;
+        const { write, client: pressedClient, hostId } = pressed;
         const listParams = {
           providerId: variables.providerId,
           scope: variables.scope,
           workspaceRoot: variables.workspaceRoot,
+          account: variables.account,
         };
         const listKey = providersNativeQueryKeys.mcpList(hostId, listParams);
         const listQuery = queryClient.getQueryCache().find({
@@ -175,6 +206,10 @@ export function useProvidersMcpMutate(
         } else {
           mutation = target;
         }
+        const hasAccount =
+          variables.account !== undefined && variables.account !== null;
+        const requiresAccountFloor =
+          hasAccount || variables.providerId === "antigravity";
         const request: RequestOfMethod<
           HostRpcRegistry,
           "providers.nativeMutate"
@@ -182,6 +217,7 @@ export function useProvidersMcpMutate(
           providerId: variables.providerId,
           executableWriteGrant: null,
           expectedEnvironmentId: null,
+          ...(hasAccount ? { account: variables.account } : {}),
           mutation: {
             kind: "mcp",
             scope: variables.scope,
@@ -193,12 +229,59 @@ export function useProvidersMcpMutate(
           method: "providers.nativeMutate",
           request,
         };
-        const response = await sendFollowedSave(
-          await pressed.prepare(save, hostId, pressed.origin),
-          () => pressedClient.request("providers.nativeMutate", request),
-          everyAnswerProposes,
+        const sendToComputer = async (): Promise<McpMutateAnswer> => ({
+          kind: "host",
+          response: await sendOnPress(write, "providers.nativeMutate", () =>
+            requiresAccountFloor
+              ? pressedClient.requestWithSignalRequiringHostMethodVersion(
+                  "providers.nativeMutate",
+                  request,
+                  undefined,
+                  ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
+                )
+              : pressedClient.request("providers.nativeMutate", request),
+          ),
+        });
+        // The list as this computer holds it once it has the service's value.
+        // A server the computer kept through a Remove (a local edit made
+        // since) stays listed; its own Remove of it is a later press.
+        const savedByService = async (): Promise<McpMutateAnswer> => ({
+          kind: "service",
+          data: mapProvidersListToMcpServers({
+            response: await sendOnPress(write, "providers.list", () =>
+              requiresAccountFloor
+                ? pressedClient.requestWithSignalRequiringHostMethodVersion(
+                    "providers.list",
+                    nativeMcpListParams(listParams),
+                    undefined,
+                    ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
+                  )
+                : pressedClient.request(
+                    "providers.list",
+                    nativeMcpListParams(listParams),
+                  ),
+            ),
+          }),
+        });
+        const answer = await failedOnPress(
+          write,
+          "providers.nativeMutate",
+          async () =>
+            sendFollowedSave<McpMutateAnswer>(
+              pendingOnPress(
+                write,
+                await pressed.prepare(save, hostId, pressed.origin),
+              ),
+              sendToComputer,
+              everyAnswerProposes,
+              savedByService,
+            ),
         );
-        return { data: mapNativeMutateToMcpMutate({ response }), snapshot };
+        const data =
+          answer.kind === "host"
+            ? mapNativeMutateToMcpMutate({ response: answer.response })
+            : answer.data;
+        return { data, snapshot };
       },
       onSuccess: ({ data, snapshot }, _variables, ctx) => {
         if (ctx.hostId === null) return;
@@ -273,6 +356,7 @@ export function useProvidersMcpMutate(
               providerId: variables.providerId,
               scope: variables.scope,
               workspaceRoot: variables.workspaceRoot,
+              account: variables.account,
             }),
             exact: true,
           });

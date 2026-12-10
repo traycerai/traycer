@@ -109,8 +109,10 @@ import {
   type HostScope,
 } from "@/components/settings/host-scope/use-host-scope";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
-import { useWorktreeDeleteStreamTransportFactory } from "@/lib/host/use-worktree-delete-stream-transport";
-import type { DurableStreamTransport } from "@/lib/host/durable-stream-transport";
+import {
+  useWorktreeDeleteStreamTransportFactory,
+  type WorktreeDeleteStreamOpener,
+} from "@/lib/host/use-worktree-delete-stream-transport";
 import { useRefreshSpinner } from "@/hooks/use-refresh-spinner";
 import { useRelativeTimestamp } from "@/lib/relative-time";
 import { useWorktreeTaskTitles } from "./use-worktree-task-titles";
@@ -624,7 +626,7 @@ function WorktreeSortMenu(props: {
 
 function WorktreesBody(props: {
   readonly client: HostClient<HostRpcRegistry> | null;
-  readonly openStreamTransport: (hostId: string) => DurableStreamTransport;
+  readonly openStreamTransport: WorktreeDeleteStreamOpener;
   readonly hostId: string | null;
   readonly scope: HostScope;
   readonly onOpenHistory: () => void;
@@ -952,7 +954,7 @@ function useStableRowCallback<Args extends readonly unknown[]>(
 }
 
 export function WorktreesList(props: {
-  readonly openStreamTransport: (hostId: string) => DurableStreamTransport;
+  readonly openStreamTransport: WorktreeDeleteStreamOpener;
   readonly hostId: string;
   // The BASE listing (cheap fields for every row). Per-row activity enrichment
   // arrives lazily through `enrichedByPath`.

@@ -12,6 +12,7 @@ import {
 } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import {
+  cloudPuts,
   HOST_ID,
   enterTour,
   expectSettingsIsCurrent,
@@ -42,7 +43,6 @@ import {
   world,
 } from "@/components/onboarding/__tests__/onboarding-memory-act-fixture";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
-
 import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
 
@@ -172,9 +172,7 @@ describe("the Memory act: Settings reads the host after any way out", () => {
         await walkToMemoryAct();
         await chooseTraycer();
         await clickAdvance();
-        await waitFor(() =>
-          expect(paramsOf("config.agentMemories.set")).toHaveLength(1),
-        );
+        await waitFor(() => expect(cloudPuts()).toHaveLength(1));
         fireEvent.click(screen.getByTestId("onboarding-back"));
         await expectOnStep("providers");
         act(() => world.setGate?.resolve());
@@ -229,7 +227,7 @@ describe("the Memory act: Settings reads the host after any way out", () => {
     await clickAdvance();
     await expectOnStep("session-import");
     await settled();
-    expect(paramsOf("config.agentMemories.set")).toHaveLength(1);
+    expect(cloudPuts()).toHaveLength(1);
     const readsAfterSave = paramsOf("config.agentMemories.get").length;
     expect(readsAfterSave).toBeGreaterThan(readsBefore);
 
@@ -258,7 +256,7 @@ describe("the Memory act: Settings reads the host after any way out", () => {
     await clickAdvance();
     await expectOnStep("session-import");
     await settled();
-    expect(paramsOf("config.agentMemories.set")).toEqual([]);
+    expect(cloudPuts()).toEqual([]);
     expect(paramsOf("providers.setNativeMemory")).toHaveLength(2);
     expect(world.memoriesOn).toBe(false);
 
@@ -284,7 +282,7 @@ describe("the Memory act: Continue and the host's providers", () => {
     fireEvent.keyDown(document.body, { key: "Enter" });
     // The list is still held, so only writes can be waited out.
     await writesAnswered();
-    expect(paramsOf("config.agentMemories.set")).toEqual([]);
+    expect(cloudPuts()).toEqual([]);
     expect(paramsOf("providers.setNativeMemory")).toEqual([]);
     expect(currentStepId()).toBe("agent-memories");
 
@@ -293,7 +291,7 @@ describe("the Memory act: Continue and the host's providers", () => {
     await waitFor(() => expect(advance().hasAttribute("disabled")).toBe(false));
     await clickAdvance();
     await expectOnStep("session-import");
-    expect(paramsOf("config.agentMemories.set")).toHaveLength(1);
+    expect(cloudPuts()).toHaveLength(1);
     expect(paramsOf("providers.setNativeMemory")).toEqual([
       { harnessId: "claude", nativeMemory: false },
       { harnessId: "codex", nativeMemory: false },
@@ -309,7 +307,7 @@ describe("the Memory act: Continue and the host's providers", () => {
 
     await clickAdvance();
     await expectOnStep("session-import");
-    expect(paramsOf("config.agentMemories.set")).toHaveLength(1);
+    expect(cloudPuts()).toHaveLength(1);
     expect(paramsOf("providers.setNativeMemory")).toEqual([]);
   });
 
@@ -325,7 +323,7 @@ describe("the Memory act: Continue and the host's providers", () => {
 
     await clickAdvance();
     await expectOnStep("session-import");
-    expect(paramsOf("config.agentMemories.set")).toHaveLength(1);
+    expect(cloudPuts()).toHaveLength(1);
     expect(paramsOf("providers.setNativeMemory")).toEqual([]);
   });
 });
@@ -490,9 +488,7 @@ describe("the Memory act: work that outlives the tour", () => {
     await chooseTraycer();
     await providerSwitch("codex");
     await clickAdvance();
-    await waitFor(() =>
-      expect(paramsOf("config.agentMemories.set")).toHaveLength(1),
-    );
+    await waitFor(() => expect(cloudPuts()).toHaveLength(1));
   }
 
   it("does not finish the tour a second time when it was skipped while the save ran", async () => {
@@ -613,9 +609,7 @@ describe("the Memory act: a save that lands after Skip with another act after it
     await chooseTraycer();
     await providerSwitch("codex");
     await clickAdvance();
-    await waitFor(() =>
-      expect(paramsOf("config.agentMemories.set")).toHaveLength(1),
-    );
+    await waitFor(() => expect(cloudPuts()).toHaveLength(1));
     fireEvent.click(screen.getByTestId("onboarding-skip"));
     tracked.mockClear();
 

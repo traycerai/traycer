@@ -25,10 +25,13 @@ vi.mock("electron", () => ({
 
 vi.mock("../../app/logger", () => ({
   log: {
+    debug: vi.fn(),
     info: vi.fn(),
     warn: vi.fn(),
   },
   describeLogError: (err: unknown) => String(err),
+  isDebugEnabled: () => false,
+  sanitizeLogFields: (fields: unknown) => fields,
 }));
 
 vi.mock("../../app/cert-trust", () => ({
@@ -53,6 +56,7 @@ vi.mock("../../browser-view/browser-session", () => ({
   BROWSER_VIEW_EPHEMERAL_PARTITION: "traycer-browser-ephemeral",
   onBrowserPrimaryProfileDelta: vi.fn(() => () => undefined),
   onBrowserViewCertificateError: vi.fn(),
+  onBrowserViewPasskeyRequest: vi.fn(),
   onBrowserViewDownloadChange: vi.fn(),
   readBrowserViewPendingCertificateError: vi.fn(() => null),
   registerBrowserViewWebContents: vi.fn(),
@@ -99,6 +103,12 @@ vi.mock("../../browser-view/storage/browser-storage-state", () => ({
   ),
   clearBrowserSite: vi.fn(() => Promise.resolve()),
   clearBrowserSiteLocalStorage: vi.fn(() => Promise.resolve()),
+  browserStorageCookies: vi.fn(() => []),
+  cookieKeyId: (key: {
+    readonly domain: string;
+    readonly name: string;
+    readonly path: string;
+  }) => `${key.domain}\u0000${key.name}\u0000${key.path}`,
 }));
 
 vi.mock("../../browser-sessions/browser-sessions-transport", () => ({

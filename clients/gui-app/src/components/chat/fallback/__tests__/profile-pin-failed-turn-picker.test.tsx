@@ -74,6 +74,13 @@ vi.mock("@/hooks/host/use-host-directory-entry", async () =>
 vi.mock("@/hooks/host/use-host-directory-list-query", async () =>
   (await import("./routing-picker-kit")).hostDirectoryListModule(),
 );
+// These picker fixtures do not connect to a host to read its environment.
+vi.mock("@/hooks/bots/use-host-environment-bindings-query", () => ({
+  useHostEnvironmentBindings: () => ({
+    ownSettingsHostIds: [],
+    byHostId: new Map(),
+  }),
+}));
 vi.mock("@/hooks/rate-limits/use-profile-usage-comparison", async () =>
   (await import("./routing-picker-kit")).usageComparisonModule(),
 );

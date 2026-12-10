@@ -55,8 +55,10 @@ final class SandboxBridgeGuard: NSObject, WKScriptMessageHandler {
 
 /// Cancels a subframe navigation to any app-origin URL other than the sandbox
 /// loader, before the request. The shell's `frame-src 'self'` keeps the
-/// sandbox frame on the app origin; this keeps it on the loader. Everything
-/// else - every main-frame decision included - is Capacitor's own delegate.
+/// sandbox frame on the app origin; this keeps it on the loader. The app's
+/// guard also reports the page's content process ending before Capacitor
+/// recovers (`reportsProcessEnd`). Everything else - every main-frame decision
+/// included - is Capacitor's own delegate.
 final class SandboxNavigationGuard: NSObject, WKNavigationDelegate {
     static let loaderPath = "/sandbox/index.html"
     private static let decideActionSelector = NSSelectorFromString(
@@ -70,10 +72,14 @@ final class SandboxNavigationGuard: NSObject, WKNavigationDelegate {
 
     private weak var inner: WKNavigationDelegate?
     private let appOrigin: URL
+    /// One page process can end several web views at once, and is reported
+    /// once: by the app's web view, whose report names the screen it showed.
+    private let reportsProcessEnd: Bool
 
-    init(inner: WKNavigationDelegate, appOrigin: URL) {
+    init(inner: WKNavigationDelegate, appOrigin: URL, reportsProcessEnd: Bool) {
         self.inner = inner
         self.appOrigin = appOrigin
+        self.reportsProcessEnd = reportsProcessEnd
     }
 
     func webView(
@@ -91,6 +97,14 @@ final class SandboxNavigationGuard: NSObject, WKNavigationDelegate {
             return
         }
         inner.webView?(webView, decidePolicyFor: navigationAction, decisionHandler: decisionHandler)
+    }
+
+    /// Capacitor's handler reloads the page, so it must still run.
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if reportsProcessEnd {
+            CrashReporting.reportWebContentProcessEnded(.main)
+        }
+        inner?.webViewWebContentProcessDidTerminate?(webView)
     }
 
     static func isBlockedSubframeNavigation(_ action: WKNavigationAction, appOrigin: URL) -> Bool {

@@ -486,10 +486,15 @@ export class BrowserAnnotationSession {
    * session decodes `Page.getFrameTree` / `Page.createIsolatedWorld` exactly
    * the way every other consumer does. A malformed reply while the debugger is
    * still attached is reported as the absent-frame / absent-world outcome the
-   * caller already handles; losing the debugger keeps rejecting.
+   * caller already handles; losing the debugger keeps rejecting. Only these
+   * two reads: they go out as raw commands, past the answers
+   * `BrowserDebugSession.dispatchAround` gives itself (a reload).
    */
   private async dispatchCurated(
-    command: BrowserCdpCommand,
+    command: Extract<
+      BrowserCdpCommand,
+      { readonly kind: "cdpGetFrameTree" | "cdpCreateIsolatedWorld" }
+    >,
   ): Promise<BrowserCdpResult | null> {
     try {
       return await dispatchCuratedCdp(

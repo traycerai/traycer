@@ -19,10 +19,7 @@ import {
   browserTabCloseLabel,
   useBrowserTabClose,
 } from "@/components/epic-canvas/sidebar/use-browser-tab-close";
-import {
-  browserTabOrigin,
-  type SettledTabIdentity,
-} from "@/lib/browser-view/browser-tab-display";
+import { type SettledTabIdentity } from "@/lib/browser-view/browser-tab-display";
 import { cn } from "@/lib/utils";
 import { makeBrowserSessionTileRef } from "@/stores/epics/canvas/tile-schema/browser-tile";
 import { useIsActiveTile } from "@/stores/epics/canvas/store";
@@ -188,11 +185,6 @@ export function BrowserTabRow(props: BrowserTabRowProps) {
             }}
           >
             <BrowserFavicon
-              faviconUrl={
-                browserTabOrigin(tab.url) === browserTabOrigin(identity.url)
-                  ? identity.faviconUrl
-                  : null
-              }
               isolated={session.profile === "isolated"}
               className="size-4"
             />

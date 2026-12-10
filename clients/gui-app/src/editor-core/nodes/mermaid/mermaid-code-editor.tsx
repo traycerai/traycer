@@ -1,12 +1,89 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import CodeMirror, {
   type ReactCodeMirrorRef,
+  basicSetup,
   EditorView,
+  ExternalChange,
   keymap,
 } from "@uiw/react-codemirror";
-import { Prec } from "@codemirror/state";
+import { Compartment, EditorSelection, Prec } from "@codemirror/state";
 import { useCodeMirrorTheme } from "@/editor-core/use-code-mirror-theme";
 import { mermaidStreamLanguage } from "./mermaid-simple-mode";
+
+const sourceSetup = new Compartment();
+const sourceSetupOptions = {
+  lineNumbers: false,
+  foldGutter: false,
+  highlightActiveLine: false,
+  highlightActiveLineGutter: false,
+  autocompletion: false,
+  indentOnInput: false,
+};
+const sourceSetupExtensions = basicSetup(sourceSetupOptions);
+const setupWithoutHistory = basicSetup({
+  ...sourceSetupOptions,
+  history: false,
+});
+
+export interface MermaidSource {
+  readonly view: EditorView;
+  readonly hasDeferredKey: () => boolean;
+  readonly flushInput: () => void;
+  readonly rebase: (code: string) => void;
+}
+
+function hasSourceObserver(view: EditorView): view is EditorView & {
+  observer: { forceFlush: () => void; delayedAndroidKey: unknown };
+} {
+  const observer: unknown = "observer" in view ? view.observer : null;
+  return (
+    typeof observer === "object" &&
+    observer !== null &&
+    "delayedAndroidKey" in observer &&
+    "forceFlush" in observer &&
+    typeof observer.forceFlush === "function"
+  );
+}
+
+function sourceHandle(view: EditorView): MermaidSource {
+  if (!hasSourceObserver(view))
+    throw new Error("Cannot flush Mermaid source input");
+  return {
+    view,
+    hasDeferredKey: () => view.observer.delayedAndroidKey !== null,
+    flushInput: () => {
+      // A native keystroke may still be queued in CodeMirror's DOM observer.
+      // Read it before deciding whether this source is clean.
+      view.observer.forceFlush();
+    },
+    rebase: (code) => {
+      const state = view.state;
+      if (code === state.doc.toString()) return;
+      // Keep the mounted view and its selections. Undo on the rebased
+      // document begins at the installed source.
+      const cut = state.update({
+        effects: sourceSetup.reconfigure(setupWithoutHistory),
+        changes: { from: 0, to: state.doc.length, insert: code },
+        selection: EditorSelection.create(
+          state.selection.ranges.map((range) =>
+            EditorSelection.range(
+              Math.min(range.anchor, code.length),
+              Math.min(range.head, code.length),
+            ),
+          ),
+          state.selection.mainIndex,
+        ),
+        annotations: ExternalChange.of(true),
+      });
+      view.dispatch([
+        cut,
+        cut.state.update({
+          effects: sourceSetup.reconfigure(sourceSetupExtensions),
+        }),
+      ]);
+    },
+  };
+}
 
 export interface MermaidCodeEditorProps {
   readonly value: string;
@@ -22,6 +99,8 @@ export interface MermaidCodeEditorProps {
    */
   readonly focusOnMount: boolean;
   readonly placeholder: string;
+  readonly onSourceView: (source: MermaidSource | null) => void;
+  readonly onSourceUpdate: () => void;
 }
 
 /**
@@ -48,11 +127,16 @@ export function MermaidCodeEditor(props: MermaidCodeEditorProps) {
     props;
 
   const ref = useRef<ReactCodeMirrorRef>(null);
-  const latestValueRef = useRef(value);
-  useEffect(() => {
-    latestValueRef.current = value;
-  }, [value]);
-
+  const { onSourceView } = props;
+  const onCreateEditor = useCallback(
+    (view: EditorView) => {
+      onSourceView(sourceHandle(view));
+    },
+    [onSourceView],
+  );
+  useEffect(() => () => onSourceView(null), [onSourceView]);
+  // The mounted view receives successor changes synchronously at install.
+  const [initialValue] = useState(value);
   const cmTheme = useCodeMirrorTheme();
 
   // Imperative focus on mount. Tied to a `ref` - the CodeMirror view is
@@ -76,6 +160,7 @@ export function MermaidCodeEditor(props: MermaidCodeEditorProps) {
   // Precedence-high keymap so our bindings win over CodeMirror defaults.
   const extensions = useMemo(
     () => [
+      sourceSetup.of(sourceSetupExtensions),
       mermaidStreamLanguage,
       EditorView.lineWrapping,
       Prec.high(
@@ -114,18 +199,13 @@ export function MermaidCodeEditor(props: MermaidCodeEditorProps) {
     <div className="tc-node-mermaid__codemirror">
       <CodeMirror
         ref={ref}
-        value={value}
+        onCreateEditor={onCreateEditor}
+        onUpdate={props.onSourceUpdate}
+        value={initialValue}
         height="100%"
         theme={cmTheme}
         placeholder={placeholder}
-        basicSetup={{
-          lineNumbers: false,
-          foldGutter: false,
-          highlightActiveLine: false,
-          highlightActiveLineGutter: false,
-          autocompletion: false,
-          indentOnInput: false,
-        }}
+        basicSetup={false}
         extensions={extensions}
         onChange={updateCode}
       />

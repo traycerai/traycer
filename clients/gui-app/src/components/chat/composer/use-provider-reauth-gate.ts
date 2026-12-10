@@ -159,7 +159,7 @@ function profileRowNeedsSignIn(profile: ProviderProfile): boolean {
   );
 }
 
-/** The send button's hint while either composer's gate refuses a send. */
+/** The send button's hint while either composer's gate refuses a send for a sign-in. */
 export const SIGNED_OUT_SEND_HINT =
   "Signed out of the provider — sign in to send messages";
 

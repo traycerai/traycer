@@ -81,7 +81,13 @@ const HOST_ENTRIES = [
 // `selectById` is the ONLY thing this suite asserts about the binding: it must
 // never be reached from a composer pick again.
 vi.mock("@/lib/host", () => ({
-  useHostBinding: () => ({ directory: { selectById: mocks.selectById } }),
+  useHostBinding: () => ({
+    directory: {
+      selectById: mocks.selectById,
+      getLocalHostId: () => null,
+      onChange: () => ({ dispose: () => undefined }),
+    },
+  }),
   useHostClient: () => null,
   // The SPINE, a separate export.
   useHostRuntimeClient: () => null,

@@ -52,12 +52,12 @@ export const logoutCommand: CommandFn = async (ctx): Promise<CommandResult> => {
   if (signOut.outcome !== "deleted" && signOut.outcome !== "superseded") {
     // `lock-busy` (another traycer process holds the credentials lock) or
     // `commit-failed`. Neither can claim signed-out - but neither can claim
-    // still-signed-in either: `commitMutation` DELETES the credentials file at
-    // its apply step and only then finalizes the sidecar, so a finalize fault
-    // returns `commit-failed` with the file already gone. The message says
-    // "could not confirm" because that is the whole of what is known, and
-    // points at the one action that resolves it either way - logout is
-    // idempotent, so re-running is always safe.
+    // still-signed-in either: `commitMutation` records the sign-out before its
+    // delete, so a delete fault returns `commit-failed` with that record left
+    // for the next credentials acquisition, by any process, to complete. The
+    // message says "could not confirm" because that is the whole of what is
+    // known, and points at the one action that resolves it either way - logout
+    // is idempotent, so re-running is always safe.
     throw cliError({
       code: CLI_ERROR_CODES.UNEXPECTED,
       message:

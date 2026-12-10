@@ -15,6 +15,7 @@
     "./comments/*": "./src/comments/*.ts",
     "./common/*": "./src/common/*.ts",
     "./crypto/noise": "./src/crypto/noise/index.ts",
+    "./crypto/pq": "./src/crypto/pq/index.ts",
     "./config": "./src/config/index.ts",
     "./config/*": "./src/config/*.ts",
     "./host": "./src/host/index.ts",
@@ -25,6 +26,7 @@
     "./host-transport/chunking": "./src/host-transport/chunking.ts",
     "./host-transport/backoff": "./src/host-transport/backoff.ts",
     "./host-transport/dial-priority": "./src/host-transport/dial-priority.ts",
+    "./host-transport/dispatch-lifetime": "./src/host-transport/dispatch-lifetime.ts",
     "./host-transport/relay-attach-url": "./src/host-transport/relay-attach-url.ts",
     "./host-transport/stream-session": "./src/host-transport/stream-session.ts",
     "./host-transport/stream-websocket": "./src/host-transport/stream-websocket.ts",
@@ -77,6 +79,10 @@
         "types": "./dist/src/crypto/noise/index.d.ts",
         "import": "./dist/src/crypto/noise/index.js"
       },
+      "./crypto/pq": {
+        "types": "./dist/src/crypto/pq/index.d.ts",
+        "import": "./dist/src/crypto/pq/index.js"
+      },
       "./config": {
         "types": "./dist/src/config/index.d.ts",
         "import": "./dist/src/config/index.js"
@@ -116,6 +122,10 @@
       "./host-transport/dial-priority": {
         "types": "./dist/src/host-transport/dial-priority.d.ts",
         "import": "./dist/src/host-transport/dial-priority.js"
+      },
+      "./host-transport/dispatch-lifetime": {
+        "types": "./dist/src/host-transport/dispatch-lifetime.d.ts",
+        "import": "./dist/src/host-transport/dispatch-lifetime.js"
       },
       "./host-transport/relay-attach-url": {
         "types": "./dist/src/host-transport/relay-attach-url.d.ts",
@@ -208,6 +218,7 @@
   },
   "dependencies": {
     "@noble/curves": "^2.4.0",
+    "@noble/post-quantum": "0.7.1",
     "async-mutex": "^0.5.0",
     "fflate": "^0.8.3",
     "tldts": "7.4.10",

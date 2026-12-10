@@ -39,7 +39,10 @@ interface HarnessProps {
     content: JsonContent,
     selection: { from: number; to: number },
   ) => void;
-  readonly onSelectionChange: (selection: { from: number; to: number }) => void;
+  readonly onSelectionChange: (
+    selection: { from: number; to: number },
+    documentChanged: boolean,
+  ) => void;
   readonly initialContent: JsonContent;
   readonly initialSelection: { from: number; to: number } | null;
   readonly onEditorReady: (() => void) | null;
@@ -80,7 +83,6 @@ function Harness(props: HarnessProps) {
       onDragOver={() => undefined}
       onDrop={() => undefined}
       onKeyDown={undefined}
-      interceptKeyDown={null}
       onFocus={() => undefined}
       onBlur={() => undefined}
       onEditorReady={onEditorReady}
@@ -249,6 +251,48 @@ describe("ComposerPromptEditor document vs selection contract", () => {
     getJSONSpy.mockRestore();
   });
 
+  it("reports a typed change's caret as documentChanged, with the same caret on onDocumentChange, and a caret move alone as not", async () => {
+    const onDocumentChange = vi.fn();
+    const onSelectionChange = vi.fn();
+    const handleRef: { current: ComposerPromptEditorHandle | null } = {
+      current: null,
+    };
+    const { container } = render(
+      <Harness
+        onEditorReady={null}
+        handleRef={handleRef}
+        onDocumentChange={onDocumentChange}
+        onSelectionChange={onSelectionChange}
+        initialContent={emptyDoc()}
+        initialSelection={null}
+      />,
+    );
+    await flushEditor();
+    const handle = handleRef.current;
+    if (handle === null) throw new Error("editor handle missing");
+    onDocumentChange.mockClear();
+    onSelectionChange.mockClear();
+
+    act(() => {
+      handle.insertDictatedText("typed");
+    });
+
+    const { from, to } = editorOf(mountedInput(container)).state.selection;
+    const caret = { from, to };
+    expect(onSelectionChange.mock.calls).toEqual([[caret, true]]);
+    expect(onDocumentChange.mock.calls).toEqual([[handle.getJSON(), caret]]);
+    expect(JSON.stringify(handle.getJSON())).toContain("typed");
+
+    onDocumentChange.mockClear();
+    onSelectionChange.mockClear();
+    act(() => {
+      editorOf(mountedInput(container)).commands.setTextSelection(2);
+    });
+
+    expect(onDocumentChange).not.toHaveBeenCalled();
+    expect(onSelectionChange.mock.calls).toEqual([[{ from: 2, to: 2 }, false]]);
+  });
+
   it("syncContent announces a computed caret without echoing projected content or a supplied selection", async () => {
     // A genuinely different document must exercise the projection guard.
     const onDocumentChange = vi.fn();
@@ -291,7 +335,7 @@ describe("ComposerPromptEditor document vs selection contract", () => {
     });
 
     expect(onDocumentChange).not.toHaveBeenCalled();
-    expect(onSelectionChange.mock.calls).toEqual([[{ from: 8, to: 8 }]]);
+    expect(onSelectionChange.mock.calls).toEqual([[{ from: 8, to: 8 }, false]]);
   });
 
   it("resetContent starts a new undo history, so neither undo nor redo brings back what it replaced", async () => {

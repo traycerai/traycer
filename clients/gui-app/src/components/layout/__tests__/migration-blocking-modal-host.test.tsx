@@ -1,5 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { MigrationBlockingModalHost } from "@/components/layout/dialogs/migration-blocking-modal-host";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useMigrationRunStore } from "@/stores/migration/migration-run-store";
@@ -18,6 +24,7 @@ describe("<MigrationBlockingModalHost />", () => {
 
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     useMigrationRunStore.setState({ runs: new Map(), remoteRunning: false });
     useDesktopDialogStore.setState({
       activeDialog: null,
@@ -64,5 +71,33 @@ describe("<MigrationBlockingModalHost />", () => {
         source: "Data migration",
       },
     });
+  });
+
+  it("gives focus back to the field being typed in when the migration ends", async () => {
+    render(
+      <>
+        <input aria-label="Composer" />
+        <MigrationBlockingModalHost />
+      </>,
+    );
+    const field = screen.getByRole("textbox", { name: "Composer" });
+    field.focus();
+
+    act(() => {
+      useMigrationRunStore.getState().markRunning(HOST);
+    });
+    const modal = await screen.findByTestId("migration-blocking-modal");
+    expect(modal.contains(document.activeElement)).toBe(true);
+
+    vi.useFakeTimers();
+    act(() => {
+      useMigrationRunStore.getState().reset(HOST);
+    });
+    await act(async () => {
+      await vi.runAllTimersAsync();
+    });
+
+    expect(screen.queryByTestId("migration-blocking-modal")).toBeNull();
+    expect(document.activeElement).toBe(field);
   });
 });

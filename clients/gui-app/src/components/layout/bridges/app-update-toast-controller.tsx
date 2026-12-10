@@ -19,10 +19,9 @@ import {
 } from "@/lib/app-update-analytics";
 import { requestAppUpdateInstall } from "@/lib/app-update/request-app-update-install";
 import {
-  gateBlocksApp,
+  narratorDialogOverApp,
   useHostReadinessController,
   useSurfaceReadiness,
-  windowNarratorOwns,
 } from "@/components/layout/host-readiness-controller-context";
 import { useShellLocalPlaneAdmission } from "@/hooks/auth/use-shell-local-plane-admission";
 
@@ -35,26 +34,72 @@ const APP_UPDATE_REPORT_CONTEXT = createReportIssueContext({
   source: "App update",
 });
 
-interface DownloadProgressToastState {
-  dismissed: boolean;
-  active: boolean;
+type AppUpdateStatus = DesktopAppUpdateSnapshot["status"];
+
+/**
+ * The update toast the person closed, so that later snapshots do not keep
+ * putting it back. A closed toast stays closed while its status lasts: a newer
+ * build replacing the offer, or a download progress tick, updates an open toast
+ * but never reopens a closed one.
+ *
+ * A closed offer reopens for the answer to a check the person ran after
+ * closing it. The snapshot itself says so (a manual check, answered after the
+ * close), because the "checking" in between can go unseen: renders batch, and
+ * the host dialog holds toasts back.
+ */
+interface UpdateToastState {
+  // The status of the toast this controller last put up. Sonner merges a
+  // replacement into the toast it replaces, close handlers included, so a close
+  // counts only for the toast still showing.
+  shownStatus: AppUpdateStatus | null;
+  closed: { readonly status: AppUpdateStatus; readonly atMs: number } | null;
 }
 
-function prepareDownloadProgressToast(
-  status: DesktopAppUpdateSnapshot["status"],
-  state: DownloadProgressToastState,
+function isToastClosed(
+  snapshot: DesktopAppUpdateSnapshot,
+  state: UpdateToastState,
 ): boolean {
-  if (status !== "downloading") {
-    // A terminal or reset state ends the dismissal scope. Mark the progress
-    // toast inactive before replacing it because Sonner also invokes
-    // `onDismiss` for programmatic removal and replacement.
-    state.active = false;
-    state.dismissed = false;
-    return true;
+  const closed = state.closed;
+  if (closed === null) return false;
+  const reopened =
+    closed.status !== snapshot.status ||
+    (snapshot.status === "available" &&
+      answersCheckRunAfter(snapshot, closed.atMs));
+  if (reopened) state.closed = null;
+  return !reopened;
+}
+
+function answersCheckRunAfter(
+  snapshot: DesktopAppUpdateSnapshot,
+  atMs: number,
+): boolean {
+  if (
+    snapshot.lastCheckIntent !== "manual" ||
+    snapshot.lastCheckedAt === null
+  ) {
+    return false;
   }
-  if (state.dismissed) return false;
-  state.active = true;
-  return true;
+  return Date.parse(snapshot.lastCheckedAt) > atMs;
+}
+
+function isToastHeldBack(
+  snapshot: DesktopAppUpdateSnapshot,
+  state: UpdateToastState,
+  mountedAtMs: number,
+): boolean {
+  return (
+    isToastClosed(snapshot, state) ||
+    isManualReplayFromBeforeMount(snapshot, mountedAtMs)
+  );
+}
+
+function recordToastClosed(
+  status: AppUpdateStatus,
+  state: UpdateToastState,
+): void {
+  if (state.shownStatus === status) {
+    state.closed = { status, atMs: Date.now() };
+  }
 }
 
 export function AppUpdateToastController(): null {
@@ -89,34 +134,31 @@ export function AppUpdateToastController(): null {
   // (`NarratingWindowHostModal`), so the two cannot disagree about whether a
   // dialog exists for this toast to be dead behind.
   const readiness = useSurfaceReadiness("default-host", null);
-  const { hasBeenDefaultHostReady } = useHostReadinessController();
+  const readinessController = useHostReadinessController();
   const shellAdmission = useShellLocalPlaneAdmission();
-  const narrated =
-    windowNarratorOwns(readiness) &&
-    !gateBlocksApp({
-      readiness,
-      hasBeenReady: hasBeenDefaultHostReady,
-      // SHELL admission, matching `HostReadyGate` and
-      // `NarratingWindowHostModal` exactly. The comment above promises these
-      // cannot disagree about whether a dialog exists for this toast to be
-      // dead behind, and a private `status === "signed-in"` copy here would
-      // break that promise the moment an `unverified` session renders the app:
-      // the gate would be narrating a host while this controller believed
-      // nobody was signed in. The status-only `admitsLocalPlane` now breaks it
-      // in the other direction - a relay-only `unverified` shell is on the auth
-      // surface with no gate behind it at all.
-      signedIn: shellAdmission.admitted,
-      bypassed: false,
-    });
+  const narrated = narratorDialogOverApp({
+    readiness,
+    controller: readinessController,
+    // SHELL admission, matching `HostReadyGate` and
+    // `NarratingWindowHostModal` exactly. The comment above promises these
+    // cannot disagree about whether a dialog exists for this toast to be
+    // dead behind, and a private `status === "signed-in"` copy here would
+    // break that promise the moment an `unverified` session renders the app:
+    // the gate would be narrating a host while this controller believed
+    // nobody was signed in. The status-only `admitsLocalPlane` now breaks it
+    // in the other direction - a relay-only `unverified` shell is on the auth
+    // surface with no gate behind it at all.
+    signedIn: shellAdmission.admitted,
+  });
   const handledSequenceRef = useRef(0);
   const handledReportCapabilityRef = useRef<boolean | null>(null);
   const bridgeRef = useRef<DesktopAppUpdatesBridge | null | undefined>(
     undefined,
   );
   const mountedAtMsRef = useRef<number | null>(null);
-  const downloadProgressToastStateRef = useRef<DownloadProgressToastState>({
-    dismissed: false,
-    active: false,
+  const toastStateRef = useRef<UpdateToastState>({
+    shownStatus: null,
+    closed: null,
   });
 
   useEffect(() => {
@@ -126,8 +168,8 @@ export function AppUpdateToastController(): null {
       bridgeRef.current = bridge;
       handledSequenceRef.current = 0;
       handledReportCapabilityRef.current = null;
-      downloadProgressToastStateRef.current.dismissed = false;
-      downloadProgressToastStateRef.current.active = false;
+      toastStateRef.current.shownStatus = null;
+      toastStateRef.current.closed = null;
       if (!isInitialBridge) {
         mountedAtMsRef.current = Date.now();
       }
@@ -171,49 +213,43 @@ export function AppUpdateToastController(): null {
     if (snapshot.status === "ready" || snapshot.status === "error") {
       settleUpdateDownloadOutcome(snapshot.status, snapshot.errorMessage);
     }
-    const mountedAtMs = mountedAtMsRef.current;
-    if (isManualReplayFromBeforeMount(snapshot, mountedAtMs)) {
+    if (
+      isToastHeldBack(snapshot, toastStateRef.current, mountedAtMsRef.current)
+    ) {
       return;
     }
 
-    showPreparedAppUpdateToast(
-      snapshot,
-      {
-        onDownload: () => {
-          trackUpdateDownloadStarted("direct_ui");
-          void bridge.downloadUpdate();
-        },
-        // "Restart" installs straight away UNLESS some epic holds work that can
-        // never sync. The old comment here read "the click is the confirmation,
-        // and the host keeps running agents across the app restart" - both
-        // clauses are still true and neither covers this: the click confirms a
-        // RESTART, not the discarding of editor work the user was never told
-        // about, and "agents keep running" is a promise about agents, not about a
-        // retained `Y.Doc` with no transport for the host to keep anything alive
-        // through.
-        onRestart: () => {
-          trackUpdateRestartRequested("direct_ui");
-          void requestAppUpdateInstall(bridge);
-        },
-        onViewInstructions: () => {
-          Analytics.getInstance().track(
-            AnalyticsEvent.UpdateInstallGuidanceOpened,
-            { source: "direct_ui" },
-          );
-          openInstallGuidance();
-        },
-        onReportIssue: reportIssueAvailable
-          ? () => openReportIssueWithContext(APP_UPDATE_REPORT_CONTEXT)
-          : null,
-        onDownloadProgressDismiss: () => {
-          const state = downloadProgressToastStateRef.current;
-          if (!state.active) return;
-          state.dismissed = true;
-          state.active = false;
-        },
+    toastStateRef.current.shownStatus = snapshot.status;
+    showAppUpdateToast(snapshot, {
+      onDownload: () => {
+        trackUpdateDownloadStarted("direct_ui");
+        void bridge.downloadUpdate();
       },
-      downloadProgressToastStateRef.current,
-    );
+      // "Restart" installs straight away UNLESS some epic holds work that can
+      // never sync. The old comment here read "the click is the confirmation,
+      // and the host keeps running agents across the app restart" - both
+      // clauses are still true and neither covers this: the click confirms a
+      // RESTART, not the discarding of editor work the user was never told
+      // about, and "agents keep running" is a promise about agents, not about a
+      // retained `Y.Doc` with no transport for the host to keep anything alive
+      // through.
+      onRestart: () => {
+        trackUpdateRestartRequested("direct_ui");
+        void requestAppUpdateInstall(bridge);
+      },
+      onViewInstructions: () => {
+        Analytics.getInstance().track(
+          AnalyticsEvent.UpdateInstallGuidanceOpened,
+          { source: "direct_ui" },
+        );
+        openInstallGuidance();
+      },
+      onReportIssue: reportIssueAvailable
+        ? () => openReportIssueWithContext(APP_UPDATE_REPORT_CONTEXT)
+        : null,
+      onToastClosed: (status) =>
+        recordToastClosed(status, toastStateRef.current),
+    });
   }, [
     bridge,
     snapshot,
@@ -231,18 +267,7 @@ interface AppUpdateToastActions {
   readonly onRestart: () => void;
   readonly onViewInstructions: () => void;
   readonly onReportIssue: (() => void) | null;
-  readonly onDownloadProgressDismiss: () => void;
-}
-
-function showPreparedAppUpdateToast(
-  snapshot: DesktopAppUpdateSnapshot,
-  actions: AppUpdateToastActions,
-  downloadProgressState: DownloadProgressToastState,
-): void {
-  if (!prepareDownloadProgressToast(snapshot.status, downloadProgressState)) {
-    return;
-  }
-  showAppUpdateToast(snapshot, actions);
+  readonly onToastClosed: (status: AppUpdateStatus) => void;
 }
 
 function showAppUpdateToast(
@@ -271,6 +296,8 @@ function showAppUpdateToast(
           description: snapshot.installBlockedReason,
           duration: APP_UPDATE_TRANSIENT_TOAST_DURATION_MS,
           cancel: null,
+          onDismiss: () => actions.onToastClosed("available"),
+          onAutoClose: () => actions.onToastClosed("available"),
         });
         return;
       }
@@ -291,6 +318,7 @@ function showAppUpdateToast(
           description: null,
           duration: Infinity,
           cancel: null,
+          onDismiss: () => actions.onToastClosed("available"),
         },
       );
       return;
@@ -303,7 +331,7 @@ function showAppUpdateToast(
             : `${snapshot.downloadProgress}% complete`,
         duration: Infinity,
         cancel: null,
-        onDismiss: actions.onDownloadProgressDismiss,
+        onDismiss: () => actions.onToastClosed("downloading"),
       });
       return;
     case "ready":

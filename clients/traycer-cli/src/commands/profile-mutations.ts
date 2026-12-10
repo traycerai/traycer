@@ -19,6 +19,7 @@ import {
   signedOutCliError,
   storedCredentialRejectedCliError,
 } from "../internal/host-door-words";
+import { handSaveToRunningHost } from "../internal/config-host-write";
 import {
   callHostRpcWithDispatch,
   PLAIN_DISPATCH,
@@ -78,8 +79,14 @@ function requireRecordEnvironment(environmentId: string | undefined): string {
   return environmentId;
 }
 
+/**
+ * Sends a write of a record in `environmentId` to authn under the stored
+ * sign-in the list was read with. An accepted write is handed to the running
+ * host before this returns, so the list it serves next already has it.
+ */
 async function withRecordSignIn<Answer extends { readonly kind: string }>(
   listedAuth: HostAuth,
+  environmentId: string,
   send: (authnBaseUrl: string, token: string) => Promise<Answer>,
 ): Promise<Exclude<Answer, { readonly kind: "unauthorized" }>> {
   const auth = await resolveHostAuth("required");
@@ -89,7 +96,7 @@ async function withRecordSignIn<Answer extends { readonly kind: string }>(
     auth.authnBaseUrl !== listedAuth.authnBaseUrl
   )
     throw storedCredentialRejectedCliError();
-  return await askWithStoredSignIn(
+  const answer = await askWithStoredSignIn(
     listedAuth.userId,
     auth,
     (token) => send(auth.authnBaseUrl, token),
@@ -98,6 +105,9 @@ async function withRecordSignIn<Answer extends { readonly kind: string }>(
       notConfirmed: storedCredentialRejectedCliError,
     },
   );
+  if (answer.kind === "ok")
+    await handSaveToRunningHost(listedAuth, environmentId);
+  return answer;
 }
 
 function recordActionError(
@@ -140,16 +150,22 @@ export function buildProfileRenameCommand(opts: {
     let savedLabel = label;
     if (isSyncedProviderProfile(row)) {
       const recordEnvironmentId = requireRecordEnvironment(environmentId);
-      const named = await withRecordSignIn(auth, (baseUrl, token) =>
-        nameProfileRecordViaHttp(
-          baseUrl,
-          token,
-          recordEnvironmentId,
-          providerId,
-          profileId,
-          label,
-          null,
-        ),
+      const named = await withRecordSignIn(
+        auth,
+        recordEnvironmentId,
+        (baseUrl, token) =>
+          nameProfileRecordViaHttp(
+            baseUrl,
+            token,
+            // A CLI command runs on the one sign-in it read.
+            () => true,
+            recordEnvironmentId,
+            providerId,
+            profileId,
+            label,
+            null,
+            null,
+          ),
       );
       if (named.kind !== "ok") throw recordActionError(named);
       savedLabel = named.name;
@@ -247,14 +263,17 @@ async function setRecordEnabled(
   profileId: string,
   enabled: boolean,
 ): Promise<{ readonly enabled: boolean }> {
-  const result = await withRecordSignIn(auth, (baseUrl, token) =>
+  const result = await withRecordSignIn(auth, environmentId, (baseUrl, token) =>
     setProfileRecordEnabledViaHttp(
       baseUrl,
       token,
+      // A CLI command runs on the one sign-in it read.
+      () => true,
       environmentId,
       GUI_HARNESS_BY_PROVIDER_ID[providerId],
       profileId,
       enabled,
+      null,
       null,
     ),
   );
@@ -344,15 +363,21 @@ export function buildProfileRemoveCommand(opts: {
     if (target === null) {
       await applyProfileAction(providerId, { type: "remove", profileId });
     } else {
-      const removed = await withRecordSignIn(auth, (baseUrl, token) =>
-        removeProfileRecordViaHttp(
-          baseUrl,
-          token,
-          target.environmentId,
-          providerId,
-          profileId,
-          null,
-        ),
+      const removed = await withRecordSignIn(
+        auth,
+        target.environmentId,
+        (baseUrl, token) =>
+          removeProfileRecordViaHttp(
+            baseUrl,
+            token,
+            // A CLI command runs on the one sign-in it read.
+            () => true,
+            target.environmentId,
+            providerId,
+            profileId,
+            null,
+            null,
+          ),
       );
       if (removed.kind !== "ok") throw recordActionError(removed);
       profileId = removed.profileId;

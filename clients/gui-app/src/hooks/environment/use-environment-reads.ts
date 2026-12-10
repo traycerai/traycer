@@ -1,13 +1,14 @@
+import { useEnvironmentStatusQuery } from "@/hooks/environment/use-environment-status-lifecycle";
 import { readServingTierHostId } from "@/lib/host/app-serving-decision";
 import { useEffect, useRef } from "react";
 import { type Query, useQueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
-  EnvironmentLocalOverridesResponse,
   EnvironmentNoticesResponse,
   EnvironmentReviewResponse,
   EnvironmentReviewResponseV11,
   EnvironmentStatusResponseV12,
+  EnvironmentStatusResponseV13,
 } from "@traycer/protocol/host/environment-schemas";
 import {
   readNotices,
@@ -31,6 +32,7 @@ import { ignoreError } from "@/lib/browser-view/ignore-error";
 import {
   DELTA_FED_READS,
   SECRET_READS,
+  STOP_CLEANUP_READS,
 } from "@/lib/environment/delta-fed-reads";
 import { hostQueryKeys } from "@/lib/query-keys";
 
@@ -63,20 +65,63 @@ export function useEnvironmentStatusRead(
   client: HostClient<HostRpcRegistry> | null,
   hostId: string | null,
   enabled: boolean,
-): EnvironmentRead<EnvironmentStatusResponseV12> {
+): EnvironmentRead<EnvironmentStatusResponseV13> {
   const supported = useHostMethodSupport(hostId, "environment.status");
-  const query = useHostQuery<HostRpcRegistry, "environment.status">({
-    cacheKeyIdentity: undefined,
+  const query = useEnvironmentStatusQuery(hostId, {
     client,
-    method: "environment.status",
-    params: {},
     options: { enabled: enabled && supported === true, poll: true },
   });
   const personal = usePersonalEnvironment(
     enabled && query.data?.principal?.kind === "personal",
   );
   useRereadOnRevision(hostId, query.data ?? null, personal.environmentId);
+  useRereadOnStopCleanup(hostId, query.data ?? null);
   return { supported, data: query.data ?? null, isError: query.isError };
+}
+
+/**
+ * What a stopped computer still owes: once sharing has stopped, `items` are
+ * exactly the removals not finished yet. `null` while it shares.
+ */
+function owedRemovals(status: EnvironmentStatusResponseV12): string | null {
+  if (status.stoppedAt === null) return null;
+  return JSON.stringify(
+    status.items.map((item) => [item.kind, item.key, item.status]),
+  );
+}
+
+/**
+ * Re-reads {@link STOP_CLEANUP_READS} when what a stop owes this computer
+ * changes: a stop made here or elsewhere, or a removal it owed finishing. A
+ * finished removal leaves `items` without moving either revision, so the
+ * revision watch above never sees it. The first status a reader sees only
+ * records it.
+ */
+function useRereadOnStopCleanup(
+  hostId: string | null,
+  status: EnvironmentStatusResponseV12 | null,
+): void {
+  const queryClient = useQueryClient();
+  const seen = useRef<{
+    readonly hostId: string | null;
+    readonly owed: string | null;
+  } | null>(null);
+  const owed = status === null ? undefined : owedRemovals(status);
+  useEffect(() => {
+    if (owed === undefined || hostId === null) return;
+    const previous = seen.current;
+    seen.current = { hostId, owed };
+    if (previous === null || previous.hostId !== hostId) return;
+    if (previous.owed === owed) return;
+    for (const method of STOP_CLEANUP_READS) {
+      void queryClient.invalidateQueries({
+        queryKey: hostQueryKeys.methodScope(
+          readServingTierHostId(method, hostId, null, null),
+          method,
+        ),
+      });
+    }
+  }, [hostId, owed, queryClient]);
 }
 
 function aboutThisHost(
@@ -228,20 +273,4 @@ export function useEnvironmentReviewRead(
           recorded: recorded !== null,
         };
   return { supported: true, data, isError: holds.isError };
-}
-
-export function useEnvironmentLocalOverridesRead(
-  client: HostClient<HostRpcRegistry> | null,
-  hostId: string | null,
-  enabled: boolean,
-): EnvironmentRead<EnvironmentLocalOverridesResponse> {
-  const supported = useHostMethodSupport(hostId, "environment.localOverrides");
-  const query = useHostQuery<HostRpcRegistry, "environment.localOverrides">({
-    cacheKeyIdentity: undefined,
-    client,
-    method: "environment.localOverrides",
-    params: {},
-    options: { enabled: enabled && supported === true },
-  });
-  return { supported, data: query.data ?? null, isError: query.isError };
 }

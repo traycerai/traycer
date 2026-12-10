@@ -23,6 +23,10 @@ export const RPC_ERROR_CODES = [
   // Additive and degrade-safe: old peers narrow the unknown code to
   // RPC_ERROR while preserving the response status and message.
   "VERB_NOT_ALLOWED",
+  // The machine's managed command line may not call this method here. Its own
+  // code, so a command line never reads it as an older door's VERB_NOT_ALLOWED.
+  // Additive: an old peer narrows it to RPC_ERROR, keeping status and message.
+  "MANAGED_NOT_AVAILABLE",
   "E_HOST_UNSUPPORTED",
   "WORKTREE_BUSY",
   "WORKTREE_HOLDERS_CHANGED",
@@ -44,6 +48,14 @@ export const RPC_ERROR_CODES = [
   "signed-out-by-person",
   // Additive: an old peer narrows it to RPC_ERROR, keeping status and message.
   "removed-by-person",
+  // A profile refused for its state: missing, disabled, not ready yet, or not
+  // inheritable here. A host sends these only to a caller that lists
+  // CLIENT_CAPABILITY_PROFILE_REFUSAL_CODES_V1; any other caller gets the
+  // older code with the same message.
+  "PROFILE_NOT_FOUND",
+  "PROFILE_DISABLED",
+  "PROFILE_NOT_READY",
+  "PROFILE_NOT_INHERITED",
   // An Add or re-sign-in named an account the environment holds. Additive and
   // degrade-safe: old peers narrow the unknown code to RPC_ERROR, keeping
   // status and message.
@@ -274,9 +286,8 @@ export const RPC_ERROR_CODES = [
   // before the request could be sent.
   "SANDBOX_CREDIT_SHORT",
   "SANDBOX_WAKE_FAILED",
-  // A sandbox host refuses to receive or store a user credential (profile
-  // sync, settings API keys, provider login, browser sign-ins): nothing
-  // secret lives on a sandbox outside the secrets track's broker.
+  // Current hosts raise this only when a team-delivered setting requires a
+  // host bound to the same team.
   "SANDBOX_HOST_REFUSES_CREDENTIALS",
   // The sandbox host's guest configuration (`configureGuest`) has not
   // completed: a harness spawn waited its 30 seconds for it and refused, with

@@ -22,6 +22,7 @@ import { HostIdentityCard } from "@/components/settings/host-scope/host-identity
 import {
   hostOptionCanActivate,
   hostOptionTeamOwner,
+  isTeamComputerElsewhere,
 } from "@/components/settings/host-scope/host-option-model";
 import { HostLifecycleModeLine } from "@/components/settings/host-scope/host-lifecycle-mode-line";
 import {
@@ -51,8 +52,9 @@ import {
   type HostOverviewSelectTab,
 } from "@/components/settings/panels/host-overview-tab-state";
 import { HostOverviewUpdateAction } from "@/components/settings/panels/host-overview-updates";
+import { PreviousAccountRemoval } from "@/components/host/previous-account";
+import { useHostPreviousAccount } from "@/hooks/host/use-host-previous-account";
 import { HostOverviewNotices } from "@/components/settings/panels/host-overview-notices";
-import { HostOverviewAccessTab } from "@/components/settings/panels/host-overview-access-tab";
 import { HostEnvironmentSection } from "@/components/settings/panels/host-environment-section";
 import {
   describeHostOfflineNotice,
@@ -124,14 +126,15 @@ import { useLocalAttemptRecordObservation } from "@/hooks/host/use-local-attempt
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import {
+  type FleetUpdateAttemptPosition,
+  type FleetUpdateObservation,
+  type FleetUpdateView,
   holdsLifecycleGate,
   isQuietUpdateView,
   isRecordObservation,
   offersForceRestart,
+  recordObservationAgesWithTime,
   UNKNOWN_FLEET_UPDATE_VIEW,
-  type FleetUpdateObservation,
-  type FleetUpdateAttemptPosition,
-  type FleetUpdateView,
 } from "@/lib/host/fleet-update/fleet-update-view";
 import { projectLocalUpdate } from "@/lib/host/fleet-update/local-update-projection";
 import {
@@ -253,6 +256,8 @@ export function HostOverviewPanel(props: {
   const { scope } = props;
   const isMobile = useIsMobileViewport();
   const host = scope.host;
+  // Only the owner or a team Admin or Editor can read a held plan.
+  const previousAccount = useHostPreviousAccount(scope.hostId);
 
   // THE SCOPE'S OWN CLIENT, read directly rather than through the ambient
   // binding.
@@ -837,11 +842,14 @@ export function HostOverviewPanel(props: {
   // "Last seen", dropped the page-wide gate, and disengaged the very
   // accelerator that was supposed to keep ahead of it, once per cycle.
   //
-  // What remains is a render per second while this page is open, which is
-  // accepted: the record leg cannot be correct without it, and the surfaces it
-  // re-renders are already re-rendering on a 2 s poll during the window that
-  // matters.
-  const nowMs = useNowMs(LOCAL_RECORD_TICK_MS);
+  // What remains is a render per second while the record can still project
+  // differently later (`recordObservationAgesWithTime`), which is accepted: the
+  // record leg cannot be correct without it, and the surfaces it re-renders are
+  // already re-rendering on a 2 s poll during the window that matters.
+  const nowMs = useNowMs(
+    LOCAL_RECORD_TICK_MS,
+    recordObservationAgesWithTime(localAttemptObservation),
+  );
   // ONE precedence-plus-projection, shared with the landing banner's hook
   // (`projectLocalUpdate`). This page used to call `projectFleetUpdateView`
   // directly with the wire observation alone, so the two surfaces held
@@ -1075,9 +1083,7 @@ export function HostOverviewPanel(props: {
   // other's write was still going.
   const desktopUpdates = useDesktopAppUpdates();
   const automaticActivation =
-    statusLive &&
-    host?.kind !== "sandbox" &&
-    statusQuery.data?.updatesExternallyManaged !== true
+    statusLive && !updatesExternallyManaged
       ? (automaticActivationParkOf(statusQuery.data) ??
         (localAttemptObservation?.activationPollArmed === true
           ? localAttemptObservation
@@ -1694,7 +1700,6 @@ export function HostOverviewPanel(props: {
       foregroundUpdateLine: localForegroundUpdateLine,
     },
     inFlightUpdateKind(operationView) !== null,
-    host.sandbox !== null,
   );
   const renderHeaderActions = (
     primaryAction: ReactNode,
@@ -1702,13 +1707,13 @@ export function HostOverviewPanel(props: {
   ): ReactNode => (
     <HostOverviewHeaderActions
       hostName={displayName}
-      primaryAction={primaryAction}
-      menuItems={
+      primaryAction={
         <>
-          {menuItems}
-          {host.sandbox === null ? null : updateAction}
+          {primaryAction}
+          {updateAction}
         </>
       }
+      menuItems={menuItems}
       restartDegrade={restartDegrade}
       doctorDegrade={doctorDegrade}
       restartPending={restartDialogOwnDispatch}
@@ -1735,12 +1740,11 @@ export function HostOverviewPanel(props: {
             }
           : null
       }
-      teamOwned={host.sandbox?.teamOwned === true}
+      teamOwned={
+        host.sandbox?.teamOwned === true || isTeamComputerElsewhere(host)
+      }
       activateBusy={scope.isActivating}
       onCopyHostId={() => hostIdCopy.copy(host.hostId)}
-      // A sandbox's lifecycle owns the inline slot, so its binding stays in
-      // More. A computer keeps Active or Activate inline, beside Update now.
-      activateInMenu={host.sandbox !== null}
     />
   );
   let headerActions: ReactNode = null;
@@ -1764,7 +1768,7 @@ export function HostOverviewPanel(props: {
       />
     );
   } else if (usable) {
-    headerActions = renderHeaderActions(updateAction, null);
+    headerActions = renderHeaderActions(null, null);
   }
 
   // THE NOTICES STRIP, top to bottom: the offline notice, the update card, the
@@ -1788,11 +1792,21 @@ export function HostOverviewPanel(props: {
   // page's only ones with deadlines.
   const notices = (
     <HostOverviewNotices
+      previousAccount={
+        previousAccount === null ? null : (
+          <PreviousAccountRemoval
+            key={host.hostId}
+            hostId={host.hostId}
+            held={previousAccount}
+            presentation={{ kind: "overview", hostName: displayName }}
+          />
+        )
+      }
       // One notice carrying what the page last knew, in place of every other
       // unreachable wording in the strip - including the update card's
       // retained "Last seen: …", whose phase the notice carries instead.
       offlineNotice={
-        offline
+        offline && previousAccount === null
           ? describeHostOfflineNotice({
               hostName: displayName,
               view: operationView,
@@ -1802,7 +1816,9 @@ export function HostOverviewPanel(props: {
       }
       // Also while a restart hides the offline line: it may be the only way
       // back for a host Settings shows from its account row.
-      offlineRetry={usable ? null : scope.retryEntryStatus}
+      offlineRetry={
+        usable || previousAccount !== null ? null : scope.retryEntryStatus
+      }
       offlineRetryPending={offlineRetryPending}
       // The ATTEMPT, when this peer speaks it. Supersedes the coarse notice
       // rather than sitting beside it — two update lines describing one
@@ -1999,17 +2015,6 @@ export function HostOverviewPanel(props: {
       hostName={displayName}
     />
   );
-  const accessTab = (
-    <HostOverviewAccessTab
-      client={client}
-      hostId={scope.hostId}
-      hostName={displayName}
-      connecting={
-        scope.status === "connecting" || host.health.state === "restarting"
-      }
-      usable={usable}
-    />
-  );
   const dataTab = (
     <HostOverviewDataTab
       client={client}
@@ -2068,7 +2073,19 @@ export function HostOverviewPanel(props: {
   return (
     <>
       <HostIdentityCard
-        host={host}
+        host={
+          previousAccount === null
+            ? host
+            : {
+                ...host,
+                health: {
+                  ...host.health,
+                  label: "Not started",
+                  detail: null,
+                  tone: "warn",
+                },
+              }
+        }
         displayName={displayName}
         version={view.hostVersion ?? host.version}
         // What the HOST says about its own work, which is the fact that decides
@@ -2172,7 +2189,6 @@ export function HostOverviewPanel(props: {
           bodies={{
             installation: installationTab,
             updates: updatesTab,
-            access: accessTab,
             data: dataTab,
             ports: portsTab,
             secrets: secretsTab,

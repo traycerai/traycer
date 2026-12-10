@@ -10,7 +10,10 @@ import {
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
-import { useEpicTabDisplayTitle } from "@/lib/epic-selectors";
+import {
+  NO_CHAT_TITLE_OWNER,
+  useEpicTabDisplayTitle,
+} from "@/lib/epic-selectors";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
@@ -172,6 +175,7 @@ const tile = {
   id: CHAT_ID,
   name: "Untitled agent",
   type: "chat",
+  titleOwner: NO_CHAT_TITLE_OWNER,
   hostId: mockLocalHostEntry.hostId,
 };
 
@@ -210,9 +214,9 @@ describe("useEpicTabDisplayTitle cloud-list fallback", () => {
     const rendered = renderTitle(fixture);
 
     // Before the list answers the snapshot is all there is.
-    expect(rendered.result.current).toBe("Untitled agent");
+    expect(rendered.result.current.display).toBe("Untitled agent");
     await waitFor(() => {
-      expect(rendered.result.current).toBe(CLOUD_TITLE);
+      expect(rendered.result.current.display).toBe(CLOUD_TITLE);
     });
 
     // The record plane catching up hands the title back to the projection
@@ -225,7 +229,7 @@ describe("useEpicTabDisplayTitle cloud-list fallback", () => {
         },
       });
     });
-    expect(rendered.result.current).toBe("Renamed");
+    expect(rendered.result.current.display).toBe("Renamed");
   });
 
   // The wrong row is listed FIRST in each case below, so a lookup that matched
@@ -239,7 +243,7 @@ describe("useEpicTabDisplayTitle cloud-list fallback", () => {
     const rendered = renderTitle(fixture);
 
     await waitFor(() => {
-      expect(rendered.result.current).toBe(CLOUD_TITLE);
+      expect(rendered.result.current.display).toBe(CLOUD_TITLE);
     });
   });
 
@@ -252,7 +256,7 @@ describe("useEpicTabDisplayTitle cloud-list fallback", () => {
     const rendered = renderTitle(fixture);
 
     await waitFor(() => {
-      expect(rendered.result.current).toBe(CLOUD_TITLE);
+      expect(rendered.result.current.display).toBe(CLOUD_TITLE);
     });
   });
 
@@ -272,7 +276,7 @@ describe("useEpicTabDisplayTitle cloud-list fallback", () => {
       await Promise.resolve();
     });
     expect(fixture.requests.value).toBe(0);
-    expect(rendered.result.current).toBe("Untitled agent");
+    expect(rendered.result.current.display).toBe("Untitled agent");
   });
   it("a team host's chat, held as the creator's untitled stand-in, takes the arm row's title", () => {
     const fixture = createFixture([]);
@@ -285,7 +289,7 @@ describe("useEpicTabDisplayTitle cloud-list fallback", () => {
     });
     const rendered = renderTitle(fixture);
 
-    expect(rendered.result.current).toBe(ARM_TITLE);
+    expect(rendered.result.current.display).toBe(ARM_TITLE);
   });
 
   it("after the stand-in retires, the tab keeps the arm row's title", () => {
@@ -294,7 +298,7 @@ describe("useEpicTabDisplayTitle cloud-list fallback", () => {
     armRows.value = [armRow(mockLocalHostEntry.hostId, ARM_TITLE)];
     const rendered = renderTitle(fixture);
 
-    expect(rendered.result.current).toBe(ARM_TITLE);
+    expect(rendered.result.current.display).toBe(ARM_TITLE);
   });
   it("a tab bound to one host never takes the title of a same-id chat held on another", () => {
     const fixture = createFixture([]);
@@ -318,6 +322,38 @@ describe("useEpicTabDisplayTitle cloud-list fallback", () => {
       { wrapper: fixture.Wrapper },
     );
 
-    expect(rendered.result.current).toBe(ARM_TITLE);
+    expect(rendered.result.current.display).toBe(ARM_TITLE);
   });
+
+  it.each([VIEWER_ID, null])(
+    "shows the team stand-in or legacy document title whose owner is %s",
+    (owner) => {
+      const fixture = createFixture([]);
+      fixtures.push(fixture);
+      const name = "Projected title";
+      fixture.handle.store.setState({
+        chats: {
+          allIds: [CHAT_ID],
+          byId: { [CHAT_ID]: { ...projectedChat(name), userId: owner } },
+        },
+      });
+      const rendered = renderHook(
+        () =>
+          useEpicTabDisplayTitle(
+            {
+              ...tile,
+              titleOwner: { ownerUserId: "env_team", withheld: false },
+            },
+            EPIC_ID,
+            null,
+          ),
+        { wrapper: fixture.Wrapper },
+      );
+
+      expect(rendered.result.current).toEqual({
+        display: name,
+        saveable: owner === null ? name : tile.name,
+      });
+    },
+  );
 });

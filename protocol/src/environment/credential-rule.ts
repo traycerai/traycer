@@ -7,12 +7,14 @@ import {
  * The credential rule: whether a value looks like a credential.
  *
  * It judges no variable a person adds: a variable is stored and delivered as
- * typed. Its callers are the migrator's test for a literal credential in a
- * hook or an MCP server (which keeps that entry on its computer), and the
- * display that shows a saved value which looks like a key as dots: the
- * desktop's variable rows and the move sheet. It lives here because
- * `@traycer/protocol` is the one package all of them import; it is pure and
- * browser-safe (no Node imports), like the rest of it.
+ * typed. Its callers are the host's: the migrator's test for a literal
+ * credential in a hook or an MCP server (which keeps that entry on its
+ * computer), the differing rows of a move plan, which the host writes to disk,
+ * and the held change lines of its `environment.review` answer
+ * (`heldFactsOf`), which the app does not draw. The last two show such a value
+ * as dots. It lives here because `@traycer/protocol` is the package the host
+ * imports it from; it is pure and browser-safe (no Node imports), like the
+ * rest of it.
  *
  * Two tests, in order:
  *

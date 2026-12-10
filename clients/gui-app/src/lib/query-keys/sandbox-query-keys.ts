@@ -6,10 +6,9 @@ import type { SandboxCatalogueReadinessRequest } from "@traycer/protocol/host/sa
  */
 export const sandboxQueryKeys = {
   // UNDER the `registeredHostsAll` prefix on purpose: a sandbox row and its
-  // host-list row describe one machine, so the directory's one liveness tick
-  // (`onRegistryPollTick`) refreshes both, and no second timer runs against
-  // traycer-server. Keyed to the live AuthService and signed-in user for the
-  // reason `authQueryKeys.registeredHosts` gives.
+  // host-list row describe one machine, so the directory's liveness tick
+  // (`onRegistryPollTick`) refreshes both. Keyed to the live AuthService and
+  // signed-in user for the reason `authQueryKeys.registeredHosts` gives.
   list: (authService: object, userId: string | null): readonly unknown[] => [
     "auth",
     "registered-hosts",
@@ -45,6 +44,22 @@ export const sandboxQueryKeys = {
     sandboxId,
   ],
   costMissing: (): readonly unknown[] => ["auth", "sandbox-cost", "missing"],
+  // How one sandbox ended. Not under `registeredHostsAll`: a destroyed
+  // sandbox's answer is final, so no tick reads it again. The user id sits
+  // past the part of a key the query log prints.
+  end: (
+    authService: object,
+    userId: string | null,
+    sandboxId: string,
+  ): readonly unknown[] => [
+    "auth",
+    "sandbox",
+    "end",
+    authService,
+    userId,
+    sandboxId,
+  ],
+  endMissing: (): readonly unknown[] => ["auth", "sandbox", "end", "missing"],
   // Under `registeredHostsAll` like the list: the Automations row is a host
   // list row once it exists, so the same tick and the same invalidation
   // refresh it.
@@ -150,16 +165,22 @@ export const sandboxQueryKeys = {
   ],
 };
 
+const sandboxDestroyMutationPrefix = ["auth", "sandbox", "destroy"] as const;
+const sandboxVerbMutationPrefix = ["auth", "sandbox", "verb"] as const;
+
 export const sandboxMutationKeys = {
   // Per account: a create can run for minutes, and one started by another
   // account (before a sign-out) must not hold this account's create form.
   create: (userId: string | null) =>
     ["auth", "sandbox", "create", userId] as const,
+  destroys: () => sandboxDestroyMutationPrefix,
   // Per sandbox, so two destroys never share a pending state.
   destroy: (sandboxId: string) =>
-    ["auth", "sandbox", "destroy", sandboxId] as const,
+    [...sandboxDestroyMutationPrefix, sandboxId] as const,
   // Per sandbox, like destroy: the card's suspend / resume / stop / start.
-  verb: (sandboxId: string) => ["auth", "sandbox", "verb", sandboxId] as const,
+  verbs: () => sandboxVerbMutationPrefix,
+  verb: (sandboxId: string) =>
+    [...sandboxVerbMutationPrefix, sandboxId] as const,
   // Per sandbox: a setup draft's release stopping the sandbox it made. Not
   // under `verb`: the pending-send line counts every pending mutation under
   // that prefix as its own Stop in flight.

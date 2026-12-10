@@ -4,32 +4,80 @@
  * to the live record, so both edits land and every cap holds at apply.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type {
-  DesktopStateTestBridge,
-  DesktopStateTestMain,
-} from "./desktop-state-test-bridge";
+import type { DesktopStateRecordValue } from "../../../../../desktop/src/ipc-contracts/desktop-state-types";
 import {
-  closeMains,
-  createMain,
-  openWindow,
-  reopenedState,
-  seed,
-  THEME_KEY,
-} from "./two-window-preferences.fixture";
+  DesktopStateTestMain,
+  type DesktopStateTestBridge,
+} from "./desktop-state-test-bridge";
 
 const MIRROR_KEY = "traycer-gui-app:composer-mirror-line-seen";
 const FOLDERS_KEY = "traycer-gui-app:workspace-folders";
 const NUDGE_KEY = "traycer-gui-app:share-on-x-nudge";
 const ANNOUNCEMENTS_KEY = "traycer-gui-app:feature-announcements";
+const THEME_KEY = "traycer-gui-app:theme-library";
 const FILE_TREE_KEY = "traycer-gui-app:file-tree";
 const PALETTE_KEY = "traycer-gui-app:command-palette";
 const SETTINGS_KEY = "traycer-gui-app:settings";
 const HOST_ID = "host-1";
 const DAY_MS = 24 * 60 * 60 * 1_000;
 
-async function settle(): Promise<void> {
-  for (let step = 0; step < 30; step += 1) await Promise.resolve();
-  await new Promise((resolve) => setTimeout(resolve, 0));
+const mains: DesktopStateTestMain[] = [];
+/** Every write a window sent to main, so a test awaits main's answer. */
+const sentWrites: Array<Promise<unknown>> = [];
+
+function trackWrites(bridge: DesktopStateTestBridge): DesktopStateTestBridge {
+  const track = <Args extends unknown[], Result>(
+    send: (...args: Args) => Promise<Result>,
+  ): ((...args: Args) => Promise<Result>) => {
+    return (...args) => {
+      const sent = send(...args);
+      sentWrites.push(sent.catch(() => undefined));
+      return sent;
+    };
+  };
+  bridge.setItem = track(bridge.setItem.bind(bridge));
+  bridge.markSeen = track(bridge.markSeen.bind(bridge));
+  bridge.setPins = track(bridge.setPins.bind(bridge));
+  bridge.removeItem = track(bridge.removeItem.bind(bridge));
+  bridge.setClearTime = track(bridge.setClearTime.bind(bridge));
+  return bridge;
+}
+
+async function createMain(): Promise<DesktopStateTestMain> {
+  const main = await DesktopStateTestMain.create();
+  mains.push(main);
+  return main;
+}
+
+/** A window: its own module graph, opened on its own bridge to `main`. */
+async function openWindow(
+  main: DesktopStateTestMain,
+  windowId: string,
+): Promise<void> {
+  vi.resetModules();
+  const storage = await import("@/lib/persist/preference-storage");
+  await storage.openDesktopPreferences(
+    trackWrites(
+      windowId === "window-1" ? main.bridge : main.openWindow(windowId),
+    ),
+  );
+}
+
+async function seed(
+  main: DesktopStateTestMain,
+  key: string,
+  value: DesktopStateRecordValue,
+): Promise<void> {
+  await main.service.open({
+    requestId: "seed-open",
+    importReport: { kind: "complete", values: {} },
+  });
+  await main.service.setItem({
+    requestId: `seed-${key}`,
+    id: { key, accountId: null },
+    value,
+  });
+  await main.flush();
 }
 
 /**
@@ -41,12 +89,41 @@ async function openRefusedWindow(
 ): Promise<DesktopStateTestBridge> {
   vi.resetModules();
   const storage = await import("@/lib/persist/preference-storage");
-  const bridge = main.openWindow("window-2");
+  const bridge = trackWrites(main.openWindow("window-2"));
   vi.spyOn(bridge, "open").mockRejectedValueOnce(
     new Error("main did not answer the open"),
   );
   await storage.openDesktopPreferences(bridge);
   return bridge;
+}
+
+/** What a fresh main process reads from disk for `key`. */
+async function reopenedState(
+  main: DesktopStateTestMain,
+  key: string,
+): Promise<Record<string, unknown>> {
+  await main.flush();
+  const fresh = await main.reopen();
+  const snapshot = await fresh.open({
+    requestId: "reopen",
+    importReport: { kind: "complete", values: {} },
+  });
+  const value = snapshot.records[key]?.value ?? null;
+  if (value === null) throw new Error(`no record for ${key}`);
+  const state = key === THEME_KEY ? value : value.state;
+  if (typeof state !== "object" || state === null || Array.isArray(state)) {
+    throw new Error(`record for ${key} has no state`);
+  }
+  return { ...state };
+}
+
+/** Resolves once main has answered every write sent so far, and any they cause. */
+async function settle(): Promise<void> {
+  for (let answered = -1; answered !== sentWrites.length;) {
+    answered = sentWrites.length;
+    await Promise.all(sentWrites);
+    for (let step = 0; step < 30; step += 1) await Promise.resolve();
+  }
 }
 
 function lightTheme(id: string) {
@@ -61,6 +138,10 @@ function lightTheme(id: string) {
   };
 }
 
+afterEach(() => {
+  sentWrites.length = 0;
+});
+
 describe("named preference operations across windows", () => {
   beforeEach(() => {
     window.localStorage.clear();
@@ -68,7 +149,7 @@ describe("named preference operations across windows", () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
-    await closeMains();
+    for (const main of mains.splice(0)) await main.close();
   });
 
   it("two windows each marking a mirror task at the cap keep the cap and both marks", async () => {
@@ -351,7 +432,7 @@ describe("a window whose first open is refused", () => {
   afterEach(async () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
-    await closeMains();
+    for (const main of mains.splice(0)) await main.close();
   });
 
   it("serves defaults, answers no save until it opens, then lands its edits for every window", async () => {
@@ -479,7 +560,7 @@ describe("a window whose first open is refused", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     vi.resetModules();
     const storage = await import("@/lib/persist/preference-storage");
-    const bridge = main.openWindow("window-2");
+    const bridge = trackWrites(main.openWindow("window-2"));
     const open = bridge.open.bind(bridge);
     vi.spyOn(bridge, "open")
       .mockRejectedValueOnce(new Error("main did not answer the open"))
@@ -523,7 +604,7 @@ describe("a window that hears another window's Clear shows it", () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
-    await closeMains();
+    for (const main of mains.splice(0)) await main.close();
   });
 
   it("puts a store that follows no other window back on its defaults, and its next write brings nothing back", async () => {

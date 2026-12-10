@@ -118,6 +118,7 @@ function startedAnswer(
     failure: null,
     pending: null,
     pack: null,
+    acceptsCode: null,
     ...overrides,
   };
 }
@@ -418,6 +419,75 @@ describe("useProviderProfileLoginFlow - the profile classifier over a projected 
     expect(screen.getByTestId("flow-identity-profile").textContent).toBe(
       "p-existing",
     );
+  });
+
+  it("does not accept the old authenticated row when the code was rejected", async () => {
+    const completion = projectedCompletionWith("claude-code", [
+      managedRow("p-existing", "authenticated"),
+    ]);
+    const startLoginImpl = vi.fn(() =>
+      Promise.resolve(startedAnswer({ profileId: "p-existing" })),
+    );
+    renderFlow({
+      providerId: "claude-code",
+      mode: "reauth",
+      existingProfileId: "p-existing",
+      startLoginImpl,
+      awaitLoginImpl: () =>
+        Promise.resolve({ ...completion, codeRejected: true }),
+    });
+
+    await waitFor(() => expect(flowState()).toBe("failed"));
+    expect(startLoginImpl).toHaveBeenCalledTimes(3);
+    expect(succeededEvents()).toHaveLength(0);
+  });
+
+  it("does not accept the old authenticated row when recording ended", async () => {
+    const completion = projectedCompletionWith("claude-code", [
+      managedRow("p-existing", "authenticated"),
+    ]);
+    renderFlow({
+      providerId: "claude-code",
+      mode: "reauth",
+      existingProfileId: "p-existing",
+      startLoginImpl: () =>
+        Promise.resolve(startedAnswer({ profileId: "p-existing" })),
+      awaitLoginImpl: () =>
+        Promise.resolve({
+          ...completion,
+          signInRecordingEnded: "already-recorded",
+        }),
+    });
+
+    await waitFor(() => expect(flowState()).toBe("failed"));
+    expect(succeededEvents()).toHaveLength(0);
+  });
+
+  it("shows a target refusal without a listed profile reader", async () => {
+    const completion = projectedCompletionWith("claude-code", [
+      managedRow("p-existing", "authenticated"),
+    ]);
+    renderFlow({
+      providerId: "claude-code",
+      mode: "reauth",
+      existingProfileId: "p-existing",
+      startLoginImpl: () =>
+        Promise.resolve(startedAnswer({ profileId: "p-existing" })),
+      awaitLoginImpl: () =>
+        Promise.resolve({
+          ...completion,
+          profileOutcome: {
+            kind: "target-refused",
+            reason: "profile-sign-out-in-progress",
+          },
+        }),
+    });
+
+    await waitFor(() => expect(flowState()).toBe("failed"));
+    expect(screen.getByTestId("flow-message").textContent).toBe(
+      "This account is still signing out. Try again in a moment.",
+    );
+    expect(succeededEvents()).toHaveLength(0);
   });
 
   it("does not read a completion as signed in when the target row is missing, even with top-level authenticated", async () => {

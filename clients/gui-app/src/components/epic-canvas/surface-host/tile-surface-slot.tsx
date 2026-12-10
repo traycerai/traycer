@@ -1,3 +1,4 @@
+import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 /**
  * `TabGroupView`'s hosted-chat counterpart to
  * `ActiveTabBody` - a pure geometry anchor and environment publisher, no
@@ -52,6 +53,9 @@ export function TileSurfaceSlot(props: TileSurfaceSlotProps): ReactNode {
   const { node, epicId, paneId, viewTabId, tabSelected, canvasPaneActive } =
     props;
   const [slotElement, setSlotElement] = useState<HTMLDivElement | null>(null);
+  const presentation = use(EpicSessionPresentationContext);
+  const readOnly =
+    presentation?.kind === "establishing" || presentation?.kind === "failed";
   const topLevelVisible = usePaneVisible();
   const topLevelFocused = use(PaneSurfaceActivityContext).focused;
   const isPaneFocusedNow = usePaneFocusProbe();
@@ -73,7 +77,7 @@ export function TileSurfaceSlot(props: TileSurfaceSlotProps): ReactNode {
         hostId: node.hostId,
       },
       placement: { epicId, viewTabId, paneId, hostId: node.hostId },
-      presentation: { topLevelVisible, topLevelFocused },
+      presentation: { topLevelVisible, topLevelFocused, readOnly },
       canvasActivity: { tabSelected, canvasPaneActive },
       paneActivation: { focusIntent: paneActivationFocusIntent },
       services: {
@@ -98,6 +102,7 @@ export function TileSurfaceSlot(props: TileSurfaceSlotProps): ReactNode {
     paneId,
     topLevelVisible,
     topLevelFocused,
+    readOnly,
     tabSelected,
     canvasPaneActive,
     paneActivationFocusIntent,

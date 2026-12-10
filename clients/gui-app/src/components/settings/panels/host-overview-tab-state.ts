@@ -14,6 +14,7 @@ import {
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import {
   acknowledgeSettingsOpenIntent,
+  settingsOpenIntentHostId,
   useSettingsOpenIntent,
 } from "@/stores/tabs/settings-open-intent-store";
 
@@ -38,7 +39,6 @@ export type HostOverviewTabBadges = Readonly<
 export const NO_HOST_OVERVIEW_TAB_BADGES: HostOverviewTabBadges = {
   installation: null,
   updates: null,
-  access: null,
   data: null,
   ports: null,
   secrets: null,
@@ -112,7 +112,7 @@ export function useHostOverviewTabSelection(
   // machine under an intent that named another.
   useLayoutEffect(() => {
     if (intent === null) return;
-    carryViewedHostIntoSettingsScope(intent.hostId);
+    carryViewedHostIntoSettingsScope(settingsOpenIntentHostId(intent));
     acknowledgeSettingsOpenIntent(intent.id);
   }, [intent]);
 

@@ -55,7 +55,10 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
-import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
+import {
+  hostScopeOptionFixture,
+  teamComputerOptionFixture,
+} from "@/components/settings/host-scope/host-scope-fixture";
 import type { HostScopeSandbox } from "@/components/settings/host-scope/host-scope-model";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
@@ -334,6 +337,7 @@ describe("<HostSettingsPanel /> Overview identity card — Busy/Idle status", ()
             sessions: null,
             updatesExternallyManaged: null,
             previousExit: null,
+            recordsHub: false,
           };
         },
       },
@@ -398,6 +402,7 @@ describe("<HostSettingsPanel /> Overview identity card — Busy/Idle status", ()
             sessions: null,
             updatesExternallyManaged: null,
             previousExit: null,
+            recordsHub: false,
           };
         },
       },
@@ -462,6 +467,53 @@ describe("<HostSettingsPanel /> Overview identity card — Busy/Idle status", ()
 });
 
 describe("<HostSettingsPanel /> Overview identity card — window binding", () => {
+  it("disables Activate for a remote team computer while keeping it available for the local team computer", async () => {
+    const remoteFixture = buildOverviewHostFixture({
+      hostId: "team-elsewhere",
+      isLocalMachine: false,
+    });
+    recordNegotiatedHostMethods("team-elsewhere", ALL_OVERVIEW_METHODS);
+    hostBindingMock.current = { hostClient: remoteFixture.client };
+    scopeOverrides.current = {
+      host: teamComputerOptionFixture("team-elsewhere", false),
+      hostId: "team-elsewhere",
+      status: "ready",
+      client: remoteFixture.client,
+    };
+    renderPanel(undefined);
+
+    const remoteActivate =
+      await screen.findByTestId<HTMLButtonElement>("host-make-active");
+    expect(remoteActivate.disabled).toBe(true);
+    const remoteTooltipTrigger = remoteActivate.parentElement;
+    if (remoteTooltipTrigger === null)
+      throw new Error("expected a tooltip trigger around Activate");
+    fireEvent.focus(remoteTooltipTrigger);
+    expect((await screen.findByRole("tooltip")).textContent).toBe(
+      "A team's machine can't be the app's default.",
+    );
+
+    cleanup();
+    const localFixture = buildOverviewHostFixture({
+      hostId: "team-local",
+      isLocalMachine: true,
+    });
+    recordNegotiatedHostMethods("team-local", ALL_OVERVIEW_METHODS);
+    hostBindingMock.current = { hostClient: localFixture.client };
+    scopeOverrides.current = {
+      host: teamComputerOptionFixture("team-local", true),
+      hostId: "team-local",
+      status: "ready",
+      client: localFixture.client,
+    };
+    renderPanel(undefined);
+
+    expect(
+      (await screen.findByTestId<HTMLButtonElement>("host-make-active"))
+        .disabled,
+    ).toBe(false);
+  });
+
   it("host.isActive: false renders 'Activate' in the header cluster and calls scope.makeActive with the scoped host id", async () => {
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",
@@ -574,7 +626,7 @@ describe("<HostSettingsPanel /> Overview identity card — window binding", () =
     expect(screen.queryByTestId("host-make-active")).toBeNull();
   });
 
-  it("offers Activate in More on an ordinary confirmed sandbox", async () => {
+  it("activates the scoped sandbox from the header", async () => {
     const fixture = buildOverviewHostFixture({
       hostId: "host-sbx",
       isLocalMachine: false,
@@ -604,13 +656,12 @@ describe("<HostSettingsPanel /> Overview identity card — window binding", () =
       status: "ready",
       client: fixture.client,
     };
+    const makeActive = vi.fn(() => Promise.resolve());
+    scopeOverrides.current.makeActive = makeActive;
     renderPanel(undefined);
 
-    fireEvent.pointerDown(await screen.findByTestId("host-overview-menu"), {
-      button: 0,
-    });
-    const menu = await screen.findByRole("menu");
-    expect(within(menu).getByTestId("host-make-active")).not.toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "Activate" }));
+    expect(makeActive).toHaveBeenCalledWith("host-sbx");
   });
 
   it("host.isActive: true shows Active in the header row and More has no Active item", async () => {
@@ -641,7 +692,7 @@ describe("<HostSettingsPanel /> Overview identity card — window binding", () =
     expect(within(menu).getByTestId("host-overview-restart")).not.toBeNull();
   });
 
-  it("keeps Activate inline beside Update now on an inactive computer, and a sandbox's binding in More", async () => {
+  it("keeps Activate and Update now in the header for computers and sandboxes", async () => {
     mountInactiveWithUpdate({
       hostId: "host-a",
       isLocalMachine: true,
@@ -685,12 +736,13 @@ describe("<HostSettingsPanel /> Overview identity card — window binding", () =
     const sandboxRow = await screen.findByTestId("host-identity-name-row");
     const sandboxLine = sandboxRow.parentElement;
     if (sandboxLine === null) throw new Error("the name row sits in no line");
+    await within(sandboxLine).findByRole("button", { name: "Update now" });
     expect(
-      within(sandboxLine).queryByRole("button", { name: "Activate" }),
-    ).toBeNull();
+      within(sandboxLine).getByRole("button", { name: "Activate" }),
+    ).toBeDefined();
     await openHostOverviewMenu();
     const sandboxMenu = screen.getByRole("menu");
-    expect(within(sandboxMenu).getByTestId("host-make-active")).not.toBeNull();
+    expect(within(sandboxMenu).queryByTestId("host-make-active")).toBeNull();
   });
 });
 

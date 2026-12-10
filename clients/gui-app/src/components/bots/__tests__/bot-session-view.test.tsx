@@ -161,6 +161,7 @@ function sendCall(input: {
     error: input.error,
     agentMessageSend: null,
     managedCommand: null,
+    sandbox: null,
     agentMessageReceipt: null,
     agentMessageDelivery: null,
     botSendReceipt: null,

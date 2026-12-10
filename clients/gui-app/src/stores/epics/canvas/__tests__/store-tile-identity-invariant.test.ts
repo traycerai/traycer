@@ -12,6 +12,7 @@
  * directly on `enforceTileIdentityInvariant` in the pure-module test - it is
  * not reachable through this store without stubbing Vite's static env).
  */
+import * as tileIdentityInvariant from "@/stores/epics/canvas/tile-identity-invariant";
 import {
   afterEach,
   beforeEach,
@@ -447,6 +448,76 @@ describe("canvas tile identity invariant: internal mutation ingress", () => {
     expect(requireCanvas(tabId).tilesByInstanceId[SPEC_B.instanceId]).toEqual(
       SPEC_B,
     );
+  });
+});
+
+describe("what a refused write reports", () => {
+  /** A tab holding `SPEC_A`, and a second tab an open reusing its instance id for other content is aimed at. */
+  function tabsWithCollision(): {
+    readonly seedTabId: string;
+    readonly otherTabId: string;
+    readonly colliding: EpicNodeRef;
+  } {
+    const store = useEpicCanvasStore.getState();
+    const seedTabId = store.openEpicTab("epic-1", "Epic Foo");
+    store.openTileInTab(seedTabId, SPEC_A);
+    const otherTabId = store.openEpicTab("epic-2", "Epic Bar");
+    return {
+      seedTabId,
+      otherTabId,
+      colliding: { ...SPEC_B, instanceId: SPEC_A.instanceId },
+    };
+  }
+
+  it("reports not-placed for an open the identity guard dropped, in a build where it drops instead of throwing", () => {
+    vi.stubEnv("DEV", false);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const errorSpy = vi.spyOn(appLogger, "error").mockImplementation(() => {});
+    onTestFinished(() => {
+      errorSpy.mockRestore();
+    });
+    const { seedTabId, otherTabId, colliding } = tabsWithCollision();
+
+    const placement = useEpicCanvasStore
+      .getState()
+      .openTileInTab(otherTabId, colliding);
+
+    expect(placement).toEqual({ kind: "not-placed" });
+    expect(requireCanvas(otherTabId).root).toBeNull();
+    expect(
+      requireCanvas(seedTabId).tilesByInstanceId[SPEC_A.instanceId],
+    ).toEqual(SPEC_A);
+    expect(errorSpy).toHaveBeenCalled();
+  });
+
+  it("reports not-placed for a rejected dedupe even though its instance survives", () => {
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab("epic-1", "Epic Foo");
+    store.openTileInTab(tabId, SPEC_A);
+    store.openTileInTab(tabId, SPEC_B);
+    const before = requireCanvas(tabId);
+    const guard = vi
+      .spyOn(tileIdentityInvariant, "enforceTileIdentityInvariant")
+      .mockReturnValueOnce(false);
+    onTestFinished(() => {
+      guard.mockRestore();
+    });
+
+    const placement = store.openTileInTab(tabId, SPEC_A);
+
+    expect(guard).toHaveBeenCalledTimes(1);
+    expect(placement).toEqual({ kind: "not-placed" });
+    expect(requireCanvas(tabId)).toBe(before);
+  });
+
+  it("reports not-placed for an open of a tab the store does not know", () => {
+    const placement = useEpicCanvasStore
+      .getState()
+      .openTileInTab("tab-that-is-not-open", SPEC_A);
+
+    expect(placement).toEqual({ kind: "not-placed" });
   });
 });
 

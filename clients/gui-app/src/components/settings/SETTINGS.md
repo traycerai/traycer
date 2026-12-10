@@ -847,12 +847,9 @@ route returns. Unresolved picks ignore Personal membership results, including
 cached hosts.
 
 The Environment dropdown uses `useEnvironmentPick()`, and `PersonalPageFrame`
-decides each Environment page's source, one rule per pick. A team reads the
-cloud. A Local row reads that computer's own host pages. Personal reads the
-cloud unless the window's host runs Personal by the dropdown's own rule
-(`hostRunsPersonal`: it reports Personal and has no Local row), when that
-host's pages stay; while that host's status is unknown the page shows
-loading. A cloud-read page mounts `ConfigurationSourceBoundary` before it,
+decides each Environment page's source, one rule per pick. A team and
+Personal read and write the cloud. A Local row reads that computer's own host
+pages. A cloud-read page mounts `ConfigurationSourceBoundary` before it,
 resolves its descriptor through `environment.list@1.1` (the team's row, or
 the `ownerKind: "user"` row for Personal), and provides
 `ConfigurationSourceContext` with the environment id, room id, provider
@@ -948,8 +945,10 @@ Account; the rest is the app itself.
   Browser tab of Permissions (a region below the policy on a team, whose page
   has no tabs). `agent-definitions`,
   `browser-agent-access` and `machine-setup` are retired
-  (`RETIRED_SETTINGS_SECTION_IDS`): the first two redirect to Agents and
-  Permissions (`RETIRED_SECTION_REPLACEMENTS`, and their routes). These pages
+  (`RETIRED_SETTINGS_SECTION_IDS`): they redirect to Agents, Permissions and
+  Sandboxes (`RETIRED_SECTION_REPLACEMENTS`, and their routes). Machine
+  setup's per-OS script runs only on a sandbox without the newer sandbox
+  setup, which Sandboxes edits. These pages
   read through the window's own host (`usePersonalHostScope()`), never
   through the picker.
   - **Memories** is one switch, "Let agents use and update common memory":
@@ -1096,8 +1095,8 @@ paragraph says so and names the team. While that reader list is loading the
 notice is withheld.
 
 MCP servers (`mcp-servers`) and Skills (`skills`) are pages of the
-configuration, read from the cloud on Personal and on a team alike, whatever the
-window's host runs (`CLOUD_ONLY_SECTIONS` in `PersonalPageFrame`). In a pool
+configuration, read from the cloud on Personal and on a team alike, as every
+Personal and team page is (`PersonalPageFrame`). In a pool
 build, configuration read families use the pool requester's readiness,
 capabilities and cache identity even with no selected computer. This includes
 running computers, items, MCP servers, plans, secrets and member dialogs;
@@ -1147,8 +1146,8 @@ Local row they are the computer's own tabs, whole. The page's words live in
 `mcp-skills-copy.ts`.
 
 On a Local row's host tabs, a Personal entry the host passes on only Remove and an MCP server's tool
-switches; everything else is changed in the dashboard, so the MCP server switch
-and a skill's edit and update are held off with "Change this in the dashboard."
+switches; everything else is changed in Settings ▸ Personal, so the MCP server switch
+and a skill's edit and update are held off with "Change this in Settings ▸ Personal."
 (`usePersonalEntryApplied`, `PERSONAL_ENTRY_LOCKED_TEXT`). Remove there is the
 item's delete, so its confirmation asks "Remove “<name>” from every provider on
 every host?" (`personalRemoveText`); a local entry's keeps its own config or disk
@@ -1156,8 +1155,11 @@ text.
 
 Variables and shells, on Personal and on a team (`team-text-items.tsx`),
 keeps a saved row as the name, the value, and Remove. The value is labelled
-"Value for {name}" and commits on blur. A saved name does not rename: a change
-to it snaps back to the stored name. **Add a variable** reveals a row whose
+"Value for {name}" and commits on blur. Typing a new name and saving renames
+the variable in one step, keeping its value: one save that names the old row
+(`from`), refused with nothing written when the old row moved or the new name
+is taken at that OS; a name that is not a variable name snaps back. **Add a
+variable** reveals a row whose
 value is labelled "New variable value", with Apply and Discard. A Local host's
 own variables (`EnvOverrideEditor`) stay the name, Set or Unset, the value, and
 a trash control. Shell path and arguments stay editable
@@ -1287,52 +1289,69 @@ planes read, and the retrospective sheet lists what is still on it without
 `N commands from {host} are on hold until you choose · Review them` line
 (`1 command … is on hold until you choose · Review it`) opens the same sheet
 for that host's held rows, where Approve and Discard answer one row through
-the app's own call to authn on the person's sign-in. Stop using Personal opens the preview
+the app's own call to authn on the person's sign-in. The sheet tells an upload
+as one nobody asked for only while that host's planes read
+`shared_unrecorded`, dated by that host's own record of it; for any other
+host, one that cannot be read included, the line opens Personal's review
+(Team ▸ Review) instead. Stop using Personal opens the preview
 (`environment.move.stopPreview`) and confirm (`environment.move.stop`) after
 every needs-choice row has Keep locally, Remove from this computer, or
 Resolve.
 
 **Team ▸ Review** (`move/team-environment-review-session.tsx`).
-The named team's page lists held changes for the page's item kinds; Secrets
-can open the complete review. Review addresses that environment on the
-person's sign-in, even with no computer connected. Admins and Editors may
+A page read from the sign-in service, a team's or Personal's, lists the configuration's held
+changes for the page's held kinds; Secrets can open the complete review.
+Review addresses that environment on the person's sign-in, even with no
+computer connected. A team's Admins and Editors, and Personal's owner, may
 Approve or Discard; Viewers may read, and an unknown or failed role grants no
-verbs. Apply sends the hold and displayed live revisions; Discard sends the
+verbs. While the window's computer is a team's, or its ownership is unread,
+Personal's page shows its held rows with Review inert, and the review refuses
+Personal's choices, whichever way they are sent. Every held kind has a readable
+value: a page's one switch (Memories, Permissions ▸ Browser) reads as that
+row's label with On or Off. Apply sends the hold and displayed live revisions; Discard sends the
 hold revision. The list displays both the proposed and current validated,
 masked value, and a removal when the current item is absent. A conflict
 requires a successful reread and a fresh explicit press before applying the
-newer revision. No shown value is sent back as a write. Personal's host-owned
-evidence, historical upload sheet and actions are unchanged. Skills, the guide
+newer revision. No shown value is sent back as a write. Through a computer
+that runs Personal, its host-owned evidence, historical upload sheet and
+actions are unchanged. Skills, the guide
 and shared notes have no review workflow. Mount, window focus and this app's
 own settlement refresh review; no new poll or proposal push is promised.
 
 **Personal ▸ Notices and "needs you"** (`personal/personal-page-notices.tsx`).
 In a Personal page's header, for the item kinds the
-page edits: each convergence notice from `environment.notices`
+page edits (Memories edits `agent_memory`): each convergence notice from `environment.notices`
 ("LOG_LEVEL from dev-box now applies everywhere.", or "from the dashboard")
 with Undo (`environment.undo`, with the grant) while `undoAvailable`, and each
 "needs you" row from `environment.review` ("LOG_LEVEL is waiting for you:
-runs a command / was changed without your confirmation.") with Review, which
-opens Secrets. A variable is saved as typed, whatever its name or value, on
+runs a command / was changed without your confirmation.") with Review. The
+rows are for the page's held kinds: the kinds it edits, and on Permissions its
+Browser tab's `browser_agent_access`. Through a computer that runs Personal,
+Review opens that computer's retrospective sheet while an earlier version's
+upload is on record there (a plane `shared_unrecorded`), else Personal's review
+(Team ▸ Review), or Secrets with no computer to read; on a page read from the
+sign-in service it opens Personal's review. A variable is saved as typed, whatever its name or value, on
 Variables and on a provider's Env tab, on every host a sandbox included,
-whether or not a secret declares the same name. A value
-already saved that looks like a key (`classifyCredential`) shows as dots with
-Remove, never in a field, on every Variables and Env list (Personal, a team, a
-Local row). On the host a variable or
-provider-variable notice came from, "Keep dev-box's value on dev-box" writes
-the value that host has now as its own (`config.env.localOverride.set`, the
-value read as the page reads it: `config.env.list` or `providers.list`) and
-then undoes the change everywhere; an undo that is refused leaves the kept
-value, equal to the current one, and the row says why. A Variables or
-provider-variable row this host keeps its own value for shows the shared
-value with "dev-box uses: error · Use everywhere" beneath (dots for a value
-that looks like a key), and its Set and Remove change
-the shared value only. Use everywhere saves the host's value as the shared one
-and then clears the host's own (`config.env.localOverride.clear`); the host's
-own value is otherwise changed under Access and setup ▸ This host's own
-values. A team's host shows no
+whether or not a secret declares the same name. A saved value is shown in its
+field and can be edited, whatever it looks like, on every Variables and Env
+list (Personal, a team, a Local row), desktop and phone. A value whose saved
+text or draft has a line break (CR or LF) is edited in a multi-line field, where
+Enter is a new line and leaving the field saves; in the single-line field Enter
+saves. A paste with a line break into the single-line field switches that row to
+the multi-line field with the pasted text. A row keeps the multi-line field once
+shown, even when its last line break is removed. The multi-line field reads every line break as LF, so an
+edited value is saved with LF; a value left untouched is never written. No
+computer keeps a value of its own: every computer uses the environment's, so a
+notice offers only Undo, and a Variables or Env row's only note is Pending.
+The exception is a host whose version still layers own values: one it already
+holds stays in effect there until the host updates, and the app neither shows
+nor clears it. A team's host shows no
 notices: its Personal pages are read-only (`inert`) under the team line,
-like a host whose version predates these settings.
+like a host whose version predates these settings. That covers every page that
+saves an item kind through the computer, Memories included, and on Permissions
+the Browser tab alone (`PersonalReadOnlyRegion`): the rest of that page saves no
+item kind. Such a host would save the change to the environment it serves,
+which on a team's computer is the team's.
 
 **Two sections are both called "Diagnostics"**, one per group, and the group
 heading above each is what distinguishes them - the same way the rail already
@@ -1481,7 +1500,18 @@ non-persisted `settings-host-scope-store`. `useHostScope()` filters the global
 host options through `useHostsRunningConfiguration` membership (or the one
 Local host), defaulting to the first member only when no selection exists.
 An explicit selection that leaves membership stays vanished, with its picked
-name and a Forget control; loading or failed membership selects nothing.
+name and a Forget control; loading or failed membership selects nothing. On a
+team it is never vanished and never replaced by another member while
+unconfirmed: the page holds ("connecting", or the lists-failed notice with
+Retry when the team's list cannot be read) until the team's list, asked again,
+answers. Only the content of a successful answer given after the page asked
+decides: one without it drops the selection, live or restored after a reload,
+and the page shows the team's first member, or none; one with it shows it
+again. A cached answer, a read in flight from before, a failure and a refusal
+of the person's access leave the selection as it is (`EnvironmentPickUpkeep`,
+`leavesWithConfiguration`). A
+selection the account's host lists no longer name is dropped on every
+configuration.
 Named entry points share `carryViewedHostIntoSettingsScope`: hold the target
 pending, resolve its Local row or confirm Personal/team membership, then set
 the environment pick and its host selection. This never activates a host.
@@ -1643,8 +1673,7 @@ refusal streak short of `CONFIRMED_DEATH_REFUSAL_STREAK`, so the lease rests at
 `connecting`); "Connecting to it now." would be false for the resting case
 instead, and that one is the common one, since every registered host holds a
 `connecting` lease until something reports. What carries "not verified from
-here" is the label, the idle tone and the absent dot - the reason this state
-exists at all.
+here" is the label and the idle tone - the reason this state exists at all.
 
 The precedence across the two is one chain, and each step outranks the next for
 a stated reason: **local process read** (a direct read of the service on this
@@ -3168,12 +3197,21 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
   candidates - the host-bundled binary, the binary auto-detected on PATH
   (shown by its real absolute path), and any custom paths the user added
   (deletable). The radio picks the active binary; "Add custom path" reveals an
-  inline input with a live `--version` probe. For Antigravity that button is
-  HELD (disabled, the reason as its tooltip): its agent runs as the ACP server
-  its managed pack ships with a companion, and the `agy` CLI users reach for is
-  a different program. `providerSupportsCustomCliPath` mirrors the host's id
-  check of the same name, which refuses the write and reads a path saved
-  earlier as absent. The rail + config area fills the
+  inline input with a live `--version` probe (`providers.detectVersion@1.1`
+  names the provider: for Antigravity the host runs the save's own `agy`
+  identity check, and a path the save would refuse previews that refusal,
+  never a "Detected" version; the picker's floors below do not include
+  `providers.detectVersion@1.1`, and a host that answers only `@1.0` returns
+  no refusal, so its preview is the plain probe and the refusal arrives at the
+  save). A refused save toasts the host's reason after
+  "Couldn't add custom CLI path.". For Antigravity, personal hosts
+  satisfying `ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS` (`providers.list@10.17`,
+  `providers.setSelection@2.4`, `providers.addCustomPath@2.2`,
+  `providers.removeCustomPath@2.2`, `providers.ensurePack@1.1`) manage the `agy`
+  CLI (`antigravity-cli` pack, PATH `agy`, and verified custom `agy >= 1.5.23`
+  paths stored under `antigravityCli` without affecting `agy_acp_server`), and
+  retry targets only `antigravity-cli`; on older hosts or team computers that
+  button stays HELD (disabled, the reason as its tooltip). The rail + config area fills the
   settings scroll container's height (via the shell's `fillHeight`, capped by
   `bodyClassName` max-height) so switching providers never resizes it; the
   config pane - not the outer overlay - owns the scroll, and the height follows
@@ -3183,7 +3221,9 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
   example Codex/Claude email and subscription label). The selected managed profile
   exposes Details, conditional Sign in and Manage profile inline; the tool's own
   login exposes its applicable Sign in, Retry or Sign in to use everywhere
-  inline. Backed by the host
+  inline. Every profile's on/off switch, the tool's own login included, shows
+  wherever the host takes `providers.setProfileEnabled`; the provider's own
+  switch waits on an enabled profile only beside a managed one. Backed by the host
   `providers.*` RPC (`providers.list` / `providers.setSelection` /
   `providers.addCustomPath` / `providers.removeCustomPath` /
   `providers.setEnabled` / `providers.detectVersion` /
@@ -3296,7 +3336,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       object, silently taking MCP/Plugins/Skills with it. `general` displays
       as **"CLI & Args"**. `usage` displays as **"Profiles & Limits"**
       (`PROVIDER_TAB_LABELS`). Antigravity uses the same `usage` ID with the
-      label **"Profiles"** because `isProviderUsageAllowed` excludes it.
+      label **"Profiles"** and shows usage when the host supports it.
     - **`account` is CLIENT-ONLY and deliberately not in the wire enum.** It is
       derived from `state.apiKey.supported` alone. The API key and the
       profile/limits surfaces answer different questions ("how does this
@@ -3374,7 +3414,8 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     where the provider's CLI or SDK has a switch for it (Claude, Codex,
     OpenCode and its derivatives, Kilo, Copilot, Cursor, Droid, Grok, Qwen,
     Antigravity) and, for every provider, tells the agent in its system prompt
-    to delegate through Traycer agents instead. Persisted as `nativeSubagents`
+    to delegate through Traycer agents instead. For Antigravity, turning this
+    off applies only to accounts added in Traycer. Persisted as `nativeSubagents`
     in `provider-overrides.json` via `providers.setNativeSubagents`
     (`useProvidersSetNativeSubagents`, invalidates only `providers.list`),
     read back as the row's `nativeSubagents` from `providers.list@10.5`. Drawn
@@ -3616,7 +3657,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
   - **API-key providers (Cursor).** Cursor authenticates with an API key rather
     than a CLI login, so it renders an `ApiKeySection` (masked input +
     Save/Clear) when `state.apiKey.supported` — **as the body of Account**
-    (`ProviderApiKeySection` inside `CredentialsManagedInAccountOr`). Cursor
+    (`ProviderApiKeySection`). Cursor
     also has a usage tab; that tab does not hold the key. The key used to sit ABOVE the tab
     bar as its own pre-tab region, which put a provider's only real setting
     outside the tabs that were supposed to hold its settings. Nothing renders
@@ -6682,14 +6723,11 @@ set-state-in-effect` forbids the effect form, and an effect would also
   show Not billing.
   Installation omits the other rate during transitions.
 
-  The header offers one primary action and one More menu. A sandbox's existing
-  lifecycle verbs move here from the former sandbox card: Suspend while awake,
-  Resume while suspended, Start while stopped, or Repair setup when settings
-  did not apply. Other verbs, including Destroy, live in More alongside host
-  maintenance. An out-of-credits sandbox keeps only Destroy. Ordinary hosts
-  offer Update now when due or Make active; maintenance remains in More.
-  Update now uses the same installation gates and callback as the Updates body
-  formerly did and appears exactly once. CLI-floor remedies remain in Updates.
+  The header offers Update now when due and Active or Activate where the host
+  can be selected. A sandbox also offers its lifecycle action: Suspend while
+  awake, Resume while suspended, Start while stopped, or Repair setup when
+  settings did not apply. Other lifecycle and maintenance actions are in More.
+  CLI-floor remedies stay on Updates.
 
   Exceptions sit below the state: offline, update required, settings failure,
   out of credits with whose credits ran out and the removal date, withdrawal and update progress.
@@ -6708,8 +6746,7 @@ set-state-in-effect` forbids the effect form, and an effect would also
   Out of credits sits beside a frozen sandbox's lifecycle state. The separate
   Runs line is gone.
 
-  Tabs follow immediately: **Installation · Updates · Access and setup ·
-  Data · Ports**, then **Secrets** and **Costs** only when the host is a
+  Tabs follow immediately: **Installation · Updates · Data · Ports**, then **Secrets** and **Costs** only when the host is a
   sandbox, then **Mobile simulators**. A sandbox
   host's Installation opens with a titled **Sandbox** group (size, region
   when known, the other rate — awake rate while resting, storage rate
@@ -6771,61 +6808,6 @@ set-state-in-effect` forbids the effect form, and an effect would also
     rule), so a half-typed retention limit survives a look at Updates; an
     unvisited one is never mounted, and visited tabs reset when the page
     closes or the host changes.
-  - **Access and setup** (`host-overview-access-tab.tsx`, tab id `access`).
-    The picked host's own access and setup, read
-    through that host (`environment.status`, re-read every 5 s while open, and
-    on the move's own pace while a move into Personal is still running). A
-    host without the method shows only "Update this host to use your
-    settings."; an unreachable one says its values need a connection. Top to
-    bottom, each only while it applies:
-    1. **"Your settings moved to Personal. Review what changed."** once setup
-       is done and a notice came from the move (`source: "migration"`), with
-       Review (opens Secrets) and Dismiss. Dismissed
-       per host on this desktop (`useHostAccessPromptsStore`).
-    2. **Finishing setup** from `environment.status.setup {stage, state}`:
-       Registering this host, Moving this host's settings to Personal,
-       Applying your settings, each marked done, running or waiting, with
-       "Step 2 of 3". Stalled or failed reads "Setup stopped while <step>."
-       (a failed move: "Moving this host's settings to Personal failed.")
-       with Retry (`environment.setup.retry`). Gone once done, and absent
-       while the state is `awaiting_consent`: the computer runs its own
-       settings until the person moves it, with no deadline, so nothing is
-       being set up.
-    3. **Remote access** (`host-scope/remote-access-section.tsx`): On ("Other
-       devices and agents signed in to your account can reach this
-       computer."), Off ("Other devices and agents can't reach this computer.
-       Your settings still reach it."), and Turning off ("Other devices and
-       agents are being disconnected.") with a spinner. Turn on (and the
-       question's On) is the app's own call to authn on the person's sign-in
-       (`PUT /api/v3/hosts/:hostId/remote-access`), then one
-       `host.status.refresh` to that computer, whose failure is silent; the
-       section then reads `environment.status`. Turn off is
-       `host.remoteAccess.set@2.0` to that computer; once it is taken, the
-       section says Turning off until the host's status reports `off`
-       (`shownRemoteAccess`), even when a status read still says `on`. On a team's computer the wording names team members and agents.
-       Its switch is outside the otherwise read-only team sections and is
-       offered only when the bound team's current role is admin or editor,
-       using the host's binding and the environment list, not the selected
-       settings page. A Viewer, an unknown role or a failed role read offers
-       no switch. A
-       refused change is shown inline and does not mark the question answered
-       or change the displayed state.
-    4. **Terminal account**, one row per provider with an ambient profile,
-       visibly labelled by provider name with Terminal account beneath it, with
-       its switch named
-       "<Provider> terminal account" for screen readers,
-       under "This computer's own sign-in, which stays on this computer. Sign
-       in on Providers to use one everywhere." for this computer, or the named
-       computer form otherwise, on both personal and team computers, with a switch over
-       `providers.setProfileEnabled` (`profileId: "ambient"`). No rename: no
-       wire method renames a profile.
-    5. **This host's own values** (`environment.localOverrides`): each value
-       kept on this host only, with Edit (`config.env.localOverride.set`, with
-       the executable-write grant) and Clear, under "Agents started after a
-       change use the new value; restart the host for the host itself to
-       pick it up."
-       On a team's host these sections remain read-only (`inert`) under "These
-       settings belong to <team>." Remote access is the separate exception above.
   - **The notices strip, top to bottom, drawing only what applies**
     (`host-overview-notices.tsx`, between the header and the tab bar; its
     decisions are in `host-overview-status-model.ts`, and the panel resolves
@@ -6878,19 +6860,18 @@ set-state-in-effect` forbids the effect form, and an effect would also
        says it with Force update…, and while the host can't be reached,
        because it names live work. Its confirm and its refusal when the work
        changes under the open dialog are unchanged.
-       The unanswered Remote access question lives in Access and setup's Remote
-       access row only on a person's computer with remote access off: Allow other
-       devices and agents on your account to reach this computer?, with On and
-       Not now. A computer already on never asks, and a team's computer never
-       asks. Once answered, the same row shows On, Off or Turning off. The answer
-       is remembered for this computer on this desktop across transfer to a team
-       and return: it records the person's earlier answer, not permission to
-       change the team's switch. It no longer occupies the header.
        `HostEnvironmentSection` mounts the standard Settings row described above.
        The settings source (`panels/host-overview-settings-card.tsx`) uses the
        existing personal/local choices, move sheet and stop-sharing confirmation.
        Progress replaces the description while a move runs or has stopped, with
-       the select disabled. Details retains dates and the sharing history. A team
+       the select disabled. A give to a team does the same in every window
+       that shows the computer: "Giving this computer to <team>", from
+       `status.move`'s target and the environment list's name for it. One that
+       stopped leaves the row as it was, with "Giving this computer to <team>
+       was not finished." under it until the status shows another attempt. A
+       give dialog open in a window that did not start the give is replaced by
+       `GiveUnderWayDialog`, which closes by itself once an owner read names
+       the team. Details retains dates and the sharing history. A team
        source stays visible in the disabled select and the row says "Runs <label>", the same label the select shows, as "Runs Personal" does. Transfer choices appear only
        when a host supports them. A sandbox retains its known source in the same
        disabled control while its host is unreachable, with "Runs <label>" when the source is a team.
@@ -7846,10 +7827,9 @@ set-state-in-effect` forbids the effect form, and an effect would also
   - **Danger zone** (`host-scope/host-danger-zone.tsx`) contains only removal:
     Remove Traycer (local CLI bridge, local host only, never gated on
     reachability), or **Remove from account** (an account write, remote +
-    registered only). A sandbox host is never removed here: one short line
-    points to More in the header to destroy it. Its membership follows the
-    sandbox's lifecycle and the account refuses account removal. Without a
-    removal action or sandbox instruction, the group is absent.
+    registered only), or **Destroy** (the sandbox lifecycle action, with its
+    typed-name confirmation). The group is absent when no removal action is
+    available.
     The account removal action is NEVER called "deregister" in copy - this app
     already uses that word for OS-SERVICE deregistration on the same tab,
     and two destructive controls sharing a verb is how someone reaches for the
@@ -8072,6 +8052,24 @@ level`, `Host log level` and the host's log tails described the selected host.
     owner of the presentation across the dashboard AND both ticket-12 scoped
     dialogs (epic + chat) - see that file's own doc comment for the current
     rule, not this one, so the rule can't fragment across two descriptions.
+  - **Usage belongs to an environment** (`host.usage.summary@3.0`'s `owner`).
+    Every member of an environment reads its usage; usage from a computer in
+    no environment is the person's alone. The dashboard's read is
+    account-wide, which must name one owner, so it carries a **"Usage for"
+    picker** (`usage-owner-picker.tsx`) beside the window and host controls:
+    each environment from the app's `environment.list` read (Personal, then
+    teams by name), then "No environment". There is no "all" entry. It opens
+    on the environment the active host is in now, read the way
+    `useHostOwnEnvironment` reads it (`use-usage-owner-control.ts`). The
+    reads wait only while one of those reads is in flight. A host in no
+    environment, or a read that failed, was refused or cannot run, opens it
+    on "No environment" rather than holding the dashboard on an answer that
+    is not coming. Against a host below `@3.0` the picker
+    is hidden and the reads send `{ kind: "none" }`, because the downgrade
+    refuses an environment owner. The epic and chat dialogs send a `null`
+    owner: every owner the viewer can read in that task or chat. An exported
+    image names the owner's kind in its subheading ("Personal", "Team" or
+    "No environment"), never a team's own name; a hidden picker names none.
 
 - `Delete account` (`panels/delete-account-settings-panel.tsx`,
   `/settings/delete-account`, last in the **Account** group) **Installed mobile
@@ -8349,6 +8347,15 @@ construction, not by assumption:
 The settings surface is a real local settings shell; every row is wired into
 runtime behavior. The previously-inert Language, Speed, Show in menu bar, and
 Default workspace mode rows were removed.
+
+- **Antigravity per-account native tabs (`antigravity-account-scope-bar.tsx`)**:
+  Local Antigravity `MCP`, `Plugins`, and `Skills` tabs carry an explicit
+  account selector (`{ kind: "terminal" }` vs `{ kind: "managed", profileId }`)
+  synchronized with `ProviderDetail`'s `selectedProfileId`, disclose shared
+  `~/.gemini` writes when the Terminal account is selected, render `Skills`
+  read-only when the selected account uses the legacy server runtime, and gate
+  tab visibility + pre-send dispatch on `providers.list@10.16` and
+  `providers.nativeMutate@1.6`.
 
 ## Maintenance Note
 

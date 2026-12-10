@@ -81,7 +81,8 @@ function productionSources(): string[] {
 
 /**
  * Every production module that imports the `startImageWrite` BINDING from the
- * store.
+ * store, or `startImageWrites`, which begins an operation that stores its
+ * images more than once.
  *
  * Keyed on the import rather than on the call text for two reasons. A write's
  * `.put(` is indistinguishable by text from any other `put`, and the name
@@ -112,7 +113,7 @@ function productionSources(): string[] {
  */
 function actualImageWriters(): string[] {
   const importsStartImageWrite =
-    /^import\s*\{[^}]*\bstartImageWrite\b[^}]*\}\s*from\s*["'][^"']*landing-image-store["']/m;
+    /^import\s*\{[^}]*\bstartImageWrites?\b[^}]*\}\s*from\s*["'][^"']*landing-image-store["']/m;
   return productionSources().filter((relativePath) => {
     if (relativePath === "src/lib/composer/landing-image-store.ts")
       return false;
@@ -246,7 +247,7 @@ describe("the landing per-image ceiling bounds every writer", () => {
     // genuinely writes bytes into this partition, and it imports
     // `startImageRestore` from the very same module - so a predicate keyed on
     // the module path or on any prefix of the binding name would pull it in.
-    // Only one keyed on the exact `startImageWrite` binding leaves it out.
+    // Only one keyed on the exact write bindings leaves it out.
     const recovery = "src/lib/drafts/cloud-draft-image-recovery.ts";
     expect(readSource(recovery)).toContain("startImageRestore");
     expect(actualImageWriters()).not.toContain(recovery);

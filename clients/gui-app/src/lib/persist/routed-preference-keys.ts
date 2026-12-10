@@ -138,11 +138,6 @@ export const ROUTED_PREFERENCE_KEYS: readonly RoutedPreferenceKey[] = [
     members: null,
   },
   {
-    key: "traycer-gui-app:host-access-prompts",
-    scope: "device",
-    members: null,
-  },
-  {
     key: "traycer-gui-app:host-update-banner",
     scope: "device",
     members: null,

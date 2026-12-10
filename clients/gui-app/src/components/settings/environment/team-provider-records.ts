@@ -3,11 +3,22 @@ import {
   useContext,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useSyncExternalStore,
 } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  notifyManager,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import type { EnvironmentProfileRecords } from "@traycer-clients/shared/host-client/profile-record-actions";
+import {
+  removedProfilesForProvider,
+  resolveProfilePin,
+  type ProfilePinResolution,
+} from "@/components/providers/provider-profile-model";
 import {
   cloudProviderRecordsQuery,
   useCloudProviderKeyScope,
@@ -26,11 +37,50 @@ import {
 import { cloudProviderKeyKeys } from "@/lib/query-keys/cloud-provider-key-keys";
 import { useConfigurationSource } from "./configuration-source";
 
-export interface TeamProviderRecords {
+export interface TeamProviderRecordsRead {
   readonly providers: EnvironmentProfileRecords["providers"];
+  readonly removedProfiles: EnvironmentProfileRecords["removedProfiles"];
+}
+
+/** The entry's answer counts when a read was asked of it. */
+export interface TeamProviderRecordsQuestion {
+  readonly entryHash: string;
+  readonly answers: number;
+  readonly failures: number;
+}
+
+export interface TeamProviderRecords extends TeamProviderRecordsRead {
+  /** The cache entry these rows came from; an answer is evidence about that entry only. */
+  readonly entryHash: string;
+  /** Successful and failed answers the entry has had, as of these rows. */
+  readonly answers: number;
+  readonly failures: number;
   readonly readPending: boolean;
+  readonly readFetching: boolean;
   readonly readFailed: boolean;
   readonly reread: () => Promise<EnvironmentProfileRecords["providers"] | null>;
+  /** The entry's newest successful answer as the cache holds it now, read after an await. */
+  readonly current: () => TeamProviderRecordsRead | null;
+  /**
+   * Reads the entry again. Resolves, once that read settles, to the counts it
+   * was asked at: rows whose `answers` exceed them come from a request made
+   * after the call.
+   */
+  readonly ask: () => Promise<TeamProviderRecordsQuestion>;
+}
+
+/** An id names its row, the row it was folded into, its removal, or nothing the read knows. */
+export function resolveTeamProfile(
+  read: TeamProviderRecordsRead | null,
+  providerId: string,
+  profileId: string,
+): ProfilePinResolution {
+  return resolveProfilePin(
+    read?.providers.find((provider) => provider.providerId === providerId)
+      ?.profiles ?? [],
+    removedProfilesForProvider(read ?? undefined, providerId),
+    profileId,
+  );
 }
 
 export const TeamProviderRecordsContext =
@@ -105,18 +155,77 @@ export function useTeamProviderRecordsRead(): TeamProviderRecords | null {
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: false,
   });
+  const queries = useQueryClient();
+  const queryKey = useMemo(
+    () =>
+      cloudProviderKeyKeys.records(
+        scope.viewerId,
+        scope.identityGeneration,
+        scope.environmentId,
+      ),
+    [scope.viewerId, scope.identityGeneration, scope.environmentId],
+  );
+  // Hashed by the client so it is spelled the way the cache files the entry.
+  const entryHash = queries.defaultQueryOptions({ queryKey }).queryHash;
+  const current = useCallback((): TeamProviderRecordsRead | null => {
+    const data = queries.getQueryData<EnvironmentProfileRecords>(queryKey);
+    return data === undefined
+      ? null
+      : { providers: data.providers, removedProfiles: data.removedProfiles };
+  }, [queries, queryKey]);
   const refetch = list.refetch;
   const reread = useCallback(async () => {
     const answer = await refetch();
     return answer.isError ? null : (answer.data?.providers ?? null);
   }, [refetch]);
+  const ask = useCallback(async (): Promise<TeamProviderRecordsQuestion> => {
+    // Cancelled and asked in one step: a read in flight may carry a list from
+    // before the question, and Query.fetch joins it instead of replacing it
+    // when the entry has no data. The counts are sampled between the two, with
+    // nothing in flight, so only a request made after this call raises them. A
+    // count cannot tie, or run backward with the clock, the way a Date.now()
+    // stamp can.
+    void queries.cancelQueries({ queryKey, exact: true });
+    const asked = queries.getQueryCache().get(entryHash)?.state;
+    const question = {
+      entryHash,
+      answers: asked?.dataUpdateCount ?? 0,
+      failures: asked?.errorUpdateCount ?? 0,
+    };
+    await refetch({ cancelRefetch: true });
+    return question;
+  }, [queries, queryKey, entryHash, refetch]);
+  // The counts are read in the render that reads the rows, so the two are the
+  // same answer. A rows-only read would not re-render on an answer whose list
+  // is unchanged, which structural sharing hands back as the same data.
+  const subscribeEntry = useCallback(
+    (onChange: () => void) => {
+      const notify = notifyManager.batchCalls(onChange);
+      return queries.getQueryCache().subscribe((event) => {
+        if (event.query.queryHash === entryHash) notify();
+      });
+    },
+    [queries, entryHash],
+  );
+  const readEntry = useCallback(
+    () => queries.getQueryCache().get(entryHash)?.state,
+    [queries, entryHash],
+  );
+  const entry = useSyncExternalStore(subscribeEntry, readEntry, readEntry);
   if (environmentId === null || list.data?.profileSyncEnabled === false)
     return null;
   return {
     providers: list.data?.providers ?? [],
+    removedProfiles: list.data?.removedProfiles ?? [],
+    entryHash,
+    answers: entry?.dataUpdateCount ?? 0,
+    failures: entry?.errorUpdateCount ?? 0,
     readPending: list.isPending,
+    readFetching: list.isFetching,
     readFailed: list.isError,
     reread,
+    current,
+    ask,
   };
 }
 

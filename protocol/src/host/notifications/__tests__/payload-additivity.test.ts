@@ -34,6 +34,13 @@ import {
   hostNotificationSandboxNoticePayloadSchema,
   hostNotificationHooksRemovedPayloadSchema,
   hostNotificationFeedbackDraftPayloadSchema,
+  hostNotificationCollabInvitedPayloadSchema,
+  hostNotificationCollabRoleChangedPayloadSchema,
+  hostNotificationCollabRevokedPayloadSchema,
+  hostNotificationCollabThreadCreatedPayloadSchema,
+  hostNotificationCollabCommentAddedPayloadSchema,
+  hostNotificationCollabThreadResolvedPayloadSchema,
+  hostNotificationCollabThreadDeletedPayloadSchema,
   hostNotificationTeamPolicyAuthorityExpiredPayloadSchema,
   hostNotificationTeamPolicyUnappliedPayloadSchema,
   hostNotificationWorkspaceOperationFailedPayloadSchema,
@@ -90,6 +97,13 @@ const LIVE_PAYLOAD_SCHEMAS: Record<
   sandbox_notice: hostNotificationSandboxNoticePayloadSchema,
   notification_hooks_removed: hostNotificationHooksRemovedPayloadSchema,
   feedback_draft: hostNotificationFeedbackDraftPayloadSchema,
+  collab_invited: hostNotificationCollabInvitedPayloadSchema,
+  collab_role_changed: hostNotificationCollabRoleChangedPayloadSchema,
+  collab_revoked: hostNotificationCollabRevokedPayloadSchema,
+  collab_thread_created: hostNotificationCollabThreadCreatedPayloadSchema,
+  collab_comment_added: hostNotificationCollabCommentAddedPayloadSchema,
+  collab_thread_resolved: hostNotificationCollabThreadResolvedPayloadSchema,
+  collab_thread_deleted: hostNotificationCollabThreadDeletedPayloadSchema,
 };
 
 const KINDS = [
@@ -125,6 +139,13 @@ const KINDS = [
   "sandbox_notice",
   "notification_hooks_removed",
   "feedback_draft",
+  "collab_invited",
+  "collab_role_changed",
+  "collab_revoked",
+  "collab_thread_created",
+  "collab_comment_added",
+  "collab_thread_resolved",
+  "collab_thread_deleted",
 ] as const satisfies readonly HostNotificationKnownPayloadKind[];
 
 describe("host notification payload additivity", () => {

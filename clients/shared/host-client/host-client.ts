@@ -1081,14 +1081,17 @@ export class HostClient<
         );
       }
     }
+    let schedulingContract: HostCallerContract | undefined;
+    if (callerContract !== undefined)
+      schedulingContract = { ...callerContract, requiredHostMethodVersion };
+    else if (requiredHostMethodVersion !== null)
+      schedulingContract = { requiredHostMethodVersion };
     return this.scheduleRequest(
       entry,
       method,
       params,
       options.signal,
-      callerContract === undefined
-        ? undefined
-        : { ...callerContract, requiredHostMethodVersion },
+      schedulingContract,
       (authority) => {
         const abortSignal =
           options.dispatchSignal === undefined

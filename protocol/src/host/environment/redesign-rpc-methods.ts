@@ -75,9 +75,11 @@ import {
   environmentMoveStopPreviewV13,
   environmentMoveStopUpgradeV10ToV11,
   environmentMoveStopUpgradeV11ToV12,
+  environmentMoveStopUpgradeV12ToV13,
   environmentMoveStopV10,
   environmentMoveStopV11,
   environmentMoveStopV12,
+  environmentMoveStopV13,
 } from "@traycer/protocol/host/environment/move-contracts";
 
 /**
@@ -238,7 +240,7 @@ export const ENVIRONMENT_REDESIGN_RPC_METHODS = {
   "environment.move.stop": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: environmentMoveStopV10,
@@ -251,6 +253,11 @@ export const ENVIRONMENT_REDESIGN_RPC_METHODS = {
         2: {
           contract: environmentMoveStopV12,
           upgradeFromPreviousVersion: environmentMoveStopUpgradeV11ToV12,
+        },
+        3: {
+          contract: environmentMoveStopV13,
+          upgradeFromPreviousVersion: environmentMoveStopUpgradeV12ToV13,
+          responseGrowthProjectionGated: true,
         },
       },
       downgradePathsFromLatest: {},

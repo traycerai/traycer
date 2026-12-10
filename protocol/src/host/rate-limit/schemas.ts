@@ -458,7 +458,7 @@ const cursorRateLimitsSchema = lazySchema(() =>
     }),
 );
 
-// Legacy Antigravity quota bucket. Released hosts include the upstream bucket
+// Antigravity quota bucket. The host includes the upstream bucket
 // identity and window token. The token is open-ended, and `durationMinutes`
 // is null for an unknown duration.
 const antigravityRateLimitWindowSchema = lazySchema(() =>
@@ -468,10 +468,7 @@ const antigravityRateLimitWindowSchema = lazySchema(() =>
   }),
 );
 
-// Compatibility arm for older hosts that report Antigravity usage. The GUI
-// no longer requests these readings, and released peers still decode them.
-//
-// Older replies keep model groups in provider order and sort each group's
+// Model groups are in provider order and each group sorts its
 // windows from shortest to longest, with unknown durations last.
 const antigravityRateLimitsSchema = lazySchema(() =>
   z.object({
@@ -635,8 +632,9 @@ const unavailableProviderRateLimitsSchemaV151 = lazySchema(() =>
 // The credential a provider's chats actually authenticate with, when it is not
 // the plan whose usage the read would report. `kind` is Traycer's own closed
 // classification; `source` is the provider's own token for it (Claude Code's
-// `apiKeySource`, `tokenSource` or `apiProvider`), kept a free string so a
-// value the CLI adds later still reaches the client, which names it verbatim.
+// `apiKeySource`, `tokenSource` or `apiProvider`; Antigravity's
+// `GEMINI_API_KEY`, or `vertex` on Google Cloud as Claude's), kept a free string so a value the CLI adds later still
+// reaches the client, which names it verbatim.
 export const rateLimitChatCredentialSchema = lazySchema(() =>
   z.object({
     kind: z.enum(["api-key", "token", "cloud-provider"]),
@@ -650,9 +648,10 @@ export type RateLimitChatCredential = z.infer<
 const unavailableProviderRateLimitsSchema = lazySchema(() =>
   unavailableProviderRateLimitsSchemaV151.extend({
     reason: rateLimitUnavailableReasonSchemaV3,
-    // Present only on a Claude Code `rate_limits_not_available` read whose
-    // handshake reported a credential other than the plan login: the plan's
-    // limits are not what those chats spend. Rides the unreleased heads only;
+    // Present only on a `rate_limits_not_available` read whose account's
+    // chats use a credential other than the plan login (Claude Code's
+    // handshake reported one, or Antigravity's launch selects
+    // `GEMINI_API_KEY` or Google Cloud): the plan's limits are not what those chats spend. Rides the unreleased heads only;
     // `degradeProviderRateLimitsToV151` drops it for every older line, which
     // then sees the bare `rate_limits_not_available` it always did.
     chatCredential: rateLimitChatCredentialSchema.optional(),

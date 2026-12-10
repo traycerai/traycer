@@ -52,17 +52,18 @@ function persistedSeen(persistedState: unknown): SeenRecord {
 }
 
 /**
- * What this window knows joined with what storage holds, newest `cap` kept.
+ * What this window holds joined with incoming marks, newest `cap` kept.
  * Pairs are only ever added, so a union loses nothing: storage that was
  * cleared or never written does not erase this window's marks, and another
- * window's marks are taken in.
+ * window's marks are taken in. Incoming marks this window does not hold
+ * land after its own, so on equal timestamps the stable sort keeps them.
  */
 function unionSeen(
-  current: SeenRecord,
-  persisted: SeenRecord,
+  held: SeenRecord,
+  incoming: SeenRecord,
   cap: number,
 ): SeenRecord {
-  const merged: Record<string, number> = { ...current, ...persisted };
+  const merged: Record<string, number> = { ...held, ...incoming };
   const entries = Object.entries(merged);
   if (entries.length <= cap) return merged;
   return Object.fromEntries(
@@ -90,7 +91,7 @@ export function createKeyedSeenStore(storageKey: string, cap: number) {
             });
           } catch {
             // A blocked Local Storage write must still dismiss in this window.
-            set({ seen: unionSeen({ [markKey]: seenAt }, get().seen, cap) });
+            set({ seen: unionSeen(get().seen, { [markKey]: seenAt }, cap) });
             return;
           }
           // A synchronous storage rehydrates inline, joining the new mark with

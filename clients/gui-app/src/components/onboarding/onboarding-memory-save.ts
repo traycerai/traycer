@@ -1,7 +1,4 @@
-import type {
-  ConfigAgentMemoriesResponse,
-  ConfigAgentMemoriesSetResponse,
-} from "@traycer/protocol/host/config/schemas";
+import type { ConfigAgentMemoriesResponse } from "@traycer/protocol/host/config/schemas";
 import type {
   EnvironmentPendingUpload,
   EnvironmentUploadReceipt,
@@ -103,10 +100,13 @@ export interface MemorySaveIo {
   /** `environment.status`; `null` when it fails. */
   readonly lookUp: () => Promise<UploadStatus | null>;
   /**
-   * `config.agentMemories.set` turning it on; `null` when it fails, and
-   * `"unsent"` when it was abandoned before it was sent.
+   * Turns it on in `environmentId` with the person's own call to the
+   * configuration: what that call did there, or `"unsent"` when there was no
+   * sign-in to send it on or the act's host changed before it was sent.
    */
-  readonly set: () => Promise<ConfigAgentMemoriesSetResponse | null | "unsent">;
+  readonly set: (
+    environmentId: string,
+  ) => Promise<Exclude<TraycerWriteEvidence, { kind: "held" }> | "unsent">;
   /** `providers.setNativeMemory` for one row; whether it landed. */
   readonly writeProvider: (row: OnboardingMemoryRow) => Promise<boolean>;
   /** The evidence as last recorded, for the save's host. */
@@ -286,21 +286,9 @@ async function takeStep(
     };
   }
   if (step.kind === "set") {
-    const answer = await io.set();
+    const answer = await io.set(step.environmentId);
     if (answer === "unsent") return "unsent";
-    if (answer === null) file(io, step.environmentId, { kind: "failed" });
-    // Filed against the configuration the write was addressed to, which the
-    // host names: it may have been rebound since the read. A write saved on a
-    // computer bound to none since the read has nothing to file against, and
-    // the next read finds the host serves none.
-    else if (answer.state !== "local_only")
-      file(
-        io,
-        answer.environmentId,
-        answer.state === "queued"
-          ? { kind: "held", uploadId: answer.uploadId }
-          : { kind: "written", revision: answer.revision },
-      );
+    file(io, step.environmentId, answer);
     return { ...progress, read: null, sent: true };
   }
   const landed = await io.writeProvider(step.row);

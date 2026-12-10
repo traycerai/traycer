@@ -3,6 +3,20 @@ import Network
 import UIKit
 import WebKit
 
+/// The IP-literal hosts that name the computer's loopback, or the unspecified
+/// address a server listening on every interface prints. WebKit sends them
+/// around the proxy, so the view loads them at `localhost` instead.
+private let hostsLoadedAtLocalhost: Set<String> = ["127.0.0.1", "::1", "[::1]", "0.0.0.0", "::", "[::]"]
+
+/// `components` with an IP-literal loopback or unspecified host moved to
+/// `localhost` on the same port, or `nil` for any other host.
+private func atLocalhost(_ components: URLComponents) -> URLComponents? {
+    guard let host = components.host?.lowercased(), hostsLoadedAtLocalhost.contains(host) else { return nil }
+    var moved = components
+    moved.host = "localhost"
+    return moved
+}
+
 /// Opens a page a host serves on its own loopback in a web view of its own, at
 /// the page's exact origin (`src/host-page-view.ts`; the Android twin is
 /// `HostPageViewPlugin.java`). The view's data store is non-persistent and its
@@ -11,8 +25,10 @@ import WebKit
 /// that only this view holds the credentials for. WebKit applies a data
 /// store's proxy settings from iOS 18; below that the action is not offered.
 ///
-/// WebKit sends an IP-literal loopback host (`127.0.0.1`, `[::1]`) direct,
-/// around the proxy, so a page on one opens at `localhost` on the same port.
+/// WebKit sends an IP-literal host (`127.0.0.1`, `[::1]`, and the `0.0.0.0`
+/// and `[::]` a server listening on every interface prints) direct, around the
+/// proxy, so a page on one opens at `localhost` on the same port, and so does
+/// every later main-frame navigation to one (`HostPageViewController`).
 /// `viewOpened` carries the URL the view loads; `src/host-page-view.ts` maps
 /// that origin's connections back to the page's own host.
 ///
@@ -33,17 +49,14 @@ public class HostPageViewPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "close", returnType: CAPPluginReturnPromise),
     ]
 
-    /// The page as the web view loads it: an IP-literal loopback host moves to `localhost`.
+    /// The page as the web view loads it: an IP-literal loopback or unspecified host moves to `localhost`.
     private struct Page {
         let url: URL
 
         init?(_ text: String?) {
-            guard let text, var components = URLComponents(string: text), components.scheme == "http",
-                  let host = components.host?.lowercased(), !host.isEmpty else { return nil }
-            if ["127.0.0.1", "::1", "[::1]"].contains(host) {
-                components.host = "localhost"
-            }
-            guard let url = components.url else { return nil }
+            guard let text, let components = URLComponents(string: text), components.scheme == "http",
+                  let host = components.host, !host.isEmpty,
+                  let url = (atLocalhost(components) ?? components).url else { return nil }
             self.url = url
         }
     }
@@ -278,7 +291,7 @@ public class HostPageViewPlugin: CAPPlugin, CAPBridgedPlugin {
         guard current === view else { return }
         view.closing = true
         view.controller = nil
-        // Publish socket closes before resolving the view and releasing its grant.
+        // Publish socket closes before resolving the view.
         view.proxy.close { [weak self] in
             guard let self, self.current === view else { return }
             self.current = nil
@@ -364,6 +377,33 @@ final class HostPageViewController: UIViewController, WKNavigationDelegate {
         webView.load(URLRequest(url: url))
     }
 
+    /// A navigation the page starts to an IP-literal loopback or unspecified
+    /// host would go around the proxy, to this phone, so it loads at
+    /// `localhost` instead, as the first load does. Main frame only: a
+    /// frame's own load cannot be replaced from here. GET only: the action's
+    /// request usually carries no body, so a reloaded POST would submit an
+    /// empty form; any other method goes on as it was.
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        guard navigationAction.targetFrame?.isMainFrame == true,
+              (navigationAction.request.httpMethod ?? "GET").uppercased() == "GET",
+              let target = navigationAction.request.url, target.scheme == "http",
+              let components = URLComponents(url: target, resolvingAgainstBaseURL: false),
+              let moved = atLocalhost(components)?.url
+        else {
+            decisionHandler(.allow)
+            return
+        }
+        decisionHandler(.cancel)
+        // The page's own request, headers kept: only the host moves.
+        var request = navigationAction.request
+        request.url = moved
+        webView.load(request)
+    }
+
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         navigationFailed(error)
     }
@@ -388,6 +428,7 @@ final class HostPageViewController: UIViewController, WKNavigationDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        CrashReporting.reportWebContentProcessEnded(.hostPage)
         close(reason: "failed")
     }
 

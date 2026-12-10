@@ -74,7 +74,6 @@ export const ACTION_IDS = [
   "app.zoom.reset",
   "composer.dictation.toggle",
   "soundtrack.toggle",
-  "composer.suggestion.accept",
   "composer.drafts",
   "composer.model-picker.toggle",
   "model.provider.byDigit",
@@ -930,25 +929,6 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
     secondaryTerminalPolicy: undefined,
     // Background audio and autoplay on the phone are still to be settled.
     desktopOnly: true,
-  },
-  "composer.suggestion.accept": {
-    id: "composer.suggestion.accept",
-    label: "Accept suggested reply",
-    description:
-      "Fill the empty composer with the suggested reply it is showing. The message is not sent.",
-    category: "app",
-    kind: "chord",
-    // A bare →, the inline-autosuggestion convention. It is only consulted
-    // over an empty composer with a suggestion showing, where → has nothing
-    // else to do; the composer matches it itself (`isExternallyHandled`), so
-    // the provider never reserves the key for every other field in the app.
-    // Not Tab by default: Tab moves focus out of the composer, and a person
-    // who prefers it opts in here.
-    defaultChord: "arrowright",
-    secondaryChord: undefined,
-    terminalPolicy: "app",
-    secondaryTerminalPolicy: undefined,
-    desktopOnly: false,
   },
   "composer.drafts": {
     id: "composer.drafts",

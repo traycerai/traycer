@@ -143,17 +143,11 @@ type EndingKind =
   | "sandbox-frozen";
 
 /**
- * The whole probe line each definite refusal prints, written out: the fixed
- * prefix, then the refusal's own line. Not-admitted and sandbox-frozen have no
- * line of their own, so their message ends at the prefix's trailing space;
- * not-a-member's own line carries the one `traycer login` sentence the report
- * may hold.
+ * The whole probe line the refusals that name no account fault print, written
+ * out: the fixed prefix, which has no line of its own to follow after it, so
+ * the message ends at the prefix's trailing space.
  */
-const HOST_REFUSAL_LINES = [
-  [
-    "not-a-member",
-    "Could not complete an RPC handshake with the host: traycer: This computer belongs to a team. This account is not a member. Switch accounts to use Traycer here. Run `traycer login` to switch accounts.",
-  ],
+const GENERIC_REFUSAL_LINES = [
   ["not-admitted", "Could not complete an RPC handshake with the host: "],
   ["sandbox-frozen", "Could not complete an RPC handshake with the host: "],
 ] as const;
@@ -185,6 +179,15 @@ function probeIssueOf(issues: readonly DoctorIssue[]): DoctorIssue {
   return found[0];
 }
 
+/** No issue of the whole report restarts the host: the app runs a `host-start` fix as a restart too. */
+function expectNoIssueRestartsHost(issues: readonly DoctorIssue[]): void {
+  for (const reported of issues) {
+    expect(reported.fixAction).not.toBe("host-restart");
+    expect(reported.fixAction).not.toBe("host-start");
+    expect(reported.terminalCommand ?? "").not.toContain("restart");
+  }
+}
+
 describe("the doctor's RPC probe, through runDoctor, ended by the gate", () => {
   it("sign-in-rejected: exactly the issue a host's own UNAUTHORIZED raises", async () => {
     const issue = probeIssueOf(await doctorEndedBy("sign-in-rejected"));
@@ -203,7 +206,25 @@ describe("the doctor's RPC probe, through runDoctor, ended by the gate", () => {
     });
   }, 60_000);
 
-  it.each(HOST_REFUSAL_LINES)(
+  it("not-a-member: its own team-membership issue, pointing at the sign-in, with no restart", async () => {
+    const issues = await doctorEndedBy("not-a-member");
+    expect(probeIssueOf(issues)).toEqual({
+      code: "TEAM_MEMBERSHIP_REQUIRED",
+      severity: "warning",
+      title: "This account is not a member of this computer's team",
+      message:
+        "This computer belongs to a team. This account is not a member. Switch accounts to use Traycer here.",
+      fixAction: null,
+      terminalCommand: "traycer login",
+      details: {
+        websocketUrl: seams.endpoint.websocketUrl,
+        rpcCode: "not-a-member",
+      },
+    });
+    expectNoIssueRestartsHost(issues);
+  }, 60_000);
+
+  it.each(GENERIC_REFUSAL_LINES)(
     "%s: the generic probe-failed issue with its own line, and no restart, no sign-in advice",
     async (kind, message) => {
       const issues = await doctorEndedBy(kind);
@@ -216,13 +237,7 @@ describe("the doctor's RPC probe, through runDoctor, ended by the gate", () => {
         terminalCommand: null,
         details: { websocketUrl: seams.endpoint.websocketUrl, rpcCode: kind },
       });
-      // No issue of the whole report restarts the host: the app runs a
-      // `host-start` fix as a restart too.
-      for (const reported of issues) {
-        expect(reported.fixAction).not.toBe("host-restart");
-        expect(reported.fixAction).not.toBe("host-start");
-        expect(reported.terminalCommand ?? "").not.toContain("restart");
-      }
+      expectNoIssueRestartsHost(issues);
     },
     60_000,
   );

@@ -85,7 +85,6 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
 vi.mock("@/hooks/providers/use-tab-providers-list-query", () => ({
   useTabProvidersList: () => ({ data: { providers: answers.providers } }),
 }));
-// The cloud catalogue: which agents sandboxes run.
 vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
   useSandboxCatalogue: () => ({
     data: answers.catalogue,
@@ -186,7 +185,7 @@ vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({ fileDrops: {} }),
 }));
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
-  useTabHostClient: () => ({}),
+  useTabHostClient: () => ({ getActiveHostId: () => answers.tabHostId }),
 }));
 vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
   useTabHostId: () => answers.tabHostId,
@@ -349,7 +348,6 @@ function mountComposer() {
         workspaceAvailability={{ status: "ready", disabledHint: null }}
         topSpacing="normal"
         topSlot={null}
-        suggestedPrompt={undefined}
         restingSandbox={null}
       />
     </QueryClientProvider>,

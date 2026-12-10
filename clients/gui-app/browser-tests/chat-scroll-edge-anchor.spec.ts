@@ -280,6 +280,42 @@ for (const line of ["legacy", "windowed"] as const) {
       ).toBeLessThanOrEqual(1);
     });
 
+    test(`a width change keeps a picked turn on its landing line, and the edge element once the reader has scrolled`, async ({
+      page,
+    }) => {
+      await open(page, line);
+      const items = await page.evaluate(() =>
+        window.__chatScrollProbe.pickItems(),
+      );
+      const index = Math.floor(items.length / 2);
+      const target = items.at(index);
+      if (target === undefined) throw new Error("no turn to pick");
+      const targetTop = () =>
+        page.evaluate((id) => window.__chatScrollProbe.rowTop(id), target);
+      await page.evaluate((i) => window.__chatScrollProbe.pick(i), index);
+      await expect
+        .poll(async () => Math.abs(((await targetTop()) ?? 999) - 48))
+        .toBeLessThanOrEqual(8);
+      await settleFrames(page, 54);
+      const landed = await targetTop();
+      if (landed === null) throw new Error("the picked row is not mounted");
+
+      await page.setViewportSize({ width: 600, height: 700 });
+      await settleFrames(page, 54);
+      const reflowed = await targetTop();
+      expect(Math.abs((reflowed ?? 999) - landed)).toBeLessThanOrEqual(1);
+
+      await wheelBy(page, 300);
+      await settleFrames(page, 36);
+      await install(page);
+      const before = await edgeMark(page);
+      await page.setViewportSize({ width: 900, height: 700 });
+      await settleFrames(page, 54);
+      const after = await edge(page);
+      if (before === null || after === null) throw new Error("no edge element");
+      expect(Math.abs(after - before)).toBeLessThanOrEqual(1);
+    });
+
     for (const [name, headerY] of [
       ["straddle", 100],
       ["control", 552],
@@ -412,4 +448,21 @@ test(`legacy: a block that appears above the edge inside the row leaves the edge
   expect(anchor, report).not.toContain("undefined");
   if (before === null || after === null) throw new Error(report);
   expect(Math.abs(after - before), report).toBeLessThanOrEqual(1);
+});
+
+test(`legacy: a commit that beats the report of a reader's scroll does not write the view back`, async ({
+  page,
+}) => {
+  await open(page, "legacy");
+  await wheelBy(page, -1500);
+  await settleFrames(page, 36);
+  const moved = await page.evaluate(() =>
+    window.__chatScrollProbe.scrollUpThenCommit(40),
+  );
+  await settleFrames(page, 18);
+  const view = await page.evaluate(() => ({
+    scrollTop: window.__chatScrollProbe.geometry()?.scrollTop,
+    mode: window.__chatScrollProbe.mode(),
+  }));
+  expect(view).toEqual({ scrollTop: moved, mode: "free-scrolling" });
 });

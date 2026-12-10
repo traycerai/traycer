@@ -202,7 +202,7 @@ function ProfileUsageSidecarContent({
         </p>
       ) : null}
       <div className="mt-3 flex flex-col gap-3">
-        <ProfileUsageDetail entry={entry} now={now} />
+        <ProfileUsageDetail entry={entry} now={now} isHostReady={isHostReady} />
       </div>
     </>
   );
@@ -211,9 +211,11 @@ function ProfileUsageSidecarContent({
 function ProfileUsageDetail({
   entry,
   now,
+  isHostReady,
 }: {
   readonly entry: ProfileDropdownUsageEntry;
   readonly now: number;
+  readonly isHostReady: boolean;
 }): ReactNode {
   const projection = entry.projection;
   switch (projection.kind) {
@@ -247,11 +249,27 @@ function ProfileUsageDetail({
         />
       );
     case "unavailable":
+      if (entry.requiresSignIn === true) {
+        return (
+          <button
+            type="button"
+            className="text-left text-ui-xs text-muted-foreground underline"
+            disabled={!isHostReady || entry.onSignIn === undefined}
+            onPointerDown={(event) => event.preventDefault()}
+            onClick={entry.onSignIn}
+          >
+            Sign in to see usage
+          </button>
+        );
+      }
       if (projection.chatCredential !== null) {
         return (
           <ProfileUsageEmptyState
             title="Usage unavailable"
-            body={chatCredentialNoticeText(projection.chatCredential)}
+            body={chatCredentialNoticeText(
+              projection.chatCredential.provider,
+              projection.chatCredential.credential,
+            )}
             tone="warning"
           />
         );

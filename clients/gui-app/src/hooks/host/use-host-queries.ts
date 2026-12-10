@@ -22,7 +22,11 @@ import {
   hostClientUnavailableError,
   type HostQueryTanstackOptions,
 } from "@/hooks/host/use-host-query";
-import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
+import {
+  useReactiveHostReadiness,
+  type ReactiveHostReadiness,
+} from "@/hooks/host/use-reactive-host-readiness";
+import { useProvidersChangedHost } from "@/hooks/providers/use-providers-changed-host";
 import { stampHostRpcMethod } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { getConditionPollEpisodeCoordinator } from "@/lib/query/condition-poll-episode-coordinator";
 
@@ -208,107 +212,136 @@ export function useHostQueriesWithResponseMap<
 >(
   args: UseHostQueriesWithResponseMapOptions<Registry, Method, TData>,
 ): unknown {
-  const { client, requests, options, mapResponse } = args;
   const queryClient = useQueryClient();
-  const conditionPollCoordinator =
-    getConditionPollEpisodeCoordinator(queryClient);
-  const readiness = useReactiveHostReadiness(client);
-  const baseOptions = options ?? {};
-  const { meta, poll, select, ...queryOptionsWithoutReservedFields } =
-    baseOptions;
-
-  const queries = requests.map((request) => {
-    const queryKey: QueryKey = [
-      ...queryKeys.hostMethod<Registry, Method>(
-        readiness.hostId,
-        request.method,
-        request.params,
-      ),
-      ...(args.cacheKeyIdentity === undefined ? [] : [args.cacheKeyIdentity]),
-    ];
-    // Boundary-wrapped like `useHostQueryWithResponseMap`'s request:
-    // non-control-flow throws from caller-supplied `mapResponse` are
-    // `HostRpcError`, while coordinator control flow is cancellation.
-    const fetcher = ({ signal }: QueryFunctionContext): Promise<TData> =>
-      withHostQueryErrorBoundary(request.method, async () => {
-        if (client === null) {
-          return Promise.reject<TData>(
-            hostClientUnavailableError(request.method),
-          );
-        }
-        args.preflight?.();
-        const requirement = args.requiredHostMethodVersion?.(request) ?? null;
-        const responseTimeoutMs = args.responseTimeoutMs;
-        let response: ResponseOfMethod<Registry, Method>;
-        if (responseTimeoutMs !== undefined) {
-          response = await client.requestWithOptions(
-            request.method,
-            request.params,
-            {
-              responseTimeoutMs,
-              idempotencyKey: null,
-              requiredHostMethodVersion: requirement,
-              signal,
-            },
-          );
-        } else if (requirement === null) {
-          response = await client.requestWithSignal(
-            request.method,
-            request.params,
-            signal,
-          );
-        } else {
-          response = await client.requestWithSignalRequiringHostMethodVersion(
-            request.method,
-            request.params,
-            signal,
-            requirement,
-          );
-        }
-        return mapResponse({ response, queryClient, queryKey });
-      });
-    const tablePollingOptions = conditionPollCoordinator.pollOptionsFor(
-      request.method,
-      poll,
-    );
-    return queryOptions<TData, HostRpcError, TData>({
-      ...queryOptionsWithoutReservedFields,
-      ...tablePollingOptions,
-      // A throw inside a caller-supplied `select` is stored by the observer as
-      // `result.error` - the same `HostRpcError`-typed channel the queryFn
-      // boundary protects - so it must be normalized too. Mirrors
-      // `useHostQueryWithResponseMap` in `use-host-query.ts`.
-      select:
-        select === undefined
-          ? undefined
-          : (data) => {
-              try {
-                return select(data);
-              } catch (error) {
-                throw toHostRpcError(error, request.method);
-              }
-            },
-      queryKey,
-      queryFn: fetcher,
-      // Reserved key wins over caller meta; the coordinator latches it once.
-      meta: stampHostRpcMethod(meta, request.method),
-      // A function-form `enabled` must still be evaluated per-query - not
-      // collapsed to a boolean up front - or a caller's dynamic condition is
-      // silently replaced by "always true" the moment a client is bound.
-      // Mirrors `useHostQueryWithResponseMap` in `use-host-query.ts`.
-      enabled: (query) => {
-        if (client === null || !readiness.canExecute) return false;
-        const callerEnabled = options?.enabled;
-        return typeof callerEnabled === "function"
-          ? callerEnabled(query)
-          : (callerEnabled ?? true);
-      },
-    });
-  });
+  const readiness = useReactiveHostReadiness(args.client);
+  const baseOptions = args.options ?? {};
+  useProvidersChangedHost(
+    args.requests.some(
+      (request) =>
+        request.method === "agent.gui.listModels" ||
+        request.method === "agent.gui.listCommands",
+    ) &&
+      baseOptions.enabled !== false &&
+      baseOptions.subscribed !== false
+      ? readiness.hostId
+      : null,
+  );
+  const queries = args.requests.map((request) =>
+    hostQueryOptions(args, request, readiness, queryClient),
+  );
   const useQueriesOptions = hasCombine(args)
     ? { queries, combine: args.combine }
     : { queries };
   return useQueries(useQueriesOptions);
+}
+
+/** Shared query construction for single-host and fleet observers. */
+export function hostQueryOptions<
+  Registry extends HostRpcRegistry,
+  Method extends keyof Registry & keyof HostRpcRegistry & string,
+  TData,
+>(
+  args: UseHostQueriesWithResponseMapOptions<Registry, Method, TData>,
+  request: HostRequestSpec<Registry, Method>,
+  readiness: ReactiveHostReadiness,
+  queryClient: QueryClient,
+) {
+  const { client, options, mapResponse } = args;
+  const conditionPollCoordinator =
+    getConditionPollEpisodeCoordinator(queryClient);
+  const baseOptions = options ?? {};
+  const { meta, poll, select, ...queryOptionsWithoutReservedFields } =
+    baseOptions;
+
+  const queryKey: QueryKey = [
+    ...queryKeys.hostMethod<Registry, Method>(
+      readiness.hostId,
+      request.method,
+      request.params,
+    ),
+    ...(args.cacheKeyIdentity === undefined ? [] : [args.cacheKeyIdentity]),
+  ];
+  // Boundary-wrapped like `useHostQueryWithResponseMap`'s request:
+  // non-control-flow throws from caller-supplied `mapResponse` are
+  // `HostRpcError`, while coordinator control flow is cancellation.
+  const fetcher = ({
+    client: queryClient,
+    signal,
+  }: QueryFunctionContext): Promise<TData> =>
+    withHostQueryErrorBoundary(request.method, async () => {
+      if (client === null) {
+        return Promise.reject<TData>(
+          hostClientUnavailableError(request.method),
+        );
+      }
+      args.preflight?.();
+      const requirement = args.requiredHostMethodVersion?.(request) ?? null;
+      const responseTimeoutMs = args.responseTimeoutMs;
+      let response: ResponseOfMethod<Registry, Method>;
+      if (responseTimeoutMs !== undefined) {
+        response = await client.requestWithOptions(
+          request.method,
+          request.params,
+          {
+            responseTimeoutMs,
+            idempotencyKey: null,
+            requiredHostMethodVersion: requirement,
+            signal,
+          },
+        );
+      } else if (requirement === null) {
+        response = await client.requestWithSignal(
+          request.method,
+          request.params,
+          signal,
+        );
+      } else {
+        response = await client.requestWithSignalRequiringHostMethodVersion(
+          request.method,
+          request.params,
+          signal,
+          requirement,
+        );
+      }
+      return mapResponse({ response, queryClient, queryKey });
+    });
+  const tablePollingOptions = conditionPollCoordinator.pollOptionsFor(
+    request.method,
+    poll,
+  );
+  return queryOptions<TData, HostRpcError, TData>({
+    ...queryOptionsWithoutReservedFields,
+    ...tablePollingOptions,
+    // A throw inside a caller-supplied `select` is stored by the observer as
+    // `result.error` - the same `HostRpcError`-typed channel the queryFn
+    // boundary protects - so it must be normalized too. Mirrors
+    // `useHostQueryWithResponseMap` in `use-host-query.ts`.
+    select:
+      select === undefined
+        ? undefined
+        : (data) => {
+            try {
+              return select(data);
+            } catch (error) {
+              throw toHostRpcError(error, request.method);
+            }
+          },
+    queryKey,
+    queryFn: fetcher,
+    // Reserved key wins over caller meta; the coordinator latches it once.
+    meta: stampHostRpcMethod(meta, request.method),
+    // A function-form `enabled` must still be evaluated per-query - not
+    // collapsed to a boolean up front - or a caller's dynamic condition is
+    // silently replaced by "always true" the moment a client is bound.
+    // Mirrors `useHostQueryWithResponseMap` in `use-host-query.ts`.
+    enabled: (query) => {
+      if (client === null || !readiness.canExecute) return false;
+      const callerEnabled = options?.enabled;
+      return typeof callerEnabled === "function"
+        ? callerEnabled(query)
+        : (callerEnabled ?? true);
+    },
+  });
 }
 
 function hasCombine<

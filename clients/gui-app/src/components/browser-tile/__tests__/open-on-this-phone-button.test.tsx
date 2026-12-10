@@ -22,23 +22,8 @@ import {
 } from "vitest";
 import type { ExternalToast } from "sonner";
 import type { ReactNode } from "react";
-import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
-import type { FakeStreamSession } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
-import {
-  HostClient,
-  type IHostQueryInvalidator,
-} from "@traycer-clients/shared/host-client/host-client";
-import {
-  MockHostMessenger,
-  type MockHandlerMap,
-  type MockPhaseEvent,
-} from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { FakeTunnelStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
-import {
-  recordNegotiatedHostMethods,
-  resetNegotiatedManifests,
-} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type {
   HostPageCloseReason,
   HostPageConnectionTarget,
@@ -47,29 +32,17 @@ import type {
   HostPageViewHandle,
   HostPageViewSupport,
 } from "@traycer-clients/shared/platform/host-page-view";
-import {
-  createRequestContext,
-  identityFromAuthenticatedUser,
-} from "@traycer/protocol/auth/request-context";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
 import {
-  LOOPBACK_GRANT_CREATE_METHOD,
-  LOOPBACK_GRANT_GONE_CODE,
-  LOOPBACK_GRANT_RELEASE_METHOD,
-  LOOPBACK_NO_EDIT_ACCESS_CODE,
-  type LoopbackGrantCreateResponse,
-  type LoopbackGrantReleaseResponse,
-  type LoopbackTunnelOpenRequest,
+  LOOPBACK_NOT_ADMITTED_CODE,
+  LOOPBACK_TARGET_REFUSED_CODE,
+  type LoopbackTunnelOpenForSessionRequest,
 } from "@traycer/protocol/host/loopback-tunnel";
-import { LOOPBACK_TUNNEL_OPEN_METHOD } from "@traycer/protocol/host/tunnel-stream";
-import {
-  hostRpcRegistry,
-  type HostRpcRegistry,
-  type HostStreamRpcRegistry,
-} from "@traycer/protocol/host/registry";
+import { LOOPBACK_SESSION_TUNNEL_OPEN_METHOD } from "@traycer/protocol/host/tunnel-stream";
+import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { HostResourceScope } from "@traycer/protocol/host/resource-scope";
 import type { HostTunnelHandlers } from "@traycer/protocol/host-transport/remote/tunnel-client";
-import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { OpenOnThisPhoneButton } from "@/components/browser-tile/open-on-this-phone-button";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -87,21 +60,6 @@ const LOCALHOST_TARGET: HostPageConnectionTarget = {
   host: "localhost",
   port: 5173,
 };
-const BOTH_METHODS: readonly string[] = [
-  LOOPBACK_GRANT_CREATE_METHOD,
-  LOOPBACK_GRANT_RELEASE_METHOD,
-];
-const FORBIDDEN: LoopbackGrantCreateResponse = {
-  ok: false,
-  reason: "forbidden",
-};
-const grantScript: { responses: LoopbackGrantCreateResponse[] } = {
-  responses: [],
-};
-const releaseScript: {
-  response: Promise<LoopbackGrantReleaseResponse> | null;
-} = { response: null };
-
 type ToastError = (
   message: ReactNode,
   options: ExternalToast | undefined,
@@ -111,12 +69,7 @@ interface EpicRoleBox {
   current: PermissionRole | null;
 }
 
-interface HostClientBox {
-  current: HostClient<HostRpcRegistry> | null;
-}
-
 const roleBox = vi.hoisted((): EpicRoleBox => ({ current: "editor" }));
-const hostClientBox = vi.hoisted((): HostClientBox => ({ current: null }));
 const toastError = vi.hoisted(() => vi.fn<ToastError>());
 
 vi.mock("sonner", () => ({
@@ -139,17 +92,6 @@ vi.mock("@/providers/use-open-epic-handle", () => ({
   },
 }));
 
-vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import("@/hooks/host/use-host-client-for-host-id")
-    >();
-  return {
-    ...actual,
-    useHostClientForHostId: () => hostClientBox.current,
-  };
-});
-
 class Deferred<T> {
   readonly promise: Promise<T>;
   private resolvePromise: ((value: T) => void) | null = null;
@@ -165,24 +107,6 @@ class Deferred<T> {
     if (resolvePromise === null) throw new Error("deferred was not installed");
     resolvePromise(value);
   }
-}
-
-class DebtReportingStreamClient extends FakeStreamClient {
-  override subscribe(method: string, params: unknown): FakeStreamSession {
-    return Object.assign(super.subscribe(method, params), {
-      outboundDebtBytes(): number {
-        return 0;
-      },
-      onOutboundProgress(): void {
-        return;
-      },
-    });
-  }
-}
-
-interface Rig {
-  readonly messenger: MockHostMessenger<typeof hostRpcRegistry>;
-  readonly requester: HostClient<HostRpcRegistry>;
 }
 
 interface RenderInput {
@@ -205,9 +129,7 @@ interface GateRow {
   readonly device: SettledDevice | PlainDevice;
   readonly scope: HostResourceScope;
   readonly role: PermissionRole | null;
-  readonly methods: readonly string[];
   readonly tunnel: "supported" | "unsupported" | "none";
-  readonly hostClient: boolean;
   readonly url: string;
   readonly shown: boolean;
 }
@@ -216,9 +138,7 @@ const PASSING_ROW: GateRow = {
   device: { kind: "settled", support: WITHOUT_SUBDOMAINS },
   scope: EPIC_SCOPE,
   role: "editor",
-  methods: BOTH_METHODS,
   tunnel: "supported",
-  hostClient: true,
   url: PAGE,
   shown: true,
 };
@@ -252,22 +172,7 @@ const GATE_ROWS: readonly GateRow[] = [
   },
   {
     ...PASSING_ROW,
-    methods: [LOOPBACK_GRANT_RELEASE_METHOD],
-    shown: false,
-  },
-  {
-    ...PASSING_ROW,
-    methods: [LOOPBACK_GRANT_CREATE_METHOD],
-    shown: false,
-  },
-  {
-    ...PASSING_ROW,
     tunnel: "unsupported",
-    shown: false,
-  },
-  {
-    ...PASSING_ROW,
-    hostClient: false,
     shown: false,
   },
   {
@@ -299,13 +204,6 @@ const GATE_ROWS: readonly GateRow[] = [
   },
 ];
 
-let rig: Rig | null = null;
-
-function requireRig(): Rig {
-  if (rig === null) throw new Error("host client was not installed");
-  return rig;
-}
-
 function idleHandlers(): HostTunnelHandlers {
   return {
     onOpen: () => undefined,
@@ -319,8 +217,8 @@ function idleHandlers(): HostTunnelHandlers {
 
 function streamWith(
   support: "supported" | "unsupported",
-): DebtReportingStreamClient {
-  const client = new DebtReportingStreamClient(true);
+): FakeTunnelStreamClient {
+  const client = new FakeTunnelStreamClient(true);
   client.methodSupport = support;
   return client;
 }
@@ -337,56 +235,6 @@ function bridgeFor(
 }
 
 const closedOpen: HostPageViewBridge["open"] = () => Promise.resolve("ended");
-
-function installHost(): Rig {
-  const granted: LoopbackGrantCreateResponse = {
-    ok: true,
-    grantId: "grant-fixture-1",
-  };
-  const released: LoopbackGrantReleaseResponse = { released: true };
-  const handlers: MockHandlerMap<typeof hostRpcRegistry> = {
-    [LOOPBACK_GRANT_CREATE_METHOD]: () => {
-      const scripted = grantScript.responses.shift();
-      if (scripted !== undefined) return scripted;
-      return granted;
-    },
-    [LOOPBACK_GRANT_RELEASE_METHOD]: () => releaseScript.response ?? released,
-  };
-  const messenger = new MockHostMessenger({
-    registry: hostRpcRegistry,
-    handlers,
-    requestId: () => "request-synthetic",
-  });
-  const directory = new Map([[mockLocalHostEntry.hostId, mockLocalHostEntry]]);
-  const invalidator: IHostQueryInvalidator = {
-    invalidateHostScope: () => undefined,
-  };
-  const client = new HostClient({
-    registry: hostRpcRegistry,
-    messenger,
-    invalidator,
-    requestCoordinator: null,
-    findHostById: (hostId) => directory.get(hostId) ?? null,
-  });
-  client.setRequestContext(
-    createRequestContext({
-      identity: identityFromAuthenticatedUser(
-        createAuthenticatedUserFixture(undefined),
-      ),
-      bearerToken: "session-fixture",
-      origin: "test",
-      connectionId: undefined,
-      operationId: undefined,
-      externalAbortSignal: undefined,
-      cloudAuthorized: true,
-    }),
-  );
-  const requester = client.createRequesterForHostId(mockLocalHostEntry.hostId);
-  const installed: Rig = { messenger, requester };
-  rig = installed;
-  hostClientBox.current = requester;
-  return installed;
-}
 
 function renderButton(input: RenderInput): QueryClient {
   const queryClient = new QueryClient({
@@ -486,17 +334,9 @@ async function resolveSupportAndCommit(
   });
 }
 
-function requestMethods(phases: readonly MockPhaseEvent[]): string[] {
-  return phases.flatMap((phase) =>
-    phase.kind === "request" ? [phase.method] : [],
-  );
-}
-
 async function visibleFor(row: GateRow): Promise<boolean> {
   cleanup();
   roleBox.current = row.role;
-  hostClientBox.current = row.hostClient ? requireRig().requester : null;
-  recordNegotiatedHostMethods(mockLocalHostEntry.hostId, row.methods);
   const support = new Deferred<HostPageViewSupport | null>();
   const bridge =
     row.device.kind === "none" ? null : bridgeFor(support, closedOpen);
@@ -537,7 +377,7 @@ function whenButtonDisabled(
 
 async function clickOpen(
   open: HostPageViewBridge["open"],
-  streamClient: DebtReportingStreamClient,
+  streamClient: FakeTunnelStreamClient,
 ): Promise<QueryClient> {
   const support = new Deferred<HostPageViewSupport | null>();
   const queryClient = renderButton({
@@ -561,7 +401,7 @@ interface VerdictOutcome {
 type VerdictDrive = (
   connect: HostPageConnector,
   view: HostPageViewHandle,
-  streamClient: DebtReportingStreamClient,
+  streamClient: FakeTunnelStreamClient,
 ) => Promise<void>;
 
 function verdictView(closeResult: boolean): {
@@ -585,7 +425,7 @@ function verdictView(closeResult: boolean): {
  */
 function hostVerdictOpen(
   drive: VerdictDrive,
-  streamClient: DebtReportingStreamClient,
+  streamClient: FakeTunnelStreamClient,
 ): HostPageViewBridge["open"] {
   return async (_url, connect) => {
     const answered = verdictView(true);
@@ -601,7 +441,7 @@ function hostVerdictOpen(
 /** Pins the close answer and the reason, for a close that lost or a dismissal. */
 function hostVerdictOpenAs(
   drive: VerdictDrive,
-  streamClient: DebtReportingStreamClient,
+  streamClient: FakeTunnelStreamClient,
   outcome: VerdictOutcome,
 ): HostPageViewBridge["open"] {
   return async (_url, connect) => {
@@ -617,24 +457,16 @@ function hostVerdictOpenAs(
 
 describe("OpenOnThisPhoneButton", () => {
   beforeEach(() => {
-    resetNegotiatedManifests();
-    grantScript.responses = [];
-    releaseScript.response = null;
     useDesktopDialogStore.setState({ reportIssueAvailable: false });
     roleBox.current = "editor";
     toastError.mockClear();
-    installHost();
-    recordNegotiatedHostMethods(mockLocalHostEntry.hostId, BOTH_METHODS);
   });
 
   afterEach(() => {
     cleanup();
-    resetNegotiatedManifests();
-    hostClientBox.current = null;
-    rig = null;
   });
 
-  it("shows the button only when every gate passes", async () => {
+  it("shows the button only when every gate passes, on a host that serves openForSession and no grant verbs", async () => {
     const shown: boolean[] = [];
     for (const row of GATE_ROWS) {
       shown.push(await visibleFor(row));
@@ -642,7 +474,7 @@ describe("OpenOnThisPhoneButton", () => {
     expect(shown).toEqual(GATE_ROWS.map((row) => row.shown));
   });
 
-  it("opens the page and releases the grant after the view closes", async () => {
+  it("opens the page through loopbackTunnel.openForSession with its port and address only", async () => {
     const opened: string[] = [];
     const support = new Deferred<HostPageViewSupport | null>();
     const streamClient = streamWith("supported");
@@ -665,25 +497,17 @@ describe("OpenOnThisPhoneButton", () => {
     fireEvent.click(screen.getByRole("button", { name: LABEL }));
     await whenOpenSettles(queryClient);
 
-    const openRequest: LoopbackTunnelOpenRequest = {
-      epicId: "epic-1",
-      grantId: "grant-fixture-1",
+    const openRequest: LoopbackTunnelOpenForSessionRequest = {
       port: 5173,
       address: "localhost",
     };
-    expect(requestMethods(requireRig().messenger.phases)).toEqual([
-      LOOPBACK_GRANT_CREATE_METHOD,
-      LOOPBACK_GRANT_RELEASE_METHOD,
-    ]);
     expect(opened).toEqual([PAGE]);
     expect(streamClient.subscribes).toEqual([
-      { method: LOOPBACK_TUNNEL_OPEN_METHOD, params: openRequest },
+      { method: LOOPBACK_SESSION_TUNNEL_OPEN_METHOD, params: openRequest },
     ]);
   });
 
   it("enables the button at dismissal while the active tunnel drain is pending", async () => {
-    const releaseResponse = new Deferred<LoopbackGrantReleaseResponse>();
-    releaseScript.response = releaseResponse.promise;
     const connected = new Deferred<void>();
     const dismissed = new Deferred<HostPageCloseReason>();
     const support = new Deferred<HostPageViewSupport | null>();
@@ -713,13 +537,9 @@ describe("OpenOnThisPhoneButton", () => {
       await whenButtonDisabled(button, false);
 
       expect(openMutationStatus(queryClient)).toBe("success");
-      expect(requestMethods(requireRig().messenger.phases)).toEqual([
-        LOOPBACK_GRANT_CREATE_METHOD,
-      ]);
+      expect(streamClient.sessions[0].closed).toBe(false);
     } finally {
-      const session = streamClient.sessions[0];
-      session.emitClosed({ kind: "caller" });
-      releaseResponse.resolve({ released: true });
+      streamClient.sessions[0].emitClosed({ kind: "caller" });
     }
   });
 
@@ -738,12 +558,14 @@ describe("OpenOnThisPhoneButton", () => {
     expect(toastError.mock.calls).toEqual([[FAILED]]);
   });
 
-  it("toasts when the host forbids the grant as the page opens", async () => {
-    grantScript.responses = [FORBIDDEN];
+  it("toasts when the host does not admit the session", async () => {
     const streamClient = streamWith("supported");
     await clickOpen(
-      hostVerdictOpen(async (connect, view) => {
+      hostVerdictOpen(async (connect, view, client) => {
         await connect(LOCALHOST_TARGET, idleHandlers(), view);
+        const session = client.sessions.at(-1);
+        if (session === undefined) throw new Error("tunnel was not opened");
+        session.emitFatalWithCode(LOOPBACK_NOT_ADMITTED_CODE, "not admitted");
       }, streamClient),
       streamClient,
     );
@@ -751,52 +573,30 @@ describe("OpenOnThisPhoneButton", () => {
     expect(toastError.mock.calls).toEqual([[FAILED]]);
   });
 
-  it("toasts when a later grant, after the first one is gone, is forbidden", async () => {
-    const firstGrant: LoopbackGrantCreateResponse = {
-      ok: true,
-      grantId: "grant-fixture-1",
-    };
-    grantScript.responses = [firstGrant, FORBIDDEN];
+  it("does not toast when the host refuses one connection's target", async () => {
     const streamClient = streamWith("supported");
     await clickOpen(
       hostVerdictOpen(async (connect, view, client) => {
         await connect(LOCALHOST_TARGET, idleHandlers(), view);
         const session = client.sessions.at(-1);
         if (session === undefined) throw new Error("tunnel was not opened");
-        session.emitFatalWithCode(LOOPBACK_GRANT_GONE_CODE, "gone");
-        await connect(LOCALHOST_TARGET, idleHandlers(), view);
+        session.emitFatalWithCode(LOOPBACK_TARGET_REFUSED_CODE, "refused");
       }, streamClient),
       streamClient,
     );
 
-    expect(toastError.mock.calls).toEqual([[FAILED]]);
-  });
-
-  it("toasts when the host says edit access is gone", async () => {
-    const streamClient = streamWith("supported");
-    await clickOpen(
-      hostVerdictOpen(async (connect, view, client) => {
-        await connect(LOCALHOST_TARGET, idleHandlers(), view);
-        const session = client.sessions.at(-1);
-        if (session === undefined) throw new Error("tunnel was not opened");
-        session.emitFatalWithCode(
-          LOOPBACK_NO_EDIT_ACCESS_CODE,
-          "edit access ended",
-        );
-      }, streamClient),
-      streamClient,
-    );
-
-    expect(toastError.mock.calls).toEqual([[FAILED]]);
+    expect(toastError.mock.calls).toEqual([]);
   });
 
   it("does not toast when the person dismisses a page the host refused", async () => {
-    grantScript.responses = [FORBIDDEN];
     const streamClient = streamWith("supported");
     await clickOpen(
       hostVerdictOpenAs(
-        async (connect, view) => {
+        async (connect, view, client) => {
           await connect(LOCALHOST_TARGET, idleHandlers(), view);
+          const session = client.sessions.at(-1);
+          if (session === undefined) throw new Error("tunnel was not opened");
+          session.emitFatalWithCode(LOOPBACK_NOT_ADMITTED_CODE, "refused");
         },
         streamClient,
         { closeResult: true, reason: "dismissed" },
@@ -808,12 +608,14 @@ describe("OpenOnThisPhoneButton", () => {
   });
 
   it("does not toast when the host's close lost and the view still closed", async () => {
-    grantScript.responses = [FORBIDDEN];
     const streamClient = streamWith("supported");
     await clickOpen(
       hostVerdictOpenAs(
-        async (connect, view) => {
+        async (connect, view, client) => {
           await connect(LOCALHOST_TARGET, idleHandlers(), view);
+          const session = client.sessions.at(-1);
+          if (session === undefined) throw new Error("tunnel was not opened");
+          session.emitFatalWithCode(LOOPBACK_NOT_ADMITTED_CODE, "refused");
         },
         streamClient,
         { closeResult: false, reason: "closed" },
@@ -834,7 +636,6 @@ describe("OpenOnThisPhoneButton", () => {
     for (const reason of reasons) {
       cleanup();
       toastError.mockClear();
-      grantScript.responses = [];
       await clickOpen(() => Promise.resolve(reason), streamWith("supported"));
       calls.push(toastError.mock.calls.map((call) => [...call]));
     }

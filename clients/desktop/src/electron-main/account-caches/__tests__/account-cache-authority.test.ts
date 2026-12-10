@@ -211,7 +211,6 @@ async function boot(session: DesktopAuthSessionSnapshot | null) {
   const retireByReceipt = async (accountHash: string, id: string) => {
     await service.observeAccountRetirements({
       receipts: [{ accountHash, id, epoch: 1 }],
-      evictedThrough: 0,
     });
     await service.flush();
   };
@@ -341,51 +340,6 @@ describe("chat part buckets", () => {
     expect(main.revoked).toHaveLength(revokedBefore);
     expect((await main.chatParts(ACCOUNT_A)).bucket).toBe(current.bucket);
     expect(main.retired([current.bucket ?? ""])).toEqual([]);
-  });
-
-  it("retires accounts found only in the caches once the WAL dropped a sign-out it cannot rule out, and keeps one its kept receipts still prove", async () => {
-    const main = await boot(signedIn(ACCOUNT_B, "token-b1"));
-    // B signed out once and back in. A left only a saved identity, C only a
-    // chat bucket.
-    await main.retireByReceipt(HASH_B, "receipt-b");
-    main.rewriteCredentialUnheard({ accountId: ACCOUNT_A, token: "token-a1" });
-    await main.authority.writeIdentity(
-      main.fence(),
-      "token-a1",
-      ACCOUNT_A,
-      "a",
-    );
-    main.rewriteCredentialUnheard({ accountId: ACCOUNT_B, token: "token-b2" });
-    await main.authority.writeIdentity(
-      main.fence(),
-      "token-b2",
-      ACCOUNT_B,
-      "b",
-    );
-    const c0 = chatPartBucketName(credentialAccountHash("account-c"), 0);
-    const b1 = chatPartBucketName(HASH_B, 1);
-
-    // The WAL kept B's receipt and dropped an older one it cannot name.
-    await main.service.observeAccountRetirements({
-      receipts: [{ accountHash: HASH_B, id: "receipt-b", epoch: 3 }],
-      evictedThrough: 2,
-    });
-    await main.service.flush();
-    await vi.waitFor(() => {
-      expect([...main.files.saved.keys()]).toEqual([`${HASH_B}.json`]);
-    });
-
-    expect(main.retired([c0, b1])).toEqual([]);
-    await main.service.flush();
-    expect(main.retired([c0, b1])).toEqual([c0]);
-    // Retired once, C is proven: seen again, it is not retired again.
-    const floor = main.service.provenAccountCacheFloor(
-      credentialAccountHash("account-c"),
-    );
-    await main.service.flush();
-    expect(
-      main.service.provenAccountCacheFloor(credentialAccountHash("account-c")),
-    ).toBe(floor);
   });
 
   it("releases a closed window's leases", async () => {

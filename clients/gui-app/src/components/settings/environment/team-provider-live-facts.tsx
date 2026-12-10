@@ -3,6 +3,7 @@ import type { EnvironmentPlan } from "@traycer/protocol/host/environment/configu
 import type {
   ProviderCliState,
   ProviderId,
+  ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import { useConfigurationPlansQuery } from "@/hooks/environment/team/use-plans-query";
@@ -15,17 +16,31 @@ import {
 } from "@/lib/rate-limit-providers";
 import { TeamViewingHostBinding } from "./team-viewing-host-binding";
 import { TeamViewingHostPicker } from "./team-viewing-host-picker";
-import { useConfigurationSource } from "./configuration-source";
+import {
+  canManageTeamProviderAccounts,
+  useConfigurationSource,
+  type ConfigurationSource,
+} from "./configuration-source";
 import { usePickedTeamLabel } from "./team-pick-label";
 import { TeamReadFailed } from "./team-read-failed";
 import { TeamContentNeedsHost } from "./team-content-needs-host";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
+import {
+  useTeamProviderRecords,
+  type TeamProviderRecords,
+} from "./team-provider-records";
+import {
+  profileSignInWithheld,
+  resolveProfilePin,
+} from "@/components/providers/provider-profile-model";
 
 export function TeamProviderLiveFacts(props: {
   readonly providerId: ProviderId;
+  readonly onSignInProfile?: (profileId: string, hostId: string) => void;
 }): ReactNode {
   const scope = useTeamViewingHost();
   const source = useConfigurationSource();
+  const records = useTeamProviderRecords();
   const name =
     usePickedTeamLabel(source.kind === "pool" ? source.environmentId : "") ??
     "this team";
@@ -42,6 +57,7 @@ export function TeamProviderLiveFacts(props: {
     (provider) => provider.providerId === props.providerId,
   );
   const hostName = scope.viewingHost?.hostLabel ?? "This host";
+  const viewingHostId = scope.viewingHost?.hostId ?? null;
   const noHost = (
     <TeamContentNeedsHost
       content="rate-limits"
@@ -74,6 +90,12 @@ export function TeamProviderLiveFacts(props: {
                 providerId={props.providerId}
                 state={state}
                 linkedProfileIds={linkedProfileIds}
+                signInProfiles={teamSignInProfiles(records, props.providerId)}
+                onSignInProfile={teamSignInAction(
+                  source,
+                  viewingHostId,
+                  props.onSignInProfile,
+                )}
               />
             </>
           )}
@@ -81,6 +103,31 @@ export function TeamProviderLiveFacts(props: {
       </section>
     </div>
   );
+}
+
+function teamSignInProfiles(
+  records: TeamProviderRecords | null,
+  providerId: ProviderId,
+): readonly ProviderProfile[] {
+  if (records === null || records.readPending || records.readFailed) return [];
+  return (
+    records.providers.find((provider) => provider.providerId === providerId)
+      ?.profiles ?? []
+  );
+}
+
+function teamSignInAction(
+  source: ConfigurationSource,
+  hostId: string | null,
+  onSignIn: ((profileId: string, hostId: string) => void) | undefined,
+): ((profileId: string) => void) | null {
+  if (
+    !canManageTeamProviderAccounts(source) ||
+    hostId === null ||
+    onSignIn === undefined
+  )
+    return null;
+  return (profileId) => onSignIn(profileId, hostId);
 }
 
 /** The next executable reported by the viewing host. */
@@ -126,6 +173,8 @@ function TeamPlanLimits(props: {
   readonly providerId: ProviderId;
   readonly state: ProviderCliState;
   readonly linkedProfileIds: readonly string[];
+  readonly signInProfiles: readonly ProviderProfile[];
+  readonly onSignInProfile: ((profileId: string) => void) | null;
 }): ReactNode {
   const eligibility = resolveRateLimitFetchEligibility(props.state);
   const profiles = props.state.profiles.filter(
@@ -139,8 +188,27 @@ function TeamPlanLimits(props: {
       key={profile.profileId}
       providerId={props.providerId}
       profileId={profile.profileId}
+      onSignIn={
+        props.onSignInProfile === null ||
+        profileSignInWithheld(profile) ||
+        !canSignInTeamProfile(props.signInProfiles, profile.profileId)
+          ? null
+          : () => props.onSignInProfile?.(profile.profileId)
+      }
       usageUpdatedAt={profile.usageUpdatedAt}
       fetchEligible={isRateLimitProfileFetchEligible(eligibility, profile)}
     />
   ));
+}
+
+function canSignInTeamProfile(
+  profiles: readonly ProviderProfile[],
+  profileId: string,
+): boolean {
+  const resolved = resolveProfilePin(profiles, [], profileId);
+  return (
+    resolved.kind === "row" &&
+    resolved.profile.readability?.kind !== "unreadable" &&
+    resolved.profile.presence?.kind !== "revoking"
+  );
 }

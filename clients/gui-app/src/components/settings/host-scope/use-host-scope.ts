@@ -37,11 +37,16 @@ import {
   useHostOptions,
   type HostOptions,
 } from "@/components/settings/host-scope/use-host-options";
-import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
+import {
+  useSettingsHostScopeStore,
+  type SettingsHostSelection,
+} from "@/stores/settings/settings-host-scope-store";
 import { useHostsRunningConfiguration } from "@/components/settings/environment/use-hosts-running-configuration";
 import { useSettingsHostEntry } from "@/components/settings/host-scope/use-settings-host-entry";
 import {
+  configurationOf,
   environmentPickValue,
+  leavesWithConfiguration,
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
 import {
@@ -133,6 +138,13 @@ export interface HostScope {
   readonly listsFailed: boolean;
   /** Re-request both host lists after a failure. */
   readonly retryLists: () => void;
+  /**
+   * Settings' scope lists one configuration's computers, so it answers whether
+   * the account's own lists name a registered host: a configuration this app
+   * shows no computer of is no empty account. Every other scope lists the
+   * account's own hosts, where an empty list is an empty account: false.
+   */
+  readonly accountHasRegisteredHost: boolean;
   /** Retry a failed status read while a Settings host entry stays pending. */
   readonly retryEntryStatus: (() => void) | null;
   /** Reference "now" for relative timestamps; ticks once a minute. */
@@ -178,6 +190,8 @@ export interface SettingsHostScope extends HostScope {
    * to place it (`hostRowDemotion`): no environment is known to run it.
    */
   readonly shownFromRow: boolean;
+  /** The account's own lists have answered, and their newest read did not fail. */
+  readonly accountListsAnswered: boolean;
 }
 
 /**
@@ -201,7 +215,6 @@ export function useHostScope(): SettingsHostScope {
   const environmentPicked = useSettingsEnvironmentPickStore(
     (s) => s.pick !== null,
   );
-  const selectHost = useSettingsHostScopeStore((s) => s.selectHost);
   const entry = useSettingsHostEntry();
   const configurationPicked = pick.kind === "personal" || pick.kind === "team";
   const membership = useHostsRunningConfiguration(
@@ -219,20 +232,31 @@ export function useHostScope(): SettingsHostScope {
     );
     return options.hosts.filter((host) => memberIds.has(host.hostId));
   }, [ready, pick, membership.hosts, options.hosts]);
+  const held = heldForConfirmation({
+    selection,
+    pick,
+    membershipReady: ready,
+    memberIds: membership.hosts.map((host) => host.hostId),
+    options,
+  });
   const retryLists = (): void => {
     options.retryLists();
     membership.retry();
     entry.retry();
   };
-  const mainOptions = settingsMainOptions({
-    options,
-    members,
-    pendingHostId,
-    ready,
-    membershipState,
-    entryFailed: entry.failed,
-    retryLists,
-  });
+  const mainOptions = heldOptions(
+    settingsMainOptions({
+      options,
+      members,
+      pendingHostId,
+      ready,
+      membershipState,
+      entryFailed: entry.failed,
+      retryLists,
+    }),
+    held,
+    membership.readFailed,
+  );
   const waited = findHostOption(
     options.hosts,
     settingsWaitedHostId({
@@ -288,13 +312,13 @@ export function useHostScope(): SettingsHostScope {
         return;
       }
       if (hostId === null) {
-        selectHost(pick, null);
+        chooseHost(pick, null);
         return;
       }
       const host = findHostOption(hosts, hostId);
-      if (host !== null) selectHost(pick, { hostId, name: host.name });
+      if (host !== null) chooseHost(pick, { hostId, name: host.name });
     },
-    [pick, selectHost, hosts, fromRow, pendingHostId, pendingAct],
+    [pick, hosts, fromRow, pendingHostId, pendingAct],
   );
   const scope = useHostScopeWithOptions(
     {
@@ -316,13 +340,76 @@ export function useHostScope(): SettingsHostScope {
     activeHost: findHostOption(options.hosts, options.activeHostId),
     vanishedSelection:
       scope.vanishedHostId !== null && selection !== null
-        ? { name: selection.name, forget: () => selectHost(pick, null) }
+        ? { name: selection.name, forget: () => chooseHost(pick, null) }
         : null,
     shownFromRow: fromRow !== null,
+    ...accountFacts(options),
+  };
+}
+
+/** What the account's own lists say, whichever configuration is picked. */
+function accountFacts(
+  options: HostOptions,
+): Pick<
+  SettingsHostScope,
+  "accountHasRegisteredHost" | "accountListsAnswered"
+> {
+  return {
+    accountHasRegisteredHost: options.hosts.some((host) => host.registered),
+    accountListsAnswered: !options.isLoading && !options.listsFailed,
   };
 }
 
 const NO_HOSTS: readonly HostScopeOption[] = [];
+
+/**
+ * Whether the chosen computer waits to be confirmed gone: on a configuration
+ * it leaves with (a team), its list or the account's lists no longer name it.
+ * Until `EnvironmentPickUpkeep` drops the choice on a fresh answer, or a fresh
+ * answer names it again, the page holds rather than show another computer in
+ * its place or say "<name> is no longer here."
+ */
+function heldForConfirmation(input: {
+  readonly selection: SettingsHostSelection | null;
+  readonly pick: EnvironmentPick;
+  readonly membershipReady: boolean;
+  readonly memberIds: readonly string[];
+  readonly options: HostOptions;
+}): boolean {
+  const { selection, options } = input;
+  const configuration = configurationOf(input.pick);
+  if (
+    selection === null ||
+    configuration === null ||
+    !leavesWithConfiguration(configuration) ||
+    !input.membershipReady
+  )
+    return false;
+  const leftAccount =
+    options.listsResolved &&
+    !options.listsFailed &&
+    findHostOption(options.hosts, selection.hostId) === null;
+  return !input.memberIds.includes(selection.hostId) || leftAccount;
+}
+
+/**
+ * Main's lists while the choice is held: no computer to show, waiting on the
+ * list's answer, or the list's failure with its Retry once a read fails.
+ */
+function heldOptions(
+  main: HostOptions,
+  held: boolean,
+  readFailed: boolean,
+): HostOptions {
+  if (!held) return main;
+  return {
+    ...main,
+    hosts: NO_HOSTS,
+    listsResolved: false,
+    listsFailed: main.listsFailed || readFailed,
+    isLoading: !readFailed,
+  };
+}
 
 /** Main's lists: the members, and a wait while a named entry is pending. */
 function settingsMainOptions(input: {
@@ -394,7 +481,20 @@ function settingsRowWrite(input: {
   }
   if (hostId === input.fromRow.hostId) return;
   const host = findHostOption(input.hosts, hostId);
-  if (host !== null) store.selectHost(input.pick, { hostId, name: host.name });
+  if (host !== null) chooseHost(input.pick, { hostId, name: host.name });
+}
+
+/**
+ * The person's choice of computer inside the configuration: their newest act,
+ * so a write that waited from before it (an Accept, a named open) does not
+ * land over it.
+ */
+function chooseHost(
+  pick: EnvironmentPick,
+  host: SettingsHostSelection | null,
+): void {
+  useSettingsEnvironmentPickStore.getState().endFollows();
+  useSettingsHostScopeStore.getState().selectHost(pick, host);
 }
 
 /**
@@ -446,9 +546,7 @@ function settingsWaitedHostId(input: {
  * host: the active host, and no host while the lists have not listed it,
  * never another computer in its place. Environment pages
  * read through the host the Environment dropdown names: a Local row's
- * computer, and the window's own host for Personal when that host runs it.
- * A team, and Personal on a window whose host does not run it, read the
- * cloud instead (`PersonalPageFrame`).
+ * computer. A team and Personal read the cloud instead (`PersonalPageFrame`).
  */
 export const WINDOW_HOST_SELECTION: HostScopeSelection = {
   scopedHostId: null,
@@ -472,6 +570,23 @@ export function usePersonalHostScope(): HostScope {
       offlineReadsAway: localHostId !== null,
     }),
     [localHostId],
+  );
+  return useHostScopeFor(selection);
+}
+
+/**
+ * One named computer, for a surface nothing on it can re-point. A remote
+ * computer the account lists offline reads as away, as a Local pick's does.
+ */
+export function useNamedHostScope(hostId: string): HostScope {
+  const selection = useMemo(
+    (): HostScopeSelection => ({
+      scopedHostId: hostId,
+      setScopedHostId: noScopedHostWrite,
+      defaultsToFirstHost: false,
+      offlineReadsAway: true,
+    }),
+    [hostId],
   );
   return useHostScopeFor(selection);
 }
@@ -631,6 +746,7 @@ function useHostScopeWithOptions(
     isLoading: options.isLoading,
     listsFailed,
     retryLists: options.retryLists,
+    accountHasRegisteredHost: false,
     retryEntryStatus: null,
     nowMs,
   };

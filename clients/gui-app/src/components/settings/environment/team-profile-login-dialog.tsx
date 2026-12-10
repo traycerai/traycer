@@ -1,3 +1,4 @@
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
 import {
   createContext,
@@ -10,7 +11,6 @@ import {
 import type {
   ProviderId,
   ProviderProfile,
-  ProviderProfileAccentColor,
   ProviderCliState,
   ProviderLoginTargetRefusal,
 } from "@traycer/protocol/host/provider-schemas";
@@ -22,6 +22,7 @@ import {
 import {
   providerProfileLoginProgress,
   providerLoginDestinationSupported,
+  resultWithoutRow,
   useProviderDestinationLoginFlow,
   type ProviderTargetLoginResult,
 } from "@/components/settings/panels/use-provider-profile-login-flow";
@@ -67,18 +68,17 @@ interface TeamLoginProps {
   readonly profile: ProviderProfile | null;
   readonly switchSourceProfileId: string | null;
   readonly environmentId: string;
+  readonly targetHostId: string | null;
   readonly onClose: () => void;
   readonly onSelect: (profileId: string) => void;
-  readonly onCompletedUnlisted: (
-    profileId: string,
-    color: ProviderProfileAccentColor | undefined,
-  ) => void;
   readonly onAddAsNew: () => void;
 }
 
 export function TeamProfileLoginDialog(props: TeamLoginProps): ReactNode {
   const caller = useHostClient();
-  const [loginHostId] = useState(() => caller.getActiveHostId());
+  const [loginHostId] = useState(
+    () => props.targetHostId ?? caller.getActiveHostId(),
+  );
   const client = useHostClientForHostId(loginHostId);
   const localHostId = useReactiveLocalHostId();
   const isLocalHost = loginHostId !== null && loginHostId === localHostId;
@@ -256,6 +256,7 @@ function TeamProfileReauthDialog(
   },
 ): ReactNode {
   const client = props.client;
+  const startLoginHostId = useRequesterHostId(client);
   const openLink = useOpenLink();
   const startLogin = useProvidersStartLoginForClient(client);
   const awaitLogin = useProvidersDestinationAwaitLoginForClient(
@@ -278,6 +279,7 @@ function TeamProfileReauthDialog(
     {
       hostBlock: null,
       supportsLoginOwnership,
+      startLoginHostId,
       mode: "reauth",
       providerId: props.providerId,
       existingProfileId: null,
@@ -311,10 +313,14 @@ function TeamProfileReauthDialog(
     }
   }, [flow]);
   const completed = flow.state.kind === "completed";
+  // The computer has the sign-in and has not named its profile yet: closing
+  // leaves it there, it does not cancel it.
+  const pendingSentence = resultWithoutRow(flow.state);
   const settled =
     flow.state.kind === "target-refused" ||
     flow.state.kind === "target-outcome" ||
     flow.state.kind === "failed" ||
+    pendingSentence !== null ||
     completed;
   const close = (): void => {
     if (!settled) flow.cancel();
@@ -338,6 +344,15 @@ function TeamProfileReauthDialog(
         controls={null}
         entryProfile={props.profile}
       />
+    );
+  } else if (pendingSentence !== null) {
+    body = (
+      <>
+        <p role="status">{pendingSentence}</p>
+        <Button type="button" onClick={close}>
+          Done
+        </Button>
+      </>
     );
   } else if (flow.state.kind === "failed") {
     body = (

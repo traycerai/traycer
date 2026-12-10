@@ -13,6 +13,7 @@ import {
   type SandboxMember,
   type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
+import { STAGE_DEFAULT_IDLE_MINUTES } from "@traycer-clients/shared/sandboxes/sandbox-stage-shape";
 import { sandboxCapacityFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { resolvePlatformBaseUrl } from "@/lib/auth/platform-base-url";
 import { frozenDestroyAt } from "@/lib/sandboxes/sandbox-balance";
@@ -41,8 +42,8 @@ import {
  * of React so the page, the dialogs and the hover card read one table.
  */
 
-/** The idle period the control plane applies when a row sets none. */
-export const SANDBOX_DEFAULT_IDLE_MINUTES = 30;
+/** The idle period a row with none, and a new sandbox, both start from. */
+export const SANDBOX_DEFAULT_IDLE_MINUTES = STAGE_DEFAULT_IDLE_MINUTES;
 /** The resting period a configuration's defaults start at: 7 days. */
 export const SANDBOX_DEFAULT_RESTING_MINUTES = 7 * 24 * 60;
 /** The disclosed idle floor: a shorter period is refused, never clamped. */
@@ -279,7 +280,7 @@ export function sandboxDestroyAllIdleOffered(
  * server sends no name: row copy leaves the person out rather than saying
  * `a member`.
  */
-function facingMemberName(
+export function facingMemberName(
   member: SandboxMember,
   viewerUserId: string | null,
 ): string | null {
@@ -688,8 +689,8 @@ export function sandboxRetentionIsWithdrawn(summary: SandboxSummary): boolean {
 
 /**
  * What this row does when it goes idle, and what decides how long it is then
- * kept: `destroys itself after 30 idle minutes · files on it are lost then`
- * for a burst row, `Suspends after 30 idle min · destroyed after 7 days suspended or stopped` for an ordinary one, and the idle clause alone for a withdrawn row,
+ * kept: `destroys itself after 10 idle minutes · files on it are lost then`
+ * for a burst row, `Suspends after 10 idle min · destroyed after 7 days suspended or stopped` for an ordinary one, and the idle clause alone for a withdrawn row,
  * where that is decided by its own `destroyAt` if it has one and by the
  * announced date otherwise, never by its resting policy.
  *

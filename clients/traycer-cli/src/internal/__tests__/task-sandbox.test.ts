@@ -102,7 +102,6 @@ const waitMock = vi.mocked(waitForTaskHost);
 
 function catalogue(): SandboxCatalogue {
   return {
-    offeredAgents: [SANDBOX_SELECTION.harnessId],
     providers: [
       {
         provider: "firecracker",
@@ -390,10 +389,6 @@ describe("planTaskSandbox", () => {
   });
 
   it("blocks a paid sandbox when the models endpoint fails", async () => {
-    catalogueMock.mockResolvedValue({
-      kind: "ok",
-      catalogue: { ...catalogue(), offeredAgents: ["traycer"] },
-    });
     modelsMock.mockResolvedValue({
       kind: "network-error",
       detail: "timeout",
@@ -619,6 +614,59 @@ describe("readyTaskSandbox", () => {
     }
   });
 
+  it.each([
+    { allowance: undefined, readyAfterMs: 12 * 60_000 },
+    { allowance: 28 * 60_000, readyAfterMs: 19 * 60_000 },
+  ])(
+    "can join a Windows create with a row allowance of $allowance",
+    async ({ allowance, readyAfterMs }) => {
+      vi.useFakeTimers();
+      const polling = deferred<void>();
+      const row = summary({
+        state: "creating",
+        provider: "gce-windows",
+        os: "windows",
+        ...(allowance === undefined ? {} : { wakeBudgetMs: allowance }),
+      });
+      listMock.mockImplementation(async (_url, _bearer, _proxy, signal) => {
+        polling.resolve(undefined);
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, readyAfterMs);
+          signal?.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(timer);
+              resolve();
+            },
+            { once: true },
+          );
+        });
+        if (signal?.aborted)
+          return { kind: "unavailable", reason: "poll aborted" };
+        return {
+          kind: "ok",
+          response: { sandboxes: [{ ...row, state: "awake" }] },
+        };
+      });
+
+      try {
+        const ready = readyTaskSandbox(
+          taskCloud(TASK_CLOUD_EMAIL),
+          row.hostId,
+          row,
+          null,
+        );
+        const connected = expect(ready).resolves.toEqual(CONNECTABLE);
+        await polling.promise;
+        await vi.advanceTimersByTimeAsync(readyAfterMs);
+        await connected;
+        expect(verbMock).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("does not send a wake verb for an already awake sandbox", async () => {
     const accepted = summary({ state: "awake", hostId: "host-sbx-1" });
     expect(
@@ -635,7 +683,7 @@ describe("readyTaskSandbox", () => {
     expect(waitMock).toHaveBeenCalledWith(expect.anything(), "host-sbx-1");
   });
 
-  it("checks offered harnesses then resumes a resting sandbox", async () => {
+  it("resumes a resting sandbox without reading the provisioning catalogue", async () => {
     const accepted = summary({
       id: "sbx_1",
       state: "suspended",
@@ -664,13 +712,59 @@ describe("readyTaskSandbox", () => {
         SANDBOX_SELECTION,
       ),
     ).toEqual(CONNECTABLE);
-    expect(catalogueMock).toHaveBeenCalledTimes(1);
+    expect(catalogueMock).not.toHaveBeenCalled();
     expect(modelsMock).not.toHaveBeenCalled();
     expect(verbMock).toHaveBeenCalledTimes(1);
     expect(verbMock.mock.calls[0][3]).toBe("sbx_1");
     expect(verbMock.mock.calls[0][4]).toBe("resume");
     expect(waitMock).toHaveBeenCalledWith(expect.anything(), "host-sbx-1");
   });
+
+  it.each([
+    [
+      "stopped",
+      "start:firecracker-node-slot-unavailable",
+      "No room to start this sandbox right now. Try again in a few minutes.",
+    ],
+    ["stopped", "start:provider-timeout", "couldn't wake the sandbox."],
+    [
+      "suspended",
+      "resume:firecracker-node-slot-unavailable",
+      "No room to start this sandbox right now. Try again in a few minutes.",
+    ],
+  ] as const)(
+    "reports a typed wake refusal to task-sandbox for a %s sandbox with %s",
+    async (state, failureCode, expected) => {
+      const accepted = summary({ state, hostId: "host-sbx-1" });
+      verbMock.mockResolvedValue({
+        kind: "refused",
+        status: 502,
+        code: "provider_failed",
+        reason: null,
+        failureCode,
+        shortfallMc: null,
+        newRateMcPerHour: null,
+        currentAwakeBurnMcPerHour: null,
+        message: null,
+      });
+
+      const error = await rejection(() =>
+        readyTaskSandbox(
+          taskCloud(TASK_CLOUD_EMAIL),
+          "host-sbx-1",
+          accepted,
+          SANDBOX_SELECTION,
+        ),
+      );
+
+      expect(error.message).toContain(expected);
+      expect(verbMock).toHaveBeenCalledTimes(1);
+      expect(verbMock.mock.calls[0][3]).toBe("sbx_1");
+      expect(verbMock.mock.calls[0][4]).toBe(
+        state === "stopped" ? "start" : "resume",
+      );
+    },
+  );
 
   it("does not reset on an unavailable list read", async () => {
     listMock.mockResolvedValue({

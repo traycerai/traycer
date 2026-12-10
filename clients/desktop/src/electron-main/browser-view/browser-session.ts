@@ -1,7 +1,9 @@
 import {
   app,
   session,
+  webContents as electronWebContents,
   type Certificate,
+  type SelectWebauthnAccountDetails,
   type Session,
   type WebPreferences,
 } from "electron";
@@ -23,6 +25,7 @@ import {
   type BrowserDownloadWebContents,
   type BrowserSessionDownloadChange,
 } from "./browser-download";
+import type { BrowserViewPasskeyAccount } from "@traycer-clients/shared/platform/browser-view";
 import { nodeBrowserDownloadFiles } from "./browser-download-files";
 import { isBrowserSavedLoginsEnabled } from "./storage/browser-saved-logins";
 import { releaseHeadlessOriginCookieKeys } from "./storage/browser-forget-ledger";
@@ -67,6 +70,12 @@ type BrowserDownloadListener = (
   webContents: BrowserDownloadWebContents,
 ) => void;
 
+type BrowserPasskeyListener = (
+  event: unknown,
+  details: SelectWebauthnAccountDetails,
+  callback: (credentialId: string | null | undefined) => void,
+) => void;
+
 type BrowserDisplayMediaRequestHandler = (
   request: unknown,
   callback: (streams: object) => void,
@@ -107,6 +116,7 @@ interface BrowserViewPolicySession {
     handler: BrowserDisplayMediaRequestHandler | null,
   ): void;
   on(event: "will-download", listener: BrowserDownloadListener): void;
+  on(event: "select-webauthn-account", listener: BrowserPasskeyListener): void;
   registerPreloadScript(script: {
     readonly type: "frame";
     readonly filePath: string;
@@ -119,6 +129,17 @@ interface BrowserViewPolicySession {
 interface BrowserViewTrackedWebContents {
   readonly id: number;
   once(event: "destroyed", listener: () => void): void;
+}
+
+/**
+ * A page's passkey sign-in with several accounts to choose from. `choose`
+ * answers Electron's request, once; `undefined` cancels it.
+ */
+export interface BrowserSessionPasskeyRequest {
+  readonly webContentsId: number;
+  readonly relyingPartyId: string;
+  readonly accounts: readonly BrowserViewPasskeyAccount[];
+  readonly choose: (credentialId: string | undefined) => void;
 }
 
 export type { BrowserSessionDownloadChange } from "./browser-download";
@@ -158,6 +179,10 @@ const gatedGuestWebContentsIds = new Set<number>();
 const BLANK_GUEST_REQUEST_URL = "about:blank";
 const browserDownloadListeners = new Set<
   (change: BrowserSessionDownloadChange) => void
+>();
+/** Each answers whether it took the request; none taking it cancels it. */
+const browserPasskeyListeners = new Set<
+  (request: BrowserSessionPasskeyRequest) => boolean
 >();
 const browserCertificateListeners = new Set<
   (change: BrowserSessionCertificateErrorChange) => void
@@ -271,6 +296,7 @@ function observePrimaryProfileCookieChanges(
     now: () => Date.now(),
     monotonicNow: () => performance.now(),
     coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
+    includeSessionCookieRemovals: false,
     // The handler is synchronous, so the promise cannot be awaited here. It
     // is not dropped work: the transfer is in memory the moment the call
     // returns, the file write behind it is queued on the ledger's own write
@@ -479,6 +505,44 @@ function installBrowserViewSessionPolicy(
   target.on("will-download", (_event, item, webContents) => {
     browserViewDownloads.handle(item, webContents);
   });
+  // Without a listener Electron cancels, so this one also owns every way the
+  // request can end unanswered: it must be answered, and only once. A second
+  // call of Electron's callback crashes the process (42.11.12); a first call
+  // after the page gave up or went away is ignored.
+  target.on("select-webauthn-account", (event, details, callback) => {
+    let answered = false;
+    const choose = (credentialId: string | undefined): void => {
+      if (answered) return;
+      answered = true;
+      callback(credentialId);
+    };
+    const guest =
+      details.frame === null
+        ? undefined
+        : electronWebContents.fromFrame(details.frame);
+    let taken = false;
+    if (guest !== undefined) {
+      try {
+        for (const listener of browserPasskeyListeners) {
+          taken ||= listener({
+            webContentsId: guest.id,
+            relyingPartyId: details.relyingPartyId,
+            accounts: details.accounts.map((account) => ({
+              credentialId: account.credentialId,
+              name: account.name ?? null,
+              displayName: account.displayName ?? null,
+            })),
+            choose,
+          });
+        }
+      } catch (error) {
+        log.warn("[browser-view] passkey picker failed", {
+          error: describeLogError(error),
+        });
+      }
+    }
+    if (!taken) choose(undefined);
+  });
 }
 
 /**
@@ -524,6 +588,15 @@ export function onBrowserViewDownloadChange(
   browserDownloadListeners.add(listener);
   return () => {
     browserDownloadListeners.delete(listener);
+  };
+}
+
+export function onBrowserViewPasskeyRequest(
+  listener: (request: BrowserSessionPasskeyRequest) => boolean,
+): () => void {
+  browserPasskeyListeners.add(listener);
+  return () => {
+    browserPasskeyListeners.delete(listener);
   };
 }
 

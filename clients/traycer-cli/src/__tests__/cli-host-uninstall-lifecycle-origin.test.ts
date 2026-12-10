@@ -15,28 +15,12 @@ import { buildProgram } from "../index";
 import * as hostUninstallModule from "../commands/host-uninstall";
 import { hostHomeDir } from "../store/paths";
 
-// `host uninstall --all --lifecycle-origin desktop` sibling to
-// `cli-lifecycle-origin-flag.test.ts` (read for the program-build and
-// module-spy pattern only - that file is off-limits to edit, owned by
-// another agent in this same family; this is a NEW file for `host uninstall`
-// specifically, per an earlier redirect).
-//
-// `host uninstall` is NOT one of `cli-lifecycle-origin-flag.test.ts`'s eight
-// start-capable commands and has no `--lifecycle-origin` option registered
-// at all today (verified by reading `../index.ts`'s `host uninstall`
-// registration in full: it only reads `opts.all`, and
-// `buildHostUninstallCommand` is called with `{ all: opts.all === true }`
-// alone). This suite is written against the target design from the sibling
-// `host-uninstall-foreground.test.ts` task: `HostUninstallArgs` gains
-// `lifecycleOrigin`, and the CLI registers `--lifecycle-origin` on
-// `host uninstall` the same way it already does on the eight start-capable
-// commands (`.choices(HOST_START_ORIGINS)`, so an unrecognised value is a
-// Commander parse error, not a silently mislabelled request).
-//
-// Test 1 is expected RED on current code: Commander rejects the unknown
-// `--lifecycle-origin` option on `host uninstall` (`error:
-// unknown option '--lifecycle-origin'`) before `buildHostUninstallCommand`
-// is ever reached, so the spy is never called.
+// Exercise the real uninstall command wiring without the Linux service manager.
+vi.mock("../host/cgroup-relocation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../host/cgroup-relocation")>()),
+  relocateOutOfHostCgroupIfNeeded: async () => ({ kind: "not-needed" }),
+  acknowledgeRelocationEntry: () => undefined,
+}));
 
 const loggerMock = vi.hoisted(() => ({
   debug: vi.fn(),
@@ -130,11 +114,6 @@ describe("host uninstall --lifecycle-origin", () => {
     vi.restoreAllMocks();
   });
 
-  // Test 1 (RED expected): `host uninstall --all --lifecycle-origin desktop`
-  // must reach `buildHostUninstallCommand` with
-  // `{ all: true, lifecycleOrigin: "desktop" }`. RED on current code:
-  // `--lifecycle-origin` is not a registered option on `host uninstall`, so
-  // Commander refuses the argv before the builder is ever invoked.
   it("`host uninstall --all --lifecycle-origin desktop` reaches the builder as { all: true, lifecycleOrigin: 'desktop' }", async () => {
     const spy = vi
       .spyOn(hostUninstallModule, "buildHostUninstallCommand")

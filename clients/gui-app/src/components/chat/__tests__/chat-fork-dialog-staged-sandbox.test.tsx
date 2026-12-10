@@ -40,11 +40,6 @@ import type { ChatForkPublicationState } from "../chat-fork-target";
 const TAB_HOST_ID = "tab-host-id";
 const OLD_HOST_ID = "old-host-id";
 
-interface BlockedInput {
-  readonly hostId: string | null;
-  readonly harnessId: string | null;
-}
-
 const dialogMocks = vi.hoisted(() => ({
   toolbarStore: null as ComposerToolbarStore | null,
   refetchAuthUser:
@@ -55,10 +50,6 @@ const dialogMocks = vi.hoisted(() => ({
     >(),
   createMutate: vi.fn<(input: unknown, options: unknown) => void>(),
   blocked: { current: false },
-  blockedInputs: [] as Array<{
-    readonly hostId: string | null;
-    readonly harnessId: string | null;
-  }>,
   clientsByHostId: new Map<string, unknown>(),
   directoryHosts: [] as HostDirectoryEntry[],
   onOpenChange: vi.fn<(open: boolean) => void>(),
@@ -82,14 +73,7 @@ const dialogMocks = vi.hoisted(() => ({
   seedModel: "claude-opus-4-7",
   /** The harness's sign-in on the dialog's host. */
   authStatus: "authenticated" as "authenticated" | "unauthenticated",
-  offeredAgents: undefined as readonly string[] | undefined,
-  openForHarness:
-    vi.fn<
-      (
-        harnessId: GuiHarnessId,
-        offeredAgents: ReadonlyArray<string> | null,
-      ) => void
-    >(),
+  openForHarness: vi.fn<(harnessId: GuiHarnessId) => void>(),
   publication: { kind: "unknown" } as ChatForkPublicationState,
   publicationReads: [] as Array<{
     readonly enabled: boolean;
@@ -108,7 +92,7 @@ vi.mock("@/hooks/auth/use-auth-user-query", () => ({
 
 vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
   useSandboxCatalogue: () => ({
-    data: { providers: [], offeredAgents: dialogMocks.offeredAgents },
+    data: { providers: [] },
     isFetching: false,
     isError: false,
   }),
@@ -123,19 +107,6 @@ vi.mock("@/hooks/environment/use-environment-reads", () => ({
 }));
 vi.mock("@/hooks/sandboxes/use-open-configuration-providers", () => ({
   useConfigurationProvidersOpener: () => () => dialogMocks.openProviders,
-}));
-
-vi.mock("@/hooks/sandboxes/use-team-sandbox-harness-blocked", () => ({
-  useTeamSandboxHarnessBlocked: (input: BlockedInput): boolean => {
-    dialogMocks.blockedInputs.push({
-      hostId: input.hostId,
-      harnessId: input.harnessId,
-    });
-    return dialogMocks.blocked.current;
-  },
-  // The toolbar store's palette controls ask too; the dialog's own Fork gate
-  // is what this suite is about.
-  useTeamSandboxHarnessGate: () => (): boolean => false,
 }));
 
 vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
@@ -296,11 +267,7 @@ vi.mock("@/components/home/pickers/harness-model-picker", () => ({
   HarnessModelPicker: (props: {
     readonly store: ComposerToolbarStore;
     readonly openForHarnessRef?: RefObject<
-      | ((
-          harnessId: GuiHarnessId,
-          offeredAgents: ReadonlyArray<string> | null,
-        ) => void)
-      | null
+      ((harnessId: GuiHarnessId) => void) | null
     >;
   }) => {
     dialogMocks.toolbarStore = props.store;
@@ -604,7 +571,6 @@ describe("ChatForkDialog on a New sandbox the chip picked", () => {
     dialogMocks.catalog = "loaded";
     dialogMocks.seedModel = "claude-opus-4-7";
     dialogMocks.authStatus = "authenticated";
-    dialogMocks.offeredAgents = undefined;
     dialogMocks.openForHarness.mockReset();
     dialogMocks.publication = { kind: "unknown" };
     dialogMocks.publicationReads.length = 0;
@@ -627,46 +593,6 @@ describe("ChatForkDialog on a New sandbox the chip picked", () => {
     useWorktreeIntentStagingStore.getState().resetForTests();
     useSeededWorkspaceSnapshotStore.getState().resetForTests();
     cleanup();
-  });
-
-  it("keeps a new agent pick while auth refresh is pending and validates it on the next Fork", async () => {
-    const refreshed =
-      Promise.withResolvers<
-        Pick<QueryObserverResult<AuthenticatedUser | null>, "data" | "isError">
-      >();
-    dialogMocks.refetchAuthUser.mockReturnValue(refreshed.promise);
-    dialogMocks.offeredAgents = ["claude"];
-    renderStaged(NEW_SANDBOX);
-    fillTitle();
-    fireEvent.click(forkButton());
-    await waitFor(() =>
-      expect(dialogMocks.refetchAuthUser).toHaveBeenCalledOnce(),
-    );
-    const toolbar = dialogMocks.toolbarStore;
-    if (toolbar === null) throw new Error("Expected the fork toolbar");
-    act(() =>
-      toolbar.getState().setSelection({
-        harnessId: "codex",
-        modelSlug: "gpt-6.1-sol",
-        profileId: null,
-      }),
-    );
-    await act(async () => {
-      refreshed.resolve({ data: null, isError: false });
-      await refreshed.promise;
-    });
-    expect(usePendingSandboxSendStore.getState().sends).toEqual({});
-    expect(dialogMocks.onOpenChange).not.toHaveBeenCalled();
-    expect(toolbar.getState().values.selection.harnessId).toBe("codex");
-    dialogMocks.refetchAuthUser.mockResolvedValue({
-      data: null,
-      isError: false,
-    });
-    fireEvent.click(forkButton());
-    expect((await screen.findByRole("alert")).textContent).toContain(
-      "Codex doesn't run on sandboxes",
-    );
-    expect(usePendingSandboxSendStore.getState().sends).toEqual({});
   });
 
   it("opens with the sandbox staged and the host list's staging surface handed to the controls", () => {
@@ -1121,110 +1047,8 @@ describe("ChatForkDialog on a New sandbox the chip picked", () => {
     });
   });
 
-  describe("when the staged agent is not offered on sandboxes", () => {
-    const NOT_OFFERED =
-      "Claude Code doesn't run on sandboxes. Choose a Traycer model to run agents here.";
-
-    it("refuses an unoffered Fork with its own model picker, handing nothing over and keeping the stage and title", async () => {
-      dialogMocks.offeredAgents = ["traycer"];
-      renderStaged(NEW_SANDBOX);
-      fillTitle();
-
-      fireEvent.click(forkButton());
-
-      const notice = await screen.findByRole("alert");
-      expect(notice.textContent).toContain(NOT_OFFERED);
-      expect(Object.keys(usePendingSandboxSendStore.getState().sends)).toEqual(
-        [],
-      );
-      expect(dialogMocks.attachCalls).toEqual([]);
-      expect(dialogMocks.createMutate).not.toHaveBeenCalled();
-      expect(dialogMocks.onOpenChange).not.toHaveBeenCalled();
-      expect(readStagedSandbox(FORK_SURFACE)?.phase).toBe("staged");
-      expect(
-        screen.getByRole<HTMLInputElement>("textbox", {
-          name: "Fork agent title",
-        }).value,
-      ).toBe("Sibling fork");
-
-      fireEvent.click(screen.getByTestId("composer-host-notice-action"));
-      expect(dialogMocks.openForHarness).toHaveBeenCalledWith("traycer", [
-        "traycer",
-      ]);
-    });
-
-    it("follows the pick after the refusal: another unoffered agent switches the line, an offered one clears it", async () => {
-      dialogMocks.offeredAgents = ["traycer"];
-      renderStaged(NEW_SANDBOX);
-      fillTitle();
-      fireEvent.click(forkButton());
-      expect((await screen.findByRole("alert")).textContent).toContain(
-        NOT_OFFERED,
-      );
-      const toolbar = dialogMocks.toolbarStore;
-      if (toolbar === null) throw new Error("Expected the fork toolbar");
-
-      act(() =>
-        toolbar.getState().setSelection({
-          harnessId: "codex",
-          modelSlug: "gpt-6.1-sol",
-          profileId: null,
-        }),
-      );
-      expect(screen.getByRole("alert").textContent).toContain(
-        "Codex doesn't run on sandboxes. Choose a Traycer model to run agents here.",
-      );
-
-      act(() =>
-        toolbar.getState().setSelection({
-          harnessId: "traycer",
-          modelSlug: "claude-sonnet-5.5",
-          profileId: null,
-        }),
-      );
-      expect(screen.queryByRole("alert")).toBeNull();
-      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
-    });
-
-    it("refuses the same unoffered agent on a team sandbox before attaching", async () => {
-      dialogMocks.offeredAgents = ["traycer"];
-      dialogMocks.principal = { kind: "team", teamName: "Acme" };
-      renderStaged({
-        ...NEW_SANDBOX,
-        configuration: { kind: "team", teamId: "team-9", teamName: "Acme" },
-      });
-      fillTitle();
-
-      fireEvent.click(forkButton());
-
-      expect((await screen.findByRole("alert")).textContent).toContain(
-        NOT_OFFERED,
-      );
-      expect(dialogMocks.attachCalls).toEqual([]);
-      expect(Object.keys(usePendingSandboxSendStore.getState().sends)).toEqual(
-        [],
-      );
-    });
-
-    it("hands an offered agent over despite desktop sign-out", async () => {
-      dialogMocks.offeredAgents = ["claude"];
-      dialogMocks.authStatus = "unauthenticated";
-      dialogMocks.principal = { kind: "team", teamName: "Acme" };
-      renderStaged(NEW_SANDBOX);
-      fillTitle();
-
-      fireEvent.click(forkButton());
-
-      await waitFor(() => {
-        expect(dialogMocks.onOpenChange).toHaveBeenCalledWith(false);
-      });
-      expect(screen.queryByRole("alert")).toBeNull();
-      expect(onlyPendingSend().request.kind).toBe("fork");
-    });
-  });
-
   describe("on a sandbox host with nothing staged", () => {
-    const SENTENCE = "Agents can't run on this sandbox.";
+    const SENTENCE = "Claude Code can't run on Sandbox.";
 
     beforeEach(() => {
       installHostDirectoryRows([

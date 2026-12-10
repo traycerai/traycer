@@ -15,6 +15,8 @@ export interface ProfileDropdownUsageEntry {
   readonly fetchEligible: boolean;
   readonly refreshStatus: ProfileUsageRefreshStatus;
   readonly refresh: () => Promise<void>;
+  readonly requiresSignIn?: boolean;
+  readonly onSignIn?: () => void;
   /** Non-forced automatic check - see `ProfileUsageComparisonEntry`. */
   readonly ensureFresh: () => Promise<void>;
 }

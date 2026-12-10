@@ -1,4 +1,7 @@
-import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
+import type {
+  EnvironmentStatusResponseV11,
+  EnvironmentStatusResponseV13,
+} from "@traycer/protocol/host/environment-schemas";
 
 const MOVE_STOPPED_REASONS: Readonly<Partial<Record<string, string>>> = {
   stalled: "it timed out",
@@ -73,4 +76,17 @@ export function moveIsRunning(status: EnvironmentStatusResponseV11): boolean {
   const setup = status.setup;
   if (setup === null) return false;
   return moveIsPastTheAccept(status) && moveStoppedReason(setup.state) === null;
+}
+
+/**
+ * The computer holds an accepted attempt it has not ended (`running`, or
+ * `retry`: still working on it by itself), whatever its setup shows yet. Such
+ * a computer refuses every plan read. A stopped move's attempt reads `retry`
+ * too, until it is run again.
+ */
+export function moveAttemptUnderWay(
+  status: EnvironmentStatusResponseV13,
+): boolean {
+  const state = status.move?.state;
+  return state === "running" || state === "retry";
 }

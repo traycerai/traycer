@@ -65,6 +65,14 @@ export function useFallbackPolicySetMutation(): UseMutationResult<
           pressedOn,
         ),
       proposes: everyAnswerProposes,
+      // The policy as this computer holds it once it has the service's.
+      answerSaved: async ({ client: savedOn }) => {
+        const { policy } = await savedOn.request(
+          "providers.fallbackPolicy.get",
+          {},
+        );
+        return { policy };
+      },
     },
     options: {
       mutationKey: providersMutationKeys.setFallbackPolicy(),

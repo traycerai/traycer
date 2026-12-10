@@ -7,24 +7,29 @@
  * does; there is no background scanning. Reads are metadata-only and strictly
  * read-only: a scan never writes, moves, or deletes anything the vendor owns.
  *
- * Groups are emitted AFTER the walk, one frame per folder, rather than as one
- * list. They cannot stream during the walk: a folder's membership spans
- * providers, so "this folder is complete" is not knowable until every provider
- * has been walked. The frame that genuinely arrives early is `providerFailed`,
- * which is sent the moment a provider gives up - which is what lets the wizard
- * grey that provider out while the rest of the scan is still running.
+ * Groups are emitted one frame per folder, rather than as one list. The host
+ * walks the providers side by side and sends a provider's folders when that
+ * provider's walk ends. A folder's membership spans providers, so a `group`
+ * frame is the folder as known so far: when a later provider adds sessions to
+ * a folder already sent, the folder is sent again with the fuller list, and a
+ * client replaces the earlier frame for the same location. A host that walks
+ * the providers one after another sends each folder once, after the last.
+ * `providerFailed` is sent the moment a provider gives up, which is what lets
+ * the wizard grey that provider out while the rest of the scan is still
+ * running.
  *
  * Server frames:
  *
  * - `started`        - emitted once, before any directory is opened.
- * - `group`          - one repo folder's worth of candidates, complete. Sent
- *                      after every provider has been walked.
+ * - `group`          - one repo folder's candidates, as known from the
+ *                      providers walked so far. May repeat for a location;
+ *                      the latest frame for it replaces the earlier ones.
  * - `providerFailed` - one provider could not be scanned at all; the others
- *                      keep walking. The one frame that is live: it is sent
- *                      during the walk rather than as a field on `complete`, so
- *                      the wizard can grey that provider's section out WHILE
- *                      the scan is still running, which is exactly when the
- *                      user is looking at it.
+ *                      keep walking. Sent during the walk rather than as a
+ *                      field on `complete`, so the wizard can grey that
+ *                      provider's section out WHILE the scan is still
+ *                      running, which is exactly when the user is looking at
+ *                      it.
  * - `complete`       - terminal frame; carries the totals the header shows.
  * - `pong`           - heartbeat response.
  *

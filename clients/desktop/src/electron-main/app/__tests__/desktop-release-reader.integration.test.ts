@@ -45,6 +45,9 @@ interface FixtureState {
   index: string;
   latest: string;
   failCdnInstaller: boolean;
+  // Runs once, as the server answers the CDN installer with its 503, so a test
+  // can change the fixture while a download is already in progress.
+  onCdnInstallerFailure: (() => void) | null;
   failGithubInstaller: boolean;
   failIndex: boolean;
   failCdnManifest: boolean;
@@ -1045,6 +1048,59 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
     },
   );
 
+  it("downloads the newest stable build when Latest moves after the offer and before Download", async () => {
+    const previous = makeRelease(
+      "1.0.0",
+      "stable",
+      Buffer.from("oldZIP"),
+      null,
+    );
+    const offered = makeRelease("1.2.0", "stable", Buffer.from("oldNEW"), null);
+    const moved = makeRelease("1.3.0", "stable", Buffer.from("newest"), null);
+    const state = makeFixtureState(
+      [previous, offered],
+      offered.version,
+      "stable",
+    );
+    const { serverUrl, stop } = await startFixtureServer(state);
+    const { updater, autoUpdater } = await loadRealUpdater(
+      serverUrl,
+      previous.version,
+      { environment: "production" },
+    );
+    const cacheDir = join(
+      fixtureDirectory ?? tmpdir(),
+      "cache",
+      "test-updater-cache",
+    );
+    mkdirSync(cacheDir, { recursive: true });
+    writeFileSync(join(cacheDir, "installer.exe"), previous.installer);
+
+    await updater.installAutoUpdater(true, updateDeps());
+    autoUpdater.autoInstallOnAppQuit = false;
+    await updater.checkForUpdatesNow(false, "manual");
+    expect(updater.getAppUpdateSnapshot()).toMatchObject({
+      status: "available",
+      latestVersion: offered.version,
+    });
+    addRelease(state, moved);
+    setIndex(state, [previous, offered, moved], moved.version, "stable");
+    updater.startUpdateDownload();
+    await waitForReady(updater);
+
+    expect(updater.getAppUpdateSnapshot()).toMatchObject({
+      status: "ready",
+      latestVersion: moved.version,
+    });
+    const installerRequestedFor = (release: FixtureRelease) =>
+      state.requests.some((request) =>
+        request.path.endsWith(`/${release.assetName}`),
+      );
+    expect(installerRequestedFor(moved)).toBe(true);
+    expect(installerRequestedFor(offered)).toBe(false);
+    await stop();
+  });
+
   it("retries the selected stable tag after Latest moves and uses the new head on the next check", async () => {
     const previous = makeRelease(
       "1.0.0",
@@ -1086,10 +1142,14 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
       status: "available",
       latestVersion: selected.version,
     });
-    addRelease(state, moved);
-    setIndex(state, [previous, selected, moved], moved.version, "stable");
+    // Latest moves while the download is already fetching from the CDN.
+    state.onCdnInstallerFailure = () => {
+      addRelease(state, moved);
+      setIndex(state, [previous, selected, moved], moved.version, "stable");
+    };
     updater.startUpdateDownload();
     await waitForReady(updater);
+    expect(state.onCdnInstallerFailure).toBeNull();
     expect(
       state.requests.some(
         (request) =>
@@ -1462,6 +1522,11 @@ async function routeRequest(
       ((origin.startsWith("releases") && state.failCdnInstaller) ||
         (origin === "github.com" && state.failGithubInstaller))
     ) {
+      if (origin.startsWith("releases")) {
+        const onFailure = state.onCdnInstallerFailure;
+        state.onCdnInstallerFailure = null;
+        onFailure?.();
+      }
       send(
         response,
         503,
@@ -1521,6 +1586,7 @@ function makeFixtureState(
     index: "",
     latest: "",
     failCdnInstaller: false,
+    onCdnInstallerFailure: null,
     failGithubInstaller: false,
     failIndex: false,
     failCdnManifest: false,

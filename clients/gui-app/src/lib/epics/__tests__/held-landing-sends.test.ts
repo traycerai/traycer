@@ -48,6 +48,7 @@ import {
   createFakeAuthorityClock,
   fleetHost,
 } from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
+import { DRAFT_LIST_OPTIONS } from "@/lib/drafts/draft-capability";
 import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import type { HeldLandingSendClient } from "@/lib/epics/held-landing-sends";
 import type { LandingSendStamp } from "@traycer-clients/shared/landing-send-operations";
@@ -168,14 +169,18 @@ class FakeHost {
       requestId: () => "landing-draft-mirror",
       handlers: {},
     });
-    messenger.setHandlerAtVersion("drafts.list", { major: 2, minor: 0 }, () => {
-      this.listCalls += 1;
-      return {
-        drafts: [...this.rows.values()],
-        tombstones: [],
-        snapshotSeq: 1,
-      };
-    });
+    messenger.setHandlerAtVersion(
+      "drafts.list",
+      DRAFT_LIST_OPTIONS.callerVersion,
+      () => {
+        this.listCalls += 1;
+        return {
+          drafts: [...this.rows.values()],
+          tombstones: [],
+          snapshotSeq: 1,
+        };
+      },
+    );
     messenger.setHandlerAtVersion(
       "drafts.upsert",
       { major: 2, minor: 0 },

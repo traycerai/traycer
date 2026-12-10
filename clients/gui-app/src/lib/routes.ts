@@ -85,6 +85,7 @@ export function isTracyPath(pathname: string): boolean {
 const DEFAULT_EPIC_SEARCH = {
   focusedAt: undefined,
   focusArtifactId: undefined,
+  focusAgentPublicId: undefined,
   focusThreadId: undefined,
   migrationSource: undefined,
 } as const;

@@ -16,10 +16,7 @@ import { MaterialFileIcon } from "@/components/material-file-icon";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { BrowserFavicon } from "@/components/epic-canvas/browser-favicon";
 import { useLiveBrowserSession } from "@/lib/browser-view/sessions/use-live-browser-session";
-import {
-  browserTabFaviconUrl,
-  resolveTabTitle,
-} from "@/lib/browser-view/browser-tab-display";
+import { resolveTabTitle } from "@/lib/browser-view/browser-tab-display";
 import { basenameOfPath } from "@/lib/path";
 import {
   EpicArtifactIcon,
@@ -140,7 +137,7 @@ export function ComposerMentionDecorator({
 
 /**
  * The browser-tab chip resolves LIVE against every open browser-sessions
- * coordinator rather than trusting the attachment's captured title/favicon: a
+ * coordinator rather than trusting the attachment's captured title: a
  * tab's title (and even its url) changes as it navigates, so a static chip
  * would go stale the moment the page did. When the tab no longer exists in
  * that live set - closed, or the session gone - the chip falls back to the
@@ -182,13 +179,7 @@ function BrowserTabMentionDecorator({
         data-composer-chip="mention"
         contentEditable={false}
       >
-        <BrowserFavicon
-          faviconUrl={
-            liveTab !== null ? browserTabFaviconUrl(liveTab.url) : null
-          }
-          isolated={false}
-          className={classNames.icon}
-        />
+        <BrowserFavicon isolated={false} className={classNames.icon} />
         <span className={classNames.text}>{label}</span>
         {clipboardTwin}
       </span>

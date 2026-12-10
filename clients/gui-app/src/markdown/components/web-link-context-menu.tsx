@@ -90,7 +90,7 @@ function selectionReachesPast(link: HTMLElement): boolean {
 // carry an opener and a clipboard hook per anchor.
 function WebLinkContextMenuItems(props: { readonly url: string }) {
   const linkPolicy = use(MarkdownLinkContext);
-  const { openLinkIn, canOpenInApp } = useOpenLinkIn();
+  const { openLinkIn, canOpenInApp, opensOnlyInApp } = useOpenLinkIn();
   const openIn = (destination: LinkDestination): void => {
     // As on a plain click: opening a web link supersedes a file link that is
     // still resolving, so a slow artifact lookup cannot land over this page.
@@ -107,16 +107,18 @@ function WebLinkContextMenuItems(props: { readonly url: string }) {
 
   return (
     <>
-      {canOpenInApp ? (
+      {canOpenInApp || opensOnlyInApp(props.url) ? (
         <ContextMenuItem onSelect={() => openIn("in-app")}>
           <Globe2 className="size-3.5" aria-hidden />
           <span>Open in Browser</span>
         </ContextMenuItem>
       ) : null}
-      <ContextMenuItem onSelect={() => openIn("external")}>
-        <ExternalLink className="size-3.5" aria-hidden />
-        <span>Open in External Browser</span>
-      </ContextMenuItem>
+      {opensOnlyInApp(props.url) ? null : (
+        <ContextMenuItem onSelect={() => openIn("external")}>
+          <ExternalLink className="size-3.5" aria-hidden />
+          <span>Open in External Browser</span>
+        </ContextMenuItem>
+      )}
       <ContextMenuSeparator />
       <ContextMenuItem onSelect={() => copy(props.url)}>
         <Copy className="size-3.5" aria-hidden />

@@ -235,7 +235,7 @@ function statusRows(input: SandboxDetailsInput): SandboxDetailsRow[] {
   if (summary.frozen && summary.frozenAt !== null) {
     rows.push({
       label: HOST_FROZEN_WORD,
-      value: `out of credits since ${formatSandboxDate(summary.frozenAt, true)}; destroyed on ${formatSandboxDate(frozenDestroyAt(summary.frozenAt), true)}`,
+      value: `since ${formatSandboxDate(summary.frozenAt, true)}; destroyed on ${formatSandboxDate(frozenDestroyAt(summary.frozenAt), true)}`,
     });
   }
   if (summary.state === "failed") {
@@ -304,7 +304,7 @@ function operationVerb(entry: SandboxHistoryEntry): string {
 }
 
 /**
- * Who or what started it: `by you (Open terminal)`, `after 30 idle minutes`,
+ * Who or what started it: `by you (Open terminal)`, `after 10 idle minutes`,
  * or nothing for the control plane's own moves.
  */
 function operationCause(
@@ -327,7 +327,7 @@ function operationCause(
     const idle = summary.idleMinutes ?? SANDBOX_DEFAULT_IDLE_MINUTES;
     return `after ${idle} idle minutes`;
   }
-  if (entry.cause === "freeze") return "out of credits";
+  // A freeze has none: its verb is already Out of credits.
   return null;
 }
 
@@ -403,11 +403,7 @@ function historyEvents(input: SandboxDetailsInput): SandboxDetailsEvent[] {
     });
   }
   if (summary.frozenAt !== null) {
-    events.push({
-      at: summary.frozenAt,
-      label: HOST_FROZEN_WORD,
-      value: "out of credits",
-    });
+    events.push({ at: summary.frozenAt, label: HOST_FROZEN_WORD, value: "" });
   }
   if (summary.keptBy !== null) {
     // The summary carries no keep time, and `lastTransitionAt` moves on

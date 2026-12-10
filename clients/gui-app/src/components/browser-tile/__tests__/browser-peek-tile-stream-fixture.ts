@@ -1,5 +1,8 @@
 import { act } from "@testing-library/react";
+import { SERVES_EVERY_INSTALLED_MAJOR } from "@traycer/protocol/framework/capability-manifest";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
+import { buildStreamManifest } from "@traycer/protocol/framework/stream-compat";
+import { hostStreamRpcRegistry } from "@traycer/protocol/host/index";
 import type { BrowserPeekNode } from "@/components/browser-tile/browser-peek-tile";
 import type {
   MediaPeer,
@@ -13,8 +16,19 @@ import {
 
 export { FakeStreamSession, FakeStreamClient };
 
-/** The `browser.screencast` line a current host serves; v1.5.4 serves `@2.1`. */
-export const CURRENT_SCREENCAST_LINE: SchemaVersion = { major: 2, minor: 2 };
+const currentHostScreencast = buildStreamManifest(
+  hostStreamRpcRegistry,
+  SERVES_EVERY_INSTALLED_MAJOR,
+)["browser.screencast"];
+
+/**
+ * The `browser.screencast` line a current host serves, from the manifest the
+ * registry gives it, so it moves with every new line; v1.5.4 serves `@2.1`.
+ */
+export const CURRENT_SCREENCAST_LINE: SchemaVersion = {
+  major: currentHostScreencast.major,
+  minor: currentHostScreencast.minor,
+};
 
 /** A sent pointer frame as its type and the JPEG frame and video epoch it names. */
 export function pointerAim(frame: Record<string, unknown>): readonly unknown[] {
@@ -24,7 +38,7 @@ export function pointerAim(frame: Record<string, unknown>): readonly unknown[] {
 /**
  * A stream client whose `browser.screencast` sessions negotiated `line`: the
  * host's line decides what a tile may send it, such as a press the page moved
- * under, which only a `@2.2` host refuses.
+ * under, which a host refuses from `@2.2` on.
  */
 export class ScreencastLineStreamClient extends FakeStreamClient {
   private readonly line: SchemaVersion;

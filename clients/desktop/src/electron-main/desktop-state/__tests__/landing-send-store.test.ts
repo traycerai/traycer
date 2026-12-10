@@ -1146,3 +1146,594 @@ it.each([
     }
   },
 );
+
+it("refuses admission for a superseded draft ID and retires an already-published remapped ID without retiring active takes", async () => {
+  const clock = new FakeClock(10_000);
+  const logger = new LinesLogger();
+  const ledger = new DesktopStateService({
+    directory,
+    routes: DESKTOP_STATE_ROUTES,
+    fs: nodeDesktopStateFs,
+    clock,
+    logger,
+  });
+  service = ledger;
+  await ledger.load();
+  const store = new LandingSendStore({
+    directory,
+    fs: nodeUndeliveredSendsFs,
+    clock,
+    logger,
+    ledger,
+  });
+  try {
+    store.load();
+    store.attachWindows(() => ["w1"]);
+    const scope = {
+      hostId: "host",
+      accountId: "account-a",
+      epicId: "epic",
+      chatId: "chat",
+    };
+    const target = { hostId: "owner-host", accountId: scope.accountId };
+    const address = { kind: "chat-composer" as const, key: "epic::chat" };
+
+    // First send installs an empty leased slot F1 for this address.
+    const firstId = "draft-1";
+    expect(
+      store.call(
+        {
+          kind: "track-chat-draft-send",
+          send: {
+            ...scope,
+            messageId: "msg-1",
+            drafts: [
+              {
+                draftId: firstId,
+                target,
+                source: {
+                  address,
+                  draftId: firstId,
+                  row: JSON.stringify({ draftId: firstId, content: "first" }),
+                  clearRevision: 0,
+                  observedEditId: null,
+                },
+              },
+            ],
+          },
+        },
+        "w1",
+        NO_COPIES,
+      ).response.kind,
+    ).toBe("chat-draft-send-tracked");
+
+    // A local draft ID remapped by author-draft must not be admitted for host publication.
+    const allocSuperseded = store.call(
+      { kind: "allocate-draft" },
+      "w1",
+      NO_COPIES,
+    ).response;
+    if (allocSuperseded.kind !== "draft-allocated")
+      throw new Error("expected allocated draft");
+    const supersededId = allocSuperseded.draftId;
+    const authoredSuperseded = store.call(
+      {
+        kind: "author-draft",
+        accountId: scope.accountId,
+        edit: {
+          address,
+          draftId: supersededId,
+          editorId: "editor-1",
+          sequence: 1,
+          clearRevision: 0,
+          row: JSON.stringify({ draftId: supersededId, content: "second" }),
+        },
+      },
+      "w1",
+      NO_COPIES,
+    ).response;
+    expect(authoredSuperseded.kind).toBe("draft-authored");
+    if (authoredSuperseded.kind !== "draft-authored")
+      throw new Error("expected draft-authored");
+    const leasedId = authoredSuperseded.draftId;
+    expect(leasedId).not.toBe(supersededId);
+    expect(
+      store.call(
+        { kind: "check-draft", draftId: supersededId },
+        "w1",
+        NO_COPIES,
+      ).response,
+    ).toEqual({ kind: "unavailable", reason: "draft id superseded" });
+    expect(
+      store.call(
+        { kind: "check-draft", draftId: supersededId, writingTo: target },
+        "w1",
+        NO_COPIES,
+      ).response,
+    ).toEqual({ kind: "unavailable", reason: "draft id superseded" });
+
+    // Remapping an already-taken in-flight draft from a stale sibling must not
+    // retire it ahead of its own send confirmation.
+    const siblingAuthored = store.call(
+      {
+        kind: "author-draft",
+        accountId: scope.accountId,
+        edit: {
+          address,
+          draftId: firstId,
+          editorId: "editor-2",
+          sequence: 1,
+          clearRevision: 0,
+          row: JSON.stringify({ draftId: firstId, content: "sibling" }),
+        },
+      },
+      "w2",
+      NO_COPIES,
+    );
+    expect(siblingAuthored.response).toEqual({
+      kind: "draft-authored",
+      draftId: leasedId,
+    });
+    expect(siblingAuthored.changed).toBe(false);
+    expect(store.view()?.deliveries).toEqual([]);
+
+    // If a local draft ID was already published before author-draft remapped it,
+    // remapping retires and schedules host deletion even when the renderer
+    // rehydrates the leased ID before submitting.
+    const allocPublished = store.call(
+      { kind: "allocate-draft" },
+      "w1",
+      NO_COPIES,
+    ).response;
+    if (allocPublished.kind !== "draft-allocated")
+      throw new Error("expected allocated draft");
+    const publishedRemappedId = allocPublished.draftId;
+    expect(
+      store.call(
+        {
+          kind: "check-draft",
+          draftId: publishedRemappedId,
+          writingTo: target,
+        },
+        "w1",
+        NO_COPIES,
+      ).response,
+    ).toEqual({ kind: "draft-checked", delivered: false });
+    const authoredPublished = store.call(
+      {
+        kind: "author-draft",
+        accountId: scope.accountId,
+        edit: {
+          address,
+          draftId: publishedRemappedId,
+          editorId: "editor-1",
+          sequence: 2,
+          clearRevision: 0,
+          row: JSON.stringify({
+            draftId: publishedRemappedId,
+            content: "second-edited",
+          }),
+        },
+      },
+      "w1",
+      NO_COPIES,
+    );
+    expect(authoredPublished.response).toEqual({
+      kind: "draft-authored",
+      draftId: leasedId,
+    });
+    expect(authoredPublished.changed).toBe(true);
+    expect(store.retiredState(publishedRemappedId)).toBe("retired");
+    expect(
+      store.call(
+        { kind: "check-draft", draftId: publishedRemappedId },
+        "w1",
+        NO_COPIES,
+      ).response,
+    ).toEqual({ kind: "draft-checked", delivered: true });
+    expect(store.view()?.deliveries).toContainEqual(
+      expect.objectContaining({
+        draftId: publishedRemappedId,
+        deleteTarget: target,
+      }),
+    );
+
+    // Follow-up edits naming the already-retired superseded ID on the same
+    // address still remap onto leasedId before the projection reaches the renderer,
+    // while another address is refused.
+    const followUpAuthored = store.call(
+      {
+        kind: "author-draft",
+        accountId: scope.accountId,
+        edit: {
+          address,
+          draftId: publishedRemappedId,
+          editorId: "editor-1",
+          sequence: 3,
+          clearRevision: 0,
+          row: JSON.stringify({
+            draftId: publishedRemappedId,
+            content: "third-edited",
+          }),
+        },
+      },
+      "w1",
+      NO_COPIES,
+    );
+    expect(followUpAuthored.response).toEqual({
+      kind: "draft-authored",
+      draftId: leasedId,
+    });
+    expect(followUpAuthored.changed).toBe(false);
+    expect(
+      store.call(
+        { kind: "check-draft", draftId: publishedRemappedId },
+        "w1",
+        NO_COPIES,
+      ).response,
+    ).toEqual({ kind: "draft-checked", delivered: true });
+    expect(
+      store.call(
+        {
+          kind: "author-draft",
+          accountId: scope.accountId,
+          edit: {
+            address: { kind: "chat-composer", key: "epic::other-chat" },
+            draftId: publishedRemappedId,
+            editorId: "editor-1",
+            sequence: 1,
+            clearRevision: 0,
+            row: JSON.stringify({
+              draftId: publishedRemappedId,
+              content: "wrong-address",
+            }),
+          },
+        },
+        "w1",
+        NO_COPIES,
+      ).response,
+    ).toEqual({ kind: "unavailable", reason: "draft edit refused" });
+
+    // Submitting before the leasedId projection arrives (via pendingEdit naming
+    // the superseded ID) still prepares the take on leasedId.
+    expect(
+      store.call(
+        {
+          kind: "track-chat-draft-send",
+          send: {
+            ...scope,
+            messageId: "msg-2",
+            drafts: [
+              {
+                draftId: publishedRemappedId,
+                target: { hostId: scope.hostId, accountId: scope.accountId },
+                source: {
+                  address,
+                  draftId: publishedRemappedId,
+                  row: JSON.stringify({
+                    draftId: publishedRemappedId,
+                    content: "fourth-edited",
+                  }),
+                  clearRevision: 0,
+                  observedEditId: null,
+                  pendingEdit: {
+                    address,
+                    draftId: publishedRemappedId,
+                    editorId: "editor-1",
+                    sequence: 4,
+                    clearRevision: 0,
+                    row: JSON.stringify({
+                      draftId: publishedRemappedId,
+                      content: "fourth-edited",
+                    }),
+                  },
+                },
+              },
+            ],
+          },
+        },
+        "w1",
+        NO_COPIES,
+      ).response.kind,
+    ).toBe("chat-draft-send-tracked");
+
+    expect(store.retiredState(publishedRemappedId)).toBe("retired");
+    expect(store.view()?.deliveries).toContainEqual(
+      expect.objectContaining({
+        draftId: publishedRemappedId,
+        deleteTarget: target,
+      }),
+    );
+  } finally {
+    store.dispose();
+  }
+});
+
+it("resolves superseded draft owners from mirrored rows, row payload, or deferred fallback target and drops parked obligations on clear", async () => {
+  const clock = new FakeClock(10_000);
+  const logger = new LinesLogger();
+  const ledger = new DesktopStateService({
+    directory,
+    routes: DESKTOP_STATE_ROUTES,
+    fs: nodeDesktopStateFs,
+    clock,
+    logger,
+  });
+  service = ledger;
+  await ledger.load();
+  const store = new LandingSendStore({
+    directory,
+    fs: nodeUndeliveredSendsFs,
+    clock,
+    logger,
+    ledger,
+  });
+  try {
+    store.load();
+    store.attachWindows(() => ["w1"]);
+    const scope = {
+      hostId: "host",
+      accountId: "account-a",
+      epicId: "epic",
+      chatId: "chat",
+    };
+    const fallbackTarget = {
+      hostId: "fallback-host",
+      accountId: scope.accountId,
+    };
+    const address = { kind: "chat-composer" as const, key: "epic::chat" };
+
+    // Seed a mirrored draft row so DesktopStateService.mirroredDraftOwner() knows its owner.
+    const mirroredId = "mirrored-known-owner";
+    await ledger.setItem({
+      requestId: "seed-mirrored-owner",
+      id: { key: "traycer-gui-app:composer-drafts-by-task", accountId: null },
+      value: {
+        version: 0,
+        state: {
+          drafts: {
+            "epic::other-chat": JSON.stringify({
+              draftId: mirroredId,
+              content: "mirrored",
+              ownerHostId: "mirrored-owner-host",
+            }),
+          },
+        },
+      },
+    });
+
+    // Install an empty leased slot for this address.
+    expect(
+      store.call(
+        {
+          kind: "track-chat-draft-send",
+          send: {
+            ...scope,
+            messageId: "msg-1",
+            drafts: [
+              {
+                draftId: "draft-1",
+                target: fallbackTarget,
+                source: {
+                  address,
+                  draftId: "draft-1",
+                  row: JSON.stringify({ draftId: "draft-1", content: "first" }),
+                  clearRevision: 0,
+                  observedEditId: null,
+                },
+              },
+            ],
+          },
+        },
+        "w1",
+        NO_COPIES,
+      ).response.kind,
+    ).toBe("chat-draft-send-tracked");
+
+    // 1. Owner resolved from DesktopStateService.mirroredDraftOwner().
+    const authoredMirrored = store.call(
+      {
+        kind: "author-draft",
+        accountId: scope.accountId,
+        edit: {
+          address,
+          draftId: mirroredId,
+          editorId: "editor-1",
+          sequence: 1,
+          clearRevision: 0,
+          row: JSON.stringify({ draftId: mirroredId, content: "edited" }),
+        },
+      },
+      "w1",
+      NO_COPIES,
+    );
+    expect(authoredMirrored.response.kind).toBe("draft-authored");
+    if (authoredMirrored.response.kind !== "draft-authored")
+      throw new Error("expected draft-authored");
+    const leasedId = authoredMirrored.response.draftId;
+    expect(leasedId).not.toBe(mirroredId);
+    expect(authoredMirrored.changed).toBe(true);
+    expect(store.view()?.deliveries).toContainEqual(
+      expect.objectContaining({
+        draftId: mirroredId,
+        deleteTarget: {
+          hostId: "mirrored-owner-host",
+          accountId: scope.accountId,
+        },
+      }),
+    );
+
+    // 2. Owner resolved from edit.row.ownerHostId when publishingDrafts and mirroredDraftOwner are absent.
+    const rowOwnerId = "row-known-owner";
+    const authoredRowOwner = store.call(
+      {
+        kind: "author-draft",
+        accountId: scope.accountId,
+        edit: {
+          address,
+          draftId: rowOwnerId,
+          editorId: "editor-1",
+          sequence: 2,
+          clearRevision: 0,
+          row: JSON.stringify({
+            draftId: rowOwnerId,
+            content: "row-owned",
+            ownerHostId: "row-owner-host",
+          }),
+        },
+      },
+      "w1",
+      NO_COPIES,
+    );
+    expect(authoredRowOwner.response).toEqual({
+      kind: "draft-authored",
+      draftId: leasedId,
+    });
+    expect(authoredRowOwner.changed).toBe(true);
+    expect(store.view()?.deliveries).toContainEqual(
+      expect.objectContaining({
+        draftId: rowOwnerId,
+        deleteTarget: {
+          hostId: "row-owner-host",
+          accountId: scope.accountId,
+        },
+      }),
+    );
+
+    // 3. Unknown-owner external ID is parked until the replacement is taken, then deleted via fallbackTarget.
+    const parkedId = "parked-unknown-owner";
+    const authoredParked = store.call(
+      {
+        kind: "author-draft",
+        accountId: scope.accountId,
+        edit: {
+          address,
+          draftId: parkedId,
+          editorId: "editor-1",
+          sequence: 3,
+          clearRevision: 0,
+          row: JSON.stringify({ draftId: parkedId, content: "parked" }),
+        },
+      },
+      "w1",
+      NO_COPIES,
+    );
+    expect(authoredParked.response).toEqual({
+      kind: "draft-authored",
+      draftId: leasedId,
+    });
+    expect(authoredParked.changed).toBe(false);
+    expect(
+      store.view()?.deliveries.some((entry) => entry.draftId === parkedId),
+    ).toBe(false);
+    expect(
+      store.call({ kind: "check-draft", draftId: parkedId }, "w1", NO_COPIES)
+        .response,
+    ).toEqual({ kind: "unavailable", reason: "draft id superseded" });
+
+    expect(
+      store.call(
+        {
+          kind: "track-chat-draft-send",
+          send: {
+            ...scope,
+            messageId: "msg-2",
+            drafts: [
+              {
+                draftId: leasedId,
+                target: fallbackTarget,
+                source: {
+                  address,
+                  draftId: leasedId,
+                  row: JSON.stringify({ draftId: leasedId, content: "parked" }),
+                  clearRevision: 0,
+                  observedEditId: "editor-1:3",
+                },
+              },
+            ],
+          },
+        },
+        "w1",
+        NO_COPIES,
+      ).response.kind,
+    ).toBe("chat-draft-send-tracked");
+
+    expect(store.retiredState(parkedId)).toBe("retired");
+    expect(store.view()?.deliveries).toContainEqual(
+      expect.objectContaining({
+        draftId: parkedId,
+        deleteTarget: fallbackTarget,
+      }),
+    );
+
+    // 4. acceptClear drops parked superseded obligations so a later take schedules no delete.
+    const parkedBeforeClearId = "parked-before-clear";
+    const authoredBeforeClear = store.call(
+      {
+        kind: "author-draft",
+        accountId: scope.accountId,
+        edit: {
+          address,
+          draftId: parkedBeforeClearId,
+          editorId: "editor-1",
+          sequence: 4,
+          clearRevision: 0,
+          row: JSON.stringify({
+            draftId: parkedBeforeClearId,
+            content: "before-clear",
+          }),
+        },
+      },
+      "w1",
+      NO_COPIES,
+    );
+    expect(authoredBeforeClear.response.kind).toBe("draft-authored");
+    if (authoredBeforeClear.response.kind !== "draft-authored")
+      throw new Error("expected draft-authored");
+    const leasedBeforeClear = authoredBeforeClear.response.draftId;
+    expect(leasedBeforeClear).not.toBe(parkedBeforeClearId);
+    expect(authoredBeforeClear.changed).toBe(false);
+
+    const { revision: afterClearRevision } = await ledger.clear({
+      requestId: "clear-parked-superseded",
+    });
+
+    expect(
+      store.call(
+        {
+          kind: "track-chat-draft-send",
+          send: {
+            ...scope,
+            messageId: "msg-3",
+            drafts: [
+              {
+                draftId: leasedBeforeClear,
+                target: fallbackTarget,
+                source: {
+                  address,
+                  draftId: leasedBeforeClear,
+                  row: JSON.stringify({
+                    draftId: leasedBeforeClear,
+                    content: "after-clear",
+                  }),
+                  clearRevision: afterClearRevision,
+                  observedEditId: null,
+                },
+              },
+            ],
+          },
+        },
+        "w1",
+        NO_COPIES,
+      ).response.kind,
+    ).toBe("chat-draft-send-tracked");
+
+    expect(
+      store
+        .view()
+        ?.deliveries.some((entry) => entry.draftId === parkedBeforeClearId),
+    ).toBe(false);
+  } finally {
+    store.dispose();
+  }
+});

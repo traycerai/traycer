@@ -132,8 +132,13 @@ it("refuses a retained pool query callback after its answerer moves to a compute
       }),
     },
   });
-  recordNegotiatedHostMethods(poolEntry.hostId, ["organization.refresh"]);
-  recordNegotiatedHostMethods(personalHost.hostId, ["organization.refresh"]);
+  const organizationMethods = [
+    "organization.command",
+    "organization.read",
+    "organization.refresh",
+  ];
+  recordNegotiatedHostMethods(poolEntry.hostId, organizationMethods);
+  recordNegotiatedHostMethods(personalHost.hostId, organizationMethods);
   const hosts = new Map<string, HostDirectoryEntry>([
     [poolEntry.hostId, poolEntry],
     [personalHost.hostId, personalHost],
@@ -195,7 +200,10 @@ it("refuses a retained pool query callback after its answerer moves to a compute
     act(() => {
       servingDecision.publish({
         servingPeer: personalHost,
-        servingPeerMethods: new Set(["organization.refresh"]),
+        servingPeerMethods: new Set(organizationMethods),
+        servingPeerStreamMethods: new Map([
+          ["organization.subscribe", { major: 1, minor: 1 }],
+        ]),
         servingPeerEnvironmentId: null,
       });
     });

@@ -4,7 +4,14 @@ import { App } from "@capacitor/app";
 import { Capacitor, SystemBars, SystemBarsStyle } from "@capacitor/core";
 import { Keyboard } from "@capacitor/keyboard";
 import { PushNotifications } from "@capacitor/push-notifications";
-import { init as initSentry } from "@sentry/browser";
+import {
+  addIntegration as addSentryIntegration,
+  getGlobalScope,
+  getIsolationScope,
+  init as initSentry,
+  makeFetchTransport,
+  webWorkerIntegration,
+} from "@sentry/browser";
 import {
   AndroidSettings,
   IOSSettings,
@@ -16,6 +23,7 @@ import {
   TraycerApp,
   hostRpcRegistry,
   initializeWindowLineage,
+  setCanvasPageOpener,
   setMobileApp,
   setMobileAppPlatform,
   setPhoneLayoutOnly,
@@ -45,7 +53,8 @@ import { installManualRedirectFetch } from "../manual-redirect-fetch";
 import { AuthSession, MobileAuthSheet } from "../auth-sheet";
 import { SANDBOXES_UNAVAILABLE_IN_STAGING } from "@traycer-clients/shared/host-client/sandbox-control";
 import { MobileRunnerHost } from "../mobile-runner-host";
-import { sentryInitOptions } from "../sentry";
+import { forwardScopeToNative } from "../native-crash-context";
+import { attachBuildAndPhoneDetails, sentryInitOptions } from "../sentry";
 import { MobileDeviceDescriber } from "../device-describer";
 import { MobileFileSave, supportsDirectDownload } from "../file-save";
 import { MobileLinkCodeScanner } from "../link-code-scanner";
@@ -55,6 +64,7 @@ import { MobileSystemBack } from "../system-back";
 import { startSystemGestureInsets } from "../system-gesture-insets";
 import { DeviceDictation, MobileDeviceDictation } from "../device-dictation";
 import { createHostPageViewBridge, HostPageView } from "../host-page-view";
+import { openCanvasPage } from "../canvas-page";
 import { AppBadge } from "../app-badge";
 import {
   installNativeCompositionEnd,
@@ -183,14 +193,33 @@ function restrictFramesToSandboxLoader(): void {
 function bootstrap(): void {
   // Crash reporting comes up before anything that can fail, so a bootstrap
   // error below is the first thing it sees rather than the one it misses.
-  // Synchronous and touching no OS capability, so it sits safely above the
-  // once-only deep-link read further down - that ordering rule is about
-  // nothing CONSUMING the launch URL first, and `init` reads nothing of the
+  // It sits safely above the once-only deep-link read further down - that
+  // ordering rule is about nothing CONSUMING the launch URL first, and neither
+  // `init` nor the device and app info read after it reads anything of the
   // kind. A `null` here (no DSN baked - every local build) leaves reporting
   // off and gui-app's own `isInitialized()` gate false, exactly as before.
-  const sentryOptions = sentryInitOptions(config);
+  // Android's native SDK counts app runs (`NativeCrashReporting.java`); iOS's
+  // cannot without its installation id, so there the page counts them.
+  const sentryOptions = sentryInitOptions(
+    config,
+    makeFetchTransport,
+    Capacitor.getPlatform() !== "android",
+  );
   if (sentryOptions !== null) {
     initSentry(sentryOptions);
+    // Startup never waits on the native calls behind it. The dev browser tab
+    // has no phone to describe, and as a dev build no build commit either.
+    if (Capacitor.isNativePlatform()) {
+      // First, so what the page sets from here on - the WebView version, the
+      // screen, the trail - also reaches the native crash reports.
+      forwardScopeToNative(getIsolationScope());
+      forwardScopeToNative(getGlobalScope());
+      attachBuildAndPhoneDetails(config.buildCommit);
+      // Asks gui-app to report its runtime worker's failures
+      // (`worker-error-reports.ts`), before any worker starts. The dev
+      // browser tab does not ask.
+      addSentryIntegration(webWorkerIntegration({ worker: [] }));
+    }
   }
   initializeWindowLineage(Capacitor.isNativePlatform());
   // Before the app's first request: Capacitor's native HTTP proxy refuses a
@@ -212,6 +241,10 @@ function bootstrap(): void {
   // mounting the phone shell while `md:` utilities still turn on would paint
   // desktop controls over it.
   setPhoneLayoutOnly(Capacitor.isNativePlatform());
+  // iOS draws a canvas in a page of its own under the app's, so that WebKit
+  // can paint it at the size it is shown (`src/canvas-page.ts`). Chromium
+  // already does, so Android keeps the canvas in the app's page.
+  if (Capacitor.getPlatform() === "ios") setCanvasPageOpener(openCanvasPage);
   if (Capacitor.isNativePlatform()) {
     document.documentElement.classList.add("traycer-phone-layout-only");
   }

@@ -24,6 +24,7 @@ function logUnreadyOwner(
     outcome,
     lifecycle: state?.lifecycle ?? null,
     inventoryReady: state?.inventoryReady ?? null,
+    remoteDesktopPlacementPending: state?.remoteDesktopPlacementPending ?? null,
     errorMessage: state?.errorMessage ?? null,
   });
 }
@@ -48,7 +49,11 @@ function readyOwner(key: string): Promise<BrowserSessionsState> {
             state.errorMessage ?? "Couldn't connect to this device. Try again.",
           ),
         );
-      } else if (state.lifecycle === "live" && state.inventoryReady) {
+      } else if (
+        state.lifecycle === "live" &&
+        state.inventoryReady &&
+        !state.remoteDesktopPlacementPending
+      ) {
         window.clearTimeout(timer);
         unsubscribe();
         resolve(state);

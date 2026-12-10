@@ -52,6 +52,13 @@ export interface ChatDockCompactChipModel {
    * flight collapses to the file count on its own.
    */
   readonly lineDeltas: DiffLineCounts | null;
+  /**
+   * A steady dot after the count while something the pill counts is awake -
+   * the Sandboxes pill, and nothing else so far. It is not `working`: an awake
+   * sandbox is a state that lasts, and a glyph that shimmered for as long as
+   * one stayed up would stop meaning that something is in flight.
+   */
+  readonly awake: boolean;
   /** The whole sentence it stands for - the pill's accessible name. */
   readonly label: string;
   /**

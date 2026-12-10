@@ -1,6 +1,8 @@
 import { useEffect, useRef, type ReactNode, type RefObject } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { Dialog as DialogPrimitive } from "radix-ui";
+import { useDialogSurfaceRef } from "@/components/ui/dialog-surfaces";
+import { useOverlayFocusReturn } from "@/components/ui/overlay-focus-return";
 import { Check } from "lucide-react";
 import type { EpicMigrationPhase } from "@traycer/protocol/host/epic/subscribe";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -64,6 +66,11 @@ export interface EpicMigrationModalProps {
 }
 
 export function EpicMigrationModal(props: EpicMigrationModalProps): ReactNode {
+  const surfaceRef = useDialogSurfaceRef<HTMLDivElement>(null);
+  // Migration frames open and close this, never a trigger, and a Radix dialog
+  // gives focus back only to its trigger.
+  const { ref: focusReturnRef, onCloseAutoFocus: returnFocusOnClose } =
+    useOverlayFocusReturn(surfaceRef, undefined);
   const migration = useEpicMigrationState();
   const retryMigration = useEpicRetryMigration();
   const sessionHostId = useEpicSessionHostId();
@@ -130,6 +137,7 @@ export function EpicMigrationModal(props: EpicMigrationModalProps): ReactNode {
           <BackdropDimSource strength="40" />
         </div>
         <DialogPrimitive.Content
+          ref={focusReturnRef}
           data-slot="dialog-content"
           data-testid="epic-migration-modal"
           aria-describedby={undefined}
@@ -142,6 +150,7 @@ export function EpicMigrationModal(props: EpicMigrationModalProps): ReactNode {
           onInteractOutside={(event) => {
             if (isRunning) event.preventDefault();
           }}
+          onCloseAutoFocus={returnFocusOnClose}
           className="absolute top-1/2 left-1/2 z-10 flex w-[min(90vw,28rem)] -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-xl bg-background p-6 text-foreground ring-1 ring-foreground/10 shadow-2xl outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95"
         >
           {body}

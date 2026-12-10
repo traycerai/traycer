@@ -224,6 +224,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         sessions: null,
         updatesExternallyManaged: null,
         previousExit: null,
+        recordsHub: false,
       }),
       "agent.gui.listHarnesses": () => ({ harnesses: HARNESS_OPTIONS }),
       "agent.gui.listModels": ({ harnessId }) => ({
@@ -242,7 +243,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
 function FixturePicker({ store }: { readonly store: ComposerToolbarStore }) {
   const openForHarnessRef = useRef<OpenForHarness | null>(null);
   useEffect(() => {
-    openForHarnessRef.current?.("claude", null);
+    openForHarnessRef.current?.("claude");
   }, []);
   return (
     <HarnessModelPicker

@@ -1,10 +1,14 @@
-import type { ProvidersListResponse } from "@traycer/protocol/host/provider-schemas";
+import {
+  providerProfileSchema,
+  type ProvidersListResponse,
+} from "@traycer/protocol/host/provider-schemas";
 import { toast } from "sonner";
 import type {
   EnvironmentMovePersonalProfile,
-  EnvironmentMoveStopResponseV11,
   EnvironmentMoveStopPreviewResponseV13,
 } from "@traycer/protocol/host/environment/move-contracts";
+import type { EnvironmentMoveProfileResult } from "@traycer/protocol/host/environment-schemas";
+import { useStopNotesStore } from "@/stores/settings/stop-notes-store";
 import { PersonalLeaveAccounts } from "./personal-leave-accounts";
 import { PersonalLeaveSignIn } from "./personal-leave-sign-in";
 import {
@@ -24,8 +28,18 @@ import {
   usePersonalLeaveSupport,
 } from "./use-personal-leave";
 import { providerDisplayName } from "@/lib/provider-ordering";
-import { useMemo, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
+import { useProvidersAwaitLoginForClient } from "@/hooks/providers/use-providers-await-login-mutation";
+import { profileAuthStatusText } from "@/components/providers/provider-profile-model";
+import { PERSON_NOTICE_TEXT } from "@traycer-clients/shared/providers/profile-status";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { computerNeedsConnection } from "@/lib/environment/computer-needs-connection";
 import {
   stopManagedFromPreview,
   stopNeedsChoiceFromPreview,
@@ -38,10 +52,20 @@ import {
   StopSharingSheet,
   type StopPreviewStatus,
 } from "@/components/settings/move/stop-sharing-sheet";
-import { useEnvironmentMoveStopMutation } from "@/hooks/environment/use-environment-move-stop-mutation";
+import {
+  STOP_SHARING_FAILED,
+  useEnvironmentMoveStopMutation,
+} from "@/hooks/environment/use-environment-move-stop-mutation";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import {
+  isUnknownOutcomeTransportFailure,
+  toastFromHostError,
+} from "@/lib/host-error-toast";
+import { environmentStatusQueryOptions } from "@/hooks/environment/use-registered-host-environment-statuses";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import type { HostRpcRegistry } from "@/lib/host";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 
 interface StopSharingSessionProps {
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -52,12 +76,122 @@ interface StopSharingSessionProps {
 }
 
 export function StopSharingSession(props: StopSharingSessionProps): ReactNode {
-  return props.open ? (
-    <OpenStopSharingSession key={props.hostId} {...props} />
-  ) : null;
+  return <StopSharingOwner key={props.hostId} {...props} />;
 }
 
-function OpenStopSharingSession(props: StopSharingSessionProps): ReactNode {
+function StopSharingOwner(props: StopSharingSessionProps): ReactNode {
+  const [pending, setPending] = useState<
+    readonly EnvironmentMovePersonalProfile[]
+  >([]);
+  const done = useCallback((address: string): void => {
+    setPending((current) =>
+      current.filter((row) => personalLeaveAddress(row) !== address),
+    );
+  }, []);
+  return (
+    <>
+      {props.open ? (
+        <OpenStopSharingSession {...props} onPending={setPending} />
+      ) : null}
+      {pending.map((row) => (
+        <PendingLeaveSignIn
+          key={personalLeaveAddress(row)}
+          row={row}
+          client={props.client}
+          hostId={props.hostId}
+          onDone={done}
+        />
+      ))}
+    </>
+  );
+}
+
+/**
+ * Follows the install a Stop left pending for `row`'s folder. The folder, not
+ * this sheet's staged admission, names it: a Stop joined to another window's
+ * may have installed that window's admission instead.
+ */
+function PendingLeaveSignIn(props: {
+  readonly row: EnvironmentMovePersonalProfile;
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly hostId: string | null;
+  readonly onDone: (address: string) => void;
+}): ReactNode {
+  const { row, client, hostId, onDone } = props;
+  const wait = useProvidersAwaitLoginForClient({
+    client,
+    getCacheHostId: () => hostId,
+  }).mutateAsync;
+  useEffect(() => {
+    const abort = new AbortController();
+    const cancelled = (): boolean => abort.signal.aborted;
+    let finished = false;
+    const address = personalLeaveAddress(row);
+    const id = toast(`${row.label}: ${PERSON_NOTICE_TEXT.waiting}`, {
+      duration: Infinity,
+    });
+    const follow = async (): Promise<void> => {
+      let count: number | null = null;
+      let target = row.profileId;
+      try {
+        while (!cancelled()) {
+          const answer = await wait({
+            request: {
+              providerId: row.providerId,
+              profileId: target,
+              lastSeenReaderCount: count,
+            },
+            signal: abort.signal,
+            readsProfileOutcome: false,
+          });
+          if (cancelled()) return;
+          if (
+            answer.installation !== null &&
+            answer.installation !== undefined
+          ) {
+            count = answer.installation.count;
+            target = answer.installation.admissionId;
+            continue;
+          }
+          const profile = answer.state?.profiles.find(
+            (item) => item.profileId === row.profileId,
+          );
+          if (profile !== undefined)
+            toast(
+              `${row.label}: ${profileAuthStatusText(providerProfileSchema.parse(profile))}`,
+              {
+                id,
+                duration: 4000,
+              },
+            );
+          else toast.dismiss(id);
+          finished = true;
+          onDone(address);
+          return;
+        }
+      } catch {
+        if (!abort.signal.aborted) {
+          toast.dismiss(id);
+          onDone(address);
+        }
+      }
+    };
+    void follow();
+    return () => {
+      abort.abort();
+      if (!finished) toast.dismiss(id);
+    };
+  }, [row, onDone, wait]);
+  return null;
+}
+
+function OpenStopSharingSession(
+  props: StopSharingSessionProps & {
+    readonly onPending: (
+      rows: readonly EnvironmentMovePersonalProfile[],
+    ) => void;
+  },
+): ReactNode {
   const offersLeave = usePersonalLeaveSupport(props.client);
   const accounts = usePersonalLeaveAccounts(props.client);
   const [signingIn, setSigningIn] =
@@ -88,6 +222,7 @@ function OpenStopSharingSession(props: StopSharingSessionProps): ReactNode {
     },
   );
   const stop = useEnvironmentMoveStopMutation(props.client);
+  const queryClient = useQueryClient();
   const personalProfiles = offersLeave
     ? (preview.data?.personalProfiles ?? null)
     : null;
@@ -128,13 +263,12 @@ function OpenStopSharingSession(props: StopSharingSessionProps): ReactNode {
 
   const onStop = (choices: readonly StopChoiceEntry[]): void => {
     const answered = new Set(needsChoice.map(stopRowAddress));
-    stop.mutate(
+    const rows = personalProfiles ?? [];
+    const states = accounts.states;
+    const stopped = stop.mutateAsync(
       {
         profileMode: personalProfiles === null ? null : "keep-personal",
-        profileSignIns: personalLeaveSignIns(
-          personalProfiles ?? [],
-          accounts.states,
-        ),
+        profileSignIns: personalLeaveSignIns(rows, states),
         choices: choices.map((entry) => ({
           kind: entry.kind,
           key: entry.key,
@@ -148,8 +282,23 @@ function OpenStopSharingSession(props: StopSharingSessionProps): ReactNode {
             void preview.refetch();
             return;
           }
-          announceUnkeptSignIns(data, personalProfiles ?? [], accounts.states);
-          accounts.committed();
+          if (data.outcome === "sign-ins-stale") {
+            accounts.releaseStale(data.staleSignIns);
+            return;
+          }
+          props.onPending(
+            (personalProfiles ?? []).filter((row) => {
+              const address = personalLeaveAddress(row);
+              const result = data.profileResults?.find(
+                (item) => personalLeaveAddress(item) === address,
+              );
+              return (
+                accounts.states.get(address)?.kind === "signed-in" &&
+                result?.signIn === "installation-pending"
+              );
+            }),
+          );
+          accounts.settle(data.profileResults ?? []);
           onOpenChange(false);
         },
         onError: () => {
@@ -163,6 +312,37 @@ function OpenStopSharingSession(props: StopSharingSessionProps): ReactNode {
         },
       },
     );
+    const lines = (results: readonly EnvironmentMoveProfileResult[]) =>
+      unkeptSignInLines(results, rows, states);
+    // Said from the stop's own answer, which outlives the sheet: a stop
+    // answered after the sheet closed still tells each sign-in it could not
+    // keep, once. Only a lost answer is said from the status instead.
+    announceUnkeptSignIns(
+      stopped.then(
+        (data) =>
+          data.outcome === "choices_missing"
+            ? []
+            : lines(data.profileResults ?? []),
+        () => [],
+      ),
+    );
+    const { client, hostId } = props;
+    void stopped.catch((error: unknown) => {
+      if (
+        !(error instanceof HostRpcError) ||
+        !isUnknownOutcomeTransportFailure(error)
+      )
+        return;
+      void showsStopped(queryClient, client, hostId).then((stoppedNow) => {
+        if (hostId === null || !stoppedNow) {
+          toastFromHostError(error, STOP_SHARING_FAILED);
+          return;
+        }
+        accounts.committed();
+        onOpenChange(false);
+        useStopNotesStore.getState().add({ hostId, lines });
+      });
+    });
   };
 
   return (
@@ -204,7 +384,7 @@ function OpenStopSharingSession(props: StopSharingSessionProps): ReactNode {
 function stopPreviewStatus(
   supported: boolean | null,
   preview: {
-    readonly isError: boolean;
+    readonly error: HostRpcError | null;
     readonly isFetching: boolean;
     readonly data: unknown;
   },
@@ -213,7 +393,11 @@ function stopPreviewStatus(
 ): StopPreviewStatus {
   if (refusalRefreshPending || (choicesChanged && preview.isFetching))
     return "loading";
-  if (supported === false || preview.isError) return "failed";
+  if (supported === false) return "failed";
+  if (preview.error !== null)
+    return computerNeedsConnection(preview.error)
+      ? "needs_connection"
+      : "failed";
   if (preview.data !== undefined) return "ready";
   return "loading";
 }
@@ -228,24 +412,60 @@ function PersonalLeaveGuidance(props: {
   ) : null;
 }
 
-function announceUnkeptSignIns(
-  data: EnvironmentMoveStopResponseV11,
+/**
+ * After a stop whose answer was lost, whether the computer's status, read now,
+ * shows it stopped sharing: stopping is offered only while it shares, so a
+ * `stoppedAt` is this stop's. A status that does not answer shows nothing,
+ * and the lost answer is then said as it is: it may have gone through.
+ */
+async function showsStopped(
+  queryClient: QueryClient,
+  client: HostClient<HostRpcRegistry> | null,
+  hostId: string | null,
+): Promise<boolean> {
+  if (client === null || hostId === null) return false;
+  const read = environmentStatusQueryOptions(
+    { hostClient: client },
+    hostId,
+    true,
+  );
+  try {
+    // A read already out may have been answered before the stop.
+    await queryClient.cancelQueries({ queryKey: read.queryKey, exact: true });
+    const status = await queryClient.fetchQuery({ ...read, staleTime: 0 });
+    return status.stoppedAt !== null;
+  } catch {
+    return false;
+  }
+}
+
+function announceUnkeptSignIns(unkept: Promise<readonly string[]>): void {
+  void unkept.then((lines) => {
+    for (const line of lines) toast(line);
+  });
+}
+
+/** The sign-ins a stop that went through could not keep, in the app's words. */
+function unkeptSignInLines(
+  results: readonly EnvironmentMoveProfileResult[],
   rows: readonly EnvironmentMovePersonalProfile[],
   states: PersonalLeaveAccountStates,
-): void {
+): readonly string[] {
   const byAddress = new Map(
     rows.map((row) => [personalLeaveAddress(row), row]),
   );
-  for (const result of data.profileResults ?? []) {
+  const lines: string[] = [];
+  for (const result of results) {
     if (
       result.signIn !== "sign-in-unavailable" &&
-      result.signIn !== "installation-failed"
+      result.signIn !== "installation-failed" &&
+      result.signIn !== "skipped"
     )
       continue;
     const address = personalLeaveAddress(result);
     const row = byAddress.get(address);
     if (row !== undefined && states.get(address)?.kind === "signed-in")
-      toast(
+      lines.push(
         personalLeaveSignInNotKept(
           row.label,
           providerDisplayName(row.providerId),
@@ -253,6 +473,7 @@ function announceUnkeptSignIns(
         ),
       );
   }
+  return lines;
 }
 
 function stopRowsForMode(

@@ -172,6 +172,7 @@ function buildFakeBridge(
     attachTaskEnvironment: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCost: () => Promise.resolve({ kind: "unauthorized" as const }),
+    getSandbox: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCosts: async () => ({
       kind: "network-error" as const,
       detail: "test",
@@ -922,6 +923,7 @@ function buildFakeBridge(
       getSaveLogins: async () => true,
       setSaveLogins: async (enabled) => enabled,
       forgetLogins: async () => true,
+      closeRealTabsOfTask: async () => undefined,
       clearSavedLoginSite: async () => true,
       onFindChange: (_handler) => ({ dispose: () => undefined }),
       onDownloadChange: (_handler) => ({ dispose: () => undefined }),
@@ -949,6 +951,8 @@ function buildFakeBridge(
       reportGuestFrameRehide: async () => undefined,
       onPagePromptChange: (_handler) => ({ dispose: () => undefined }),
       answerPagePrompt: async () => undefined,
+      onPasskeyPickerChange: (_handler) => ({ dispose: () => undefined }),
+      answerPasskeyPicker: async () => undefined,
       onGuestInputHeld: (_handler) => ({ dispose: () => undefined }),
       reportGuestHeldInput: async () => undefined,
       onAgentFocusSignal: (_handler) => ({ dispose: () => undefined }),
@@ -1394,6 +1398,7 @@ describe("DesktopRunnerHost.replaceEnvironmentApiKey", () => {
       profileId: "profile-1",
       harnessId: "claude",
       key: "fixture-key",
+      expectedHostId: null,
     };
 
     await expect(

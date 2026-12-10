@@ -30,7 +30,10 @@ import {
   transcriptListRows,
   type TranscriptListRow,
 } from "@/stores/chats/transcript-list-rows";
-import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
+import type {
+  ChatMessage as ChatMessageModel,
+  InterviewSegment,
+} from "@/stores/composer/chat-store";
 import {
   makeMessage,
   makeMessageAt,
@@ -74,6 +77,12 @@ const LARGE_MESSAGE_COUNT = 400;
  */
 const renderCounts = new Map<string, number>();
 
+/** The props each row's `ChatMessage` was last rendered with, by message id. */
+const lastRowProps = new Map<
+  string,
+  Parameters<typeof import("@/components/chat/chat-message").ChatMessage>[0]
+>();
+
 vi.mock("@/components/chat/chat-message", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/components/chat/chat-message")>();
@@ -84,6 +93,7 @@ vi.mock("@/components/chat/chat-message", async (importOriginal) => {
     useEffect(() => {
       const id = props.message.id;
       renderCounts.set(id, (renderCounts.get(id) ?? 0) + 1);
+      lastRowProps.set(id, props);
     });
     return <actual.ChatMessage {...props} />;
   }
@@ -182,9 +192,9 @@ interface RenderTimelineOptions {
 
 function renderTimeline(options: RenderTimelineOptions) {
   const listRef = options.listRef ?? createRef<LegendListRef | null>();
-  const getMessageActions =
+  let getMessageActions =
     options.getMessageActions ?? ((_message: ChatMessageModel) => null);
-  const nextStepActions = options.nextStepActions ?? null;
+  let nextStepActions = options.nextStepActions ?? null;
   const backgroundToolBlockIds =
     options.backgroundToolBlockIds ?? new Set<string>();
 
@@ -229,14 +239,34 @@ function renderTimeline(options: RenderTimelineOptions) {
       options.navigationHighlightedBlockId,
     ),
   );
+  let currentMessages = options.messages;
   return {
     ...result,
     listRef,
+    /** Re-renders with a new `getMessageActions` and, if given, new
+     *  `nextStepActions`, over the messages last rendered. */
+    rerenderActions: (
+      nextGetMessageActions: (
+        message: ChatMessageModel,
+      ) => ChatMessageActions | null,
+      nextNextStepActions: NextStepActionHandler | null,
+    ) => {
+      getMessageActions = nextGetMessageActions;
+      nextStepActions = nextNextStepActions;
+      result.rerender(
+        jsx(
+          currentMessages,
+          options.navigationHighlightedMessageId,
+          options.navigationHighlightedBlockId,
+        ),
+      );
+    },
     rerenderMessages: (
       messages: ReadonlyArray<ChatMessageModel>,
       navigationHighlightedMessageId: string | null | undefined,
       navigationHighlightedBlockId: string | null | undefined,
     ) => {
+      currentMessages = messages;
       result.rerender(
         jsx(
           messages,
@@ -274,6 +304,7 @@ async function flushFrame(): Promise<void> {
 describe("ChatTimeline", () => {
   beforeEach(() => {
     renderCounts.clear();
+    lastRowProps.clear();
     installLegendListViewportMetrics();
     installLegendListTestClock();
   });
@@ -1068,16 +1099,12 @@ describe("ChatTimeline", () => {
     }
   });
 
-  it("does not re-invoke getMessageActions for unrelated rows when only the highlight changes", async () => {
+  it("re-renders only the highlighted rows when only the highlight changes", async () => {
     const messageCount = 6;
     const messages = makeMessages(messageCount);
-    const getMessageActions = vi.fn(
-      (_message: ChatMessageModel): ChatMessageActions | null => null,
-    );
 
     const { container, rerenderMessages } = renderTimeline({
       messages,
-      getMessageActions,
       navigationHighlightedMessageId: null,
     });
 
@@ -1086,51 +1113,20 @@ describe("ChatTimeline", () => {
       expect(mountedMessageRows(container).length).toBe(messageCount);
     });
 
-    function callCountByMessageId(): Map<string, number> {
-      const counts = new Map<string, number>();
-      for (const call of getMessageActions.mock.calls) {
-        const id = call[0].id;
-        counts.set(id, (counts.get(id) ?? 0) + 1);
-      }
-      return counts;
-    }
-
-    // Mount settled: every row has been rendered at least once through the
-    // shared-context path (getMessageActions is invoked from ChatTimelineRow
-    // during render). Snapshot those counts before the highlight-only prop
-    // change so we can prove unrelated rows do not re-enter that path.
-    const baselineCalls = callCountByMessageId();
-    for (const message of messages) {
-      expect(baselineCalls.get(message.id) ?? 0).toBeGreaterThan(0);
-    }
-    getMessageActions.mockClear();
-
-    // Same messages array reference; only the highlight prop changes. The
-    // ChatTimelineRowCtx object must stay identity-stable (store is
-    // useState-stable), so non-highlighted rows must not re-render and
-    // therefore must not re-invoke getMessageActions.
+    // Same messages array reference; only the highlight prop changes.
+    let before = snapshotRenderCounts(messages);
     rerenderMessages(messages, "message-3", undefined);
     await flushFrame();
+    expect(renderedSince(messages, before)).toEqual(["message-3"]);
+    expect(highlightedRowIds(container)).toEqual(["message-3"]);
 
-    const afterFirstMove = callCountByMessageId();
-    expect(afterFirstMove.get("message-3") ?? 0).toBeGreaterThan(0);
-    for (const message of messages) {
-      if (message.id === "message-3") continue;
-      expect(afterFirstMove.get(message.id) ?? 0).toBe(0);
-    }
-
-    getMessageActions.mockClear();
+    before = snapshotRenderCounts(messages);
     rerenderMessages(messages, "message-0", undefined);
     await flushFrame();
-
-    const afterSecondMove = callCountByMessageId();
-    // Old + new highlighted rows re-render; everyone else stays quiet.
-    expect(afterSecondMove.get("message-3") ?? 0).toBeGreaterThan(0);
-    expect(afterSecondMove.get("message-0") ?? 0).toBeGreaterThan(0);
-    for (const message of messages) {
-      if (message.id === "message-3" || message.id === "message-0") continue;
-      expect(afterSecondMove.get(message.id) ?? 0).toBe(0);
-    }
+    expect(new Set(renderedSince(messages, before))).toEqual(
+      new Set(["message-3", "message-0"]),
+    );
+    expect(highlightedRowIds(container)).toEqual(["message-0"]);
   });
 
   it("unmounts cleanly while a navigation highlight is active", async () => {
@@ -1310,6 +1306,214 @@ describe("ChatTimeline", () => {
       expect(row.getAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE)).toBe("true");
       stop();
     });
+  });
+});
+
+describe("ChatTimeline row shares", () => {
+  beforeEach(() => {
+    renderCounts.clear();
+    lastRowProps.clear();
+    installLegendListViewportMetrics();
+    installLegendListTestClock();
+  });
+
+  afterEach(() => {
+    cleanup();
+    restoreLegendListTestClock();
+    vi.restoreAllMocks();
+  });
+
+  const NEXT_STEP_OPTION = { id: "option-1", prompt: "Do the next thing" };
+
+  async function mountTimeline(options: RenderTimelineOptions) {
+    const rendered = renderTimeline(options);
+    await settleLegendList();
+    await waitFor(() => {
+      expect(mountedMessageRows(rendered.container).length).toBe(
+        options.messages.length,
+      );
+    });
+    return rendered;
+  }
+
+  function userActionsAt(
+    overrides: Partial<ChatMessageUserActions>,
+  ): ChatMessageUserActions {
+    return { ...makeUserActions(), ...overrides };
+  }
+
+  function rowActions(id: string): ChatMessageActions {
+    const actions = lastRowProps.get(id)?.actions;
+    if (actions === null || actions === undefined) {
+      throw new Error(`row ${id} has no actions`);
+    }
+    return actions;
+  }
+
+  function assistantMessages(count: number): ReadonlyArray<ChatMessageModel> {
+    return Array.from({ length: count }, (_unused, index) => ({
+      ...makeMessage(index, "assistant"),
+      content: `Reply ${index}`,
+    }));
+  }
+
+  it("re-renders no row for a new getMessageActions with equal data, and only the row whose data changed otherwise", async () => {
+    const messages = makeMessages(4);
+    const { rerenderActions } = await mountTimeline({
+      messages,
+      getMessageActions: () => userActionsAt({}),
+    });
+
+    let before = snapshotRenderCounts(messages);
+    rerenderActions(() => userActionsAt({}), null);
+    await flushFrame();
+    expect(renderedSince(messages, before)).toEqual([]);
+
+    before = snapshotRenderCounts(messages);
+    rerenderActions(
+      (message) =>
+        userActionsAt({ confirmingDelete: message.id === "message-2" }),
+      null,
+    );
+    await flushFrame();
+    expect(renderedSince(messages, before)).toEqual(["message-2"]);
+    expect(rowActions("message-2")).toMatchObject({ confirmingDelete: true });
+  });
+
+  it("runs the newest getMessageActions' closure from a share a row kept", async () => {
+    const messages = [
+      makeMessage(0, "user"),
+      { ...makeMessage(1, "assistant"), content: "Reply 1" },
+    ];
+    const first = {
+      onEdit: vi.fn(),
+      onDeleteConfirm: vi.fn(),
+      onFork: vi.fn(),
+    };
+    const latest = {
+      onEdit: vi.fn(),
+      onDeleteConfirm: vi.fn(),
+      onFork: vi.fn(),
+    };
+    const actionsOf = (
+      handlers: typeof first,
+    ): ((message: ChatMessageModel) => ChatMessageActions) => {
+      return (message) =>
+        message.role === "user"
+          ? userActionsAt({
+              onEdit: handlers.onEdit,
+              onDeleteConfirm: handlers.onDeleteConfirm,
+            })
+          : {
+              type: "assistant",
+              fork: { enabled: true, pending: false, onFork: handlers.onFork },
+            };
+    };
+    const { rerenderActions } = await mountTimeline({
+      messages,
+      getMessageActions: actionsOf(first),
+    });
+
+    const before = snapshotRenderCounts(messages);
+    rerenderActions(actionsOf(latest), null);
+    await flushFrame();
+    // Equal data: both rows keep the share (and handlers) they rendered with.
+    expect(renderedSince(messages, before)).toEqual([]);
+
+    const user = rowActions("message-0");
+    const assistant = rowActions("message-1");
+    if (user.type !== "user" || assistant.type !== "assistant") {
+      throw new Error("unexpected action types");
+    }
+    user.onEdit();
+    user.onDeleteConfirm();
+    assistant.fork?.onFork("plain", null);
+
+    expect(latest.onEdit).toHaveBeenCalledTimes(1);
+    expect(latest.onDeleteConfirm).toHaveBeenCalledTimes(1);
+    expect(latest.onFork).toHaveBeenCalledWith("plain", null);
+    expect(first.onEdit).not.toHaveBeenCalled();
+    expect(first.onDeleteConfirm).not.toHaveBeenCalled();
+    expect(first.onFork).not.toHaveBeenCalled();
+  });
+
+  it("re-renders only the row showing an interview for a new getMessageActions, so its isPending is current, while another assistant row carrying the retry keeps its share", async () => {
+    const interview: InterviewSegment = {
+      id: "interview-0",
+      kind: "interview",
+      status: "streaming",
+      toolName: null,
+      questions: [],
+      answers: [],
+      draftAnswers: [],
+      outcome: null,
+      settlement: null,
+      error: null,
+      delivery: null,
+      forkedWithoutAnswer: false,
+    };
+    const [first, second] = assistantMessages(2);
+    const messages = [{ ...first, segments: [interview] }, second];
+    const retryActionsOf = (pending: boolean) => (): ChatMessageActions => ({
+      type: "assistant",
+      fork: null,
+      interviewDeliveryRetry: {
+        isPending: () => pending,
+        onRetry: () => undefined,
+      },
+    });
+    const { rerenderActions } = await mountTimeline({
+      messages,
+      getMessageActions: retryActionsOf(false),
+    });
+    const retryInput = {
+      blockId: "block",
+      settlementId: "settlement",
+      deliveryId: "delivery",
+      generation: 1,
+    };
+    const isPendingOf = (id: string): boolean | undefined => {
+      const actions = rowActions(id);
+      return actions.type === "assistant"
+        ? actions.interviewDeliveryRetry?.isPending(retryInput)
+        : undefined;
+    };
+    expect(isPendingOf("message-0")).toBe(false);
+
+    const before = snapshotRenderCounts(messages);
+    rerenderActions(retryActionsOf(true), null);
+    await flushFrame();
+
+    expect(renderedSince(messages, before)).toEqual(["message-0"]);
+    expect(isPendingOf("message-0")).toBe(true);
+  });
+
+  it("re-renders every row when nextStepActions.canSend changes, and none for a new onSend with the same canSend", async () => {
+    const messages = makeMessages(3);
+    const firstSend = vi.fn(() => true);
+    const { rerenderActions } = await mountTimeline({
+      messages,
+      nextStepActions: { canSend: false, onSend: firstSend },
+    });
+    const getMessageActions = (): null => null;
+
+    let before = snapshotRenderCounts(messages);
+    rerenderActions(getMessageActions, { canSend: true, onSend: firstSend });
+    await flushFrame();
+    expect(new Set(renderedSince(messages, before))).toEqual(
+      new Set(messages.map((m) => m.id)),
+    );
+    expect(lastRowProps.get("message-1")?.nextStepActions?.canSend).toBe(true);
+
+    const nextSend = vi.fn(() => true);
+    before = snapshotRenderCounts(messages);
+    rerenderActions(getMessageActions, { canSend: true, onSend: nextSend });
+    await flushFrame();
+    expect(renderedSince(messages, before)).toEqual([]);
+
+    lastRowProps.get("message-1")?.nextStepActions?.onSend(NEXT_STEP_OPTION);
+    expect(nextSend).toHaveBeenCalledWith(NEXT_STEP_OPTION);
+    expect(firstSend).not.toHaveBeenCalled();
   });
 });
 

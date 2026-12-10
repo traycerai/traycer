@@ -6,7 +6,6 @@ import { WorkingShimmerText } from "@/components/ui/working-shimmer-text";
 import { Shimmer } from "@/components/ui/shimmer";
 import { PingRing } from "@/components/ui/ping-ring";
 import { LivePulse } from "@/components/ui/live-pulse";
-import { HostPresenceDot } from "@/components/settings/host-scope/host-glyph";
 
 /**
  * The global test shim answers every media query with `matches: false`. This
@@ -358,39 +357,51 @@ describe("PingRing", () => {
 });
 
 describe("LivePulse", () => {
-  it("renders a .status-ping child only for the active tone", () => {
-    const { rerender } = render(
+  function renderPulse(tone: "active" | "idle", running: boolean): void {
+    render(
       <LivePulse
         size="sm"
-        tone="active"
+        tone={tone}
+        running={running}
         ariaLabel="status"
         className={undefined}
       />,
     );
-    expect(queryStatusPing()).not.toBeNull();
+  }
 
-    rerender(
-      <LivePulse
-        size="sm"
-        tone="idle"
-        ariaLabel="status"
-        className={undefined}
-      />,
-    );
-    expect(queryStatusPing()).toBeNull();
-  });
-});
+  it.each(["active", "idle"] as const)(
+    "draws the ring for a %s dot only while running",
+    (tone) => {
+      renderPulse(tone, true);
+      expect(queryStatusPing()).not.toBeNull();
+      cleanup();
 
-describe("HostPresenceDot", () => {
-  it("renders a .status-ping child only when animate is true", () => {
-    const { rerender } = render(
-      <HostPresenceDot tone="live" animate className={undefined} />,
-    );
-    expect(queryStatusPing()).not.toBeNull();
+      renderPulse(tone, false);
+      expect(queryStatusPing()).toBeNull();
+    },
+  );
 
-    rerender(
-      <HostPresenceDot tone="live" animate={false} className={undefined} />,
-    );
-    expect(queryStatusPing()).toBeNull();
-  });
+  it.each([
+    {
+      tone: "active" as const,
+      fill: "bg-emerald-500",
+      other: "bg-muted-foreground/50",
+    },
+    {
+      tone: "idle" as const,
+      fill: "bg-muted-foreground/50",
+      other: "bg-emerald-500",
+    },
+  ])(
+    "fills a $tone dot with its own colour whether or not it is running",
+    ({ tone, fill, other }) => {
+      for (const running of [true, false]) {
+        renderPulse(tone, running);
+        const dot = screen.getByLabelText("status").lastElementChild;
+        expect(dot?.classList.contains(fill)).toBe(true);
+        expect(dot?.classList.contains(other)).toBe(false);
+        cleanup();
+      }
+    },
+  );
 });

@@ -1,9 +1,15 @@
-// `environment.host.list` answered by authn directly: no host has to be asked.
+// `environment.host.list` and `environment.history` answered by authn
+// directly: no host has to be asked.
 import { z } from "zod";
 import type {
   EnvironmentHostItemApply,
   EnvironmentHostListResponseV12,
 } from "@traycer/protocol/host/environment/contracts";
+import {
+  environmentHistoryResponseSchema,
+  type EnvironmentHistoryRequest,
+  type EnvironmentHistoryResponse,
+} from "@traycer/protocol/host/environment/configuration-contracts";
 import {
   EnvironmentCloudError,
   NEEDS_PERMISSION_MESSAGE,
@@ -38,6 +44,7 @@ const authnHostRowSchema = z.object({
   hostPlatform: z.string().nullable().optional(),
 });
 const authnHostsSchema = z.object({ hosts: z.array(authnHostRowSchema) });
+type AuthnHostRow = z.infer<typeof authnHostRowSchema>;
 
 function reportedItemState(
   status: "applied" | "pending" | "failed" | "unsupported",
@@ -54,10 +61,10 @@ function reportedItemState(
  * `not_readable`, so the last list is not kept through them; the same statuses
  * without the code are a malformed request and a plain `forbidden`.
  */
-export async function listConfigurationHosts(
+async function readHostRows(
   cloud: EnvironmentCloud,
   environmentId: string,
-): Promise<EnvironmentHostListResponseV12> {
+): Promise<readonly AuthnHostRow[]> {
   const answer = await sendSettings(
     cloud,
     "GET",
@@ -71,7 +78,15 @@ export async function listConfigurationHosts(
   if (answer.status === 403 && code === "environment_action_forbidden") {
     throw new EnvironmentCloudError("not_readable", NEEDS_PERMISSION_MESSAGE);
   }
-  const { hosts } = parseSettings(answer, authnHostsSchema);
+  return parseSettings(answer, authnHostsSchema).hosts;
+}
+
+/** `environment.host.list`: every host of the environment but one being purged. */
+export async function readConfigurationHostList(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+): Promise<EnvironmentHostListResponseV12> {
+  const hosts = await readHostRows(cloud, environmentId);
   return {
     hosts: hosts
       .filter((row) => !row.purgePending)
@@ -108,5 +123,30 @@ export async function listConfigurationHosts(
                 }),
         };
       }),
+  };
+}
+
+/** `environment.history`, newest first. */
+export async function readConfigurationHistory(
+  cloud: EnvironmentCloud,
+  request: EnvironmentHistoryRequest,
+): Promise<EnvironmentHistoryResponse> {
+  const query = new URLSearchParams();
+  if (request.subject !== null) {
+    query.set("subject", `${request.subject.kind}:${request.subject.key}`);
+  }
+  const history = parseSettings(
+    await sendSettings(
+      cloud,
+      "GET",
+      `${environmentPath(request.environmentId)}/history${query.size === 0 ? "" : `?${query.toString()}`}`,
+      null,
+    ),
+    environmentHistoryResponseSchema,
+  );
+  // The contract is newest first; authn lists oldest first. `toSorted` is stable.
+  return {
+    ...history,
+    entries: history.entries.toSorted((a, b) => b.at - a.at),
   };
 }

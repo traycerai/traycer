@@ -379,6 +379,7 @@ const SETTINGS: TabRef = { kind: "settings", id: "settings" };
 const UNAVAILABLE_DEFAULT_HOST_CONTROLLER: HostReadinessController = {
   readinessFor: () => ({ kind: "restoring-request-context" }),
   hasBeenDefaultHostReady: false,
+  startPageAwaitingHost: false,
   defaultHostPresentation: {
     targetKind: "local",
     localBootIntent: true,
@@ -1861,6 +1862,53 @@ describe("TopLevelTabHost re-measures hosted geometry on a position-only placeme
     expect(recordB.style.transform).toBe("translate(0px, 0px)");
     expect(recordA.style.width).toBe("500px");
     expect(recordB.style.width).toBe("500px");
+  });
+
+  it("a plain switch between two single epic tabs reads no hosted slot geometry", async () => {
+    seedSources([EPIC_A, EPIC_B]);
+    seedChatCanvas(EPIC_A, CHAT_A);
+    seedChatCanvas(EPIC_B, CHAT_B);
+    setSingle(EPIC_A, [EPIC_A, EPIC_B]);
+
+    render(<TopLevelTabHost />);
+
+    function publishChat(epic: TabRef, instanceId: string): HTMLDivElement {
+      const anchor = document.createElement("div");
+      stubAnchorRect(anchor, { left: 0, width: 1000 });
+      const base = buildSyntheticTileSurfaceEnvironment(instanceId, {
+        placement: {
+          epicId: epic.id,
+          viewTabId: epic.id,
+          paneId: PANE_ID,
+          hostId: TEST_HOST_ID,
+        },
+      });
+      act(() => {
+        publishTileSurfaceEnvironment({
+          ...base,
+          identity: { ...base.identity, epicId: epic.id },
+          services: { ...base.services, geometryAnchorElement: anchor },
+        });
+      });
+      return anchor;
+    }
+
+    // Each tab is visited once so both surfaces are mounted and hosted.
+    const anchorA = publishChat(EPIC_A, CHAT_A);
+    act(() => setSingle(EPIC_B, [EPIC_A, EPIC_B]));
+    const anchorB = publishChat(EPIC_B, CHAT_B);
+    const recordA = await hostedRecord(CHAT_A);
+    const recordB = await hostedRecord(CHAT_B);
+    expect(recordA.style.width).toBe("1000px");
+    expect(recordB.style.width).toBe("1000px");
+
+    const readA = vi.spyOn(anchorA, "getBoundingClientRect");
+    const readB = vi.spyOn(anchorB, "getBoundingClientRect");
+    act(() => setSingle(EPIC_A, [EPIC_A, EPIC_B]));
+
+    expect(useTabsStore.getState().activeItemId).toBe("tab:epic:epic-a");
+    expect(readA).not.toHaveBeenCalled();
+    expect(readB).not.toHaveBeenCalled();
   });
 });
 

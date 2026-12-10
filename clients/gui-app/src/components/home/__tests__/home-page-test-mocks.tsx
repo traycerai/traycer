@@ -223,7 +223,9 @@ vi.mock("@/components/home/composer/landing-composer", () => ({
         {
           focus: () => composer.focus(),
           containsActiveElement: (activeElement) => activeElement === composer,
-          isEligible: () => composer.isConnected,
+          isEligible: () =>
+            composer.isConnected &&
+            composer.closest('[aria-hidden="true"], [inert]') === null,
         },
         activityEnabled,
         () => true,
@@ -291,7 +293,6 @@ vi.mock("@/components/home/composer/landing-composer", () => ({
         editor: editorHandleForPrompt("Plan the GUI migration"),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: {
           ultracode: false,

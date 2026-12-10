@@ -154,6 +154,7 @@ import type {
   SignInSaveResult,
   TrayEpic,
   TrayIndicatorState,
+  VisibleScreen,
 } from "@traycer-clients/shared/platform/runner-host";
 import type { HostPageViewBridge } from "@traycer-clients/shared/platform/host-page-view";
 import {
@@ -210,6 +211,7 @@ import {
   destroySandboxViaHttp,
   fetchSandboxCatalogueViaHttp,
   fetchSandboxCostViaHttp,
+  fetchSandboxViaHttp,
   fetchTraycerModelsViaHttp,
   getSandboxAutomationViaHttp,
   keepSandboxViaHttp,
@@ -223,6 +225,7 @@ import {
   type SandboxCatalogueFetchResult,
   type SandboxCostsFetchResult,
   type SandboxCostFetchResult,
+  type SandboxFetchResult,
   type SandboxCreateFetchResult,
   type SandboxListFetchResult,
   type SandboxLifecycleVerbFetchResult,
@@ -276,6 +279,7 @@ import type {
 import type { MobileAuthSheet } from "./auth-sheet";
 import type { MobileVoiceAudio } from "./voice-audio";
 import type { MobilePushRegistration } from "./push-registration";
+import { approveVisibleScreen } from "./sentry";
 import { MobileAppIconBadge, type AppBadgePluginSlice } from "./app-badge";
 import { SignedInUser } from "./signed-in-user";
 import {
@@ -1258,6 +1262,18 @@ export class MobileRunnerHost implements IRunnerHost {
     );
   }
 
+  getSandbox(
+    bearerToken: string,
+    sandboxId: string,
+  ): Promise<SandboxFetchResult> {
+    return fetchSandboxViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      null,
+      sandboxId,
+    );
+  }
+
   getSandboxCatalogue(
     bearerToken: string,
     context: SandboxCatalogueReadinessRequest | null,
@@ -1332,6 +1348,10 @@ export class MobileRunnerHost implements IRunnerHost {
     // No menu-bar or notification-area item on the phone.
     void indicator;
     return Promise.resolve();
+  }
+
+  reportVisibleScreen(screen: VisibleScreen): void {
+    approveVisibleScreen(screen);
   }
 
   createSandbox(
@@ -2008,9 +2028,16 @@ function isMissingStorageItem(error: unknown): boolean {
 /**
  * Secure-storage-backed `ITokenStore` holding the full `StoredCredentials`
  * JSON under a single key. Mirrors the shared mock's rotate/migration
- * semantics (same guards, real HTTP refresh) - mobile has a single JS runtime
- * and no shared credentials file, so there is no cross-process lock; the
- * sequential guards inside `rotate` are the whole protocol.
+ * semantics (same guards, real HTTP refresh) - the installed app has a single
+ * JS runtime and no shared credentials file, so there is no cross-process
+ * lock; the sequential guards inside `rotate` are the whole protocol. For the
+ * same reason this store's own writes are the only changes to its item, so the
+ * item is read from storage once per process and served from memory after
+ * that: on Android every read decrypts it block by block with the keystore
+ * key. The dev entry served to a plain browser tab is the exception: there the
+ * plugin keeps the item in `localStorage`, which every tab of the origin
+ * shares, and each tab keeps its own copy, so a sign-in, refresh or sign-out
+ * in one tab is not seen by another until that tab reloads.
  */
 class MobileTokenStore implements ITokenStore {
   private readonly listeners = new Set<(change: TokenStoreChange) => void>();
@@ -2019,6 +2046,15 @@ class MobileTokenStore implements ITokenStore {
   >();
   private revision = 0;
   private commitSeq = 0;
+  /**
+   * The stored credential as this process last read or wrote it. Readers that
+   * arrive while the first storage read is in flight share it. Every write and
+   * delete reads through here first, so it waits for that read and then
+   * replaces the value once its own storage call resolves. `null` means storage
+   * must be read: before the first read, and after a read, write or delete
+   * that threw, when what storage holds is unknown.
+   */
+  private cachedCredential: Promise<StoredCredentials | null> | null = null;
   /**
    * Every write, delete and announced read runs on this chain in call order,
    * so each commit's sequence number and value are those of the write that
@@ -2044,9 +2080,17 @@ class MobileTokenStore implements ITokenStore {
   }
 
   async get(): Promise<StoredCredentials | null> {
-    return parseStoredCredentials(
-      await this.secureStorage.get(MOBILE_TOKEN_STORE_KEY),
-    );
+    if (this.cachedCredential === null) {
+      const read = this.secureStorage
+        .get(MOBILE_TOKEN_STORE_KEY)
+        .then(parseStoredCredentials)
+        .catch((error: unknown) => {
+          if (this.cachedCredential === read) this.cachedCredential = null;
+          throw error;
+        });
+      this.cachedCredential = read;
+    }
+    return this.cachedCredential;
   }
 
   async signIn(
@@ -2225,7 +2269,13 @@ class MobileTokenStore implements ITokenStore {
     current: StoredCredentials | null,
   ): Promise<void> {
     if (current !== null) await this.prepareDestructiveChange(current);
-    await this.secureStorage.delete(MOBILE_TOKEN_STORE_KEY);
+    try {
+      await this.secureStorage.delete(MOBILE_TOKEN_STORE_KEY);
+    } catch (error) {
+      this.cachedCredential = null;
+      throw error;
+    }
+    this.cachedCredential = Promise.resolve(null);
     this.onSignInEnded?.();
     this.commit(null, true);
   }
@@ -2336,10 +2386,16 @@ class MobileTokenStore implements ITokenStore {
       if (current !== null && !sameLogin(current, credentials)) {
         await this.prepareDestructiveChange(current);
       }
-      await this.secureStorage.set(
-        MOBILE_TOKEN_STORE_KEY,
-        JSON.stringify(credentials),
-      );
+      try {
+        await this.secureStorage.set(
+          MOBILE_TOKEN_STORE_KEY,
+          JSON.stringify(credentials),
+        );
+      } catch (error) {
+        this.cachedCredential = null;
+        throw error;
+      }
+      this.cachedCredential = Promise.resolve(credentials);
       if (current !== null && current.user.id !== credentials.user.id) {
         this.onSignInEnded?.();
       }

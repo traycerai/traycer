@@ -150,7 +150,6 @@ function ListedSection(props: {
       hostId={HOST_ID}
       isSelectedHostLocal
       canAddProfile
-      credentialRefusal={null}
       onOpenCliSettings={() => undefined}
       startInReauth={props.startInReauth}
       failedAttempt={null}
@@ -198,6 +197,7 @@ function mount(
         pending: null,
         pack: null,
         targetRefusal: null,
+        acceptsCode: null,
       }),
       "providers.awaitLogin": () =>
         new Promise<AwaitResponse>((resolve) => {

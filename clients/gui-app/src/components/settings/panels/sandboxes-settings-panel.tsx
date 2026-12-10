@@ -52,7 +52,8 @@ import {
 import { useSandboxControlUnavailableReason } from "@/hooks/sandboxes/use-sandbox-control-unavailable-reason";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
-import { useApplyRequestedSandboxesConfiguration } from "@/hooks/sandboxes/use-apply-requested-sandboxes-configuration";
+import { sandboxSettingsRowAnchor } from "@/stores/sandboxes/sandboxes-page-store";
+import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
 import { useRefreshSandboxCosts } from "@/hooks/sandboxes/use-refresh-sandbox-costs";
@@ -139,7 +140,6 @@ export function SandboxesSettingsPanel(): ReactNode {
   // The configuration is the Environment group's pick; a caller that opens
   // the page on one moves that pick.
   const pick = useEnvironmentPick();
-  useApplyRequestedSandboxesConfiguration();
   const configuration = configurationForPick(configurations, pick);
   const runnerHost = useRunnerHost();
   const openLink = useOpenLink();
@@ -174,7 +174,7 @@ export function SandboxesSettingsPanel(): ReactNode {
       }
     >
       <EnvironmentSandboxSetup
-        key={configurationKey(configuration)}
+        key={`setup:${configurationKey(configuration)}`}
         configuration={configuration}
         environmentId={
           configuration.kind === "team"
@@ -410,6 +410,32 @@ function useOrderedSandboxRows(
   });
 }
 
+/** A direct link can reveal a row hidden by the retained list's filters. */
+function useSandboxListFilter(
+  rows: readonly SandboxSummary[],
+  viewerUserId: string | null,
+): readonly [SandboxRowFilter, (filter: SandboxRowFilter) => void] {
+  const [filter, setFilter] = useState<SandboxRowFilter>(
+    SANDBOX_ROW_FILTER_NONE,
+  );
+  const revealAnchor = useSettingsSearchStore((state) =>
+    state.pendingReveal?.section === "sandboxes"
+      ? state.pendingReveal.anchor
+      : null,
+  );
+  const revealRow =
+    revealAnchor === null
+      ? undefined
+      : rows.find((row) => sandboxSettingsRowAnchor(row.id) === revealAnchor);
+  if (
+    revealRow !== undefined &&
+    !sandboxRowMatches(revealRow, filter, viewerUserId)
+  ) {
+    setFilter(SANDBOX_ROW_FILTER_NONE);
+  }
+  return [filter, setFilter];
+}
+
 interface SandboxListSectionProps {
   readonly configuration: SandboxPageConfiguration;
   readonly teamEnvironmentIds: ReadonlySet<string>;
@@ -423,9 +449,6 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
   const costs = useSandboxCosts();
   const unavailable = useSandboxControlUnavailableReason();
   const viewerUserId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
-  const [filter, setFilter] = useState<SandboxRowFilter>(
-    SANDBOX_ROW_FILTER_NONE,
-  );
   const [destroyAllTargets, setDestroyAllTargets] = useState<
     readonly SandboxSummary[] | null
   >(null);
@@ -446,6 +469,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
     );
   }, [allRows, configuration, props.teamEnvironmentIds, props.teamsComplete]);
   const orderedRows = useOrderedSandboxRows(configurationRows);
+  const [filter, setFilter] = useSandboxListFilter(orderedRows, viewerUserId);
   const shown = orderedRows.filter((row) =>
     sandboxRowMatches(row, filter, viewerUserId),
   );
@@ -1072,6 +1096,7 @@ function SandboxListRow(props: {
   return (
     <li
       data-sandbox-row={summary.id}
+      data-settings-anchor={sandboxSettingsRowAnchor(summary.id)}
       data-state={publicState}
       data-testid="sandboxes-row"
       className="flex flex-col gap-4 px-5 py-4 sm:flex-row sm:items-center sm:justify-between"
