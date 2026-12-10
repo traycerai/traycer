@@ -23,12 +23,13 @@ export function useConfigurationModelRoutingQuery() {
             ? createDefaultFallbackPolicy()
             : valueSchema.parse(row.value).document,
         revision: row?.revision ?? null,
-        profiles: items.flatMap((item) =>
+        // Read with the configuration: a value that is no profile fails this read, not the page.
+        profileItems: items.flatMap((item) =>
           item.kind === "managed_profile"
             ? [
                 {
-                  key: item.key,
-                  ...configurationProfileValueSchema.parse(item.value),
+                  ...item,
+                  profile: configurationProfileValueSchema.parse(item.value),
                 },
               ]
             : [],

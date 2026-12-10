@@ -207,7 +207,7 @@ vi.mock(
 vi.mock("@/lib/host", () => ({
   useHostBinding: () => ({
     auth: {
-      getSandboxSessionGeneration: () => 0,
+      getAccountGeneration: () => 0,
       createSandbox: mocks.createSandbox,
       listSandboxes: mocks.listSandboxes,
       getSandboxCatalogue: mocks.getSandboxCatalogue,

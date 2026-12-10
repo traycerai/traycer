@@ -614,6 +614,28 @@ describe("arms 1 and 2: the host's verdict", () => {
     expect(view.settled).toBe(true);
   });
 
+  it("draws no reason line under the headline for a CHAT_INDEX_UNAVAILABLE close, and keeps another code's reason", () => {
+    const indexClosed = failed(
+      {
+        code: "CHAT_INDEX_UNAVAILABLE",
+        reason: "off",
+        upgradeGuidance: null,
+      },
+      false,
+    );
+    expect(indexClosed.kind).toBe("failed");
+    expect(indexClosed.headline).toBe("This agent could not be opened.");
+    expect(indexClosed.detail).toBeNull();
+    expect(indexClosed.offersTryAgain).toBe(true);
+
+    const other = failed(
+      { code: "INCOMPATIBLE", reason: "off", upgradeGuidance: null },
+      false,
+    );
+    expect(other.headline).toBe("This agent could not be opened.");
+    expect(other.detail).toBe("off");
+  });
+
   it("keeps the host update for a disk-format refusal even when the host is newer than the app", () => {
     // HOST_OLDER_THAN_DATA is a fact about the host's own reader, so no app
     // version can make updating the app the fix.

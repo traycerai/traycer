@@ -338,7 +338,7 @@ const stubDeleteHostClient = {
 };
 
 vi.mock("@/lib/host/use-worktree-delete-stream-transport", () => ({
-  useWorktreeDeleteStreamTransportFactory: () => () => {
+  useWorktreeDeleteStreamTransportFactory: () => () => () => {
     throw new Error("no stream transport in this fixture");
   },
 }));

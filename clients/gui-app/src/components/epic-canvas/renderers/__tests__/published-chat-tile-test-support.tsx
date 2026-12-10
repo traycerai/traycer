@@ -1275,6 +1275,7 @@ export function installPublishedChatTileHooks(): void {
 }
 
 export function mountPublishedChatCanvas() {
+  let sessionClientHostId: string | null = null;
   const TAB_ID = "pool-switch-tab";
 
   const TASK_ID = "task-1";
@@ -1553,7 +1554,15 @@ export function mountPublishedChatCanvas() {
       <TestRouterProvider>
         <HostRuntimeContext.Provider value={fixtureState.accountBinding}>
           <EpicSessionContext value={session}>
-            <EpicSessionHostClientContext value={runtimeClient()}>
+            <EpicSessionHostClientContext
+              value={
+                sessionClientHostId === null
+                  ? runtimeClient()
+                  : runtimeClient().createRequesterForHostId(
+                      sessionClientHostId,
+                    )
+              }
+            >
               <ChatServingWitnessContext value={canvasServingWitness}>
                 <PaneVisibilityContext value>
                   <TabBodySelectedContext value>
@@ -2079,6 +2088,7 @@ export function mountPublishedChatCanvas() {
     canvasStreamCallbacks = [];
     fixtureState.accountBinding = null;
     canvasServingWitness = null;
+    sessionClientHostId = null;
     __resetAppLocalNotificationsStoreForTests();
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   });
@@ -2118,6 +2128,13 @@ export function mountPublishedChatCanvas() {
     expectOnePoolFailureNotification,
     poolFailureNotificationId,
     ensureInitialPoolFailureNotification,
+    get session() {
+      return session;
+    },
+    /** The computer the epic session's own client is pinned to; `null` addresses none. */
+    set sessionClientHostId(hostId: string | null) {
+      sessionClientHostId = hostId;
+    },
     get canvasStreamCallbacks() {
       return canvasStreamCallbacks;
     },

@@ -5,6 +5,7 @@
  * with no host in the path. What the panel does with a new row is pinned
  * separately in `bot-settings-panel-reseed.test.tsx`.
  */
+import type { ChosenSignIn } from "@/lib/auth/auth-service";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -27,8 +28,8 @@ const binding = vi.hoisted(
         readonly updateBotRunSettings: (
           request: BotUpdateRunSettingsRequest,
         ) => Promise<BotSetupWriteResult>;
-        readonly getIdentityGeneration: () => number;
-        readonly isIdentityCurrent: (generation: number) => boolean;
+        readonly chosenSignIn: () => ChosenSignIn;
+        readonly signInCurrent: (chosen: ChosenSignIn) => boolean;
       };
     } | null;
   } => ({ current: null }),
@@ -96,8 +97,13 @@ describe("useBotUpdateRunSettingsMutation", () => {
             bot: { ...request, replyMode: "thread" },
           });
         },
-        getIdentityGeneration: () => 1,
-        isIdentityCurrent: (generation) => generation === 1,
+        chosenSignIn: () => ({
+          identityGeneration: 1,
+          accountGeneration: 0,
+          sessionFamily: null,
+          userId: "viewer",
+        }),
+        signInCurrent: (chosen) => chosen.identityGeneration === 1,
       },
     };
     const listKey = hostQueryKeys.method<HostRpcRegistry, "bot.list">(
@@ -200,8 +206,14 @@ describe("useBotUpdateRunSettingsMutation", () => {
     const sent: BotUpdateRunSettingsRequest[] = [];
     binding.current = {
       auth: {
-        getIdentityGeneration: () => generation.value,
-        isIdentityCurrent: (pressedAt) => pressedAt === generation.value,
+        chosenSignIn: () => ({
+          identityGeneration: generation.value,
+          accountGeneration: 0,
+          sessionFamily: null,
+          userId: "viewer",
+        }),
+        signInCurrent: (chosen) =>
+          chosen.identityGeneration === generation.value,
         updateBotRunSettings: (request) => {
           sent.push(request);
           return Promise.resolve({

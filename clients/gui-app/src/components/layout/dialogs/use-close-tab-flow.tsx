@@ -4,7 +4,7 @@ import {
 } from "@/hooks/organization/organization-context";
 import { batchHeaderTabRecovery } from "@/lib/tab-recovery/history";
 import { useCallback, useMemo, type ReactNode } from "react";
-import { useNavigate, useRouterState } from "@tanstack/react-router";
+import { useNavigate, useRouter } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { navigateToTabIntent } from "@/lib/tab-navigation";
 import { readTabStripLayout } from "@/stores/tabs/store";
@@ -49,9 +49,10 @@ export function useCloseTabFlow(): CloseTabFlow {
   const picker = useNeighborTabPicker();
   const dialog = useUnsyncedCloseDialog();
   const windowsBridge = useWindowsBridge();
-  const activePathname = useRouterState({
-    select: (s) => s.location.pathname,
-  });
+  // The active route is read when a close runs, not subscribed to: a reactive
+  // pathname rebuilt `closeGroup` and `closeActiveTab`, and with them this
+  // flow, on every navigation (see `useNeighborTabPicker`).
+  const router = useRouter();
 
   const finalizeCloseTab = useCallback(
     (tab: HeaderTab) => {
@@ -134,7 +135,9 @@ export function useCloseTabFlow(): CloseTabFlow {
       const members = getHeaderTabs().filter(
         (tab) => layout.customizations?.[tabRefKey(tab)]?.groupId === groupId,
       );
-      const active = members.find((tab) => tabMatchesPath(tab, activePathname));
+      const active = members.find((tab) =>
+        tabMatchesPath(tab, router.state.location.pathname),
+      );
       // Read BEFORE the prompt below, because the prompt is what turns a
       // dirty active tab into a confirmed one. A tab that is clean here was
       // never asked about, so edits it gains later have been confirmed by
@@ -196,7 +199,7 @@ export function useCloseTabFlow(): CloseTabFlow {
         return;
       finalize();
     },
-    [activePathname, closeTab, dialog, finalizeCloseTab, organization],
+    [closeTab, dialog, finalizeCloseTab, organization, router],
   );
 
   const closeActiveTab = useCallback(() => {
@@ -209,10 +212,10 @@ export function useCloseTabFlow(): CloseTabFlow {
     // focused side does hold a tab the two agree, so the route-backed tab is
     // the right target in both cases.
     const active = getHeaderTabs().find((t) =>
-      tabMatchesPath(t, activePathname),
+      tabMatchesPath(t, router.state.location.pathname),
     );
     if (active !== undefined) requestCloseTab(active);
-  }, [activePathname, requestCloseTab]);
+  }, [requestCloseTab, router]);
 
   // Stable identity: consumers list the whole flow in `useCallback` /
   // `useEffect` deps. A fresh object literal per render gave every derived

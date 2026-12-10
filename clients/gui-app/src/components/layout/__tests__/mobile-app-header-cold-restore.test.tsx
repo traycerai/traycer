@@ -38,6 +38,7 @@ import {
   type MockHandlerMap,
 } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type { UpdateEpicRequest } from "@traycer/protocol/host/epic/unary-schemas";
@@ -190,7 +191,11 @@ function registerCommittableSession(title: string): {
     },
     writeCommand: (commandId, intent) =>
       dispatchEpicWriteCommand(
-        { epicId: EPIC_ID, requester: () => commandRequester },
+        {
+          epicId: EPIC_ID,
+          requester: () => commandRequester,
+          owner: AUTHENTICATED_USER_FIXTURE_ID,
+        },
         commandId,
         intent,
       ),

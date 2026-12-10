@@ -1,3 +1,5 @@
+import { isRecord } from "@/lib/editor/prosemirror-json";
+import { appLogger } from "@/lib/logger";
 import {
   useLayoutEffect,
   useMemo,
@@ -770,6 +772,19 @@ class WindowedHostDouble {
     });
   }
 
+  /** A turn leaves the transcript, and the re-index that follows names every
+   *  row but its two. */
+  dropTurn(turn: number): void {
+    const dropped = new Set([
+      `message-${String(turn * 2)}`,
+      `message-${String(turn * 2 + 1)}`,
+    ]);
+    this.records = this.records.filter(
+      (record) => !dropped.has(record.messageId),
+    );
+    this.reindex();
+  }
+
   /**
    * A turn this client did not send: the double accepts a user message,
    * marks the turn running, and publishes a re-index.
@@ -1200,6 +1215,76 @@ function rowElement(
 const STREAM_TOKEN = " More streamed text arrives here.";
 const STREAM_PARAGRAPH = `\n\n${"A whole new streamed paragraph arrives here. ".repeat(8)}`;
 
+interface SliceIntegrityState {
+  readonly rows: readonly unknown[];
+  readonly sizes: ReadonlyMap<string, number>;
+  readonly elementByKey: (key: string) => HTMLElement | undefined;
+}
+
+declare global {
+  interface Window {
+    __registerChatSliceIntegrity?: (
+      node: HTMLElement | null,
+      read: () => SliceIntegrityState,
+    ) => void;
+  }
+}
+
+const sliceReaders = new WeakMap<HTMLElement, () => SliceIntegrityState>();
+if (new URLSearchParams(location.search).has("sliceIntegrity")) {
+  window.__registerChatSliceIntegrity = (node, read) => {
+    if (node !== null) sliceReaders.set(node, read);
+  };
+}
+
+/** Reads the real list state once per painted frame and at the follow grant. */
+function watchSliceIntegrity() {
+  const emptyHydratedRows = new Set<string>();
+  const followWithZeroRows = new Set<string>();
+  const originalInfo = appLogger.info.bind(appLogger);
+  let frames = 0;
+  const inspect = (cause: string | null): void => {
+    const node = scrollNode();
+    const state = node === null ? undefined : sliceReaders.get(node)?.();
+    if (!state) return;
+    if (cause === null) frames += 1;
+    for (const row of state.rows) {
+      if (
+        !isRecord(row) ||
+        row.kind !== "hydrated" ||
+        typeof row.key !== "string" ||
+        state.sizes.get(row.key) !== 0
+      )
+        continue;
+      if (cause !== null) followWithZeroRows.add(`${cause}: ${row.key}`);
+      const slot = state.elementByKey(row.key);
+      if (slot instanceof HTMLElement && slot.childNodes.length === 0) {
+        emptyHydratedRows.add(row.key);
+      }
+    }
+  };
+  appLogger.info = (message, fields) => {
+    if (message === "[transcript] follow granted") {
+      inspect(typeof fields.cause === "string" ? fields.cause : "follow");
+    }
+    originalInfo(message, fields);
+  };
+  const tick = (): void => {
+    inspect(null);
+    frame = requestAnimationFrame(tick);
+  };
+  let frame = requestAnimationFrame(tick);
+  return () => {
+    cancelAnimationFrame(frame);
+    appLogger.info = originalInfo;
+    return {
+      frames,
+      emptyHydratedRows: [...emptyHydratedRows],
+      followWithZeroRows: [...followWithZeroRows],
+    };
+  };
+}
+
 export function WindowedFixture(): ReactElement {
   const state = useStore(handle.store);
   const [hideKind, setHideKind] = useState<HideKind>("none");
@@ -1303,6 +1388,7 @@ export function WindowedFixture(): ReactElement {
     };
     window.__chatScrollProbe = {
       line: () => "windowed",
+      watchSliceIntegrity,
       grow: () => host.stream(STREAM_TOKEN),
       startStream: (intervalMs) => startEvery(intervalMs, STREAM_TOKEN),
       startParagraphStream: (intervalMs) =>
@@ -1529,6 +1615,7 @@ export function WindowedFixture(): ReactElement {
         handle.store.getState().requestTranscriptOrdinal(ordinal),
       readerMovedReports: (): number => readerMovedReports,
       reindex: (): void => host.reindex(),
+      dropTurn: (turn: number): void => host.dropTurn(turn),
       startForeignTurn: (): void => host.startForeignTurn(),
       finishTurnReindexed: (): void => {
         stopStream();

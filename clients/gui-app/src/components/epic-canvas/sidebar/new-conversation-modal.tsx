@@ -2123,8 +2123,9 @@ function ComputerNewConversationModalBody(
             ? { deferWorktreeProvisioning: true }
             : {}),
         });
-        // The host claimed the early agent when the create arrived, so closing
-        // its stream once the create settles releases nothing the chat uses.
+        // Once the create has reached the host, closing the stream releases
+        // nothing the chat uses: the host claimed its early agent, or refuses
+        // its late open.
         createDispatched = true;
         void created.then(launchIds.close, launchIds.close);
         void created

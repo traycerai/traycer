@@ -101,6 +101,7 @@ const ACTIONS = [
       signOutProfileRecordViaHttp(
         AUTHN_BASE_URL,
         SESSION_BEARER,
+        () => true,
         ENVIRONMENT_ID,
         PROVIDER_ID,
         REQUEST_PROFILE_ID,
@@ -122,6 +123,7 @@ const ACTIONS = [
       removeProfileRecordViaHttp(
         AUTHN_BASE_URL,
         SESSION_BEARER,
+        () => true,
         ENVIRONMENT_ID,
         PROVIDER_ID,
         REQUEST_PROFILE_ID,
@@ -144,6 +146,7 @@ const ACTIONS = [
       nameProfileRecordViaHttp(
         AUTHN_BASE_URL,
         SESSION_BEARER,
+        () => true,
         ENVIRONMENT_ID,
         PROVIDER_ID,
         REQUEST_PROFILE_ID,
@@ -296,6 +299,7 @@ describe("profile-record action HTTP consumers", () => {
       signOutProfileRecordViaHttp(
         AUTHN_BASE_URL,
         SESSION_BEARER,
+        () => true,
         ENVIRONMENT_ID,
         PROVIDER_ID,
         REQUEST_PROFILE_ID,
@@ -326,6 +330,7 @@ describe("profile-record action HTTP consumers", () => {
       signOutProfileRecordViaHttp(
         AUTHN_BASE_URL,
         SESSION_BEARER,
+        () => true,
         ENVIRONMENT_ID,
         PROVIDER_ID,
         REQUEST_PROFILE_ID,
@@ -357,6 +362,7 @@ describe("profile-record action HTTP consumers", () => {
       signOutProfileRecordViaHttp(
         AUTHN_BASE_URL,
         SESSION_BEARER,
+        () => true,
         ENVIRONMENT_ID,
         PROVIDER_ID,
         REQUEST_PROFILE_ID,
