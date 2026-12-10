@@ -568,7 +568,7 @@ function theirsThenOurs(
  * twice. Text added before the end of the writer's could have taken the
  * writer's characters' places, so it proves nothing. A writer who removed or
  * replaced text is not held by a seed that still has it, nor is a writer's
- * mark the seed's characters lack. All must hold text only: a hard break or
+ * mark the seed's characters lack, nor a mark the writer removed. All must hold text only: a hard break or
  * another inline element is not text, and its change stays the merge's to
  * place.
  */
@@ -589,7 +589,8 @@ function holdsAuthoredText(
     addsInOnePlace(theirs, ours) &&
     sharedPrefix(theirs, ours) >=
       sharedPrefix(ours, before) + ours.length - before.length &&
-    holdsAuthoredMarks(authored, seed, ours, theirs)
+    holdsAuthoredMarks(authored, seed, ours, theirs) &&
+    (base === undefined || keepsBaseMarks(base, authored, before, ours))
   );
 }
 
@@ -602,6 +603,26 @@ function characterMarks(block: Block): (readonly Mark[])[] {
     marks.push(...Array.from(child.text ?? "", () => child.marks));
   });
   return marks;
+}
+
+/**
+ * Every mark on the base's characters is still on the writer's, matched as
+ * `addsInOnePlace` matched them: a writer who removed a mark changed the
+ * paragraph, and a seed that still has the mark does not hold that change.
+ */
+function keepsBaseMarks(
+  base: Block,
+  authored: Block,
+  before: readonly string[],
+  ours: readonly string[],
+): boolean {
+  const was = characterMarks(base);
+  const own = characterMarks(authored);
+  const prefix = sharedPrefix(ours, before);
+  return was.every((marks, index) => {
+    const at = index < prefix ? index : ours.length - (before.length - index);
+    return marks.every((mark) => mark.isInSet(own[at] ?? []));
+  });
 }
 
 /**

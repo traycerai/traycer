@@ -798,6 +798,40 @@ describe.each(paths)(
 describe.each(paths)(
   "a writer's own formatting the server's copy lacks, on the %s path",
   (path) => {
+    it.each([
+      ["bold", { bold: {} }],
+      ["comment anchor", { threadAnchor: { threadId: "thread-1" } }],
+    ] as const)(
+      "keeps the writer's paragraph when the writer removed a %s the server's still has",
+      (_name, mark) => {
+        const writer = writerOf([P("Intro")]);
+        withParagraph(writer.doc, [0], (paragraph) => {
+          const leaf = paragraph.get(0);
+          if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+          leaf.format(0, 5, mark);
+        });
+        writer.edit(() =>
+          withParagraph(writer.doc, [0], (paragraph) => {
+            const leaf = paragraph.get(0);
+            if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+            leaf.format(
+              0,
+              5,
+              Object.fromEntries(Object.keys(mark).map((key) => [key, null])),
+            );
+          }),
+        );
+        const head = replica(201, [P("Intro more")]);
+        withParagraph(head, [0], (paragraph) => {
+          const leaf = paragraph.get(0);
+          if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+          leaf.format(0, 5, mark);
+        });
+        const { after } = stage(path, head, writer.held, new OwedBodyWork());
+        expect(shape(after)).toEqual([...shape(head), html(P("Intro"))]);
+      },
+    );
+
     it("keeps the writer's paragraph when the server's holds its words without its bold", () => {
       const writer = writerOf([P(base)]);
       writer.edit(() =>
