@@ -247,8 +247,7 @@ const browserCookieDeltaListeners = new Set<
 >();
 /**
  * The observer of the current account's durable jar, the only observed
- * partition. An account switch ends it, so a delta of one account's jar is
- * never sent while another account is signed in.
+ * partition. An account switch retires it (see `setBrowserPrimaryAccount`).
  */
 let primaryCookieObserver: BrowserCookieChangeObserver | null = null;
 /**
@@ -279,16 +278,20 @@ export function durablePrimaryPartition(): string | null {
 
 /**
  * Names the verified account `primary` browses as, or null for none. True
- * when that changed. The previous account's observer ends without flushing:
- * its homes are no longer this computer's to tell. The new account's jar is
- * observed at once if it is already open this run, and otherwise when it is.
+ * when that changed. The previous account's observer stops listening, and
+ * what it had not reported yet - a window still open, a read of its jar in
+ * flight - is reported as that account's. The jar-plane streams send none of
+ * it once that account has left: they keep each removal in it for the
+ * account's homes, held and sent there once the account is current again.
+ * The new account's jar is observed at once if it is already open this run,
+ * and otherwise when it is.
  */
 export function setBrowserPrimaryAccount(userId: string | null): boolean {
   if (userId === primaryAccountId) return false;
   primaryAccountId = userId;
   const previous = primaryCookieObserver;
   primaryCookieObserver = null;
-  previous?.dispose();
+  void previous?.retire();
   const partition = durablePrimaryPartition();
   if (partition === null) return true;
   const opened = sessionsByPartition.get(partition);

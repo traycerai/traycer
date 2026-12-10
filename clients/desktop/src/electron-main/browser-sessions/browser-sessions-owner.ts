@@ -433,6 +433,16 @@ export class BrowserSessionsRegistry {
   private readonly stopBearerRotations: () => void;
   /** The account main was signed in as at the last bearer it was handed. */
   private signedInUserId: string | null;
+  /**
+   * Each account that has left, with the homes that answered its jar's
+   * removals as it left. Its jar can still report a removal it made before
+   * the switch; that goes to no stream, and is kept for these homes instead.
+   * Dropped when the account signs in again.
+   */
+  private readonly homesOfDepartedAccounts = new Map<
+    string,
+    readonly string[]
+  >();
   private readonly stopDirectoryChanges: () => void;
   private readonly primaryProfileDeltas: { dispose: () => void };
   private forgetLedgerAckOrder = 0;
@@ -468,12 +478,24 @@ export class BrowserSessionsRegistry {
     });
     this.signedInUserId = deps.userId();
     this.stopBearerRotations = deps.subscribeBearerRotation(() => {
+      const previous = this.signedInUserId;
+      const userId = deps.userId();
+      const departed = previous !== null && userId !== previous;
+      // Read while the streams still carry the account that is leaving, and
+      // before the directory they are checked against is reset.
+      if (departed) {
+        const homes = new Set<string>();
+        for (const stream of this.streams.values()) {
+          if (stream.carriesAnsweredRemovalsOf(previous)) {
+            homes.add(stream.hostId);
+          }
+        }
+        this.homesOfDepartedAccounts.set(previous, [...homes]);
+      }
+      if (userId !== null) this.homesOfDepartedAccounts.delete(userId);
       // BEFORE the streams are told, so a restart that follows resolves
       // against the new identity's registry rather than the old one's cache.
       deps.directory.reset();
-      const userId = deps.userId();
-      const departed =
-        this.signedInUserId !== null && userId !== this.signedInUserId;
       this.signedInUserId = userId;
       for (const stream of this.streams.values()) stream.notifyBearerRotated();
       if (departed) deps.closeDepartedAccountGuests();
@@ -848,6 +870,11 @@ export class BrowserSessionsRegistry {
     delta: BrowserPrimaryProfileDelta,
     userId: string,
   ): void {
+    const departedHomes = this.homesOfDepartedAccounts.get(userId);
+    if (departedHomes !== undefined) {
+      this.keepDepartedAccountRemovals(delta, userId, departedHomes);
+      return;
+    }
     const streams = [...this.streams.values()].filter(
       (stream) => stream.primaryProfileReady && stream.isOpenedFor(userId),
     );
@@ -872,18 +899,45 @@ export class BrowserSessionsRegistry {
     // A home answers on every connection it holds, and another window's
     // connection may carry a sign-in the home built before it applied this.
     for (const sent of named) {
-      void this.deps.jar
-        .recordUnansweredPrimaryRemoval(sent)
-        .catch((error: unknown) => {
-          log.warn("[browser-sessions] keeping a primary removal failed", {
-            hostId: sent.hostId,
-            error: describeLogError(error),
-          });
-        });
+      this.keepUnansweredPrimaryRemoval(sent);
       for (const stream of this.streams.values()) {
         stream.holdPrimaryRemoval(sent);
       }
     }
+  }
+
+  /**
+   * A delta of an account that has left: nothing is sent. Each removal in it
+   * is kept unanswered for each of the homes it left, as a sent one is, so a
+   * connection to that home holds its site and sends it there first once the
+   * account is back.
+   */
+  private keepDepartedAccountRemovals(
+    delta: BrowserPrimaryProfileDelta,
+    userId: string,
+    hostIds: readonly string[],
+  ): void {
+    if (delta.removedKeys.length === 0) return;
+    const removal = {
+      removalId: randomUUID(),
+      delta: { ...delta, cookies: [] },
+    };
+    for (const hostId of hostIds) {
+      this.keepUnansweredPrimaryRemoval({ userId, hostId, removal });
+    }
+  }
+
+  private keepUnansweredPrimaryRemoval(
+    sent: BrowserPrimaryUnansweredRemoval,
+  ): void {
+    void this.deps.jar
+      .recordUnansweredPrimaryRemoval(sent)
+      .catch((error: unknown) => {
+        log.warn("[browser-sessions] keeping a primary removal failed", {
+          hostId: sent.hostId,
+          error: describeLogError(error),
+        });
+      });
   }
 
   private sendOncePerHost(
@@ -1744,6 +1798,18 @@ class BrowserSessionsStream {
       this.hearsForgetLedger &&
       this.ownerIsCurrent() &&
       (this.connectionStatus === "open" || this.streamHeld)
+    );
+  }
+
+  /**
+   * Whether this connection carries `userId`'s jar to a home that answers
+   * its removals.
+   */
+  carriesAnsweredRemovalsOf(userId: string): boolean {
+    return (
+      this.primaryProfileReady &&
+      this.openedUserId === userId &&
+      this.client?.supportsRemovalAnswers() === true
     );
   }
 

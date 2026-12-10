@@ -4515,6 +4515,98 @@ describe("a removal from this desktop's own jar", () => {
     registry.dispose();
   });
 
+  it.each([
+    { home: "this machine's home", hostId: OPEN_REQUEST.hostId, remote: false },
+    { home: "a personal remote home", hostId: "host-3", remote: true },
+  ])(
+    "keeps a removal an account that has left reports for $home, sends it nowhere, and sends it there first once the account is back",
+    async ({ hostId, remote }) => {
+      const harness = createRegistryHarness();
+      if (remote) {
+        const entry = personalRemoteEntry(hostId);
+        harness.publishDirectoryEntry(hostId, entry);
+        harness.resolveHost = async () => entry;
+      }
+      const registry = new BrowserSessionsRegistry(harness.deps);
+      const left = await openStreamWithVersion(
+        harness,
+        registry,
+        "window-a",
+        hostId,
+        7,
+      );
+      harness.userId = "user-2";
+      harness.rotateBearer();
+      await settle();
+      const next = harness.clients[1]?.sessions[0];
+      if (next === undefined) throw new Error("the stream was not restarted");
+      next.negotiatedSchemaVersion = { major: 2, minor: 7 };
+      next.emitStatus("open");
+      next.emit(snapshotFrame(), null);
+
+      harness.jar.emitDelta(signOut);
+
+      expect(left.framesOfKind("primaryProfileDelta")).toEqual([]);
+      expect(next.framesOfKind("primaryProfileDelta")).toEqual([]);
+      const [kept] = harness.jar.primaryRemovals;
+      expect(harness.jar.primaryRemovals).toEqual([
+        {
+          userId: "user-1",
+          hostId,
+          removal: { removalId: kept?.removal.removalId, delta: signOut },
+        },
+      ]);
+
+      harness.userId = "user-1";
+      harness.rotateBearer();
+      await settle();
+      const back = harness.clients[2]?.sessions[0];
+      if (back === undefined) throw new Error("the stream was not restarted");
+      back.negotiatedSchemaVersion = { major: 2, minor: 7 };
+      back.emitStatus("open");
+      back.emit(snapshotFrame(), null);
+
+      expect(back.framesOfKind("primaryProfileDelta")).toEqual([
+        {
+          kind: "primaryProfileDelta",
+          hasBinaryPayload: false,
+          ...signOut,
+          removalId: kept?.removal.removalId,
+          removalsOnly: true,
+        },
+      ]);
+      expect(heldOnArrival(harness, back)).toMatchObject({
+        unansweredRemovalSites: ["example.com"],
+      });
+      // Back, its jar's deltas go out again.
+      harness.jar.emitDelta(signOut);
+      expect(back.framesOfKind("primaryProfileDelta").at(-1)).toMatchObject({
+        removalsOnly: false,
+      });
+      registry.dispose();
+    },
+  );
+
+  it("keeps nothing for a 2.6 home of an account that has left, which answers no removal", async () => {
+    const harness = createRegistryHarness();
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    await openStreamWithVersion(
+      harness,
+      registry,
+      "window-a",
+      OPEN_REQUEST.hostId,
+      6,
+    );
+    harness.userId = "user-2";
+    harness.rotateBearer();
+    await settle();
+
+    harness.jar.emitDelta(signOut);
+
+    expect(harness.jar.primaryRemovals).toEqual([]);
+    registry.dispose();
+  });
+
   it("sends a 2.6 home its removals unnamed, and holds them to no answer", async () => {
     const harness = createRegistryHarness();
     const registry = new BrowserSessionsRegistry(harness.deps);
