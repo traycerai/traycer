@@ -23,6 +23,11 @@ export function sameDraftHostContent(a: JsonContent, b: JsonContent): boolean {
 
 function sameHostJsonValue(a: unknown, b: unknown): boolean {
   if (a === b) return true;
+  // JSON sends nonfinite editor numbers as null.
+  if (typeof a === "number" && !Number.isFinite(a)) {
+    return b === null || (typeof b === "number" && !Number.isFinite(b));
+  }
+  if (typeof b === "number" && !Number.isFinite(b)) return a === null;
   if (Array.isArray(a) || Array.isArray(b)) {
     return Array.isArray(a) && Array.isArray(b) && sameHostJsonArray(a, b);
   }
