@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -667,6 +668,72 @@ describe("sandbox usage resource subscriptions", () => {
     });
     expect(screen.getByText(/older version of Traycer/)).toBeDefined();
     expect(fake.streams).toHaveLength(2);
+  });
+
+  it("joins duplicate retries of a failed refresh and keeps denial non-retryable", async () => {
+    const sandbox = fake.rows[0];
+    const pending = Promise.withResolvers<{
+      kind: "network-error";
+      detail: string;
+    }>();
+    const automatic = Promise.withResolvers<{ kind: "unauthorized" }>();
+    fake.auth.getSandbox.mockResolvedValueOnce({ kind: "ok", sandbox });
+    fake.auth.getSandbox.mockResolvedValueOnce({
+      kind: "network-error",
+      detail: "temporary network error",
+    });
+    fake.auth.getSandbox.mockReturnValueOnce(pending.promise);
+    fake.auth.getSandbox.mockReturnValueOnce(automatic.promise);
+    const queryClient = mountUsage("a", false, "task");
+    await screen.findByRole("heading", { name: "Sandbox A" });
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: ["auth", "sandbox", "detail"],
+      });
+    });
+    const retry = await screen.findByRole("button", { name: /^Retry$/ });
+    expect(fake.auth.getSandbox).toHaveBeenCalledTimes(2);
+    act(() => {
+      fireEvent.click(retry);
+      fireEvent.click(retry);
+    });
+    await waitFor(() => expect(fake.auth.getSandbox).toHaveBeenCalledTimes(3));
+    expect(screen.getByRole("button", { name: /^Retry$/ })).toBe(retry);
+    expect(retry.hasAttribute("disabled")).toBe(true);
+    expect(retry.getAttribute("aria-busy")).toBe("true");
+    expect(retry.querySelector('[aria-hidden="true"]')).not.toBeNull();
+    fireEvent.click(retry);
+    expect(fake.auth.getSandbox).toHaveBeenCalledTimes(3);
+    await act(async () => {
+      pending.resolve({
+        kind: "network-error",
+        detail: "temporary network error",
+      });
+      await pending.promise;
+    });
+    await waitFor(() => expect(retry.hasAttribute("disabled")).toBe(false));
+    let refresh: Promise<void> | undefined;
+    act(() => {
+      refresh = queryClient.refetchQueries({
+        queryKey: ["auth", "sandbox", "detail"],
+      });
+    });
+    await waitFor(() => expect(fake.auth.getSandbox).toHaveBeenCalledTimes(4));
+    expect(screen.getByRole("button", { name: /^Retry$/ })).toBe(retry);
+    expect(retry.hasAttribute("disabled")).toBe(true);
+    expect(retry.getAttribute("aria-busy")).toBe("true");
+    expect(retry.querySelector('[aria-hidden="true"]')).not.toBeNull();
+    fireEvent.click(retry);
+    expect(fake.auth.getSandbox).toHaveBeenCalledTimes(4);
+    await act(async () => {
+      automatic.resolve({ kind: "unauthorized" });
+      await refresh;
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: /^Retry$/ })).toBeNull(),
+    );
+    expect(screen.getByText("Sandbox information unavailable.")).toBeDefined();
+    expect(fake.auth.getSandbox).toHaveBeenCalledTimes(4);
   });
 
   it("retries a transient sandbox read but does not offer retry for denied access", async () => {

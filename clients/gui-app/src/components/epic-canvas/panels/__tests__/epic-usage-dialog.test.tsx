@@ -1407,7 +1407,17 @@ describe("<EpicUsageDialog />", () => {
         handler,
       );
       await screen.findByTestId("usage-cost-figure");
-      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      await waitFor(() => {
+        const observed = queryClient.getQueryCache().findAll({
+          predicate: (query) =>
+            hostQueryKeys.matchesMethodOnAnyHost(
+              query.queryKey,
+              "host.usage.sandboxSummary",
+            ) && query.getObserversCount() > 0,
+        });
+        expect(observed).toHaveLength(1);
+        expect(observed[0]?.isActive()).toBe(false);
+      });
       expect(handler).not.toHaveBeenCalled();
       expect(
         screen.getByRole("heading", { name: "Sandboxes · Unavailable" }),

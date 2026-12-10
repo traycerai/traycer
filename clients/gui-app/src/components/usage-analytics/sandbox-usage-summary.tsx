@@ -295,26 +295,32 @@ function summaryRows(
       : [],
   );
   const allSandboxes = props.sandboxRows ?? current;
+  const sandboxesById = new Map(
+    [...allSandboxes].reverse().map((sandbox) => [sandbox.id, sandbox]),
+  );
+  const currentIds = new Set(current.map((sandbox) => sandbox.id));
   const reports = (summary?.sandboxes ?? []).filter((report) => {
-    const sandbox = allSandboxes.find((row) => row.id === report.sandboxId);
+    const sandbox = sandboxesById.get(report.sandboxId);
     return (
       props.taskHosts === undefined ||
       sandbox === undefined ||
       hostIds.has(sandbox.hostId)
     );
   });
+  const reportsBySandbox = new Map(
+    [...reports].reverse().map((report) => [report.sandboxId, report]),
+  );
   const result: SummaryRow[] = current.map((sandbox) => ({
     sandboxId: sandbox.id,
     name: sandbox.displayName,
-    report: reports.find((report) => report.sandboxId === sandbox.id),
+    report: reportsBySandbox.get(sandbox.id),
     selectable: true,
   }));
   for (const report of reports) {
-    if (!current.some((sandbox) => sandbox.id === report.sandboxId)) {
+    if (!currentIds.has(report.sandboxId)) {
       result.push({
         sandboxId: report.sandboxId,
-        name: allSandboxes.find((sandbox) => sandbox.id === report.sandboxId)
-          ?.displayName,
+        name: sandboxesById.get(report.sandboxId)?.displayName,
         report,
         selectable: false,
       });

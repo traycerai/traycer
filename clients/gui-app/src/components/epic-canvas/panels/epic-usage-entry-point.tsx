@@ -128,7 +128,11 @@ function EpicUsageEntryPointBody(props: {
             data-testid="epic-usage-entry-point"
             className={cn("")}
             onClick={() => {
-              clearSandboxUsage();
+              if (
+                useSandboxUsageNavigation.getState().request?.epicId ===
+                props.epicId
+              )
+                clearSandboxUsage();
               setOpen(true);
             }}
           >
@@ -142,13 +146,22 @@ function EpicUsageEntryPointBody(props: {
         open={open || selectedSandboxId !== null}
         onOpenChange={(next) => {
           setOpen(next);
-          if (!next) clearSandboxUsage();
+          if (
+            !next &&
+            useSandboxUsageNavigation.getState().request?.epicId ===
+              props.epicId
+          )
+            clearSandboxUsage();
         }}
         chatTitles={null}
         selectedSandboxId={selectedSandboxId}
         onSandboxOverview={() => {
           setOpen(true);
-          clearSandboxUsage();
+          if (
+            useSandboxUsageNavigation.getState().request?.epicId ===
+            props.epicId
+          )
+            clearSandboxUsage();
         }}
       />
     </>

@@ -11,6 +11,7 @@ import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { sandboxRowStateWord } from "@traycer/protocol/host/host-status";
 import type { TaskHostRow } from "@traycer/protocol/host/task-host-summary";
 import { Button } from "@/components/ui/button";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { useSurfaceHostStreamBinding } from "@/hooks/host/use-surface-host-stream-binding";
 import {
   readHostDirectoryEntry,
@@ -70,8 +71,15 @@ function StandaloneSandboxUsageDetail(
 function SandboxUsageDetailContent(
   props: SandboxUsageDetailProps & { readonly taskData: TaskSandboxRows },
 ): ReactNode {
-  const { hosts, taskRows, selected, hint, reportingAllowed, retrySelected } =
-    useSandboxDetailView(props.sandboxId, props.taskData);
+  const {
+    hosts,
+    taskRows,
+    selected,
+    hint,
+    reportingAllowed,
+    retrySelected,
+    retryingSelected,
+  } = useSandboxDetailView(props.sandboxId, props.taskData);
   return (
     <div className="space-y-4">
       <div className="grid gap-4 @lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
@@ -111,7 +119,16 @@ function SandboxUsageDetailContent(
                 variant="outline"
                 size="sm"
                 onClick={retrySelected}
+                disabled={retryingSelected}
+                aria-busy={retryingSelected}
               >
+                {retryingSelected ? (
+                  <AgentSpinningDots
+                    className={undefined}
+                    testId={undefined}
+                    variant={undefined}
+                  />
+                ) : null}
                 Retry
               </Button>
             )}
@@ -144,6 +161,7 @@ interface SandboxDetailView {
   readonly hint: string | null;
   readonly reportingAllowed: boolean;
   readonly retrySelected: (() => void) | null;
+  readonly retryingSelected: boolean;
 }
 
 function useSandboxDetailView(
@@ -192,6 +210,7 @@ function useSandboxDetailView(
     selected,
     hint,
     retrySelected: selectedRead.retry,
+    retryingSelected: selectedRead.retrying,
     reportingAllowed:
       selected !== null &&
       taskHost !== undefined &&
@@ -233,15 +252,22 @@ function useSelectedSandbox(
 ): {
   readonly summary: SandboxSummary | null;
   readonly retry: (() => void) | null;
+  readonly retrying: boolean;
 } {
   const auth = useHostBinding()?.auth ?? null;
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const enabled = useSandboxReadsEnabled();
+  const [retryingFor, setRetryingFor] = useState<{
+    readonly auth: typeof auth;
+    readonly userId: string | null;
+    readonly sandboxId: string;
+  } | null>(null);
+  const allowed = enabled && auth !== null && userId !== null;
   const selectedQuery = useQuery(
     queryOptions({
       queryKey: sandboxQueryKeys.detail(auth, userId, sandboxId),
       meta: signInReadMeta(userId, null),
-      enabled: enabled && auth !== null && userId !== null,
+      enabled: allowed,
       retry: false,
       queryFn: async () => {
         if (auth === null) return null;
@@ -255,25 +281,30 @@ function useSelectedSandbox(
     }),
   );
   const authorizedSelection =
-    !enabled ||
-    userId === null ||
-    selectedQuery.isFetching ||
-    selectedQuery.isError
+    !allowed || selectedQuery.isFetching || selectedQuery.isError
       ? null
       : (selectedQuery.data ?? null);
   const listedSelection = rows.find((row) => row.id === sandboxId);
+  const retrying =
+    retryingFor !== null &&
+    retryingFor.auth === auth &&
+    retryingFor.userId === userId &&
+    retryingFor.sandboxId === sandboxId;
   const retry =
-    enabled &&
-    auth !== null &&
-    userId !== null &&
-    selectedQuery.error instanceof SandboxDetailNetworkError
+    allowed &&
+    (retrying || selectedQuery.error instanceof SandboxDetailNetworkError)
       ? () => {
-          void selectedQuery.refetch();
+          const attempt = { auth, userId, sandboxId };
+          setRetryingFor(attempt);
+          void selectedQuery.refetch({ cancelRefetch: false }).finally(() => {
+            setRetryingFor((current) => (current === attempt ? null : current));
+          });
         }
       : null;
   return {
     summary: reconcileSandboxSelection(authorizedSelection, listedSelection),
     retry,
+    retrying: retrying || selectedQuery.isFetching,
   };
 }
 

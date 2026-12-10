@@ -428,6 +428,42 @@ describe("<EpicShell /> usage entry point - real host RPC round trip", () => {
     queryClient.clear();
   });
 
+  it("keeps another task's selection when Overview and close act on an open dialog", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const user = userEvent.setup();
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-fixture-1", username: "viewer" },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TestRouterProvider>
+          <TooltipProvider>
+            <EpicUsageEntryPoint epicId={EPIC_ID} />
+          </TooltipProvider>
+        </TestRouterProvider>
+      </QueryClientProvider>,
+    );
+    act(() => openSandboxUsage(EPIC_ID, "owned-sandbox", "Owned sandbox"));
+    await screen.findByRole("dialog");
+    await user.click(screen.getByRole("button", { name: /^Overview$/ }));
+    expect(useSandboxUsageNavigation.getState().request).toBeNull();
+    act(() => openSandboxUsage("other-epic", "other-sandbox", "Other sandbox"));
+    const foreignRequest = useSandboxUsageNavigation.getState().request;
+    expect(foreignRequest).toMatchObject({
+      epicId: "other-epic",
+      sandboxId: "other-sandbox",
+    });
+    await user.click(screen.getByRole("button", { name: /^Overview$/ }));
+    expect(useSandboxUsageNavigation.getState().request).toBe(foreignRequest);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(useSandboxUsageNavigation.getState().request).toBe(foreignRequest);
+    queryClient.clear();
+  });
+
   it("clears retained sandbox navigation on viewer change so returning to the original viewer cannot reopen it", async () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -617,6 +653,40 @@ describe("<EpicShell /> usage entry point - real host RPC round trip", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(screen.queryByTestId("epic-usage-entry-point")).toBeNull();
 
+    queryClient.clear();
+  });
+
+  it("does not clear another task's sandbox selection when the Usage trigger opens", async () => {
+    recordNegotiatedHostMethods(HOST_ID, ["host.usage.summary"]);
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-fixture-1", username: "viewer" },
+    });
+    const controlled = installControlledFactory();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const user = userEvent.setup();
+    renderShell(queryClient);
+    controlled
+      .streams()[0]
+      .callbacks.onConnectionStatus("open", null, true, null);
+    controlled
+      .streams()[0]
+      .callbacks.onSnapshot(
+        buildMeta("Live Epic", "editor"),
+        buildSnapshot("Live Epic"),
+      );
+    const trigger = await screen.findByTestId("epic-usage-entry-point");
+    act(() => openSandboxUsage("other-epic", "other-sandbox", "Other sandbox"));
+    const foreignRequest = useSandboxUsageNavigation.getState().request;
+    expect(foreignRequest).toMatchObject({
+      epicId: "other-epic",
+      sandboxId: "other-sandbox",
+    });
+    await user.click(trigger);
+    expect(await screen.findByRole("dialog")).toBeDefined();
+    expect(useSandboxUsageNavigation.getState().request).toBe(foreignRequest);
     queryClient.clear();
   });
 
