@@ -432,7 +432,15 @@ function createTestHostClient(
       candidateHostId === hostId ? hostEntry : null,
   });
   client.setRequestContext(
-    createRequestContextFixture({ origin: "renderer", bearerToken: "test" }),
+    createRequestContextFixture({
+      origin: "renderer",
+      bearerToken: "test",
+      identity: {
+        userId: "synthetic-user",
+        username: "synthetic-user",
+        providerHandle: null,
+      },
+    }),
   );
   return client.createRequester(hostEntry);
 }
@@ -7254,6 +7262,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           return null;
         },
       });
+      resetAuth("signed-in", "synthetic-user");
       setTestEffectiveHost("host-a", true);
       openTestEpicTab(TAB_ID, EPIC_ID, "Synthetic task title");
       controller.attachSurface(EPIC_ID, TAB_ID);
