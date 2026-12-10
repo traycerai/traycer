@@ -514,7 +514,7 @@ export async function probeHostBusyVerdict(
  * synchronous form shells out to `ps` and would block main's event loop for
  * as long as the spawn takes.
  */
-async function publishedHostProcessIsGone(
+export async function publishedHostProcessIsGone(
   identity: RunningHostIdentity,
 ): Promise<boolean> {
   const verdict = await verifyProcessIdentityAsync({

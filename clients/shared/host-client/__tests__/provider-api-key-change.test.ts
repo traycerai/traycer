@@ -162,6 +162,7 @@ function recordClient(
       return changeProviderKeyRecordViaHttp(
         AUTHN_BASE,
         BEARER,
+        () => true,
         target.environmentId,
         providerId,
         change,
@@ -1454,6 +1455,7 @@ describe("changeProviderApiKey shared flow", () => {
       changeProviderKeyRecordViaHttp(
         AUTHN_BASE,
         BEARER,
+        () => true,
         ENVIRONMENT_FROM_HOST,
         "cursor",
         change,

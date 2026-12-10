@@ -61,3 +61,19 @@
 [data-sonner-toaster] {
   pointer-events: auto;
 }
+
+/*
+ * Toast descriptions follow the active theme's muted foreground.
+ *
+ * Sonner's unlayered stylesheet hardcodes `[data-description]` to `#3f3f3f`
+ * (light) and `hsl(0, 0%, 91%)` (dark), ignoring `--normal-text` and every
+ * preset palette or contrast adjustment. Keeping this unlayered at specificity
+ * (0,5,0) beats Sonner's `[data-sonner-toaster][data-sonner-theme='dark']
+ * [data-description]` (0,3,0) regardless of stylesheet order without
+ * `!important`, while leaving `richColors` to Sonner's `color: inherit`.
+ */
+[data-sonner-toaster]
+  [data-sonner-toast][data-styled="true"]:not([data-rich-colors="true"])
+  [data-description] {
+  color: var(--muted-foreground);
+}

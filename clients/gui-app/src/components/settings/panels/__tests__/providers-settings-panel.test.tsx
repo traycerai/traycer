@@ -1,3 +1,5 @@
+import type { ChosenSignIn } from "@/lib/auth/auth-service";
+import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type { ReactNode } from "react";
 import {
   QueryClient,
@@ -371,7 +373,13 @@ const providerMocks = vi.hoisted(() => {
     /** The app-wide binding. Null unless a test opts into a distinct ambient. */
     accountBinding: null as {
       hostClient: HostClient<HostRpcRegistry>;
-      auth: { setProfileRecordEnabled: SetProfileRecordEnabled };
+      auth: {
+        setProfileRecordEnabled: SetProfileRecordEnabled;
+        chosenSignIn: () => ChosenSignIn;
+        signInCurrent: (chosen: ChosenSignIn) => boolean;
+        isIdentityCurrent: (generation: number) => boolean;
+        environmentCloud: () => Pick<EnvironmentCloud, "onOriginSignIn">;
+      };
     } | null,
     ambientBinding: null as {
       hostClient: { getActiveHostId: () => string };
@@ -1065,6 +1073,7 @@ vi.mock("@/lib/host", async (importOriginal) => {
       ...providerMocks.signInRecordingService,
       setProfileRecordEnabled: providerMocks.setProfileRecordEnabled,
       setProfileRecordColor: providerMocks.setProfileRecordColor,
+      environmentCloud: () => ({ onOriginSignIn: () => true }),
     }),
   };
 });
@@ -1862,7 +1871,18 @@ function renderAccountEnablementPage(options: AccountEnablementPageOptions) {
   providerMocks.liveClient = client;
   providerMocks.accountBinding = {
     hostClient: client,
-    auth: { setProfileRecordEnabled: providerMocks.setProfileRecordEnabled },
+    auth: {
+      setProfileRecordEnabled: providerMocks.setProfileRecordEnabled,
+      chosenSignIn: () => ({
+        identityGeneration: 1,
+        accountGeneration: 0,
+        sessionFamily: null,
+        userId: "user-1",
+      }),
+      signInCurrent: () => true,
+      isIdentityCurrent: () => true,
+      environmentCloud: () => ({ onOriginSignIn: () => true }),
+    },
   };
   hostScopeMocks.hostId = options.hostId;
   hostScopeMocks.client = { getActiveHostId: () => options.hostId };

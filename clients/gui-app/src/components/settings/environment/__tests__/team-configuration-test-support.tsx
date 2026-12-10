@@ -1,5 +1,10 @@
 import { NO_SERVING_PEER_DECISION } from "@traycer-clients/shared/host-client/host-rpc-routing";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  onlineManager,
+} from "@tanstack/react-query";
+import { act } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -62,6 +67,7 @@ import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-polic
 import { hostQueryKeys } from "@/lib/query-keys";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { HostRuntimeContext } from "@/lib/host/runtime";
+import { signedInViewer } from "@/hooks/environment/use-save-notice";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { appLogger } from "@/lib/logger";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
@@ -309,6 +315,8 @@ export const teamProfileRecordHttpBoundary: {
   list: TeamProfileRecordHttpAnswer;
   nextListAnswer: DeferredTeamProfileRecordAnswer | null;
   nextActionAnswer: DeferredTeamProfileRecordAnswer | null;
+  /** The next API key replacement answers only once this does. */
+  nextReplaceKeyAnswer: DeferredTeamProfileRecordAnswer | null;
   items: TeamProfileRecordHttpAnswer;
   action: TeamProfileRecordHttpAnswer;
   keyAction: TeamProfileRecordHttpAnswer;
@@ -323,6 +331,7 @@ export const teamProfileRecordHttpBoundary: {
   list: { status: 200, body: { enabled: false } },
   nextListAnswer: null,
   nextActionAnswer: null,
+  nextReplaceKeyAnswer: null,
   items: DEFAULT_TEAM_PROFILE_ITEMS,
   action: {
     status: 200,
@@ -604,6 +613,44 @@ export function rejectNextTeamEnvironmentItemPut(
     },
   });
   return rejectedRequests;
+}
+
+export interface TeamSignInControl {
+  /** The signed-in account signs out and in again: a new sign-in, the same account. */
+  readonly reenter: () => void;
+  /** Another account signs in. */
+  readonly switchTo: (userId: string) => void;
+}
+
+/**
+ * Makes the page's sign-in something a test ends: each cloud taken from the
+ * harness belongs to the account and sign-in current when it was taken, and
+ * stops being on its sign-in once either moves.
+ */
+export function controlTeamSignIn(harness: TeamPageHarness): TeamSignInControl {
+  let generation = 0;
+  const current = harness.auth.environmentCloud.bind(harness.auth);
+  harness.auth.environmentCloud = () => {
+    const cloud = current();
+    const generationAtPress = generation;
+    const viewerAtPress = signedInViewer();
+    return {
+      ...cloud,
+      onOriginSignIn: () =>
+        generation === generationAtPress && signedInViewer() === viewerAtPress,
+    };
+  };
+  return {
+    reenter: () => {
+      generation += 1;
+    },
+    switchTo: (userId) =>
+      act(() =>
+        useAuthStore.setState({
+          contextMetadata: { userId, username: userId },
+        }),
+      ),
+  };
 }
 
 export type TeamPageRole = "owner" | "admin" | "editor" | "viewer";
@@ -922,8 +969,14 @@ function teamAuthnResponse(url: URL): Promise<Response> | null {
   if (
     url.pathname.includes("/harness-connections/") &&
     url.pathname.endsWith("/connect")
-  )
+  ) {
+    const nextReplaceKeyAnswer =
+      teamProfileRecordHttpBoundary.nextReplaceKeyAnswer;
+    teamProfileRecordHttpBoundary.nextReplaceKeyAnswer = null;
+    if (nextReplaceKeyAnswer !== null)
+      return nextReplaceKeyAnswer.promise.then(teamHttpResponse);
     return teamHttpResponse(teamProfileRecordHttpBoundary.replaceKey);
+  }
   return teamItemsResponse(url);
 }
 
@@ -1830,7 +1883,12 @@ export function resetTeamPageHarness(): void {
   teamHostBoundary.client = null;
   viewingHostBoundary.client = null;
   windowHostBoundary.hostId = null;
-  useAuthStore.setState({ status: "signed-out", shareableTeams: [] });
+  useAuthStore.setState({
+    status: "signed-out",
+    shareableTeams: [],
+    contextMetadata: null,
+  });
+  onlineManager.setOnline(true);
   teamWindowRegistered = false;
   teamProfileRecordHttpBoundary.list = {
     status: 200,
@@ -1879,6 +1937,7 @@ export function resetTeamPageHarness(): void {
   teamProfileRecordHttpBoundary.itemWriteStatus = 200;
   teamProfileRecordHttpBoundary.deferredItemWrite = null;
   teamProfileRecordHttpBoundary.nextActionAnswer = null;
+  teamProfileRecordHttpBoundary.nextReplaceKeyAnswer = null;
   teamProfileRecordHttpBoundary.keyCanaryForwarded = false;
   teamProfileRecordHttpBoundary.calls.length = 0;
   teamProviderKeyHttpBoundary.status = 200;

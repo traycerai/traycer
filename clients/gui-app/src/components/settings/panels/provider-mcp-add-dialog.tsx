@@ -488,13 +488,17 @@ export function ProviderMcpAddDialog(props: {
           handleOpenChange(false);
         },
         onError: (error) => {
-          if (reportedSaveFailure(error) === null) return;
-          if (isProviderNativeRpcError(error)) {
+          const failure = reportedSaveFailure(
+            error,
+            "Couldn't update MCP server.",
+          );
+          if (failure === null) return;
+          if (isProviderNativeRpcError(failure)) {
             setFormError(
-              nativeErrorMessage(error.nativeCode, error.nativeDetail),
+              nativeErrorMessage(failure.nativeCode, failure.nativeDetail),
             );
-          } else if (error instanceof Error) {
-            setFormError(error.message);
+          } else if (failure instanceof Error) {
+            setFormError(failure.message);
           } else {
             setFormError("Something went wrong.");
           }

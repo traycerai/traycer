@@ -13,7 +13,6 @@ import {
   createdEpicIdFromRequests,
 } from "./use-landing-composer-actions.fixture";
 import {
-  acknowledgePrestart,
   installPrestartHost,
   openPrestartedStream,
   prestartHost,
@@ -490,7 +489,6 @@ describe("useLandingComposerActions", () => {
           expect(desktop.draftIds("w1")).toEqual(["draft-sibling"]);
         });
         const { harness, session } = openPrestartedStream("draft-sibling");
-        acknowledgePrestart(session);
         desktop.hold("w1");
         const sibling = desktop.openWindow("w2");
         const row = desktop.windows
@@ -528,7 +526,6 @@ describe("useLandingComposerActions", () => {
         const desktop = await openDesktopWindow();
         openDraftTab("draft-unsaved");
         const { harness, session } = openPrestartedStream("draft-unsaved");
-        acknowledgePrestart(session);
         installDesktopUndeliveredSends({
           call: () => ({ kind: "unavailable", reason: "file unreadable" }),
           onChange: () => ({ dispose: () => undefined }),
