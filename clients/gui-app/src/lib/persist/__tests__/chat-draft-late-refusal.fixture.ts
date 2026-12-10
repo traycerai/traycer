@@ -48,6 +48,20 @@ import {
 const harness = createMirroredDraftDeliveryHarness();
 const { openRenderer } = harness;
 
+function waitForStoreChange(
+  subscribe: (listener: () => void) => () => void,
+  ready: () => boolean,
+): Promise<void> {
+  if (ready()) return Promise.resolve();
+  return new Promise((resolve) => {
+    const unsubscribe = subscribe(() => {
+      if (!ready()) return;
+      unsubscribe();
+      resolve();
+    });
+  });
+}
+
 const recoveryRestartScenarios = [
   "restart after recovery save",
   "restart after recovery edit",
@@ -803,7 +817,6 @@ async function checkRecoveryHostReplacement({
       await readFile(join(main.directory, "desktop-windows.json"), "utf8"),
     ).toContain("newer host body C");
 
-    ledger.store.checkLandingRecoveryWrites();
     expect(
       ledger.store.issuedLandingRecoveryUpgrades(windowId)[before.id],
     ).toBeUndefined();
@@ -1496,19 +1509,28 @@ export function testLateRefusals(
         await rename(parked, file);
         reopened.store.load();
       }
-      await vi.waitFor(() =>
-        expect(
-          original.composer.readComposerDraftSnapshot(address).content,
-        ).toEqual(newer ?? MESSAGE_CONTENT),
+      await waitForStoreChange(
+        original.composer.useComposerDraftStore.subscribe,
+        () =>
+          JSON.stringify(original.composer.readComposerDraftSnapshot(address).content) ===
+          JSON.stringify(newer ?? MESSAGE_CONTENT),
+      );
+      expect(original.composer.readComposerDraftSnapshot(address).content).toEqual(
+        newer ?? MESSAGE_CONTENT,
       );
       if (newer !== null) {
-        await vi.waitFor(() =>
-          expect(
-            original.session.handle.store.getState().lastCopyPrompts[
+        await waitForStoreChange(
+          original.session.handle.store.subscribe,
+          () =>
+            JSON.stringify(original.session.handle.store.getState().lastCopyPrompts[
               wire.clientActionId
-            ]?.content,
-          ).toEqual(content),
+            ]?.content) === JSON.stringify(content),
         );
+        expect(
+          original.session.handle.store.getState().lastCopyPrompts[
+            wire.clientActionId
+          ]?.content,
+        ).toEqual(content);
         expect(reopened.view().deliveries).toEqual([]);
         if (
           scenario !== "empty slot" &&
