@@ -81,7 +81,7 @@ function response(
 
 const mockClient = {
   getActiveHostId: () => HOST_ID,
-  getRequestContextUserId: () => USER_ID,
+  getRequestContextUserId: (): string | null => USER_ID,
   requestWithSignal: (
     _method: string,
     params: unknown,
@@ -288,6 +288,26 @@ describe("useEpicTaskPinnedStates while a changed task list is being asked", () 
       expect(result.current.get("epic-c")?.pinned).toBe(true);
     });
     expect(result.current.get("epic-a")?.pinned).toBe(false);
+  });
+
+  it("leaves a newly opened task absent while the host cannot run the batch", async () => {
+    const { result, rerender, held } = await renderAnswered();
+    // No request context, as mid-reconnect: the re-chunked query is disabled.
+    vi.spyOn(mockClient, "getRequestContextUserId").mockReturnValue(null);
+
+    rerender(["epic-a", "epic-b", "epic-c"]);
+
+    expect(held).toHaveLength(1);
+    expect(result.current.get("epic-a")).toMatchObject({
+      pinned: true,
+      pinnedKnown: true,
+    });
+    expect(result.current.get("epic-b")).toMatchObject({
+      pinned: false,
+      pinnedKnown: true,
+    });
+    // Nobody was asked, so the menu keeps loading rather than "unknown".
+    expect(result.current.get("epic-c")).toBeUndefined();
   });
 
   it("never stands in an answer the account got through another host", () => {

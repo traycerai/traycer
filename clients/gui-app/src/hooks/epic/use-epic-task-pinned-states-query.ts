@@ -710,8 +710,15 @@ export function combineTaskPinnedStateResults(
     // spinner for a question that is being asked. Never enabled (no host, no
     // verdict yet) is absent too - nothing has been asked, but nothing has
     // failed either, and the gates that hold it resolve on their own; an
-    // unverified session is labelled by the menu before this is read.
-    if (result.isFetching || result.status === "pending") return;
+    // unverified session is labelled by the menu before this is read. A
+    // stand-in is not an answer either: a query that cannot run yet reports
+    // its placeholder as settled.
+    if (
+      result.isFetching ||
+      result.status === "pending" ||
+      result.isPlaceholderData
+    )
+      return;
     for (const taskId of requestedTaskIds[index] ?? []) {
       if (pinnedStates.has(taskId)) continue;
       pinnedStates.set(taskId, {
