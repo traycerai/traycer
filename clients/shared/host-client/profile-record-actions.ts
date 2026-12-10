@@ -460,6 +460,7 @@ export async function readProfileRecordsViaHttp(
 export async function signOutProfileRecordViaHttp(
   authnBaseUrl: string,
   bearerToken: string,
+  signInCurrent: () => boolean,
   environmentId: string,
   providerId: string,
   profileId: string,
@@ -469,6 +470,7 @@ export async function signOutProfileRecordViaHttp(
   const answer = await writeRecord(
     authnBaseUrl,
     bearerToken,
+    signInCurrent,
     environmentId,
     providerId,
     profileId,
@@ -483,6 +485,7 @@ export async function signOutProfileRecordViaHttp(
 export async function removeProfileRecordViaHttp(
   authnBaseUrl: string,
   bearerToken: string,
+  signInCurrent: () => boolean,
   environmentId: string,
   providerId: string,
   profileId: string,
@@ -492,6 +495,7 @@ export async function removeProfileRecordViaHttp(
   const answer = await writeRecord(
     authnBaseUrl,
     bearerToken,
+    signInCurrent,
     environmentId,
     providerId,
     profileId,
@@ -506,6 +510,7 @@ export async function removeProfileRecordViaHttp(
 export async function nameProfileRecordViaHttp(
   authnBaseUrl: string,
   bearerToken: string,
+  signInCurrent: () => boolean,
   environmentId: string,
   providerId: string,
   profileId: string,
@@ -516,6 +521,7 @@ export async function nameProfileRecordViaHttp(
   const answer = await writeRecord(
     authnBaseUrl,
     bearerToken,
+    signInCurrent,
     environmentId,
     providerId,
     profileId,
@@ -545,9 +551,11 @@ function actionResult(
   return { kind: "ok", ...parsed.data };
 }
 
+/** No request after the first goes once `signInCurrent` says its sign-in ended. */
 async function writeRecord(
   authnBaseUrl: string,
   bearerToken: string,
+  signInCurrent: () => boolean,
   environmentId: string,
   providerId: string,
   profileId: string,
@@ -559,8 +567,7 @@ async function writeRecord(
   if (!profileIdSchema.safeParse(profileId).success) return null;
   const harnessId = harnessOf(providerId);
   return writeForExpectedHost(
-    environmentId,
-    expectedHost,
+    { environmentId, expectedHost },
     (hostId) =>
       callRecord(
         authnBaseUrl,
@@ -572,5 +579,6 @@ async function writeRecord(
         callerSignal,
       ),
     (answer) => answer !== null && isHostNotBound(answer.status, answer.body),
+    signInCurrent,
   );
 }

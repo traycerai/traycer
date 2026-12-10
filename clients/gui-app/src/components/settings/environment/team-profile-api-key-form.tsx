@@ -1,6 +1,5 @@
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
 import { useId, useState, type ReactNode } from "react";
-import { useMutation } from "@tanstack/react-query";
 import {
   ENVIRONMENT_API_KEY_REPLACE_HARNESSES,
   type EnvironmentApiKeyReplaceResult,
@@ -12,6 +11,14 @@ import type {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import {
+  onPressedSignIn,
+  pressedSignInEnded,
+  useAuthSavePress,
+  type PressedCloudSave,
+} from "@/hooks/environment/use-environment-cloud";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import { isUntoldSaveFailure } from "@/lib/environment/settings-save-follow";
 import { useHostBinding } from "@/lib/host";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
 import { environmentMutationKeys } from "@/lib/query-keys";
@@ -46,25 +53,46 @@ export function TeamProfileApiKeyForm(props: {
   const submittedKey = useSubmittedSecretInput<string>(
     "Profile key input is unavailable.",
   );
-  const replace = useMutation({
+  const press = useAuthSavePress(auth);
+  const replace = usePressCapturedMutation<
+    EnvironmentApiKeyReplaceResult,
+    Error,
+    void,
+    PressedCloudSave
+  >(press, {
     mutationKey: environmentMutationKeys.providersReplaceKey(),
-    mutationFn: async (): Promise<EnvironmentApiKeyReplaceResult> => {
-      if (auth === null) return { kind: "unauthorized" };
-      const key = submittedKey.read();
-      try {
-        return await auth.replaceEnvironmentApiKey({
-          environmentId: props.environmentId,
-          profileId: props.profile.profileId,
-          harnessId,
-          key,
-          // A team page names its environment; no computer's placement chose it.
-          expectedHostId: null,
-        });
-      } catch {
-        return { kind: "failed" };
-      }
-    },
+    mutationFn: (_variables, pressed) =>
+      onPressedSignIn(
+        pressed,
+        "environment.apiKey.replace",
+        RESULT_COPY.failed,
+        async (): Promise<EnvironmentApiKeyReplaceResult> => {
+          if (auth === null) return { kind: "unauthorized" };
+          const key = submittedKey.read();
+          let answer: EnvironmentApiKeyReplaceResult;
+          try {
+            answer = await auth.replaceEnvironmentApiKey({
+              environmentId: props.environmentId,
+              profileId: props.profile.profileId,
+              harnessId,
+              key,
+              // A team page names its environment; no computer's placement chose it.
+              expectedHostId: null,
+            });
+          } catch {
+            answer = { kind: "failed" };
+          }
+          if (answer.kind !== "ok" && pressedSignInEnded(pressed))
+            throw new Error(RESULT_COPY.failed);
+          return answer;
+        },
+      ),
     onMutate: () => setResult(null),
+    // Only a press whose sign-in ended fails, before or after it was sent; its
+    // line shows only where its notice does.
+    onError: (error) => {
+      if (!isUntoldSaveFailure(error)) setResult({ kind: "failed" });
+    },
     onSuccess: (answer) => {
       setResult(answer);
       if (answer.kind === "ok") setDraft("");

@@ -26,6 +26,7 @@ import {
 } from "@/hooks/providers/use-providers-set-profile-enabled-mutation";
 
 const auth = vi.hoisted(() => ({
+  environmentCloud: () => ({ onOriginSignIn: () => true }),
   setProfileRecordEnabled:
     vi.fn<
       (
