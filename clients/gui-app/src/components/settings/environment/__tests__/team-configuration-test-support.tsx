@@ -762,7 +762,7 @@ function teamFetch(
   ) {
     return teamIntentsFetch(input, init);
   }
-  const profileResponse = teamAuthnResponse(url);
+  const profileResponse = teamAuthnResponse(url, headers);
   if (profileResponse !== null) return profileResponse;
   return accountFetch(url, method, headers, {
     rawBody,
@@ -940,7 +940,10 @@ function teamRequestUrl(input: RequestInfo | URL): URL {
   return new URL(input.url);
 }
 
-function teamAuthnResponse(url: URL): Promise<Response> | null {
+function teamAuthnResponse(
+  url: URL,
+  headers: Headers,
+): Promise<Response> | null {
   if (url.pathname === "/api/v3/user/negotiated")
     return teamNegotiatedUserResponse();
   if (url.pathname.endsWith("/profile-records")) {
@@ -977,10 +980,13 @@ function teamAuthnResponse(url: URL): Promise<Response> | null {
       return nextReplaceKeyAnswer.promise.then(teamHttpResponse);
     return teamHttpResponse(teamProfileRecordHttpBoundary.replaceKey);
   }
-  return teamItemsResponse(url);
+  return teamItemsResponse(url, headers);
 }
 
-function teamItemsResponse(url: URL): Promise<Response> | null {
+function teamItemsResponse(
+  url: URL,
+  headers: Headers,
+): Promise<Response> | null {
   const deferred = teamProfileRecordHttpBoundary.deferredItemWrite;
   if (url.pathname.endsWith("/items/managed_profile") && deferred !== null) {
     teamProfileRecordHttpBoundary.deferredItemWrite = null;
@@ -1006,15 +1012,58 @@ function teamItemsResponse(url: URL): Promise<Response> | null {
       itemsPageAnswer(
         teamProfileRecordHttpBoundary.items,
         url.searchParams.get("kind"),
+        readsManagedProfileIdentity(headers),
       ),
     );
   return null;
+}
+
+function readsManagedProfileIdentity(headers: Headers): boolean {
+  return (headers.get("x-traycer-host-capabilities") ?? "")
+    .split(",")
+    .map((capability) => capability.trim())
+    .includes("managed_profile_identity");
+}
+
+/**
+ * authn's answer to a reader without `managed_profile_identity`: a folded
+ * member's row is omitted and the identity fields leave every other profile.
+ */
+function legacyItemRows(row: object): readonly object[] {
+  if (
+    !("kind" in row) ||
+    row.kind !== "managed_profile" ||
+    !("value" in row) ||
+    typeof row.value !== "object" ||
+    row.value === null
+  )
+    return [row];
+  if ("mergedInto" in row.value && typeof row.value.mergedInto === "string")
+    return [];
+  const identityFields = [
+    "bindingVersion",
+    "custodyVersion",
+    "spendScopeKey",
+    "custodianSignOutCause",
+    "mergedInto",
+  ];
+  return [
+    {
+      ...row,
+      value: Object.fromEntries(
+        Object.entries(row.value).filter(
+          ([field]) => !identityFields.includes(field),
+        ),
+      ),
+    },
+  ];
 }
 
 // authn answers whole rows, so each page fills in authn's row fields.
 function itemsPageAnswer(
   answer: TeamProfileRecordHttpAnswer,
   kind: string | null,
+  identity: boolean,
 ): TeamProfileRecordHttpAnswer {
   const body = answer.body;
   if (
@@ -1029,20 +1078,22 @@ function itemsPageAnswer(
   return {
     status: 200,
     body: {
-      items: rows.flatMap((row) =>
-        typeof row === "object" &&
-        row !== null &&
-        (kind === null || ("kind" in row && row.kind === kind))
-          ? [
-              {
-                os: null,
-                updatedAt: 1,
-                writtenBy: { source: "live", hostId: null, hostName: null },
-                ...row,
-              },
-            ]
-          : [],
-      ),
+      items: rows
+        .flatMap((row) =>
+          typeof row === "object" &&
+          row !== null &&
+          (kind === null || ("kind" in row && row.kind === kind))
+            ? [
+                {
+                  os: null,
+                  updatedAt: 1,
+                  writtenBy: { source: "live", hostId: null, hostName: null },
+                  ...row,
+                },
+              ]
+            : [],
+        )
+        .flatMap((row) => (identity ? [row] : legacyItemRows(row))),
     },
   };
 }

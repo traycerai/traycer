@@ -8,7 +8,9 @@ import { expectedHostOf } from "@/lib/host/expected-host";
 import { providersMutationKeys } from "@/lib/query-keys";
 import {
   onPressedSignIn,
+  pressedSignInEnded,
   useAuthSavePress,
+  useHandOverFromClient,
   type PressedCloudSave,
 } from "@/hooks/environment/use-environment-cloud";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
@@ -34,6 +36,7 @@ export function useNameProfileRecordForClient(
     [client, hostId],
   );
   const reader = useCachedProviderProfilesReader(pinnedClient, providerId);
+  const handOver = useHandOverFromClient();
   const press = useAuthSavePress(auth);
   return usePressCapturedMutation<
     string,
@@ -51,10 +54,10 @@ export function useNameProfileRecordForClient(
         async () => {
           if (environmentId === undefined)
             throw new Error(HOST_UNSUPPORTED_MESSAGE);
-          const context = pinnedClient?.getRequestContext();
+          const context = pinnedClient?.getRequestContext() ?? null;
           if (
+            pinnedClient === null ||
             context === null ||
-            context === undefined ||
             context.abortSignal.aborted
           ) {
             throw new Error(PROFILE_RECORD_FAILURE_COPY.action.name);
@@ -68,6 +71,11 @@ export function useNameProfileRecordForClient(
             { profileId: variables.profileId, name: variables.label },
             context.abortSignal,
           );
+          // The list re-read below comes from the computer's own copy, which
+          // has this write only once the computer has read the cloud's list
+          // again.
+          if (result.kind === "ok" && !pressedSignInEnded(pressed))
+            await handOver(pinnedClient, environmentId);
           await reader.rereadList();
           if (result.kind !== "ok") throw new Error(result.message);
           return result.name;

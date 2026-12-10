@@ -1158,6 +1158,73 @@ describe("config env direct environment storage", () => {
     });
   });
 
+  it.each(["agent", "desktop"] as const)(
+    "hands the running host an environment save from the %s session, so the list a person asks the host for next has it",
+    async (session) => {
+      await signInAndEnroll();
+      if (session === "desktop") h.runByDesktop.mockReturnValue(true);
+      else {
+        vi.stubEnv("TRAYCER_AGENT_ID", "agent-fixture");
+        h.isAgentSession.mockReturnValue(true);
+      }
+      try {
+        runHost("host-test-1", {});
+        // A stand-in for the host's contract: `environment.readNow` re-reads
+        // the environment into the copy `config.env.list` answers from. The
+        // host's side of it is tested with the host.
+        let hostCopy: readonly {
+          readonly key: unknown;
+          readonly value: unknown;
+        }[] = [];
+        h.callHostRpcAtResolvedEndpoint.mockImplementation(
+          async (method: string) => {
+            if (method === "environment.readNow") {
+              hostCopy = variableRows.map((row) => ({
+                key: row.key,
+                value:
+                  typeof row.value === "object" &&
+                  row.value !== null &&
+                  "value" in row.value
+                    ? row.value.value
+                    : null,
+              }));
+              return { applied: true };
+            }
+            if (method === "config.env.list") return { entries: hostCopy };
+            throw new Error(`unexpected host method ${method}`);
+          },
+        );
+
+        await buildConfigEnvSetCommand({
+          key: "AGENT_SAVE",
+          value: "from-agent",
+        })(makeCtx());
+
+        expect(h.callHostRpcAtResolvedEndpoint).toHaveBeenCalledExactlyOnceWith(
+          "environment.readNow",
+          { environmentId: "env-test-1" },
+          { hostId: "host-test-1", websocketUrl: "ws://127.0.0.1:4321/rpc" },
+          {
+            token: signedInCredentials.token,
+            authnBaseUrl: config.authnBaseUrl,
+            userId: signedInCredentials.user.id,
+          },
+          expect.anything(),
+        );
+
+        // A person asks next, from their own terminal.
+        h.runByDesktop.mockReturnValue(false);
+        h.isAgentSession.mockReturnValue(false);
+        vi.unstubAllEnvs();
+        expect((await buildConfigEnvListCommand()(makeCtx())).data).toEqual([
+          { key: "AGENT_SAVE", value: "from-agent" },
+        ]);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it("does not hand over a rejected authn write", async () => {
     await signInAndEnroll();
     runHost("host-test-1", { "environment.readNow": { applied: true } });

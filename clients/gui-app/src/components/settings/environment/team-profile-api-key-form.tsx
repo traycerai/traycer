@@ -15,6 +15,7 @@ import {
   onPressedSignIn,
   pressedSignInEnded,
   useAuthSavePress,
+  useEnvironmentHandOver,
   type PressedCloudSave,
 } from "@/hooks/environment/use-environment-cloud";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
@@ -37,6 +38,12 @@ const RESULT_COPY: Record<
   failed: "Couldn't save the API key.",
 };
 
+interface ReplaceKeyOutcome {
+  readonly answer: EnvironmentApiKeyReplaceResult;
+  /** Decided on the press's sign-in when its answer came. */
+  readonly handOver: boolean;
+}
+
 export function TeamProfileApiKeyForm(props: {
   readonly providerId: ProviderId;
   readonly profile: ProviderProfile;
@@ -45,6 +52,7 @@ export function TeamProfileApiKeyForm(props: {
 }): ReactNode {
   const inputId = useId();
   const auth = useHostBinding()?.auth ?? null;
+  const handOver = useEnvironmentHandOver();
   const [draft, setDraft] = useState("");
   const [result, setResult] = useState<EnvironmentApiKeyReplaceResult | null>(
     null,
@@ -55,14 +63,14 @@ export function TeamProfileApiKeyForm(props: {
   );
   const press = useAuthSavePress(auth);
   const replace = usePressCapturedMutation<
-    EnvironmentApiKeyReplaceResult,
+    ReplaceKeyOutcome,
     Error,
     void,
     PressedCloudSave
   >(press, {
     mutationKey: environmentMutationKeys.providersReplaceKey(),
-    mutationFn: (_variables, pressed) =>
-      onPressedSignIn(
+    mutationFn: async (_variables, pressed) => {
+      const answer = await onPressedSignIn(
         pressed,
         "environment.apiKey.replace",
         RESULT_COPY.failed,
@@ -86,19 +94,26 @@ export function TeamProfileApiKeyForm(props: {
             throw new Error(RESULT_COPY.failed);
           return answer;
         },
-      ),
+      );
+      return {
+        answer,
+        handOver: answer.kind === "ok" && !pressedSignInEnded(pressed),
+      };
+    },
     onMutate: () => setResult(null),
     // Only a press whose sign-in ended fails, before or after it was sent; its
     // line shows only where its notice does.
     onError: (error) => {
       if (!isUntoldSaveFailure(error)) setResult({ kind: "failed" });
     },
-    onSuccess: (answer) => {
+    onSuccess: ({ answer }) => {
       setResult(answer);
       if (answer.kind === "ok") setDraft("");
     },
-    onSettled: async () => {
+    onSettled: async (outcome) => {
       submittedKey.clear();
+      // This page reads the cloud's list; a computer runs from its own copy.
+      if (outcome?.handOver === true) await handOver(props.environmentId);
       try {
         await props.reread();
       } catch {
