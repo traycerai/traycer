@@ -155,7 +155,7 @@ describe("useLandingComposerActions", () => {
       );
     }
 
-    it.each(["pending", "advanced"] as const)(
+    it.each(["pending", "advanced", "cleanup-write-fails"] as const)(
       "preserves deadline ownership when registration crosses settlement (%s)",
       async (recordState) => {
         vi.useFakeTimers({ toFake: ["Date"] });
@@ -170,14 +170,17 @@ describe("useLandingComposerActions", () => {
           useInitialChatHandoffStore.persist.getOptions().storage;
         if (originalStorage === undefined)
           throw new Error("handoff storage missing");
+        const sendsFs = new FaultyLandingSendsFs();
         const sends = await UndeliveredSendsTestMain.attach({
           folder: desktop.directory,
           service: desktop.service,
           clock: desktop.clock,
-          fs: new FaultyLandingSendsFs(),
+          fs: sendsFs,
           staleTombstonesKept: UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
         });
         let resetSibling: () => void = () => undefined;
+        let sendsClosed = false;
+        let reopened: UndeliveredSendsTestMain | null = null;
         try {
           const sender = sends.bridgeFor("w1");
           const siblingSends = sends.bridgeFor("w2");
@@ -206,6 +209,8 @@ describe("useLandingComposerActions", () => {
           vi.resetModules();
           let intercepted = false;
           const handoffKey = deferred<string>();
+          const capturedKey = { value: "" };
+          const cleanupAnswers: string[] = [];
           let settlementCalls = 0;
           let senderSettlementCalls = 0;
           let stampCalls = 0;
@@ -224,8 +229,18 @@ describe("useLandingComposerActions", () => {
                 request.key === persistKey(STORE_KEYS.initialChatHandoff)
               )
                 registrationReads += 1;
-              if (request.kind !== "write" || intercepted)
-                return sender.call(request);
+              if (request.kind !== "write") return sender.call(request);
+              if (intercepted) {
+                const answer = sender.call(request);
+                if (
+                  request.writes.some(
+                    (write) =>
+                      write.kind === "put" && write.key === capturedKey.value,
+                  )
+                )
+                  cleanupAnswers.push(answer.kind);
+                return answer;
+              }
               const creation = request.writes.find(
                 (write) =>
                   write.kind === "create" &&
@@ -236,6 +251,7 @@ describe("useLandingComposerActions", () => {
               if (creation === undefined || creation.kind !== "create")
                 return sender.call(request);
               intercepted = true;
+              capturedKey.value = creation.key;
               handoffKey.resolve(creation.key);
               expect(stampCalls).toBe(1);
               expect(registrationReads).toBeGreaterThan(0);
@@ -266,6 +282,10 @@ describe("useLandingComposerActions", () => {
                 siblingMarkFailed(stamp.epicId, stamp.hostId, stamp.accountId),
               ).toBe(false);
               const answer = sender.call(request);
+              if (recordState === "cleanup-write-fails") {
+                expect(answer.kind).toBe("written");
+                sendsFs.failNext = "write";
+              }
               if (recordState === "advanced") {
                 const original = z
                   .looseObject({
@@ -313,11 +333,28 @@ describe("useLandingComposerActions", () => {
             ).toBe(false),
           );
           const recordKey = await handoffKey.promise;
+          if (recordState === "cleanup-write-fails") {
+            expect(cleanupAnswers).toEqual(["unavailable"]);
+            expect(sendsFs.failNext).toBeNull();
+            await sends.close();
+            sendsClosed = true;
+            reopened = await UndeliveredSendsTestMain.attach({
+              folder: desktop.directory,
+              service: desktop.service,
+              clock: desktop.clock,
+              fs: new FaultyLandingSendsFs(),
+              staleTombstonesKept: UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
+            });
+          }
           const stored = z
             .looseObject({ status: z.string() })
-            .parse(JSON.parse(sends.read(recordKey) ?? "null"));
+            .parse(JSON.parse((reopened ?? sends).read(recordKey) ?? "null"));
           expect(stored.status).toBe(
-            recordState === "pending" ? "failed" : "sending",
+            recordState === "pending"
+              ? "failed"
+              : recordState === "advanced"
+                ? "sending"
+                : "pending",
           );
           expect(createCalls()).toEqual([]);
           expect(settlementCalls).toBe(1);
@@ -332,7 +369,8 @@ describe("useLandingComposerActions", () => {
           resetUndeliveredSendsForTests();
           resetSibling();
           queryClient.clear();
-          await sends.close();
+          if (!sendsClosed) await sends.close();
+          await reopened?.close();
         }
       },
     );
