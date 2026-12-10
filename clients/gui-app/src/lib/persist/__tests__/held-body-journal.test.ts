@@ -3,6 +3,14 @@
  * transaction fails leaves behind for the next one.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { waitFor } from "@testing-library/react";
+import { IDBObjectStore, IDBRequest } from "fake-indexeddb";
+import * as Y from "yjs";
+import { captureTimeouts } from "@/lib/registries/test-support/captured-timeouts";
+import type {
+  RendererBodyBasis,
+  RendererBodyCutRef,
+} from "@/stores/epics/open-epic/runtime/worker/renderer-body-cut";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import {
   installFakeWebLocks,
@@ -22,6 +30,10 @@ import {
 let locks: FakeWebLocks;
 let faulty: FaultyIndexedDb | null = null;
 
+function isPutRequest(value: unknown): value is IDBRequest<IDBValidKey> {
+  return value instanceof IDBRequest;
+}
+
 beforeEach(() => {
   installFreshIndexedDb();
   locks = installFakeWebLocks();
@@ -36,6 +48,97 @@ afterEach(() => {
 });
 
 describe("the held-body journal's take", () => {
+  it("retries a queued linked cut with its failed basis before either is durable", async () => {
+    vi.resetModules();
+    const { heldBodyJournal: journal } =
+      await import("@/lib/persist/held-body-journal");
+    const timers = captureTimeouts([1_000], "held-body-journal.ts");
+    const editor = new Y.Doc();
+    const text = editor.getText("body");
+    text.insert(0, "base");
+    const initial: RendererBodyBasis = {
+      update: Y.encodeStateAsUpdate(editor),
+      previous: null,
+    };
+    const type = (word: string) => {
+      const before = Y.encodeStateVector(editor);
+      text.insert(text.length, word);
+      return Y.encodeStateAsUpdate(editor, before);
+    };
+    const firstUpdate = type(" first");
+    const secondUpdate = type(" second");
+    const cut = (
+      sequence: number,
+      basis: RendererBodyBasis,
+      update: Uint8Array,
+    ): RendererBodyCutRef => ({
+      artifactId: "body",
+      binding: "binding",
+      cutId: `cut-${sequence}`,
+      attachment: "attachment",
+      sequence,
+      capture: () => null,
+      readHeld: () => ({ docGuid: "doc", basis, update }),
+      isOwed: () => true,
+      state: () => "recoverable",
+      workerAttachment: () => null,
+      retire: () => {},
+    });
+    const firstPut = Promise.withResolvers<IDBTransaction>();
+    const originalPut: unknown = Reflect.get(IDBObjectStore.prototype, "put");
+    if (typeof originalPut !== "function") throw new Error("expected put");
+    let puts = 0;
+    const spy = vi
+      .spyOn(IDBObjectStore.prototype, "put")
+      .mockImplementation(function (this: IDBObjectStore, value, key) {
+        const request: unknown = Reflect.apply(originalPut, this, [value, key]);
+        if (!isPutRequest(request)) throw new Error("expected put request");
+        puts += 1;
+        if (puts === 1)
+          request.addEventListener("success", () =>
+            firstPut.resolve(this.transaction),
+          );
+        return request;
+      });
+    try {
+      journal.hold(FIRST_ACCOUNT, "task", cut(1, initial, firstUpdate));
+      const transaction = await firstPut.promise;
+      journal.hold(
+        FIRST_ACCOUNT,
+        "task",
+        cut(2, { update: firstUpdate, previous: initial }, secondUpdate),
+      );
+      await new Promise<void>((resolve) => queueMicrotask(resolve));
+      transaction.abort();
+      await waitFor(() => expect(timers.pending(1_000)).toBe(1));
+      await journal.take(FIRST_ACCOUNT, "task");
+      expect(await journalKeys()).toEqual([]);
+      expect(puts).toBe(1);
+      expect(timers.fire(1_000)).toBe(1);
+      await waitFor(async () => expect(await journalKeys()).toHaveLength(2));
+      spy.mockRestore();
+      locks.releaseAll();
+      vi.resetModules();
+      const { heldBodyJournal: reopened } =
+        await import("@/lib/persist/held-body-journal");
+      const restored = await reopened.take(FIRST_ACCOUNT, "task");
+      expect(restored?.bodies).toHaveLength(1);
+      const edits = restored?.bodies[0]?.edits ?? [];
+      expect(edits).toHaveLength(2);
+      const recovered = new Y.Doc();
+      try {
+        Y.applyUpdate(recovered, edits[0].basis.update);
+        for (const edit of edits) Y.applyUpdate(recovered, edit.update);
+        expect(recovered.getText("body").toJSON()).toBe("base first second");
+      } finally {
+        recovered.destroy();
+      }
+    } finally {
+      spy.mockRestore();
+      timers.restore();
+      editor.destroy();
+    }
+  });
   it("a take whose transaction aborts leaves the records it was taking takeable by the next take", async () => {
     // A world types words the pool never confirms, and the app ends: its
     // writer is gone and its record is on the device.

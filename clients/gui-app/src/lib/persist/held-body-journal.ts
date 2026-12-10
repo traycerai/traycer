@@ -187,7 +187,11 @@ export interface HeldBodyJournal {
 type JournalOp =
   /** The entry's record as it is when its transaction runs. */
   | { readonly kind: "put"; readonly entry: HeldEntry }
-  | { readonly kind: "delete"; readonly keys: readonly JournalKey[] }
+  | {
+      readonly kind: "delete";
+      readonly keys: readonly JournalKey[];
+      readonly fenced: readonly JournalKey[];
+    }
   | HandOffOp;
 
 interface HandOffOp {
@@ -409,6 +413,9 @@ function createHeldBodyJournal(): HeldBodyJournal {
    */
   let generation = 0;
   let queue: JournalOp[] = [];
+  type Batch = { ops: readonly JournalOp[]; deferred: boolean; group: object };
+  const batches: Batch[] = [];
+  let batchGroup = {};
   let flushQueued = false;
   let chain: Promise<void> = Promise.resolve();
   let entries = new WeakMap<RendererBodyCutRef, HeldEntry>();
@@ -537,6 +544,9 @@ function createHeldBodyJournal(): HeldBodyJournal {
    */
   function forgetCleared(): void {
     generation += 1;
+    if (retryTimer !== null) window.clearTimeout(retryTimer);
+    retryTimer = null;
+    retryRound = 0;
     for (const run of runs)
       for (const entry of run.entries) entry.released = true;
     runs.clear();
@@ -545,6 +555,8 @@ function createHeldBodyJournal(): HeldBodyJournal {
     heldIds.clear();
     dirty.clear();
     queue = [];
+    batches.length = 0;
+    batchGroup = {};
     takenIds.clear();
     known.clear();
     givenBack.clear();
@@ -596,55 +608,103 @@ function createHeldBodyJournal(): HeldBodyJournal {
   }
 
   function scheduleFlush(): void {
-    // After a failed round, writes wait for the next round together.
-    if (flushQueued || retryTimer !== null) return;
+    if (flushQueued) return;
     flushQueued = true;
-    // One transaction for every write of this turn. The records go first, so
-    // a hand-off in the same turn hands off what was just typed.
-    queueMicrotask(() => {
-      flushQueued = false;
-      const ops: JournalOp[] = [
-        ...Array.from(dirty, (entry): JournalOp => ({ kind: "put", entry })),
-        ...queue,
-      ];
-      dirty.clear();
-      queue = [];
-      if (ops.length === 0) return;
-      // A failed op is queued again before the next serial task reads the
-      // database, so a take sees a discard that has not landed yet.
-      void serially(async () => {
-        try {
-          await flush(ops);
-          retryRound = 0;
-          for (const op of ops) {
-            if (op.kind === "delete")
-              for (const key of op.keys) deleting.delete(keyId(key));
-            if (op.kind === "hand-off") handingOff.delete(op);
-          }
-        } catch (error: unknown) {
-          appLogger.warn("[held-body-journal] write failed", {
-            error: describeLogError(error),
-          });
-          retry(ops);
-        }
-      });
+    queueMicrotask(sealBatch);
+  }
+
+  function sealBatch(): void {
+    if (!flushQueued) return;
+    flushQueued = false;
+    const ops: JournalOp[] = [
+      ...Array.from(dirty, (entry): JournalOp => ({ kind: "put", entry })),
+      ...queue,
+    ];
+    dirty.clear();
+    queue = [];
+    if (ops.length === 0) return;
+    const batch = { ops, deferred: retryRound > 0, group: batchGroup };
+    batches.push(batch);
+    void serially(async () => {
+      if (retryRound > 0 || batches[0] !== batch) {
+        batch.deferred = true;
+        return;
+      }
+      await commitBatches([batch]);
     });
   }
 
-  /**
-   * Makes a failed transaction's writes again in one round, with whatever was
-   * written meanwhile, after a wait that doubles each round up to
-   * `MAX_RETRY_DELAY_MS`. Nothing is given up while its cut is owed. A run
-   * whose first record has not landed keeps taking cuts: their records land in
-   * the same transaction as it, or after it.
-   */
-  function retry(ops: readonly JournalOp[]): void {
-    // Deletes and hand-offs keep the order they were issued in, ahead of any
-    // issued since.
-    queue = [...ops.filter((op) => op.kind !== "put"), ...queue];
-    for (const op of ops)
-      if (op.kind === "put" && !op.entry.released) dirty.add(op.entry);
+  async function commitBatches(prefix: readonly Batch[]): Promise<boolean> {
+    const ops = prefix.flatMap((batch) => batch.ops);
+    const issuedGeneration = generation;
+    let handedOff: readonly { accountSubject: string; epicId: string }[];
+    try {
+      handedOff = await flush(ops);
+    } catch (error: unknown) {
+      if (issuedGeneration !== generation) return true;
+      appLogger.warn("[held-body-journal] write failed", {
+        error: describeLogError(error),
+      });
+      retry();
+      return false;
+    }
+    if (issuedGeneration !== generation) return true;
+    retryRound = 0;
+    for (const batch of prefix) if (batches[0] === batch) batches.shift();
+    for (const op of ops) {
+      if (op.kind === "delete")
+        for (const key of [...op.keys, ...op.fenced])
+          deleting.delete(keyId(key));
+      if (op.kind === "hand-off") handingOff.delete(op);
+    }
+    notifyCommitted(
+      ops,
+      handedOff,
+      prefix.some((batch) => batch.deferred),
+    );
+    return true;
+  }
+
+  function notifyCommitted(
+    ops: readonly JournalOp[],
+    handedOff: readonly { accountSubject: string; epicId: string }[],
+    wake: boolean,
+  ): void {
+    for (const message of handedOff) {
+      try {
+        handOffs?.postMessage(message);
+      } catch (error: unknown) {
+        appLogger.warn("[held-body-journal] hand-off notification failed", {
+          error: describeLogError(error),
+        });
+      }
+    }
+    if (wake) {
+      const scopes = new Map<string, readonly [string, string]>();
+      for (const op of ops)
+        if (op.kind === "put") {
+          const [accountSubject, epicId] = op.entry.key;
+          scopes.set(JSON.stringify([accountSubject, epicId]), [
+            accountSubject,
+            epicId,
+          ]);
+        }
+      for (const [accountSubject, epicId] of scopes.values())
+        for (const listener of [...handOffListeners]) {
+          try {
+            listener(accountSubject, epicId);
+          } catch (error: unknown) {
+            appLogger.warn("[held-body-journal] listener failed", {
+              error: describeLogError(error),
+            });
+          }
+        }
+    }
+  }
+
+  function retry(): void {
     if (retryTimer !== null) return;
+    for (const batch of batches) batch.deferred = true;
     const delay = Math.min(
       RETRY_DELAY_MS * 2 ** retryRound,
       MAX_RETRY_DELAY_MS,
@@ -652,7 +712,29 @@ function createHeldBodyJournal(): HeldBodyJournal {
     retryRound += 1;
     retryTimer = window.setTimeout(() => {
       retryTimer = null;
-      scheduleFlush();
+      const last = batches.at(-1);
+      const issuedGeneration = generation;
+      if (last === undefined) {
+        retryRound = 0;
+        return;
+      }
+      void serially(async () => {
+        while (generation === issuedGeneration && batches.length > 0) {
+          const batch = batches[0];
+          const prefix: Batch[] = [];
+          let reachedLast = false;
+          for (const candidate of batches) {
+            if (candidate.group !== batch.group) break;
+            prefix.push(candidate);
+            if (candidate === last) {
+              reachedLast = true;
+              break;
+            }
+          }
+          if (!(await commitBatches(prefix))) return;
+          if (reachedLast) return;
+        }
+      });
     }, delay);
   }
 
@@ -666,12 +748,14 @@ function createHeldBodyJournal(): HeldBodyJournal {
     scheduleFlush();
   }
 
-  async function flush(ops: readonly JournalOp[]): Promise<void> {
+  async function flush(
+    ops: readonly JournalOp[],
+  ): Promise<readonly { accountSubject: string; epicId: string }[]> {
     const own = ensureWriter();
     // A refused writer lock keeps the words in memory only.
-    if (!(await own.ready)) return;
+    if (!(await own.ready)) return [];
     const transaction = await openTransaction("readwrite");
-    if (transaction === null) return;
+    if (transaction === null) return [];
     const done = transactionDone(transaction);
     const store = transaction.objectStore(CUTS_STORE);
     const handedOff: { accountSubject: string; epicId: string }[] = [];
@@ -679,7 +763,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
       applyOps(store, ops, currentClearRevision(), handedOff),
       done,
     ]);
-    for (const message of handedOff) handOffs?.postMessage(message);
+    return handedOff;
   }
 
   /** Makes `ops` in `store`'s transaction, in the order they were issued. */
@@ -723,14 +807,52 @@ function createHeldBodyJournal(): HeldBodyJournal {
     }
   }
 
+  function pendingRunsFor(
+    accountSubject: string,
+    epicId: string,
+  ): Map<string, Set<Batch>> | null {
+    let pendingRuns: Map<string, Set<Batch>> | null = null;
+    for (const batch of batches) {
+      for (const op of batch.ops) {
+        if (op.kind !== "put" || op.entry.released) continue;
+        const [account, epic, artifact, writer] = op.entry.key;
+        if (account === accountSubject && epic === epicId) {
+          const run = JSON.stringify([artifact, writer, op.entry.fields.run]);
+          const map = (pendingRuns ??= new Map<string, Set<Batch>>());
+          const pending = map.get(run) ?? new Set<Batch>();
+          pending.add(batch);
+          map.set(run, pending);
+        }
+      }
+    }
+    return pendingRuns;
+  }
+
+  function waitForPendingRun(
+    head: TakenRecord,
+    pendingRuns: Map<string, Set<Batch>> | null,
+  ): boolean {
+    const pending = pendingRuns?.get(
+      JSON.stringify([head.key[2], head.key[3], head.record.run]),
+    );
+    if (pending === undefined) return false;
+    for (const batch of pending) batch.deferred = true;
+    return true;
+  }
+
   /** Deletes `keys`, which no take restores while the delete is pending. */
   function enqueueDelete(keys: readonly JournalKey[]): void {
     if (keys.length === 0) return;
+    const ids = new Set(keys.map(keyId));
+    const fenced = [...handingOff]
+      .flatMap((op) => [...op.keys.values()])
+      .filter((key) => ids.has(keyId(unownedKey(key))));
+    for (const key of fenced) deleting.add(keyId(key));
     for (const key of keys) {
       known.delete(keyId(key));
       deleting.add(keyId(key));
     }
-    enqueue({ kind: "delete", keys });
+    enqueue({ kind: "delete", keys, fenced });
   }
 
   /** The records of a task this instance knows. */
@@ -994,6 +1116,22 @@ function createHeldBodyJournal(): HeldBodyJournal {
 
     take(accountSubject, epicId) {
       if (indexedDBFactory() === undefined) return Promise.resolve(null);
+      sealBatch();
+      if (
+        batches.some((batch) =>
+          batch.ops.some((op) => {
+            if (op.kind === "hand-off")
+              return (
+                op.accountSubject === accountSubject && op.epicId === epicId
+              );
+            const keys = op.kind === "put" ? [op.entry.key] : op.keys;
+            return keys.some(
+              (key) => key[0] === accountSubject && key[1] === epicId,
+            );
+          }),
+        )
+      )
+        batchGroup = {};
       const own = ensureWriter();
       const scope = epicScope(accountSubject, epicId);
       return serially(async (): Promise<HeldBodyRestore | null> => {
@@ -1044,6 +1182,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
         });
         const byRun = new Map<string, TakenRecord[]>();
         for (const taken of free) {
+          if (deleting.has(keyId(taken.key))) continue;
           const run = JSON.stringify([
             taken.key[2],
             taken.key[3],
@@ -1054,7 +1193,10 @@ function createHeldBodyJournal(): HeldBodyJournal {
         const bodies = new Map<string, RestoredRun<TakenHeldEdit>[]>();
         const writes: Promise<void>[] = [];
         const undo: (() => void)[] = [];
+        const pendingRuns = pendingRunsFor(accountSubject, epicId);
         for (const records of byRun.values()) {
+          const head = records[0];
+          if (waitForPendingRun(head, pendingRuns)) continue;
           const restored = restoreRun(records);
           if (restored === null) continue;
           const edits = restored.edits.map(
