@@ -17,6 +17,7 @@ import { landingDraftIsRetired } from "@/lib/drafts/landing-draft-retirement";
 import { usePoolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
 import { useUltracodeCarrierSupported } from "@/components/home/data/model-ultracode";
 import { SupersededAuthEraError } from "@/lib/auth/auth-service";
+import { useWritePress, writePressEnded } from "@/hooks/use-write-press";
 import { captureComposerSubmitGeneration } from "@/lib/composer/composer-submit-generation";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import {
@@ -1330,6 +1331,7 @@ function ComputerLandingComposer(
   );
 
   const stagedSubmitAttempt = useRef<symbol | null>(null);
+  const takeStagedWritePress = useWritePress();
   const captureSetupTaskOrigin = useRecordSandboxSetupTask(draftId);
   useEffect(
     () => () => {
@@ -1344,6 +1346,7 @@ function ComputerLandingComposer(
       if (stagedSubmitAttempt.current !== null) return Promise.resolve(false);
       const attempt = Symbol();
       stagedSubmitAttempt.current = attempt;
+      const press = takeStagedWritePress();
       const account = signedInUserId();
       const toolbar = toolbarStore.getState();
       const settings = buildChatRunSettings(toolbar);
@@ -1359,6 +1362,7 @@ function ComputerLandingComposer(
       );
       const stillCurrent = (): boolean =>
         stagedSubmitAttempt.current === attempt &&
+        !writePressEnded(press) &&
         readStagedSandbox(composerSurfaceKey) === staged &&
         signedInUserId() === account &&
         JSON.stringify(toolbarStore.getState().values) === settingsKey &&
@@ -1440,6 +1444,7 @@ function ComputerLandingComposer(
       setComposerExpanded,
       stagedSend,
       stagedSignInCheck,
+      takeStagedWritePress,
       toolbarStore,
     ],
   );

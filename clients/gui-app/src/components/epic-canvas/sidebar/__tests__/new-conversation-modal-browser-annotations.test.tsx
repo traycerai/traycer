@@ -22,12 +22,24 @@ import type { ComposerBodyProps } from "@/components/home/composer/composer-body
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
+import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import { SurfacePresentationBoundary } from "@/components/layout/surface-presentation-boundary";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import * as writePressModule from "@/hooks/use-write-press";
+import type { WritePress } from "@/hooks/use-write-press";
 import { createAppQueryClient } from "@/lib/query-client";
+import * as annotationImageAtoms from "@/lib/composer/annotation-image-atoms";
+import type { AnnotationImageAtom } from "@/lib/composer/annotation-image-atoms";
+import { HostRuntimeContext } from "@/lib/host/runtime";
+import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
+import type { HostRpcRegistry } from "@/lib/host";
+import {
+  createRealSignInBinding,
+  type RealSignInBinding,
+} from "@/hooks/environment/__tests__/real-sign-in-binding";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import {
   recordNegotiatedHostManifest,
@@ -36,8 +48,13 @@ import {
 import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
 import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
 import { clearEpicCreateSeedPending } from "@/lib/worktree/pending-epic-create-seeds";
-import { NewConversationModalBody } from "../new-conversation-modal";
+import {
+  NewConversationModalBody,
+  NewConversationModalHost,
+} from "../new-conversation-modal";
 import { NewConversationTransientContext } from "../new-conversation-transient-context";
+import { Toaster } from "@/components/ui/sonner";
+import { sha256Hex } from "@/lib/composer/landing-image-store";
 
 // Sandbox staging has its own suites (`composer/__tests__`): here the picker
 // stages nothing and the send is never intercepted.
@@ -77,12 +94,21 @@ vi.mock("@/components/composer/use-staged-sandbox-send", () => ({
   useStagedSandboxHandoff: () => undefined,
 }));
 
-vi.mock("sonner", () => ({
-  toast: {
-    error: vi.fn(),
-    info: vi.fn(),
-  },
-}));
+vi.mock("sonner", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("sonner")>();
+  const error = vi.fn((...args: Parameters<typeof actual.toast.error>) =>
+    actual.toast.error(...args),
+  );
+  const info = vi.fn((...args: Parameters<typeof actual.toast.info>) =>
+    actual.toast.info(...args),
+  );
+  const toastWithSpies = Object.assign(
+    (...args: Parameters<typeof actual.toast>) => actual.toast(...args),
+    actual.toast,
+    { error, info },
+  );
+  return { ...actual, toast: toastWithSpies };
+});
 
 /**
  * The new-conversation modal's browser-annotation sidecar: the cards a
@@ -127,6 +153,7 @@ function sentInitialMessage(
 const testState = vi.hoisted(() => ({
   createChat: vi.fn<(request: RecordedCreateChatRequest) => Promise<unknown>>(),
   createRequests: [] as RecordedCreateChatRequest[],
+  putBlobRequests: [] as Array<{ readonly method: string }>,
   bodySubmit: null as (() => void) | null,
   installEditor: null as ((content: JsonContent) => void) | null,
   onSubmitted: vi.fn<() => void>(),
@@ -215,7 +242,10 @@ type PlacementTarget = {
   readonly client: {
     readonly getActiveHostId: () => string;
     readonly request: HostRequest;
-    readonly requestWithOptions: HostRequest;
+    readonly requestWithOptions: (
+      method: string,
+      params: unknown,
+    ) => Promise<unknown>;
     readonly requestWithSignalRequiringHostMethodVersion: HostRequest;
   };
   readonly hostLabel: string;
@@ -236,7 +266,12 @@ function makePlacementTarget(
     client: {
       getActiveHostId: () => hostId,
       request: hostRequest,
-      requestWithOptions: hostRequest,
+      requestWithOptions: (method) => {
+        if (method !== "drafts.putBlob")
+          return Promise.reject(new Error(`unexpected request: ${method}`));
+        testState.putBlobRequests.push({ method });
+        return Promise.resolve({ ok: true });
+      },
       // A create carrying a capture names the host line it needs.
       requestWithSignalRequiringHostMethodVersion: hostRequest,
     },
@@ -571,6 +606,60 @@ const CROP_BYTES = new Uint8Array([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3,
 ]);
 
+let realSignIn: RealSignInBinding | null = null;
+
+function holdAfterCapturePreparation(): {
+  readonly prepared: Promise<void>;
+  readonly release: () => void;
+} {
+  const prepared = Promise.withResolvers<void>();
+  const continuation = Promise.withResolvers<void>();
+  const resolveImages = annotationImageAtoms.resolveAnnotationImageAtoms;
+  class HeldCapturePromise extends Promise<
+    ReadonlyArray<AnnotationImageAtom> | null | "timed-out"
+  > {
+    override finally(
+      ...args: Parameters<
+        Promise<
+          ReadonlyArray<AnnotationImageAtom> | null | "timed-out"
+        >["finally"]
+      >
+    ): Promise<ReadonlyArray<AnnotationImageAtom> | null | "timed-out"> {
+      return super.finally(...args).then((value) => {
+        prepared.resolve();
+        return continuation.promise.then(() => value);
+      });
+    }
+  }
+  vi.spyOn(
+    annotationImageAtoms,
+    "resolveAnnotationImageAtoms",
+  ).mockImplementation(
+    (records) =>
+      new HeldCapturePromise((resolve, reject) => {
+        void resolveImages(records).then(resolve, reject);
+      }),
+  );
+  return {
+    prepared: prepared.promise,
+    release: () => continuation.resolve(),
+  };
+}
+
+function captureWritePresses(): WritePress[] {
+  const presses: WritePress[] = [];
+  const takeWritePress = writePressModule.useWritePress;
+  vi.spyOn(writePressModule, "useWritePress").mockImplementation(() => {
+    const take = takeWritePress();
+    return () => {
+      const press = take();
+      presses.push(press);
+      return press;
+    };
+  });
+  return presses;
+}
+
 function annotationRecord(): BrowserAnnotationRecord {
   return {
     kind: "browser-annotation",
@@ -632,6 +721,48 @@ function renderModal(content: JsonContent): RenderResult {
   return view;
 }
 
+function renderModalWithBinding(
+  content: JsonContent,
+  binding: HostRuntimeBinding<HostRpcRegistry>,
+): RenderResult {
+  const view = render(
+    <HostRuntimeContext.Provider value={binding}>
+      <Harness />
+    </HostRuntimeContext.Provider>,
+  );
+  act(() => {
+    testState.installEditor?.(content);
+  });
+  return view;
+}
+
+function renderOpenedModalWithBinding(
+  content: JsonContent,
+  binding: HostRuntimeBinding<HostRpcRegistry>,
+): RenderResult {
+  useNewConversationModalOpenStore.getState().open({
+    epicId: EPIC_ID,
+    tabId: "tab-1",
+    placement: null,
+    parentId: null,
+    hostId: null,
+  });
+  const view = render(
+    <HostRuntimeContext.Provider value={binding}>
+      <QueryClientProvider client={QUERY_CLIENT}>
+        <SurfacePresentationBoundary visible focused>
+          <NewConversationModalHost epicId={EPIC_ID} tabId="tab-1" active />
+          <Toaster />
+        </SurfacePresentationBoundary>
+      </QueryClientProvider>
+    </HostRuntimeContext.Provider>,
+  );
+  act(() => {
+    testState.installEditor?.(content);
+  });
+  return view;
+}
+
 function submit(): void {
   act(() => {
     testState.bodySubmit?.();
@@ -647,9 +778,11 @@ beforeEach(() => {
     contextMetadata: { userId: USER_ID, username: USER_ID },
   });
   useNewConversationModalStore.getState().resetForTests();
+  useNewConversationModalOpenStore.getState().close();
   useNewConversationModalStore.getState().setContent(EPIC_ID, DIRTY_CONTENT);
   useInitialChatHandoffStore.getState().resetForTests();
   testState.createRequests.length = 0;
+  testState.putBlobRequests.length = 0;
   testState.createChat.mockReset();
   testState.createChat.mockImplementation((request) =>
     Promise.resolve({ chatId: request.chatId, initialTurnStarted: false }),
@@ -665,17 +798,23 @@ beforeEach(() => {
   );
   resetDraftBlobTransportForTests();
   vi.mocked(toast.error).mockClear();
+  toast.dismiss();
 });
 
 afterEach(() => {
   cleanup();
+  realSignIn?.dispose();
+  realSignIn = null;
   useAuthStore.setState({ profile: null, contextMetadata: null });
   testState.bodySubmit = null;
   testState.installEditor = null;
   useNewConversationModalStore.getState().resetForTests();
+  useNewConversationModalOpenStore.getState().close();
   useInitialChatHandoffStore.getState().resetForTests();
   resetNegotiatedManifests();
   resetDraftBlobTransportForTests();
+  vi.restoreAllMocks();
+  toast.dismiss();
   useWorktreeIntentStagingStore.getState().resetForTests();
   // `pending-epic-create-seeds` has no bulk reset: clear the pairs this run minted.
   for (const request of testState.createRequests) {
@@ -691,6 +830,64 @@ describe("new-conversation modal: browser-annotation sidecar", () => {
     ],
   };
 
+  async function submitToHeldSecondRefusal() {
+    recordNegotiatedHostManifest(HOST_ID, {
+      "epic.createChat": { major: 1, minor: 5 },
+    });
+    realSignIn = await createRealSignInBinding();
+    const hash = await sha256Hex(CROP_BYTES);
+    const imageContent: JsonContent = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "inspect this" },
+            {
+              type: "imageAttachment",
+              attrs: {
+                id: "terminal-refusal-image",
+                fileName: "capture.png",
+                hash,
+                mimeType: "image/png",
+                size: CROP_BYTES.byteLength,
+                byHashEligible: true,
+              },
+            },
+          ],
+        },
+      ],
+    };
+    imageStoreMocks.sessionImageBytes.mockReturnValue(null);
+    imageStoreMocks.getImageBytes.mockResolvedValue(CROP_BYTES);
+    const terminalResponse = Promise.withResolvers<unknown>();
+    let createCount = 0;
+    testState.createChat.mockImplementation((request) => {
+      createCount += 1;
+      if (createCount === 1) {
+        return Promise.resolve({
+          chatId: request.chatId,
+          refusal: {
+            kind: "missing-attachment-bytes",
+            message: "The host could not read an image.",
+            remedy: "Send it again.",
+          },
+        });
+      }
+      return terminalResponse.promise;
+    });
+    renderOpenedModalWithBinding(imageContent, realSignIn.binding);
+    submit();
+    await waitFor(() => expect(testState.createRequests).toHaveLength(2));
+    expect(useNewConversationModalOpenStore.getState().request).toBeNull();
+    expect(testState.putBlobRequests.length).toBeGreaterThan(0);
+    return {
+      terminalResponse,
+      signIn: realSignIn,
+      chatId: testState.createRequests.at(-1)?.chatId,
+    };
+  }
+
   it("shows the card in the strip", async () => {
     recordNegotiatedHostManifest(HOST_ID, {
       "epic.createChat": { major: 1, minor: 5 },
@@ -699,6 +896,70 @@ describe("new-conversation modal: browser-annotation sidecar", () => {
     renderModal(TEXT);
 
     expect(await screen.findByTestId("browser-annotation-cards")).toBeDefined();
+  });
+
+  it("shows A's terminal retry refusal once after close, then clears it on switch", async () => {
+    const pending = await submitToHeldSecondRefusal();
+    if (pending.chatId === undefined)
+      throw new Error("terminal retry create was not recorded");
+
+    act(() => {
+      pending.terminalResponse.resolve({
+        chatId: pending.chatId,
+        refusal: {
+          kind: "missing-attachment-bytes",
+          message: "The host could not read an image.",
+          remedy: "Send it again.",
+        },
+      });
+    });
+    expect(
+      await screen.findByText("The host could not read an image."),
+    ).toBeTruthy();
+    expect(screen.getByText("Send it again.")).toBeTruthy();
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(toast.error).toHaveBeenCalledWith(
+      "The host could not read an image.",
+      { description: "Send it again." },
+    );
+    expect(
+      toast
+        .getToasts()
+        .filter(
+          (entry) =>
+            "title" in entry &&
+            entry.title === "The host could not read an image.",
+        ),
+    ).toHaveLength(1);
+
+    await act(async () => {
+      await pending.signIn.switchTo("user-b");
+    });
+    expect(screen.queryByText("The host could not read an image.")).toBeNull();
+    expect(screen.queryByText("Send it again.")).toBeNull();
+  });
+
+  it("keeps the terminal retry refusal silent when B is current first", async () => {
+    const pending = await submitToHeldSecondRefusal();
+    if (pending.chatId === undefined)
+      throw new Error("terminal retry create was not recorded");
+
+    await act(async () => {
+      await pending.signIn.switchTo("user-b");
+      pending.terminalResponse.resolve({
+        chatId: pending.chatId,
+        refusal: {
+          kind: "missing-attachment-bytes",
+          message: "The host could not read an image.",
+          remedy: "Send it again.",
+        },
+      });
+      await waitFor(() => expect(QUERY_CLIENT.isMutating()).toBe(0));
+    });
+
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(screen.queryByText("The host could not read an image.")).toBeNull();
+    expect(screen.queryByText("Send it again.")).toBeNull();
   });
 
   it.each(["session", "persisted"] as const)(
@@ -860,4 +1121,119 @@ describe("new-conversation modal: browser-annotation sidecar", () => {
       expect(testState.onSubmitted).toHaveBeenCalledTimes(2);
     },
   );
+
+  it("does not create or clear A's capture when sign-in changes after preparation", async () => {
+    recordNegotiatedHostManifest(HOST_ID, {
+      "epic.createChat": { major: 1, minor: 5 },
+    });
+    realSignIn = await createRealSignInBinding();
+    const record = annotationRecord();
+    setNewConversationAnnotations(EPIC_ID, "user-a", [record]);
+    imageStoreMocks.sessionImageBytes.mockReturnValue(null);
+    imageStoreMocks.getImageBytes.mockResolvedValue(CROP_BYTES);
+
+    const presses = captureWritePresses();
+    const continuationOutcome = Promise.withResolvers<
+      "press-check" | "create-sent"
+    >();
+    let allowContinuationCheck = false;
+    let originalPress: WritePress | null = null;
+    const writePressEnded = writePressModule.writePressEnded;
+    testState.createChat.mockImplementation((request) => {
+      continuationOutcome.resolve("create-sent");
+      return Promise.resolve({
+        chatId: request.chatId,
+        initialTurnStarted: false,
+      });
+    });
+    vi.spyOn(writePressModule, "writePressEnded").mockImplementation(
+      (press) => {
+        const ended = writePressEnded(press);
+        if (allowContinuationCheck && press === originalPress)
+          continuationOutcome.resolve("press-check");
+        return ended;
+      },
+    );
+    const capture = holdAfterCapturePreparation();
+    renderModalWithBinding(TEXT, realSignIn.binding);
+    submit();
+    await capture.prepared;
+    const draftAtBoundary =
+      useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID];
+    if (draftAtBoundary === undefined)
+      throw new Error("modal draft is missing after capture preparation");
+    expect(draftAtBoundary.captures).toEqual({
+      userId: "user-a",
+      records: [record],
+    });
+    expect(draftAtBoundary.content).toEqual(DIRTY_CONTENT);
+    originalPress = presses.at(0) ?? null;
+    if (originalPress === null) throw new Error("Send press was not captured");
+    expect(originalPress.signIn).not.toBeNull();
+    expect(imageStoreMocks.getImageBytes).toHaveBeenCalledWith(CROP_HASH);
+    expect(writePressEnded(originalPress)).toBe(false);
+    expect(testState.createRequests).toEqual([]);
+
+    await act(async () => {
+      if (realSignIn === null) throw new Error("real sign-in is missing");
+      await realSignIn.switchTo("user-b");
+    });
+    expect(writePressEnded(originalPress)).toBe(true);
+    allowContinuationCheck = true;
+    capture.release();
+    await continuationOutcome.promise;
+
+    expect(testState.createRequests).toEqual([]);
+    expect(testState.onSubmitted).not.toHaveBeenCalled();
+    const draftAfter =
+      useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID];
+    if (draftAfter === undefined)
+      throw new Error("modal draft disappeared after the ended press");
+    expect(draftAfter.content).toEqual(draftAtBoundary.content);
+    expect(draftAfter.captures).toEqual(draftAtBoundary.captures);
+    expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
+  });
+
+  it("still creates when capture preparation settles under the original sign-in", async () => {
+    recordNegotiatedHostManifest(HOST_ID, {
+      "epic.createChat": { major: 1, minor: 5 },
+    });
+    realSignIn = await createRealSignInBinding();
+    const record = annotationRecord();
+    setNewConversationAnnotations(EPIC_ID, "user-a", [record]);
+    imageStoreMocks.sessionImageBytes.mockReturnValue(null);
+    imageStoreMocks.getImageBytes.mockResolvedValue(CROP_BYTES);
+
+    const presses = captureWritePresses();
+    const continuationChecked = Promise.withResolvers<void>();
+    let allowContinuationCheck = false;
+    let originalPress: WritePress | null = null;
+    const writePressEnded = writePressModule.writePressEnded;
+    vi.spyOn(writePressModule, "writePressEnded").mockImplementation(
+      (press) => {
+        const ended = writePressEnded(press);
+        if (allowContinuationCheck && press === originalPress)
+          continuationChecked.resolve();
+        return ended;
+      },
+    );
+    const capture = holdAfterCapturePreparation();
+    renderModalWithBinding(TEXT, realSignIn.binding);
+    submit();
+    await capture.prepared;
+    originalPress = presses.at(0) ?? null;
+    if (originalPress === null) throw new Error("Send press was not captured");
+    expect(originalPress.signIn).not.toBeNull();
+    expect(writePressEnded(originalPress)).toBe(false);
+    expect(imageStoreMocks.getImageBytes).toHaveBeenCalledWith(CROP_HASH);
+    expect(testState.createRequests).toEqual([]);
+
+    allowContinuationCheck = true;
+    capture.release();
+    await continuationChecked.promise;
+    await waitFor(() => expect(testState.createRequests).toHaveLength(1));
+    expect(
+      sentInitialMessage(testState.createRequests[0]).browserAnnotations,
+    ).toEqual([record]);
+  });
 });

@@ -1,3 +1,4 @@
+import type { WritePress } from "@/hooks/use-write-press";
 import {
   authoredDesktopDraft,
   desktopDraftTakeSource,
@@ -214,7 +215,7 @@ interface NewConversationModalStore {
    * on the old one.
    */
   readonly clearWorkspace: (epicId: string) => void;
-  readonly clearDraft: (epicId: string) => void;
+  readonly clearDraft: (epicId: string, press: WritePress | null) => void;
   /**
    * Records, under the signed-in account, or drops the draft's returned
    * sandbox. Not an edit: the draft stays as clean or dirty as it was, and no
@@ -449,7 +450,7 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
           applyNewChatLocalPatch(epicId, { workspace: null }, false),
         );
       },
-      clearDraft: (epicId) => {
+      clearDraft: (epicId, press) => {
         const removed = get().draftPatchesByEpicId[epicId];
         // Notify BEFORE removing: the coordinator resolves this draft's host
         // through `findNewChatByDraftId`, which reads this store. Removing
@@ -457,7 +458,7 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
         // `drafts.delete` at all, and the host went on listing the row.
         if (removed?.draftId !== undefined && removed.draftId !== null) {
           retireNewChatDraftId(removed.draftId);
-          notifyDraftLocalDelete(removed.draftId);
+          notifyDraftLocalDelete(removed.draftId, press);
         }
         set((state) => {
           const { [epicId]: _removed, ...draftPatchesByEpicId } =

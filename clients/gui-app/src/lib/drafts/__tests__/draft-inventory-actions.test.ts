@@ -5,6 +5,7 @@ import type {
   UseNavigateResult,
 } from "@tanstack/react-router";
 import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
+import { PressLegs, type WritePress } from "@/hooks/use-write-press";
 import {
   deleteComposerDraftRow,
   deleteLandingDraftRow,
@@ -43,6 +44,14 @@ import { useNewConversationModalStore } from "@/stores/epics/new-conversation-mo
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+
+function currentWritePress(): WritePress {
+  return {
+    signIn: null,
+    notice: { shows: () => false, hold: () => undefined },
+    legs: new PressLegs(),
+  };
+}
 
 // Passthrough by default; the finding-2 tests below gate a single call so a
 // surface can bind WHILE the upload is still in flight - the exact race the
@@ -291,7 +300,7 @@ describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)"
     if (!outcome.deleted || outcome.undo === null) {
       throw new Error("expected an undoable delete");
     }
-    expect(outcome.undo()).toBe(true);
+    expect(outcome.undo(currentWritePress())).toBe(true);
 
     const after =
       useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)];
@@ -325,7 +334,7 @@ describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)"
       expect(log.deletes).toEqual([draftId]);
     });
 
-    expect(outcome.undo()).toBe(true);
+    expect(outcome.undo(currentWritePress())).toBe(true);
 
     // The fence left the row with no owner and no route (the composer is
     // unmounted, so `composerHostByDraftKey` has nothing for it). Without the
@@ -383,6 +392,7 @@ describe("deleteNewChatDraftRow reaches the host with the modal unmounted (criti
     const outcome = deleteNewChatDraftRow(
       { epicId: EPIC_ID, draftId, ownerHostId: HOST_ID },
       fakeClient(log) as never,
+      currentWritePress(),
     );
 
     expect(outcome.deleted).toBe(true);
@@ -431,11 +441,12 @@ describe("deleteNewChatDraftRow reaches the host with the modal unmounted (criti
     const outcome = deleteNewChatDraftRow(
       { epicId: EPIC_ID, draftId, ownerHostId: HOST_ID },
       fakeClient(log) as never,
+      currentWritePress(),
     );
     if (!outcome.deleted || outcome.undo === null) {
       throw new Error("expected an undoable delete");
     }
-    expect(outcome.undo()).toBe(true);
+    expect(outcome.undo(currentWritePress())).toBe(true);
 
     const after =
       useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID];
@@ -477,7 +488,7 @@ describe("deleteLandingDraftRow", () => {
     }
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
 
-    expect(outcome.undo()).toBe(true);
+    expect(outcome.undo(currentWritePress())).toBe(true);
 
     const restored = useLandingDraftStore.getState().drafts;
     expect(restored).toHaveLength(1);
@@ -506,7 +517,7 @@ describe("deleteLandingDraftRow", () => {
     if (!outcome.deleted || outcome.undo === null) {
       throw new Error("expected an undoable delete");
     }
-    expect(outcome.undo()).toBe(true);
+    expect(outcome.undo(currentWritePress())).toBe(true);
     expect(useLandingDraftStore.getState().drafts[0]?.namedHostId).toBe(
       "host-a",
     );
@@ -794,7 +805,7 @@ describe("Undo does not overwrite work typed after the delete (review finding 1)
       .getState()
       .setSnapshot(ADDRESS, typed("new work"), null);
 
-    expect(outcome.undo()).toBe(false);
+    expect(outcome.undo(currentWritePress())).toBe(false);
 
     const after =
       useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)];
@@ -815,6 +826,7 @@ describe("Undo does not overwrite work typed after the delete (review finding 1)
     const outcome = deleteNewChatDraftRow(
       { epicId: EPIC_ID, draftId, ownerHostId: HOST_ID },
       fakeClient(log) as never,
+      currentWritePress(),
     );
     if (!outcome.deleted || outcome.undo === null) {
       throw new Error("expected an undoable delete");
@@ -825,7 +837,7 @@ describe("Undo does not overwrite work typed after the delete (review finding 1)
       .getState()
       .setContent(EPIC_ID, typed("replacement"));
 
-    expect(outcome.undo()).toBe(false);
+    expect(outcome.undo(currentWritePress())).toBe(false);
 
     const after =
       useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID];
@@ -866,7 +878,7 @@ describe("Restoring a deleted draft re-checks the mount guard after the blob-upl
       expect(log.deletes).toEqual([draftId]);
     });
 
-    expect(outcome.undo()).toBe(true);
+    expect(outcome.undo(currentWritePress())).toBe(true);
     await vi.waitFor(() => {
       expect(draftBlobTransportMocks.putDraftBlobsForWrite).toHaveBeenCalled();
     });
@@ -915,12 +927,13 @@ describe("Restoring a deleted draft re-checks the mount guard after the blob-upl
     const outcome = deleteNewChatDraftRow(
       { epicId: EPIC_ID, draftId, ownerHostId: HOST_ID },
       client as never,
+      currentWritePress(),
     );
     if (!outcome.deleted || outcome.undo === null) {
       throw new Error("expected an undoable delete");
     }
 
-    expect(outcome.undo()).toBe(true);
+    expect(outcome.undo(currentWritePress())).toBe(true);
     await vi.waitFor(() => {
       expect(draftBlobTransportMocks.putDraftBlobsForWrite).toHaveBeenCalled();
     });

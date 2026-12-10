@@ -31,7 +31,7 @@ import {
 import type { HostRpcRegistry } from "@/lib/host";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useHostMutation } from "@/hooks/host/use-host-query";
-import { blobClientOnPress } from "@/hooks/use-write-press";
+import { blobClientOnPress, writePressEnded } from "@/hooks/use-write-press";
 import {
   EPIC_CREATE_TEAM_OWNER_MINOR,
   epicCreateFloor,
@@ -57,7 +57,6 @@ import {
 import {
   createLeftNoAnswer,
   createOutcomeIsDecidable,
-  pollEpicExistence,
 } from "@/lib/epics/epic-existence-poll";
 import { landingSendDeadlineSignal } from "@/lib/epics/held-landing-sends";
 import { reportEpicCreateRefusal } from "@/lib/epics/report-epic-create-refusal";
@@ -175,30 +174,48 @@ export function useEpicCreateForClient(
       if (response.refusal?.kind !== "missing-attachment-bytes") {
         return response;
       }
+      const finish = (result: typeof response): typeof response => {
+        if (
+          result.refusal?.kind === "missing-attachment-bytes" &&
+          !writePressEnded(press)
+        ) {
+          reportEpicCreateRefusal(
+            result.refusal,
+            client?.getActiveHostId() ?? null,
+          );
+        }
+        return result;
+      };
       const hostId = client?.getActiveHostId() ?? null;
-      if (client === null || hostId === null) return response;
+      if (client === null || hostId === null) return finish(response);
       const content = variables.chat?.initialMessage?.content ?? null;
-      if (content === null) return response;
+      if (content === null) return finish(response);
       // The hash-only nodes, which are exactly the ones the host was asked to
       // resolve. `putDraftBlobs` directly rather than the submit path's
       // confirm helper: the whole point is to re-upload bytes this renderer
       // already believes are on the host, so the confirmed-blob memo must be
       // bypassed, not consulted.
       const hashes = hashOnlyImageHashes(content);
-      if (hashes.length === 0) return response;
+      if (hashes.length === 0) return finish(response);
       // RETRACTED FIRST, which bypassing alone does not do. This refusal is the
       // client's only evidence that the memo is wrong; leaving the entries
       // standing means any hash whose re-upload fails here (no local bytes, a
       // digest mismatch) still reads as confirmed to the NEXT message that
       // carries it, which then skips the upload on a disproved ack.
       invalidateDraftBlobConfirmations(hostId, hashes);
-      await putDraftBlobs(
-        hostId,
-        blobClientOnPress(press, client),
-        hashes,
-        currentDraftBlobOwnerId(),
-      );
-      return redispatch();
+      try {
+        await putDraftBlobs(
+          hostId,
+          blobClientOnPress(press, client),
+          hashes,
+          currentDraftBlobOwnerId(),
+        );
+      } catch (error: unknown) {
+        if (writePressEnded(press)) return finish(response);
+        throw error;
+      }
+      if (writePressEnded(press)) return finish(response);
+      return finish(await redispatch());
     },
     mapDispatchError: asCreateWithoutCloudVerdictError,
     // A landing Send's create is cancelled at its deadline, so a host that
@@ -234,7 +251,8 @@ export function useEpicCreateForClient(
             mode: "chat",
             blocker: `refused:${response.refusal.kind}`,
           });
-          reportEpicCreateRefusal(response.refusal, ctx.hostId);
+          if (response.refusal.kind !== "missing-attachment-bytes")
+            reportEpicCreateRefusal(response.refusal, ctx.hostId);
           return;
         }
         Analytics.getInstance().track(AnalyticsEvent.TaskCreated, {
@@ -309,55 +327,14 @@ export function useEpicCreateForClient(
         ) {
           return;
         }
-        // NO LONGER UNCONDITIONAL. "May or may not have gone through" is the
-        // right sentence only where the outcome is genuinely unknowable, and
-        // now that this create carries `idempotencyKey = epicId` a dropped
-        // RESPONSE leaves an epic the host can be asked about BY NAME. So the
-        // two decidable conditions look before they speak, and only those two:
-        // the ambiguous post-send drop, and the `keyReuseConflict` that says
-        // the host has already run something under this key. Every other error
-        // keeps today's immediate toast, because for it the ambiguity is real.
-        //
-        // FIRE AND FORGET, not awaited. TanStack awaits a mutation's lifecycle
-        // callbacks, so awaiting a 60s poll here would hold `isPending` - and
-        // with it the composer's `canSubmit` - for the whole budget.
-        //
-        // AND ONLY FOR A CHAT CREATE. For `chat: null` a found epic does not
-        // mean the gesture succeeded: that flow starts its agent in calls it
-        // makes after this one, and none of them ran, so the notice is still
-        // the honest thing to say.
+        // The landing Send owns the one attempt-scoped poll for a chat create.
+        // A non-chat create and a definite failure retain their existing notice.
         if (
           (variables.chat ?? null) === null ||
           !createOutcomeIsDecidable(error)
         ) {
           toastFromHostError(error, "Couldn't create task.");
-          return;
         }
-        void pollEpicExistence({
-          client,
-          // The host the create was DISPATCHED on, captured in `onMutate`. A
-          // pinned composer's client and the window's effective host diverge,
-          // and polling the wrong one answers about the wrong machine.
-          hostId: ctx?.hostId ?? null,
-          epicId: variables.epic.id,
-        }).then(
-          (verdict) => {
-            // Silence ONLY on a positive find. `absent` and `unknown` are
-            // different facts warranting the same words: the first says the
-            // create did not land, the second says the poll could not tell -
-            // and a poll that could not tell leaves the outcome exactly as
-            // ambiguous as it was, which is what this notice describes.
-            //
-            // A retry episode a refusal ended keeps those words too: `absent`
-            // is the poll's last look, not proof the earlier send never ran.
-            if (verdict === "exists") return;
-            toastCreateOutcomeUnknown(error);
-          },
-          // A poll that rejected could not tell either.
-          () => {
-            toastCreateOutcomeUnknown(error);
-          },
-        );
       },
     },
   });
@@ -369,7 +346,7 @@ export function useEpicCreateForClient(
  * episode a refusal ended adds that refusal's guidance, labelled as the
  * retry's: the refusal stays true about the retry whatever the poll saw.
  */
-function toastCreateOutcomeUnknown(error: HostRpcError): void {
+export function toastCreateOutcomeUnknown(error: HostRpcError): void {
   if (
     error instanceof RetryEpisodeOutcomeUnknownError &&
     isCreateWithoutCloudVerdictRefusal(error.finalRefusal)
