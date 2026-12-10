@@ -200,7 +200,7 @@ vi.mock(
                     props.onSelectNewChat?.();
                   }}
                 >
-                  New chat
+                  New agent
                 </button>
               )}
             </div>
@@ -807,7 +807,7 @@ describe("sending a selected range to a new chat", () => {
   it.each([
     ["a host below the minor", { major: 1, minor: 4 }],
     ["a host that has not negotiated", null],
-  ])("offers no New chat for %s", async (_name, version) => {
+  ])("offers no New agent for %s", async (_name, version) => {
     if (version !== null)
       recordNegotiatedHostManifest(SCOPE.hostId, {
         "epic.createChat": version,
