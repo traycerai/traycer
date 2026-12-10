@@ -216,7 +216,10 @@ vi.mock("@/lib/host", async (importOriginal) => {
     }),
     useHostBinding: () => ({
       hostClient: providersFixtureState.client,
-      auth: { setProfileRecordEnabled: mocks.setProfileRecordEnabled },
+      auth: {
+        environmentCloud: () => ({ onOriginSignIn: () => true }),
+        setProfileRecordEnabled: mocks.setProfileRecordEnabled,
+      },
     }),
   };
 });

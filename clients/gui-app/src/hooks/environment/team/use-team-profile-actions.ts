@@ -1,15 +1,23 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { PROFILE_RECORD_FAILURE_COPY } from "@traycer-clients/shared/host-client/profile-record-actions";
 import { providerIdSchema } from "@traycer/protocol/host/provider-schemas";
+import {
+  onPressedSignIn,
+  useAuthSavePress,
+  useEnvironmentHandOver,
+  type PressedCloudSave,
+} from "@/hooks/environment/use-environment-cloud";
 import { retireTeamProfileUsage } from "@/lib/rate-limits/retire-profile-usage";
-import { toast } from "sonner";
 import { useAuthService } from "@/lib/host";
+import { toastSaveFailure } from "@/lib/host-error-toast";
 import { environmentMutationKeys } from "@/lib/query-keys";
-import { useEnvironmentHandOver } from "@/hooks/environment/use-environment-cloud";
 
 interface TeamProfileActionRequest {
   readonly environmentId: string;
   readonly providerId: string;
   readonly profileId: string;
+  /** The sign-in its press was made on: a Save's rename and recolour share one. */
+  readonly pressed: PressedCloudSave;
 }
 
 /**
@@ -20,6 +28,7 @@ interface TeamProfileActionRequest {
 export function useTeamProfileActions(reread: () => Promise<unknown>) {
   const auth = useAuthService();
   const handOver = useEnvironmentHandOver();
+  const press = useAuthSavePress(auth);
   const queryClient = useQueryClient();
   const retire = (request: TeamProfileActionRequest): void => {
     const provider = providerIdSchema.safeParse(request.providerId);
@@ -34,55 +43,73 @@ export function useTeamProfileActions(reread: () => Promise<unknown>) {
   const signOut = useMutation({
     mutationKey: environmentMutationKeys.providersSignOut(),
     retry: false,
-    mutationFn: async (request: TeamProfileActionRequest) => {
-      const result = await auth.signOutProfileRecord(
-        { environmentId: request.environmentId, expectedHost: null },
-        request.providerId,
-        request.profileId,
-        null,
-      );
-      if (result.kind !== "ok") throw new Error(result.message);
-      await handOver(request.environmentId);
-    },
+    mutationFn: (request: TeamProfileActionRequest) =>
+      onPressedSignIn(
+        request.pressed,
+        "profile-records.sign-out",
+        PROFILE_RECORD_FAILURE_COPY.action["sign-out"],
+        async () => {
+          const result = await auth.signOutProfileRecord(
+            { environmentId: request.environmentId, expectedHost: null },
+            request.providerId,
+            request.profileId,
+            null,
+          );
+          if (result.kind !== "ok") throw new Error(result.message);
+          await handOver(request.environmentId);
+        },
+      ),
     onSuccess: (_data, request) => retire(request),
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toastSaveFailure(error, error.message),
     onSettled: () => reread(),
   });
   const remove = useMutation({
     mutationKey: environmentMutationKeys.providersRemove(),
     retry: false,
-    mutationFn: async (request: TeamProfileActionRequest) => {
-      const result = await auth.removeProfileRecord(
-        { environmentId: request.environmentId, expectedHost: null },
-        request.providerId,
-        request.profileId,
-        null,
-      );
-      if (result.kind !== "ok") throw new Error(result.message);
-      await handOver(request.environmentId);
-    },
+    mutationFn: (request: TeamProfileActionRequest) =>
+      onPressedSignIn(
+        request.pressed,
+        "profile-records.remove",
+        PROFILE_RECORD_FAILURE_COPY.action.remove,
+        async () => {
+          const result = await auth.removeProfileRecord(
+            { environmentId: request.environmentId, expectedHost: null },
+            request.providerId,
+            request.profileId,
+            null,
+          );
+          if (result.kind !== "ok") throw new Error(result.message);
+          await handOver(request.environmentId);
+        },
+      ),
     onSuccess: (_data, request) => retire(request),
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toastSaveFailure(error, error.message),
     onSettled: () => reread(),
   });
   const rename = useMutation({
     mutationKey: environmentMutationKeys.providersRename(),
     retry: false,
-    mutationFn: async (
+    mutationFn: (
       request: TeamProfileActionRequest & { readonly label: string },
-    ) => {
-      const result = await auth.nameProfileRecord(
-        { environmentId: request.environmentId, expectedHost: null },
-        request.providerId,
-        { profileId: request.profileId, name: request.label },
-        null,
-      );
-      if (result.kind !== "ok") throw new Error(result.message);
-      await handOver(request.environmentId);
-      return result.name;
-    },
-    onError: (error: Error) => toast.error(error.message),
+    ) =>
+      onPressedSignIn(
+        request.pressed,
+        "profile-records.name",
+        PROFILE_RECORD_FAILURE_COPY.action.name,
+        async () => {
+          const result = await auth.nameProfileRecord(
+            { environmentId: request.environmentId, expectedHost: null },
+            request.providerId,
+            { profileId: request.profileId, name: request.label },
+            null,
+          );
+          if (result.kind !== "ok") throw new Error(result.message);
+          await handOver(request.environmentId);
+          return result.name;
+        },
+      ),
+    onError: (error: Error) => toastSaveFailure(error, error.message),
     onSettled: () => reread(),
   });
-  return { signOut, remove, rename };
+  return { press, signOut, remove, rename };
 }

@@ -310,10 +310,8 @@ function TeamNamedLoginResult(props: {
     setSaving(true);
     setSaveFailed(false);
     const saved = await colorWrite.save(
-      props.environmentId,
-      providerId,
-      profileId,
-      color,
+      { environmentId: props.environmentId, providerId, profileId, color },
+      colorWrite.press(),
     );
     if (!mounted.current) return;
     setSaving(false);

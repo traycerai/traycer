@@ -238,6 +238,13 @@ vi.mock("@/lib/host", async (importOriginal) => {
               setProfileRecordEnabled: vi.fn(() =>
                 Promise.resolve({ kind: "ok" as const }),
               ),
+              chosenSignIn: () => ({
+                identityGeneration: 1,
+                accountGeneration: 0,
+                sessionFamily: null,
+                userId: "user-1",
+              }),
+              signInCurrent: () => true,
               environmentCloud: () => ({ onOriginSignIn: () => true }),
             },
           },
@@ -265,6 +272,13 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => {
               setProfileRecordEnabled: vi.fn(() =>
                 Promise.resolve({ kind: "ok" as const }),
               ),
+              chosenSignIn: () => ({
+                identityGeneration: 1,
+                accountGeneration: 0,
+                sessionFamily: null,
+                userId: "user-1",
+              }),
+              signInCurrent: () => true,
               environmentCloud: () => ({ onOriginSignIn: () => true }),
             },
           },

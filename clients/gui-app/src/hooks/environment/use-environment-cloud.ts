@@ -1,7 +1,10 @@
+import {
+  markMayHaveReachedHost,
+  markRequestNotSent,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
 import { useCallback, useMemo } from "react";
 import {
   queryOptions,
-  useMutation,
   useQuery,
   useQueryClient,
   type QueryClient,
@@ -34,7 +37,9 @@ import type {
 } from "@traycer/protocol/host/environment/configuration-contracts";
 import type { EnvironmentHostListResponseV12 } from "@traycer/protocol/host/environment/contracts";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { useSaveNotice } from "@/hooks/environment/use-save-notice";
 import type { HostScopedMutationContext } from "@/hooks/host/use-host-scoped-mutation";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
   callEnvironmentCloud,
   environmentCloudHostError,
@@ -51,6 +56,10 @@ import {
   resolveSubtreeHostClient,
 } from "@/lib/host/binding-host-client";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
+import {
+  SettingsSaveSignInEndedError,
+  type SaveNotice,
+} from "@/lib/environment/settings-save-follow";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { stampHostRpcMethod } from "@/lib/host-rpc-policy/host-method-policy-table";
@@ -375,6 +384,88 @@ export function useEnvironmentCloudOwnRead<
   );
 }
 
+/** A settings save's sign-in and notice, both taken at its press. */
+export interface PressedCloudSave {
+  readonly cloud: EnvironmentCloud | null;
+  readonly notice: SaveNotice;
+}
+
+/**
+ * Takes a press's sign-in, or the one its write was armed with, before
+ * TanStack can hold the save: a held save never borrows a later sign-in.
+ */
+export function useCloudSavePress(): (
+  armed: EnvironmentCloud | null,
+) => PressedCloudSave {
+  const source = useEnvironmentCloud();
+  const notice = useSaveNotice();
+  return useCallback(
+    (armed) => ({
+      cloud: armed ?? (source === null ? null : source()),
+      notice: notice(),
+    }),
+    [source, notice],
+  );
+}
+
+/** {@link useCloudSavePress} for a save sent through `auth`'s own calls. */
+export function useAuthSavePress(
+  auth: { readonly environmentCloud: () => EnvironmentCloud } | null,
+): () => PressedCloudSave {
+  const notice = useSaveNotice();
+  return useCallback(
+    () => ({
+      cloud: auth === null ? null : auth.environmentCloud(),
+      notice: notice(),
+    }),
+    [auth, notice],
+  );
+}
+
+/** Whether the sign-in `pressed` was made on has ended. */
+export function pressedSignInEnded(pressed: PressedCloudSave): boolean {
+  return pressed.cloud !== null && !pressed.cloud.onOriginSignIn();
+}
+
+/**
+ * Runs a save on the sign-in it was pressed on. `run` reads its bearer before
+ * its first await, so no await falls between this check and that read and a
+ * later sign-in's bearer never sends it; an operation begun on the sign-in
+ * sends nothing on its own once it has ended. The failure from then on is the
+ * page's own text, shown only to the account that pressed while its page is
+ * open. A `run` whose failures are answers throws on one once the sign-in has
+ * ended (`pressedSignInEnded`), so it fails the same way.
+ */
+export async function onPressedSignIn<T>(
+  pressed: PressedCloudSave,
+  method: string,
+  pageText: string | null,
+  run: (cloud: EnvironmentCloud | null) => Promise<T>,
+): Promise<T> {
+  const ended = (): boolean => pressedSignInEnded(pressed);
+  if (ended()) {
+    throw markRequestNotSent(
+      new SettingsSaveSignInEndedError(method, pressed.notice, pageText, null),
+    );
+  }
+  try {
+    return await run(pressed.cloud);
+  } catch (error) {
+    if (ended()) {
+      // The run's requests are its own; any of them may have gone out.
+      const failure = new SettingsSaveSignInEndedError(
+        method,
+        pressed.notice,
+        pageText,
+        null,
+      );
+      markMayHaveReachedHost(failure);
+      throw failure;
+    }
+    throw error;
+  }
+}
+
 interface UseEnvironmentCloudMutationArgs<
   Method extends EnvironmentCloudMethod,
   Captured,
@@ -412,24 +503,24 @@ export function useEnvironmentCloudMutation<
   HostScopedMutationContext<Captured>
 > {
   const { method } = args;
-  const begin = useEnvironmentCloudOperation();
+  const press = useCloudSavePress();
   const handOver = useEnvironmentHandOver();
   const queryClient = useQueryClient();
-  return useMutation<
+  return usePressCapturedMutation<
     EnvironmentCloudResponse<Method>,
     HostRpcError,
     RequestOfMethod<HostRpcRegistry, Method>,
+    PressedCloudSave,
     HostScopedMutationContext<Captured>
-  >({
+  >(() => press(args.takeOrigin?.() ?? null), {
     mutationKey: args.mutationKey,
-    mutationFn: (request) => {
-      const origin = args.takeOrigin?.() ?? null;
-      const send =
-        origin === null
-          ? begin()
-          : beginEnvironmentCloudOperation(() => origin, handOver);
-      return send(method, request);
-    },
+    mutationFn: (request, pressed) =>
+      onPressedSignIn(pressed, method, args.errorMessage, (cloud) =>
+        beginEnvironmentCloudOperation(
+          cloud === null ? null : () => cloud,
+          handOver,
+        )(method, request),
+      ),
     onMutate: (variables) => ({
       hostId: null,
       captured:

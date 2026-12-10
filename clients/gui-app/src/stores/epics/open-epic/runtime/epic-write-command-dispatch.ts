@@ -25,6 +25,7 @@ import {
   HostTransportFailureError,
   RetryableTransportError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import type { HostRpcRegistry } from "@/lib/host";
 import type {
@@ -44,8 +45,16 @@ export interface EpicWriteCommandDispatchOptions {
    * a host that no longer owns the stream.
    */
   readonly requester: () => HostRequester<HostRpcRegistry> | null;
+  /** The account the session was opened for, which queued its writes. */
+  readonly owner: string | null;
 }
 
+/**
+ * A queued write finishes for the account that queued it and never goes out
+ * under another (`sendsAsQueueOwner`). Asked here, on every host, because
+ * every send of a command, each retry included, comes through here. A
+ * mismatch is refused as no transport, which the queue holds as `queued`.
+ */
 export function dispatchEpicWriteCommand(
   options: EpicWriteCommandDispatchOptions,
   commandId: string,
@@ -53,7 +62,11 @@ export function dispatchEpicWriteCommand(
 ): Promise<EpicWriteCommandSendReceipt> {
   const requester = options.requester();
   const hostId = requester?.getActiveHostId() ?? null;
-  if (requester === null || hostId === null) {
+  if (
+    requester === null ||
+    hostId === null ||
+    !sendsAsQueueOwner(requester, options.owner)
+  ) {
     return Promise.reject(new EpicWriteCommandTransportUnavailableError());
   }
   return send(options.epicId, requester, commandId, intent).then(

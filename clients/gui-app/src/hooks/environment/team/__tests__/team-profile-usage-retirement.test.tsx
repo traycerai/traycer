@@ -12,6 +12,12 @@ import { useTeamProfileActions } from "@/hooks/environment/team/use-team-profile
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useAuthService: () => ({
+    environmentCloud: () => ({
+      authnBaseUrl: "https://authn.test/",
+      bearer: { kind: "cloud", getBearerToken: () => "token" },
+      onOriginSignIn: () => true,
+      transport: () => Promise.reject(new Error("No request is expected")),
+    }),
     signOutProfileRecord: () => Promise.resolve({ kind: "ok" }),
     removeProfileRecord: () => Promise.resolve({ kind: "ok" }),
   }),
@@ -80,6 +86,7 @@ it.each(["signOut", "remove"] as const)(
         environmentId: "team-a",
         providerId: "codex",
         profileId: "alias-row",
+        pressed: hook.result.current.press(),
       });
     });
     expect(client.getQueryData(usage("one", "local-row"))).toBeUndefined();
@@ -119,6 +126,7 @@ it("does not apply an old team witness to a newer mirrorless list", async () => 
       environmentId: "team-a",
       providerId: "codex",
       profileId: "team-row",
+      pressed: hook.result.current.press(),
     });
   });
   expect(client.getQueryData(usage("former", "local-row"))).toBe("local usage");

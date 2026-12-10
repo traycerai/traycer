@@ -157,6 +157,7 @@ describe("Antigravity cloud API key helpers and CloudProviderApiKeySection", () 
     const setResult = await changeProviderKeyRecordViaHttp(
       AUTHN_BASE,
       "synthetic-bearer",
+      () => true,
       PERSONAL_ENVIRONMENT,
       "antigravity",
       { action: "set", apiKey: "fake-agy-api-key" },
@@ -171,6 +172,7 @@ describe("Antigravity cloud API key helpers and CloudProviderApiKeySection", () 
     const clearResult = await changeProviderKeyRecordViaHttp(
       AUTHN_BASE,
       "synthetic-bearer",
+      () => true,
       PERSONAL_ENVIRONMENT,
       "antigravity",
       { action: "clear" },

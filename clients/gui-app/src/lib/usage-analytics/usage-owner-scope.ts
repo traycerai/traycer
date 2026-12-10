@@ -19,40 +19,52 @@ export interface UsageOwnerOption {
 const USAGE_NO_ENVIRONMENT_VALUE = "none";
 
 export const USAGE_NO_ENVIRONMENT_OWNER: UsageOwnerScope = { kind: "none" };
+export const USAGE_MY_OWNER: UsageOwnerScope = { kind: "mine" };
 
-/**
- * What the dashboard's account-wide read can be scoped to: each environment
- * the person belongs to, in the list's order (Personal first, then one per
- * team, named as Settings names them), then their own usage from computers in
- * no environment. There is no "all" entry: an account-wide read names one
- * owner.
- */
+/** Account-level usage and the caller's readable team scopes. Older hosts list personal sources individually. */
 export function buildUsageOwnerOptions(
   environments: readonly EnvironmentDescriptor[],
+  combinedPersonal: boolean,
 ): readonly UsageOwnerOption[] {
   return [
-    ...environments.map((environment): UsageOwnerOption => ({
-      value: environment.environmentId,
-      owner: {
-        kind: "environment",
-        environmentId: environment.environmentId,
-      },
-      name: environment.ownerKind === "user" ? "Personal" : environment.label,
-      exportName: environment.ownerKind === "user" ? "Personal" : "Team",
-    })),
-    {
-      value: USAGE_NO_ENVIRONMENT_VALUE,
-      owner: USAGE_NO_ENVIRONMENT_OWNER,
-      name: "No environment",
-      exportName: "No environment",
-    },
+    ...(combinedPersonal
+      ? [
+          {
+            value: "mine",
+            owner: USAGE_MY_OWNER,
+            name: "My usage",
+            exportName: "My usage",
+          },
+        ]
+      : []),
+    ...environments
+      .filter(
+        (environment) => !combinedPersonal || environment.ownerKind !== "user",
+      )
+      .map((environment): UsageOwnerOption => ({
+        value: environment.environmentId,
+        owner: {
+          kind: "environment",
+          environmentId: environment.environmentId,
+        },
+        name: environment.ownerKind === "user" ? "Personal" : environment.label,
+        exportName: environment.ownerKind === "user" ? "Personal" : "Team",
+      })),
+    ...(combinedPersonal
+      ? []
+      : [
+          {
+            value: USAGE_NO_ENVIRONMENT_VALUE,
+            owner: USAGE_NO_ENVIRONMENT_OWNER,
+            name: "No environment",
+            exportName: "No environment",
+          },
+        ]),
   ];
 }
 
 export function usageOwnerValue(owner: UsageOwnerScope): string {
-  return owner.kind === "environment"
-    ? owner.environmentId
-    : USAGE_NO_ENVIRONMENT_VALUE;
+  return owner.kind === "environment" ? owner.environmentId : owner.kind;
 }
 
 /**

@@ -115,7 +115,7 @@ export interface StagedSandboxRunDeps {
     AuthService,
     | "createSandbox"
     | "getSandboxCatalogue"
-    | "getSandboxSessionGeneration"
+    | "getAccountGeneration"
     | "getTeamEnvironment"
     | "listSandboxes"
     | "runSandboxVerb"
@@ -193,11 +193,11 @@ interface SandboxSession {
 
 function sandboxSessionCurrent(
   session: SandboxSession,
-  auth: Pick<AuthService, "getSandboxSessionGeneration">,
+  auth: Pick<AuthService, "getAccountGeneration">,
 ): boolean {
   return (
     settledForStartingAccount(session) &&
-    auth.getSandboxSessionGeneration() === session.sessionGeneration
+    auth.getAccountGeneration() === session.sessionGeneration
   );
 }
 
@@ -254,7 +254,7 @@ export async function runStagedSandbox(
   const session: SandboxSession = {
     userId: signedInUserId(),
     lifetime: captureAccountWriteLifetime(),
-    sessionGeneration: deps.auth.getSandboxSessionGeneration(),
+    sessionGeneration: deps.auth.getAccountGeneration(),
   };
   const clientRequestId = useStagedSandboxStore
     .getState()
@@ -1218,7 +1218,7 @@ function stopOrphan(
 ): Promise<void> {
   const context = {
     userId: signedInUserId(),
-    sessionGeneration: deps.auth.getSandboxSessionGeneration(),
+    sessionGeneration: deps.auth.getAccountGeneration(),
   };
   const send = () =>
     deps.auth.runSandboxVerb(
@@ -1243,7 +1243,7 @@ function stopOrphan(
     onSettled: () => {
       if (
         settledForStartingAccount(context) &&
-        deps.auth.getSandboxSessionGeneration() === context.sessionGeneration
+        deps.auth.getAccountGeneration() === context.sessionGeneration
       )
         refreshAfterStopSettled(deps);
     },
