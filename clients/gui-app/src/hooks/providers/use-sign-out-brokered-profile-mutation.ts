@@ -261,11 +261,11 @@ export function useSignOutBrokeredProfile(): UseMutationResult<
   >(() => ({ write: press(), cloud: source === null ? null : source() }), {
     onMutate: () => ({ hostId: client.getActiveHostId() }),
     mutationFn: (connection, { write, cloud }) =>
-      failedOnPress(write, SIGN_OUT_METHOD, async () => {
+      failedOnPress(write, SIGN_OUT_METHOD, null, async () => {
         const ended = await disconnect(client, cloud, connection, queryClient);
         await withHostMutationErrorBoundary(SIGN_OUT_METHOD, async () => {
           try {
-            await sendOnPress(write, SIGN_OUT_METHOD, () =>
+            await sendOnPress(write, SIGN_OUT_METHOD, null, () =>
               client.request(SIGN_OUT_METHOD, {
                 providerId: connection.providerId,
                 profileId: connection.profileId,

@@ -34,6 +34,7 @@ import {
   useLayoutStore,
 } from "@/stores/layout/layout-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 interface CapturedToastAction {
   readonly label: string;
@@ -342,6 +343,57 @@ describe("the microphone while Voice input is off (C4)", () => {
 });
 
 describe("layout_quick_verb analytics (L-19, L-46)", () => {
+  it("discards the outgoing account's pending verb before the next verb", () => {
+    useAuthStore.setState({
+      contextMetadata: { userId: "user-a", username: "user-a" },
+    });
+    const trackSpy = vi.spyOn(Analytics.getInstance(), "track");
+    render(<Harness regionId="todo" />);
+    openMenu();
+    fireEvent.click(screen.getByTestId("layout-quick-verb-todo-hide"));
+    act(() =>
+      useAuthStore.setState({
+        contextMetadata: { userId: "user-b", username: "user-b" },
+      }),
+    );
+    openMenu();
+    fireEvent.click(screen.getByTestId("layout-quick-verb-todo-show"));
+    expect(trackSpy).not.toHaveBeenCalled();
+    toasts.at(-1)?.onAutoClose?.();
+    expect(trackSpy).toHaveBeenCalledExactlyOnceWith(
+      AnalyticsEvent.LayoutQuickVerb,
+      {
+        region: "todo",
+        verb: "show",
+        undone: false,
+      },
+    );
+  });
+
+  it("keeps the pending verb when the same account is republished", () => {
+    useAuthStore.setState({
+      contextMetadata: { userId: "user-a", username: "user-a" },
+    });
+    const trackSpy = vi.spyOn(Analytics.getInstance(), "track");
+    render(<Harness regionId="minimap" />);
+    openMenu();
+    fireEvent.click(screen.getByTestId("layout-quick-verb-minimap-hide"));
+    act(() =>
+      useAuthStore.setState({
+        contextMetadata: { userId: "user-a", username: "user-a" },
+      }),
+    );
+    toasts.at(-1)?.onAutoClose?.();
+    expect(trackSpy).toHaveBeenCalledExactlyOnceWith(
+      AnalyticsEvent.LayoutQuickVerb,
+      {
+        region: "minimap",
+        verb: "hide",
+        undone: false,
+      },
+    );
+  });
+
   it("sends one event with undone: true when Undo is clicked", () => {
     const trackSpy = vi.spyOn(Analytics.getInstance(), "track");
     render(<Harness regionId="minimap" />);
