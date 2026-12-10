@@ -1,5 +1,6 @@
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import { useChatTileComposing } from "@/components/chat/composer/composer-composition";
+import { useServedByCloud } from "@/lib/host/serving-decision";
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import {
@@ -802,6 +803,8 @@ function resolveChatFallbackDecision(args: {
   readonly isChat: boolean;
   readonly isSameHost: boolean;
   readonly hostUnreachable: boolean;
+  /** Traycer cloud serves the app (`useServedByCloud`). */
+  readonly cloudServes: boolean;
   readonly confirmedAbsent: boolean;
   /**
    * The serving pool cannot stream this chat. Read the copy on the same peer.
@@ -855,7 +858,11 @@ function resolveChatFallbackDecision(args: {
     hostUnreachable: args.hostUnreachable,
     isSameHost: args.isSameHost,
   });
-  return { substitute, bannerReason, ownerUserId, readsFromPool: false };
+  // A copy shown because its host is unreachable is read from Traycer cloud
+  // while the cloud serves: the pool answers a chat at rest, and the host the
+  // tab was opened on is the one that cannot.
+  const readsFromPool = substitute && args.hostUnreachable && args.cloudServes;
+  return { substitute, bannerReason, ownerUserId, readsFromPool };
 }
 
 /**
@@ -1728,10 +1735,12 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
       instanceConfirmed,
     }),
   });
+  const cloudServes = useServedByCloud();
   const decision = resolveChatFallbackDecision({
     isChat,
     isSameHost,
     hostUnreachable,
+    cloudServes,
     confirmedAbsent,
     poolCopy: poolCopy.episode !== null,
     poolCopyOwnerUserId: copyOwnerUserId,
