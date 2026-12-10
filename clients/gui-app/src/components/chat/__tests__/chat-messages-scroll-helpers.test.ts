@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import type { LegendListRef } from "@legendapp/list/react";
 import type {
   ChatMessage as ChatMessageModel,
   MessageSegment,
@@ -642,10 +643,16 @@ describe("a saved reading's paragraph", () => {
     );
   }
 
+  interface LaidOut {
+    readonly node: HTMLDivElement;
+    readonly list: LegendListRef;
+    readonly paragraph: Element;
+  }
+
   /** A viewport at 50px over one `width` row at `rowTop`, whose second copy of a
    *  repeated paragraph stands 60px down it. The list also knows a row "other"
    *  at the same place. */
-  function laidOut(rowTop: number, width: number) {
+  function laidOut(rowTop: number, width: number): LaidOut {
     const node = document.createElement("div");
     const row = document.createElement("div");
     row.innerHTML =
@@ -724,10 +731,10 @@ describe("a saved reading's paragraph", () => {
     ).toBe(-120);
   });
 
-  /** The fields saved at anchor `key`, for a reading captured with "row"
-   *  12px above the viewport's top. */
-  function savedAt(rowTop: number, key: string) {
-    const { node, list, paragraph } = laidOut(rowTop, 400);
+  /** The fields saved at anchor `key`, for a reading captured in "row" while
+   *  it stood 12px above the viewport's top, its paragraph 48px below it. */
+  function savedAt(layout: LaidOut, key: string) {
+    const { node, list, paragraph } = layout;
     const row = { rowId: "row", segmentId: null, screenTop: -12 };
     return savedReaderAnchorFields({
       mode: "free-scrolling",
@@ -743,8 +750,8 @@ describe("a saved reading's paragraph", () => {
           blockId: "paragraphs",
           head: "Same",
           occurrence: 1,
-          offsetInRow: 20,
-          screenOffset: 8,
+          offsetInRow: 60,
+          screenOffset: 48,
           rowWidth: 400,
         },
         rows: [row],
@@ -752,15 +759,28 @@ describe("a saved reading's paragraph", () => {
     });
   }
 
-  it("saves the reading while the row stands where it was captured", () => {
-    expect(savedAt(38, "row")).toEqual({ readerAnchorReading: reading });
+  it("saves the reading while the paragraph stands where it was captured", () => {
+    expect(savedAt(laidOut(38, 400), "row")).toEqual({
+      readerAnchorReading: { ...reading, offsetInRow: 60 },
+    });
   });
 
-  it("saves no reading once the row has moved more than 1px since the capture", () => {
-    expect(savedAt(40, "row")).toEqual({});
+  it("saves the paragraph's place in a row a reflow moved to hold it still", () => {
+    const layout = laidOut(18, 300);
+    placeAt(layout.paragraph, 98, 300);
+
+    expect(savedAt(layout, "row")).toEqual({
+      readerAnchorReading: { ...reading, offsetInRow: 80, rowWidth: 300 },
+    });
+  });
+
+  it("saves no reading once the paragraph has moved more than 1px since the capture", () => {
+    expect(savedAt(laidOut(40, 400), "row")).toEqual({});
   });
 
   it("saves no reading when it was captured in a row other than the anchor's", () => {
-    expect(savedAt(38, "other").readerAnchorReading).toBeUndefined();
+    expect(
+      savedAt(laidOut(38, 400), "other").readerAnchorReading,
+    ).toBeUndefined();
   });
 });

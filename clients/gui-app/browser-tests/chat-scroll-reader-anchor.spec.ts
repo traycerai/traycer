@@ -169,8 +169,58 @@ const EVENTS: ReadonlyArray<{
   },
 ];
 
+/** Where the row holding that paragraph starts, down from the viewport's top;
+ *  null when it is not mounted. */
+function rowTopOf(page: Page, paragraph: Paragraph): Promise<number | null> {
+  return page.evaluate((messageId) => {
+    const node = document.querySelector<HTMLElement>(
+      '[data-testid="chat-messages-scroll"]',
+    );
+    const row = node?.querySelector(`[data-message-id="${messageId}"]`);
+    return node === null || row === null || row === undefined
+      ? null
+      : row.getBoundingClientRect().top - node.getBoundingClientRect().top;
+  }, paragraph.messageId);
+}
+
 for (const shape of SHAPES) {
   test.describe(shape.name, () => {
+    test("a remount after the list held the paragraph through a narrowing keeps it where it was", async ({
+      page,
+    }) => {
+      const paragraph = await park(page, shape.query);
+      const rowTop = await rowTopOf(page, paragraph);
+      await page.setViewportSize({ width: 600, height: 700 });
+      await nextFrames(page, 30);
+      await expectHeld(page, paragraph);
+      // The premise: the list held the paragraph by moving its row.
+      const movedRowTop = await rowTopOf(page, paragraph);
+      if (rowTop === null || movedRowTop === null) {
+        throw new Error("the reading row is not mounted");
+      }
+      expect(Math.abs(movedRowTop - rowTop)).toBeGreaterThan(1);
+
+      // It remounts into a third width.
+      await page.evaluate(
+        () =>
+          new Promise<void>((resolve) => {
+            const observer = new MutationObserver(() => {
+              const mounted = document.querySelector(
+                '[data-testid="chat-messages-scroll"]',
+              );
+              if (mounted !== null) return;
+              observer.disconnect();
+              document.body.style.width = "480px";
+              resolve();
+            });
+            observer.observe(document.body, { childList: true, subtree: true });
+            window.__chatScrollProbe.remountLater(true);
+          }),
+      );
+      await nextFrames(page, 30);
+      await expectHeld(page, paragraph);
+    });
+
     for (const event of EVENTS) {
       test(`${event.name} leaves the paragraph at the top where it was`, async ({
         page,

@@ -116,6 +116,12 @@ export interface ChatScrollProbe {
   readonly finishTurn: () => void;
   /** The host voids the index under a new epoch; the client resnapshots. */
   readonly reindex: () => void;
+  /** Ranges requested from now on wait for `releaseRanges`. */
+  readonly holdRanges: () => void;
+  /** Answers every held range at once, and stops holding. */
+  readonly releaseRanges: () => void;
+  /** The host removes this turn's two messages and re-indexes. */
+  readonly dropTurn: (turn: number) => void;
   /** The double starts a turn this client did not send and publishes a
    *  re-index. */
   readonly startForeignTurn: () => void;

@@ -5843,11 +5843,25 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       scrollToEnd(false, "saved-anchor-gone");
     });
   });
-  // A whole-row anchor clamped to a nearby row keeps that landing. A mount
-  // parked at the tail has landed nowhere, and a part of a turn has no neighbour
-  // to settle for, so those follow the latest once the saved row is proved gone.
+  // A whole-row anchor clamped to a nearby row keeps that landing. So does a
+  // saved row drawn cold, at the landing its placeholder gave: the coordinate
+  // held for its hydration is released, and that landing is the reader's to
+  // save. A mount parked at the tail has landed nowhere, and a part of a turn
+  // has no neighbour to settle for, so those follow the latest once the saved
+  // row is proved gone.
   const retireGoneAnchor = useEffectEvent((): void => {
-    if (initialParkAtEnd || isSavedTurnPart) followLatestOverGoneAnchor();
+    if (initialParkAtEnd || isSavedTurnPart) {
+      followLatestOverGoneAnchor();
+      return;
+    }
+    if (!holdsSavedCoordinate) return;
+    pendingHydrationRestoreAnchorIdRef.current = null;
+    forgetPendingHydrationRestore(identity);
+    acceptExhaustedPersistedRestoreFallback(
+      restorePersistencePendingRef,
+      pendingMeasuredFreeRestoreRef,
+    );
+    followLatchRef.current?.noteRestoreLanded();
   });
   // A steer renamed the saved turn's rows, so the saved id itself never
   // arrives. Replay the part a drawn slice now names; once every slice is

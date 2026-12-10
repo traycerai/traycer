@@ -20,7 +20,7 @@ import type {
 } from "@/stores/chats/chat-tab-state-cache";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 
-/** How far the row may stand from where the reader's anchor saw it. */
+/** How far the reading may stand from where the reader's anchor saw it. */
 const SAVED_READING_HELD_PX = 1;
 /** How far two widths of a row may differ and still lay it out alike. */
 const SAVED_READING_SAME_WIDTH_PX = 1;
@@ -216,9 +216,15 @@ export function readingViewOffset(
   return viewOffset - shift;
 }
 
-/** The reader's anchor, when it reads in row `key` and was taken with the row
- *  where it stands now: one taken before the reader's last move describes
- *  another view. */
+/** The reader's anchor, when it reads in row `key` and still describes the
+ *  view; one taken before the reader's last move describes another, and has
+ *  moved both its row and its element.
+ *  - Its row stands where the anchor saw it: the reading is as it was taken,
+ *    even when a width change has just reflowed the row and the list has not
+ *    held the element yet.
+ *  - Its element does: the list held it through a reflow by moving its row,
+ *    so the reading is where the element sits in the row now, at the row's
+ *    width now. */
 function savedReaderAnchorReading(
   list: LegendListRef,
   scrollableNode: Element,
@@ -234,21 +240,12 @@ function savedReaderAnchorReading(
   ) {
     return null;
   }
-  const { rowId, segmentId, screenTop } = reading.row;
+  const { rowId, segmentId } = reading.row;
   if ((segmentId === null ? rowId : `${rowId}#${segmentId}`) !== key) {
     return null;
   }
   const row = renderedRow(list, key);
-  if (
-    row === null ||
-    Math.abs(
-      row.getBoundingClientRect().top -
-        scrollableNode.getBoundingClientRect().top -
-        screenTop,
-    ) > SAVED_READING_HELD_PX
-  ) {
-    return null;
-  }
+  if (row === null) return null;
   const named = {
     blockId: reading.blockId,
     tagName: reading.element.tagName,
@@ -258,12 +255,33 @@ function savedReaderAnchorReading(
     reading.element,
   );
   if (occurrence === -1) return null;
+  const viewportTop = scrollableNode.getBoundingClientRect().top;
+  const rowBox = row.getBoundingClientRect();
+  if (
+    Math.abs(rowBox.top - viewportTop - reading.row.screenTop) <=
+    SAVED_READING_HELD_PX
+  ) {
+    return {
+      key,
+      ...named,
+      occurrence,
+      offsetInRow: reading.offsetInRow,
+      rowWidth: reading.rowWidth,
+    };
+  }
+  const elementTop = reading.element.getBoundingClientRect().top;
+  if (
+    Math.abs(elementTop - viewportTop - reading.screenOffset) >
+    SAVED_READING_HELD_PX
+  ) {
+    return null;
+  }
   return {
     key,
     ...named,
     occurrence,
-    offsetInRow: reading.offsetInRow,
-    rowWidth: reading.rowWidth,
+    offsetInRow: elementTop - rowBox.top,
+    rowWidth: rowBox.width,
   };
 }
 

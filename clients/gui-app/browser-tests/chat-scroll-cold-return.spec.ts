@@ -404,6 +404,55 @@ test.describe("a cold return over a saved position the list cannot name yet", ()
     });
   }
 
+  test("a cold whole row that a complete index removes ends its restore and lets the reader's position save", async ({
+    page,
+  }) => {
+    await coldMount(page, LONG_ROW_ANCHOR, SPLIT_TURN, true);
+    // Held ranges keep the saved row cold until it is gone.
+    await page.evaluate(() => window.__chatScrollProbe.holdRanges());
+    await page.waitForFunction(
+      (key) => window.__chatScrollProbe.isPlaceholder(key) === true,
+      LONG_ROW,
+      { polling: "raf" },
+    );
+    expect(
+      await page.evaluate(
+        () => window.__chatScrollProbe.pendingRestore() !== null,
+      ),
+      "the restore is waiting on the cold row",
+    ).toBe(true);
+
+    await page.evaluate(() => window.__chatScrollProbe.dropTurn(202));
+    await page.waitForFunction(
+      (key) => {
+        const probe = window.__chatScrollProbe;
+        return (
+          probe.windowState()?.skeletonComplete === true &&
+          probe.ordinalOf(key) === null
+        );
+      },
+      LONG_ROW,
+      { polling: "raf" },
+    );
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.__chatScrollProbe.pendingRestore() === null),
+      )
+      .toBe(true);
+    await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+    await settle(page, 20);
+
+    // The unmount saves the position the reader is left at.
+    await page.evaluate(() => window.__chatScrollProbe.remountLater(true));
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () => window.__chatScrollProbe.saved()?.anchorMessageId ?? null,
+        ),
+      )
+      .not.toBe(LONG_ROW);
+  });
+
   test("a part of a long turn waits at the tail, then lands exactly", async ({
     page,
   }) => {
