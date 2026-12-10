@@ -22,6 +22,7 @@ import {
   MOBILE_RETENTION_PROFILE,
   TraycerApp,
   hostRpcRegistry,
+  setCanvasPageOpener,
   setMobileApp,
   setMobileAppPlatform,
   setPhoneLayoutOnly,
@@ -58,6 +59,7 @@ import { MobileLinkCodeScanner } from "../link-code-scanner";
 import { MobileLinkLoginDeepLinks } from "../link-login-deep-links";
 import { MobileStatusBarTap } from "../status-bar-tap";
 import { MobileSystemBack } from "../system-back";
+import { openCanvasPage } from "../canvas-page";
 import {
   MobilePushRegistration,
   pushRegistrationTarget,
@@ -203,6 +205,10 @@ function bootstrap(): void {
   // mounting the phone shell while `md:` utilities still turn on would paint
   // desktop controls over it.
   setPhoneLayoutOnly(Capacitor.isNativePlatform());
+  // iOS draws a canvas in a page of its own under the app's, so that WebKit
+  // can paint it at the size it is shown (`src/canvas-page.ts`). Chromium
+  // already does, so Android keeps the canvas in the app's page.
+  if (Capacitor.getPlatform() === "ios") setCanvasPageOpener(openCanvasPage);
   // PRODUCT flag, not layout: unlocks mobile-app-only UX policy such as the
   // single-composer draft model and the link-code sign-in entry. See gui-app's
   // `src/lib/mobile-app.ts` for how this differs from the viewport signal.

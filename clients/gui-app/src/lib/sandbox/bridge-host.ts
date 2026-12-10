@@ -316,14 +316,19 @@ const utf8 = new TextEncoder();
 /**
  * Only plain objects, arrays and primitives: a structured clone can also carry
  * an ArrayBuffer, a Map, a Date or a boxed string, none of which is JSON.
+ *
+ * A plain object is one whose prototype is an `Object.prototype`: the one
+ * prototype with none of its own. Asked that way, an object from another
+ * page passes too: a board's message arrives in the page its frame is in,
+ * which on iOS is the canvas's own page (`lib/canvas-page.ts`).
  */
 function isJsonTree(value: unknown): boolean {
   if (typeof value !== "object" || value === null) return true;
   const prototype: unknown = Object.getPrototypeOf(value);
   if (
     !Array.isArray(value) &&
-    prototype !== Object.prototype &&
-    prototype !== null
+    prototype !== null &&
+    Object.getPrototypeOf(prototype) !== null
   ) {
     return false;
   }
