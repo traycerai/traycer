@@ -18,11 +18,24 @@ const mocks = vi.hoisted(() => ({
   toastError: vi.fn(),
 }));
 
+const bound = vi.hoisted(
+  (): { binding: RealSignInBinding["binding"] | null } => ({ binding: null }),
+);
+vi.mock("@/lib/host/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
+  useHostBinding: () => bound.binding,
+}));
+
 vi.mock("sonner", () => ({
   toast: { error: mocks.toastError },
 }));
 
 import type { LandingBrowserSessionEntries } from "../landing-terminal-authority-fleet";
+import {
+  createRealSignInBinding,
+  type RealSignInBinding,
+} from "@/hooks/environment/__tests__/real-sign-in-binding";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   LANDING_BROWSER_TAB_CAP,
   landingBrowserCapMessage,
@@ -176,6 +189,9 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   useLandingPanelStore.getState().resetForTests();
+  bound.binding = null;
+  useAuthStore.getState().setSignedOut();
+  vi.unstubAllGlobals();
 });
 
 describe("useLandingBrowserOpenLink", () => {
@@ -217,6 +233,52 @@ describe("useLandingBrowserOpenLink", () => {
     expect(useLandingPanelStore.getState().activeInstanceId).toBe(
       popup.instanceId,
     );
+  });
+
+  it("sends nothing for a popup queued behind another one whose sign-in ended", async () => {
+    const signIn = await createRealSignInBinding();
+    try {
+      bound.binding = signIn.binding;
+      const deferred = deferredOpenTab();
+      const { result } = renderOpener(
+        sessionsState({ openTab: deferred.openTab }),
+      );
+      useLandingPanelStore.getState().addTab(RAISING_TAB);
+      await act(async () => {
+        result.current.open(
+          RAISING_TAB,
+          "https://example.com/one",
+          "background",
+        );
+        result.current.open(
+          RAISING_TAB,
+          "https://example.com/two",
+          "background",
+        );
+        await Promise.resolve();
+      });
+      await waitFor(() => {
+        expect(deferred.calls).toHaveLength(1);
+      });
+
+      await signIn.switchTo("user-b");
+      await act(async () => {
+        deferred.settle?.({
+          sessionId: "raising-session",
+          tabId: "popup-tab",
+          handoffToken: null,
+        });
+        await Promise.resolve();
+      });
+      await waitFor(() => {
+        expect(result.current.pendingHostIds).toEqual([]);
+      });
+
+      expect(deferred.calls).toHaveLength(1);
+      expect(mocks.toastError).not.toHaveBeenCalled();
+    } finally {
+      signIn.dispose();
+    }
   });
 
   it("leaves the reader on their row for a background open", async () => {

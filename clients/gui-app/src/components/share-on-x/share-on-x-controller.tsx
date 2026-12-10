@@ -191,15 +191,27 @@ export function ShareOnXController(): ReactNode {
 
   useEffect(() => subscribeSentChatMessages(onSentMessage), []);
 
-  // A gate that closes while the toast is up takes it down unrecorded: the
-  // person never chose, so the claim's short cooldown stands.
-  useEffect(() => {
+  // A retired showing is not a choice, even if its claim is still pending.
+  const retireShowing = useEffectEvent(() => {
     const showing = showingRef.current;
-    if (canAsk || showing === null) return;
+    if (showing === null) return;
     showing.settled = true;
     showingRef.current = null;
     toast.dismiss(SHARE_NUDGE_TOAST_ID);
+  });
+
+  useEffect(() => {
+    if (!canAsk) retireShowing();
   }, [canAsk]);
+
+  useEffect(
+    () =>
+      useAuthStore.subscribe((next, previous) => {
+        if (next.contextMetadata?.userId !== previous.contextMetadata?.userId)
+          retireShowing();
+      }),
+    [],
+  );
 
   if (dialog === null) return null;
   return (

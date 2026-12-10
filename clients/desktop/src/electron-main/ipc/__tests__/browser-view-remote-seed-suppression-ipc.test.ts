@@ -193,7 +193,11 @@ vi.mock("../../browser-view/browser-view-manager", () => ({
 vi.mock("../../browser-view/browser-session", () => {
   const durableSession = { partition: "persist:traycer-browser" };
   return {
-    BROWSER_VIEW_PARTITION: "persist:traycer-browser",
+    browserPrimaryRemovalGeneration: () => 0,
+    browserPrimaryUnsentRemovalSites: () => [],
+    browserPrimarySiteRemovedSince: () => false,
+    durablePrimaryPartition: () => "persist:traycer-browser",
+    setBrowserPrimaryAccount: vi.fn(() => true),
     createBrowserViewWebPreferences: vi.fn(() => ({})),
     cancelBrowserViewDownload: vi.fn(),
     setBrowserViewOnScreenProbe: vi.fn(),
@@ -363,10 +367,10 @@ describe("browser-view-ipc wrapObservedRemoteSeedSession self-seed suppression (
       cookies: jar.cookies,
       emit: (delta) => deltas.push(delta),
       now: () => Date.now(),
-      monotonicNow: () => performance.now(),
+      removalGraceClock: null,
       coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
-      includeSessionCookieRemovals: true,
-      startupRemovalGrace: false,
+      singleHome: true,
+      onSiteRemoval: () => undefined,
       onLocalCookieWrite: () => undefined,
     });
     observer.attach();
@@ -410,6 +414,14 @@ describe("browser-view-ipc wrapObservedRemoteSeedSession self-seed suppression (
             },
           ],
           origins: [],
+          forgetLedgerAcked: 0,
+          primaryJar: {
+            userId: null,
+            unansweredRemovalSites: null,
+            unsentRemovalSites: [],
+            removalGeneration: 0,
+          },
+          homePartition: null,
         },
       },
       { session: remoteSession },
@@ -446,6 +458,14 @@ describe("browser-view-ipc wrapObservedRemoteSeedSession self-seed suppression (
             },
           ],
           origins: [],
+          forgetLedgerAcked: 0,
+          primaryJar: {
+            userId: null,
+            unansweredRemovalSites: null,
+            unsentRemovalSites: [],
+            removalGeneration: 0,
+          },
+          homePartition: null,
         },
       },
       { session: remoteSession },

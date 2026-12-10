@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   BrowserSessionReleaseRequest,
   BrowserViewEnsureTab,
+  BrowserViewSeed,
 } from "../../browser-view/browser-view-port";
 import type { BrowserSessionProfile } from "../../browser-view/browser-session";
 import {
@@ -131,7 +132,12 @@ vi.mock("../../browser-view/browser-view-manager", () => ({
 vi.mock("../../browser-view/browser-session", () => {
   const durableSession = { partition: "persist:traycer-browser" };
   return {
-    BROWSER_VIEW_PARTITION: "persist:traycer-browser",
+    browserPrimaryRemovalGeneration: () => 0,
+    browserPrimaryUnsentRemovalSites: () => [],
+    browserPrimarySiteRemovedSince: () => false,
+    BROWSER_VIEW_EPHEMERAL_PARTITION: "traycer-browser-ephemeral",
+    durablePrimaryPartition: () => "persist:traycer-browser",
+    setBrowserPrimaryAccount: vi.fn(() => true),
     createBrowserViewWebPreferences: vi.fn(() => ({})),
     cancelBrowserViewDownload: vi.fn(),
     setBrowserViewOnScreenProbe: vi.fn(),
@@ -406,7 +412,15 @@ describe("browser-view-ipc remote partition and primary-jar isolation", () => {
     // The remote partition keeps it for its own site clears.
     expect(state.visitedRemoteUrls).toEqual(["https://app.example.test/home"]);
 
-    const seedPayload: BrowserStorageState = {
+    const seedPayload: BrowserViewSeed = {
+      forgetLedgerAcked: 0,
+      primaryJar: {
+        userId: null,
+        unansweredRemovalSites: null,
+        unsentRemovalSites: [],
+        removalGeneration: 0,
+      },
+      homePartition: null,
       cookies: [
         {
           name: "sid",
