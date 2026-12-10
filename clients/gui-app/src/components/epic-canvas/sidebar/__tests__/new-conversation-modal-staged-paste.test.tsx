@@ -26,7 +26,13 @@ import {
   typedPathSpans,
 } from "@/lib/composer/__tests__/file-drop-fixtures";
 import { createAppQueryClient } from "@/lib/query-client";
-import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
+import {
+  newChatDraftRememberSynced,
+  setNewConversationAnnotations,
+  useNewConversationModalStore,
+} from "@/stores/epics/new-conversation-modal-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { createStubBrowserAnnotationPayloadFor } from "@/lib/browser-view/annotation/__tests__/browser-annotation-fixtures";
 import { emptyLandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-store";
 import {
   useStagedSandboxStore,
@@ -265,7 +271,7 @@ describe("new-conversation modal mounted editor host updates", () => {
     expect(JSON.stringify(editorDocument())).toContain("!same body");
   });
 
-  it.each(["workspace", "document"] as const)(
+  it.each(["workspace", "annotation", "document", "document-ack"] as const)(
     "keeps the right body when a local %s edit follows a pending host body",
     async (edit) => {
       const initial = typed("original body");
@@ -302,15 +308,56 @@ describe("new-conversation modal mounted editor host updates", () => {
               ],
             );
         });
+      } else if (edit === "annotation") {
+        const { payload } = createStubBrowserAnnotationPayloadFor({
+          annotationId: "annotation-1",
+          tabId: "tab-1",
+          sessionId: "session-1",
+          comment: "",
+        });
+        const prior = useAuthStore.getState().contextMetadata;
+        try {
+          act(() => {
+            useAuthStore.setState({ contextMetadata: { userId: "account-a", username: "account-a" } });
+            setNewConversationAnnotations("epic-1", "account-a", [{
+              kind: "browser-annotation",
+              ...payload,
+              source: {
+                kind: "browser",
+                tabId: payload.tabId,
+                sessionId: payload.sessionId,
+                origin: payload.origin,
+                pageUrl: payload.pageUrl,
+                pageTitle: payload.pageTitle,
+              },
+              imageFileName: "crop.png",
+              imageHash: "a".repeat(64),
+            }]);
+          });
+        } finally {
+          act(() => useAuthStore.setState({ contextMetadata: prior }));
+        }
       } else {
         act(() => editor.focusAtEnd("hold-view"));
         await userEvent.keyboard("!");
         expected = editorDocument();
         expect(JSON.stringify(expected)).toContain("original body!");
       }
+      const generationBeforeReady = editor.draftGeneration();
+      if (edit === "document-ack") {
+        const patch = useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"];
+        if (patch === undefined) throw new Error("expected the local draft");
+        act(() => newChatDraftRememberSynced(DEFAULT_NEW_CHAT_DRAFT_ID, 3, patch.generation));
+        await applyIncomingDraftDocument({
+          ...newChatDocument(4, expected, DEFAULT_NEW_CHAT_DRAFT_ID),
+          workspace: { folders: [], folderInfoByPath: {}, primaryPath: null },
+        });
+      }
       isReady.mockReturnValue(true);
       act(() => ready());
       expect(editorDocument()).toEqual(expected);
+      if (edit === "document-ack")
+        expect(editor.draftGeneration()).toBe(generationBeforeReady);
       expect(
         useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
           ?.content,
@@ -318,9 +365,13 @@ describe("new-conversation modal mounted editor host updates", () => {
       const write = collectDraftMirrorDirtyWrites(SESSION_HOST_ID).find(
         ({ write }) => write.draftId === DEFAULT_NEW_CHAT_DRAFT_ID,
       );
-      if (write === undefined || write.write.kind !== "new-chat")
-        throw new Error("expected the new-chat mirror write");
-      expect(write.write.portable.content).toEqual(expected);
+      if (edit === "document-ack") {
+        expect(write).toBeUndefined();
+      } else {
+        if (write === undefined || write.write.kind !== "new-chat")
+          throw new Error("expected the new-chat mirror write");
+        expect(write.write.portable.content).toEqual(expected);
+      }
       isReady.mockRestore();
     },
   );
