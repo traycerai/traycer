@@ -95,12 +95,10 @@ import {
   type StripItem,
 } from "@/stores/tabs/layout";
 import { stripItemGroupId } from "@/stores/tabs/tab-groups";
-import type {
-  OrganizationAction,
-  OrganizationView,
-} from "@traycer/protocol/host/organization/contracts";
+import type { OrganizationView } from "@traycer/protocol/host/organization/contracts";
 import {
   useOrganization,
+  type OrganizationCommandAction,
   type OrganizationContextValue,
 } from "@/hooks/organization/organization-context";
 import { getHeaderTabs } from "@/stores/tabs/use-header-tabs";
@@ -127,6 +125,7 @@ import { useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { useHostBinding } from "@/lib/host";
+import { useWritePress } from "@/hooks/use-write-press";
 import {
   insertionIndexForTarget,
   insertionIndexFromPointer,
@@ -1199,7 +1198,7 @@ function organizationGroupAction(
   view: OrganizationView,
   stripItemId: string,
   groups: DroppedGroups,
-): OrganizationAction | null {
+): OrganizationCommandAction | null {
   const state = useTabsStore.getState();
   const taskIdsOf = (item: StripItem): ReadonlyArray<string> =>
     flattenStripItemRefs(item).flatMap((ref) => {
@@ -1805,6 +1804,7 @@ export function RootDndProvider(props: RootDndProviderProps) {
   // the nearest hook context to that commit.
   const queryClient = useQueryClient();
   const hostBinding = useHostBinding();
+  const press = useWritePress();
 
   /**
    * THE single teardown for a gesture. Every exit from drag-end and drag-cancel
@@ -1917,6 +1917,7 @@ export function RootDndProvider(props: RootDndProviderProps) {
             panelId: reparent.panelId,
             viewTabId: reparent.viewTabId,
             queryClient,
+            press: press(),
           }).catch((error: unknown) => {
             appLogger.error(
               "[epic-dnd] sidebar reparent commit rejected; the gesture already ended",
@@ -1965,6 +1966,7 @@ export function RootDndProvider(props: RootDndProviderProps) {
       navigate,
       navigateNested,
       organization,
+      press,
       queryClient,
       updateDropPreview,
     ],

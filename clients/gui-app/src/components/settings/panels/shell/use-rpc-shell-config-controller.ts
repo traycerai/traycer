@@ -101,7 +101,7 @@ function laterLegSave(
   return pending.kind === "refused" &&
     pending.error instanceof SettingsSaveSignInEndedError &&
     writePressEnded(write)
-    ? { kind: "refused", error: pressEndedError(write, method, null) }
+    ? { kind: "refused", error: pressEndedError(write, method, null, null) }
     : pending;
 }
 
@@ -318,14 +318,14 @@ export function useRpcShellConfigController(props: {
           value: rename.value,
           executableWriteGrant: null,
         };
-        await failedOnPress(write, "config.env.set", async () =>
+        await failedOnPress(write, "config.env.set", null, async () =>
           sendFollowedSave(
             pendingOnPress(
               write,
               await prepare({ method: "config.env.set", request: set }),
             ),
             () =>
-              sendOnPress(write, "config.env.set", () =>
+              sendOnPress(write, "config.env.set", null, () =>
                 pressedClient.request("config.env.set", set),
               ),
             () => Promise.resolve(envSetAnswer(set)),
@@ -333,7 +333,7 @@ export function useRpcShellConfigController(props: {
         );
         if (rename.oldKey.length === 0) return;
         const remove = { key: rename.oldKey };
-        await failedOnPress(write, "config.env.delete", async () =>
+        await failedOnPress(write, "config.env.delete", null, async () =>
           sendFollowedSave(
             pendingOnPress(
               write,
@@ -344,7 +344,7 @@ export function useRpcShellConfigController(props: {
               ),
             ),
             () =>
-              sendOnPress(write, "config.env.delete", () =>
+              sendOnPress(write, "config.env.delete", null, () =>
                 pressedClient.request("config.env.delete", remove),
               ),
             () => Promise.resolve(envDeleteAnswer(remove)),
