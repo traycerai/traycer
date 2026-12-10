@@ -753,9 +753,10 @@ jobs:
             /^protocol\/src\/config\// ||
             /^clients\/shared\/(auth|platform|test-fixtures)\// ||
             /^clients\/desktop\/src\/electron-main\/(auth|ipc|desktop-state|windows|app|__tests__)\// ||
-            /^(protocol|clients\/desktop)\/vitest[^/]*\.ts$/ ||
+            /^(protocol|clients\/desktop)\/vitest.*\.ts$/ ||
             /^scripts\/(vitest-run-temp|test-worker-environment|test-poll-lasts-its-test)\.ts$/ ||
-            /^(package\.json|bun\.lock|nx\.json|tsconfig[^\/]*\.json)$/ ||
+            /^(package\.json|bun\.lock|nx\.json)$/ ||
+            (/^tsconfig.*\.json$/ && index($0, "/") == 0) ||
             /^\.github\/workflows\/test\.yml$/ { print }
           ')
           if [ -n "$relevant" ]; then

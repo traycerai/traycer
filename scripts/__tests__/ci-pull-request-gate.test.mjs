@@ -8,9 +8,19 @@
 // against the last GREEN push (scripts/ci-last-green-sha.sh), and trunk-red
 // watches every push workflow.
 
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { execFileSync, spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
@@ -55,6 +65,89 @@ const DISPATCHABLE = [
 
 const LAST_GREEN = "scripts/ci-last-green-sha.sh";
 const PUSH_SCOPE = "scripts/ci-push-scope.sh";
+
+describe("Windows credential change filter", () => {
+  const job = parse(readFileSync(join(WORKFLOWS_DIR, "test.yml"), "utf8")).jobs[
+    "windows-credentials-changes"
+  ];
+  const filterStep = job.steps.find((step) => step.id === "filter");
+  const run = String(filterStep.run);
+  const withRepo = (test) => {
+    const directory = mkdtempSync(join(tmpdir(), "credential-filter-"));
+    try {
+      const git = (...args) =>
+        execFileSync("git", args, { cwd: directory, encoding: "utf8" }).trim();
+      git("init", "-q");
+      git("config", "user.email", "test@example.com");
+      git("config", "user.name", "Test");
+      writeFileSync(join(directory, "seed"), "seed\n");
+      git("add", "seed");
+      git("commit", "-qm", "base");
+      const base = git("rev-parse", "HEAD");
+      test({ directory, git, base });
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  };
+
+  const runFilter = (directory, output, prBase) =>
+    spawnSync("bash", ["-c", run], {
+      cwd: directory,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        EVENT: "pull_request",
+        PR_BASE: prBase,
+        PUSH_BASE: "",
+        GITHUB_OUTPUT: output,
+      },
+    });
+
+  it("runs when credential consumers or their test setup change", () => {
+    const paths = [
+      "protocol/src/config/data-root.ts",
+      "clients/shared/auth/auth-validation.ts",
+      "clients/desktop/src/electron-main/ipc/auth-token-store-ipc.ts",
+      "clients/shared/platform/watch-path.ts",
+      "protocol/vitest.config.ts",
+      "scripts/test-worker-environment.ts",
+      "protocol/src/config/__tests__/credentials.test.ts",
+    ];
+    for (const path of paths) {
+      withRepo(({ directory, git, base }) => {
+        const file = join(directory, path);
+        mkdirSync(join(file, ".."), { recursive: true });
+        writeFileSync(file, "change\n");
+        git("add", "--", path);
+        git("commit", "-qm", `change ${path}`);
+        const output = join(directory, "github-output");
+        writeFileSync(output, "");
+        const result = runFilter(directory, output, base);
+        expect(result.status, `${path}: ${result.stderr}`).toBe(0);
+        expect(readFileSync(output, "utf8"), path).toContain("run=true");
+      });
+    }
+  });
+
+  it("runs when a pull request has no usable base and skips unrelated changes", () => {
+    withRepo(({ directory, git, base }) => {
+      const output = join(directory, "github-output");
+      writeFileSync(join(directory, "unrelated.ts"), "change\n");
+      git("add", "unrelated.ts");
+      git("commit", "-qm", "unrelated");
+
+      writeFileSync(output, "");
+      const missingBase = runFilter(directory, output, "");
+      expect(missingBase.status).toBe(0);
+      expect(readFileSync(output, "utf8")).toContain("run=true");
+
+      writeFileSync(output, "");
+      const unrelated = runFilter(directory, output, base);
+      expect(unrelated.status, unrelated.stderr).toBe(0);
+      expect(readFileSync(output, "utf8")).toContain("run=false");
+    });
+  });
+});
 
 // The workflows whose push run decides inside itself, through a `changes` job
 // that calls `ci-push-scope.sh` and job-level `if`s that read its answer.
