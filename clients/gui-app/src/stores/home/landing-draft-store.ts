@@ -1721,7 +1721,18 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         // reaches the host with the next content edit.
         set((state) => ({
           drafts: state.drafts.map((d) =>
-            d.id === id ? { ...d, selection, lastTouchedAt: Date.now() } : d,
+            d.id === id
+              ? {
+                  ...d,
+                  selection,
+                  lastTouchedAt:
+                    desktopProjectionBridge !== null &&
+                    d.adoption.state === "unadopted" &&
+                    d.generation === 0
+                      ? d.lastTouchedAt
+                      : Date.now(),
+                }
+              : d,
           ),
         }));
       },
@@ -2795,11 +2806,13 @@ function sameWorkspaceFolderInfoByPath(
 ): boolean {
   const aKeys = Object.keys(a);
   const bKeys = Object.keys(b);
-  if (!sameStringArrays(aKeys, bKeys)) return false;
+  if (aKeys.length !== bKeys.length) return false;
   return aKeys.every((key) => {
     const aInfo = a[key];
     const bInfo = b[key];
     return (
+      Object.hasOwn(b, key) &&
+      bInfo !== undefined &&
       aInfo.path === bInfo.path &&
       aInfo.name === bInfo.name &&
       aInfo.hostId === bInfo.hostId &&
@@ -3520,9 +3533,7 @@ function landingRowFromHostDocument(
     id: document.draftId,
     content,
     selection: sameContent ? existing.selection : document.portable.selection,
-    lastTouchedAt: sameContent
-      ? existing.lastTouchedAt
-      : document.lastTouchedAt,
+    lastTouchedAt: document.lastTouchedAt,
     ...preferences,
     workspace,
     adoption: { state: "adopted", hostId: document.adoption.hostId },
