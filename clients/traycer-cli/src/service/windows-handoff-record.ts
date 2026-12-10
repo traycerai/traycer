@@ -90,10 +90,26 @@ const hostHandoffFailureSchema = z.strictObject({
 });
 
 export type HostHandoffFailure = z.infer<typeof hostHandoffFailureSchema>;
+export type HostHandoffStatus =
+  | HostHandoffFailure
+  | {
+      readonly kind: "interrupted-order-unknown";
+      readonly message: string;
+    };
 
-export const hostHandoffFailureReceiptSchema = hostHandoffFailureSchema.extend({
-  supersededDeadWorkerIds: z.array(handoffIdSchema).optional(),
-});
+export const hostHandoffFailureReceiptSchema = z.union([
+  hostHandoffFailureSchema.extend({
+    supersededDeadWorkerIds: z.array(handoffIdSchema).optional(),
+  }),
+  z.strictObject({
+    kind: z.literal("cleared"),
+    supersededDeadWorkerIds: z.array(handoffIdSchema),
+  }),
+]);
+
+export type HostHandoffReceipt = z.infer<
+  typeof hostHandoffFailureReceiptSchema
+>;
 
 export function windowsHandoffErrorOutcome(
   error: CliError,

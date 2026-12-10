@@ -32,7 +32,7 @@ import {
 } from "../host/parked-activation-relaunch";
 import { describeUpdateLockHolder } from "../host/update-contender";
 import { readWindowsHostHandoffFailure } from "../service/windows-host-stop";
-import type { HostHandoffFailure } from "../service/windows-handoff-record";
+import type { HostHandoffStatus } from "../service/windows-handoff-record";
 import { makeColorizer, shouldUseColor, type Colorizer } from "../runner/ansi";
 import type { Environment } from "../runner/environment";
 import type { CommandFn, CommandResult } from "../runner/runner";
@@ -88,7 +88,7 @@ interface HostStatusOutput {
    * this is the only thing here that moves while one runs.
    */
   readonly updateLockHolder: string | null;
-  readonly lastHandoffFailure?: HostHandoffFailure;
+  readonly lastHandoffFailure?: HostHandoffStatus;
 }
 
 export interface HostStatusUpdateAttempt {
@@ -316,7 +316,9 @@ function renderHumanStatus(
     lines.push(...kvBlock(c, lastUpdateRows(c, output.lastUpdateAttempt)));
   }
 
-  if (output.lastHandoffFailure !== undefined) {
+  if (output.lastHandoffFailure?.kind === "interrupted-order-unknown") {
+    lines.push("", output.lastHandoffFailure.message);
+  } else if (output.lastHandoffFailure !== undefined) {
     const { command, kind, message } = output.lastHandoffFailure;
     const result =
       kind === "no-relaunch"

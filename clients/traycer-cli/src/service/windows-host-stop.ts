@@ -1,5 +1,6 @@
 export {
   clearWindowsHostHandoffFailure,
+  handoffWindowsDataMove,
   handoffWindowsHostStop,
   readWindowsHostHandoffFailure,
   refuseWindowsMaintenanceInJob,

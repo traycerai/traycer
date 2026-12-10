@@ -486,3 +486,20 @@ export function toCliError(err: unknown): CliError {
     exitCode: 1,
   });
 }
+
+export function processFatalCommandError(result: {
+  readonly exitCode: number;
+  readonly data: unknown;
+  readonly error?: Pick<CliErrorInit, "code" | "message" | "details"> | null;
+}): CliError {
+  const details =
+    result.error == null
+      ? { commandExitCode: result.exitCode, commandResult: result.data }
+      : { commandExitCode: result.exitCode, commandError: result.error };
+  return cliError({
+    code: CLI_ERROR_CODES.UNEXPECTED,
+    message: "the CLI process failed while this command was running",
+    details,
+    exitCode: 1,
+  });
+}

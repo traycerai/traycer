@@ -1,4 +1,4 @@
-import { lstat, readdir } from "node:fs/promises";
+import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { cliConfigPath } from "@traycer/protocol/config/paths";
 import type { ExternalAction } from "@traycer/protocol/config/data-migration-contracts";
@@ -26,7 +26,6 @@ import {
   type ServiceController,
 } from "../../service";
 import {
-  devServiceLabelForSlot,
   serviceLabelFor,
   serviceManifestPath,
   type ServiceLabel,
@@ -52,6 +51,10 @@ import {
 import { planWindowsUserPathRelocation } from "../external-actions/windows-user-path-action";
 import { EngineStop, engineBlocker, type EngineBlocker } from "./engine-types";
 import { assertNoInRootLink } from "./semantic-path";
+import {
+  labelHostHomeUnder,
+  migrationServiceLabels,
+} from "./service-participants";
 
 /**
  * Everything outside the copied data root that names it and that the
@@ -88,37 +91,6 @@ export interface ServiceRelocationPort {
   ): Promise<readonly EngineBlocker[]>;
 }
 
-/** Every label whose registration could name the source root. */
-export async function migrationServiceLabels(
-  sourceRoot: string,
-): Promise<readonly ServiceLabel[]> {
-  const labels: ServiceLabel[] = [
-    serviceLabelFor("production"),
-    serviceLabelFor("staging"),
-    devServiceLabelForSlot(null),
-  ];
-  let slots: string[] = [];
-  try {
-    const runs = join(sourceRoot, "host", "dev-runs");
-    await assertNoInRootLink(sourceRoot, runs, "participant-alias");
-    slots = (await readdir(runs)).sort();
-  } catch (error) {
-    if (
-      !isErrnoException(error) ||
-      (error.code !== "ENOENT" && error.code !== "ENOTDIR")
-    )
-      throw error;
-  }
-  for (const slot of slots) labels.push(devServiceLabelForSlot(slot));
-  for (const label of labels)
-    await assertNoInRootLink(
-      sourceRoot,
-      labelHostHomeUnder(join(sourceRoot, "host"), label),
-      "participant-alias",
-    );
-  return labels;
-}
-
 function mergePlans(plans: readonly ExternalActionPlan[]): ExternalActionPlan {
   return {
     actions: plans.flatMap((plan) => plan.actions),
@@ -133,13 +105,6 @@ function mergePlans(plans: readonly ExternalActionPlan[]): ExternalActionPlan {
  */
 export function labelHostHomeDir(label: ServiceLabel): string {
   return labelHostHomeUnder(hostHomeDir(undefined), label);
-}
-
-function labelHostHomeUnder(hostRoot: string, label: ServiceLabel): string {
-  if (label.devSlot !== null) return join(hostRoot, "dev-runs", label.devSlot);
-  return label.environment === "production"
-    ? hostRoot
-    : join(hostRoot, label.environment);
 }
 
 /**

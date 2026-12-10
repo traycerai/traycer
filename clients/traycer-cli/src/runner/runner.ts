@@ -4,10 +4,9 @@ import { spawnAckSentryTags } from "../host/spawn-ack-tags";
 import { errorFromUnknown } from "../logger";
 import { withBoundedWaitProgress } from "./bounded-wait-progress";
 import {
-  CLI_ERROR_CODES,
-  cliError,
   type CliError,
   EXPECTED_CLI_ERROR_CODES,
+  processFatalCommandError,
   toCliError,
 } from "./errors";
 import {
@@ -60,20 +59,6 @@ export interface CommandResult {
 }
 
 export type CommandFn = (ctx: CommandContext) => Promise<CommandResult>;
-
-export function processFatalCommandError(
-  result: Pick<CommandResult, "exitCode" | "data"> | null,
-): CliError {
-  return cliError({
-    code: CLI_ERROR_CODES.UNEXPECTED,
-    message: "the CLI process failed while this command was running",
-    details:
-      result === null
-        ? null
-        : { commandExitCode: result.exitCode, commandResult: result.data },
-    exitCode: 1,
-  });
-}
 
 // Drives a single command end-to-end:
 //   1. Resolve runtime flags + env into a RuntimeContext.

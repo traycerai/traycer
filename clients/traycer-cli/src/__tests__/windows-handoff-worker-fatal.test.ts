@@ -10,7 +10,7 @@ const state = vi.hoisted(() => ({
   calls: [] as string[],
   commandExit: 0,
   command: "host restart" as "host restart" | "host update",
-  needsStatus: false,
+  fatalOnRefusal: false,
 }));
 vi.mock("../service/windows-host-stop", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../service/windows-host-stop")>()),
@@ -28,7 +28,6 @@ vi.mock("../service/windows-host-stop", async (importOriginal) => ({
           args: state.command.split(" "),
           cwd: process.cwd(),
         });
-        state.needsStatus = worker.updateFailureNeedsHandoffStatus();
         return result;
       });
       state.done.resolve(outcome);
@@ -41,7 +40,21 @@ vi.mock("../service/windows-host-stop", async (importOriginal) => ({
 }));
 vi.mock("../logger", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../logger")>();
-  return { ...actual, createCliLogger: () => actual.noopLogger };
+  return {
+    ...actual,
+    createCliLogger: () => ({
+      ...actual.noopLogger,
+      error: (message: string) => {
+        if (!state.fatalOnRefusal || message !== "CLI command failed") return;
+        const handler = process
+          .listeners("uncaughtException")
+          .find((listener) => !state.before.includes(listener));
+        if (handler === undefined)
+          throw new Error("worker did not install fatal handler");
+        handler(new Error("worker fatal"), "uncaughtException");
+      },
+    }),
+  };
 });
 vi.mock("@traycer/protocol/config/store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@traycer/protocol/config/store")>()),
@@ -58,6 +71,15 @@ vi.mock("../runner/exit", async (importOriginal) => ({
 }));
 async function runBody() {
   state.calls.push("stop");
+  if (state.fatalOnRefusal) {
+    const { CLI_ERROR_CODES, cliError } = await import("../runner/errors");
+    throw cliError({
+      code: CLI_ERROR_CODES.HOST_BUSY,
+      message: "busy refusal",
+      details: { session: "active" },
+      exitCode: 7,
+    });
+  }
   await new Promise<void>((resolve) =>
     setImmediate(() => {
       const handler = process
@@ -97,14 +119,14 @@ afterEach(() => {
 });
 
 it.each([0, 1])(
-  "worker dispatch records a fatal event when restart returns exit %s",
+  "worker dispatch preserves the returned result after a fatal event at exit %s",
   async (code) => {
     vi.resetModules();
     state.done = Promise.withResolvers<unknown>();
     state.calls = [];
     state.commandExit = code;
     state.command = "host restart";
-    state.needsStatus = false;
+    state.fatalOnRefusal = false;
     state.before = [
       ...process.listeners("uncaughtException"),
       ...process.listeners("unhandledRejection"),
@@ -121,22 +143,20 @@ it.each([0, 1])(
     const outcome = await state.done.promise;
     expect(state.calls).toEqual(["stop", "start"]);
     expect(outcome).toMatchObject({
-      exitCode: 1,
-      error: {
-        code: "E_UNEXPECTED",
-        details: { commandExitCode: code, commandResult: { restarted: true } },
-      },
+      exitCode: code,
+      error: null,
+      data: { restarted: true },
+      text: ["finished"],
     });
   },
 );
 
-it("a fatal detached update requests a hand-off status after its command completes", async () => {
+it("preserves the typed refusal when a fatal follows the command failure", async () => {
   vi.resetModules();
   state.done = Promise.withResolvers<unknown>();
   state.calls = [];
-  state.commandExit = 0;
-  state.command = "host update";
-  state.needsStatus = false;
+  state.command = "host restart";
+  state.fatalOnRefusal = true;
   state.before = [
     ...process.listeners("uncaughtException"),
     ...process.listeners("unhandledRejection"),
@@ -150,10 +170,13 @@ it("a fatal detached update requests a hand-off status after its command complet
   vi.spyOn(process.stderr, "write").mockImplementation(() => true);
   vi.spyOn(process.stdout, "write").mockImplementation(() => true);
   await import("../index");
+
   await expect(state.done.promise).resolves.toMatchObject({
-    exitCode: 1,
-    error: { code: "E_UNEXPECTED" },
+    exitCode: 7,
+    error: {
+      code: "E_HOST_BUSY",
+      message: "busy refusal",
+      details: { session: "active" },
+    },
   });
-  expect(state.calls).toEqual(["stop", "start"]);
-  expect(state.needsStatus).toBe(true);
 });

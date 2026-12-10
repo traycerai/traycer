@@ -255,12 +255,12 @@ describe("withRunner - Windows host-stop hand-off", () => {
       body: "install",
     },
     {
-      argv: ["host", "install", "--no-service-register"],
-      command: "host install",
-      body: "install",
+      argv: ["host", "ensure"],
+      command: "host ensure",
+      body: "ensure",
     },
     {
-      argv: ["host", "ensure"],
+      argv: ["host", "ensure", "--no-service-register"],
       command: "host ensure",
       body: "ensure",
     },
@@ -317,44 +317,46 @@ describe("withRunner - Windows host-stop hand-off", () => {
       expect(written()).toContain("the command body ran");
     });
 
-    it("refuses without running the body when the hand-off cannot be made", async () => {
-      handoffSpy.mockRejectedValue(
-        cliError({
-          code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
-          message: "Traycer could not continue this command.",
-          details: null,
-          exitCode: 1,
-        }),
-      );
-
-      await run([...argv, "--json"]);
-
-      expect(ranBodies()).toEqual([]);
-      expect(exitMocks.calls).toEqual([1]);
-      expect(results()).toMatchObject([
-        {
-          status: "error",
-          error: {
-            code: "E_SERVICE_CONTROL_FAILED",
+    if (body === "restart" && argv.length === 2) {
+      it("refuses without running the body when the hand-off cannot be made", async () => {
+        handoffSpy.mockRejectedValue(
+          cliError({
+            code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
             message: "Traycer could not continue this command.",
+            details: null,
+            exitCode: 1,
+          }),
+        );
+
+        await run([...argv, "--json"]);
+
+        expect(ranBodies()).toEqual([]);
+        expect(exitMocks.calls).toEqual([1]);
+        expect(results()).toMatchObject([
+          {
+            status: "error",
+            error: {
+              code: "E_SERVICE_CONTROL_FAILED",
+              message: "Traycer could not continue this command.",
+            },
           },
-        },
-      ]);
-    });
+        ]);
+      });
 
-    it("under --json reports a granted hand-off as one truthful result, not two", async () => {
-      handoffSpy.mockResolvedValue({ wait: null });
+      it("under --json reports a granted hand-off as one truthful result, not two", async () => {
+        handoffSpy.mockResolvedValue({ wait: null });
 
-      await run([...argv, "--json"]);
+        await run([...argv, "--json"]);
 
-      expect(results()).toMatchObject([
-        {
-          status: "ok",
-          data: { handedOff: true, command },
-        },
-      ]);
-      expect(exitMocks.calls).toEqual([0]);
-    });
+        expect(results()).toMatchObject([
+          {
+            status: "ok",
+            data: { handedOff: true, command },
+          },
+        ]);
+        expect(exitMocks.calls).toEqual([0]);
+      });
+    }
   });
 
   describe("clearing local command status", () => {
@@ -532,12 +534,6 @@ describe("withRunner - Windows host-stop hand-off", () => {
       },
     );
 
-    it("host install --no-service-register registers no service, so it needs no sign-in", async () => {
-      await expect(
-        needsInput(["host", "install", "--no-service-register"]),
-      ).resolves.toBe(false);
-    });
-
     it("a credential lookup that fails counts as no credential", async () => {
       authSpy.mockRejectedValue(new Error("the credential store is locked"));
 
@@ -628,6 +624,17 @@ describe("withRunner - Windows host-stop hand-off", () => {
   });
 
   describe("commands that never reach the hand-off", () => {
+    it("host install --no-service-register runs locally", async () => {
+      handoffSpy.mockResolvedValue({ wait: null });
+      await run(["host", "install", "--no-service-register"]);
+      expect(handoffSpy).not.toHaveBeenCalled();
+      expect(ranBodies()).toEqual(["install"]);
+      expect(bodies.install.mock.calls[0]?.[0]).toMatchObject({
+        noServiceRegister: true,
+      });
+      expect(exitMocks.calls).toEqual([0]);
+    });
+
     it("host apply --no-service stops no service, so it is never handed off", async () => {
       handoffSpy.mockResolvedValue({ wait: null });
 

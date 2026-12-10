@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { newMigrationId } from "@traycer/protocol/config/data-migration-contracts";
 import * as bootstrapRecords from "@traycer/protocol/config/data-bootstrap-records";
+import * as runnerExit from "../../../runner/exit";
 import type { RunResult } from "../../process-runner";
 
 const osHome = vi.hoisted(() => ({ current: "", account: "" }));
@@ -226,6 +227,7 @@ import {
 } from "../../process-runner";
 import {
   handoffWindowsHostStop,
+  handoffWindowsDataMove,
   clearWindowsHostHandoffFailure,
   sweepWindowsHandoffsAfterRecovery,
   readWindowsHostHandoffFailure,
@@ -663,6 +665,43 @@ async function publishHost(pid: number): Promise<void> {
 }
 
 describe("deciding whether a command is handed off", () => {
+  it("refuses a move before quiescence when its source host is an ancestor and the selected slot is idle", async () => {
+    await unpublishHost();
+    await mkdir(join(osHome.current, ".traycer", "host", "dev-runs", "a"), {
+      recursive: true,
+    });
+    world.scheduler.tasks.delete(hostTaskName);
+    let sourceIncluded = false;
+    runner.run = async (command, args) => {
+      if (command === "powershell.exe" && !world.workerRunning) {
+        const script = args.join(" ").toLowerCase().replaceAll("/", "\\");
+        sourceIncluded = script.includes("host\\dev-runs\\a\\install\\");
+        return ok(
+          JSON.stringify([
+            rowAt(HOST_PID, 1, sourceIncluded, 10),
+            rowAt(SHELL_PID, HOST_PID, false, 20),
+            rowAt(process.pid, SHELL_PID, false, 30),
+          ]),
+        );
+      }
+      return world.run(command, args);
+    };
+    const move: Extract<WindowsHandoffRequest, { kind: "move" }> = {
+      kind: "move",
+      id: newMigrationId(),
+      revision: 1,
+      acceptedDigest: null,
+      plannedDigest: null,
+    };
+
+    await expect(
+      handoffWindowsDataMove(move, join(osHome.current, ".traycer")),
+    ).rejects.toMatchObject({ code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED });
+    expect(sourceIncluded).toBe(true);
+    expect(world.executed).toEqual([]);
+    expect(world.runs).toEqual([]);
+  });
+
   type Row = {
     readonly name: string;
     readonly table: readonly TableRow[];
@@ -3297,31 +3336,135 @@ describe("sweeping abandoned hand-offs", () => {
     });
   });
 
-  it("keeps dead-worker evidence and its task when saving status fails", async () => {
+  it("reports a fatal during status settlement through the waiting worker result", async () => {
+    await claimedWorker(DEAD, RESTART);
+    world.table = BESIDE_HOST;
+    world.inJob = true;
+    let fatal = false;
+    vi.spyOn(runnerExit, "isProcessFatal").mockImplementation(() => fatal);
+    world.outcome = {
+      exitCode: 0,
+      error: null,
+      data: { restarted: true },
+      text: ["restarted"],
+    };
+    world.onStateRead = async () => {
+      if (world.workerRunning) fatal = true;
+    };
+
+    const handoff = await handoffWindowsHostStop(RESTART, () =>
+      Promise.resolve(false),
+    );
+    const outcome = await handoff?.wait?.();
+
+    expect(fatal).toBe(true);
+    expect(outcome).toMatchObject({
+      exitCode: 1,
+      error: {
+        code: CLI_ERROR_CODES.UNEXPECTED,
+        details: { commandExitCode: 0, commandResult: { restarted: true } },
+      },
+      text: ["restarted"],
+    });
+  });
+
+  it("retains a typed refusal when a fatal occurs while its worker settles status", async () => {
+    await claimedWorker(DEAD, RESTART);
+    world.table = BESIDE_HOST;
+    world.inJob = true;
+    let fatal = false;
+    vi.spyOn(runnerExit, "isProcessFatal").mockImplementation(() => fatal);
+    world.outcome = {
+      exitCode: 7,
+      error: {
+        code: CLI_ERROR_CODES.HOST_BUSY,
+        message: "busy refusal",
+        details: { session: "active" },
+      },
+      data: null,
+      text: [],
+    };
+    world.onStateRead = async () => {
+      if (world.workerRunning) fatal = true;
+    };
+
+    const handoff = await handoffWindowsHostStop(RESTART, () =>
+      Promise.resolve(false),
+    );
+    const outcome = await handoff?.wait?.();
+
+    expect(fatal).toBe(true);
+    expect(outcome).toMatchObject({
+      exitCode: 1,
+      error: {
+        code: CLI_ERROR_CODES.UNEXPECTED,
+        details: {
+          commandExitCode: 7,
+          commandError: {
+            code: CLI_ERROR_CODES.HOST_BUSY,
+            message: "busy refusal",
+            details: { session: "active" },
+          },
+        },
+      },
+    });
+  });
+
+  it("publishes a detached update fatal during settlement without changing its update attempt", async () => {
+    await claimedWorker(DEAD, RESTART);
+    const attempt = join(
+      osHome.current,
+      ".traycer",
+      "host",
+      config.environment,
+      "update-last-attempt.json",
+    );
+    await mkdir(join(osHome.current, ".traycer", "host", config.environment), {
+      recursive: true,
+    });
+    const attemptBytes = '{"attempt":"existing"}';
+    await writeFile(attempt, attemptBytes);
+    let fatal = false;
+    vi.spyOn(runnerExit, "isProcessFatal").mockImplementation(() => fatal);
+    world.outcome = {
+      exitCode: 0,
+      error: null,
+      data: { updated: true },
+      text: ["updated"],
+    };
+    world.onStateRead = async () => {
+      if (world.workerRunning) fatal = true;
+    };
+    const update: WindowsHandoffRequest = {
+      ...RESTART,
+      command: "host update",
+      args: ["host", "update"],
+    };
+
+    await handoffWindowsHostStop(update, () => Promise.resolve(false));
+
+    expect(fatal).toBe(true);
+    expect(world.workerExit).toBe(1);
+    expect(await readFile(attempt, "utf8")).toBe(attemptBytes);
+    await expect(readWindowsHostHandoffFailure()).resolves.toMatchObject({
+      command: "host update",
+      message: "the CLI process failed while this command was running",
+    });
+  });
+
+  it("keeps dead-worker evidence and its task without writing status", async () => {
     const paths = await claimedWorker(DEAD, RESTART);
     for (const path of paths) await age(path, OLD_MS);
-    const write = bootstrapRecords.writeFileAtomic;
-    const spy = vi
-      .spyOn(bootstrapRecords, "writeFileAtomic")
-      .mockImplementation((path, data) =>
-        path.includes("handoff-failure-")
-          ? Promise.reject(new Error("status denied"))
-          : write(path, data),
-      );
-    try {
-      await sweepWindowsHandoffsAfterRecovery(osHome.current);
-      expect(paths.every((path) => existsSync(path))).toBe(true);
-      expect(world.scheduler.tasks.has(windowsHandoffTaskName(DEAD))).toBe(
-        true,
-      );
-      expect(deleted(DEAD)).toBe(false);
-      expect(spy).not.toHaveBeenCalled();
-      await expect(readWindowsHostHandoffFailure()).resolves.toMatchObject({
-        command: "host restart",
-      });
-    } finally {
-      spy.mockRestore();
-    }
+    const spy = vi.spyOn(bootstrapRecords, "writeFileAtomic");
+    await sweepWindowsHandoffsAfterRecovery(osHome.current);
+    expect(paths.every((path) => existsSync(path))).toBe(true);
+    expect(world.scheduler.tasks.has(windowsHandoffTaskName(DEAD))).toBe(true);
+    expect(deleted(DEAD)).toBe(false);
+    expect(world.stateReads).toBe(0);
+    expect(spy).not.toHaveBeenCalled();
+    await expect(readWindowsHostHandoffFailure()).resolves.toMatchObject({
+      command: "host restart",
+    });
   });
 
   it("does not publish a dead-worker status after the waiter consumed a success and the claim was removed", async () => {
@@ -3343,7 +3486,7 @@ describe("sweeping abandoned hand-offs", () => {
       entered.resolve();
       await release.promise;
     };
-    const recovery = sweepWindowsHandoffsAfterRecovery(osHome.current);
+    const observation = readWindowsHostHandoffFailure();
     await entered.promise;
     try {
       await writeFile(
@@ -3359,41 +3502,11 @@ describe("sweeping abandoned hand-offs", () => {
       expect(existsSync(`${prefix}.result.json`)).toBe(false);
     } finally {
       release.resolve();
-      await recovery;
+      await expect(observation).resolves.toBeNull();
     }
     expect(world.scheduler.tasks.has(windowsHandoffTaskName(id))).toBe(true);
     await expect(readWindowsHostHandoffFailure()).resolves.toBeNull();
   });
-
-  it.each([false, true])(
-    "recovery cannot restore a failure after successful retirement, claim unlink denied: %s",
-    async (unlinkDenied) => {
-      const paths = await claimedWorker(DEAD, RESTART);
-      const entered = Promise.withResolvers<void>();
-      const release = Promise.withResolvers<void>();
-      world.onStateRead = async (reads) => {
-        if (reads === 1) {
-          entered.resolve();
-          await release.promise;
-        }
-      };
-      const statusWrite = vi.spyOn(bootstrapRecords, "writeFileAtomic");
-      const recovery = sweepWindowsHandoffsAfterRecovery(osHome.current);
-      await entered.promise;
-      faults.stuckClaimedRemoval = unlinkDenied;
-      faults.claimedRemovalCode = "EACCES";
-      try {
-        await clearWindowsHostHandoffFailure();
-        expect(deleted(DEAD)).toBe(true);
-        expect(existsSync(paths[0] ?? "")).toBe(unlinkDenied);
-      } finally {
-        release.resolve();
-        await recovery;
-      }
-      expect(statusWrite).not.toHaveBeenCalled();
-      await expect(readWindowsHostHandoffFailure()).resolves.toBeNull();
-    },
-  );
 
   it("preserves a newer real failure published during a successful command's sweep", async () => {
     await claimedWorker(DEAD, RESTART);
@@ -3436,9 +3549,8 @@ describe("sweeping abandoned hand-offs", () => {
       },
     );
     let sawEarlierAtPrelaunch = false;
-    world.onStateRead = async () => {
-      if (!world.workerRunning && world.runs.length === 0)
-        sawEarlierAtPrelaunch = paths.every((path) => existsSync(path));
+    world.duringProof = async () => {
+      sawEarlierAtPrelaunch = paths.every((path) => existsSync(path));
     };
     world.outcome = {
       exitCode: 1,
@@ -3470,6 +3582,66 @@ describe("sweeping abandoned hand-offs", () => {
     });
   });
 
+  it("keeps a superseded dead claim hidden across later refusal and success when its state becomes unknown", async () => {
+    const paths = await claimedWorker(DEAD, RESTART);
+    const schedulerRun = world.scheduler.run;
+    vi.spyOn(world.scheduler, "run").mockImplementation(
+      async (command, args) => {
+        if (args[0] === "/Delete" && args[2] === windowsHandoffTaskName(DEAD))
+          throw new Error("Access is denied");
+        return schedulerRun(command, args);
+      },
+    );
+    world.outcome = {
+      exitCode: 1,
+      error: {
+        code: CLI_ERROR_CODES.HOST_BUSY,
+        message: "B refused",
+        details: null,
+      },
+      data: null,
+      text: [],
+    };
+    const later: WindowsHandoffRequest = {
+      ...RESTART,
+      command: "host stop",
+      args: ["host", "stop"],
+    };
+    await handoffWindowsHostStop(later, () => Promise.resolve(false));
+    await expect(readWindowsHostHandoffFailure()).resolves.toEqual({
+      command: "host stop",
+      message: "B refused",
+    });
+    expect(paths.every((path) => existsSync(path))).toBe(true);
+
+    world.taskState = () => "unreadable";
+    world.outcome = {
+      ...world.outcome,
+      error: {
+        code: CLI_ERROR_CODES.HOST_BUSY,
+        message: "C refused",
+        details: null,
+      },
+    };
+    await handoffWindowsHostStop(later, () => Promise.resolve(false));
+    world.taskState = () => "3";
+    await expect(readWindowsHostHandoffFailure()).resolves.toEqual({
+      command: "host stop",
+      message: "C refused",
+    });
+
+    world.taskState = () => "unreadable";
+    await clearWindowsHostHandoffFailure();
+    world.taskState = () => "3";
+    expect(paths.every((path) => existsSync(path))).toBe(true);
+    await expect(readWindowsHostHandoffFailure()).resolves.toBeNull();
+    await claimedWorker(YOUNG, RESTART);
+    await expect(readWindowsHostHandoffFailure()).resolves.toEqual({
+      command: "host restart",
+      message: "Traycer could not confirm the command finished.",
+    });
+  });
+
   it("a dead host worker takes precedence over a stored failure", async () => {
     await claimedWorker(DEAD, RESTART);
     await writeFile(
@@ -3481,6 +3653,69 @@ describe("sweeping abandoned hand-offs", () => {
       command: "host restart",
       message: "Traycer could not confirm the command finished.",
     });
+  });
+
+  it("does not probe Scheduler for a move claim when reading host status", async () => {
+    await claimedWorker(DEAD, {
+      kind: "move",
+      id: newMigrationId(),
+      revision: 1,
+      acceptedDigest: null,
+      plannedDigest: null,
+    });
+    await claimedWorker(YOUNG, RESTART);
+
+    await expect(readWindowsHostHandoffFailure()).resolves.toEqual({
+      command: "host restart",
+      message: "Traycer could not confirm the command finished.",
+    });
+    expect(world.stateReads).toBe(1);
+  });
+
+  it("does not choose UUID order when multiple interrupted host workers remain", async () => {
+    await claimedWorker(DEAD, RESTART);
+    await claimedWorker(YOUNG, {
+      ...RESTART,
+      command: "host stop",
+      args: ["host", "stop"],
+    });
+
+    await expect(readWindowsHostHandoffFailure()).resolves.toMatchObject({
+      kind: "interrupted-order-unknown",
+      message: expect.any(String),
+    });
+    expect(world.stateReads).toBe(2);
+  });
+
+  it("bounds Scheduler reads for host status when many workers remain running", async () => {
+    for (const id of [DEAD, YOUNG, RUNNING, REPLACED, OTHER])
+      await claimedWorker(id, RESTART);
+    world.taskState = () => "4";
+    const receipt = { command: "host stop", message: "recorded failure" };
+    await writeFile(
+      join(world.bootstrapDir, `handoff-failure-${label.id}.json`),
+      JSON.stringify(receipt),
+    );
+
+    await expect(readWindowsHostHandoffFailure()).resolves.toEqual(receipt);
+    expect(world.stateReads).toBeLessThanOrEqual(4);
+  });
+
+  it("does not start another Scheduler probe after a slow status read exhausts the window", async () => {
+    await claimedWorker(DEAD, RESTART);
+    await claimedWorker(YOUNG, RESTART);
+    world.taskState = () => "4";
+    world.onStateRead = async () => {
+      clock.now += 10_001;
+    };
+
+    vi.stubGlobal("performance", { now: () => clock.now });
+    try {
+      await expect(readWindowsHostHandoffFailure()).resolves.toBeNull();
+      expect(world.stateReads).toBe(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it.each(["running", "never ran", "absent", "pending", "result"] as const)(
@@ -3578,6 +3813,8 @@ describe("sweeping abandoned hand-offs", () => {
 
     expect(paths.every((path) => existsSync(path))).toBe(true);
     expect(deleted(DEAD)).toBe(false);
+    expect(world.stateReads).toBe(0);
+    await expect(readWindowsHostHandoffFailure()).resolves.toBeNull();
     await expect(readWindowsHostHandoffFailure()).resolves.toMatchObject({
       command: "host restart",
     });

@@ -59,7 +59,7 @@ import {
   type ServiceRelocationPort,
 } from "./service-port";
 import {
-  handoffWindowsHostStop,
+  handoffWindowsDataMove,
   type WindowsHostStopHandoff,
 } from "../../service/windows-host-stop";
 import type { WindowsHandoffRequest } from "../../service/windows-handoff-record";
@@ -91,6 +91,7 @@ export type MigrationEngineDeps = {
   readonly moveTask: MoveTask | null;
   readonly handoffMove?: (
     request: Extract<WindowsHandoffRequest, { kind: "move" }>,
+    sourceRoot: string,
   ) => Promise<WindowsHostStopHandoff | null>;
   readonly census: RootUserCensus;
   readonly destination: DestinationPreparer;
@@ -272,13 +273,7 @@ export function productionMigrationEngineDeps(input: {
         ? windowsServiceRelocationPort()
         : defaultPosixServiceRelocationPort(),
     moveTask: platform === "win32" ? windowsMoveTask : null,
-    ...(platform === "win32"
-      ? {
-          handoffMove: (
-            request: Extract<WindowsHandoffRequest, { kind: "move" }>,
-          ) => handoffWindowsHostStop(request, () => Promise.resolve(false)),
-        }
-      : {}),
+    ...(platform === "win32" ? { handoffMove: handoffWindowsDataMove } : {}),
     census:
       platform === "win32"
         ? windowsRootUserCensus()

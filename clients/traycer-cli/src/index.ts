@@ -34,10 +34,7 @@ import {
   selectsDataControlCommand,
 } from "./data-migration/commands/data-control-entry";
 import { runHandedOffDataMove } from "./data-migration/commands/data-migrate";
-import {
-  noteUpdateFailureWithoutStatus,
-  withWindowsEnsureUntilMutate,
-} from "./host/windows-host-stop-handoff";
+import { withWindowsEnsureUntilMutate } from "./host/windows-host-stop-handoff";
 import {
   clearWindowsHostHandoffFailure,
   handoffWindowsHostStop,
@@ -214,7 +211,6 @@ import {
 } from "./runner/exit";
 import { parsePositiveIntegerArg } from "./runner/parse-positive-integer-arg";
 import {
-  processFatalCommandError,
   runCommand,
   runCommandWithExit,
   type CommandFn,
@@ -516,15 +512,8 @@ function withRunner(
         flags,
         async (code) => {
           const outcome = worker.outcome;
-          if (isProcessFatal()) {
-            if (worker.command === "host update")
-              noteUpdateFailureWithoutStatus();
-            worker.outcome = windowsHandoffErrorOutcome(
-              processFatalCommandError(
-                outcome?.error === null ? outcome : null,
-              ),
-            );
-          } else if (outcome?.exitCode !== code) {
+          // The worker reports a process fatal with the command's own result at publication.
+          if (!isProcessFatal() && outcome?.exitCode !== code) {
             worker.outcome = windowsHandoffErrorOutcome(
               cliError({
                 code: CLI_ERROR_CODES.UNEXPECTED,
@@ -542,7 +531,8 @@ function withRunner(
     const windowsHostStop =
       process.platform === "win32" &&
       windowsStop !== null &&
-      (windowsStop !== "host apply" || optsBag.service !== false);
+      (windowsStop !== "host apply" || optsBag.service !== false) &&
+      (windowsStop !== "host install" || optsBag.serviceRegister !== false);
     let ensureUntilMutate = false;
     if (windowsHostStop) {
       try {
@@ -567,7 +557,7 @@ function withRunner(
         );
         ensureUntilMutate = false;
         if (handoff !== null) {
-          await runCommand(async () => {
+          await runCommand(async (ctx) => {
             if (handoff.wait === null) {
               return {
                 data: { handedOff: true, command: windowsStop },
@@ -576,11 +566,13 @@ function withRunner(
               };
             }
             const outcome = await handoff.wait();
-            if (outcome.error !== null)
+            if (outcome.error !== null) {
+              for (const line of outcome.text) ctx.output.human(line);
               throw cliError({
                 ...outcome.error,
                 exitCode: outcome.exitCode,
               });
+            }
             return {
               data: outcome.data,
               human: outcome.text.join("\n") || null,

@@ -183,6 +183,7 @@ describe.skipIf(process.platform === "win32")(
         expect(handoffMove).toHaveBeenCalledTimes(1);
         expect(handoffMove).toHaveBeenCalledWith(
           expect.objectContaining({ kind: "move", acceptedDigest: digest }),
+          harness.sourceRoot,
         );
       });
 

@@ -67,7 +67,10 @@ import {
   readHostPidMetadataEvidence,
   removeHostPidMetadata,
 } from "../../host/pid-metadata";
-import type { WindowsHostAncestry } from "../../host/windows-host-stop-handoff";
+import {
+  isWindowsHostStopWorker,
+  type WindowsHostAncestry,
+} from "../../host/windows-host-stop-handoff";
 import {
   getPublishedProcessIdentityVerdict,
   type PublishedProcessIdentityVerdict,
@@ -1122,7 +1125,10 @@ async function uninstallService(
   //
   // Asked first, as a stop is (`askHostToStandDown`), and never beside a host
   // started in a terminal: that host is not the service's to stop.
-  if (options.leaveForegroundRun === null) {
+  if (
+    options.leaveForegroundRun === null &&
+    !(options.force === true && isWindowsHostStopWorker())
+  ) {
     await askHostToStandDown(
       options.label,
       run,
@@ -1359,7 +1365,16 @@ async function askHostToStandDown(
   const table = await scanSlotProcessTable(label, run, null);
   const holdForSweep =
     table === null || slotProcessIsAncestorOf(table, process.pid);
+  const transferredUninstall =
+    request.operation === "uninstall" && isWindowsHostStopWorker();
   if (holdForSweep && request.operation === "uninstall") {
+    if (transferredUninstall)
+      throw cliError({
+        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+        message: "Windows could not confirm the command runs outside the host.",
+        details: { label: label.id },
+        exitCode: 1,
+      });
     logger.info(
       table === null
         ? "Not asking the host to stand down: the process table could not be read; ending its task instead"
@@ -1376,7 +1391,7 @@ async function askHostToStandDown(
         onHostAddressed,
         SHUTDOWN_CLAIM_MAX_TTL_MS,
       )
-    : request.operation === "uninstall"
+    : request.operation === "uninstall" && !transferredUninstall
       ? await requestCooperativeShutdown(
           label.environment,
           request.operation,
@@ -1398,7 +1413,10 @@ async function askHostToStandDown(
       outcome: outcome.kind,
     },
   );
-  if (outcome.kind === "busy" && request.operation !== "uninstall") {
+  if (
+    outcome.kind === "busy" &&
+    (request.operation !== "uninstall" || transferredUninstall)
+  ) {
     throw cliError({
       code: CLI_ERROR_CODES.HOST_BUSY,
       message:
@@ -1540,7 +1558,11 @@ export async function windowsHostStopTarget(
   readonly slotObserved: boolean;
 } | null> {
   const metadata = await readHostPidMetadata(label.environment);
-  const read = await readSlotProcessTable(label, run, pid);
+  const read = await readSlotProcessTable(
+    hostHomeDir(label.environment),
+    run,
+    pid,
+  );
   const table = read.rows;
   let facts: { readonly [key: string]: LogValue } = {
     tableRows: null,
@@ -1707,29 +1729,65 @@ function olderScannedParent(
     : undefined;
 }
 
+/** A move can stop processes from every host home in its source. */
+export async function windowsDataMoveStopTarget(
+  hostHomes: readonly string[],
+  pid: number,
+  run: ProcessRunner,
+): Promise<{
+  readonly ancestry: WindowsHostAncestry;
+  readonly callerStartIdentity: string | null;
+  readonly slotObserved: boolean;
+}> {
+  const { rows } = await readSlotProcessTable(hostHomes, run, pid);
+  const scope = handoffSlotAncestry(rows, pid);
+  return {
+    // Even a direct host child cannot coordinate quiescence from that tree.
+    ancestry:
+      scope === "inside-slot"
+        ? "indirect"
+        : scope === null
+          ? "unknown"
+          : "none",
+    callerStartIdentity:
+      rows?.find((row) => row.processId === pid)?.callerStartIdentity ?? null,
+    slotObserved: scope !== "no-live-slot",
+  };
+}
+
 export async function proveWindowsHandoffWorkerAncestry(
-  label: ServiceLabel,
+  hostHomes: string | readonly string[],
   pid: number,
   run: ProcessRunner,
 ): Promise<"outside-slot" | "no-live-slot" | null> {
-  const table = await scanSlotProcessTable(label, run, null);
+  const { rows } = await readSlotProcessTable(hostHomes, run, null);
+  const scope = handoffSlotAncestry(rows, pid);
+  return scope === "inside-slot" ? null : scope;
+}
+
+function handoffSlotAncestry(
+  table: readonly WindowsProcessTableRow[] | null,
+  pid: number,
+): "inside-slot" | "outside-slot" | "no-live-slot" | null {
   if (table === null) return null;
   const rows = new Map(table.map((row) => [row.processId, row]));
-  const worker = rows.get(pid);
-  if (worker === undefined || worker.slot) return null;
+  const caller = rows.get(pid);
+  if (caller === undefined || caller.slot) return null;
   const parents = new Map(
     table.map((row) => [row.processId, row.parentProcessId]),
   );
-  // The worker has started no host. Its scan subprocess mentions slot paths.
+  // The scan subprocess mentions slot paths but is under the caller.
   const slot = table.filter(
     (row) => row.slot && !ancestorsOf(row.processId, parents).includes(pid),
   );
   if (slot.length === 0) return "no-live-slot";
+  if (ancestorsOf(pid, parents).some((ancestor) => rows.get(ancestor)?.slot))
+    return "inside-slot";
   const oldestSlot = slot.reduce(
     (oldest, row) => Math.min(oldest, row.created),
     Infinity,
   );
-  return hasNoWindowsSlotAncestor(worker, rows, oldestSlot)
+  return hasNoWindowsSlotAncestor(caller, rows, oldestSlot)
     ? "outside-slot"
     : null;
 }
@@ -3330,7 +3388,9 @@ async function scanSlotProcessTable(
   run: ProcessRunner,
   callerPid: number | null,
 ): Promise<readonly ScannedWindowsProcessTableRow[] | null> {
-  return (await readSlotProcessTable(label, run, callerPid)).rows;
+  return (
+    await readSlotProcessTable(hostHomeDir(label.environment), run, callerPid)
+  ).rows;
 }
 
 /**
@@ -3339,7 +3399,7 @@ async function scanSlotProcessTable(
  * a field's value.
  */
 async function readSlotProcessTable(
-  label: ServiceLabel,
+  hostHomes: string | readonly string[],
   run: ProcessRunner,
   callerPid: number | null,
 ): Promise<
@@ -3358,10 +3418,7 @@ async function readSlotProcessTable(
         "-NoProfile",
         "-NonInteractive",
         "-Command",
-        buildSlotProcessTableScanScript(
-          hostHomeDir(label.environment),
-          callerPid,
-        ),
+        buildSlotProcessTableScanScript(hostHomes, callerPid),
       ],
       {
         env: undefined,
@@ -3475,10 +3532,14 @@ const SLOT_MATCH_SCRIPT_LINES: readonly string[] = [
  * parent" - never as an edge.
  */
 function buildSlotProcessTableScanScript(
-  hostHome: string,
+  hostHomes: string | readonly string[],
   callerPid: number | null,
 ): string {
-  const hostPaths = powershellStringArray(slotHostProcessPaths(hostHome));
+  const hostPaths = powershellStringArray(
+    typeof hostHomes === "string"
+      ? slotHostProcessPaths(hostHomes)
+      : hostHomes.flatMap(slotHostProcessPaths),
+  );
   return [
     "$ErrorActionPreference = 'SilentlyContinue'",
     `$hostPaths = @(${hostPaths})`,

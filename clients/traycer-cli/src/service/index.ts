@@ -114,6 +114,8 @@ export interface InstallServiceOptions {
 
 export interface UninstallServiceOptions {
   readonly label: ServiceLabel;
+  /** Full host uninstall can explicitly force the Windows teardown. */
+  readonly force?: true;
   /**
    * A host a person started in a terminal, found live under the caller's lock
    * (`findForegroundHostRun`). The uninstall removes the registration beside

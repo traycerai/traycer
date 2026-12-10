@@ -1446,13 +1446,16 @@ async function handoffMove(
 ): Promise<WindowsHostStopHandoff | null> {
   if (deps.handoffMove === undefined) return null;
   try {
-    return await deps.handoffMove({
-      kind: "move",
-      id: journal.id,
-      revision: journal.revision,
-      acceptedDigest,
-      plannedDigest: journal.sessionImpactDigest,
-    });
+    return await deps.handoffMove(
+      {
+        kind: "move",
+        id: journal.id,
+        revision: journal.revision,
+        acceptedDigest,
+        plannedDigest: journal.sessionImpactDigest,
+      },
+      journal.source.path,
+    );
   } catch (error) {
     throw stopWith(
       "blocked",
