@@ -26,6 +26,7 @@ import type {
 import {
   ITEM_ROUTE_KINDS,
   MANAGED_PROFILE_IDENTITY_CAPABILITY,
+  managedProfileEntryId,
   authnHarnessConnectionsResponseSchema,
   authnHarnessDisconnectResponseSchema,
   authnItemConflictSchema,
@@ -826,7 +827,7 @@ function managedProfileValue(
   return value.data;
 }
 
-/** authn never chains `mergedInto`, so one hop reaches the family's entry. */
+/** The binding of the family entry `profileId` belongs to. */
 export async function readManagedProfileBinding(
   cloud: EnvironmentCloud,
   environmentId: string,
@@ -843,11 +844,11 @@ export async function readManagedProfileBinding(
   );
   const own = managedProfileValue(items, harnessId, profileId);
   if (own === null) return null;
-  const entryProfileId = own.mergedInto ?? profileId;
+  const entryProfileId = managedProfileEntryId(own, profileId);
   const entry =
-    own.mergedInto === undefined
+    entryProfileId === profileId
       ? own
-      : managedProfileValue(items, harnessId, own.mergedInto);
+      : managedProfileValue(items, harnessId, entryProfileId);
   if (entry === null) return null;
   return {
     entryProfileId,

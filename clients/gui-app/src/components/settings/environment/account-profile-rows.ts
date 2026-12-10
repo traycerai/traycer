@@ -1,11 +1,9 @@
 import type { UseQueryResult } from "@tanstack/react-query";
-import { z } from "zod";
+import { managedProfileEntryId } from "@traycer-clients/shared/environment/authn-environment-schemas";
 import type { EnvironmentProfileRecords } from "@traycer-clients/shared/host-client/profile-record-actions";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
 import { ORDERED_PROVIDERS } from "@/lib/provider-ordering";
-
-const foldedMemberSchema = z.object({ mergedInto: z.string() });
 
 /** One account's `managed_profile` row and every profile id it answers for. */
 export interface AccountProfileRow {
@@ -23,8 +21,8 @@ export interface AnsweredProfileRecords {
 
 /**
  * A read that never answered usefully (refused, failed, signed out, disabled)
- * leaves `providers` null and stops `waiting`, so the page draws its rows as
- * it did before the list existed.
+ * leaves `providers` null and stops `waiting`, so every entry item is its own
+ * row.
  */
 export function answeredProfileRecords(
   query: UseQueryResult<EnvironmentProfileRecords, HostRpcError>,
@@ -51,9 +49,9 @@ export function accountProfileRows(
   const keys = new Set(profiles.map((item) => item.key));
   const entryOf = new Map<string, string>();
   for (const item of profiles) {
-    const folded = foldedMemberSchema.safeParse(item.value);
-    if (folded.success)
-      entryOf.set(item.key, `${harnessOf(item.key)}:${folded.data.mergedInto}`);
+    const own = profileIdOf(item.key);
+    const entry = managedProfileEntryId(item.value, own);
+    if (entry !== own) entryOf.set(item.key, `${harnessOf(item.key)}:${entry}`);
   }
   const recordOf = new Map<string, string>();
   for (const provider of records ?? []) {

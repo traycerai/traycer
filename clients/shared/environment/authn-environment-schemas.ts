@@ -200,6 +200,23 @@ export function releasedManagedProfileValue(
   );
 }
 
+const foldedManagedProfileSchema = lazySchema(() =>
+  z.object({ mergedInto: z.string() }),
+);
+
+/**
+ * The profile id whose item authn reads `profileId`'s account from: the entry
+ * a folded member's value names, else `profileId` itself. authn never chains
+ * `mergedInto`, so one hop reaches it.
+ */
+export function managedProfileEntryId(
+  value: unknown,
+  profileId: string,
+): string {
+  const folded = foldedManagedProfileSchema.safeParse(value);
+  return folded.success ? folded.data.mergedInto : profileId;
+}
+
 export const authnManagedProfileBindingSchema = lazySchema(() =>
   z.object({
     bindingVersion: credentialVersionSchema.optional(),

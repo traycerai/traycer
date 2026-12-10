@@ -4,6 +4,7 @@ import { composeRequestAbort, untilAborted } from "../auth/request-abort";
 import { PATH_ID_PATTERN } from "./path-id";
 import {
   MANAGED_PROFILE_IDENTITY_CAPABILITY,
+  managedProfileEntryId,
   releasedManagedProfileValue,
 } from "../environment/authn-environment-schemas";
 import { CAPABILITIES_HEADER } from "../environment/environment-cloud";
@@ -68,8 +69,6 @@ const itemsSchema = z.object({
     }),
   ),
 });
-
-const foldedMemberSchema = z.object({ mergedInto: z.string() });
 
 const writtenEnablementSchema = z.object({
   item: z.object({
@@ -213,9 +212,7 @@ async function writeProfileRecordItemIn(
       );
     const own = itemOf(profileId);
     if (own === undefined) return { kind: "conflict" };
-    // A record reads its family's entry, and authn never chains `mergedInto`.
-    const folded = foldedMemberSchema.safeParse(own.value);
-    const item = folded.success ? itemOf(folded.data.mergedInto) : own;
+    const item = itemOf(managedProfileEntryId(own.value, profileId));
     if (item === undefined) return { kind: "conflict" };
     const value = item.value;
     if (value === null || typeof value !== "object" || Array.isArray(value)) {

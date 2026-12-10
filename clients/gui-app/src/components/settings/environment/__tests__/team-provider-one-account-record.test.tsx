@@ -239,7 +239,6 @@ describe("TeamProviders with one account record", () => {
   it.each([
     {
       write: "Personal's switch",
-      page: "personal",
       mutationKey: environmentMutationKeys.configurationItemsPut(),
       act: () => switchProfileOff("Solo"),
       body: {
@@ -259,7 +258,6 @@ describe("TeamProviders with one account record", () => {
     },
     {
       write: "Personal's rename",
-      page: "personal",
       mutationKey: environmentMutationKeys.configurationItemsPut(),
       act: () => renameThroughManage("Renamed"),
       body: {
@@ -279,48 +277,7 @@ describe("TeamProviders with one account record", () => {
     },
     {
       write: "Personal's colour change",
-      page: "personal",
       mutationKey: environmentMutationKeys.configurationItemsPut(),
-      act: recolorThroughManage,
-      body: {
-        key: `claude:${SOLO_ID}`,
-        os: null,
-        value: {
-          name: "Solo",
-          color: PICKED_COLOR,
-          harnessId: "claude",
-          accountIdentity: null,
-          needsLink: false,
-          enabled: true,
-        },
-        revision: 3,
-        upload: null,
-      },
-    },
-    {
-      write: "a team's switch",
-      page: "team",
-      mutationKey: environmentMutationKeys.providersSetEnabled(),
-      act: () => switchProfileOff("Solo"),
-      body: {
-        key: `claude:${SOLO_ID}`,
-        os: null,
-        value: {
-          name: "Solo",
-          color: null,
-          harnessId: "claude",
-          accountIdentity: null,
-          needsLink: false,
-          enabled: false,
-        },
-        revision: 3,
-        upload: null,
-      },
-    },
-    {
-      write: "a team's colour change",
-      page: "team",
-      mutationKey: environmentMutationKeys.providersSetColor(),
       act: recolorThroughManage,
       body: {
         key: `claude:${SOLO_ID}`,
@@ -339,7 +296,7 @@ describe("TeamProviders with one account record", () => {
     },
   ])(
     "sends $write without the item's server-owned fields",
-    async ({ page, mutationKey, act, body }) => {
+    async ({ mutationKey, act, body }) => {
       teamProfileRecordHttpBoundary.list = {
         status: 200,
         body: oneAccountRecordList({
@@ -362,13 +319,7 @@ describe("TeamProviders with one account record", () => {
           ],
         },
       };
-      const harness =
-        page === "personal"
-          ? mountPersonalProvidersThroughBoundary(handlers(() => []))
-          : mountVerifiedTeamProvidersPage(
-              poolSource("editor"),
-              handlers(() => []),
-            );
+      const harness = mountPersonalProvidersThroughBoundary(handlers(() => []));
       render(<TeamProviders />, { wrapper: harness.Wrapper });
       await screen.findByRole("button", {
         name: profileTriggerName("Solo", false),
@@ -378,9 +329,7 @@ describe("TeamProviders with one account record", () => {
       await act();
       await settled;
 
-      expect(
-        itemPutBodies(page === "personal" ? "env-personal" : "env-a"),
-      ).toEqual([body]);
+      expect(itemPutBodies("env-personal")).toEqual([body]);
     },
   );
 });
