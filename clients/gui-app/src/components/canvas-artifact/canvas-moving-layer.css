@@ -1,0 +1,8 @@
+/* A canvas drawn in the canvas page (canvas-moving-layer.tsx) shows through
+   the app's page: every box that contains its hole stops painting a fill,
+   there and around it. The canvas page paints the app's own background
+   behind the canvas, so what was the same colour still is. */
+:has([data-canvas-hole]) {
+  background-color: transparent !important;
+  background-image: none !important;
+}

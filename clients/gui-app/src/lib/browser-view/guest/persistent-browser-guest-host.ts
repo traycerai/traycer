@@ -354,7 +354,7 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
     // A press inside the guest reaches nothing in this document, so the
     // status-bar popovers (and every other outside-dismissed overlay) stayed
     // open over a browser tile until the next click elsewhere.
-    detachPressRelay: attachGuestFramePressRelay(() => webview),
+    detachPressRelay: attachGuestFramePressRelay(() => webview, document),
   };
   guest.sizeObserver.observe(webview);
   guests.set(request.registrationId, guest);

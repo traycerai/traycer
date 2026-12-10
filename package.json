@@ -253,7 +253,9 @@
     "@tiptap/extension-list@3.30.1": "patches/@tiptap%2Fextension-list@3.30.1.patch",
     "@tiptap/core@3.30.1": "patches/@tiptap%2Fcore@3.30.1.patch",
     "@tiptap/markdown@3.30.1": "patches/@tiptap%2Fmarkdown@3.30.1.patch",
-    "@tiptap/extension-code-block@3.30.1": "patches/@tiptap%2Fextension-code-block@3.30.1.patch"
+    "@tiptap/extension-code-block@3.30.1": "patches/@tiptap%2Fextension-code-block@3.30.1.patch",
+    "@xyflow/react@12.12.0": "patches/@xyflow%2Freact@12.12.0.patch",
+    "@xyflow/system@0.0.83": "patches/@xyflow%2Fsystem@0.0.83.patch"
   },
   "trustedDependencies": [
     "electron"
