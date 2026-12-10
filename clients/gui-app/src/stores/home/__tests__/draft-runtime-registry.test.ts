@@ -622,6 +622,87 @@ describe("DraftRuntimeRegistry", () => {
     expect(setDraftSelectionSpy).not.toHaveBeenCalled();
   });
 
+  it("keeps B recovery confirmation when an intermediate closed C is replaced by reopened B", () => {
+    const initial = landingDocument("draft-a", 1, "body A");
+    expect(applyLandingHostDocument(initial, initial.portable.content)).toBe(
+      true,
+    );
+    const runtime = draftRuntimeRegistry.attach("draft-a");
+    if (runtime === null) throw new Error("expected keyed draft runtime");
+
+    const recoveredB = content("body B");
+    const recoveryConfirmed = vi.fn();
+    expect(
+      runtime.applyRecoveryUpgrade(
+        landingDraftContentFingerprint(runtime.store.getState().content),
+        recoveredB,
+        recoveryConfirmed,
+      ),
+    ).toBe(true);
+    const recoveryRevision = runtime.store.getState().contentRevision;
+
+    const closedBBase = landingDocument("draft-a", 2, "body B");
+    const closedB = {
+      ...closedBBase,
+      portable: {
+        ...closedBBase.portable,
+        content: recoveredB,
+        closed: true,
+      },
+    };
+    expect(applyLandingHostDocument(closedB, recoveredB)).toBe(true);
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === "draft-a"),
+    ).toMatchObject({ content: recoveredB, closed: true });
+    expect(runtime.hasPendingRecovery()).toBe(true);
+    expect(recoveryConfirmed).not.toHaveBeenCalled();
+
+    const closedCBase = landingDocument(
+      "draft-a",
+      3,
+      "intermediate body C",
+    );
+    const closedC = {
+      ...closedCBase,
+      portable: {
+        ...closedCBase.portable,
+        content: content("intermediate body C"),
+        closed: true,
+      },
+    };
+    const reopenedBBase = landingDocument("draft-a", 4, "body B");
+    const reopenedB = {
+      ...reopenedBBase,
+      portable: { ...reopenedBBase.portable, content: recoveredB },
+    };
+    expect(applyLandingHostDocuments([closedC, reopenedB])).toEqual([
+      { taken: true },
+      { taken: true },
+    ]);
+
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === "draft-a"),
+    ).toMatchObject({
+      content: recoveredB,
+      closed: false,
+      hostRevision: 4,
+    });
+    expect(runtime.store.getState()).toMatchObject({
+      content: recoveredB,
+      contentRevision: recoveryRevision,
+    });
+    expect(runtime.hasPendingRecovery()).toBe(true);
+    expect(recoveryConfirmed).not.toHaveBeenCalled();
+
+    runtime.confirmRecoveryUpgrade(recoveryRevision);
+    expect(recoveryConfirmed).toHaveBeenCalledTimes(1);
+    expect(runtime.hasPendingRecovery()).toBe(false);
+  });
+
   it("does not turn a null host selection into local recency or a content write", () => {
     const initial = landingDocument("draft-a", 1, "initial body");
     expect(applyLandingHostDocument(initial, initial.portable.content)).toBe(

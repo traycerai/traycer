@@ -3803,19 +3803,24 @@ export function applyLandingHostDocuments(
     const plannedReplacements = new Set(
       rows.filter((row) => row.replacedBody).map((row) => row.document.draftId),
     );
-    rows = rows.filter(({ next, index }) => {
-      if (!next.closed) return true;
+    const finalRows = new Map(rows.map((row) => [row.next.id, row]));
+    const closeErrors = new Map<string, unknown>();
+    for (const { next } of finalRows.values()) {
+      if (!next.closed) continue;
       try {
         draftRuntimeRegistry.prepareHostClose(
           next.id,
           next.content,
           plannedReplacements.has(next.id),
         );
-        return true;
       } catch (error: unknown) {
-        results[index] = { error };
-        return false;
+        closeErrors.set(next.id, error);
       }
+    }
+    rows = rows.filter(({ next, index }) => {
+      if (!closeErrors.has(next.id)) return true;
+      results[index] = { error: closeErrors.get(next.id) };
+      return false;
     });
     if (rows.length === 0) return;
     const replacedBodies = new Set(
