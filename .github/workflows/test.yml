@@ -751,8 +751,10 @@ jobs:
           esac
           relevant=$(git diff -z --name-only --no-renames "$range" | tr '\0' '\n' | awk '
             /^protocol\/src\// ||
+            /^protocol\/utils\/text\// ||
             /^clients\/shared\// ||
             /^clients\/gui-app\/src\/(lib|stores)\// ||
+            /^clients\/gui-app\/src\/components\/home\/host-workspace-selector\/worktree-intent-merge\.ts$/ ||
             /^clients\/desktop\/src\// ||
             /^(protocol|clients\/desktop)\/vitest.*\.ts$/ ||
             /^scripts\/(vitest-run-temp|test-worker-environment|test-poll-lasts-its-test)\.ts$/ ||

@@ -117,8 +117,13 @@ describe("Windows credential change filter", () => {
       "scripts/test-worker-environment.ts",
       "protocol/src/config/__tests__/credentials.test.ts",
       "protocol/src/auth/registry.ts",
+      "protocol/utils/text/support-scrub.ts",
+      "protocol/utils/text/redaction.ts",
+      "protocol/utils/text/utf8.ts",
+      "protocol/utils/text/digest.ts",
       "clients/desktop/src/electron-main/browser-view/guards.ts",
       "clients/gui-app/src/stores/worktree/worktree-intent-staging-persisted.ts",
+      "clients/gui-app/src/components/home/host-workspace-selector/worktree-intent-merge.ts",
     ];
     for (const path of paths) {
       withRepo(({ directory, git, base }) => {
