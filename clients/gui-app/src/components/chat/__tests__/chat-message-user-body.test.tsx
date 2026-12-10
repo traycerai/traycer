@@ -2435,75 +2435,76 @@ function deliveryUserActions(
   };
 }
 
-describe("<UserMessageBody /> message delivery footer", () => {
+const NO_BACKGROUND_TOOL_BLOCK_IDS: ReadonlySet<string> = new Set();
+
+function renderUserRow(
+  message: ChatMessageModel,
+  actions: ChatMessageUserActions | null,
+): void {
+  render(
+    <ChatMessage
+      message={message}
+      actions={actions}
+      backgroundToolBlockIds={NO_BACKGROUND_TOOL_BLOCK_IDS}
+      nextStepActions={null}
+    />,
+  );
+}
+
+describe("<ChatMessage /> delivery status in the sender overline", () => {
   afterEach(() => {
     cleanup();
   });
 
-  it("pending: shows a 'Sending' status with a spinner", () => {
-    render(
-      <UserMessageBody
-        actions={deliveryUserActions("pending")}
-        message={plainUserMessage("Fix the copy button")}
-      />,
-    );
-    expect(screen.getByRole("status").textContent).toContain("Sending");
+  const prompt = plainUserMessage("Fix the copy button");
+
+  it("pending: the overline reads 'Sending' in place of the time", () => {
+    renderUserRow(prompt, deliveryUserActions("pending"));
+    screen.getByText("You - Sending");
+    expect(screen.queryByTestId("chat-message-timestamp")).toBeNull();
   });
 
-  it("preparing: shows a 'Setting up' status with a spinner", () => {
-    render(
-      <UserMessageBody
-        actions={deliveryUserActions("preparing")}
-        message={plainUserMessage("Fix the copy button")}
-      />,
-    );
-    expect(screen.getByRole("status").textContent).toContain("Setting up");
+  it("preparing: the overline reads 'Setting up' in place of the time", () => {
+    renderUserRow(prompt, deliveryUserActions("preparing"));
+    screen.getByText("You - Setting up");
+    expect(screen.queryByTestId("chat-message-timestamp")).toBeNull();
   });
 
-  it("renders no footer once the row has started (an ordinary, resolved actions object)", () => {
-    render(
-      <UserMessageBody
-        actions={displayUserActions({
-          onEdit: () => undefined,
-          onDeleteRequest: () => undefined,
-        })}
-        message={plainUserMessage("Fix the copy button")}
-      />,
+  it("a local copy the host has also accepted shows its status once", () => {
+    renderUserRow(
+      { ...prompt, statusLabel: "Sending" },
+      deliveryUserActions("pending"),
     );
+    expect(screen.getAllByText(/Sending/)).toHaveLength(1);
     expect(screen.queryByRole("status")).toBeNull();
   });
 
-  it("renders no footer for a row with no delivery view at all (actions: null)", () => {
-    render(
-      <UserMessageBody
-        actions={null}
-        message={plainUserMessage("Fix the copy button")}
-      />,
+  it("a started row shows its time and no status", () => {
+    renderUserRow(
+      prompt,
+      displayUserActions({
+        onEdit: () => undefined,
+        onDeleteRequest: () => undefined,
+      }),
     );
-    expect(screen.queryByRole("status")).toBeNull();
+    screen.getByText("You");
+    expect(screen.getAllByTestId("chat-message-timestamp")).toHaveLength(1);
   });
 
   it("a delivering row hides Edit/Delete but keeps Copy available", () => {
-    render(
-      <UserMessageBody
-        actions={deliveryUserActions("pending")}
-        message={plainUserMessage("Fix the copy button")}
-      />,
-    );
+    renderUserRow(prompt, deliveryUserActions("pending"));
     expect(screen.queryByLabelText("Edit message")).toBeNull();
     expect(screen.queryByLabelText("Delete message")).toBeNull();
     screen.getByLabelText("Copy message");
   });
 
   it("Edit and Delete return once the row has started", () => {
-    render(
-      <UserMessageBody
-        actions={displayUserActions({
-          onEdit: () => undefined,
-          onDeleteRequest: () => undefined,
-        })}
-        message={plainUserMessage("Fix the copy button")}
-      />,
+    renderUserRow(
+      prompt,
+      displayUserActions({
+        onEdit: () => undefined,
+        onDeleteRequest: () => undefined,
+      }),
     );
     screen.getByLabelText("Edit message");
     screen.getByLabelText("Delete message");
@@ -2511,7 +2512,7 @@ describe("<UserMessageBody /> message delivery footer", () => {
   });
 });
 
-describe("<UserMessageBody /> delivery footer beside the worktree setup card", () => {
+describe("<ChatMessage /> delivery status beside the worktree setup card", () => {
   afterEach(() => {
     cleanup();
   });
@@ -2561,15 +2562,13 @@ describe("<UserMessageBody /> delivery footer beside the worktree setup card", (
     phase: ChatMessageDeliveryPhase,
     transcript: ReadonlyArray<ChatMessageModel>,
   ): void {
-    render(
-      <UserMessageBody
-        actions={deliveringUserMessageActionsFor(
-          phase,
-          transcriptShowsSetupCard(transcript),
-          transcriptShowsWorkingRow(transcript),
-        )}
-        message={openingPrompt}
-      />,
+    renderUserRow(
+      openingPrompt,
+      deliveringUserMessageActionsFor(
+        phase,
+        transcriptShowsSetupCard(transcript),
+        transcriptShowsWorkingRow(transcript),
+      ),
     );
   }
 
@@ -2578,8 +2577,8 @@ describe("<UserMessageBody /> delivery footer beside the worktree setup card", (
       setupCardRow("setting-up"),
       openingPrompt,
     ]);
-    expect(screen.queryByRole("status")).toBeNull();
-    expect(screen.queryByText("Setting up")).toBeNull();
+    screen.getByText("You");
+    expect(screen.queryByText(/Setting up/)).toBeNull();
     expect(screen.queryByLabelText("Edit message")).toBeNull();
     expect(screen.queryByLabelText("Delete message")).toBeNull();
     screen.getByLabelText("Copy message");
@@ -2587,7 +2586,7 @@ describe("<UserMessageBody /> delivery footer beside the worktree setup card", (
 
   it("pending with the setup card showing: still reads 'Sending'", () => {
     renderOpeningPrompt("pending", [setupCardRow("setting-up"), openingPrompt]);
-    expect(screen.getByRole("status").textContent).toContain("Sending");
+    screen.getByText("You - Sending");
   });
 
   // A ready card no longer spins. The pre-turn "Working…" row shows the wait
@@ -2595,27 +2594,26 @@ describe("<UserMessageBody /> delivery footer beside the worktree setup card", (
   // no status of its own.
   it("preparing beside a ready setup card: still no 'Setting up' status", () => {
     renderOpeningPrompt("preparing", [setupCardRow("ready"), openingPrompt]);
-    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByText(/Setting up/)).toBeNull();
   });
 
   it("preparing with no setup card: keeps its 'Setting up' status", () => {
     renderOpeningPrompt("preparing", [openingPrompt]);
-    expect(screen.getByRole("status").textContent).toContain("Setting up");
+    screen.getByText("You - Setting up");
   });
 
   // No card at all, only the send's own pre-turn "Working…" row under the
   // prompt: that row already shows the wait.
   it("preparing with the working row showing: no 'Setting up' status, Copy only", () => {
     renderOpeningPrompt("preparing", [openingPrompt, workingRow()]);
-    expect(screen.queryByRole("status")).toBeNull();
-    expect(screen.queryByText("Setting up")).toBeNull();
+    expect(screen.queryByText(/Setting up/)).toBeNull();
     expect(screen.queryByLabelText("Edit message")).toBeNull();
     screen.getByLabelText("Copy message");
   });
 
   it("pending with the working row showing: still reads 'Sending'", () => {
     renderOpeningPrompt("pending", [openingPrompt, workingRow()]);
-    expect(screen.getByRole("status").textContent).toContain("Sending");
+    screen.getByText("You - Sending");
   });
 });
 
@@ -2642,21 +2640,20 @@ describe("<ChatMessage /> sender overline timestamp", () => {
   });
 
   // Paired with the test above: same fixture, only `statusLabel` flipped to
-  // "Pending" - the one status label a user row ever carries
-  // (`statusLabel === null` is the exact queued gate in chat-message.tsx). A
-  // queued row has not been sent yet, so it leads with the status instead of
-  // a send time it does not have.
-  it("renders no timestamp on a queued (Pending) YOU row", () => {
+  // "Sending" - the label the local copy of an unstored send carries. It has
+  // not reached the model yet, so it leads with the status instead of a send
+  // time it does not have.
+  it("renders no timestamp on a local (Sending) YOU row", () => {
     render(
       <ChatMessage
-        message={{ ...plainUserMessage("Status?"), statusLabel: "Pending" }}
+        message={{ ...plainUserMessage("Status?"), statusLabel: "Sending" }}
         actions={null}
         backgroundToolBlockIds={EMPTY_BACKGROUND_TOOL_BLOCK_IDS}
         nextStepActions={null}
       />,
     );
 
-    screen.getByText("You - Pending");
+    screen.getByText("You - Sending");
     expect(screen.queryByTestId("chat-message-timestamp")).toBeNull();
   });
 
