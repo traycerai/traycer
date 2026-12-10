@@ -5234,7 +5234,7 @@ describe("platform matrix", () => {
       );
     const lastAttempt = () =>
       readHostUpdateLastAttempt(getHostFsLayout("production").rootDir);
-    const recordApply = (outcome: "applied"): Promise<void> =>
+    const recordApply = (outcome: "applied"): Promise<boolean> =>
       writeHostUpdateLastAttempt(
         getHostFsLayout("production").rootDir,
         {

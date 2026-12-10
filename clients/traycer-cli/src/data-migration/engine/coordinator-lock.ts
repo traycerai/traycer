@@ -6,6 +6,7 @@ import {
 } from "@traycer/protocol/config/data-migration-admission";
 import { BootstrapRecordError } from "@traycer/protocol/config/data-bootstrap-records";
 import { dataBootstrapDir } from "@traycer/protocol/config/data-root";
+import { suspendCliLogFile } from "../../logger";
 import { assertCallerPreconditions } from "./caller-preconditions";
 import type { MigrationEngineDeps } from "./engine-deps";
 import {
@@ -70,6 +71,8 @@ export async function withCoordinatorLock(
       null,
     );
   }
+  // The rest of this invocation may run with the old root frozen or moved.
+  suspendCliLogFile();
   try {
     await assertCallerPreconditions({
       bootstrapDir,
