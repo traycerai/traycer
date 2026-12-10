@@ -91,32 +91,31 @@ export function useTeamComputerClaim(
   return usePressCapturedMutation<void, Error, string, WritePress>(press, {
     mutationKey: authMutationKeys.claimTeamComputer(environmentId),
     retry: false,
-    mutationFn: async (hostId, pressed) => {
-      if (auth === null || userId === null)
-        throw new Error("Sign in to claim this computer.");
-      const result = await failedOnPress(pressed, CLAIM_METHOD, () =>
-        sendOnPress(pressed, CLAIM_METHOD, () =>
+    mutationFn: (hostId, pressed) =>
+      failedOnPress(pressed, CLAIM_METHOD, null, async () => {
+        if (auth === null || userId === null)
+          throw new Error("Sign in to claim this computer.");
+        const result = await sendOnPress(pressed, CLAIM_METHOD, null, () =>
           auth.releaseTeamComputer(hostId, environmentId),
-        ),
-      );
-      if (result.kind === "ok") {
-        noteHostMembershipChanged(hostId);
-        // This person made the claim: it is not a teammate's to tell them.
-        noteOwnClaim(userId, { environmentId, hostId });
-        return;
-      }
-      if (result.kind === "not-computer")
-        throw new Error("A sandbox cannot be claimed as a computer.");
-      if (result.kind === "not-found")
-        throw new Error("This computer is no longer available to claim.");
-      if (result.kind === "unauthorized")
-        throw new Error(
-          "Sign in as a member of this team to claim this computer.",
         );
-      throw new Error(
-        "Could not claim this computer. Refresh the list to check what changed.",
-      );
-    },
+        if (result.kind === "ok") {
+          noteHostMembershipChanged(hostId);
+          // This person made the claim: it is not a teammate's to tell them.
+          noteOwnClaim(userId, { environmentId, hostId });
+          return;
+        }
+        if (result.kind === "not-computer")
+          throw new Error("A sandbox cannot be claimed as a computer.");
+        if (result.kind === "not-found")
+          throw new Error("This computer is no longer available to claim.");
+        if (result.kind === "unauthorized")
+          throw new Error(
+            "Sign in as a member of this team to claim this computer.",
+          );
+        throw new Error(
+          "Could not claim this computer. Refresh the list to check what changed.",
+        );
+      }),
     onSuccess: onClaimed,
     onSettled: (_data, _error, hostId) => {
       void queryClient.invalidateQueries({

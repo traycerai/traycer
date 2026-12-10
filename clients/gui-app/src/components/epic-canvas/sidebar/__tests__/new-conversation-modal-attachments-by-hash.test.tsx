@@ -1357,6 +1357,7 @@ describe("new-conversation modal: an account change during the image read", () =
     readonly signIn: RealSignInBinding;
     readonly createdAs: Array<string | null>;
     readonly reading: Promise<void>;
+    readonly releaseInitialRead: () => void;
     /** Releases the read and waits for its preparation to end. */
     readonly finishRead: () => Promise<void>;
   }> {
@@ -1392,6 +1393,7 @@ describe("new-conversation modal: an account change during the image read", () =
       signIn: signInBinding,
       createdAs,
       reading: reading.promise,
+      releaseInitialRead: () => release.resolve(),
       finishRead: async () => {
         const settled = new Promise<void>((resolve) => {
           testState.preparationSettled = resolve;
@@ -1403,6 +1405,90 @@ describe("new-conversation modal: an account change during the image read", () =
       },
     };
   }
+
+  async function submitMixedCapToHeldInliningRead() {
+    const placed = await placeOnRealHost();
+    const lateHash = `${BY_HASH_SHA256.slice(0, 62)}00`;
+    const inliningStarted = Promise.withResolvers<void>();
+    const releaseInlining = Promise.withResolvers<
+      Uint8Array<ArrayBuffer> | undefined
+    >();
+    imageStoreMocks.getImageBytes.mockImplementation(async (hash) => {
+      if (hash === lateHash) {
+        inliningStarted.resolve();
+        return releaseInlining.promise;
+      }
+      return hash === BY_HASH_SHA256 ? IMAGE_BYTES : undefined;
+    });
+    renderModal(mixedCapDoc());
+    act(() => testState.bodySubmit?.());
+    await placed.reading;
+    placed.releaseInitialRead();
+    await waitFor(() => {
+      expect(placed.host.sent()).toEqual([
+        { method: "drafts.putBlob", account: "user-a" },
+      ]);
+    });
+    await inliningStarted.promise;
+    return { placed, releaseInlining };
+  }
+
+  it("does not show the late 33-hash refusal after the original press ends", async () => {
+    const { placed, releaseInlining } =
+      await submitMixedCapToHeldInliningRead();
+    const contentBefore =
+      useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID]
+        ?.content;
+    if (contentBefore === undefined)
+      throw new Error("expected the modal draft to remain installed");
+    const preparation = placed.finishRead();
+
+    await act(async () => {
+      await placed.signIn.switchTo("user-b");
+      placed.host.signIn("user-b");
+      releaseInlining.resolve(undefined);
+      await preparation;
+    });
+
+    expect(toast.error).not.toHaveBeenCalledWith(
+      "Too many images to attach.",
+      expect.anything(),
+    );
+    expect(placed.host.sent()).toEqual([
+      { method: "drafts.putBlob", account: "user-a" },
+    ]);
+    expect(testState.createRequests).toHaveLength(0);
+    expect(testState.onSubmitted).not.toHaveBeenCalled();
+    expect(
+      Object.values(useInitialChatHandoffStore.getState().handoffs),
+    ).toHaveLength(0);
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID]
+        ?.content,
+    ).toEqual(contentBefore);
+  });
+
+  it("shows the late 33-hash refusal when the original sign-in is still current", async () => {
+    const { placed, releaseInlining } =
+      await submitMixedCapToHeldInliningRead();
+    const preparation = placed.finishRead();
+
+    await act(async () => {
+      releaseInlining.resolve(undefined);
+      await preparation;
+    });
+
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(toast.error).toHaveBeenCalledWith("Too many images to attach.", {
+      description:
+        "A single message can carry at most 32 images. Remove some and try again.",
+    });
+    expect(placed.host.sent()).toEqual([
+      { method: "drafts.putBlob", account: "user-a" },
+    ]);
+    expect(testState.createRequests).toHaveLength(0);
+    expect(testState.onSubmitted).not.toHaveBeenCalled();
+  });
 
   it("creates nothing as B, keeps the dialog's draft, and the next press goes out as B once", async () => {
     const placed = await placeOnRealHost();

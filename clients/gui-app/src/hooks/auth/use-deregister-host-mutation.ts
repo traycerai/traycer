@@ -1,9 +1,11 @@
-import { refreshComputerPlacementReads } from "@/hooks/environment/environment-host-list-key";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
-  useMutation,
-  useQueryClient,
-  type UseMutationResult,
-} from "@tanstack/react-query";
+  onWritePress,
+  useWritePress,
+  type WritePress,
+} from "@/hooks/use-write-press";
+import { refreshComputerPlacementReads } from "@/hooks/environment/environment-host-list-key";
+import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import type { DeregisterHostFetchResult } from "@traycer-clients/shared/host-client/host-deregister-fetcher";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import type { AuthService } from "@/lib/auth/auth-service";
@@ -74,21 +76,28 @@ export function useDeregisterHostFromAccount(
   // `lib/host/fleet-refresh.ts`.
   const runnerHost = useRunnerHost();
 
-  return useMutation({
+  const press = useWritePress();
+  return usePressCapturedMutation(press, {
     mutationKey: authMutationKeys.deregisterHostFromAccount(hostId),
     onMutate: (): DeregisterHostMutationContext => ({
       auth: binding === null ? null : binding.auth,
       directory: binding === null ? null : binding.directory,
       userId: useAuthStore.getState().contextMetadata?.userId ?? null,
     }),
-    mutationFn: async (): Promise<void> => {
-      if (binding === null) {
-        throw new Error("Sign in to remove this host.");
-      }
-      unwrapDeregisterHostResult(
-        await binding.auth.deregisterHostFromAccount(hostId),
-      );
-    },
+    mutationFn: (_variables: void, write: WritePress) =>
+      onWritePress(
+        write,
+        "hosts.deregister",
+        "Couldn't remove this host.",
+        async (): Promise<void> => {
+          if (binding === null) {
+            throw new Error("Sign in to remove this host.");
+          }
+          unwrapDeregisterHostResult(
+            await binding.auth.deregisterHostFromAccount(hostId),
+          );
+        },
+      ),
     onSuccess: (_data, _variables, context) => {
       // Arm-time captures, not the live binding: a scope change during the
       // request must not re-point either refresh at another host's caches.

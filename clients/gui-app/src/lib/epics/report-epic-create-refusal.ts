@@ -35,7 +35,7 @@ import { openLocalStoreRepair } from "@/stores/local-store/local-store-repair-st
 export function reportEpicCreateRefusal(
   refusal: EpicCreateRefusalV12,
   hostId: string | null,
-): string | number {
+): void {
   // The Repair affordance is keyed on the KIND, not on having a host.
   // `@1.2` widened this enum (`missing-attachment-bytes`), and the repair
   // dialog rebinds a LOCAL STORE - an action that would do nothing about bytes
@@ -46,7 +46,8 @@ export function reportEpicCreateRefusal(
   // already performed it once, from inside the create's own dispatch, before
   // this refusal was allowed to reach a user at all.
   if (hostId === null || refusal.kind !== "local-store-unavailable") {
-    return toast.error(refusal.message, { description: refusal.remedy });
+    toast.error(refusal.message, { description: refusal.remedy });
+    return;
   }
   // Re-stated rather than spread: narrowing `refusal.kind` above narrows the
   // PROPERTY, not the object, so the repair store's one-kind refusal type has
@@ -57,7 +58,7 @@ export function reportEpicCreateRefusal(
     message: refusal.message,
     remedy: refusal.remedy,
   };
-  return toast.error(refusal.message, {
+  toast.error(refusal.message, {
     description: refusal.remedy,
     action: {
       label: "Repair",

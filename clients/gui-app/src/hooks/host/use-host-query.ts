@@ -815,7 +815,7 @@ export function dispatchHostMutation<
   variables: TVariables,
   { write, settings }: PressedHostWrite<Registry, Method>,
 ): Promise<ResponseOfMethod<Registry, Method>> {
-  return failedOnPress(write, args.method, () =>
+  return failedOnPress(write, args.method, null, () =>
     dispatchOnPress(args, variables, write, settings),
   );
 }
@@ -894,7 +894,7 @@ function dispatchOnPress<
               throw mapDispatchError(cause);
             });
     const send = (): Promise<ResponseOfMethod<Registry, Method>> =>
-      sendOnPress(write, args.method, mappedDispatch);
+      sendOnPress(write, args.method, null, mappedDispatch);
     const dispatched =
       settings === null
         ? await send()
@@ -980,7 +980,7 @@ export function useHostMutationWithResponseTimeout<
   >(press, {
     ...withHostMutationLifecycleBoundary(args.method, baseOptions),
     mutationFn: (variables, write) =>
-      failedOnPress(write, args.method, () =>
+      failedOnPress(write, args.method, null, () =>
         dispatchWithResponseTimeout(args, variables, write),
       ),
   });
@@ -1018,7 +1018,7 @@ function dispatchWithResponseTimeout<
     const idempotencyKey = args.idempotencyKey?.(variables) ?? null;
     const requirement = args.requiredHostMethodVersion?.(variables) ?? null;
     const params = args.mapVariables(variables);
-    const response = await sendOnPress(write, args.method, () =>
+    const response = await sendOnPress(write, args.method, null, () =>
       signal === undefined &&
       dispatchSignal === undefined &&
       idempotencyKey === null &&
