@@ -216,9 +216,9 @@ function withOwnWrite(
 }
 
 /**
- * Only a row this editor's own save wrote moves the base; a row anyone else
- * wrote leaves it, so the next edit is refused as stale. A read answered after
- * a later save moved the same row's base leaves it there.
+ * Only a row holding the value this editor's own save wrote moves the base; a
+ * row with another value leaves it, so the next edit is refused as stale. A
+ * read answered after a later save moved the same row's base leaves it there.
  */
 async function keepOwnWrite(
   scope: SaveScope,
@@ -642,7 +642,8 @@ function useSaveScope(
 
 /**
  * A host in no environment, one authn does not list, or a failed read: the
- * save goes to the computer.
+ * save goes to the computer. On a computer running Personal, an account or MCP
+ * server act whose read fails goes nowhere (`followNamedItem`).
  */
 export function useSettingsSave(
   client: HostClient<HostRpcRegistry> | null,

@@ -662,6 +662,41 @@ const MOVING: readonly EnvironmentMoveExecutable[] = [
 ];
 
 describe("saving the executables the stage answers before a Move", () => {
+  it("saves a server with the tools and harnesses this computer switched it off for", async () => {
+    const run = moveWithSaves({
+      ...BOUNDARY,
+      setupScripts: [],
+      executables: [
+        {
+          kind: "mcp_server",
+          name: "docs",
+          server: { transport: "stdio", command: "npx", args: [] },
+          toolToggles: { codex: { search: false } },
+          offFor: ["claude"],
+        },
+      ],
+    });
+
+    await act(async () => {
+      await expect(run.press(NO_SCRIPTS)).resolves.toMatchObject({
+        kind: "started",
+      });
+    });
+
+    expect(run.puts).toEqual([
+      expect.objectContaining({
+        toolToggles: { codex: { search: false } },
+      }),
+      expect.objectContaining({
+        value: {
+          mcpServerId: "server-new",
+          toolToggles: { codex: { search: false } },
+          offFor: ["claude"],
+        },
+      }),
+    ]);
+  });
+
   it("asks the stage to move them, saves each server through the servers route and each shell, variable and override as an item, then posts the acceptance", async () => {
     const run = moveWithSaves({
       ...BOUNDARY,

@@ -271,6 +271,11 @@ const savesExecutablesSchema = lazySchema(() => z.boolean().optional());
 /**
  * A moving executable's value, from the staged plan the hash covers: an MCP
  * server by its definition, or a shell, variable or override item's value.
+ *
+ * An MCP server's `toolToggles` are the tools this computer switched off, per
+ * harness id, and `offFor` the harnesses it is switched off for. Each is
+ * absent when there is none, and from an older host; an older app strips
+ * both.
  */
 export const environmentMoveExecutableSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -288,6 +293,13 @@ export const environmentMoveExecutableSchema = lazySchema(() =>
           url: z.string().min(1).max(2048),
         }),
       ]),
+      toolToggles: z
+        .record(
+          z.string().min(1).max(64),
+          z.record(z.string().max(256), z.boolean()),
+        )
+        .optional(),
+      offFor: z.array(z.string().min(1).max(64)).min(1).max(64).optional(),
     }),
     z.object({
       kind: z.literal("shell"),

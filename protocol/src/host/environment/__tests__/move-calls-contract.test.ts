@@ -797,6 +797,31 @@ describe("the executables a Move saves into Personal", () => {
     ).toBeUndefined();
   });
 
+  it("keeps a moving server's switches, and strips a field it does not know, as an older app strips these", () => {
+    const server = {
+      kind: "mcp_server" as const,
+      name: "docs",
+      server: { transport: "stdio" as const, command: "npx", args: [] },
+    };
+    const switches = {
+      toolToggles: { codex: { search: false } },
+      offFor: ["claude"],
+    };
+
+    expect(
+      environmentMoveStageV10.responseSchema.parse({
+        ...stageAnswer("personal"),
+        executables: [{ ...server, ...switches, laterField: true }],
+      }),
+    ).toMatchObject({ executables: [{ ...server, ...switches }] });
+    expect(
+      environmentMoveStageV10.responseSchema.parse({
+        ...stageAnswer("personal"),
+        executables: [{ ...server, laterField: true }],
+      }),
+    ).toHaveProperty("executables", [server]);
+  });
+
   it("parses the stage answer with and without the moving executables, and keeps their values", () => {
     const without = stageAnswer("personal");
     expect(

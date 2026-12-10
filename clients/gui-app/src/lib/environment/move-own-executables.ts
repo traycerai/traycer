@@ -111,7 +111,10 @@ async function putItem(
   throw new Error("A moving setting was not saved");
 }
 
-/** A server whose name Personal holds is refused `name_taken`, and Personal's stands. */
+/**
+ * A server whose name Personal holds is refused `name_taken`, and Personal's stands. It is saved with the tools
+ * and harnesses this computer switched it off for; an older host names none.
+ */
 async function putMcpServer(
   operation: EnvironmentCloud,
   environmentId: string,
@@ -129,8 +132,8 @@ async function putMcpServer(
       command: server.transport === "stdio" ? server.command : null,
       args: server.transport === "stdio" ? [...server.args] : [],
       env: [],
-      toolToggles: {},
-      offFor: [],
+      toolToggles: executable.toolToggles ?? {},
+      offFor: executable.offFor ?? [],
       credential: { kind: "none" },
     },
     null,
