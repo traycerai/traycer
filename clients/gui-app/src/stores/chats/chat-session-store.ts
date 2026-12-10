@@ -304,8 +304,8 @@ import {
   type InterviewSettlementSource,
 } from "@traycer/protocol/host/agent/gui/interview-settlement";
 import type {
+  ChatManagedCommand,
   HeldManagedCommandUpdate,
-  ManagedCommand,
 } from "@traycer/protocol/host/managed-command/unary-schemas";
 import type { ChatPortForward } from "@traycer/protocol/host/port-forward";
 import type {
@@ -330,7 +330,11 @@ import type {
   PendingFallback,
   PendingReturn,
 } from "@traycer/protocol/host/agent/gui/subscribe";
-import { QUEUE_STEER_RESTART_UNCONFIRMED_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
+import {
+  CHAT_EXPECTATION_MISMATCH_CODE,
+  CHAT_EXPECTATION_UNCONFIRMED_CODE,
+  QUEUE_STEER_RESTART_UNCONFIRMED_CODE,
+} from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
   WorktreeBinding,
   WorktreeIntent,
@@ -406,6 +410,17 @@ import type { UserMessageSender } from "@traycer/protocol/persistence/epic/schem
 import type { OpenChatSnapshot } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { OpencodeLineHeld } from "@traycer/protocol/common/opencode-line";
 
+/**
+ * The serving host's refusals of an open by address. The host sends them only
+ * in reply to an expectation, and the tile that stated it closes itself with
+ * its own notice (`useCloseRefusedAddressOpen`), so they raise no "closed
+ * unexpectedly" notification of their own.
+ */
+const ADDRESS_OPEN_REFUSAL_CODES: ReadonlySet<string> = new Set([
+  CHAT_EXPECTATION_MISMATCH_CODE,
+  CHAT_EXPECTATION_UNCONFIRMED_CODE,
+]);
+
 export type ChatStreamClientHandle = Pick<
   ChatStreamClient,
   | "sendAction"
@@ -434,6 +449,7 @@ export type ChatStreamClientHandle = Pick<
       | "ultracodeProtocolSupported"
       // Optional, and absent reads as `null`, for the same reason.
       | "queuePauseReasonProtocolSupported"
+      | "managedCommandsOpenOnlyProtocolSupported"
       | "queuedWorktreeIntentProtocolSupported"
     >
   >;
@@ -633,12 +649,9 @@ type DeferredWindowedSnapshotAux = Pick<
   // consumer that must speak it EXACTLY ONCE. A stale replay is not a stale
   // card there, it is a false announcement of a result that was superseded.
   | "lastFallbackOutcome"
-  // The two `1.20` live-only keys, under this type's own rule: a
-  // `turnStateChanged` supersedes the suggestion (an absent key clears it, and
-  // nothing re-sends a cleared chip), and a `thinkingTokens` frame or a turn
-  // end supersedes the estimate. Replaying either would put back a chip for a
-  // conversation that moved on, or a number from before the newest one.
-  | "suggestedPrompt"
+  // The `1.20` live-only estimate, under this type's own rule: a
+  // `thinkingTokens` frame or a turn end supersedes it, and replaying it would
+  // put back a number from before the newest one.
   | "thinkingTokensEstimate"
 >;
 
@@ -665,7 +678,6 @@ function deferredWindowedSnapshotAuxOf(
     pendingReturn: snapshot.pendingReturn,
     lastFailedAttempt: snapshot.lastFailedAttempt,
     lastFallbackOutcome: snapshot.lastFallbackOutcome,
-    suggestedPrompt: snapshot.suggestedPrompt,
     thinkingTokensEstimate: snapshot.thinkingTokensEstimate,
   };
 }
@@ -1588,6 +1600,12 @@ export interface ChatSessionState {
    */
   readonly queuePauseReasonProtocolSupported: boolean | null;
   /**
+   * Whether THIS tab's negotiated `chat.subscribe` line sends only open
+   * managed commands (`@1.51`), or `null` while the session cannot say.
+   * Kept across reconnects like {@link queuePauseReasonProtocolSupported}.
+   */
+  readonly managedCommandsOpenOnly: boolean | null;
+  /**
    * The host's own `isTurnInProgress()`: is a turn genuinely active or
    * activating right now? Narrower than `runStatus !== "idle"`, which also
    * reads "running" for a pending queued item or visible background work
@@ -1801,17 +1819,6 @@ export interface ChatSessionState {
    */
   readonly lastFallbackOutcome: LastFallbackOutcome | undefined;
   /**
-   * The provider's predicted next prompt (`chat.subscribe@1.20`), for the
-   * composer's click-to-fill chip - which fills and never sends.
-   *
-   * Carried like {@link lastFallbackOutcome}: on every snapshot and every
-   * `turnStateChanged`, where an ABSENT key CLEARS. The host drops it on any
-   * send, any run opening and teardown, so a renderer that kept its last value
-   * would offer a prompt for a conversation that has moved on. `undefined`
-   * against a host below `1.20`, which never suggests anything.
-   */
-  readonly suggestedPrompt: string | undefined;
-  /**
    * Why the host keeps this chat on its recorded OpenCode line although the
    * saved selection names the other one (`chat.subscribe@1.38`), for the
    * composer's one line. Snapshot-only, where an ABSENT key clears: the host
@@ -1841,7 +1848,7 @@ export interface ChatSessionState {
    * rather than a fallback. The surfaces are presence-based and render "old
    * host" and "none yet" identically.
    */
-  readonly managedCommands: ReadonlyArray<ManagedCommand>;
+  readonly managedCommands: ReadonlyArray<ChatManagedCommand>;
   /**
    * The subset of {@link managedCommands} whose last output a committed Stop
    * fence is holding back. Carried whole by every snapshot and every
@@ -2600,11 +2607,15 @@ export interface ChatSessionStoreOptions {
    * build these options by hand already have.
    */
   readonly fatalCloseNotification?: "raise" | "silent";
+  /** An address-open refusal is handled by the tile that filed the expectation. */
+  readonly openedByAddress?: boolean;
   /** This attempt starts as a probe until a live view takes over its open stream. */
   readonly backgroundRecovery?: boolean;
   readonly poolRead?: {
     readonly expectedOwnerUserId: string | null;
     readonly requiredHandshake?: PoolChatStreamHandshake;
+    /** Called once, on the first snapshot that matched the expected owner. */
+    readonly onIdentityMatched?: () => void;
   };
   readonly servingHostId?: string;
 }
@@ -5781,11 +5792,6 @@ export function createChatSessionStoreWithNotificationDependencies(
           pendingReturn: frame.snapshot.pendingReturn,
           lastFailedAttempt: frame.snapshot.lastFailedAttempt,
           lastFallbackOutcome: frame.snapshot.lastFallbackOutcome,
-          // Straight across for the same reason as the four above: absent is
-          // "no suggestion", and it is the value that clears the chip. This is
-          // also the reconnect path - a chip the host still holds comes back
-          // from here.
-          suggestedPrompt: frame.snapshot.suggestedPrompt,
           // Absent unless the caller's `extra` seats it: the full snapshot
           // this fold reads carries no hold, and only a windowed snapshot on
           // `1.38` does. So every other replacement - a legacy snapshot, or a
@@ -7125,6 +7131,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       }
       return settleActiveTurnCatchUp({
         response,
+        before,
         seated,
         activeTurnId,
         markIsCurrent,
@@ -7142,6 +7149,8 @@ export function createChatSessionStoreWithNotificationDependencies(
      */
     const settleActiveTurnCatchUp = (input: {
       readonly response: OpenChatRangeResponse;
+      /** The window the answer was applied to. */
+      readonly before: TranscriptWindow;
       readonly seated: TranscriptWindow;
       readonly activeTurnId: string | null;
       /** No write was observed between this answer's request and its arrival. */
@@ -7149,8 +7158,14 @@ export function createChatSessionStoreWithNotificationDependencies(
       /** The active turn's own rows among the ones this answer served. */
       readonly turnOrdinals: readonly number[];
     }): TranscriptWindow => {
-      const { response, seated, activeTurnId, markIsCurrent, turnOrdinals } =
-        input;
+      const {
+        response,
+        before,
+        seated,
+        activeTurnId,
+        markIsCurrent,
+        turnOrdinals,
+      } = input;
       // The turn's RECORDS are what a write staled, so records are what this
       // asks about. Scrollback from the same era is current and must not be
       // re-fetched; a sibling row of the turn is stale even though the echo
@@ -7186,7 +7201,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       // sent to replace. So the records have to have actually landed.
       const closesTheGap =
         markIsCurrent &&
-        rangeRecordsInstalled(seated, response.messages, activeTurnId);
+        rangeRecordsInstalled(before, seated, response.messages, activeTurnId);
       if (closesTheGap) {
         catchUpBudget = { ...budget, turnId: activeTurnId, unsound: false };
         // And the demotion that never became a request is cancelled with it.
@@ -7649,7 +7664,6 @@ export function createChatSessionStoreWithNotificationDependencies(
           pendingReturn: current.pendingReturn,
           lastFailedAttempt: current.lastFailedAttempt,
           lastFallbackOutcome: current.lastFallbackOutcome,
-          suggestedPrompt: current.suggestedPrompt,
           thinkingTokensEstimate: current.thinkingTokensEstimate,
         },
       };
@@ -9108,9 +9122,37 @@ export function createChatSessionStoreWithNotificationDependencies(
       chatId: options.chatId,
     };
 
-    function acceptPoolSnapshot(ownerUserId: string): boolean {
-      if (expectedPoolOwner === null || ownerUserId === expectedPoolOwner)
+    let identityMatchReported = false;
+
+    function mayUsePoolChatIdentity(): boolean {
+      return (
+        expectedPoolOwner === null || get().poolSnapshotSubscriptionId !== null
+      );
+    }
+
+    function isQualifiedTurnCompletion(turnId: string): boolean {
+      return get().activeTurn?.turnId === turnId && mayUsePoolChatIdentity();
+    }
+
+    function acceptPoolSnapshot(snapshot: {
+      readonly chat: { readonly id: string; readonly userId: string };
+      readonly access: { readonly ownerUserId: string };
+    }): boolean {
+      if (expectedPoolOwner === null) return true;
+      // The access owner comes from the cloud row and the payload identity
+      // from its indexed head. The head's host is only capture provenance:
+      // an authority transfer can leave the same head on a different host.
+      if (
+        snapshot.access.ownerUserId === expectedPoolOwner &&
+        snapshot.chat.userId === expectedPoolOwner &&
+        snapshot.chat.id === options.chatId
+      ) {
+        if (!identityMatchReported && !disposed) {
+          identityMatchReported = true;
+          options.poolRead?.onIdentityMatched?.();
+        }
         return true;
+      }
       set({
         connectionStatus: "closed",
         snapshotLoaded: false,
@@ -9233,7 +9275,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
           return;
         }
-        if (!acceptPoolSnapshot(frame.snapshot.access.ownerUserId)) return;
+        if (!acceptPoolSnapshot(frame.snapshot)) return;
         noteSendSnapshot(frame.snapshot.tail.messages, frame.snapshot.queue);
         windowedLine = true;
         // NEITHER the dedup slot nor the ledger is cleared here, and both
@@ -10536,9 +10578,6 @@ export function createChatSessionStoreWithNotificationDependencies(
             pendingReturn: frame.pendingReturn,
             lastFailedAttempt: frame.lastFailedAttempt,
             lastFallbackOutcome: frame.lastFallbackOutcome,
-            // Same no-`??` rule: a live `1.20` host sets the key on every
-            // frame, and `undefined` is the clear (a send, a run opening).
-            suggestedPrompt: frame.suggestedPrompt,
             // The turn-end state this frame already carries is the estimate's
             // clear: it survives only while the same turn is still live.
             thinkingTokens: thinkingTokensAfterTurnState(
@@ -10626,9 +10665,6 @@ export function createChatSessionStoreWithNotificationDependencies(
           // replays the outcome it was sent with even after this frame cleared
           // it, and the announcer speaks a result that was withdrawn.
           lastFallbackOutcome: frame.lastFallbackOutcome,
-          // Without this a held snapshot would put back a chip this frame
-          // cleared, and nothing re-sends a cleared chip.
-          suggestedPrompt: frame.suggestedPrompt,
           // Kept only while the held snapshot's turn is still this frame's
           // live turn; a turn end or a new turn drops the held number.
           thinkingTokensEstimate: thinkingTokensAfterTurnState(
@@ -10655,7 +10691,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // failure write below flips the row unread again.
         if (
           frame.event.type === "turn.completed" &&
-          get().activeTurn?.turnId === frame.event.turnId &&
+          isQualifiedTurnCompletion(frame.event.turnId) &&
           notificationUserId !== null &&
           notificationDependencies.appLocalNotifications.getState()
             .activeUserId === notificationUserId
@@ -11087,7 +11123,11 @@ export function createChatSessionStoreWithNotificationDependencies(
         });
       },
       onErrorNotice: (frame) => {
-        if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
+        if (
+          disposed ||
+          !matchesChat(options, frame.epicId, frame.chatId) ||
+          !mayUsePoolChatIdentity()
+        ) {
           return;
         }
         // The host does not stop at the rejected ack. `rejectAction` persists
@@ -11217,6 +11257,14 @@ export function createChatSessionStoreWithNotificationDependencies(
             }
             return streamClient?.queuePauseReasonProtocolSupported?.() ?? null;
           };
+          const resolveManagedCommandsOpenOnly = () => {
+            if (status !== "open") {
+              return state.managedCommandsOpenOnly;
+            }
+            return (
+              streamClient?.managedCommandsOpenOnlyProtocolSupported?.() ?? null
+            );
+          };
           // One attempt that failed before delivering a snapshot, counted for
           // the tile's bounded loading gate (see `PreSnapshotRetryEvidence`).
           //
@@ -11276,6 +11324,7 @@ export function createChatSessionStoreWithNotificationDependencies(
                 : null,
             queuePauseReasonProtocolSupported:
               resolveQueuePauseReasonProtocolSupported(),
+            managedCommandsOpenOnly: resolveManagedCommandsOpenOnly(),
             fatalClose: resolveFatalClose(),
             poolStreamHandshake: poolHandshake ?? state.poolStreamHandshake,
             poolCopyRefusal: keepsPoolCopyRefusal
@@ -11331,10 +11380,39 @@ export function createChatSessionStoreWithNotificationDependencies(
        * that one decision at the boundary instead of growing a second,
        * construction-time copy of this logic.
        */
+      // The pool refusing the stated owner is the identity outcome, not a
+      // refusal of an address's computer check: the tile shows the identity
+      // notice, or a fresh tile closes alone, and nothing is notified.
+      const poolExpectationClose = (
+        reason: StreamCloseReason | null,
+      ): boolean =>
+        poolSessionId !== null &&
+        reason?.kind === "fatalError" &&
+        ADDRESS_OPEN_REFUSAL_CODES.has(reason.details.code);
+      // A sandbox a member destroyed ends its session as a revocation; the
+      // chat says who destroyed it, and nothing needs attention. A refused
+      // open by address closes its own tile with its own notice.
+      const fatalCloseHasOwnSurface = (reason: StreamCloseReason): boolean =>
+        poolIndexCloseCode(reason) !== null ||
+        endedSandboxHost(options.hostId) !== null ||
+        poolExpectationClose(reason) ||
+        (options.openedByAddress === true &&
+          reason.kind === "fatalError" &&
+          ADDRESS_OPEN_REFUSAL_CODES.has(reason.details.code));
+      const recordPoolExpectationClose = (event: ChatStreamStatus): void => {
+        if (
+          storeReady &&
+          event.status === "closed" &&
+          poolExpectationClose(event.reason)
+        ) {
+          set({ poolChatIdentityMismatch: true });
+        }
+      };
       const applyConnectionStatus = (event: ChatStreamStatus): void => {
         if (!streamGuard.isCurrent(streamGeneration)) return;
         const { status, reason, poolHandshake } = event;
         trackAttemptOpen(attempt, status);
+        recordPoolExpectationClose(event);
         const poolCopyRefusal =
           poolSessionId !== null &&
           status === "closed" &&
@@ -11355,13 +11433,11 @@ export function createChatSessionStoreWithNotificationDependencies(
         ) {
           fatalCloseNotificationGeneration = streamGeneration;
           fatalCloseTurnId = get().activeTurn?.turnId ?? null;
-          // A sandbox a member destroyed ends its session as a revocation;
-          // the chat says who destroyed it, and nothing needs attention.
           if (
             attempt.mayNotify &&
+            !get().poolChatIdentityMismatch &&
             options.fatalCloseNotification !== "silent" &&
-            poolIndexCloseCode(reason) === null &&
-            endedSandboxHost(options.hostId) === null
+            !fatalCloseHasOwnSurface(reason)
           ) {
             notificationDependencies.appLocalNotifications
               .getState()
@@ -11390,7 +11466,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         onSnapshot: (frame) => {
           if (!streamGuard.isCurrent(streamGeneration)) return;
           if (matchesChat(options, frame.epicId, frame.chatId)) {
-            if (!acceptPoolSnapshot(frame.snapshot.access.ownerUserId)) return;
+            if (!acceptPoolSnapshot(frame.snapshot)) return;
             noteSendSnapshot(
               frame.snapshot.chat.messages,
               frame.snapshot.queue,
@@ -11542,6 +11618,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         ultracodeProtocolSupported: false,
         queuedWorktreeIntentProtocolSupported: null,
         queuePauseReasonProtocolSupported: null,
+        managedCommandsOpenOnly: null,
         fatalClose: null,
         poolCopyRefusal: null,
         poolStreamHandshake: handshake ?? null,
@@ -11576,6 +11653,9 @@ export function createChatSessionStoreWithNotificationDependencies(
           poolCopyRefusal: prior.poolCopyRefusal,
           poolStreamHandshake: prior.poolStreamHandshake,
           snapshotLoaded: prior.snapshotLoaded,
+          // The retained snapshot was read under this answer: without it an
+          // ended shell the open-only stream omits reads as deleted.
+          managedCommandsOpenOnly: prior.managedCommandsOpenOnly,
           poolChatIdentityMismatch: prior.poolChatIdentityMismatch,
           // No attempt began, so no later wait did either.
           preSnapshotReloadStartedAt: prior.preSnapshotReloadStartedAt,
@@ -11666,6 +11746,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       ultracodeProtocolSupported: false,
       queuedWorktreeIntentProtocolSupported: null,
       queuePauseReasonProtocolSupported: null,
+      managedCommandsOpenOnly: null,
       turnInProgress: undefined,
       sendWouldQueue: undefined,
       sendHostFrameRevision: 0,
@@ -11696,7 +11777,6 @@ export function createChatSessionStoreWithNotificationDependencies(
       pendingReturn: undefined,
       lastFailedAttempt: undefined,
       lastFallbackOutcome: undefined,
-      suggestedPrompt: undefined,
       opencodeLineHeld: undefined,
       thinkingTokens: null,
       managedCommands: [],
@@ -13644,6 +13724,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           ultracodeProtocolSupported: false,
           queuedWorktreeIntentProtocolSupported: null,
           queuePauseReasonProtocolSupported: null,
+          managedCommandsOpenOnly: null,
         });
       },
     };
@@ -13669,7 +13750,13 @@ export function createChatSessionStoreWithNotificationDependencies(
     unsubscribeLiveCompletionAcknowledgements =
       notificationDependencies.completionAcknowledgements.subscribe(
         (acknowledgement) => {
-          const activeTurnId = store.getState().activeTurn?.turnId ?? null;
+          const state = store.getState();
+          if (
+            expectedPoolOwner !== null &&
+            state.poolSnapshotSubscriptionId === null
+          )
+            return;
+          const activeTurnId = state.activeTurn?.turnId ?? null;
           const recoverableTurnId = activeTurnId ?? fatalCloseTurnId;
           if (
             !liveChatCompletionAcknowledgementMatches(acknowledgement, {
@@ -14727,8 +14814,13 @@ function resumedSendMatches(
     if (ordinal !== undefined && skeleton[ordinal]?.role === "user")
       return true;
   }
-  return state.messages.some(
-    (message) => message.role === "user" && message.messageId === messageId,
+  return (
+    state.messages.some(
+      (message) => message.role === "user" && message.messageId === messageId,
+    ) ||
+    state.queue.items.some(
+      (item) => item.kind === "prompt" && item.messageId === messageId,
+    )
   );
 }
 

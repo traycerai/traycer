@@ -1332,6 +1332,7 @@ describe("<CurrentTasksSection />", () => {
       "fleet",
       "partial",
       "none",
+      "pending",
     ];
     const cases: Case[] = [];
     for (const isPending of [false, true]) {
@@ -1405,6 +1406,14 @@ describe("<CurrentTasksSection />", () => {
         expect(screen.queryByText("No current tasks")).toBeNull();
       },
     );
+
+    it("shows no coverage line and no Retry while activity is pending", () => {
+      testState.activityCoverage = "pending";
+      renderSection();
+
+      expect(screen.queryByText(COVERAGE_NOTICE)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    });
 
     it("offers one Retry beside the coverage line, which asks for the activity again", () => {
       testState.activityCoverage = "partial";

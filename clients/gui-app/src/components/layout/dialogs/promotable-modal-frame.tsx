@@ -9,6 +9,7 @@ import {
 } from "@/components/layout/dialogs/dialog-outside-guard";
 import { BackdropDimSource } from "@/components/ui/backdrop-dim-source";
 import { useOverlayFocusReturn } from "@/components/ui/overlay-focus-return";
+import { useDialogSurfaceRef } from "@/components/ui/dialog-surfaces";
 import { useTitleBarDragSuppression } from "@/stores/layout/title-bar-drag-store";
 
 interface PromotableModalFrameProps {
@@ -71,8 +72,9 @@ export function PromotableModalFrame(
   // Settings and History open from a shortcut, the palette or a menu, never
   // from a trigger. The frame outlives the content Radix remounts when the
   // theme editor flips modality, so the place to return to does too.
+  const surfaceRef = useDialogSurfaceRef(setContentNode);
   const { ref: focusReturnRef, onCloseAutoFocus: returnFocusOnClose } =
-    useOverlayFocusReturn(setContentNode, undefined);
+    useOverlayFocusReturn(surfaceRef, undefined);
   // The frame is 80% of the window, so it lies over the side strip's and the
   // header's window-drag regions. Electron resolves those at the OS level,
   // before the DOM: a press on the frame where a drag region sits underneath

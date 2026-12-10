@@ -39,9 +39,10 @@ export function useRefreshProviders(): () => Promise<void> {
  *
  * FORCED, not invalidated, and that is the whole point. A plain `providers.list`
  * refetch serves the last-known verdict, TTL-stale included, while the host
- * re-probes in the background (`nonBlockingAuth`), so invalidating the query
- * after the user fixed a credential out-of-band re-rendered the signed-out
- * verdict it had just been shown. Only `forceAuthRefresh: true` bypasses the
+ * re-probes in the background (`nonBlockingAuth`) - and for a Codex sign-in
+ * kept in unchanged files it does not ask again at all - so invalidating the
+ * query after the user fixed a credential out-of-band re-rendered the
+ * signed-out verdict it had just been shown. Only `forceAuthRefresh: true` bypasses the
  * host's cache and poison and answers with a fresh probe.
  */
 export function useRefreshProvidersForClient(

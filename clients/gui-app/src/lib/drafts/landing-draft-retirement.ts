@@ -237,6 +237,17 @@ export function pendingLandingDraftDeletesForHost(
   return out;
 }
 
+/** Every receipt `completeLandingDraftDelete` can still advance. */
+export function unsettledLandingDraftRetirementIds(): readonly string[] {
+  const out: string[] = [];
+  for (const draftId of retiredIds()) {
+    const receipt = readRetirement(draftId);
+    if (receipt === undefined) continue;
+    if (receipt.pendingDelete || !receipt.ownerResolved) out.push(draftId);
+  }
+  return out;
+}
+
 export function completeLandingDraftDelete(draftId: string): void {
   const receipt = readRetirement(draftId);
   if (

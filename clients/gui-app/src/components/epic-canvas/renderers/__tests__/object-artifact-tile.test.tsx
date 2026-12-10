@@ -649,6 +649,33 @@ describe("<ObjectArtifactTile />", () => {
     });
   });
 
+  it("passes the relativePath basename (with extension) to the file viewer when folderName is only the stem", () => {
+    setArtifacts([
+      artifact({
+        id: "deck",
+        kind: "file",
+        layout: "file",
+        folderName: "traycer-seed-deck",
+        relativePath: "decks/traycer-seed-deck.pptx",
+        object: {
+          sha256: SHA,
+          byteLength: 1024,
+          mediaType: "application/octet-stream",
+          status: "published",
+        },
+      }),
+    ]);
+
+    render(tile("deck"));
+
+    expect(mocks.fileViewerProps.at(-1)).toEqual({
+      epicId: EPIC_ID,
+      hostId: "host-1",
+      name: "traycer-seed-deck.pptx",
+      sha256: SHA,
+    });
+  });
+
   it("gives a file artifact whose bytes changed a fresh viewer instead of repainting the old file", () => {
     const refreshed = "b".repeat(64);
     const file = (sha256: string) =>

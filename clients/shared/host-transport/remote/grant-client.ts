@@ -813,10 +813,7 @@ const MEMBERSHIP_REFUSED: AttachGrantProvision = {
   context: "",
 };
 
-/**
- * Never sends `purpose`. A revoked computer (403) and remote access off
- * (403 `remote_access_off`) keep their own answers.
- */
+/** Never sends `purpose`. A revoked computer (403) keeps its own answer. */
 export async function mintRelayPassWithHostTokenViaHttp(
   authnBaseUrl: string,
   hostId: string,

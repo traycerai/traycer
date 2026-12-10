@@ -1,6 +1,7 @@
 import type { ComposerToolbarValues } from "@/stores/composer/composer-toolbar-store";
 import type { ComposerDictationControl } from "@/components/home/toolbar/composer-mic-button";
 import type { TokenUsage } from "@traycer/protocol/persistence/epic/foundation";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { ChatTurnMinimapItem } from "@/components/chat/chat-turn-minimap-logic";
 import type { ChatDockCompactChipModel } from "@/components/chat/chat-dock-compact-context";
 import type { LeftPanelAvailabilityContext } from "@/components/epic-canvas/sidebar/left-panel-registry";
@@ -341,9 +342,100 @@ export const CONTEXT_USAGE_PREVIEW_SAMPLE: TokenUsage = {
   cacheCreationInputTokens: 1_100,
   contextWindow: 1_000_000,
 };
-/** When the sample's pull requests and comments are stamped from. */
+/** When the sample's pull requests, comments and sandboxes are stamped from. */
 const SAMPLE_EPOCH = Date.now();
 const MINUTE_MS = 60_000;
+
+function sampleSandbox(input: {
+  readonly id: string;
+  readonly name: string;
+  readonly os: SandboxSummary["os"];
+  readonly cpus: number;
+  readonly memoryMb: number;
+  readonly state: SandboxSummary["state"];
+  readonly minutesInState: number;
+  /** The sandbox's own idle period, which its row prints. */
+  readonly idleMinutes: number;
+  /** Destroys itself when idle (`true`) or suspends and waits (`false`). */
+  readonly burst: boolean;
+}): SandboxSummary {
+  const lastTransitionAt = SAMPLE_EPOCH - input.minutesInState * MINUTE_MS;
+  const resting = input.state !== "awake";
+  return {
+    id: input.id,
+    hostId: `${input.id}-host`,
+    kind: "agent",
+    provider: "sample",
+    region: "sample-region",
+    os: input.os,
+    cpus: input.cpus,
+    memoryMb: input.memoryMb,
+    diskMb: 20_480,
+    displayName: input.name,
+    state: input.state,
+    updating: false,
+    frozen: false,
+    failureCode: null,
+    idleMinutes: input.idleMinutes,
+    burst: input.burst,
+    createdByHostId: SAMPLE_HOST_ID,
+    createdByAgentId: SAMPLE_CHAT_ID,
+    createdAt: lastTransitionAt - MINUTE_MS,
+    lastTransitionAt,
+    lastActivityAt: null,
+    destroyedAt: null,
+    frozenAt: null,
+    guestConfigured: null,
+    guestConfigFailureReason: null,
+    phase: null,
+    routes: null,
+    priceMcPerHour: null,
+    environmentId: null,
+    createdBy: null,
+    wakePayer: null,
+    keptBy: null,
+    restingSince: resting ? lastTransitionAt : null,
+    destroyAfterRestingMinutes: null,
+    destroyAt: null,
+    createdByTaskId: SAMPLE_EPIC_ID,
+    createdByAgentName: null,
+    createdByTaskTitle: null,
+    keptAt: null,
+    operation: null,
+    regionLabel: null,
+    withdrawalEndsAt: null,
+  };
+}
+
+/**
+ * One awake and one resting, so the Sandboxes row shows both of the states a
+ * person meets: the awake count in its header, and a row with Stop beside a
+ * row without one.
+ */
+export const SAMPLE_SANDBOXES: ReadonlyArray<SandboxSummary> = [
+  sampleSandbox({
+    id: "sample-sandbox-1",
+    name: "api-tests",
+    os: "linux",
+    cpus: 4,
+    memoryMb: 8192,
+    state: "awake",
+    minutesInState: 12,
+    idleMinutes: 15,
+    burst: true,
+  }),
+  sampleSandbox({
+    id: "sample-sandbox-2",
+    name: "win-build",
+    os: "windows",
+    cpus: 8,
+    memoryMb: 16_384,
+    state: "suspended",
+    minutesInState: 40,
+    idleMinutes: 60,
+    burst: false,
+  }),
+];
 
 /** The task's name, as the sidebar's task header names it. */
 export const SAMPLE_TASK_TITLE = "Sample task";
@@ -708,6 +800,7 @@ export const SAMPLE_DOCK: ReadonlyArray<
     working: false,
     text: `${SAMPLE_CHANGED_FILES.length}`,
     lineDeltas: SAMPLE_CHANGE_TOTALS,
+    awake: false,
     label: "Sample: three changed files, 47 additions and 9 deletions",
     detail: "3 files, +47 −9",
     pulseToken: null,
@@ -718,6 +811,7 @@ export const SAMPLE_DOCK: ReadonlyArray<
     working: true,
     text: `${1 + SAMPLE_AGENT_DESCENDANTS.length}`,
     lineDeltas: null,
+    awake: false,
     label: "Sample: two active agents",
     detail: "2 running",
     pulseToken: null,
@@ -728,6 +822,7 @@ export const SAMPLE_DOCK: ReadonlyArray<
     working: true,
     text: `${SAMPLE_BACKGROUND_ITEMS.length}`,
     lineDeltas: null,
+    awake: false,
     label: "Sample: two background shells",
     detail: "2 running",
     pulseToken: null,
@@ -738,8 +833,20 @@ export const SAMPLE_DOCK: ReadonlyArray<
     working: false,
     text: `${SAMPLE_TODO.items.filter((item) => item.status === "completed").length}/${SAMPLE_TODO.items.length}`,
     lineDeltas: null,
+    awake: false,
     label: "Sample: one of three tasks done",
     detail: "1 of 3 done",
+    pulseToken: null,
+  },
+  {
+    section: "sandboxes",
+    glyph: "sandboxes",
+    working: false,
+    text: `${SAMPLE_SANDBOXES.length}`,
+    lineDeltas: null,
+    awake: true,
+    label: "Sample: two sandboxes, one awake",
+    detail: "2 sandboxes, 1 awake",
     pulseToken: null,
   },
 ];

@@ -25,6 +25,10 @@ export async function retireCompetingCliRegistrationWithContender(options: {
       waitMs: options.waitMs,
       pollIntervalMs: options.pollIntervalMs,
       admission: "desktop-activation-maintenance",
+      // A launch step that holds no lock when it runs. The launch converge's
+      // start of an installed host takes the same lock in this process at the
+      // same moment, and whichever comes second waits for the other.
+      awaitInProcessHolder: true,
     },
     async (capability) =>
       retireCompetingCliRegistrationWithAttempt(

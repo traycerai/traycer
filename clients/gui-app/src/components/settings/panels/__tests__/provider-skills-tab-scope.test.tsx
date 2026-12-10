@@ -68,11 +68,6 @@ const skillMocks = vi.hoisted(() => ({
   listScopes: [] as ProviderNativeScope[],
 }));
 
-// The bare host binding below has no directory to answer the sandbox refusal.
-vi.mock("@/hooks/host/use-host-credential-refusal", () => ({
-  useHostCredentialRefusal: () => null,
-}));
-
 // The cloud configuration's name comes from the environment list.
 vi.mock("@/hooks/bots/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({
@@ -378,6 +373,7 @@ describe("<ProviderSkillsTab /> scope (F5)", () => {
         providerId: "codex",
         scope: "project",
         workspaceRoot: "/Users/dev/app",
+        account: null,
         environmentId: null,
         mutation: {
           action: "remove",

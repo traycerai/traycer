@@ -55,9 +55,11 @@ export interface HostTransitionAbortSnapshot {
   readonly token: object;
 }
 
-export interface HostCallerContract extends UnaryCallerContract {
-  readonly requiredHostMethodVersion: RequiredHostMethodVersion | null;
-}
+export type HostCallerContract =
+  | (UnaryCallerContract & {
+      readonly requiredHostMethodVersion: RequiredHostMethodVersion | null;
+    })
+  | { readonly requiredHostMethodVersion: RequiredHostMethodVersion };
 
 export interface HostRequestSubmission<
   Registry extends VersionedRpcRegistry,
@@ -315,7 +317,10 @@ export class HostRequestCoordinator<Registry extends VersionedRpcRegistry> {
     readonly mode: RpcSchedulingMode;
   } {
     const methodRegistry = this.registry[method];
-    const version = callerContract?.callerVersion;
+    const version =
+      callerContract !== undefined && "callerVersion" in callerContract
+        ? callerContract.callerVersion
+        : undefined;
     const contract =
       version === undefined
         ? getLatestContract(methodRegistry, undefined)
@@ -337,7 +342,10 @@ export class HostRequestCoordinator<Registry extends VersionedRpcRegistry> {
         hostId,
         userId,
         method,
-        ...(callerContract === undefined ? [] : [callerContract]),
+        ...(callerContract !== undefined &&
+        ("callerVersion" in callerContract || mode === "join")
+          ? [callerContract]
+          : []),
         scope === undefined
           ? requestKey
           : { latestScope: stableWireJson(scope) },

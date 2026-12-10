@@ -1,4 +1,7 @@
-import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
+import {
+  HOST_RESTARTING_FATAL_CODE,
+  type FatalErrorDetails,
+} from "@traycer/protocol/framework/ws-protocol";
 import {
   HOST_DOOR_STATE_POLICY,
   doorStateRefusesForGood,
@@ -86,7 +89,23 @@ function admit(instance: HostInstance): DoorAdmissionRelease {
 
 function noteRefusal(hostId: string, details: FatalErrorDetails): void {
   if (hostAdmittedNow(hostId)) return;
+  if (
+    details.code === HOST_RESTARTING_FATAL_CODE &&
+    details.restartIntent === undefined &&
+    details.doorReason === undefined
+  ) {
+    clearHostDoorStateOfKind(hostId, "local-record-stalled");
+    return;
+  }
   const kind = hostDoorStateOfRefusal(details);
+  const current = hostDoorStateFor(hostId);
+  if (
+    kind === "local-record-stalled" &&
+    current !== null &&
+    (HOST_DOOR_STATE_POLICY[current.kind].clears === "renewal-succeeded" ||
+      current.kind === "access-check-delayed")
+  )
+    return;
   if (kind === null) return;
   noteHostDoorState({
     hostId,

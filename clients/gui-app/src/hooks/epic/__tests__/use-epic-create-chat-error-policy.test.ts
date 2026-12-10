@@ -58,6 +58,7 @@ vi.mock("@/hooks/host/use-host-query", () => ({
 }));
 
 import { toast } from "sonner";
+import { recordHostOfFailedCall } from "@traycer-clients/shared/host-transport/host-failure-peer";
 import { renderHook } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useEpicCreateChatForHostClient } from "@/hooks/epic/use-epic-chat-mutations";
@@ -281,5 +282,21 @@ describe("useEpicCreateChatForHostClient error policy", () => {
     expect(toast.error).toHaveBeenCalledWith(
       "Couldn't create agent. no assistant checkpoint yet",
     );
+  });
+
+  // The refusing computer is known, as the transport records it, and the
+  // toast still offers nothing: Settings may not show that computer.
+  it("toasts a disabled account's refusal as its sentence alone, with no action", () => {
+    renderHook(() => useEpicCreateChatForHostClient(null), {
+      wrapper: makeWrapper(),
+    });
+    const sentence = "Profile disabled — enable it or choose another profile";
+    const error = makeError("PROFILE_DISABLED", sentence);
+    recordHostOfFailedCall(error, "host-b");
+
+    getCreateOnError()(error, PLAIN_VARIABLES);
+
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(toast.error).toHaveBeenCalledWith(sentence);
   });
 });

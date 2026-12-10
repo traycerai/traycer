@@ -290,6 +290,7 @@ function makeOpts(
     adoption: undefined,
     lifecycleOrigin: "terminal",
     beforeMutate: null,
+    beforeLifecycleMutation: null,
     supervisorRelaunchWait: null,
     ...overrides,
   };

@@ -11,6 +11,7 @@ import {
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import type { IHostDirectoryService } from "@traycer-clients/shared/host-client/host-runtime";
 import {
   managedCommandControlResponseSchema,
   type ManagedCommand,
@@ -33,6 +34,7 @@ import {
 } from "@/hooks/host/use-host-query";
 import { managedCommandMutationKeys } from "@/lib/query-keys";
 import { toastFromHostError } from "@/lib/host-error-toast";
+import { isOwnerHostUnreachableFailure } from "@/lib/owner-host-write-error-toast";
 
 /**
  * The three human capabilities over a managed command: start,
@@ -51,10 +53,7 @@ export interface ManagedCommandLifecycleVariables {
   readonly commandId: string;
 }
 
-type LifecycleMethod =
-  | "managedCommand.start"
-  | "managedCommand.stop"
-  | "managedCommand.delete";
+type LifecycleMethod = "managedCommand.start" | "managedCommand.delete";
 
 /**
  * Resolve the per-command host client from an already-looked-up directory
@@ -77,7 +76,7 @@ function useManagedCommandLifecycleMutation<Method extends LifecycleMethod>(
   method: Method,
   mutationKey: readonly string[],
   errorMessage: string,
-  // The three methods share a request shape but not a type: `client.request`
+  // The methods share a request shape but not a type: `client.request`
   // resolves its argument from the literal method, so each caller passes the
   // concrete call rather than widening it here.
   send: (
@@ -128,27 +127,130 @@ export function useManagedCommandStart(): UseMutationResult<
   );
 }
 
-export function useManagedCommandStop(): UseMutationResult<
-  ResponseOfMethod<HostRpcRegistry, "managedCommand.stop">,
-  HostRpcError,
-  ManagedCommandLifecycleVariables
-> {
-  return useManagedCommandLifecycleMutation(
-    "managedCommand.stop",
-    managedCommandMutationKeys.stop(),
-    "Couldn't stop it.",
-    (client, variables) =>
+/**
+ * The chat a shell on ANOTHER host belongs to. That chat's host keeps the
+ * shell's reference, so it can hold a stop the shell's own host cannot be
+ * reached to take. `null` for a shell on its chat's own host, and for a
+ * surface that lists one host's shells with no chat in hand.
+ */
+export interface ManagedCommandOwningChat {
+  readonly hostId: string;
+  readonly chatId: string;
+}
+
+export interface ManagedCommandStopVariables extends ManagedCommandLifecycleVariables {
+  readonly chat: ManagedCommandOwningChat | null;
+}
+
+/**
+ * Stops one shell on the host it runs on. When that host provably was not
+ * reached and the shell belongs to a chat on another host, the stop is left
+ * with the chat's host instead, which sends it once the shell's host is back;
+ * the chat stream then marks the row as pending. A chat host that cannot take
+ * it, or holds no reference to the shell, leaves the original failure standing.
+ */
+async function stopManagedCommandOnItsHost(args: {
+  readonly defaultClient: HostClient<HostRpcRegistry>;
+  readonly directory: IHostDirectoryService;
+  readonly epicId: string;
+  readonly hostId: string;
+  readonly commandId: string;
+  readonly chat: ManagedCommandOwningChat | null;
+}): Promise<void> {
+  const failure = await stopOnShellHost(args);
+  if (failure === null) return;
+  const chat = args.chat;
+  if (!failure.notReached || chat === null || chat.hostId === args.hostId) {
+    throw failure.error;
+  }
+  const chatClient = transientClientForEntry(
+    args.defaultClient,
+    args.directory.findById(chat.hostId),
+  );
+  if (chatClient === null) throw failure.error;
+  const held = await chatClient
+    .request("managedCommand.stopRemote", {
+      epicId: args.epicId,
+      chatId: chat.chatId,
+      commandId: args.commandId,
+    })
+    .catch(() => null);
+  if (held === null || held.status === "not-found") throw failure.error;
+}
+
+/** `null` when the shell's host took the stop. */
+async function stopOnShellHost(args: {
+  readonly defaultClient: HostClient<HostRpcRegistry>;
+  readonly directory: IHostDirectoryService;
+  readonly epicId: string;
+  readonly hostId: string;
+  readonly commandId: string;
+}): Promise<{
+  readonly error: HostRpcError;
+  readonly notReached: boolean;
+} | null> {
+  const client = transientClientForEntry(
+    args.defaultClient,
+    args.directory.findById(args.hostId),
+  );
+  if (client === null) {
+    return {
+      error: hostClientUnavailableError("managedCommand.stop"),
+      notReached: true,
+    };
+  }
+  try {
+    await withHostRpcErrorBoundary("managedCommand.stop", () =>
       client.request("managedCommand.stop", {
-        epicId: variables.epicId,
-        commandId: variables.commandId,
+        epicId: args.epicId,
+        commandId: args.commandId,
       }),
+    );
+    return null;
+  } catch (error) {
+    if (!(error instanceof HostRpcError)) throw error;
+    return { error, notReached: isOwnerHostUnreachableFailure(error) };
+  }
+}
+
+export function useManagedCommandStop(): UseMutationResult<
+  void,
+  HostRpcError,
+  ManagedCommandStopVariables
+> {
+  const defaultClient = useHostClient();
+  const directory = useHostDirectory();
+
+  return useMutation(
+    withHostMutationLifecycleBoundary("managedCommand.stop", {
+      mutationKey: managedCommandMutationKeys.stop(),
+      mutationFn: (variables: ManagedCommandStopVariables) =>
+        withHostRpcErrorBoundary("managedCommand.stop", () =>
+          stopManagedCommandOnItsHost({
+            defaultClient,
+            directory,
+            epicId: variables.epicId,
+            hostId: variables.hostId,
+            commandId: variables.commandId,
+            chat: variables.chat,
+          }),
+        ),
+      onError: (error: HostRpcError) =>
+        toastFromHostError(error, "Couldn't stop it."),
+    }),
   );
 }
 
-export interface ManagedCommandStopAllVariables {
+export interface ManagedCommandStopTarget {
   readonly hostId: string;
+  readonly commandId: string;
+}
+
+export interface ManagedCommandStopAllVariables {
   readonly epicId: string;
-  readonly commandIds: readonly string[];
+  /** The host of the chat the batch belongs to. */
+  readonly chatHostId: string;
+  readonly targets: readonly ManagedCommandStopTarget[];
 }
 
 /**
@@ -171,8 +273,8 @@ export function useManagedCommandStopAllIsPending(chatId: string): boolean {
  *
  * Fanning {@link useManagedCommandStop} out instead judged each stop on its
  * own, so the usual cause of a failure here - a host that went away - put one
- * identical toast on screen per row. This sends every stop, waits for all of
- * them, and says the outcome once. Its pending flag covers the whole span, so
+ * identical toast on screen per row. This sends every stop to the host its
+ * shell runs on, waits for all of them, and says the outcome once. Its pending flag covers the whole span, so
  * the button a caller disables on it cannot re-send the set mid-flight.
  */
 export function useManagedCommandStopAll(
@@ -184,23 +286,16 @@ export function useManagedCommandStopAll(
   return useMutation<void, Error, ManagedCommandStopAllVariables>({
     mutationKey: managedCommandMutationKeys.stopAll(chatId),
     mutationFn: async (variables) => {
-      const entry = directory.findById(variables.hostId);
-      const client: HostClient<HostRpcRegistry> | null =
-        entry === null ? null : buildDialableHostClient(defaultClient, entry);
-      // No host client means every stop would fail identically, so fail once
-      // with the real reason instead of manufacturing N rejections that
-      // collapse into an uninformative "couldn't stop N of N" count.
-      if (client === null) {
-        throw hostClientUnavailableError("managedCommand.stop");
-      }
       const outcomes = await Promise.allSettled(
-        variables.commandIds.map((commandId) =>
-          withHostRpcErrorBoundary("managedCommand.stop", () =>
-            client.request("managedCommand.stop", {
-              epicId: variables.epicId,
-              commandId,
-            }),
-          ),
+        variables.targets.map((target) =>
+          stopManagedCommandOnItsHost({
+            defaultClient,
+            directory,
+            epicId: variables.epicId,
+            hostId: target.hostId,
+            commandId: target.commandId,
+            chat: { hostId: variables.chatHostId, chatId },
+          }),
         ),
       );
       const rejections = outcomes.filter(

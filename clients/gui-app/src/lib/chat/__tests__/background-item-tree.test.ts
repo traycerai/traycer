@@ -169,7 +169,31 @@ describe("backgroundSectionCounts with scheduled jobs", () => {
       scheduledJobCount: 2,
       portForwardCount: 0,
       total: 3,
+      working: true,
     });
+  });
+
+  // A chat parked on a rate-limit reset is listed and counted as running, but
+  // nothing executes until the reset.
+  it("counts a lone rate-limit wait as running without it being working", () => {
+    const wait: BackgroundItem = {
+      kind: "fallback-wait",
+      taskId: "wait-1",
+      title: "Wait wait-1",
+      blockId: "wait-1-block",
+      parentTaskId: null,
+      scheduledFor: 1,
+      providerId: "claude-code",
+      profileLabel: null,
+    };
+    expect(
+      backgroundSectionCounts({
+        tree: treeFor([wait]),
+        runningManagedCommandIds: [],
+        heldManagedCommandIds: [],
+        portForwardCount: 0,
+      }),
+    ).toMatchObject({ runningCount: 1, working: false });
   });
 });
 

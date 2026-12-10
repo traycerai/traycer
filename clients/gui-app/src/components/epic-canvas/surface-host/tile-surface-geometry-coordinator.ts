@@ -12,12 +12,15 @@
  * opportunity late during a continuous divider drag, and can stall
  * indefinitely in that hidden renderer.
  *
- * The callback recomputes EVERY currently registered rect on any observed
- * change, not only the entries in that batch: a host-root move (a real
- * `TopLevelTabHost` resize, e.g. a sidebar toggle) must invalidate every
- * live record's position, not just the slot that happened to report in this
- * particular batch. `getBoundingClientRect()` is read fresh for both the
- * host and the slot at apply time rather than trusted from the RO entry -
+ * A delivery that reports the host root recomputes EVERY registered rect: a
+ * host-root move (a real `TopLevelTabHost` resize, e.g. a sidebar toggle)
+ * moves every live record, not just the slot that happened to report in that
+ * batch. Otherwise it reads only the slots the batch reports and the ones a
+ * show asked about (`requestTileSurfaceGeometryPass`); a slot whose box did
+ * not change is not read. A move that changes no size anywhere is reported by
+ * the layout that makes it (`remeasureTileSurfaceGeometry`).
+ * `getBoundingClientRect()` is read fresh for both the host and the slot at
+ * apply time rather than trusted from the RO entry -
  * `ResizeObserverEntry.contentRect` only carries size, never position.
  *
  * Writing an absolutely positioned record does not resize its OWN observed
@@ -61,40 +64,68 @@ interface SlotRegistration {
 let hostRegistration: { readonly element: Element } | null = null;
 const slotRegistrations = new Map<string, SlotRegistration>();
 let sharedObserver: ResizeObserver | null = null;
+let passSentinel: HTMLElement | null = null;
+let passRequested = false;
+const passKeys = new Set<string>();
 
 function ensureSharedObserver(): ResizeObserver {
   if (sharedObserver === null) {
-    sharedObserver = new ResizeObserver(applyAllRegisteredRects);
+    sharedObserver = new ResizeObserver(applyObservedRects);
   }
   return sharedObserver;
 }
 
-function applyRectAgainstHost(
-  registration: SlotRegistration,
-  hostRect: DOMRect,
-): void {
-  const slotRect = registration.slotElement.getBoundingClientRect();
-  registration.onRect({
+function applyObservedRects(entries: readonly ResizeObserverEntry[]): void {
+  const requested = new Set(passKeys);
+  passKeys.clear();
+  passRequested = false;
+  const resized = new Set(entries.map((entry) => entry.target));
+  if (hostRegistration !== null && resized.has(hostRegistration.element)) {
+    applyRegisteredRects(slotRegistrations.values());
+    return;
+  }
+  applyRegisteredRects(
+    Array.from(slotRegistrations.values()).filter(
+      (registration) =>
+        resized.has(registration.slotElement) ||
+        requested.has(registration.key),
+    ),
+  );
+}
+
+function relativeRect(slotRect: DOMRect, hostRect: DOMRect): TileSurfaceRect {
+  return {
     left: slotRect.left - hostRect.left,
     top: slotRect.top - hostRect.top,
     width: slotRect.width,
     height: slotRect.height,
-  });
+  };
 }
 
 function applyRect(registration: SlotRegistration): void {
   if (hostRegistration === null) return;
-  applyRectAgainstHost(
-    registration,
-    hostRegistration.element.getBoundingClientRect(),
+  const hostRect = hostRegistration.element.getBoundingClientRect();
+  registration.onRect(
+    relativeRect(registration.slotElement.getBoundingClientRect(), hostRect),
   );
 }
 
-function applyAllRegisteredRects(): void {
+/**
+ * Reads the host and every given slot BEFORE delivering any rect. A listener
+ * writes its record's box, so a read after that write would lay the document
+ * out again - once per slot - where reading first costs at most the one layout
+ * the first read needs, and none inside a ResizeObserver callback, which runs
+ * on a document already laid out.
+ */
+function applyRegisteredRects(registrations: Iterable<SlotRegistration>): void {
   if (hostRegistration === null) return;
   const hostRect = hostRegistration.element.getBoundingClientRect();
-  for (const registration of slotRegistrations.values()) {
-    applyRectAgainstHost(registration, hostRect);
+  const measured = Array.from(registrations, (registration) => ({
+    registration,
+    slotRect: registration.slotElement.getBoundingClientRect(),
+  }));
+  for (const { registration, slotRect } of measured) {
+    registration.onRect(relativeRect(slotRect, hostRect));
   }
 }
 
@@ -103,14 +134,55 @@ function applyAllRegisteredRects(): void {
  * callback. The shared `ResizeObserver` only fires on a SIZE change, so a
  * layout change that moves a slot without resizing it - "Reverse views" on
  * a top-level split, which swaps the two panes' `left` offsets while each
- * keeps its own width - never reaches `applyAllRegisteredRects` on its own,
+ * keeps its own width - never reaches the observer on its own,
  * and every hosted body stays painted at its pre-move rect while the pane
  * chrome around it (tab strip, sidebar) has already moved. The layout that
  * performs such a move calls this after commit, from a layout effect, so the
  * rects it reads are the post-move ones.
  */
 export function remeasureTileSurfaceGeometry(): void {
-  applyAllRegisteredRects();
+  applyRegisteredRects(slotRegistrations.values());
+}
+
+/**
+ * Asks for `key`'s slot to be read in the coming ResizeObserver delivery -
+ * after this frame's layout and before its paint - without reading layout now.
+ * It resizes the pass sentinel, which the shared observer watches, so the
+ * delivery happens even when no slot changes size: a slot that was 0x0 under
+ * a hidden ancestor and is still 0x0 once shown is reported only this way.
+ * Several requests before one delivery resize the sentinel once.
+ */
+export function requestTileSurfaceGeometryPass(key: string): void {
+  passKeys.add(key);
+  if (passSentinel === null || passRequested) return;
+  passRequested = true;
+  passSentinel.style.width = passSentinel.style.width === "1px" ? "0px" : "1px";
+}
+
+/** Registers the element `requestTileSurfaceGeometryPass` resizes. */
+export function registerTileSurfaceGeometryPassSentinel(
+  element: HTMLElement,
+): () => void {
+  passSentinel = element;
+  passRequested = false;
+  passKeys.clear();
+  ensureSharedObserver().observe(element);
+  return () => {
+    if (passSentinel === element) {
+      sharedObserver?.unobserve(element);
+      passSentinel = null;
+    }
+  };
+}
+
+/**
+ * Reads one registered slot's rect now and delivers it, as registration does.
+ * For a record whose body has not mounted yet: its first usable rect opens the
+ * mount in the same commit.
+ */
+export function remeasureTileSurfaceGeometrySlot(key: string): void {
+  const registration = slotRegistrations.get(key);
+  if (registration !== undefined) applyRect(registration);
 }
 
 /**
@@ -126,7 +198,7 @@ export function registerTileSurfaceGeometryHost(element: Element): () => void {
   const registration = { element };
   hostRegistration = registration;
   ensureSharedObserver().observe(element);
-  applyAllRegisteredRects();
+  applyRegisteredRects(slotRegistrations.values());
   return () => {
     if (hostRegistration === registration) {
       sharedObserver?.unobserve(element);
@@ -169,5 +241,8 @@ export function resetTileSurfaceGeometryCoordinatorForTesting(): void {
   if (sharedObserver !== null) sharedObserver.disconnect();
   sharedObserver = null;
   hostRegistration = null;
+  passSentinel = null;
+  passRequested = false;
+  passKeys.clear();
   slotRegistrations.clear();
 }

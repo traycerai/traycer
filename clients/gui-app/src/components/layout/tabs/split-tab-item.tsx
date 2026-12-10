@@ -1,5 +1,6 @@
 import type { TaskPinDispatch } from "@/components/layout/tabs/tab-strip-controller";
 import { splitSlotLabel } from "./header-tab-presentation";
+import { stripItemPinPropsEqual, stripItemTabs } from "./tab-strip-rows";
 import type { TaskPinnedState } from "@/hooks/epic/use-epic-task-pinned-states-query";
 import { memo, useCallback, useMemo, useRef, type ReactNode } from "react";
 import { useDroppable } from "@dnd-kit/core";
@@ -74,6 +75,10 @@ export interface SplitTabItemProps {
  * is selected, the focused member is raised and the accent underline runs
  * under the control and the other member (`SplitMemberChrome`).
  */
+const splitTabItemPropsEqual = stripItemPinPropsEqual<SplitTabItemProps>(
+  (props) => stripItemTabs(props.item),
+);
+
 export const SplitTabItem = memo(function SplitTabItem(
   props: SplitTabItemProps,
 ): ReactNode {
@@ -231,7 +236,7 @@ export const SplitTabItem = memo(function SplitTabItem(
       <HeaderTabSeparator visible={props.showSeparatorAfter} />
     </m.div>
   );
-});
+}, splitTabItemPropsEqual);
 
 function memberTab(member: HeaderStripMember): HeaderTab | null {
   return member.kind === "tab" ? member.tab : null;

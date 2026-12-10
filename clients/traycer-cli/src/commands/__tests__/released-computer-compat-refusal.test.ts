@@ -387,6 +387,7 @@ function serveUpdateCalls(
           sessions: null,
           updatesExternallyManaged: false,
           previousExit: null,
+          recordsHub: false,
         };
       case "lifecycle.claimShutdown":
         expect(params).toMatchObject({ intent });

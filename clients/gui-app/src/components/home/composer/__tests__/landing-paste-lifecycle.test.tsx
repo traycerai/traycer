@@ -24,7 +24,12 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createStore } from "zustand/vanilla";
 import type { ModelOption } from "@/components/home/data/landing-options";
-import { useState, type ComponentProps, type ReactElement } from "react";
+import {
+  useState,
+  type ComponentProps,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import { v4 as uuidv4 } from "uuid";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
@@ -60,10 +65,16 @@ import type { FileAttachmentUploadClient } from "@/lib/composer/file-attachment-
 import { putOnlyRequester } from "@/lib/composer/__tests__/file-attachment-fixtures";
 import {
   attachedFileNames,
+  emptyTransfer,
   fileTransfer,
+  folderFile,
   pdfFile,
+  perform,
+  performWithEntries,
   typedPathSpans,
+  uriOnlyTransfer,
 } from "@/lib/composer/__tests__/file-drop-fixtures";
+import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-host-pin";
 import {
   useStagedSandboxStore,
@@ -78,6 +89,7 @@ import * as idb from "idb-keyval";
 
 const mocks = vi.hoisted(() => ({
   reportableErrorToast: vi.fn(),
+  toast: vi.fn(),
   scheduleLandingImageReconcile: vi.fn(() => undefined),
   actualScheduleLandingImageReconcile: null as null | (() => void),
   actualReconcile: null as null | (() => Promise<void>),
@@ -89,10 +101,20 @@ const mocks = vi.hoisted(() => ({
   resolveDroppedFilePaths: vi.fn<
     (files: ReadonlyArray<File>) => Promise<string[]>
   >(() => Promise.resolve([])),
+  /** What native clipboard file-path probing returns. */
+  readNativeClipboardFilePaths: vi.fn<() => Promise<string[]>>(() =>
+    Promise.resolve([]),
+  ),
+  /** When true, placement follows `useSelectionAuthorityStore.effectiveHostId`. */
+  followEffectivePlacement: false,
   /** This renderer's own host id, which the placement host is compared with. */
   localHostId: null as string | null,
   /** The placement host's client; `null` leaves the composer with nowhere to upload. */
   placementClient: null as FileAttachmentUploadClient | null,
+  /** The landing send the composer hands to its actions. */
+  submit: vi.fn<
+    (args: { readonly editor: ComposerPromptEditorHandle }) => null
+  >(() => null),
   /** The `drafts.putBlob` request the placement client received. */
   putBlob: vi.fn<FileAttachmentUploadClient["requestWithOptions"]>(),
 }));
@@ -126,6 +148,18 @@ vi.mock("@/components/chat/composer/use-profile-eligibility-gate", () => ({
 vi.mock("@/lib/reportable-error-toast", () => ({
   reportableErrorToast: mocks.reportableErrorToast,
 }));
+
+vi.mock("sonner", async (importActual) => {
+  const actual = await importActual<typeof import("sonner")>();
+  const toastProxy: typeof actual.toast = Object.assign(
+    (...args: Parameters<typeof actual.toast>) => {
+      mocks.toast(...args);
+      return actual.toast(...args);
+    },
+    actual.toast,
+  );
+  return { ...actual, toast: toastProxy };
+});
 
 vi.mock("@/lib/composer/landing-image-gc", async (importActual) => {
   const actual =
@@ -425,7 +459,7 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", () => {
 
 vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
   useLandingComposerActions: () => ({
-    submit: vi.fn(),
+    submit: mocks.submit,
     attachmentUpload: null,
   }),
 }));
@@ -438,7 +472,7 @@ vi.mock("@/providers/use-runner-host", async (importOriginal) => ({
         mocks.resolveDroppedFilePaths(files),
       copyDroppedFilePaths: (paths: readonly string[]) =>
         Promise.resolve([...paths]),
-      readNativeClipboardFilePaths: () => Promise.resolve([]),
+      readNativeClipboardFilePaths: () => mocks.readNativeClipboardFilePaths(),
     },
   }),
 }));
@@ -469,6 +503,12 @@ vi.mock(
 // The setup line prices a resting sandbox from the account's list.
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
   useSandboxList: () => ({ data: undefined }),
+}));
+
+// Typing arms the new-chat prestart, whose connection reads the host's stream
+// transport; this suite holds no stream runtime, so the transport is absent.
+vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
+  useSurfaceHostStreamBinding: () => null,
 }));
 
 vi.mock("@/lib/host", () => ({
@@ -538,23 +578,32 @@ vi.mock("@/hooks/epic/use-epic-create-mutation", () => ({
 // selection derivation, so it is stubbed at that single boundary - the same
 // treatment the other host-backed hooks above get.
 vi.mock("@/hooks/host/use-composer-placement", () => ({
-  useComposerPlacement: () => ({
-    pin: {
-      selection: null,
-      setSelection: () => undefined,
-      resolvedHostId: "host-test",
-      isPinned: false,
-      latchOnFirstUse: () => undefined,
-    },
-    target: {
-      resolvedHostId: "host-test",
-      client: mocks.placementClient,
-      hostLabel: "Local",
-      isPinned: false,
-      namedHostDead: false,
-    },
-    hostLabelFor: () => "Local",
-  }),
+  useComposerPlacement: () => {
+    const effectiveHostId = useSelectionAuthorityStore(
+      (state) => state.effectiveHostId,
+    );
+    const resolvedHostId = mocks.followEffectivePlacement
+      ? effectiveHostId
+      : "host-test";
+    const hostLabel = resolvedHostId === null ? "Pool" : "Local";
+    return {
+      pin: {
+        selection: null,
+        setSelection: () => undefined,
+        resolvedHostId,
+        isPinned: false,
+        latchOnFirstUse: () => undefined,
+      },
+      target: {
+        resolvedHostId,
+        client: mocks.placementClient,
+        hostLabel,
+        isPinned: false,
+        namedHostDead: false,
+      },
+      hostLabelFor: () => hostLabel,
+    };
+  },
 }));
 
 // Keep the toolbar thin so catalog/query noise does not obscure attachmentPending.
@@ -578,6 +627,10 @@ vi.mock("@/components/home/composer/composer-workspace-mode-row", () => ({
 
 // Import AFTER mocks so LandingComposer sees the wrapped editor + idb gates.
 import { LandingComposer } from "../landing-composer";
+import {
+  HostReadinessControllerContext,
+  useHostReadinessController,
+} from "@/components/layout/host-readiness-controller-context";
 
 let urlCounter = 0;
 
@@ -619,15 +672,20 @@ beforeEach(async () => {
   idbData.clear();
   setGates.clear();
   mocks.reportableErrorToast.mockClear();
+  mocks.toast.mockClear();
   mocks.scheduleLandingImageReconcile.mockClear();
   mocks.scheduleLandingImageReconcile.mockImplementation(() => undefined);
   mocks.rewriteResults.length = 0;
   mocks.capturedHandle.current = null;
   mocks.resolveDroppedFilePaths.mockReset();
   mocks.resolveDroppedFilePaths.mockResolvedValue([]);
+  mocks.readNativeClipboardFilePaths.mockReset();
+  mocks.readNativeClipboardFilePaths.mockResolvedValue([]);
+  mocks.followEffectivePlacement = false;
   mocks.localHostId = null;
   mocks.placementClient = null;
   mocks.putBlob.mockReset();
+  mocks.submit.mockClear();
   window.localStorage.clear();
   setLandingDraftDesktopProjectionBridge(null);
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
@@ -692,6 +750,337 @@ function KeyedLandingComposerHarness(): ReactElement {
     />
   );
 }
+
+function WindowHostLatches(props: {
+  readonly startPageAwaitingHost: boolean;
+  readonly hasBeenDefaultHostReady: boolean;
+  readonly children: ReactNode;
+}): ReactElement {
+  const base = useHostReadinessController();
+  return (
+    <HostReadinessControllerContext.Provider
+      value={{
+        ...base,
+        startPageAwaitingHost: props.startPageAwaitingHost,
+        hasBeenDefaultHostReady: props.hasBeenDefaultHostReady,
+      }}
+    >
+      {props.children}
+    </HostReadinessControllerContext.Provider>
+  );
+}
+
+describe("a Start page opened before the host was ever ready (real editor)", () => {
+  it("takes typing, sends nothing on Enter, and keeps the same editor and text for the one send once the host has been ready", async () => {
+    mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: "host-test",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
+      savedPick: "host-test",
+      readyComputers: ["host-test"],
+    });
+    const draftId = useLandingDraftStore.getState().createDraft(null);
+    const tree = (hasBeenDefaultHostReady: boolean) => (
+      <WindowHostLatches
+        startPageAwaitingHost={!hasBeenDefaultHostReady}
+        hasBeenDefaultHostReady={hasBeenDefaultHostReady}
+      >
+        <LandingComposer
+          draftId={draftId}
+          pendingCreateId={null}
+          initialSettings={null}
+          workspaceControls={() => null}
+        />
+      </WindowHostLatches>
+    );
+    const view = render(tree(false));
+    await waitForEditorReady();
+    const editor = screen.getByRole("textbox", {
+      name: "Ask Traycer anything. @ mention for context",
+    });
+
+    await userEvent.type(editor, "ship the cold start");
+    expect(JSON.stringify(editorDocument())).toContain("ship the cold start");
+    await userEvent.keyboard("{Enter}");
+
+    expect(mocks.submit).not.toHaveBeenCalled();
+    expect(JSON.stringify(editorDocument())).toContain("ship the cold start");
+
+    view.rerender(tree(true));
+    await waitFor(() => {
+      expect(screen.getByTestId("lifecycle-can-submit").textContent).toBe(
+        "true",
+      );
+    });
+    expect(
+      screen.getByRole("textbox", {
+        name: "Ask Traycer anything. @ mention for context",
+      }),
+    ).toBe(editor);
+    expect(JSON.stringify(editorDocument())).toContain("ship the cold start");
+
+    await userEvent.keyboard("{Enter}");
+
+    expect(mocks.submit).toHaveBeenCalledTimes(1);
+    expect(
+      JSON.stringify(mocks.submit.mock.calls[0]?.[0].editor.getJSON()),
+    ).toContain("ship the cold start");
+  });
+
+  it("keeps the live editor mounted across pool connection while waiting for the local host, then releases Send with the draft intact", async () => {
+    mocks.followEffectivePlacement = true;
+    const authority = mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: "host-test",
+          kind: "local",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
+      localHostId: "host-test",
+      pool: "offline",
+    });
+    const draftId = useLandingDraftStore.getState().createDraft(null);
+    const tree = (
+      startPageAwaitingHost: boolean,
+      hasBeenDefaultHostReady: boolean,
+    ) => (
+      <WindowHostLatches
+        startPageAwaitingHost={startPageAwaitingHost}
+        hasBeenDefaultHostReady={hasBeenDefaultHostReady}
+      >
+        <LandingComposer
+          draftId={draftId}
+          pendingCreateId={null}
+          initialSettings={null}
+          workspaceControls={() => null}
+        />
+      </WindowHostLatches>
+    );
+
+    const view = render(tree(true, false));
+    await waitForEditorReady();
+    const editor = screen.getByRole("textbox", {
+      name: "Ask Traycer anything. @ mention for context",
+    });
+
+    await userEvent.type(editor, "draft before pool");
+    await userEvent.keyboard("{Enter}");
+    expect(mocks.submit).not.toHaveBeenCalled();
+
+    // Pool connects while the local host is still booting: Start page remains
+    // awaiting its local host, so the real editor stays mounted (not PoolComposerActions).
+    act(() => {
+      authority.openPool();
+    });
+    expect(useSelectionAuthorityStore.getState().servingPeer).toEqual({
+      kind: "pool",
+    });
+    expect(useSelectionAuthorityStore.getState().effectiveHostId).toBeNull();
+
+    view.rerender(tree(true, true));
+    expect(
+      screen.queryByRole("button", { name: "Connect a computer" }),
+    ).toBeNull();
+    expect(
+      screen.getByRole("textbox", {
+        name: "Ask Traycer anything. @ mention for context",
+      }),
+    ).toBe(editor);
+
+    await userEvent.type(editor, " and across pool");
+    await userEvent.keyboard("{Enter}");
+    expect(mocks.submit).not.toHaveBeenCalled();
+
+    // Local host becomes ready & dialable and takes over serving.
+    act(() => {
+      authority.connectComputer("host-test");
+      authority.succeedDial("host-test");
+      authority.finishReturnDamping();
+    });
+    expect(useSelectionAuthorityStore.getState().servingPeer).toEqual({
+      kind: "computer",
+      hostId: "host-test",
+    });
+
+    view.rerender(tree(false, true));
+    await waitFor(() => {
+      expect(screen.getByTestId("lifecycle-can-submit").textContent).toBe(
+        "true",
+      );
+    });
+    expect(
+      screen.getByRole("textbox", {
+        name: "Ask Traycer anything. @ mention for context",
+      }),
+    ).toBe(editor);
+    expect(JSON.stringify(editorDocument())).toContain(
+      "draft before pool and across pool",
+    );
+
+    await userEvent.keyboard("{Enter}");
+    expect(mocks.submit).toHaveBeenCalledTimes(1);
+    expect(
+      JSON.stringify(mocks.submit.mock.calls[0]?.[0].editor.getJSON()),
+    ).toContain("draft before pool and across pool");
+  });
+});
+
+describe("paste and drop on a Start page waiting for its host", () => {
+  beforeEach(() => {
+    mocks.localHostId = "host-test";
+    mocks.placementClient = putOnlyRequester(mocks.putBlob);
+    mocks.putBlob.mockResolvedValue({ ok: true });
+    mocks.resolveDroppedFilePaths.mockResolvedValue(["/repo/notes.pdf"]);
+    mocks.readNativeClipboardFilePaths.mockResolvedValue([]);
+  });
+
+  function awaitingTree(startPageAwaitingHost: boolean): ReactElement {
+    return (
+      <WindowHostLatches
+        startPageAwaitingHost={startPageAwaitingHost}
+        hasBeenDefaultHostReady={!startPageAwaitingHost}
+      >
+        <KeyedLandingComposerHarness />
+      </WindowHostLatches>
+    );
+  }
+
+  it("attaches pasted and dropped images while awaiting host and fires no Starting Traycer… toast", async () => {
+    const double = installDecodeOrderDouble();
+    render(awaitingTree(true));
+    await waitForEditorReady();
+    const zone = screen.getByTestId("composer-editor");
+
+    const bytesA = distinctPngBytes(11);
+    const hashA = await sha256Hex(bytesA);
+    perform(
+      "paste",
+      zone,
+      fileTransfer([new File([bytesA], "pasted.png", { type: "image/png" })]),
+    );
+    await waitFor(() => expect(double.gates).toHaveLength(1));
+    double.gates[0]?.();
+    await waitFor(() => expect(setGates.has(hashA)).toBe(true));
+    setGates.get(hashA)?.release();
+    await waitForPasteToSettle();
+
+    const bytesB = distinctPngBytes(12);
+    const hashB = await sha256Hex(bytesB);
+    perform(
+      "drop",
+      zone,
+      fileTransfer([new File([bytesB], "dropped.png", { type: "image/png" })]),
+    );
+    await waitFor(() => expect(double.gates).toHaveLength(2));
+    double.gates[1]?.();
+    await waitFor(() => expect(setGates.has(hashB)).toBe(true));
+    setGates.get(hashB)?.release();
+    await waitForPasteToSettle();
+
+    await waitFor(() => {
+      expect(
+        collectImageAtoms(editorDocument()).map((atom) => atom.hash),
+      ).toEqual([hashA, hashB]);
+    });
+    expect(mocks.toast).not.toHaveBeenCalledWith(HOST_PROGRESS_IDLE_HEADING);
+    expect(mocks.toast).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      label: "non-image file paste",
+      fire: (zone: HTMLElement) =>
+        perform("paste", zone, fileTransfer([pdfFile("notes.pdf")])),
+    },
+    {
+      label: "non-image file drop",
+      fire: (zone: HTMLElement) =>
+        perform("drop", zone, fileTransfer([pdfFile("notes.pdf")])),
+    },
+    {
+      label: "folder drop",
+      fire: (zone: HTMLElement) =>
+        performWithEntries(
+          "drop",
+          zone,
+          [folderFile("repo")],
+          new Set(["repo"]),
+        ),
+    },
+    {
+      label: "file:// URL transfer",
+      fire: (zone: HTMLElement) =>
+        perform("drop", zone, uriOnlyTransfer("file:///repo/notes.txt")),
+    },
+    {
+      label: "native clipboard file path paste",
+      fire: (zone: HTMLElement) => {
+        mocks.readNativeClipboardFilePaths.mockResolvedValueOnce([
+          "/repo/notes.txt",
+        ]);
+        perform("paste", zone, emptyTransfer());
+      },
+    },
+  ])(
+    "blocks $label while awaiting host, inserts or uploads nothing, and toasts Starting Traycer…",
+    async ({ fire }) => {
+      render(awaitingTree(true));
+      await waitForEditorReady();
+      const zone = screen.getByTestId("composer-editor");
+
+      fire(zone);
+
+      await waitFor(() => {
+        expect(mocks.toast).toHaveBeenCalledWith(HOST_PROGRESS_IDLE_HEADING);
+      });
+      expect(typedPathSpans(editorDocument())).toEqual([]);
+      expect(attachedFileNames(editorDocument())).toEqual([]);
+      expect(mocks.putBlob).not.toHaveBeenCalled();
+    },
+  );
+
+  it("allows non-image and native clipboard path paste once startPageAwaitingHost becomes false", async () => {
+    const view = render(awaitingTree(true));
+    await waitForEditorReady();
+    const zone = screen.getByTestId("composer-editor");
+
+    mocks.readNativeClipboardFilePaths.mockResolvedValueOnce([
+      "/repo/notes.txt",
+    ]);
+    perform("paste", zone, emptyTransfer());
+    await waitFor(() => {
+      expect(mocks.toast).toHaveBeenCalledWith(HOST_PROGRESS_IDLE_HEADING);
+    });
+    expect(typedPathSpans(editorDocument())).toEqual([]);
+
+    mocks.toast.mockClear();
+    view.rerender(awaitingTree(false));
+
+    mocks.readNativeClipboardFilePaths.mockResolvedValueOnce([
+      "/repo/notes.txt",
+    ]);
+    perform("paste", zone, emptyTransfer());
+    await waitFor(() => {
+      expect(typedPathSpans(editorDocument())).toEqual(["/repo/notes.txt"]);
+    });
+
+    perform("paste", zone, fileTransfer([pdfFile("notes.pdf")]));
+    await waitFor(() => {
+      expect(typedPathSpans(editorDocument())).toEqual([
+        "/repo/notes.txt",
+        "/repo/notes.pdf",
+      ]);
+    });
+    expect(mocks.toast).not.toHaveBeenCalledWith(HOST_PROGRESS_IDLE_HEADING);
+  });
+});
 
 describe("landing paste lifecycle (real draft-runtime registry + keyed LandingComposer)", () => {
   it("replaces the ordinary composer on the pool and restores its persisted draft when a computer is ready", async () => {

@@ -22,6 +22,7 @@ import type {
 } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import {
   NATIVE_CAPTURE_OPEN_METHOD,
+  type NativeCaptureFocusObservation,
   type NativeCaptureServerFrame,
 } from "@traycer/protocol/host/browser/native-capture";
 import type { NativeCaptureParams } from "@traycer/protocol/host/browser/contracts";
@@ -39,6 +40,7 @@ class RecordingSession implements IStreamSession {
     payload: Uint8Array | null;
   }> = [];
   closed = false;
+  constructor(private readonly versionMinor: number) {}
   sendClientFrame(
     envelope: StreamFrameEnvelope,
     payload: Uint8Array | null,
@@ -58,7 +60,7 @@ class RecordingSession implements IStreamSession {
     return true;
   }
   getNegotiatedSchemaVersion(): SchemaVersion | null {
-    return { major: 1, minor: 0 };
+    return { major: 1, minor: this.versionMinor };
   }
   close(): void {
     this.closed = true;
@@ -76,8 +78,11 @@ class RecordingSession implements IStreamSession {
 
 class RecordingClient implements IHostStreamClient<HostStreamRpcRegistry> {
   readonly instanceId = "test";
-  readonly session = new RecordingSession();
+  readonly session: RecordingSession;
   readonly subscriptions: Array<{ method: string; params: unknown }> = [];
+  constructor(versionMinor: number) {
+    this.session = new RecordingSession(versionMinor);
+  }
   subscribe<Method extends keyof HostStreamRpcRegistry & string>(
     method: Method,
     params: ParamsOf<HostStreamRpcRegistry, Method>,
@@ -128,7 +133,10 @@ class RecordingClient implements IHostStreamClient<HostStreamRpcRegistry> {
   getMethodSchemaVersion<Method extends keyof HostStreamRpcRegistry & string>(
     _method: Method,
   ): SchemaVersion | null {
-    return { major: 1, minor: 0 };
+    return {
+      major: 1,
+      minor: this.session.getNegotiatedSchemaVersion()?.minor ?? 0,
+    };
   }
   subscribeAvailabilityRecovered(
     _listener: (kind: AvailabilityRecoveryKind) => void,
@@ -161,11 +169,12 @@ const start: NativeCaptureStart = {
   params,
 };
 
-function setup() {
-  const client = new RecordingClient();
+function setup(versionMinor: number) {
+  const client = new RecordingClient(versionMinor);
   const events: string[] = [];
   const handlers: NativeCaptureStreamHandlers = {
     onOpened: () => events.push("opened"),
+    onTextFocusEnabled: () => events.push("text-focus-enabled"),
     onAck: (sequence) => events.push(`ack:${sequence}`),
     onConfigure: (value) => events.push(`configure:${value.quality}`),
     onEnded: (failed) => events.push(`ended:${failed}`),
@@ -195,7 +204,7 @@ function frameHeader() {
 
 describe("openNativeCaptureStream", () => {
   it("subscribes with the exact native capture open params", () => {
-    const h = setup();
+    const h = setup(0);
     expect(h.client.subscriptions).toEqual([
       {
         method: NATIVE_CAPTURE_OPEN_METHOD,
@@ -211,14 +220,55 @@ describe("openNativeCaptureStream", () => {
   });
 
   it("reports the first open exactly once", () => {
-    const h = setup();
+    const h = setup(0);
     h.client.session.status("open", null);
     h.client.session.status("open", null);
     expect(h.events).toEqual(["opened"]);
   });
 
+  it("enables and emits text focus on native 1.1", () => {
+    const h = setup(1);
+    h.client.session.status("open", null);
+    expect(h.events).toEqual(["text-focus-enabled", "opened"]);
+
+    const observation: NativeCaptureFocusObservation = {
+      documentToken: "document-token",
+      editable: true,
+      revision: 3,
+      lastNonEditableRevision: null,
+      executionContextId: 7,
+    };
+    h.stream.sendTextFocusReady?.(true);
+    h.stream.sendTextFocus?.(observation);
+
+    expect(h.client.session.sent.map((entry) => entry.envelope)).toEqual([
+      {
+        kind: "textFocusReady",
+        hasBinaryPayload: false,
+        captureGeneration: 2,
+        supported: true,
+      },
+      {
+        kind: "textFocus",
+        hasBinaryPayload: false,
+        captureGeneration: 2,
+        observation,
+      },
+    ]);
+  });
+
+  it("keeps native 1.0 on the gesture-only fallback", () => {
+    const h = setup(0);
+    h.client.session.status("open", null);
+    h.stream.sendTextFocusReady?.(true);
+    h.stream.sendTextFocus?.(null);
+
+    expect(h.events).toEqual(["opened"]);
+    expect(h.client.session.sent).toEqual([]);
+  });
+
   it("does not report an open after the stream has ended", () => {
-    const h = setup();
+    const h = setup(0);
     h.client.session.status("closed", {
       kind: "fatalError",
       details: fatalDetails("INTERNAL"),
@@ -229,7 +279,7 @@ describe("openNativeCaptureStream", () => {
   });
 
   it("routes valid ack and configure frames to their handlers", () => {
-    const h = setup();
+    const h = setup(0);
     h.client.session.serverFrame({
       kind: "ack",
       hasBinaryPayload: false,
@@ -247,7 +297,7 @@ describe("openNativeCaptureStream", () => {
   });
 
   it("drops a server frame that fails schema validation", () => {
-    const h = setup();
+    const h = setup(0);
     h.client.session.frameHandler(
       { kind: "ack", hasBinaryPayload: true, sequence: "bad" },
       null,
@@ -256,7 +306,7 @@ describe("openNativeCaptureStream", () => {
   });
 
   it("sends a frame envelope with the JPEG as binary payload", () => {
-    const h = setup();
+    const h = setup(0);
     const jpeg = new Uint8Array([1, 2]);
     h.stream.sendFrame(frameHeader(), jpeg);
     expect(h.client.session.sent).toMatchObject([
@@ -276,7 +326,7 @@ describe("openNativeCaptureStream", () => {
   });
 
   it("sends no more frames after a deliberate host end", () => {
-    const h = setup();
+    const h = setup(0);
     h.client.session.status("closed", {
       kind: "fatalError",
       details: fatalDetails("NATIVE_CAPTURE_STOPPED"),
@@ -292,7 +342,7 @@ describe("openNativeCaptureStream", () => {
   });
 
   it("ends quietly for NATIVE_CAPTURE_STOPPED", () => {
-    const h = setup();
+    const h = setup(0);
     h.client.session.status("closed", {
       kind: "fatalError",
       details: fatalDetails("NATIVE_CAPTURE_STOPPED"),
@@ -302,7 +352,7 @@ describe("openNativeCaptureStream", () => {
   });
 
   it("ends quietly for UNAUTHORIZED", () => {
-    const h = setup();
+    const h = setup(0);
     h.client.session.status("closed", {
       kind: "fatalError",
       details: fatalDetails("UNAUTHORIZED"),
@@ -312,7 +362,7 @@ describe("openNativeCaptureStream", () => {
   });
 
   it("reports another fatal close as failed", () => {
-    const h = setup();
+    const h = setup(0);
     h.client.session.status("closed", {
       kind: "fatalError",
       details: fatalDetails("INTERNAL"),
@@ -322,13 +372,13 @@ describe("openNativeCaptureStream", () => {
   });
 
   it("reports reconnecting as failed", () => {
-    const h = setup();
+    const h = setup(0);
     h.client.session.status("reconnecting", null);
     expect(h.events).toEqual(["ended:true"]);
   });
 
   it("ends quietly when the caller closes the stream", () => {
-    const h = setup();
+    const h = setup(0);
     h.stream.close();
     expect(h.events).toEqual([]);
     expect(h.client.session.closed).toBe(true);

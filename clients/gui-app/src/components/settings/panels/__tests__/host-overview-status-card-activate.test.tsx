@@ -13,15 +13,12 @@ import { HostOverviewHeaderActions } from "@/components/settings/panels/host-ove
  * The window binding on the Overview's header cluster is offered only for a
  * row a picker would offer (`hostOptionCanActivate`). The panel passes
  * `onMakeActive: null` for the rest; the cluster then draws no Activate,
- * inline or in More. A row this window already runs on shows Active in the
- * inline slot. More keeps that state only when `activateInMenu` says another
- * control owns the slot.
+ * inline. A row this window already runs on shows Active.
  */
 
 function renderActions(args: {
   readonly isActive: boolean;
   readonly onMakeActive: (() => void) | null;
-  readonly activateInMenu: boolean;
   readonly teamOwned: boolean;
 }): void {
   render(
@@ -42,7 +39,6 @@ function renderActions(args: {
       onMakeActive={args.onMakeActive}
       activateBusy={false}
       onCopyHostId={() => undefined}
-      activateInMenu={args.activateInMenu}
     />,
   );
 }
@@ -62,7 +58,6 @@ describe("HostOverviewHeaderActions Activate gate", () => {
     renderActions({
       isActive: false,
       onMakeActive,
-      activateInMenu: false,
       teamOwned: false,
     });
 
@@ -76,7 +71,6 @@ describe("HostOverviewHeaderActions Activate gate", () => {
     renderActions({
       isActive: false,
       onMakeActive: null,
-      activateInMenu: false,
       teamOwned: false,
     });
 
@@ -88,7 +82,6 @@ describe("HostOverviewHeaderActions Activate gate", () => {
     renderActions({
       isActive: true,
       onMakeActive: null,
-      activateInMenu: false,
       teamOwned: false,
     });
 
@@ -106,56 +99,11 @@ describe("HostOverviewHeaderActions Activate gate", () => {
     expect(within(menu).getByTestId("host-overview-restart")).not.toBeNull();
   });
 
-  it("puts Activate first in the phone menu when the row can be activated", async () => {
-    renderActions({
-      isActive: false,
-      onMakeActive: () => undefined,
-      activateInMenu: true,
-      teamOwned: false,
-    });
-    await openMenu();
-
-    expect(screen.getByTestId("host-make-active")).not.toBeNull();
-    expect(screen.queryByTestId("host-active-in-window")).toBeNull();
-  });
-
-  it("draws no Activate in the phone menu for a management-only row", async () => {
-    renderActions({
-      isActive: false,
-      onMakeActive: null,
-      activateInMenu: true,
-      teamOwned: false,
-    });
-    await openMenu();
-
-    expect(screen.queryByTestId("host-make-active")).toBeNull();
-    expect(screen.queryByTestId("host-active-in-window")).toBeNull();
-    // The rest of the menu is intact.
-    expect(screen.getByTestId("host-overview-restart")).not.toBeNull();
-  });
-
-  it("keeps Active in More when another control already owns the inline slot", async () => {
-    renderActions({
-      isActive: true,
-      onMakeActive: null,
-      activateInMenu: true,
-      teamOwned: false,
-    });
-    await openMenu();
-
-    const menu = screen.getByRole("menu");
-    const active = within(menu).getByTestId("host-active-in-window");
-    expect(active.textContent).toContain("Active");
-    expect(screen.getAllByTestId("host-active-in-window")).toHaveLength(1);
-    expect(screen.queryByTestId("host-make-active")).toBeNull();
-  });
-
   it("a team host's inline Activate is disabled and says team hosts can't be made active", () => {
     const onMakeActive = vi.fn();
     renderActions({
       isActive: false,
       onMakeActive,
-      activateInMenu: false,
       teamOwned: true,
     });
 
@@ -175,26 +123,6 @@ describe("HostOverviewHeaderActions Activate gate", () => {
     );
 
     fireEvent.click(button);
-    expect(onMakeActive).not.toHaveBeenCalled();
-  });
-
-  it("a team host's phone-menu Activate is inert and says team hosts can't be made active", async () => {
-    const onMakeActive = vi.fn();
-    renderActions({
-      isActive: false,
-      onMakeActive,
-      activateInMenu: true,
-      teamOwned: true,
-    });
-    await openMenu();
-
-    const item = screen.getByTestId("host-make-active");
-    expect(item.getAttribute("aria-disabled")).toBe("true");
-    expect(item.textContent).toContain(
-      "A team's machine can't be the app's default.",
-    );
-
-    fireEvent.click(item);
     expect(onMakeActive).not.toHaveBeenCalled();
   });
 });

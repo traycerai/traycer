@@ -95,7 +95,7 @@ describe("EnvOverrideEditor", () => {
     expect(onCommit).toHaveBeenCalledTimes(1);
 
     // The caller completes after the authoritative read: the draft closes
-    // and the credential-shaped name is a masked saved row.
+    // and the credential-shaped name is a saved row showing its value.
     await act(async () => {
       view.rerender(
         editorElement({
@@ -107,13 +107,10 @@ describe("EnvOverrideEditor", () => {
       await completedWrite;
     });
     expect(screen.queryByLabelText("New variable name")).toBeNull();
-    expect(screen.getByTestId("env-masked-row").textContent).toContain(
-      "OPENAI_API_KEY",
+    expect(screen.getByLabelText("Value for OPENAI_API_KEY")).toHaveProperty(
+      "value",
+      "token",
     );
-    expect(screen.queryByDisplayValue("token")).toBeNull();
-    expect(
-      screen.getByRole("button", { name: "Remove OPENAI_API_KEY" }),
-    ).toBeTruthy();
     expect(onCommit).toHaveBeenCalledTimes(1);
   });
 
@@ -615,61 +612,241 @@ describe("EnvOverrideEditor saved values that look like a key", () => {
     );
   }
 
-  it("masks the row: name as text, dots, no input carrying the value, and the note and details kept", () => {
-    renderSaved({
-      onCommit: vi.fn<EnvCommit>(),
-      onDelete: vi.fn<EnvDelete>(),
-    });
+  it("shows the row's value in its field with the note and details kept, and an edit commits with the row's key", () => {
+    const onCommit = vi.fn<EnvCommit>();
+    renderSaved({ onCommit, onDelete: vi.fn<EnvDelete>() });
 
-    const row = screen.getByTestId("env-masked-row");
-    expect(row.textContent).toContain(NAME);
-    expect(within(row).getByTestId("env-masked-value").textContent).toBe(
-      "••••••••",
-    );
-    expect(within(row).getByLabelText(`${NAME} is hidden`)).toBeTruthy();
-    expect(within(row).queryAllByRole("textbox")).toHaveLength(0);
-    expect(screen.queryByLabelText(`Value for ${NAME}`)).toBeNull();
-    expect(screen.queryByLabelText(`Name for ${NAME}`)).toBeNull();
-    expect(screen.queryByDisplayValue(SAVED_VALUE)).toBeNull();
-    expect(document.body.textContent).not.toContain(SAVED_VALUE);
+    const field = screen.getByLabelText<HTMLInputElement>(`Value for ${NAME}`);
+    expect(field.value).toBe(SAVED_VALUE);
+    const row = field.closest("li");
+    if (row === null) throw new Error("the value field is outside a row");
     expect(within(row).getByTestId("env-row-note").textContent).toBe(
       "Only on this computer.",
     );
     expect(within(row).getByTestId("row-details")).toBeTruthy();
+
+    fireEvent.change(field, { target: { value: "sk-replacement-value" } });
+    fireEvent.blur(field);
+
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect(onCommit).toHaveBeenCalledWith(NAME, NAME, "sk-replacement-value");
+  });
+});
+
+describe("EnvOverrideEditor saved multi-line value", () => {
+  it("keeps the line breaks of a saved value and commits an edited one with the row's key", () => {
+    const saved = "-----BEGIN KEY-----\nabc\n-----END KEY-----";
+    const edited = "-----BEGIN KEY-----\ndef\nghi\n-----END KEY-----";
+    const onCommit = vi.fn<EnvCommit>();
+    renderEditor({
+      overrides: [{ key: "SIGNING_KEY", value: saved }],
+      onCommit,
+      onDelete: vi.fn<EnvDelete>(),
+    });
+
+    const field = screen.getByLabelText("Value for SIGNING_KEY");
+    expect(field).toHaveProperty("value", saved);
+
+    fireEvent.change(field, { target: { value: edited } });
+    fireEvent.blur(field);
+
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect(onCommit).toHaveBeenCalledWith("SIGNING_KEY", "SIGNING_KEY", edited);
   });
 
-  it("masks it with no refusal line where nothing refuses a key", () => {
-    renderSaved({
+  it("switches to a multi-line field on a paste with CRLF and commits it as LF", () => {
+    const onCommit = vi.fn<EnvCommit>();
+    renderEditor({
+      overrides: [{ key: "NOTES", value: "old" }],
+      onCommit,
+      onDelete: vi.fn<EnvDelete>(),
+    });
+    const input = screen.getByLabelText<HTMLInputElement>("Value for NOTES");
+    input.setSelectionRange(0, input.value.length);
+
+    fireEvent.paste(input, { clipboardData: { getData: () => "a\r\nb" } });
+
+    const textarea = screen.getByLabelText("Value for NOTES");
+    expect(textarea).toBeInstanceOf(HTMLTextAreaElement);
+    expect(textarea).toHaveProperty("value", "a\nb");
+    fireEvent.blur(textarea);
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect(onCommit).toHaveBeenCalledWith("NOTES", "NOTES", "a\nb");
+  });
+
+  it("keeps a value stored from elsewhere when an untouched field is blurred", () => {
+    const onCommit = vi.fn<EnvCommit>();
+    const input = {
+      onCommit,
+      onDelete: vi.fn<EnvDelete>(),
+    };
+    const view = renderEditor({
+      ...input,
+      overrides: [{ key: "NOTES", value: "old" }],
+    });
+
+    view.rerender(
+      editorElement({ ...input, overrides: [{ key: "NOTES", value: "new" }] }),
+    );
+    const field = screen.getByLabelText("Value for NOTES");
+    field.focus();
+    fireEvent.blur(field);
+
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(field).toHaveProperty("value", "new");
+  });
+
+  it("keeps an edited multi-line draft in a multi-line field when the stored value turns single-line", () => {
+    const onCommit = vi.fn<EnvCommit>();
+    const input = { onCommit, onDelete: vi.fn<EnvDelete>() };
+    const view = renderEditor({
+      ...input,
+      overrides: [{ key: "NOTES", value: "p\nq" }],
+    });
+    fireEvent.change(screen.getByLabelText("Value for NOTES"), {
+      target: { value: "a\nb" },
+    });
+
+    view.rerender(
+      editorElement({ ...input, overrides: [{ key: "NOTES", value: "x" }] }),
+    );
+
+    const field = screen.getByLabelText("Value for NOTES");
+    expect(field).toBeInstanceOf(HTMLTextAreaElement);
+    expect(field).toHaveProperty("value", "a\nb");
+    fireEvent.blur(field);
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect(onCommit).toHaveBeenCalledWith("NOTES", "NOTES", "a\nb");
+  });
+
+  it("keeps the same multi-line field when its saved value turns single-line after the line break is removed", () => {
+    const input = {
+      onCommit: vi.fn<EnvCommit>(),
+      onDelete: vi.fn<EnvDelete>(),
+    };
+    const view = renderEditor({
+      ...input,
+      overrides: [{ key: "NOTES", value: "p\nq" }],
+    });
+    const field = screen.getByLabelText("Value for NOTES");
+    fireEvent.change(field, { target: { value: "pq" } });
+    fireEvent.blur(field);
+
+    view.rerender(
+      editorElement({ ...input, overrides: [{ key: "NOTES", value: "pq" }] }),
+    );
+
+    expect(screen.getByLabelText("Value for NOTES")).toBe(field);
+    expect(document.body.contains(field)).toBe(true);
+    expect(field).toBeInstanceOf(HTMLTextAreaElement);
+  });
+
+  it("shows a saved value with only a CR in a multi-line field", () => {
+    renderEditor({
+      overrides: [{ key: "NOTES", value: "a\rb" }],
       onCommit: vi.fn<EnvCommit>(),
       onDelete: vi.fn<EnvDelete>(),
     });
 
-    expect(screen.getByTestId("env-masked-row")).toBeTruthy();
-    expect(screen.queryByTestId("env-key-refusal")).toBeNull();
-    expect(screen.queryByDisplayValue(SAVED_VALUE)).toBeNull();
+    expect(screen.getByLabelText("Value for NOTES")).toBeInstanceOf(
+      HTMLTextAreaElement,
+    );
   });
 
-  it("removes the masked row by its key", () => {
-    const onDelete = vi.fn<EnvDelete>();
-    renderSaved({
-      onCommit: vi.fn<EnvCommit>(),
-      onDelete,
-    });
-
-    fireEvent.click(screen.getByRole("button", { name: `Remove ${NAME}` }));
-
-    expect(onDelete).toHaveBeenCalledTimes(1);
-    expect(onDelete).toHaveBeenCalledWith(NAME);
-  });
-
-  it("keeps an ordinary saved value as an editable field beside it", () => {
-    renderSaved({
-      onCommit: vi.fn<EnvCommit>(),
+  it("commits nothing when a saved CRLF value is focused and blurred untouched", () => {
+    const onCommit = vi.fn<EnvCommit>();
+    renderEditor({
+      overrides: [{ key: "NOTES", value: "a\r\nb" }],
+      onCommit,
       onDelete: vi.fn<EnvDelete>(),
     });
+    const field = screen.getByLabelText("Value for NOTES");
 
-    const field = screen.getByLabelText<HTMLInputElement>("Value for NODE_ENV");
-    expect(field.value).toBe("production");
-    expect(screen.getAllByTestId("env-masked-row")).toHaveLength(1);
+    field.focus();
+    fireEvent.blur(field);
+
+    expect(onCommit).not.toHaveBeenCalled();
+  });
+});
+
+describe("EnvOverrideEditor saved row Enter", () => {
+  it.each([
+    ["an IME composition", { isComposing: true }],
+    ["Safari's IME confirmation", { keyCode: 229 }],
+  ])("keeps the edit open on an Enter that confirms %s", (_name, init) => {
+    const onCommit = vi.fn<EnvCommit>();
+    renderEditor({
+      overrides: [{ key: "NODE_ENV", value: "development" }],
+      onCommit,
+      onDelete: vi.fn<EnvDelete>(),
+    });
+    const field = screen.getByLabelText("Value for NODE_ENV");
+    field.focus();
+    fireEvent.change(field, { target: { value: "production" } });
+
+    fireEvent.keyDown(field, { key: "Enter", ...init });
+
+    expect(document.activeElement).toBe(field);
+    expect(onCommit).not.toHaveBeenCalled();
+  });
+});
+
+describe("EnvOverrideEditor add row Enter", () => {
+  function openAddRow(input: EditorInput): void {
+    renderEditor(input);
+    fireEvent.click(screen.getByRole("button", { name: "Add a variable" }));
+    fireEvent.change(screen.getByLabelText("New variable name"), {
+      target: { value: "NODE_ENV" },
+    });
+    fireEvent.change(screen.getByLabelText("New variable value"), {
+      target: { value: "production" },
+    });
+  }
+
+  it.each([
+    ["an IME composition", { isComposing: true }],
+    ["Safari's IME confirmation", { keyCode: 229 }],
+  ])("does not add on an Enter that confirms %s", (_name, init) => {
+    const onCommit = vi.fn<EnvCommit>();
+    openAddRow({ overrides: [], onCommit, onDelete: vi.fn<EnvDelete>() });
+
+    fireEvent.keyDown(screen.getByLabelText("New variable value"), {
+      key: "Enter",
+      ...init,
+    });
+
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("New variable value")).toBeTruthy();
+  });
+
+  it("spends an adding Enter so an enclosing form or key handler does not also act", () => {
+    const onCommit = vi.fn<EnvCommit>();
+    const onSubmit = vi.fn();
+    const onAncestorKeyDown = vi.fn();
+    render(
+      <form onSubmit={onSubmit}>
+        <div role="toolbar" tabIndex={-1} onKeyDown={onAncestorKeyDown}>
+          {editorElement({
+            overrides: [],
+            onCommit,
+            onDelete: vi.fn<EnvDelete>(),
+          })}
+        </div>
+      </form>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Add a variable" }));
+    fireEvent.change(screen.getByLabelText("New variable name"), {
+      target: { value: "NODE_ENV" },
+    });
+
+    const delivered = fireEvent.keyDown(
+      screen.getByLabelText("New variable name"),
+      { key: "Enter" },
+    );
+
+    expect(onCommit).toHaveBeenCalledWith("", "NODE_ENV", "");
+    expect(delivered).toBe(false);
+    expect(onAncestorKeyDown).not.toHaveBeenCalled();
+    expect(onSubmit).not.toHaveBeenCalled();
   });
 });

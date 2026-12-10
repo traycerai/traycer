@@ -23,7 +23,7 @@ const DEFAULT_SHAPE = {
   memoryMb: 4 * MB_PER_GIB,
 } as const;
 /** Minutes a new sandbox idles before it suspends. */
-export const STAGE_DEFAULT_IDLE_MINUTES = 30;
+export const STAGE_DEFAULT_IDLE_MINUTES = 10;
 /** Resting minutes before a new sandbox is destroyed: 7 days. */
 export const STAGE_DEFAULT_DESTROY_AFTER_RESTING_MINUTES = 7 * 24 * 60;
 

@@ -12,13 +12,12 @@ import {
   type RateLimitChatCredential,
   type RateLimitUnavailableReason,
 } from "@traycer/protocol/host/rate-limit";
+import type { ProviderId } from "@traycer/protocol/host/provider-ids";
 import type { ProviderProfileRateLimitStatus } from "@traycer/protocol/host/provider-schemas";
 import {
   envelopeDegradedReason,
   resolveRetainedProviderRateLimits,
-  type AvailableProviderRateLimits,
   type ProviderRateLimitEnvelope,
-  type ProviderRateLimitSnapshot,
 } from "@/lib/rate-limits/rate-limit-envelope";
 import { creditUsageSeverity } from "@/lib/rate-limits/window-severity";
 
@@ -26,6 +25,10 @@ export type ProfileUsageWindowRole = "primary" | "secondary" | "extra";
 export type ProfileUsageFailureReason =
   | RateLimitUnavailableReason
   | "fetch_failed";
+type AvailableProviderRateLimits = Extract<
+  ProviderRateLimits,
+  { available: true }
+>;
 
 const PROFILE_USAGE_SEVERITY_RANK = {
   healthy: 0,
@@ -72,8 +75,14 @@ export type ProfileUsageProjection =
         | "expired"
         | "missing_windows"
         | "unknown";
-      /** The credential chats use instead of the plan, when the host named one. */
-      readonly chatCredential: RateLimitChatCredential | null;
+      /**
+       * The credential chats use instead of the provider's plan, when the
+       * host named one.
+       */
+      readonly chatCredential: {
+        readonly provider: ProviderId;
+        readonly credential: RateLimitChatCredential;
+      } | null;
     });
 
 export interface ProfileUsageProjectionInput {
@@ -251,7 +260,7 @@ function huggingFaceCreditProjection(
 }
 
 function projectedLiveWindows(
-  rateLimits: ProviderRateLimitSnapshot,
+  rateLimits: ProviderRateLimits,
   now: number,
 ): ReadonlyArray<ProfileUsageWindow> {
   if (!rateLimits.available) return [];
@@ -430,9 +439,31 @@ function projectedLiveWindows(
           now,
         }),
       ].filter((window): window is ProfileUsageWindow => window !== null);
+    case "antigravity":
+      return rateLimits.groups
+        .flatMap((group, groupIndex) =>
+          group.windows.map((window, windowIndex) =>
+            windowProjection({
+              id: `bucket:${window.bucketId}`,
+              role: antigravityWindowRole(groupIndex, windowIndex),
+              name: group.displayName,
+              window,
+              now,
+            }),
+          ),
+        )
+        .filter((window): window is ProfileUsageWindow => window !== null);
     case "kilocode":
       return [];
   }
+}
+
+function antigravityWindowRole(
+  groupIndex: number,
+  windowIndex: number,
+): ProfileUsageWindowRole {
+  if (groupIndex !== 0 || windowIndex > 1) return "extra";
+  return windowIndex === 0 ? "primary" : "secondary";
 }
 
 function mostConstrainedWindow(
@@ -480,11 +511,17 @@ function emptyDetailProjection(
   // renders as unavailable (`missing_windows`) purely because Cursor reported
   // nothing to meter. A cursor snapshot whose cycle merely rolled still falls
   // through to `expired`, exactly as grok's does.
+  //
+  // Antigravity joins them for a group that reports no buckets: upstream allows
+  // a purely informational group, and a snapshot of only those is a reachable
+  // account with nothing metered, not a failed read.
   if (
     (rateLimits.provider === "grok" && rateLimits.period === null) ||
     (rateLimits.provider === "cursor" &&
       rateLimits.cursorModels === null &&
-      rateLimits.otherModels === null)
+      rateLimits.otherModels === null) ||
+    (rateLimits.provider === "antigravity" &&
+      rateLimits.groups.every((group) => group.windows.length === 0))
   ) {
     return {
       kind: "not_checked",
@@ -557,7 +594,13 @@ export function projectProfileUsage(
       kind: "unavailable",
       severity: "unknown",
       reason: retained.reason,
-      chatCredential: retained.chatCredential ?? null,
+      chatCredential:
+        retained.chatCredential === undefined
+          ? null
+          : {
+              provider: retained.provider,
+              credential: retained.chatCredential,
+            },
       compactWindow: null,
       windows: [],
       checkedAt: input.usageUpdatedAt,
@@ -592,6 +635,7 @@ export function projectProfileUsage(
 
   const windows = liveWindows.filter(
     (candidate) =>
+      retained.provider === "antigravity" ||
       candidate.role !== "extra" ||
       candidate.id === compactWindow.id ||
       candidate.severity !== "healthy",

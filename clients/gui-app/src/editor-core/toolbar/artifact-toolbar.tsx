@@ -34,8 +34,10 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { observeArtifactEditorEditable } from "@/editor-core/editor-editability";
 import {
   artifactToolbarPluginKey,
   createArtifactToolbarOptions,
@@ -204,7 +206,15 @@ export function ArtifactToolbar(props: ArtifactToolbarProps) {
     [editor],
   );
 
-  const editable = editor.isEditable;
+  const subscribeEditable = useCallback(
+    (notify: () => void) => observeArtifactEditorEditable(editor, notify),
+    [editor],
+  );
+  const editable = useSyncExternalStore(
+    subscribeEditable,
+    () => editor.isEditable,
+    () => false,
+  );
   const hasActions = commentAction !== null || quoteAction !== null;
   const showFormatting = editable && state !== null && !state.isCodeBlock;
   const bubbleMenuOptions = useMemo(
@@ -274,7 +284,7 @@ export function ArtifactToolbar(props: ArtifactToolbarProps) {
   // through the button's momentary focus steal (which would dismiss the menu).
   const run = (fn: () => void): void => {
     const view = readEditorOverlayAnchor(editor, (view) => view);
-    if (view === null) return;
+    if (view === null || !editor.isEditable) return;
     fn();
     if (!view.isDestroyed) view.focus();
   };

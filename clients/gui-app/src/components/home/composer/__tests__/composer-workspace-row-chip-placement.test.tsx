@@ -33,6 +33,7 @@ function renderRow() {
               working: false,
               text: "2",
               lineDeltas: null,
+              awake: false,
               label: "Active agents. 2 running.",
               detail: "2 running",
               pulseToken: null,

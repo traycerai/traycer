@@ -7,7 +7,8 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
 import { TeamProviders } from "@/components/settings/environment/team-providers";
 import { TeamProfileApiKeyForm } from "@/components/settings/environment/team-profile-api-key-form";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -480,61 +481,167 @@ describe("Team Providers boundary and sign-in", () => {
     },
   );
 
-  it("shows the existing offer-refused sentence without server text in the team Add dialog", async () => {
-    teamProfileRecordHttpBoundary.list = {
-      status: 200,
-      body: teamProfileRecordsBody([]),
-    };
-    const harness = mountTeamPageThroughBoundary(
-      "admin",
-      {
-        ...handlers(() => []),
-        "environment.host.list": () => ({ hosts: [reachableHost] }),
-        "providers.list": () => ({
-          providers: [claudeLoginProviderRow()],
-          native: null,
-          offersSignIns: true,
-        }),
-        "providers.startLogin": () => teamLoginStartedAnswer(),
-        "providers.awaitLogin": () =>
-          teamAwaitLoginOutcomeAnswer({
-            kind: "target-refused",
-            reason: "offer-refused",
+  it.each([true, false])(
+    "selects a restored team profile without changing its color (listed=%s)",
+    async (listed) => {
+      const restored = teamProfileRecord({
+        profileId: "team-restored-profile",
+        harnessId: "claude",
+        name: "Restored team account",
+        readerLabel: "live",
+        kind: "oauth_code",
+      });
+      teamProfileRecordHttpBoundary.list = {
+        status: 200,
+        body: teamProfileRecordsBody(listed ? [restored] : []),
+      };
+      const success = vi.spyOn(toast, "success");
+      try {
+        const harness = mountTeamPageThroughBoundary(
+          "admin",
+          {
+            ...handlers(() => []),
+            "environment.host.list": () => ({ hosts: [reachableHost] }),
+            "providers.list": () => ({
+              providers: [claudeLoginProviderRow()],
+              native: null,
+              offersSignIns: true,
+            }),
+            "providers.startLogin": () => teamLoginStartedAnswer(),
+            "providers.awaitLogin": () =>
+              teamAwaitLoginOutcomeAnswer({
+                kind: "signed-in",
+                profileId: restored.profileId,
+                restoredExisting: true,
+              }),
+          },
+          "providers",
+        );
+        negotiateMethods({
+          "providers.startLogin": { major: 1, minor: 5 },
+          "providers.awaitLogin": { major: 2, minor: 7 },
+        });
+        await waitFor(() => {
+          expect(useAuthStore.getState().contextMetadata?.userId).toBe(
+            "team-test-user",
+          );
+        });
+        admitCurrentUserToTeamWindow();
+        render(<TeamProviders />, { wrapper: harness.Wrapper });
+        await userEvent.click(
+          await screen.findByRole("button", { name: "Add a profile" }),
+        );
+        const dialog = await screen.findByRole("dialog", {
+          name: "Add a profile",
+        });
+        await userEvent.click(
+          within(dialog).getByRole("button", { name: "Sign in" }),
+        );
+        if (!listed) {
+          await waitFor(() =>
+            expect(teamProfileRecordReadCount()).toBeGreaterThanOrEqual(3),
+          );
+          expect(
+            screen.getByRole("dialog", { name: "Add a profile" }),
+          ).toBeTruthy();
+          teamProfileRecordHttpBoundary.list = {
+            status: 200,
+            body: teamProfileRecordsBody([restored]),
+          };
+          await harness.queryClient.refetchQueries();
+        }
+        await waitFor(() => {
+          expect(success).toHaveBeenCalledWith(
+            "Signed in to Restored team account",
+          );
+          expect(
+            screen.queryByRole("dialog", { name: "Add a profile" }),
+          ).toBeNull();
+        });
+        expect(harness.paramsOf("providers.awaitLogin")).toHaveLength(1);
+        expect(
+          screen.getByRole("button", {
+            name: "Claude Code profile: Restored team account",
           }),
-      },
-      "providers",
-    );
-    negotiateMethods({
-      "providers.startLogin": { major: 1, minor: 5 },
-      "providers.awaitLogin": { major: 2, minor: 5 },
-    });
-    await waitFor(() => {
-      expect(useAuthStore.getState().contextMetadata?.userId).toBe(
-        "team-test-user",
-      );
-    });
-    admitCurrentUserToTeamWindow();
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Add a profile" }),
-    );
-    const dialog = await screen.findByRole("dialog", {
-      name: "Add a profile",
-    });
-    await userEvent.click(
-      within(dialog).getByRole("button", { name: "Sign in" }),
-    );
+        ).toBeTruthy();
+        expect(
+          teamProfileRecordHttpBoundary.calls.filter(
+            (call) =>
+              call.method !== "GET" && call.url.includes("profile-records"),
+          ),
+        ).toEqual([]);
+        expect(
+          screen.queryByText(/profile color could not be saved/),
+        ).toBeNull();
+      } finally {
+        success.mockRestore();
+      }
+    },
+  );
 
-    expect(
-      await screen.findByText(
-        "This account couldn't be added to Acme. Nothing was changed.",
-      ),
-    ).toBeTruthy();
-    expect(screen.queryByText("profile_record_offer_id_live")).toBeNull();
-    expect(harness.paramsOf("providers.startLogin")).toHaveLength(1);
-    expect(harness.paramsOf("providers.awaitLogin")).toHaveLength(1);
-    expect(harness.paramsOf("providers.cancelLogin")).toEqual([]);
-  });
+  it.each([
+    {
+      reason: "offer-refused",
+      message: "This account couldn't be added to Acme. Nothing was changed.",
+    },
+    {
+      reason: "profile-sign-out-in-progress",
+      message: "This account is still signing out. Try again in a moment.",
+    },
+  ] as const)(
+    "shows $reason in the team Add dialog",
+    async ({ reason, message }) => {
+      teamProfileRecordHttpBoundary.list = {
+        status: 200,
+        body: teamProfileRecordsBody([]),
+      };
+      const harness = mountTeamPageThroughBoundary(
+        "admin",
+        {
+          ...handlers(() => []),
+          "environment.host.list": () => ({ hosts: [reachableHost] }),
+          "providers.list": () => ({
+            providers: [claudeLoginProviderRow()],
+            native: null,
+            offersSignIns: true,
+          }),
+          "providers.startLogin": () => teamLoginStartedAnswer(),
+          "providers.awaitLogin": () =>
+            teamAwaitLoginOutcomeAnswer({
+              kind: "target-refused",
+              reason,
+            }),
+        },
+        "providers",
+      );
+      negotiateMethods({
+        "providers.startLogin": { major: 1, minor: 5 },
+        "providers.awaitLogin": { major: 2, minor: 7 },
+      });
+      await waitFor(() => {
+        expect(useAuthStore.getState().contextMetadata?.userId).toBe(
+          "team-test-user",
+        );
+      });
+      admitCurrentUserToTeamWindow();
+      render(<TeamProviders />, { wrapper: harness.Wrapper });
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Add a profile" }),
+      );
+      const dialog = await screen.findByRole("dialog", {
+        name: "Add a profile",
+      });
+      await userEvent.click(
+        within(dialog).getByRole("button", { name: "Sign in" }),
+      );
+
+      expect(await screen.findByText(message)).toBeTruthy();
+      expect(screen.queryByText("profile_record_offer_id_live")).toBeNull();
+      expect(harness.paramsOf("providers.startLogin")).toHaveLength(1);
+      expect(harness.paramsOf("providers.awaitLogin")).toHaveLength(1);
+      expect(harness.paramsOf("providers.cancelLogin")).toEqual([]);
+    },
+  );
 
   it.each([
     {

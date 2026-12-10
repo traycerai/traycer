@@ -1,4 +1,6 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen } from "@testing-library/react";
+import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { useStore } from "zustand";
 import { vi } from "vitest";
@@ -283,6 +285,17 @@ function ChatComposerLikeHarness(props: {
   );
 }
 
+// The app's query client, which a composer always renders under: a live
+// providers.list reader holds its computer's change stream on it.
+function AppQueryClient(props: { readonly children: ReactNode }): ReactNode {
+  const [queryClient] = useState(() => new QueryClient());
+  return (
+    <QueryClientProvider client={queryClient}>
+      {props.children}
+    </QueryClientProvider>
+  );
+}
+
 describe("banner-flash fix: fallback-vs-authoritative gate + host-scoped seed hygiene", () => {
   beforeEach(() => {
     mocks.tabProviders = [];
@@ -305,6 +318,7 @@ describe("banner-flash fix: fallback-vs-authoritative gate + host-scoped seed hy
         settingsSeed={null}
         fallbackSettingsSeed={STALE_FALLBACK_SETTINGS}
       />,
+      { wrapper: AppQueryClient },
     );
 
     // FIX (both prongs land on the same observable outcome here): the
@@ -345,6 +359,7 @@ describe("banner-flash fix: fallback-vs-authoritative gate + host-scoped seed hy
         settingsSeed={null}
         fallbackSettingsSeed={STALE_FALLBACK_SETTINGS}
       />,
+      { wrapper: AppQueryClient },
     );
 
     expect(screen.getByTestId("send-blocked").textContent).toBe("false");
@@ -364,6 +379,7 @@ describe("banner-flash fix: fallback-vs-authoritative gate + host-scoped seed hy
         settingsSeed={AUTHORITATIVE_MISSING_SETTINGS}
         fallbackSettingsSeed={null}
       />,
+      { wrapper: AppQueryClient },
     );
 
     // The chat's OWN settings really do pin a dead profile - this is the
@@ -395,6 +411,7 @@ describe("banner-flash fix: fallback-vs-authoritative gate + host-scoped seed hy
         settingsSeed={null}
         fallbackSettingsSeed={validFallback}
       />,
+      { wrapper: AppQueryClient },
     );
 
     // Seed hygiene (prong 2) confirms the profile is genuinely alive on the
@@ -428,6 +445,7 @@ describe("banner-flash fix: fallback-vs-authoritative gate + host-scoped seed hy
         settingsSeed={null}
         fallbackSettingsSeed={STALE_FALLBACK_SETTINGS}
       />,
+      { wrapper: AppQueryClient },
     );
 
     // Prong 1: no flash regardless (non-authoritative).

@@ -1,3 +1,4 @@
+import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
@@ -474,7 +475,7 @@ describe("VisibleDraftImagePrefetch", () => {
 
   it("skips a hash this partition already holds locally, so it never spends the allowance", async () => {
     const localBytes = uniqueBytes(4);
-    const localHash = await startImageWrite().put(localBytes);
+    const localHash = await putAndEnd(startImageWrite(), localBytes);
     const missingBytes = uniqueBytes(6);
     const missingHash = await sha256HexOf(missingBytes);
     rootLandingImages(localHash, missingHash);

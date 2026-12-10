@@ -5,6 +5,10 @@ import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/ho
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 import type { HostRpcRegistry } from "@/lib/host";
 import { hostQueryKeys } from "@/lib/query-keys";
+import {
+  removedProfilesForProvider,
+  type RemovedProviderProfile,
+} from "@/components/providers/provider-profile-model";
 
 type ProvidersListResponse = ResponseOfMethod<
   HostRpcRegistry,
@@ -12,6 +16,7 @@ type ProvidersListResponse = ResponseOfMethod<
 >;
 
 const NO_PROFILES: readonly ProviderProfile[] = [];
+const NO_REMOVED_PROFILES: readonly RemovedProviderProfile[] = [];
 
 function providersListKey(hostId: string) {
   return hostQueryKeys.method<HostRpcRegistry, "providers.list">(
@@ -43,6 +48,7 @@ export function useCachedProvidersList(
 
 export interface CachedProviderProfilesRead {
   readonly profiles: readonly ProviderProfile[];
+  readonly removedProfiles: readonly RemovedProviderProfile[];
   readonly readFailed: boolean;
   readonly profileRecordsEnvironmentId?: string;
 }
@@ -55,7 +61,7 @@ export interface CachedProviderProfilesReader {
 /** `listedProfiles` is called when `awaitLogin` settles, after that mutation's own re-read. */
 export function useCachedProviderProfilesReader(
   client: HostClient<HostRpcRegistry> | null,
-  providerId: string,
+  providerId: string | null,
 ): CachedProviderProfilesReader {
   const queryClient = useQueryClient();
   return useMemo(
@@ -63,7 +69,11 @@ export function useCachedProviderProfilesReader(
       listedProfiles: () => {
         const hostId = activeHostId(client);
         if (hostId === null)
-          return { profiles: NO_PROFILES, readFailed: false };
+          return {
+            profiles: NO_PROFILES,
+            removedProfiles: NO_REMOVED_PROFILES,
+            readFailed: false,
+          };
         const key = providersListKey(hostId);
         const list = queryClient.getQueryData<ProvidersListResponse>(key);
         return {
@@ -71,6 +81,7 @@ export function useCachedProviderProfilesReader(
             list?.providers.find(
               (provider) => provider.providerId === providerId,
             )?.profiles ?? NO_PROFILES,
+          removedProfiles: removedProfilesForProvider(list, providerId),
           readFailed: queryClient.getQueryState(key)?.status === "error",
           profileRecordsEnvironmentId: list?.profileRecordsEnvironmentId,
         };

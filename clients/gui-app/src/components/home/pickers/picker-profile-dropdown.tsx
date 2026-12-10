@@ -1,11 +1,12 @@
-import { useMemo, type RefObject } from "react";
+import { useMemo, type Ref, type RefObject } from "react";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type {
   ProviderId,
   ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
 import {
-  ProfileDropdown,
+  ProfileDropdownWithOpenHandle,
+  type ProfileDropdownOpenHandle,
   type ProfileDropdownShortcutHint,
 } from "@/components/providers/profile-dropdown";
 import type { ProfileDropdownUsagePresentation } from "@/components/providers/profile-dropdown-usage";
@@ -17,6 +18,7 @@ import {
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import { guiHarnessIdToProviderId } from "@/lib/provider-ordering";
 import {
+  listOffersSignIns,
   profileCommitId,
   profileTerminalAccountLine,
   removedProfilesForProvider,
@@ -49,6 +51,8 @@ interface PickerProfileDropdownProps {
     string | null,
     ProfileRowAdmission
   > | null;
+  /** Lets the model list's "Choose an account" open this dropdown. */
+  readonly openHandle: Ref<ProfileDropdownOpenHandle>;
 }
 
 /** Picker-only opt-in boundary: Settings never mounts this component. */
@@ -60,6 +64,7 @@ export function PickerProfileDropdown(props: PickerProfileDropdownProps) {
         props={props}
         usagePresentation={null}
         removedProfiles={NO_REMOVED_PROFILES}
+        offersSignIns={false}
       />
     );
   }
@@ -104,6 +109,7 @@ function ProfileUsagePickerProfileDropdown({
         runTargetProvidersQuery.data,
         providerId,
       )}
+      offersSignIns={listOffersSignIns(runTargetProvidersQuery.data)}
     />
   );
 }
@@ -209,6 +215,7 @@ interface PickerProfileDropdownViewInput {
   readonly props: PickerProfileDropdownProps;
   readonly usagePresentation: ProfileDropdownUsagePresentation | null;
   readonly removedProfiles: readonly RemovedProviderProfile[];
+  readonly offersSignIns: boolean;
 }
 
 // The directory is read only when a row that is this computer's Terminal login is listed.
@@ -233,12 +240,15 @@ function PickerProfileDropdownRows({
   props,
   usagePresentation,
   removedProfiles,
+  offersSignIns,
   computerName,
 }: PickerProfileDropdownViewInput & {
   readonly computerName: string | null;
 }) {
   return (
-    <ProfileDropdown
+    <ProfileDropdownWithOpenHandle
+      openHandle={props.openHandle}
+      unresolvedTriggerProfile={null}
       providerLabel={props.providerLabel}
       profiles={props.profiles}
       pin={resolveProfilePin(
@@ -259,6 +269,7 @@ function PickerProfileDropdownRows({
       admissionByProfileId={props.admissionByProfileId}
       showTerminalBadge
       terminalComputerName={computerName}
+      offersSignIns={offersSignIns}
     />
   );
 }

@@ -333,6 +333,7 @@ function SubagentChatBody(props: {
           <LivePulse
             size="xs"
             tone="active"
+            running
             ariaLabel="Subagent running"
             className={undefined}
           />

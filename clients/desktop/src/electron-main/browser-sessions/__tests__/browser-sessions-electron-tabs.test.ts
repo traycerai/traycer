@@ -112,6 +112,8 @@ function createGuestStatePort(): {
   readonly port: BrowserSessionsTabPort;
   readonly accepted: BrowserViewNativeTabCapability[];
   readonly liveRegistrations: () => string[];
+  /** `replaced`: an accepted guest is on a jar saving no longer names, and closes. */
+  readonly answerAcceptsWith: (outcome: "activated" | "replaced") => void;
 } {
   interface Guest {
     readonly registrationId: string;
@@ -120,6 +122,7 @@ function createGuestStatePort(): {
   const recorder = createTabRecorder();
   const guests = new Map<string, Guest>();
   const accepted: BrowserViewNativeTabCapability[] = [];
+  let acceptOutcome: "activated" | "replaced" = "activated";
   let births = 0;
   const keyOf = (input: {
     readonly hostId: string;
@@ -161,6 +164,9 @@ function createGuestStatePort(): {
   };
   return {
     accepted,
+    answerAcceptsWith: (outcome) => {
+      acceptOutcome = outcome;
+    },
     liveRegistrations: () =>
       [...guests.values()]
         .filter((guest) => guest.closing === null)
@@ -168,9 +174,14 @@ function createGuestStatePort(): {
     port: {
       ...recorder.port,
       ensureTab: (_windowId, input) => ensure(input),
-      acceptTab: (input) => {
+      acceptTab: async (input) => {
         accepted.push(input);
-        return Promise.resolve();
+        const key = keyOf(input);
+        const guest = guests.get(key);
+        if (acceptOutcome === "replaced" && guest !== undefined) {
+          await startClose(key, guest);
+        }
+        return acceptOutcome;
       },
       releaseTab: async (input) => {
         const key = keyOf(input);
@@ -230,11 +241,15 @@ function setup(
   const electronTabs = createElectronTabs({
     hostId: "host-1",
     windowId: "window-1",
+    remoteRoute: false,
+    canAcceptCreate: () => true,
     tabs,
     connectionId,
     sendFrame: (frame) => sent.push(frame),
     onTabBound: (capability) => bound.push(capability),
     onTabReleased: (capability) => released.push(capability),
+    flushPrimaryRelease: async () => undefined,
+    onReleaseSettled: () => undefined,
     onDemandChanged: () => undefined,
     nativeCapture: null,
   });
@@ -299,11 +314,15 @@ function setupWithNativeCapture(
   const electronTabs = createElectronTabs({
     hostId: "host-1",
     windowId: "window-1",
+    remoteRoute: false,
+    canAcceptCreate: () => true,
     tabs,
     connectionId,
     sendFrame: (frame) => sent.push(frame),
     onTabBound: (capability) => bound.push(capability),
     onTabReleased: (capability) => released.push(capability),
+    flushPrimaryRelease: async () => undefined,
+    onReleaseSettled: () => undefined,
     onDemandChanged: () => undefined,
     nativeCapture: {
       available,
@@ -640,6 +659,7 @@ describe("createElectronTabs", () => {
           tabId: "tab-1",
           requestedUrl: "https://example.com/",
           profile: "primary",
+          remoteRoute: false,
           seedStorageState: null,
           // The seed is a host->jar write, so main prices it against the
           // stream incarnation that sent it. Read at call time, not
@@ -899,7 +919,7 @@ describe("createElectronTabs", () => {
           tabId: "tab-1",
           registrationId: "registration-1",
         }),
-      acceptTab: () => Promise.resolve(),
+      acceptTab: () => Promise.resolve("activated"),
       releaseTab: () => Promise.resolve(true),
       releaseOrphanTab: () => Promise.resolve(null),
       dispatchElectronTabCdp: () => Promise.reject(new Error("not used")),
@@ -1006,7 +1026,7 @@ describe("createElectronTabs", () => {
     const released: BrowserViewNativeTabCapability[] = [];
     const tabs: BrowserSessionsTabPort = {
       ensureTab: () => ready.promise,
-      acceptTab: () => Promise.resolve(),
+      acceptTab: () => Promise.resolve("activated"),
       releaseTab: (input) => {
         released.push(input);
         return Promise.resolve(true);
@@ -1048,7 +1068,7 @@ describe("createElectronTabs", () => {
           registrationId: "registration-2",
         });
       },
-      acceptTab: () => Promise.resolve(),
+      acceptTab: () => Promise.resolve("activated"),
       releaseTab: (input) => {
         released.push(input);
         return Promise.resolve(true);
@@ -1101,7 +1121,7 @@ describe("createElectronTabs", () => {
     const ready = deferred<BrowserViewNativeTabCapability>();
     const tabs: BrowserSessionsTabPort = {
       ensureTab: () => ready.promise,
-      acceptTab: () => Promise.resolve(),
+      acceptTab: () => Promise.resolve("activated"),
       releaseTab: () => Promise.resolve(true),
       releaseOrphanTab: () => Promise.resolve(null),
       dispatchElectronTabCdp: () => Promise.reject(new Error("not used")),
@@ -1165,7 +1185,7 @@ describe("createElectronTabs", () => {
           tabId: "tab-1",
           registrationId: "registration-1",
         }),
-      acceptTab: () => Promise.resolve(),
+      acceptTab: () => Promise.resolve("activated"),
       releaseTab: () => Promise.resolve(true),
       releaseOrphanTab: () => Promise.resolve(null),
       dispatchElectronTabCdp: (input) => {
@@ -1515,7 +1535,7 @@ describe("createElectronTabs", () => {
           tabId: "tab-1",
           registrationId: "registration-1",
         }),
-      acceptTab: () => Promise.resolve(),
+      acceptTab: () => Promise.resolve("activated"),
       releaseTab: () => Promise.resolve(true),
       releaseOrphanTab: () => Promise.resolve(null),
       dispatchElectronTabCdp: () => dispatch.promise,
@@ -1772,6 +1792,7 @@ describe("releasing a guest the stream holds no birth for", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: "connection-0",
     });
@@ -1900,5 +1921,409 @@ describe("releasing a guest the stream holds no birth for", () => {
     expect(
       sent.filter((frame) => frame.kind === "electronTabCreateFailed"),
     ).toEqual([]);
+  });
+});
+
+describe("a guest this desktop closed for a jar it switched or wiped", () => {
+  afterEach(() => {
+    for (const tabs of activeElectronTabs) tabs.dispose();
+    activeElectronTabs.clear();
+  });
+
+  const capabilityOf = (
+    registrationId: string,
+  ): BrowserViewNativeTabCapability => ({
+    hostId: "host-1",
+    sessionId: CREATE.sessionId,
+    tabId: CREATE.tabId,
+    registrationId,
+  });
+
+  const provisionedRegistration = async (
+    sent: readonly BrowserSessionsClientFrame[],
+    index: number,
+  ): Promise<string> => {
+    await vi.waitFor(() =>
+      expect(provisionedFrames(sent).length).toBeGreaterThan(index),
+    );
+    const frame = provisionedFrames(sent).at(index);
+    if (frame?.kind !== "electronTabProvisioned") {
+      throw new Error("no provisioned frame");
+    }
+    return frame.registrationId;
+  };
+
+  const guestClosedFrames = (sent: readonly BrowserSessionsClientFrame[]) =>
+    sent.filter((frame) => frame.kind === "electronTabGuestClosed");
+
+  it("tells the home once, retires the birth, and births the home's next create fresh", async () => {
+    const guests = createGuestStatePort();
+    const { sent, released, electronTabs } = setup(
+      guests.port,
+      () => "connection-1",
+    );
+    electronTabs.handleFrame(CREATE);
+    const first = await provisionedRegistration(sent, 0);
+    electronTabs.handleFrame(acceptedFrame(first));
+    await vi.waitFor(() => expect(guests.accepted).toHaveLength(1));
+
+    // The jar reset destroys the guest; its stream is told once that jar is
+    // in place, and a repeat is not this stream's to report again.
+    await guests.port.releaseTab(capabilityOf(first));
+    electronTabs.reportGuestClosed(capabilityOf(first), "replaced");
+    electronTabs.reportGuestClosed(capabilityOf(first), "replaced");
+
+    expect(guestClosedFrames(sent)).toEqual([
+      {
+        kind: "electronTabGuestClosed",
+        hasBinaryPayload: false,
+        sessionId: CREATE.sessionId,
+        tabId: CREATE.tabId,
+        registrationId: first,
+        reason: "replaced",
+      },
+    ]);
+    expect(released).toEqual([capabilityOf(first)]);
+
+    // The home places the tab again: born fresh, not refused as a second
+    // birth on a key this window still holds.
+    electronTabs.handleFrame({
+      ...CREATE,
+      requestId: "request-2",
+      reason: "restore",
+    });
+    const second = await provisionedRegistration(sent, 1);
+    expect(second).not.toBe(first);
+    expect(guests.liveRegistrations()).toEqual([second]);
+    expect(
+      sent.filter((frame) => frame.kind === "electronTabCreateFailed"),
+    ).toEqual([]);
+  });
+
+  it("answers the accept of a guest a jar reset destroyed before it landed, instead of binding it", async () => {
+    const guests = createGuestStatePort();
+    const { sent, bound, electronTabs } = setup(
+      guests.port,
+      () => "connection-1",
+    );
+    electronTabs.handleFrame(CREATE);
+    const first = await provisionedRegistration(sent, 0);
+
+    await guests.port.releaseTab(capabilityOf(first));
+    electronTabs.reportGuestClosed(capabilityOf(first), "replaced");
+    // The host has not bound it yet, so there is nothing to tell it.
+    expect(guestClosedFrames(sent)).toEqual([]);
+
+    // The host committed the binding before its accept: the accept is
+    // answered, and the dead guest is never bound to a tile.
+    electronTabs.handleFrame(acceptedFrame(first));
+    expect(guestClosedFrames(sent)).toEqual([
+      {
+        kind: "electronTabGuestClosed",
+        hasBinaryPayload: false,
+        sessionId: CREATE.sessionId,
+        tabId: CREATE.tabId,
+        registrationId: first,
+        reason: "replaced",
+      },
+    ]);
+    expect(bound).toEqual([]);
+    expect(guests.accepted).toEqual([]);
+  });
+
+  it("tells the home of a guest closed at its accept for a jar saving no longer names, and births its next create fresh", async () => {
+    const guests = createGuestStatePort();
+    guests.answerAcceptsWith("replaced");
+    const { sent, released, electronTabs } = setup(
+      guests.port,
+      () => "connection-1",
+    );
+    electronTabs.handleFrame(CREATE);
+    const first = await provisionedRegistration(sent, 0);
+
+    electronTabs.handleFrame(acceptedFrame(first));
+    await vi.waitFor(() => expect(guestClosedFrames(sent)).toHaveLength(1));
+    expect(guestClosedFrames(sent)).toEqual([
+      {
+        kind: "electronTabGuestClosed",
+        hasBinaryPayload: false,
+        sessionId: CREATE.sessionId,
+        tabId: CREATE.tabId,
+        registrationId: first,
+        reason: "replaced",
+      },
+    ]);
+    expect(released).toEqual([capabilityOf(first)]);
+
+    // The home places the tab again, on the current jar.
+    guests.answerAcceptsWith("activated");
+    electronTabs.handleFrame({
+      ...CREATE,
+      requestId: "request-2",
+      reason: "restore",
+    });
+    const second = await provisionedRegistration(sent, 1);
+    expect(second).not.toBe(first);
+    expect(guests.liveRegistrations()).toEqual([second]);
+    expect(
+      sent.filter((frame) => frame.kind === "electronTabCreateFailed"),
+    ).toEqual([]);
+  });
+
+  it("tells the home a guest was closed here, for good, accepted or not yet", async () => {
+    const guests = createGuestStatePort();
+    const { sent, bound, electronTabs } = setup(
+      guests.port,
+      () => "connection-1",
+    );
+    electronTabs.handleFrame(CREATE);
+    const first = await provisionedRegistration(sent, 0);
+    electronTabs.handleFrame(acceptedFrame(first));
+    await vi.waitFor(() => expect(guests.accepted).toHaveLength(1));
+
+    await guests.port.releaseTab(capabilityOf(first));
+    electronTabs.reportGuestClosed(capabilityOf(first), "closedHere");
+
+    // A second birth on the same key, closed here before its accept: the
+    // accept is answered with the reason it was closed for.
+    electronTabs.handleFrame({
+      ...CREATE,
+      requestId: "request-2",
+      reason: "restore",
+    });
+    const second = await provisionedRegistration(sent, 1);
+    await guests.port.releaseTab(capabilityOf(second));
+    electronTabs.reportGuestClosed(capabilityOf(second), "closedHere");
+    electronTabs.handleFrame({
+      ...acceptedFrame(second),
+      requestId: "request-2",
+    });
+
+    expect(
+      guestClosedFrames(sent).map((frame) =>
+        frame.kind === "electronTabGuestClosed"
+          ? [frame.registrationId, frame.reason]
+          : null,
+      ),
+    ).toEqual([
+      [first, "closedHere"],
+      [second, "closedHere"],
+    ]);
+    expect(bound).toEqual([capabilityOf(first)]);
+  });
+
+  it("reports nothing for a registration it does not hold, another computer's guest, or once disconnected", async () => {
+    const guests = createGuestStatePort();
+    const { sent, released, electronTabs } = setup(
+      guests.port,
+      () => "connection-1",
+    );
+    electronTabs.handleFrame(CREATE);
+    const first = await provisionedRegistration(sent, 0);
+    electronTabs.handleFrame(acceptedFrame(first));
+    await vi.waitFor(() => expect(guests.accepted).toHaveLength(1));
+
+    electronTabs.reportGuestClosed(
+      capabilityOf("registration-stale"),
+      "replaced",
+    );
+    electronTabs.reportGuestClosed(
+      { ...capabilityOf(first), hostId: "host-2" },
+      "closedHere",
+    );
+    electronTabs.disconnect();
+    electronTabs.reportGuestClosed(capabilityOf(first), "replaced");
+
+    expect(guestClosedFrames(sent)).toEqual([]);
+    expect(released).toEqual([]);
+  });
+});
+
+describe("remote route placement, seed stripping, and home-computer ownership", () => {
+  it("forwards remoteRoute and strips seedStorageState when profile is isolated", async () => {
+    const recorder = createTabRecorder();
+    const sent: BrowserSessionsClientFrame[] = [];
+    const electronTabs = createElectronTabs({
+      hostId: "remote-host-1",
+      windowId: "window-1",
+      remoteRoute: true,
+      canAcceptCreate: () => true,
+      tabs: recorder.port,
+      connectionId: () => "connection-1",
+      sendFrame: (frame) => sent.push(frame),
+      onTabBound: () => undefined,
+      onTabReleased: () => undefined,
+      flushPrimaryRelease: async () => undefined,
+      onReleaseSettled: () => undefined,
+      onDemandChanged: () => undefined,
+      nativeCapture: null,
+    });
+    activeElectronTabs.add(electronTabs);
+
+    const seedState = {
+      cookies: [
+        {
+          name: "sid",
+          value: "secret",
+          domain: ".example.com",
+          path: "/",
+          expires: -1,
+          httpOnly: true,
+          secure: true,
+          sameSite: "Lax" as const,
+          partitionKey: null,
+        },
+      ],
+      origins: [],
+    };
+
+    electronTabs.handleFrame({
+      ...CREATE,
+      requestId: "req-primary",
+      sessionId: "sess-primary",
+      tabId: "tab-primary",
+      profile: "primary",
+      seedStorageState: seedState,
+    });
+    electronTabs.handleFrame({
+      ...CREATE,
+      requestId: "req-isolated",
+      sessionId: "sess-isolated",
+      tabId: "tab-isolated",
+      profile: "isolated",
+      seedStorageState: seedState,
+    });
+
+    await vi.waitFor(() => expect(recorder.ensured).toHaveLength(2));
+    expect(recorder.ensured[0]?.input).toMatchObject({
+      hostId: "remote-host-1",
+      profile: "primary",
+      remoteRoute: true,
+      seedStorageState: seedState,
+    });
+    expect(recorder.ensured[1]?.input).toMatchObject({
+      hostId: "remote-host-1",
+      profile: "isolated",
+      remoteRoute: true,
+      seedStorageState: null,
+    });
+  });
+
+  it("refuses createElectronTab with native_unavailable when unaccepted", async () => {
+    const recorder = createTabRecorder();
+    const sent: BrowserSessionsClientFrame[] = [];
+    const electronTabs = createElectronTabs({
+      hostId: "remote-host-1",
+      windowId: "window-1",
+      remoteRoute: true,
+      canAcceptCreate: () => false,
+      tabs: recorder.port,
+      connectionId: () => "connection-1",
+      sendFrame: (frame) => sent.push(frame),
+      onTabBound: () => undefined,
+      onTabReleased: () => undefined,
+      flushPrimaryRelease: async () => undefined,
+      onReleaseSettled: () => undefined,
+      onDemandChanged: () => undefined,
+      nativeCapture: null,
+    });
+    activeElectronTabs.add(electronTabs);
+
+    electronTabs.handleFrame(CREATE);
+
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({
+      kind: "electronTabCreateFailed",
+      requestId: CREATE.requestId,
+      code: "native_unavailable",
+    });
+    expect(recorder.ensured).toHaveLength(0);
+  });
+
+  it("never honors CDP or viewport commands on a connection other than the tab's home computer", async () => {
+    const recorder = createTabRecorder();
+    const applyViewportSpy = vi.fn(recorder.port.applyElectronTabViewport);
+    const tabs: BrowserSessionsTabPort = {
+      ...recorder.port,
+      applyElectronTabViewport: applyViewportSpy,
+    };
+    const homeSent: BrowserSessionsClientFrame[] = [];
+    const otherSent: BrowserSessionsClientFrame[] = [];
+    const homeTabs = createElectronTabs({
+      hostId: "remote-host-a",
+      windowId: "window-1",
+      remoteRoute: true,
+      canAcceptCreate: () => true,
+      tabs,
+      connectionId: () => "conn-a",
+      sendFrame: (frame) => homeSent.push(frame),
+      onTabBound: () => undefined,
+      onTabReleased: () => undefined,
+      flushPrimaryRelease: async () => undefined,
+      onReleaseSettled: () => undefined,
+      onDemandChanged: () => undefined,
+      nativeCapture: null,
+    });
+    const otherTabs = createElectronTabs({
+      hostId: "remote-host-b",
+      windowId: "window-1",
+      remoteRoute: true,
+      canAcceptCreate: () => true,
+      tabs,
+      connectionId: () => "conn-b",
+      sendFrame: (frame) => otherSent.push(frame),
+      onTabBound: () => undefined,
+      onTabReleased: () => undefined,
+      flushPrimaryRelease: async () => undefined,
+      onReleaseSettled: () => undefined,
+      onDemandChanged: () => undefined,
+      nativeCapture: null,
+    });
+    activeElectronTabs.add(homeTabs);
+    activeElectronTabs.add(otherTabs);
+
+    homeTabs.handleFrame(CREATE);
+    await vi.waitFor(() => expect(recorder.ensured).toHaveLength(1));
+    homeTabs.handleFrame(acceptedFrame("registration-1"));
+    await vi.waitFor(() => expect(recorder.accepted).toHaveLength(1));
+
+    otherTabs.handleFrame({
+      kind: "cdpRequest",
+      hasBinaryPayload: false,
+      requestId: "cdp-foreign",
+      tabId: CREATE.tabId,
+      registrationId: "registration-1",
+      target: { kind: "root" },
+      command: { kind: "cdpGetFrameTree" },
+    });
+    otherTabs.handleFrame({
+      kind: "electronViewportRequest",
+      hasBinaryPayload: false,
+      requestId: "vp-foreign",
+      sessionId: CREATE.sessionId,
+      tabId: CREATE.tabId,
+      registrationId: "registration-1",
+      revision: 1,
+      intent: { mode: "fit" },
+      geometry: {
+        width: 800,
+        height: 600,
+        dpr: 1,
+      },
+    });
+
+    await vi.waitFor(() => expect(otherSent).toHaveLength(2));
+    expect(otherSent[0]).toMatchObject({
+      kind: "cdpResult",
+      requestId: "cdp-foreign",
+      result: { ok: false, error: { kind: "tab_not_found" } },
+    });
+    expect(otherSent[1]).toMatchObject({
+      kind: "electronViewportResult",
+      requestId: "vp-foreign",
+      result: { ok: false },
+    });
+    expect(recorder.cdp).toHaveLength(0);
+    expect(applyViewportSpy).not.toHaveBeenCalled();
   });
 });

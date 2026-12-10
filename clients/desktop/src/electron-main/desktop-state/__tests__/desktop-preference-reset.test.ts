@@ -608,7 +608,7 @@ function layoutInitializer(state: unknown, clearRevision: number) {
     id: { key: LAYOUT_KEY, accountId: null },
     admissionId: null,
     clearRevision,
-    edit: { version: 9, fields: [], initialize: jsonObject(state) },
+    edit: { version: 10, fields: [], initialize: jsonObject(state) },
   };
 }
 
@@ -700,7 +700,7 @@ describe("desktop preference reset", () => {
     expect(bridge.writes).toEqual([layoutInitializer(beforeClear, 0)]);
     await service.flush();
     expect(await fileBody(fs, "layout")).toEqual({
-      version: 9,
+      version: 10,
       state: beforeClear,
     });
 
@@ -717,7 +717,7 @@ describe("desktop preference reset", () => {
     ]);
     await service.flush();
     expect(await fileBody(fs, "layout")).toEqual({
-      version: 9,
+      version: 10,
       state: defaults,
     });
 
@@ -938,7 +938,7 @@ describe("desktop preference reset", () => {
       requestId: "other-window-layout",
       id: { key: LAYOUT_KEY, accountId: null },
       value: jsonObject({
-        version: 9,
+        version: 10,
         state: {
           basePreset: "default",
           overrides: {},

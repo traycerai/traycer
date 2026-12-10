@@ -232,6 +232,7 @@ describe("carry-over loop, desktop side of the wire", () => {
       // answers for both.
       monotonicNow: () => Date.now(),
       coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
+      includeSessionCookieRemovals: false,
       // This suite is about the echo, not about ownership attribution, which
       // `browser-observed-profile.test.ts` pins against the real observer.
       onLocalCookieWrite: () => undefined,
@@ -290,6 +291,7 @@ describe("carry-over loop, desktop side of the wire", () => {
       now: () => Date.now(),
       monotonicNow: () => Date.now(),
       coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
+      includeSessionCookieRemovals: false,
       onLocalCookieWrite: (key) => {
         releases.push(releaseHeadlessOriginCookieKeys([key]));
       },
@@ -350,6 +352,7 @@ describe("orphan observer mark on an unchanged replay (ticket 03 fixup-01)", () 
       now: () => Date.now(),
       monotonicNow: () => Date.now(),
       coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
+      includeSessionCookieRemovals: false,
       onLocalCookieWrite: (key) => {
         releases.push(releaseHeadlessOriginCookieKeys([key]));
       },
@@ -419,6 +422,7 @@ describe("orphan observer mark on an unchanged replay (ticket 03 fixup-01)", () 
       now: () => Date.now(),
       monotonicNow: () => Date.now(),
       coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
+      includeSessionCookieRemovals: false,
       onLocalCookieWrite: (key) => {
         releases.push(releaseHeadlessOriginCookieKeys([key]));
       },

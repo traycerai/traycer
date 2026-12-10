@@ -268,6 +268,31 @@ test("desktop: hovering the toast reveals a close button that takes clicks and c
   ).toBe(false);
 });
 
+test("dragging over an error toast description selects its text", async ({
+  page,
+}) => {
+  await openToast(page, "");
+  const description = page.getByText("The task still has a running agent.");
+  const bounds = await description.evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const { left, right, top, height } = range.getBoundingClientRect();
+    return { left, right, y: top + height / 2 };
+  });
+
+  await page.mouse.move(bounds.left + 1, bounds.y);
+  await page.mouse.down();
+  // Begin with a small vertical movement before covering any characters.
+  await page.mouse.move(bounds.left + 1, bounds.y + 3);
+  await page.mouse.move(bounds.left + 1, bounds.y + 6);
+  await page.mouse.move(bounds.right - 1, bounds.y, { steps: 10 });
+  await page.mouse.up();
+
+  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(
+    "The task still has a running agent.",
+  );
+});
+
 // --- Touch: sonner's own always-visible default stands. ---
 
 test.describe("touch at 1200x800", () => {

@@ -767,33 +767,41 @@ async function readAndStoreFromAnyCloudSource(
   const walkOwner = currentDraftBlobOwnerId();
   // The walk's clear lifetime, taken with its owner for the same reason.
   const restore = startImageRestore();
-  const tried = new Set<CloudDraftImageSource>();
-  while (tried.size < MAX_CLOUD_SOURCE_ATTEMPTS) {
-    // Before SELECTING the next candidate, not only before writing: a walk
-    // that has outlived its account should stop asking, not ask and discard.
-    if (!stillServingIdentity(walkOwner)) return null;
-    const next = cloudDraftImageSourcesFor(hash).find(
-      (source) => !tried.has(source),
-    );
-    if (next === undefined) return null;
-    // A retained record can name an account this window no longer serves -
-    // normal teardown does not clear the registry - so the SOURCE's own owner
-    // has to match too, not just the window's.
-    if (next.identity.ownerUserId !== walkOwner) {
+  // It stores only hashes already rooted (`verifyAndMaybeStoreCloudImage`),
+  // so it holds them only until the walk returns.
+  try {
+    const tried = new Set<CloudDraftImageSource>();
+    while (tried.size < MAX_CLOUD_SOURCE_ATTEMPTS) {
+      // Before SELECTING the next candidate, not only before writing: a walk
+      // that has outlived its account should stop asking, not ask and discard.
+      if (!stillServingIdentity(walkOwner)) return null;
+      const next = cloudDraftImageSourcesFor(hash).find(
+        (source) => !tried.has(source),
+      );
+      if (next === undefined) return null;
+      // A retained record can name an account this window no longer serves -
+      // normal teardown does not clear the registry - so the SOURCE's own owner
+      // has to match too, not just the window's.
+      if (next.identity.ownerUserId !== walkOwner) {
+        tried.add(next);
+        continue;
+      }
       tried.add(next);
-      continue;
+      const bytes = await readAndStoreCloudDraftImage(
+        hash,
+        next,
+        walkOwner,
+        restore,
+      );
+      if (bytes !== null) return bytes;
     }
-    tried.add(next);
-    const bytes = await readAndStoreCloudDraftImage(
+    appLogger.warn("[cloud-draft-image] gave up after every candidate", {
       hash,
-      next,
-      walkOwner,
-      restore,
-    );
-    if (bytes !== null) return bytes;
+    });
+    return null;
+  } finally {
+    restore.end();
   }
-  appLogger.warn("[cloud-draft-image] gave up after every candidate", { hash });
-  return null;
 }
 
 function decodeBoundedCloudImage(

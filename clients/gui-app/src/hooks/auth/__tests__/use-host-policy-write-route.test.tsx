@@ -40,6 +40,7 @@ const SANDBOX_ID = "sandbox-row";
 function makeBinding(): RouteTestBinding {
   const fixture = createFakeSandboxBinding();
   return {
+    signIn: fixture.signIn,
     auth: fixture.auth,
     directory: {
       ...fixture.directory,

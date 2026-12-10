@@ -24,7 +24,6 @@ import {
 
 import { loadSecretDetails } from "@/components/settings/details/secret-details-status";
 import { sandboxDetailsProvider } from "@/lib/sandboxes/sandbox-details-provider";
-import { unusedSettingLabel } from "@/components/settings/details/details-unused-setting";
 
 type HistoryResponse = ResponseOfMethod<HostRpcRegistry, "environment.history">;
 type HistorySubject = RequestOfMethod<
@@ -53,7 +52,7 @@ function hostStatus(
   return {
     hostId: host.hostId,
     name: host.hostName,
-    item: host.state === "not_used" ? unusedSettingLabel(host.reason) : null,
+    item: null,
     state: host.state,
     reason: null,
     at: host.at,
@@ -72,8 +71,6 @@ function hostStatus(
  */
 export function detailsNowSummary(hosts: readonly DetailsHostStatus[]): string {
   const usedHosts = hosts.filter((host) => host.state !== "not_used");
-  if (usedHosts.length === 0 && hosts.length > 0)
-    return "No settings to apply on sandboxes";
   const failed = usedHosts.find(
     (host) => host.state === "not_applied" || host.state === "failed",
   );
@@ -134,8 +131,8 @@ function memberNowSummary(
 }
 
 /** All reads here run inside the drawer's Query, including the fresh export read.
- * Current host names come only from the server's separately authorized status;
- * historical actor labels come only from its reader-filtered history.
+ * Host names come from the history's host states, read through its `shown`;
+ * actor labels are as authn sent them.
  */
 async function environmentDetailsProvider(
   subject: DetailsSubject,
@@ -161,7 +158,7 @@ async function loadEnvironmentDetails(
   context: DetailsProviderContext,
   diagnostics: boolean,
 ): Promise<DetailsEntry> {
-  const response = await context.environmentCloud("environment.history", {
+  const response = await context.environmentAnswers.history({
     environmentId: subject.environmentId,
     subject: historySubject(subject),
   });

@@ -210,8 +210,9 @@ describe("desktop app updater", () => {
     expect(updater.getAppUpdateSnapshot().status).toBe("available");
 
     updater.startUpdateDownload();
-    expect(autoUpdater.downloadUpdate).toHaveBeenCalledTimes(1);
     expect(updater.getAppUpdateSnapshot().status).toBe("downloading");
+    await untilDownloadStarts(autoUpdater);
+    expect(autoUpdater.downloadUpdate).toHaveBeenCalledTimes(1);
 
     autoUpdater.emit("error", new Error("download failed"));
 
@@ -234,6 +235,9 @@ describe("desktop app updater", () => {
     await updater.installAutoUpdater(true, makeDeps(true));
     await updater.checkForUpdatesNow(false, "automatic");
     updater.startUpdateDownload();
+    // The download asks the feed once more before it fetches; only a check the
+    // user starts after that is the one that must be refused.
+    await untilDownloadStarts(autoUpdater);
     autoUpdater.checkForUpdates.mockClear();
 
     await updater.checkForUpdatesNow(false, "manual");
@@ -242,6 +246,209 @@ describe("desktop app updater", () => {
     expect(updater.getAppUpdateSnapshot()).toMatchObject({
       status: "downloading",
       lastCheckIntent: "manual",
+    });
+  });
+
+  it("replaces the offer with a newer build found by a later check, without notifying again", async () => {
+    const { autoUpdater, notify, updater } =
+      await loadUpdater(NOT_LINUX_GUIDANCE);
+    let feedVersion = "2.0.0";
+    autoUpdater.checkForUpdates.mockImplementation(() => {
+      autoUpdater.emit("update-available", { version: feedVersion });
+      return Promise.resolve(null);
+    });
+    await updater.installAutoUpdater(true, makeDeps(false));
+    await updater.checkForUpdatesNow(false, "automatic");
+    expect(updater.getAppUpdateSnapshot().latestVersion).toBe("2.0.0");
+
+    await updater.checkForUpdatesNow(false, "automatic");
+    const sameVersionSequence = updater.getAppUpdateSnapshot().sequence;
+    await updater.checkForUpdatesNow(false, "automatic");
+    expect(updater.getAppUpdateSnapshot().sequence).toBe(sameVersionSequence);
+
+    feedVersion = "2.1.0";
+    await updater.checkForUpdatesNow(false, "automatic");
+
+    expect(updater.getAppUpdateSnapshot()).toMatchObject({
+      status: "available",
+      latestVersion: "2.1.0",
+    });
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it("downloads the newest build the feed offers, not the one first announced", async () => {
+    const { autoUpdater, updater } = await loadUpdater(NOT_LINUX_GUIDANCE);
+    let feedVersion = "2.0.0";
+    autoUpdater.checkForUpdates.mockImplementation(() => {
+      autoUpdater.emit("update-available", { version: feedVersion });
+      return Promise.resolve(null);
+    });
+    await updater.installAutoUpdater(true, makeDeps(true));
+    await updater.checkForUpdatesNow(false, "automatic");
+    feedVersion = "2.1.0";
+    autoUpdater.checkForUpdates.mockClear();
+
+    updater.startUpdateDownload();
+    await untilDownloadStarts(autoUpdater);
+
+    expect(autoUpdater.checkForUpdates).toHaveBeenCalledTimes(1);
+    expect(
+      autoUpdater.checkForUpdates.mock.invocationCallOrder[0],
+    ).toBeLessThan(autoUpdater.downloadUpdate.mock.invocationCallOrder[0]);
+    expect(updater.getAppUpdateSnapshot()).toMatchObject({
+      status: "downloading",
+      latestVersion: "2.1.0",
+    });
+  });
+
+  it("does not download when the pre-download check finds nothing newer", async () => {
+    const { autoUpdater, updater } = await loadUpdater(NOT_LINUX_GUIDANCE);
+    autoUpdater.checkForUpdates.mockImplementationOnce(() => {
+      autoUpdater.emit("update-available", { version: "2.0.0" });
+      return Promise.resolve(null);
+    });
+    await updater.installAutoUpdater(true, makeDeps(true));
+    await updater.checkForUpdatesNow(false, "automatic");
+    autoUpdater.checkForUpdates.mockImplementation(() => {
+      autoUpdater.emit("update-not-available", { version: "1.0.0" });
+      return Promise.resolve(null);
+    });
+
+    updater.startUpdateDownload();
+    await vi.waitFor(() => {
+      expect(updater.getAppUpdateSnapshot().status).toBe("up-to-date");
+    });
+
+    expect(autoUpdater.downloadUpdate).not.toHaveBeenCalled();
+  });
+
+  it("holds a download pressed during an automatic check until that check settles", async () => {
+    const { autoUpdater, updater } = await loadUpdater(NOT_LINUX_GUIDANCE);
+    const checkControl: { finish: (() => void) | null } = { finish: null };
+    autoUpdater.checkForUpdates.mockImplementationOnce(() => {
+      autoUpdater.emit("update-available", { version: "2.0.0" });
+      return Promise.resolve(null);
+    });
+    await updater.installAutoUpdater(true, makeDeps(true));
+    await updater.checkForUpdatesNow(false, "automatic");
+    autoUpdater.checkForUpdates.mockImplementationOnce(
+      () =>
+        new Promise<null>((resolve) => {
+          checkControl.finish = () => resolve(null);
+        }),
+    );
+
+    const automaticCheck = updater.checkForUpdatesNow(false, "automatic");
+    await vi.waitFor(() => {
+      expect(checkControl.finish).not.toBeNull();
+    });
+    updater.startUpdateDownload();
+    await flushPromises();
+    await flushPromises();
+    expect(autoUpdater.downloadUpdate).not.toHaveBeenCalled();
+
+    const finishCheck = checkControl.finish;
+    if (finishCheck === null) {
+      throw new Error("Expected the automatic check to be in flight");
+    }
+    autoUpdater.emit("update-available", { version: "2.0.0" });
+    finishCheck();
+    await automaticCheck;
+    await untilDownloadStarts(autoUpdater);
+
+    expect(autoUpdater.downloadUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers a Download pressed during an automatic check that finds no newer release with up to date", async () => {
+    const { autoUpdater, updater } =
+      await loadUpdaterWithoutPrivateToken(NOT_LINUX_GUIDANCE);
+    const indexControl = gatedRunningBuildIndex();
+    vi.stubGlobal("fetch", indexControl.fetch);
+    await updater.installAutoUpdater(true, makeDeps(true));
+    autoUpdater.emit("update-available", {
+      version: "2.0.0",
+      compatibilityEpoch: 1,
+    });
+    expect(updater.getAppUpdateSnapshot()).toMatchObject({
+      status: "available",
+      latestCompatibilityEpoch: 1,
+    });
+
+    const automaticCheck = updater.checkForUpdatesNow(false, "automatic");
+    await vi.waitFor(() => {
+      expect(indexControl.fetch).toHaveBeenCalled();
+    });
+    updater.startUpdateDownload();
+    indexControl.release();
+    await automaticCheck;
+    await flushPromises();
+
+    expect(updater.getAppUpdateSnapshot()).toMatchObject({
+      status: "up-to-date",
+      lastCheckIntent: "manual",
+      latestCompatibilityEpoch: null,
+    });
+    expect(autoUpdater.downloadUpdate).not.toHaveBeenCalled();
+  });
+
+  it("refuses a Download pressed while a channel change is waiting on persistence", async () => {
+    const persistControl: PersistPrereleaseControl = { calls: [], gate: null };
+    const persistGate: { release: (() => void) | null } = { release: null };
+    persistControl.gate = new Promise<void>((resolve) => {
+      persistGate.release = resolve;
+    });
+    const { autoUpdater, updater } = await loadUpdaterWithPersistControl(
+      NOT_LINUX_GUIDANCE,
+      persistControl,
+    );
+    await updater.installAutoUpdater(true, makeDeps(true));
+    autoUpdater.emit("update-available", { version: "2.0.0" });
+    expect(updater.getAppUpdateSnapshot().status).toBe("available");
+    autoUpdater.checkForUpdates.mockClear();
+
+    const statuses: string[] = [];
+    updater.onAppUpdateChange((snapshot) => statuses.push(snapshot.status));
+    const channelChange = updater.setAllowPrereleaseUpdates(true);
+    await vi.waitFor(() => {
+      expect(persistControl.calls).toEqual([true]);
+    });
+    updater.startUpdateDownload();
+    await flushPromises();
+    await flushPromises();
+
+    expect(updater.getAppUpdateSnapshot().status).toBe("available");
+    expect(autoUpdater.checkForUpdates).not.toHaveBeenCalled();
+    expect(autoUpdater.downloadUpdate).not.toHaveBeenCalled();
+
+    persistGate.release?.();
+    await channelChange;
+
+    expect(updater.getAppUpdateSnapshot()).toMatchObject({
+      status: "idle",
+      allowPrerelease: true,
+    });
+    expect(statuses).not.toContain("downloading");
+    expect(autoUpdater.downloadUpdate).not.toHaveBeenCalled();
+  });
+
+  it("marks a newer build found by an automatic check as an automatic answer", async () => {
+    const { autoUpdater, updater } = await loadUpdater(NOT_LINUX_GUIDANCE);
+    let feedVersion = "2.0.0";
+    autoUpdater.checkForUpdates.mockImplementation(() => {
+      autoUpdater.emit("update-available", { version: feedVersion });
+      return Promise.resolve(null);
+    });
+    await updater.installAutoUpdater(true, makeDeps(true));
+    await updater.checkForUpdatesNow(false, "manual");
+    expect(updater.getAppUpdateSnapshot().lastCheckIntent).toBe("manual");
+
+    feedVersion = "2.1.0";
+    await updater.checkForUpdatesNow(false, "automatic");
+
+    expect(updater.getAppUpdateSnapshot()).toMatchObject({
+      status: "available",
+      latestVersion: "2.1.0",
+      lastCheckIntent: "automatic",
     });
   });
 
@@ -982,11 +1189,12 @@ describe("desktop app updater", () => {
     await updater.checkForUpdatesNow(false, "automatic");
 
     updater.startUpdateDownload();
-    expect(autoUpdater.downloadUpdate).toHaveBeenCalledTimes(1);
     expect(updater.getAppUpdateSnapshot()).toMatchObject({
       status: "downloading",
       downloadProgress: 0,
     });
+    await untilDownloadStarts(autoUpdater);
+    expect(autoUpdater.downloadUpdate).toHaveBeenCalledTimes(1);
 
     autoUpdater.emit("download-progress", { percent: 42.7 });
     expect(updater.getAppUpdateSnapshot().downloadProgress).toBe(43);
@@ -1072,7 +1280,9 @@ describe("desktop app updater", () => {
     const retry = updater.startUpdateDownload();
 
     expect(retry.status).toBe("downloading");
-    expect(autoUpdater.downloadUpdate).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => {
+      expect(autoUpdater.downloadUpdate).toHaveBeenCalledTimes(2);
+    });
   });
 });
 
@@ -3016,6 +3226,57 @@ describe("staging updater release authentication and channel", () => {
     );
   });
 
+  it("points the download at the newest staging release listed since the offer", async () => {
+    process.env.TRAYCER_STAGING_RELEASE_TOKEN = "staging-token";
+    const { autoUpdater, updater } = await loadStagingUpdater();
+    const firstTag = "desktop-v2.0.0-staging.1.gabcdef0";
+    const newestTag = "desktop-v2.0.0-staging.2.gabcdef1";
+    const manifests = {
+      [firstTag]: manifestYamlForTag(firstTag, macZipAssetName(firstTag)),
+      [newestTag]: manifestYamlForTag(newestTag, macZipAssetName(newestTag)),
+    };
+    vi.stubGlobal(
+      "fetch",
+      fetchRouter([stagingReleaseFixture(firstTag, true)], manifests),
+    );
+    autoUpdater.checkForUpdates.mockImplementation(() => {
+      const feed = JSON.stringify(
+        autoUpdater.setFeedURL.mock.calls.at(-1)?.[0],
+      );
+      const version = feed.includes(newestTag)
+        ? "2.0.0-staging.2.gabcdef1"
+        : "2.0.0-staging.1.gabcdef0";
+      autoUpdater.emit("update-available", { version });
+      return Promise.resolve(fakeUpdateCheckResult());
+    });
+    await updater.installAutoUpdater(true, makeDeps(true));
+    await updater.checkForUpdatesNow(false, "manual");
+    expect(updater.getAppUpdateSnapshot().latestVersion).toBe(
+      "2.0.0-staging.1.gabcdef0",
+    );
+
+    vi.stubGlobal(
+      "fetch",
+      fetchRouter(
+        [
+          stagingReleaseFixture(newestTag, true),
+          stagingReleaseFixture(firstTag, true),
+        ],
+        manifests,
+      ),
+    );
+    updater.startUpdateDownload();
+    await untilDownloadStarts(autoUpdater);
+
+    expect(autoUpdater.downloadUpdate).toHaveBeenCalledTimes(1);
+    expect(
+      JSON.stringify(autoUpdater.setFeedURL.mock.calls.at(-1)?.[0]),
+    ).toContain(newestTag);
+    expect(updater.getAppUpdateSnapshot().latestVersion).toBe(
+      "2.0.0-staging.2.gabcdef1",
+    );
+  });
+
   it("discards the token and reports unavailable without logging token bytes on a 401 check", async () => {
     const token = "staging-token-401";
     process.env.TRAYCER_STAGING_RELEASE_TOKEN = token;
@@ -3210,12 +3471,21 @@ describe("staging updater release authentication and channel", () => {
     await updater.checkForUpdatesNow(false, "manual");
     expect(updater.getAppUpdateSnapshot().status).toBe("available");
 
-    const calls: string[] = [];
+    // Discovery keeps answering from the fixture, since the download asks the
+    // feed again before it fetches; only the repository-visibility probe is
+    // hidden.
+    const visibilityProbeCalls: string[] = [];
+    const discoveryFetch = fetchRouter([stagingReleaseFixture(tag, true)], {
+      [tag]: manifestYamlForTag(tag, macZipAssetName(tag)),
+    });
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (input: unknown) => {
-        calls.push(String(input));
-        return new Response("Not Found", { status: 404 });
+      vi.fn(async (input: unknown, init: RequestInit | undefined) => {
+        if (new URL(String(input)).pathname.endsWith(REPOSITORY_PROBE_PATH)) {
+          visibilityProbeCalls.push(String(input));
+          return new Response("Not Found", { status: 404 });
+        }
+        return discoveryFetch(input, init);
       }),
     );
     autoUpdater.downloadUpdate.mockRejectedValue(
@@ -3230,10 +3500,7 @@ describe("staging updater release authentication and channel", () => {
     expect(updater.getAppUpdateSnapshot().errorMessage).toBe(
       "Updates are not available for this build.",
     );
-    // The download path never walks the release listing - only the
-    // repository-visibility probe ran.
-    expect(calls).toHaveLength(1);
-    expect(calls[0]).toContain("/repos/traycerai/traycer-internal");
+    expect(visibilityProbeCalls).toHaveLength(1);
     expect(JSON.stringify(logger.warn.mock.calls)).not.toContain("first-token");
 
     // The lease was discarded: a later check picks up a fresh env token
@@ -3275,12 +3542,18 @@ describe("staging updater release authentication and channel", () => {
     await updater.checkForUpdatesNow(false, "manual");
     expect(updater.getAppUpdateSnapshot().status).toBe("available");
 
-    const calls: string[] = [];
+    const visibilityProbeCalls: string[] = [];
+    const discoveryFetch = fetchRouter([stagingReleaseFixture(tag, true)], {
+      [tag]: manifestYamlForTag(tag, macZipAssetName(tag)),
+    });
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (input: unknown) => {
-        calls.push(String(input));
-        return new Response(JSON.stringify({}), { status: 200 });
+      vi.fn(async (input: unknown, init: RequestInit | undefined) => {
+        if (new URL(String(input)).pathname.endsWith(REPOSITORY_PROBE_PATH)) {
+          visibilityProbeCalls.push(String(input));
+          return new Response(JSON.stringify({}), { status: 200 });
+        }
+        return discoveryFetch(input, init);
       }),
     );
     autoUpdater.downloadUpdate.mockRejectedValue(
@@ -3298,8 +3571,7 @@ describe("staging updater release authentication and channel", () => {
     expect(updater.getAppUpdateSnapshot().errorMessage).toBe(
       "Traycer couldn't reach the update service right now. Please try again in a little while.",
     );
-    expect(calls).toHaveLength(1);
-    expect(calls[0]).toContain("/repos/traycerai/traycer-internal");
+    expect(visibilityProbeCalls).toHaveLength(1);
 
     // The lease was NOT discarded (both halves): changing the env token has
     // no effect until something actually rejects the current lease, so the
@@ -3905,6 +4177,7 @@ describe("macOS native update preparation", () => {
     await updater.installAutoUpdater(true, makeDeps(true));
     await updater.checkForUpdatesNow(false, "automatic");
     updater.startUpdateDownload();
+    await untilDownloadStarts(autoUpdater);
     autoUpdater.emit("update-downloaded", { version: "2.0.0" });
   }
 
@@ -4924,6 +5197,57 @@ function expectPublicFeedUrl(autoUpdater: FakeAutoUpdater, url: string): void {
     provider: "custom",
     updateProvider: expect.any(Function),
     origin: { url },
+  });
+}
+
+// A stable release index whose head is the running build, which a fetch
+// answers only once the test releases it: the CDN feed then finds nothing newer
+// than the running build, at the moment the test chooses.
+function gatedRunningBuildIndex(): { fetch: Mock; release: () => void } {
+  const gate: { open: (() => void) | null } = { open: null };
+  const opened = new Promise<void>((resolve) => {
+    gate.open = resolve;
+  });
+  const version = STABLE_APP_VERSION;
+  const tag = `desktop-v${version}`;
+  const index = {
+    schemaVersion: 1,
+    channel: "stable",
+    generatedAt: "2026-01-01T00:00:00.000Z",
+    stableHead: version,
+    versions: [
+      {
+        version,
+        tag,
+        channel: "stable",
+        publishedAt: "2026-01-01T00:00:00.000Z",
+        draft: false,
+        assets: [platformChannelFile(), macZipAssetName(tag)].map((name) => ({
+          name,
+          url: `https://releases.traycer.ai/desktop/${version}/${encodeURIComponent(name)}`,
+          size: 1024,
+        })),
+      },
+    ],
+  };
+  return {
+    fetch: vi.fn(async () => {
+      await opened;
+      return new Response(JSON.stringify(index), { status: 200 });
+    }),
+    release: () => gate.open?.(),
+  };
+}
+
+const REPOSITORY_PROBE_PATH = "/repos/traycerai/traycer-internal";
+
+// A download re-asks the feed before fetching, so `downloadUpdate` starts a few
+// turns after `startUpdateDownload` returns.
+async function untilDownloadStarts(
+  autoUpdater: FakeAutoUpdater,
+): Promise<void> {
+  await vi.waitFor(() => {
+    expect(autoUpdater.downloadUpdate).toHaveBeenCalled();
   });
 }
 

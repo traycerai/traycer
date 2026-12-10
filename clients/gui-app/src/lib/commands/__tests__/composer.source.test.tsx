@@ -202,8 +202,10 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
 }));
 
 vi.mock("@/hooks/worktree/use-latest-conversation-workspace-seed", () => ({
-  useLatestConversationWorkspaceSeed: () =>
-    latestConversationWorkspaceSeedMock.seed,
+  useLatestConversationWorkspaceSeed: () => ({
+    seed: latestConversationWorkspaceSeedMock.seed,
+    pending: false,
+  }),
 }));
 
 // The row itself is a boundary: what happens once `openDrafts` is called
@@ -1135,6 +1137,73 @@ describe("composerSource", () => {
     }
   });
 
+  it("orders Antigravity ahead of OpenCode in both subpages regardless of host catalog order", () => {
+    const original = catalogMock.harnesses;
+    const codex = original[0];
+    const antigravityModel = {
+      ...codex.models[0],
+      harnessId: "antigravity",
+      slug: "gemini-pro",
+      label: "Gemini Pro",
+    };
+    const opencodeModel = {
+      ...codex.models[0],
+      harnessId: "opencode",
+      slug: "glm",
+      label: "GLM",
+    };
+    catalogMock.harnesses = [
+      {
+        ...codex,
+        id: "opencode",
+        label: "OpenCode",
+        models: [opencodeModel],
+      },
+      {
+        ...codex,
+        id: "antigravity",
+        label: "Antigravity",
+        models: [antigravityModel],
+      },
+    ];
+    try {
+      registerFocusedComposerControls(
+        "landing",
+        stubControls({}),
+        TEST_HOST_CLIENT,
+        null,
+      );
+      const items = captureItems(null, "landing");
+      const providerSubpage = items.find(
+        (i) => i.id === "composer:switch-provider",
+      )?.subpage;
+      const modelSubpage = items.find(
+        (i) => i.id === "composer:switch-model",
+      )?.subpage;
+      if (providerSubpage === null || providerSubpage === undefined) {
+        throw new Error("expected a provider subpage");
+      }
+      if (modelSubpage === null || modelSubpage === undefined) {
+        throw new Error("expected a model subpage");
+      }
+
+      expect(
+        collectSubpageItems(providerSubpage, "landing").map((item) => item.id),
+      ).toEqual([
+        "composer:provider:antigravity",
+        "composer:provider:opencode",
+      ]);
+      expect(
+        collectSubpageItems(modelSubpage, "landing").map((item) => item.id),
+      ).toEqual([
+        "composer:model:antigravity:gemini-pro",
+        "composer:model:opencode:glm",
+      ]);
+    } finally {
+      catalogMock.harnesses = original;
+    }
+  });
+
   it.each([
     ["one", ["work-uuid"]],
     ["two", ["work-uuid", "side-uuid"]],
@@ -1142,8 +1211,15 @@ describe("composerSource", () => {
     "neither badges nor demotes a signed-out-Terminal provider with %s signed-in managed profile(s)",
     (_count, managedIds) => {
       const original = catalogMock.harnesses;
-      // Claude first: demotion is the only thing that could move it behind codex.
-      catalogMock.harnesses = [signedOutClaude(), ...original];
+      const codex = original[0];
+      const opencodeRow: ComposerCatalogHarnessFixture = {
+        ...codex,
+        id: "opencode",
+        label: "OpenCode",
+        models: [{ ...codex.models[0], harnessId: "opencode" }],
+      };
+      // Claude before OpenCode canonically: demotion is the only thing that could move it behind opencode.
+      catalogMock.harnesses = [opencodeRow, signedOutClaude()];
       providersListMock.providers = [
         {
           ...providerRow("claude-code", []),
@@ -1183,7 +1259,7 @@ describe("composerSource", () => {
         ).toBeUndefined();
         expect(providerItems.map((item) => item.id)).toEqual([
           "composer:provider:claude",
-          "composer:provider:codex",
+          "composer:provider:opencode",
         ]);
 
         const modelItems = collectSubpageItems(modelSubpage, "landing");

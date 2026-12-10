@@ -1,4 +1,3 @@
-import type { HostRpcRegistry } from "./registry";
 import { lazySchema } from "../framework/lazy-schema";
 import { z } from "zod";
 
@@ -14,14 +13,9 @@ export const MANAGED_CLI_UNCONFIRMED =
   "Could not confirm this machine's Traycer account.";
 export const MANAGED_CLI_RETRY = MANAGED_CLI_UNCONFIRMED + " Try again.";
 export const MANAGED_CLI_REFUSAL = "Sign-in is managed for this machine.";
-
-export const MANAGED_CLI_UNARY_METHODS = [
-  "host.status",
-  "lifecycle.claimShutdown",
-  "lifecycle.commitShutdown",
-  "lifecycle.releaseShutdown",
-  "worktree.listBindingsForEpic",
-] as const satisfies readonly (keyof HostRpcRegistry & string)[];
+/** `MANAGED_NOT_AVAILABLE`: a method this machine's managed command line may not call here. */
+export const MANAGED_CLI_NOT_AVAILABLE =
+  "This command isn't available on this machine's command line. Use the Traycer app.";
 
 const userIdentitySchema = lazySchema(() =>
   z.object({

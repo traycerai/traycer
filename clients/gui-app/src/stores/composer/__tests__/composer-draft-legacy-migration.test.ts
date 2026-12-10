@@ -360,7 +360,7 @@ describe("the rest of the retired record", () => {
     await rehydrate();
 
     expect(window.localStorage.getItem(RETIRED_KEY)).toBeNull();
-    expect(savedDraftKeys()).toEqual([]);
+    expect(savedRecord().drafts).toEqual({});
     expect(useComposerDraftStore.getState().drafts).toEqual({});
   });
 
@@ -386,7 +386,7 @@ describe("the rest of the retired record", () => {
     await rehydrate();
 
     expect(window.localStorage.getItem(RETIRED_KEY)).not.toBeNull();
-    expect(savedDraftKeys()).toEqual([]);
+    expect(savedRecord().drafts).toEqual({});
     refusal.mockRestore();
 
     await rehydrate();

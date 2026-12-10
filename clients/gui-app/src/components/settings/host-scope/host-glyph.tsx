@@ -1,10 +1,7 @@
 import type { ReactNode } from "react";
 import { Box, Laptop, Monitor, MonitorSmartphone, Server } from "lucide-react";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
-import { PingRing } from "@/components/ui/ping-ring";
 import { cn } from "@/lib/utils";
-
-const LIVE_RING_PEAK_OPACITY = 0.6;
 
 /**
  * A host's glyph.
@@ -47,32 +44,22 @@ const DOT_TONE = {
 } as const;
 
 /**
- * The presence dot.
- *
- * `live` is the ONLY tone that animates, and it animates only when real live
- * evidence backs it (`health.live`) — a fresh lease or an open session. A
- * pinging dot with nothing behind it is the exact lie the presence model was
- * built to refuse, so the ping is gated on the evidence flag rather than on
- * the tone.
+ * The presence dot: a still dot in the host's tone. A host being reachable is
+ * a state, not work in progress, so the dot never pulses.
  */
 export function HostPresenceDot(props: {
   readonly tone: "live" | "warn" | "idle";
-  readonly animate: boolean;
   readonly className: string | undefined;
 }): ReactNode {
-  const toneClass = DOT_TONE[props.tone];
   return (
     <span
       className={cn("relative inline-flex size-1.5 shrink-0", props.className)}
       aria-hidden
     >
-      {props.animate ? (
-        <PingRing toneClass={toneClass} peakOpacity={LIVE_RING_PEAK_OPACITY} />
-      ) : null}
       <span
         className={cn(
           "relative inline-flex h-full w-full rounded-full",
-          toneClass,
+          DOT_TONE[props.tone],
         )}
       />
     </span>

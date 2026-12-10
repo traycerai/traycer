@@ -1,0 +1,426 @@
+import {
+  useEffect,
+  useLayoutEffect,
+  type ReactElement,
+  type ReactNode,
+} from "react";
+import { createRoot } from "react-dom/client";
+import { create } from "zustand";
+import { DndContext } from "@dnd-kit/core";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+  useRouter,
+} from "@tanstack/react-router";
+import { QueryClientProvider } from "@tanstack/react-query";
+import {
+  MockRunnerHost,
+  MockTraycerCli,
+} from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import {
+  MockHostMessenger,
+  type MockHandlerMap,
+} from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { sendableCodexHandlers } from "./landing-sendable-host";
+import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/shared/auth/auth-validation";
+import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
+import { LandingTerminalHost } from "@/components/home/terminal-panel/landing-terminal-host";
+import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
+import { TopLevelSurfaceActivationProvider } from "@/components/layout/top-level-surface-activation-provider";
+import { TopLevelTabHost } from "@/components/layout/top-level-tab-host";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  HostRuntimeProvider,
+  hostRpcRegistry,
+  useHostBinding,
+  type HostRpcRegistry,
+  type MessengerFactory,
+} from "@/lib/host";
+import type { AuthService } from "@/lib/auth/auth-service";
+import { authQueryKeys } from "@/lib/query-keys";
+// The app's own client: its key hashing and `staleTime` decide how much work a
+// composer mount does, which is what this page times.
+import { queryClient } from "@/lib/query-client";
+import { PrimaryFocusCoordinatorProvider } from "@/lib/focus/primary-focus-coordinator-provider";
+import { KeybindingProvider } from "@/providers/keybinding-provider";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
+import { ThemeProvider } from "@/providers/theme-provider";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { tabItemId, type PersistedTabStripLayout } from "@/stores/tabs/layout";
+import { useSettingsStore } from "@/stores/settings/settings-store";
+import { useTabsStore } from "@/stores/tabs/store";
+import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
+import { useWorkspaceFoldersStore } from "@/stores/workspace/workspace-folders-store";
+import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import "@/index.css";
+
+/**
+ * NEW TASK FROM THE KEYBOARD: the shortcut, then typing at once.
+ *
+ * The real `KeybindingProvider` hears the chord on the window and dispatches
+ * `epic.new` through the real router adapter, the tab navigation controller
+ * and the tab command coordinator; the real `TopLevelTabHost` mounts the new
+ * Start Page through the draft tab module, and its composer builds its editor
+ * and takes focus through the app shell's primary focus coordinator.
+ * `TabNavigationRouteBridge` marks the controller hydrated, as the root route
+ * does once a window is admitted.
+ *
+ * The page exposes `window.__newDraftShortcut`: the focused draft surface, a
+ * surface's editor text and the creates the composer sends (`epic.create`,
+ * which this host never answers).
+ *
+ * `?ownership=held` replaces the window's cached answer to "who owns this
+ * computer" with reads that stay in flight until the spec settles them
+ * (`settleOwnershipReads`), the state of a first Start Page after sign-in or
+ * of one opened while that read keeps failing. Only the authn read is faked;
+ * the Query, its key and every consumer of the answer are the app's.
+ */
+const localHost = {
+  hostId: "new-draft-shortcut-host",
+  websocketUrl: "ws://127.0.0.1:9/rpc",
+  version: "2.0.0",
+  pid: 4343,
+  systemHostName: "new-draft-shortcut-fixture",
+  displayName: "new-draft-shortcut-fixture",
+  availability: "available",
+} as const;
+
+recordNegotiatedHostManifest(localHost.hostId, {
+  "drafts.putBlob": { major: 1, minor: 2 },
+  "epic.create": { major: 1, minor: 2 },
+});
+
+// A model and a folder already chosen on this computer, as a returning
+// person's Start Page opens with, so Send is reachable once a word is typed.
+useComposerRunSettingsStore
+  .getState()
+  .setGlobalRunSettings(localHost.hostId, PICKED_SETTINGS, Date.now());
+useWorkspaceFoldersStore.getState().addResolvedFolders(localHost.hostId, [
+  {
+    path: "/home/fixture/project",
+    name: "project",
+    repoIdentifier: null,
+    hostId: localHost.hostId,
+  },
+]);
+
+const windowsBridgeValue = { bridge: null, hasHydrated: true } as const;
+
+const ownershipHeld =
+  new URLSearchParams(window.location.search).get("ownership") === "held";
+const heldOwnershipReads: Array<(result: HostOwnershipResult) => void> = [];
+let createRequests = 0;
+
+let requestCounter = 0;
+const handlers: MockHandlerMap<HostRpcRegistry> = {
+  ...sendableCodexHandlers,
+  "host.status": () => ({
+    ready: true,
+    hostVersion: "2.0.0",
+    protocolVersion: { major: 1, minor: 2 },
+    busy: false,
+    busySessionCount: 0,
+    updateProgress: null,
+    busyBreakdown: null,
+    updateOperation: null,
+    updateTransaction: null,
+    storeFormats: null,
+    install: null,
+    processMemory: null,
+    crossHostMessaging: null,
+    sessions: null,
+    updatesExternallyManaged: null,
+    previousExit: null,
+    recordsHub: false,
+  }),
+  "host.notifications.indicatorState": () => ({
+    epics: {},
+    chats: {},
+    complete: true,
+    copyDelta: null,
+  }),
+  "epic.getTaskContexts": () => ({ tasks: {} }),
+  "terminal.list": () => ({ sessions: [], homeCwd: "/home/fixture" }),
+  "epic.create": () => {
+    createRequests += 1;
+    return new Promise<never>(() => undefined);
+  },
+};
+
+const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
+  new MockHostMessenger<HostRpcRegistry>({
+    registry,
+    requestId: () => `new-draft-shortcut-${String(++requestCounter)}`,
+    handlers,
+  });
+
+export function SignedIn(props: {
+  readonly children: ReactNode;
+}): ReactElement {
+  const authStatus = useAuthStore((state) => state.status);
+  useEffect(() => {
+    if (authStatus === "signed-in") return;
+    useAuthStore.getState().setSignedIn(
+      {
+        userId: "new-draft-shortcut-user",
+        userName: "Shortcut User",
+        email: "shortcut@example.invalid",
+      },
+      { userId: "new-draft-shortcut-user", username: "Shortcut User" },
+      [],
+    );
+  }, [authStatus]);
+  return <>{props.children}</>;
+}
+
+/**
+ * Every ownership read this window starts stays in flight until a spec
+ * settles it. Only the authn round trip is replaced: the era the read is
+ * taken under names the fixture's signed-in user, as a verified session's
+ * would.
+ */
+function holdOwnershipReads(auth: AuthService, userId: string): void {
+  const liveEra = auth.currentAuthEra.bind(auth);
+  auth.currentAuthEra = () => ({ ...liveEra(), identity: userId });
+  auth.readHostOwnership = () =>
+    new Promise<HostOwnershipResult>((resolve) => {
+      heldOwnershipReads.push(resolve);
+    });
+}
+
+/** Set once the window's ownership answer is in place; the app mounts after. */
+const useOwnershipPrepared = create<boolean>(() => false);
+
+/**
+ * The local host's ownership: cached, as a window that has opened a Start
+ * Page before holds it, or (`?ownership=held`) read afresh by every composer
+ * and held in flight.
+ */
+export function OwnershipAnswer(props: {
+  readonly children: ReactNode;
+}): ReactElement | null {
+  const auth = useHostBinding()?.auth ?? null;
+  const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
+  const prepared = useOwnershipPrepared();
+  useLayoutEffect(() => {
+    if (prepared || auth === null || userId === null) return;
+    if (ownershipHeld) {
+      holdOwnershipReads(auth, userId);
+    } else {
+      queryClient.setQueryData(
+        authQueryKeys.hostOwnership(auth, userId, localHost.hostId),
+        {
+          hostId: localHost.hostId,
+          owner: { kind: "user", id: userId },
+          kind: "personal",
+        },
+      );
+    }
+    useOwnershipPrepared.setState(true, true);
+  }, [auth, prepared, userId]);
+  return prepared ? <>{props.children}</> : null;
+}
+
+interface NewDraftShortcutApi {
+  readonly activeSurface: () => string | null;
+  readonly editorText: (surface: string) => string | null;
+  /** Ownership reads in flight (`?ownership=held`). */
+  readonly heldOwnershipReads: () => number;
+  /** Answers every read in flight: the person owns it, or authn is unreachable. */
+  readonly settleOwnershipReads: (
+    outcome: "personal" | "network-error",
+  ) => void;
+  readonly createRequests: () => number;
+}
+
+declare global {
+  interface Window {
+    __newDraftShortcut?: NewDraftShortcutApi;
+  }
+}
+
+window.__newDraftShortcut = {
+  activeSurface: () => {
+    const surface = document.querySelector(
+      '[data-surface-kind="draft"][data-focused="true"]',
+    );
+    return surface?.getAttribute("data-surface-ref") ?? null;
+  },
+  editorText: (surface) => {
+    const editor = document.querySelector(
+      `[data-surface-ref="${surface}"] [data-testid="composer-editor"]`,
+    );
+    return editor?.textContent ?? null;
+  },
+  heldOwnershipReads: () => heldOwnershipReads.length,
+  settleOwnershipReads: (outcome) => {
+    const userId = useAuthStore.getState().contextMetadata?.userId ?? null;
+    const result: HostOwnershipResult =
+      outcome === "personal" && userId !== null
+        ? {
+            kind: "ok",
+            host: {
+              hostId: localHost.hostId,
+              owner: { kind: "user", id: userId },
+              kind: "personal",
+              sharingGeneration: null,
+              environmentId: null,
+            },
+          }
+        : { kind: "network-error" };
+    for (const resolve of heldOwnershipReads.splice(0)) resolve(result);
+  },
+  createRequests: () => createRequests,
+};
+
+function seedStartPage(): string {
+  const draftId = useLandingDraftStore.getState().createDraft(null);
+  const layout: PersistedTabStripLayout = {
+    version: 2,
+    items: [
+      {
+        kind: "tab",
+        id: tabItemId({ kind: "draft", id: draftId }),
+        ref: { kind: "draft", id: draftId },
+      },
+    ],
+    activeItemId: tabItemId({ kind: "draft", id: draftId }),
+    activationHistory: [],
+    systemTabs: { history: null, settings: null },
+  };
+  useTabsStore.setState((state) => ({
+    ...state,
+    ...layout,
+    stripOrder: [{ kind: "draft", id: draftId }],
+  }));
+  return draftId;
+}
+
+const firstDraftId = seedStartPage();
+useSettingsStore.setState({
+  uiFontSize: 16,
+  showGreeting: true,
+  showRecentHistory: true,
+});
+
+const SIGN_IN_TOKEN = "new-draft-shortcut-token";
+const baseUser = createAuthenticatedUserFixture(undefined);
+const fixtureUser = createAuthenticatedUserFixture({
+  user: { ...baseUser.user, id: "new-draft-shortcut-user" },
+});
+
+/** A signed-in window: its host requests carry a bearer the runner accepts. */
+class SignedInRunnerHost extends MockRunnerHost {
+  override validateAuthTokenIdentity(bearer: string) {
+    return Promise.resolve(
+      bearer === SIGN_IN_TOKEN
+        ? { kind: "valid" as const, user: fixtureUser }
+        : { kind: "rejected" as const },
+    );
+  }
+}
+
+const runnerHost = new SignedInRunnerHost({
+  signInUrl: "http://127.0.0.1:9/sign-in",
+  authnBaseUrl: "http://127.0.0.1:9",
+  localHost,
+  hosts: [],
+  workspaceFolderPickerPaths: undefined,
+  hasLocalHost: undefined,
+  traycerCli: new MockTraycerCli(),
+});
+
+await runnerHost.tokenStore.signIn(
+  { token: SIGN_IN_TOKEN, refreshToken: "new-draft-shortcut-refresh" },
+  credentialsIdentityFromAuthenticatedUser(fixtureUser),
+);
+
+export function RoutedKeybindings(props: {
+  readonly children: ReactNode;
+}): ReactElement {
+  const router = useRouter();
+  return (
+    <KeybindingProvider router={router}>{props.children}</KeybindingProvider>
+  );
+}
+
+/** The app column's content viewport, inside the shell's focus coordinator. */
+export function AppSurface(): ReactElement {
+  return (
+    <PrimaryFocusCoordinatorProvider>
+      <div className="flex h-safe-dvh flex-col">
+        <div className="relative flex min-h-0 flex-1 overflow-clip">
+          <DndContext>
+            <TopLevelSurfaceActivationProvider>
+              <TopLevelTabHost />
+            </TopLevelSurfaceActivationProvider>
+          </DndContext>
+          <LandingTerminalHost />
+        </div>
+      </div>
+    </PrimaryFocusCoordinatorProvider>
+  );
+}
+
+function buildRouter() {
+  const rootRoute = createRootRoute({
+    component: () => (
+      <QueryClientProvider client={queryClient}>
+        <RunnerHostProvider runnerHost={runnerHost}>
+          <ThemeProvider>
+            <TooltipProvider>
+              <RoutedKeybindings>
+                <HostRuntimeProvider
+                  registry={hostRpcRegistry}
+                  messengerFactory={messengerFactory}
+                  invalidator={null}
+                  requestId={null}
+                  remoteFetcher={() =>
+                    Promise.resolve({ kind: "hosts", entries: [] })
+                  }
+                  fallback={<div data-testid="new-draft-shortcut-fallback" />}
+                >
+                  <WindowsBridgeContext.Provider value={windowsBridgeValue}>
+                    <SignedIn>
+                      <TabNavigationRouteBridge />
+                      <OwnershipAnswer>
+                        <AppSurface />
+                      </OwnershipAnswer>
+                    </SignedIn>
+                  </WindowsBridgeContext.Provider>
+                </HostRuntimeProvider>
+              </RoutedKeybindings>
+            </TooltipProvider>
+          </ThemeProvider>
+        </RunnerHostProvider>
+      </QueryClientProvider>
+    ),
+  });
+  const indexRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/",
+    component: () => null,
+  });
+  const draftRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/draft/$draftId",
+    component: () => null,
+  });
+  return createRouter({
+    routeTree: rootRoute.addChildren([indexRoute, draftRoute]),
+    history: createMemoryHistory({
+      initialEntries: [`/draft/${firstDraftId}`],
+    }),
+  });
+}
+
+const root = document.querySelector("#root");
+if (root === null) throw new Error("new draft shortcut fixture root missing");
+createRoot(root).render(<RouterProvider router={buildRouter()} />);

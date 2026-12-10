@@ -627,7 +627,7 @@ describe("remote RPC relay OPEN host-token frame", () => {
   it("keeps an unrelated attach-grant 403 on unavailable backoff", async () => {
     const test = signInRelayHarness(
       () =>
-        new Response(JSON.stringify({ code: "remote_access_off" }), {
+        new Response(JSON.stringify({ code: "attach_denied" }), {
           status: 403,
           headers: { "Content-Type": "application/json" },
         }),

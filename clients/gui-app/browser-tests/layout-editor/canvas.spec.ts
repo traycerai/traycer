@@ -819,6 +819,7 @@ const CANVAS_REGIONS = [
   "changedFiles",
   "runningAgents",
   "background",
+  "sandboxes",
   "todo",
   "attachImage",
   "access",

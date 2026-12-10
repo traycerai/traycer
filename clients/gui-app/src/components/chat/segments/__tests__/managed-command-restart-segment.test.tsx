@@ -27,6 +27,8 @@ import {
   type ManagedCommandChatSessionStub,
 } from "@/stores/managed-commands/test-support/managed-command-chat-session";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { findOpenTileInTab } from "@/stores/epics/canvas/canvas-selectors";
+import { makeManagedCommandOutputTileRef } from "@/stores/epics/canvas/tile-schema/managed-command-output-tile";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
 import { ToolSegment } from "../tool-segment";
 
@@ -148,6 +150,7 @@ function renderCall(input: {
         artifact={null}
         mcpApp={null}
         feedbackDraft={null}
+        sandbox={null}
         variant={input.variant}
         headerFindUnitId={input.headerFindUnitId}
       />,
@@ -471,6 +474,7 @@ describe("the restart shell card", () => {
           artifact={null}
           mcpApp={null}
           feedbackDraft={null}
+          sandbox={null}
           variant="card"
           headerFindUnitId="restart-only-payload"
         />,
@@ -534,6 +538,7 @@ describe("the restart shell card", () => {
             artifact={null}
             mcpApp={null}
             feedbackDraft={null}
+            sandbox={null}
             variant="card"
             headerFindUnitId="find-start"
           />
@@ -560,6 +565,7 @@ describe("the restart shell card", () => {
             artifact={null}
             mcpApp={null}
             feedbackDraft={null}
+            sandbox={null}
             variant="card"
             headerFindUnitId="find-restart-1"
           />
@@ -586,6 +592,7 @@ describe("the restart shell card", () => {
             artifact={null}
             mcpApp={null}
             feedbackDraft={null}
+            sandbox={null}
             variant="card"
             headerFindUnitId="find-restart-2"
           />
@@ -695,6 +702,7 @@ describe("the restart shell card", () => {
           artifact={null}
           mcpApp={null}
           feedbackDraft={null}
+          sandbox={null}
           variant="card"
           headerFindUnitId={null}
         />
@@ -705,5 +713,44 @@ describe("the restart shell card", () => {
     expect(
       screen.queryByTestId(`managed-command-restart-door-${COMMAND_ID}`),
     ).toBeNull();
+  });
+
+  it("disables the door from the card's own deleted stamp, before any shell list has arrived", () => {
+    renderCall({
+      variant: "card",
+      managedCommand: restartPayload({ deleted: true }),
+      id: "tool-stamped-deleted",
+      headerFindUnitId: null,
+    });
+
+    const door = screen.getByTestId(
+      `managed-command-restart-door-${COMMAND_ID}`,
+    );
+    expect(door.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.focus(door);
+    expect(screen.getByRole("tooltip").textContent).toBe(
+      "This shell was deleted",
+    );
+  });
+
+  it("names the host a remote shell restarted on and opens its output there", () => {
+    renderCall({
+      variant: "card",
+      managedCommand: restartPayload({ hostId: "host-2" }),
+      id: "tool-remote",
+      headerFindUnitId: null,
+    });
+
+    expect(screen.getByTestId("managed-command-host-pill-host-2")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Open in tab" }));
+    expect(
+      findOpenTileInTab(
+        TAB_ID,
+        makeManagedCommandOutputTileRef({
+          commandId: COMMAND_ID,
+          hostId: "host-2",
+        }),
+      ),
+    ).not.toBeNull();
   });
 });

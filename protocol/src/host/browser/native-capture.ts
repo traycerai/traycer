@@ -34,6 +34,7 @@
  * host only starts one on a binding that declared `nativeCapture`.
  */
 import { z } from "zod";
+import { browserDocumentTextFocusSchema } from "./document-observer";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
@@ -112,12 +113,48 @@ const nativeCaptureDrawStateFrameSchema = lazySchema(() =>
     .strict(),
 );
 
-export const nativeCaptureClientFrameSchema = lazySchema(() =>
+export const nativeCaptureClientFrameV10Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     nativeCaptureFrameSchema,
     nativeCaptureDrawStateFrameSchema,
   ]),
 );
+const nativeCaptureTextFocusReadyFrameSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("textFocusReady"),
+      hasBinaryPayload: z.literal(false),
+      captureGeneration: captureGenerationSchema,
+      supported: z.boolean(),
+    })
+    .strict(),
+);
+
+const nativeCaptureTextFocusFrameSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("textFocus"),
+      hasBinaryPayload: z.literal(false),
+      captureGeneration: captureGenerationSchema,
+      observation: browserDocumentTextFocusSchema
+        .extend({
+          executionContextId: z.number().int().positive(),
+        })
+        .strict()
+        .nullable(),
+    })
+    .strict(),
+);
+
+export const nativeCaptureClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    nativeCaptureFrameSchema,
+    nativeCaptureDrawStateFrameSchema,
+    nativeCaptureTextFocusReadyFrameSchema,
+    nativeCaptureTextFocusFrameSchema,
+  ]),
+);
+
 export type NativeCaptureClientFrame = z.infer<
   typeof nativeCaptureClientFrameSchema
 >;
@@ -149,5 +186,17 @@ export const nativeCaptureOpenV10 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   openRequestSchema: nativeCaptureOpenRequestSchema,
   serverFrameSchema: nativeCaptureServerFrameSchema,
+  clientFrameSchema: nativeCaptureClientFrameV10Schema,
+});
+
+export const nativeCaptureOpenV11 = defineStreamRpcContract({
+  method: NATIVE_CAPTURE_OPEN_METHOD,
+  schemaVersion: { major: 1, minor: 1 } as const,
+  openRequestSchema: nativeCaptureOpenRequestSchema,
+  serverFrameSchema: nativeCaptureServerFrameSchema,
   clientFrameSchema: nativeCaptureClientFrameSchema,
 });
+
+export type NativeCaptureFocusObservation = NonNullable<
+  Extract<NativeCaptureClientFrame, { kind: "textFocus" }>["observation"]
+>;

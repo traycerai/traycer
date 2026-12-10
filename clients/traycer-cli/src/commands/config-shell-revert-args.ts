@@ -2,6 +2,10 @@ import { isAbsolute } from "node:path";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import type { CommandFn, CommandResult } from "../runner/runner";
 import { revertShellArgs } from "../store/config-store";
+import {
+  saveConfig,
+  saveEnvironmentShellEntry,
+} from "../internal/config-env-direct";
 import { writeConfigViaRunningHost } from "../internal/config-host-write";
 
 // Runner-aware `traycer config shell revert-args`. Restores a remembered shell's
@@ -23,15 +27,29 @@ export function buildConfigShellRevertArgsCommand(args: {
         exitCode: 1,
       });
     }
-    const response = await writeConfigViaRunningHost(
-      "config.shell.revertArgs",
-      {
-        path: args.path,
-        selection: { kind: "not_stated" },
-        executableWriteGrant: null,
+    const next = await saveConfig({
+      refuseWhenPlacementUnread: false,
+      inEnvironment: async (target) => {
+        const effect = await saveEnvironmentShellEntry(target, {
+          op: "revertArgs",
+          path: args.path,
+        });
+        return effect === null
+          ? revertShellArgs(args.path)
+          : { path: args.path, reverted: effect.entryChanged };
       },
-    );
-    const next = response ?? (await revertShellArgs(args.path));
+      viaHost: (signIn) =>
+        writeConfigViaRunningHost(
+          "config.shell.revertArgs",
+          {
+            path: args.path,
+            selection: { kind: "not_stated" },
+            executableWriteGrant: null,
+          },
+          signIn,
+        ),
+      toFile: () => revertShellArgs(args.path),
+    });
     return {
       data: { path: next.path, reverted: next.reverted },
       human: ctx.runtime.json

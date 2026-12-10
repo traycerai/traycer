@@ -96,6 +96,24 @@ export type ProviderNativeScopeTuple = z.infer<
   typeof providerNativeScopeTupleSchema
 >;
 
+/**
+ * Per-account target for Antigravity native MCP / plugins / skills operations.
+ * Required by Antigravity on `providers.list@10.16` and
+ * `providers.nativeMutate@1.6`; omitted or null for accountless providers.
+ */
+export const providerNativeAccountSelectorSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("terminal") }),
+    z.object({
+      kind: z.literal("managed"),
+      profileId: z.string().min(1),
+    }),
+  ]),
+);
+export type ProviderNativeAccountSelector = z.infer<
+  typeof providerNativeAccountSelectorSchema
+>;
+
 // ── Native error contract (rides inside additive native result fields) ─────
 
 const providerNativeErrorCodesV11 = [
@@ -1287,6 +1305,58 @@ export const nativeListQuerySchema = lazySchema(() =>
 );
 export type NativeListQuery = z.infer<typeof nativeListQuerySchema>;
 
+/**
+ * `providers.list@10.16` native query: adds optional per-account targeting so
+ * account-scoped providers (Antigravity) never fall through to an implicit
+ * Terminal account. Frozen `@7.0..@10.15` lines keep `nativeListQuerySchema`.
+ */
+export const nativeListQuerySchemaV1016 = lazySchema(() =>
+  z
+    .discriminatedUnion("kind", [
+      z.object({
+        kind: z.literal("mcp"),
+        providerId: providerIdSchema,
+        scope: providerNativeScopeSchema,
+        workspaceRoot: z.string().nullable(),
+        account: providerNativeAccountSelectorSchema.nullable().optional(),
+      }),
+      z.object({
+        kind: z.literal("plugins"),
+        providerId: providerIdSchema,
+        scope: providerNativeScopeSchema,
+        workspaceRoot: z.string().nullable(),
+        account: providerNativeAccountSelectorSchema.nullable().optional(),
+      }),
+      z.object({
+        kind: z.literal("skills"),
+        providerId: providerIdSchema,
+        scope: providerNativeScopeSchema,
+        workspaceRoot: z.string().nullable(),
+        account: providerNativeAccountSelectorSchema.nullable().optional(),
+      }),
+      z.object({
+        kind: z.literal("mcpDiscover"),
+        providerId: providerIdSchema,
+        scope: providerNativeScopeSchema,
+        workspaceRoot: z.string().nullable(),
+        serverName: z.string().min(1),
+        forceRefresh: z.boolean(),
+        account: providerNativeAccountSelectorSchema.nullable().optional(),
+      }),
+      z.object({
+        kind: z.literal("pluginIcon"),
+        providerId: providerIdSchema,
+        scope: providerNativeScopeSchema,
+        workspaceRoot: z.string().nullable(),
+        pluginId: z.string().min(1),
+        theme: providerPluginIconThemeSchema,
+        account: providerNativeAccountSelectorSchema.nullable().optional(),
+      }),
+    ])
+    .superRefine(refineProviderNativeScope),
+);
+export type NativeListQueryV1016 = z.infer<typeof nativeListQuerySchemaV1016>;
+
 const nativeListSuccessResultSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.object({
@@ -1323,6 +1393,51 @@ export const nativeListResultSchema = lazySchema(() =>
   z.union([nativeListSuccessResultSchema, providerNativeErrorResultSchema]),
 );
 export type NativeListResult = z.infer<typeof nativeListResultSchema>;
+
+const nativeListSuccessResultSchemaV1016 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      ok: z.literal(true),
+      kind: z.literal("mcp"),
+      servers: z.array(providerMcpServerSchema),
+      notices: z.array(providerMcpNoticeSchema).default([]).optional(),
+      coverage: providerMcpCoverageSchema.nullable().default(null).optional(),
+    }),
+    z.object({
+      ok: z.literal(true),
+      kind: z.literal("plugins"),
+      plugins: z.array(providerPluginSchema),
+    }),
+    z.object({
+      ok: z.literal(true),
+      kind: z.literal("skills"),
+      skills: z.array(providerSkillSchema),
+      /**
+       * True when the selected account's runtime offers read-only skill listing
+       * (e.g. Antigravity's legacy `agy_acp_server` runtime).
+       */
+      readOnly: z.boolean().optional(),
+    }),
+    z.object({
+      ok: z.literal(true),
+      kind: z.literal("mcpDiscover"),
+      server: providerMcpServerSchema,
+    }),
+    z.object({
+      ok: z.literal(true),
+      kind: z.literal("pluginIcon"),
+      icon: providerPluginIconSchema,
+    }),
+  ]),
+);
+
+export const nativeListResultSchemaV1016 = lazySchema(() =>
+  z.union([
+    nativeListSuccessResultSchemaV1016,
+    providerNativeErrorResultSchema,
+  ]),
+);
+export type NativeListResultV1016 = z.infer<typeof nativeListResultSchemaV1016>;
 
 /** MCP result published on list@10.1 and 10.2, before origin and coverage. */
 export const nativeListResultSchemaV101Preimage = lazySchema(() =>

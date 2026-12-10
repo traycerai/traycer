@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { FakeWebContents } from "../../debug/__tests__/browser-debug-session-test-support";
 import { BrowserViewDrawHolds } from "../browser-view-draw-holds";
 import { BrowserViewGuestRest } from "../browser-view-guest-rest";
@@ -165,6 +165,75 @@ describe("BrowserViewNativeCapture dialogs", () => {
 });
 
 describe("BrowserViewNativeCapture input reporting", () => {
+  it("forwards text-focus readiness and observations through the factory source", async () => {
+    const h = setup();
+    const source = h.capture.createSource(h.entry);
+    const readiness: boolean[] = [];
+    const observations: unknown[] = [];
+    let attachment = 0;
+    h.contents.debugger.onSendCommand = (command) => {
+      if (command.method !== "Target.attachToTarget") return;
+      attachment += 1;
+      h.contents.debugger.responses.set("Target.attachToTarget", {
+        sessionId: `capture-${attachment}`,
+      });
+    };
+    assert(source.enableTextFocus);
+    source.enableTextFocus(
+      (observation) => observations.push(observation),
+      (supported) => readiness.push(supported),
+    );
+    source.start(CAPTURE_PARAMS, SILENT_SINK);
+    await vi.waitFor(() =>
+      expect(
+        h.contents.debugger.commands.some(
+          (command) => command.method === "Page.startScreencast",
+        ),
+      ).toBe(true),
+    );
+    const installIndex = h.contents.debugger.commands.findIndex(
+      (command) =>
+        command.method === "Page.addScriptToEvaluateOnNewDocument" &&
+        command.sessionId !== undefined,
+    );
+    const startIndex = h.contents.debugger.commands.findIndex(
+      (command) => command.method === "Page.startScreencast",
+    );
+    expect(installIndex).toBeGreaterThanOrEqual(0);
+    expect(installIndex).toBeLessThan(startIndex);
+    expect(readiness).toEqual([true]);
+    const eventsSessionId =
+      h.contents.debugger.commands[installIndex]?.sessionId;
+    if (eventsSessionId === undefined)
+      throw new Error("observer installation has no events session");
+
+    h.contents.debugger.emitMessage(
+      "Runtime.bindingCalled",
+      {
+        name: "traycerMarkedCompositionScope",
+        executionContextId: 8,
+        payload: JSON.stringify({
+          documentToken: "document-1",
+          targetToken: null,
+          editable: false,
+          revision: 4,
+          lastNonEditableRevision: 4,
+        }),
+      },
+      eventsSessionId,
+    );
+    expect(observations).toEqual([
+      {
+        documentToken: "document-1",
+        editable: false,
+        revision: 4,
+        lastNonEditableRevision: 4,
+        executionContextId: 8,
+      },
+    ]);
+    source.stop();
+  });
+
   it("reports a desktop interaction even when capture is not running", () => {
     const h = setup();
     h.capture.observeDesktopInput(h.entry, "pointer");

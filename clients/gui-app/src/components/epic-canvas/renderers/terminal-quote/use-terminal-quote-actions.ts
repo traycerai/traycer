@@ -45,8 +45,9 @@ export function useTerminalQuoteActions(
   const quoteToChat = useCallback(
     (chatId: string, text: string) => {
       // Draft first: a composer that is not mounted yet reads this as its
-      // initial content, and one that is already mounted syncs and focuses on
-      // the store bump. Either way the quote is there before the tile lands.
+      // initial content, and one that is already mounted syncs its content and
+      // places its caret at the end before `revealChat` activates and focuses
+      // the tile. Either way the quote is there before the tile lands.
       appendTerminalQuoteToDraft(
         { epicId, chatId },
         {

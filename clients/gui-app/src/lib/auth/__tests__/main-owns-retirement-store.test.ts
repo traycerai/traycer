@@ -70,7 +70,7 @@ describe("main owns retirement: store ownership", () => {
           expect(
             await shared.credentialsUser(pair.file.environment),
           ).toBeNull();
-          expect(await shared.accountPresent(pair.main, "user-1")).toBe(false);
+          expect(await shared.accountAbsent(pair.main, "user-1")).toBe(true);
         });
         expect(await shared.accountPresent(pair.main, "user-2")).toBe(true);
         deleteReply.resolve();
@@ -120,9 +120,7 @@ describe("main owns retirement: store ownership", () => {
         await vi.waitFor(
           async () => {
             expect(pair.session.get().status).toBe("signed-out");
-            expect(await shared.accountPresent(pair.main, "user-1")).toBe(
-              false,
-            );
+            expect(await shared.accountAbsent(pair.main, "user-1")).toBe(true);
             expect(await shared.stagedOnDisk(pair.main, "user-1")).toBe("null");
             expect(shared.mountedStaging(pair.first)).toBeNull();
             expect(shared.mountedStaging(pair.second)).toBeNull();
@@ -206,9 +204,7 @@ describe("main owns retirement: store ownership", () => {
         await vi.waitFor(
           async () => {
             expect(pair.session.get().status).toBe("signed-out");
-            expect(await shared.accountPresent(pair.main, "user-2")).toBe(
-              false,
-            );
+            expect(await shared.accountAbsent(pair.main, "user-2")).toBe(true);
           },
           { timeout: 1_000 },
         );
@@ -284,7 +280,7 @@ describe("main owns retirement: store ownership", () => {
         await unlink(cliCredentialsPath(pair.file.environment));
         await observedRemoval;
         await vi.waitFor(async () => {
-          expect(await shared.accountPresent(pair.main, "user-2")).toBe(false);
+          expect(await shared.accountAbsent(pair.main, "user-2")).toBe(true);
         });
 
         shared.mutableHarness.restoreFetch();
@@ -451,8 +447,9 @@ describe("main owns retirement: store ownership", () => {
         expect(shared.windowFace(pair.second).userId).toBe("user-2");
         expect(await shared.credentialsUser(pair.file.environment)).toBeNull();
         expect(await shared.accountPresent(pair.main, "user-2")).toBe(true);
-        expect(await shared.accountPresent(pair.main, "user-1")).toBe(false);
+        expect(await shared.accountAbsent(pair.main, "user-1")).toBe(true);
       } finally {
+        pair.bus.releaseHolds();
         dispose();
       }
     },
@@ -505,6 +502,8 @@ describe("main owns retirement: store ownership", () => {
           await shared.readDirectorySurface(built.directory, "user-2"),
         ).toEqual(shared.surfacePick("saved-b"));
       } finally {
+        if (built.hold.release !== null) shared.releaseHold(built.hold);
+        built.bus.releaseHolds();
         built.disposeRemovalIpc();
       }
     },
@@ -551,7 +550,6 @@ describe("main owns retirement: store ownership", () => {
             epoch: 1,
           },
         ],
-        evictedThrough: 0,
       });
       pair.main.admissions.renewAccountView();
       await vi.waitFor(() =>
@@ -598,7 +596,6 @@ describe("main owns retirement: store ownership", () => {
             epoch: 1,
           },
         ],
-        evictedThrough: 0,
       });
       expect(shared.mountedStaging(pair.first)).toMatchObject({
         entries: [{ workspacePath: "/picked-before-sign-out" }],

@@ -15,8 +15,8 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import {
   readNewConversationAnnotations,
-  useNewConversationAnnotationStore,
-} from "@/stores/epics/new-conversation-annotation-store";
+  setNewConversationAnnotations,
+} from "@/stores/epics/new-conversation-modal-store";
 
 import type { ComposerBodyProps } from "@/components/home/composer/composer-body";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
@@ -148,6 +148,15 @@ vi.mock("@/components/home/composer/composer-body", async () => {
         null,
         props.topBanner,
         props.attachmentsStrip,
+        React.createElement(
+          "button",
+          {
+            type: "button",
+            disabled: !props.canSubmit,
+            onClick: props.onSubmit,
+          },
+          "Send",
+        ),
       );
     },
   };
@@ -183,15 +192,27 @@ function editorHandle(content: JsonContent): ComposerPromptEditorHandle {
   };
 }
 
+type HostRequest = (
+  method: string,
+  params: RecordedCreateChatRequest,
+) => Promise<unknown>;
+
+/** The host's side of `epic.createChat`; these cases send it nothing else. */
+const hostRequest: HostRequest = (method, params) => {
+  if (method !== "epic.createChat") {
+    return Promise.reject(new Error(`unexpected request: ${method}`));
+  }
+  testState.createRequests.push(params);
+  return testState.createChat(params);
+};
+
 type PlacementTarget = {
   readonly resolvedHostId: string;
   readonly client: {
     readonly getActiveHostId: () => string;
-    readonly request: (method: string, params: unknown) => Promise<unknown>;
-    readonly requestWithOptions: (
-      method: string,
-      params: { readonly sha256: string },
-    ) => Promise<unknown>;
+    readonly request: HostRequest;
+    readonly requestWithOptions: HostRequest;
+    readonly requestWithSignalRequiringHostMethodVersion: HostRequest;
   };
   readonly hostLabel: string;
   readonly isPinned: boolean;
@@ -199,8 +220,8 @@ type PlacementTarget = {
 };
 
 /**
- * A placement target bound to `hostId`; its client is a bare stand-in, since
- * these cases send the crop inline and upload nothing.
+ * A placement target bound to `hostId`; its client answers only the create,
+ * since these cases send the crop inline and upload nothing.
  */
 function makePlacementTarget(
   hostId: string,
@@ -210,8 +231,10 @@ function makePlacementTarget(
     resolvedHostId: hostId,
     client: {
       getActiveHostId: () => hostId,
-      request: vi.fn<(method: string, params: unknown) => Promise<unknown>>(),
-      requestWithOptions: () => Promise.resolve({}),
+      request: hostRequest,
+      requestWithOptions: hostRequest,
+      // A create carrying a capture names the host line it needs.
+      requestWithSignalRequiringHostMethodVersion: hostRequest,
     },
     hostLabel,
     isPinned: false,
@@ -219,7 +242,7 @@ function makePlacementTarget(
   };
 }
 
-const PLACEMENT_TARGET: PlacementTarget = makePlacementTarget(
+let PLACEMENT_TARGET: PlacementTarget = makePlacementTarget(
   HOST_ID,
   "Byhash Host",
 );
@@ -253,16 +276,6 @@ vi.mock("@/hooks/composer/use-composer-mirror-line", () => ({
 
 vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
   useEpicSessionHostId: () => HOST_ID,
-}));
-
-vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
-  useEpicCreateChatForHostClient: () => ({
-    isPending: false,
-    mutateAsync: (request: RecordedCreateChatRequest) => {
-      testState.createRequests.push(request);
-      return testState.createChat(request);
-    },
-  }),
 }));
 
 // The agent gates read the placement host's own lists; nothing here stages a
@@ -439,7 +452,7 @@ vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
   useHostDirectoryList: () => ({ data: [] }),
 }));
 vi.mock("@/hooks/worktree/use-latest-conversation-workspace-seed", () => ({
-  useLatestConversationWorkspaceSeed: () => null,
+  useLatestConversationWorkspaceSeed: () => ({ seed: null, pending: false }),
   latestCreatedConversationOwner: () => null,
 }));
 vi.mock("@/hooks/worktree/use-owner-workspace-inheritance-seed", () => ({
@@ -623,6 +636,7 @@ function submit(): void {
 
 beforeEach(() => {
   QUERY_CLIENT = createAppQueryClient();
+  PLACEMENT_TARGET = makePlacementTarget(HOST_ID, "Byhash Host");
   useAuthStore.setState({
     profile: { userId: USER_ID, userName: "Tester", email: "t@example.com" },
     // The draft-blob owner id is read from `contextMetadata`, not `profile`.
@@ -633,7 +647,9 @@ beforeEach(() => {
   useInitialChatHandoffStore.getState().resetForTests();
   testState.createRequests.length = 0;
   testState.createChat.mockReset();
-  testState.createChat.mockResolvedValue({ initialTurnStarted: false });
+  testState.createChat.mockImplementation((request) =>
+    Promise.resolve({ chatId: request.chatId, initialTurnStarted: false }),
+  );
   testState.onSubmitted.mockClear();
   testState.getLocalHostId.mockReset();
   testState.getLocalHostId.mockReturnValue("host-local-typing");
@@ -643,7 +659,6 @@ beforeEach(() => {
   imageStoreMocks.sessionImageBytes.mockImplementation((hash) =>
     hash === CROP_HASH ? CROP_BYTES : null,
   );
-  useNewConversationAnnotationStore.setState({ byEpicId: {} });
   resetDraftBlobTransportForTests();
   vi.mocked(toast.error).mockClear();
 });
@@ -651,7 +666,6 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   useAuthStore.setState({ profile: null, contextMetadata: null });
-  useNewConversationAnnotationStore.setState({ byEpicId: {} });
   testState.bodySubmit = null;
   testState.installEditor = null;
   useNewConversationModalStore.getState().resetForTests();
@@ -677,35 +691,94 @@ describe("new-conversation modal: browser-annotation sidecar", () => {
     recordNegotiatedHostManifest(HOST_ID, {
       "epic.createChat": { major: 1, minor: 5 },
     });
-    useNewConversationAnnotationStore
-      .getState()
-      .add(EPIC_ID, annotationRecord());
+    setNewConversationAnnotations(EPIC_ID, USER_ID, [annotationRecord()]);
     renderModal(TEXT);
 
     expect(await screen.findByTestId("browser-annotation-cards")).toBeDefined();
   });
 
-  it("sends the record on the first message, with its crop as the last inline image", async () => {
+  it.each(["session", "persisted"] as const)(
+    "sends the record with its %s crop as the last inline image",
+    async (source) => {
+      recordNegotiatedHostManifest(HOST_ID, {
+        "epic.createChat": { major: 1, minor: 5 },
+      });
+      const record = annotationRecord();
+      if (source === "persisted") {
+        imageStoreMocks.sessionImageBytes.mockReturnValue(null);
+        imageStoreMocks.getImageBytes.mockResolvedValue(CROP_BYTES);
+      }
+      setNewConversationAnnotations(EPIC_ID, USER_ID, [record]);
+      renderModal(TEXT);
+
+      submit();
+      await waitFor(() => expect(testState.createRequests).toHaveLength(1));
+      expect(testState.onSubmitted).toHaveBeenCalledTimes(1);
+      const message = sentInitialMessage(testState.createRequests[0]);
+      expect(message.browserAnnotations).toEqual([record]);
+      const atoms = collectImageAtoms(message.content);
+      // Exactly once: the submit plans over a document with the crop appended
+      // and the create appends it again, so a crop sent twice is the regression.
+      expect(atoms.filter((atom) => atom.hash === CROP_HASH)).toHaveLength(1);
+      expect(atoms.at(-1)?.hash).toBe(CROP_HASH);
+      expect(atoms.at(-1)?.b64content).not.toBeNull();
+      await waitFor(() =>
+        expect(readNewConversationAnnotations(EPIC_ID)).toEqual([]),
+      );
+    },
+  );
+
+  it("says a crop read ran out of time, creating nothing and keeping the card", async () => {
     recordNegotiatedHostManifest(HOST_ID, {
       "epic.createChat": { major: 1, minor: 5 },
     });
+    const held = Promise.withResolvers<Uint8Array | undefined>();
+    imageStoreMocks.sessionImageBytes.mockReturnValue(null);
+    imageStoreMocks.getImageBytes.mockReturnValue(held.promise);
     const record = annotationRecord();
-    useNewConversationAnnotationStore.getState().add(EPIC_ID, record);
+    setNewConversationAnnotations(EPIC_ID, USER_ID, [record]);
     renderModal(TEXT);
 
-    submit();
-    await waitFor(() => expect(testState.onSubmitted).toHaveBeenCalledTimes(1));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await act(async () => {
+      testState.bodySubmit?.();
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    vi.useRealTimers();
 
-    expect(testState.createRequests).toHaveLength(1);
-    const message = sentInitialMessage(testState.createRequests[0]);
-    expect(message.browserAnnotations).toEqual([record]);
-    const atoms = collectImageAtoms(message.content);
-    // Exactly once: the submit plans over a document with the crop appended
-    // and the create appends it again, so a crop sent twice is the regression.
-    expect(atoms.filter((atom) => atom.hash === CROP_HASH)).toHaveLength(1);
-    expect(atoms.at(-1)?.hash).toBe(CROP_HASH);
-    expect(atoms.at(-1)?.b64content).not.toBeNull();
-    expect(readNewConversationAnnotations(EPIC_ID)).toEqual([]);
+    expect(
+      screen.getByText(
+        "The capture's image didn't load in time. The capture is kept. Try sending again.",
+      ),
+    ).toBeDefined();
+    expect(testState.createRequests).toEqual([]);
+    expect(testState.onSubmitted).not.toHaveBeenCalled();
+    expect(readNewConversationAnnotations(EPIC_ID)).toEqual([record]);
+  });
+
+  it("keeps the draft when the named host goes offline during a crop read", async () => {
+    recordNegotiatedHostManifest(HOST_ID, {
+      "epic.createChat": { major: 1, minor: 5 },
+    });
+    const crop = Promise.withResolvers<Uint8Array>();
+    imageStoreMocks.sessionImageBytes.mockReturnValue(null);
+    imageStoreMocks.getImageBytes.mockReturnValue(crop.promise);
+    const record = annotationRecord();
+    setNewConversationAnnotations(EPIC_ID, USER_ID, [record]);
+    const view = renderModal(TEXT);
+
+    submit();
+    expect(imageStoreMocks.getImageBytes).toHaveBeenCalledWith(CROP_HASH);
+    PLACEMENT_TARGET = { ...PLACEMENT_TARGET, namedHostDead: true };
+    view.rerender(<Harness />);
+    act(() => {
+      crop.resolve(CROP_BYTES);
+    });
+
+    expect(await screen.findByText(/Byhash Host is offline/)).toBeDefined();
+    expect(testState.createRequests).toEqual([]);
+    expect(testState.onSubmitted).not.toHaveBeenCalled();
+    expect(readNewConversationAnnotations(EPIC_ID)).toEqual([record]);
   });
 
   it("refuses inline on a host below the minor, creating nothing and keeping the card", async () => {
@@ -713,7 +786,7 @@ describe("new-conversation modal: browser-annotation sidecar", () => {
       "epic.createChat": { major: 1, minor: 4 },
     });
     const record = annotationRecord();
-    useNewConversationAnnotationStore.getState().add(EPIC_ID, record);
+    setNewConversationAnnotations(EPIC_ID, USER_ID, [record]);
     renderModal(TEXT);
 
     submit();
@@ -726,4 +799,61 @@ describe("new-conversation modal: browser-annotation sidecar", () => {
     expect(testState.createRequests).toHaveLength(0);
     expect(readNewConversationAnnotations(EPIC_ID)).toEqual([record]);
   });
+
+  it.each(["rejects", "refuses"] as const)(
+    "holds a reopened modal's Send until the host %s the create in flight",
+    async (outcome) => {
+      recordNegotiatedHostManifest(HOST_ID, {
+        "epic.createChat": { major: 1, minor: 5 },
+      });
+      const answer = Promise.withResolvers<unknown>();
+      testState.createChat.mockReturnValueOnce(answer.promise);
+      const record = annotationRecord();
+      setNewConversationAnnotations(EPIC_ID, USER_ID, [record]);
+      const first = renderModal(TEXT);
+
+      submit();
+      await waitFor(() => expect(testState.createRequests).toHaveLength(1));
+      expect(testState.onSubmitted).toHaveBeenCalledTimes(1);
+      first.unmount();
+      renderModal(TEXT);
+
+      const send = screen.getByRole("button", { name: "Send" });
+      expect(send).toHaveProperty("disabled", true);
+      // The button, and the editor's Enter, which is not behind it.
+      act(() => {
+        send.click();
+      });
+      submit();
+      expect(testState.onSubmitted).toHaveBeenCalledTimes(1);
+
+      act(() => {
+        if (outcome === "rejects") {
+          answer.reject(new Error("the host did not create it"));
+          return;
+        }
+        answer.resolve({
+          chatId: testState.createRequests[0].chatId,
+          refusal: {
+            kind: "missing-attachment-bytes",
+            message: "The host could not read an image.",
+            remedy: "Send it again.",
+          },
+        });
+      });
+      await waitFor(() => expect(send).toHaveProperty("disabled", false));
+      // Nothing the held presses started reached the host.
+      expect(testState.createRequests).toHaveLength(1);
+      expect(readNewConversationAnnotations(EPIC_ID)).toEqual([record]);
+
+      act(() => {
+        send.click();
+      });
+      await waitFor(() => expect(testState.createRequests).toHaveLength(2));
+      expect(
+        sentInitialMessage(testState.createRequests[1]).browserAnnotations,
+      ).toEqual([record]);
+      expect(testState.onSubmitted).toHaveBeenCalledTimes(2);
+    },
+  );
 });

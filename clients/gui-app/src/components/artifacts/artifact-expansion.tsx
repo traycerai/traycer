@@ -27,6 +27,7 @@ import {
   type FullscreenClaim,
 } from "@/lib/sandbox/overlay-owner";
 import { cn } from "@/lib/utils";
+import { useDialogSurfaceRef } from "@/components/ui/dialog-surfaces";
 import { SurfaceOverlayContainerContext } from "@/providers/surface-overlay-container-context";
 
 import {
@@ -105,6 +106,7 @@ export function ArtifactExpansion(props: {
   // State, not a ref: the portal containers below are published during render.
   // The element is created with the surface and never replaced.
   const [surface, setSurface] = useState<HTMLDialogElement | null>(null);
+  const surfaceRef = useDialogSurfaceRef<HTMLDialogElement>(setSurface);
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const escapeRef = useRef<ArtifactEscapeHandler | null>(null);
   const claimRef = useRef<FullscreenClaim | null>(null);
@@ -329,7 +331,7 @@ export function ArtifactExpansion(props: {
           value={expanded ? surface : null}
         >
           <dialog
-            ref={setSurface}
+            ref={surfaceRef}
             // An open `<dialog>` is a dialog to assistive tech, and this one
             // is always open (see the effect above) - but collapsed it is not
             // a dialog, it is the tile's own content, in place. `none`

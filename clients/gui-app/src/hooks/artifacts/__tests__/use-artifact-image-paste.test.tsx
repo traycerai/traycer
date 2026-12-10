@@ -23,9 +23,15 @@ import {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import * as Y from "yjs";
 import { Awareness } from "y-protocols/awareness";
+import { yUndoPluginKey } from "@tiptap/y-tiptap";
 import { buildArtifactExtensions, deriveCollabUser } from "@/editor-core";
 import type { ArtifactImagePreparation } from "@/hooks/artifacts/use-artifact-image-operations";
 import { useArtifactImagePaste } from "@/hooks/artifacts/use-artifact-image-paste";
+import {
+  artifactImagesSettled,
+  beginArtifactImageSettlement,
+  subscribeArtifactImageSettlement,
+} from "@/hooks/artifacts/artifact-image-settlement-barrier";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 const sessionHost = vi.hoisted(() => ({
@@ -90,7 +96,10 @@ vi.mock("@/lib/reportable-error-toast", () => ({
 }));
 
 function makeEditor(): Editor {
-  const ydoc = new Y.Doc();
+  return makeEditorForDoc(new Y.Doc());
+}
+
+function makeEditorForDoc(ydoc: Y.Doc): Editor {
   const fragment = ydoc.getXmlFragment("default");
   const awareness = new Awareness(ydoc);
   const user = deriveCollabUser({ userName: "P", email: "p@x.io" });
@@ -153,6 +162,15 @@ function countFragmentImages(fragment: Y.XmlFragment | Y.XmlElement): number {
   return count;
 }
 
+function fragmentImageElements(fragment: Y.XmlFragment): Y.XmlElement[] {
+  return fragment
+    .toArray()
+    .filter(
+      (child): child is Y.XmlElement =>
+        child instanceof Y.XmlElement && child.nodeName === "image",
+    );
+}
+
 function editorFragment(editor: Editor): Y.XmlFragment {
   const collaboration = editor.extensionManager.extensions.find(
     (extension) => extension.name === "collaboration",
@@ -169,6 +187,18 @@ function editorFragment(editor: Editor): Y.XmlFragment {
     throw new Error("expected collaboration fragment");
   }
   return fragment;
+}
+
+function editorUndoManager(editor: Editor): Y.UndoManager {
+  const undoState: unknown = yUndoPluginKey.getState(editor.state);
+  if (typeof undoState !== "object" || undoState === null) {
+    throw new Error("Expected collaborative undo");
+  }
+  const undoManager: unknown = Reflect.get(undoState, "undoManager");
+  if (!(undoManager instanceof Y.UndoManager)) {
+    throw new Error("Expected the collaborative UndoManager");
+  }
+  return undoManager;
 }
 
 function tinyPngFile(name: string): File {
@@ -201,6 +231,25 @@ function makeFileTransfer(files: ReadonlyArray<File>): {
     })),
     getData: () => "",
   };
+}
+
+function dispatchNativeDrop(
+  target: HTMLElement,
+  transfer: {
+    readonly files: ReadonlyArray<File>;
+    readonly types: ReadonlyArray<string>;
+    readonly items: ReadonlyArray<{
+      readonly kind: string;
+      readonly type: string;
+      getAsFile: () => File | null;
+    }>;
+    getData: (type: string) => string;
+  },
+): Event {
+  const event = new Event("drop", { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "dataTransfer", { value: transfer });
+  target.dispatchEvent(event);
+  return event;
 }
 
 function editorHasAbsolutePathOrCode(editor: Editor, path: string): boolean {
@@ -253,6 +302,8 @@ beforeEach(() => {
   reportableErrorToast.mockClear();
   resolveDroppedFilePaths.mockClear();
 });
+const noReadinessSubscription = (_listener: () => void) => () => undefined;
+
 describe("useArtifactImagePaste", () => {
   it("maps the paste selection while preparation is pending", async () => {
     let resolvePrepare = (_value: ArtifactImagePreparation): void => {
@@ -271,7 +322,10 @@ describe("useArtifactImagePaste", () => {
     });
     editor.commands.setTextSelection(1);
     const { result } = renderHook(() =>
-      useArtifactImagePaste(editor, "epic-1", "artifact-1"),
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
     );
 
     act(() => {
@@ -298,10 +352,174 @@ describe("useArtifactImagePaste", () => {
     editor.destroy();
   });
 
+  it("does not prepare or insert an image when admission is closed", async () => {
+    const editor = makeEditor();
+    const { result } = renderHook(() =>
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => false,
+        subscribe: noReadinessSubscription,
+      }),
+    );
+    act(() => {
+      result.current.paste.attachImageFiles([tinyPngFile("blocked.png")]);
+    });
+    await waitFor(() =>
+      expect(result.current.paste.isIngestingImages).toBe(false),
+    );
+    expect(prepareBytes).not.toHaveBeenCalled();
+    expect(commit).not.toHaveBeenCalled();
+    expect(countImages(editor)).toBe(0);
+    editor.destroy();
+  });
+
+  it("blocks image paste and drop at the real editor handlers while leaving text editing available", async () => {
+    const editor = makeEditor();
+    const { result } = renderHook(() =>
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => false,
+        subscribe: noReadinessSubscription,
+      }),
+    );
+    const transferZone = render(
+      <div
+        data-testid="gated-transfer-zone"
+        onPaste={result.current.paste.onPaste}
+        onDrop={result.current.paste.onDrop}
+      />,
+    );
+    const image = tinyPngFile("blocked.png");
+
+    fireEvent.paste(screen.getByTestId("gated-transfer-zone"), {
+      clipboardData: makeFileTransfer([image]),
+    });
+    fireEvent.drop(screen.getByTestId("gated-transfer-zone"), {
+      dataTransfer: makeFileTransfer([image]),
+    });
+    await waitFor(() => expect(countImages(editor)).toBe(0));
+    expect(prepareBytes).not.toHaveBeenCalled();
+    expect(commit).not.toHaveBeenCalled();
+
+    act(() => {
+      editor.commands.insertContent("still editable");
+    });
+    expect(editor.getText()).toContain("still editable");
+    transferZone.unmount();
+    editor.destroy();
+  });
+
+  it("aborts a prepared image when server admission closes during preparation", async () => {
+    let resolvePrepare = (_value: ArtifactImagePreparation): void => {
+      throw new Error("prepare promise was not initialized");
+    };
+    prepareBytes.mockImplementationOnce(
+      () =>
+        new Promise<ArtifactImagePreparation>((resolve) => {
+          resolvePrepare = resolve;
+        }),
+    );
+    const editor = makeEditor();
+    let ready = true;
+    let readinessChanged: () => void = () => undefined;
+    const subscribe = (listener: () => void) => {
+      readinessChanged = listener;
+      return () => {
+        readinessChanged = () => undefined;
+      };
+    };
+    const { result } = renderHook(() =>
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => ready,
+        subscribe,
+      }),
+    );
+
+    act(() => {
+      result.current.paste.attachImageFiles([tinyPngFile("pending.png")]);
+    });
+    await waitFor(() => expect(prepareBytes).toHaveBeenCalledTimes(1));
+    act(() => {
+      ready = false;
+      readinessChanged();
+      ready = true;
+      readinessChanged();
+    });
+    resolvePrepare({
+      ok: true,
+      operationId: "op-1",
+      attachmentHash: "hash-1",
+      mediaType: "image/png",
+      src: "images/hash-1.png",
+    });
+
+    await waitFor(() => {
+      expect(abort).toHaveBeenCalledWith("artifact-1", "op-1");
+    });
+    expect(countImages(editor)).toBe(0);
+    expect(commit).not.toHaveBeenCalled();
+    editor.destroy();
+  });
+
+  it("stops before preparing a later file when admission closes during its byte read", async () => {
+    let resolveSecondBytes = (_bytes: ArrayBuffer): void => {
+      throw new Error("second file byte read was not initialized");
+    };
+    const second = tinyPngFile("second.png");
+    Object.defineProperty(second, "arrayBuffer", {
+      value: () =>
+        new Promise<ArrayBuffer>((resolve) => {
+          resolveSecondBytes = resolve;
+        }),
+    });
+    prepareBytes.mockImplementation((_bytes: Uint8Array) => {
+      const operationId = `op-${String(prepareBytes.mock.calls.length)}`;
+      return Promise.resolve({
+        ok: true as const,
+        operationId,
+        attachmentHash: `hash-${operationId}`,
+        mediaType: "image/png" as const,
+        src: `images/${operationId}.png`,
+      });
+    });
+    const editor = makeEditor();
+    let ready = true;
+    let readinessChanged = (): void => undefined;
+    const subscribe = (listener: () => void) => {
+      readinessChanged = listener;
+      return () => {
+        readinessChanged = (): void => undefined;
+      };
+    };
+    const { result } = renderHook(() =>
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => ready,
+        subscribe,
+      }),
+    );
+
+    act(() => {
+      result.current.paste.attachImageFiles([tinyPngFile("first.png"), second]);
+    });
+    await waitFor(() => expect(prepareBytes).toHaveBeenCalledTimes(1));
+    ready = false;
+    act(readinessChanged);
+    resolveSecondBytes(new Uint8Array([1, 2, 3]).buffer);
+
+    await waitFor(() => {
+      expect(abort).toHaveBeenCalledWith("artifact-1", "op-1");
+    });
+    expect(prepareBytes).toHaveBeenCalledTimes(1);
+    expect(commit).not.toHaveBeenCalled();
+    expect(countImages(editor)).toBe(0);
+    editor.destroy();
+  });
+
   it("ingests a pasteable image at the caret and finishes with commit", async () => {
     const editor = makeEditor();
     const { result } = renderHook(() =>
-      useArtifactImagePaste(editor, "epic-1", "artifact-1"),
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
     );
 
     act(() => {
@@ -325,10 +543,669 @@ describe("useArtifactImagePaste", () => {
     editor.destroy();
   });
 
+  it("keeps the editor handoff waiting until failed Finish rolls back the inserted image", async () => {
+    let rejectFinish: (error: Error) => void = () => {
+      throw new Error("Finish was not started");
+    };
+    commit.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectFinish = reject;
+        }),
+    );
+    const editor = makeEditor();
+    const settled = vi.fn(() => expect(countImages(editor)).toBe(0));
+    const unsubscribe = subscribeArtifactImageSettlement(editor, settled);
+    const { result } = renderHook(() =>
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
+    );
+    act(() => result.current.paste.attachImageFiles([tinyPngFile("shot.png")]));
+    await waitFor(() => expect(countImages(editor)).toBe(1));
+    expect(artifactImagesSettled(editor)).toBe(false);
+    expect(settled).not.toHaveBeenCalled();
+    act(() => {
+      rejectFinish(new Error("synthetic failure"));
+    });
+    await waitFor(() => expect(artifactImagesSettled(editor)).toBe(true));
+    expect(settled).toHaveBeenCalledTimes(1);
+    expect(countImages(editor)).toBe(0);
+    unsubscribe();
+    editor.destroy();
+  });
+
+  it("keeps a surviving sibling unsettled after the origin editor closes until Finish rolls back", async () => {
+    let rejectFinish: (error: Error) => void = () => {
+      throw new Error("Finish was not started");
+    };
+    commit.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectFinish = reject;
+        }),
+    );
+    const ydoc = new Y.Doc();
+    const origin = makeEditorForDoc(ydoc);
+    const sibling = makeEditorForDoc(ydoc);
+    const siblingSettled = vi.fn(() => expect(countImages(sibling)).toBe(0));
+    const unsubscribe = subscribeArtifactImageSettlement(
+      sibling,
+      siblingSettled,
+    );
+    const hook = renderHook(() =>
+      useArtifactImagePaste(origin, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
+    );
+    act(() =>
+      hook.result.current.paste.attachImageFiles([tinyPngFile("a.png")]),
+    );
+    await waitFor(() => {
+      expect(countImages(origin)).toBe(1);
+      expect(countImages(sibling)).toBe(1);
+      expect(commit).toHaveBeenCalledWith("artifact-1", "op-1");
+    });
+    hook.unmount();
+    act(() => origin.destroy());
+    expect(artifactImagesSettled(sibling)).toBe(false);
+    expect(siblingSettled).not.toHaveBeenCalled();
+
+    act(() => rejectFinish(new Error("synthetic failure")));
+    await waitFor(() => expect(artifactImagesSettled(sibling)).toBe(true));
+    expect(siblingSettled).toHaveBeenCalledTimes(1);
+    expect(countImages(sibling)).toBe(0);
+    unsubscribe();
+    sibling.destroy();
+  });
+
+  it("keeps a shared callback subscribed on a sibling after the other sibling unsubscribes", () => {
+    const ydoc = new Y.Doc();
+    const first = makeEditorForDoc(ydoc);
+    const second = makeEditorForDoc(ydoc);
+    const wake = vi.fn();
+    const stopFirst = subscribeArtifactImageSettlement(first, wake);
+    const stopSecond = subscribeArtifactImageSettlement(second, wake);
+    stopFirst();
+    act(() => beginArtifactImageSettlement(second)());
+    expect(wake).toHaveBeenCalledTimes(1);
+    stopSecond();
+    act(() => beginArtifactImageSettlement(second)());
+    expect(wake).toHaveBeenCalledTimes(1);
+    first.destroy();
+    second.destroy();
+  });
+
+  it("rolls back an image restored by redo without removing an identical image", async () => {
+    let rejectFinish: (error: Error) => void = () => {
+      throw new Error("Finish was not started");
+    };
+    commit.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectFinish = reject;
+        }),
+    );
+    const editor = makeEditor();
+    const duplicateImage = {
+      type: "image",
+      attrs: {
+        src: "images/hash-1.png",
+        alt: "shot.png",
+        attachmentHash: "hash-1",
+        mediaType: "image/png",
+      },
+    };
+    editor.commands.setContent({
+      type: "doc",
+      content: [duplicateImage, { type: "paragraph" }],
+    });
+    editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+    editorUndoManager(editor).stopCapturing();
+    const fragment = editorFragment(editor);
+    const unrelatedImage = fragmentImageElements(fragment).at(0);
+    if (unrelatedImage === undefined) {
+      throw new Error("Expected the pre-existing collaborative image");
+    }
+    const settled = vi.fn(() => expect(countImages(editor)).toBe(1));
+    const unsubscribe = subscribeArtifactImageSettlement(editor, settled);
+    const { result } = renderHook(() =>
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
+    );
+
+    act(() => result.current.paste.attachImageFiles([tinyPngFile("shot.png")]));
+    await waitFor(() => {
+      expect(countImages(editor)).toBe(2);
+      expect(commit).toHaveBeenCalledWith("artifact-1", "op-1");
+    });
+    expect(artifactImagesSettled(editor)).toBe(false);
+    expect(settled).not.toHaveBeenCalled();
+    const firstInsertedImage = fragmentImageElements(fragment).at(1);
+    if (
+      firstInsertedImage === undefined ||
+      firstInsertedImage === unrelatedImage
+    ) {
+      throw new Error("Expected a distinct inserted Y.XmlElement");
+    }
+
+    act(() => {
+      expect(editor.commands.undo()).toBe(true);
+    });
+    await waitFor(() => expect(countImages(editor)).toBe(1));
+    act(() => {
+      expect(editor.commands.redo()).toBe(true);
+    });
+    await waitFor(() => expect(countImages(editor)).toBe(2));
+    const restoredImage = fragmentImageElements(fragment).at(1);
+    if (restoredImage === undefined || restoredImage === firstInsertedImage) {
+      throw new Error("Expected redo to restore a new Y.XmlElement identity");
+    }
+    expect(restoredImage).not.toBe(unrelatedImage);
+    expect(artifactImagesSettled(editor)).toBe(false);
+    expect(settled).not.toHaveBeenCalled();
+
+    act(() => rejectFinish(new Error("synthetic failure")));
+    await waitFor(() => expect(artifactImagesSettled(editor)).toBe(true));
+    expect(settled).toHaveBeenCalledTimes(1);
+    expect(countImages(editor)).toBe(1);
+    expect(fragmentImageElements(fragment)).toEqual([unrelatedImage]);
+    expect(unrelatedImage.getAttributes()).toEqual(duplicateImage.attrs);
+    unsubscribe();
+    editor.destroy();
+  });
+
+  it("does not restore a failed image when redone while preserving unrelated history", async () => {
+    let rejectFinish: (error: Error) => void = () => {
+      throw new Error("Finish was not started");
+    };
+    commit.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectFinish = reject;
+        }),
+    );
+    const editor = makeEditor();
+    const duplicateImage = {
+      type: "image",
+      attrs: {
+        src: "images/hash-1.png",
+        alt: "shot.png",
+        attachmentHash: "hash-1",
+        mediaType: "image/png",
+      },
+    };
+    editor.commands.setContent({
+      type: "doc",
+      content: [duplicateImage, { type: "paragraph" }],
+    });
+    const fragment = editorFragment(editor);
+    const unrelatedImage = fragmentImageElements(fragment).at(0);
+    if (unrelatedImage === undefined) {
+      throw new Error("Expected the pre-existing collaborative image");
+    }
+    const undoManager = editorUndoManager(editor);
+    undoManager.stopCapturing();
+    editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+    editor.commands.insertContent("unrelated edit");
+    undoManager.stopCapturing();
+    const { result } = renderHook(() =>
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
+    );
+
+    act(() => result.current.paste.attachImageFiles([tinyPngFile("shot.png")]));
+    await waitFor(() => {
+      expect(countImages(editor)).toBe(2);
+      expect(commit).toHaveBeenCalledWith("artifact-1", "op-1");
+    });
+    act(() => {
+      expect(editor.commands.undo()).toBe(true);
+    });
+    await waitFor(() => expect(countImages(editor)).toBe(1));
+    expect(editor.getText()).toContain("unrelated edit");
+
+    act(() => rejectFinish(new Error("synthetic failure")));
+    await waitFor(() => expect(artifactImagesSettled(editor)).toBe(true));
+    expect(countImages(editor)).toBe(1);
+    expect(fragmentImageElements(fragment)).toEqual([unrelatedImage]);
+    expect(unrelatedImage.getAttributes()).toEqual(duplicateImage.attrs);
+
+    act(() => {
+      editor.commands.redo();
+    });
+    await waitFor(() => expect(countImages(editor)).toBe(1));
+    expect(fragmentImageElements(fragment)).toEqual([unrelatedImage]);
+    expect(editor.getText()).toContain("unrelated edit");
+
+    act(() => {
+      expect(editor.commands.undo()).toBe(true);
+    });
+    // The insertion also split a paragraph; undo that surviving structural
+    // change before undoing the earlier, independent text edit.
+    if (editor.getText().includes("unrelated edit")) {
+      act(() => {
+        expect(editor.commands.undo()).toBe(true);
+      });
+    }
+    await waitFor(() =>
+      expect(editor.getText()).not.toContain("unrelated edit"),
+    );
+    expect(countImages(editor)).toBe(1);
+    act(() => {
+      expect(editor.commands.redo()).toBe(true);
+    });
+    await waitFor(() => expect(editor.getText()).toContain("unrelated edit"));
+    expect(countImages(editor)).toBe(1);
+    expect(fragmentImageElements(fragment)).toEqual([unrelatedImage]);
+    editor.destroy();
+  });
+
+  it("keeps a sibling editor from redoing a failed pending image in a shared document", async () => {
+    let rejectFinish: (error: Error) => void = () => {
+      throw new Error("Finish was not started");
+    };
+    commit.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectFinish = reject;
+        }),
+    );
+    const ydoc = new Y.Doc();
+    const editorA = makeEditorForDoc(ydoc);
+    const editorB = makeEditorForDoc(ydoc);
+    const duplicateImage = {
+      type: "image",
+      attrs: {
+        src: "images/hash-1.png",
+        alt: "shot.png",
+        attachmentHash: "hash-1",
+        mediaType: "image/png",
+      },
+    };
+    editorA.commands.setContent({
+      type: "doc",
+      content: [duplicateImage, { type: "paragraph" }],
+    });
+    await waitFor(() => expect(countImages(editorB)).toBe(1));
+    const fragment = editorFragment(editorA);
+    const unrelatedImage = fragmentImageElements(fragment).at(0);
+    if (unrelatedImage === undefined) {
+      throw new Error("Expected the pre-existing collaborative image");
+    }
+    const undoManagerB = editorUndoManager(editorB);
+    undoManagerB.stopCapturing();
+    editorB.commands.setTextSelection(editorB.state.doc.content.size - 1);
+    editorB.commands.insertContent("sibling history");
+    undoManagerB.stopCapturing();
+    const settled = vi.fn(() => expect(countImages(editorA)).toBe(1));
+    const unsubscribe = subscribeArtifactImageSettlement(editorA, settled);
+    const hookA = renderHook(() =>
+      useArtifactImagePaste(editorA, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
+    );
+    const hookB = renderHook(() =>
+      useArtifactImagePaste(editorB, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
+    );
+
+    act(() =>
+      hookA.result.current.paste.attachImageFiles([tinyPngFile("shot.png")]),
+    );
+    await waitFor(() => {
+      expect(countImages(editorA)).toBe(2);
+      expect(countImages(editorB)).toBe(2);
+      expect(commit).toHaveBeenCalledWith("artifact-1", "op-1");
+    });
+    expect(artifactImagesSettled(editorA)).toBe(false);
+    act(() => {
+      expect(editorB.commands.undo()).toBe(true);
+    });
+    await waitFor(() => {
+      expect(countImages(editorA)).toBe(1);
+      expect(countImages(editorB)).toBe(1);
+    });
+
+    act(() => rejectFinish(new Error("synthetic failure")));
+    await waitFor(() => expect(artifactImagesSettled(editorA)).toBe(true));
+    expect(settled).toHaveBeenCalledTimes(1);
+    act(() => {
+      editorB.commands.redo();
+    });
+    await waitFor(() => {
+      expect(countImages(editorA)).toBe(1);
+      expect(countImages(editorB)).toBe(1);
+    });
+    expect(fragmentImageElements(fragment)).toEqual([unrelatedImage]);
+    expect(unrelatedImage.getAttributes()).toEqual(duplicateImage.attrs);
+
+    act(() => {
+      expect(editorB.commands.undo()).toBe(true);
+    });
+    if (editorA.getText().includes("sibling history")) {
+      act(() => {
+        expect(editorB.commands.undo()).toBe(true);
+      });
+    }
+    await waitFor(() =>
+      expect(editorA.getText()).not.toContain("sibling history"),
+    );
+    expect(countImages(editorA)).toBe(1);
+    act(() => {
+      expect(editorB.commands.redo()).toBe(true);
+    });
+    await waitFor(() => expect(editorA.getText()).toContain("sibling history"));
+    expect(countImages(editorA)).toBe(1);
+    expect(fragmentImageElements(fragment)).toEqual([unrelatedImage]);
+    unsubscribe();
+    hookA.unmount();
+    hookB.unmount();
+    editorA.destroy();
+    editorB.destroy();
+    ydoc.destroy();
+  });
+
+  it.each(["same editor", "sibling editor"] as const)(
+    "does not undo a failed image back into the document after Delete in the %s",
+    async (deleteBy) => {
+      let rejectFinish: (error: Error) => void = () => {
+        throw new Error("Finish was not started");
+      };
+      commit.mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectFinish = reject;
+          }),
+      );
+      const ydoc = new Y.Doc();
+      const editor = makeEditorForDoc(ydoc);
+      const deleteEditor =
+        deleteBy === "same editor" ? editor : makeEditorForDoc(ydoc);
+      const duplicateImage = {
+        type: "image",
+        attrs: {
+          src: "images/hash-1.png",
+          alt: "shot.png",
+          attachmentHash: "hash-1",
+          mediaType: "image/png",
+        },
+      };
+      editor.commands.setContent({
+        type: "doc",
+        content: [duplicateImage, { type: "paragraph" }],
+      });
+      if (deleteEditor !== editor) {
+        await waitFor(() => expect(countImages(deleteEditor)).toBe(1));
+      }
+      const fragment = editorFragment(editor);
+      const unrelatedImage = fragmentImageElements(fragment).at(0);
+      if (unrelatedImage === undefined) {
+        throw new Error("Expected the pre-existing collaborative image");
+      }
+      const undoManager = editorUndoManager(deleteEditor);
+      undoManager.stopCapturing();
+      deleteEditor.commands.setTextSelection(
+        deleteEditor.state.doc.content.size - 1,
+      );
+      deleteEditor.commands.insertContent("unrelated delete history");
+      undoManager.stopCapturing();
+      const hookA = renderHook(() =>
+        useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+          canInsert: () => true,
+          subscribe: noReadinessSubscription,
+        }),
+      );
+      const hookB =
+        deleteEditor === editor
+          ? null
+          : renderHook(() =>
+              useArtifactImagePaste(deleteEditor, "epic-1", "artifact-1", {
+                canInsert: () => true,
+                subscribe: noReadinessSubscription,
+              }),
+            );
+
+      act(() =>
+        hookA.result.current.paste.attachImageFiles([tinyPngFile("shot.png")]),
+      );
+      await waitFor(() => {
+        expect(countImages(editor)).toBe(2);
+        expect(countImages(deleteEditor)).toBe(2);
+        expect(commit).toHaveBeenCalledWith("artifact-1", "op-1");
+      });
+      const imagePositions: number[] = [];
+      deleteEditor.state.doc.descendants((node, position) => {
+        if (node.type.name === "image") imagePositions.push(position);
+        return true;
+      });
+      const insertedImagePosition = imagePositions.at(1);
+      if (insertedImagePosition === undefined) {
+        throw new Error("Expected the pending image position");
+      }
+      act(() => {
+        deleteEditor.commands.setNodeSelection(insertedImagePosition);
+        deleteEditor.commands.keyboardShortcut("Delete");
+      });
+      await waitFor(() => {
+        expect(countImages(editor)).toBe(1);
+        expect(countImages(deleteEditor)).toBe(1);
+      });
+      expect(editor.getText()).toContain("unrelated delete history");
+
+      act(() => rejectFinish(new Error("synthetic failure")));
+      await waitFor(() => expect(artifactImagesSettled(editor)).toBe(true));
+      expect(countImages(editor)).toBe(1);
+      expect(fragmentImageElements(fragment)).toEqual([unrelatedImage]);
+
+      act(() => {
+        deleteEditor.commands.undo();
+      });
+      await waitFor(() => expect(countImages(editor)).toBe(1));
+      expect(countImages(deleteEditor)).toBe(1);
+      expect(fragmentImageElements(fragment)).toEqual([unrelatedImage]);
+      expect(editor.getText()).toContain("unrelated delete history");
+      act(() => {
+        expect(deleteEditor.commands.undo()).toBe(true);
+      });
+      await waitFor(() =>
+        expect(editor.getText()).not.toContain("unrelated delete history"),
+      );
+      expect(countImages(editor)).toBe(1);
+      act(() => {
+        expect(deleteEditor.commands.redo()).toBe(true);
+      });
+      await waitFor(() =>
+        expect(editor.getText()).toContain("unrelated delete history"),
+      );
+      expect(countImages(editor)).toBe(1);
+      expect(fragmentImageElements(fragment)).toEqual([unrelatedImage]);
+      hookA.unmount();
+      hookB?.unmount();
+      editor.destroy();
+      if (deleteEditor !== editor) deleteEditor.destroy();
+      ydoc.destroy();
+    },
+  );
+
+  it.each(["same editor", "sibling editor"] as const)(
+    "blocks dragstart for a pending image in the %s but permits text-only dragstart",
+    async (dragFrom) => {
+      let rejectFinish: (error: Error) => void = () => {
+        throw new Error("Finish was not started");
+      };
+      commit.mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectFinish = reject;
+          }),
+      );
+      const ydoc = new Y.Doc();
+      const editorA = makeEditorForDoc(ydoc);
+      const editorB = makeEditorForDoc(ydoc);
+      const duplicateImage = {
+        type: "image",
+        attrs: {
+          src: "images/hash-1.png",
+          alt: "shot.png",
+          attachmentHash: "hash-1",
+          mediaType: "image/png",
+        },
+      };
+      editorA.commands.setContent({
+        type: "doc",
+        content: [
+          duplicateImage,
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "move this text" }],
+          },
+        ],
+      });
+      await waitFor(() => expect(countImages(editorB)).toBe(1));
+      const unrelatedImage = fragmentImageElements(editorFragment(editorA)).at(
+        0,
+      );
+      if (unrelatedImage === undefined) {
+        throw new Error("Expected the pre-existing collaborative image");
+      }
+      const dragEditor = dragFrom === "same editor" ? editorA : editorB;
+      const hookA = renderHook(() =>
+        useArtifactImagePaste(editorA, "epic-1", "artifact-1", {
+          canInsert: () => true,
+          subscribe: noReadinessSubscription,
+        }),
+      );
+      const hookB = renderHook(() =>
+        useArtifactImagePaste(editorB, "epic-1", "artifact-1", {
+          canInsert: () => true,
+          subscribe: noReadinessSubscription,
+        }),
+      );
+      act(() =>
+        hookA.result.current.paste.attachImageFiles([tinyPngFile("shot.png")]),
+      );
+      await waitFor(() => {
+        expect(countImages(editorA)).toBe(2);
+        expect(countImages(editorB)).toBe(2);
+        expect(commit).toHaveBeenCalledWith("artifact-1", "op-1");
+      });
+      const imagePositions: number[] = [];
+      dragEditor.state.doc.descendants((node, position) => {
+        if (node.type.name === "image") imagePositions.push(position);
+        return true;
+      });
+      const committedImagePosition = imagePositions.at(0);
+      const pendingImagePosition = imagePositions.at(1);
+      if (
+        committedImagePosition === undefined ||
+        pendingImagePosition === undefined
+      ) {
+        throw new Error("Expected the pending image in the selected document");
+      }
+      const textPositions: number[] = [];
+      dragEditor.state.doc.descendants((node, position) => {
+        if (node.isText && node.text === "move this text") {
+          textPositions.push(position);
+        }
+        return true;
+      });
+      const textPosition = textPositions.at(0);
+      if (textPosition === undefined) {
+        throw new Error("Expected selectable synthetic text");
+      }
+      act(() => {
+        dragEditor.commands.setTextSelection(textPosition);
+      });
+      expect(dragEditor.state.selection.empty).toBe(true);
+      const externalTextDrop = dispatchNativeDrop(dragEditor.view.dom, {
+        files: [],
+        types: ["text/plain"],
+        items: [],
+        getData: (type) =>
+          type === "text/plain" ? "synthetic external text" : "",
+      });
+      expect(externalTextDrop.defaultPrevented).toBe(false);
+      const externalImage = tinyPngFile("external.png");
+      const externalImageDrop = dispatchNativeDrop(dragEditor.view.dom, {
+        files: [externalImage],
+        types: ["Files"],
+        items: [
+          {
+            kind: "file",
+            type: externalImage.type,
+            getAsFile: () => externalImage,
+          },
+        ],
+        getData: () => "",
+      });
+      expect(externalImageDrop.defaultPrevented).toBe(false);
+
+      act(() => {
+        dragEditor.commands.setNodeSelection(committedImagePosition);
+      });
+      const committedImageDragStart = new Event("dragstart", {
+        bubbles: true,
+        cancelable: true,
+      });
+      dragEditor.view.dom.dispatchEvent(committedImageDragStart);
+      expect(committedImageDragStart.defaultPrevented).toBe(false);
+
+      act(() => {
+        dragEditor.commands.setNodeSelection(pendingImagePosition);
+      });
+      const imageDragStart = new Event("dragstart", {
+        bubbles: true,
+        cancelable: true,
+      });
+      dragEditor.view.dom.dispatchEvent(imageDragStart);
+      expect(imageDragStart.defaultPrevented).toBe(true);
+
+      act(() => {
+        dragEditor.commands.setTextSelection({
+          from: textPosition,
+          to: textPosition + "move this text".length,
+        });
+      });
+      const textDragStart = new Event("dragstart", {
+        bubbles: true,
+        cancelable: true,
+      });
+      dragEditor.view.dom.dispatchEvent(textDragStart);
+      expect(textDragStart.defaultPrevented).toBe(false);
+
+      act(() => rejectFinish(new Error("synthetic failure")));
+      await waitFor(() => expect(artifactImagesSettled(editorA)).toBe(true));
+      expect(countImages(editorA)).toBe(1);
+      expect(countImages(editorB)).toBe(1);
+      expect(fragmentImageElements(editorFragment(editorA))).toEqual([
+        unrelatedImage,
+      ]);
+      expect(unrelatedImage.getAttributes()).toEqual(duplicateImage.attrs);
+      hookA.unmount();
+      hookB.unmount();
+      editorA.destroy();
+      editorB.destroy();
+      ydoc.destroy();
+    },
+  );
+
   it("restores a text caret when undo removes a pasted image", async () => {
     const editor = makeEditor();
     const { result } = renderHook(() =>
-      useArtifactImagePaste(editor, "epic-1", "artifact-1"),
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
     );
 
     act(() => {
@@ -360,7 +1237,10 @@ describe("useArtifactImagePaste", () => {
     const editor = makeEditor();
     editor.setEditable(false);
     const { result } = renderHook(() =>
-      useArtifactImagePaste(editor, "epic-1", "artifact-1"),
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
     );
 
     act(() => {
@@ -381,7 +1261,10 @@ describe("useArtifactImagePaste", () => {
     );
     const editor = makeEditor();
     const { result } = renderHook(() =>
-      useArtifactImagePaste(editor, "epic-1", "artifact-1"),
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
     );
 
     act(() => {
@@ -404,7 +1287,10 @@ describe("useArtifactImagePaste", () => {
     );
     const editor = makeEditor();
     const { result } = renderHook(() =>
-      useArtifactImagePaste(editor, "epic-1", "artifact-1"),
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
     );
 
     act(() => {
@@ -425,7 +1311,10 @@ describe("useArtifactImagePaste", () => {
     );
     const editor = makeEditor();
     const { result } = renderHook(() =>
-      useArtifactImagePaste(editor, "epic-1", "artifact-1"),
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
     );
 
     act(() => {
@@ -464,7 +1353,10 @@ describe("useArtifactImagePaste", () => {
 
       const editor = makeEditor();
       const { result } = renderHook(() =>
-        useArtifactImagePaste(editor, "epic-1", "artifact-1"),
+        useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+          canInsert: () => true,
+          subscribe: noReadinessSubscription,
+        }),
       );
 
       act(() => {
@@ -502,7 +1394,10 @@ describe("useArtifactImagePaste", () => {
     commit.mockRejectedValueOnce(error);
     const editor = makeEditor();
     const { result } = renderHook(() =>
-      useArtifactImagePaste(editor, "epic-1", "artifact-1"),
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
     );
 
     act(() => {
@@ -524,7 +1419,10 @@ describe("useArtifactImagePaste", () => {
     );
     const editor = makeEditor();
     const { result } = renderHook(() =>
-      useArtifactImagePaste(editor, "epic-1", "artifact-1"),
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
     );
 
     act(() => {
@@ -568,7 +1466,10 @@ describe("useArtifactImagePaste", () => {
 
     const editor = makeEditor();
     const { result } = renderHook(() =>
-      useArtifactImagePaste(editor, "epic-1", "artifact-1"),
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
     );
 
     act(() => {
@@ -619,7 +1520,10 @@ describe("useArtifactImagePaste", () => {
 
     const editor = makeEditor();
     const { result } = renderHook(() =>
-      useArtifactImagePaste(editor, "epic-1", "artifact-1"),
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
     );
 
     act(() => {
@@ -648,7 +1552,10 @@ describe("useArtifactImagePaste", () => {
     const editor = makeEditor();
     const fragment = editorFragment(editor);
     const { result } = renderHook(() =>
-      useArtifactImagePaste(editor, "epic-1", "artifact-1"),
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
     );
 
     act(() => {
@@ -669,7 +1576,10 @@ describe("useArtifactImagePaste", () => {
   it("rejects oversized images before prepare and classifies non-images as skips", async () => {
     const editor = makeEditor();
     const { result } = renderHook(() =>
-      useArtifactImagePaste(editor, "epic-1", "artifact-1"),
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
     );
 
     const oversized = new File(
@@ -708,7 +1618,10 @@ describe("useArtifactImagePaste", () => {
     const editor = makeEditor();
     const initialText = editor.getText();
     const { result } = renderHook(() =>
-      useArtifactImagePaste(editor, "epic-1", "artifact-1"),
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
     );
 
     render(

@@ -28,10 +28,14 @@ import {
 import {
   useEnvironmentCloud,
   useEnvironmentCloudOwnRead,
+  useEnvironmentHandOver,
 } from "@/hooks/environment/use-environment-cloud";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
-import { environmentCloudHostError } from "@/lib/environment/environment-cloud-calls";
+import {
+  environmentCloudHostError,
+  type EnvironmentHandOver,
+} from "@/lib/environment/environment-cloud-calls";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 import { withHostQueryErrorBoundary } from "@/lib/query/host-query-error-boundary";
 import { environmentMutationKeys } from "@/lib/query-keys/environment-mutation-keys";
@@ -91,6 +95,7 @@ export type TeamReviewMutation = UseMutationResult<
 
 interface TeamReviewPress {
   readonly cloud: EnvironmentCloud;
+  readonly handOver: EnvironmentHandOver;
   readonly environmentId: string;
   readonly choice: HeldApplyChoice;
   readonly entry: Pick<
@@ -110,12 +115,14 @@ function executeTeamReviewChoice(
       if (press.entry === null) return { outcome: "gone" };
       if (!press.allowed) return { outcome: "forbidden" };
       try {
-        return await applyReviewChoice(
+        const applied = await applyReviewChoice(
           press.cloud,
           press.environmentId,
           press.entry,
           press.choice,
         );
+        await press.handOver(press.environmentId);
+        return applied;
       } catch (error) {
         throw environmentCloudHostError(APPLY_METHOD, error);
       } finally {
@@ -139,6 +146,7 @@ export function useTeamEnvironmentReviewApply(
 ): TeamReviewMutation {
   const queries = useQueryClient();
   const source = useEnvironmentCloud();
+  const handOver = useEnvironmentHandOver();
   const auth = useHostBinding()?.auth ?? null;
   const metadata = useAuthStore((state) => state.contextMetadata);
   const identityGeneration =
@@ -172,6 +180,7 @@ export function useTeamEnvironmentReviewApply(
             };
       return {
         cloud,
+        handOver,
         environmentId,
         choice,
         entry,

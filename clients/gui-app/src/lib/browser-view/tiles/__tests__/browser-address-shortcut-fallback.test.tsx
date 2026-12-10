@@ -11,6 +11,7 @@ import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import { useScreencastArmedStore } from "@/stores/screencast-armed-store";
 import { PaneFocusProbeContext } from "@/components/epic-tabs/pane-visibility-context";
 import { useAddressDraft } from "@/components/epic-canvas/renderers/use-address-draft";
+import { OpenDialogSurface } from "@/components/ui/__tests__/open-dialog-surface";
 import { useBrowserAddressShortcut } from "@/lib/browser-view/tiles/browser-address-shortcut";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
@@ -316,10 +317,7 @@ describe("focusBrowserAddressForShortcut fallback through the real KeybindingPro
         <AddressProbe enabled label="a" />
       </KeybindingProvider>,
     );
-    const dialog = document.createElement("div");
-    dialog.setAttribute("role", "dialog");
-    dialog.setAttribute("data-state", "open");
-    document.body.appendChild(dialog);
+    render(<OpenDialogSurface />);
     document.body.focus();
 
     act(() => {

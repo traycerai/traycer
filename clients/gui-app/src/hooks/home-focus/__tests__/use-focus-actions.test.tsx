@@ -113,14 +113,21 @@ function renderActions() {
 /** A managed-command row built through the real builder, so its `key`
  * carries a genuine parseable address rather than a hand-typed literal. */
 function managedCommandRow(
-  overrides: Partial<{ hostId: string | null; commandId: string }>,
+  overrides: Partial<{
+    hostId: string | null;
+    commandId: string;
+    shellHostId: string;
+  }>,
 ): FocusBackgroundRow {
   const chat = makeFocusBackgroundChat({
     epicId: "epic-1",
     chatId: "chat-1",
     hostId: overrides.hostId === undefined ? "host-1" : overrides.hostId,
     managedCommands: [
-      makeManagedCommand({ id: overrides.commandId ?? "cmd-1" }),
+      {
+        ...makeManagedCommand({ id: overrides.commandId ?? "cmd-1" }),
+        hostId: overrides.shellHostId ?? null,
+      },
     ],
   });
   const [row] = buildFocusBackground([chat], []);
@@ -193,7 +200,12 @@ describe("useFocusActions", () => {
       });
 
       expect(stopManagedCommandMutateMock).toHaveBeenCalledExactlyOnceWith(
-        { hostId: "host-1", epicId: "epic-1", commandId: "cmd-1" },
+        {
+          hostId: "host-1",
+          epicId: "epic-1",
+          commandId: "cmd-1",
+          chat: null,
+        },
         expect.anything(),
       );
     });
@@ -216,6 +228,41 @@ describe("useFocusActions", () => {
       result.current.stopManagedCommand(row);
 
       expect(stopManagedCommandMutateMock).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("a shell on another computer", () => {
+    it("stops it on the computer it runs on, naming the chat that can hold the stop", () => {
+      const row = managedCommandRow({ shellHostId: "host-2" });
+      const result = renderActions();
+
+      act(() => {
+        result.current.stopManagedCommand(row);
+      });
+
+      expect(stopManagedCommandMutateMock).toHaveBeenCalledExactlyOnceWith(
+        {
+          hostId: "host-2",
+          epicId: "epic-1",
+          commandId: "cmd-1",
+          chat: { hostId: "host-1", chatId: "chat-1" },
+        },
+        expect.anything(),
+      );
+    });
+
+    it("opens its chat on the chat's own host", () => {
+      const row = managedCommandRow({ shellHostId: "host-2" });
+      const result = renderActions();
+
+      result.current.openBackground(row);
+
+      expect(routeNotificationForHostMock).toHaveBeenCalledExactlyOnceWith(
+        navigateMock,
+        { kind: "chat", epicId: row.epicId, chatId: row.chatId },
+        expect.any(Number),
+        { originHostId: "host-1", effectiveHostId: "effective-host-1" },
+      );
     });
   });
 

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { highestSharedMajor } from "@traycer/protocol/framework/compat-helpers";
 import {
   checkCompatibility,
+  selectConnectionManifestForPeer,
   mergeConnectionManifests,
   SERVES_EVERY_INSTALLED_MAJOR,
   splitConnectionManifest,
@@ -27,10 +29,29 @@ const ARTIFACT_VERSION_METHODS = [
   "epic.artifactVersionSettings.clearHistory",
 ] as const;
 
-/** The latest minor of a method's major 1, where it is not 0. */
-const LATEST_MINORS: Partial<
-  Record<(typeof ARTIFACT_VERSION_METHODS)[number], number>
-> = { "epic.deletedArtifacts.list": 1 };
+/** What a method advertises, where it is not 1.0. */
+const ADVERTISED: Partial<
+  Record<
+    (typeof ARTIFACT_VERSION_METHODS)[number],
+    { major: number; minor: number }
+  >
+> = {
+  "epic.deletedArtifacts.list": {
+    major: 2,
+    minor: 0,
+  },
+  "epic.deletedArtifacts.read": {
+    major: 2,
+    minor: 0,
+  },
+  "epic.deletedArtifacts.revive": {
+    major: 2,
+    minor: 0,
+  },
+};
+
+const advertised = (method: (typeof ARTIFACT_VERSION_METHODS)[number]) =>
+  ADVERTISED[method] ?? { major: 1, minor: 0 };
 
 const HASH = "a".repeat(64);
 
@@ -47,10 +68,7 @@ describe("artifact-versioning handshake compatibility", () => {
       expect(RELEASED_FLOOR_METHOD_NAMES).not.toContain(method);
       expect(releasedMethodNames).not.toContain(method);
       expect(current.manifest[method]).toBeUndefined();
-      expect(current.optionalManifest[method]).toEqual({
-        major: 1,
-        minor: LATEST_MINORS[method] ?? 0,
-      });
+      expect(current.optionalManifest[method]).toEqual(advertised(method));
       expect(hostRpcRegistry[method].degrade).toEqual({ kind: "unsupported" });
     },
   );
@@ -95,10 +113,7 @@ describe("artifact-versioning handshake compatibility", () => {
       ),
     ).toEqual({ ok: true });
     for (const method of ARTIFACT_VERSION_METHODS) {
-      expect(negotiatedManifest[method]).toEqual({
-        major: 1,
-        minor: LATEST_MINORS[method] ?? 0,
-      });
+      expect(negotiatedManifest[method]).toEqual(advertised(method));
     }
   });
 });
@@ -197,4 +212,50 @@ describe("artifact-versioning protocol shapes", () => {
       }),
     ).toEqual({ epicId: "epic-1", artifactId: "artifact-1" });
   });
+});
+
+describe("the Deleted RPCs serve major 2 only", () => {
+  const current = splitConnectionManifest(
+    hostRpcRegistry,
+    RELEASED_FLOOR_METHOD_NAMES,
+    SERVES_EVERY_INSTALLED_MAJOR,
+  );
+
+  it.each([
+    "epic.deletedArtifacts.list",
+    "epic.deletedArtifacts.read",
+    "epic.deletedArtifacts.revive",
+  ] as const)("%s has no major 1 to serve or advertise", (method) => {
+    expect(
+      Object.keys(hostRpcRegistry[method]).filter((k) => /^\d+$/.test(k)),
+    ).toEqual(["2"]);
+    const advertisedEntry = current.optionalManifest[method];
+    expect(
+      advertisedEntry?.supportedMajors ?? [advertisedEntry?.major],
+    ).toEqual([2]);
+  });
+
+  it.each([
+    "epic.deletedArtifacts.list",
+    "epic.deletedArtifacts.read",
+    "epic.deletedArtifacts.revive",
+  ] as const)(
+    "%s negotiates no version with a peer that only speaks 1.0",
+    (method) => {
+      const host = current.optionalManifest[method];
+      if (host === undefined) throw new Error("the method is not advertised");
+      expect(highestSharedMajor(host, { major: 1, minor: 0 })).toBeNull();
+      // The method degrades per call instead of failing the handshake.
+      expect(hostRpcRegistry[method].degrade).toEqual({ kind: "unsupported" });
+      const own = mergeConnectionManifests(
+        current.manifest,
+        current.optionalManifest,
+      );
+      const selected = selectConnectionManifestForPeer(hostRpcRegistry, own, {
+        ...own,
+        [method]: { major: 1, minor: 0 },
+      });
+      expect(selected[method]).toEqual({ major: 2, minor: 0 });
+    },
+  );
 });

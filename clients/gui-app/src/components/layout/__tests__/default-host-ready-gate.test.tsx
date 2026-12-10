@@ -5,6 +5,7 @@ import {
   fireEvent,
   render,
   screen,
+  within,
   type RenderResult,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -177,6 +178,7 @@ function controllerFor(
     readinessFor: () => readiness,
     defaultHostPresentation: presentation,
     hasBeenDefaultHostReady,
+    startPageAwaitingHost: false,
   };
 }
 
@@ -657,6 +659,146 @@ describe("<HostReadyGate />", () => {
     const gate = screen.getByTestId("host-ready-gate");
     expect(gate.dataset.readiness).toBe("loading-host");
     expect(screen.getByRole("banner").dataset.variant).toBe("host-loading");
+  });
+
+  describe("an app opened before the host was ever ready", () => {
+    function renderEarlyOpened(readiness: SurfaceReadiness) {
+      const runnerHost = new MockRunnerHost({
+        signInUrl: "https://auth.traycer.invalid/sign-in",
+        authnBaseUrl: "http://localhost:5005",
+        localHost: null,
+        hosts: [],
+        workspaceFolderPickerPaths: undefined,
+        hasLocalHost: undefined,
+        traycerCli: undefined,
+      });
+      const client = new QueryClient({
+        defaultOptions: {
+          queries: { retry: false },
+          mutations: { retry: false },
+        },
+      });
+      const tree = (
+        next: SurfaceReadiness,
+        presentation: DefaultHostReadinessPresentation,
+        hasBeenReady: boolean,
+      ) => (
+        <QueryClientProvider client={client}>
+          <RunnerHostProvider runnerHost={runnerHost}>
+            <HostReadinessControllerContext.Provider
+              value={{
+                ...controllerFor(next, presentation, hasBeenReady),
+                startPageAwaitingHost: !hasBeenReady,
+              }}
+            >
+              <HostReadyGate>
+                <input data-testid="early-draft" />
+              </HostReadyGate>
+            </HostReadinessControllerContext.Provider>
+          </RunnerHostProvider>
+        </QueryClientProvider>
+      );
+      const view = render(tree(readiness, PRESENTATION, false));
+      return {
+        setReadiness: (
+          next: SurfaceReadiness,
+          presentation: DefaultHostReadinessPresentation,
+          hasBeenReady: boolean,
+        ) => view.rerender(tree(next, presentation, hasBeenReady)),
+      };
+    }
+
+    it("keeps its DOM node and typed value when the host becomes ready", () => {
+      const gate = renderEarlyOpened({ kind: "loading-host" });
+
+      expect(screen.queryByTestId("host-ready-gate")).toBeNull();
+      const draft = screen.getByTestId<HTMLInputElement>("early-draft");
+      draft.value = "typed-while-starting";
+
+      gate.setReadiness({ kind: "ready" }, PRESENTATION, true);
+
+      expect(screen.getByTestId("early-draft")).toBe(draft);
+      expect(draft.value).toBe("typed-while-starting");
+      expect(screen.queryByTestId("host-ready-gate")).toBeNull();
+    });
+
+    it("keeps the page through every wait", () => {
+      const gate = renderEarlyOpened({ kind: "loading-host" });
+      const draft = screen.getByTestId<HTMLInputElement>("early-draft");
+
+      for (const kind of [
+        "unavailable-host",
+        "provisioning-host",
+        "restoring-request-context",
+      ] as const) {
+        gate.setReadiness({ kind }, presentationForPostLatchKind(kind), false);
+
+        expect(screen.getByTestId("early-draft")).toBe(draft);
+        expect(screen.queryByTestId("host-ready-gate")).toBeNull();
+      }
+    });
+
+    it("draws the removed-host card, with Reinstall and Quit, over the mounted page", () => {
+      const gate = renderEarlyOpened({ kind: "loading-host" });
+      const draft = screen.getByTestId<HTMLInputElement>("early-draft");
+      draft.value = "typed-while-starting";
+
+      gate.setReadiness({ kind: "removed-host" }, PRESENTATION, false);
+
+      expect(screen.getByTestId("early-draft")).toBe(draft);
+      expect(draft.value).toBe("typed-while-starting");
+      expect(screen.queryByTestId("host-ready-gate")).toBeNull();
+      const cover = screen.getByTestId("host-ready-gate-cover-removed-host");
+      expect(
+        within(cover).getByTestId("local-host-removed-reinstall"),
+      ).toBeTruthy();
+      expect(within(cover).getByTestId("local-host-removed-quit")).toBeTruthy();
+    });
+
+    it("keeps the editor, its text and its focus through a failed Retry, and drops the cover on ready", () => {
+      const retryProvisioning = vi.fn();
+      const failed: DefaultHostReadinessPresentation = {
+        ...presentationForPostLatchKind("provisioning-error"),
+        canManageHost: true,
+        retryProvisioning,
+      };
+      const gate = renderEarlyOpened({ kind: "loading-host" });
+      const draft = screen.getByTestId<HTMLInputElement>("early-draft");
+      draft.value = "typed-while-starting";
+      draft.focus();
+
+      gate.setReadiness({ kind: "provisioning-error" }, failed, false);
+
+      expect(screen.queryByTestId("host-ready-gate")).toBeNull();
+      const cover = screen.getByTestId(
+        "host-ready-gate-cover-provisioning-error",
+      );
+      fireEvent.click(
+        within(cover).getByTestId("local-host-provisioning-retry"),
+      );
+      expect(retryProvisioning).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId("early-draft")).toBe(draft);
+      expect(draft.value).toBe("typed-while-starting");
+      expect(document.activeElement).toBe(draft);
+
+      gate.setReadiness({ kind: "ready" }, PRESENTATION, true);
+
+      expect(
+        screen.queryByTestId("host-ready-gate-cover-provisioning-error"),
+      ).toBeNull();
+      expect(screen.getByTestId("early-draft")).toBe(draft);
+      expect(draft.value).toBe("typed-while-starting");
+    });
+
+    it("still blocks in full when the terminal was known before the page could open", () => {
+      renderGate({ kind: "removed-host" }, PRESENTATION);
+
+      expect(screen.getByTestId("host-ready-gate-removed-host")).toBeTruthy();
+      expect(
+        screen.queryByTestId("host-ready-gate-cover-removed-host"),
+      ).toBeNull();
+      expect(screen.queryByRole("main")).toBeNull();
+    });
   });
 
   it("keeps the app mounted after latching for every non-splash non-ready kind", () => {

@@ -20,6 +20,21 @@ export function waitedOutBeforeOpen(
 }
 
 /**
+ * Whether a host's refusal says this sign-in is not a member of its team: the
+ * membership code with the door's reason, as a current host sends it. The
+ * same code with no reason is a released host's refusal of the token, which
+ * says nothing of membership.
+ */
+export function isNamedTeamMembershipRefusal(
+  details: FatalErrorDetails,
+): boolean {
+  return (
+    details.code === TEAM_MEMBERSHIP_REQUIRED &&
+    readDoorReason(details.doorReason) !== "absent"
+  );
+}
+
+/**
  * A team admission refusal that names its reason comes from a current host:
  * its sentence goes ahead of the door's wording, which would read the named
  * reason as unworded. A reasonless one is a released host's refusal of the

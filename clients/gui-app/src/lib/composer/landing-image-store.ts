@@ -16,8 +16,10 @@ import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/d
  * earlier build kept are imported once (`landing-image-legacy-import.ts`).
  *
  * Caller rule, on both: whoever holds bytes and will write their hash later
- * registers a holder (pending ingest, a live runtime) before its first await.
- * Only the live roots, the session and a put or read in flight protect a hash.
+ * registers a holder (pending ingest, a live runtime) before its first await,
+ * and whoever puts them ends its write once the hash is rooted or given up.
+ * Only the live roots, the session, an open write and a put or read in flight
+ * protect a hash.
  *
  * Desktop clears: "Clear local app state" removes every draft and its images
  * in every window. A write carries the clear revision its operation began
@@ -381,19 +383,43 @@ function lifetimeCurrent(lifetime: WriteLifetime): boolean {
   );
 }
 
-/** A write its operation began: it stores only within that operation's lifetime. */
+/**
+ * A write its operation began: it stores only within that operation's
+ * lifetime, and holds what it stored until the operation ends.
+ */
 export interface LandingImageWrite {
-  /** Store `bytes` under their hash, seeding the session; answers the hash. */
+  /**
+   * Store `bytes` under their hash, seeding the session; answers the hash.
+   * The hash is held from before the bytes are stored until {@link end}.
+   */
   put(bytes: ImageBytes): Promise<string>;
+  /**
+   * The operation has put what this write stored into something that roots
+   * it, or given it up: stop holding it. Call it on every exit, inserted,
+   * abandoned, failed or aborted; a put that settles after it holds nothing.
+   */
+  end(): void;
+}
+
+/**
+ * An operation that stores its images more than once: each time opens a write
+ * of its own, under the lifetime the operation began with.
+ */
+export interface LandingImageWrites {
+  /** A write under that lifetime, holding what it stores until its own `end`. */
+  open(): LandingImageWrite;
 }
 
 /**
  * A restore its operation began: it stores bytes a document already names by
- * hash, only within that operation's lifetime.
+ * hash, only within that operation's lifetime, and holds what it stored until
+ * the operation ends, as a write does.
  */
 export interface LandingImageRestore {
   /** Store already-hashed bytes; `false`, writing nothing, on a digest mismatch. */
   putAtHash(hash: string, bytes: ImageBytes): Promise<boolean>;
+  /** As {@link LandingImageWrite.end}: once the document is installed or given up. */
+  end(): void;
 }
 
 /** The lifetime an operation beginning now writes under. */
@@ -410,8 +436,17 @@ function beginLifetime(allowDefault: boolean): WriteLifetime {
  * (`LandingImageWriteSuperseded`).
  */
 export function startImageWrite(): LandingImageWrite {
+  return openWrite(beginLifetime(true));
+}
+
+/**
+ * Begin an operation that may store its images again later, as
+ * `startImageWrite` begins a write: a clear adopted after this refuses every
+ * write it opens.
+ */
+export function startImageWrites(): LandingImageWrites {
   const lifetime = beginLifetime(true);
-  return { put: (bytes) => putUnder(lifetime, bytes) };
+  return { open: () => openWrite(lifetime) };
 }
 
 /**
@@ -423,7 +458,51 @@ export function startImageWriteUnder(revision: number): LandingImageWrite {
   const desktop = desktopDraftImages();
   const lifetime: WriteLifetime =
     desktop === null ? null : { desktop, revision };
-  return { put: (bytes) => putUnder(lifetime, bytes) };
+  return openWrite(lifetime);
+}
+
+/**
+ * The hashes each open write or restore holds. Between a put seeding the
+ * session and its caller inserting the image, nothing else roots the hash: a
+ * reconcile releases a session entry no live root names, and the caller can
+ * still be waiting on a sibling put or on its own next step when main polls.
+ * An operation joins this set at its first put and leaves it at `end`, so one
+ * that never puts costs nothing.
+ */
+const writeHolds = new Set<ReadonlySet<string>>();
+
+/** One operation's holds: `hold` takes a hash until `end`, and nothing after. */
+function openWriteHold(): {
+  readonly hold: (hash: string) => void;
+  readonly end: () => void;
+} {
+  const held = new Set<string>();
+  let ended = false;
+  return {
+    hold: (hash) => {
+      if (ended) return;
+      held.add(hash);
+      writeHolds.add(held);
+    },
+    end: () => {
+      ended = true;
+      writeHolds.delete(held);
+    },
+  };
+}
+
+function openWrite(lifetime: WriteLifetime): LandingImageWrite {
+  const { hold, end } = openWriteHold();
+  return { put: (bytes) => putUnder(lifetime, bytes, hold), end };
+}
+
+/** Hashes an open write or restore holds (`LandingImageWrite.end`). */
+export function writeHeldHashKeys(): string[] {
+  const hashes = new Set<string>();
+  for (const held of writeHolds) {
+    for (const hash of held) hashes.add(hash);
+  }
+  return [...hashes];
 }
 
 /**
@@ -432,12 +511,15 @@ export function startImageWriteUnder(revision: number): LandingImageWrite {
  */
 export function startImageRestore(): LandingImageRestore {
   const lifetime = beginLifetime(false);
+  const { hold, end } = openWriteHold();
   return {
     putAtHash: async (hash, bytes) => {
       if ((await sha256Hex(bytes)) !== hash) return false;
+      hold(hash);
       await writeImageUnderHash(hash, bytes, lifetime);
       return true;
     },
+    end,
   };
 }
 
@@ -453,13 +535,16 @@ const inFlightPuts = new Map<string, Promise<string>>();
  * Store `bytes` under their SHA-256 hash and seed the session cache. Dedupes:
  * the durable write is skipped when the hash is already persisted, and the
  * session entry (bytes + a synchronously created object-URL) is created once.
- * Returns the content hash to embed in the image node.
+ * Returns the content hash to embed in the image node. `hold` takes the hash in
+ * the tick that seeds the session or joins the flight that seeded it.
  */
 async function putUnder(
   lifetime: WriteLifetime,
   bytes: ImageBytes,
+  hold: (hash: string) => void,
 ): Promise<string> {
   const hash = await sha256Hex(bytes);
+  hold(hash);
   const key = lifetime === null ? hash : `${lifetime.revision}:${hash}`;
   const existing = inFlightPuts.get(key);
   if (existing !== undefined) return existing;

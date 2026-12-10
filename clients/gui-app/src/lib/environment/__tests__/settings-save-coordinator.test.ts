@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { settingValueDigest } from "@traycer-clients/shared/environment/environment-review";
 import {
   createSettingsSaveCoordinator,
+  type SettingsSaveCloud,
   type SettingsSaveContext,
   type SettingsSaveCoordinator,
   type SettingsSaveTicket,
@@ -131,6 +132,14 @@ function makeCloud(
   };
 }
 
+function cloudPort(
+  send: (
+    request: EnvironmentTransportRequest,
+  ) => Promise<EnvironmentTransportAnswer>,
+): () => SettingsSaveCloud {
+  return () => ({ cloud: makeCloud(send), accountId: ACCOUNT_ID });
+}
+
 function currentRecord() {
   return (
     Object.values(useSettingsSaveMemoryStore.getState().records).find(
@@ -205,14 +214,13 @@ describe("settings save edit fence", () => {
     const sent: EnvironmentTransportRequest[] = [];
     const coordinator = createSettingsSaveCoordinator({
       accountId: () => ACCOUNT_ID,
-      cloud: () =>
-        makeCloud((request) => {
-          sent.push(request);
-          if (request.method === "GET") {
-            return Promise.resolve(review({ enabled: false }));
-          }
-          return Promise.resolve({ status: 200, text: "" });
-        }),
+      cloud: cloudPort((request) => {
+        sent.push(request);
+        if (request.method === "GET") {
+          return Promise.resolve(review({ enabled: false }));
+        }
+        return Promise.resolve({ status: 200, text: "" });
+      }),
       readProposals: async () => {
         reading.resolve(undefined);
         return proposalsAnswer.promise;
@@ -240,15 +248,14 @@ describe("settings save edit fence", () => {
     const sent: EnvironmentTransportRequest[] = [];
     const coordinator = createSettingsSaveCoordinator({
       accountId: () => ACCOUNT_ID,
-      cloud: () =>
-        makeCloud(async (request) => {
-          sent.push(request);
-          if (request.method === "GET") {
-            reading.resolve(undefined);
-            return holdsAnswer.promise;
-          }
-          return { status: 200, text: "" };
-        }),
+      cloud: cloudPort(async (request) => {
+        sent.push(request);
+        if (request.method === "GET") {
+          reading.resolve(undefined);
+          return holdsAnswer.promise;
+        }
+        return { status: 200, text: "" };
+      }),
       readProposals: () => Promise.resolve(proposals()),
       now: () => 100,
       schedule: noFollowUp,
@@ -272,12 +279,11 @@ describe("settings save edit fence", () => {
     const applyAnswer = deferred<EnvironmentTransportAnswer>();
     const coordinator = createSettingsSaveCoordinator({
       accountId: () => ACCOUNT_ID,
-      cloud: () =>
-        makeCloud(async (request) => {
-          if (request.method === "GET") return review({ enabled: false });
-          applying.resolve(undefined);
-          return applyAnswer.promise;
-        }),
+      cloud: cloudPort(async (request) => {
+        if (request.method === "GET") return review({ enabled: false });
+        applying.resolve(undefined);
+        return applyAnswer.promise;
+      }),
       readProposals: () => Promise.resolve(proposals()),
       now: () => 100,
       schedule: noFollowUp,
@@ -362,16 +368,15 @@ describe("settings save edit fence", () => {
     let applyCount = 0;
     const coordinator = createSettingsSaveCoordinator({
       accountId: () => ACCOUNT_ID,
-      cloud: () =>
-        makeCloud(async (request) => {
-          if (request.method === "GET") return reviewForBoth;
-          applyCount += 1;
-          if (applyCount === 1) {
-            applyStarted.resolve(undefined);
-            return applyAnswer.promise;
-          }
-          return { status: 200, text: "" };
-        }),
+      cloud: cloudPort(async (request) => {
+        if (request.method === "GET") return reviewForBoth;
+        applyCount += 1;
+        if (applyCount === 1) {
+          applyStarted.resolve(undefined);
+          return applyAnswer.promise;
+        }
+        return { status: 200, text: "" };
+      }),
       readProposals: () => Promise.resolve(proposalsForBoth),
       now: () => 100,
       schedule: noFollowUp,
@@ -406,7 +411,7 @@ describe("settings save edit fence", () => {
     const proposalsAnswer = deferred<EnvironmentProposalsResponse>();
     const coordinator = createSettingsSaveCoordinator({
       accountId: () => ACCOUNT_ID,
-      cloud: () => makeCloud(() => Promise.resolve({ status: 200, text: "" })),
+      cloud: cloudPort(() => Promise.resolve({ status: 200, text: "" })),
       readProposals: async () => {
         reading.resolve();
         return proposalsAnswer.promise;
@@ -434,7 +439,7 @@ describe("settings save edit fence", () => {
     const reads: string[] = [];
     const coordinator = createSettingsSaveCoordinator({
       accountId: () => ACCOUNT_ID,
-      cloud: () => makeCloud(() => Promise.resolve({ status: 200, text: "" })),
+      cloud: cloudPort(() => Promise.resolve({ status: 200, text: "" })),
       readProposals: (hostId) => {
         reads.push(hostId);
         return Promise.resolve({ proposals: [] });
@@ -483,5 +488,63 @@ describe("settings save edit fence", () => {
     ).toEqual([
       expect.objectContaining({ editId: "edit-b", valueDigest: "digest-b" }),
     ]);
+  });
+});
+
+describe("settings save replay sends only as the account that made the save", () => {
+  const OTHER_ACCOUNT_ID = "account-b";
+
+  function rig(accountOnRun: { current: string }) {
+    const sent: EnvironmentTransportRequest[] = [];
+    const followUps: (() => void)[] = [];
+    const coordinator = createSettingsSaveCoordinator({
+      accountId: () => ACCOUNT_ID,
+      cloud: () => ({
+        accountId: accountOnRun.current,
+        cloud: makeCloud((request) => {
+          sent.push(request);
+          if (request.method === "GET") {
+            return Promise.resolve(review({ enabled: false }));
+          }
+          return Promise.resolve({ status: 200, text: "" });
+        }),
+      }),
+      readProposals: () => Promise.resolve(proposals()),
+      now: () => 100,
+      schedule: (run) => {
+        followUps.push(run);
+        return () => undefined;
+      },
+    });
+    const applies = () => sent.filter((request) => request.method === "POST");
+    return { coordinator, followUps, applies };
+  }
+
+  it("applies nothing under another account, on the run, its follow-up or a retry, and keeps the save remembered", async () => {
+    const run = { current: OTHER_ACCOUNT_ID };
+    const { coordinator, followUps, applies } = rig(run);
+    await beginTicket(coordinator, { enabled: false });
+
+    await coordinator.reconcile(HOST_ID);
+    for (const followUp of followUps.splice(0)) followUp();
+    await coordinator.reconcile(HOST_ID);
+
+    expect(applies()).toHaveLength(0);
+    expect(currentRecord()?.valueDigest).toBe(
+      await settingValueDigest({ enabled: false }),
+    );
+  });
+
+  it("applies the save once its own account is the one the run's cloud takes", async () => {
+    const run = { current: OTHER_ACCOUNT_ID };
+    const { coordinator, applies } = rig(run);
+    await beginTicket(coordinator, { enabled: false });
+    await coordinator.reconcile(HOST_ID);
+    expect(applies()).toHaveLength(0);
+
+    run.current = ACCOUNT_ID;
+    await coordinator.reconcile(HOST_ID);
+
+    expect(applies()).toHaveLength(1);
   });
 });
