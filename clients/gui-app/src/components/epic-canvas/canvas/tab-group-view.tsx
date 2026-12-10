@@ -1789,8 +1789,9 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
     epicId,
     addressEntry,
     instanceConfirmed,
-    // Only an unconfirmed open's pool copy reaches here unconfirmed.
-    copyChecksOpen: admission !== "open" && decision.readsFromPool,
+    // Only the pool-copy arm lifts an unconfirmed open: a copy read from the
+    // pool because its host is unreachable is not one.
+    copyChecksOpen: admission !== "open" && poolCopy.episode !== null,
     expectedOwner,
   });
   const poolCopySurface = poolCopySurfaceProps(poolCopy, scoped.ownerUserId);
