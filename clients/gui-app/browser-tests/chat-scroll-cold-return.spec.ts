@@ -83,6 +83,17 @@ async function coldMount(
   splitTurn: number,
   skeletonFirst: boolean,
 ): Promise<void> {
+  await loadWithheld(page, splitTurn, skeletonFirst);
+  await openWithheld(page, seed, "answered");
+}
+
+/** The page of a tab reopened in a new renderer session, loaded with the tab
+ *  withheld. */
+async function loadWithheld(
+  page: Page,
+  splitTurn: number,
+  skeletonFirst: boolean,
+): Promise<void> {
   await page.setViewportSize(VIEWPORT);
   await page.goto(
     `${fixture("chat-scroll-model")}?line=windowed&mountLater=1` +
@@ -94,10 +105,24 @@ async function coldMount(
   });
   await nextFrames(page, 2);
   if (skeletonFirst) await waitForSkeletonComplete(page);
-  await page.evaluate((saved) => {
-    window.__chatScrollProbe.seedSaved(saved);
-    window.__chatScrollProbe.mountNow();
-  }, seed);
+}
+
+/** Seeds the saved position and opens the withheld tab. With `ranges` held,
+ *  every range the tab requests from its first commit on waits for
+ *  `releaseRanges`. */
+async function openWithheld(
+  page: Page,
+  seed: Seed,
+  ranges: "answered" | "held",
+): Promise<void> {
+  await page.evaluate(
+    ({ saved, hold }) => {
+      if (hold) window.__chatScrollProbe.holdRanges();
+      window.__chatScrollProbe.seedSaved(saved);
+      window.__chatScrollProbe.mountNow();
+    },
+    { saved: seed, hold: ranges === "held" },
+  );
 }
 
 /** One reading per painted frame from the moment the tab has a scroll node. */
@@ -407,9 +432,9 @@ test.describe("a cold return over a saved position the list cannot name yet", ()
   test("a cold whole row that a complete index removes ends its restore and lets the reader's position save", async ({
     page,
   }) => {
-    await coldMount(page, LONG_ROW_ANCHOR, SPLIT_TURN, true);
+    await loadWithheld(page, SPLIT_TURN, true);
     // Held ranges keep the saved row cold until it is gone.
-    await page.evaluate(() => window.__chatScrollProbe.holdRanges());
+    await openWithheld(page, LONG_ROW_ANCHOR, "held");
     await page.waitForFunction(
       (key) => window.__chatScrollProbe.isPlaceholder(key) === true,
       LONG_ROW,
@@ -422,7 +447,14 @@ test.describe("a cold return over a saved position the list cannot name yet", ()
       "the restore is waiting on the cold row",
     ).toBe(true);
 
-    await page.evaluate(() => window.__chatScrollProbe.dropTurn(202));
+    expect(
+      await page.evaluate((key) => {
+        const cold = window.__chatScrollProbe.isPlaceholder(key);
+        window.__chatScrollProbe.dropTurn(202);
+        return cold;
+      }, LONG_ROW),
+      "the saved row is still cold when its turn is deleted",
+    ).toBe(true);
     await page.waitForFunction(
       (key) => {
         const probe = window.__chatScrollProbe;
