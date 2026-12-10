@@ -1,5 +1,7 @@
 import type { DraftRuntime } from "@/stores/home/draft-runtime-registry";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
+import { draftDocumentSchema } from "@traycer/protocol/host/drafts/schemas";
 import type { ImageBytes } from "@/lib/attachments/image-bytes";
 import { createHash } from "node:crypto";
 import type { DesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
@@ -25,6 +27,8 @@ import {
   dispatchCaptured,
   type Renderer,
 } from "./mirrored-draft-delivery-test-support";
+import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
+import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 
 import {
   annotationRecord,
@@ -303,6 +307,7 @@ const partialRecoveryScenarios = [
   "recover image after edit",
   "recover image with pending edit",
   "recover image with coalesced edit",
+  "recover image then newer host body",
 ] as const;
 type PartialRecoveryScenario = (typeof partialRecoveryScenarios)[number];
 
@@ -399,6 +404,7 @@ async function confirmWithUnreadSendLedger({
 }
 
 interface MountedRecoveryOwner {
+  readonly renderer: Renderer;
   readonly window: { readonly firstSnapshot: () => DesktopPerWindowSnapshot };
   readonly runtime: DraftRuntime;
   readonly bridge: DesktopPerWindowProjectionBridge;
@@ -426,7 +432,7 @@ async function mountRecoveryOwner({
   readonly cropHash: string;
   readonly scenario: PartialRecoveryScenario;
 }): Promise<MountedRecoveryOwner> {
-  await openRenderer(restarted, reopened, windowId);
+  const renderer = await openRenderer(restarted, reopened, windowId);
   const landing = await import("@/stores/home/landing-draft-store");
   const {
     createDesktopPerWindowProjectionBridge,
@@ -535,6 +541,7 @@ async function mountRecoveryOwner({
     harness.cleanup.push(() => observe.mockRestore());
   }
   return {
+    renderer,
     window,
     runtime,
     bridge,
@@ -610,6 +617,139 @@ async function checkAppliedRecoveryMutation({
   expect(
     next.reopened.view().deliveries.filter(({ taken }) => taken),
   ).toHaveLength(1);
+}
+
+async function checkRecoveryHostReplacement({
+  owner,
+  main,
+  ledger,
+  windowId,
+}: {
+  readonly owner: MountedRecoveryOwner;
+  readonly main: DesktopStateTestMain;
+  readonly ledger: LandingSendsTestMain;
+  readonly windowId: string;
+}): Promise<void> {
+  const before = owner.window.firstSnapshot().landingDrafts.at(0);
+  if (before === undefined) throw new Error("expected the recovered draft");
+  expect(owner.runtime.hasPendingRecovery()).toBe(true);
+  expect(ledger.view()).toMatchObject({
+    deliveries: [expect.objectContaining({ taken: true })],
+  });
+
+  const {
+    acquireDraftMirrorSession,
+    bindLandingAdoptionHost,
+    releaseDraftMirrorSession,
+    resetDraftMirrorCoordinatorForTests,
+  } =
+    owner.renderer.mirror;
+  resetDraftMirrorCoordinatorForTests();
+  bindLandingAdoptionHost("host-a");
+  let listedDraft: DraftDocument | null = null;
+  let acknowledgedB: Extract<DraftDocument, { kind: "landing" }> | null = null;
+  const upserts: DraftWrite[] = [];
+  const client = withDraftTestRequestMethods({
+    request: async (method: string, params: unknown) => {
+      if (method === "drafts.list")
+        return {
+          drafts: listedDraft === null ? [] : [listedDraft],
+          tombstones: [],
+          snapshotSeq: listedDraft === null ? 0 : listedDraft.revision,
+        };
+      if (method === "drafts.upsert") {
+        const { draft } = params as { readonly draft: DraftWrite };
+        upserts.push(draft);
+        const echoed = draftDocumentSchema.parse({
+          ...draft,
+          revision: draft.revision + 1,
+          ownerHostId: "host-a",
+          origin: "own",
+          adoption: { state: "adopted", hostId: "host-a" },
+          publication: {
+            status: "unpublished",
+            lastPublishedAt: null,
+            publishedRevision: null,
+            halted: null,
+          },
+        });
+        if (echoed.kind !== "landing")
+          throw new Error("expected a landing recovery upsert");
+        acknowledgedB = echoed;
+        return { draft: acknowledgedB };
+      }
+      throw new Error(`unexpected ${method}`);
+    },
+  }) as never;
+  const streamClient = fakeDraftStreamClient();
+  const session = acquireDraftMirrorSession({
+    hostId: "host-a",
+    client,
+    streamClient,
+    timing: { debounceMs: 0, maxWaitMs: 0 },
+  });
+  try {
+    await session.refresh();
+    await session.flush([before.id]);
+    await owner.bridge.flush();
+    const hostBDocument = acknowledgedB;
+    if (hostBDocument === null)
+      throw new Error("expected the mirror host to acknowledge recovery B");
+    const acknowledgedWrite = upserts[0];
+    if (acknowledgedWrite?.kind !== "landing")
+      throw new Error("expected the recovery to reach drafts.upsert");
+    expect(upserts).toHaveLength(1);
+    expect(acknowledgedWrite.portable.content).toEqual(
+      owner.runtime.store.getState().content,
+    );
+    expect(
+      owner.window.firstSnapshot().landingDrafts[0]?.generation,
+    ).toBe(
+      owner.window.firstSnapshot().landingDrafts[0]?.syncedGeneration,
+    );
+    expect(owner.runtime.hasPendingRecovery()).toBe(true);
+
+    const hostContent: JsonContent = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "newer host body C" }],
+        },
+      ],
+    };
+    listedDraft = {
+      ...hostBDocument,
+      revision: hostBDocument.revision + 1,
+      lastTouchedAt: hostBDocument.lastTouchedAt + 1,
+      portable: { ...hostBDocument.portable, content: hostContent },
+    };
+    await session.refresh();
+    await owner.bridge.flush();
+
+    expect(owner.runtime.store.getState().content).toEqual(hostContent);
+    expect(owner.runtime.hasPendingRecovery()).toBe(false);
+    expect(
+      owner.window.firstSnapshot().landingDrafts[0]?.content,
+    ).toEqual(hostContent);
+    expect(await readFile(join(main.directory, "desktop-windows.json"), "utf8"))
+      .toContain("newer host body C");
+
+    ledger.store.checkLandingRecoveryWrites();
+    const settledLedger = await readFile(
+      join(main.directory, "landing-sends.json"),
+      "utf8",
+    );
+    expect(settledLedger).not.toContain('"recoveryWrite"');
+    expect(settledLedger).not.toContain('"returned":"saved"');
+
+    const next = await restartImageLedger(harness, main, ledger);
+    const reopened = next.reopened.openWindow(windowId).firstSnapshot();
+    expect(reopened.landingDrafts[0]?.content).toEqual(hostContent);
+  } finally {
+    releaseDraftMirrorSession("host-a");
+    bindLandingAdoptionHost(null);
+  }
 }
 
 async function checkLostRecoveryTransition({
@@ -884,6 +1024,15 @@ async function checkSiblingPartialRecovery({
       windowId,
       actionId,
       cropHash,
+    });
+    return;
+  }
+  if (scenario === "recover image then newer host body") {
+    await checkRecoveryHostReplacement({
+      owner,
+      main: restarted,
+      ledger: reopened,
+      windowId,
     });
     return;
   }
