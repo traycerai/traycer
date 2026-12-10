@@ -152,7 +152,7 @@ export function useProvidersPromoteToPersonal(
             if (operation === null) return intentOutcome(null, environmentName);
             const operationId = crypto.randomUUID();
             // A read, not one of the press's legs: checked, but not counted.
-            if (ended()) throw pressEndedError(write, METHOD, null);
+            if (ended()) throw pressEndedError(write, METHOD, null, null);
             const binding = await client.request("environment.host.read", {});
             const recorded = await recordIntent(
               binding,
@@ -177,8 +177,8 @@ export function useProvidersPromoteToPersonal(
             executableWriteGrant: null,
             expectedEnvironmentId: variables.expectedEnvironmentId,
           };
-          if (ended()) throw pressEndedError(write, METHOD, null);
-          const { result } = await sendOnPress(write, METHOD, () =>
+          if (ended()) throw pressEndedError(write, METHOD, null, null);
+          const { result } = await sendOnPress(write, METHOD, null, () =>
             client.request(METHOD, request),
           );
           if (!result.ok) {
@@ -195,12 +195,12 @@ export function useProvidersPromoteToPersonal(
           if (intent === null) return { kind: "added" };
           return intentOutcome(await readIntentState(intent), environmentName);
         };
-        return failedOnPress(write, METHOD, async () => {
+        return failedOnPress(write, METHOD, null, async () => {
           const outcome = await run();
           // A refusal shows inline to whoever is on the page now, so once the
           // click's sign-in ended it is the press's failure instead.
           if (outcome.kind === "refused" && ended())
-            throw pressEndedError(write, METHOD, null);
+            throw pressEndedError(write, METHOD, null, null);
           return outcome;
         });
       }),
