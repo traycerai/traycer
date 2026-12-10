@@ -933,7 +933,6 @@ describe("synced profile mutations", () => {
         agentId: "fixture-agent",
         initiator: undefined,
       },
-      // The path already hands over from both; this row covers the second.
       {
         ...write,
         caller: "a Desktop-run CLI",

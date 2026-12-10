@@ -144,11 +144,23 @@ describe("team provider record writes are handed to the computer", () => {
   });
 
   it.each([
-    { action: "set", button: "Save", method: "PUT", stored: false },
-    { action: "clear", button: "Clear", method: "DELETE", stored: true },
+    {
+      action: "set",
+      button: "Save",
+      method: "PUT",
+      before: "Not set",
+      after: "Key set",
+    },
+    {
+      action: "clear",
+      button: "Clear",
+      method: "DELETE",
+      before: "Key set",
+      after: "Not set",
+    },
   ])(
     "hands over a team provider API key $action",
-    async ({ action, button, method, stored }) => {
+    async ({ action, button, method, before, after }) => {
       const keyRecord = {
         profileId: "team-key-profile",
         providerId: "cursor",
@@ -157,15 +169,17 @@ describe("team provider record writes are handed to the computer", () => {
         recordRevision: "2",
         personIntentNumber: "1",
       };
-      teamProfileRecordHttpBoundary.list = {
+      const listShowing = (state: string) => ({
         status: 200,
         body: {
           ...teamProfileRecordsBody([]),
-          providerKeys: stored
-            ? [{ ...keyRecord, state: "live", removedAt: null }]
-            : [],
+          providerKeys:
+            state === "Key set"
+              ? [{ ...keyRecord, state: "live", removedAt: null }]
+              : [],
         },
-      };
+      });
+      teamProfileRecordHttpBoundary.list = listShowing(before);
       teamProfileRecordHttpBoundary.keyAction = {
         status: 200,
         body: keyRecord,
@@ -177,19 +191,15 @@ describe("team provider record writes are handed to the computer", () => {
         await screen.findByRole("button", { name: /^Cursor/ }),
       );
       const input = await screen.findByLabelText("API key");
+      await screen.findByText(before);
       if (action === "set")
         await userEvent.type(input, "cursor-private-test-key");
+      teamProfileRecordHttpBoundary.list = listShowing(after);
 
       await userEvent.click(screen.getByRole("button", { name: button }));
 
-      await waitFor(() =>
-        expect(
-          harness.queryClient
-            .getMutationCache()
-            .getAll()
-            .map((mutation) => mutation.state.status),
-        ).toEqual(["success"]),
-      );
+      // Drawn from the reread, which follows the hand-over.
+      await screen.findByText(after);
       expect(authnWrites()).toContain(
         `${method} /api/v3/environments/env-a/provider-keys/cursor`,
       );
@@ -211,19 +221,19 @@ describe("team provider record writes are handed to the computer", () => {
     const editor = await openProfileEditor();
     const input = within(editor).getByPlaceholderText("Replace stored key…");
     await userEvent.type(input, "synthetic-replacement-key");
+    teamProfileRecordHttpBoundary.list = {
+      status: 200,
+      body: teamProfileRecordsBody([
+        { ...teamAccount("api_key"), name: "Reread account" },
+      ]),
+    };
 
     await userEvent.click(
       within(editor).getByRole("button", { name: "Replace key" }),
     );
 
-    await waitFor(() =>
-      expect(
-        harness.queryClient
-          .getMutationCache()
-          .getAll()
-          .map((mutation) => mutation.state.status),
-      ).toEqual(["success"]),
-    );
+    // The reread follows the hand-over; the field empties before both.
+    await within(editor).findByDisplayValue("Reread account");
     // Only an accepted key empties the field.
     expect(input).toHaveProperty("value", "");
     expect(authnWrites()).toContain(
