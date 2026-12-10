@@ -4223,7 +4223,6 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     mount();
 
     await untilClockless(() => createChatCalls().length > 0);
-    expect(createChatCalls()).toHaveLength(1);
     expect(mocks.wire).toEqual([`drafts.putBlob:${hash}`, "epic.createChat"]);
     const { content, attachmentsByHash } = sentMessage();
     expect(attachmentsByHash).toBe(true);
