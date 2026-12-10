@@ -6,6 +6,8 @@ import { Keyboard } from "@capacitor/keyboard";
 import { PushNotifications } from "@capacitor/push-notifications";
 import {
   addIntegration as addSentryIntegration,
+  getGlobalScope,
+  getIsolationScope,
   init as initSentry,
   makeFetchTransport,
   webWorkerIntegration,
@@ -48,6 +50,7 @@ import { installNativeHttpToken } from "./native-http-token";
 import { AuthSession, MobileAuthSheet } from "../auth-sheet";
 import { SANDBOXES_UNAVAILABLE_IN_STAGING } from "@traycer-clients/shared/host-client/sandbox-control";
 import { MobileRunnerHost } from "../mobile-runner-host";
+import { forwardScopeToNative } from "../native-crash-context";
 import { attachBuildAndPhoneDetails, sentryInitOptions } from "../sentry";
 import { MobileDeviceDescriber } from "../device-describer";
 import { MobileFileSave, supportsDirectDownload } from "../file-save";
@@ -161,12 +164,22 @@ function bootstrap(): void {
   // `init` nor the device and app info read after it reads anything of the
   // kind. A `null` here (no DSN baked - every local build) leaves reporting
   // off and gui-app's own `isInitialized()` gate false, exactly as before.
-  const sentryOptions = sentryInitOptions(config, makeFetchTransport);
+  // Android's native SDK counts app runs (`NativeCrashReporting.java`); iOS's
+  // cannot without its installation id, so there the page counts them.
+  const sentryOptions = sentryInitOptions(
+    config,
+    makeFetchTransport,
+    Capacitor.getPlatform() !== "android",
+  );
   if (sentryOptions !== null) {
     initSentry(sentryOptions);
     // Startup never waits on the native calls behind it. The dev browser tab
     // has no phone to describe, and as a dev build no build commit either.
     if (Capacitor.isNativePlatform()) {
+      // First, so what the page sets from here on - the WebView version, the
+      // screen, the trail - also reaches the native crash reports.
+      forwardScopeToNative(getIsolationScope());
+      forwardScopeToNative(getGlobalScope());
       attachBuildAndPhoneDetails(config.buildCommit);
       // Asks gui-app to report its runtime worker's failures
       // (`worker-error-reports.ts`), before any worker starts. The dev

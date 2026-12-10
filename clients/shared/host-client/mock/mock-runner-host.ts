@@ -105,6 +105,7 @@ import type {
   TraycerShellProbeResult,
   TrayEpic,
   TrayIndicatorState,
+  VisibleScreen,
 } from "../../platform/runner-host";
 import { defaultShellArgs } from "@traycer/protocol/config/shell-family";
 import {
@@ -758,6 +759,11 @@ export class MockRunnerHost implements IRunnerHost {
     // No shell item to show it.
     void indicator;
     return Promise.resolve();
+  }
+
+  reportVisibleScreen(screen: VisibleScreen): void {
+    // No crash reports of its own to name it on.
+    void screen;
   }
 
   onVoiceTrayAction(handler: (action: VoiceTrayAction) => void): Disposable {

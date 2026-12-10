@@ -102,6 +102,7 @@ import type {
   TokenStoreChange,
   TrayEpic,
   TrayIndicatorState,
+  VisibleScreen,
 } from "@traycer-clients/shared/platform/runner-host";
 import {
   createInProcessSelectionAuthority,
@@ -189,6 +190,7 @@ import type {
 } from "@traycer/protocol/host/sandbox-control";
 import type { MobileAuthSheet } from "./auth-sheet";
 import type { MobilePushRegistration } from "./push-registration";
+import { approveVisibleScreen } from "./sentry";
 
 /**
  * One selection-fleet member: a host id, whether it is a sandbox and whether
@@ -820,6 +822,10 @@ export class MobileRunnerHost implements IRunnerHost {
     // No menu-bar or notification-area item on the phone.
     void indicator;
     return Promise.resolve();
+  }
+
+  reportVisibleScreen(screen: VisibleScreen): void {
+    approveVisibleScreen(screen);
   }
 
   createSandbox(

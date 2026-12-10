@@ -14,6 +14,7 @@ import io.sentry.SentryLockReason;
 import io.sentry.SentryOptions;
 import io.sentry.SpanContext;
 import io.sentry.protocol.App;
+import io.sentry.protocol.Browser;
 import io.sentry.protocol.DebugImage;
 import io.sentry.protocol.DebugMeta;
 import io.sentry.protocol.Device;
@@ -153,27 +154,96 @@ public class CrashReportProjectionTest {
     public void project_keepsTheWebContentProcessEndedMessage() throws Exception {
         SentryEvent event = new SentryEvent(EVENT_TIME);
         Message message = new Message();
-        message.setFormatted("Web view content process ended");
+        message.setFormatted("Web view content process ended: canvas (crashed)");
         message.setMessage("template {0}");
         message.setParams(Collections.singletonList("nope"));
         event.setMessage(message);
 
         JSONObject kept = json(CrashReportProjection.project(event)).getJSONObject("message");
-        assertEquals("Web view content process ended", kept.getString("formatted"));
+        assertEquals("Web view content process ended: canvas (crashed)", kept.getString("formatted"));
         assertEquals(1, kept.length());
+
+        message.setFormatted("Web view content process ended: canvas (killed, in background)");
+        JSONObject background = json(CrashReportProjection.project(event)).getJSONObject("message");
+        assertEquals("Web view content process ended: canvas (killed, in background)", background.getString("formatted"));
+        assertEquals(1, background.length());
+
+        message.setFormatted("Web view content process ended");
+        assertFalse(json(CrashReportProjection.project(event)).has("message"));
+        message.setFormatted("Web view content process ended: canvas");
+        assertFalse(json(CrashReportProjection.project(event)).has("message"));
+        message.setFormatted("Web view content process ended: canvas (in background)");
+        assertFalse(json(CrashReportProjection.project(event)).has("message"));
+        message.setFormatted("Web view content process ended: canvas (stopped)");
+        assertFalse(json(CrashReportProjection.project(event)).has("message"));
+        message.setFormatted("Web view content process ended: Canvas (crashed)");
+        assertFalse(json(CrashReportProjection.project(event)).has("message"));
     }
 
     @Test
-    public void project_givesAWebContentEventTheFixedFingerprint() throws Exception {
+    public void project_keepsAWebContentProcessFingerprint() throws Exception {
+        List<String> fingerprint = Arrays.asList(
+                "web-view-content-process-ended", "android", "canvas", "crashed", "in_use");
         SentryEvent event = new SentryEvent(EVENT_TIME);
-        Message message = new Message();
-        message.setFormatted("Web view content process ended");
-        event.setMessage(message);
-        event.setFingerprints(Arrays.asList("{{ default }}", "foreground-anr"));
+        event.setFingerprints(fingerprint);
+        JSONArray kept = json(CrashReportProjection.project(event)).getJSONArray("fingerprint");
+        assertEquals(fingerprint.size(), kept.length());
+        for (int i = 0; i < fingerprint.size(); i++) assertEquals(fingerprint.get(i), kept.getString(i));
 
-        JSONArray fingerprint = json(CrashReportProjection.project(event)).getJSONArray("fingerprint");
-        assertEquals(1, fingerprint.length());
-        assertEquals("web-view-content-process-ended", fingerprint.getString(0));
+        for (List<String> dropped : Arrays.asList(
+                Collections.singletonList("web-view-content-process-ended"),
+                Arrays.asList("web-view-content-process-ended", "android", "Canvas", "crashed", "in_use"),
+                Arrays.asList("web-view-content-process-ended", "android", "canvas", "died"))) {
+            SentryEvent other = new SentryEvent(EVENT_TIME);
+            other.setFingerprints(dropped);
+            assertFalse(dropped.toString(), json(CrashReportProjection.project(other)).has("fingerprint"));
+        }
+    }
+
+    @Test
+    public void event_namesTheScreenAndWhetherTheAppWasInUse() throws Exception {
+        assertReported(WebContentProcessGone.event("main", true, "canvas", false),
+                "Web view content process ended: canvas (crashed)",
+                Arrays.asList("web-view-content-process-ended", "android", "canvas", "crashed", "in_use"),
+                "main", "canvas", "crashed", "in_use");
+        assertReported(WebContentProcessGone.event("main", false, "canvas", false),
+                "Web view content process ended: canvas (killed)",
+                Arrays.asList("web-view-content-process-ended", "android", "canvas", "killed", "in_use"),
+                "main", "canvas", "killed", "in_use");
+        assertReported(WebContentProcessGone.event("main", true, "canvas", true),
+                "Web view content process ended: canvas (crashed, in background)",
+                Arrays.asList("web-view-content-process-ended", "android", "canvas", "crashed", "background"),
+                "main", "canvas", "crashed", "background");
+        assertReported(WebContentProcessGone.event("host_page", false, "host_page", true),
+                "Web view content process ended: host_page (killed, in background)",
+                Arrays.asList("web-view-content-process-ended", "android", "host_page", "killed", "background"),
+                "host_page", "host_page", "killed", "background");
+    }
+
+    @Test
+    public void isReportMessage_acceptsOnlyTheTitleEventWrites() {
+        assertTrue(WebContentProcessGone.isReportMessage("Web view content process ended: canvas (crashed)"));
+        assertTrue(WebContentProcessGone.isReportMessage("Web view content process ended: canvas (killed)"));
+        assertTrue(WebContentProcessGone.isReportMessage("Web view content process ended: canvas (crashed, in background)"));
+        assertTrue(WebContentProcessGone.isReportMessage("Web view content process ended: canvas (killed, in background)"));
+        assertFalse(WebContentProcessGone.isReportMessage("Web view content process ended: canvas"));
+        assertFalse(WebContentProcessGone.isReportMessage("Web view content process ended: canvas (in background)"));
+        assertFalse(WebContentProcessGone.isReportMessage("Web view content process ended: canvas (stopped)"));
+        assertFalse(WebContentProcessGone.isReportMessage("Web view content process ended: Canvas (crashed)"));
+        assertFalse(WebContentProcessGone.isReportMessage("Web view content process ended"));
+        assertFalse(WebContentProcessGone.isReportMessage("Web view content process stopped: canvas"));
+    }
+
+    @Test
+    public void isReportFingerprint_acceptsOnlyTheFiveWordsEventWrites() {
+        assertTrue(WebContentProcessGone.isReportFingerprint(Arrays.asList(
+                "web-view-content-process-ended", "android", "canvas", "killed", "background")));
+        assertFalse(WebContentProcessGone.isReportFingerprint(Arrays.asList(
+                "web-view-content-process-ended", "android", "Canvas", "killed", "background")));
+        assertFalse(WebContentProcessGone.isReportFingerprint(Arrays.asList(
+                "web-view-content-process-ended", "android", "canvas", "killed")));
+        assertFalse(WebContentProcessGone.isReportFingerprint(Arrays.asList(
+                "web-view-content-process-ended", "android", "canvas", "died", "in_use")));
     }
 
     @Test
@@ -271,6 +341,198 @@ public class CrashReportProjectionTest {
     @Test
     public void project_dropsANavigationBreadcrumbWhoseScreenHasASlash() throws Exception {
         assertNoBreadcrumb(breadcrumb("navigation", "a/b", "foreground"));
+    }
+
+    @Test
+    public void project_keepsAFixedWordScreenTagAndTheAppState() throws Exception {
+        SentryEvent event = new SentryEvent(EVENT_TIME);
+        event.setTag(CrashReportProjection.TAG_SCREEN, "canvas");
+        event.setTag(WebContentProcessGone.TAG_APP_STATE, "in_use");
+        event.setTag("note", "should-drop");
+        JSONObject tags = json(CrashReportProjection.project(event)).getJSONObject("tags");
+        assertEquals("canvas", tags.getString("screen"));
+        assertEquals("in_use", tags.getString("app_state"));
+        assertFalse(tags.has("note"));
+        assertEquals(2, tags.length());
+
+        for (String screen : Arrays.asList("Canvas", "canvas-1", "a b", "")) {
+            SentryEvent dropped = new SentryEvent(EVENT_TIME);
+            dropped.setTag(CrashReportProjection.TAG_SCREEN, screen);
+            JSONObject projected = json(CrashReportProjection.project(dropped));
+            assertFalse(screen, projected.has("tags") && projected.getJSONObject("tags").has("screen"));
+        }
+    }
+
+    @Test
+    public void project_keepsBrowserAsNameAndVersion() throws Exception {
+        SentryEvent asMap = new SentryEvent(EVENT_TIME);
+        Map<String, Object> browser = new HashMap<>();
+        browser.put("name", "WebView");
+        browser.put("version", "131.0.1");
+        browser.put("user_agent", "secret-agent");
+        asMap.getContexts().put(Browser.TYPE, browser);
+        assertBrowser(json(CrashReportProjection.project(asMap)));
+
+        SentryEvent asType = new SentryEvent(EVENT_TIME);
+        Browser typed = new Browser();
+        typed.setName("WebView");
+        typed.setVersion("131.0.1");
+        asType.getContexts().setBrowser(typed);
+        assertBrowser(json(CrashReportProjection.project(asType)));
+    }
+
+    @Test
+    public void project_keepsScreenDetailCounts() throws Exception {
+        SentryEvent event = new SentryEvent(EVENT_TIME);
+        event.setTag(CrashReportProjection.TAG_SCREEN, "canvas");
+        Map<String, Object> details = new HashMap<>();
+        details.put("boards", 200);
+        details.put("live", Boolean.TRUE);
+        details.put("title", "Canvas stress");
+        details.put("Board Count", 4);
+        event.getContexts().put(CrashReportProjection.CONTEXT_SCREEN_DETAILS, details);
+
+        JSONObject kept = json(CrashReportProjection.project(event))
+                .getJSONObject("contexts").getJSONObject("screen_details");
+        assertEquals(200, kept.getInt("boards"));
+        assertTrue(kept.getBoolean("live"));
+        assertFalse(kept.has("title"));
+        assertFalse(kept.has("Board Count"));
+        assertEquals(2, kept.length());
+
+        SentryEvent empty = new SentryEvent(EVENT_TIME);
+        empty.setTag(CrashReportProjection.TAG_SCREEN, "canvas");
+        Map<String, Object> dropped = new HashMap<>();
+        dropped.put("title", "Canvas stress");
+        dropped.put("Board Count", 4);
+        empty.getContexts().put(CrashReportProjection.CONTEXT_SCREEN_DETAILS, dropped);
+        JSONObject projected = json(CrashReportProjection.project(empty));
+        assertFalse(projected.has("contexts") && projected.getJSONObject("contexts").has("screen_details"));
+    }
+
+    @Test
+    public void project_dropsScreenDetailsUnlessTheScreenIsACanvas() throws Exception {
+        Map<String, Object> counts = new HashMap<>();
+        counts.put("boards", 200);
+        counts.put("live_boards", 8);
+
+        SentryEvent notifications = new SentryEvent(EVENT_TIME);
+        notifications.setTag(CrashReportProjection.TAG_SCREEN, "notifications");
+        notifications.getContexts().put(CrashReportProjection.CONTEXT_SCREEN_DETAILS, counts);
+        JSONObject otherScreen = json(CrashReportProjection.project(notifications));
+        assertEquals("notifications", otherScreen.getJSONObject("tags").getString("screen"));
+        assertFalse(otherScreen.has("contexts") && otherScreen.getJSONObject("contexts").has("screen_details"));
+
+        SentryEvent canvas = new SentryEvent(EVENT_TIME);
+        canvas.setTag(CrashReportProjection.TAG_SCREEN, "canvas");
+        canvas.getContexts().put(CrashReportProjection.CONTEXT_SCREEN_DETAILS, new HashMap<>(counts));
+        JSONObject kept = json(CrashReportProjection.project(canvas))
+                .getJSONObject("contexts").getJSONObject("screen_details");
+        assertEquals(200, kept.getInt("boards"));
+        assertEquals(8, kept.getInt("live_boards"));
+
+        SentryEvent untagged = new SentryEvent(EVENT_TIME);
+        untagged.getContexts().put(CrashReportProjection.CONTEXT_SCREEN_DETAILS, new HashMap<>(counts));
+        JSONObject noScreen = json(CrashReportProjection.project(untagged));
+        assertFalse(noScreen.has("tags") && noScreen.getJSONObject("tags").has("screen"));
+        assertFalse(noScreen.has("contexts") && noScreen.getJSONObject("contexts").has("screen_details"));
+    }
+
+    @Test
+    public void project_keepsAPageBreadcrumbWhole() throws Exception {
+        Breadcrumb breadcrumb = new Breadcrumb(BREADCRUMB_TIME);
+        breadcrumb.setOrigin(CrashContextPlugin.PAGE_ORIGIN);
+        breadcrumb.setType("http");
+        breadcrumb.setCategory("fetch");
+        breadcrumb.setLevel(SentryLevel.INFO);
+        breadcrumb.setMessage("GET");
+        breadcrumb.setData("url", "https://api.example");
+        breadcrumb.setData("status_code", 204);
+        List<Object> arguments = new ArrayList<>();
+        arguments.add("board");
+        arguments.add(8);
+        breadcrumb.setData("arguments", arguments);
+
+        SentryEvent event = new SentryEvent(EVENT_TIME);
+        event.setBreadcrumbs(Collections.singletonList(breadcrumb));
+        JSONObject kept = json(CrashReportProjection.project(event)).getJSONArray("breadcrumbs").getJSONObject(0);
+        assertEquals(timestamp(BREADCRUMB_TIME), kept.getString("timestamp"));
+        assertEquals("http", kept.getString("type"));
+        assertEquals("fetch", kept.getString("category"));
+        assertEquals("info", kept.getString("level"));
+        assertEquals("GET", kept.getString("message"));
+        JSONObject data = kept.getJSONObject("data");
+        assertEquals("https://api.example", data.getString("url"));
+        assertEquals(204, data.getInt("status_code"));
+        JSONArray args = data.getJSONArray("arguments");
+        assertEquals("board", args.getString(0));
+        assertEquals(8, args.getInt(1));
+        assertEquals(3, data.length());
+    }
+
+    @Test
+    public void project_dropsAPageBreadcrumbInAnotherCategory() throws Exception {
+        Breadcrumb breadcrumb = new Breadcrumb(BREADCRUMB_TIME);
+        breadcrumb.setOrigin(CrashContextPlugin.PAGE_ORIGIN);
+        breadcrumb.setType("default");
+        breadcrumb.setCategory("debug");
+        breadcrumb.setLevel(SentryLevel.INFO);
+        breadcrumb.setMessage("should-drop");
+        assertNoBreadcrumb(breadcrumb);
+    }
+
+    @Test
+    public void project_keepsANonPageBreadcrumbByTheLifecycleRule() throws Exception {
+        Breadcrumb breadcrumb = breadcrumb("navigation", "MainActivity", "foreground");
+        breadcrumb.setOrigin("auto.http");
+        SentryEvent event = new SentryEvent(EVENT_TIME);
+        event.setBreadcrumbs(Collections.singletonList(breadcrumb));
+        JSONObject kept = json(CrashReportProjection.project(event)).getJSONArray("breadcrumbs").getJSONObject(0);
+        assertEquals("navigation", kept.getString("category"));
+        assertEquals("foreground", kept.getJSONObject("data").getString("state"));
+        assertEquals("MainActivity", kept.getJSONObject("data").getString("screen"));
+        assertFalse(kept.has("message"));
+        assertFalse(kept.getJSONObject("data").has("url"));
+        assertEquals(2, kept.getJSONObject("data").length());
+    }
+
+    /** The report, then the same fields after the projection, which is what leaves. */
+    private static void assertReported(
+            SentryEvent event,
+            String message,
+            List<String> fingerprint,
+            String webView,
+            String screen,
+            String renderProcess,
+            String appState) throws Exception {
+        assertEquals(message, event.getMessage().getFormatted());
+        assertEquals(SentryLevel.ERROR, event.getLevel());
+        assertEquals(fingerprint, event.getFingerprints());
+        assertEquals(webView, event.getTag(WebContentProcessGone.TAG_WEBVIEW));
+        assertEquals(screen, event.getTag(CrashReportProjection.TAG_SCREEN));
+        assertEquals(renderProcess, event.getTag(WebContentProcessGone.TAG_RENDER_PROCESS));
+        assertEquals(appState, event.getTag(WebContentProcessGone.TAG_APP_STATE));
+
+        JSONObject projected = json(CrashReportProjection.project(event));
+        assertEquals(message, projected.getJSONObject("message").getString("formatted"));
+        assertEquals(1, projected.getJSONObject("message").length());
+        JSONArray keptFingerprint = projected.getJSONArray("fingerprint");
+        assertEquals(fingerprint.size(), keptFingerprint.length());
+        for (int i = 0; i < fingerprint.size(); i++) {
+            assertEquals(fingerprint.get(i), keptFingerprint.getString(i));
+        }
+        JSONObject tags = projected.getJSONObject("tags");
+        assertEquals(webView, tags.getString("webview"));
+        assertEquals(screen, tags.getString("screen"));
+        assertEquals(renderProcess, tags.getString("render_process"));
+        assertEquals(appState, tags.getString("app_state"));
+    }
+
+    private static void assertBrowser(JSONObject projected) throws JSONException {
+        JSONObject browser = projected.getJSONObject("contexts").getJSONObject("browser");
+        assertEquals("WebView", browser.getString("name"));
+        assertEquals("131.0.1", browser.getString("version"));
+        assertFalse(browser.has("user_agent"));
     }
 
     private static void assertNoBreadcrumb(Breadcrumb breadcrumb) throws Exception {

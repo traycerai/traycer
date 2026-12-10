@@ -1,11 +1,14 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 import { ActiveTabBody } from "@/components/epic-canvas/canvas/tab-group-view";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { PaneOpener } from "@/components/epic-canvas/canvas/pane-opener";
 import { MobileCurrentTileBar } from "@/components/epic-canvas/mobile/mobile-current-tile-bar";
 import { MobileTerminalKeyBar } from "@/components/epic-canvas/mobile/mobile-terminal-key-bar";
 import { MobileTabSwitcherMount } from "@/components/epic-canvas/mobile/mobile-tab-switcher-mount";
-import { selectMobileTile } from "@/components/epic-canvas/mobile/mobile-tile-selection";
+import {
+  selectMobileTile,
+  type MobileTileSelection,
+} from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { MobileDrawerTaskPaintReporter } from "@/components/layout/shell/mobile-drawer-history-gate";
 import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
@@ -21,6 +24,7 @@ import { useVirtualKeyboardInset } from "@/hooks/ui/use-virtual-keyboard-inset";
 import { useNativeKeyboardOpen } from "@/hooks/ui/use-native-keyboard-open";
 import { isMobileApp } from "@/lib/mobile-app";
 import { useEpicCanvas } from "@/stores/epics/canvas/store";
+import { useEngagedMobileTileStore } from "@/stores/engaged-mobile-tile-store";
 import { firstPaneId } from "@/stores/epics/canvas/tile-tree";
 import type { TileLayoutNode } from "@/stores/epics/canvas/types";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
@@ -53,6 +57,7 @@ export function MobileEpicTileView(props: MobileEpicTileViewProps) {
   const { epicId, tabId } = props;
   const canvas = useEpicCanvas(tabId);
   const selection = useMemo(() => selectMobileTile(canvas), [canvas]);
+  usePublishEngagedTile(tabId, selection);
   // Must be called before the empty-pane early return (hooks are
   // unconditional); it is 0 everywhere except an overlay-keyboard browser.
   const keyboardInset = useVirtualKeyboardInset();
@@ -183,6 +188,31 @@ export function MobileEpicTileView(props: MobileEpicTileViewProps) {
       <MobileTabSwitcherMount epicId={epicId} tabId={tabId} />
     </div>
   );
+}
+
+/**
+ * Publishes the tile the person is using in this tab
+ * (`useEngagedMobileTileStore`), so the phone's crash reports name it, and
+ * takes it back when the view unmounts.
+ */
+function usePublishEngagedTile(
+  tabId: string,
+  selection: MobileTileSelection | null,
+): void {
+  const tile = selection?.ref ?? null;
+  useEffect(() => {
+    if (tile === null) return undefined;
+    useEngagedMobileTileStore.setState((state) => ({
+      byTabId: new Map(state.byTabId).set(tabId, tile),
+    }));
+    return () => {
+      useEngagedMobileTileStore.setState((state) => {
+        const byTabId = new Map(state.byTabId);
+        byTabId.delete(tabId);
+        return { byTabId };
+      });
+    };
+  }, [tabId, tile]);
 }
 
 interface MobileEmptyEpicPaneProps {
