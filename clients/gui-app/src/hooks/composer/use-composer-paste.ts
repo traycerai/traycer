@@ -774,6 +774,7 @@ async function resolveAndInsertFilePaths(input: {
   readonly filePaths: ComposerFilePathIngestArgs;
   readonly commit: PathInsertionCommit;
   readonly writeSignal: AbortSignal;
+  readonly press: WritePress;
   readonly attachUnresolved: ((files: ReadonlyArray<File>) => void) | null;
   /** Whether the composer's target is still this machine when paths answer. */
   readonly stillReaches: () => boolean;
@@ -786,7 +787,10 @@ async function resolveAndInsertFilePaths(input: {
     fileUrlPaths,
     filePaths.fileDrops,
   );
-  if (!draftMirrorWriteIsCurrent(input.writeSignal)) return;
+  if (!draftMirrorWriteIsCurrent(input.writeSignal) || writePressEnded(input.press)) {
+    commit([]);
+    return;
+  }
   const uploadable =
     attachUnresolved === null
       ? []
@@ -854,12 +858,18 @@ function attachedOverlayVariant(
 async function resolveAndInsertNativeClipboardFilePaths(input: {
   readonly filePaths: ComposerFilePathIngestArgs;
   readonly commit: PathInsertionCommit;
+  readonly writeSignal: AbortSignal;
+  readonly press: WritePress;
   readonly isHostStarting: () => boolean;
   readonly stillReaches: () => boolean;
   readonly refuse: (names: ReadonlyArray<string>) => void;
 }): Promise<void> {
   const { filePaths, commit } = input;
   const resolvedPaths = await readNativeClipboardFilePaths(filePaths.fileDrops);
+  if (!draftMirrorWriteIsCurrent(input.writeSignal) || writePressEnded(input.press)) {
+    commit([]);
+    return;
+  }
   if (resolvedPaths.length > 0 && input.isHostStarting()) {
     if (!commit([])) return;
     showHostStartingForFilesToast();
@@ -1250,7 +1260,8 @@ export function useComposerPasteEvents<Attrs>(args: {
     ) => {
       if (files.length === 0 && fileUrlPaths.length === 0) return;
       const { route, writeSignal } = upload;
-      if (!draftMirrorWriteIsCurrent(writeSignal)) return;
+      if (!draftMirrorWriteIsCurrent(writeSignal) || writePressEnded(upload.press))
+        return;
       const sendable =
         route === null ? [] : files.filter((file) => !folders.has(file));
       if (route !== null && sendable.length > 0) {
@@ -1294,6 +1305,7 @@ export function useComposerPasteEvents<Attrs>(args: {
         filePaths,
         commit,
         writeSignal,
+        press,
         attachUnresolved:
           route === null || fileInsert === null
             ? null
@@ -1336,6 +1348,8 @@ export function useComposerPasteEvents<Attrs>(args: {
     void resolveAndInsertNativeClipboardFilePaths({
       filePaths,
       commit,
+      writeSignal: draftMirrorWriteSignal(),
+      press: takeWritePress(),
       isHostStarting: () => hostStartingRef.current,
       stillReaches: () => pathsReachRef.current,
       refuse: refuseUntypedEntries,
@@ -1343,7 +1357,7 @@ export function useComposerPasteEvents<Attrs>(args: {
       if (!activeRef.current) return;
       setPendingPathCount((count) => Math.max(0, count - 1));
     });
-  }, [filePaths, refuseUntypedEntries]);
+  }, [filePaths, refuseUntypedEntries, takeWritePress]);
 
   const attachNonImages = useCallback(
     (
