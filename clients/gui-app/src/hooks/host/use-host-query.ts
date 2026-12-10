@@ -691,6 +691,7 @@ export interface UseHostMutationOptions<
   readonly signalFor?:
     | ((variables: TVariables) => AbortSignal | undefined)
     | null;
+  readonly dispatchSignalFor?: (variables: TVariables) => AbortSignal | undefined;
 }
 
 type FollowSettingsSave<
@@ -799,6 +800,7 @@ export function dispatchHostMutation<
       );
     }
     const fence = startHostAccountFence(client);
+    const dispatchSignal = args.dispatchSignalFor?.(variables);
     const mapped = args.mapVariables(variables);
     const params =
       args.prepareRequest === undefined
@@ -812,7 +814,7 @@ export function dispatchHostMutation<
       signal?.throwIfAborted();
       if (!fence.admits())
         return Promise.reject(hostAccountChangedError(args.method));
-      if (idempotencyKey !== null) {
+      if (idempotencyKey !== null || dispatchSignal !== undefined) {
         return client.requestWithOptions(args.method, params, {
           idempotencyKey,
           // The method's own scheduling budget. A keyed create is a small
@@ -822,6 +824,7 @@ export function dispatchHostMutation<
           responseTimeoutMs: null,
           requiredHostMethodVersion: requirement,
           signal,
+          ...(dispatchSignal === undefined ? {} : { dispatchSignal }),
         });
       }
       if (requirement !== null)

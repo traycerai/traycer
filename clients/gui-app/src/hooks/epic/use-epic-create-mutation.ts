@@ -58,7 +58,8 @@ import {
   createOutcomeIsDecidable,
   pollEpicExistence,
 } from "@/lib/epics/epic-existence-poll";
-import { landingSendDeadlineSignal } from "@/lib/epics/held-landing-sends";
+import { landingSendDeadlineCheck, landingSendDeadlineSignal } from "@/lib/epics/held-landing-sends";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { reportEpicCreateRefusal } from "@/lib/epics/report-epic-create-refusal";
 import { hashOnlyImageHashes } from "@/lib/composer/image-atoms";
 import {
@@ -77,6 +78,7 @@ import {
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 
 interface CreateEpicMutationContext {
+  readonly pastDeadline: (() => boolean) | undefined;
   readonly hostId: string | null;
   readonly userId: string | null;
   /**
@@ -194,9 +196,13 @@ export function useEpicCreateForClient(
       return redispatch();
     },
     mapDispatchError: asCreateWithoutCloudVerdictError,
-    // A landing Send's create is cancelled at its deadline, so a host that
-    // comes back later never receives it from this window.
     signalFor: (variables) => landingSendDeadlineSignal(variables.epic.id),
+    dispatchSignalFor: (variables) => {
+      const pastDeadline = landingSendDeadlineCheck(variables.epic.id);
+      return pastDeadline === undefined
+        ? undefined
+        : guardHostDispatch(new AbortController().signal, () => !pastDeadline());
+    },
     options: {
       onMutate: (variables) => {
         Analytics.getInstance().track(AnalyticsEvent.TaskCreationStarted, {
@@ -205,6 +211,7 @@ export function useEpicCreateForClient(
           workspace_count: variables.workspaces.length,
         });
         return {
+          pastDeadline: landingSendDeadlineCheck(variables.epic.id),
           hostId: client?.getActiveHostId() ?? null,
           userId: client?.getRequestContextUserId() ?? null,
           teamSlug: teamSlugFor(variables.owner ?? null),
@@ -222,6 +229,7 @@ export function useEpicCreateForClient(
         // never emits that pair, so reading the refusal first is what keeps a
         // shape the host cannot produce from being read as a create.
         if (response.refusal !== undefined) {
+          if (ctx.pastDeadline?.() === true) return;
           Analytics.getInstance().track(AnalyticsEvent.TaskCreationFailed, {
             source: "direct_ui",
             mode: "chat",
@@ -268,6 +276,7 @@ export function useEpicCreateForClient(
         patchCreatedTaskIntoCloudTaskCaches(queryClient, ctx, task);
       },
       onError: (error, variables, ctx) => {
+        if (ctx?.pastDeadline?.() === true) return;
         Analytics.getInstance().track(AnalyticsEvent.TaskCreationFailed, {
           source: "direct_ui",
           mode: "chat",
