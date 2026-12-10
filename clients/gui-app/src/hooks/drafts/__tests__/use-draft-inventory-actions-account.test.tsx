@@ -9,7 +9,8 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { toast, Toaster } from "sonner";
+import { toast } from "sonner";
+import { Toaster } from "@/components/ui/sonner";
 import {
   afterEach,
   beforeEach,
@@ -28,22 +29,20 @@ import {
   type RealSignInBinding,
 } from "@/hooks/environment/__tests__/real-sign-in-binding";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { DesktopPerWindowStatePatch } from "@/lib/windows/types";
 
 import { useDraftInventoryActions } from "@/hooks/drafts/use-draft-inventory-actions";
 import type { DraftInventoryRow } from "@/lib/drafts/draft-inventory";
 import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
 import {
-  ACCOUNT_B,
   createAccountHost,
   type AccountHost,
 } from "@/lib/host/__tests__/account-host-fixtures";
-import {
-  dismissRetainedDraftToasts,
-  resetRetainedDraftToastsForTests,
-} from "@/lib/toast/retained-draft-toasts";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import * as preferenceStorage from "@/lib/persist/preference-storage";
 import {
   emptyLandingDraftWorkspaceSnapshot,
+  setLandingDraftDesktopProjectionBridge,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
@@ -87,9 +86,26 @@ const CONTENT = {
 };
 
 /** Deletes a landing draft, as A, from a list drawing the real toasts. */
-async function deleteWithUndoOffered(): Promise<AccountHost> {
+async function deleteWithUndoOffered(
+  desktopExpiry: boolean,
+): Promise<{
+  readonly edits: () => readonly unknown[];
+  readonly host: AccountHost;
+}> {
   signIn = await createRealSignInBinding();
   surface.binding = signIn.binding;
+  vi.spyOn(
+    preferenceStorage,
+    "accountPreferencesServedByMainProcess",
+  ).mockReturnValue(desktopExpiry);
+  const update = vi.fn((_patch: DesktopPerWindowStatePatch) =>
+    Promise.resolve(),
+  );
+  setLandingDraftDesktopProjectionBridge({
+    update,
+    flush: () => Promise.resolve(),
+    dispose: () => {},
+  });
   const host = createAccountHost({
     "drafts.delete": () => ({ ok: true, deleted: true }),
   });
@@ -131,7 +147,11 @@ async function deleteWithUndoOffered(): Promise<AccountHost> {
     view.result.current.deleteRow(row, "pointer");
   });
   await screen.findByRole("button", { name: "Undo" });
-  return host;
+  return {
+    edits: () =>
+      update.mock.calls.flatMap(([patch]) => patch.landingLineageEdits ?? []),
+    host,
+  };
 }
 
 /** Undo restores under a fresh id, so any draft in the list is a restore. */
@@ -144,7 +164,6 @@ beforeEach(() => {
   useNewConversationModalStore.getState().resetForTests();
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   resetLandingDraftRetirementsForTests();
-  resetRetainedDraftToastsForTests();
 });
 
 afterEach(() => {
@@ -153,6 +172,7 @@ afterEach(() => {
   });
   cleanup();
   surface.client = null;
+  setLandingDraftDesktopProjectionBridge(null);
   signIn?.dispose();
   signIn = null;
   surface.binding = null;
@@ -160,6 +180,7 @@ afterEach(() => {
   resetNegotiatedManifests();
   resetDraftMirrorCoordinatorForTests();
   useAuthStore.getState().setSignedOut();
+  vi.restoreAllMocks();
 });
 
 describe("the deleted draft's Undo across an account change", () => {
@@ -301,14 +322,12 @@ describe("the deleted draft's Undo across an account change", () => {
   });
 
   it("closes at the identity boundary and leaves the draft deleted", async () => {
-    const host = await deleteWithUndoOffered();
+    const { host } = await deleteWithUndoOffered(false);
 
     await act(async () => {
       if (signIn === null) throw new Error("sign-in binding is missing");
       await signIn.switchTo("user-b");
-      host.signIn(ACCOUNT_B);
-      // The sign-in bridge's call at an identity transition.
-      dismissRetainedDraftToasts();
+      host.signIn("user-b");
     });
 
     await waitFor(() => {
@@ -318,18 +337,63 @@ describe("the deleted draft's Undo across an account change", () => {
   });
 
   it("restores nothing and raises no toast when clicked after the account changed", async () => {
-    const host = await deleteWithUndoOffered();
+    const { host } = await deleteWithUndoOffered(false);
     const before = toast.getHistory().length;
+    const undoToast = toast.getToasts().find(
+      (entry) => !("dismiss" in entry) && entry.title === "Deleted",
+    );
+    if (undoToast === undefined || "dismiss" in undoToast)
+      throw new Error("Undo toast missing");
+    const clickUndo = undoToast.action?.onClick;
+    if (clickUndo === undefined) throw new Error("Undo action missing");
 
     await act(async () => {
       if (signIn === null) throw new Error("sign-in binding is missing");
       await signIn.switchTo("user-b");
-      host.signIn(ACCOUNT_B);
+      host.signIn("user-b");
     });
-    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+    });
+    act(() => clickUndo());
 
     expect(draftTexts()).toEqual([]);
     expect(toast.getHistory()).toHaveLength(before);
+  });
+
+  it("expires Undo when its ended Delete press is clicked before identity dismissal", async () => {
+    const { edits } = await deleteWithUndoOffered(true);
+    if (signIn === null) throw new Error("sign-in binding is missing");
+    const undoToast = toast.getToasts().find(
+      (entry) => !("dismiss" in entry) && entry.title === "Deleted",
+    );
+    if (undoToast === undefined || "dismiss" in undoToast)
+      throw new Error("Undo toast missing");
+    const clickUndo = undoToast.action?.onClick;
+    if (clickUndo === undefined) throw new Error("Undo action missing");
+    vi.spyOn(signIn.auth, "signInCurrent").mockReturnValue(false);
+
+    act(() => clickUndo());
+
+    const finishes = () =>
+      edits().filter(
+        (edit) =>
+          typeof edit === "object" &&
+          edit !== null &&
+          "kind" in edit &&
+          edit.kind === "finish-undo",
+      );
+    expect(finishes()).toHaveLength(1);
+    act(() => useAuthStore.getState().setSignedOut());
+    expect(
+      edits().filter(
+        (edit) =>
+          typeof edit === "object" &&
+          edit !== null &&
+          "kind" in edit &&
+          edit.kind === "finish-undo",
+      ),
+    ).toHaveLength(1);
   });
 
   it("does not publish a restored image under B when sign-in changes during blob preparation", async () => {
