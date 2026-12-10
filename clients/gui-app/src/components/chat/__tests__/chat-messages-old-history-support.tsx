@@ -5,6 +5,7 @@ import {
   ChatMessages,
   type ChatMessageScrollRequest,
 } from "@/components/chat/chat-messages";
+import { ElementHeightCapOverrideContext } from "@/components/chat/element-height-cap";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
 import {
@@ -38,6 +39,8 @@ export interface SceneProps {
   readonly scrollRequest: ChatMessageScrollRequest | null;
   readonly oldHistory: ChatOldHistory | null;
   readonly messages: readonly ChatMessage[];
+  /** The browser height cap the list slices a long chat under; `null` keeps it whole. */
+  readonly heightCap: number | null;
 }
 
 function Scene(props: SceneProps): ReactElement {
@@ -62,32 +65,34 @@ function Scene(props: SceneProps): ReactElement {
             data-group-id="pane-fold"
             style={{ height: 700, width: 800 }}
           >
-            <ChatMessages
-              taskTitle="Old bot"
-              taskId={props.chatId}
-              epicId={props.epicId}
-              hostId={windowed ? null : props.hostId}
-              payerHostId={windowed ? null : props.hostId}
-              messages={props.messages}
-              transcriptWindow={props.transcriptWindow}
-              onVisibleOrdinalRangeChange={() => undefined}
-              onFindReadOrdinalChange={() => undefined}
-              baselineEpoch={0}
-              hydrationSequence={0}
-              coldRewrittenMessageIds={new Set()}
-              backgroundItems={undefined}
-              getMessageActions={() => null}
-              nextStepActions={null}
-              instanceId="instance-fold"
-              visible
-              systemOverlayActive={false}
-              scrollRequest={props.scrollRequest}
-              onScrollRequestSettled={null}
-              onReaderMoved={null}
-              layoutHandleRef={null}
-              composerOverlayHeight={80}
-              subagentDrillIn={drillIn}
-            />
+            <ElementHeightCapOverrideContext value={props.heightCap}>
+              <ChatMessages
+                taskTitle="Old bot"
+                taskId={props.chatId}
+                epicId={props.epicId}
+                hostId={windowed ? null : props.hostId}
+                payerHostId={windowed ? null : props.hostId}
+                messages={props.messages}
+                transcriptWindow={props.transcriptWindow}
+                onVisibleOrdinalRangeChange={() => undefined}
+                onFindReadOrdinalChange={() => undefined}
+                baselineEpoch={0}
+                hydrationSequence={0}
+                coldRewrittenMessageIds={new Set()}
+                backgroundItems={undefined}
+                getMessageActions={() => null}
+                nextStepActions={null}
+                instanceId="instance-fold"
+                visible
+                systemOverlayActive={false}
+                scrollRequest={props.scrollRequest}
+                onScrollRequestSettled={null}
+                onReaderMoved={null}
+                layoutHandleRef={null}
+                composerOverlayHeight={80}
+                subagentDrillIn={drillIn}
+              />
+            </ElementHeightCapOverrideContext>
           </div>
         </CourierConversationScope>
       </CourierOldHistoryContext>

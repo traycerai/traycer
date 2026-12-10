@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
-import type { ReactElement } from "react";
+import type { ComponentProps, ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import {
@@ -44,7 +44,41 @@ vi.mock("@/components/chat/chat-message", () => ({
   },
 }));
 
-beforeEach(installOldHistoryEnvironment);
+/**
+ * What the list hands its timeline on its first render, before any effect
+ * has run: the real timeline, under a wrapper that records. Whether the mount
+ * parks at the tail, and the rows it starts from, are decided there.
+ */
+const firstRender = vi.hoisted(() => ({
+  seen: false,
+  parkAtEnd: null as boolean | null,
+  firstRowKind: null as string | null,
+}));
+
+vi.mock("@/components/chat/chat-timeline", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/components/chat/chat-timeline")>();
+  return {
+    ...actual,
+    ChatTimeline: function RecordingChatTimeline(
+      props: ComponentProps<typeof actual.ChatTimeline>,
+    ): ReactElement {
+      if (!firstRender.seen) {
+        firstRender.seen = true;
+        firstRender.parkAtEnd = props.initialParkAtEnd ?? false;
+        firstRender.firstRowKind = props.rows[0]?.kind ?? null;
+      }
+      return <actual.ChatTimeline {...props} />;
+    },
+  };
+});
+
+beforeEach(() => {
+  firstRender.seen = false;
+  firstRender.parkAtEnd = null;
+  firstRender.firstRowKind = null;
+  installOldHistoryEnvironment();
+});
 
 afterEach(() => {
   cleanup();
@@ -85,6 +119,12 @@ function transcript(): readonly ChatMessage[] {
 }
 
 const ROWS = transcript();
+
+/**
+ * A browser height cap the transcript's estimated height exceeds, so the list
+ * holds a slice of it: a mount seats that slice at the tail, or at the head.
+ */
+const SLICING_HEIGHT_CAP = 1_500;
 
 /** The windowed line with the skeleton complete: the old rows are named, not held. */
 function windowedWithOldRowsCold(): TranscriptWindow {
@@ -182,5 +222,43 @@ describe("reopening an old chat whose saved place is in the closed fold", () => 
 
     expect(scroller().dataset.scrollMode).toBe("free-scrolling");
     expect(scroller().scrollTop).toBeGreaterThan(400);
+  });
+});
+
+describe("the first render of a chat whose saved place is in the closed fold", () => {
+  it("does not park at the tail and starts from the fold, on a windowed transcript", () => {
+    savePositionOn("message-12", 12, null);
+
+    mount({
+      ...scene(FOLDED_AT_HER_ROW, ROWS.slice(OLD_COUNT)),
+      transcriptWindow: windowedWithOldRowsCold(),
+      heightCap: SLICING_HEIGHT_CAP,
+    });
+
+    expect(firstRender.parkAtEnd).toBe(false);
+    expect(firstRender.firstRowKind).toBe("fold");
+  });
+
+  it("does not park at the tail and starts from the fold, on the legacy line", () => {
+    savePositionOn("message-12", 12, HOST);
+
+    mount({ ...scene(FOLDED_AT_HER_ROW, ROWS), heightCap: SLICING_HEIGHT_CAP });
+
+    expect(firstRender.parkAtEnd).toBe(false);
+    expect(firstRender.firstRowKind).toBe("fold");
+  });
+
+  it("still parks at the tail for a saved place no row names, which the fold does not hold", () => {
+    saveChatTabState({
+      identity: sceneIdentity(HOST),
+      mode: "free-scrolling",
+      anchorMessageId: "message-gone",
+      anchorIndex: null,
+      offset: 0,
+    });
+
+    mount(scene(FOLDED_AT_HER_ROW, ROWS));
+
+    expect(firstRender.parkAtEnd).toBe(true);
   });
 });

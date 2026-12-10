@@ -8,9 +8,11 @@ import {
 import { unacceptedLocalSend } from "@/stores/chats/__tests__/unaccepted-local-send";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import {
+  foldHoldsRowId,
   isOldHistoryRow,
   oldHistoryCut,
   oldHistoryOrdinalEnd,
+  type ClosedOldHistoryFold,
   type OldHistoryCut,
 } from "../old-history-cut";
 
@@ -227,5 +229,77 @@ describe("oldHistoryOrdinalEnd", () => {
 
   it("decides a hole before the first new row by that row", () => {
     expect(endOf([null, null, 4_000], 4_000)).toBe(0);
+  });
+});
+
+describe("foldHoldsRowId", () => {
+  const CUT = { kind: "fold", before: 4_000 } as const;
+  function foldOf(
+    messages: readonly ChatMessage[],
+    window: ClosedOldHistoryFold["window"],
+  ): ClosedOldHistoryFold {
+    return { cut: CUT, messages, window };
+  }
+  function skeletonWindow(entries: readonly [string, number][]) {
+    return windowOf({
+      rowCount: entries.length,
+      spans: [],
+      skeleton: entries.map(([rowId, createdAt]) => ({
+        ...skeletonEntry(rowId),
+        createdAt,
+      })),
+      skeletonComplete: true,
+      invalidated: false,
+    });
+  }
+
+  it("holds a held row of the old conversation", () => {
+    expect(foldHoldsRowId(foldOf([row("old", 3_999)], null), "old")).toBe(true);
+  });
+
+  it("does not hold a held row at or after the cut", () => {
+    const messages = [row("at", 4_000), row("after", 4_001)];
+
+    expect(foldHoldsRowId(foldOf(messages, null), "at")).toBe(false);
+    expect(foldHoldsRowId(foldOf(messages, null), "after")).toBe(false);
+  });
+
+  it("does not hold a local send the host has not accepted, whatever its clock says", () => {
+    const send = unacceptedLocalSend({
+      messageId: "sending",
+      text: "Sending now",
+      timestamp: 1,
+    });
+
+    expect(foldHoldsRowId(foldOf([send], null), "sending")).toBe(false);
+  });
+
+  it("holds a row only the skeleton knows, made before the cut", () => {
+    const window = skeletonWindow([
+      ["cold-old", 3_999],
+      ["cold-new", 4_000],
+    ]);
+
+    expect(foldHoldsRowId(foldOf([], window), "cold-old")).toBe(true);
+  });
+
+  it("does not hold a row only the skeleton knows, made at or after the cut", () => {
+    const window = skeletonWindow([
+      ["cold-old", 3_999],
+      ["cold-new", 4_000],
+      ["cold-newer", 4_500],
+    ]);
+
+    expect(foldHoldsRowId(foldOf([], window), "cold-new")).toBe(false);
+    expect(foldHoldsRowId(foldOf([], window), "cold-newer")).toBe(false);
+  });
+
+  it("does not hold an id nothing names", () => {
+    const window = skeletonWindow([["cold-old", 3_999]]);
+
+    expect(foldHoldsRowId(foldOf([row("old", 1)], window), "unknown")).toBe(
+      false,
+    );
+    expect(foldHoldsRowId(foldOf([], null), "unknown")).toBe(false);
   });
 });

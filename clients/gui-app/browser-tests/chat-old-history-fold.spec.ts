@@ -414,15 +414,11 @@ test("a reader among the old answers is set down on the fold when the chat reope
   await nextFrames(page, 10);
   expect(await scrollTopOf(page)).toBeLessThanOrEqual(2);
   expect(await distanceFromEnd(page)).toBeGreaterThan(200);
-  // Reported, not asserted: whether a frame painted the end before the landing.
-  const landed = readings.findIndex((reading) => reading.top <= 2);
-  const paintedEnd = readings
-    .slice(0, landed === -1 ? readings.length : landed)
-    .filter((reading) => reading.fromEnd <= 2).length;
-  test.info().annotations.push({
-    type: "first frames",
-    description: `landed on the fold at frame ${String(landed)} of ${String(readings.length)}; ${String(paintedEnd)} frame(s) at the end before it`,
-  });
+  // The chat opens on the fold: no frame after the reopening paints the end
+  // first, and the first frame painted is already the fold.
+  expect(readings.length).toBeGreaterThan(0);
+  expect(readings[0].top).toBeLessThanOrEqual(2);
+  expect(readings.filter((reading) => reading.fromEnd <= 200)).toEqual([]);
 });
 
 test("a reader among the new replies keeps the same replies when the chat reopens folded", async ({

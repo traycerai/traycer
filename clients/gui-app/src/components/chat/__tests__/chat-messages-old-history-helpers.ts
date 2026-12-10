@@ -195,6 +195,7 @@ export function scene(
     messages,
     scrollRequest: null,
     transcriptWindow: null,
+    heightCap: null,
   };
 }
 
