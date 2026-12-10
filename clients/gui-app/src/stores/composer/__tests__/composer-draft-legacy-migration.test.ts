@@ -354,14 +354,26 @@ describe("the rest of the retired record", () => {
     expect(window.localStorage.getItem(RETIRED_KEY)).toBeNull();
   });
 
-  it("removes a retired record that is not JSON and writes nothing", async () => {
+  it("removes a malformed retired record without writing the destination", async () => {
     window.localStorage.setItem(RETIRED_KEY, "{ not json");
+    const store = window.localStorage;
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
 
-    await rehydrate();
+    try {
+      await rehydrate();
 
-    expect(window.localStorage.getItem(RETIRED_KEY)).toBeNull();
-    expect(savedRecord().drafts).toEqual({});
-    expect(useComposerDraftStore.getState().drafts).toEqual({});
+      expect(
+        setItem.mock.calls.some(
+          ([key], index) =>
+            key === BY_TASK_KEY && setItem.mock.contexts[index] === store,
+        ),
+      ).toBe(false);
+      expect(window.localStorage.getItem(RETIRED_KEY)).toBeNull();
+      expect(savedRecord().drafts).toEqual({});
+      expect(useComposerDraftStore.getState().drafts).toEqual({});
+    } finally {
+      setItem.mockRestore();
+    }
   });
 
   it("keeps the retired record when storage refuses the write, and moves it on the next read", async () => {

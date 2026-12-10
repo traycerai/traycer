@@ -1,4 +1,8 @@
-import { useWritePress, type WritePress } from "@/hooks/use-write-press";
+import {
+  useWritePress,
+  writePressEnded,
+  type WritePress,
+} from "@/hooks/use-write-press";
 import {
   useCallback,
   useEffect,
@@ -1132,7 +1136,12 @@ export function useComposerPasteEvents<Attrs>(args: {
       },
     ) => {
       const { writeSignal, press } = operation;
-      if (files.length === 0 || !draftMirrorWriteIsCurrent(writeSignal)) return;
+      if (
+        files.length === 0 ||
+        !draftMirrorWriteIsCurrent(writeSignal) ||
+        writePressEnded(press)
+      )
+        return;
       const admitted: File[] = [];
       let hostRefusal: "no-host" | "host-outdated" | null = null;
       for (const file of files) {
@@ -1152,7 +1161,8 @@ export function useComposerPasteEvents<Attrs>(args: {
         // In pick order, so the chips land in the order the files were
         // chosen, and so only one file's bytes are read for hashing at once.
         for (const file of admitted) {
-          if (!draftMirrorWriteIsCurrent(writeSignal)) return;
+          if (!draftMirrorWriteIsCurrent(writeSignal) || writePressEnded(press))
+            return;
           try {
             const placed = await attachFileAttachment({
               file,
@@ -1165,6 +1175,8 @@ export function useComposerPasteEvents<Attrs>(args: {
             });
             if (placed === "over-cap") overCap.push(file.name);
           } catch {
+            if (!draftMirrorWriteIsCurrent(writeSignal) || writePressEnded(press))
+              return;
             reportableErrorToast(
               "Couldn't attach the file.",
               { description: "Please try adding it again." },
@@ -1177,7 +1189,7 @@ export function useComposerPasteEvents<Attrs>(args: {
             );
           }
         }
-        if (draftMirrorWriteIsCurrent(writeSignal))
+        if (draftMirrorWriteIsCurrent(writeSignal) && !writePressEnded(press))
           showTooManyFilesToast(overCap);
       })().finally(() => {
         if (!activeRef.current) return;

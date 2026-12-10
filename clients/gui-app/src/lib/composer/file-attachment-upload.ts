@@ -452,17 +452,21 @@ export async function attachFileAttachment(input: {
   // as the hash exists and re-read for the upload, so a queued file does not
   // hold its bytes while it waits its turn.
   const lifetime = input.writeSignal ?? draftMirrorWriteSignal();
-  if (!draftMirrorWriteIsCurrent(lifetime)) return "dropped";
+  if (!draftMirrorWriteIsCurrent(lifetime) || writePressEnded(input.press))
+    return "dropped";
   let hash: string;
   try {
     const bytes = await untilAborted(file.arrayBuffer(), lifetime);
-    if (!draftMirrorWriteIsCurrent(lifetime)) return "dropped";
+    if (!draftMirrorWriteIsCurrent(lifetime) || writePressEnded(input.press))
+      return "dropped";
     hash = await untilAborted(sha256Hex(new Uint8Array(bytes)), lifetime);
   } catch (error: unknown) {
-    if (!draftMirrorWriteIsCurrent(lifetime)) return "dropped";
+    if (!draftMirrorWriteIsCurrent(lifetime) || writePressEnded(input.press))
+      return "dropped";
     throw error;
   }
-  if (!draftMirrorWriteIsCurrent(lifetime)) return "dropped";
+  if (!draftMirrorWriteIsCurrent(lifetime) || writePressEnded(input.press))
+    return "dropped";
   const attrs: ComposerFileAttachmentAttrs = {
     id: uuidv4(),
     hash,
