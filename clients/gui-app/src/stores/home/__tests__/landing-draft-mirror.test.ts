@@ -68,6 +68,7 @@ import {
   adoptLandingDraft,
   applyLandingDraftDesktopProjection,
   applyLandingHostDocument,
+  applyLandingHostDocuments,
   collectLandingDirtyWrites,
   collectUnadoptedLandingDrafts,
   landingDraftIsDirty,
@@ -1041,6 +1042,104 @@ describe("landing draft host-mirror bookkeeping", () => {
             (source) => tabRefKey(source) === tabRefKey(ref),
           ),
         ).toBe(!resolvedClosed);
+      },
+    );
+
+    it.each([
+      {
+        flow: "owner closes",
+        order: "owner then replica",
+        expectedClosed: true,
+      },
+      {
+        flow: "owner closes",
+        order: "replica then owner",
+        expectedClosed: false,
+      },
+      {
+        flow: "queued close",
+        order: "owner then replica",
+        expectedClosed: true,
+      },
+    ] as const)(
+      "matches sequential and batched $flow delivery ($order) for a bound owner after reload",
+      async ({ flow, order, expectedClosed }) => {
+        const [oldest, ...newer] = listedWebLandingDrafts(32);
+        const rows = [oldest, ...newer];
+        const ownerDocument = {
+          ...oldest,
+          portable: {
+            ...oldest.portable,
+            closed: flow === "owner closes",
+          },
+        };
+        const replicaDocument = {
+          ...oldest,
+          revision: 0,
+          origin: "replica" as const,
+          publication: { ...oldest.publication, publishedRevision: null },
+        };
+        const documents =
+          order === "owner then replica"
+            ? [ownerDocument, replicaDocument]
+            : [replicaDocument, ownerDocument];
+
+        const prepare = async (): Promise<void> => {
+          useLandingDraftStore.setState(
+            useLandingDraftStore.getInitialState(),
+            true,
+          );
+          useTabsStore.setState(useTabsStore.getInitialState(), true);
+          resetDraftMirrorCoordinatorForTests();
+          await listDraftsOnHost(rows, [], OWNER_HOST_ID);
+          expect(persistedLandingDraftIds()).not.toContain(oldest.draftId);
+          await reloadWebLandingAndTabs();
+          if (flow === "queued close") {
+            useLandingDraftStore.getState().closeDraft(oldest.draftId);
+            await reloadWebLandingAndTabs();
+          }
+          expect(
+            useLandingDraftStore.getState().omittedDrafts.get(oldest.draftId),
+          ).toMatchObject({
+            adoptionHostId: OWNER_HOST_ID,
+            closed: flow === "queued close" ? "requested" : false,
+          });
+          bindLandingAdoptionHost(OWNER_HOST_ID);
+        };
+
+        const apply = (batched: boolean): void => {
+          if (batched) {
+            expect(applyLandingHostDocuments(documents)).toEqual([
+              { taken: true },
+              { taken: true },
+            ]);
+            return;
+          }
+          for (const document of documents)
+            expect(
+              applyLandingHostDocument(document, document.portable.content),
+            ).toBe(true);
+        };
+
+        const assertApplied = (): void => {
+          const restored = useLandingDraftStore
+            .getState()
+            .drafts.find(({ id }) => id === oldest.draftId);
+          expect(
+            useLandingDraftStore.getState().omittedDrafts.has(oldest.draftId),
+          ).toBe(false);
+          expect(restored?.closed).toBe(expectedClosed);
+          if (flow === "queued close")
+            expect(landingDraftIsDirty(oldest.draftId)).toBe(true);
+        };
+
+        await prepare();
+        apply(false);
+        assertApplied();
+
+        await prepare();
+        apply(true);
+        assertApplied();
       },
     );
 
