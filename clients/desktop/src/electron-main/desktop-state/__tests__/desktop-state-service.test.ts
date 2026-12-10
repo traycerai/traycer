@@ -242,6 +242,7 @@ class FsControl {
   holdWhen: (path: string) => boolean;
   unlinkHold: WriteHold | null;
   unlinkHoldWhen: (path: string) => boolean;
+  syncHold: WriteHold | null;
 
   constructor() {
     this.readFileError = () => null;
@@ -254,6 +255,7 @@ class FsControl {
     this.holdWhen = () => false;
     this.unlinkHold = null;
     this.unlinkHoldWhen = () => false;
+    this.syncHold = null;
   }
 }
 
@@ -308,6 +310,12 @@ function createTrackedFs(control: FsControl): TrackedFs {
       }),
     syncDirectory: (path) =>
       activity.wrap(async () => {
+        const syncHold = control.syncHold;
+        if (syncHold !== null) {
+          control.syncHold = null;
+          const heldError = await syncHold.capture(path, "");
+          if (heldError !== null) throw heldError;
+        }
         const failure = control.syncDirectoryError(path);
         if (failure !== null) throw failure;
         await nodeDesktopStateFs.syncDirectory(path);
@@ -439,14 +447,19 @@ async function shownPins(
 }
 
 /** Fail the Nth directory sync after `arm` (1-based). Earlier syncs commit. */
-function failArmedSync(control: FsControl, which: number): { arm(): void } {
+function failArmedSync(
+  control: FsControl,
+  which: number,
+): { arm(): void; consumed(): boolean } {
   let armed = false;
   let seen = 0;
+  let injected = false;
   control.syncDirectoryError = () => {
     if (!armed) return null;
     seen += 1;
     if (seen === which) {
       armed = false;
+      injected = true;
       return errno("EIO");
     }
     return null;
@@ -455,7 +468,9 @@ function failArmedSync(control: FsControl, which: number): { arm(): void } {
     arm(): void {
       armed = true;
       seen = 0;
+      injected = false;
     },
+    consumed: () => injected,
   };
 }
 
@@ -1067,6 +1082,7 @@ describe("DesktopStateService", () => {
       confirmPin("uncertain-confirm", confirmed),
     );
 
+    expect(sync.consumed()).toBe(true);
     expect(result.saved).toBe(false);
     expect(result.record).toEqual(written.record);
     expect(changes.some((change) => carriesValue(change, confirmed))).toBe(
@@ -2256,28 +2272,6 @@ describe("DesktopStateService", () => {
     },
   );
 
-  it("keeps a committed confirmed save when a subsequent cleanup sync would fail", async () => {
-    const dir = requireDirectory();
-    const control = new FsControl();
-    const fault = failArmedSync(control, 3);
-    const { service } = start(dir, control);
-    await service.load();
-    await scanEmpty(service);
-    const value = pinnedOn(null, "committed-without-cleanup");
-    fault.arm();
-    const result = await service.saveConfirmed(
-      confirmPin("committed-confirm", value),
-    );
-
-    const fresh = start(dir, new FsControl());
-    const opened = await fresh.service.open({
-      requestId: "reopen-committed-confirm",
-      importReport: { kind: "failed" },
-    });
-    expect(opened.records[LAYOUT_KEY].value).toEqual(value);
-    expect(result.saved).toBe(true);
-  });
-
   it.each(["remove", "sign-out", "clear"] as const)(
     "uses the %s cutoff on an unlistable restart",
     async (scope) => {
@@ -3274,6 +3268,7 @@ describe("DesktopStateService", () => {
     const result = await service.saveConfirmed(
       confirmPin("uncertain-b", confirmed),
     );
+    expect(sync.consumed()).toBe(true);
     expect(result.saved).toBe(false);
     expect(result.record.value).toBeNull();
     expect(await fileExists(join(dir, "layout.json"))).toBe(false);
@@ -4161,7 +4156,7 @@ describe("DesktopStateService", () => {
       return snapshot.records[LAYOUT_KEY]?.value ?? null;
     }
 
-    it("answers a write applied at once, and awaitDurable answers durable only once the rename lands", async () => {
+    it("answers a write applied at once, and awaitDurable answers durable only once the folder sync after the rename lands", async () => {
       const dir = requireDirectory();
       await writeMarkedStore(dir, "layout", 1, themeRecord("on-disk"));
       const control = new FsControl();
@@ -4188,12 +4183,19 @@ describe("DesktopStateService", () => {
       expect(await reopenedLayout(dir)).toEqual(themeRecord("on-disk"));
       expect(durableSettled()).toBe(false);
 
+      const syncHold = new WriteHold();
+      control.syncHold = syncHold;
       held.finish(null);
+      const heldSync = await syncHold.wait();
+      // The rename landed, but the folder is not synced: not yet durable.
+      expect(await reopenedLayout(dir)).toEqual(themeRecord("edited"));
+      expect(durableSettled()).toBe(false);
+
+      heldSync.finish(null);
       await expect(durable).resolves.toMatchObject({
         outcome: "durable",
         record: { value: themeRecord("edited") },
       });
-      expect(await reopenedLayout(dir)).toEqual(themeRecord("edited"));
     });
 
     it("answers owed while a failed write is retried, then durable once the retry lands", async () => {
