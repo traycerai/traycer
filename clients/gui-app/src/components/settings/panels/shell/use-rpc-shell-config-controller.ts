@@ -32,6 +32,15 @@ import {
 } from "@/components/settings/panels/shell/shell-save-selection";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
+  failedOnPress,
+  pendingOnPress,
+  pressEndedError,
+  sendOnPress,
+  useWritePress,
+  writePressEnded,
+  type WritePress,
+} from "@/hooks/use-write-press";
+import {
   captureSettingsSaveOrigin,
   type SettingsSaveOrigin,
 } from "@/lib/environment/settings-save-origin";
@@ -43,11 +52,13 @@ import {
 } from "@/hooks/environment/use-settings-save";
 import {
   sendFollowedSave,
+  SettingsSaveSignInEndedError,
   type PendingSettingsSave,
 } from "@/lib/environment/settings-save-follow";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 
 interface PressedEnvRename {
+  readonly write: WritePress;
   readonly prepare: PrepareSettingsSave;
   readonly origin: SettingsSaveOrigin;
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -75,6 +86,23 @@ function envDeleteAnswer(
   request: ConfigEnvDeleteRequest,
 ): ConfigEnvDeleteResponse {
   return { key: request.key, deleted: true };
+}
+
+/**
+ * A save prepared after an earlier leg of its press may have left. Refused
+ * because the press's sign-in ended, it fails as that press, judged by what
+ * the press sent rather than as a save nothing of was sent.
+ */
+function laterLegSave(
+  write: WritePress,
+  method: string,
+  pending: PendingSettingsSave,
+): PendingSettingsSave {
+  return pending.kind === "refused" &&
+    pending.error instanceof SettingsSaveSignInEndedError &&
+    writePressEnded(write)
+    ? { kind: "refused", error: pressEndedError(write, method, null) }
+    : pending;
 }
 
 /**
@@ -250,7 +278,9 @@ export function useRpcShellConfigController(props: {
     invalidateMethods: ["config.env.list"],
   });
 
-  // Both host writes use one press's editor, sign-in classification and client.
+  // Both host writes use one press's sign-in, editor, sign-in classification
+  // and client, and each checks the press as it goes.
+  const pressWrite = useWritePress();
   const envRenameMutation = usePressCapturedMutation<
     void,
     HostRpcError,
@@ -263,6 +293,7 @@ export function useRpcShellConfigController(props: {
     { readonly hostId: string | null }
   >(
     () => ({
+      write: pressWrite(),
       prepare: prepareSave,
       origin: captureSettingsSaveOrigin(cloudSource),
       client,
@@ -271,7 +302,7 @@ export function useRpcShellConfigController(props: {
     {
       mutationKey: configMutationKeys.envRename(),
       mutationFn: async (rename, pressed) => {
-        const { client: pressedClient, hostId: sentOn } = pressed;
+        const { write, client: pressedClient, hostId: sentOn } = pressed;
         if (pressedClient === null) {
           // Normalized so `onError` always receives the `HostRpcError` shape the
           // toast helper reads, rather than a bare `Error` it cannot classify.
@@ -287,17 +318,37 @@ export function useRpcShellConfigController(props: {
           value: rename.value,
           executableWriteGrant: null,
         };
-        await sendFollowedSave(
-          await prepare({ method: "config.env.set", request: set }),
-          () => pressedClient.request("config.env.set", set),
-          () => Promise.resolve(envSetAnswer(set)),
+        await failedOnPress(write, "config.env.set", async () =>
+          sendFollowedSave(
+            pendingOnPress(
+              write,
+              await prepare({ method: "config.env.set", request: set }),
+            ),
+            () =>
+              sendOnPress(write, "config.env.set", () =>
+                pressedClient.request("config.env.set", set),
+              ),
+            () => Promise.resolve(envSetAnswer(set)),
+          ),
         );
         if (rename.oldKey.length === 0) return;
         const remove = { key: rename.oldKey };
-        await sendFollowedSave(
-          await prepare({ method: "config.env.delete", request: remove }),
-          () => pressedClient.request("config.env.delete", remove),
-          () => Promise.resolve(envDeleteAnswer(remove)),
+        await failedOnPress(write, "config.env.delete", async () =>
+          sendFollowedSave(
+            pendingOnPress(
+              write,
+              laterLegSave(
+                write,
+                "config.env.delete",
+                await prepare({ method: "config.env.delete", request: remove }),
+              ),
+            ),
+            () =>
+              sendOnPress(write, "config.env.delete", () =>
+                pressedClient.request("config.env.delete", remove),
+              ),
+            () => Promise.resolve(envDeleteAnswer(remove)),
+          ),
         );
       },
       onMutate: () => ({ hostId: client?.getActiveHostId() ?? null }),

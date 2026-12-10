@@ -1,8 +1,4 @@
-import {
-  useMutation,
-  useQueryClient,
-  type QueryClient,
-} from "@tanstack/react-query";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ProfileRecordEnablementResult } from "@traycer-clients/shared/host-client/provider-profile-enablement";
@@ -27,9 +23,16 @@ import {
   hostLabelAtSentenceStart,
   hostNameFromLabel,
 } from "@/lib/host/host-name";
+import {
+  handOverToHost,
+  onPressedSignIn,
+  pressedSignInEnded,
+  useAuthSavePress,
+  type PressedCloudSave,
+} from "@/hooks/environment/use-environment-cloud";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
-import { handOverToHost } from "@/hooks/environment/use-environment-cloud";
 import { useProvidersSetProfileEnabledForClient } from "./use-providers-set-profile-enabled-mutation";
 
 type SetEnabledRequest = RequestOfMethod<
@@ -53,56 +56,70 @@ export function useAccountProfileSetEnabledForClient(
   const auth = useHostBinding()?.auth ?? null;
   const queryClient = useQueryClient();
   const hostId = useRequesterHostId(client);
+  const press = useAuthSavePress(auth);
   const hostLabel = useHostDirectoryEntry(hostId)?.label ?? null;
-  const record = useMutation<
+  const record = usePressCapturedMutation<
     boolean,
     HostRpcError,
-    SetEnabledRequest & { readonly environmentId: string | undefined }
-  >({
+    SetEnabledRequest & { readonly environmentId: string | undefined },
+    PressedCloudSave
+  >(press, {
     mutationKey: providersMutationKeys.setProfileEnabled(hostId, providerId),
     retry: false,
-    mutationFn: async (variables) => {
-      if (variables.environmentId === undefined)
-        throw enablementError("E_HOST_UNSUPPORTED");
-      if (hostId === null || client === null || auth === null)
-        throw enablementError("RPC_ERROR");
-      const pinnedClient = resolveNamedHostClient(
-        { hostClient: client },
-        hostId,
-      );
-      const context = pinnedClient?.getRequestContext() ?? null;
-      if (
-        pinnedClient === null ||
-        context === null ||
-        context.abortSignal.aborted ||
-        !context.cloudAuthorized
-      )
-        throw enablementError("RPC_ERROR");
-      const harnessId =
-        Object.entries(TUI_HARNESS_ID_TO_PROVIDER_ID).find(
-          (entry) => entry[1] === variables.providerId,
-        )?.[0] ?? variables.providerId;
-      const result = await auth.setProfileRecordEnabled(
-        {
-          environmentId: variables.environmentId,
-          expectedHost: expectedHostOf(pinnedClient, hostId, queryClient),
+    mutationFn: (variables, pressed) =>
+      onPressedSignIn(
+        pressed,
+        "profile-records.set-enabled",
+        "Couldn't update profile availability.",
+        async () => {
+          if (variables.environmentId === undefined)
+            throw enablementError("E_HOST_UNSUPPORTED");
+          if (hostId === null || client === null || auth === null)
+            throw enablementError("RPC_ERROR");
+          const pinnedClient = resolveNamedHostClient(
+            { hostClient: client },
+            hostId,
+          );
+          const context = pinnedClient?.getRequestContext() ?? null;
+          if (
+            pinnedClient === null ||
+            context === null ||
+            context.abortSignal.aborted ||
+            !context.cloudAuthorized
+          )
+            throw enablementError("RPC_ERROR");
+          const harnessId =
+            Object.entries(TUI_HARNESS_ID_TO_PROVIDER_ID).find(
+              (entry) => entry[1] === variables.providerId,
+            )?.[0] ?? variables.providerId;
+          const result = await auth.setProfileRecordEnabled(
+            {
+              environmentId: variables.environmentId,
+              expectedHost: expectedHostOf(pinnedClient, hostId, queryClient),
+            },
+            harnessId,
+            { profileId: variables.profileId, enabled: variables.enabled },
+            context.abortSignal,
+          );
+          const pickedUp = await settleOnComputer(
+            queryClient,
+            {
+              client: pinnedClient,
+              hostId,
+              environmentId: variables.environmentId,
+              signInCurrent: () => !pressedSignInEnded(pressed),
+            },
+            result,
+          );
+          // Said only where the press may still be told.
+          return (
+            !pickedUp &&
+            (!pressedSignInEnded(pressed) || pressed.notice.shows())
+          );
         },
-        harnessId,
-        { profileId: variables.profileId, enabled: variables.enabled },
-        context.abortSignal,
-      );
-      return settleOnComputer(
-        queryClient,
-        {
-          client: pinnedClient,
-          hostId,
-          environmentId: variables.environmentId,
-        },
-        result,
-      );
-    },
-    onSuccess: (pickedUp) => {
-      if (pickedUp || hostId === null) return;
+      ),
+    onSuccess: (notPickedUp) => {
+      if (!notPickedUp || hostId === null) return;
       const computer = hostLabelAtSentenceStart(
         hostNameFromLabel(hostLabel, hostId),
       );
@@ -127,8 +144,8 @@ export function useAccountProfileSetEnabledForClient(
  * The computer runs and refuses turns from its own copy of the list, and
  * nothing else tells it of the write until the cloud's ring reaches it. It
  * reads the list again before the switch redraws from it, so the switch
- * settles on the cloud's answer instead of snapping back. Resolves whether the
- * computer has read the write.
+ * settles on the cloud's answer instead of snapping back, only while the
+ * press's sign-in holds. Resolves whether the computer has read the write.
  */
 async function settleOnComputer(
   queryClient: QueryClient,
@@ -136,11 +153,13 @@ async function settleOnComputer(
     readonly client: HostClient<HostRpcRegistry>;
     readonly hostId: string;
     readonly environmentId: string;
+    readonly signInCurrent: () => boolean;
   },
   result: ProfileRecordEnablementResult,
 ): Promise<boolean> {
   const pickedUp =
     result.kind === "ok" &&
+    computer.signInCurrent() &&
     (await handOverToHost(computer.client, computer.environmentId));
   if (result.kind !== "failed")
     await queryClient.invalidateQueries({

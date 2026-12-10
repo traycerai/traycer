@@ -52,8 +52,8 @@ import { botSetupError } from "@/hooks/bots/bot-setup-error";
 import {
   captureBotWriteOrigin,
   type BotWriteOrigin,
-  type PressSignIn,
 } from "@/hooks/bots/bot-write-sign-in";
+import type { PressSignIn } from "@/lib/auth/press-sign-in";
 
 /**
  * The `bot.*` writes (Tracy Bots). Every hook takes the client that carries the

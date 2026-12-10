@@ -45,23 +45,41 @@ async function currentEnvironmentId(
 }
 
 /**
+ * A later request of a person's write, not sent because the sign-in the write
+ * began on has ended. An earlier request of the write went out.
+ */
+export class WriteSignInEndedError extends Error {
+  constructor() {
+    super("The sign-in ended before the write's next request was sent");
+    this.name = "WriteSignInEndedError";
+  }
+}
+
+/**
  * Writes once naming the computer. On `host_not_bound` it re-reads where the
  * computer is: still the written environment, it writes once more there; another
  * environment or none, it never sends the write elsewhere, since a record or key
  * belongs to the environment the person acted on, and the refusal is the answer.
  * A second refusal is the answer too. With no computer the write names none, as
  * an older client's does.
+ *
+ * `signInCurrent` says whether the sign-in the first write went on is still
+ * the one sending. Neither the re-read nor the second write goes once it has
+ * ended: both throw {@link WriteSignInEndedError}, checked with no await
+ * before each is sent.
  */
 export async function writeForExpectedHost<T>(
-  environmentId: string,
-  expectedHost: ExpectedHost | null,
+  { environmentId, expectedHost }: EnvironmentWriteTarget,
   write: (hostId: string | null) => Promise<T>,
   refused: (answer: T) => boolean,
+  signInCurrent: () => boolean,
 ): Promise<T> {
   if (expectedHost === null) return write(null);
   const first = await write(expectedHost.hostId);
   if (!refused(first)) return first;
+  if (!signInCurrent()) throw new WriteSignInEndedError();
   const current = await currentEnvironmentId(expectedHost);
   if (current !== environmentId) return first;
+  if (!signInCurrent()) throw new WriteSignInEndedError();
   return write(expectedHost.hostId);
 }
