@@ -16848,6 +16848,84 @@ describe("packaged-mac converge: an installed host that is down starts before it
       }
     });
 
+    it.each([
+      { arrival: "the supervisor, without pid.json", version: null },
+      { arrival: "a live below-floor host", version: "1.5.0" },
+    ])(
+      "vetoes bootout when $arrival appears during the start registration",
+      async ({ version }) => {
+        const { controller, events } = stageDownHost(noopEnsure);
+        readSupervisorRunProvingAbsenceMock
+          .mockResolvedValueOnce(SUPERVISOR_DOWN)
+          .mockResolvedValueOnce(SUPERVISOR_DOWN);
+        let bootoutRan = false;
+        vi.mocked(registerHostLoginItem).mockImplementationOnce(
+          async (_revalidate, confirmTarget) => {
+            events.push("register-attempt");
+            const pidMetadataFile =
+              getHostFsLayout("production").pidMetadataFile;
+            expect(existsSync(pidMetadataFile)).toBe(false);
+            if (version === null) {
+              readSupervisorRunMock.mockResolvedValue({
+                state: "enforcing",
+                supervisorPid: process.pid,
+                admittedAs: null,
+                cliVersion: null,
+              });
+            } else {
+              writePidMetadata("production", { version, pid: process.pid });
+              events.push("incoming-published");
+              readSupervisorRunMock.mockResolvedValue(SUPERVISOR_DOWN);
+            }
+            if (confirmTarget === null) {
+              throw new Error("the start did not pass its pre-bootout guard");
+            }
+            if (!(await confirmTarget())) {
+              events.push("guard-veto");
+              return "deferred-busy";
+            }
+            bootoutRan = true;
+            events.push("bootout");
+            return "enabled";
+          },
+        );
+        vi.mocked(waitForHostReady).mockImplementation(async () => {
+          events.push("ready");
+          const runningVersion = version ?? "1.7.0";
+          if (version === null) {
+            writePidMetadata("production", {
+              version: runningVersion,
+              pid: process.pid,
+            });
+          }
+          return {
+            ready: true,
+            version: runningVersion,
+            pid: process.pid,
+            startedAt: "2026-01-01T00:00:00.000Z",
+            reason: "ready",
+          };
+        });
+
+        const outcome = await converge(controller);
+
+        expect(outcome).toEqual({
+          kind: "ok",
+          value: { running: true, version: version ?? "1.7.0" },
+        });
+        expect(bootoutRan).toBe(false);
+        expect(readSupervisorRunProvingAbsenceMock).toHaveBeenCalledTimes(3);
+        expect(events).toEqual([
+          "register-attempt",
+          ...(version === null ? [] : ["incoming-published"]),
+          "guard-veto",
+          "ensure",
+          "ready",
+          "publish",
+        ]);
+      },
+    );
+
     it("waits for an in-motion host to answer before publishing it", async () => {
       const { controller, events } = stageDownHost(noopEnsure);
       readSupervisorRunProvingAbsenceMock

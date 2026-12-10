@@ -2568,7 +2568,7 @@ export class HostController {
      * A start that found the host down before waiting for the locks. Another
      * holder may have started the host while this caller waited.
      */
-    downOnlyStart: DownOnlyMacStart["kind"] | null,
+    onlyIfStillDown: boolean,
   ): Promise<LockedMacActivationStep> {
     // Re-read install/pid state after acquisition (lock rule 3) - a
     // superseding mutation may have landed while we waited.
@@ -2583,7 +2583,7 @@ export class HostController {
         },
       };
     }
-    if (downOnlyStart !== null && !(await this.isInstalledHostDown())) {
+    if (onlyIfStillDown && !(await this.isInstalledHostDown())) {
       return { phase: "terminal", outcome: HOST_NO_LONGER_DOWN };
     }
     if (target !== null && !(await this.restartTargetIsCurrent(target))) {
@@ -2643,14 +2643,15 @@ export class HostController {
               targetChanged = true;
               return false;
             }
-            if (
-              downOnlyStart === "recover-down" &&
-              !(await this.isInstalledHostDown())
-            ) {
+            const belowFloor =
+              !force && (await this.hasPublishedBelowFloorHost());
+            // Spawn admission can finish before the supervisor publishes
+            // its record. Check again at each edge that can stop it.
+            if (onlyIfStillDown && !(await this.isInstalledHostDown())) {
               hostNoLongerDown = true;
               return false;
             }
-            return force || !(await this.hasPublishedBelowFloorHost());
+            return !belowFloor;
           };
     const registerResult: RegisterHostLoginItemResult = publishStartGrant
       ? await registerHostLoginItemWithStartGrant(
@@ -3174,7 +3175,7 @@ export class HostController {
           postCommitContinuation,
           publishStartGrant,
           target,
-          downOnlyStart?.kind ?? null,
+          downOnlyStart !== null,
         );
         log.info("[host-controller] activation register step done", {
           phase: step.phase,
@@ -3434,7 +3435,7 @@ export class HostController {
           postCommitContinuation,
           false,
           null,
-          null,
+          false,
         ),
     );
     if (outcome.kind === "nonterminal-attempt") {
@@ -7199,7 +7200,7 @@ export class HostController {
             // segment, as a lost authority is: the tombstone is withdrawn and
             // the record terminalized with its bytes left placed.
             target,
-            null,
+            false,
           );
           if (step.phase === "registered") return { kind: "activated" };
           if (step.phase === "parked") {
