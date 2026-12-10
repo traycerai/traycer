@@ -14,6 +14,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DesktopPerWindowSnapshot } from "@/lib/windows/types";
+import { draftTestWritePress } from "@/lib/drafts/__tests__/draft-test-request-methods";
 
 describe("Clear local app state", () => {
   it("empties every window's landing drafts and removes them from main's copy of the window", async () => {
@@ -56,6 +57,7 @@ describe("Clear local app state", () => {
         ownerHostId: null,
       },
       null,
+      draftTestWritePress(),
     );
     const landingId = landing.getState().createDraft(null);
     const landingDraft = landing

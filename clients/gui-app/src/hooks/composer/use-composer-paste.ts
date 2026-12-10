@@ -1,3 +1,4 @@
+import { useWritePress, type WritePress } from "@/hooks/use-write-press";
 import {
   useCallback,
   useEffect,
@@ -997,6 +998,7 @@ export function useComposerPasteEvents<Attrs>(args: {
   readonly fileAttach: ComposerFileAttachArgs | null;
   readonly hostStarting: boolean;
 }): UseComposerPasteResult & ComposerHeldTransferIngest<Attrs> {
+  const takeWritePress = useWritePress();
   const {
     imageIngest,
     insertAttrs,
@@ -1124,8 +1126,9 @@ export function useComposerPasteEvents<Attrs>(args: {
       files: ReadonlyArray<File>,
       insert: FileInsertion,
       route: ComposerFileAttachArgs,
-      writeSignal: AbortSignal,
+      operation: { readonly writeSignal: AbortSignal; readonly press: WritePress },
     ) => {
+      const { writeSignal, press } = operation;
       if (files.length === 0 || !draftMirrorWriteIsCurrent(writeSignal)) return;
       const admitted: File[] = [];
       let hostRefusal: "no-host" | "host-outdated" | null = null;
@@ -1154,6 +1157,7 @@ export function useComposerPasteEvents<Attrs>(args: {
               put: route.put,
               insert,
               settle: route.settle,
+              press,
               writeSignal,
             });
             if (placed === "over-cap") overCap.push(file.name);
@@ -1192,9 +1196,9 @@ export function useComposerPasteEvents<Attrs>(args: {
       // switch must not land in whatever draft holds the editor then.
       const insert = fileAttach.beginInsertion();
       if (insert === null) return;
-      attachFencedFiles(files, insert, fileAttach, draftMirrorWriteSignal());
+      attachFencedFiles(files, insert, fileAttach, { writeSignal: draftMirrorWriteSignal(), press: takeWritePress() });
     },
-    [attachFencedFiles, fileAttach, hostStarting],
+    [attachFencedFiles, fileAttach, hostStarting, takeWritePress],
   );
 
   // What a surface whose paths would name nothing cannot take. An inline edit
@@ -1220,6 +1224,7 @@ export function useComposerPasteEvents<Attrs>(args: {
         readonly route: ComposerFileAttachArgs | null;
         readonly fence: () => FileInsertion | null;
         readonly writeSignal: AbortSignal;
+        readonly press: WritePress;
       },
     ) => {
       if (files.length === 0 && fileUrlPaths.length === 0) return;
@@ -1230,7 +1235,7 @@ export function useComposerPasteEvents<Attrs>(args: {
       if (route !== null && sendable.length > 0) {
         const insert = upload.fence();
         if (insert !== null)
-          attachFencedFiles(sendable, insert, route, writeSignal);
+          attachFencedFiles(sendable, insert, route, { writeSignal, press: upload.press });
       }
       refuseUntypedEntries([
         ...files
@@ -1257,6 +1262,7 @@ export function useComposerPasteEvents<Attrs>(args: {
       const route = fileAttach;
       const fileInsert = route?.beginInsertion() ?? null;
       const writeSignal = draftMirrorWriteSignal();
+      const press = takeWritePress();
       setPendingPathCount((count) => count + 1);
       void resolveAndInsertFilePaths({
         files,
@@ -1268,7 +1274,7 @@ export function useComposerPasteEvents<Attrs>(args: {
           route === null || fileInsert === null
             ? null
             : (unresolved) => {
-                attachFencedFiles(unresolved, fileInsert, route, writeSignal);
+                attachFencedFiles(unresolved, fileInsert, route, { writeSignal, press });
               },
         stillReaches: () => pathsReachRef.current,
         // The target moved to another machine while the paths resolved: the
@@ -1279,6 +1285,7 @@ export function useComposerPasteEvents<Attrs>(args: {
             route: fileAttachRef.current,
             fence: () => fileInsert,
             writeSignal,
+            press,
           });
         },
       }).finally(() => {
@@ -1286,7 +1293,7 @@ export function useComposerPasteEvents<Attrs>(args: {
         setPendingPathCount((count) => Math.max(0, count - 1));
       });
     },
-    [attachFencedFiles, attachWithoutPaths, fileAttach, filePaths],
+    [attachFencedFiles, attachWithoutPaths, fileAttach, filePaths, takeWritePress],
   );
 
   const attachNativeClipboardFilePaths = useCallback(() => {
@@ -1329,6 +1336,7 @@ export function useComposerPasteEvents<Attrs>(args: {
           route: fileAttach,
           fence: () => fileAttach?.beginInsertion() ?? null,
           writeSignal: draftMirrorWriteSignal(),
+          press: takeWritePress(),
         });
       }
     },
@@ -1338,6 +1346,7 @@ export function useComposerPasteEvents<Attrs>(args: {
       fileAttach,
       filePaths.pathsReachTarget,
       hostStarting,
+      takeWritePress,
     ],
   );
 

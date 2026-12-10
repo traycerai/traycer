@@ -5,6 +5,7 @@
  */
 import { act, cleanup, render, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { draftTestWritePress } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftDocument } from "@traycer/protocol/host";
 import {
@@ -159,6 +160,7 @@ describe("useNewConversationReturnedSandbox", () => {
     deleteNewChatDraftRow(
       { epicId: EPIC_ID, draftId, ownerHostId: null },
       null,
+      draftTestWritePress(),
     );
     await reload();
     mountComposer();
@@ -218,6 +220,7 @@ describe("a task draft deleted while its composer shows it", () => {
       deleteNewChatDraftRow(
         { epicId: EPIC_ID, draftId, ownerHostId: null },
         null,
+        draftTestWritePress(),
       );
     });
 
@@ -281,6 +284,7 @@ describe("a draft's record written while no composer shows it", () => {
     deleteNewChatDraftRow(
       { epicId: EPIC_ID, draftId, ownerHostId: null },
       null,
+      draftTestWritePress(),
     );
 
     mountComposer();

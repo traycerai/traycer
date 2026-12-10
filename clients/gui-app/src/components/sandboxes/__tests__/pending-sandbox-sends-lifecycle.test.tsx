@@ -1929,7 +1929,7 @@ describe("a send held on settings that didn't apply, once its sandbox leaves awa
     // The first message is sent from the composer, which empties its draft.
     const handed = sendFromTaskComposer(taskSurface);
     act(() => {
-      useNewConversationModalStore.getState().clearDraft("epic-1");
+      useNewConversationModalStore.getState().clearDraft("epic-1", null);
     });
 
     // The sent message comes back to the same composer, on the same sandbox.
@@ -5056,7 +5056,7 @@ describe("a task with no chat whose message came back to its own composer on a s
       await screen.findByTestId(LINE);
 
       act(() => {
-        useNewConversationModalStore.getState().clearDraft("epic-1");
+        useNewConversationModalStore.getState().clearDraft("epic-1", null);
       });
 
       await waitFor(() => {
