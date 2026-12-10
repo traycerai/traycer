@@ -3678,6 +3678,16 @@ interface LandingHostRow {
 }
 
 function finishLandingHostRow({ document, next }: LandingHostRow): void {
+  const installed = useLandingDraftStore
+    .getState()
+    .drafts.find((draft) => draft.id === document.draftId);
+  if (installed !== undefined && !installed.closed) {
+    draftRuntimeRegistry.applyHostDocument(
+      installed.id,
+      installed.content,
+      installed.selection,
+    );
+  }
   rememberHostDocumentRunSettingsSuccessor(document, next);
   if (next.pendingView === undefined) return;
   const placement = landingPlacementHostId();
@@ -3730,14 +3740,18 @@ export function applyLandingHostDocument(
   content: JsonContent,
 ): boolean {
   if (document.kind !== "landing") return false;
+  const mayInstall = draftRuntimeRegistry.prepareHostDocument(document.draftId);
   const state = useLandingDraftStore.getState();
   const existing = state.drafts.find((draft) => draft.id === document.draftId);
-  const plan = planLandingHostDocument(
+  let plan = planLandingHostDocument(
     document,
     content,
     existing,
     state.omittedDrafts.get(document.draftId),
   );
+  if (plan.kind === "row" && !mayInstall && existing !== undefined) {
+    plan = { kind: "merge", existing, importedEdit: false };
+  }
   if (plan.kind === "refused") return false;
   if (plan.kind === "merge") {
     mergeLandingHostDocument(document, plan.existing, plan.importedEdit);
@@ -3760,6 +3774,11 @@ export function applyLandingHostDocuments(
   documents: ReadonlyArray<LandingHostDocument>,
 ): ReadonlyArray<LandingHostInstallResult> {
   const results: LandingHostInstallResult[] = [];
+  const blocked = new Set<string>();
+  for (const document of documents) {
+    if (!draftRuntimeRegistry.prepareHostDocument(document.draftId))
+      blocked.add(document.draftId);
+  }
   let pending: (LandingHostRow & { readonly index: number })[] = [];
   const pendingById = new Map<string, LandingDraftTab>();
   let storedById: ReadonlyMap<string, LandingDraftTab> | null = null;
@@ -3793,12 +3812,15 @@ export function applyLandingHostDocuments(
     const existing =
       pendingById.get(document.draftId) ?? storedById.get(document.draftId);
     try {
-      const plan = planLandingHostDocument(
+      let plan = planLandingHostDocument(
         document,
         document.portable.content,
         existing,
         useLandingDraftStore.getState().omittedDrafts.get(document.draftId),
       );
+      if (plan.kind === "row" && blocked.has(document.draftId) && existing !== undefined) {
+        plan = { kind: "merge", existing, importedEdit: false };
+      }
       if (plan.kind === "refused") {
         results[index] = { taken: false };
       } else if (plan.kind === "merge") {
