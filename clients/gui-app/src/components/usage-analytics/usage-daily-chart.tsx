@@ -59,8 +59,9 @@ export function UsageDailyChart(props: UsageDailyChartProps): ReactNode {
         scale,
         metric,
         hiddenSeries,
+        formatValue: props.formatValue,
       }),
-    [visibleColumns, hiddenSeries, scale, metric],
+    [visibleColumns, hiddenSeries, scale, metric, props.formatValue],
   );
   const toggleSeries = (seriesKey: string) => {
     setHiddenSeries((prev) => {

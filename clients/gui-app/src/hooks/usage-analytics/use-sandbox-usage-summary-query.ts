@@ -47,6 +47,7 @@ export function useSandboxUsageSummary(input: {
   });
   return {
     ...query,
+    timezone: params.timezone,
     data: query.isEnabled ? query.data : undefined,
   };
 }

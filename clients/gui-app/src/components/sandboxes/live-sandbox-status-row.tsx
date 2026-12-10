@@ -14,6 +14,7 @@ import {
   type SandboxStatusRowDensity,
 } from "@/components/sandboxes/sandbox-status-row";
 import { Button } from "@/components/ui/button";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -243,8 +244,17 @@ function SandboxStatusRowButtons(props: {
             size="icon-xs"
             aria-label={`Actions for ${summary.displayName}`}
             disabled={operation?.kind === "pending"}
+            aria-busy={operation?.kind === "pending"}
           >
-            <MoreHorizontal aria-hidden />
+            {operation?.kind === "pending" ? (
+              <AgentSpinningDots
+                className={undefined}
+                testId={undefined}
+                variant={undefined}
+              />
+            ) : (
+              <MoreHorizontal aria-hidden />
+            )}
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">

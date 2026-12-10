@@ -127,6 +127,20 @@ it("holds one real task-host query across overview, selected detail and return",
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
+  const observerEvents: {
+    readonly type: "observerAdded" | "observerRemoved";
+    readonly observer: object;
+  }[] = [];
+  const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+    const queryKey: unknown = event.query.queryKey;
+    if (!Array.isArray(queryKey)) return;
+    if (
+      (event.type === "observerAdded" || event.type === "observerRemoved") &&
+      hostQueryKeys.matchesMethodOnAnyHost(queryKey, "epic.listTaskHosts")
+    ) {
+      observerEvents.push({ type: event.type, observer: event.observer });
+    }
+  });
   const view = render(
     <QueryClientProvider client={queryClient}>
       <EpicSessionHostClientContext value={client}>
@@ -145,6 +159,9 @@ it("holds one real task-host query across overview, selected detail and return",
   expect(queries).toHaveLength(1);
   const taskHostsQuery = queries[0];
   expect(taskHostsQuery.getObserversCount()).toBe(1);
+  expect(observerEvents).toHaveLength(1);
+  const originalObserver = observerEvents[0]?.observer;
+  expect(originalObserver).toBeDefined();
   const sandboxes = await screen.findByRole("button", {
     name: /^Sandboxes$/,
   });
@@ -152,11 +169,22 @@ it("holds one real task-host query across overview, selected detail and return",
   await user.click(sandboxes);
   expect(await screen.findByRole("heading", { name: "Alpha" })).toBeDefined();
   expect(taskHostsQuery.getObserversCount()).toBe(1);
+  expect(observerEvents).toEqual([
+    { type: "observerAdded", observer: originalObserver },
+  ]);
   expect(hostCalls).toHaveBeenCalledTimes(1);
   await user.click(screen.getByRole("button", { name: /^Overview$/ }));
   expect(taskHostsQuery.getObserversCount()).toBe(1);
+  expect(observerEvents).toEqual([
+    { type: "observerAdded", observer: originalObserver },
+  ]);
   expect(hostCalls).toHaveBeenCalledTimes(1);
   view.unmount();
   expect(taskHostsQuery.getObserversCount()).toBe(0);
+  expect(observerEvents).toEqual([
+    { type: "observerAdded", observer: originalObserver },
+    { type: "observerRemoved", observer: originalObserver },
+  ]);
+  unsubscribe();
   queryClient.clear();
 });

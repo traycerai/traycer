@@ -282,7 +282,14 @@ function ReportOnlyEpicUsageContent(props: EpicUsageContentProps): ReactNode {
     query.isError || query.data?.coverage === "unavailable"
       ? null
       : (query.data ?? null);
-  return <EpicUsageContentBody {...props} taskData={null} summary={summary} />;
+  return (
+    <EpicUsageContentBody
+      {...props}
+      taskData={null}
+      summary={summary}
+      timezone={query.timezone}
+    />
+  );
 }
 
 function TaskAwareEpicUsageContent(props: EpicUsageContentProps): ReactNode {
@@ -310,7 +317,12 @@ function TaskAwareEpicUsageContent(props: EpicUsageContentProps): ReactNode {
       ? (query.data ?? null)
       : null;
   return (
-    <EpicUsageContentBody {...props} taskData={taskData} summary={summary} />
+    <EpicUsageContentBody
+      {...props}
+      taskData={taskData}
+      summary={summary}
+      timezone={query.timezone}
+    />
   );
 }
 
@@ -318,6 +330,7 @@ function EpicUsageContentBody(
   props: EpicUsageContentProps & {
     readonly taskData: TaskSandboxRows | null;
     readonly summary: HostSandboxUsageSummaryResponse | null;
+    readonly timezone: string;
   },
 ): ReactNode {
   const id = props.selectedSandboxId;
@@ -370,6 +383,7 @@ function EpicUsageContentBody(
             props.summary,
             id,
             props.windowDays,
+            props.timezone,
           )}
           lifetimeAwakeMinutes={
             props.summary?.sandboxes.find((row) => row.sandboxId === id)
@@ -385,6 +399,7 @@ function selectedDailyCharges(
   summary: HostSandboxUsageSummaryResponse | null,
   sandboxId: string,
   windowDays: number,
+  timezone: string,
 ): SandboxDailyCharges | null {
   if (summary === null || summary.coverage === "unavailable") return null;
   const row = summary.sandboxes.find((entry) => entry.sandboxId === sandboxId);
@@ -395,6 +410,7 @@ function selectedDailyCharges(
     coverage: summary.coverage,
     days: row.days,
     windowDays,
+    timezone,
     fromAtMs: summary.window.fromAtMs,
     toAtMs: summary.window.toAtMs,
   };

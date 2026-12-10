@@ -31,6 +31,9 @@ export function buildUsageChartOption(input: {
   readonly columns: readonly UsageChartColumn[];
   readonly scale: UsageSeriesScale;
   readonly metric: UsageMetric;
+  readonly formatValue?:
+    | ((value: number, metric: UsageMetric) => string)
+    | undefined;
   /**
    * Legend-filtered series keys. Zeroing a series' VALUES is not enough to
    * hide it: a stacked line at zero still draws its 2px stroke, so a
@@ -68,7 +71,8 @@ export function buildUsageChartOption(input: {
       axisLabel: {
         color: "var(--muted-foreground)",
         fontSize: 11,
-        formatter: (value: number) => formatMetricValue(value, metric),
+        formatter: (value: number) =>
+          (input.formatValue ?? formatMetricValue)(value, metric),
       },
       splitLine: { lineStyle: { color: "var(--border)", opacity: 0.5 } },
     },
@@ -90,6 +94,7 @@ export function buildUsageChartOption(input: {
             value: typeof param.value === "number" ? param.value : 0,
           })),
           metric,
+          input.formatValue,
         );
       },
     },
@@ -161,6 +166,7 @@ export function buildUsageTooltipHtml(
   day: string,
   entries: readonly UsageTooltipEntry[],
   metric: UsageMetric,
+  formatValue: ((value: number, metric: UsageMetric) => string) | undefined,
 ): string {
   const nonZero = entries.filter((entry) => entry.value !== 0);
   const header = `<div style="font-weight:500;margin-bottom:2px">${escapeHtml(day)}</div>`;
@@ -174,7 +180,7 @@ export function buildUsageTooltipHtml(
         `<span style="display:inline-flex;align-items:center;gap:6px">` +
         `<span style="width:8px;height:8px;border-radius:9999px;background:${escapeHtml(entry.colorVar)}"></span>` +
         `${escapeHtml(entry.label)}</span>` +
-        `<span style="font-variant-numeric:tabular-nums;font-weight:500">${escapeHtml(formatMetricValue(entry.value, metric))}</span>` +
+        `<span style="font-variant-numeric:tabular-nums;font-weight:500">${escapeHtml((formatValue ?? formatMetricValue)(entry.value, metric))}</span>` +
         `</div>`,
     )
     .join("");

@@ -93,6 +93,7 @@ const mocks = vi.hoisted(() => ({
   queryStaleTime: 0,
   endpointAvailable: true,
   taskNavigation: true,
+  timezone: "UTC",
   selectedSandboxId: null as string | null,
   openSettings: vi.fn(),
   captureUsageExportImageBlob: vi.fn(),
@@ -116,6 +117,7 @@ vi.mock("@/components/sandboxes/sandbox-usage-detail", () => ({
         readonly settledAmountMc: number;
       }[];
       readonly windowDays: number;
+      readonly timezone: string;
       readonly fromAtMs: number;
       readonly toAtMs: number;
     } | null;
@@ -169,6 +171,10 @@ vi.mock("@/hooks/epic/use-task-hosts-view", () => ({
 
 // The shell capability behind "Copy image". Mocked at the hook rather than by
 // mounting a runner host, so a case states the one fact it varies.
+vi.mock("@/lib/usage-analytics/viewer-timezone", () => ({
+  getViewerTimeZone: () => mocks.timezone,
+}));
+
 vi.mock("@/hooks/images/use-can-copy-images", () => ({
   useCanCopyImages: mocks.useCanCopyImages,
 }));
@@ -224,6 +230,7 @@ afterEach(() => {
   mocks.queryStaleTime = 0;
   mocks.endpointAvailable = true;
   mocks.taskNavigation = true;
+  mocks.timezone = "UTC";
   mocks.selectedSandboxId = null;
   useSandboxUsageNavigation.setState({ request: null });
   mocks.openSettings.mockClear();
@@ -1101,6 +1108,53 @@ describe("<EpicUsageDialog />", () => {
     ).toBe(true);
   });
 
+  it.each(["unresolved", "denied"] as const)(
+    "does not dispatch the sandbox report while task membership is %s, then dispatches when resolved",
+    async (state) => {
+      mocks.sandboxRows = [
+        sandboxSummaryFixture({
+          id: "sandbox-a",
+          hostId: "host-a",
+          displayName: "Alpha",
+        }),
+      ];
+      mocks.taskHosts = ["host-a"];
+      mocks.taskHostsResolved = state !== "unresolved";
+      mocks.taskHostsDenied = state === "denied";
+      const handler = vi.fn((): SandboxUsageResponse => ({
+        window: { fromAtMs: 0, toAtMs: 1 },
+        coverage: "complete",
+        sandboxes: [
+          {
+            sandboxId: "sandbox-a",
+            settledAmountMc: 1250,
+            awakeMinutes: 1,
+            suspendedMinutes: 0,
+            lifetimeAwakeMinutes: 1,
+            days: [],
+          },
+        ],
+      }));
+      const { queryClient, rerender } = renderDialog(
+        usageSummaryResponse,
+        handler,
+      );
+      await screen.findByTestId("usage-cost-figure");
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      expect(handler).not.toHaveBeenCalled();
+      expect(
+        screen.getByRole("heading", { name: "Sandboxes · Unavailable" }),
+      ).toBeDefined();
+      mocks.taskHostsResolved = true;
+      mocks.taskHostsDenied = false;
+      act(() => rerender());
+      expect(
+        await screen.findByRole("heading", { name: "Sandboxes · $1.25" }),
+      ).toBeDefined();
+      expect(handler).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("keeps the combined total unavailable while task membership is unresolved", async () => {
     mocks.taskHosts = [];
     mocks.taskHostsResolved = false;
@@ -1311,6 +1365,7 @@ describe("<EpicUsageDialog />", () => {
         coverage: "complete",
         days: [{ date: "2026-12-09", settledAmountMc: -250 }],
         windowDays: 7,
+        timezone: "UTC",
         fromAtMs: 0,
         toAtMs: 100,
       }),
@@ -1323,6 +1378,7 @@ describe("<EpicUsageDialog />", () => {
         coverage: "complete",
         days: [{ date: "2026-12-01", settledAmountMc: 12345 }],
         windowDays: 30,
+        timezone: "UTC",
         fromAtMs: 0,
         toAtMs: 200,
       }),
@@ -1332,6 +1388,48 @@ describe("<EpicUsageDialog />", () => {
       owner: null,
       windowDays: 30,
     });
+  });
+
+  it("passes the report request timezone even if the renderer timezone changes while it is pending", async () => {
+    mocks.selectedSandboxId = "sandbox-a";
+    mocks.sandboxRows = [
+      sandboxSummaryFixture({ id: "sandbox-a", displayName: "Alpha" }),
+    ];
+    mocks.timezone = "America/Los_Angeles";
+    const pending = Promise.withResolvers<SandboxUsageResponse>();
+    const handler = vi.fn((_request: SandboxUsageRequest) => pending.promise);
+    const { rerender } = renderDialog(usageSummaryResponse, handler);
+    await waitFor(() => expect(handler).toHaveBeenCalledTimes(1));
+    expect(handler.mock.calls[0]?.[0]).toMatchObject({
+      timezone: "America/Los_Angeles",
+    });
+    mocks.timezone = "Asia/Kolkata";
+    act(() => rerender());
+    await act(async () => {
+      pending.resolve({
+        window: { fromAtMs: 0, toAtMs: 100 },
+        coverage: "complete",
+        sandboxes: [
+          {
+            sandboxId: "sandbox-a",
+            settledAmountMc: 1250,
+            awakeMinutes: 1,
+            suspendedMinutes: 0,
+            lifetimeAwakeMinutes: 10,
+            days: [{ date: "2026-12-01", settledAmountMc: 1250 }],
+          },
+        ],
+      });
+      await pending.promise;
+    });
+    await waitFor(() =>
+      expect(
+        JSON.parse(screen.getByTestId("selected-sandbox-daily").textContent),
+      ).toMatchObject({
+        timezone: "America/Los_Angeles",
+        days: [{ date: "2026-12-01", settledAmountMc: 1250 }],
+      }),
+    );
   });
 
   it("passes partial reporting as partial rather than a complete daily chart", async () => {
@@ -1358,6 +1456,7 @@ describe("<EpicUsageDialog />", () => {
         coverage: "partial",
         days: [{ date: "2026-12-01", settledAmountMc: 500 }],
         windowDays: 7,
+        timezone: "UTC",
         fromAtMs: 0,
         toAtMs: 200,
       }),

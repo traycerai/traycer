@@ -11,8 +11,10 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import type { AvailabilityRecoveryKind } from "@traycer-clients/shared/host-transport/availability-recovery-kind";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { remoteAwareOwnerIdentity } from "@/lib/host/transport-key";
+import { SupersededAuthEraError } from "@/lib/auth/auth-service";
 import {
   recordStreamClientIdentity,
   recordStreamClientViewer,
@@ -63,6 +65,9 @@ const fake = vi.hoisted(() => ({
   costError: false,
   cost: null as SandboxCost | null,
   readsEnabled: true,
+  recoveryListeners: new Set<(kind: AvailabilityRecoveryKind) => void>(),
+  hostVersion: "1.0.0",
+  hostRowListeners: new Set<() => void>(),
   listFetching: false,
   listError: false,
   taskHostsRefused: false,
@@ -74,6 +79,7 @@ const fake = vi.hoisted(() => ({
     coverage: "complete" | "partial";
     days: readonly { date: string; settledAmountMc: number }[];
     windowDays: number;
+    timezone: string;
     fromAtMs: number;
     toAtMs: number;
   } | null,
@@ -111,9 +117,25 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostDirectoryEntryForHostId: (hostId: string | null) =>
     hostId === "host-a" ? DIRECTORY_A : null,
 }));
-vi.mock("@/hooks/host/use-retry-on-host-update", () => ({
-  useRetryOnHostUpdate: () => null,
-}));
+vi.mock(
+  "@traycer-clients/shared/host-client/host-connection-registry",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@traycer-clients/shared/host-client/host-connection-registry")
+    >()),
+    readHostDirectoryEntry: (hostId: string) =>
+      hostId === "host-a"
+        ? { ...DIRECTORY_A, version: fake.hostVersion }
+        : null,
+    subscribeHostRowChanged: (hostId: string, listener: () => void) => {
+      if (hostId !== "host-a") return () => undefined;
+      fake.hostRowListeners.add(listener);
+      return () => {
+        fake.hostRowListeners.delete(listener);
+      };
+    },
+  }),
+);
 vi.mock("@/lib/host", () => {
   const binding = { auth: fake.auth };
   return { useHostBinding: () => binding };
@@ -189,7 +211,12 @@ function streamClient(
     getMethodSupport: () => "unknown",
     subscribeMethodSupport: () => () => undefined,
     getMethodSchemaVersion: () => null,
-    subscribeAvailabilityRecovered: () => () => undefined,
+    subscribeAvailabilityRecovered: (listener) => {
+      fake.recoveryListeners.add(listener);
+      return () => {
+        fake.recoveryListeners.delete(listener);
+      };
+    },
     getClosedReason: () => null,
     onClosed: () => () => undefined,
   };
@@ -312,6 +339,9 @@ beforeEach(() => {
   fake.cost = null;
   fake.readsEnabled = true;
   fake.streams.length = 0;
+  fake.recoveryListeners.clear();
+  fake.hostVersion = "1.0.0";
+  fake.hostRowListeners.clear();
   fake.bindings.clear();
   for (const row of fake.rows) {
     fake.bindings.set(row.hostId, {
@@ -522,6 +552,167 @@ describe("sandbox usage resource subscriptions", () => {
     expect(fake.streams[1].close).toHaveBeenCalledTimes(1);
   });
 
+  it("recovers an unsupported terminal stream after host recovery without restarting a healthy stream", async () => {
+    mountUsage("a", false, "task");
+    await screen.findByText("Loading running processes…");
+    const first = fake.streams[0];
+    act(() => {
+      first.options.callbacks.onScopeSupport("unsupported");
+      first.options.callbacks.onConnectionStatus("closed", null);
+    });
+    expect(screen.getByText(/older version of Traycer/)).toBeDefined();
+    act(() => {
+      for (const listener of [...fake.recoveryListeners]) listener("reconnect");
+    });
+    await waitFor(() => expect(fake.streams).toHaveLength(2));
+    expect(first.close).toHaveBeenCalledTimes(1);
+    const second = fake.streams[1];
+    act(() => {
+      second.options.callbacks.onScopeSupport("supported");
+      second.options.callbacks.onConnectionStatus("open", null);
+      second.options.callbacks.onSnapshot(emptyProjection);
+    });
+    expect(screen.getByText("No tracked processes.")).toBeDefined();
+    act(() => {
+      for (const listener of [...fake.recoveryListeners]) listener("reconnect");
+    });
+    expect(fake.streams).toHaveLength(2);
+    expect(second.close).not.toHaveBeenCalled();
+    expect(screen.getByText("No tracked processes.")).toBeDefined();
+  });
+
+  it("retries a sole unsupported closed stream on host version change but leaves a healthy stream alone", async () => {
+    mountUsage("a", false, "task");
+    await screen.findByText("Loading running processes…");
+    const first = fake.streams[0];
+    act(() => {
+      first.options.callbacks.onScopeSupport("unsupported");
+      first.options.callbacks.onConnectionStatus("closed", null);
+    });
+    expect(screen.getByText(/older version of Traycer/)).toBeDefined();
+    expect(fake.hostRowListeners.size).toBeGreaterThan(0);
+    act(() => {
+      fake.hostVersion = "1.1.0";
+      for (const listener of [...fake.hostRowListeners]) listener();
+    });
+    await waitFor(() => expect(fake.streams).toHaveLength(2));
+    expect(first.close).toHaveBeenCalledTimes(1);
+    const second = fake.streams[1];
+    act(() => {
+      second.options.callbacks.onScopeSupport("supported");
+      second.options.callbacks.onConnectionStatus("open", null);
+      second.options.callbacks.onSnapshot(emptyProjection);
+    });
+    expect(screen.getByText("No tracked processes.")).toBeDefined();
+    act(() => {
+      fake.hostVersion = "1.2.0";
+      for (const listener of [...fake.hostRowListeners]) listener();
+    });
+    expect(fake.streams).toHaveLength(2);
+    expect(second.close).not.toHaveBeenCalled();
+    expect(screen.getByText("No tracked processes.")).toBeDefined();
+  });
+
+  it("shows loading while a version-change replacement awaits its first frame", async () => {
+    mountUsage("a", false, "task");
+    await screen.findByText("Loading running processes…");
+    const first = fake.streams[0];
+    expect(fake.hostRowListeners.size).toBeGreaterThan(0);
+    act(() => {
+      fake.hostVersion = "1.1.0";
+      for (const listener of [...fake.hostRowListeners]) listener();
+    });
+    expect(fake.streams).toHaveLength(1);
+    act(() => {
+      first.options.callbacks.onScopeSupport("unsupported");
+      first.options.callbacks.onConnectionStatus("closed", null);
+    });
+    await waitFor(() => expect(fake.streams).toHaveLength(2));
+    expect(first.close).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Loading running processes…")).toBeDefined();
+    expect(screen.queryByText(/older version of Traycer/)).toBeNull();
+    act(() => {
+      fake.streams[1].options.callbacks.onScopeSupport("supported");
+      fake.streams[1].options.callbacks.onConnectionStatus("open", null);
+      fake.streams[1].options.callbacks.onSnapshot(emptyProjection);
+    });
+    expect(screen.getByText("No tracked processes.")).toBeDefined();
+  });
+
+  it("opens one replacement when version change and availability recovery coincide", async () => {
+    mountUsage("a", false, "task");
+    await screen.findByText("Loading running processes…");
+    const first = fake.streams[0];
+    act(() => {
+      first.options.callbacks.onScopeSupport("unsupported");
+      first.options.callbacks.onConnectionStatus("closed", null);
+    });
+    expect(screen.getByText(/older version of Traycer/)).toBeDefined();
+    expect(fake.hostRowListeners.size).toBeGreaterThan(0);
+    expect(fake.recoveryListeners.size).toBeGreaterThan(0);
+    act(() => {
+      fake.hostVersion = "1.1.0";
+      for (const listener of [...fake.hostRowListeners]) listener();
+      for (const listener of [...fake.recoveryListeners]) listener("reconnect");
+    });
+    await waitFor(() => expect(fake.streams).toHaveLength(2));
+    expect(first.close).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      fake.streams[1].options.callbacks.onScopeSupport("unsupported");
+      fake.streams[1].options.callbacks.onConnectionStatus("closed", null);
+      await Promise.resolve();
+    });
+    expect(screen.getByText(/older version of Traycer/)).toBeDefined();
+    expect(fake.streams).toHaveLength(2);
+  });
+
+  it("retries a transient sandbox read but does not offer retry for denied access", async () => {
+    const user = userEvent.setup();
+    const sandbox = fake.rows[0];
+    fake.auth.getSandbox.mockResolvedValueOnce({
+      kind: "network-error",
+      detail: "temporary network error",
+    });
+    fake.auth.getSandbox.mockResolvedValueOnce({ kind: "ok", sandbox });
+    const queryClient = mountUsage("a", false, "task");
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.getByText("Sandbox information unavailable.")).toBeDefined();
+    expect(fake.streams).toHaveLength(0);
+    await user.click(await screen.findByRole("button", { name: /^Retry$/ }));
+    await screen.findByText("Loading running processes…");
+    expect(fake.auth.getSandbox).toHaveBeenCalledTimes(2);
+    expect(fake.streams).toHaveLength(1);
+
+    fake.auth.getSandbox.mockResolvedValueOnce({ kind: "unauthorized" });
+    act(() =>
+      useSandboxUsageNavigation.setState({
+        request: {
+          epicId: "epic-1",
+          sandboxId: "b",
+          name: null,
+          origin: "task",
+          viewerId: "viewer-1",
+        },
+      }),
+    );
+    await waitFor(() => expect(fake.auth.getSandbox).toHaveBeenCalledWith("b"));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.getByText("Sandbox information unavailable.")).toBeDefined();
+    expect(screen.queryByRole("button", { name: /^Retry$/ })).toBeNull();
+    expect(fake.streams[0].close).toHaveBeenCalledTimes(1);
+    expect(fake.streams).toHaveLength(1);
+  });
+
+  it("does not offer retry for a superseded authentication read", async () => {
+    fake.auth.getSandbox.mockRejectedValueOnce(new SupersededAuthEraError());
+    const queryClient = mountUsage("a", false, "task");
+    await waitFor(() => expect(fake.auth.getSandbox).toHaveBeenCalledWith("a"));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.getByText("Sandbox information unavailable.")).toBeDefined();
+    expect(screen.queryByRole("button", { name: /^Retry$/ })).toBeNull();
+    expect(fake.streams).toHaveLength(0);
+  });
+
   it("labels picker rows with each sandbox lifecycle state", async () => {
     mountUsage("a", false, "task");
     const awake = await screen.findByRole("button", { name: /Sandbox A/ });
@@ -615,6 +806,7 @@ describe("sandbox usage resource subscriptions", () => {
     fake.dailyCharges = {
       coverage: "complete",
       windowDays: 7,
+      timezone: "UTC",
       fromAtMs: Date.UTC(2026, 11, 4),
       toAtMs: Date.UTC(2026, 11, 11),
       days: [{ date: "2026-12-10", settledAmountMc: 9876 }],
@@ -865,6 +1057,31 @@ describe("sandbox usage resource subscriptions", () => {
     expect(fake.streams).toHaveLength(0);
   });
 
+  it("uses a fresh list rename when transition time and state agree", async () => {
+    const original = fake.rows[0];
+    fake.auth.getSandbox.mockResolvedValue({ kind: "ok", sandbox: original });
+    mountUsage("a", false, "task");
+    await screen.findByRole("heading", { name: "Sandbox A" });
+    fake.rows = fake.rows.map((row) =>
+      row.id === "a" ? { ...row, displayName: "Renamed sandbox" } : row,
+    );
+    act(() =>
+      useSandboxUsageNavigation.setState({
+        request: {
+          epicId: "epic-1",
+          sandboxId: "a",
+          name: null,
+          origin: "task",
+          viewerId: "viewer-1",
+        },
+      }),
+    );
+    expect(
+      screen.getByRole("heading", { name: "Renamed sandbox" }),
+    ).toBeDefined();
+    expect(screen.queryByRole("heading", { name: "Sandbox A" })).toBeNull();
+  });
+
   it.each(["state", "host"] as const)(
     "withholds equal-time state or host disagreement: %s",
     async (conflict) => {
@@ -1051,6 +1268,7 @@ describe("sandbox usage resource subscriptions", () => {
     fake.dailyCharges = {
       coverage: "complete",
       windowDays: 7,
+      timezone: "UTC",
       fromAtMs: Date.UTC(2026, 11, 9),
       toAtMs: Date.UTC(2026, 11, 11),
       days: [
@@ -1092,6 +1310,29 @@ describe("sandbox usage resource subscriptions", () => {
     expect(within(exactTable).getByText("-$0.25")).toBeDefined();
   });
 
+  it("shows all eight local dates intersected by a seven-day response interval", async () => {
+    fake.dailyCharges = {
+      coverage: "complete",
+      windowDays: 7,
+      timezone: "UTC",
+      fromAtMs: Date.UTC(2026, 11, 1, 12),
+      toAtMs: Date.UTC(2026, 11, 8, 12),
+      days: [
+        { date: "2026-12-01", settledAmountMc: 1250 },
+        { date: "2026-12-08", settledAmountMc: 2500 },
+      ],
+    };
+    mountUsage("sleeping", false, "task");
+    const table = await screen.findByRole("table", {
+      name: "Settled sandbox charges",
+    });
+    expect(within(table).getAllByRole("row")).toHaveLength(9);
+    const first = within(table).getByRole("row", { name: /Dec 1/ });
+    const last = within(table).getByRole("row", { name: /Dec 8/ });
+    expect(within(first).getByText("$1.25")).toBeDefined();
+    expect(within(last).getByText("$2.50")).toBeDefined();
+  });
+
   it.each(["partial", "unavailable"] as const)(
     "does not plot invented zero days for %s reporting",
     async (coverage) => {
@@ -1100,6 +1341,7 @@ describe("sandbox usage resource subscriptions", () => {
           ? {
               coverage: "partial",
               windowDays: 7,
+              timezone: "UTC",
               fromAtMs: Date.UTC(2026, 11, 4),
               toAtMs: Date.UTC(2026, 11, 11),
               days: [{ date: "2026-12-10", settledAmountMc: 12345 }],
@@ -1118,6 +1360,44 @@ describe("sandbox usage resource subscriptions", () => {
       expect(within(section).queryByTestId("usage-daily-chart")).toBeNull();
     },
   );
+
+  it("withholds a malformed complete window exceeding the allowed local dates", async () => {
+    fake.dailyCharges = {
+      coverage: "complete",
+      windowDays: 7,
+      timezone: "UTC",
+      fromAtMs: Date.UTC(2026, 11, 1),
+      toAtMs: Date.UTC(2026, 11, 12),
+      days: [{ date: "2026-12-01", settledAmountMc: 1250 }],
+    };
+    mountUsage("sleeping", false, "task");
+    const heading = await screen.findByRole("heading", {
+      name: "Daily sandbox cost",
+    });
+    const section = heading.parentElement;
+    if (section === null) throw new Error("Missing daily cost section");
+    expect(within(section).getByText("Unavailable")).toBeDefined();
+    expect(within(section).queryByTestId("usage-daily-chart")).toBeNull();
+  });
+
+  it("withholds daily charges when the reporting endpoint cannot be represented as a date", async () => {
+    fake.dailyCharges = {
+      coverage: "complete",
+      windowDays: 7,
+      timezone: "UTC",
+      fromAtMs: 8_640_000_000_000_002 - 86_400_000,
+      toAtMs: 8_640_000_000_000_002,
+      days: [],
+    };
+    mountUsage("sleeping", false, "task");
+    const heading = await screen.findByRole("heading", {
+      name: "Daily sandbox cost",
+    });
+    const section = heading.parentElement;
+    if (section === null) throw new Error("Missing daily cost section");
+    expect(within(section).getByText("Unavailable")).toBeDefined();
+    expect(within(section).queryByTestId("usage-daily-chart")).toBeNull();
+  });
 
   it("keeps millicredit precision in the selected sandbox cost", async () => {
     fake.cost = sandboxCostFixture({

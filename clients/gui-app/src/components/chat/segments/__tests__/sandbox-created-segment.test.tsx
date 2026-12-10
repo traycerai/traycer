@@ -1337,12 +1337,13 @@ describe("the sandbox card of a create call", () => {
     serveList([row(sandboxId, { state: "awake" })]);
     auth.runSandboxVerb.mockImplementation(() => new Promise(() => undefined));
     mount(<CreateCallRegion sandboxId={sandboxId} />);
+    const actions = await region(sandboxId).findByRole("button", {
+      name: `Actions for ${sandboxId}`,
+    });
+    expect(actions.getAttribute("aria-busy")).toBe("false");
     await confirmOnCard("suspend", sandboxId);
-    expect(
-      region(sandboxId)
-        .getByRole("button", { name: `Actions for ${sandboxId}` })
-        .hasAttribute("disabled"),
-    ).toBe(true);
+    expect(actions.hasAttribute("disabled")).toBe(true);
+    expect(actions.getAttribute("aria-busy")).toBe("true");
     expect(
       region(sandboxId)
         .getByRole("button", { name: `View usage for ${sandboxId}` })

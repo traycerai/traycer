@@ -12,6 +12,10 @@ import { sandboxRowStateWord } from "@traycer/protocol/host/host-status";
 import type { TaskHostRow } from "@traycer/protocol/host/task-host-summary";
 import { Button } from "@/components/ui/button";
 import { useSurfaceHostStreamBinding } from "@/hooks/host/use-surface-host-stream-binding";
+import {
+  readHostDirectoryEntry,
+  subscribeHostRowChanged,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
 import { type TaskHostsView } from "@/hooks/epic/use-task-hosts-view";
 import {
   useTaskSandboxRows,
@@ -25,7 +29,6 @@ import { useSampledNow } from "@/lib/relative-time";
 import { UsageDailyChart } from "@/components/usage-analytics/usage-daily-chart";
 import { buildUsageSeriesScale } from "@/lib/usage-analytics/usage-series-scale";
 import { lastNCalendarDays } from "@/lib/usage-analytics/day-window";
-import { getViewerTimeZone } from "@/lib/usage-analytics/viewer-timezone";
 import { formatCpuPercent } from "@/lib/resources/format-resource-usage";
 import { formatMemoryBytesOrUnavailable } from "@/lib/resources/memory-metric";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
@@ -66,7 +69,7 @@ function StandaloneSandboxUsageDetail(
 function SandboxUsageDetailContent(
   props: SandboxUsageDetailProps & { readonly taskData: TaskSandboxRows },
 ): ReactNode {
-  const { hosts, taskRows, selected, hint, reportingAllowed } =
+  const { hosts, taskRows, selected, hint, reportingAllowed, retrySelected } =
     useSandboxDetailView(props.sandboxId, props.taskData);
   return (
     <div className="space-y-4">
@@ -88,8 +91,8 @@ function SandboxUsageDetailContent(
                 openSandboxUsage(props.epicId, row.id, row.displayName)
               }
             >
-              <span>{row.displayName}</span>
-              <span className="ml-auto text-muted-foreground">
+              <span className="min-w-0 truncate">{row.displayName}</span>
+              <span className="ml-auto shrink-0 text-muted-foreground">
                 {sandboxRowStateWord(row)}
               </span>
             </Button>
@@ -101,6 +104,16 @@ function SandboxUsageDetailContent(
             <p className="text-ui-sm text-muted-foreground">
               Sandbox information unavailable.
             </p>
+            {retrySelected === null ? null : (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={retrySelected}
+              >
+                Retry
+              </Button>
+            )}
           </div>
         ) : (
           <SelectedSandbox
@@ -126,6 +139,7 @@ interface SandboxDetailView {
   readonly selected: SandboxSummary | null;
   readonly hint: string | null;
   readonly reportingAllowed: boolean;
+  readonly retrySelected: (() => void) | null;
 }
 
 function useSandboxDetailView(
@@ -135,7 +149,8 @@ function useSandboxDetailView(
   const { hosts, rows, taskRows, listResolved, listError } = taskData;
   const enabled = useSandboxReadsEnabled();
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
-  const authorizedSelection = useSelectedSandbox(sandboxId, rows);
+  const selectedRead = useSelectedSandbox(sandboxId, rows);
+  const authorizedSelection = selectedRead.summary;
   // An errored list can retain newer lifecycle evidence than the detail read.
   // Withhold the selection until the list succeeds again.
   const currentSelection = listError ? null : authorizedSelection;
@@ -172,6 +187,7 @@ function useSandboxDetailView(
     taskRows,
     selected,
     hint,
+    retrySelected: selectedRead.retry,
     reportingAllowed:
       selected !== null &&
       taskHost !== undefined &&
@@ -205,10 +221,15 @@ function taskHostEnded(host: TaskHostRow | undefined): boolean {
   return host !== undefined && host.sandboxEnd !== null;
 }
 
+class SandboxDetailNetworkError extends Error {}
+
 function useSelectedSandbox(
   sandboxId: string,
   rows: readonly SandboxSummary[],
-): SandboxSummary | null {
+): {
+  readonly summary: SandboxSummary | null;
+  readonly retry: (() => void) | null;
+} {
   const auth = useHostBinding()?.auth ?? null;
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const enabled = useSandboxReadsEnabled();
@@ -221,6 +242,10 @@ function useSelectedSandbox(
       queryFn: async () => {
         if (auth === null) return null;
         const result = await auth.getSandbox(sandboxId);
+        if (result.kind === "network-error")
+          throw new SandboxDetailNetworkError(
+            "Sandbox information unavailable",
+          );
         return result.kind === "ok" ? result.sandbox : null;
       },
     }),
@@ -233,16 +258,30 @@ function useSelectedSandbox(
       ? null
       : (selectedQuery.data ?? null);
   const listedSelection = rows.find((row) => row.id === sandboxId);
-  if (authorizedSelection === null) return null;
-  if (listedSelection === undefined) return authorizedSelection;
-  if (listedSelection.hostId !== authorizedSelection.hostId) return null;
-  if (listedSelection.lastTransitionAt > authorizedSelection.lastTransitionAt)
-    return listedSelection;
-  if (listedSelection.lastTransitionAt < authorizedSelection.lastTransitionAt)
-    return authorizedSelection;
-  return listedSelection.state === authorizedSelection.state
-    ? listedSelection
-    : null;
+  const retry =
+    enabled &&
+    auth !== null &&
+    userId !== null &&
+    selectedQuery.error instanceof SandboxDetailNetworkError
+      ? () => {
+          void selectedQuery.refetch();
+        }
+      : null;
+  return {
+    summary: reconcileSandboxSelection(authorizedSelection, listedSelection),
+    retry,
+  };
+}
+
+function reconcileSandboxSelection(
+  authorized: SandboxSummary | null,
+  listed: SandboxSummary | undefined,
+): SandboxSummary | null {
+  if (authorized === null || listed === undefined) return authorized;
+  if (listed.hostId !== authorized.hostId) return null;
+  if (listed.lastTransitionAt > authorized.lastTransitionAt) return listed;
+  if (listed.lastTransitionAt < authorized.lastTransitionAt) return authorized;
+  return listed.state === authorized.state ? listed : null;
 }
 
 interface SelectedSandboxProps {
@@ -397,6 +436,7 @@ export interface SandboxDailyCharges {
     readonly settledAmountMc: number;
   }[];
   readonly windowDays: number;
+  readonly timezone: string;
   readonly fromAtMs: number;
   readonly toAtMs: number;
 }
@@ -410,7 +450,9 @@ function SandboxDailyChargeChart(props: {
   if (
     charges === null ||
     charges.coverage !== "complete" ||
-    charges.toAtMs <= charges.fromAtMs
+    charges.toAtMs <= charges.fromAtMs ||
+    !Number.isFinite(new Date(charges.fromAtMs).getTime()) ||
+    !Number.isFinite(new Date(charges.toAtMs - 1).getTime())
   )
     return (
       <div>
@@ -421,13 +463,23 @@ function SandboxDailyChargeChart(props: {
   const amounts = new Map(
     charges.days.map((day) => [day.date, day.settledAmountMc]),
   );
-  const timezone = getViewerTimeZone();
+  const timezone = charges.timezone;
   const firstDay = lastNCalendarDays(1, timezone, charges.fromAtMs)[0];
-  const dates = lastNCalendarDays(
-    charges.windowDays,
-    timezone,
-    charges.toAtMs - 1,
-  ).filter((day) => day >= firstDay);
+  const lastDay = lastNCalendarDays(1, timezone, charges.toAtMs - 1)[0];
+  const dayCount =
+    (Date.parse(lastDay) - Date.parse(firstDay)) / 86_400_000 + 1;
+  if (
+    !Number.isSafeInteger(dayCount) ||
+    dayCount < 1 ||
+    dayCount > charges.windowDays + 2
+  )
+    return (
+      <div>
+        <h4 className="text-ui-sm font-semibold">Daily sandbox cost</h4>
+        <p className="text-ui-sm text-muted-foreground">Unavailable</p>
+      </div>
+    );
+  const dates = lastNCalendarDays(dayCount, timezone, charges.toAtMs - 1);
   const columns = dates.map((day) => {
     const total = (amounts.get(day) ?? 0) / 1000;
     return { day, total, segments: [{ seriesKey: "Sandbox", value: total }] };
@@ -478,9 +530,38 @@ function SandboxProcessStream(props: {
     useState<ResourcesProjectionPayload | null>(null);
   const [unavailable, setUnavailable] = useState(false);
   const [incompatible, setIncompatible] = useState(false);
+  const [reprobe, setReprobe] = useState(0);
   useEffect(() => {
     let closed = false;
     let unsupported = false;
+    let terminal = false;
+    let pending = false;
+    const hostId = binding.hostId;
+    let version =
+      hostId === null
+        ? null
+        : (readHostDirectoryEntry(hostId)?.version ?? null);
+    let attemptedVersion = version;
+    const retry = () => {
+      if (closed || !unsupported || !terminal || pending) return;
+      pending = true;
+      attemptedVersion = version;
+      setIncompatible(false);
+      setUnavailable(false);
+      setProjection(null);
+      setReprobe((value) => value + 1);
+    };
+    const stopRecovery =
+      binding.wsStreamClient.subscribeAvailabilityRecovered(retry);
+    const stopHostUpdates =
+      hostId === null
+        ? () => {}
+        : subscribeHostRowChanged(hostId, () => {
+            const next = readHostDirectoryEntry(hostId)?.version ?? null;
+            if (next === null || next === version) return;
+            version = next;
+            if (version !== attemptedVersion) retry();
+          });
     const timeout = setTimeout(() => {
       if (!closed) setUnavailable(true);
     }, 10_000);
@@ -504,14 +585,20 @@ function SandboxProcessStream(props: {
         },
         onConnectionStatus: (status) => {
           if (closed) return;
+          terminal = status === "closed";
           if (status === "closed" || status === "reconnecting") {
             setProjection(null);
             setUnavailable(true);
           }
+          if (terminal && version !== attemptedVersion) retry();
         },
         onScopeSupport: (support) => {
           unsupported = support === "unsupported";
-          if (!closed) setIncompatible(unsupported);
+          if (!closed) {
+            setIncompatible(unsupported);
+            if (unsupported && terminal && version !== attemptedVersion)
+              retry();
+          }
         },
       },
     );
@@ -519,9 +606,11 @@ function SandboxProcessStream(props: {
     return () => {
       closed = true;
       clearTimeout(timeout);
+      stopRecovery();
+      stopHostUpdates();
       stream.close();
     };
-  }, [binding]);
+  }, [binding, reprobe]);
   if (incompatible)
     return (
       <p className="text-ui-sm text-muted-foreground">

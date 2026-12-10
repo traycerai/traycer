@@ -1,4 +1,10 @@
-import { useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { LineChart } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -8,6 +14,7 @@ import { useUsageSummarySupported } from "@/hooks/usage-analytics/use-usage-summ
 import { StatusRowChromeBoundary } from "@/components/epic-canvas/panels/status-row-chrome-boundary";
 import { EpicUsageDialog } from "@/components/epic-canvas/panels/epic-usage-dialog";
 import { cn } from "@/lib/utils";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   clearSandboxUsage,
   useSandboxUsageNavigation,
@@ -65,8 +72,40 @@ function EpicUsageEntryPointBody(props: {
   const supported = useUsageSummarySupported(hostId);
   const [open, setOpen] = useState(false);
   const request = useSandboxUsageNavigation((state) => state.request);
+  const viewerId = useAuthStore((state) =>
+    state.status === "signed-in"
+      ? (state.contextMetadata?.userId ?? null)
+      : null,
+  );
+  const matchingRequest = request?.epicId === props.epicId ? request : null;
+  const requestRef = useRef(matchingRequest);
+  useLayoutEffect(() => {
+    requestRef.current = matchingRequest;
+  }, [matchingRequest]);
+  useEffect(() => {
+    if (
+      matchingRequest !== null &&
+      (viewerId === null || matchingRequest.viewerId !== viewerId)
+    ) {
+      if (useSandboxUsageNavigation.getState().request === matchingRequest)
+        clearSandboxUsage();
+    }
+  }, [matchingRequest, viewerId]);
+  useEffect(
+    () => () => {
+      const current = requestRef.current;
+      if (
+        current !== null &&
+        useSandboxUsageNavigation.getState().request === current
+      )
+        clearSandboxUsage();
+    },
+    [],
+  );
   const selectedSandboxId =
-    request?.epicId === props.epicId ? request.sandboxId : null;
+    viewerId !== null && matchingRequest?.viewerId === viewerId
+      ? matchingRequest.sandboxId
+      : null;
 
   if ((hostId === null || !supported) && !open && selectedSandboxId === null)
     return null;

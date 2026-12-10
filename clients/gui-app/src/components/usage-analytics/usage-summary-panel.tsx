@@ -1,8 +1,12 @@
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  isTransientHostRpcFailure,
+  type HostRpcError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { Button } from "@/components/ui/button";
 import { SandboxUsageSummary } from "@/components/usage-analytics/sandbox-usage-summary";
 import { useSandboxUsageSummary } from "@/hooks/usage-analytics/use-sandbox-usage-summary-query";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -429,12 +433,33 @@ function AccountSandboxUsage(props: {
     membershipKey: null,
   });
   return (
-    <SandboxUsageSummary
-      summary={enabled && !query.isError ? (query.data ?? null) : null}
-      model={props.model}
-      onSelect={null}
-      showPartialCombined
-    />
+    <>
+      <SandboxUsageSummary
+        summary={enabled && !query.isError ? (query.data ?? null) : null}
+        model={props.model}
+        onSelect={null}
+        showPartialCombined
+      />
+      {enabled &&
+      query.isEnabled &&
+      query.error !== null &&
+      (isTransientHostRpcFailure(query.error) ||
+        (query.error.code === "RPC_ERROR" &&
+          query.error.message === "Sandbox usage is unavailable")) ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          aria-label="Retry sandbox usage"
+          disabled={query.isFetching}
+          onClick={() => {
+            void query.refetch();
+          }}
+        >
+          Retry
+        </Button>
+      ) : null}
+    </>
   );
 }
 
