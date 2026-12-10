@@ -52,6 +52,7 @@ import {
   ensureBrowserViewSession,
   ensureBrowserViewSessionForPartition,
   forgetBrowserPrimaryProfileAppliedKeys,
+  markBrowserPrimarySiteRemoved,
   noteBrowserPrimaryProfileAppliedKeys,
   onBrowserPrimaryProfileDelta,
   onBrowserPrimarySiteRemoved,
@@ -2127,6 +2128,10 @@ export function registerBrowserViewIpc(
     clearSiteLocalStorage: async (site, signal) => {
       const durable = durablePrimaryPartition();
       if (durable !== null) {
+        // Marked first: a site whose cookies the import only overwrote has no
+        // removal for the muted observer or the ledger to name, and a seeded
+        // tab committing as it clears would write the home's copy back.
+        markBrowserPrimarySiteRemoved(site);
         await clearBrowserSiteLocalStorage(
           site,
           ensureBrowserViewSessionForPartition(durable),

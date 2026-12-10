@@ -17,6 +17,7 @@ import type {
   RemoteNetworks,
   RemoteNetworksDeps,
 } from "../../browser-view/remote-network/remote-networks";
+import type { LoginImportJarCoordination } from "../../browser-view/storage/login-import/login-import-runtime";
 
 /**
  * The `createElectronTab` storage seed, through the same lock as the observed
@@ -53,6 +54,8 @@ const fixture = vi.hoisted(() => ({
   primaryRemovals: [] as string[],
   /** Who is told of each removal from this desktop's own jar. */
   primaryRemovalListeners: new Set<() => void>(),
+  /** Runs as a site's localStorage in this desktop's own jar is emptied. */
+  onSiteLocalStorageClear: (): void => undefined,
   /** The account main has verified, whose jar `primary` is; null signed out. */
   verifiedUserId: null as string | null,
   userDataDir: "/tmp/traycer-desktop-seed-test-0",
@@ -136,6 +139,28 @@ vi.mock(
   },
 );
 
+/** The jar coordination the registered IPC gave the login import. */
+const importCoordination = vi.hoisted(() => ({
+  latest: null as LoginImportJarCoordination | null,
+}));
+
+vi.mock(
+  "../../browser-view/storage/login-import/login-import-runtime",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("../../browser-view/storage/login-import/login-import-runtime")
+      >();
+    return {
+      ...actual,
+      createLoginImportService: (coordination: LoginImportJarCoordination) => {
+        importCoordination.latest = coordination;
+        return actual.createLoginImportService(coordination);
+      },
+    };
+  },
+);
+
 /** The jar port the registered IPC gave the stream owner. */
 const sessionsJar = vi.hoisted(() => ({
   latest: null as BrowserSessionsJarPort | null,
@@ -194,6 +219,10 @@ vi.mock("../../browser-view/browser-session", () => {
     },
     browserPrimarySiteRemovedSince: (site: string, generation: number) =>
       fixture.primaryRemovals.slice(generation).includes(site),
+    markBrowserPrimarySiteRemoved: (site: string) => {
+      fixture.primaryRemovals.push(site);
+      for (const listener of [...fixture.primaryRemovalListeners]) listener();
+    },
     durablePrimaryPartition: () => fixture.durablePartition,
     setBrowserPrimaryAccount: vi.fn(() => true),
     createBrowserViewWebPreferences: vi.fn(() => ({})),
@@ -253,6 +282,10 @@ vi.mock("../../browser-view/storage/browser-storage-state", () => ({
     }),
   ),
   clearBrowserSite: vi.fn(() => Promise.resolve()),
+  clearBrowserSiteLocalStorage: vi.fn(() => {
+    fixture.onSiteLocalStorageClear();
+    return Promise.resolve();
+  }),
   browserJarCookies: vi.fn(() => Promise.resolve(fixture.jarCookies)),
   mergeObservedProfileCookies: vi.fn((cookies: readonly SeededCookie[]) => {
     for (const cookie of cookies) {
@@ -509,6 +542,7 @@ describe("createElectronTab storage seed", () => {
     fixture.saveLogins = true;
     fixture.primaryRemovals = [];
     fixture.primaryRemovalListeners.clear();
+    fixture.onSiteLocalStorageClear = () => undefined;
     fixture.verifiedUserId = null;
     // A fresh userData directory and module registry per test: the forget
     // ledger is real and persists both on disk and in module state, so the
@@ -1023,6 +1057,43 @@ describe("createElectronTab storage seed", () => {
 
       await observeFor("user-1", "connection-2");
       expect(fixture.merged).toEqual([{ name: "sid", domain: "example.test" }]);
+    });
+
+    it("finds a seed stale, and tells the manager, before the login import empties its site's localStorage, with no cookie of the site removed", async () => {
+      const { isStaleAtAcceptance } = await registerSeedPath();
+      const coordination = importCoordination.latest;
+      const subscribe = managerOptions.subscribeSiteRemovals;
+      if (coordination === null || subscribe === null) {
+        throw new Error("The import or the manager was given no jar path");
+      }
+      const { ensureBrowserViewSessionForPartition } =
+        await import("../../browser-view/browser-session");
+      const durable = ensureBrowserViewSessionForPartition(
+        fixture.durablePartition,
+      );
+      const seed: BrowserViewSeed = {
+        cookies: [seedCookie("sid", {})],
+        origins: [ORIGIN],
+        forgetLedgerAcked: await ackedOnArrival(),
+        primaryJar: primaryJarOnArrival([]),
+        homePartition: null,
+      };
+      const told = vi.fn();
+      subscribe(told);
+      const atClear: { stale: boolean; told: number }[] = [];
+      fixture.onSiteLocalStorageClear = () => {
+        atClear.push({
+          stale: isStaleAtAcceptance(durable, seed),
+          told: told.mock.calls.length,
+        });
+      };
+
+      await coordination.clearSiteLocalStorage(
+        "example.test",
+        new AbortController().signal,
+      );
+
+      expect(atClear).toEqual([{ stale: true, told: 1 }]);
     });
   });
 
