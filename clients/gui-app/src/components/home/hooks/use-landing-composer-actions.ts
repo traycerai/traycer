@@ -21,6 +21,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostOwnership } from "@traycer-clients/shared/host-client/host-ownership";
+import type { LandingSendsView } from "@traycer-clients/shared/landing-send-operations";
 import {
   HostRequestAbortedError,
   HostRpcError,
@@ -846,7 +847,7 @@ export function useLandingComposerActions(
             draftRuntimeRegistry.complete(attempt);
             return false;
           }
-          if (stamp !== null && view === null) {
+          if (stamp !== null && stampViewIsUnreadable(view, attempt.draftId)) {
             stopForUnreadableStamp();
             return false;
           }
@@ -2246,6 +2247,18 @@ function draftOwnsFocusedRoute(draftId: string): boolean {
     activeItem !== undefined &&
     focused?.kind === "draft" &&
     focused.id === draftId
+  );
+}
+
+function stampViewIsUnreadable(
+  view: LandingSendsView | null,
+  draftId: string,
+): boolean {
+  return (
+    view === null ||
+    (view.coverage === "fresh-only" &&
+      !Object.hasOwn(view.stamps, draftId) &&
+      !Object.hasOwn(view.clearedStamps, draftId))
   );
 }
 
