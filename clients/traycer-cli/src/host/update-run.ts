@@ -121,6 +121,7 @@ import {
   type WithCliUpdateContenderOptions,
 } from "./update-contender";
 import { errorFacts, outcomeOfThrow } from "./update-last-attempt";
+import { noteUpdateRefusalWithoutStatus } from "./windows-host-stop-handoff";
 import {
   applyHostWithAttempt,
   relaunchHostAfterRestartWithAttempt,
@@ -545,6 +546,8 @@ export async function runHostUpdate(
         { ...attemptFields(attempt), outcome: "refused", ...errorFacts(err) },
         logger,
       );
+    } else {
+      noteUpdateRefusalWithoutStatus();
     }
     throw err;
   }
@@ -785,6 +788,7 @@ export async function runHostUpdate(
         args.requireCooperativeStop === true) &&
       attempt.claimedAttemptId === null
     ) {
+      noteUpdateRefusalWithoutStatus();
       throw err;
     }
     // A busy host parks by throwing, so the record is read here too.
@@ -794,6 +798,7 @@ export async function runHostUpdate(
       (err instanceof DesktopActivationHostChangedError ||
         (phase !== "waiting-to-activate" && !mirror.disturbed))
     ) {
+      noteUpdateRefusalWithoutStatus();
       throw err;
     }
     const outcome =

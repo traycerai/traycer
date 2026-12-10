@@ -1255,6 +1255,13 @@ async function runForward(
           );
           if (handoff !== null)
             return { kind: "done", journal: session.journal, handoff };
+          const id = session.journal.id;
+          if (
+            readMoveReason(bootstrapDir, id)?.code === "move-handoff-refused"
+          ) {
+            session.coordinatorLock.assertHeld();
+            await removeMoveReason(bootstrapDir, id);
+          }
         }
         await forwardQuiescing(deps, session);
         break;

@@ -684,15 +684,14 @@ describe.skipIf(process.platform === "win32")(
             `move-reason-${request.id}.json`,
           );
           const before = await readFile(path);
-          const lock = await lockHeld(harness);
+          await harness.admitThisProcess();
+          production.deps = () => harness.makeDeps({});
 
-          try {
-            await runHandedOffDataMove(request);
+          const outcome = await runHandedOffDataMove(request);
 
-            expect(await readFile(path)).toEqual(before);
-          } finally {
-            await lock.release();
-          }
+          expect(outcome.exitCode).toBe(1);
+          expect(outcome.text.join("\n")).toContain("coordinator-admitted");
+          expect(await readFile(path)).toEqual(before);
         });
 
         it("a refusal after the engine ran (the session impact changed): the engine's own reason, nothing extra", async () => {

@@ -206,6 +206,7 @@ import { addRunnerFlags, extractRunnerFlags } from "./runner/commander-flags";
 import {
   finishAfterProcessFatal,
   finishAndExit,
+  isProcessFatal,
   markProcessFatal,
 } from "./runner/exit";
 import { parsePositiveIntegerArg } from "./runner/parse-positive-integer-arg";
@@ -510,13 +511,14 @@ function withRunner(
         },
         flags,
         async (code) => {
-          if (worker.outcome?.exitCode !== code)
+          const fatal = isProcessFatal();
+          if (fatal || worker.outcome?.exitCode !== code)
             worker.outcome = windowsHandoffErrorOutcome(
               cliError({
                 code: CLI_ERROR_CODES.UNEXPECTED,
                 message: "Traycer could not confirm the command finished.",
                 details: null,
-                exitCode: code,
+                exitCode: fatal ? 1 : code,
               }),
             );
         },

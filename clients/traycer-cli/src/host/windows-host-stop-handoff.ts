@@ -12,7 +12,10 @@ export type WindowsHostAncestry =
   | "unknown"
   | "none";
 
-const handedOffWorker = new AsyncLocalStorage<WindowsHandoffMode>();
+const handedOffWorker = new AsyncLocalStorage<{
+  readonly mode: WindowsHandoffMode;
+  updateRefusalWithoutStatus: boolean;
+}>();
 const waitingCaller = new AsyncLocalStorage<WindowsWaitingCaller>();
 const ensureUntilMutate = new AsyncLocalStorage<boolean>();
 // A terminal counts as busy for ten seconds after output. Give the host five
@@ -23,7 +26,7 @@ export function asWindowsHostStopWorker<T>(
   mode: WindowsHandoffMode,
   run: () => T,
 ): T {
-  return handedOffWorker.run(mode, run);
+  return handedOffWorker.run({ mode, updateRefusalWithoutStatus: false }, run);
 }
 
 export function isWindowsHostStopWorker(): boolean {
@@ -31,7 +34,16 @@ export function isWindowsHostStopWorker(): boolean {
 }
 
 export function isWindowsHostStopExitWorker(): boolean {
-  return handedOffWorker.getStore() === "exit";
+  return handedOffWorker.getStore()?.mode === "exit";
+}
+
+export function noteUpdateRefusalWithoutStatus(): void {
+  const worker = handedOffWorker.getStore();
+  if (worker?.mode === "exit") worker.updateRefusalWithoutStatus = true;
+}
+
+export function updateRefusalNeedsHandoffStatus(): boolean {
+  return handedOffWorker.getStore()?.updateRefusalWithoutStatus === true;
 }
 
 export function withWindowsWaitingCaller<T>(

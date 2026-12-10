@@ -633,6 +633,51 @@ describe.skipIf(process.platform === "win32")(
         expect(h.services.stopCalls).toBe(0);
       });
 
+      it("keeps a refusal through hand-off, then clears it before a resumed worker can be interrupted", async () => {
+        const h = await scope.create();
+        const journal = await atQuiescing(h);
+        await recordMoveReason(
+          h.bootstrapDir,
+          journal.id,
+          engineBlocker(
+            "move-handoff-refused",
+            journal.id,
+            "earlier worker could not start",
+          ),
+        );
+        const moveTask = new FakeMoveTask(h.services);
+        const recorder = recordedHandoff(h, moveTask, () =>
+          Promise.resolve(HANDED_OFF),
+        );
+        await resume(h, null, { moveTask, handoffMove: recorder.handoffMove });
+        expect(readMoveReason(h.bootstrapDir, journal.id)?.message).toBe(
+          "earlier worker could not start",
+        );
+        const [request] = recorder.requests;
+        if (request === undefined) throw new Error("not handed off");
+        const crash = crashAtCheckpoint({
+          target: "after-journal:copying",
+          occurrence: 1,
+          normalize: h.normalizeCheckpoint,
+        });
+        await expectCrash(
+          h,
+          resumeHandedOffMigration(
+            h.makeDeps({ moveTask, checkpoint: crash.checkpoint }),
+            request,
+          ),
+          crash,
+        );
+        expect(readMoveReason(h.bootstrapDir, journal.id)).toBeNull();
+        const recovered = assertDone(
+          await recoverAutomatic(h.makeDeps({ moveTask }), journal.id),
+        );
+        expect(recovered.phase).toBe("rolled-back");
+        expect(readMoveReason(h.bootstrapDir, journal.id)?.message).toBe(
+          "The move was interrupted.",
+        );
+      });
+
       it("goes on here when the hand-off is not needed", async () => {
         const h = await scope.create();
         await atQuiescing(h);

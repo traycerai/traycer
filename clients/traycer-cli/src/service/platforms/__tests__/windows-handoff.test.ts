@@ -195,6 +195,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
 });
 
+import { noteUpdateRefusalWithoutStatus } from "../../../host/windows-host-stop-handoff";
 import { config } from "../../../config";
 import { resolveRuntimeContext } from "../../../runner/runtime";
 import { CLI_ERROR_CODES, cliError } from "../../../runner/errors";
@@ -2271,6 +2272,22 @@ describe("waiting for a worker's result", () => {
     ).toEqual([]);
   });
 
+  it("keeps successful completion evidence when worker cleanup is interrupted after the caller reads it", async () => {
+    world.table = BESIDE_HOST;
+    world.inJob = true;
+    world.scheduler.refuse = "/Delete";
+    faults.stuckClaimedRemoval = true;
+    const handoff = await handoffWindowsHostStop(RESTART, () =>
+      Promise.resolve(false),
+    );
+    expect(handoff?.wait).toEqual(expect.any(Function));
+    await expect(handoff?.wait?.()).resolves.toEqual(world.outcome);
+    expect(
+      (await bootstrapFiles()).some((name) => name.endsWith(".claimed.json")),
+    ).toBe(true);
+    await expect(readWindowsHostHandoffFailure()).resolves.toBeNull();
+  });
+
   it("mirrors a failing worker's code and message", async () => {
     world.table = BESIDE_HOST;
     world.inJob = true;
@@ -2504,11 +2521,15 @@ describe("waiting for a worker's result", () => {
       "{}",
     );
     world.taskState = () => "3";
+    const before = clock.now;
+    const readsBefore = world.stateReads;
 
     expect(handoff?.wait).toEqual(expect.any(Function));
     await expect(handoff?.wait?.()).rejects.toMatchObject({
       message: UNCONFIRMED,
     });
+    expect(world.stateReads - readsBefore).toBe(1);
+    expect(clock.now - before).toBeLessThan(2_000);
   });
 });
 
@@ -2604,6 +2625,34 @@ describe("the worker's receipt for the other host commands", () => {
     await handoffWindowsHostStop(RESTART, () => Promise.resolve(false));
 
     await expect(readWindowsHostHandoffFailure()).resolves.toBeNull();
+  });
+
+  it("reports a detached update refused before it could claim its own attempt", async () => {
+    world.outcome = {
+      exitCode: 1,
+      error: {
+        code: CLI_ERROR_CODES.CLI_LOCK_BUSY,
+        message: "Another update holds the lock.",
+        details: null,
+      },
+      data: null,
+      text: [],
+    };
+    world.duringExecute = () => {
+      noteUpdateRefusalWithoutStatus();
+      return Promise.resolve();
+    };
+    const update: WindowsHandoffRequest = {
+      ...RESTART,
+      command: "host update",
+      args: ["host", "update", "--force", "--release", "1.2.3"],
+    };
+    await handoffWindowsHostStop(update, () => Promise.resolve(false));
+    expect(world.executed).toEqual([update]);
+    await expect(readWindowsHostHandoffFailure()).resolves.toMatchObject({
+      command: "host update",
+      message: "Another update holds the lock.",
+    });
   });
 
   it("leaves no receipt for a failed update, which the update attempt records itself", async () => {
@@ -3174,6 +3223,32 @@ describe("sweeping abandoned hand-offs", () => {
     );
     return [claimed, launcher];
   }
+
+  it("keeps dead-worker evidence and its task when saving status fails", async () => {
+    const paths = await claimedWorker(DEAD, RESTART);
+    for (const path of paths) await age(path, OLD_MS);
+    const write = bootstrapRecords.writeFileAtomic;
+    const spy = vi
+      .spyOn(bootstrapRecords, "writeFileAtomic")
+      .mockImplementation((path, data) =>
+        path.includes("handoff-failure-")
+          ? Promise.reject(new Error("status denied"))
+          : write(path, data),
+      );
+    try {
+      await sweepWindowsHandoffsAfterRecovery(osHome.current);
+      expect(paths.every((path) => existsSync(path))).toBe(true);
+      expect(world.scheduler.tasks.has(windowsHandoffTaskName(DEAD))).toBe(
+        true,
+      );
+      expect(deleted(DEAD)).toBe(false);
+      await expect(readWindowsHostHandoffFailure()).resolves.toMatchObject({
+        command: "host restart",
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
 
   it("a dead host worker takes precedence over a stored failure", async () => {
     await claimedWorker(DEAD, RESTART);

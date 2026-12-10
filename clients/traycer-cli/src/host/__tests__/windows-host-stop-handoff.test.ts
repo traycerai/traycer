@@ -285,13 +285,14 @@ describe("retryWindowsHostStopClaim", () => {
     expect(clock.now).toBeGreaterThan(16_000);
   });
 
-  it("releases a grant arriving after the deadline and returns busy", async () => {
+  it("releases a grant arriving exactly at the deadline and returns busy", async () => {
     const release = vi.fn(async (answer: Answer) => !answer.denied);
     const claim = vi
       .fn<(deadline: number | null) => Promise<Answer>>()
       .mockResolvedValueOnce(DENIED)
-      .mockImplementationOnce(async () => {
-        clock.now += 15_000;
+      .mockImplementationOnce(async (deadline) => {
+        if (deadline === null) throw new Error("missing deadline");
+        clock.now = deadline;
         return GRANTED;
       });
     await expect(

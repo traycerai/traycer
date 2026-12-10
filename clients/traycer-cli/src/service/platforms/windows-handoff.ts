@@ -18,6 +18,7 @@ import { config } from "../../config";
 import { recordHandedOffMoveRefusal } from "../../data-migration/engine/move-reason";
 import {
   asWindowsHostStopWorker,
+  updateRefusalNeedsHandoffStatus,
   windowsHostStopHandoffMode,
   windowsHostStopInputRequired,
   withWindowsWaitingCaller,
@@ -312,21 +313,23 @@ function handoffTaskFailureReason(
 async function removeTask(
   target: WindowsHandoffTaskTarget,
   launcher: string,
-  requireFinished: boolean,
+  finished: { readonly expectedXml: string | null } | null,
 ): Promise<boolean> {
   const ownership = windowsTaskRelocationDeps().ownership;
   let finishedXml: string | null = null;
-  if (requireFinished) {
+  if (finished !== null) {
     const preflight = await gateWindowsTaskVerb(target, "delete", ownership);
     if (preflight.kind === "not-owned") throw preflight.error;
     if (preflight.task.kind === "caller") {
       finishedXml = preflight.task.xml;
+      if (finished.expectedXml !== null && finishedXml !== finished.expectedXml)
+        return false;
       if (
         (await windowsHandoffTaskState(
           target.handoffId,
           finishedXml,
           runCommand,
-          false,
+          finished.expectedXml !== null,
         )) !== "finished"
       )
         return false;
@@ -335,7 +338,7 @@ async function removeTask(
   const gate = await gateWindowsTaskVerb(target, "delete", ownership);
   if (gate.kind === "not-owned") throw gate.error;
   if (gate.task.kind === "caller") {
-    if (requireFinished && gate.task.xml !== finishedXml) return false;
+    if (finished !== null && gate.task.xml !== finishedXml) return false;
     await gate.exec(runCommand, TASK_OPTIONS);
   }
   await rm(launcher, { force: true });
@@ -366,6 +369,7 @@ async function* deadHandoffs(
 ): AsyncGenerator<{
   readonly id: string;
   readonly request: WindowsHandoffRequest;
+  readonly xml: string;
 }> {
   const ownership = windowsTaskRelocationDeps().ownership;
   for (const id of claimedHandoffIds(label, names)) {
@@ -388,7 +392,7 @@ async function* deadHandoffs(
           "finished" &&
         !(await pendingExists(paths.outcome))
       )
-        yield { id, request: parsed.data.request };
+        yield { id, request: parsed.data.request, xml: gate.task.xml };
     } catch {
       // An unreadable record or task cannot prove a worker ended.
     }
@@ -399,18 +403,16 @@ async function sweepDeadHandoffs(
   profile: string,
   label: ServiceLabel,
   names: readonly string[],
-): Promise<void> {
-  for await (const { id, request } of deadHandoffs(profile, label, names)) {
+): Promise<ReadonlySet<string>> {
+  const dead = new Set<string>();
+  for await (const { id, request, xml } of deadHandoffs(
+    profile,
+    label,
+    names,
+  )) {
+    dead.add(id);
     const paths = handoffPaths(profile, label, id);
     try {
-      if (
-        !(await removeTask(
-          handoffTarget(id, paths.launcher),
-          paths.launcher,
-          true,
-        ))
-      )
-        continue;
       if (request.kind === "host") {
         await writeFileAtomic(
           lastFailurePath(profile),
@@ -420,13 +422,20 @@ async function sweepDeadHandoffs(
           }),
         );
       }
+      if (
+        !(await removeTask(handoffTarget(id, paths.launcher), paths.launcher, {
+          expectedXml: xml,
+        }))
+      )
+        continue;
       await Promise.allSettled(
         Object.values(paths).map((path) => rm(path, { force: true })),
       );
     } catch {
-      // The age pass can retry files that could not be retired here.
+      // Keep the evidence for a later sweep if the status could not be saved.
     }
   }
+  return dead;
 }
 
 async function sweepWindowsHandoffs(
@@ -434,7 +443,7 @@ async function sweepWindowsHandoffs(
   label: ServiceLabel,
   names: readonly string[],
 ): Promise<void> {
-  await sweepDeadHandoffs(profile, label, names);
+  const dead = await sweepDeadHandoffs(profile, label, names);
   const prefix = handoffFilePrefix(label);
   const cutoff = Date.now() - ABANDONED_HANDOFF_AGE_MS;
   const ids = new Set<string>();
@@ -445,7 +454,7 @@ async function sweepWindowsHandoffs(
         name.slice(prefix.length),
       );
     const id = handoffIdSchema.safeParse(suffix?.[1]);
-    if (id.success) ids.add(id.data);
+    if (id.success && !dead.has(id.data)) ids.add(id.data);
   }
   for (const id of ids) {
     try {
@@ -464,11 +473,9 @@ async function sweepWindowsHandoffs(
       if (!ages.some((age) => age > 0) || ages.some((age) => age >= cutoff))
         continue;
       if (
-        await removeTask(
-          handoffTarget(id, paths.launcher),
-          paths.launcher,
-          true,
-        )
+        await removeTask(handoffTarget(id, paths.launcher), paths.launcher, {
+          expectedXml: null,
+        })
       )
         await Promise.allSettled(
           files.map((path) => rm(path, { force: true })),
@@ -553,7 +560,9 @@ async function waitForOutcome(
       const { exitCode, error, data, text } = handoffOutcomeReceiptSchema.parse(
         JSON.parse(raw),
       );
-      await rm(path, { force: true }).catch(() => undefined);
+      // A claim left behind by interrupted cleanup still needs this result.
+      if (!(await pendingExists(claimed).catch(() => true)))
+        await rm(path, { force: true }).catch(() => undefined);
       return { exitCode, error, data, text };
     }
     let ended = !(await pendingExists(claimed));
@@ -778,7 +787,7 @@ export async function handoffWindowsHostStop(
     } finally {
       await rm(paths.xml, { force: true }).catch(() => undefined);
       if (!claimed && launcherWritten) {
-        await removeTask(target, paths.launcher, false).catch(() => undefined);
+        await removeTask(target, paths.launcher, null).catch(() => undefined);
         if (!published)
           await rm(paths.launcher, { force: true }).catch(() => undefined);
       }
@@ -879,6 +888,7 @@ export async function runWindowsHostStopWorker(
   // a host command's starts only once `withRunner` takes it.
   let startFailure: string | null = null;
   let moveRunning = false;
+  let updateNeedsHandoffStatus = false;
   try {
     if ((await readFile(paths.claimed, "utf8")) !== raw)
       throw new Error(
@@ -892,17 +902,19 @@ export async function runWindowsHostStopWorker(
       );
     assertWorkerDataRoot(profile, record.dataRoot);
     moveRunning = record.request.kind === "move";
-    outcome = await asWindowsHostStopWorker(record.mode, () =>
-      record.mode === "wait"
-        ? withWindowsWaitingCaller(
-            {
-              pid: record.callerPid,
-              startIdentity: record.callerStartIdentity,
-            },
-            () => execute(record.request),
-          )
-        : execute(record.request),
-    );
+    outcome = await asWindowsHostStopWorker(record.mode, async () => {
+      if (record.mode === "wait")
+        return withWindowsWaitingCaller(
+          {
+            pid: record.callerPid,
+            startIdentity: record.callerStartIdentity,
+          },
+          () => execute(record.request),
+        );
+      const result = await execute(record.request);
+      updateNeedsHandoffStatus = updateRefusalNeedsHandoffStatus();
+      return result;
+    });
   } catch (error) {
     outcome = windowsHandoffErrorOutcome(toCliError(error));
     if (!moveRunning)
@@ -916,9 +928,8 @@ export async function runWindowsHostStopWorker(
     // its own outcome, including a restart that deliberately did not relaunch.
     // A move's failure goes where its hand-off line sent the person, `traycer data status`:
     // the engine records its own, the worker one thrown before the move ran.
-    // A host command's returned failure is written only when its result has
-    // no other home (an update's is its attempt); one thrown before its body
-    // ran is written for every host command, since nothing else records it.
+    // Detached updates that deliberately leave another attempt's status
+    // alone still need this receipt. Other updates publish their own result.
     // Before the result, so a caller handed its result reads a status that
     // already agrees with it; neither write's failure skips the other.
     const last = lastFailurePath(profile);
@@ -955,7 +966,8 @@ export async function runWindowsHostStopWorker(
           );
       } else if (
         startFailure !== null ||
-        record.request.command !== "host update"
+        record.request.command !== "host update" ||
+        updateNeedsHandoffStatus
       ) {
         await writeFileAtomic(
           last,
@@ -986,7 +998,7 @@ export async function runWindowsHostStopWorker(
     await removeTask(
       handoffTarget(id, paths.launcher),
       paths.launcher,
-      false,
+      null,
     ).catch(() => undefined);
     await rm(paths.claimed, { force: true }).catch(() => undefined);
   }

@@ -8,6 +8,7 @@ const state = vi.hoisted(() => ({
   done: Promise.withResolvers<unknown>(),
   before: [] as object[],
   calls: [] as string[],
+  commandExit: 0,
 }));
 vi.mock("../service/windows-host-stop", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../service/windows-host-stop")>()),
@@ -63,7 +64,7 @@ vi.mock("../commands/host-restart", () => ({
       }),
     );
     state.calls.push("start");
-    return { data: null, human: "finished", exitCode: 0 };
+    return { data: null, human: "finished", exitCode: state.commandExit };
   },
 }));
 
@@ -80,24 +81,31 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("worker dispatch records failure after a fatal event even when restart finishes", async () => {
-  state.before = [
-    ...process.listeners("uncaughtException"),
-    ...process.listeners("unhandledRejection"),
-  ];
-  process.argv = [
-    process.execPath,
-    "traycer",
-    "--windows-host-stop-worker",
-    "77777777-7777-4777-8777-777777777777",
-  ];
-  vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-  vi.spyOn(process.stdout, "write").mockImplementation(() => true);
-  await import("../index");
-  const outcome = await state.done.promise;
-  expect(state.calls).toEqual(["stop", "start"]);
-  expect(outcome).toMatchObject({
-    exitCode: 1,
-    error: { message: "Traycer could not confirm the command finished." },
-  });
-});
+it.each([0, 1])(
+  "worker dispatch records a fatal event when restart returns exit %s",
+  async (code) => {
+    vi.resetModules();
+    state.done = Promise.withResolvers<unknown>();
+    state.calls = [];
+    state.commandExit = code;
+    state.before = [
+      ...process.listeners("uncaughtException"),
+      ...process.listeners("unhandledRejection"),
+    ];
+    process.argv = [
+      process.execPath,
+      "traycer",
+      "--windows-host-stop-worker",
+      "77777777-7777-4777-8777-777777777777",
+    ];
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    await import("../index");
+    const outcome = await state.done.promise;
+    expect(state.calls).toEqual(["stop", "start"]);
+    expect(outcome).toMatchObject({
+      exitCode: 1,
+      error: { message: "Traycer could not confirm the command finished." },
+    });
+  },
+);
