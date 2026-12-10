@@ -630,6 +630,7 @@ describe("Antigravity GUI usage capability", () => {
     providerStates = [
       managedAntigravityProvider(WORK_ACCOUNT),
       eligibleProvider("codex"),
+      eligibleProvider("opencode"),
     ];
 
     renderUsage(
@@ -645,11 +646,20 @@ describe("Antigravity GUI usage capability", () => {
       await vi.advanceTimersByTimeAsync(0);
     });
     expect(harness.calledProviderIds).toContain("codex");
+    const opencodeCallsBeforePoll = harness.calledProviderIds.filter(
+      (providerId) => providerId === "opencode",
+    ).length;
+    expect(opencodeCallsBeforePoll).toBeGreaterThan(0);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(
         HOST_METHOD_POLL_TABLE["host.getRateLimitUsage"].poll.intervalMs + 1,
       );
     });
+    expect(
+      harness.calledProviderIds.filter(
+        (providerId) => providerId === "opencode",
+      ),
+    ).toHaveLength(opencodeCallsBeforePoll + 1);
     expect(harness.calledProviderIds).not.toContain("antigravity");
     expect(
       screen.queryByTestId("status-bar-provider-segment-antigravity"),
