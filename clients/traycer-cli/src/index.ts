@@ -2566,6 +2566,11 @@ function registerServiceCommands(host: Command): void {
         "Run the host with administrator rights. Needs --start-at-boot.",
       )
       .addOption(new Option("--desktop-register-over-park").hideHelp())
+      .addOption(
+        new Option("--only-if-host-down")
+          .hideHelp()
+          .conflicts(["expectHostPid", "expectHostStartIdentity"]),
+      )
       .addOption(attemptAdoptionOption())
       .addOption(expectHostPidOption())
       .addOption(expectHostStartIdentityOption())
@@ -2580,7 +2585,10 @@ function registerServiceCommands(host: Command): void {
         startAtBoot: opts.startAtBoot === true,
         runAsAdministrator: opts.runAsAdministrator === true,
         desktopRegisterOverPark: opts.desktopRegisterOverPark === true,
-        expectedHost: expectedRestartHostArg("host service install", opts),
+        expectedHost:
+          opts.onlyIfHostDown === true
+            ? "down"
+            : expectedRestartHostArg("host service install", opts),
       })(ctx),
   );
 
