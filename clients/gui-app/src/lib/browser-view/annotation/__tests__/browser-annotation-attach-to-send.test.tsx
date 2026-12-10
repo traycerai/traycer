@@ -53,6 +53,11 @@ vi.mock("idb-keyval", async () => {
   return createIdbKeyvalMock(idbData);
 });
 
+vi.mock(
+  "@/hooks/host/use-host-client-for-host-id",
+  () => import("@/components/chat/composer/__tests__/composer-account-client"),
+);
+
 const EMPTY_DOC: JsonContent = {
   type: "doc",
   content: [{ type: "paragraph" }],

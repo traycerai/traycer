@@ -20,6 +20,11 @@ import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-j
 import type { Attachment } from "@/lib/composer/types";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 
+vi.mock(
+  "@/hooks/host/use-host-client-for-host-id",
+  () => import("./composer-account-client"),
+);
+
 /**
  * `/btw` interception inside `useChatComposerSubmit`, modeled on
  * `chat-composer-submit-gate.test.tsx`'s `mountSubmitHook` helper.

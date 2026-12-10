@@ -26,6 +26,7 @@ import type { HostScopeOption } from "@/components/settings/host-scope/host-scop
 import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { signedInAccount } from "@/lib/host/__tests__/signed-in-account";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 import type { ComposerBodyProps } from "@/components/home/composer/composer-body";
@@ -167,7 +168,10 @@ vi.mock("@/lib/composer/repointed-staging-toast", () => ({
 
 interface PlacementTargetShape {
   readonly resolvedHostId: string | null;
-  readonly client: { readonly getActiveHostId: () => string | null } | null;
+  readonly client: {
+    readonly getActiveHostId: () => string | null;
+    readonly getRequestContextUserId: () => string | null;
+  } | null;
   readonly hostLabel: string;
   readonly isPinned: boolean;
   readonly namedHostDead: boolean;
@@ -182,7 +186,10 @@ function placementHolder(): { current: PlacementTargetShape } {
   return {
     current: {
       resolvedHostId: "host-a",
-      client: { getActiveHostId: () => "host-a" },
+      client: {
+        getRequestContextUserId: () => signedInAccount(),
+        getActiveHostId: () => "host-a",
+      },
       hostLabel: "Studio Mac",
       isPinned: false,
       namedHostDead: false,
@@ -376,7 +383,10 @@ vi.mock("@/hooks/host/use-composer-placement", async (importOriginal) => {
           : {
               ...testState.placement.current,
               resolvedHostId: input.overrideHostId,
-              client: { getActiveHostId: () => input.overrideHostId },
+              client: {
+                getRequestContextUserId: () => signedInAccount(),
+                getActiveHostId: () => input.overrideHostId,
+              },
               hostLabel: "Row computer",
             };
       return {
@@ -1156,7 +1166,10 @@ beforeEach(() => {
   useWorktreeIntentStagingStore.getState().clear(STAGING_KEY);
   testState.placement.current = {
     resolvedHostId: "host-a",
-    client: { getActiveHostId: () => "host-a" },
+    client: {
+      getRequestContextUserId: () => signedInAccount(),
+      getActiveHostId: () => "host-a",
+    },
     hostLabel: "Studio Mac",
     isPinned: false,
     namedHostDead: false,
@@ -1260,7 +1273,10 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     testState.recordPlacement.mockImplementation((hostId) => {
       testState.placement.current = {
         resolvedHostId: hostId,
-        client: { getActiveHostId: () => hostId },
+        client: {
+          getRequestContextUserId: () => signedInAccount(),
+          getActiveHostId: () => hostId,
+        },
         hostLabel: "Acme sandbox",
         isPinned: true,
         namedHostDead: false,
@@ -2176,7 +2192,10 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     testState.pinIsPinned.current = true;
     testState.placement.current = {
       resolvedHostId: "host-effective",
-      client: { getActiveHostId: () => "host-effective" },
+      client: {
+        getRequestContextUserId: () => signedInAccount(),
+        getActiveHostId: () => "host-effective",
+      },
       hostLabel: "Home Mac",
       isPinned: true,
       namedHostDead: false,
@@ -2220,7 +2239,10 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     testState.placement.current = {
       resolvedHostId: "host-b",
       // The chip renders host-b; this client would send to host-a.
-      client: { getActiveHostId: () => "host-a" },
+      client: {
+        getRequestContextUserId: () => signedInAccount(),
+        getActiveHostId: () => "host-a",
+      },
       hostLabel: "Build Box",
       isPinned: false,
       namedHostDead: false,
@@ -2242,7 +2264,10 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     testState.placement.current = {
       resolvedHostId: "host-b",
       // The chip renders host-b; this client would send to host-a - refused.
-      client: { getActiveHostId: () => "host-a" },
+      client: {
+        getRequestContextUserId: () => signedInAccount(),
+        getActiveHostId: () => "host-a",
+      },
       hostLabel: "Build Box",
       isPinned: false,
       namedHostDead: false,
@@ -2259,7 +2284,10 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     // whether the new placement also refuses.
     testState.placement.current = {
       resolvedHostId: "host-c",
-      client: { getActiveHostId: () => "host-c" },
+      client: {
+        getRequestContextUserId: () => signedInAccount(),
+        getActiveHostId: () => "host-c",
+      },
       hostLabel: "Home Mac",
       isPinned: false,
       namedHostDead: false,
@@ -2279,7 +2307,10 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     const resolveTo = (hostId: string, hostLabel: string): void => {
       testState.placement.current = {
         resolvedHostId: hostId,
-        client: { getActiveHostId: () => hostId },
+        client: {
+          getRequestContextUserId: () => signedInAccount(),
+          getActiveHostId: () => hostId,
+        },
         hostLabel,
         isPinned: true,
         namedHostDead: false,
@@ -2287,7 +2318,10 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     };
     testState.placement.current = {
       resolvedHostId: "host-b",
-      client: { getActiveHostId: () => "host-a" },
+      client: {
+        getRequestContextUserId: () => signedInAccount(),
+        getActiveHostId: () => "host-a",
+      },
       hostLabel: "Build Box",
       isPinned: true,
       namedHostDead: false,
@@ -2378,7 +2412,10 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     testState.followsEffective.current = false;
     testState.placement.current = {
       resolvedHostId: "host-session",
-      client: { getActiveHostId: () => "host-session" },
+      client: {
+        getRequestContextUserId: () => signedInAccount(),
+        getActiveHostId: () => "host-session",
+      },
       hostLabel: "Studio Mac",
       isPinned: false,
       namedHostDead: false,
@@ -2425,7 +2462,10 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     // the user can switch hosts before submitting.
     testState.placement.current = {
       resolvedHostId: "host-session",
-      client: { getActiveHostId: () => "host-session" },
+      client: {
+        getRequestContextUserId: () => signedInAccount(),
+        getActiveHostId: () => "host-session",
+      },
       hostLabel: "Studio Mac",
       isPinned: false,
       namedHostDead: false,
@@ -2498,7 +2538,10 @@ describe("new-conversation modal shares the composer's placement semantics", () 
   it("does NOT record a placement on a refused submit - nothing was created", () => {
     testState.placement.current = {
       ...testState.placement.current,
-      client: { getActiveHostId: () => "host-moved" },
+      client: {
+        getRequestContextUserId: () => signedInAccount(),
+        getActiveHostId: () => "host-moved",
+      },
     };
     renderModal();
     act(() => {

@@ -57,6 +57,17 @@ import {
   usePendingSandboxSendStore,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
+import { HostRuntimeContext } from "@/lib/host/runtime";
+import {
+  createRealSignInBinding,
+  type RealSignInBinding,
+} from "@/hooks/environment/__tests__/real-sign-in-binding";
+import {
+  createAccountHost,
+  type AccountHost,
+} from "@/lib/host/__tests__/account-host-fixtures";
 import { NewConversationModalBody } from "../new-conversation-modal";
 import { NewConversationTransientContext } from "../new-conversation-transient-context";
 
@@ -269,6 +280,7 @@ function sentInitialMessage(
 }
 
 const testState = vi.hoisted(() => ({
+  writePressBinding: null as HostRuntimeBinding<HostRpcRegistry> | null,
   createChat: vi.fn<(request: RecordedCreateChatRequest) => Promise<unknown>>(),
   createRequests: [] as RecordedCreateChatRequest[],
   bodySubmit: null as (() => void) | null,
@@ -343,16 +355,20 @@ function editorHandle(content: JsonContent): ComposerPromptEditorHandle {
   };
 }
 
+type FakePlacementClient = {
+  readonly getActiveHostId: () => string;
+  readonly getRequestContextUserId: () => string | null;
+  readonly request: (method: string, params: unknown) => Promise<unknown>;
+  readonly requestWithOptions: (
+    method: string,
+    params: { readonly sha256: string },
+  ) => Promise<unknown>;
+};
+
 type PlacementTarget = {
   readonly resolvedHostId: string;
-  readonly client: {
-    readonly getActiveHostId: () => string;
-    readonly request: (method: string, params: unknown) => Promise<unknown>;
-    readonly requestWithOptions: (
-      method: string,
-      params: { readonly sha256: string },
-    ) => Promise<unknown>;
-  };
+  /** A real client for the account cases, which are about whom it sends as. */
+  readonly client: FakePlacementClient | HostClient<HostRpcRegistry>;
   readonly hostLabel: string;
   readonly isPinned: boolean;
   readonly namedHostDead: boolean;
@@ -378,6 +394,7 @@ function makePlacementTarget(
     resolvedHostId: hostId,
     client: {
       getActiveHostId: () => hostId,
+      getRequestContextUserId: () => USER_ID,
       request: vi.fn<(method: string, params: unknown) => Promise<unknown>>(),
       requestWithOptions: vi.fn(
         (method: string, params: { readonly sha256: string }) => {
@@ -668,6 +685,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
   useHostClient: () => stubHostClient,
+  useHostBinding: () => testState.writePressBinding,
   // The create stamps `sentFromHostId` from the directory's local host at
   // submit - see `testState.getLocalHostId` for the default and the
   // sender-host-placement cases below for the assertions.
@@ -676,6 +694,8 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => ({
     directory: { getLocalHostId: testState.getLocalHostId },
   }),
 }));
+
+let signInBinding: RealSignInBinding | null = null;
 
 vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
   useHostDirectoryList: () => ({ data: [] }),
@@ -810,25 +830,27 @@ function Harness() {
   const queryClient = QUERY_CLIENT;
   const dismissPickerRef = useRef<(() => boolean) | null>(null);
   return (
-    <QueryClientProvider client={queryClient}>
-      <SurfacePresentationBoundary visible focused>
-        <Dialog open>
-          <DialogContent>
-            <NewConversationTransientContext.Provider value={transient}>
-              <NewConversationModalBody
-                epicId={EPIC_ID}
-                tabId="tab-1"
-                placement={null}
-                parentId={null}
-                hostId={null}
-                dismissPickerRef={dismissPickerRef}
-                onSubmitted={testState.onSubmitted}
-              />
-            </NewConversationTransientContext.Provider>
-          </DialogContent>
-        </Dialog>
-      </SurfacePresentationBoundary>
-    </QueryClientProvider>
+    <HostRuntimeContext.Provider value={testState.writePressBinding}>
+      <QueryClientProvider client={queryClient}>
+        <SurfacePresentationBoundary visible focused>
+          <Dialog open>
+            <DialogContent>
+              <NewConversationTransientContext.Provider value={transient}>
+                <NewConversationModalBody
+                  epicId={EPIC_ID}
+                  tabId="tab-1"
+                  placement={null}
+                  parentId={null}
+                  hostId={null}
+                  dismissPickerRef={dismissPickerRef}
+                  onSubmitted={testState.onSubmitted}
+                />
+              </NewConversationTransientContext.Provider>
+            </DialogContent>
+          </Dialog>
+        </SurfacePresentationBoundary>
+      </QueryClientProvider>
+    </HostRuntimeContext.Provider>
   );
 }
 
@@ -896,6 +918,9 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  signInBinding?.dispose();
+  signInBinding = null;
+  testState.writePressBinding = null;
   useAuthStore.setState({ profile: null, contextMetadata: null });
   testState.bodySubmit = null;
   testState.installEditor = null;
@@ -1326,6 +1351,180 @@ describe("new-conversation modal: attachments-by-hash submit gate", () => {
  * and the create ships to B carrying bare hashes B never received. Every
  * assertion below except the last two would still pass.
  */
+describe("new-conversation modal: an account change during the image read", () => {
+  /** The dialog placed on a real host client, its first image read held. */
+  async function placeOnRealHost(): Promise<{
+    readonly host: AccountHost;
+    readonly signIn: RealSignInBinding;
+    readonly createdAs: Array<string | null>;
+    readonly reading: Promise<void>;
+    /** Releases the read and waits for its preparation to end. */
+    readonly finishRead: () => Promise<void>;
+  }> {
+    signInBinding = await createRealSignInBinding();
+    testState.writePressBinding = signInBinding.binding;
+    const host = createAccountHost({ "drafts.putBlob": () => ({ ok: true }) });
+    host.signIn("user-a");
+    PLACEMENT_TARGET = {
+      resolvedHostId: host.hostId,
+      client: host.client,
+      hostLabel: "Account Host",
+      isPinned: false,
+      namedHostDead: false,
+    };
+    recordNegotiatedHostManifest(host.hostId, {
+      "epic.createChat": { major: 1, minor: 2 },
+    });
+    const reading = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    imageStoreMocks.getImageBytes.mockResolvedValue(IMAGE_BYTES);
+    imageStoreMocks.getImageBytes.mockImplementationOnce(async () => {
+      reading.resolve();
+      await release.promise;
+      return IMAGE_BYTES;
+    });
+    const createdAs: Array<string | null> = [];
+    testState.createChat.mockImplementation(() => {
+      createdAs.push(host.client.getRequestContextUserId());
+      return Promise.resolve({ initialTurnStarted: false });
+    });
+    return {
+      host,
+      signIn: signInBinding,
+      createdAs,
+      reading: reading.promise,
+      finishRead: async () => {
+        const settled = new Promise<void>((resolve) => {
+          testState.preparationSettled = resolve;
+        });
+        await act(async () => {
+          release.resolve();
+          await settled;
+        });
+      },
+    };
+  }
+
+  it("creates nothing as B, keeps the dialog's draft, and the next press goes out as B once", async () => {
+    const placed = await placeOnRealHost();
+    renderModal(byHashImageDoc("pressed as A"));
+    act(() => {
+      testState.bodySubmit?.();
+    });
+    await act(async () => {
+      await placed.reading;
+    });
+
+    await act(async () => {
+      await placed.signIn.switchTo("user-b");
+      placed.host.signIn("user-b");
+    });
+    await placed.finishRead();
+
+    expect(testState.createRequests).toHaveLength(0);
+    expect(placed.host.sent()).toEqual([]);
+    expect(testState.onSubmitted).not.toHaveBeenCalled();
+
+    act(() => {
+      testState.bodySubmit?.();
+    });
+    await waitFor(() => {
+      expect(testState.createRequests).toHaveLength(1);
+    });
+    expect(placed.createdAs).toEqual(["user-b"]);
+    expect(placed.host.sent()).toEqual([
+      { method: "drafts.putBlob", account: "user-b" },
+    ]);
+    const content = sentInitialMessage(testState.createRequests[0]).content;
+    expect(JSON.stringify(content)).toContain("pressed as A");
+    expect(collectImageAtoms(content)).toHaveLength(1);
+  });
+
+  it("sends nothing as B from the re-entry after typing during the read", async () => {
+    const placed = await placeOnRealHost();
+    renderModal(byHashImageDoc("first"));
+    act(() => {
+      testState.bodySubmit?.();
+    });
+    await act(async () => {
+      await placed.reading;
+    });
+
+    // Typed over the image, so the re-entry would create at once.
+    await act(async () => {
+      useNewConversationModalStore
+        .getState()
+        .setContent(EPIC_ID, DIRTY_CONTENT);
+      testState.installEditor?.(DIRTY_CONTENT);
+      await placed.signIn.switchTo("user-b");
+      placed.host.signIn("user-b");
+    });
+    await placed.finishRead();
+
+    expect(testState.createRequests).toHaveLength(0);
+    expect(placed.host.sent()).toEqual([]);
+    expect(testState.onSubmitted).not.toHaveBeenCalled();
+  });
+
+  it("ends the press at the annotation capture read after attachment preparation", async () => {
+    const placed = await placeOnRealHost();
+    recordNegotiatedHostManifest(placed.host.hostId, {
+      "epic.createChat": { major: 1, minor: 5 },
+    });
+    const crop: CanvasAnnotationRecord = {
+      kind: "browser-annotation",
+      annotationId: "held-capture",
+      source: {
+        kind: "canvas",
+        artifactId: "canvas",
+        artifactTitle: "Board",
+        boardPath: "board.html",
+        canvasPage: null,
+      },
+      capturedAt: 1,
+      comment: "",
+      counts: { elements: 1, regions: 0, strokes: 0 },
+      elements: [],
+      imageFileName: "crop.png",
+      imageHash: "c".repeat(64),
+      droppedElementCount: 0,
+    };
+    setNewConversationAnnotations(EPIC_ID, USER_ID, [crop]);
+    const captureStarted = Promise.withResolvers<void>();
+    const releaseCapture = Promise.withResolvers<void>();
+    renderModal(byHashImageDoc("held annotation capture"));
+    act(() => testState.bodySubmit?.());
+    await placed.reading;
+    imageStoreMocks.getImageBytes.mockImplementationOnce(async () => {
+      captureStarted.resolve();
+      await releaseCapture.promise;
+      return IMAGE_BYTES;
+    });
+    await placed.finishRead();
+    await captureStarted.promise;
+    await waitFor(() => {
+      expect(placed.host.sent()).toEqual([
+        { method: "drafts.putBlob", account: "user-a" },
+      ]);
+    });
+
+    await act(async () => {
+      await placed.signIn.switchTo("user-b");
+      placed.host.signIn("user-b");
+      releaseCapture.resolve();
+      await placed.signIn.switchTo("user-a");
+      placed.host.signIn("user-a");
+    });
+
+    act(() => testState.bodySubmit?.());
+    await waitFor(() => expect(testState.createRequests).toHaveLength(1));
+    expect(placed.createdAs).toEqual(["user-a"]);
+    expect(placed.host.sent()).toEqual([
+      { method: "drafts.putBlob", account: "user-a" },
+    ]);
+  });
+});
+
 describe("new-conversation modal: destination race during the by-hash upload", () => {
   it("a destination switch mid-upload dispatches ONE create, on the NEW host, inline - never with the old host's hashes", async () => {
     recordNegotiatedHostManifest(HOST_ID, {
