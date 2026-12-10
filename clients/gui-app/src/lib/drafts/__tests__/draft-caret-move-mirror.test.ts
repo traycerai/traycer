@@ -14,7 +14,9 @@ import type {
   DraftListTombstone,
   DraftWrite,
 } from "@traycer/protocol/host";
+import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { draftDocumentSchema } from "@traycer/protocol/host/drafts/schemas";
 import type {
   DesktopJsonValue,
   DesktopPerWindowSnapshot,
@@ -26,13 +28,18 @@ import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import {
   acquireDraftMirrorSession,
   applyIncomingDraftDocument,
+  captureDraftMirrorApplyLifetime,
   bindLandingAdoptionHost,
   bindComposerDraftHost,
   bindNewChatDraftHost,
+  ingestCloudDraftSummary,
   resetDraftMirrorCoordinatorForTests,
 } from "@/lib/drafts/draft-mirror-coordinator";
 import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
-import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import {
+  applyComposerHostDocuments,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import {
   applyLandingDraftDesktopProjection,
@@ -83,6 +90,24 @@ function linkedText(reversed: boolean): JsonContent {
   };
 }
 
+function constructorNullText(): JsonContent {
+  return {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          {
+            type: "text",
+            text: "wire-valid",
+            attrs: { constructor: null },
+          },
+        ],
+      },
+    ],
+  };
+}
+
 const ROW: Omit<
   Extract<DraftDocument, { readonly kind: "landing" }>,
   "kind" | "target"
@@ -117,6 +142,7 @@ interface LocalDraft {
   readonly selection: Caret;
   readonly lastTouchedAt: number;
   readonly generation: number;
+  readonly hostRevision?: number;
   readonly revision?: number;
   readonly resetEpoch?: number;
   readonly workspace?: unknown;
@@ -480,6 +506,10 @@ describe("restored landing drafts before their first host listing", () => {
     const host = mirror(() => listing.promise);
 
     useLandingDraftStore.getState().setDraftSelection(DRAFT_ID, MOVED_CARET);
+    expect(landingDraft()).toMatchObject({
+      selection: MOVED_CARET,
+      lastTouchedAt: 1,
+    });
     listing.resolve({ ...START_PAGE.document, lastTouchedAt: 10 });
     await host.listingApplied;
     await host.session.flush([DRAFT_ID]);
@@ -516,11 +546,11 @@ describe("restored landing drafts before their first host listing", () => {
           settings: null,
           workspace: null,
           closed: false,
-          localContentEdit: true,
         },
       ],
       activeLandingDraftId: DRAFT_ID,
     });
+    expect(landingDraft()?.generation).toBe(0);
     bindLandingAdoptionHost(HOST_ID);
     const listing = Promise.withResolvers<DraftDocument>();
     const host = mirror(() => listing.promise);
@@ -571,8 +601,160 @@ describe.each([START_PAGE, CHAT, NEW_AGENT])(
         lastTouchedAt: 5_000_000_000_000,
       });
     });
+
+    it("applies a newer copy containing a wire-valid constructor attribute", async () => {
+      store.mount();
+      const content = constructorNullText();
+      const initial = draftDocumentSchema.parse({
+        ...store.document,
+        portable: { ...store.document.portable, content },
+      });
+      await applyIncomingDraftDocument(initial);
+      const host = mirror(() => Promise.resolve(initial));
+      await host.listingApplied;
+      store.moveCaret();
+
+      const newer = draftDocumentSchema.parse({
+        ...initial,
+        revision: initial.revision + 1,
+        lastTouchedAt: 9,
+        portable: { ...initial.portable, content: constructorNullText() },
+      });
+      await applyIncomingDraftDocument(newer);
+
+      expect(store.local()).toMatchObject({
+        content,
+        selection: store.movedTo,
+        hostRevision: initial.revision + 1,
+      });
+    });
   },
 );
+
+describe("revision-zero cloud copies on a mirrored landing draft", () => {
+  beforeEach(() => {
+    installFreshIndexedDb();
+    resetStores();
+  });
+
+  afterEach(resetStores);
+
+  it("keeps the same-owner frontier against a later stale listing", async () => {
+    const landing = {
+      ...START_PAGE.document,
+      portable: { ...START_PAGE.document.portable, content: typed("listed") },
+    } as DraftDocument;
+    let listed = landing;
+    const host = mirror(() => Promise.resolve(listed));
+    await host.listingApplied;
+    START_PAGE.moveCaret();
+
+    const cloudDocument = {
+      ...landing,
+      revision: 0,
+      origin: "replica",
+      lastTouchedAt: 2,
+      portable: { ...landing.portable, content: typed("listed") },
+    } satisfies DraftDocument;
+    const summary: CloudChatSummary = {
+      identity: {
+        taskId: "scp_CARETDRAFT000000000000000000",
+        chatId: DRAFT_ID,
+        ownerUserId: "owner-user",
+      },
+      ownerHostId: HOST_ID,
+      createdAt: 1,
+      visibility: "private",
+      title: null,
+      isTitleEditedByUser: false,
+      parentChatId: null,
+      isArchived: false,
+      runSettingsSummary: null,
+      metadataUpdatedAt: 1,
+      headSha256: "ab".repeat(32),
+      publishedAt: 1,
+      throughRecordSeq: 1,
+      isOwnedByViewer: true,
+    };
+    await ingestCloudDraftSummary({
+      hostId: "peer-host",
+      readIsCurrent: captureDraftMirrorApplyLifetime(),
+      summary,
+      document: cloudDocument,
+    });
+    listed = {
+      ...landing,
+      revision: landing.revision - 1,
+      portable: { ...landing.portable, content: typed("stale") },
+    };
+    await host.session.refresh();
+
+    expect(landingDraft()).toMatchObject({
+      content: typed("listed"),
+      selection: MOVED_CARET,
+      hostRevision: landing.revision,
+    });
+  });
+});
+
+describe("chat host batches with constructor attributes", () => {
+  beforeEach(() => {
+    installFreshIndexedDb();
+    resetStores();
+  });
+
+  afterEach(resetStores);
+
+  it("commits a preceding changed row and an equal caret row in one update", async () => {
+    const initial = draftDocumentSchema.parse({
+      ...CHAT.document,
+      portable: {
+        ...CHAT.document.portable,
+        content: constructorNullText(),
+      },
+    });
+    await applyIncomingDraftDocument(initial);
+    CHAT.moveCaret();
+    const changedTarget = { ...ADDRESS, chatId: "chat-batch-first" };
+    const changed = draftDocumentSchema.parse({
+      ...initial,
+      draftId: "batch-first",
+      revision: 1,
+      target: { ...changedTarget, blockId: null },
+      portable: { ...initial.portable, content: typed("changed row") },
+    });
+    const equalCopy = draftDocumentSchema.parse({
+      ...initial,
+      revision: initial.revision + 1,
+      lastTouchedAt: 9,
+      portable: { ...initial.portable, content: constructorNullText() },
+    });
+    let updates = 0;
+    const unsubscribe = useComposerDraftStore.subscribe(() => {
+      updates += 1;
+    });
+
+    try {
+      expect(applyComposerHostDocuments([changed, equalCopy])).toEqual([
+        chatDraftKey(changedTarget),
+        chatDraftKey(ADDRESS),
+      ]);
+    } finally {
+      unsubscribe();
+    }
+
+    expect(updates).toBe(1);
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(changedTarget)]
+        ?.content,
+    ).toEqual(typed("changed row"));
+    expect(chatDraft()).toMatchObject({
+      content: constructorNullText(),
+      selection: MOVED_CARET,
+      hostRevision: equalCopy.revision,
+    });
+  });
+});
 
 function workspaceWithReorderedFolderMetadata(
   reversed: boolean,
