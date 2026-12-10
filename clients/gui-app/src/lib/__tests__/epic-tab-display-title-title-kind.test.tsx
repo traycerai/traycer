@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
-import { cleanup, renderHook } from "@testing-library/react";
+import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -17,7 +17,10 @@ import {
   EpicSessionContext,
   EpicSessionHostClientContext,
 } from "@/lib/registries/epic-session-registry";
+import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
@@ -82,7 +85,7 @@ interface Fixture {
   readonly Wrapper: (props: { readonly children: ReactNode }) => ReactNode;
 }
 
-function createFixture(): Fixture {
+function createFixture(cloudChats: readonly CloudChatSummary[]): Fixture {
   const queryClient = createAppQueryClient();
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
@@ -93,7 +96,8 @@ function createFixture(): Fixture {
       registry: hostRpcRegistry,
       requestId: () => "title-kind-1",
       handlers: {
-        "epic.listCloudChats": () => Promise.resolve({ chats: [] }),
+        "epic.listCloudChats": () =>
+          Promise.resolve({ chats: [...cloudChats] }),
       },
     }),
   });
@@ -161,7 +165,7 @@ describe("useEpicTabDisplayTitle maps a saved untitled name to its kind's", () =
   });
 
   function titleOf(chats: readonly ChatProjection[], tab: TabNode): string {
-    const fixture = createFixture();
+    const fixture = createFixture([]);
     fixtures.push(fixture);
     fixture.handle.store.setState({ chats: chatsOf(chats) });
     const rendered = renderHook(
@@ -221,5 +225,149 @@ describe("useEpicTabDisplayTitle maps a saved untitled name to its kind's", () =
 
   it("keeps Untitled agent for a chat the task holds no row for", () => {
     expect(titleOf([], tabOf("Untitled agent", "chat"))).toBe("Untitled agent");
+  });
+
+  interface Titles {
+    readonly display: string;
+    readonly saveable: string;
+  }
+
+  function titlesOf(
+    tab: TabNode,
+    setup: {
+      readonly chats?: readonly ChatProjection[];
+      readonly artifactIds?: readonly string[];
+      readonly cloudChats?: readonly CloudChatSummary[];
+      readonly recordedOwners?: readonly string[];
+    },
+  ): Titles {
+    const fixture = createFixture(setup.cloudChats ?? []);
+    fixtures.push(fixture);
+    fixture.handle.store.setState({
+      chats: chatsOf(setup.chats ?? []),
+      artifacts: { allIds: [...(setup.artifactIds ?? [])], byId: {} },
+    });
+    if (setup.recordedOwners !== undefined) {
+      const byKey = Object.fromEntries(
+        setup.recordedOwners.map((owner) => [
+          chatRecordKey(owner, CHAT_ID),
+          {
+            chatId: CHAT_ID,
+            ownerUserId: owner,
+            hostId: mockLocalHostEntry.hostId,
+            title: "",
+            publicId: null,
+            pendingMove: false,
+            deltaSeq: null,
+          },
+        ]),
+      );
+      fixture.handle.store.setState((state) => ({
+        chatRecordRefs: { ...state.chatRecordRefs, byKey },
+      }));
+    }
+    const rendered = renderHook(
+      () => useEpicTabDisplayTitle(tab, EPIC_ID, null),
+      { wrapper: fixture.Wrapper },
+    );
+    return rendered.result.current;
+  }
+
+  it.each(["New bot", "New thread"])(
+    "keeps a saved %s for a chat the task holds no row for, shown and saved",
+    (saved) => {
+      expect(titlesOf(tabOf(saved, "chat"), {})).toEqual({
+        display: saved,
+        saveable: saved,
+      });
+    },
+  );
+
+  it("keeps a saved New bot for a cloud-only bot, which has no row in the task", async () => {
+    // The owning computer states the kind and the chat has no title yet.
+    const cloudBot: CloudChatSummaryV13 = {
+      identity: {
+        taskId: EPIC_ID,
+        chatId: CHAT_ID,
+        ownerUserId: VIEWER_ID,
+      },
+      ownerHostId: mockLocalHostEntry.hostId,
+      createdAt: 1,
+      visibility: "task",
+      title: "",
+      isTitleEditedByUser: false,
+      parentChatId: null,
+      isArchived: false,
+      runSettingsSummary: null,
+      metadataUpdatedAt: 2,
+      headSha256: null,
+      publishedAt: null,
+      throughRecordSeq: null,
+      isOwnedByViewer: true,
+      chatKind: "bot",
+    };
+    const fixture = createFixture([cloudBot]);
+    fixtures.push(fixture);
+    const rendered = renderHook(
+      () => useEpicTabDisplayTitle(tabOf("New bot", "chat"), EPIC_ID, null),
+      { wrapper: fixture.Wrapper },
+    );
+    // The list answers with the untitled cloud row; it changes nothing.
+    await waitFor(() => {
+      expect(
+        fixture.queryClient
+          .getQueryCache()
+          .getAll()
+          .some((query) => query.state.status === "success"),
+      ).toBe(true);
+    });
+    expect(rendered.result.current).toEqual({
+      display: "New bot",
+      saveable: "New bot",
+    });
+  });
+
+  it("keeps a name a person typed that equals an untitled one, on a row with a title", () => {
+    // The tab belongs to team owner env_team; the row is another owner's, and
+    // a record proves it, so its live title is neither shown nor saved and the
+    // saved name is all that is left. The row's own title is "New thread",
+    // typed by a person, on a bot: the bot's untitled name must not replace it.
+    const tab: TabNode = {
+      ...tabOf("New thread", "chat"),
+      titleOwner: { ownerUserId: "env_team", withheld: false },
+    };
+    expect(
+      titlesOf(tab, {
+        chats: [
+          projectedChat({
+            title: "New thread",
+            userId: "collaborator-1",
+            chatKind: "bot",
+          }),
+        ],
+        recordedOwners: ["collaborator-1"],
+      }),
+    ).toEqual({ display: "New thread", saveable: "New thread" });
+  });
+
+  it("maps a saved Agent to the kind's name for a settled, untitled row", () => {
+    expect(
+      titlesOf(tabOf("Agent", "chat"), { chats: [projectedChat({})] }),
+    ).toEqual({ display: "New bot", saveable: "New bot" });
+    expect(
+      titlesOf(tabOf("Agent", "chat"), {
+        chats: [projectedChat({ chatKind: "thread" })],
+      }),
+    ).toEqual({ display: "New thread", saveable: "New thread" });
+  });
+
+  it("keeps a saved Untitled agent when the row's kind is not settled", () => {
+    // A chat parented at an artifact of the task reads as an artifact's chat.
+    expect(
+      titlesOf(tabOf("Untitled agent", "chat"), {
+        chats: [projectedChat({ parentId: "art-1" })],
+        artifactIds: ["art-1"],
+      }),
+    ).toEqual({ display: "Untitled agent", saveable: "Untitled agent" });
   });
 });

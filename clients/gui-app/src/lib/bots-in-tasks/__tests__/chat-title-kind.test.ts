@@ -142,6 +142,85 @@ describe("taskChatCensus", () => {
       "art-gone",
     ]);
   });
+
+  describe("sharing", () => {
+    const chats = [projection("a", {}), projection("b", {})];
+
+    function stateOf() {
+      return taskState(chats, ["art-1"], ["art-gone"]);
+    }
+
+    it("returns one census for the same id arrays", () => {
+      const state = stateOf();
+      const first = taskChatCensus(state);
+      // Other slices and the chat rows may change; the ids did not.
+      const second = taskChatCensus({
+        ...state,
+        chats: {
+          allIds: state.chats.allIds,
+          byId: { ...state.chats.byId, a: projection("a", { title: "T" }) },
+        },
+      });
+      expect(second).toBe(first);
+      expect(taskChatCensus(state)).toBe(first);
+    });
+
+    it("builds a fresh census for a new chats.allIds array", () => {
+      const state = stateOf();
+      const first = taskChatCensus(state);
+      const next = taskChatCensus({
+        ...state,
+        chats: {
+          allIds: [...state.chats.allIds, "c"],
+          byId: { ...state.chats.byId, c: projection("c", {}) },
+        },
+      });
+      expect(next).not.toBe(first);
+      expect([...next.chatIds]).toEqual(["a", "b", "c"]);
+      expect([...first.chatIds]).toEqual(["a", "b"]);
+    });
+
+    it("builds a fresh census for a new artifacts.allIds array", () => {
+      const state = stateOf();
+      const first = taskChatCensus(state);
+      const next = taskChatCensus({
+        ...state,
+        artifacts: { allIds: ["art-1", "art-2"], byId: {} },
+      });
+      expect(next).not.toBe(first);
+      expect(next.artifactIds?.has("art-2")).toBe(true);
+      expect(first.artifactIds?.has("art-2")).toBe(false);
+    });
+
+    it("builds a fresh census for a new deletedArtifacts.allIds array", () => {
+      const state = stateOf();
+      const first = taskChatCensus(state);
+      const next = taskChatCensus({
+        ...state,
+        deletedArtifacts: { allIds: [], byId: {} },
+      });
+      expect(next).not.toBe(first);
+      expect(next.artifactIds?.has("art-gone")).toBe(false);
+      expect(first.artifactIds?.has("art-gone")).toBe(true);
+    });
+
+    it("keeps answers right after the id lists change and change back", () => {
+      const state = stateOf();
+      const before = taskChatCensus(state);
+      taskChatCensus({
+        ...state,
+        artifacts: { allIds: [], byId: {} },
+      });
+      // The cache holds one entry per chat id list: the original lists are
+      // rebuilt, never served the other artifacts' census.
+      const again = taskChatCensus(state);
+      expect([...(again.artifactIds ?? [])].sort()).toEqual([
+        "art-1",
+        "art-gone",
+      ]);
+      expect([...again.chatIds]).toEqual([...before.chatIds]);
+    });
+  });
 });
 
 describe("chatTitleKindIn", () => {

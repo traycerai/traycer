@@ -40,13 +40,27 @@ function allTabRefs(
 
 const registryMock = vi.hoisted(() => {
   const listeners = new Set<() => void>();
+  // The task panel's reading of a chat (`chatTitleKindIn`) takes the task's
+  // chat and artifact id lists, so the state carries them.
   const state = {
     chats: {
+      allIds: [] as string[],
       byId: {} as Record<
         string,
-        { id: string; title: string; pendingMove: boolean }
+        {
+          id: string;
+          title: string;
+          pendingMove: boolean;
+          parentId: null;
+          createdAt: number;
+          updatedAt: number;
+          archivedAt: null;
+          chatKind?: "thread";
+        }
       >,
     },
+    artifacts: { allIds: [] as string[] },
+    deletedArtifacts: { allIds: [] as string[] },
   };
   const handle = {
     store: {
@@ -67,16 +81,31 @@ const registryMock = vi.hoisted(() => {
       // The one session never changes here, so the registry never notifies.
       subscribe: () => () => undefined,
     }),
-    projectChat: (chat: { readonly id: string; readonly title: string }) => {
+    projectChat: (chat: {
+      readonly id: string;
+      readonly title: string;
+      readonly chatKind?: "thread";
+    }) => {
       state.chats.byId = {
         ...state.chats.byId,
-        [chat.id]: { id: chat.id, title: chat.title, pendingMove: false },
+        [chat.id]: {
+          id: chat.id,
+          title: chat.title,
+          pendingMove: false,
+          parentId: null,
+          createdAt: 0,
+          updatedAt: 0,
+          archivedAt: null,
+          ...(chat.chatKind === undefined ? {} : { chatKind: chat.chatKind }),
+        },
       };
+      state.chats.allIds = Object.keys(state.chats.byId);
       listeners.forEach((listener) => listener());
     },
     listenerCount: () => listeners.size,
     reset: () => {
       state.chats.byId = {};
+      state.chats.allIds = [];
       listeners.clear();
     },
   };
@@ -659,15 +688,40 @@ describe("new chat command actions", () => {
       expect.objectContaining({
         id: "host-chat",
         type: "chat",
-        // Empty stored title renders the "Untitled chat" fallback as the
-        // node's snapshot name - never the "New chat" placeholder.
-        name: "Untitled agent",
+        // Empty stored title renders the chat's kind's untitled name as the
+        // node's snapshot name - never the "New chat" placeholder. The
+        // projected chat is top-level with no stated kind: a bot.
+        name: "New bot",
         hostId: "test-host",
       }),
     );
     expect(canvas.activePaneId).not.toBe(activeGroupId);
     expect(useEpicCanvasStore.getState().artifactTreeByEpicId[EPIC_ID]).toEqual(
       [],
+    );
+  });
+
+  it("names an untitled thread's tab New thread", () => {
+    const paneId = seedActiveGroup();
+
+    openCreatedChatWhenProjected({
+      epicId: EPIC_ID,
+      tabId: TAB_ID,
+      chatId: "host-chat",
+      hostId: "test-host",
+      placement: { kind: "tab", paneId, index: null },
+      source: "direct_ui",
+      provenance: "user",
+    });
+    registryMock.projectChat({
+      id: "host-chat",
+      title: "",
+      chatKind: "thread",
+    });
+
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
+    expect(allTabRefs(canvas)).toContainEqual(
+      expect.objectContaining({ id: "host-chat", name: "New thread" }),
     );
   });
 });

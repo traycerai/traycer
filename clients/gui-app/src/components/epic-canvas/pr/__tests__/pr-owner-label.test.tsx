@@ -105,14 +105,12 @@ vi.mock("@/providers/use-open-epic-handle", () => ({
   useMaybeOpenEpicHandle: () => ({ epicId: "epic-1" }),
 }));
 
-// The census reads the open task's raw store, which the projection mocks above
-// do not supply; every title here is non-empty, so the task holds no chat the
-// census would have to classify.
-vi.mock("@/lib/bots-in-tasks/use-task-chat-census", async () => {
-  const { censusOf } = await import("@/lib/bots-in-tasks/classify-task-chat");
-  const census = censusOf({ chatIds: [], artifactIds: null });
-  return { useTaskChatCensus: () => census };
-});
+// The chat's kind is read from the open task's raw store, which the projection
+// mocks above do not supply; every title here is non-empty, so no label falls
+// back to a kind's untitled name.
+vi.mock("@/lib/bots-in-tasks/use-chat-title-kind", () => ({
+  useChatTitleKind: () => "chat",
+}));
 
 function chatOwners(count: number): readonly PrOwnerRef[] {
   return Array.from({ length: count }, (_unused, index) => ({

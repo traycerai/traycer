@@ -354,9 +354,10 @@ describe("useEpicTabDisplayTitle cloud-list fallback", () => {
 
       expect(rendered.result.current).toEqual({
         display: name,
-        // The viewer's own record keeps the tab's saved fallback, which for
-        // a top-level kind-less chat (a bot) reads as its kind's name.
-        saveable: owner === null ? name : "New bot",
+        // The viewer's own record keeps the tab's saved fallback. The record
+        // is titled, so it is not an untitled one: the saved name is not
+        // renamed from the chat's kind and stays as saved.
+        saveable: owner === null ? name : "Untitled agent",
       });
     },
   );
