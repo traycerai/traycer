@@ -58,6 +58,8 @@ import { useProvidersUsePackVersion } from "@/hooks/providers/use-providers-use-
 import { useRenameProviderProfile } from "@/hooks/providers/use-rename-provider-profile-mutation";
 import { useRemoveProviderProfileForClient } from "@/hooks/providers/use-remove-provider-profile-mutation";
 import { useProvidersMcpMutate } from "@/hooks/providers/use-providers-mcp-mutate-mutation";
+import type { McpListData } from "@/hooks/providers/native-response-map";
+import { providersNativeQueryKeys } from "@/lib/query-keys/providers-native-query-keys";
 import { useRpcShellConfigController } from "@/components/settings/panels/shell/use-rpc-shell-config-controller";
 import { wasRequestNotSent } from "@traycer/protocol/host-transport/remote/rpc-types";
 import {
@@ -152,6 +154,21 @@ function deferred<T>(): Deferred<T> {
     reject = no;
   });
   return { promise, resolve, reject };
+}
+
+interface ConsumedGate<T> extends Deferred<T> {
+  readonly consumed: Promise<void>;
+  readonly markConsumed: () => void;
+}
+
+function consumedGate<T>(): ConsumedGate<T> {
+  const answer = deferred<T>();
+  const consumed = deferred<void>();
+  return {
+    ...answer,
+    consumed: consumed.promise,
+    markConsumed: () => consumed.resolve(undefined),
+  };
 }
 
 function setAccount(userId: string): void {
@@ -294,7 +311,7 @@ interface MutableAuthnState {
   localHostId: string | null;
   readonly shellConfig: ConfigShellGetResponseV11;
   proposals: EnvironmentProposalsResponse;
-  itemReadGates: Deferred<EnvironmentTransportAnswer>[];
+  itemReadGates: ConsumedGate<EnvironmentTransportAnswer>[];
   originSignInChecks: number;
   itemReadResponsesReturned: number;
   /** The service's answer to an item put or delete; null answers it saved. */
@@ -306,7 +323,7 @@ interface MutableAuthnState {
   /** The global MCP servers the computer's MCP list answers; null answers none. */
   listedMcpServers: ProviderMcpServer[] | null;
   /** Holds the next `providers.list` answer, read before the hold, until it resolves. */
-  providersListGate: Deferred<void> | null;
+  providersListGate: ConsumedGate<void> | null;
   /** The environment the computer is in, which a write naming it must address. */
   hostEnvironmentId: string;
   /** The service keeps each write at the next revision and refuses one over any other. */
@@ -373,6 +390,7 @@ async function itemListAnswer(
   if (kind === state.failItemKind) return { status: 503, text: "" };
   const readGate = state.itemReadGates.shift();
   if (readGate !== undefined) {
+    readGate.markConsumed();
     const answer = await readGate.promise;
     state.itemReadResponsesReturned += 1;
     return answer;
@@ -384,6 +402,7 @@ async function itemListAnswer(
 
 const keptWriteSchema = z.object({
   key: z.string(),
+  os: z.string().nullable(),
   revision: z.number().nullable(),
   value: z.json().optional(),
 });
@@ -395,8 +414,17 @@ function keptWrite(
 ): EnvironmentTransportAnswer {
   const kind = new URL(request.url).pathname.split("/").at(-1) ?? "";
   const body = keptWriteSchema.parse(requestBody(request));
-  const rows = state.rowsByKind[kind] ?? [];
-  const current = rows.find((candidate) => candidate.key === body.key);
+  const rows =
+    kind === "env_override" ? state.rows : (state.rowsByKind[kind] ?? []);
+  const setRows = (next: readonly AuthnItemRow[]): void => {
+    if (kind === "env_override") state.rows = next;
+    else state.rowsByKind = { ...state.rowsByKind, [kind]: next };
+  };
+  const current = rows.find(
+    (candidate) =>
+      candidate.key === body.key &&
+      (candidate.os ?? "any") === (body.os ?? "any"),
+  );
   if (current === undefined || current.revision !== body.revision) {
     return {
       status: 409,
@@ -408,14 +436,11 @@ function keptWrite(
   }
   const others = rows.filter((candidate) => candidate !== current);
   if (request.method === "DELETE" || body.value === undefined) {
-    state.rowsByKind = { ...state.rowsByKind, [kind]: others };
+    setRows(others);
     return { status: 204, text: "" };
   }
   const revision = current.revision + 1;
-  state.rowsByKind = {
-    ...state.rowsByKind,
-    [kind]: [...others, { ...current, value: body.value, revision }],
-  };
+  setRows([...others, { ...current, value: body.value, revision }]);
   return {
     status: 200,
     text: JSON.stringify({ item: null, replayed: false, revision }),
@@ -598,7 +623,10 @@ function makeSaveHarness(overrides: {
         };
         const gate = state.providersListGate;
         state.providersListGate = null;
-        if (gate !== null) await gate.promise;
+        if (gate !== null) {
+          gate.markConsumed();
+          await gate.promise;
+        }
         return answer;
       },
       "environment.proposals": () => {
@@ -1590,11 +1618,11 @@ describe("on a computer running Personal", () => {
       const toastError = vi.spyOn(toast, "error");
       renderManagedProfileDialog(harness, profile);
       await waitForPreparedReads(harness, "managed_profile");
-      const listAnswered = deferred<void>();
+      const listAnswered = consumedGate<void>();
       harness.state.providersListGate = listAnswered;
 
       removeThroughDialog();
-      await waitFor(() => expect(harness.state.providersListGate).toBeNull());
+      await listAnswered.consumed;
       signOutAndReenterSameAccount();
       listAnswered.resolve(undefined);
 
@@ -1664,7 +1692,7 @@ describe("on a computer running Personal", () => {
       });
       await waitForPreparedReads(harness, "managed_profile");
       const rowsBefore = harness.state.rowsByKind;
-      const listAnswered = deferred<void>();
+      const listAnswered = consumedGate<void>();
       harness.state.providersListGate = listAnswered;
 
       let failure: unknown = null;
@@ -1673,9 +1701,7 @@ describe("on a computer running Personal", () => {
         .catch((error: unknown) => {
           failure = error;
         });
-      await waitFor(() =>
-        expect(harness.hostEvents).toContain("request:providers.list"),
-      );
+      await listAnswered.consumed;
       harness.state.hostEnvironmentId = "environment-b";
       listAnswered.resolve(undefined);
       await act(async () => {
@@ -1825,6 +1851,14 @@ describe("on a computer running Personal", () => {
           body: { key: "linear-held", os: null, revision: 4, upload: null },
         },
       ]);
+      const listKey = providersNativeQueryKeys.mcpList(HOST_ID, {
+        providerId: PROVIDER_ID,
+        scope: "global",
+        workspaceRoot: null,
+      });
+      expect(
+        harness.queryClient.getQueryData<McpListData>(listKey)?.servers,
+      ).toEqual(harness.state.listedMcpServers);
       expect(harness.saveRequests).toEqual([]);
     });
   });
@@ -1861,16 +1895,6 @@ describe("on a computer running Personal, a save's base and its sign-in", () => 
           query.queryKey,
         ),
     };
-  }
-
-  /** Waits for the save's own-row read to be taken off the held reads. */
-  async function ownRowReadsHeld(
-    harness: SaveHarness,
-    remaining: number,
-  ): Promise<void> {
-    await waitFor(() =>
-      expect(harness.state.itemReadGates).toHaveLength(remaining),
-    );
   }
 
   it("keeps the revision read when the editor opened", async () => {
@@ -1990,8 +2014,8 @@ describe("on a computer running Personal, a save's base and its sign-in", () => 
         },
       );
       await waitForPreparedReads(harness, "env_override");
-      const firstRead = deferred<EnvironmentTransportAnswer>();
-      const secondRead = deferred<EnvironmentTransportAnswer>();
+      const firstRead = consumedGate<EnvironmentTransportAnswer>();
+      const secondRead = consumedGate<EnvironmentTransportAnswer>();
       harness.state.itemReadGates.push(firstRead, secondRead);
       const save = (operation: "put" | "delete", value: string) =>
         operation === "put"
@@ -2015,11 +2039,11 @@ describe("on a computer running Personal, a save's base and its sign-in", () => 
       act(() => {
         firstSave = save(first, "value-2");
       });
-      await ownRowReadsHeld(harness, 1);
+      await firstRead.consumed;
       act(() => {
         secondSave = save(second, "value-3");
       });
-      await ownRowReadsHeld(harness, 0);
+      await secondRead.consumed;
 
       await act(async () => {
         secondRead.resolve(rowsAfter(second, 3));
@@ -2058,13 +2082,13 @@ describe("on a computer running Personal, a save's base and its sign-in", () => 
       });
       await waitForPreparedReads(harness, "env_override");
       const base = itemBase(harness, ACCOUNT_A);
-      const oldSnapshot = deferred<EnvironmentTransportAnswer>();
+      const oldSnapshot = consumedGate<EnvironmentTransportAnswer>();
       harness.state.itemReadGates.push(oldSnapshot);
       const pendingRead = harness.queryClient.refetchQueries({
         queryKey: base.queryKey,
         exact: true,
       });
-      await ownRowReadsHeld(harness, 0);
+      await oldSnapshot.consumed;
       harness.state.rows = [row("macos", "saved-value", 4)];
 
       await act(async () => {
@@ -2092,30 +2116,44 @@ describe("on a computer running Personal, a save's base and its sign-in", () => 
         ownerKind: "user",
         rows: [row("macos", "old-value", 1)],
       });
+      harness.state.serviceKeepsWrites = true;
       const { result } = renderHook(() => useEnvOverrideEditor(), {
         wrapper: harness.wrapper,
       });
       await waitForPreparedReads(harness, "env_override");
-      const ownRowRead = deferred<EnvironmentTransportAnswer>();
+      const ownRowRead = consumedGate<EnvironmentTransportAnswer>();
       harness.state.itemReadGates.push(ownRowRead);
 
       let firstSave!: Promise<unknown>;
       act(() => {
         firstSave = result.current.mutateAsync(setTarget("own-value"));
       });
-      await ownRowReadsHeld(harness, 0);
+      await ownRowRead.consumed;
+      expect(harness.state.rows).toEqual([row("macos", "own-value", 2)]);
+      harness.state.rows = [row("macos", "teammate-value", 3)];
       await act(async () => {
         ownRowRead.resolve({
           status: 200,
-          text: JSON.stringify({ items: [row("macos", "teammate-value", 3)] }),
+          text: JSON.stringify({ items: harness.state.rows }),
         });
         await firstSave;
       });
+      let failure: unknown = null;
       await act(async () => {
-        await result.current.mutateAsync(setTarget("second-value"));
+        await result.current
+          .mutateAsync(setTarget("second-value"))
+          .catch((error: unknown) => {
+            failure = error;
+          });
       });
 
       expect(writeRevisions(harness)).toEqual([1, 1]);
+      expect(failure).toBeInstanceOf(HostRpcError);
+      expect(failure).toMatchObject({
+        code: "ENVIRONMENT_WRITE_STALE",
+        staleWrite: { changedBy: { kind: "dashboard" }, currentRevision: 3 },
+      });
+      expect(harness.state.rows).toEqual([row("macos", "teammate-value", 3)]);
     });
 
     it("does not move A's base with the row A's save wrote once the account switches to B", async () => {
@@ -2128,14 +2166,14 @@ describe("on a computer running Personal, a save's base and its sign-in", () => 
       });
       await waitForPreparedReads(harness, "env_override");
       const base = itemBase(harness, ACCOUNT_A);
-      const ownRowRead = deferred<EnvironmentTransportAnswer>();
+      const ownRowRead = consumedGate<EnvironmentTransportAnswer>();
       harness.state.itemReadGates.push(ownRowRead);
 
       let saving!: Promise<unknown>;
       act(() => {
         saving = result.current.mutateAsync(setTarget("new-value"));
       });
-      await ownRowReadsHeld(harness, 0);
+      await ownRowRead.consumed;
       act(() => setAccount(ACCOUNT_B));
       await act(async () => {
         ownRowRead.resolve({
