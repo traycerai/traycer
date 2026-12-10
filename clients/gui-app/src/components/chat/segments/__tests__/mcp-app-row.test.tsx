@@ -62,6 +62,8 @@ import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messen
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { McpAppRpcContext, type McpAppRpc } from "@/lib/sandbox/mcp-app-rpc";
+import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   readComposerDraftSnapshot,
   useComposerDraftStore,
@@ -101,12 +103,25 @@ const mocks = vi.hoisted(() => {
     artifactObject: {
       requester: null as HostRequester<HostRpcRegistry> | null,
     },
+    // The tab's host, for a case that runs the row's real `useMcpAppRpc`.
+    appHost: { binding: null as object | null },
   };
 });
 
 vi.mock("@/lib/links/open-link", () => ({
   useOpenLink: () => mocks.openLink,
 }));
+
+vi.mock("@/lib/host", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/host")>();
+  return {
+    ...actual,
+    useHostBinding: () => {
+      const real = actual.useHostBinding();
+      return mocks.appHost.binding ?? real;
+    },
+  };
+});
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => mocks.artifactObject.requester,
@@ -316,9 +331,12 @@ const THEME: ResolvedThemeContextValue = {
   themePreset: "traycer-green",
 };
 
-/** Returns the row's own `QueryClient` so a test can drive it directly. */
+/**
+ * Returns the row's own `QueryClient` so a test can drive it directly. A
+ * `null` `mcpRpc` leaves the row on the real calls to its tab's host.
+ */
 function renderRow(
-  mcpRpc: McpAppRpc,
+  mcpRpc: McpAppRpc | null,
   scope: ChatAttachmentScopeValue | null,
   app: ToolCallMcpAppStamp,
 ): QueryClient {
@@ -329,9 +347,11 @@ function renderRow(
     <QueryClientProvider client={client}>
       <ResolvedThemeContext.Provider value={THEME}>
         <ChatAttachmentScopeContext.Provider value={scope}>
-          <McpAppRpcContext.Provider value={mcpRpc}>
-            {children}
-          </McpAppRpcContext.Provider>
+          <TabHostContext.Provider value={HOST_ID}>
+            <McpAppRpcContext.Provider value={mcpRpc}>
+              {children}
+            </McpAppRpcContext.Provider>
+          </TabHostContext.Provider>
         </ChatAttachmentScopeContext.Provider>
       </ResolvedThemeContext.Provider>
     </QueryClientProvider>
@@ -396,6 +416,8 @@ afterEach(() => {
   vi.restoreAllMocks();
   mocks.openLink.mockReset();
   mocks.artifactObject.requester = null;
+  mocks.appHost.binding = null;
+  useAuthStore.getState().setSignedOut();
   useComposerDraftStore.setState({ drafts: {} });
 });
 
@@ -812,6 +834,52 @@ describe("<McpAppRow /> waking the agent session", () => {
     });
 
     expect(screen.queryByTestId("mcp-app-waking")).toBeNull();
+  });
+});
+
+describe("<McpAppRow /> when the signed-in account changes", () => {
+  function signInAs(userId: string): void {
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId, userName: userId, email: `${userId}@example.com` },
+        { userId, username: userId },
+        [],
+      );
+  }
+
+  it("shows the app again, and its next request goes out as the new account", async () => {
+    const signedIn = (): string | null =>
+      useAuthStore.getState().contextMetadata?.userId ?? null;
+    const sentAs: Array<{ method: string; account: string | null }> = [];
+    const requester = {
+      request: (method: string) => {
+        sentAs.push({ method, account: signedIn() });
+        return Promise.resolve({ kind: "result", result: TOOL_RESULT });
+      },
+      // A real requester's request goes out as the signed-in account.
+      getRequestContextUserId: signedIn,
+    };
+    mocks.appHost.binding = {
+      hostClient: { createRequesterForHostId: () => requester },
+    };
+    signInAs("user-a");
+    renderRow(null, SCOPE, STAMP);
+    await screen.findByTestId("sandbox-frame");
+    const shownToA = screen.getByTestId("mcp-app-row");
+
+    act(() => signInAs("user-b"));
+    await screen.findByTestId("sandbox-frame");
+    expect(screen.getByTestId("mcp-app-row")).not.toBe(shownToA);
+    let answer: Promise<unknown> = Promise.resolve();
+    act(() => {
+      answer = askAsApp("tools/call", { name: "read_row", arguments: {} });
+    });
+
+    await expect(answer).resolves.toEqual(TOOL_RESULT);
+    expect(sentAs).toEqual([
+      { method: "chat.mcpApp.callTool", account: "user-b" },
+    ]);
   });
 });
 
