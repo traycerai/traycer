@@ -4,22 +4,27 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 
 // The patched list holds a container measurement that arrives while new data
 // is still to be laid out: its key and position caches describe the old rows
-// until the data pass. The fixture is
+// until the data pass, which then applies it and lays it out in the same
+// commit. The fixture is
 // `src/__tests__/browser/legend-list-data-change-measure.tsx`.
 
 declare global {
   interface Window {
     __shiftOnNextScroll?: () => void;
+    __sizesInShiftCommit?: () => number;
+    __paintedFaults?: (list: Element) => string[];
+    /** The faults of the first layout seen with the new window. */
+    __faultsAtShift?: string[];
   }
 }
 
 /**
- * What is wrong with the painted list: a row drawn twice anywhere, and, down
- * the viewport, a place where the next row is not the one that follows, or
- * where the rows leave the view uncovered.
+ * Defines `__paintedFaults` in the page: what is wrong with the painted list,
+ * a row drawn twice anywhere, and, down the viewport, a place where the next
+ * row is not the one that follows, or where the rows leave the view uncovered.
  */
-async function paintedFaults(page: Page): Promise<string[]> {
-  return page.getByTestId("list").evaluate((list) => {
+function definePaintedFaults(): void {
+  window.__paintedFaults = (list) => {
     const view = list.getBoundingClientRect();
     const rows = [...list.querySelectorAll<HTMLElement>("[data-row-key]")].map(
       (row) => {
@@ -61,31 +66,80 @@ async function paintedFaults(page: Page): Promise<string[]> {
       faults.push("the bottom of the view has no row");
     }
     return faults;
-  });
+  };
+}
+
+async function paintedFaults(page: Page): Promise<string[] | undefined> {
+  return page
+    .getByTestId("list")
+    .evaluate((list) => window.__paintedFaults?.(list));
+}
+
+/** Loads the fixture and waits for a laid-out list with nothing wrong. */
+async function openList(page: Page, query: string): Promise<void> {
+  await page.addInitScript(definePaintedFaults);
+  await page.goto(`${fixture("legend-list-data-change-measure")}${query}`);
+  await expect(
+    page.getByTestId("list").locator("[data-row-key]").first(),
+  ).toBeVisible();
+  await nextFrames(page, 8);
+  expect(await paintedFaults(page)).toEqual([]);
+}
+
+/**
+ * The first scroll since the load, so the list reads no scroll velocity and
+ * its render range does not depend on timing: scrolling down mounts unmeasured
+ * rows, and the window moves in the same task. Resolves with the window at
+ * `windowFirst` and a size applied in the commit that brought it, without
+ * which the two did not land together.
+ */
+async function scrollAndShift(
+  page: Page,
+  windowFirst: number,
+  offset: number,
+): Promise<void> {
+  await page.getByTestId("list").evaluate((list, scrollOffset) => {
+    window.__shiftOnNextScroll?.();
+    list.scrollTop = scrollOffset;
+  }, offset);
+  await expect(page.locator("[data-window-first]")).toHaveAttribute(
+    "data-window-first",
+    String(windowFirst),
+  );
+  expect(
+    await page.evaluate(() => window.__sizesInShiftCommit?.()),
+  ).toBeGreaterThan(0);
 }
 
 test("a data change that lands with a container measurement draws every row once", async ({
   page,
 }) => {
-  await page.goto(fixture("legend-list-data-change-measure"));
-  const list = page.getByTestId("list");
-  await expect(list.locator("[data-row-key]").first()).toBeVisible();
+  await openList(page, "?duplicate");
+
+  await scrollAndShift(page, 104, 690);
   await nextFrames(page, 8);
 
   expect(await paintedFaults(page)).toEqual([]);
+});
 
-  // The first scroll since the load, so the list reads no scroll velocity and
-  // its render range does not depend on timing: 600px down mounts unmeasured
-  // rows, and the window moves in the same task.
-  await list.evaluate((element) => {
-    window.__shiftOnNextScroll?.();
-    element.scrollTop = 600;
+test("the commit that brings a window lays out the sizes measured in it", async ({
+  page,
+}) => {
+  // Three rows on, the window keeps the rows the scroll mounted.
+  await openList(page, "");
+
+  // A mutation observer reports once the commit is over and before any frame.
+  await page.getByTestId("list").evaluate((list) => {
+    new MutationObserver((_records, observer) => {
+      const first = document
+        .querySelector("[data-window-first]")
+        ?.getAttribute("data-window-first");
+      if (first === "100") return;
+      window.__faultsAtShift = window.__paintedFaults?.(list);
+      observer.disconnect();
+    }).observe(list, { subtree: true, childList: true, attributes: true });
   });
-  await expect(page.locator("[data-window-first]")).toHaveAttribute(
-    "data-window-first",
-    "88",
-  );
-  await nextFrames(page, 8);
+  await scrollAndShift(page, 103, 600);
 
-  expect(await paintedFaults(page)).toEqual([]);
+  expect(await page.evaluate(() => window.__faultsAtShift)).toEqual([]);
 });

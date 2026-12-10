@@ -1158,6 +1158,7 @@ function loadScrollRuntime(source: string): {
 interface AppliedSize {
   readonly itemKey: string;
   readonly didDataChange: boolean;
+  readonly applyingMeasurementsAwaitingData: boolean | undefined;
 }
 
 /** The installed `updateItemSizesBatch`, with the application of one size
@@ -1176,8 +1177,21 @@ function loadUpdateItemSizesBatch(source: string): {
   );
   if (typeof factory !== "function") throw new Error("no factory");
   const updateItemSizesBatch: unknown = Reflect.apply(factory, undefined, [
-    (ctx: { state: { didDataChange: boolean } }, itemKey: string) =>
-      applied.push({ itemKey, didDataChange: ctx.state.didDataChange }),
+    (
+      ctx: {
+        state: {
+          didDataChange: boolean;
+          applyingMeasurementsAwaitingData?: boolean;
+        };
+      },
+      itemKey: string,
+    ) =>
+      applied.push({
+        itemKey,
+        didDataChange: ctx.state.didDataChange,
+        applyingMeasurementsAwaitingData:
+          ctx.state.applyingMeasurementsAwaitingData,
+      }),
     () => undefined,
     (ctx: unknown) => flushed.push(ctx),
   ]);
@@ -2732,7 +2746,13 @@ recheckReaderAnchor(ctx);`,
 
       update(ctx, [{ itemKey: "a", size: { height: 100, width: 300 } }]);
 
-      expect(applied).toEqual([{ itemKey: "a", didDataChange: false }]);
+      expect(applied).toEqual([
+        {
+          itemKey: "a",
+          didDataChange: false,
+          applyingMeasurementsAwaitingData: undefined,
+        },
+      ]);
       expect(flushed).toEqual([ctx]);
       expect(ctx.state.measurementsAwaitingData).toBeUndefined();
     });
@@ -2748,6 +2768,7 @@ recheckReaderAnchor(ctx);`,
         indexByKey: new Map([["a", 0]]),
         props: { data: ["a"] },
         measurementsAwaitingData: undefined,
+        applyingMeasurementsAwaitingData: undefined,
       };
       const ctx = { state };
       const appliedBeforeDataPass: number[] = [];
@@ -2762,9 +2783,51 @@ recheckReaderAnchor(ctx);`,
       });
 
       expect(appliedBeforeDataPass).toEqual([0]);
-      expect(applied).toEqual([{ itemKey: "a", didDataChange: false }]);
+      expect(applied).toEqual([
+        {
+          itemKey: "a",
+          didDataChange: false,
+          applyingMeasurementsAwaitingData: true,
+        },
+      ]);
       expect(state.measurementsAwaitingData).toBeUndefined();
+      expect(state.applyingMeasurementsAwaitingData).toBeUndefined();
     });
+
+    it.each([true, false])(
+      `${file} handles a locked size pass with replay flag %s`,
+      (replaying) => {
+        const source = readFileSync(join(packageDir, file), "utf8");
+        const body = sliceFunction(source, "runOrScheduleMVCPRecalculate");
+        const calls: unknown[][] = [];
+        const frames: string[] = [];
+        const factory: unknown = runInNewContext(
+          `(function (getReaderAnchor, calculateItemsInView, getDeferredSizePassBaseline) { ${body}\n return runOrScheduleMVCPRecalculate; })`,
+          {},
+        );
+        if (typeof factory !== "function") throw new Error("no factory");
+        const run: unknown = Reflect.apply(factory, undefined, [
+          () => undefined,
+          (...args: unknown[]) => calls.push(args),
+          () => 0,
+        ]);
+        if (typeof run !== "function") throw new Error("no recalculation");
+        const ctx = {
+          state: {
+            mvcpAnchorLock: {},
+            applyingMeasurementsAwaitingData: replaying,
+            userScrollAnchorReset: undefined,
+            scheduledWork: {
+              has: () => false,
+              frame: (_callback: () => void, key: string) => frames.push(key),
+            },
+          },
+        };
+        Reflect.apply(run, undefined, [ctx]);
+        expect(calls).toEqual(replaying ? [[ctx, { doMVCP: true }]] : []);
+        expect(frames).toEqual(replaying ? [] : ["mvcpRecalculate"]);
+      },
+    );
 
     // A size batch that changes a type but recalculates nothing still leaves
     // its keys for a pass already waiting for its frame: they are rows that
