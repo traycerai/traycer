@@ -14,6 +14,12 @@ import { loginCommand } from "../../commands/login";
 import { PROCESS_PROFILE_LOGIN_IO } from "../../commands/profile-login";
 import { whoamiCommand } from "../../commands/whoami";
 import * as hostRpc from "../../internal/host-rpc";
+import { readConfig } from "../../internal/config-env-direct";
+import {
+  getShellViaRunningHost,
+  listEnvViaRunningHost,
+  writeConfigViaRunningHost,
+} from "../../internal/config-host-write";
 import {
   hostHomeDir,
   cliCredentialsPath,
@@ -766,6 +772,254 @@ describe("managed machine CLI authentication command handlers", () => {
       identity: { kind: "team", id: "team-1", label: "Test" },
       validated: true,
       credentialUpdate: "none",
+    });
+  });
+  describe("the managed door's answers to a command line", () => {
+    const NOT_RUNNING =
+      "Traycer is not running on this machine. Run `traycer host ensure`.";
+    type DoorAnswer =
+      | { readonly result: unknown }
+      | { readonly code: string; readonly message: string };
+
+    /** A live host whose managed door answers every request with `answer`; returns the requests it saw. */
+    async function installDoor(
+      answer: (method: string) => DoorAnswer,
+    ): Promise<string[]> {
+      await writeMachineCredential(
+        { principal: "team", teamId: "fixture-team" },
+        Math.floor(Date.now() / 1000) + 60,
+        "team-credential.json",
+      );
+      await publishLiveHost();
+      vi.spyOn(globalThis, "fetch").mockImplementation(
+        async () =>
+          new Response(null, {
+            status: 204,
+            headers: { [MANAGED_CLI_HOST_HEADER]: "host" },
+          }),
+      );
+      const methods: string[] = [];
+      class DoorPeer extends EventTarget {
+        constructor() {
+          super();
+          queueMicrotask(() => this.dispatchEvent(new Event("open")));
+        }
+        send(data: string): void {
+          const frame = clientFrameSchema.parse(JSON.parse(data));
+          if (frame.kind === "open") {
+            this.reply({
+              kind: "openAck",
+              manifest: frame.manifest,
+              optionalManifest: frame.optionalManifest,
+              capabilities: [],
+            });
+          } else if (frame.kind === "request") {
+            methods.push(frame.method);
+            const given = answer(frame.method);
+            this.reply({
+              kind: "response",
+              requestId: frame.requestId,
+              method: frame.method,
+              schemaVersion: frame.schemaVersion,
+              result: "result" in given ? given.result : null,
+              error:
+                "code" in given
+                  ? { code: given.code, message: given.message }
+                  : null,
+            });
+          }
+        }
+        close(): void {}
+        private reply(frame: HostFrame): void {
+          queueMicrotask(() =>
+            this.dispatchEvent(
+              new MessageEvent("message", { data: JSON.stringify(frame) }),
+            ),
+          );
+        }
+      }
+      vi.stubGlobal("WebSocket", DoorPeer);
+      useRecordingWebSocket.current = true;
+      return methods;
+    }
+
+    const NOT_AVAILABLE: DoorAnswer = {
+      code: "MANAGED_NOT_AVAILABLE",
+      message: "a host's own wording",
+    };
+    const OLDER_DOOR: DoorAnswer = {
+      code: "VERB_NOT_ALLOWED",
+      message: "Principal kind 'managed-cli' is not allowed to invoke verb 'x'",
+    };
+
+    afterEach(() => {
+      useRecordingWebSocket.current = false;
+    });
+
+    it("prints the not-available line, and no data, for a method a team sandbox's command line may not call", async () => {
+      await installDoor(() => NOT_AVAILABLE);
+
+      const refusal = await hostRpc
+        .callHostRpc("agent.getTranscript", {
+          epicId: "fixture-epic",
+          agentId: "fixture-agent",
+        })
+        .then(
+          () => null,
+          (error: unknown) => error,
+        );
+
+      expect(refusal).toMatchObject({
+        code: "E_AUTH_REJECTED",
+        message:
+          "This command isn't available on this machine's command line. Use the Traycer app.",
+      });
+      expect(hostRpc.isOlderManagedDoorRefusal(refusal)).toBe(false);
+    });
+
+    it("prints the managed sign-in line for an older door's bare refusal, and marks it older", async () => {
+      await installDoor(() => OLDER_DOOR);
+
+      const refusal = await hostRpc
+        .callHostRpc("agent.getTranscript", {
+          epicId: "fixture-epic",
+          agentId: "fixture-agent",
+        })
+        .then(
+          () => null,
+          (error: unknown) => error,
+        );
+
+      expect(refusal).toMatchObject({
+        code: "E_AUTH_REJECTED",
+        message: "Sign-in is managed for this machine.",
+      });
+      expect(hostRpc.isOlderManagedDoorRefusal(refusal)).toBe(true);
+    });
+
+    it("reads the environment's variables and the shell selection through the door", async () => {
+      const seen = await installDoor((method) => ({
+        result:
+          method === "config.env.list"
+            ? { variables: [] }
+            : { selected: null, entries: [] },
+      }));
+
+      await expect(listEnvViaRunningHost(null)).resolves.toEqual({
+        variables: [],
+      });
+      await expect(getShellViaRunningHost(null)).resolves.toMatchObject({
+        selected: null,
+      });
+      expect(seen).toEqual(["config.env.list", "config.shell.get"]);
+    });
+
+    it("reads nothing from an older door, so the reader goes on to the file", async () => {
+      await installDoor(() => OLDER_DOOR);
+
+      await expect(listEnvViaRunningHost(null)).resolves.toBeNull();
+      await expect(getShellViaRunningHost(null)).resolves.toBeNull();
+    });
+
+    it("reads nothing when no host is running, so the reader goes on to the file", async () => {
+      await expect(listEnvViaRunningHost(null)).resolves.toBeNull();
+      await expect(getShellViaRunningHost(null)).resolves.toBeNull();
+    });
+
+    it("surfaces the not-available refusal of a read instead of falling back to the file", async () => {
+      await installDoor(() => NOT_AVAILABLE);
+
+      await expect(listEnvViaRunningHost(null)).rejects.toMatchObject({
+        message:
+          "This command isn't available on this machine's command line. Use the Traycer app.",
+      });
+    });
+
+    it("never answers null for a write: an older door's refusal is the command's error", async () => {
+      await installDoor(() => OLDER_DOOR);
+
+      await expect(
+        writeConfigViaRunningHost(
+          "config.env.set",
+          { key: "FOO", value: "bar", executableWriteGrant: null },
+          null,
+        ),
+      ).rejects.toMatchObject({
+        message: "Sign-in is managed for this machine.",
+      });
+    });
+
+    it("never answers null for a write: with no host running the error says so", async () => {
+      await expect(
+        writeConfigViaRunningHost(
+          "config.env.set",
+          { key: "FOO", value: "bar", executableWriteGrant: null },
+          null,
+        ),
+      ).rejects.toMatchObject({ message: NOT_RUNNING });
+    });
+
+    it("sends a managed write to the door and answers what it answered", async () => {
+      const seen = await installDoor(() => ({
+        result: { key: "FOO", value: "bar" },
+      }));
+
+      await expect(
+        writeConfigViaRunningHost(
+          "config.env.set",
+          { key: "FOO", value: "bar", executableWriteGrant: null },
+          null,
+        ),
+      ).resolves.toMatchObject({ key: "FOO" });
+      expect(seen).toEqual(["config.env.set"]);
+    });
+
+    it("refuses a write on an unreadable marker without dialing or touching the file", async () => {
+      await setMarker("unreadable");
+      webSocketFactoryCalls.count = 0;
+
+      await expect(
+        writeConfigViaRunningHost(
+          "config.env.set",
+          { key: "FOO", value: "bar", executableWriteGrant: null },
+          null,
+        ),
+      ).rejects.toMatchObject({
+        message: "Could not confirm this machine's Traycer account.",
+      });
+      expect(webSocketFactoryCalls.count).toBe(0);
+    });
+
+    it("reads a managed machine's config from its host first, then the file", async () => {
+      const fromFile = vi.fn(async () => "file");
+      const inEnvironment = vi.fn(async () => "environment");
+
+      await expect(
+        readConfig({
+          inEnvironment,
+          viaHost: async (signIn) => (signIn === null ? "host" : null),
+          fromFile,
+        }),
+      ).resolves.toBe("host");
+      await expect(
+        readConfig({ inEnvironment, viaHost: async () => null, fromFile }),
+      ).resolves.toBe("file");
+      expect(fromFile).toHaveBeenCalledTimes(1);
+      expect(inEnvironment).not.toHaveBeenCalled();
+    });
+
+    it("reads an interactive machine with no sign-in from the file and never asks the host", async () => {
+      await setMarker("absent");
+      const viaHost = vi.fn(async () => "host");
+
+      await expect(
+        readConfig({
+          inEnvironment: async () => "environment",
+          viaHost,
+          fromFile: async () => "file",
+        }),
+      ).resolves.toBe("file");
+      expect(viaHost).not.toHaveBeenCalled();
     });
   });
 });
