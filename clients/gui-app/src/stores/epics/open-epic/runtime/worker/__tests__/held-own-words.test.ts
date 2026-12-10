@@ -815,3 +815,29 @@ describe("a live carry onto a second computer's document that holds the writer's
     expect(update).toBeNull();
   });
 });
+
+describe.each(paths)(
+  "an editor replica with nothing typed, placed again onto a re-seeded document, on the %s path",
+  (path) => {
+    it("keeps the server's paragraph alone when only the server's copy carries a mark", () => {
+      const writer = writerOf([]);
+      writer.edit(() =>
+        writer.doc.getXmlFragment(bodyName).insert(0, [build(P("Start."))]),
+      );
+      const head = replica(201, [P("Start.")]);
+      withParagraph(head, [0], (paragraph) => {
+        const leaf = paragraph.get(0);
+        if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+        leaf.format(0, 5, { bold: {} });
+      });
+      const { after, update } = stage(
+        path,
+        head,
+        writer.held,
+        new OwedBodyWork(),
+      );
+      expect(shape(after)).toEqual(shape(head));
+      expect(update).toBeNull();
+    });
+  },
+);

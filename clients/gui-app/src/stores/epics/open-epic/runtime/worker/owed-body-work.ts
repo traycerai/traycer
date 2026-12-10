@@ -540,6 +540,16 @@ function addsNewStruct(
   return false;
 }
 
+/**
+ * Whether a write typed on `basis` can go to `destination` as it was typed.
+ * An empty basis is in every document and proves no shared history: a body
+ * the writer wrote from nothing, served again from another history, already
+ * holds the same words under other items, and a native write adds them twice.
+ */
+function extendsNatively(destination: Y.Snapshot, basis: Y.Snapshot): boolean {
+  return basis.sv.size > 0 && snapshotContainsSnapshot(destination, basis);
+}
+
 /** A native cut that continues the previous one, or the authority itself. */
 function continuedInterval(
   interval: BodyCarryInterval | undefined,
@@ -553,7 +563,7 @@ function continuedInterval(
     after === null ||
     !snapshotContainsSnapshot(after, before) ||
     (previous === null
-      ? !snapshotContainsSnapshot(authority, before)
+      ? !extendsNatively(authority, before)
       : !Y.equalSnapshots(previous, before)) ||
     !addsNewStruct(before, after, resident)
   )
@@ -1197,7 +1207,7 @@ export class OwedBodyWork {
       const native =
         authority !== null &&
         nativeBasis !== null &&
-        snapshotContainsSnapshot(nativeBasis, from);
+        extendsNatively(nativeBasis, from);
       let written: Chunk | null;
       let blocks: BodyBlockTargets | undefined;
       if (native) {
