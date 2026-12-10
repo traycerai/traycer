@@ -159,6 +159,7 @@ describe("useNewConversationReturnedSandbox", () => {
     deleteNewChatDraftRow(
       { epicId: EPIC_ID, draftId, ownerHostId: null },
       null,
+      null,
     );
     await reload();
     mountComposer();
@@ -217,6 +218,7 @@ describe("a task draft deleted while its composer shows it", () => {
     act(() => {
       deleteNewChatDraftRow(
         { epicId: EPIC_ID, draftId, ownerHostId: null },
+        null,
         null,
       );
     });
@@ -280,6 +282,7 @@ describe("a draft's record written while no composer shows it", () => {
     if (draftId === null) throw new Error("expected a draft id");
     deleteNewChatDraftRow(
       { epicId: EPIC_ID, draftId, ownerHostId: null },
+      null,
       null,
     );
 

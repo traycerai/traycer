@@ -56,6 +56,7 @@ describe("Clear local app state", () => {
         ownerHostId: null,
       },
       null,
+      null,
     );
     const landingId = landing.getState().createDraft(null);
     const landingDraft = landing

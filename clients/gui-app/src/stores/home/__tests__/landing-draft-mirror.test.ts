@@ -3913,7 +3913,7 @@ describe("landing draft host-mirror bookkeeping", () => {
         activeDraftId: null,
       });
 
-      notifyDraftLocalDelete(id);
+      notifyDraftLocalDelete(id, null);
 
       await vi.waitFor(() => {
         expect(retracts).toEqual([id]);
