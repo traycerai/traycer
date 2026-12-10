@@ -514,4 +514,39 @@ describe("buildServiceInstallCommand", () => {
       takeover: { kind: "cli-host-stopped", cooperativeStop: "no-host" },
     });
   });
+
+  it("refuses a down-only takeover when a host publishes after admission", async () => {
+    const { hostPidMetadataPath } = await import("../../store/paths");
+    const { assertStopTarget } = await import("../../service/stop-target");
+    const install = vi.fn();
+    const takeoverDesktopRegistration = vi.fn(async () => {
+      const pidFile = hostPidMetadataPath("production");
+      mkdirSync(dirname(pidFile), { recursive: true });
+      writeFileSync(
+        pidFile,
+        JSON.stringify({
+          pid: process.pid,
+          hostId: "local",
+          version: "1.0.0",
+          websocketUrl: "ws://127.0.0.1:54321/rpc",
+          startedAt: new Date().toISOString(),
+        }),
+      );
+      await assertStopTarget();
+      return { kind: "no-desktop-registration" };
+    });
+    mocks.createServiceControllerMock.mockReturnValue({
+      takeoverDesktopRegistration,
+      install,
+      hostStartAdoptionLabel: vi.fn(async (label) => label.id),
+    });
+    const command = buildServiceInstallCommand(
+      baseArgs({ takeover: true, expectedHost: "down" }),
+    );
+    await expect(command(fakeCtx())).rejects.toMatchObject({
+      code: "E_HOST_RESTART_TARGET_CHANGED",
+    });
+    expect(takeoverDesktopRegistration).toHaveBeenCalledOnce();
+    expect(install).not.toHaveBeenCalled();
+  });
 });
