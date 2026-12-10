@@ -84,7 +84,7 @@ function emptyListMessage(
   const comments =
     query.status === "all" ? "comments" : `${query.status} comments`;
   const scope =
-    query.artifactPaths === null ? "the epic" : "the selected artifacts";
+    query.artifactPaths === null ? "the task" : "the selected artifacts";
   return `No ${comments} found in ${scope}.`;
 }
 

@@ -40,19 +40,13 @@ export type DisplayTitleKind = EpicNodeKind | "epic" | "phase" | "agent";
 
 /**
  * Per-kind "Untitled <kind>" labels.
- *
- * `agent` is the fallback for surfaces that address the durable **Agent**
- * rather than its chat interface - an untitled Agent is an "Untitled agent".
- * The narrower `chat` literal remains for interface-specific surfaces and for
- * historical titles: a record whose stored title literally reads
- * "Untitled chat" keeps that text, because the system cannot tell a synthetic
- * fallback baked into data apart from a title a user chose.
+ * A non-empty stored title is displayed as supplied.
  */
 const UNTITLED_LABELS: Readonly<Record<DisplayTitleKind, string>> = {
   epic: "Untitled task",
   phase: "Untitled phase",
   agent: "Untitled agent",
-  chat: "Untitled chat",
+  chat: "Untitled agent",
   terminal: "Untitled terminal",
   spec: "Untitled spec",
   ticket: "Untitled ticket",
@@ -130,11 +124,11 @@ export function epicDisplayTitle(epic: {
 
 /**
  * Source-aware chat title: the raw title when non-empty, else a slice of the
- * first user message when one is available, else "Untitled chat".
+ * first user message when one is available, else "Untitled agent".
  *
  * `firstUserMessage` is `null` at the light render surfaces (sidebar tree, tab
  * strip) that do not carry chat messages. Those surfaces fall back to
- * "Untitled chat"; surfaces that have messages pass the derived slice.
+ * "Untitled agent"; surfaces that have messages pass the derived slice.
  */
 export function chatDisplayTitle(chat: {
   readonly title: string;

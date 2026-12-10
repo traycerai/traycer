@@ -45,7 +45,7 @@ export const TOOL_ACTIVITY_REGION: LayoutRegion<"toolActivity"> = {
   name: "Tool activity",
   surface: "chat",
   icon: Wrench,
-  where: "Chat - the rows that list an agent's tool calls",
+  where: "Messages - the rows that list an agent's tool calls",
   whereByHost: null,
   hint: null,
   keywords: [
@@ -72,7 +72,7 @@ export const THINKING_REGION: LayoutRegion<"thinking"> = {
   name: "Thinking",
   surface: "chat",
   icon: Brain,
-  where: "Chat - the agent's reasoning in each turn",
+  where: "Messages - the agent's reasoning in each turn",
   whereByHost: null,
   hint: null,
   keywords: [
@@ -98,7 +98,7 @@ export const TIMESTAMPS_REGION: LayoutRegion<"timestamps"> = {
   name: "Timestamps",
   surface: "chat",
   icon: Clock,
-  where: "Chat - under each of your messages",
+  where: "Messages - under each of your messages",
   whereByHost: null,
   hint: null,
   keywords: ["timestamps", "time", "date", "sent", "messages", "transcript"],
@@ -127,7 +127,7 @@ export const MINIMAP_REGION: LayoutRegion<"minimap"> = {
   name: "Minimap",
   surface: "chat",
   icon: MapIcon,
-  where: "Chat and artifacts - edge of the transcript or document",
+  where: "Messages and artifacts - edge of the transcript or document",
   whereByHost: null,
   hint: null,
   keywords: [
@@ -165,7 +165,7 @@ export const CONTEXT_USAGE_REGION: LayoutRegion<"contextUsage"> = {
   name: "Context usage",
   surface: "chat",
   icon: CircleGauge,
-  where: "Chat - bottom right of the composer",
+  where: "Messages - bottom right of the composer",
   whereByHost: null,
   hint: null,
   keywords: [

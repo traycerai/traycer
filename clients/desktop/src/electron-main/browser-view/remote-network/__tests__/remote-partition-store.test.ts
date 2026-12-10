@@ -10,6 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 
 const electronState = vi.hoisted(() => ({
   userDataDir: "",
@@ -59,9 +60,11 @@ import {
   setBrowserSavedLoginsEnabled,
 } from "../../storage/browser-saved-logins";
 import type {
-  BrowserCookieKey,
+  BrowserRemotePartitionCookiesDelta,
+  BrowserRemovedCookieKey,
   BrowserStorageCookie,
 } from "@traycer/protocol/host/browser/contracts";
+import { browserCookieValueDigest } from "@traycer/protocol/host/browser/cookie-value-digest";
 import {
   acknowledgeRemotePartitionForget,
   browserRemotePartitionsFilePath,
@@ -69,17 +72,47 @@ import {
   initRemotePartitionStore,
   MAX_PENDING_REMOTE_REMOVALS,
   PENDING_REMOVAL_DELTA_BATCH,
+  pendingRemotePartitionRemovalSites,
   recordPendingRemotePartitionForget,
   recordPendingRemotePartitionRemovals,
   recordRemotePartition,
+  recordUnansweredRemotePartitionRemoval,
   remotePartitionEntryFor,
   remotePartitionFor,
   remotePartitionsOfUser,
+  remotePartitionWriterId,
   removeRemotePartitions,
+  renewRemotePartitionWriterId,
+  retireRemotePartitionRemoval,
   setRemotePartitionRemovalHook,
   setRemotePartitionsWipedHook,
+  unansweredRemotePartitionRemovals,
   type PendingRemotePartitionWriteBack,
 } from "../remote-partition-store";
+
+/**
+ * An index row as a desktop older than `browser.sessions@2.7` reads it: each
+ * row on its own, strictly, so a row with a field it does not know is lost.
+ */
+const releasedIndexRowSchema = z.strictObject({
+  userId: z.string().min(1),
+  hostId: z.string().min(1),
+  partition: z.string().startsWith("persist:"),
+  pendingForgetAt: z.number().nullable().default(null),
+  pendingRemovals: z
+    .array(
+      z.strictObject({
+        domain: z.string().min(1),
+        key: z.strictObject({
+          domain: z.string(),
+          name: z.string(),
+          path: z.string(),
+        }),
+        capturedAt: z.number(),
+      }),
+    )
+    .default([]),
+});
 
 describe("remote-partition-store", () => {
   beforeEach(async () => {
@@ -449,6 +482,35 @@ describe("remote-partition-store", () => {
     expect(finalDisk.entries.map((e) => e.partition)).toEqual([pB, pC]);
   });
 
+  it("names a home's sites with a removal waiting to go home from the moment it is handed to the queue until a connection sends it", async () => {
+    await recordRemotePartition({
+      userId: "user-a",
+      hostId: "host-1",
+      partition: remotePartitionFor("user-a", "host-1"),
+    });
+    const waiting = (): readonly string[] =>
+      pendingRemotePartitionRemovalSites("user-a", "host-1");
+
+    const queued = recordPendingRemotePartitionRemovals({
+      userId: "user-a",
+      hostId: "host-1",
+      domain: "example.com",
+      removedKeys: [
+        { domain: "example.com", name: "sid", path: "/", valueDigest: null },
+      ],
+      presentCookies: [],
+      capturedAt: 2_000,
+    });
+    // Its write waits behind the queue's others, and the site is held already.
+    expect(waiting()).toEqual(["example.com"]);
+    expect(pendingRemotePartitionRemovalSites("user-a", "host-2")).toEqual([]);
+    await queued;
+    expect(waiting()).toEqual(["example.com"]);
+
+    await flushPendingRemotePartitionWriteBack("user-a", "host-1", () => true);
+    expect(waiting()).toEqual([]);
+  });
+
   it("persists pending removals across store reload, prunes reappeared keys, and clears only after send succeeds", async () => {
     const partition = remotePartitionFor("user-a", "host-1");
     await recordRemotePartition({
@@ -457,21 +519,22 @@ describe("remote-partition-store", () => {
       partition,
     });
 
-    const sidKey: BrowserCookieKey = {
-      domain: "example.com",
-      name: "sid",
-      path: "/",
+    // A row holds the key alone; the digest a removal carries survives the
+    // reload beside it, and a key with none (as an older desktop queued it)
+    // stays with none.
+    const sidRow = { domain: "example.com", name: "sid", path: "/" };
+    const sidKey: BrowserRemovedCookieKey = {
+      ...sidRow,
+      valueDigest: browserCookieValueDigest("sid-ended"),
     };
-    const refreshKey: BrowserCookieKey = {
+    const refreshKey: BrowserRemovedCookieKey = {
       domain: "example.com",
       name: "csrf",
       path: "/",
+      valueDigest: browserCookieValueDigest("csrf-ended"),
     };
-    const appKey: BrowserCookieKey = {
-      domain: "app.test",
-      name: "session",
-      path: "/app",
-    };
+    const appRow = { domain: "app.test", name: "session", path: "/app" };
+    const appKey: BrowserRemovedCookieKey = { ...appRow, valueDigest: null };
 
     await recordPendingRemotePartitionRemovals({
       userId: "user-a",
@@ -515,8 +578,8 @@ describe("remote-partition-store", () => {
     if (reloaded === null) throw new Error("expected persisted entry");
     expect(reloaded.pendingForgetAt).toBeNull();
     expect(reloaded.pendingRemovals).toEqual([
-      { domain: "app.test", key: appKey, capturedAt: 1_500 },
-      { domain: "example.com", key: sidKey, capturedAt: 2_000 },
+      { domain: "app.test", key: appRow, capturedAt: 1_500 },
+      { domain: "example.com", key: sidRow, capturedAt: 2_000 },
     ]);
 
     const deliveries: PendingRemotePartitionWriteBack[] = [];
@@ -554,12 +617,14 @@ describe("remote-partition-store", () => {
           cookies: [],
           removedKeys: [appKey],
           capturedAt: 1_500,
+          removalId: null,
         },
         {
           domain: "example.com",
           cookies: [],
           removedKeys: [sidKey],
           capturedAt: 2_000,
+          removalId: null,
         },
       ],
     });
@@ -569,6 +634,170 @@ describe("remote-partition-store", () => {
     if (afterFlush === null) throw new Error("expected persisted entry");
     expect(afterFlush.pendingRemovals).toEqual([]);
     expect(afterFlush.pendingForgetAt).toBeNull();
+  });
+
+  it("keeps a pending removal of each copy of a key, two at one time included, so a home holding either still gets its removal, and lets one naming no value replace them", async () => {
+    await recordRemotePartition({
+      userId: "user-a",
+      hostId: "host-1",
+      partition: remotePartitionFor("user-a", "host-1"),
+    });
+    const sid = { domain: "example.com", name: "sid", path: "/" };
+    const endsCopy = (value: string | null): BrowserRemovedCookieKey => ({
+      ...sid,
+      valueDigest: value === null ? null : browserCookieValueDigest(value),
+    });
+    const record = (
+      removedKey: BrowserRemovedCookieKey,
+      capturedAt: number,
+    ): Promise<void> =>
+      recordPendingRemotePartitionRemovals({
+        userId: "user-a",
+        hostId: "host-1",
+        domain: "example.com",
+        removedKeys: [removedKey],
+        presentCookies: [],
+        capturedAt,
+      });
+    const pendingRemovedKeys = async (): Promise<unknown> => {
+      const delivered: PendingRemotePartitionWriteBack[] = [];
+      await flushPendingRemotePartitionWriteBack("user-a", "host-1", (p) => {
+        delivered.push(p);
+        return false;
+      });
+      return delivered[0]?.pendingRemovalDeltas.map((delta) => [
+        delta.capturedAt,
+        delta.removedKeys,
+      ]);
+    };
+
+    await record(endsCopy("session-a"), 1_000);
+    await record(endsCopy("session-b"), 2_000);
+    await record(endsCopy("session-b"), 2_500);
+    await initRemotePartitionStore(browserRemotePartitionsFilePath());
+    expect(await pendingRemovedKeys()).toEqual([
+      [1_000, [endsCopy("session-a")]],
+      [2_500, [endsCopy("session-b")]],
+    ]);
+
+    // Two copies ended at one time stay two values on the one row, across a
+    // restart, and a later removal of one takes only that one.
+    await record(endsCopy("session-c"), 2_500);
+    await initRemotePartitionStore(browserRemotePartitionsFilePath());
+    expect(await pendingRemovedKeys()).toEqual([
+      [1_000, [endsCopy("session-a")]],
+      [2_500, [endsCopy("session-c"), endsCopy("session-b")]],
+    ]);
+    await record(endsCopy("session-b"), 2_800);
+    expect(await pendingRemovedKeys()).toEqual([
+      [1_000, [endsCopy("session-a")]],
+      [2_500, [endsCopy("session-c")]],
+      [2_800, [endsCopy("session-b")]],
+    ]);
+
+    await record(endsCopy(null), 3_000);
+    expect(await pendingRemovedKeys()).toEqual([[3_000, [endsCopy(null)]]]);
+  });
+
+  it("writes every row so a desktop older than 2.7 still reads it, and keeps the value each removal names beside the rows, unnamed once that file is gone", async () => {
+    const indexPath = browserRemotePartitionsFilePath();
+    const pA = remotePartitionFor("user-a", "host-1");
+    const pB = remotePartitionFor("user-a", "host-2");
+    await recordRemotePartition({
+      userId: "user-a",
+      hostId: "host-1",
+      partition: pA,
+    });
+    await recordRemotePartition({
+      userId: "user-a",
+      hostId: "host-2",
+      partition: pB,
+    });
+    const named: BrowserRemovedCookieKey = {
+      domain: "example.com",
+      name: "sid",
+      path: "/",
+      valueDigest: browserCookieValueDigest("sid-ended"),
+    };
+    const unnamed: BrowserRemovedCookieKey = {
+      domain: "example.com",
+      name: "prefs",
+      path: "/",
+      valueDigest: null,
+    };
+    await recordPendingRemotePartitionRemovals({
+      userId: "user-a",
+      hostId: "host-1",
+      domain: "example.com",
+      removedKeys: [named, unnamed],
+      presentCookies: [],
+      capturedAt: 2_000,
+    });
+
+    const disk = JSON.parse(await readFile(indexPath, "utf8")) as {
+      readonly entries: readonly unknown[];
+    };
+    const readByOlderDesktop = disk.entries.flatMap((row) => {
+      const parsed = releasedIndexRowSchema.safeParse(row);
+      return parsed.success ? [parsed.data] : [];
+    });
+    expect(
+      readByOlderDesktop.map((row) => [row.partition, row.pendingRemovals]),
+    ).toEqual([
+      [
+        pA,
+        [
+          {
+            domain: "example.com",
+            key: { domain: "example.com", name: "sid", path: "/" },
+            capturedAt: 2_000,
+          },
+          {
+            domain: "example.com",
+            key: { domain: "example.com", name: "prefs", path: "/" },
+            capturedAt: 2_000,
+          },
+        ],
+      ],
+      [pB, []],
+    ]);
+
+    const removedKeysSent = async (): Promise<unknown> => {
+      const delivered: PendingRemotePartitionWriteBack[] = [];
+      await flushPendingRemotePartitionWriteBack("user-a", "host-1", (p) => {
+        delivered.push(p);
+        return false;
+      });
+      return delivered[0]?.pendingRemovalDeltas.map(
+        (delta) => delta.removedKeys,
+      );
+    };
+    await initRemotePartitionStore(indexPath);
+    expect(await removedKeysSent()).toEqual([[named, unnamed]]);
+
+    await rm(
+      join(
+        electronState.userDataDir,
+        "browser-remote-partition-removal-digests.json",
+      ),
+    );
+    await initRemotePartitionStore(indexPath);
+    expect(await removedKeysSent()).toEqual([
+      [{ ...named, valueDigest: null }, unnamed],
+    ]);
+  });
+
+  it("names this desktop with one id across restarts, and with a new one, kept from then on, once local app state is cleared", async () => {
+    const first = remotePartitionWriterId();
+
+    await initRemotePartitionStore(browserRemotePartitionsFilePath());
+    expect(remotePartitionWriterId()).toBe(first);
+
+    await renewRemotePartitionWriterId();
+    const renewed = remotePartitionWriterId();
+    expect(renewed).not.toBe(first);
+    await initRemotePartitionStore(browserRemotePartitionsFilePath());
+    expect(remotePartitionWriterId()).toBe(renewed);
   });
 
   it("persists pendingForgetAt across restart, supersedes earlier removals, keeps it through a sent flush, and retires it only on the home's answer", async () => {
@@ -582,7 +811,9 @@ describe("remote-partition-store", () => {
       userId: "user-a",
       hostId: "host-2",
       domain: "example.com",
-      removedKeys: [{ domain: "example.com", name: "sid", path: "/" }],
+      removedKeys: [
+        { domain: "example.com", name: "sid", path: "/", valueDigest: null },
+      ],
       presentCookies: [],
       capturedAt: 1_000,
     });
@@ -619,7 +850,9 @@ describe("remote-partition-store", () => {
       userId: "user-a",
       hostId: "host-2",
       domain: "later.test",
-      removedKeys: [{ domain: "later.test", name: "sid", path: "/" }],
+      removedKeys: [
+        { domain: "later.test", name: "sid", path: "/", valueDigest: null },
+      ],
       presentCookies: [],
       capturedAt: 6_000,
     });
@@ -677,10 +910,11 @@ describe("remote-partition-store", () => {
       hostId: "host-cap",
       partition,
     });
-    const keyAt = (index: number): BrowserCookieKey => ({
+    const keyAt = (index: number): BrowserRemovedCookieKey => ({
       domain: "many.test",
       name: `c${index}`,
       path: "/",
+      valueDigest: null,
     });
     // One more than the old 2,048 bound, all in one window, plus an older one
     // of another site that must survive too.
@@ -689,7 +923,9 @@ describe("remote-partition-store", () => {
       userId: "user-a",
       hostId: "host-cap",
       domain: "first.test",
-      removedKeys: [{ domain: "first.test", name: "oldest", path: "/" }],
+      removedKeys: [
+        { domain: "first.test", name: "oldest", path: "/", valueDigest: null },
+      ],
       presentCookies: [],
       capturedAt: 1_000,
     });
@@ -745,7 +981,9 @@ describe("remote-partition-store", () => {
       userId: "user-a",
       hostId: "host-cap",
       domain: "first.test",
-      removedKeys: [{ domain: "first.test", name: "oldest", path: "/" }],
+      removedKeys: [
+        { domain: "first.test", name: "oldest", path: "/", valueDigest: null },
+      ],
       presentCookies: [],
       capturedAt: 500,
     });
@@ -754,5 +992,196 @@ describe("remote-partition-store", () => {
     expect(
       capped?.pendingRemovals.some((item) => item.domain === "first.test"),
     ).toBe(false);
+  });
+
+  describe("removals sent to a home and not yet answered", () => {
+    const GONE_KEY: BrowserRemovedCookieKey = {
+      domain: "gone.test",
+      name: "sid",
+      path: "/",
+      valueDigest: "digest-of-the-removed-value",
+    };
+    const SIGNED_IN: BrowserStorageCookie = {
+      name: "other_sid",
+      value: "other-sid-secret-value",
+      domain: "gone.test",
+      path: "/",
+      expires: -1,
+      httpOnly: true,
+      secure: true,
+      sameSite: "Lax",
+      partitionKey: null,
+    };
+
+    function removalOf(
+      domain: string,
+      capturedAt: number,
+    ): BrowserRemotePartitionCookiesDelta {
+      return {
+        domain,
+        cookies: [SIGNED_IN],
+        removedKeys: [{ ...GONE_KEY, domain }],
+        capturedAt,
+        removalId: null,
+      };
+    }
+
+    function namedRemoval(
+      removalId: string,
+      domain: string,
+      removedKeys: readonly BrowserRemovedCookieKey[],
+      capturedAt: number,
+    ): BrowserRemotePartitionCookiesDelta {
+      return {
+        domain,
+        cookies: [],
+        removedKeys: [...removedKeys],
+        capturedAt,
+        removalId,
+      };
+    }
+
+    it("keeps each one across a restart, however old and with no cookie value, until it is retired", async () => {
+      const now = Date.now();
+      const aYearAgo = now - 365 * 24 * 60 * 60 * 1_000;
+      const OLD_KEY = { ...GONE_KEY, domain: "old.test" };
+      await recordUnansweredRemotePartitionRemoval({
+        userId: "user-a",
+        hostId: "host-1",
+        removalId: "removal-old",
+        delta: removalOf("old.test", aYearAgo),
+      });
+      await recordUnansweredRemotePartitionRemoval({
+        userId: "user-a",
+        hostId: "host-1",
+        removalId: "removal-1",
+        delta: removalOf("gone.test", now),
+      });
+      await recordUnansweredRemotePartitionRemoval({
+        userId: "user-a",
+        hostId: "host-2",
+        removalId: "removal-2",
+        delta: removalOf("gone.test", now),
+      });
+      await initRemotePartitionStore(browserRemotePartitionsFilePath());
+
+      expect(unansweredRemotePartitionRemovals("user-a", "host-1")).toEqual([
+        namedRemoval("removal-old", "old.test", [OLD_KEY], aYearAgo),
+        namedRemoval("removal-1", "gone.test", [GONE_KEY], now),
+      ]);
+      expect(
+        await readFile(
+          join(
+            electronState.userDataDir,
+            "browser-remote-partition-unanswered-removals.json",
+          ),
+          "utf8",
+        ),
+      ).not.toContain(SIGNED_IN.value);
+
+      await retireRemotePartitionRemoval("user-a", "host-1", "removal-1");
+      await initRemotePartitionStore(browserRemotePartitionsFilePath());
+      expect(unansweredRemotePartitionRemovals("user-a", "host-1")).toEqual([
+        namedRemoval("removal-old", "old.test", [OLD_KEY], aYearAgo),
+      ]);
+      expect(
+        unansweredRemotePartitionRemovals("user-a", "host-2").map(
+          (delta) => delta.removalId,
+        ),
+      ).toEqual(["removal-2"]);
+    });
+
+    it("gives each key to the newest removal of it, and retires an older one left naming none", async () => {
+      const LSID_KEY = { ...GONE_KEY, name: "lsid" };
+      const record = (
+        hostId: string,
+        removalId: string,
+        removedKeys: readonly BrowserRemovedCookieKey[],
+        capturedAt: number,
+      ): Promise<void> =>
+        recordUnansweredRemotePartitionRemoval({
+          userId: "user-a",
+          hostId,
+          removalId,
+          delta: namedRemoval(removalId, "gone.test", removedKeys, capturedAt),
+        });
+
+      await record("host-1", "removal-1", [GONE_KEY], 1_000);
+      await record("host-2", "removal-elsewhere", [GONE_KEY], 1_500);
+      await record("host-1", "removal-2", [GONE_KEY, LSID_KEY], 2_000);
+      await record("host-1", "removal-3", [LSID_KEY], 3_000);
+      await initRemotePartitionStore(browserRemotePartitionsFilePath());
+
+      expect(unansweredRemotePartitionRemovals("user-a", "host-1")).toEqual([
+        namedRemoval("removal-2", "gone.test", [GONE_KEY], 2_000),
+        namedRemoval("removal-3", "gone.test", [LSID_KEY], 3_000),
+      ]);
+      expect(unansweredRemotePartitionRemovals("user-a", "host-2")).toEqual([
+        namedRemoval("removal-elsewhere", "gone.test", [GONE_KEY], 1_500),
+      ]);
+    });
+
+    it("keeps an older removal of another copy of a key, and retires it for a newer one of the same copy or of any", async () => {
+      const ofCopy = (value: string | null): BrowserRemovedCookieKey => ({
+        ...GONE_KEY,
+        valueDigest: value === null ? null : browserCookieValueDigest(value),
+      });
+      const record = (
+        removalId: string,
+        removedKey: BrowserRemovedCookieKey,
+        capturedAt: number,
+      ): Promise<void> =>
+        recordUnansweredRemotePartitionRemoval({
+          userId: "user-a",
+          hostId: "host-1",
+          removalId,
+          delta: namedRemoval(removalId, "gone.test", [removedKey], capturedAt),
+        });
+
+      await record("removal-a", ofCopy("session-a"), 1_000);
+      await record("removal-b", ofCopy("session-b"), 2_000);
+      await record("removal-b-again", ofCopy("session-b"), 2_500);
+      await initRemotePartitionStore(browserRemotePartitionsFilePath());
+      expect(unansweredRemotePartitionRemovals("user-a", "host-1")).toEqual([
+        namedRemoval("removal-a", "gone.test", [ofCopy("session-a")], 1_000),
+        namedRemoval(
+          "removal-b-again",
+          "gone.test",
+          [ofCopy("session-b")],
+          2_500,
+        ),
+      ]);
+
+      await record("removal-any", ofCopy(null), 3_000);
+      expect(unansweredRemotePartitionRemovals("user-a", "host-1")).toEqual([
+        namedRemoval("removal-any", "gone.test", [ofCopy(null)], 3_000),
+      ]);
+    });
+
+    it("drops a home's with its partition, and keeps another home's", async () => {
+      for (const hostId of ["host-1", "host-2"]) {
+        await recordRemotePartition({
+          userId: "user-a",
+          hostId,
+          partition: remotePartitionFor("user-a", hostId),
+        });
+        await recordUnansweredRemotePartitionRemoval({
+          userId: "user-a",
+          hostId,
+          removalId: `removal-${hostId}`,
+          delta: removalOf("gone.test", Date.now()),
+        });
+      }
+
+      await removeRemotePartitions((entry) => entry.hostId === "host-1");
+      await initRemotePartitionStore(browserRemotePartitionsFilePath());
+
+      expect(unansweredRemotePartitionRemovals("user-a", "host-1")).toEqual([]);
+      expect(
+        unansweredRemotePartitionRemovals("user-a", "host-2").map(
+          (delta) => delta.removalId,
+        ),
+      ).toEqual(["removal-host-2"]);
+    });
   });
 });

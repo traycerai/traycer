@@ -151,7 +151,7 @@ export function getFillableSlotChoicesWithCatalog(
           id,
           label:
             entry.name ??
-            (entry.kind === "epic" ? "Untitled epic" : "Legacy Phase"),
+            (entry.kind === "epic" ? "Untitled task" : "Legacy Phase"),
           destination:
             entry.kind === "epic"
               ? {

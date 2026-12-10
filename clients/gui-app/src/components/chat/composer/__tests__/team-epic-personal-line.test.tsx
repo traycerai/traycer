@@ -121,7 +121,7 @@ const BETA: EpicShareableTeam = {
   avatarUrl: null,
 };
 const CAUTION =
-  "Everything in this chat, including what people outside acme wrote, becomes the working context of an agent that holds acme's secrets.";
+  "Everything in this agent, including what people outside acme wrote, becomes the working context of an agent that holds acme's secrets.";
 
 function hostOf(
   hostId: string,

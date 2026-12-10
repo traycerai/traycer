@@ -175,7 +175,7 @@ describe("ActivityTab", () => {
       const row = screen.getByTestId("auto-judge-activity-row-refused");
       expect(
         within(row).getByText(
-          "Refused without asking. This chat was running for another agent, so there was nobody to ask.",
+          "Refused without asking. This agent was running for another agent, so there was nobody to ask.",
         ),
       ).not.toBeNull();
       const asked = screen.getByTestId("auto-judge-activity-row-asked");

@@ -233,7 +233,7 @@ describe("useEpicContinueSubagent", () => {
       expect(toastFromHostError).toHaveBeenCalledTimes(1);
     });
     expect(toastFromHostError.mock.calls[0]?.[1]).toBe(
-      "Couldn't continue this subagent as a chat.",
+      "Couldn't continue this subagent as an agent.",
     );
     expect(toastError).not.toHaveBeenCalled();
   });

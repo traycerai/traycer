@@ -165,7 +165,11 @@ describe("<ChatFilterMenu />", () => {
     expect(
       screen.getAllByRole("menuitemradio").map((item) => item.textContent),
     ).toEqual(
-      expect.arrayContaining(["Unarchived only", "Archived only", "All chats"]),
+      expect.arrayContaining([
+        "Unarchived only",
+        "Archived only",
+        "All agents",
+      ]),
     );
     expect(
       screen

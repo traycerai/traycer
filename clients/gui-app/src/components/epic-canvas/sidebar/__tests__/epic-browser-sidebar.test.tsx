@@ -882,7 +882,7 @@ describe("BrowsersPanelBody", () => {
     };
     render(wrapper(<BrowsersPanelBody epicId="epic-1" tabId="view-tab-1" />));
     expect(
-      screen.queryByRole("button", { name: /Open driving chat/ }),
+      screen.queryByRole("button", { name: /Open driving agent/ }),
     ).toBeNull();
 
     act(() => {
@@ -892,7 +892,7 @@ describe("BrowsersPanelBody", () => {
 
     const user = userEvent.setup();
     const driveButton = screen.getByRole("button", {
-      name: "Open driving chat: Checkout agent",
+      name: "Open driving agent: Checkout agent",
     });
     await user.hover(driveButton);
 
@@ -1323,14 +1323,14 @@ describe("BrowsersPanelBody", () => {
       wrapper(<BrowsersPanelBody epicId="epic-1" tabId="view-tab-1" />),
     );
     expect(
-      screen.queryByRole("button", { name: /Open driving chat/ }),
+      screen.queryByRole("button", { name: /Open driving agent/ }),
     ).toBeNull();
 
     act(() => {
       vi.advanceTimersByTime(BROWSER_TAB_AGENT_ACTIVITY_MS - 1);
     });
     expect(
-      screen.queryByRole("button", { name: /Open driving chat/ }),
+      screen.queryByRole("button", { name: /Open driving agent/ }),
     ).toBeNull();
 
     setLiveDrivenBy([]);
@@ -1341,7 +1341,7 @@ describe("BrowsersPanelBody", () => {
       vi.advanceTimersByTime(BROWSER_TAB_AGENT_ACTIVITY_MS);
     });
     expect(
-      screen.queryByRole("button", { name: /Open driving chat/ }),
+      screen.queryByRole("button", { name: /Open driving agent/ }),
     ).toBeNull();
   });
 
@@ -1355,7 +1355,9 @@ describe("BrowsersPanelBody", () => {
     });
     const liveRow = screen.getByTestId("epic-browser-sidebar-row-tab-live");
     expect(
-      screen.getByRole("button", { name: "Open driving chat: Checkout agent" }),
+      screen.getByRole("button", {
+        name: "Open driving agent: Checkout agent",
+      }),
     ).toBeTruthy();
     expect(screen.queryByText("Checkout agent")).toBeNull();
     expect(liveRow.querySelectorAll(".lucide-bot")).toHaveLength(1);
@@ -1365,7 +1367,9 @@ describe("BrowsersPanelBody", () => {
       wrapper(<BrowsersPanelBody epicId="epic-1" tabId="view-tab-1" />),
     );
     expect(
-      screen.getByRole("button", { name: "Open driving chat: Checkout agent" }),
+      screen.getByRole("button", {
+        name: "Open driving agent: Checkout agent",
+      }),
     ).toBeTruthy();
 
     setLiveDrivenBy([
@@ -1378,7 +1382,9 @@ describe("BrowsersPanelBody", () => {
       vi.advanceTimersByTime(BROWSER_TAB_AGENT_ACTIVITY_MS - 1);
     });
     expect(
-      screen.getByRole("button", { name: "Open driving chat: Checkout agent" }),
+      screen.getByRole("button", {
+        name: "Open driving agent: Checkout agent",
+      }),
     ).toBeTruthy();
     expect(
       screen
@@ -1395,7 +1401,7 @@ describe("BrowsersPanelBody", () => {
       vi.advanceTimersByTime(BROWSER_TAB_AGENT_ACTIVITY_MS);
     });
     expect(
-      screen.queryByRole("button", { name: /Open driving chat/ }),
+      screen.queryByRole("button", { name: /Open driving agent/ }),
     ).toBeNull();
   });
 
@@ -1408,7 +1414,9 @@ describe("BrowsersPanelBody", () => {
       vi.advanceTimersByTime(BROWSER_TAB_AGENT_ACTIVITY_MS);
     });
     expect(
-      screen.getByRole("button", { name: "Open driving chat: Checkout agent" }),
+      screen.getByRole("button", {
+        name: "Open driving agent: Checkout agent",
+      }),
     ).toBeTruthy();
 
     setLiveDrivenBy([
@@ -1419,21 +1427,21 @@ describe("BrowsersPanelBody", () => {
     );
     expect(
       screen.queryByRole("button", {
-        name: "Open driving chat: Checkout agent",
+        name: "Open driving agent: Checkout agent",
       }),
     ).toBeNull();
     act(() => {
       vi.advanceTimersByTime(BROWSER_TAB_AGENT_ACTIVITY_MS - 1);
     });
     expect(
-      screen.queryByRole("button", { name: "Open driving chat: Other chat" }),
+      screen.queryByRole("button", { name: "Open driving agent: Other chat" }),
     ).toBeNull();
 
     act(() => {
       vi.advanceTimersByTime(1);
     });
     expect(
-      screen.getByRole("button", { name: "Open driving chat: Other chat" }),
+      screen.getByRole("button", { name: "Open driving agent: Other chat" }),
     ).toBeTruthy();
   });
 

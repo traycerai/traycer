@@ -2299,6 +2299,39 @@ describe("restartAfterAbortedSwap (Desktop-managed: the stop route reports what 
     });
   }
 
+  it.each([false, true])(
+    "keeps a successor when aborting a forced managed update (lost stop acknowledgement: %s)",
+    async (lostAck) => {
+      const harness = makeController("externally-managed");
+      if (lostAck) {
+        harness.stop.mockImplementation(async (_label, options) => {
+          options.onHostAddressed?.();
+          throw new Error("stop acknowledgement lost");
+        });
+      }
+      mocks.createServiceControllerMock.mockReturnValue(harness.controller);
+      const handle = createServiceInstallLifecycle({
+        command: "host update",
+        environment: "production",
+        bootstrap: null,
+        force: true,
+        onWillStopHost: null,
+        hooks: NO_INSTALL_PHASE_HOOKS,
+      });
+
+      await withPlatformAsync("darwin", () => handle.lifecycle.beforeSwap());
+      expect(harness.controller.stopForRestart).toHaveBeenCalledWith(
+        label,
+        expect.objectContaining({ force: true, restartForUpdate: true }),
+      );
+      expect(handle.state.stoppedBeforeSwap).toBe(!lostAck);
+      await handle.lifecycle.restartAfterAbortedSwap();
+      expect(harness.relaunchAfterRestart).toHaveBeenCalledWith(label, {
+        forcedRecycle: false,
+      });
+    },
+  );
+
   it("does NOT restore when the route addressed no host and the stop degraded on no-metadata - a Desktop host the person had stopped", async () => {
     const harness = makeController("externally-managed");
     harness.stopAddressesHost = false;

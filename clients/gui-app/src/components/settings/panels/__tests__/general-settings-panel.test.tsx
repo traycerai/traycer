@@ -607,7 +607,7 @@ describe("GeneralSettingsPanel", () => {
   it("renders the three named section headers in order", () => {
     renderPanel();
 
-    const chat = screen.getByText("Chat & composer");
+    const chat = screen.getByText("Messages & composer");
     const agents = screen.getByText("Agents");
     const danger = screen.getByText("Danger Zone");
 
@@ -640,7 +640,7 @@ describe("GeneralSettingsPanel", () => {
     expect(
       screen.getByRole("textbox", { name: "Branch prefix" }),
     ).not.toBeNull();
-    expect(screen.getByText("Chat & composer")).not.toBeNull();
+    expect(screen.getByText("Messages & composer")).not.toBeNull();
     expect(screen.getByText("Danger Zone")).not.toBeNull();
   });
 
@@ -709,7 +709,7 @@ describe("GeneralSettingsPanel", () => {
   it("places representative rows under the correct section headers", () => {
     renderPanel();
 
-    const chat = screen.getByText("Chat & composer");
+    const chat = screen.getByText("Messages & composer");
     const agents = screen.getByText("Agents");
     const danger = screen.getByText("Danger Zone");
 

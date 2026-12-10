@@ -27,7 +27,7 @@ export const GENERAL = defineSettingsSection("general", {
   chatComposer: {
     kind: "group",
     search: { anchor: "general-chat-composer" },
-    label: "Chat & composer",
+    label: "Messages & composer",
     description: null,
     breadcrumb: null,
     availableWhen: alwaysAvailable,
@@ -194,7 +194,7 @@ export const GENERAL = defineSettingsSection("general", {
     search: { contributesTo: "agents" },
     label: "Archive idle agents automatically",
     description:
-      "Tidy up chats agents started once they go quiet. Applies on all your hosts.",
+      "Tidy up agents created by other agents once they go quiet. Applies on all your hosts.",
     availableWhen: alwaysAvailable,
     keywords: ["archive", "idle", "inactive", "auto", "cleanup", "timer"],
   },

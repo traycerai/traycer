@@ -194,7 +194,7 @@ export function formatChatCredentialNotice(
     case "api-key":
       if (credential.source === "apiKeyHelper") {
         return [
-          text("Chats here are billed to the key from your "),
+          text("Agents here are billed to the key from your "),
           code("apiKeyHelper"),
           text(noPlanLimits),
         ];
@@ -202,25 +202,25 @@ export function formatChatCredentialNotice(
       if (credential.source === "/login managed key") {
         return [
           text(
-            `Chats here are billed to your Anthropic Console key${noPlanLimits}`,
+            `Agents here are billed to your Anthropic Console key${noPlanLimits}`,
           ),
         ];
       }
       return [
-        text("Chats here are billed to "),
+        text("Agents here are billed to "),
         code(credential.source),
         text(noPlanLimits),
       ];
     case "token":
       return [
-        text("Chats here sign in with "),
+        text("Agents here sign in with "),
         code(credential.source),
         text(` instead of your ${plan} login.`),
       ];
     case "cloud-provider":
       return [
         text(
-          `Chats here run on ${ownValue(CLOUD_PROVIDER_NAMES, credential.source) ?? credential.source}, so there are no plan limits to show.`,
+          `Agents here run on ${ownValue(CLOUD_PROVIDER_NAMES, credential.source) ?? credential.source}, so there are no plan limits to show.`,
         ),
       ];
   }

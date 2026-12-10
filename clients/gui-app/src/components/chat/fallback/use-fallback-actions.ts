@@ -272,7 +272,7 @@ export function useFallbackChooseTarget(
   return useHostScopedMutationForClient(client, {
     method: "chat.fallback.chooseTarget",
     mutationKey: chatFallbackMutationKeys.chooseTarget(epicId, chatId),
-    errorMessage: "Couldn't switch this chat.",
+    errorMessage: "Couldn't switch this agent.",
     invalidateMethods: [],
     // NOT a toast, and not nothing either - the third channel (MF11).
     //
@@ -469,7 +469,7 @@ export function useFallbackProceed(
   return useHostScopedMutationForClient(client, {
     method: "chat.fallback.proceed",
     mutationKey: chatFallbackMutationKeys.proceed(epicId, chatId),
-    errorMessage: "Couldn't reach this chat's host just now.",
+    errorMessage: "Couldn't reach this agent's host just now.",
     invalidateMethods: [],
     onSuccess: toastFallbackOutcome,
     captureContext: undefined,

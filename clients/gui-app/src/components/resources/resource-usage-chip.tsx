@@ -227,7 +227,7 @@ export function EpicResourceChip(props: EpicResourceChipProps) {
       pssBytes={usage.pssBytes}
       processCount={usage.processCount}
       metrics={props.metrics}
-      label="Epic resource usage"
+      label="Task resource usage"
       className={props.className}
     />
   );

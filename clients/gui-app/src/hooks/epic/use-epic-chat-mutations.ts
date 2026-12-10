@@ -355,6 +355,7 @@ function useCreateChatForClient(
       const finish = (result: typeof response): typeof response => {
         if (
           result.refusal?.kind === "missing-attachment-bytes" &&
+          !ownerAway() &&
           !writePressEnded(press)
         ) {
           reportEpicCreateRefusal(
