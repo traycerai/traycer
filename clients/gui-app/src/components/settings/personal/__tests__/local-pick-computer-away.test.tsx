@@ -205,9 +205,6 @@ const AWAY_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
   "config.shell.listDetected": () => {
     throw transportFailure("config.shell.listDetected");
   },
-  "environment.localOverrides": () => {
-    throw transportFailure("environment.localOverrides");
-  },
   "environment.review": () => {
     throw transportFailure("environment.review");
   },

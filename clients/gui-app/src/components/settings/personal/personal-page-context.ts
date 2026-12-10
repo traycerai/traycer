@@ -2,11 +2,7 @@ import type { ReviewHeldEntry } from "@traycer-clients/shared/environment/enviro
 import { createContext, useContext } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ProviderNativeScope } from "@traycer/protocol/host/provider-native-schemas";
-import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
-import type {
-  EnvironmentNotice,
-  LocalOverride,
-} from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentNotice } from "@traycer/protocol/host/environment-schemas";
 import {
   pendingUploadKeys,
   type PersonalHostState,
@@ -21,8 +17,6 @@ export interface PersonalPageContextValue {
   readonly pick: EnvironmentPick;
   readonly state: PersonalHostState;
   readonly hostName: string;
-  /** This host's machine facts: values that apply on it only. */
-  readonly localOverrides: readonly LocalOverride[];
   /** The window's host and the client that reaches it. */
   readonly hostId: string | null;
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -31,7 +25,6 @@ export interface PersonalPageContextValue {
   readonly review: readonly ReviewHeldEntry[];
 }
 
-export const NO_OVERRIDES: readonly LocalOverride[] = [];
 export const NO_NOTICES: readonly EnvironmentNotice[] = [];
 export const NO_REVIEW: readonly ReviewHeldEntry[] = [];
 
@@ -66,15 +59,8 @@ export function usePersonalPageHost(): {
   return { hostId: value?.hostId ?? null, client: value?.client ?? null };
 }
 
-/**
- * What a row says beside its name: `pending` while an edit made offline
- * waits for its receipt; `own` where this host keeps a provider variable of
- * its own, which the row shows as "dev-box uses: error" with Use everywhere.
- * A variable has no own value: the environment's is used.
- */
-export type PersonalRowNote =
-  | { readonly kind: "pending" }
-  | { readonly kind: "own"; readonly hostName: string; readonly value: string };
+/** What a row says beside its name: `pending` while an edit made offline waits for its receipt. */
+export type PersonalRowNote = { readonly kind: "pending" };
 
 /**
  * Which rows' notes: Variables', or one provider's Env, whose item keys are
@@ -82,11 +68,7 @@ export type PersonalRowNote =
  */
 export type PersonalRowNotesTarget =
   | { readonly kind: "variable" }
-  | {
-      readonly kind: "env_override";
-      readonly providerId: ProviderId;
-      readonly keyPrefix: string;
-    };
+  | { readonly kind: "env_override"; readonly keyPrefix: string };
 
 /**
  * The notes of the target's rows, keyed by the row's key. Empty outside a
@@ -97,20 +79,7 @@ export function usePersonalRowNotes(
 ): ReadonlyMap<string, PersonalRowNote> {
   const value = useContext(PersonalPageContext);
   if (value === null) return EMPTY_NOTES;
-  const hostName =
-    value.hostName.length === 0 ? "this computer" : value.hostName;
   const notes = new Map<string, PersonalRowNote>();
-  for (const override of value.localOverrides) {
-    const own = override.target;
-    if (
-      own.kind === "env_override" &&
-      target.kind === "env_override" &&
-      own.providerId === target.providerId
-    ) {
-      notes.set(own.key, { kind: "own", hostName, value: override.value });
-    }
-  }
-  // Pending wins: it is the newer fact about the row.
   const prefix = target.kind === "variable" ? "" : target.keyPrefix;
   for (const key of pendingUploadKeys(value.state, target.kind)) {
     if (key.startsWith(prefix)) {
