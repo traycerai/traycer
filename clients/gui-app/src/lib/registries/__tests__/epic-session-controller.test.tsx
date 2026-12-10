@@ -2790,16 +2790,21 @@ interface RealStackPoolWrite {
   readonly dispose: () => void;
 }
 
+/** How the scripted pool answers a held write's first frame and each resend. */
+interface RealStackPoolWriteScript {
+  readonly first: "restarting" | "refusal";
+  readonly answers: readonly ("task-unavailable" | "ok")[];
+}
+
 /**
  * A pool requester over the app's own messenger stack (door-aware retrying,
  * three attempts, then the auth-aware messenger) on a real `RemoteSession`
  * dialing a scripted pool. `answers` scripts each frame after the first, which
  * is held until `answerHeldFirstFrame`.
  */
-function realStackPoolWrite(script: {
-  readonly first: "restarting" | "refusal";
-  readonly answers: readonly ("task-unavailable" | "ok")[];
-}): RealStackPoolWrite {
+function realStackPoolWrite(
+  script: RealStackPoolWriteScript,
+): RealStackPoolWrite {
   const endpoint = new FakePoolEndpoint(
     "wss://pool.test/lost-05b-replacement",
     {
@@ -2879,7 +2884,7 @@ function realStackPoolWrite(script: {
 
 /** The first frame is held, the task is replaced twice, then the pool answers. */
 async function replacePoolTaskWhileWriteHeld(
-  script: Parameters<typeof realStackPoolWrite>[0],
+  script: RealStackPoolWriteScript,
   name: string,
 ) {
   const wire = realStackPoolWrite(script);
