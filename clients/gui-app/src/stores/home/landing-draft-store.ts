@@ -123,7 +123,6 @@ import {
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
 import { isWindowComposerSurfaceKey } from "@/stores/host/surface-host-selection-store";
-import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { runSettingsFromDraftEcho } from "@/lib/drafts/draft-write-codec";
 import {
@@ -131,7 +130,6 @@ import {
   type SandboxSetupFixFile,
 } from "@/lib/sandboxes/sandbox-setup-fix-file";
 
-const SHA256_HEX = /^[0-9a-f]{64}$/;
 
 export interface SandboxSetupDraftOrigin {
   readonly hostId: string;
@@ -183,13 +181,6 @@ export interface LandingDraftTab {
    */
   readonly supersedes: string | null;
   readonly publication: DraftPublication | null;
-  /**
-   * Image hashes confirmed on the adopting host via `drafts.putBlob` /
-   * `drafts.readBlob`. LRU may drop the local mirror once every live
-   * hash is in this set; unconfirmed hashes pin the row so eviction
-   * cannot GC bytes that have no host home yet.
-   */
-  readonly confirmedHostBlobHashes: ReadonlyArray<string>;
   /**
    * Explicit tab-strip membership. Existence in the store no longer implies
    * the draft is open: closing a non-empty start-task draft retains the row
@@ -249,7 +240,10 @@ export function isOpenLandingDraft(draft: LandingDraftTab): boolean {
   );
 }
 
-/** Local persist cap for adopted mirrors; unadopted drafts are never LRU'd. */
+/**
+ * Adopted mirrors past which empty ones are trimmed; a mirror with content
+ * and every unadopted draft are kept.
+ */
 export const MAX_LOCAL_ADOPTED_LANDING_MIRRORS = 30;
 
 // Defined in the dependency-free leaf `./landing-draft-content` (so the store
@@ -2803,7 +2797,6 @@ type DesktopLandingMirrorFields = Pick<
   | "origin"
   | "supersedes"
   | "publication"
-  | "confirmedHostBlobHashes"
 >;
 
 function freshLandingMirrorFields(): Omit<
@@ -2819,7 +2812,6 @@ function freshLandingMirrorFields(): Omit<
     origin: null,
     supersedes: null,
     publication: null,
-    confirmedHostBlobHashes: [],
   };
 }
 
@@ -2852,7 +2844,6 @@ function parseLandingMirrorFields(
   | "origin"
   | "supersedes"
   | "publication"
-  | "confirmedHostBlobHashes"
 > {
   return {
     adoption: parseLandingAdoption(raw.adoption),
@@ -2863,7 +2854,6 @@ function parseLandingMirrorFields(
     origin: parseDraftOrigin(raw.origin),
     supersedes: parseNullableId(raw.supersedes),
     publication: parseDraftPublication(raw.publication),
-    confirmedHostBlobHashes: parseConfirmedHashes(raw.confirmedHostBlobHashes),
   };
 }
 
@@ -2919,7 +2909,6 @@ function mirrorFieldsFromExisting(
     origin: existing.origin,
     supersedes: existing.supersedes,
     publication: existing.publication,
-    confirmedHostBlobHashes: existing.confirmedHostBlobHashes,
   };
 }
 
@@ -2963,14 +2952,6 @@ function parseDraftPublication(value: unknown): DraftPublication | null {
         : null,
     halted: null,
   };
-}
-
-function parseConfirmedHashes(value: unknown): ReadonlyArray<string> {
-  if (!Array.isArray(value)) return [];
-  return value.filter(
-    (entry): entry is string =>
-      typeof entry === "string" && SHA256_HEX.test(entry),
-  );
 }
 
 function nonNegativeNumber(value: unknown): number {
@@ -3321,7 +3302,6 @@ function landingRowFromHostDocument(
     // onto the successor is the coordinator's job before the apply.
     supersedes: null,
     publication: document.publication,
-    confirmedHostBlobHashes: existing?.confirmedHostBlobHashes ?? [],
     closed: incomingClosedState(
       document.origin,
       document.portable.closed,
@@ -3562,35 +3542,6 @@ export function dropLandingAbsentFromList(
   }
 }
 
-/**
- * Pin the local mirror while any image hash is not yet confirmed on the
- * host. Once every hash has been `putBlob`/`readBlob`-acked, the row is
- * evictable again — the host is now the byte home.
- */
-function landingDraftPinsLocalImageBytes(draft: LandingDraftTab): boolean {
-  const confirmed = new Set(draft.confirmedHostBlobHashes);
-  for (const atom of collectImageAtoms(draft.content)) {
-    if (atom.hash === null || !SHA256_HEX.test(atom.hash)) continue;
-    if (!confirmed.has(atom.hash)) return true;
-  }
-  return false;
-}
-
-export function rememberLandingBlobsOnHost(
-  draftId: string,
-  hashes: ReadonlyArray<string>,
-): void {
-  if (hashes.length === 0) return;
-  useLandingDraftStore.setState((state) => ({
-    drafts: state.drafts.map((draft) => {
-      if (draft.id !== draftId) return draft;
-      const next = new Set(draft.confirmedHostBlobHashes);
-      for (const hash of hashes) next.add(hash);
-      return { ...draft, confirmedHostBlobHashes: [...next] };
-    }),
-  }));
-}
-
 function evictAdoptedLandingMirrors(
   drafts: ReadonlyArray<LandingDraftTab>,
 ): ReadonlyArray<LandingDraftTab> {
@@ -3607,9 +3558,12 @@ function evictAdoptedLandingMirrors(
   const overflow = adopted.length - MAX_LOCAL_ADOPTED_LANDING_MIRRORS;
   if (overflow <= 0) return drafts;
   const recoveryIds = recoveryDraftIds();
+  // Drafts lists read only these rows, so a row the list would show is
+  // never trimmed: only empty mirrors go.
   const evictable = adopted.filter(
     (draft) =>
-      !recoveryIds.has(draft.id) && !landingDraftPinsLocalImageBytes(draft),
+      isEmptyLandingDraftContent(draft.content) &&
+      !recoveryIds.has(draft.id),
   );
   const evictIds = new Set(
     [...evictable]
