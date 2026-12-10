@@ -4670,7 +4670,7 @@ describe("FallbackSettingsPanel - AX8: the master switch names its own consequen
     const description =
       describedBy === null ? null : document.getElementById(describedBy);
     expect(description?.textContent ?? "").toContain(
-      "Chats already switching or waiting carry on - stop those from the chat.",
+      "Agents already switching or waiting carry on - stop them individually.",
     );
   });
 });

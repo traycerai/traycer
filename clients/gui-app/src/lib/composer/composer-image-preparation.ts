@@ -162,7 +162,7 @@ export function showImageTooLargeToast(fileName: string): void {
       title: "Image exceeded the size limit",
       message: null,
       code: null,
-      source: "Chat composer",
+      source: "Composer",
     },
   );
 }

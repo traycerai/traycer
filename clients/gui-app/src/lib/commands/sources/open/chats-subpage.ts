@@ -1,7 +1,7 @@
 import { teamSandboxOwnerIdentity } from "@/lib/chats/team-sandbox-owner-identity";
 /**
  * Chat-interface half of the opener's unified **Agents** sub-page (see
- * `agents-subpage.ts`): the "New agent (Chat)" creation leaf plus the Task's
+ * `agents-subpage.ts`): the "New agent (messages)" creation leaf plus the Task's
  * existing chat-interface Agents (each opens a fresh instance into the bound
  * target group).
  *
@@ -162,7 +162,7 @@ export function useChatsOpenerItems(ctx: CommandContext): ChatsOpenerItems {
   return useMemo<ChatsOpenerItems>(() => {
     const newChat = openerActionLeaf({
       id: "open:chats:new",
-      label: "New agent (Chat)",
+      label: "New agent (messages)",
       keywords: ["new", "chat", "agent", "create"],
       run: () => {
         if (ctx.activeEpicId === null || ctx.activeTabId === null) return;

@@ -263,6 +263,21 @@ interface BrowserViewManagerOptions {
     input: BrowserViewEnsureTab,
     webContents: BrowserViewWebContents,
   ) => Promise<BrowserStorageState | null>;
+  /**
+   * Whether the seed's site was removed from the tab's jar after the seed was
+   * taken: its localStorage script would then write back storage the person
+   * cleared, so it is dropped before the tab's first navigation.
+   */
+  readonly seedIsStale: (
+    input: BrowserViewEnsureTab,
+    webContents: BrowserViewWebContents,
+  ) => boolean;
+  /**
+   * Subscribes to every removal of a site this desktop makes, in its own jar
+   * or a home's partition, a Remove all included: a seed's script still
+   * installed while its page loads is asked `seedIsStale` again on each.
+   */
+  readonly subscribeSiteRemovals: (listener: () => void) => () => void;
   readonly observePrimaryProfileOrigin: (
     url: string,
     webContents: BrowserViewWebContents,
@@ -610,6 +625,8 @@ export class BrowserViewManager {
       attachRendererGuest: options.attachRendererGuest,
       releaseRendererGuest: options.releaseRendererGuest,
       seedStorageState: options.seedStorageState,
+      seedIsStale: options.seedIsStale,
+      subscribeSiteRemovals: options.subscribeSiteRemovals,
       closeEntry: (entry) => this.closeEntry(entry),
       releaseIsolatedSessionStorage: (entry) => {
         this.releaseIsolatedSessionStorage(entry);
@@ -1532,7 +1549,12 @@ export class BrowserViewManager {
     return true;
   }
 
+  /**
+   * Every reload, the tile's and the menu's: it discards any address still
+   * loading, as Stop does.
+   */
   private reloadGuest(entry: BrowserViewEntry, ignoreCache: boolean): void {
+    entry.requestedUrl = entry.currentUrl;
     this.debugSessions
       .ensure(entry)
       .reloadGuest(ignoreCache)

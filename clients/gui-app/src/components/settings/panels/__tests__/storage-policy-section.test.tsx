@@ -217,10 +217,10 @@ function renderSection(ui: ReactNode): void {
 }
 
 const APPLIES = "Applies on every host in this environment.";
-const COMES_BACK = "A chat comes back when an agent continues it.";
+const COMES_BACK = "An archived agent returns when it receives a message.";
 const SNAPSHOT_GROUP = "File edit snapshots";
 const SNAPSHOT_DESCRIPTION =
-  "Counted from the chat's last activity. Older edits may lose Undo and diffs.";
+  "Counted in the conversation's last activity. Older edits may lose Undo and diffs.";
 const SWITCH_DESCRIPTION = "Keep them in the cloud instead of on disk.";
 const IDLE_GROUP = "Tasks you haven't used lately";
 const ARCHIVED_GROUP = "Archived chats";
@@ -235,7 +235,7 @@ function groupOf(heading: string): HTMLElement {
 }
 
 async function chatsSwitch(): Promise<HTMLElement> {
-  return screen.findByRole("switch", { name: "Chats" });
+  return screen.findByRole("switch", { name: "Agents" });
 }
 
 function idleTasksSelect(): HTMLElement {
@@ -594,7 +594,7 @@ describe("<StoragePolicySection />", () => {
     await settled();
 
     const idle = within(groupOf(IDLE_GROUP));
-    expect(idle.getByRole("switch", { name: "Chats" })).toBeTruthy();
+    expect(idle.getByRole("switch", { name: "Agents" })).toBeTruthy();
     expect(idle.getByRole("combobox")).toBe(idleTasksSelect());
     expect(idle.getAllByText(SWITCH_DESCRIPTION)).toHaveLength(1);
     const archived = within(groupOf(ARCHIVED_GROUP));
@@ -617,7 +617,7 @@ describe("<StoragePolicySection />", () => {
       showsChatLine: true,
     },
     {
-      state: "archived chats only",
+      state: "archived agents only",
       value: { chats: false, archivedChatHours: 168 },
       showsChatLine: false,
     },
@@ -731,7 +731,7 @@ describe("<StoragePolicySection />", () => {
     await waitFor(() => {
       expect(
         screen
-          .getByRole("switch", { name: "Chats" })
+          .getByRole("switch", { name: "Agents" })
           .getAttribute("aria-checked"),
       ).toBe("false");
       expect(snapshotsSelect().textContent).toContain("After 90 days");
@@ -739,7 +739,7 @@ describe("<StoragePolicySection />", () => {
       expect(idleTasksSelect().hasAttribute("disabled")).toBe(true);
       expect(archivedChatsSelect().hasAttribute("disabled")).toBe(true);
       expect(
-        screen.getByRole("switch", { name: "Chats" }).hasAttribute("disabled"),
+        screen.getByRole("switch", { name: "Agents" }).hasAttribute("disabled"),
       ).toBe(true);
       expectPut(
         PERSONAL_ENV,
@@ -753,7 +753,7 @@ describe("<StoragePolicySection />", () => {
     });
     await waitFor(() => {
       expect(
-        screen.getByRole("switch", { name: "Chats" }).hasAttribute("disabled"),
+        screen.getByRole("switch", { name: "Agents" }).hasAttribute("disabled"),
       ).toBe(false);
     });
   });
@@ -1189,7 +1189,7 @@ describe("<StoragePolicySection />", () => {
     await waitFor(() =>
       expect(
         screen
-          .getByRole("switch", { name: "Chats" })
+          .getByRole("switch", { name: "Agents" })
           .getAttribute("aria-checked"),
       ).toBe("true"),
     );

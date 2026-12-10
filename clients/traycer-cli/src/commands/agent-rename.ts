@@ -65,7 +65,7 @@ export function buildAgentRenameCommand(opts: {
     if (target === null) {
       throw cliError({
         code: CLI_ERROR_CODES.AGENT_RECORD_NOT_FOUND,
-        message: `traycer: no agent with id ${opts.agentId} in this epic.`,
+        message: `traycer: no agent with id ${opts.agentId} in this task.`,
         details: null,
         exitCode: 1,
       });

@@ -147,7 +147,9 @@ describe("<OpeningBehaviorPanel /> side chats", () => {
   it("renders under per-category, alongside the other per-type rows", () => {
     render(<OpeningBehaviorPanel />);
 
-    expect(screen.getByRole("combobox", { name: "Side chats" })).not.toBeNull();
+    expect(
+      screen.getByRole("combobox", { name: "Side conversations" }),
+    ).not.toBeNull();
   });
 
   it("is absent when the default is flat rather than per-category", () => {
@@ -162,13 +164,15 @@ describe("<OpeningBehaviorPanel /> side chats", () => {
     });
     render(<OpeningBehaviorPanel />);
 
-    expect(screen.queryByRole("combobox", { name: "Side chats" })).toBeNull();
+    expect(
+      screen.queryByRole("combobox", { name: "Side conversations" }),
+    ).toBeNull();
   });
 
   it("writes the side-chat placement", () => {
     render(<OpeningBehaviorPanel />);
 
-    choose("Side chats", "In this pane");
+    choose("Side conversations", "In this pane");
 
     expect(useSettingsStore.getState().tilePlacement.sideChat).toBe("tab");
   });

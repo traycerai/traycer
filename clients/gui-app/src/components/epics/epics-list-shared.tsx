@@ -500,10 +500,10 @@ export function EpicsListError(props: EpicsListErrorProps): ReactNode {
         </Button>
         <ReportIssueAction
           context={createReportIssueContext({
-            title: "Failed to load Epics",
-            message: "The Epic list could not be loaded.",
+            title: "Failed to load tasks",
+            message: "The task list could not be loaded.",
             code: error instanceof HostRpcError ? error.code : null,
-            source: "Epic list",
+            source: "Task list",
           })}
           presentation="text"
           className={undefined}
@@ -531,7 +531,7 @@ function errorHeadline(error: Error): string {
     );
     if (credential !== null) return credential;
     if (error.code === "FORBIDDEN") {
-      return "You don't have permission to view these epics.";
+      return "You don't have permission to view these tasks.";
     }
   }
   return EPICS_LIST_ERROR_HEADLINE;

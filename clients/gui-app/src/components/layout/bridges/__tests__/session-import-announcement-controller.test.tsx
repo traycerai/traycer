@@ -306,7 +306,7 @@ describe("<SessionImportAnnouncementController />", () => {
     render(<>{await lastToastContent()}</>);
 
     expect(
-      screen.getByText("Import chats from other coding agents"),
+      screen.getByText("Import sessions from other coding agents"),
     ).toBeTruthy();
     expect(screen.queryByText("Bring your work with you")).toBeNull();
   });

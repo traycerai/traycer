@@ -768,55 +768,55 @@ const CHAT_CREDENTIAL_COPY: ReadonlyArray<
   [
     "an API key variable",
     { kind: "api-key", source: "ANTHROPIC_API_KEY" },
-    "Chats here are billed to ANTHROPIC_API_KEY, not your Claude plan, so there are no plan limits to show.",
+    "Agents here are billed to ANTHROPIC_API_KEY, not your Claude plan, so there are no plan limits to show.",
     "ANTHROPIC_API_KEY",
   ],
   [
     "an apiKeyHelper",
     { kind: "api-key", source: "apiKeyHelper" },
-    "Chats here are billed to the key from your apiKeyHelper, not your Claude plan, so there are no plan limits to show.",
+    "Agents here are billed to the key from your apiKeyHelper, not your Claude plan, so there are no plan limits to show.",
     "apiKeyHelper",
   ],
   [
     "the Console managed key",
     { kind: "api-key", source: "/login managed key" },
-    "Chats here are billed to your Anthropic Console key, not your Claude plan, so there are no plan limits to show.",
+    "Agents here are billed to your Anthropic Console key, not your Claude plan, so there are no plan limits to show.",
     null,
   ],
   [
     "another api-key source",
     { kind: "api-key", source: "user" },
-    "Chats here are billed to user, not your Claude plan, so there are no plan limits to show.",
+    "Agents here are billed to user, not your Claude plan, so there are no plan limits to show.",
     "user",
   ],
   [
     "a token",
     { kind: "token", source: "CLAUDE_CODE_OAUTH_TOKEN" },
-    "Chats here sign in with CLAUDE_CODE_OAUTH_TOKEN instead of your Claude login.",
+    "Agents here sign in with CLAUDE_CODE_OAUTH_TOKEN instead of your Claude login.",
     "CLAUDE_CODE_OAUTH_TOKEN",
   ],
   [
     "Bedrock",
     { kind: "cloud-provider", source: "bedrock" },
-    "Chats here run on Amazon Bedrock, so there are no plan limits to show.",
+    "Agents here run on Amazon Bedrock, so there are no plan limits to show.",
     null,
   ],
   [
     "Vertex",
     { kind: "cloud-provider", source: "vertex" },
-    "Chats here run on Google Vertex AI, so there are no plan limits to show.",
+    "Agents here run on Google Vertex AI, so there are no plan limits to show.",
     null,
   ],
   [
     "Foundry",
     { kind: "cloud-provider", source: "foundry" },
-    "Chats here run on Microsoft Foundry, so there are no plan limits to show.",
+    "Agents here run on Microsoft Foundry, so there are no plan limits to show.",
     null,
   ],
   [
     "an unknown cloud provider",
     { kind: "cloud-provider", source: "gateway" },
-    "Chats here run on gateway, so there are no plan limits to show.",
+    "Agents here run on gateway, so there are no plan limits to show.",
     null,
   ],
 ];
@@ -3367,7 +3367,7 @@ describe("<RateLimitPopover /> per-provider states", () => {
       (_content, element) =>
         element?.tagName === "P" &&
         element.textContent ===
-          "Chats here are billed to GEMINI_API_KEY, not your Antigravity plan, so there are no plan limits to show.",
+          "Agents here are billed to GEMINI_API_KEY, not your Antigravity plan, so there are no plan limits to show.",
     );
     expect(notice.querySelector("code")?.textContent).toBe("GEMINI_API_KEY");
   });

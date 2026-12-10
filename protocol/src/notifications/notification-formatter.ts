@@ -14,8 +14,8 @@ export function formatNotification(
 ): string {
   const target =
     epicTitle !== undefined && epicTitle.length > 0
-      ? `epic "${epicTitle}"`
-      : "an epic";
+      ? `task "${epicTitle}"`
+      : "a task";
   switch (event.kind) {
     case NOTIFICATION_EVENT_TYPES.INVITED:
       return `${event.actorName} invited you to ${target}`;

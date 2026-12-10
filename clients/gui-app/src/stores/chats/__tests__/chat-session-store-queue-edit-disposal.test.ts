@@ -356,7 +356,7 @@ describe("disposal between the two acks (round 4)", () => {
 
     const installed = await waitForHandedOffDraft(EDITED_TEXT, HANDOFF_WAIT_MS);
     expect(installed).toContain(
-      "Text saved; settings/steering were not confirmed before the chat closed",
+      "Text saved; settings/steering were not confirmed before the agent closed",
     );
     expect(installed).toContain("You asked for");
     expect(installed).toContain("gpt-5-mini");

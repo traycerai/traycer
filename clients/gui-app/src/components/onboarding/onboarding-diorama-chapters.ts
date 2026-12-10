@@ -136,7 +136,7 @@ export const DIORAMA_CHAPTERS: readonly DioramaChapter[] = [
     id: "panels",
     label: "Panels",
     title: "Switch panels.",
-    line: "Chats, terminals, git, pull requests and files, all for this task.",
+    line: "Agents, terminals, git, pull requests and files, all for this task.",
     durationMs: 5500,
     beats: [
       { atMs: 0, ...PANEL_SPOTLIGHT, panel: "chats" },
@@ -300,7 +300,7 @@ export const PHONE_SCENES: readonly PhoneScene[] = [
   {
     id: "task",
     label: "Task",
-    caption: "One task holds its chat and its agent.",
+    caption: "One task holds its agent and its messages.",
     durationMs: 4000,
     // The turn, beat by beat: the message lands, the reply streams for about
     // 1.5s (the lines are staggered in CSS from `answering`), the tool row

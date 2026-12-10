@@ -850,7 +850,7 @@ describe("Settings - Layout", () => {
     });
 
     expect(
-      screen.getByRole("tab", { name: "Chat" }).getAttribute("aria-selected"),
+      screen.getByRole("tab", { name: "Agent" }).getAttribute("aria-selected"),
     ).toBe("true");
     expect(
       within(row("contextUsage")).getByRole("radiogroup", {
@@ -1368,7 +1368,7 @@ describe("Settings - Layout", () => {
         "Presets",
         "Task tabs",
         "Sidebar",
-        "Chat",
+        "Agent",
         "Composer",
         "Usage and resources",
       ]);
@@ -1430,7 +1430,7 @@ describe("Settings - Layout", () => {
       });
       renderPanel();
 
-      const chatTab = () => screen.getByRole("tab", { name: /^Chat/ });
+      const chatTab = () => screen.getByRole("tab", { name: /^Agent/ });
       const sidebarTab = () => screen.getByRole("tab", { name: /^Sidebar/ });
       const composerTab = () => screen.getByRole("tab", { name: /^Composer/ });
       expect(within(chatTab()).getByTestId("area-changed-dot")).toBeTruthy();
@@ -1597,7 +1597,7 @@ describe("Settings - Layout", () => {
       // Presets reads as changed only while a VALUE differs from the shipped
       // preset (its own summary says "Modified"): a placement is not one a
       // preset puts back (T5), so a moved minimap marks Chat alone.
-      expect(marked).toEqual(["Chat"]);
+      expect(marked).toEqual(["Agent"]);
     });
 
     it("keeps focus inside the area's panel when Enter on a changed row's revert puts the row back", async () => {

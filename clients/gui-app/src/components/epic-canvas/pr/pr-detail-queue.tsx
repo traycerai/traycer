@@ -266,7 +266,7 @@ function PrQueueRow(props: {
         data-testid="pr-detail-queue-send"
         aria-label={
           props.target === null
-            ? "Choose a chat to send to first"
+            ? "Choose an agent to send to first"
             : `Send \u201c${text.headline}\u201d to ${props.target.title}`
         }
         // Deliberately NOT hover-revealed. Routing a finding into the agent
@@ -282,7 +282,7 @@ function PrQueueRow(props: {
         )}
       >
         <TextQuote className="size-3 shrink-0" aria-hidden />
-        Fix in chat
+        Fix in messages
       </button>
     </div>
   );

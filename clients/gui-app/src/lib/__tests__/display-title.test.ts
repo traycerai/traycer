@@ -13,7 +13,7 @@ describe("displayTitle", () => {
 
   it("falls back to the per-kind label when empty", () => {
     expect(displayTitle("", "epic")).toBe("Untitled task");
-    expect(displayTitle("", "chat")).toBe("Untitled chat");
+    expect(displayTitle("", "chat")).toBe("Untitled agent");
     expect(displayTitle("", "agent")).toBe("Untitled agent");
   });
 
@@ -75,12 +75,12 @@ describe("chatDisplayTitle", () => {
     ).toBe("How do I do X?");
   });
 
-  it("falls back to 'Untitled chat' when no first message is available", () => {
+  it("falls back to 'Untitled agent' when no first message is available", () => {
     expect(chatDisplayTitle({ title: "", firstUserMessage: null })).toBe(
-      "Untitled chat",
+      "Untitled agent",
     );
     expect(chatDisplayTitle({ title: "", firstUserMessage: "" })).toBe(
-      "Untitled chat",
+      "Untitled agent",
     );
   });
 });

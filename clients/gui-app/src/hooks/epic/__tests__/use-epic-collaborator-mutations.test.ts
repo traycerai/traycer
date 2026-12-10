@@ -148,7 +148,7 @@ describe("useEpicGrantAccess", () => {
     // Cloud sync is on every plan, so the refusal is a state of the epic and
     // there is nothing to upgrade.
     expect(message).toBe(
-      "This epic isn't synced to the cloud yet, so it can't be shared. The epic keeps working locally either way.",
+      "This task isn't synced to the cloud yet, so it can't be shared. The task keeps working locally either way.",
     );
     expect(message).not.toContain("Upgrade");
     expect(message).not.toContain("You don't have permission");

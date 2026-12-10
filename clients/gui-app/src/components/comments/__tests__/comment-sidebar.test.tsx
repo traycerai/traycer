@@ -1758,7 +1758,7 @@ describe("<CommentSidebar /> local durability honesty", () => {
     ).not.toBeNull();
     // The copy states the condition rather than predicting cloud sync.
     expect(
-      screen.getByText("This epic is still uploading to the cloud."),
+      screen.getByText("This task is still uploading to the cloud."),
     ).not.toBeNull();
     // The defect was a generic failure standing in for a known boundary.
     expect(screen.queryByText("Comments couldn't be loaded.")).toBeNull();
@@ -1780,7 +1780,7 @@ describe("<CommentSidebar /> local durability honesty", () => {
 
     renderSidebar(epicHandle, null);
     expect(
-      await screen.findByText("This epic is still uploading to the cloud."),
+      await screen.findByText("This task is still uploading to the cloud."),
     ).not.toBeNull();
 
     act(() => {
@@ -1795,7 +1795,7 @@ describe("<CommentSidebar /> local durability honesty", () => {
     });
 
     expect(
-      await screen.findByText("This epic is still uploading to the cloud."),
+      await screen.findByText("This task is still uploading to the cloud."),
     ).not.toBeNull();
     expect(
       screen.queryByText("This epic's cloud room is no longer available."),
@@ -1818,7 +1818,7 @@ describe("<CommentSidebar /> local durability honesty", () => {
     expect(await screen.findByText("Comments are unavailable.")).not.toBeNull();
     expect(
       screen.getByText(
-        "This epic's cloud room was deleted. Export or recover the preserved local edits manually.",
+        "This task's cloud room was deleted. Export or recover the preserved local edits manually.",
       ),
     ).not.toBeNull();
     expect(
@@ -1847,10 +1847,10 @@ describe("<CommentSidebar /> local durability honesty", () => {
 
     expect(await screen.findByText("Comments are unavailable.")).not.toBeNull();
     expect(
-      screen.getByText("This epic's comment room is still being checked."),
+      screen.getByText("This task's comment room is still being checked."),
     ).not.toBeNull();
     expect(
-      screen.queryByText("This epic is still uploading to the cloud."),
+      screen.queryByText("This task is still uploading to the cloud."),
     ).toBeNull();
     expect(listThreadsCalls).toBe(0);
   });

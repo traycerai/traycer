@@ -321,7 +321,7 @@ describe("composer rich clipboard paste", () => {
         title: "Pasted image unavailable",
         message: null,
         code: null,
-        source: "Chat composer",
+        source: "Composer",
       },
     );
   });

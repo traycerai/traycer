@@ -178,9 +178,9 @@ export function canonicalBinding(
 export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   "epic.switch.byDigit": {
     id: "epic.switch.byDigit",
-    label: "Switch epic by number",
+    label: "Switch task by number",
     description:
-      "Hold the configured modifiers and type a tab number to jump to that Epic-level tab.",
+      "Hold the configured modifiers and type a tab number to jump to that task-level tab.",
     category: "epics",
     kind: "digit",
     defaultChord: "alt",
@@ -193,7 +193,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
     id: "tab.switch.byDigit",
     label: "Switch tab by number",
     description:
-      "Hold the primary leader modifier and press 1-9 to jump to that tab in the active Epic group, or in the start page's terminal panel.",
+      "Hold the primary leader modifier and press 1-9 to jump to that tab in the active task group, or in the start page's terminal panel.",
     category: "tabs",
     kind: "digit",
     defaultChord: "mod",
@@ -217,7 +217,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   "epic.duplicate-tab": {
     id: "epic.duplicate-tab",
     label: "Duplicate tab",
-    description: "Duplicate the active Epic tab and its current tiling layout.",
+    description: "Duplicate the active task tab and its current tiling layout.",
     category: "epics",
     kind: "chord",
     defaultChord: "mod+shift+k",
@@ -228,8 +228,8 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   },
   "epic.next": {
     id: "epic.next",
-    label: "Next Epic tab",
-    description: "Activate the next Epic-level tab in the header strip.",
+    label: "Next task tab",
+    description: "Activate the next task-level tab in the header strip.",
     category: "epics",
     kind: "chord",
     defaultChord: "mod+shift+]",
@@ -240,8 +240,8 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   },
   "epic.prev": {
     id: "epic.prev",
-    label: "Previous Epic tab",
-    description: "Activate the previous Epic-level tab in the header strip.",
+    label: "Previous task tab",
+    description: "Activate the previous task-level tab in the header strip.",
     category: "epics",
     kind: "chord",
     defaultChord: "mod+shift+[",
@@ -254,7 +254,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
     id: "epic.close",
     label: "Close active tab",
     description:
-      "Close the active strip tab regardless of kind - epic, draft, history, or settings.",
+      "Close the active strip tab regardless of kind - task, draft, history, or settings.",
     category: "epics",
     kind: "chord",
     defaultChord: "mod+shift+w",
@@ -574,7 +574,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   "app.sidebar.toggle": {
     id: "app.sidebar.toggle",
     label: "Toggle left panel",
-    description: "Show or hide the Epic left panel; the rail stays visible.",
+    description: "Show or hide the task left panel; the rail stays visible.",
     category: "app",
     kind: "chord",
     defaultChord: "mod+b",
@@ -714,7 +714,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   "app.history.open": {
     id: "app.history.open",
     label: "Open history",
-    description: "Open the Epic history, or focus the History tab if present.",
+    description: "Open the task history, or focus the History tab if present.",
     category: "app",
     kind: "chord",
     defaultChord: "mod+y",
@@ -725,9 +725,9 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   },
   "app.chat-search.open": {
     id: "app.chat-search.open",
-    label: "Search chats",
+    label: "Search agents",
     description:
-      "Search chat titles and messages on the active host, in this task or across every task.",
+      "Search agent titles and messages on the active host, in this task or across every task.",
     category: "app",
     kind: "chord",
     // ⌘⇧F: "find everywhere" in most editors, the wide twin of the in-tile ⌘F
@@ -962,7 +962,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
     id: "model.provider.byDigit",
     label: "Switch model provider by number",
     description:
-      "While the model picker is open, hold the leader modifier and press a digit to switch the browsed provider rail. Suppresses epic-tab switching for as long as the picker is open.",
+      "While the model picker is open, hold the leader modifier and press a digit to switch the browsed provider rail. Suppresses task-tab switching for as long as the picker is open.",
     category: "app",
     kind: "digit",
     defaultChord: "mod",

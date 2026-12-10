@@ -13,10 +13,6 @@ import {
 } from "@/lib/cloud-epic-tasks-query";
 import { useEpicCreateForClient } from "@/hooks/epic/use-epic-create-mutation";
 import { useHostClient } from "@/lib/host";
-import {
-  composerHostLabel,
-  createWithoutCloudVerdictMessage,
-} from "@/lib/composer/landing-placement";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { toast } from "sonner";
 import { hostQueryKeys } from "@/lib/query-keys";
@@ -744,17 +740,7 @@ describe("useEpicCreateForClient seed hold", () => {
       expect(toast.error).toHaveBeenCalled();
     });
 
-    it("keeps the composer's device-specific sentence for an epic.create floor refusal", () => {
-      testState.directoryEntries = [
-        {
-          hostId: "host-1",
-          label: "Work Mac",
-          kind: "local",
-          websocketUrl: "ws://127.0.0.1:1/rpc",
-          version: null,
-          transportDialability: "dialable",
-        },
-      ];
+    function sendFloorRefusal(hostId: string | null): void {
       const options = renderOptions();
       const mapDispatchError = testState.capturedMapDispatchError;
       if (mapDispatchError === null)
@@ -774,17 +760,38 @@ describe("useEpicCreateForClient seed hold", () => {
       if (!(refused instanceof HostRpcError))
         throw new Error("expected the mapper to return a HostRpcError");
       options.onError(refused, chatVariables, {
-        hostId: "host-1",
+        hostId,
         userId: "user-1",
       });
-      expect(toast.error).toHaveBeenCalledWith(
-        "Couldn't create epic.",
-        expect.objectContaining({
-          description: createWithoutCloudVerdictMessage(
-            composerHostLabel(testState.directoryEntries, "host-1"),
-          ),
-        }),
-      );
+    }
+
+    it("keeps the composer's device-specific sentence for an epic.create floor refusal", () => {
+      testState.directoryEntries = [
+        {
+          hostId: "host-1",
+          label: "Work Mac",
+          kind: "local",
+          websocketUrl: "ws://127.0.0.1:1/rpc",
+          version: null,
+          transportDialability: "dialable",
+        },
+      ];
+      sendFloorRefusal("host-1");
+
+      expect(toast.error).toHaveBeenCalledWith("Couldn't create task.", {
+        description:
+          "Traycer couldn't confirm your sign-in, and Work Mac can't create tasks on this device without it. Sign in again, or update the device and try again.",
+      });
+    });
+
+    it("uses the current task wording when an epic.create floor refusal has no host id", () => {
+      testState.directoryEntries = [];
+      sendFloorRefusal(null);
+
+      expect(toast.error).toHaveBeenCalledWith("Couldn't create task.", {
+        description:
+          "Traycer couldn't confirm your sign-in, and This device can't create tasks on this device without it. Sign in again, or update the device and try again.",
+      });
     });
 
     it("keeps the pre-send notice for a transport failure", () => {

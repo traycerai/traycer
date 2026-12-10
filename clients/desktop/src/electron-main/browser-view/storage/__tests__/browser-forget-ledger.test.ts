@@ -1,14 +1,17 @@
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Cookie, CookiesSetDetails } from "electron";
+import { z } from "zod";
 import {
   BROWSER_FORGET_LEDGER_MAX_DOMAINS,
   type BrowserStorageCookie,
 } from "@traycer/protocol/host/browser/contracts";
 import {
   bracketUnclearedForgets,
+  browserForgetLedgerConnectionAck,
   browserForgetLedgerDigestForHost,
   browserForgetLedgerPendingClears,
   browserForgetLedgerUnclearedForgets,
@@ -26,6 +29,7 @@ import {
   recordForgottenBrowserSites,
   recordHeadlessOriginCookieKeys,
   releaseBrowserForgetLedgerConnection,
+  selectBrowserForgetLedgerAccount,
   unionUnclearedForgets,
   withoutUnclearedForgets,
 } from "../browser-forget-ledger";
@@ -81,8 +85,38 @@ function pathIn(name: string): string {
   return join(directory, name);
 }
 
+const ACCOUNT = "user-1";
+
+/** The ledger file, loaded with {@link ACCOUNT} signed in. */
+async function initLedger(file: string): Promise<void> {
+  await initBrowserForgetLedger(file);
+  selectBrowserForgetLedgerAccount(ACCOUNT);
+}
+
+/** A ledgers file holding `record` as {@link ACCOUNT}'s ledger. */
+function ledgersFileFor(record: object): string {
+  const account = createHash("sha256").update(ACCOUNT).digest("hex");
+  return JSON.stringify({ accounts: [{ account, record }] });
+}
+
+/** {@link ACCOUNT}'s ledger, as the file holds it. */
+async function storedLedger(file: string): Promise<unknown> {
+  const stored = z
+    .object({ accounts: z.array(z.object({ record: z.unknown() })) })
+    .parse(JSON.parse(await readFile(file, "utf8")));
+  return stored.accounts.at(-1)?.record;
+}
+
 async function loadEmptyLedger(): Promise<void> {
-  await initBrowserForgetLedger(pathIn(`${crypto.randomUUID()}.json`));
+  await initLedger(pathIn(`${crypto.randomUUID()}.json`));
+}
+
+/** The gate as a write arriving on `connectionId` now meets it. */
+function pendingAckFor(connectionId: string, domain: string): boolean {
+  return isBrowserForgetLedgerPendingAck({
+    acked: browserForgetLedgerConnectionAck(connectionId),
+    domain,
+  });
 }
 
 describe("headless-origin cookie custody", () => {
@@ -90,11 +124,11 @@ describe("headless-origin cookie custody", () => {
 
   it("survives a restart, so a host keeps the right to update what it contributed", async () => {
     const file = pathIn("custody.json");
-    await initBrowserForgetLedger(file);
+    await initLedger(file);
     expect(isHeadlessOriginCookieKey(cookieKeyId(sid))).toBe(false);
 
     await recordHeadlessOriginCookieKeys([sid]);
-    await initBrowserForgetLedger(file);
+    await initLedger(file);
 
     expect(isHeadlessOriginCookieKey(cookieKeyId(sid))).toBe(true);
   });
@@ -113,11 +147,11 @@ describe("headless-origin cookie custody", () => {
     // a lost RECORD costs a host a right, while a lost RELEASE grants one -
     // over a cookie the user's own browsing owns.
     const file = pathIn("release-durability.json");
-    await initBrowserForgetLedger(file);
+    await initLedger(file);
     await recordHeadlessOriginCookieKeys([sid]);
 
     await releaseHeadlessOriginCookieKeys([sid]);
-    await initBrowserForgetLedger(file);
+    await initLedger(file);
 
     expect(isHeadlessOriginCookieKey(cookieKeyId(sid))).toBe(false);
   });
@@ -142,7 +176,7 @@ describe("headless-origin cookie custody", () => {
     const file = pathIn("legacy.json");
     await writeFile(
       file,
-      JSON.stringify({
+      ledgersFileFor({
         revision: 2,
         clearedThrough: 2,
         forgetAll: null,
@@ -152,7 +186,7 @@ describe("headless-origin cookie custody", () => {
       "utf8",
     );
 
-    await initBrowserForgetLedger(file);
+    await initLedger(file);
 
     // The rest of the ledger still parses - the field is a `.default([])`, not
     // a break - and nothing in that jar is known to be host-contributed, which
@@ -162,9 +196,52 @@ describe("headless-origin cookie custody", () => {
   });
 });
 
+describe("forget ledger per account", () => {
+  const sid = { domain: "example.com", name: "sid", path: "/" };
+
+  it("keeps what one account forgot out of another's ledger, and hands it back when that account signs in again", async () => {
+    const file = pathIn("accounts.json");
+    await initBrowserForgetLedger(file);
+    selectBrowserForgetLedgerAccount("user-a");
+    await recordForgottenBrowserSite("example.com");
+    await recordHeadlessOriginCookieKeys([sid]);
+
+    // Another account's homes are told nothing of it, and their contributed
+    // keys are not the first account's.
+    selectBrowserForgetLedgerAccount("user-b");
+    expect(browserForgetLedgerDigestForHost(HOST)).toMatchObject({
+      revision: 0,
+      domains: [],
+    });
+    expect(isHeadlessOriginCookieKey(cookieKeyId(sid))).toBe(false);
+    await recordForgottenBrowserSite("other.test");
+
+    // Across a restart, the first account's ledger is still its own.
+    await initBrowserForgetLedger(file);
+    selectBrowserForgetLedgerAccount("user-a");
+    expect(
+      browserForgetLedgerDigestForHost(HOST).domains.map(
+        (entry) => entry.domain,
+      ),
+    ).toEqual(["example.com"]);
+    expect(isHeadlessOriginCookieKey(cookieKeyId(sid))).toBe(true);
+  });
+
+  it("keeps a forget made with nobody signed in out of every account's ledger and off disk", async () => {
+    const file = pathIn("nobody.json");
+    selectBrowserForgetLedgerAccount(null);
+    await initBrowserForgetLedger(file);
+    await recordForgottenBrowserSite("example.com");
+
+    selectBrowserForgetLedgerAccount("user-a");
+    expect(browserForgetLedgerDigestForHost(HOST).revision).toBe(0);
+    await expect(readFile(file, "utf8")).rejects.toThrow();
+  });
+});
+
 describe("forget ledger durability", () => {
   it("reads a missing file as an empty ledger at revision 0", async () => {
-    await initBrowserForgetLedger(pathIn("absent.json"));
+    await initLedger(pathIn("absent.json"));
 
     expect(browserForgetLedgerDigestForHost(HOST)).toEqual({
       forgetAllAt: null,
@@ -173,12 +250,7 @@ describe("forget ledger durability", () => {
     });
     // Nothing recorded means nothing refused: a ledger that cannot be read
     // must not be able to stop the user signing in.
-    expect(
-      isBrowserForgetLedgerPendingAck({
-        connectionId: CONNECTION,
-        domain: "example.com",
-      }),
-    ).toBe(false);
+    expect(pendingAckFor(CONNECTION, "example.com")).toBe(false);
   });
 
   it("reads well-formed JSON of the wrong shape as an empty ledger too", async () => {
@@ -188,20 +260,20 @@ describe("forget ledger durability", () => {
     // real ledger so the empty answer is the fallback being applied, not the
     // module's initial value never having moved.
     const real = pathIn("real.json");
-    await initBrowserForgetLedger(real);
+    await initLedger(real);
     await recordForgottenBrowserSite("example.com");
     expect(browserForgetLedgerDigestForHost(HOST).revision).toBe(1);
 
     const wrongShape = pathIn("wrong-shape.json");
     await writeFile(wrongShape, '{"revision":"seven"}', "utf8");
-    await initBrowserForgetLedger(wrongShape);
+    await initLedger(wrongShape);
 
     expect(browserForgetLedgerDigestForHost(HOST).revision).toBe(0);
   });
 
   it("survives a restart: the file is what the next launch answers from", async () => {
     const path = pathIn("durable.json");
-    await initBrowserForgetLedger(path);
+    await initLedger(path);
     await recordForgottenBrowserSite("example.com");
     await recordForgetLedgerAck({
       hostId: HOST,
@@ -213,7 +285,7 @@ describe("forget ledger durability", () => {
     // below has to wait for it rather than race it.
     await recordForgottenBrowserSite("other.test");
 
-    await initBrowserForgetLedger(path);
+    await initLedger(path);
 
     const digest = browserForgetLedgerDigestForHost(HOST);
     expect(digest.revision).toBe(2);
@@ -221,7 +293,7 @@ describe("forget ledger durability", () => {
     // restart that re-asserted `example.com` would re-clear a site the user
     // may have signed back into.
     expect(digest.domains.map((entry) => entry.domain)).toEqual(["other.test"]);
-    const stored: unknown = JSON.parse(await readFile(path, "utf8"));
+    const stored: unknown = await storedLedger(path);
     expect(stored).toMatchObject({ revision: 2 });
   });
 });
@@ -231,7 +303,7 @@ describe("forget ledger loaded-domain normalization", () => {
     const file = pathIn("normalize-single.json");
     await writeFile(
       file,
-      JSON.stringify({
+      ledgersFileFor({
         revision: 1,
         clearedThrough: 0,
         forgetAll: null,
@@ -242,7 +314,7 @@ describe("forget ledger loaded-domain normalization", () => {
       "utf8",
     );
 
-    await initBrowserForgetLedger(file);
+    await initLedger(file);
 
     expect(
       browserForgetLedgerDigestForHost(HOST).domains.map(
@@ -255,7 +327,7 @@ describe("forget ledger loaded-domain normalization", () => {
     const file = pathIn("normalize-collapse.json");
     await writeFile(
       file,
-      JSON.stringify({
+      ledgersFileFor({
         revision: 3,
         clearedThrough: 0,
         forgetAll: null,
@@ -269,7 +341,7 @@ describe("forget ledger loaded-domain normalization", () => {
       "utf8",
     );
 
-    await initBrowserForgetLedger(file);
+    await initLedger(file);
 
     // One row survives under the shared scope, carrying the newer row's
     // data - the same collapse a re-forget performs on the write path.
@@ -282,7 +354,7 @@ describe("forget ledger loaded-domain normalization", () => {
     const file = pathIn("normalize-drop.json");
     await writeFile(
       file,
-      JSON.stringify({
+      ledgersFileFor({
         revision: 1,
         clearedThrough: 0,
         forgetAll: null,
@@ -293,7 +365,7 @@ describe("forget ledger loaded-domain normalization", () => {
       "utf8",
     );
 
-    await initBrowserForgetLedger(file);
+    await initLedger(file);
 
     // A row nothing can match would be a forget that never fires - the same
     // rule the write path applies, applied here to a row a build that
@@ -305,7 +377,7 @@ describe("forget ledger loaded-domain normalization", () => {
     const file = pathIn("normalize-uncleared.json");
     await writeFile(
       file,
-      JSON.stringify({
+      ledgersFileFor({
         revision: 1,
         clearedThrough: 0,
         forgetAll: null,
@@ -316,7 +388,7 @@ describe("forget ledger loaded-domain normalization", () => {
       "utf8",
     );
 
-    await initBrowserForgetLedger(file);
+    await initLedger(file);
 
     const uncleared = browserForgetLedgerUnclearedForgets();
     expect(uncleared.domains.has("example.com")).toBe(true);
@@ -446,12 +518,7 @@ describe("forget ledger batch forgets", () => {
     // The custody marks under the forgotten scopes go with them.
     expect(isHeadlessOriginCookieKey(cookieKeyId(sid))).toBe(false);
     expect(isHeadlessOriginCookieKey(cookieKeyId(other))).toBe(true);
-    expect(
-      isBrowserForgetLedgerPendingAck({
-        connectionId: CONNECTION,
-        domain: "sub.example.org",
-      }),
-    ).toBe(true);
+    expect(pendingAckFor(CONNECTION, "sub.example.org")).toBe(true);
   });
 
   it("answers the current revision for a list with no derivable domain", async () => {
@@ -584,22 +651,12 @@ describe("forget ledger ack bounds", () => {
     });
 
     // Clamped to 1, so it counts as having pruned what it was actually told.
-    expect(
-      isBrowserForgetLedgerPendingAck({
-        connectionId: CONNECTION,
-        domain: "example.com",
-      }),
-    ).toBe(false);
+    expect(pendingAckFor(CONNECTION, "example.com")).toBe(false);
 
     // And the poison did not stick: the NEXT forget is refused again, and is
     // still owed to that host.
     await recordForgottenBrowserSite("other.test");
-    expect(
-      isBrowserForgetLedgerPendingAck({
-        connectionId: CONNECTION,
-        domain: "other.test",
-      }),
-    ).toBe(true);
+    expect(pendingAckFor(CONNECTION, "other.test")).toBe(true);
     expect(
       browserForgetLedgerDigestForHost(HOST).domains.map(
         (entry) => entry.domain,
@@ -623,12 +680,7 @@ describe("forget ledger ack bounds", () => {
     });
 
     // The in-memory gate still refuses the site.
-    expect(
-      isBrowserForgetLedgerPendingAck({
-        connectionId: CONNECTION,
-        domain: "example.com",
-      }),
-    ).toBe(true);
+    expect(pendingAckFor(CONNECTION, "example.com")).toBe(true);
     // And the durable watermark did not move: the host is still owed the
     // forget it claimed to have pruned.
     expect(
@@ -655,18 +707,8 @@ describe("forget ledger ack bounds", () => {
 
     // Worth exactly the digest that earned it: the site named at revision 1
     // is through, the one at revision 2 is not.
-    expect(
-      isBrowserForgetLedgerPendingAck({
-        connectionId: CONNECTION,
-        domain: "first.test",
-      }),
-    ).toBe(false);
-    expect(
-      isBrowserForgetLedgerPendingAck({
-        connectionId: CONNECTION,
-        domain: "second.test",
-      }),
-    ).toBe(true);
+    expect(pendingAckFor(CONNECTION, "first.test")).toBe(false);
+    expect(pendingAckFor(CONNECTION, "second.test")).toBe(true);
     expect(
       browserForgetLedgerDigestForHost(HOST).domains.map(
         (entry) => entry.domain,
@@ -682,12 +724,7 @@ describe("forget ledger ack bounds", () => {
       sentRevision: 2,
     });
 
-    expect(
-      isBrowserForgetLedgerPendingAck({
-        connectionId: CONNECTION,
-        domain: "second.test",
-      }),
-    ).toBe(false);
+    expect(pendingAckFor(CONNECTION, "second.test")).toBe(false);
     expect(browserForgetLedgerDigestForHost(HOST)).toEqual({
       forgetAllAt: null,
       domains: [],
@@ -751,10 +788,10 @@ describe("forget ledger clear reconciliation", () => {
 
   it("survives a restart with the pending set intact", async () => {
     const path = pathIn("pending.json");
-    await initBrowserForgetLedger(path);
+    await initLedger(path);
     await recordForgottenBrowserSite("crashed.test");
 
-    await initBrowserForgetLedger(path);
+    await initLedger(path);
 
     expect(browserForgetLedgerPendingClears().domains).toEqual([
       { domain: "crashed.test", revision: 1 },
@@ -817,7 +854,7 @@ describe("forget ledger clear reconciliation", () => {
     // reports the forget-all as pending forever, even after it is marked
     // cleared.
     const path = pathIn("wedge.json");
-    await initBrowserForgetLedger(path);
+    await initLedger(path);
 
     // A clear-site is recorded (revision 1) but its local jar clear is never
     // marked - this models a crash between the ledger write and the clear
@@ -840,7 +877,7 @@ describe("forget ledger clear reconciliation", () => {
     // Durable, not just in-memory: a reload must still report nothing
     // pending - the wedge, if it existed, would resurface as a permanent
     // forget-all replay on every boot.
-    await initBrowserForgetLedger(path);
+    await initLedger(path);
     expect(browserForgetLedgerPendingClears()).toEqual({
       forgetAll: null,
       domains: [],
@@ -857,7 +894,7 @@ describe("forget ledger clear reconciliation", () => {
     const path = pathIn("sparse.json");
     await writeFile(
       path,
-      JSON.stringify({
+      ledgersFileFor({
         revision: 1_000_000_000_000_000,
         clearedThrough: 0,
         forgetAll: null,
@@ -866,7 +903,7 @@ describe("forget ledger clear reconciliation", () => {
       }),
       "utf8",
     );
-    await initBrowserForgetLedger(path);
+    await initLedger(path);
 
     expect(browserForgetLedgerPendingClears().domains).toEqual([
       { domain: "example.com", revision: 1 },
@@ -880,7 +917,7 @@ describe("forget ledger clear reconciliation", () => {
       forgetAll: null,
       domains: [],
     });
-    const persisted: unknown = JSON.parse(await readFile(path, "utf8"));
+    const persisted: unknown = await storedLedger(path);
     expect(persisted).toMatchObject({ clearedThrough: 1_000_000_000_000_000 });
   }, 5_000);
 });
@@ -890,9 +927,9 @@ describe("forget ledger acked-revision gate", () => {
 
   it("refuses a forgotten site until this connection acks the covering revision", async () => {
     await recordForgottenBrowserSite("example.com");
-    const gate = { connectionId: CONNECTION, domain: "example.com" };
+    const pending = (): boolean => pendingAckFor(CONNECTION, "example.com");
 
-    expect(isBrowserForgetLedgerPendingAck(gate)).toBe(true);
+    expect(pending()).toBe(true);
     // An ack BELOW the covering revision is not the one: it says the host
     // pruned an earlier ledger, which never named this site.
     await recordForgetLedgerAck({
@@ -901,7 +938,7 @@ describe("forget ledger acked-revision gate", () => {
       revision: 0,
       sentRevision: 1,
     });
-    expect(isBrowserForgetLedgerPendingAck(gate)).toBe(true);
+    expect(pending()).toBe(true);
 
     await recordForgetLedgerAck({
       hostId: HOST,
@@ -909,18 +946,13 @@ describe("forget ledger acked-revision gate", () => {
       revision: 1,
       sentRevision: 1,
     });
-    expect(isBrowserForgetLedgerPendingAck(gate)).toBe(false);
+    expect(pending()).toBe(false);
   });
 
   it("refuses every site while a forget-all is unacked, and none the ledger never named", async () => {
     await recordForgetAllBrowserLogins();
 
-    expect(
-      isBrowserForgetLedgerPendingAck({
-        connectionId: CONNECTION,
-        domain: "never-forgotten.test",
-      }),
-    ).toBe(true);
+    expect(pendingAckFor(CONNECTION, "never-forgotten.test")).toBe(true);
 
     await recordForgetLedgerAck({
       hostId: HOST,
@@ -928,23 +960,13 @@ describe("forget ledger acked-revision gate", () => {
       revision: 1,
       sentRevision: 1,
     });
-    expect(
-      isBrowserForgetLedgerPendingAck({
-        connectionId: CONNECTION,
-        domain: "never-forgotten.test",
-      }),
-    ).toBe(false);
+    expect(pendingAckFor(CONNECTION, "never-forgotten.test")).toBe(false);
   });
 
   it("refuses a subdomain of a forgotten site", async () => {
     await recordForgottenBrowserSite("example.com");
 
-    expect(
-      isBrowserForgetLedgerPendingAck({
-        connectionId: CONNECTION,
-        domain: "app.example.com",
-      }),
-    ).toBe(true);
+    expect(pendingAckFor(CONNECTION, "app.example.com")).toBe(true);
   });
 
   it("makes a reconnect re-earn the gate, whatever the host acked before", async () => {
@@ -960,12 +982,7 @@ describe("forget ledger acked-revision gate", () => {
     // Same host, new stream incarnation. The durable watermark says the host
     // is caught up, but this connection has established no happens-before, so
     // it is refused until its attach digest is acked.
-    expect(
-      isBrowserForgetLedgerPendingAck({
-        connectionId: "connection-2",
-        domain: "example.com",
-      }),
-    ).toBe(true);
+    expect(pendingAckFor("connection-2", "example.com")).toBe(true);
   });
 });
 
@@ -995,7 +1012,7 @@ describe("forget ledger notification deferral", () => {
 
   it("persists every deferred record though only the notification is held", async () => {
     const file = pathIn("deferred-persist.json");
-    await initBrowserForgetLedger(file);
+    await initLedger(file);
 
     const scope = deferBrowserForgetLedgerNotifications();
     await recordForgottenBrowserSites(["first.test"]);
@@ -1003,7 +1020,7 @@ describe("forget ledger notification deferral", () => {
     await recordForgottenBrowserSites(["third.test"]);
     scope.end();
 
-    const persisted: unknown = JSON.parse(await readFile(file, "utf8"));
+    const persisted: unknown = await storedLedger(file);
     expect(persisted).toMatchObject({
       revision: 3,
       domains: expect.arrayContaining([
@@ -1377,34 +1394,46 @@ describe("withoutUnclearedForgets", () => {
  * which is why the ack, not a window, is what decides.
  */
 describe("in-flight observation across a local clear", () => {
-  it("drops the frame on an unacked revision, and applies the SAME frame once the ack lands", async () => {
+  let jar: FakeJar;
+  let serializer: BrowserJarSerializer;
+
+  beforeEach(async () => {
     await loadEmptyLedger();
-    const jar = new FakeJar();
-    const serializer = new BrowserJarSerializer();
-    const governor = new BrowserObservedConnectionGovernor(() => Date.now());
-    const observed = {
-      source: "observed" as const,
-      connectionId: CONNECTION,
-      hostId: HOST,
-      domain: "example.com",
-      cookies: [
-        {
-          name: "sid",
-          value: "sid-value",
-          domain: "example.com",
-          path: "/",
-          expires: -1,
-          httpOnly: false,
-          secure: true,
-          sameSite: "Lax",
-          partitionKey: null,
-        } satisfies BrowserStorageCookie,
-      ],
-    };
-    const apply = (): Promise<{ readonly outcome: string }> =>
-      applyBrowserObservedProfile(observed, {
+    jar = new FakeJar();
+    serializer = new BrowserJarSerializer();
+  });
+
+  const SID = {
+    name: "sid",
+    value: "sid-value",
+    domain: "example.com",
+    path: "/",
+    expires: -1,
+    httpOnly: false,
+    secure: true,
+    sameSite: "Lax",
+    partitionKey: null,
+  } satisfies BrowserStorageCookie;
+
+  /**
+   * One `primaryProfileObserved` frame for `example.com` arriving on
+   * {@link CONNECTION} now, as the stream owner hands it over: with what that
+   * connection has acked so far.
+   */
+  function arrive(): Promise<{ readonly outcome: string }> {
+    return applyBrowserObservedProfile(
+      {
+        source: "observed",
+        connectionId: CONNECTION,
+        forgetLedgerAcked: browserForgetLedgerConnectionAck(CONNECTION),
+        hostId: HOST,
+        domain: "example.com",
+        cookies: [SID],
+      },
+      {
         now: () => Date.now(),
         isForgottenPendingAck: isBrowserForgetLedgerPendingAck,
+        isRemovalUnanswered: () => false,
         isHeadlessOriginKey: isHeadlessOriginCookieKey,
         claimHeadlessOriginKeys: recordHeadlessOriginCookieKeys,
         noteAppliedKeys: (_key) => undefined,
@@ -1412,30 +1441,55 @@ describe("in-flight observation across a local clear", () => {
         getTargetJar: () => ({ session: { cookies: jar }, durableJar: true }),
         serializeOnDomain: (domain, action) =>
           serializer.runOnDomain(domain, action),
-        governor,
-      });
+        governor: new BrowserObservedConnectionGovernor(() => Date.now()),
+      },
+    );
+  }
 
-    // The user clears the site. The frame was captured before this, but it is
-    // delivered after - the case a suppression window cannot see.
-    await recordForgottenBrowserSite("example.com");
-
-    const refused = await apply();
-    expect(refused.outcome).toBe("ledger-unacked");
-    expect(jar.names()).toEqual([]);
-
-    // The host prunes and says so. Everything it emits after this point was
-    // captured after the prune, so the very same frame is now a legitimate
-    // sign-in rather than a resurrection.
+  async function ackRevisionOne(): Promise<void> {
     await recordForgetLedgerAck({
       hostId: HOST,
       connectionId: CONNECTION,
       revision: 1,
       sentRevision: 1,
     });
+  }
 
-    const applied = await apply();
+  it("drops the frame on an unacked revision, and applies the same sign-in sent after the ack", async () => {
+    // The user clears the site. The frame was captured before this, but it is
+    // delivered after - the case a suppression window cannot see.
+    await recordForgottenBrowserSite("example.com");
+
+    const refused = await arrive();
+    expect(refused.outcome).toBe("ledger-unacked");
+    expect(jar.names()).toEqual([]);
+
+    // The host prunes and says so. Everything it emits after this point was
+    // captured after the prune, so the very same sign-in is now a legitimate
+    // one rather than a resurrection.
+    await ackRevisionOne();
+
+    const applied = await arrive();
     expect(applied.outcome).toBe("applied");
     expect(jar.names()).toEqual(["sid"]);
+  });
+
+  it("drops a frame that arrived before the ack, though the ack lands while it waits for the jar", async () => {
+    await recordForgottenBrowserSite("example.com");
+    // The clear of the site still holds the jar when the frame arrives.
+    let finishClear = (): void => undefined;
+    const clearHeld = new Promise<void>((resolve) => {
+      finishClear = resolve;
+    });
+    const clearing = serializer.runOnDomain("example.com", () => clearHeld);
+
+    const waiting = arrive();
+    await ackRevisionOne();
+    finishClear();
+    await clearing;
+
+    expect((await waiting).outcome).toBe("ledger-unacked");
+    expect(jar.names()).toEqual([]);
   });
 });
 

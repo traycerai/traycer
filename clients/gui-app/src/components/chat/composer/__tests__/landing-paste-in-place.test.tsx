@@ -429,7 +429,7 @@ describe("landing paste in-place pending nodes", () => {
         title: "Could not attach image",
         message: null,
         code: null,
-        source: "Chat composer",
+        source: "Composer",
       },
     );
     expect(mocks.scheduleLandingImageReconcile).toHaveBeenCalled();
@@ -476,7 +476,7 @@ function makeLandingIngest(
               title: "Could not attach image",
               message: null,
               code: null,
-              source: "Chat composer",
+              source: "Composer",
             },
           );
           mocks.scheduleLandingImageReconcile();

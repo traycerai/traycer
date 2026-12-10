@@ -76,8 +76,8 @@ export function settleEpicTitleWrite(
         command.resolution?.kind === "rejected"
           ? command.resolution.reason
           : "A newer authoritative title superseded this rename.";
-      reportableErrorToast("Couldn't rename epic.", undefined, {
-        title: "Could not rename Epic",
+      reportableErrorToast("Couldn't rename task.", undefined, {
+        title: "Could not rename task",
         message,
         code: null,
         source: options.source,
@@ -87,10 +87,10 @@ export function settleEpicTitleWrite(
       if (cause instanceof PoolReplacementAbandonedWriteError) {
         const detail = poolReplacementWriteFailureDetail();
         reportableErrorToast(
-          "Couldn't rename epic.",
+          "Couldn't rename task.",
           detail === null ? undefined : { description: detail },
           {
-            title: "Could not rename Epic",
+            title: "Could not rename task",
             message: detail,
             code: null,
             source: options.source,
@@ -141,8 +141,8 @@ export function settleDetachedEpicTitleCommit(
       source,
       error: cause instanceof Error ? cause.message : String(cause),
     });
-    reportableErrorToast("Couldn't rename epic.", undefined, {
-      title: "Could not rename Epic",
+    reportableErrorToast("Couldn't rename task.", undefined, {
+      title: "Could not rename task",
       message: null,
       code: null,
       source,
