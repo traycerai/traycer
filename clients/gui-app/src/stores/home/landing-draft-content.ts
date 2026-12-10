@@ -23,6 +23,11 @@ export function sameDraftHostContent(a: JsonContent, b: JsonContent): boolean {
 
 function sameHostJsonValue(a: unknown, b: unknown): boolean {
   if (a === b) return true;
+  // JSON sends nonfinite editor numbers as null.
+  if (isNonfiniteNumber(a)) {
+    return b === null || isNonfiniteNumber(b);
+  }
+  if (isNonfiniteNumber(b)) return a === null;
   if (Array.isArray(a) || Array.isArray(b)) {
     return Array.isArray(a) && Array.isArray(b) && sameHostJsonArray(a, b);
   }
@@ -36,6 +41,10 @@ function sameHostJsonValue(a: unknown, b: unknown): boolean {
   )
     return false;
   return sameHostJsonObject(a, b);
+}
+
+function isNonfiniteNumber(value: unknown): boolean {
+  return typeof value === "number" && !Number.isFinite(value);
 }
 
 function sameHostJsonArray(
