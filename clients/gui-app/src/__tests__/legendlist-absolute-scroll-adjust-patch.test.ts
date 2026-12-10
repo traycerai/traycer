@@ -2458,6 +2458,33 @@ recheckReaderAnchor(ctx);`,
     // adjusts into `pendingAdjust`. A new command replaces the one the list
     // holds, and nothing committed them: the new end target was then computed
     // from positions the screen had not taken, and landed short.
+    it(`${file} reads the list-relative viewport during an unreported size adjustment`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const start = source.indexOf("const readLiveRangeOffset =");
+      const end = source.indexOf("const liveRangeAtStart =", start);
+      expect(start).toBeGreaterThanOrEqual(0);
+      expect(end).toBeGreaterThan(start);
+      const context = {
+        suppressInitialScrollSideEffects: false,
+        liveSizeAdjustBase: vi.fn(() => 540),
+        state: {
+          scrollingTo: undefined,
+          refScroller: {
+            current: {
+              getScrollableNode: () => ({ scrollTop: 1040 }),
+              getCurrentScrollOffset: () => 440,
+            },
+          },
+        },
+      };
+      expect(
+        runInNewContext(
+          `${source.slice(start, end)} readLiveRangeOffset();`,
+          context,
+        ),
+      ).toBe(440);
+    });
+
     it(`${file} commits the adjusts a replaced scroll command deferred`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       expect(source).toContain(

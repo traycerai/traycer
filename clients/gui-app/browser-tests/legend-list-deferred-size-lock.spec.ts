@@ -206,6 +206,8 @@ test("size compensation preserves native wheel travel before the list's scroll l
       native: number;
       after: number;
       firstVisibleIndex: number | null;
+      secondVisibleIndex: number | null;
+      secondWriteCount: number;
       writes: string[];
     } | null = null;
     node.addEventListener(
@@ -221,10 +223,17 @@ test("size compensation preserves native wheel travel before the list's scroll l
           // Capture runs before the list's own listener delivers this offset.
           // Row 28 is above both the old view and the wheel's landing.
           measure(28, 140);
+          const after = node.scrollTop - native;
+          const firstVisibleIndex = window.__firstVisibleIndex?.() ?? null;
+          const firstWriteCount = writes.length;
+          // The row below the anchor changes size without moving the scroller.
+          measure(31, 140);
           result = {
             native: native - start,
-            after: node.scrollTop - native,
-            firstVisibleIndex: window.__firstVisibleIndex?.() ?? null,
+            after,
+            firstVisibleIndex,
+            secondVisibleIndex: window.__firstVisibleIndex?.() ?? null,
+            secondWriteCount: writes.length - firstWriteCount,
             writes,
           };
         } finally {
@@ -247,6 +256,8 @@ test("size compensation preserves native wheel travel before the list's scroll l
     native: -100,
     after: 40,
     firstVisibleIndex: 29,
+    secondVisibleIndex: 29,
+    secondWriteCount: 0,
   });
   await nextFrames(page, 3);
   await expectRowTopAt(page, "row-29", 0);
