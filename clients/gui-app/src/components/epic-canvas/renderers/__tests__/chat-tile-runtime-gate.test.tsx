@@ -676,7 +676,7 @@ describe("<ChatTilePreContent />: escalation and Try again", () => {
       message:
         "stage=taking-too-long evidence=refused attempts=3 elapsedS=12 stream=reconnecting lease=ready strip=none",
       code: "SESSION_NOT_READY",
-      source: "Chat",
+      source: "Agent",
     });
   });
 });

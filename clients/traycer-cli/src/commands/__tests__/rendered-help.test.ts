@@ -1703,6 +1703,7 @@ describe("rendered root/parent/leaf --help (CLI command audit regression suite)"
         "traycer host restart --expect-host-start-identity",
         "traycer host service install --expect-host-pid",
         "traycer host service install --expect-host-start-identity",
+        "traycer host service install --only-if-host-down",
       ].sort(),
     );
   });
