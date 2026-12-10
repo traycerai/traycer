@@ -1,4 +1,3 @@
-import { toast } from "sonner";
 import {
   QueryClient,
   useMutation,
@@ -85,11 +84,7 @@ import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import { readCachedChatPublicationId } from "@/hooks/chats/use-chat-publication-targets";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
-import {
-  blobClientOnPress,
-  writePressEnded,
-  writePressTold,
-} from "@/hooks/use-write-press";
+import { blobClientOnPress, writePressEnded } from "@/hooks/use-write-press";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
 /**
@@ -360,13 +355,12 @@ function useCreateChatForClient(
       const finish = (result: typeof response): typeof response => {
         if (
           result.refusal?.kind === "missing-attachment-bytes" &&
-          writePressTold(press)
+          !writePressEnded(press)
         ) {
-          const shown = reportEpicCreateRefusal(
+          reportEpicCreateRefusal(
             result.refusal,
             client?.getActiveHostId() ?? null,
           );
-          press.notice.hold(() => toast.dismiss(shown));
         }
         return result;
       };

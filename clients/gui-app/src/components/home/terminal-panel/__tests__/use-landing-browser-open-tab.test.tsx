@@ -17,9 +17,22 @@ import {
 } from "@/lib/browser-view/sessions/__tests__/browser-session-test-kit";
 import type { LandingBrowserTabRef } from "@/stores/home/landing-panel-store";
 import type { LandingBrowserSessionEntries } from "../landing-terminal-authority-fleet";
+import {
+  createRealSignInBinding,
+  type RealSignInBinding,
+} from "@/hooks/environment/__tests__/real-sign-in-binding";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 const mocks = vi.hoisted(() => ({
   toastError: vi.fn(),
+}));
+
+const bound = vi.hoisted(
+  (): { binding: RealSignInBinding["binding"] | null } => ({ binding: null }),
+);
+vi.mock("@/lib/host/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
+  useHostBinding: () => bound.binding,
 }));
 
 vi.mock("sonner", () => ({
@@ -116,6 +129,9 @@ function renderOpener(args: {
 afterEach(() => {
   cleanup();
   mocks.toastError.mockReset();
+  bound.binding = null;
+  useAuthStore.getState().setSignedOut();
+  vi.unstubAllGlobals();
 });
 
 describe("landingBrowserTabCount", () => {
@@ -453,6 +469,56 @@ describe("useLandingBrowserOpenTab", () => {
     });
     expect(openTab).not.toHaveBeenCalled();
     expect(otherOpenTab).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing, and says nothing, for an open whose sign-in ended while the scope held it", async () => {
+    const signIn = await createRealSignInBinding();
+    try {
+      bound.binding = signIn.binding;
+      const openTab = vi.fn(() =>
+        Promise.resolve({ sessionId: "s", tabId: "t", handoffToken: null }),
+      );
+      let releaseBlocker: () => void = () => undefined;
+      const { result } = renderHook(
+        () => ({
+          opener: useLandingBrowserOpenTab({
+            hostId: HOST_ID,
+            browserSessions: { [HOST_ID]: sessionsState({ openTab }) },
+            onOpened: () => undefined,
+          }),
+          blocker: useMutation({
+            scope: { id: browserMutationKeys.openTabScope(HOST_ID) },
+            mutationFn: () =>
+              new Promise<void>((resolve) => {
+                releaseBlocker = resolve;
+              }),
+          }),
+        }),
+        { wrapper: QueryWrapper },
+      );
+      act(() => {
+        result.current.blocker.mutate();
+      });
+      await waitFor(() => {
+        expect(result.current.blocker.isPending).toBe(true);
+      });
+      act(() => {
+        result.current.opener.open({ placeholderInstanceId: null });
+      });
+
+      await signIn.switchTo("user-b");
+      act(() => {
+        releaseBlocker();
+      });
+      await waitFor(() => {
+        expect(result.current.opener.isOpening).toBe(false);
+      });
+
+      expect(openTab).not.toHaveBeenCalled();
+      expect(mocks.toastError).not.toHaveBeenCalled();
+    } finally {
+      signIn.dispose();
+    }
   });
 
   it("refuses at the cap with the message the chooser's card carries", async () => {
