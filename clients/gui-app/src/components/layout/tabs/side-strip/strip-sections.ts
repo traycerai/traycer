@@ -2,6 +2,8 @@ import { shallow } from "zustand/shallow";
 import type { NotificationIndicatorState } from "@/stores/notifications/notification-indicator-state";
 import {
   groupNeedsYouByEpic,
+  needsYouItemChatId,
+  needsYouItemEpicId,
   type NeedsYouItem,
   type NeedsYouReason,
 } from "@/stores/notifications/needs-you-items";
@@ -10,6 +12,8 @@ import type { HeaderTab } from "@/stores/tabs/types";
 import type { SideTabLiveAgents } from "./agent-meter";
 import { railBadgeOf } from "./rail-badge-kind";
 import type { StripItemGroup } from "./strip-item-tabs";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 
 /** What a task needs from the person, most urgent first. */
 export type StripSection = "needs-you" | "to-review" | "working" | "idle";
@@ -49,6 +53,8 @@ export interface NeedsYouRow {
   readonly section: "needs-you";
   readonly reason: NeedsYouReason;
   readonly agentTitle: string | null;
+  /** The kind the oldest prompt's chat is named by when it has no title. */
+  readonly agentTitleKind: ChatTitleKind;
   readonly count: number;
   readonly createdAt: number | null;
 }
@@ -88,6 +94,18 @@ function oldestNeedsYouItem(
   );
 }
 
+/**
+ * The kind a prompt's chat is named by, read from its task's open session as
+ * the strip's agent rows read it; `chat` when that task is not open here.
+ */
+export function needsYouItemTitleKind(item: NeedsYouItem): ChatTitleKind {
+  const epicId = needsYouItemEpicId(item);
+  const chatId = needsYouItemChatId(item);
+  return epicId === null || chatId === null
+    ? "chat"
+    : chatTitleKindForTask(epicId, chatId);
+}
+
 export function needsYouRowOf(
   items: ReadonlyArray<NeedsYouItem>,
   fallback: NeedsYouReason,
@@ -97,6 +115,7 @@ export function needsYouRowOf(
     section: "needs-you",
     reason: oldest?.reason ?? fallback,
     agentTitle: oldest?.agentTitle ?? null,
+    agentTitleKind: oldest === null ? "chat" : needsYouItemTitleKind(oldest),
     count: items.length,
     createdAt: oldest?.createdAt ?? null,
   };

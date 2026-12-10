@@ -495,6 +495,7 @@ export const SAMPLE_NEEDS_YOU_ROW: NeedsYouRow = {
   section: "needs-you",
   reason: "reply",
   agentTitle: SAMPLE_SIDEBAR_AGENTS[0].title,
+  agentTitleKind: "agent",
   count: 1,
   createdAt: SAMPLE_EPOCH - 2 * MINUTE_MS,
 };
