@@ -1,4 +1,10 @@
-import { useMutation, type UseMutationResult } from "@tanstack/react-query";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import {
+  onWritePress,
+  useWritePress,
+  type WritePress,
+} from "@/hooks/use-write-press";
+import type { UseMutationResult } from "@tanstack/react-query";
 import { useAuthService } from "@/lib/host";
 import { authMutationKeys } from "@/lib/query-keys";
 
@@ -22,21 +28,28 @@ export function useRespondLinkLoginMutation(
   clearCodeInput: () => void,
 ): UseMutationResult<RespondLinkLoginOutcome, Error, RespondLinkLoginInput> {
   const auth = useAuthService();
-  return useMutation({
+  const press = useWritePress();
+  return usePressCapturedMutation(press, {
     mutationKey: authMutationKeys.respondLinkLogin(),
     onSettled: clearCodeInput,
-    mutationFn: async (input: RespondLinkLoginInput) => {
-      const result = await auth.respondLinkLogin(readCode(), input.approve);
-      if (result.kind === "ok") {
-        return "ok";
-      }
-      if (result.kind === "already-decided") {
-        return "already-decided";
-      }
-      if (result.kind === "gone") {
-        return "gone";
-      }
-      return "failed";
-    },
+    mutationFn: (input: RespondLinkLoginInput, write: WritePress) =>
+      onWritePress(
+        write,
+        "linkLogin.respond",
+        null,
+        async (): Promise<RespondLinkLoginOutcome> => {
+          const result = await auth.respondLinkLogin(readCode(), input.approve);
+          if (result.kind === "ok") {
+            return "ok";
+          }
+          if (result.kind === "already-decided") {
+            return "already-decided";
+          }
+          if (result.kind === "gone") {
+            return "gone";
+          }
+          return "failed";
+        },
+      ),
   });
 }

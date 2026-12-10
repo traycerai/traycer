@@ -1,5 +1,6 @@
 import { useState } from "react";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -10,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentDeleteConfirmDialog } from "@/components/epic-canvas/sidebar/agent-delete-confirm-dialog";
 import type { ConfirmDestructiveDialogProps } from "@/components/ui/confirm-destructive-dialog";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 
 const dialogRuntime = vi.hoisted(() => {
   const node = (id: string, type: "chat", parentId: string | null) => ({
@@ -40,6 +42,7 @@ const dialogRuntime = vi.hoisted(() => {
     blockedReason: null as string | null,
     errorAfterFailure:
       "Deleted 0 of 3 agents; stopped at “agent-root”: deletion failed.",
+    failure: null as Error | null,
     deleteSubtree: vi.fn((_nodeId: string, _confirmedIds: readonly string[]) =>
       Promise.resolve(true),
     ),
@@ -63,7 +66,11 @@ vi.mock("@/hooks/epic/use-epic-delete-agent-subtree", () => ({
         confirmedIds: readonly string[],
       ) => {
         const deleted = await dialogRuntime.deleteSubtree(nodeId, confirmedIds);
-        if (!deleted) setError(new Error(dialogRuntime.errorAfterFailure));
+        if (!deleted) {
+          setError(
+            dialogRuntime.failure ?? new Error(dialogRuntime.errorAfterFailure),
+          );
+        }
         return deleted;
       },
       mutation: {
@@ -111,6 +118,7 @@ describe("AgentDeleteConfirmDialog", () => {
   beforeEach(() => {
     dialogRuntime.state.chatRecordListAuthoritative = true;
     dialogRuntime.blockedReason = null;
+    dialogRuntime.failure = null;
     dialogRuntime.deleteSubtree.mockReset();
     dialogRuntime.deleteSubtree.mockResolvedValue(true);
   });
@@ -178,6 +186,27 @@ describe("AgentDeleteConfirmDialog", () => {
       dialogRuntime.errorAfterFailure,
     );
     expect(props.onOpenChange).not.toHaveBeenCalledWith(false);
+  });
+
+  it("shows no error for a deletion whose sign-in ended once another account is signed in", async () => {
+    dialogRuntime.deleteSubtree.mockResolvedValue(false);
+    dialogRuntime.failure = new SettingsSaveSignInEndedError(
+      "epic.deleteChat",
+      { shows: () => false, hold: () => undefined },
+      "Couldn't confirm deletion.",
+      null,
+    );
+    render(<AgentDeleteConfirmDialog {...dialogProps({})} />);
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Also delete all 2 nested agents" }),
+    );
+    await act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Delete 3 agents" }));
+      return Promise.resolve();
+    });
+
+    expect(dialogRuntime.deleteSubtree).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("does not claim a descendant count while the chat record list is still unknown", () => {

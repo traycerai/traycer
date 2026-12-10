@@ -26,7 +26,7 @@ const START = Date.UTC(2026, 0, 1);
 
 function resetStores(): void {
   window.localStorage.clear();
-  useAuthStore.setState({ status: "signed-in" });
+  useAuthStore.setState({ status: "signed-in", contextMetadata: null });
   useOnboardingStore.setState({ completedAt: START - 60 * DAY_MS, step: 0 });
   useOnboardingTourOpenStore.getState().setOpen(false);
   useFirstTaskGuideStore.getState().prepare();
@@ -85,6 +85,7 @@ describe("<ShareOnXController />", () => {
     toast.dismiss();
     cleanup();
     Reflect.deleteProperty(globalThis, "runnerHost");
+    vi.restoreAllMocks();
     resetStores();
     vi.useRealTimers();
   });
@@ -95,6 +96,65 @@ describe("<ShareOnXController />", () => {
     await settle(100);
 
     expect(screen.getByTestId("share-nudge-toast")).toBeTruthy();
+  });
+
+  it("silently retires an open showing on an account change while the gate stays open", async () => {
+    useAuthStore.setState({
+      contextMetadata: { userId: "user-a", username: "user-a" },
+    });
+    const recordClose = vi.spyOn(
+      useShareOnXNudgeStore.getState(),
+      "recordClose",
+    );
+    mountController();
+    sendMessage("thanks!");
+    await settle(100);
+    expect(screen.getByTestId("share-nudge-toast")).toBeTruthy();
+
+    act(() =>
+      useAuthStore.setState({
+        contextMetadata: { userId: "user-b", username: "user-b" },
+      }),
+    );
+    await settle(1000);
+    expect(screen.queryByTestId("share-nudge-toast")).toBeNull();
+    expect(recordClose).not.toHaveBeenCalled();
+
+    useShareOnXNudgeStore.setState({ nextEligibleAt: 0 });
+    sendMessage("thanks!");
+    await settle(100);
+    expect(screen.getByTestId("share-nudge-toast")).toBeTruthy();
+    recordClose.mockRestore();
+  });
+
+  it("does not publish an outgoing account's pending claim", async () => {
+    useAuthStore.setState({
+      contextMetadata: { userId: "user-a", username: "user-a" },
+    });
+    const pending = Promise.withResolvers<boolean>();
+    const claim = vi
+      .spyOn(useShareOnXNudgeStore.getState(), "claimShowing")
+      .mockImplementationOnce(() => pending.promise)
+      .mockResolvedValue(true);
+    mountController();
+    sendMessage("thanks!");
+    act(() =>
+      useAuthStore.setState({
+        contextMetadata: { userId: "user-b", username: "user-b" },
+      }),
+    );
+    await act(async () => {
+      pending.resolve(true);
+      await pending.promise;
+    });
+    await settle(100);
+    expect(screen.queryByTestId("share-nudge-toast")).toBeNull();
+
+    sendMessage("thanks!");
+    await settle(100);
+    expect(screen.getByTestId("share-nudge-toast")).toBeTruthy();
+    expect(claim).toHaveBeenCalledTimes(2);
+    claim.mockRestore();
   });
 
   it("stays quiet for a message that is not a thank-you", async () => {

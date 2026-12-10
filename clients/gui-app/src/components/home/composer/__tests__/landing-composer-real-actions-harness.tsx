@@ -102,6 +102,12 @@ const host = vi.hoisted(() => ({
   placementHostId: "host-test",
   poolControlsEnabled: false,
   poolUser: null as AuthenticatedUser | null,
+  authUserRefetch: vi.fn<
+    () => Promise<{
+      readonly data: AuthenticatedUser | null;
+      readonly isError: boolean;
+    }>
+  >(() => Promise.resolve({ data: null, isError: true })),
   poolCatalogue: null as SandboxCatalogue | null,
   poolDirectoryEntry: null as HostDirectoryEntry | null,
   poolDirectoryListeners: new Set<() => void>(),
@@ -517,7 +523,7 @@ vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => vi.fn() }));
 vi.mock("@/hooks/auth/use-auth-user-query", () => ({
   useAuthUser: () => ({
     data: host.poolUser,
-    refetch: () => Promise.resolve({ data: null, isError: false }),
+    refetch: () => host.authUserRefetch(),
   }),
 }));
 vi.mock(
@@ -981,6 +987,8 @@ beforeEach(() => {
   host.placementHostId = HOST_ID;
   host.poolControlsEnabled = false;
   host.poolUser = null;
+  host.authUserRefetch.mockReset();
+  host.authUserRefetch.mockResolvedValue({ data: null, isError: true });
   host.poolCatalogue = null;
   host.poolDirectoryEntry = null;
   host.poolDirectoryListeners.clear();

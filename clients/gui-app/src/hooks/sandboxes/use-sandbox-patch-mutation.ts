@@ -1,9 +1,11 @@
 import { refreshSandboxCostQueries } from "@/hooks/sandboxes/refresh-sandbox-cost-queries";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
-  useMutation,
-  useQueryClient,
-  type UseMutationResult,
-} from "@tanstack/react-query";
+  onWritePress,
+  useWritePress,
+  type WritePress,
+} from "@/hooks/use-write-press";
+import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import {
   SANDBOX_REFUSAL_CODE_NOT_FOUND,
   type SandboxPatchRequest,
@@ -59,28 +61,39 @@ export function useSandboxPatch(
   const binding = useHostBinding();
   const queryClient = useQueryClient();
   const runnerHost = useRunnerHost();
-  const mutation = useMutation({
+  const press = useWritePress();
+  const mutation = usePressCapturedMutation<
+    SandboxPatchOutcome,
+    Error,
+    SandboxPatchRequest,
+    WritePress,
+    SandboxPatchContext
+  >(press, {
     mutationKey: sandboxMutationKeys.patch(sandboxId),
     onMutate: (): SandboxPatchContext => ({
       directory: binding === null ? null : binding.directory,
       userId: signedInUserId(),
     }),
-    mutationFn: async (
-      request: SandboxPatchRequest,
-    ): Promise<SandboxPatchOutcome> => {
-      if (binding === null) {
-        throw new Error("Sign in to change this sandbox.");
-      }
-      const result = await binding.auth.patchSandbox(sandboxId, request);
-      if (result.kind === "ok") return "saved";
-      if (
-        result.kind === "refused" &&
-        result.code === SANDBOX_REFUSAL_CODE_NOT_FOUND
-      ) {
-        return "gone";
-      }
-      throw new Error(sandboxFailureMessage(result));
-    },
+    mutationFn: (request, write) =>
+      onWritePress(
+        write,
+        "sandboxes.patch",
+        "Couldn't save the sandbox's settings.",
+        async (): Promise<SandboxPatchOutcome> => {
+          if (binding === null) {
+            throw new Error("Sign in to change this sandbox.");
+          }
+          const result = await binding.auth.patchSandbox(sandboxId, request);
+          if (result.kind === "ok") return "saved";
+          if (
+            result.kind === "refused" &&
+            result.code === SANDBOX_REFUSAL_CODE_NOT_FOUND
+          ) {
+            return "gone";
+          }
+          throw new Error(sandboxFailureMessage(result));
+        },
+      ),
     onSettled: (_data, _error, _request, context) => {
       if (!settledForStartingAccount(context)) return;
       void context.directory?.refresh();
