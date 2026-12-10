@@ -625,12 +625,6 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     [],
   );
 
-  useEffect(() => {
-    if (editor === null || editor.isDestroyed) return;
-    onEditorReadyRef.current?.();
-    markStartupComposerReady();
-  }, [editor]);
-
   // The caret restored here was read from the draft at mount, so it is not
   // reported back: a newer draft that arrived while the editor was being
   // built keeps its own caret.
@@ -645,6 +639,12 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
         to: selection.to,
       }),
     );
+  }, [editor]);
+
+  useEffect(() => {
+    if (editor === null || editor.isDestroyed) return;
+    onEditorReadyRef.current?.();
+    markStartupComposerReady();
   }, [editor]);
 
   // Text typed while the window was starting lands where typing after the
@@ -800,7 +800,8 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     }
     if (
       !initialAutofocusSelectionPreparedRef.current &&
-      initialSelectionRef.current === null
+      initialSelectionRef.current === null &&
+      !caretPlacedRef.current
     ) {
       editor.commands.setTextSelection(editor.state.doc.content.size);
     }
