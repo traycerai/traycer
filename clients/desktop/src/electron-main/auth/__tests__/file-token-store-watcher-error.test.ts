@@ -20,7 +20,8 @@ import {
   watch,
   type FSWatcher,
 } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
+import process from "node:process";
 import { basename, dirname, join } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -279,18 +280,87 @@ describe("FileTokenStore watched directory spelling", () => {
     expect(watched).toEqual([canonical]);
   });
 
+  it("retries after native path resolution fails and catches up", async () => {
+    sandboxHome(tempDir);
+    const credentialsDir = dirname(cliCredentialsPath("development"));
+    mkdirSync(credentialsDir, { recursive: true, mode: 0o700 });
+    const canonical = realpathSync.native(credentialsDir);
+    const nativeRealpath = realpathSync.native;
+    const platform = Object.getOwnPropertyDescriptor(process, "platform");
+    const resolve = vi
+      .spyOn(realpathSync, "native")
+      .mockImplementationOnce(() => {
+        throw new Error("temporary native lookup failure");
+      })
+      .mockImplementation(nativeRealpath);
+    Object.defineProperty(process, "platform", {
+      configurable: true,
+      value: "win32",
+    });
+
+    const watched: string[] = [];
+    const store = new FileTokenStore({
+      environment: "development",
+      authnBaseUrl: "http://authn.watch-spelling.test",
+      watchImpl: (dir, listener) => {
+        watched.push(dir);
+        return watch(dir, listener);
+      },
+    });
+    stores.push(store);
+    try {
+      expect(watched).toEqual([]);
+      await writeCredentialsFile(
+        cliCredentialsPath("development"),
+        {
+          token: "written-during-resolution-failure",
+          refreshToken: "rt",
+          savedAt: new Date().toISOString(),
+          user: { id: "u1", email: "a@x", name: "A" },
+        },
+        0,
+      );
+      const delivered = Promise.withResolvers<TokenStoreChange>();
+      store.subscribe(delivered.resolve);
+      await vi.waitFor(
+        () => {
+          expect(watched).toEqual([canonical]);
+        },
+        { timeout: 5_000 },
+      );
+      expect((await delivered.promise).present).toBe(true);
+    } finally {
+      resolve.mockRestore();
+      if (platform === undefined) Reflect.deleteProperty(process, "platform");
+      else Object.defineProperty(process, "platform", platform);
+    }
+  });
+
   // Without the long spelling, libuv aborts the whole process on the first
   // event under a short (8.3) directory name.
   it.runIf(process.platform === "win32")(
     "survives a watch event under a verified short temp path",
     async () => {
-      const shortTempDir = execFileSync(
+      const result = spawnSync(
         "cmd.exe",
-        ["/d", "/c", `for %I in ("${tempDir}") do @echo %~sI`],
-        { encoding: "utf8" },
-      ).trim();
-      expect(shortTempDir.toLowerCase()).not.toBe(tempDir.toLowerCase());
-      expect(shortTempDir).toMatch(/~\d/u);
+        ["/d", "/c", "for %I in (.) do @echo %~fsI"],
+        {
+          cwd: tempDir,
+          encoding: "utf8",
+          windowsVerbatimArguments: true,
+        },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      const shortTempDir = result.stdout.trim();
+      const canonicalTempDir = realpathSync.native(tempDir);
+      expect(
+        shortTempDir.toLowerCase() !== canonicalTempDir.toLowerCase() &&
+          /~\d/u.test(shortTempDir),
+        `Windows must provide a usable short path alias for ${canonicalTempDir}`,
+      ).toBe(true);
+      expect(realpathSync.native(shortTempDir).toLowerCase()).toBe(
+        canonicalTempDir.toLowerCase(),
+      );
       sandboxHome(shortTempDir);
       const store = new FileTokenStore({
         environment: "development",
