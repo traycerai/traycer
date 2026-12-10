@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 
@@ -152,6 +152,18 @@ test("pressing the fold opens the old answers and pressing it again closes them"
 
 const OLD_MESSAGE_TO_PERSON = "Old message to you, sent before bots in tasks.";
 
+/**
+ * What a person sees of a message drawn as plain text is the message alone:
+ * the words the chat reads aloud and finds in. Its screen-reader label, "Sent
+ * message", is also there, in the element only a screen reader gets.
+ */
+async function expectReadsAsPlainText(message: Locator): Promise<void> {
+  await expect(message.locator("[data-spoken-text]")).toHaveText(
+    OLD_MESSAGE_TO_PERSON,
+  );
+  await expect(message.locator(".sr-only")).toHaveText("Sent message");
+}
+
 test("an old message to the person reads as plain text in the classic view, with no card", async ({
   page,
 }) => {
@@ -162,7 +174,7 @@ test("an old message to the person reads as plain text in the classic view, with
     .getByTestId("person-message-text")
     .filter({ hasText: OLD_MESSAGE_TO_PERSON });
   await expect(message).toHaveCount(1);
-  await expect(message).toHaveText(OLD_MESSAGE_TO_PERSON);
+  await expectReadsAsPlainText(message);
   await expect(page.getByText("Message to you", { exact: true })).toHaveCount(
     0,
   );
@@ -191,7 +203,7 @@ test("inside the opened Earlier conversation the old message to the person reads
     .getByTestId("person-message-text")
     .filter({ hasText: OLD_MESSAGE_TO_PERSON });
   await expect(message).toBeVisible();
-  await expect(message).toHaveText(OLD_MESSAGE_TO_PERSON);
+  await expectReadsAsPlainText(message);
   await expect(page.getByText("Message to you", { exact: true })).toHaveCount(
     0,
   );
