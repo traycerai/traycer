@@ -45,7 +45,7 @@ vi.mock("@/components/layout-editor/inspector/provider-limit-windows", () => ({
 import { OrderGroupList } from "@/components/layout-editor/inspector/rows/order-group-list";
 
 // The real catalog, in its own canonical order (codex, claude-code,
-// openrouter, kilocode, grok, huggingface, opencode, cursor, kimi) -
+// antigravity, opencode, openrouter, huggingface, cursor, grok, kilocode, kimi) -
 // not a hand picked subset. `writeArrangement` runs every write through
 // `normalizeArrangement`, which merges in any canonical id the stored order
 // is missing (`mergeOrder`, arrangement-persist.ts); starting from the full
@@ -215,26 +215,18 @@ describe("reordering the visible providers preserves the omitted ones' own slots
     fireEvent.keyDown(row("claude-code"), { key: "ArrowDown", altKey: true });
 
     const stored = useLayoutStore.getState().arrangement.usageProviders;
+    // Every hidden provider sitting between claude-code and kilocode -
+    // including openrouter - keeps its exact index across the move.
     expect(stored).toEqual([
       "codex",
       "kilocode",
+      "antigravity",
+      "opencode",
       "openrouter",
+      "huggingface",
+      "cursor",
+      "grok",
       "claude-code",
-      "grok",
-      "huggingface",
-      "opencode",
-      "cursor",
-      "kimi",
-    ]);
-    // openrouter's INDEX, specifically - not merely "still present" - is
-    // what "preserve omitted slots" actually claims: it sat between the two
-    // moved providers before and still does, at the same index, after.
-    expect(stored[2]).toBe("openrouter");
-    expect(stored.slice(4)).toEqual([
-      "grok",
-      "huggingface",
-      "opencode",
-      "cursor",
       "kimi",
     ]);
 

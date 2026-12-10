@@ -20,6 +20,31 @@ export interface SavedChatTabScrollState {
   readonly anchorRowKey?: string | null;
   readonly anchorIndex: number | null;
   readonly offset: number;
+  /** Other rows visible in the same detached view at save time. */
+  readonly readerAnchorFallbacks?: ReadonlyArray<{
+    readonly key: string;
+    readonly offset: number;
+  }>;
+  /** The paragraph the reader was reading in the anchor row. Absent in saved
+   *  states from older clients, and when the reader's anchor did not describe
+   *  the view saved. */
+  readonly readerAnchorReading?: SavedChatReaderAnchorReading;
+}
+
+/** A block's element in row `key`, named by what another width keeps: its
+ *  block, tag, a fingerprint of its first characters (not the text) and which
+ *  of the block's elements with that tag and fingerprint it is; its top below
+ *  the row's top as the reader saw it, and the row's width then. A row laid
+ *  out at another width puts it elsewhere in the row, and the restore places
+ *  the row so it is read where it was. */
+export interface SavedChatReaderAnchorReading {
+  readonly key: string;
+  readonly blockId: string;
+  readonly tagName: string;
+  readonly headFingerprint: string;
+  readonly occurrence: number;
+  readonly offsetInRow: number;
+  readonly rowWidth: number;
 }
 
 const DEFAULT_CHAT_TAB_SCROLL_STATE: SavedChatTabScrollState = {
@@ -31,6 +56,38 @@ const DEFAULT_CHAT_TAB_SCROLL_STATE: SavedChatTabScrollState = {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function validReaderAnchorFallbacks(value: unknown): boolean {
+  return (
+    value === undefined ||
+    (Array.isArray(value) &&
+      value.every(
+        (row: unknown) =>
+          isRecord(row) &&
+          typeof row.key === "string" &&
+          typeof row.offset === "number" &&
+          Number.isFinite(row.offset),
+      ))
+  );
+}
+
+function validReaderAnchorReading(value: unknown): boolean {
+  return (
+    value === undefined ||
+    (isRecord(value) &&
+      typeof value.key === "string" &&
+      typeof value.blockId === "string" &&
+      typeof value.tagName === "string" &&
+      typeof value.headFingerprint === "string" &&
+      typeof value.occurrence === "number" &&
+      Number.isInteger(value.occurrence) &&
+      value.occurrence >= 0 &&
+      typeof value.offsetInRow === "number" &&
+      Number.isFinite(value.offsetInRow) &&
+      typeof value.rowWidth === "number" &&
+      Number.isFinite(value.rowWidth))
+  );
 }
 
 function isSavedChatTabScrollState(
@@ -47,7 +104,9 @@ function isSavedChatTabScrollState(
     (typeof value.anchorIndex === "number" || value.anchorIndex === null) &&
     (value.anchorIndex === null || Number.isFinite(value.anchorIndex)) &&
     typeof value.offset === "number" &&
-    Number.isFinite(value.offset)
+    Number.isFinite(value.offset) &&
+    validReaderAnchorFallbacks(value.readerAnchorFallbacks) &&
+    validReaderAnchorReading(value.readerAnchorReading)
   );
 }
 
@@ -86,6 +145,15 @@ export function savedChatTabAnchorRowKey(
     }
   }
   return owner;
+}
+
+/** The mode `restoreChatTabState` answers with, whatever rows it is given:
+ *  it re-anchors a saved position but never changes its mode. */
+export function savedChatTabScrollMode(
+  identity: ChatTabPersistenceIdentity,
+): ChatTabScrollMode {
+  return (peekSavedChatTabState(identity) ?? DEFAULT_CHAT_TAB_SCROLL_STATE)
+    .mode;
 }
 
 /**
@@ -319,6 +387,33 @@ function slicePartCuttingAt(
     if (/^\d+$/.test(slice)) return key;
   }
   return null;
+}
+
+/** A replacement only for a missing saved row in a complete window. */
+export function restoreNeighboringChatAnchor(
+  saved: SavedChatTabScrollState | null,
+  restored: SavedChatTabScrollState,
+  rowKeys: ReadonlyArray<string>,
+): SavedChatTabScrollState | null {
+  if (
+    saved?.mode !== "free-scrolling" ||
+    restored.anchorMessageId !== null ||
+    savedAnchorTurnWasSplit(saved, rowKeys)
+  )
+    return null;
+  const ownerKey = savedChatTabAnchorRowKey(saved, rowKeys);
+  if (ownerKey !== null && rowKeys.includes(ownerKey)) return null;
+  const fallback = saved.readerAnchorFallbacks?.find(({ key }) =>
+    rowKeys.includes(key),
+  );
+  if (!fallback) return null;
+  return {
+    ...saved,
+    anchorMessageId: fallback.key,
+    anchorRowKey: null,
+    anchorIndex: rowKeys.indexOf(fallback.key),
+    offset: fallback.offset,
+  };
 }
 
 /**

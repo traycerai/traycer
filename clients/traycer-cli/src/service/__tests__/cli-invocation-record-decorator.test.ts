@@ -84,6 +84,12 @@ vi.mock("../cli-invocation-record", () => ({
   },
 }));
 
+// The recording service controller runs with outside-cgroup admission.
+vi.mock("../../host/cgroup-relocation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../host/cgroup-relocation")>()),
+  assertNotInsideHostUnit: async () => undefined,
+}));
+
 vi.mock("../../host/stop-intent", () => ({
   writeStopIntent: async () => {
     mocks.order.push("stop-intent");

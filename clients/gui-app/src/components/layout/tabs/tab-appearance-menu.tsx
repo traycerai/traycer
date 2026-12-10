@@ -206,6 +206,7 @@ function EpicOrganizationMenu(props: {
   return (
     <TaskOrganizationMenu
       taskId={epicId}
+      poolLabelFallback
       title={props.tab.name}
       canEdit={
         // A task still on this machine was created by this account here, so

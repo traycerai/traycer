@@ -48,6 +48,8 @@ export interface BrowserViewEntry {
    * by then the host frame that named the profile is long gone.
    */
   readonly profile: BrowserSessionProfile;
+  /** Resolved Electron session partition for this guest (`releaseIsolatedSessionStorage`). */
+  readonly partition: string;
   /** The guest itself. Capability code talks only to this. */
   readonly webContents: BrowserViewWebContents;
   readonly listeners: BrowserViewListenerMap;

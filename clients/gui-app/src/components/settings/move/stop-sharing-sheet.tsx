@@ -32,6 +32,7 @@ import {
   type StopChoice,
 } from "@/components/settings/move/stop-sharing-copy";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { STOP_NEEDS_CONNECTION } from "@/lib/environment/computer-needs-connection";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -44,7 +45,12 @@ import {
 
 export type { StopChoice, StopChoiceEntry, StopManagedRow, StopNeedsChoiceRow };
 
-export type StopPreviewStatus = "loading" | "ready" | "failed";
+/** `needs_connection`: the computer could not reach Traycer to read it (`computerNeedsConnection`). */
+export type StopPreviewStatus =
+  | "loading"
+  | "ready"
+  | "failed"
+  | "needs_connection";
 
 export function StopSharingSheet(props: {
   readonly open: boolean;
@@ -130,6 +136,14 @@ function StopSharingBody(props: {
             data-testid="stop-sharing-preview-failed"
           >
             Couldn't load what Personal manages here.
+          </p>
+        ) : null}
+        {props.previewStatus === "needs_connection" ? (
+          <p
+            className="text-ui-sm text-muted-foreground"
+            data-testid="stop-sharing-preview-needs-connection"
+          >
+            {STOP_NEEDS_CONNECTION}
           </p>
         ) : null}
         {previewReady ? (

@@ -72,6 +72,7 @@ export const SHIPPED_DEFAULT_VALUES: LayoutValues = {
   runningAgents: { shown: "shown", size: "full" },
   changedFiles: { shown: "shown", size: "full" },
   background: { shown: "shown", size: "full" },
+  sandboxes: { shown: "shown", size: "full" },
   todo: { shown: "shown", size: "full" },
   attachImage: { shown: "shown" },
   access: { size: "full" },
@@ -150,6 +151,7 @@ const COMPACT_VALUES: LayoutValues = {
   runningAgents: { shown: "shown", size: "chip" },
   changedFiles: { shown: "shown", size: "chip" },
   background: { shown: "shown", size: "chip" },
+  sandboxes: { shown: "shown", size: "chip" },
   todo: { shown: "shown", size: "chip" },
   access: { size: "chip" },
   model: {
@@ -225,6 +227,7 @@ export function effectiveLayoutValues(
     runningAgents: { ...base.runningAgents, ...overrides.runningAgents },
     changedFiles: { ...base.changedFiles, ...overrides.changedFiles },
     background: { ...base.background, ...overrides.background },
+    sandboxes: { ...base.sandboxes, ...overrides.sandboxes },
     todo: { ...base.todo, ...overrides.todo },
     attachImage: { ...base.attachImage, ...overrides.attachImage },
     access: { ...base.access, ...overrides.access },

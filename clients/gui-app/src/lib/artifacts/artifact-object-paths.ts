@@ -8,6 +8,23 @@ import type {
 } from "@/lib/sandbox/artifact-serving";
 import { isArtifactPath } from "@/lib/sandbox/artifact-serving/artifact-address";
 
+/**
+ * A file artifact's leaf filename (with extension): capture stores the stem in
+ * `folderName` and the full path in `relativePath`, so callers that display,
+ * classify or download the file read `relativePath`'s basename first.
+ */
+export function artifactFileName(
+  artifact: Pick<ArtifactProjection, "relativePath" | "folderName">,
+): string {
+  if (artifact.relativePath !== undefined && artifact.relativePath.length > 0) {
+    const segments = artifact.relativePath.split("/");
+    for (let i = segments.length - 1; i >= 0; i -= 1) {
+      if (segments[i].length > 0) return segments[i];
+    }
+  }
+  return artifact.folderName;
+}
+
 /** relativePath carries plain-folder prefixes; folderName remains the display leaf. */
 export function artifactTreePath(
   artifacts: ArtifactsSlice,

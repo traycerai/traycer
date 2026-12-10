@@ -6,17 +6,22 @@ import {
   readCredentialsFile,
   writeCredentialsFile,
 } from "@traycer/protocol/config/credentials";
+import type { HostPreviousAccountReadResponse } from "@traycer/protocol/host/previous-account";
 import {
   LegacyTeamHost,
   LEGACY_TEAM,
 } from "../../host/__tests__/legacy-team-host";
-import { CLI_ERROR_CODES } from "../../runner/errors";
+import { config } from "../../config";
+import { CLI_ERROR_CODES, CommandCancelled } from "../../runner/errors";
 import {
   hostEnrollmentRecordPath,
   hostTeamInstallTokenPath,
 } from "../../store/paths";
 import {
   AUTHN_UNREACHABLE_SENTENCE,
+  directoryNamesPersonsComputer,
+  directoryNamesTeamsComputer,
+  ENROLLED_HOST_ID,
   type InlineSignIn,
   inlineSignIn,
   inlineSignInCredentials,
@@ -28,12 +33,14 @@ import {
   mintedAnswer,
   RETAINED_SIGN_IN_WARNING,
   registerHostOnMachine,
+  registerHostWithIdOnMachine,
   signedInAcmeUser,
   signedInNonMemberUser,
   stagedTeamTokenFile,
   stubMintAnswer,
   TEAM_INSTALL_ROADS,
   TEAM_SLUG_SENTENCE,
+  VIEWER_CANNOT_ADD_COMPUTER_SENTENCE,
 } from "../../host/__tests__/team-install-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -100,10 +107,15 @@ const mocks = vi.hoisted(() => ({
   callOrder: [] as string[],
   credentialsPath: "",
   legacyHost: null as LegacyTeamHost | null,
+  previousAccountResponse: { held: false } as HostPreviousAccountReadResponse,
+  previousAccountError: null as Error | null,
+  holdProbe: vi.fn(),
+  previousRead: vi.fn(),
   resolveHostAuthMock: vi.fn(),
   validateIdentityMock: vi.fn(),
   createStoreBackedRevalidatorMock: vi.fn(),
   readHostOwnershipMock: vi.fn(),
+  readOwnTeamSeatRoleMock: vi.fn(),
   ensureHostMock: vi.fn(),
   runSignInPreflightMock: vi.fn(),
   runDeviceAuthFlowMock: vi.fn(),
@@ -167,6 +179,9 @@ vi.mock(
   },
 );
 
+vi.mock("../../host/previous-account-probe", () => ({
+  previousAccountHoldMayBePresent: mocks.holdProbe,
+}));
 vi.mock("../../internal/host-rpc", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../internal/host-rpc")>();
@@ -187,6 +202,12 @@ vi.mock("../../internal/host-rpc", async (importOriginal) => {
     callHostRpcWithDispatch: (
       ...callArgs: Parameters<typeof actual.callHostRpcWithDispatch>
     ) => {
+      if (callArgs[0] === "host.previousAccount.read") {
+        mocks.previousRead();
+        return mocks.previousAccountError === null
+          ? Promise.resolve(mocks.previousAccountResponse)
+          : Promise.reject(mocks.previousAccountError);
+      }
       if (mocks.legacyHost === null)
         throw new Error("No legacy host configured");
       return mocks.legacyHost.request(...callArgs);
@@ -194,11 +215,19 @@ vi.mock("../../internal/host-rpc", async (importOriginal) => {
   };
 });
 
+vi.mock("@traycer-clients/shared/host-client/team-seat-role", () => ({
+  readOwnTeamSeatRoleViaHttp: (
+    ...callArgs: Parameters<typeof mocks.readOwnTeamSeatRoleMock>
+  ) => mocks.readOwnTeamSeatRoleMock(...callArgs),
+}));
+
 vi.mock("../../auth/login-flow", () => ({
   runDeviceAuthFlow: async (
     ...callArgs: Parameters<typeof mocks.runDeviceAuthFlowMock>
   ) => mocks.runDeviceAuthFlowMock(...callArgs),
 }));
+
+const noBeginCommit = (): void => undefined;
 
 vi.mock("../../host/team-install-token", async (importOriginal) => {
   const actual =
@@ -210,7 +239,7 @@ vi.mock("../../host/team-install-token", async (importOriginal) => {
         typeof actual.withTeamTokenInstall
       >
     ) => {
-      if (environmentId === null) return run(null);
+      if (environmentId === null) return run(null, noBeginCommit);
       mocks.callOrder.push("team-token-prepare");
       const prepared: PreparedTeamTokenInstall | null =
         await mocks.teamTokenPreparationMock(
@@ -219,9 +248,9 @@ vi.mock("../../host/team-install-token", async (importOriginal) => {
           piped,
           readToken,
         );
-      if (prepared === null) return run(null);
+      if (prepared === null) return run(null, noBeginCommit);
       try {
-        return await run(prepared);
+        return await run(prepared, noBeginCommit);
       } finally {
         mocks.callOrder.push("team-token-finished");
       }
@@ -239,6 +268,7 @@ vi.mock("../../host/team-install-token", async (importOriginal) => {
 // unless a test stages one, so no test reads the developer's real home.
 vi.mock("../../host/pid-metadata", () => ({
   readHostPidMetadata: async () => mocks.pidMetadata,
+  readHostPidMetadataEvidence: async () => ({ kind: "absent" }),
 }));
 
 vi.mock("../../host/ensure", () => ({
@@ -293,12 +323,13 @@ import {
   type PreparedTeamTokenInstall,
 } from "../../host/team-install-token";
 import type { CommandContext } from "../../runner/runner";
-import type { HostEnsureResult } from "../../host/ensure";
+import type { EnsureHostOptions, HostEnsureResult } from "../../host/ensure";
 import type { HostProvisionServiceLifecycle } from "../../host/provision";
 import type { HostCredentialProvisionOutcome } from "../../host/credential-provisioning";
 import type { HostInstallAuthPreflight } from "../../host/install-auth";
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
 
+// The give names the team as the sign-in does, by its slug.
 const teamBindingFixture = {
   hostId: "host-local",
   environment: {
@@ -306,7 +337,7 @@ const teamBindingFixture = {
     ownerKind: "organization",
     ownerId: "organization-acme",
     roomId: "room-acme",
-    label: "Acme",
+    label: "acme",
   },
   explicit: true,
   enrolledByUserId: "member-1",
@@ -434,10 +465,17 @@ function inlineSignInDeviceFlow(token: string): () => Promise<InlineSignIn> {
   };
 }
 
+const RECOVERING_NOTE =
+  "host authorization not confirmed (the host is still recovering) - run `traycer host doctor` to see how to fix it";
+
 describe("buildHostEnsureCommand", () => {
   beforeEach(() => {
     mocks.pidMetadata = null;
     mocks.legacyHost = null;
+    mocks.previousAccountResponse = { held: false };
+    mocks.previousAccountError = null;
+    mocks.holdProbe.mockReset().mockResolvedValue(false);
+    mocks.previousRead.mockReset();
     // Every existing test predates the caller needing an explicit default -
     // set one so only the tests that care about auth override it.
     mocks.runSignInPreflightMock.mockResolvedValue(signedInPreflight());
@@ -452,6 +490,7 @@ describe("buildHostEnsureCommand", () => {
       kind: "valid",
       user: signedInAcmeUser(),
     });
+    mocks.readOwnTeamSeatRoleMock.mockResolvedValue("admin");
     mocks.completeTeamInstallMock.mockResolvedValue(teamBindingFixture);
     mocks.teamTokenPreparationMock.mockResolvedValue(null);
     mocks.waitForTeamTokenInstallMock.mockResolvedValue({
@@ -465,6 +504,7 @@ describe("buildHostEnsureCommand", () => {
     vi.unstubAllGlobals();
     mocks.callOrder = [];
     rmSync(hostEnrollmentRecordPath("production"), { force: true });
+    rmSync(hostEnrollmentRecordPath(config.environment), { force: true });
     rmSync(hostTeamInstallTokenPath("production"), { force: true });
     if (originalStdoutIsTTYDescriptor === undefined) {
       Reflect.deleteProperty(process.stdout, "isTTY");
@@ -501,6 +541,9 @@ describe("buildHostEnsureCommand", () => {
     );
 
     expect(result.data).toMatchObject({ teamBinding: teamBindingFixture });
+    expect(result.human).toBe(
+      "host already ready (version=1.2.3); belongs to acme",
+    );
 
     expect(mocks.completeTeamInstallMock).toHaveBeenCalledWith(
       "acme",
@@ -516,6 +559,93 @@ describe("buildHostEnsureCommand", () => {
     expect(mocks.callOrder.indexOf("sign-in-list-read")).toBeLessThan(
       mocks.callOrder.indexOf("ensure-enter"),
     );
+  });
+
+  // What the summary says of the credential probe while the give is pending.
+  // The probe judged the process the command started, before the give.
+  const pendingGiveProbes: readonly {
+    readonly probe: string;
+    readonly credentialProvision: HostCredentialProvisionOutcome;
+    readonly human: string;
+  }[] = [
+    {
+      probe:
+        "authorized the computer for the person, which the give ended: no note",
+      credentialProvision: { kind: "active", minted: true },
+      human: `started the registered host service (version=1.2.3); belongs to acme\n${RECOVERING_NOTE}`,
+    },
+    {
+      probe: "ended with the still-recovering note: printed once",
+      credentialProvision: { kind: "unreachable" },
+      human: `started the registered host service (version=1.2.3); ${RECOVERING_NOTE}; belongs to acme`,
+    },
+    {
+      probe: "ended with an update hint: printed as before",
+      credentialProvision: { kind: "unsupported" },
+      human: `started the registered host service (version=1.2.3); host authorization not confirmed - update the Traycer CLI using your install method, run \`traycer host update\`, then \`traycer login\`; belongs to acme\n${RECOVERING_NOTE}`,
+    },
+  ];
+
+  it.each(pendingGiveProbes)(
+    "ensure --team keeps its first line, names the team and ends still recovering, exit 0, when the give ends pending and the credential probe $probe",
+    async ({ credentialProvision, human }) => {
+      registerHostOnMachine();
+      mocks.ensureHostMock.mockResolvedValue(
+        baseEnsureResult({
+          action: "started",
+          serviceLifecycle: lifecycle({ postSwapAction: "start" }),
+        }),
+      );
+      mocks.maybeProvisionCredentialMock.mockResolvedValue(credentialProvision);
+      mocks.completeTeamInstallMock.mockRejectedValue(
+        new installAuthModule.TeamGivePending("acme"),
+      );
+
+      const result = await buildHostEnsureCommand(baseArgs({ team: "acme" }))(
+        fakeCtx(),
+      );
+
+      expect(result).toMatchObject({
+        data: {
+          teamBinding: null,
+          teamRecoveryPending: true,
+          credentialProvision: { kind: "recovery-pending" },
+        },
+        human,
+        exitCode: 0,
+      });
+    },
+  );
+
+  it("advises no forced restart of a host that does not answer when the give ends pending: the team line and the still-recovering line, with the JSON that says it did not answer", async () => {
+    registerHostOnMachine();
+    mocks.pidMetadata = { pid: 4242, websocketUrl: "ws://127.0.0.1:1/rpc" };
+    // The running process does not answer its activity probe.
+    const probed: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      probed.push(url);
+      throw new TypeError("fetch failed");
+    });
+    mocks.ensureHostMock.mockResolvedValue(
+      baseEnsureResult({ action: "noop", installGeneration: null }),
+    );
+    mocks.completeTeamInstallMock.mockRejectedValue(
+      new installAuthModule.TeamGivePending("acme"),
+    );
+
+    const result = await buildHostEnsureCommand(baseArgs({ team: "acme" }))(
+      fakeCtx(),
+    ).finally(() => {
+      vi.unstubAllGlobals();
+      mocks.pidMetadata = null;
+    });
+
+    expect(probed).toEqual(["http://127.0.0.1:1/activity"]);
+    expect(result).toMatchObject({
+      data: { teamRecoveryPending: true, hostResponsive: false },
+      human: `This computer belongs to acme.\n${RECOVERING_NOTE}`,
+      exitCode: 0,
+    });
   });
 
   it.each(
@@ -583,6 +713,106 @@ describe("buildHostEnsureCommand", () => {
     },
   );
 
+  it.each(TEAM_INSTALL_ROADS)(
+    "stops --team ensure for a Viewer on $road before anything is installed or started",
+    async ({ hostRegistered }) => {
+      if (hostRegistered) registerHostWithIdOnMachine(ENROLLED_HOST_ID);
+      const mintRequests = stubMintAnswer(mintedAnswer);
+      mocks.readOwnTeamSeatRoleMock.mockResolvedValue("viewer");
+      mocks.readHostOwnershipMock.mockResolvedValue(
+        directoryNamesPersonsComputer(),
+      );
+
+      await expect(
+        buildHostEnsureCommand(baseArgs({ team: "acme" }))(fakeCtx()),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.ENVIRONMENT_SEAT_WITHOUT_WRITE,
+        message: VIEWER_CANNOT_ADD_COMPUTER_SENTENCE,
+        exitCode: 1,
+      });
+
+      expect(mocks.callOrder).not.toContain("ensure-enter");
+      expect(mocks.ensureHostMock).not.toHaveBeenCalled();
+      expect(mocks.completeTeamInstallMock).not.toHaveBeenCalled();
+      expect(mocks.maybeProvisionCredentialMock).not.toHaveBeenCalled();
+      expect(mocks.legacyHost).toBeNull();
+      expect(mintRequests).toEqual([]);
+      expect(stagedTeamTokenFile()).toBeNull();
+    },
+  );
+
+  it("sends --team ensure for a Viewer whose registered computer is already the team's through the shared team completion step", async () => {
+    registerHostWithIdOnMachine(ENROLLED_HOST_ID);
+    mocks.readOwnTeamSeatRoleMock.mockResolvedValue("viewer");
+    mocks.readHostOwnershipMock.mockResolvedValue(
+      directoryNamesTeamsComputer(),
+    );
+    mocks.ensureHostMock.mockResolvedValue(
+      baseEnsureResult({ action: "noop", serviceLifecycle: null }),
+    );
+
+    const result = await buildHostEnsureCommand(baseArgs({ team: "acme" }))(
+      fakeCtx(),
+    );
+
+    expect(mocks.readHostOwnershipMock).toHaveBeenCalledWith(
+      "https://authn.test",
+      "test-token",
+      ENROLLED_HOST_ID,
+    );
+    expect(mocks.completeTeamInstallMock).toHaveBeenCalledOnce();
+    expect(result.data).toMatchObject({ teamBinding: teamBindingFixture });
+  });
+
+  it.each(TEAM_INSTALL_ROADS)(
+    "does not stop --team ensure on $road when the person's role is not read",
+    async ({ hostRegistered }) => {
+      if (hostRegistered) registerHostWithIdOnMachine(ENROLLED_HOST_ID);
+      const mintRequests = stubMintAnswer(mintedAnswer);
+      mocks.readOwnTeamSeatRoleMock.mockResolvedValue(null);
+      mocks.ensureHostMock.mockResolvedValue(
+        baseEnsureResult({
+          action: "started",
+          serviceLifecycle: lifecycle({ postSwapAction: "start" }),
+        }),
+      );
+
+      await buildHostEnsureCommand(baseArgs({ team: "acme" }))(fakeCtx());
+
+      expect(mocks.readHostOwnershipMock).not.toHaveBeenCalled();
+      expect(mocks.ensureHostMock).toHaveBeenCalledOnce();
+      expect(mocks.completeTeamInstallMock).toHaveBeenCalledTimes(
+        hostRegistered ? 1 : 0,
+      );
+      expect(mintRequests).toHaveLength(hostRegistered ? 0 : 1);
+    },
+  );
+
+  it("starts the host, then ends a Viewer's give with the sentence, when the directory did not answer before the start", async () => {
+    registerHostWithIdOnMachine(ENROLLED_HOST_ID);
+    mocks.readOwnTeamSeatRoleMock.mockResolvedValue("viewer");
+    mocks.readHostOwnershipMock
+      .mockResolvedValueOnce({ kind: "network-error" })
+      .mockResolvedValue(directoryNamesPersonsComputer());
+    const actual = await vi.importActual<
+      typeof import("../../host/install-auth")
+    >("../../host/install-auth");
+    mocks.completeTeamInstallMock.mockImplementation(
+      actual.completeTeamInstall,
+    );
+
+    await expect(
+      buildHostEnsureCommand(baseArgs({ team: "acme" }))(fakeCtx()),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.ENVIRONMENT_SEAT_WITHOUT_WRITE,
+      message: VIEWER_CANNOT_ADD_COMPUTER_SENTENCE,
+      exitCode: 1,
+    });
+
+    expect(mocks.ensureHostMock).toHaveBeenCalledOnce();
+    expect(mocks.readHostOwnershipMock).toHaveBeenCalledTimes(2);
+  });
+
   it("the CLI does not send a team target to a host that cannot transfer", async () => {
     registerHostOnMachine();
     mocks.resolveHostAuthMock.mockResolvedValue({
@@ -600,7 +830,6 @@ describe("buildHostEnsureCommand", () => {
         hostId: "host-local",
         owner: { kind: "user", id: "user-1" },
         kind: "personal",
-        remoteAccess: false,
       },
     });
     const legacyHost = new LegacyTeamHost();
@@ -747,6 +976,79 @@ describe("buildHostEnsureCommand", () => {
       expect(
         JSON.stringify(vi.mocked(ctx.output.human).mock.calls),
       ).not.toContain(MINTED_TOKEN);
+    });
+
+    it("a cancel signal during the held ensure clears the stage, and the abandoned ensure's lifecycle hook is refused", async () => {
+      stubMintAnswer(mintedAnswer);
+      const ensureBegan = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const hookOutcome = Promise.withResolvers<unknown>();
+      let passedHook: EnsureHostOptions["beforeLifecycleMutation"] = null;
+      mocks.ensureHostMock.mockImplementation(
+        async (opts: EnsureHostOptions) => {
+          passedHook = opts.beforeLifecycleMutation;
+          ensureBegan.resolve();
+          await release.promise;
+          try {
+            opts.beforeLifecycleMutation?.();
+            hookOutcome.resolve(null);
+          } catch (error) {
+            hookOutcome.resolve(error);
+          }
+          return baseEnsureResult({
+            action: "started",
+            serviceLifecycle: lifecycle({ postSwapAction: "start" }),
+            postSwapError: null,
+          });
+        },
+      );
+      const listenersBefore = process.listenerCount("SIGINT");
+
+      const settled = buildHostEnsureCommand(baseArgs({ team: "acme" }))(
+        fakeCtx(),
+      ).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      await ensureBegan.promise;
+      expect(typeof passedHook).toBe("function");
+      process.emit("SIGINT");
+      const rejection = await settled;
+
+      expect(rejection).toBeInstanceOf(CommandCancelled);
+      expect(rejection).toMatchObject({ signal: "SIGINT" });
+      expect(stagedTeamTokenFile()).toBeNull();
+      expect(process.listenerCount("SIGINT")).toBe(listenersBefore);
+
+      release.resolve();
+      expect(await hookOutcome.promise).toBeInstanceOf(CommandCancelled);
+      expect(mocks.waitForTeamTokenInstallMock).not.toHaveBeenCalled();
+      expect(stagedTeamTokenFile()).toBeNull();
+    }, 5_000);
+
+    it("leaves no signal listener installed while a no-op ensure waits for the team receipt", async () => {
+      stubMintAnswer(mintedAnswer);
+      const baseline = ["SIGINT", "SIGTERM", "SIGHUP"].map((signal) =>
+        process.listenerCount(signal),
+      );
+      let duringWait: number[] = [];
+      mocks.ensureHostMock.mockResolvedValue(
+        baseEnsureResult({ action: "noop", serviceLifecycle: null }),
+      );
+      mocks.waitForTeamTokenInstallMock.mockImplementation(async () => {
+        duringWait = ["SIGINT", "SIGTERM", "SIGHUP"].map((signal) =>
+          process.listenerCount(signal),
+        );
+        return { hostId: "host-local", environmentId: MINTED_ENVIRONMENT_ID };
+      });
+
+      const result = await buildHostEnsureCommand(baseArgs({ team: "acme" }))(
+        fakeCtx(),
+      );
+
+      expect(result.exitCode).toBe(0);
+      expect(mocks.waitForTeamTokenInstallMock).toHaveBeenCalledTimes(1);
+      expect(duringWait).toEqual(baseline);
     });
 
     it.each(MINT_FAILURES)(
@@ -1045,7 +1347,7 @@ describe("buildHostEnsureCommand", () => {
       credentialProvision: outcome,
     });
     expect(result.human ?? "").toContain(
-      "host authorization not confirmed (the host did not respond in time)",
+      "host authorization not confirmed (the host is still recovering)",
     );
   });
 
@@ -1080,6 +1382,54 @@ describe("buildHostEnsureCommand", () => {
     });
     expect(result.human ?? "").not.toContain("not signed in");
     expect(result.human ?? "").not.toContain("unprovisioned");
+  });
+
+  it("does not read previous-account settings on a healthy host", async () => {
+    mocks.ensureHostMock.mockResolvedValue(
+      baseEnsureResult({ action: "started" }),
+    );
+    const result = await buildHostEnsureCommand(baseArgs({}))(fakeCtx());
+    expect(result.exitCode).toBe(0);
+    expect(mocks.holdProbe).toHaveBeenCalledOnce();
+    expect(mocks.previousRead).not.toHaveBeenCalled();
+    expect(result.human).not.toContain(
+      "Previous account's settings are still here",
+    );
+  });
+
+  it("keeps a successful ensure when the previous-account read fails", async () => {
+    mocks.ensureHostMock.mockResolvedValue(
+      baseEnsureResult({ action: "started" }),
+    );
+    mocks.holdProbe.mockResolvedValue(true);
+    mocks.previousAccountError = new Error("not signed in");
+    const result = await buildHostEnsureCommand(baseArgs({}))(fakeCtx());
+    expect(result.exitCode).toBe(0);
+    expect(result.human).not.toContain(
+      "Previous account's settings are still here",
+    );
+    expect(result.human).toContain("started");
+  });
+
+  it("reports a held previous-account record after an ordinary successful Ensure", async () => {
+    mocks.ensureHostMock.mockResolvedValue(
+      baseEnsureResult({ action: "noop" }),
+    );
+    mocks.holdProbe.mockResolvedValue(true);
+    mocks.previousAccountResponse = {
+      held: true,
+      planRef: "ensure-plan",
+      settings: [{ providerId: "claude-code", count: 2 }],
+      signIns: 1,
+    };
+
+    const result = await buildHostEnsureCommand(baseArgs({}))(fakeCtx());
+
+    expect(result.exitCode).toBe(1);
+    expect(result.human).toContain(
+      "Previous account's settings are still here.",
+    );
+    expect(result.human).toContain("Remove them: traycer host remove-previous");
   });
 
   // Ticket 2: `--keep-installed` plumbs straight through to `ensureHost` -

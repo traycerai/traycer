@@ -1,6 +1,6 @@
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
-import { environmentCloudQueryKey } from "@/hooks/environment/use-environment-cloud";
-import { signInReadMeta } from "@/lib/auth/sign-in-moves";
+import type { EnvironmentHostListResponseV12 } from "@traycer/protocol/host/environment/contracts";
+import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import { removalLabel } from "@/components/settings/details/details-copy";
 import { hostListEnvironmentId } from "@/hooks/environment/environment-host-list-key";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -25,8 +25,6 @@ type SecretsList = ResponseOfMethod<
   HostRpcRegistry,
   "environment.secrets.list"
 >;
-
-type HostList = ResponseOfMethod<HostRpcRegistry, "environment.host.list">;
 
 const FAILED_STATES = new Set(["failed", "not_applied"]);
 
@@ -224,13 +222,12 @@ async function readSecretsList(
   // `environmentCloud` is the sign-in of the viewer the key already names.
   // eslint-disable-next-line @tanstack/query/exhaustive-deps
   return context.queryClient.fetchQuery({
-    queryKey: environmentCloudQueryKey(
+    ...environmentCloudQuery(
       "environment.secrets.list",
       { environmentId },
       viewerId,
       [],
     ),
-    meta: signInReadMeta(viewerId, null),
     queryFn: () =>
       context.environmentCloud("environment.secrets.list", { environmentId }),
     staleTime: 0,
@@ -248,7 +245,7 @@ function cachedSandboxIds(
 ): ReadonlySet<string> | null {
   const viewerId = useAuthStore.getState().contextMetadata?.userId ?? "";
   const list = context.queryClient
-    .getQueriesData<HostList>({
+    .getQueriesData<EnvironmentHostListResponseV12>({
       predicate: (query) =>
         hostListEnvironmentId(query.queryKey) === environmentId &&
         query.queryKey.at(-1) === viewerId,

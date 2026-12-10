@@ -43,6 +43,7 @@ import { MobileStripFormScope } from "@/components/layout/tabs/mobile-strip-form
 import { CommandPaletteProvider } from "@/providers/command-palette-provider";
 import { HostCredentialProvisionProvider } from "@/providers/host-credential-provision-provider";
 import { SettingsSaveCoordinatorProvider } from "@/providers/settings-save-coordinator-provider";
+import { SettingsEnvironmentPickPersistLifecycleBridge } from "@/providers/settings-environment-pick-persist-lifecycle-bridge";
 import { BotDraftsPersistLifecycleBridge } from "@/providers/bot-drafts-persist-lifecycle-bridge";
 import { AccountPreferencesGate } from "@/providers/account-preferences-gate";
 import { EpicCanvasPersistLifecycleBridge } from "@/providers/epic-canvas-persist-lifecycle-bridge";
@@ -65,6 +66,7 @@ import { ChatRecordsStreamMount } from "@/providers/chat-records-stream-mount";
 import { WorktreeChangedStreamMount } from "@/providers/worktree-changed-stream-mount";
 import { LandingDraftMirrorMount } from "@/hooks/drafts/use-landing-draft-mirror";
 import {
+  ProfileUsageRetirementsMount,
   ProvidersChangedDefaultHostMount,
   ProvidersChangedStreamMount,
 } from "@/providers/providers-changed-stream-mount";
@@ -79,16 +81,19 @@ import { WindowsBridgeProvider } from "@/providers/windows-bridge-provider";
 import { AppTelemetryBridge } from "@/providers/app-telemetry-bridge";
 import { withStartupNavigationIntent } from "@/lib/host/startup-navigation-intent";
 import { createAppRouter, type AppRouter } from "@/router";
+import { useStartPageShown } from "@/hooks/host/use-start-page-shown";
 // Side-effect import: installs the WCO → `.wco` class bridge at module
 // load (mirrors `theme-applier.ts`). The class drives the `wco:`
 // Tailwind variant so titlebar insets toggle on fullscreen.
 import "@/lib/window-controls-overlay";
 import { startMainThreadBlockProbe } from "@/lib/perf/main-thread-block-probe";
+import { markStartupFirstPaint } from "@/lib/perf/startup-marks";
 import { appLogger, describeLogError } from "@/lib/logger";
 
 // Surface renderer main-thread stalls (Long Tasks) so slow-feeling RPCs caused
 // by a busy main thread are visible directly. Gated to dev / opt-in.
 startMainThreadBlockProbe();
+markStartupFirstPaint();
 import { QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
 import type { RemoteHostFetcher } from "@traycer-clients/shared/host-client/remote-fetcher";
@@ -252,7 +257,8 @@ export function TraycerApp(props: TraycerAppProps): ReactNode {
                         is up, for as long as the runtime lives. */}
                       <DoorClearStatusRead />
                       <HostCompatibilityProvider>
-                        <HostReadinessControllerProvider
+                        <AppHostReadinessController
+                          router={router}
                           onConfigureShell={configureShell}
                           onOpenSettings={openSettings}
                         >
@@ -262,7 +268,7 @@ export function TraycerApp(props: TraycerAppProps): ReactNode {
                           >
                             <TraycerAuthenticatedRuntime router={router} />
                           </RootErrorBoundary>
-                        </HostReadinessControllerProvider>
+                        </AppHostReadinessController>
                       </HostCompatibilityProvider>
                     </HostRuntimeProvider>
                   </KeybindingProvider>
@@ -278,6 +284,29 @@ export function TraycerApp(props: TraycerAppProps): ReactNode {
         </WindowsBridgeProvider>
       </LazyMotion>
     </RunnerHostProvider>
+  );
+}
+
+/**
+ * The readiness controller, told whether the window shows its Start page.
+ * Its own component, under the windows bridge, because that answer reads the
+ * window's hydrated tabs, and a change re-renders only this.
+ */
+function AppHostReadinessController(props: {
+  readonly router: AppRouter;
+  readonly onConfigureShell: () => void;
+  readonly onOpenSettings: () => void;
+  readonly children: ReactNode;
+}): ReactNode {
+  const startPageShown = useStartPageShown(props.router);
+  return (
+    <HostReadinessControllerProvider
+      onConfigureShell={props.onConfigureShell}
+      onOpenSettings={props.onOpenSettings}
+      startPageShown={startPageShown}
+    >
+      {props.children}
+    </HostReadinessControllerProvider>
   );
 }
 
@@ -301,6 +330,7 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
           <HostCredentialProvisionProvider>
             <EpicSessionLifecycleBridge>
               <SettingsSaveCoordinatorProvider>
+                <SettingsEnvironmentPickPersistLifecycleBridge />
                 <BotDraftsPersistLifecycleBridge>
                   <EpicCanvasPersistLifecycleBridge>
                     <LandingTerminalPersistLifecycleBridge>
@@ -312,6 +342,7 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
                       <ViewReplicaLifecycleMount />
                       <HistoryLocalContributionMount />
                       <HostStreamProvider>
+                        <ProfileUsageRetirementsMount />
                         <HostScopeReady scope="default-host">
                           <WorktreeChangedStreamMount />
                           <ProvidersChangedDefaultHostMount />

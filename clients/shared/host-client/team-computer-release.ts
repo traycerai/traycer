@@ -6,7 +6,29 @@ export type TeamComputerReleaseResult =
   | { readonly kind: "not-computer" }
   | { readonly kind: "read-only-seat" }
   | { readonly kind: "unauthorized" }
-  | { readonly kind: "network-error" };
+  /** The cloud answered with a refusal, or the request provably never left. */
+  | { readonly kind: "network-error" }
+  /** The request may have reached the cloud and no answer came back. */
+  | { readonly kind: "no-answer" };
+
+/** Failures of the connection itself: no request was written to it. */
+const NEVER_SENT_CODES = new Set([
+  "ECONNREFUSED",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "UND_ERR_CONNECT_TIMEOUT",
+]);
+
+function requestNeverLeft(error: unknown): boolean {
+  const cause = error instanceof Error ? error.cause : null;
+  return (
+    typeof cause === "object" &&
+    cause !== null &&
+    "code" in cause &&
+    typeof cause.code === "string" &&
+    NEVER_SENT_CODES.has(cause.code)
+  );
+}
 
 /**
  * Claims the computer for the signed-in team member. The existing team-release
@@ -53,8 +75,13 @@ export async function releaseTeamComputerViaHttp(
     )
       return { kind: "not-computer" };
     return { kind: "network-error" };
-  } catch {
-    return { kind: "network-error" };
+  } catch (error) {
+    // Only a connection that was never made proves the cloud did not get the
+    // release. A wait that ran out, or a connection lost after it was made,
+    // leaves a release the cloud may still take.
+    return !abort.signal.aborted && requestNeverLeft(error)
+      ? { kind: "network-error" }
+      : { kind: "no-answer" };
   } finally {
     abort.clear();
   }

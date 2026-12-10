@@ -136,15 +136,15 @@ describe("isTransientUnavailableReason", () => {
 });
 
 describe("buildProviderRateLimitEnvelope", () => {
-  it("drops an available legacy Antigravity snapshot from the envelope", () => {
+  it("retains an available Antigravity snapshot from the CLI usage reader", () => {
     const envelope = buildProviderRateLimitEnvelope(
       undefined,
       response(ANTIGRAVITY_GOOD),
       1_000,
     );
 
-    expect(envelope.latest).toBeNull();
-    expect(envelope.lastGood).toBeNull();
+    expect(envelope.latest).toEqual(ANTIGRAVITY_GOOD);
+    expect(envelope.lastGood).toEqual(ANTIGRAVITY_GOOD);
   });
 
   it("cold start (no previous envelope): a good reading becomes latest and lastGood", () => {

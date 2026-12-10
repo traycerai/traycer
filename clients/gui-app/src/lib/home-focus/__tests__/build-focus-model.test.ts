@@ -565,6 +565,7 @@ describe("buildFocusModel", () => {
               taskTitle: "Storefront",
               sessions: [
                 {
+                  openedBy: "agent",
                   sessionId: "session-1",
                   scope: { kind: "epic", epicId: "epic-1" },
                   hostId: "host-a",
@@ -581,6 +582,7 @@ describe("buildFocusModel", () => {
                       viewed: false,
                       drivenBy: [],
                       boundWindowId: null,
+                      nativePlacement: null,
                     },
                   ],
                 },

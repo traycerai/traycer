@@ -13,6 +13,10 @@ import {
   getNegotiatedHostMethods,
   subscribeNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  getNegotiatedStreamMethodVersions,
+  subscribeNegotiatedStreamVersions,
+} from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import { queryClient } from "@/lib/query-client";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
@@ -95,6 +99,14 @@ export function useServingPeerHostId(): string | null {
   );
 }
 
+/** The pool serves while no effective computer is available to query. */
+export function usePoolWithoutComputer(): boolean {
+  return useSelectionAuthorityStore(
+    (state) =>
+      state.servingPeer?.kind === "pool" && state.effectiveHostId === null,
+  );
+}
+
 function subscribeQueryCache(onChange: () => void): () => void {
   return queryClient.getQueryCache().subscribe(onChange);
 }
@@ -113,6 +125,13 @@ export function useHostServingDecision(
       ? null
       : getNegotiatedHostMethods(peerHostId),
   );
+  const streamMethods = useSyncExternalStore(
+    subscribeNegotiatedStreamVersions,
+    () =>
+      peerHostId === null
+        ? null
+        : getNegotiatedStreamMethodVersions(peerHostId),
+  );
   const servingPeer = peerHostId === null ? null : findHostById(peerHostId);
   const teamPeerId =
     servingPeer !== null && isTeamComputer(servingPeer)
@@ -130,8 +149,9 @@ export function useHostServingDecision(
     () => ({
       servingPeer,
       servingPeerMethods: methods,
+      servingPeerStreamMethods: streamMethods,
       servingPeerEnvironmentId: environmentId,
     }),
-    [environmentId, methods, servingPeer],
+    [environmentId, methods, servingPeer, streamMethods],
   );
 }

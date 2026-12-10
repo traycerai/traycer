@@ -71,8 +71,11 @@ describe("startPendingLoginItemRevisionMonitor", () => {
       intervalMs: INTERVAL_MS,
     });
 
-    await ticks(3);
+    await ticks(2);
+    expect(vi.getTimerCount()).toBe(1);
+    await ticks(1);
     expect(refresh).toHaveBeenCalledTimes(3);
+    expect(vi.getTimerCount()).toBe(0);
 
     refresh.mockClear();
     isQuarantined.mockClear();
@@ -121,6 +124,10 @@ describe("startPendingLoginItemRevisionMonitor", () => {
 
     await ticks(1);
     expect(refresh).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(1);
+
+    await ticks(1);
+    expect(vi.getTimerCount()).toBe(0);
 
     refresh.mockClear();
     await ticks(4);

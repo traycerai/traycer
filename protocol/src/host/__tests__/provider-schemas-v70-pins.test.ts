@@ -17,6 +17,7 @@ import {
   providerManagedInstallErrorReasonSchemaV70,
   providerManagedInstallStateSchemaV70Preimage,
   providersListRequestSchema,
+  providersListRequestSchemaV1016,
   providersListRequestSchemaV70,
   providersListResponseSchema,
   providersListResponseSchemaV60,
@@ -241,7 +242,7 @@ describe("the v7-era schemas are distinct objects from the canonical live ones",
     expect(v80.requestSchema).toBe(providersListRequestSchema);
     expect(v90.requestSchema).toBe(providersListRequestSchema);
     expect(v92.requestSchema).toBe(providersListRequestSchema);
-    expect(head.requestSchema).toBe(providersListRequestSchema);
+    expect(head.requestSchema).toBe(providersListRequestSchemaV1016);
     expect(v70.requestSchema).not.toBe(providersListRequestSchemaV70);
   });
 
@@ -822,6 +823,8 @@ describe("downgradeProviderCliStateToV10 strips every later-than-v1.0 field", ()
         version: "1.2.3",
       },
       cliBinaryResolved: false,
+      antigravityCliPicker: true,
+      antigravityCli: { path: "/usr/local/bin/agy", version: "1.5.23" },
       autoJudge: "traycer",
       nativeSubagents: true,
       managedLines: [

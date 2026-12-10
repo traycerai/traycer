@@ -433,13 +433,13 @@ describe("sandboxIdleLine", () => {
     ).toBe("Destroyed after 30 min idle");
   });
 
-  it("takes the 30-minute default when the row sets no idle period", () => {
+  it("takes the 10-minute default when the row sets no idle period", () => {
     expect(sandboxIdleLine(summaryOf({ idleMinutes: null }), "awake")).toBe(
-      "Suspends after 30 min idle",
+      "Suspends after 10 min idle",
     );
     expect(
       sandboxIdleLine(summaryOf({ burst: true, idleMinutes: null }), "awake"),
-    ).toBe("Destroyed after 30 min idle");
+    ).toBe("Destroyed after 10 min idle");
   });
 
   it("words an hour boundary, a whole number of hours and a fractional one", () => {

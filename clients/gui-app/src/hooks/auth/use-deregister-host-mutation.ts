@@ -1,3 +1,4 @@
+import { refreshComputerPlacementReads } from "@/hooks/environment/environment-host-list-key";
 import {
   useMutation,
   useQueryClient,
@@ -105,6 +106,7 @@ export function useDeregisterHostFromAccount(
         queryKey: authQueryKeys.registeredHosts(context.auth, context.userId),
       });
     },
+    onSettled: () => refreshComputerPlacementReads(queryClient, hostId),
     onError: (error) => toastFromAuthError(error, "Couldn't remove this host."),
   });
 }

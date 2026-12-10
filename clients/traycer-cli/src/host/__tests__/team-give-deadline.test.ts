@@ -259,7 +259,11 @@ vi.mock(
       await importOriginal<
         typeof import("@traycer-clients/shared/host-client/host-ownership")
       >();
-    return { ...actual, readHostOwnershipViaHttp: mocks.readHostOwnershipMock };
+    return {
+      ...actual,
+      readHostOwnershipViaHttp: mocks.readHostOwnershipMock,
+      readHostOwnershipWithin: mocks.readHostOwnershipMock,
+    };
   },
 );
 
@@ -316,6 +320,7 @@ const personalBinding = {
   explicit: false,
   enrolledByUserId: null,
   canUnbind: false,
+  sharingGeneration: null,
 };
 
 const teamBinding = {
@@ -528,6 +533,9 @@ function stubAuthn(tokenLifetimeSeconds: number): void {
   );
 }
 
+/** The computer takes a give and publishes the process that replaces the one it was sent to. */
+let restartedForTheGive = false;
+
 function answerHost(): void {
   mocks.requestMock.mockImplementation(
     async (method: string, openToken: unknown) => {
@@ -537,6 +545,7 @@ function answerHost(): void {
         case "environment.move.stage":
           return moveStage();
         case "environment.move.start":
+          restartedForTheGive = true;
           return moveOutcome("running");
         case "environment.status":
           statusAskedAtMs.push(Date.now());
@@ -759,7 +768,12 @@ beforeEach(async () => {
     userId: USER_ID,
   });
   mocks.readHostPidMetadataMock.mockReset();
-  mocks.readHostPidMetadataMock.mockResolvedValue(hostMetadata());
+  restartedForTheGive = false;
+  mocks.readHostPidMetadataMock.mockImplementation(async () =>
+    restartedForTheGive
+      ? { ...hostMetadata(), startedAt: "2026-11-15T00:00:01.000Z" }
+      : hostMetadata(),
+  );
   mocks.validateIdentityMock.mockReset();
   mocks.validateIdentityMock.mockResolvedValue({
     kind: "valid",
@@ -772,7 +786,8 @@ beforeEach(async () => {
       hostId: HOST_ID,
       owner: { kind: "user", id: USER_ID },
       kind: "personal",
-      remoteAccess: false,
+      sharingGeneration: null,
+      environmentId: null,
     },
   });
   vi.useFakeTimers();
@@ -873,7 +888,8 @@ describe("the team give's readiness poll", () => {
         hostId: HOST_ID,
         owner,
         kind: "personal" as const,
-        remoteAccess: false,
+        sharingGeneration: null,
+        environmentId: null,
       },
     });
     mocks.readHostOwnershipMock.mockReset();

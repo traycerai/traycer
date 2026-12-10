@@ -76,10 +76,10 @@ function facts(smallerShapeAffordable: boolean): SandboxSetupLineFacts {
     regionLabel: "US East",
     shapeLabel: "2 vCPU · 4 GB",
     smallerShapeAffordable,
-    offeredAgents: null,
     sandboxAwake: null,
     sandboxStoppable: true,
     sandboxResting: false,
+    sandboxWakeRefusalMessage: null,
   };
 }
 
@@ -143,6 +143,7 @@ function mountRefusal(
     <SandboxSetupLine
       stage={refused(configuration, failure)}
       name="api-refactor"
+      harnessId="traycer"
       facts={facts(smallerShapeAffordable)}
       actions={actions}
     />,
@@ -165,7 +166,6 @@ describe("withdrawing a message from every refusal or failure", () => {
     { kind: "refused", message: "Try another region" },
     { kind: "no-provider" },
     { kind: "traycer-off" },
-    { kind: "agent-not-offered", harnessId: "codex" },
     { kind: "agent-setup-failed", detail: "Install failed" },
     { kind: "not-sent" },
     { kind: "settings", code: "settings" },
@@ -387,13 +387,13 @@ describe("SandboxSetupLine's refusal whose answer never came", () => {
 });
 
 describe("SandboxSetupLine's agent refusals", () => {
-  it("names an unoffered agent and offers model, terminal, and host remedies", () => {
+  it("names the selected agent and offers model, terminal, and host remedies", () => {
     const onChooseModel = vi.fn();
     const onOpenTerminal = vi.fn();
     const onChooseAnotherHost = vi.fn();
     const line = mountRefusal(
       { kind: "personal" },
-      { kind: "agent-not-offered", harnessId: "codex" },
+      { kind: "no-provider" },
       false,
       {
         ...ACTIONS,
@@ -404,7 +404,7 @@ describe("SandboxSetupLine's agent refusals", () => {
     );
 
     expect(line.textContent).toContain(
-      "Codex doesn't run on sandboxes. Choose a Traycer model to run agents here.",
+      "Traycer Inference can't run on api-refactor.",
     );
     expect(buttonLabels(line)).toEqual([
       "Choose a model",
@@ -418,6 +418,19 @@ describe("SandboxSetupLine's agent refusals", () => {
     expect(onChooseModel).toHaveBeenCalledOnce();
   });
 
+  it("hides Choose a model when the caller explicitly withholds it", () => {
+    const line = mountRefusal(
+      { kind: "personal" },
+      { kind: "no-provider" },
+      false,
+      { ...ACTIONS, onChooseModel: null },
+    );
+
+    expect(
+      within(line).queryByRole("button", { name: "Choose a model" }),
+    ).toBeNull();
+  });
+
   // Traycer Inference is the sandbox's own switch, which no Settings page
   // reaches: the line names it and links no Providers, on a team's sandbox as
   // on Personal's. Choose a model leads every agent refusal.
@@ -425,12 +438,12 @@ describe("SandboxSetupLine's agent refusals", () => {
     [
       "its Traycer Inference is off",
       { kind: "traycer-off" },
-      "Traycer Inference is off on api-refactor, so agents can't run on it.",
+      "Traycer Inference is off on api-refactor.",
     ],
     [
-      "Traycer Inference is on and still runs nothing",
+      "Traycer Inference is on but unavailable",
       { kind: "no-provider" },
-      "Agents can't run on api-refactor.",
+      "Traycer Inference can't run on api-refactor.",
     ],
     [
       "the agent's install failed",
@@ -506,6 +519,24 @@ describe("SandboxSetupLine's failed start", () => {
 
     expect(toggle.textContent).toContain("SBX-0412");
     expect(screen.queryByTestId("sandbox-setup-line-detail")).toBeNull();
+  });
+
+  it("keeps the generic resume heading when no matching stopped-row fact is present", () => {
+    renderWithQueryClient(
+      <SandboxSetupLine
+        stage={{
+          ...created(),
+          failure: { kind: "failed", code: "wake", step: "booting" },
+        }}
+        name="api-refactor"
+        facts={facts(false)}
+        actions={ACTIONS}
+      />,
+    );
+
+    expect(screen.getByTestId("sandbox-setup-line").textContent).toContain(
+      "Couldn't resume api-refactor",
+    );
   });
 
   it("shows and copies a pre-create failure's reference before a sandbox id exists", async () => {

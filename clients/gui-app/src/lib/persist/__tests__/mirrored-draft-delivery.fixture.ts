@@ -26,7 +26,10 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
-import { RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS } from "@/lib/drafts/draft-capability";
+import {
+  DRAFT_LIST_OPTIONS,
+  RELEASED_DRAFT_UPSERT_OPTIONS,
+} from "@/lib/drafts/draft-capability";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -97,16 +100,23 @@ async function beginSuccessorUpsert(
     requestId: () => crypto.randomUUID(),
     handlers: {},
   });
-  const { callerVersion } = RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS;
-  messenger.setHandlerAtVersion("drafts.list", callerVersion, () => ({
-    drafts: [...(hostRows?.values() ?? [])],
-    tombstones: [],
-    snapshotSeq: 0,
-  }));
-  messenger.setHandlerAtVersion("drafts.upsert", callerVersion, ({ draft }) => {
-    sent.resolve(draft);
-    return acknowledged.promise;
-  });
+  messenger.setHandlerAtVersion(
+    "drafts.list",
+    DRAFT_LIST_OPTIONS.callerVersion,
+    () => ({
+      drafts: [...(hostRows?.values() ?? [])],
+      tombstones: [],
+      snapshotSeq: 0,
+    }),
+  );
+  messenger.setHandlerAtVersion(
+    "drafts.upsert",
+    RELEASED_DRAFT_UPSERT_OPTIONS.callerVersion,
+    ({ draft }) => {
+      sent.resolve(draft);
+      return acknowledged.promise;
+    },
+  );
   messenger.setHandlerAtVersion(
     "drafts.delete",
     { major: 1, minor: 0 },
@@ -1226,15 +1236,18 @@ function registerResumedOpenings(
                 },
               }),
             );
-            const { callerVersion } = RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS;
-            messenger.setHandlerAtVersion("drafts.list", callerVersion, () => ({
-              drafts: [],
-              tombstones: [],
-              snapshotSeq: 0,
-            }));
+            messenger.setHandlerAtVersion(
+              "drafts.list",
+              DRAFT_LIST_OPTIONS.callerVersion,
+              () => ({
+                drafts: [],
+                tombstones: [],
+                snapshotSeq: 0,
+              }),
+            );
             messenger.setHandlerAtVersion(
               "drafts.upsert",
-              callerVersion,
+              RELEASED_DRAFT_UPSERT_OPTIONS.callerVersion,
               upsert,
             );
             next.mirror.bindLandingAdoptionHost(target.hostId);

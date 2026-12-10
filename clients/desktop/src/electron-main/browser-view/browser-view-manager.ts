@@ -10,6 +10,7 @@ import type { NativeCaptureDrawSignal } from "./capture/cdp-screencast-source";
 import type { NativeCaptureSource } from "./capture/native-capture-source";
 import type { RelayedDialog } from "./capture/native-dialog-relay";
 import { RunnerHostEvent } from "../../ipc-contracts/ipc-channels";
+import { BROWSER_VIEW_CERTIFICATE_ERROR_REASON } from "@traycer-clients/shared/platform/browser-view";
 import type {
   BrowserViewAttachSurface,
   BrowserViewCapturePageResult,
@@ -21,6 +22,7 @@ import type {
   BrowserViewElectronTabControlOrigin,
   BrowserViewGuestHeldInputReport,
   BrowserViewPagePromptAnswer,
+  BrowserViewPasskeyPickerAnswer,
   BrowserViewElectronViewport,
   BrowserViewNativeTabCapability,
   BrowserViewTileKey,
@@ -29,6 +31,7 @@ import type {
 import type { PipCaptureIpcPayload } from "../../ipc-contracts/pip-capture-types";
 import { registrableDomainForUrl } from "@traycer/protocol/host/browser/registrable-domain";
 import { noteHeldGuestFocus } from "../app/held-guest-focus";
+import { notifyNativeTabClosedObserver } from "./native-tab-close-observer";
 import { describeLogError, log } from "../app/logger";
 import {
   isAllowedGuestNavigationUrl,
@@ -38,10 +41,11 @@ import {
 import type {
   BrowserSessionCertificateErrorChange,
   BrowserSessionDownloadChange,
+  BrowserSessionPasskeyRequest,
   BrowserSessionProfile,
-  BrowserSessionProfileRequest,
 } from "./browser-session";
 import type {
+  BrowserSessionReleaseRequest,
   BrowserViewCapturedImage,
   BrowserViewElectronTabCdpDispatch,
   BrowserViewEnsureTab,
@@ -100,6 +104,8 @@ import {
   type BrowserViewGuestReset,
 } from "./manager/browser-view-guest-rest";
 import { BrowserViewPagePrompts } from "./manager/browser-view-page-prompts";
+import { BrowserViewPasskeyPickers } from "./manager/browser-view-passkey-pickers";
+import { isRemotePartitionSession } from "./remote-network/remote-networks";
 import {
   BrowserViewNativeCapture,
   type BrowserViewNativeDialogEvent,
@@ -223,7 +229,18 @@ interface BrowserViewManagerOptions {
   readonly onCertificateError: (
     listener: (change: BrowserSessionCertificateErrorChange) => void,
   ) => () => void;
+  readonly onPasskeyRequest: (
+    listener: (request: BrowserSessionPasskeyRequest) => boolean,
+  ) => () => void;
   readonly onWindowChange: (listener: () => void) => () => void;
+  /**
+   * A tab whose page crashed is coming back: Reload or an address reached
+   * it, or a tile showed it again. The crash closed its guest, so its home is
+   * told (`replaced`) and places the tab again in a new guest.
+   */
+  readonly onCrashedGuestReplaced: (
+    capability: BrowserViewNativeTabCapability,
+  ) => void;
   /**
    * This desktop's local host id, read at navigate time. `file:` is only
    * honored for a tab whose owning host IS this desktop (co-located); a remote
@@ -262,9 +279,24 @@ interface BrowserViewManagerOptions {
    * `browser-session.ts` publishes the in-flight clear per partition and
    * provisioning waits on it there - see `pendingBrowserViewPartitionRelease`.
    */
+  readonly resolvePartition: (
+    input: BrowserViewEnsureTab,
+  ) => string | Promise<string>;
   readonly releaseSessionStorage: (
-    request: BrowserSessionProfileRequest,
+    request: BrowserSessionReleaseRequest,
   ) => void;
+  /**
+   * Flushes any pending remote-partition cookie observer window when the last
+   * live guest tab using `partition` closes.
+   */
+  readonly onPartitionLastTabClosed: (partition: string) => Promise<void>;
+  /**
+   * Whether a `primary` guest's partition is still the one the saved-logins
+   * pref names for it. A guest born just before saving was turned on or off
+   * is on the other jar, and is closed when its home accepts it rather than
+   * started there (see {@link BrowserViewManager.acceptTab}).
+   */
+  readonly isCurrentPrimaryPartition: (partition: string) => boolean;
   /** Platform used to resolve reserved chords (BT-301). */
   readonly hostPlatform: HostPlatform;
 }
@@ -286,8 +318,12 @@ export class BrowserViewManager {
     windowId: string,
   ) => void;
   private readonly releaseSessionStorage: (
-    request: BrowserSessionProfileRequest,
+    request: BrowserSessionReleaseRequest,
   ) => void;
+  private readonly onPartitionLastTabClosed: (
+    partition: string,
+  ) => Promise<void>;
+  private readonly isCurrentPrimaryPartition: (partition: string) => boolean;
   /**
    * Isolated sessions whose partition has been released and that have had no
    * guest born since. Two paths can decide "the last guest is gone" for one
@@ -296,6 +332,19 @@ export class BrowserViewManager {
    */
   private readonly releasedIsolatedSessionKeys = new Set<string>();
   private readonly localHostId: () => string | null;
+  private readonly onCrashedGuestReplaced: (
+    capability: BrowserViewNativeTabCapability,
+  ) => void;
+  /**
+   * Accepted guests whose page crashed, by guest key, and whether a tile had
+   * shown each before it crashed. Nothing brings one back on its own, so a
+   * page that keeps crashing cannot loop; see `reviveCrashedGuest`.
+   */
+  private readonly crashedGuests = new Map<string, CrashedGuest>();
+  /** Guests a tile has shown: a surface was bound to them at least once. */
+  private readonly shownGuests = new WeakSet<BrowserViewEntry>();
+  /** The address a revived tab's next guest opens instead of its home's. */
+  private readonly revivalUrls = new Map<string, string>();
   private readonly offWindowChange: () => void;
   private readonly offWindowShownChange: () => void;
   /** The opener tile of each popup download still in flight, by download id. */
@@ -306,6 +355,7 @@ export class BrowserViewManager {
   private readonly isWindowShown: (windowId: string) => boolean;
   private readonly offDownloadChange: () => void;
   private readonly offCertificateError: () => void;
+  private readonly offPasskeyRequest: () => void;
   private readonly entries = new BrowserViewEntryRegistry<BrowserViewEntry>();
   private readonly nativeTabStatusListeners = new Set<
     (change: BrowserViewNativeTabStatusChange) => void
@@ -332,6 +382,7 @@ export class BrowserViewManager {
   private readonly guestThrottling = new BrowserViewGuestThrottling();
   private readonly guestDrawing: BrowserViewGuestDrawingHolds;
   private readonly pagePrompts: BrowserViewPagePrompts;
+  private readonly passkeyPickers: BrowserViewPasskeyPickers;
   private readonly nativeCapture: BrowserViewNativeCapture;
 
   constructor(options: BrowserViewManagerOptions) {
@@ -343,7 +394,10 @@ export class BrowserViewManager {
     this.send = options.send;
     this.releaseRendererGuest = options.releaseRendererGuest;
     this.releaseSessionStorage = options.releaseSessionStorage;
+    this.onPartitionLastTabClosed = options.onPartitionLastTabClosed;
+    this.isCurrentPrimaryPartition = options.isCurrentPrimaryPartition;
     this.localHostId = options.localHostId;
+    this.onCrashedGuestReplaced = options.onCrashedGuestReplaced;
     this.isWindowShown = options.isWindowShown;
     this.debugSessions = new BrowserViewDebugSessions({
       onDetached: (entry, webContentsId, reason) => {
@@ -371,6 +425,7 @@ export class BrowserViewManager {
       rest: guestRest,
     });
     this.pagePrompts = new BrowserViewPagePrompts(options.send);
+    this.passkeyPickers = new BrowserViewPasskeyPickers(options.send);
     this.nativeCapture = new BrowserViewNativeCapture({
       debugSessions: this.debugSessions,
       drawing: this.guestDrawing,
@@ -508,6 +563,13 @@ export class BrowserViewManager {
       closeEntry: (entry) => {
         void this.closeEntry(entry);
       },
+      noteCrashedGuest: (entry) => {
+        if (!entry.identity.lifecycle.accepted) return;
+        this.crashedGuests.set(entry.guestKey, {
+          capability: nativeCapabilityOf(entry),
+          shown: this.shownGuests.has(entry),
+        });
+      },
       observeDesktopInput: (entry, trigger) => {
         this.nativeCapture.observeDesktopInput(entry, trigger);
       },
@@ -524,10 +586,12 @@ export class BrowserViewManager {
       entries: this.entries,
       windows: this.windows,
       debugSessions: this.debugSessions,
+      resolvePartition: options.resolvePartition,
       createEntryFromWebContents: (
         requestedUrl,
         identity,
         profile,
+        partition,
         webContents,
       ) => {
         // A new guest of a released isolated session starts that session's
@@ -537,6 +601,7 @@ export class BrowserViewManager {
           requestedUrl,
           identity,
           profile,
+          partition,
           webContents,
         );
         this.nativeCapture.adopt(entry);
@@ -575,32 +640,116 @@ export class BrowserViewManager {
     this.offCertificateError = options.onCertificateError((change) => {
       this.handleCertificateError(change);
     });
+    this.offPasskeyRequest = options.onPasskeyRequest((request) => {
+      const entry = this.findEntryByWebContentsId(request.webContentsId);
+      // A popup, or a guest with no tile, has nowhere to show the card.
+      if (entry === null || entry.surface === null) return false;
+      return this.passkeyPickers.present(entry, request, request.choose);
+    });
   }
 
   ensureTab(
     windowId: string,
     input: BrowserViewEnsureTab,
   ): Promise<BrowserViewNativeTabCapability> {
-    return this.provisioning.ensureTab(windowId, input);
+    // A new guest for the tab: a crash recorded for an older one is over.
+    const key = nativeGuestKey(input);
+    this.crashedGuests.delete(key);
+    const revivalUrl = this.revivalUrls.get(key);
+    if (revivalUrl === undefined) {
+      return this.provisioning.ensureTab(windowId, input);
+    }
+    this.revivalUrls.delete(key);
+    return this.provisioning.ensureTab(windowId, {
+      ...input,
+      requestedUrl: revivalUrl,
+    });
   }
 
-  async acceptTab(input: BrowserViewNativeTabCapability): Promise<void> {
+  /**
+   * Brings back a tab whose page crashed, as Chrome's Reload does. The crash
+   * closed its guest, so its home is told it was replaced and places the tab
+   * again in a new guest, which opens `url` when one is given (an address
+   * submitted on the crashed tab) and the tab's own page otherwise. False
+   * when `input` names no crashed guest; throws, leaving the crash in place,
+   * for an address this tab may not open.
+   *
+   * A tile attaching (`by: "attach"`) brings back only a guest a tile had
+   * shown before it crashed - a task reopened on it. A page that crashes
+   * before its tile's first attach is not brought back by that attach, which
+   * no person asked for: its new guest could crash the same way, for good.
+   */
+  private reviveCrashedGuest(
+    input: BrowserViewNativeTabCapability,
+    url: string | null,
+    by: "control" | "attach",
+  ): boolean {
+    const key = nativeGuestKey(input);
+    const crashed = this.crashedGuests.get(key);
+    if (crashed?.capability.registrationId !== input.registrationId) {
+      return false;
+    }
+    if (by === "attach" && !crashed.shown) return false;
+    if (url !== null) this.assertNavigableFor(crashed.capability.hostId, url);
+    this.crashedGuests.delete(key);
+    if (url !== null) this.revivalUrls.set(key, url);
+    this.onCrashedGuestReplaced(crashed.capability);
+    return true;
+  }
+
+  /** A tab closed or deleted is not coming back: its crash and saved address go. */
+  private forgetCrashedTab(input: BrowserViewNativeTabCapability): void {
+    const key = nativeGuestKey(input);
+    const crashed = this.crashedGuests.get(key);
+    if (crashed?.capability.registrationId === input.registrationId) {
+      this.crashedGuests.delete(key);
+    }
+    this.revivalUrls.delete(key);
+  }
+
+  /**
+   * Starts a guest its home has accepted, and answers `activated`. A `primary`
+   * guest born on a jar the saved-logins pref no longer names - saving was
+   * turned on or off before its home accepted it - is closed instead and
+   * answered `replaced`: the caller tells its home, which places it again on
+   * the current jar, as for the tabs the toggle recreated.
+   */
+  async acceptTab(
+    input: BrowserViewNativeTabCapability,
+  ): Promise<"activated" | "replaced"> {
     const entry = this.findExactNativeEntry(input);
     if (entry === null) {
       throw new Error("Electron browser tab is not provisioned.");
     }
-    if (!entry.identity.lifecycle.accept()) return;
+    if (!entry.identity.lifecycle.accept()) return "activated";
+    if (
+      entry.profile === "primary" &&
+      !this.isCurrentPrimaryPartition(entry.partition)
+    ) {
+      await this.closeEntry(entry).catch((error: unknown) => {
+        log.warn("[browser-view] closing a tab accepted on an old jar failed", {
+          error: describeLogError(error),
+          guestKey: entry.guestKey,
+        });
+      });
+      return "replaced";
+    }
     void this.provisioning.navigateAccepted(entry).catch((error: unknown) => {
       log.warn("[browser-view] initial native navigation failed", {
         error: describeLogError(error),
         guestKey: entry.guestKey,
       });
     });
+    return "activated";
   }
 
   attachSurface(windowId: string, input: BrowserViewAttachSurface): boolean {
     const entry = this.findExactNativeEntry(input);
-    if (entry === null) return false;
+    if (entry === null) {
+      // A tile showing a crashed tab again (its task reopened) brings it back.
+      this.reviveCrashedGuest(input, null, "attach");
+      return false;
+    }
     const surface = { ...input.surface, windowId };
     if (
       entry.surfaceBindingId !== null &&
@@ -626,6 +775,7 @@ export class BrowserViewManager {
       return false;
     }
     entry.surfaceBindingId = input.bindingId;
+    this.shownGuests.add(entry);
     if (
       entry.surface === null ||
       entryKeyId(entry.surface) !== entryKeyId(surface)
@@ -654,6 +804,7 @@ export class BrowserViewManager {
   }
 
   async releaseTab(input: BrowserViewNativeTabCapability): Promise<boolean> {
+    this.forgetCrashedTab(input);
     const entry = this.entries.getGuest(nativeGuestKey(input));
     if (
       entry === undefined ||
@@ -723,7 +874,15 @@ export class BrowserViewManager {
     input: BrowserViewElectronTabControl,
   ): Promise<boolean> {
     const entry = this.findExactNativeEntry(input);
-    if (entry === null) return false;
+    if (entry === null) {
+      if (input.action.kind === "reload") {
+        return this.reviveCrashedGuest(input, null, "control");
+      }
+      if (input.action.kind === "navigate") {
+        return this.reviveCrashedGuest(input, input.action.url, "control");
+      }
+      return false;
+    }
     const action = input.action;
     switch (action.kind) {
       case "navigate":
@@ -861,6 +1020,13 @@ export class BrowserViewManager {
     return this.nativeCapture.answerDialog(entry, dialogId, accept, promptText);
   }
 
+  answerPasskeyPicker(
+    windowId: string,
+    answer: BrowserViewPasskeyPickerAnswer,
+  ): void {
+    this.passkeyPickers.answer(windowId, answer);
+  }
+
   answerPagePrompt(
     windowId: string,
     answer: BrowserViewPagePromptAnswer,
@@ -949,8 +1115,64 @@ export class BrowserViewManager {
   ): string | null {
     const entry = this.entries.getTile(windowId, input);
     if (entry === undefined || entry.profile !== "primary") return null;
+    if (isRemotePartitionSession(entry.webContents.session)) return null;
     if (!isHttpBrowserUrl(entry.currentUrl)) return null;
     return registrableDomainForUrl(entry.currentUrl);
+  }
+
+  /**
+   * The same reading for a real tab, drawn in a remote partition: the site,
+   * and the tab's own partition, which is the only jar its clear reaches.
+   */
+  readRealTabClearSiteTarget(
+    windowId: string,
+    input: BrowserViewTileKey,
+  ): { readonly domain: string; readonly guestSession: object } | null {
+    const entry = this.entries.getTile(windowId, input);
+    if (entry === undefined || entry.profile !== "primary") return null;
+    const guestSession = entry.webContents.session;
+    if (!isRemotePartitionSession(guestSession)) return null;
+    if (!isHttpBrowserUrl(entry.currentUrl)) return null;
+    const domain = registrableDomainForUrl(entry.currentUrl);
+    return domain === null ? null : { domain, guestSession };
+  }
+
+  /**
+   * Closes the real tabs among `tabs` that `windowId` owns: a task that is no
+   * longer editable in that window. A tab of any other partition, any other
+   * window's tab and every socket are left alone. Answers the tabs it closed;
+   * one already closing is that close's to report.
+   */
+  async closeRealTabs(
+    windowId: string,
+    tabs: readonly BrowserViewNativeTabCapability[],
+  ): Promise<readonly BrowserViewNativeTabCapability[]> {
+    const closing = tabs.flatMap((capability) => {
+      const entry = this.findExactNativeEntry(capability);
+      return entry !== null &&
+        entry.identity.lifecycleWindowId === windowId &&
+        isRemotePartitionSession(entry.webContents.session)
+        ? [entry]
+        : [];
+    });
+    await Promise.all(closing.map((entry) => this.closeEntry(entry)));
+    return closing.map(nativeCapabilityOf);
+  }
+
+  /**
+   * Closes every guest drawn in `partitionSession`, in every window, and
+   * answers them. A guest whose close another caller already started is not
+   * among them: `closeEntry` runs `destroyEntry` up to its registry removal
+   * before returning, so that guest has left the registry by now.
+   */
+  async closeGuestsInSession(
+    partitionSession: object,
+  ): Promise<readonly BrowserViewNativeTabCapability[]> {
+    const closing = Array.from(this.entries.guestValues()).filter(
+      (entry) => entry.webContents.session === partitionSession,
+    );
+    await Promise.all(closing.map((entry) => this.closeEntry(entry)));
+    return closing.map(nativeCapabilityOf);
   }
 
   async dispatchElectronTabCdp(
@@ -1090,6 +1312,7 @@ export class BrowserViewManager {
     this.offDownloadChange();
     this.popupDownloadSurfaces.clear();
     this.offCertificateError();
+    this.offPasskeyRequest();
     for (const entry of Array.from(this.entries.guestValues())) {
       void this.closeEntry(entry);
     }
@@ -1101,14 +1324,16 @@ export class BrowserViewManager {
   /**
    * Destroys every live `primary` guest so the host revives it on whichever
    * jar the saved-logins pref names now (it has already flipped before this
-   * runs). Destroying a native guest is the re-placement mechanism: the host
-   * suspends the session to dormant when its Electron route goes away and
-   * re-materializes the same durable tab ids, seeding them from its own
-   * primary-profile store. Guests the host has not accepted yet are left
-   * alone - there is no durable route to revive them with, and the next tile
-   * they open picks the current partition anyway.
+   * runs), and answers the guests it destroyed. The route stays up, so the
+   * host learns of them only when the caller reports them
+   * (`electronTabGuestClosed`), and it then places each tab again. Guests the
+   * host has not accepted yet are left alone here - there is no durable route
+   * to revive them with yet - and {@link acceptTab} closes each on the old jar
+   * once its home does accept it, so it is placed again on the current one.
    */
-  async recreateNativeTabsOnCurrentPartition(): Promise<readonly string[]> {
+  async recreateNativeTabsOnCurrentPartition(): Promise<
+    readonly BrowserViewNativeTabCapability[]
+  > {
     const migrating = Array.from(this.entries.guestValues()).filter(
       (entry) =>
         // Isolated guests have nothing to move: their jar is throwaway and
@@ -1118,7 +1343,6 @@ export class BrowserViewManager {
         entry.closePromise === null &&
         entry.identity.lifecycle.accepted,
     );
-    const migratedKeys = migrating.map((entry) => entry.guestKey);
     await Promise.all(
       migrating.map((entry) =>
         this.closeEntry(entry).catch((error: unknown) => {
@@ -1129,7 +1353,30 @@ export class BrowserViewManager {
         }),
       ),
     );
-    return migratedKeys;
+    return migrating.map(nativeCapabilityOf);
+  }
+
+  /**
+   * The account main's guests were opened for has left: another signed in,
+   * or the person signed out. Every guest still here and every popup window
+   * a guest opened closes, the way a closing window's guests do - one
+   * account's work must never go on as the next's. Each stream has released
+   * the guests it held by then; what remains, a guest no stream holds a
+   * birth for or a popup, was that account's too. The host places the tabs
+   * again when that account is back.
+   */
+  async closeDepartedAccountGuests(): Promise<void> {
+    this.popups.closeAll();
+    await Promise.all(
+      Array.from(this.entries.guestValues(), (entry) =>
+        this.closeEntry(entry).catch((error: unknown) => {
+          log.warn("[browser-view] closing a departed account's guest failed", {
+            error: describeLogError(error),
+            guestKey: entry.guestKey,
+          });
+        }),
+      ),
+    );
   }
 
   hasNativeTabsForWindow(windowId: string): boolean {
@@ -1214,9 +1461,13 @@ export class BrowserViewManager {
    */
   /** Throws when this tab may not open `url`. */
   private assertNavigable(entry: BrowserViewEntry, url: string): void {
+    this.assertNavigableFor(entry.identity.key.hostId, url);
+  }
+
+  /** Throws when a tab owned by `hostId` may not open `url`. */
+  private assertNavigableFor(hostId: string, url: string): void {
     const localHostId = this.localHostId();
-    const coLocated =
-      localHostId !== null && entry.identity.key.hostId === localHostId;
+    const coLocated = localHostId !== null && hostId === localHostId;
     const allowed = coLocated
       ? isAllowedHostInitiatedNavigationUrl(url)
       : isAllowedGuestNavigationUrl(url);
@@ -1249,10 +1500,15 @@ export class BrowserViewManager {
       // Settle only the attempt that failed. `loadURL` rejects for the OLDER
       // of two overlapping navigations (ERR_ABORTED) after the newer one has
       // already set `loading`; an entry-identity check alone would report
-      // `ready` for a page still in flight.
+      // `ready` for a page still in flight. And settle it only while it is
+      // still loading: a status this attempt already ended on - a certificate
+      // error's `dead`, which its card is shown for, an error page's reason,
+      // a crash - says more than "Navigation failed", which took the card
+      // down, as `handleFailedLoad` already holds for a page's own loads.
       if (
         this.entries.isCurrent(entry) &&
-        entry.navigationAttempt === attempt
+        entry.navigationAttempt === attempt &&
+        entry.status === "loading"
       ) {
         this.setStatus(entry, "ready", "Navigation failed");
       }
@@ -1262,7 +1518,29 @@ export class BrowserViewManager {
 
   private reloadEntry(entry: BrowserViewEntry): void {
     this.startNavigationAttempt(entry);
-    entry.webContents.reload();
+    this.reloadGuest(entry, false);
+  }
+
+  /**
+   * The menu's reload (Mod+R, Mod+Shift+R) of a page shown as one of this
+   * manager's tabs. False for any other page, which the menu reloads itself.
+   */
+  reloadBrowserTab(webContentsId: number, ignoreCache: boolean): boolean {
+    const entry = this.findEntryByWebContentsId(webContentsId);
+    if (entry === null) return false;
+    this.reloadGuest(entry, ignoreCache);
+    return true;
+  }
+
+  private reloadGuest(entry: BrowserViewEntry, ignoreCache: boolean): void {
+    this.debugSessions
+      .ensure(entry)
+      .reloadGuest(ignoreCache)
+      .catch((err: unknown) => {
+        log.warn("[browser-view] reload failed", {
+          error: describeLogError(err),
+        });
+      });
   }
 
   /**
@@ -1434,7 +1712,7 @@ export class BrowserViewManager {
       RunnerHostEvent.browserViewCertificateError,
       tileChange,
     );
-    this.setStatus(entry, "dead", "Certificate error");
+    this.setStatus(entry, "dead", BROWSER_VIEW_CERTIFICATE_ERROR_REASON);
   }
 
   /**
@@ -1606,10 +1884,11 @@ export class BrowserViewManager {
 
   /**
    * Destroys one native guest and nothing else. Closing a native tab is a
-   * RUNTIME event, never a durable one: the host suspends the session to
-   * dormant when its Electron route goes away and re-materializes the same
-   * durable tab ids later, so this path must not report the tab as closed.
-   * Only an explicit user close sends `closeTab` on `browser.sessions`.
+   * RUNTIME event, never a durable one, so this path must not report the tab
+   * as closed: only an explicit user close sends `closeTab` on
+   * `browser.sessions`. The host re-materializes the same durable tab ids
+   * when its Electron route goes away, and while the route stays up, when the
+   * caller reports a guest it destroyed (`electronTabGuestClosed`).
    */
   private closeEntry(entry: BrowserViewEntry): Promise<void> {
     if (entry.closePromise !== null) return entry.closePromise;
@@ -1674,6 +1953,7 @@ export class BrowserViewManager {
     step("pip", () => this.pip.forget(entry));
     step("draw-holds", () => this.drawHolds.forget(entry));
     step("native-capture", () => this.nativeCapture.forget(entry));
+    step("passkey-pickers", () => this.passkeyPickers.forget(entry));
     step("guest-throttling", () => this.guestThrottling.forget(entry));
     step("agent-focus", () => this.agentFocus.forget(entry));
     // Disposing the session ends every lease this guest handed out; the fields
@@ -1693,6 +1973,27 @@ export class BrowserViewManager {
     this.entries.remove(entry);
     step("isolated-storage", () => this.releaseIsolatedSessionStorage(entry));
     log.info("[browser-view] view destroy requested", { keyId });
+    if (
+      !entry.succeededByReplacement &&
+      ![...this.entries.guestValues()].some(
+        (remaining) => remaining.partition === entry.partition,
+      )
+    ) {
+      try {
+        await this.onPartitionLastTabClosed(entry.partition);
+      } catch (error) {
+        log.warn("[browser-view] last-tab cookie observer flush failed", {
+          keyId,
+          error: describeLogError(error),
+        });
+      }
+    }
+    if (!entry.succeededByReplacement) {
+      notifyNativeTabClosedObserver(this, {
+        ...entry.identity.key,
+        registrationId: entry.identity.registrationId,
+      });
+    }
   }
 
   /**
@@ -1723,6 +2024,7 @@ export class BrowserViewManager {
     this.releaseSessionStorage({
       profile: entry.profile,
       sessionId: entry.identity.key.sessionId,
+      partition: entry.partition,
     });
     log.info("[browser-view] isolated session storage released", {
       sessionId: entry.identity.key.sessionId,
@@ -1786,4 +2088,20 @@ function isSettledDownloadChange(
     change.state === "cancelled" ||
     (change.state === "interrupted" && !change.canCancel)
   );
+}
+
+/** A guest whose page crashed, and whether a tile had shown it before. */
+interface CrashedGuest {
+  readonly capability: BrowserViewNativeTabCapability;
+  readonly shown: boolean;
+}
+
+/** The capability a host quotes for `entry`'s guest. */
+function nativeCapabilityOf(
+  entry: BrowserViewEntry,
+): BrowserViewNativeTabCapability {
+  return {
+    ...entry.identity.key,
+    registrationId: entry.identity.registrationId,
+  };
 }

@@ -171,6 +171,12 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       reason:
         "Electron browser-view bookkeeping (partitions, windows, requests), not a host or mint answer",
     },
+  "desktop/src/electron-main/browser-view/remote-network/remote-networks.ts::observersByHostKey":
+    {
+      class: "NOT-AN-ANSWER",
+      reason:
+        "This desktop's own cookie observer of a remote partition, found by the person and home it writes back to so a flush can reach it; it goes when that partition's network ends, and holds no host or mint answer",
+    },
   "desktop/src/electron-main/desktop-state/desktop-state-service.ts::recordCutoffs":
     {
       class: "NOT-AN-ANSWER",
@@ -180,6 +186,12 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     {
       class: "NOT-AN-ANSWER",
       reason: "Latest authored edit sequence per desktop editor and draft slot",
+    },
+  "desktop/src/electron-main/desktop-state/desktop-state-service.ts::releasedDraftIds":
+    {
+      class: "NOT-AN-ANSWER",
+      reason:
+        "Per desktop draft slot, the draft id a window's delete released, so no edit resolves onto it before that window's cleared row lands; entries stay until the store is cleared; not a host or mint answer",
     },
   "desktop/src/electron-main/desktop-state/desktop-state-service.ts::records": {
     class: "NOT-AN-ANSWER",
@@ -242,9 +254,10 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     reason: "The compatibility probe's anchor per host",
     ref: "desktop-v1.5.4:clients/gui-app/src/lib/host/compatibility-state.ts:67",
   },
-  "gui-app/src/lib/host/host-directory-service.ts::seenHostIds": {
+  "gui-app/src/lib/host/host-directory-service.ts::byId": {
     class: "NOT-AN-ANSWER",
-    reason: "Directory rows (registry), not a host answer",
+    reason:
+      "Directory rows (registry rows and the local process row) by host id, not a host answer. It is built with the snapshot from `localEntry`, `remoteEntries` and `lastKnownLocalHostId`, and replaced when any of them is, so it never serves a row the current directory does not hold",
   },
   "gui-app/src/lib/host/host-door-retry.ts::rebuildOwners": {
     class: "NOT-AN-ANSWER",

@@ -12,6 +12,7 @@ import type { EnvironmentHostReadResponseV11 } from "@traycer/protocol/host/envi
 import type { McpPromoteIntentState } from "@traycer-clients/shared/environment/mcp-promote-intent";
 import type { ProvidersNativeMutateResponseV15 } from "@traycer/protocol/host/provider-schemas";
 import { hostQueryKeys } from "@/lib/query-keys";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import type { HostRpcRegistry } from "@/lib/host";
 import {
   useProvidersPromoteToPersonal,
@@ -297,6 +298,7 @@ describe("useProvidersPromoteToPersonal", () => {
   it.each(["mutate", "mutateAsync"] as const)(
     "%s captures each click's sign-in before yielding, including reused input",
     async (mode) => {
+      let firstClick: unknown = null;
       const account = { current: "A" };
       const aRequests: EnvironmentTransportRequest[] = [];
       const bRequests: EnvironmentTransportRequest[] = [];
@@ -322,14 +324,15 @@ describe("useProvidersPromoteToPersonal", () => {
 
       await act(async () => {
         if (mode === "mutateAsync") {
-          const first = result.rendered.result.current.mutateAsync(
-            result.input,
-          );
+          const first = result.rendered.result.current
+            .mutateAsync(result.input)
+            .catch((error: unknown) => error);
           account.current = "B";
           const second = result.rendered.result.current.mutateAsync(
             result.input,
           );
-          await Promise.all([first, second]);
+          firstClick = await first;
+          await second;
         } else {
           result.rendered.result.current.mutate(result.input);
           account.current = "B";
@@ -341,6 +344,8 @@ describe("useProvidersPromoteToPersonal", () => {
         expect(result.rendered.result.current.isSuccess).toBe(true),
       );
       expect(result.rendered.result.current.data).toEqual({ kind: "added" });
+      if (mode === "mutateAsync")
+        expect(firstClick).toBeInstanceOf(SettingsSaveSignInEndedError);
       expect(aRequests).toEqual([]);
       expect(bRequests.map(({ method }) => method)).toEqual(["POST", "GET"]);
       expect(nativeRequests).toHaveLength(1);
@@ -386,7 +391,9 @@ describe("useProvidersPromoteToPersonal", () => {
     });
     let mutation: Promise<unknown> | undefined;
     await act(async () => {
-      mutation = result.rendered.result.current.mutateAsync(result.input);
+      mutation = result.rendered.result.current
+        .mutateAsync(result.input)
+        .catch((error: unknown) => error);
       await Promise.resolve();
     });
     await bindingStarted.promise;
@@ -397,10 +404,7 @@ describe("useProvidersPromoteToPersonal", () => {
       outcome = await mutation;
     });
 
-    expect(outcome).toMatchObject({
-      kind: "refused",
-      text: "Couldn't add it to Acme.",
-    });
+    expect(outcome).toBeInstanceOf(SettingsSaveSignInEndedError);
     expect(aRequests).toEqual([]);
     expect(bRequests).toEqual([]);
     expect(nativeRequests).toEqual([]);
@@ -452,7 +456,9 @@ describe("useProvidersPromoteToPersonal", () => {
     });
     let mutation: Promise<unknown> | undefined;
     await act(async () => {
-      mutation = result.rendered.result.current.mutateAsync(result.input);
+      mutation = result.rendered.result.current
+        .mutateAsync(result.input)
+        .catch((error: unknown) => error);
       await Promise.resolve();
     });
     await recordStarted.promise;
@@ -471,10 +477,7 @@ describe("useProvidersPromoteToPersonal", () => {
       outcome = await mutation;
     });
 
-    expect(outcome).toMatchObject({
-      kind: "refused",
-      text: "Couldn't add it to Acme.",
-    });
+    expect(outcome).toBeInstanceOf(SettingsSaveSignInEndedError);
     expect(aRequests.map(({ method }) => method)).toEqual(["POST"]);
     expect(bRequests).toEqual([]);
   });
@@ -539,7 +542,9 @@ describe("useProvidersPromoteToPersonal", () => {
     });
     let mutation: Promise<unknown> | undefined;
     await act(async () => {
-      mutation = result.rendered.result.current.mutateAsync(result.input);
+      mutation = result.rendered.result.current
+        .mutateAsync(result.input)
+        .catch((error: unknown) => error);
       await Promise.resolve();
     });
     await recordingStarted.promise;
@@ -556,11 +561,7 @@ describe("useProvidersPromoteToPersonal", () => {
       outcome = await mutation;
     });
 
-    expect(outcome).toMatchObject({
-      kind: "refused",
-      text: "Couldn't add it to Acme.",
-      refreshLists: false,
-    });
+    expect(outcome).toBeInstanceOf(SettingsSaveSignInEndedError);
     expect(requests.map(({ method }) => method)).toEqual(["POST"]);
     expect(nativeRequests).toEqual([]);
   });

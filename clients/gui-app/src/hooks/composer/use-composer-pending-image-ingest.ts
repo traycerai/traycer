@@ -316,6 +316,8 @@ async function runPendingImageIngestJob(args: {
     signal.removeEventListener("abort", releaseCallerReservation);
     postStoreReservation?.release();
     releaseCallerReservation();
+    // The node names the hash now, or never will from this job.
+    write.end();
   }
 }
 

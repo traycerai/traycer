@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { EnvironmentWriteTarget } from "@traycer-clients/shared/environment/expected-host";
 import {
   act,
   cleanup,
@@ -183,7 +184,7 @@ const providersFixtureState = vi.hoisted(() => ({
 const mocks = vi.hoisted(() => ({
   setProfileRecordEnabled: vi.fn<
     (
-      environmentId: string,
+      target: EnvironmentWriteTarget,
       harnessId: string,
       request: { readonly profileId: string; readonly enabled: boolean },
       callerSignal: AbortSignal | null,
@@ -212,6 +213,13 @@ vi.mock("@/lib/host", async (importOriginal) => {
     },
     useAuthService: () => ({
       setProfileRecordEnabled: mocks.setProfileRecordEnabled,
+    }),
+    useHostBinding: () => ({
+      hostClient: providersFixtureState.client,
+      auth: {
+        environmentCloud: () => ({ onOriginSignIn: () => true }),
+        setProfileRecordEnabled: mocks.setProfileRecordEnabled,
+      },
     }),
   };
 });
@@ -518,7 +526,7 @@ describe("<RateLimitPopover /> Traycer provider enablement (integrated)", () => 
     fireEvent.click(enableSwitch);
     await waitFor(() =>
       expect(mocks.setProfileRecordEnabled).toHaveBeenCalledWith(
-        "record-environment",
+        expect.objectContaining({ environmentId: "record-environment" }),
         "claude",
         { profileId: "record-profile", enabled: false },
         expect.any(AbortSignal),

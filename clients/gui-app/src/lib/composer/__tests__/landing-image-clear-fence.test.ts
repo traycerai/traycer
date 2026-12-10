@@ -5,6 +5,7 @@
  * revision its operation began under, and a reply answered under another
  * returns and publishes nothing.
  */
+import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { readdir } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -82,7 +83,7 @@ describe("draft image writes across a Clear", () => {
       answer = resolve;
     });
 
-    const writing = store.startImageWrite().put(bytes);
+    const writing = putAndEnd(store.startImageWrite(), bytes);
     await vi.waitUntil(() => images.answered.puts === 1);
     await main.service.clear({ requestId: "clear-1" });
     answer();
@@ -107,7 +108,7 @@ describe("draft image writes across a Clear", () => {
       paused.put(imageBytes("prepared across the clear")),
     ).rejects.toBeInstanceOf(store.LandingImageWriteSuperseded);
     const after = imageBytes("pasted after the clear");
-    const hash = await store.startImageWrite().put(after);
+    const hash = await putAndEnd(store.startImageWrite(), after);
     expect(store.hasLandingImageBytes(hash)).toBe(true);
     expect((await readdir(images.directory)).sort()).toEqual(
       ["cleared.json", hash].sort(),
@@ -117,7 +118,7 @@ describe("draft image writes across a Clear", () => {
   it("returns and publishes nothing from a read main answered before the clear", async () => {
     const store = await openWindow(main.bridge);
     const bytes = imageBytes("read across the clear");
-    const hash = await store.startImageWrite().put(bytes);
+    const hash = await putAndEnd(store.startImageWrite(), bytes);
     // Only main has it now, as for a draft restored at start.
     store.releaseSession(hash);
     let answer = (): void => undefined;
@@ -139,7 +140,7 @@ describe("draft image writes across a Clear", () => {
     const store = await openWindow(main.bridge);
     const preferences = await import("@/lib/persist/preference-storage");
     const before = imageBytes("read under the old admission");
-    const beforeHash = await store.startImageWrite().put(before);
+    const beforeHash = await putAndEnd(store.startImageWrite(), before);
     store.releaseSession(beforeHash);
 
     const reply = Promise.withResolvers<void>();
@@ -292,9 +293,10 @@ describe("draft image writes across a Clear", () => {
       store.LandingImageWriteSuperseded,
     );
     expect(images.answered.puts).toBe(0);
-    const after = await store
-      .startImageWrite()
-      .put(imageBytes("pasted once the window applied the clear"));
+    const after = await putAndEnd(
+      store.startImageWrite(),
+      imageBytes("pasted once the window applied the clear"),
+    );
     bridge.releaseCleared();
 
     expect(preferences.appliedClearCount()).toBe(1);

@@ -40,14 +40,10 @@ import {
 import { acquireCredentialsLock } from "@traycer/protocol/config/credentials-lock";
 import {
   credentialAccountHash,
-  readSidecar,
   type CredentialRetirementHistory,
 } from "@traycer/protocol/config/credentials-wal";
 import { credentialsSignOutGenerationPath } from "@traycer/protocol/config/credentials-sign-out";
-import {
-  credentialsRetirementsPath,
-  MAX_ACCOUNT_RETIREMENTS,
-} from "@traycer/protocol/config/credentials-retirements";
+import { credentialsRetirementsPath } from "@traycer/protocol/config/credentials-retirements";
 import {
   quarantinePath,
   type RemovedAccountCredentials,
@@ -100,7 +96,6 @@ import { PerWindowState } from "../../windows/per-window-state";
 import {
   UNDELIVERED_SEND_STORE_NAMES,
   undeliveredSendRecordKey,
-  type UndeliveredSendsRequest,
 } from "@traycer-clients/shared/undelivered-sends-operations";
 
 const AUTHN_BASE_URL = "http://authn.file-token-store.test";
@@ -145,6 +140,7 @@ const diskWriteFault = vi.hoisted(() => ({
   blockedWalPrefix: null as string | null,
   beforeRead: null as ((path: string) => void) | null,
   beforeRename: null as ((target: string) => void) | null,
+  beforeUnlink: null as ((path: string) => void) | null,
   afterUnlink: null as ((path: string) => Promise<void>) | null,
   afterReadError: null as
     | ((path: string, error: unknown) => Promise<void>)
@@ -165,6 +161,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       }
     }),
     unlink: vi.fn(async (path: Parameters<typeof actual.unlink>[0]) => {
+      diskWriteFault.beforeUnlink?.(String(path));
       await actual.unlink(path);
       await diskWriteFault.afterUnlink?.(String(path));
     }),
@@ -715,6 +712,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     diskWriteFault.blockedWalPrefix = null;
     diskWriteFault.beforeRead = null;
     diskWriteFault.beforeRename = null;
+    diskWriteFault.beforeUnlink = null;
     diskWriteFault.afterUnlink = null;
     diskWriteFault.afterReadError = null;
     vi.resetModules();
@@ -742,7 +740,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     } else {
       process.env.HOME = previousHome;
     }
-    rmSync(homeDir, { recursive: true, force: true });
+    // homeDir stays with the run's temp root: a disposed store can still finish a write into it.
   });
 
   it("a held history read cannot reapply the prior receipt after a newer local sign-out", async () => {
@@ -1718,6 +1716,119 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     }
   });
 
+  describe("a sign-out whose credentials file is gone but whose log writes fail", () => {
+    // Every write that publishes the sign-out after the unlink fails: the core
+    // log finalize and the receipts-journal promotion.
+    function failWritesAfterUnlink(): void {
+      const metaPath = `${credentialsPath()}.meta.json`;
+      const journalPath = credentialsRetirementsPath(credentialsPath());
+      diskWriteFault.beforeRename = (target) => {
+        if (
+          !existsSync(credentialsPath()) &&
+          (target === metaPath || target === journalPath)
+        )
+          throw Object.assign(new Error("controlled full disk"), {
+            code: "ENOSPC",
+          });
+      };
+    }
+
+    it("resolves as deleted and announces the removal", async () => {
+      const store = makeStore();
+      const tokens = { token: "outgoing-token", refreshToken: "outgoing-r" };
+      await store.signIn(tokens, IDENTITY);
+      const removed = vi.fn();
+      store.onCredentialRemoved(removed);
+      failWritesAfterUnlink();
+
+      await expect(
+        store.deleteIfAccount(IDENTITY.id, tokens.token),
+      ).resolves.toMatchObject({ kind: "deleted", token: tokens.token });
+
+      expect(removed).toHaveBeenCalledTimes(1);
+      expect(existsSync(credentialsPath())).toBe(false);
+    });
+
+    it("resolves a retried sign-out whose recovery delete lands but whose finalize fails", async () => {
+      const store = makeStore();
+      const tokens = { token: "outgoing-token", refreshToken: "outgoing-r" };
+      await store.signIn(tokens, IDENTITY);
+      const credentials = credentialsPath();
+      diskWriteFault.beforeUnlink = (path) => {
+        if (path === credentials)
+          throw Object.assign(new Error("controlled unlink fault"), {
+            code: "EACCES",
+          });
+      };
+      await expect(
+        store.deleteIfAccount(IDENTITY.id, tokens.token),
+      ).rejects.toThrow("did not land");
+      expect(existsSync(credentials)).toBe(true);
+
+      diskWriteFault.beforeUnlink = null;
+      const metaPath = `${credentials}.meta.json`;
+      diskWriteFault.beforeRename = (target) => {
+        if (target === metaPath)
+          throw Object.assign(new Error("controlled full disk"), {
+            code: "ENOSPC",
+          });
+      };
+      await expect(
+        store.deleteIfAccount(IDENTITY.id, tokens.token),
+      ).resolves.toMatchObject({ kind: "kept", credentials: null });
+      expect(existsSync(credentials)).toBe(false);
+      expect(JSON.parse(readFileSync(metaPath, "utf8"))).toMatchObject({
+        pending: { op: "signOut" },
+      });
+    });
+
+    it("still resets the account's picks when the desktop starts after the next accepted write", async () => {
+      const other = "another-account";
+      const outgoing = makeStore();
+      const tokens = { token: "outgoing-token", refreshToken: "outgoing-r" };
+      await outgoing.signIn(tokens, IDENTITY);
+      const quit = await registerAccountRetirement(outgoing, null, undefined);
+      await quit.state.setItem({
+        requestId: "seed-other-picks",
+        id: { key: quit.key, accountId: other },
+        value: quit.picks,
+      });
+      await quit.dispose();
+      outgoing.dispose();
+
+      const cli = makeStore();
+      failWritesAfterUnlink();
+      await expect(
+        cli.deleteIfAccount(IDENTITY.id, tokens.token),
+      ).resolves.toMatchObject({ kind: "deleted" });
+      diskWriteFault.beforeRename = null;
+      await makeStore().signIn(
+        { token: "next-token", refreshToken: "next-r" },
+        { id: "u2", email: "bob@traycer.ai", name: "Bob" },
+      );
+
+      const restarted = await registerAccountRetirement(makeStore(), null, {
+        seedPicks: false,
+      });
+      try {
+        const retired = await restarted.readAccount();
+        expect(retired?.records[restarted.key]?.value).toBeNull();
+        expect(retired?.retiredKeys).toContain(restarted.key);
+        const kept = await restarted.state.loadAccount({
+          requestId: "read-other-picks",
+          accountId: other,
+          importReport: { kind: "complete", values: {} },
+          emailImport: null,
+          admit: () => true,
+          stillAdmitted: () => true,
+        });
+        expect(kept?.records[restarted.key]?.value).toEqual(restarted.picks);
+      } finally {
+        await restarted.dispose();
+      }
+    });
+  });
+
   it.each(["live", "while quit", "while quit with unread WAL"] as const)(
     "retires shared account records after real sign-out (%s)",
     async (when) => {
@@ -2098,18 +2209,9 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     },
   );
 
-  describe("when the WAL has dropped sign-out receipts", () => {
+  describe("account picks beside the sign-outs of other accounts", () => {
     const key = "traycer-gui-app:composer-run-settings";
     const pick = { version: 1, state: { harness: "picked-before" } };
-    const others = Array.from(
-      { length: MAX_ACCOUNT_RETIREMENTS + 1 },
-      (_, index) => ({
-        id: `other-${index}`,
-        name: "Other",
-        email: `other-${index}@example.com`,
-      }),
-    );
-
     function openState(
       store: InstanceType<typeof FileTokenStore>,
     ): DesktopStateService {
@@ -2140,74 +2242,70 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       return loaded?.records[key]?.value;
     }
 
-    async function savePick(
-      state: DesktopStateService,
-      accountId: string,
-    ): Promise<void> {
-      await state.load();
-      await state.setItem({
-        requestId: `pick-${accountId}`,
-        id: { key, accountId },
-        value: pick,
-      });
-      await state.flush();
-    }
-
-    async function signOtherOut(
-      store: InstanceType<typeof FileTokenStore>,
-      user: (typeof others)[number],
-    ): Promise<void> {
+    it("keeps the picks of an account that never signed out when an older build's journal dropped a receipt while the desktop was quit", async () => {
+      const store = makeStore();
       await store.signIn(
-        { token: user.id, refreshToken: "other-refresh" },
-        user,
+        { token: "x-token", refreshToken: "x-refresh" },
+        IDENTITY,
       );
-      expect((await store.deleteIfAccount(user.id, undefined)).kind).toBe(
-        "deleted",
-      );
-    }
+      const signedOut = "signed-out-account";
+      const before = openState(store);
+      await before.load();
+      for (const accountId of [IDENTITY.id, signedOut])
+        await before.setItem({
+          requestId: `pick-${accountId}`,
+          id: { key, accountId },
+          value: pick,
+        });
+      await before.flush();
 
-    /** Fixtures for the cold Desktop cases still evict each actual receipt through a real logout. */
-    async function evictClosedDesktopReceipts(
-      store: InstanceType<typeof FileTokenStore>,
-    ): Promise<void> {
-      const history = await store.readAccountRetirements();
-      expect(history.receipts.length).toBeGreaterThan(0);
-      const spare = MAX_ACCOUNT_RETIREMENTS - history.receipts.length;
-      const path = credentialsPath();
-      const metaPath = path + ".meta.json";
-      const core = await readSidecar(metaPath);
-      if (core.kind !== "present" || core.state.pending !== null) {
-        throw new Error("Expected a settled credential core before eviction");
-      }
-      // Earlier unrelated logouts occupy the remaining slots. Advance the
-      // core with them so later real logouts have strictly newer epochs.
-      const earlier = others.slice(0, spare).map((user, index) => ({
-        accountHash: credentialAccountHash(user.id),
+      // What the 65th sign-out left in an older build's journal: its 64-receipt
+      // cap kept the newest 64 and recorded the epoch of the one it dropped.
+      // X is named by none; the account that has picks here is named by one.
+      const receipts = Array.from({ length: 64 }, (_, index) => ({
+        accountHash: credentialAccountHash(
+          index === 0 ? signedOut : `other-${index}`,
+        ),
         id: randomUUID(),
-        epoch: core.state.epoch + (index + 1) * 2,
+        epoch: index + 2,
       }));
       writeFileSync(
-        metaPath,
-        JSON.stringify({ ...core.state, epoch: core.state.epoch + spare * 2 }),
+        credentialsRetirementsPath(credentialsPath()),
+        JSON.stringify({ receipts, evictedThrough: 1, pending: null }),
       );
-      writeFileSync(
-        credentialsRetirementsPath(path),
-        JSON.stringify({
-          ...history,
-          receipts: [...history.receipts, ...earlier],
-          pending: null,
-        }),
+
+      const restarted = openState(store);
+      await restarted.load();
+      await restarted.observeAccountRetirements(
+        await store.readAccountRetirements(),
       );
-      for (const user of others.slice(spare, MAX_ACCOUNT_RETIREMENTS)) {
-        await signOtherOut(store, user);
-      }
-    }
+      await restarted.flush();
+      expect(await savedPick(restarted, IDENTITY.id, {})).toEqual(pick);
+      expect(await savedPick(restarted, signedOut, {})).toBeNull();
+    }, 60_000);
 
     it.each(["live", "after restart"] as const)(
-      "suppresses legacy sends %s when retirement replaces a quarantined live file",
+      "suppresses legacy sends %s when a sign-out seen while running replaces a quarantined live file",
       async (when) => {
         const options = { seedPicks: false, sharedRecords: true } as const;
-        const app = await registerAccountRetirement(makeStore(), null, options);
+        const desktopStore = makeStoreWithoutWatchDelivery();
+        await desktopStore.signIn(
+          { token: "outgoing-token", refreshToken: "outgoing-refresh" },
+          IDENTITY,
+        );
+        const path = join(
+          homeDir,
+          "desktop-state",
+          UNDELIVERED_SENDS_FILE_NAME,
+        );
+        // An unreadable live file is set aside when the desktop starts.
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(path, "{");
+        const app = await registerAccountRetirement(
+          desktopStore,
+          null,
+          options,
+        );
         const [initial] = UNDELIVERED_SEND_STORE_NAMES;
         const outgoing = undeliveredSendRecordKey(
           initial,
@@ -2215,11 +2313,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         );
         const legacy = undeliveredSendRecordKey(initial, "ownerless-legacy");
         const writer = { windowId: "w1", liveWindowIds: ["w1"] };
-        const path = join(
-          homeDir,
-          "desktop-state",
-          UNDELIVERED_SENDS_FILE_NAME,
-        );
         const verifyImport = async (
           state: DesktopStateService,
           sends: UndeliveredSendsStore | undefined,
@@ -2266,11 +2359,13 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
               writer,
             ).response.kind,
           ).toBe("written");
-          writeFileSync(path, "{");
-          await app.state.observeAccountRetirements({
-            receipts: [],
-            evictedThrough: 5,
-          });
+          // The CLI signs the account out by name while the desktop runs.
+          expect(
+            (await makeStore().deleteIfAccount(IDENTITY.id, undefined)).kind,
+          ).toBe("deleted");
+          await app.state.observeAccountRetirements(
+            await desktopStore.readAccountRetirements(),
+          );
           await app.state.flush();
           expect(
             app.shared.undelivered.call({ kind: "get", key: outgoing }, writer)
@@ -2299,517 +2394,187 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       },
     );
 
-    it.each(["retained", "evicted"] as const)(
-      "recovers malformed shared sends with a %s sign-out receipt",
-      async (receipt) => {
-        const auth = makeStoreWithoutWatchDelivery();
-        const options = { seedPicks: false, sharedRecords: true } as const;
-        const token = "before-malformed";
-        await auth.signIn({ token, refreshToken: "fixture-refresh" }, IDENTITY);
-        const first = await registerAccountRetirement(auth, token, options);
-        const layout = {
-          version: 2,
-          items: [],
-          customizations: { outgoing: { organizationOwnerId: IDENTITY.id } },
-        };
-        try {
-          await first.shared?.liveWindows.update("w1", {
-            tabStripLayout: layout,
-          });
-        } finally {
-          await first.dispose();
-        }
-        expect((await auth.deleteIfAccount(IDENTITY.id, undefined)).kind).toBe(
-          "deleted",
-        );
-        if (receipt === "evicted") await evictClosedDesktopReceipts(auth);
-        const history = await auth.readAccountRetirements();
-        expect(
-          history.receipts.some(
-            ({ accountHash }) =>
-              accountHash === credentialAccountHash(IDENTITY.id),
-          ),
-        ).toBe(receipt === "retained");
-
-        const directory = join(homeDir, "desktop-state");
-        const path = join(directory, UNDELIVERED_SENDS_FILE_NAME);
-        const newer = JSON.stringify({ formatVersion: 999 });
-        writeFileSync(path, receipt === "evicted" ? newer : "{");
-        let denyRename = receipt === "evicted";
-        let denySync = false;
-        const sharedFs: UndeliveredSendsFs = {
-          ...nodeUndeliveredSendsFs,
-          rename(from, to) {
-            if (denyRename && from === path) {
-              throw Object.assign(new Error("cannot move live sends"), {
-                code: "EIO",
-              });
-            }
-            nodeUndeliveredSendsFs.rename(from, to);
-          },
-          syncDirectory(path) {
-            if (denySync) {
-              throw Object.assign(new Error("cannot prove sends quarantine"), {
-                code: "EIO",
-              });
-            }
-            nodeUndeliveredSendsFs.syncDirectory(path);
-          },
-        };
-        const next = await registerAccountRetirement(
-          makeStoreWithoutWatchDelivery(),
-          null,
-          {
-            ...options,
-            sharedFs,
-          },
-        );
-        try {
-          if (next.shared === null) throw new Error("missing shared stores");
-          const { landing, liveWindows } = next.shared;
-          if (receipt === "evicted") {
-            expect(next.state.sharedAccountRecordsReady()).toBe(false);
-            expect(readFileSync(path, "utf8")).toBe(newer);
-            writeFileSync(path, "{");
-            await next.state.observeAccountRetirements(history);
-            expect(next.state.sharedAccountRecordsReady()).toBe(false);
-            expect(readFileSync(path, "utf8")).toBe("{");
-
-            denyRename = false;
-            denySync = true;
-            await next.state.observeAccountRetirements(history);
-            expect(existsSync(path)).toBe(false);
-            await next.state.observeAccountRetirements(history);
-            expect(next.state.sharedAccountRecordsReady()).toBe(false);
-            expect(landing.view()).toBeNull();
-            expect(liveWindows.get("w1").tabStripLayout).toEqual({
-              ...layout,
-              customizations: {},
-            });
-            expect(
-              readFileSync(join(homeDir, "desktop-windows.json"), "utf8"),
-            ).toContain(IDENTITY.id);
-
-            denySync = false;
-            await next.state.observeAccountRetirements(history);
-          }
-          expect(next.state.sharedAccountRecordsReady()).toBe(true);
-          expect(landing.view()?.stamps).toEqual({});
-          expect(
-            readFileSync(join(homeDir, "desktop-windows.json"), "utf8"),
-          ).not.toContain(IDENTITY.id);
-          expect(existsSync(path)).toBe(false);
-          const copies = readdirSync(directory).filter((name) =>
-            name.startsWith("undelivered-sends.unreadable-"),
-          );
-          expect(copies).toHaveLength(1);
-          const archive = readFileSync(
-            join(directory, copies[0] ?? ""),
-            "utf8",
-          );
-          expect(JSON.parse(archive)).toMatchObject({ body: { entries: {} } });
-        } finally {
-          await next.dispose();
-        }
-
-        const restarted = await registerAccountRetirement(
-          makeStoreWithoutWatchDelivery(),
-          null,
-          options,
-        );
-        try {
-          const [initial] = UNDELIVERED_SEND_STORE_NAMES;
-          const legacy = undeliveredSendRecordKey(initial, "old-handoff");
-          expect(
-            await restarted.state.importLegacy({
-              family: "sends",
-              scan: {
-                kind: "complete",
-                batch: {
-                  entries: {
-                    [legacy]: JSON.stringify({ content: "old legacy text" }),
-                  },
-                },
-              },
-            }),
-          ).toEqual({ kind: "done" });
-          const writer = { windowId: "w1", liveWindowIds: ["w1"] };
-          expect(
-            restarted.shared?.undelivered.call(
-              { kind: "get", key: legacy },
-              writer,
-            ).response,
-          ).toMatchObject({ kind: "value", value: null });
-        } finally {
-          await restarted.dispose();
-        }
-      },
-      60_000,
-    );
-
-    it.each(["staged", "late"] as const)(
-      "retires shared-only owners across an evicted WAL receipt (%s legacy sends)",
-      async (legacy) => {
-        const auth = makeStore();
-        const token = "initial-owner-token";
-        const options = { seedPicks: false, sharedRecords: true } as const;
-        const legacyOwner = {
-          id: "legacy-only",
-          name: "Legacy",
-          email: "legacy@example.com",
-        };
-        const [initial] = UNDELIVERED_SEND_STORE_NAMES;
-        const firstKey = undeliveredSendRecordKey(
-          initial,
-          IDENTITY.id + "\u001fprivate",
-        );
-        const legacyKey = undeliveredSendRecordKey(
-          initial,
-          legacyOwner.id + "\u001fprivate",
-        );
-        const send = (userId: string, content: string): string =>
-          JSON.stringify({ userId, status: "pending", content });
-        const outgoing = send(IDENTITY.id, "outgoing shared text");
-        const legacyOffer = {
-          family: "sends",
-          scan: {
-            kind: "complete",
-            batch: {
-              entries: {
-                [legacyKey]: send(legacyOwner.id, "outgoing legacy text"),
-              },
-            },
-          },
-        } as const;
-        const writer = { windowId: "w1", liveWindowIds: ["w1"] };
-        const create = (value: string): UndeliveredSendsRequest => ({
-          kind: "write",
-          clearRevision: 0,
-          writes: [{ kind: "create", key: firstKey, value }],
-        });
-        await auth.signIn({ token, refreshToken: "first-refresh" }, IDENTITY);
-        const first = await registerAccountRetirement(auth, token, options);
-        try {
-          if (first.shared === null) throw new Error("missing shared stores");
-          const { landing, liveWindows, undelivered } = first.shared;
-          expect(undelivered.call(create(outgoing), writer).response.kind).toBe(
-            "written",
-          );
-          await liveWindows.update("w1", {
-            tabStripLayout: {
-              version: 2,
-              items: [],
-              customizations: {
-                outgoing: { organizationOwnerId: IDENTITY.id },
-                layoutOnly: { organizationOwnerId: "layout-only" },
-              },
-            },
-          });
-          const stamp = {
-            accountId: IDENTITY.id,
-            hostId: "host",
-            epicId: "created-epic",
-            sentAt: 1000,
-            fingerprint: "old-stamp",
-          };
-          const copies = { fingerprint: () => stamp.fingerprint };
-          expect(
-            landing.call(
-              { kind: "stamp", draftId: "delivered", stamp },
-              "w1",
-              copies,
-            ).response.kind,
-          ).toBe("stamped");
-          expect(
-            landing.call(
-              {
-                kind: "settle",
-                draftId: "delivered",
-                epicId: stamp.epicId,
-                sentAt: 1000,
-                outcome: "landed",
-              },
-              "w1",
-              copies,
-            ).response.kind,
-          ).toBe("settled");
-          const stampOnly = {
-            ...stamp,
-            accountId: "stamp-only",
-            epicId: "active-epic",
-          };
-          expect(
-            landing.call(
-              { kind: "stamp", draftId: "active", stamp: stampOnly },
-              "w1",
-              copies,
-            ).response.kind,
-          ).toBe("stamped");
-          if (legacy === "staged") {
-            vi.spyOn(undelivered, "applyLegacy").mockImplementation(() => {
-              throw new Error("legacy destination unavailable");
-            });
-            expect(await first.state.importLegacy(legacyOffer)).toEqual({
-              kind: "unsettled",
-            });
-          }
-        } finally {
-          await first.dispose();
-        }
-
-        expect((await auth.deleteIfAccount(IDENTITY.id, undefined)).kind).toBe(
-          "deleted",
-        );
-        await auth.signIn(
-          { token: "legacy-token", refreshToken: "legacy-refresh" },
-          legacyOwner,
-        );
-        expect(
-          (await auth.deleteIfAccount(legacyOwner.id, undefined)).kind,
-        ).toBe("deleted");
-        await evictClosedDesktopReceipts(auth);
-        const history = await auth.readAccountRetirements();
-        expect(history.evictedThrough).toBeGreaterThan(0);
-        expect(
-          history.receipts.map(({ accountHash }) => accountHash),
-        ).not.toContain(credentialAccountHash(IDENTITY.id));
-        expect(
-          history.receipts.map(({ accountHash }) => accountHash),
-        ).not.toContain(credentialAccountHash(legacyOwner.id));
-
-        let unread = legacy === "staged";
-        const sharedFs: UndeliveredSendsFs = {
-          ...nodeUndeliveredSendsFs,
-          readFile(path) {
-            if (unread && path.endsWith(UNDELIVERED_SENDS_FILE_NAME))
-              throw Object.assign(new Error("shared file busy"), {
-                code: "EIO",
-              });
-            return nodeUndeliveredSendsFs.readFile(path);
-          },
-        };
-        const next = await registerAccountRetirement(makeStore(), null, {
-          ...options,
-          sharedFs,
-        });
-        try {
-          if (next.shared === null) throw new Error("missing restarted stores");
-          const { landing, liveWindows, undelivered } = next.shared;
-          if (unread) {
-            expect(
-              undelivered.call({ kind: "get", key: firstKey }, writer).response
-                .kind,
-            ).toBe("unavailable");
-            expect(landing.view()).toBeNull();
-            expect(landing.retiredState("delivered")).toBe("retired");
-            expect(liveWindows.get("w1").tabStripLayout).not.toMatchObject({
-              customizations: {
-                outgoing: { organizationOwnerId: IDENTITY.id },
-              },
-            });
-            unread = false;
-            await next.state.observeAccountRetirements(history);
-          }
-          if (legacy === "late") {
-            expect(
-              next.state.accountRetirementReceipt(legacyOwner.id),
-            ).toBeNull();
-            expect(await next.state.importLegacy(legacyOffer)).toEqual({
-              kind: "done",
-            });
-          } else {
-            expect(
-              next.state.accountRetirementReceipt(legacyOwner.id),
-            ).not.toBeNull();
-            await next.state.recoverLegacy();
-          }
-          expect(
-            undelivered.call({ kind: "get", key: firstKey }, writer).response,
-          ).toMatchObject({ kind: "value", value: null });
-          expect(
-            undelivered.call({ kind: "get", key: legacyKey }, writer).response,
-          ).toMatchObject({ kind: "value", value: null });
-          expect(liveWindows.get("w1").tabStripLayout).toMatchObject({
-            customizations: {},
-          });
-          expect(landing.view()?.stamps).toEqual({});
-          expect(landing.view()?.deliveries).toMatchObject([
-            {
-              draftId: "delivered",
-              deleteTarget: { hostId: "host", accountId: IDENTITY.id },
-            },
-          ]);
-        } finally {
-          await next.dispose();
-        }
-
-        if (legacy === "late") {
-          const token = "new-owner-token";
-          await auth.signIn({ token, refreshToken: "new-refresh" }, IDENTITY);
-          const signedBackIn = await registerAccountRetirement(
-            auth,
-            token,
-            options,
-          );
-          const fresh = send(IDENTITY.id, "written after gap retirement");
-          try {
-            expect(
-              signedBackIn.shared?.undelivered.call(create(fresh), writer)
-                .response.kind,
-            ).toBe("written");
-          } finally {
-            await signedBackIn.dispose();
-          }
-          const restarted = await registerAccountRetirement(
-            auth,
-            token,
-            options,
-          );
-          try {
-            expect(
-              restarted.shared?.undelivered.call(
-                { kind: "get", key: firstKey },
-                writer,
-              ).response,
-            ).toMatchObject({ kind: "value", value: fresh });
-          } finally {
-            await restarted.dispose();
-          }
-        }
-      },
-      60_000,
-    );
-
-    it("serves none of an account's records once its unseen sign-out was dropped", async () => {
-      const store = makeStore();
-      await store.signIn(
-        { token: "a-token", refreshToken: "a-refresh" },
+    it("recovers a newer-format live sends file step by step when a sign-out seen while running cannot move it", async () => {
+      const options = { seedPicks: false, sharedRecords: true } as const;
+      const desktopStore = makeStoreWithoutWatchDelivery();
+      const token = "running-token";
+      await desktopStore.signIn(
+        { token, refreshToken: "fixture-refresh" },
         IDENTITY,
       );
-      const before = openState(store);
-      await savePick(before, IDENTITY.id);
-      // Its last view of the WAL; a read still in flight is superseded, so
-      // nothing it reads after A signs out is judged.
-      await before.observeAccountRetirements(
-        await store.readAccountRetirements(),
+      const first = await registerAccountRetirement(
+        desktopStore,
+        null,
+        options,
       );
-      await before.flush();
+      const layout = {
+        version: 2,
+        items: [],
+        customizations: { outgoing: { organizationOwnerId: IDENTITY.id } },
+      };
+      try {
+        await first.shared?.liveWindows.update("w1", {
+          tabStripLayout: layout,
+        });
+      } finally {
+        await first.dispose();
+      }
+      const directory = join(homeDir, "desktop-state");
+      const path = join(directory, UNDELIVERED_SENDS_FILE_NAME);
+      const newer = JSON.stringify({ formatVersion: 999 });
+      writeFileSync(path, newer);
+      let denyRename = true;
+      let denySync = false;
+      const sharedFs: UndeliveredSendsFs = {
+        ...nodeUndeliveredSendsFs,
+        rename(from, to) {
+          if (denyRename && from === path) {
+            throw Object.assign(new Error("cannot move live sends"), {
+              code: "EIO",
+            });
+          }
+          nodeUndeliveredSendsFs.rename(from, to);
+        },
+        syncDirectory(path) {
+          if (denySync) {
+            throw Object.assign(new Error("cannot prove sends quarantine"), {
+              code: "EIO",
+            });
+          }
+          nodeUndeliveredSendsFs.syncDirectory(path);
+        },
+      };
+      const runningStore = makeStoreWithoutWatchDelivery();
+      const next = await registerAccountRetirement(runningStore, null, {
+        ...options,
+        sharedFs,
+      });
+      try {
+        if (next.shared === null) throw new Error("missing shared stores");
+        const { landing, liveWindows } = next.shared;
+        // The sign-out arrives while the desktop is running.
+        expect(
+          (await makeStore().deleteIfAccount(IDENTITY.id, undefined)).kind,
+        ).toBe("deleted");
+        const history = await runningStore.readAccountRetirements();
+        writeFileSync(path, "{");
+        await next.state.observeAccountRetirements(history);
+        expect(next.state.sharedAccountRecordsReady()).toBe(false);
+        expect(readFileSync(path, "utf8")).toBe("{");
 
-      // Other accounts sign out while the desktop is closed, evicting A’s receipt.
-      await store.deleteIfAccount(IDENTITY.id, undefined);
-      await evictClosedDesktopReceipts(store);
-      const history = await store.readAccountRetirements();
+        denyRename = false;
+        denySync = true;
+        await next.state.flush();
+        expect(existsSync(path)).toBe(false);
+        await next.state.flush();
+        expect(next.state.sharedAccountRecordsReady()).toBe(false);
+        expect(landing.view()).toBeNull();
+        expect(liveWindows.get("w1").tabStripLayout).toEqual({
+          ...layout,
+          customizations: {},
+        });
+        // The held sends file does not hold back the windows' retirement.
+        expect(
+          readFileSync(join(homeDir, "desktop-windows.json"), "utf8"),
+        ).not.toContain(IDENTITY.id);
+
+        denySync = false;
+        await next.state.flush();
+        expect(next.state.sharedAccountRecordsReady()).toBe(true);
+        expect(landing.view()?.stamps).toEqual({});
+        expect(existsSync(path)).toBe(false);
+      } finally {
+        await next.dispose();
+      }
+    }, 60_000);
+
+    it("recovers malformed shared sends after a sign-out", async () => {
+      const auth = makeStoreWithoutWatchDelivery();
+      const options = { seedPicks: false, sharedRecords: true } as const;
+      const token = "before-malformed";
+      await auth.signIn({ token, refreshToken: "fixture-refresh" }, IDENTITY);
+      const first = await registerAccountRetirement(auth, token, options);
+      const layout = {
+        version: 2,
+        items: [],
+        customizations: { outgoing: { organizationOwnerId: IDENTITY.id } },
+      };
+      try {
+        await first.shared?.liveWindows.update("w1", {
+          tabStripLayout: layout,
+        });
+      } finally {
+        await first.dispose();
+      }
+      expect((await auth.deleteIfAccount(IDENTITY.id, undefined)).kind).toBe(
+        "deleted",
+      );
+      const history = await auth.readAccountRetirements();
       expect(
         history.receipts.some(
           ({ accountHash }) =>
             accountHash === credentialAccountHash(IDENTITY.id),
         ),
-      ).toBe(false);
+      ).toBe(true);
 
-      await store.signIn(
-        { token: "a-token-again", refreshToken: "a-refresh" },
-        IDENTITY,
+      const directory = join(homeDir, "desktop-state");
+      const path = join(directory, UNDELIVERED_SENDS_FILE_NAME);
+      writeFileSync(path, "{");
+      const next = await registerAccountRetirement(
+        makeStoreWithoutWatchDelivery(),
+        null,
+        options,
       );
-      // The restarted desktop judges the WAL as its watcher delivers it.
-      const restarted = openState(store);
-      await restarted.load();
-      await restarted.observeAccountRetirements(
-        await store.readAccountRetirements(),
-      );
-      await restarted.flush();
-      expect(await savedPick(restarted, IDENTITY.id, {})).toBeNull();
-    }, 60_000);
-
-    it("serves none of an account's records when an older writer last rewrote the WAL", async () => {
-      const store = makeStore();
-      await store.signIn(
-        { token: "a-token", refreshToken: "a-refresh" },
-        IDENTITY,
-      );
-      const before = openState(store);
-      await savePick(before, IDENTITY.id);
-      await before.observeAccountRetirements(
-        await store.readAccountRetirements(),
-      );
-      await before.flush();
-      await store.deleteIfAccount(IDENTITY.id, undefined);
-      await evictClosedDesktopReceipts(store);
-      await store.signIn(
-        { token: "a-token-again", refreshToken: "a-refresh" },
-        IDENTITY,
-      );
-      // A released writer rebuilds only the core fields.
-      const metaPath = `${credentialsPath()}.meta.json`;
-      const sidecar: unknown = JSON.parse(readFileSync(metaPath, "utf8"));
-      if (sidecar === null || typeof sidecar !== "object")
-        throw new Error("no credentials WAL");
-      const olderWrite = Object.fromEntries(
-        Object.entries(sidecar).filter(([field]) =>
-          ["epoch", "lastMutation", "mtimeFloorMs", "pending"].includes(field),
-        ),
-      );
-      writeFileSync(metaPath, JSON.stringify(olderWrite));
-
-      const restarted = openState(store);
-      await restarted.load();
-      await restarted.observeAccountRetirements(
-        await store.readAccountRetirements(),
-      );
-      await restarted.flush();
-      expect(await savedPick(restarted, IDENTITY.id, {})).toBeNull();
-    }, 60_000);
-
-    it("imports none of an account's Local Storage once its unseen sign-out was dropped", async () => {
-      const store = makeStore();
-      await store.signIn(
-        { token: "a-token", refreshToken: "a-refresh" },
-        IDENTITY,
-      );
-      // A keeps its picks only in Local Storage; main holds no file for it.
-      await store.deleteIfAccount(IDENTITY.id, undefined);
-      await evictClosedDesktopReceipts(store);
-      await store.signIn(
-        { token: "a-token-again", refreshToken: "a-refresh" },
-        IDENTITY,
-      );
-
-      const restarted = openState(store);
-      await restarted.load();
-      await restarted.observeAccountRetirements(
-        await store.readAccountRetirements(),
-      );
-      await restarted.flush();
-      const bucket = { [key]: JSON.stringify(pick) };
-      expect(await savedPick(restarted, IDENTITY.id, bucket)).toBeNull();
-      await restarted.flush();
-      // Retired, A starts over: its old bucket is never imported.
-      expect(await savedPick(restarted, IDENTITY.id, bucket)).toBeNull();
-      expect(await savedPick(openState(store), IDENTITY.id, bucket)).toBeNull();
-    }, 60_000);
-
-    it("keeps an account's records when every dropped receipt was judged", async () => {
-      const store = makeStore();
-      await store.signIn(
-        { token: "a-token", refreshToken: "a-refresh" },
-        IDENTITY,
-      );
-      const state = openState(store);
-      await savePick(state, IDENTITY.id);
-
-      // The desktop is open and judges each sign-out as the WAL records it.
-      for (const user of others) {
-        await signOtherOut(store, user);
-        await state.observeAccountRetirements(
-          await store.readAccountRetirements(),
+      try {
+        if (next.shared === null) throw new Error("missing shared stores");
+        const { landing, liveWindows } = next.shared;
+        expect(next.state.sharedAccountRecordsReady()).toBe(true);
+        expect(landing.view()?.stamps).toEqual({});
+        expect(
+          readFileSync(join(homeDir, "desktop-windows.json"), "utf8"),
+        ).not.toContain(IDENTITY.id);
+        expect(existsSync(path)).toBe(false);
+        const copies = readdirSync(directory).filter((name) =>
+          name.startsWith("undelivered-sends.unreadable-"),
         );
-        await state.flush();
+        expect(copies).toHaveLength(1);
+        const archive = readFileSync(join(directory, copies[0] ?? ""), "utf8");
+        expect(JSON.parse(archive)).toMatchObject({ body: { entries: {} } });
+      } finally {
+        await next.dispose();
       }
-      expect(
-        (await store.readAccountRetirements()).evictedThrough,
-      ).toBeGreaterThan(0);
 
-      expect(await savedPick(state, IDENTITY.id, {})).toEqual(pick);
-      expect(await savedPick(openState(store), IDENTITY.id, {})).toEqual(pick);
+      const restarted = await registerAccountRetirement(
+        makeStoreWithoutWatchDelivery(),
+        null,
+        options,
+      );
+      try {
+        const [initial] = UNDELIVERED_SEND_STORE_NAMES;
+        const legacy = undeliveredSendRecordKey(initial, "old-handoff");
+        expect(
+          await restarted.state.importLegacy({
+            family: "sends",
+            scan: {
+              kind: "complete",
+              batch: {
+                entries: {
+                  [legacy]: JSON.stringify({ content: "old legacy text" }),
+                },
+              },
+            },
+          }),
+        ).toEqual({ kind: "done" });
+        const writer = { windowId: "w1", liveWindowIds: ["w1"] };
+        expect(
+          restarted.shared?.undelivered.call(
+            { kind: "get", key: legacy },
+            writer,
+          ).response,
+        ).toMatchObject({ kind: "value", value: null });
+      } finally {
+        await restarted.dispose();
+      }
     }, 60_000);
   });
 
@@ -3958,6 +3723,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         expect(receipts).toEqual([expect.objectContaining({ accountHash })]);
       } finally {
         stop();
+        cli.dispose();
       }
     },
     WATCHER_DELIVERY_TIMEOUT_MS + TEST_TIMEOUT_BUFFER_MS,
@@ -4737,7 +4503,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           observation.resume();
           expect((await watcher.getSettledSignIn())?.token).toBe("successor");
           expect(history).toHaveBeenCalledExactlyOnceWith({
-            evictedThrough: 0,
             receipts: [
               expect.objectContaining({
                 accountHash: credentialAccountHash(other.id),
@@ -4957,7 +4722,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         journalPath,
         JSON.stringify({
           receipts: [],
-          evictedThrough: 0,
           pending: {
             accountHash: credentialAccountHash(IDENTITY.id),
             epoch: 2 ** 24,

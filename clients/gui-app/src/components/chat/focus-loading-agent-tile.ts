@@ -1,0 +1,364 @@
+import { useSyncExternalStore } from "react";
+import {
+  openAgreesWithHeldExpectation,
+  publicIdsEqual,
+  readChatOpenExpectation,
+  subscribeChatOpenExpectations,
+} from "@/lib/chats/chat-open-expectations";
+import {
+  readChatTileSurfaceOwner,
+  readMountedChatTileBinding,
+  subscribeChatTileSurface,
+  subscribeMountedChatTileBindings,
+  type MountedChatTileBinding,
+} from "@/lib/chats/chat-tile-surface-owner";
+import type { TileOpenModifiers } from "@/lib/canvas/tile-open/intent";
+import {
+  getEpicSessionHandleHostId,
+  getOpenEpicRegistry,
+} from "@/lib/registries/epic-session-registry";
+import { getCurrentNestedFocusTarget } from "@/lib/epic-nested-focus-route";
+import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
+import {
+  chatTileSessionStillServes,
+  subscribeChatSessionRegistry,
+} from "@/lib/registries/chat-session-registry";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { collectPanes, findPaneById } from "@/stores/epics/canvas/tile-tree";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
+import { listedAgentMatch } from "./located-agent-open";
+import { listedOwnersOf } from "./use-listed-chat-rows";
+
+interface LoadingFocusTarget {
+  readonly tabId: string;
+  readonly paneId: string;
+  readonly binding: MountedChatTileBinding;
+  readonly token: string | null;
+}
+
+interface FocusLoadingAgentInput {
+  readonly agent: ReferencedAgent;
+  readonly task: OpenEpicStoreHandle;
+  readonly taskHostId: string;
+  readonly navigate: NavigateNestedFocus;
+}
+
+const listeners = new Set<() => void>();
+let mismatchInstanceId: string | null = null;
+let activeCheck: {
+  readonly target: LoadingFocusTarget;
+  readonly agent: ReferencedAgent;
+  readonly stop: () => void;
+} | null = null;
+
+function setMismatch(instanceId: string | null): void {
+  if (mismatchInstanceId === instanceId) return;
+  mismatchInstanceId = instanceId;
+  for (const listener of [...listeners]) listener();
+}
+
+function subscribeMismatch(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function useAgentChipIdentityMismatch(instanceId: string): boolean {
+  return useSyncExternalStore(
+    subscribeMismatch,
+    () => mismatchInstanceId === instanceId,
+    () => false,
+  );
+}
+
+function currentBinding(
+  binding: MountedChatTileBinding,
+  token: string | null,
+): boolean {
+  const { occurrence, handle, address } = binding;
+  return (
+    readMountedChatTileBinding(occurrence.instanceId) === binding &&
+    (readChatOpenExpectation(occurrence)?.token ?? null) === token &&
+    chatTileSessionStillServes({
+      ...occurrence,
+      address,
+      handle,
+      expectationToken: token,
+    })
+  );
+}
+
+function namesOccurrence(
+  ref: EpicCanvasTileRef | undefined,
+  occurrence: MountedChatTileBinding["occurrence"],
+): boolean {
+  return (
+    ref?.type === "chat" &&
+    ref.id === occurrence.chatId &&
+    ref.hostId === occurrence.hostId &&
+    ref.ownerUserId === occurrence.ownerTag
+  );
+}
+
+function loadingBinding(
+  ref: EpicCanvasTileRef,
+  agent: ReferencedAgent,
+): {
+  readonly binding: MountedChatTileBinding;
+  readonly token: string | null;
+} | null {
+  const binding = readMountedChatTileBinding(ref.instanceId);
+  if (binding === null || !namesOccurrence(ref, binding.occurrence))
+    return null;
+  const { occurrence } = binding;
+  if (occurrence.epicId !== agent.identity.taskId) return null;
+  const expectation = readChatOpenExpectation(occurrence);
+  if (
+    !openAgreesWithHeldExpectation(expectation?.expected ?? null, {
+      ownerUserId: agent.identity.ownerUserId,
+      publicId: agent.publicId,
+    })
+  )
+    return null;
+  const stream = binding.handle.store.getState();
+  const token = expectation?.token ?? null;
+  if (
+    stream.connectionStatus === "closed" ||
+    stream.fatalClose !== null ||
+    stream.poolChatIdentityMismatch ||
+    (stream.connectionStatus === "open" &&
+      stream.snapshotLoaded &&
+      stream.transcriptBaselineEpoch === stream.connectionEpoch) ||
+    !currentBinding(binding, token)
+  )
+    return null;
+  return { binding, token };
+}
+
+function findTarget(input: FocusLoadingAgentInput): LoadingFocusTarget | null {
+  const { agent, task, taskHostId } = input;
+  const { taskId: epicId, chatId, ownerUserId } = agent.identity;
+  const state = useEpicCanvasStore.getState();
+  const tabId = state.activeTabId;
+  if (
+    tabId === null ||
+    !state.openTabOrder.includes(tabId) ||
+    state.tabsById[tabId]?.epicId !== epicId ||
+    task.epicId !== epicId ||
+    listedAgentMatch(task.store.getState(), agent, taskHostId) !== "same"
+  )
+    return null;
+  const canvas = state.canvasByTabId[tabId];
+  if (canvas === undefined) return null;
+  const occupants = Object.values(canvas.tilesByInstanceId).filter(
+    (ref) =>
+      ref?.type === "chat" &&
+      ref.id === chatId &&
+      ref.hostId === agent.ownerHostId,
+  );
+  const ref = occupants.length === 1 ? occupants[0] : undefined;
+  if (
+    ref?.type !== "chat" ||
+    (ref.ownerUserId !== undefined && ref.ownerUserId !== ownerUserId)
+  ) {
+    return null;
+  }
+  const pane = collectPanes(canvas.root).find((candidate) =>
+    candidate.tabInstanceIds.includes(ref.instanceId),
+  );
+  const loading = loadingBinding(ref, agent);
+  if (pane === undefined || loading === null) return null;
+  return { tabId, paneId: pane.id, ...loading };
+}
+
+function stillSelected(target: LoadingFocusTarget): boolean {
+  const state = useEpicCanvasStore.getState();
+  const canvas = state.canvasByTabId[target.tabId];
+  const { occurrence } = target.binding;
+  if (
+    state.activeTabId !== target.tabId ||
+    !state.openTabOrder.includes(target.tabId) ||
+    state.tabsById[target.tabId]?.epicId !== occurrence.epicId ||
+    canvas?.activePaneId !== target.paneId ||
+    !namesOccurrence(
+      canvas.tilesByInstanceId[occurrence.instanceId],
+      occurrence,
+    )
+  )
+    return false;
+  const pane = findPaneById(canvas.root, target.paneId);
+  return (
+    pane?.activeTabId === occurrence.instanceId &&
+    currentBinding(target.binding, target.token)
+  );
+}
+
+function observeSelection(
+  input: Pick<FocusLoadingAgentInput, "agent" | "task" | "taskHostId">,
+  target: LoadingFocusTarget,
+): void {
+  activeCheck?.stop();
+  const { agent, task, taskHostId } = input;
+  const taskRegistry = getOpenEpicRegistry();
+  const { occurrence } = target.binding;
+  const { ownerTag, instanceId } = occurrence;
+  const stop = (): void => {
+    for (const unsubscribe of subscriptions) unsubscribe();
+    if (activeCheck?.stop !== stop) return;
+    activeCheck = null;
+    setMismatch(null);
+  };
+  const evaluate = (): void => {
+    if (
+      taskRegistry.peek(task.epicId) !== task ||
+      !stillSelected(target) ||
+      target.binding.handle.store.getState().fatalClose !== null
+    ) {
+      stop();
+      return;
+    }
+    const owner = readChatTileSurfaceOwner({
+      ...occurrence,
+      ownerUserId: ownerTag,
+    });
+    if (owner === null) return;
+    const listed = task.store.getState();
+    const match = listedAgentMatch(listed, agent, taskHostId);
+    if (owner !== agent.identity.ownerUserId || match === "public-id-changed") {
+      setMismatch(instanceId);
+      return;
+    }
+    const publicId = agent.publicId;
+    if (
+      publicId !== null &&
+      match === "same" &&
+      listedOwnersOf(listed, occurrence.chatId).some(
+        (row) =>
+          typeof row.publicId === "string" &&
+          publicIdsEqual(row.publicId, publicId),
+      )
+    )
+      setMismatch(null);
+  };
+  const subscriptions = [
+    useEpicCanvasStore.subscribe(evaluate),
+    useAuthStore.subscribe(evaluate),
+    subscribeChatSessionRegistry(evaluate),
+    subscribeChatOpenExpectations(evaluate),
+    subscribeChatTileSurface(evaluate),
+    subscribeMountedChatTileBindings(evaluate),
+    target.binding.handle.store.subscribe(evaluate),
+    taskRegistry.subscribe(evaluate),
+    task.store.subscribe(evaluate),
+  ];
+  activeCheck = { target, agent, stop };
+  evaluate();
+}
+
+export function observeOpenedAgentTile(
+  task: OpenEpicStoreHandle,
+  agent: ReferencedAgent,
+  instanceId: string,
+): void {
+  const tabId = useEpicCanvasStore.getState().activeTabId;
+  if (tabId === null) return;
+  const taskHostId = getEpicSessionHandleHostId(task) ?? agent.ownerHostId;
+  const stop = () => {
+    offCanvas();
+    offBindings();
+  };
+  const read = () => {
+    const state = useEpicCanvasStore.getState();
+    const canvas = state.canvasByTabId[tabId];
+    const focused =
+      canvas === undefined ? null : getCurrentNestedFocusTarget(canvas);
+    if (state.activeTabId !== tabId || focused?.tileInstanceId !== instanceId) {
+      stop();
+      return;
+    }
+    const binding = readMountedChatTileBinding(instanceId);
+    if (binding === null) return;
+    stop();
+    const token = readChatOpenExpectation(binding.occurrence)?.token ?? null;
+    observeSelection(
+      { agent, task, taskHostId },
+      { tabId, paneId: focused.paneId, binding, token },
+    );
+  };
+  const offCanvas = useEpicCanvasStore.subscribe(read);
+  const offBindings = subscribeMountedChatTileBindings(read);
+  read();
+}
+
+function isRepeatedSelection(
+  target: LoadingFocusTarget,
+  agent: ReferencedAgent,
+): boolean {
+  const pending = activeCheck;
+  return (
+    pending !== null &&
+    pending.target.binding === target.binding &&
+    pending.target.token === target.token &&
+    pending.agent.identity.ownerUserId === agent.identity.ownerUserId &&
+    pending.agent.publicId === agent.publicId &&
+    stillSelected(target)
+  );
+}
+
+/** Selects an existing live occurrence with the same command as its pane tab. */
+export function focusLoadingAgentTile(args: {
+  readonly agent: ReferencedAgent;
+  readonly task: OpenEpicStoreHandle | null;
+  readonly canvasHostId: string | null;
+  readonly modifiers: TileOpenModifiers;
+  readonly navigate: NavigateNestedFocus;
+}): boolean {
+  const { agent, task, canvasHostId, modifiers, navigate } = args;
+  if (
+    agent.publicId === null ||
+    task === null ||
+    modifiers.middle ||
+    modifiers.shift ||
+    modifiers.alt
+  )
+    return false;
+  const taskHostId = getEpicSessionHandleHostId(task) ?? canvasHostId;
+  if (taskHostId === null) return false;
+  const input = { agent, task, taskHostId, navigate };
+  const target = findTarget(input);
+  if (target === null) {
+    activeCheck?.stop();
+    return false;
+  }
+  if (isRepeatedSelection(target, agent)) return true;
+  const instanceId = target.binding.occurrence.instanceId;
+  const focused = input.navigate(
+    input.task.epicId,
+    target.tabId,
+    () => {
+      const current = findTarget(input);
+      if (
+        current?.binding !== target.binding ||
+        current.tabId !== target.tabId ||
+        current.paneId !== target.paneId ||
+        current.token !== target.token
+      ) {
+        return null;
+      }
+      return useEpicCanvasStore
+        .getState()
+        .prepareSetActiveTileTabFocusTarget(
+          target.tabId,
+          target.paneId,
+          instanceId,
+        );
+    },
+    "user",
+  );
+  if (focused?.tileInstanceId === instanceId) observeSelection(input, target);
+  return true;
+}

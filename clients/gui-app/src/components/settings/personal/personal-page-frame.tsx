@@ -1,13 +1,9 @@
 import type { ReviewHeldEntry } from "@traycer-clients/shared/environment/environment-review";
 import { useContext, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type {
-  EnvironmentNotice,
-  LocalOverride,
-} from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentNotice } from "@traycer/protocol/host/environment-schemas";
 import {
   NO_NOTICES,
-  NO_OVERRIDES,
   NO_REVIEW,
   PersonalPageContext,
 } from "@/components/settings/personal/personal-page-context";
@@ -18,12 +14,15 @@ import { TeamOwnedLine } from "@/components/settings/host-scope/team-owned-line"
 import { usePersonalHostScope } from "@/components/settings/host-scope/use-host-scope";
 import { HostMinimumVersionGate } from "@/components/settings/host-scope/host-scope-gate";
 import {
+  PERMISSIONS_HELD_KINDS,
+  personalPageHeldKinds,
   personalPageItemKinds,
+  personalHostStateOf,
+  personalSaveRefusedHere,
   UPDATE_HOST_TEXT,
   type PersonalHostState,
 } from "@/components/settings/personal/personal-page-status";
 import {
-  useEnvironmentLocalOverridesRead,
   useEnvironmentNoticesRead,
   useEnvironmentReviewRead,
   useEnvironmentStatusRead,
@@ -47,6 +46,7 @@ import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated
 import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-host";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 import { UnresolvedEnvironmentPage } from "@/components/settings/environment/unresolved-environment-page";
+import { GoneTeamPickUpkeep } from "@/components/settings/environment/configuration-source-boundary";
 import { useTeamEnvironmentReviewRead } from "@/hooks/environment/use-team-environment-review";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
 
@@ -55,7 +55,6 @@ interface WindowHostEnvironment {
   readonly hostId: string | null;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly hostName: string;
-  readonly localOverrides: readonly LocalOverride[];
   readonly notices: readonly EnvironmentNotice[];
   readonly review: readonly ReviewHeldEntry[];
 }
@@ -66,19 +65,7 @@ function useWindowHostEnvironmentState(
 ): WindowHostEnvironment {
   const scope = usePersonalHostScope();
   const status = useEnvironmentStatusRead(scope.client, scope.hostId, true);
-  const overrides = useEnvironmentLocalOverridesRead(
-    scope.client,
-    scope.hostId,
-    true,
-  );
-  let state: PersonalHostState = { kind: "unknown" };
-  if (status.supported === false) state = { kind: "unsupported" };
-  else if (status.data !== null) {
-    state =
-      status.data.principal === null
-        ? { kind: "not-set-up" }
-        : { kind: "ready", status: status.data };
-  }
+  const state = personalHostStateOf(status);
   // Notices and "needs you" rows are the person's own settings' facts: none
   // on a host without them, or on a team's host.
   const personal =
@@ -90,7 +77,6 @@ function useWindowHostEnvironmentState(
     hostId: scope.hostId,
     client: scope.client,
     hostName: scope.hostLabel,
-    localOverrides: overrides.data?.overrides ?? NO_OVERRIDES,
     notices: personal
       ? ofKinds(notices.data?.notices ?? NO_NOTICES, kinds)
       : NO_NOTICES,
@@ -172,7 +158,15 @@ export function PersonalPageFrame(props: {
     );
   }
   return (
-    <HostPageFrame section={props.section}>{props.children}</HostPageFrame>
+    <HostPageFrame section={props.section}>
+      {pick.kind === "team" ? (
+        <GoneTeamPickUpkeep
+          key={pick.environmentId}
+          environmentId={pick.environmentId}
+        />
+      ) : null}
+      {props.children}
+    </HostPageFrame>
   );
 }
 
@@ -250,7 +244,7 @@ function useWindowHostRunsPersonal(): boolean | null {
   );
 }
 
-/** A page whose source is a host's own: Personal on its host, or a Local row. */
+/** A page whose source is a host's own: Personal on its host, a Local row's, or a page outside the Environment group. */
 function HostPageFrame(props: {
   readonly section: SettingsSectionId;
   readonly children: ReactNode;
@@ -296,6 +290,12 @@ function HostPageContents(props: {
     props.section !== "members"
   )
     return props.children;
+  if (kinds === null && props.section === "permissions")
+    return (
+      <PermissionsHeldFrame section={props.section}>
+        {props.children}
+      </PermissionsHeldFrame>
+    );
   if (kinds === null)
     return (
       <PersonalPageContext.Provider
@@ -306,7 +306,6 @@ function HostPageContents(props: {
           hostName: "",
           hostId: null,
           client: null,
-          localOverrides: NO_OVERRIDES,
           notices: NO_NOTICES,
           review: NO_REVIEW,
         }}
@@ -318,6 +317,27 @@ function HostPageContents(props: {
     <PersonalPageFrameForKinds section={props.section} kinds={kinds}>
       {props.children}
     </PersonalPageFrameForKinds>
+  );
+}
+
+/**
+ * Permissions through the window's host. The page is not one item kind's, so
+ * the page stays editable; its Browser tab saves `browser_agent_access`, and
+ * `PersonalReadOnlyRegion` locks that tab as the frame locks a page. Its holds
+ * and notices are listed as any page's.
+ */
+function PermissionsHeldFrame(props: {
+  readonly section: SettingsSectionId;
+  readonly children: ReactNode;
+}): ReactNode {
+  const pick = useEnvironmentPick();
+  const environment = useWindowHostEnvironmentState(PERMISSIONS_HELD_KINDS);
+  return (
+    <PersonalPageContext.Provider
+      value={{ ...environment, section: props.section, pick }}
+    >
+      {props.children}
+    </PersonalPageContext.Provider>
   );
 }
 
@@ -351,10 +371,11 @@ function TeamPageFrame(props: {
   const scope = useTeamViewingHost();
   const source = useConfigurationSource();
   const environmentId = source.kind === "pool" ? source.environmentId : null;
-  const kinds = personalPageItemKinds(props.section);
-  const reviewsTeam = source.kind === "pool" && source.configuration === "team";
+  const kinds = personalPageHeldKinds(props.section);
+  // Personal's holds as a team's: a page read from the cloud shows every hold
+  // of its configuration, whichever computer proposed it.
   const review = useTeamEnvironmentReviewRead(
-    reviewsTeam ? environmentId : null,
+    environmentId,
     props.section === "secrets" ||
       (kinds !== null && props.section !== "skills"),
   );
@@ -370,7 +391,6 @@ function TeamPageFrame(props: {
         hostName: scope.viewingHost?.hostLabel ?? "",
         hostId: scope.viewingHost?.hostId ?? null,
         client: scope.client,
-        localOverrides: NO_OVERRIDES,
         notices: NO_NOTICES,
         review: entries.flatMap((row) =>
           props.section === "secrets" || kinds?.has(row.entry.kind) === true
@@ -394,9 +414,7 @@ function PersonalPageFrameForKinds(props: {
   const { state } = environment;
   // A save on this page that lost to a change made elsewhere re-reads it.
   useRereadOnStaleWrite(environment.hostId, null);
-  // Read-only on a host whose version predates these settings, and on a
-  // team's host, whose settings are the team's.
-  const readOnly = state.kind === "unsupported" || teamNameOf(state) !== null;
+  const readOnly = personalSaveRefusedHere(state);
   return (
     <PersonalPageContext.Provider
       value={{ ...environment, section: props.section, pick }}
@@ -422,23 +440,50 @@ function PersonalPageFrameForKinds(props: {
  */
 function PersonalPageReadOnlyLine(): ReactNode {
   const value = useContext(PersonalPageContext);
-  if (value === null) return null;
-  const teamName = teamNameOf(value.state);
-  let content: ReactNode = null;
-  if (teamName !== null) content = <TeamOwnedLine teamName={teamName} />;
-  else if (value.state.kind === "unsupported") {
-    content = (
-      <p
-        data-testid="personal-page-read-only"
-        role="status"
-        className="max-w-[72ch] rounded-md border border-info/30 bg-info/10 px-3 py-1.5 text-ui-sm text-info-foreground"
-      >
-        {UPDATE_HOST_TEXT}
-      </p>
-    );
-  }
-  if (content === null) return null;
-  return <div className="mx-auto w-full max-w-5xl px-5 pt-5">{content}</div>;
+  if (value === null || !personalSaveRefusedHere(value.state)) return null;
+  return (
+    <div className="mx-auto w-full max-w-5xl px-5 pt-5">
+      <PersonalReadOnlyNote state={value.state} />
+    </div>
+  );
+}
+
+/** Why a Personal page or part is read-only here: the team line, or the update line. */
+function PersonalReadOnlyNote(props: {
+  readonly state: PersonalHostState;
+}): ReactNode {
+  const teamName = teamNameOf(props.state);
+  if (teamName !== null) return <TeamOwnedLine teamName={teamName} />;
+  return (
+    <p
+      data-testid="personal-page-read-only"
+      role="status"
+      className="max-w-[72ch] rounded-md border border-info/30 bg-info/10 px-3 py-1.5 text-ui-sm text-info-foreground"
+    >
+      {UPDATE_HOST_TEXT}
+    </p>
+  );
+}
+
+/**
+ * The part of a Personal page that saves an item kind through the window's
+ * host, on a page that is not that kind's (Permissions' Browser tab): locked
+ * as the frame locks a page, under the same line.
+ */
+export function PersonalReadOnlyRegion(props: {
+  readonly children: ReactNode;
+}): ReactNode {
+  const value = useContext(PersonalPageContext);
+  if (value === null || !personalSaveRefusedHere(value.state))
+    return props.children;
+  return (
+    <div className="flex flex-col gap-2">
+      <PersonalReadOnlyNote state={value.state} />
+      <div inert className="opacity-60">
+        {props.children}
+      </div>
+    </div>
+  );
 }
 
 /**
@@ -457,9 +502,7 @@ export function PersonalPageHeaderStatus(): ReactNode {
         <PersonalPageNotices />
       </>
     );
-  if (value.state.kind === "unsupported" || teamNameOf(value.state) !== null) {
-    return null;
-  }
+  if (personalSaveRefusedHere(value.state)) return null;
   return (
     <>
       <SecretsDetailsRow section={value.section} />

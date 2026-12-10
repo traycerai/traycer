@@ -5,8 +5,9 @@ import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/d
  * family.
  *
  * Every window's partition is read, not only this one's: a bot draft names
- * images another window stored. The `draft-move:*` handoffs are not
- * partitions and are left to `landing-image-move`.
+ * images another window stored. So is every `draft-move:*` handoff an
+ * earlier build staged for a window move: one it stopped inside holds the
+ * only copy of the moved draft's images, and the desktop never adopts it.
  *
  * Main answers first whether the family is decided. Once it is (taken in, or
  * retired by a clear), the partitions are deleted unread. Otherwise every
@@ -27,7 +28,6 @@ import { appLogger, describeLogError } from "@/lib/logger";
 const BYTES_SUFFIX = ":landing-images";
 const SIZES_SUFFIX = ":landing-image-sizes";
 const PARTITION_PREFIX = `${PERSIST_PREFIX}:`;
-const MOVE_PARTITION_PREFIX = "draft-move:";
 const BYTES_OBJECT_STORE = "bytes";
 
 async function sha256Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
@@ -141,9 +141,7 @@ async function legacyPartitions(
       name.endsWith(candidate),
     );
     if (suffix === undefined) continue;
-    const partition = name.slice(PARTITION_PREFIX.length, -suffix.length);
-    if (partition.startsWith(MOVE_PARTITION_PREFIX)) continue;
-    partitions.add(partition);
+    partitions.add(name.slice(PARTITION_PREFIX.length, -suffix.length));
   }
   return [...partitions];
 }

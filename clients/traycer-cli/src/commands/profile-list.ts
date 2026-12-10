@@ -4,21 +4,16 @@ import {
   type ProviderProfile,
   type ProviderProfilePersonNotice,
 } from "@traycer/protocol/host/provider-schemas";
+import { profileStatusText } from "@traycer-clients/shared/providers/profile-status";
 import { GUI_HARNESS_BY_PROVIDER_ID } from "../../../shared/providers/provider-harness-ids";
 import {
   describeProvider,
   parseProviderArgument,
   printable,
-  readProviderStates,
+  readProvidersList,
   type ProviderListState,
 } from "../internal/profile-target";
 import type { CommandFn } from "../runner/runner";
-
-/** Printed in place of the raw sign-in word when the computer sets a notice. */
-const PERSON_NOTICE_WORDS: Record<ProviderProfilePersonNotice, string> = {
-  "needs-sign-in": "Needs a sign-in",
-  waiting: "Not ready yet",
-};
 
 /** The CLI only reaches the host on its own computer, so it names no computer. */
 const TERMINAL_ACCOUNT_LINE = "Terminal account on this computer";
@@ -64,14 +59,13 @@ export function buildProfileListCommand(opts: {
   return async () => {
     const only =
       opts.provider === null ? null : parseProviderArgument(opts.provider);
-    const providers = (await readProviderStates())
-      .filter((state) =>
-        only === null ? state.profiles.length > 0 : state.providerId === only,
-      )
-      .map(summarizeProvider);
+    const list = await readProvidersList();
+    const states = list.providers.filter((state) =>
+      only === null ? state.profiles.length > 0 : state.providerId === only,
+    );
     return {
-      data: { providers },
-      human: formatProfileList(providers, only),
+      data: { providers: states.map(summarizeProvider) },
+      human: formatProfileList(states, only, list.offersSignIns === true),
       exitCode: 0,
     };
   };
@@ -126,33 +120,34 @@ export function summarizeProfile(
 
 const COLUMNS = ["PROFILE", "LABEL", "ACCOUNT", "STATE", "SIGN-IN", "LIMIT"];
 
+/** `offersSignIns` is the list's own flag, which names where a row with no home is missing. */
 function formatProfileList(
-  providers: readonly ProfileListProvider[],
+  states: readonly ProviderListState[],
   only: ProviderId | null,
+  offersSignIns: boolean,
 ): string {
-  if (only !== null && providers.every((p) => p.profiles.length === 0)) {
+  if (only !== null && states.every((state) => state.profiles.length === 0)) {
     return `No profiles for ${describeProvider(only)} on this host.`;
   }
-  if (providers.length === 0) return "No profiles on this host.";
-  return providers
-    .map((provider) =>
+  if (states.length === 0) return "No profiles on this host.";
+  return states
+    .map((state) =>
       [
-        describeProvider(provider.providerId),
-        ...formatRows(provider.profiles),
+        describeProvider(state.providerId),
+        ...formatRows(state.profiles, offersSignIns),
       ].join("\n"),
     )
     .join("\n\n");
 }
 
-function cellsOf(row: ProfileListRow): string[] {
+/** `status` is the app's word for the account, printed in place of the raw sign-in word. */
+function cellsOf(row: ProfileListRow, status: string | null): string[] {
   return [
     printable(row.profileId),
     printable(row.label),
     row.email === null ? "-" : printable(row.email),
     row.enabled ? "enabled" : "disabled",
-    row.personNotice === undefined
-      ? row.authStatus
-      : PERSON_NOTICE_WORDS[row.personNotice],
+    status ?? row.authStatus,
     row.rateLimitStatus,
   ];
 }
@@ -170,8 +165,14 @@ function detailLinesOf(row: ProfileListRow): string[] {
   ];
 }
 
-function formatRows(profiles: readonly ProfileListRow[]): string[] {
-  const cells = profiles.map(cellsOf);
+function formatRows(
+  profiles: readonly ProviderProfile[],
+  offersSignIns: boolean,
+): string[] {
+  const rows = profiles.map(summarizeProfile);
+  const cells = profiles.map((profile, index) =>
+    cellsOf(rows[index], profileStatusText(profile, offersSignIns)),
+  );
   const widths = COLUMNS.map((_, column) =>
     Math.max(...[COLUMNS, ...cells].map((row) => row[column].length)),
   );
@@ -180,9 +181,9 @@ function formatRows(profiles: readonly ProfileListRow[]): string[] {
   const detailIndent = " ".repeat(2 + widths[0] + 2);
   return [
     line(COLUMNS),
-    ...profiles.flatMap((profile, index) => [
+    ...rows.flatMap((row, index) => [
       line(cells[index]),
-      ...detailLinesOf(profile).map((detail) => `${detailIndent}${detail}`),
+      ...detailLinesOf(row).map((detail) => `${detailIndent}${detail}`),
     ]),
   ];
 }

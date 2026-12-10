@@ -1,5 +1,13 @@
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
-import { HostMethodVersionUnsatisfiedError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostMethodVersionUnsatisfiedError,
+  HostRpcError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  MISSING_PROFILE_MESSAGE,
+  PROFILE_NOT_READY_MESSAGE,
+  PROFILE_REMOVED_LABEL,
+} from "@traycer-clients/shared/host-transport/profile-lifecycle-rejection";
 import { Button } from "@/components/ui/button";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { createReportIssueContext } from "@/lib/report-issue-context";
@@ -75,6 +83,14 @@ interface ModelRowsStateProps {
   readonly runTargetHostId: string | null;
   /** Closes the picker without opening anything else. */
   readonly onClosePicker: () => void;
+  /** Starts a sign-in of the browsed account in Settings → Providers;
+   *  `null` where this host takes no sign-in or no account is browsed. */
+  readonly onSignInProfile: (() => void) | null;
+  /** Opens the account dropdown; `null` while it is not shown. */
+  readonly onChooseAccount: (() => void) | null;
+  /** Lists the browsed account's models again; `null` while nothing would
+   *  fetch them. */
+  readonly onRetryModels: (() => void) | null;
 }
 
 export function ModelRowsState(props: ModelRowsStateProps): ReactNode | null {
@@ -177,6 +193,9 @@ function modelCatalogErrorState(
     | "terminalLoginSurface"
     | "runTargetHostId"
     | "onClosePicker"
+    | "onSignInProfile"
+    | "onChooseAccount"
+    | "onRetryModels"
   >,
 ): ReactNode {
   if (error instanceof HostMethodVersionUnsatisfiedError) {
@@ -192,6 +211,25 @@ function modelCatalogErrorState(
           >
             Host updates
           </Button>
+        }
+      />
+    );
+  }
+  // The browsed account's own state: the host's sentence names the next
+  // step, the button takes it, and nothing is broken, so there is no report
+  // icon.
+  const refusal = profileRefusalAction(error, props);
+  if (refusal !== null) {
+    return (
+      <PickerStateRow
+        label={error.message.trim()}
+        icon={undefined}
+        action={
+          refusal.onClick === null ? undefined : (
+            <Button size="sm" variant="secondary" onClick={refusal.onClick}>
+              {refusal.label}
+            </Button>
+          )
         }
       />
     );
@@ -236,6 +274,62 @@ function modelCatalogErrorState(
       }
     />
   );
+}
+
+/**
+ * The remedy for a model list refused because of the browsed account, by the
+ * code a host sends this client, or by the sentence an older host sends under
+ * its generic code. `null` for any other failure.
+ */
+function profileRefusalAction(
+  error: CatalogModelsError,
+  props: Pick<
+    ModelRowsStateProps,
+    "onSignInProfile" | "onChooseAccount" | "onRetryModels"
+  >,
+): {
+  readonly label: string;
+  readonly onClick: (() => void) | null;
+} | null {
+  if (!(error instanceof HostRpcError)) return null;
+  switch (error.code) {
+    case "signed-out-by-person":
+      return { label: "Sign in", onClick: props.onSignInProfile };
+    case "removed-by-person":
+    case "PROFILE_NOT_FOUND":
+    case "PROFILE_DISABLED":
+    case "PROFILE_NOT_INHERITED":
+      return { label: "Choose an account", onClick: props.onChooseAccount };
+    case "PROFILE_NOT_READY":
+      return { label: "Try again", onClick: props.onRetryModels };
+    case "E_INVALID_ARGUMENT":
+    case "RPC_ERROR":
+      return olderHostRefusalAction(error.message, props);
+    default:
+      return null;
+  }
+}
+
+/**
+ * An older host's refusal of the browsed account, by its exact sentence under
+ * a generic code. Any other sentence is a fault, which keeps its report row.
+ */
+function olderHostRefusalAction(
+  message: string,
+  props: Pick<ModelRowsStateProps, "onChooseAccount" | "onRetryModels">,
+): {
+  readonly label: string;
+  readonly onClick: (() => void) | null;
+} | null {
+  switch (message) {
+    case MISSING_PROFILE_MESSAGE:
+    case PROFILE_REMOVED_LABEL:
+      return { label: "Choose an account", onClick: props.onChooseAccount };
+    case PROFILE_NOT_READY_MESSAGE:
+      return { label: "Try again", onClick: props.onRetryModels };
+    default:
+      return null;
+  }
 }
 
 // Scope-aware empty copy. A query that matches nothing names the harness it

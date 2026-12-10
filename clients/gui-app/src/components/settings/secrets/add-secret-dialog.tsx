@@ -51,6 +51,7 @@ import { HowTraycerHandlesThis } from "@/components/settings/members/how-traycer
 import { dataHandlingNoticeText } from "@/components/settings/members/data-handling-notice-text";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { cn } from "@/lib/utils";
+import { isUntoldSaveFailure } from "@/lib/environment/settings-save-follow";
 
 /**
  * Settings ▸ Personal ▸ Secrets ▸ Add a secret:
@@ -321,7 +322,9 @@ export function AddSecretDialog(props: {
       if (openGeneration.current !== sentFrom) return;
       setVerifyNote(secretVerifyLine(result, form.protocol, "dialog"));
     } catch (error) {
-      if (openGeneration.current !== sentFrom) return;
+      // A press whose sign-in ended is told only to the account that pressed.
+      if (openGeneration.current !== sentFrom || isUntoldSaveFailure(error))
+        return;
       setVerifyNote({
         tone: "warning",
         text: errorText(error, "Couldn't check."),
@@ -345,7 +348,9 @@ export function AddSecretDialog(props: {
       }
       setSaveNote(note);
     } catch (error) {
-      if (openGeneration.current !== sentFrom) return;
+      // A press whose sign-in ended is told only to the account that pressed.
+      if (openGeneration.current !== sentFrom || isUntoldSaveFailure(error))
+        return;
       setSaveNote({
         tone: "warning",
         text: errorText(error, "Couldn't save this secret."),

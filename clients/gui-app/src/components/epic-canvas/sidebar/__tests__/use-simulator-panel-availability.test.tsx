@@ -1,3 +1,4 @@
+import { stableTestHostRequester } from "@/lib/host/test-support/stable-host-requester";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -85,7 +86,7 @@ vi.mock("@/lib/host", () => ({
     directory: testDirectory,
   }),
   useHostClient: () =>
-    getSpine().createRequesterForHostId(FOLLOWED_HOST.hostId),
+    stableTestHostRequester(getSpine(), FOLLOWED_HOST.hostId),
   useHostDirectory: () => testDirectory,
 }));
 

@@ -35,6 +35,7 @@ import type { RemoteHostDirectoryEntry } from "../remote-fetcher";
 import { WsRpcClient } from "../../host-transport/ws-rpc-client";
 import {
   HostRequestAbortedError,
+  HostMethodVersionUnsatisfiedError,
   HostRpcError,
   type RequiredHostMethodVersion,
 } from "../../host-transport/host-messenger";
@@ -1003,6 +1004,75 @@ describe("HostClient", () => {
      * only place this seam makes the budget observable - which is why the
      * cases below assert on the spy and not on the returned value.
      */
+    it("does not join a guarded request to an unguarded request on an old host", async () => {
+      const messenger = new MockHostMessenger<typeof registry>({
+        registry,
+        handlers: { "host.ping": () => ({ pong: true }) },
+        requestId: () => "req",
+      });
+      const client = new HostClient({
+        registry,
+        messenger,
+        invalidator: new RecordingInvalidator(),
+        schedulingPolicy: {
+          modeFor: () => "join",
+          joinResponseTimeoutMs: () => 5_000,
+        },
+        requestCoordinator: null,
+        findHostById: (id) =>
+          id === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
+      });
+      client.setRequestContext(makeContext("user-1", "tok-1"));
+      const requester = client.createRequester(mockLocalHostEntry);
+      const floor: RequiredHostMethodVersion = {
+        method: "host.getRateLimitUsage",
+        version: { major: 6, minor: 1 },
+      };
+      let finish: (value: { pong: true }) => void = () => {
+        throw new Error("not started");
+      };
+      const transport = vi
+        .spyOn(messenger, "requestWithResponseTimeout")
+        .mockImplementation((_method, _params, _budget, options) => {
+          if (options.requiredHostMethodVersion !== null)
+            return Promise.reject(
+              new HostMethodVersionUnsatisfiedError({
+                requirement: floor,
+                negotiated: { major: 6, minor: 0 },
+                requestId: "req",
+                method: "host.ping",
+                hostId: mockLocalHostEntry.hostId,
+              }),
+            );
+          return new Promise((resolve) => {
+            finish = resolve;
+          });
+        });
+      const options = {
+        idempotencyKey: null,
+        responseTimeoutMs: 5_000,
+        requiredHostMethodVersion: null,
+        signal: undefined,
+      };
+      const first = requester.requestWithOptions("host.ping", {}, options);
+      const shared = requester.requestWithOptions("host.ping", {}, options);
+      const guarded = requester.requestWithOptions(
+        "host.ping",
+        {},
+        { ...options, requiredHostMethodVersion: floor },
+      );
+      await expect(guarded).rejects.toBeInstanceOf(
+        HostMethodVersionUnsatisfiedError,
+      );
+      expect(transport).toHaveBeenCalledTimes(2);
+      finish({ pong: true });
+      await expect(Promise.all([first, shared])).resolves.toEqual([
+        { pong: true },
+        { pong: true },
+      ]);
+      client.dispose();
+    });
+
     it("routes the policy-declared timeout to requestWithResponseTimeout with the budget intact", async () => {
       const { requester, messenger } = buildTimedClient();
       const timeoutSpy = vi.spyOn(messenger, "requestWithResponseTimeout");

@@ -88,6 +88,7 @@ import {
   type ChatLowerRuntimeState,
   type ChatLowerTurnState,
 } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
+import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
 
 const GUI_APP_SRC = path.resolve(__dirname, "../../..");
 
@@ -201,6 +202,8 @@ describe("chat scrollbar + lower composer overlay pointer isolation", () => {
               runningManagedCommandCount={0}
               heldManagedCommandCount={0}
               portForwardCount={0}
+              sandboxes={[]}
+              sandboxRow={() => null}
               viewTabId="tab-1"
               selfAgent={null}
               activeAgents={[]}
@@ -274,6 +277,8 @@ describe("chat scrollbar + lower composer overlay pointer isolation", () => {
               runningManagedCommandCount={0}
               heldManagedCommandCount={0}
               portForwardCount={0}
+              sandboxes={[]}
+              sandboxRow={() => null}
               viewTabId="tab-1"
               selfAgent={null}
               activeAgents={[]}
@@ -339,6 +344,7 @@ describe("chat scrollbar + lower composer overlay pointer isolation", () => {
             <ChatLowerInteractionSurfaces {...viewerSurfacesProps()} />
           </TooltipProvider>
         </TabHostProvider>,
+        { wrapper: WithTestQueryClient },
       );
 
       const notice = screen.getByText("Read-only viewer.");
@@ -556,6 +562,7 @@ const ONE_BACKGROUND_ITEM_DOCK_HOTSPOTS: Readonly<
   filesChanged: dockHotspot(false),
   activeAgents: dockHotspot(false),
   background: dockHotspot(true),
+  sandboxes: dockHotspot(false),
 };
 
 function viewerSurfacesProps(): ChatLowerInteractionSurfacesProps {
@@ -563,6 +570,7 @@ function viewerSurfacesProps(): ChatLowerInteractionSurfacesProps {
   const access: ChatLowerAccessState = {
     isCopy: false,
     isViewer: true,
+    sandboxesReadOnly: true,
     canAct: false,
     readOnlyNotice: null,
   };
@@ -638,7 +646,6 @@ function viewerSurfacesProps(): ChatLowerInteractionSurfacesProps {
     workspaceAvailability: WORKSPACE_COMPOSER_READY,
     onContinueOnTeamHosts: () => undefined,
     onClone: () => undefined,
-    suggestedPrompt: undefined,
   };
 
   return {

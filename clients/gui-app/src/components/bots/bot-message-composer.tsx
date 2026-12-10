@@ -762,7 +762,6 @@ export function BotMessageComposer(props: {
               onDragOver={noop}
               onDrop={noop}
               onKeyDown={replying.onKeyDown}
-              interceptKeyDown={null}
               onFocus={() => setFocused(true)}
               onBlur={() => setFocused(false)}
               onEditorReady={onEditorReady}

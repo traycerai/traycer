@@ -28,7 +28,10 @@ import {
   useSurfaceHostPin,
   useTabSurfaceKey,
 } from "@/hooks/host/use-surface-host-pin";
-import { preparePendingBrowserTile } from "@/lib/browser-view/tiles/pending-browser-tab";
+import {
+  openBrowserTabFromSessions,
+  preparePendingBrowserTile,
+} from "@/lib/browser-view/tiles/pending-browser-tab";
 import { browserMutationKeys } from "@/lib/query-keys/browser-mutation-keys";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
@@ -123,7 +126,11 @@ export function BrowserCreatePicker(props: {
             "browser",
           ) === "pip"
         ) {
-          const opened = await sessions.openTab(null, DEFAULT_BROWSER_TILE_URL);
+          const opened = await openBrowserTabFromSessions(
+            sessions,
+            null,
+            DEFAULT_BROWSER_TILE_URL,
+          );
           openTile(
             tileIntent(
               makeBrowserSessionTileRef({ hostId, ...opened }),

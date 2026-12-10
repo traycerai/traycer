@@ -1,0 +1,30 @@
+diff --git a/dist/index.js b/dist/index.js
+index 236b2cc..33b051e 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -385,7 +385,9 @@ var TooltipContentImpl = /* @__PURE__ */ React.forwardRef(
+         onEscapeKeyDown,
+         onPointerDownOutside,
+         onFocusOutside: (event) => event.preventDefault(),
+-        onDismiss: onClose,
++        // Patched: a tooltip that has closed is only fading out and has nothing
++        // left to dismiss, so it takes no Escape from the control in use.
++        onDismiss: context.open ? onClose : void 0,
+         children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+           PopperPrimitive.Content,
+           {
+diff --git a/dist/index.mjs b/dist/index.mjs
+index 0df46bc..a6db7f7 100644
+--- a/dist/index.mjs
++++ b/dist/index.mjs
+@@ -339,7 +339,9 @@ var TooltipContentImpl = /* @__PURE__ */ React.forwardRef(
+         onEscapeKeyDown,
+         onPointerDownOutside,
+         onFocusOutside: (event) => event.preventDefault(),
+-        onDismiss: onClose,
++        // Patched: a tooltip that has closed is only fading out and has nothing
++        // left to dismiss, so it takes no Escape from the control in use.
++        onDismiss: context.open ? onClose : void 0,
+         children: /* @__PURE__ */ jsxs(
+           PopperPrimitive.Content,
+           {

@@ -4,6 +4,7 @@
  * main outlives a renderer and Chromium's storage; IndexedDB is a real
  * fake-indexeddb factory, replaced to stand for Chromium losing it.
  */
+import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   installFreshIndexedDb,
@@ -68,7 +69,7 @@ describe("desktop draft images", () => {
       .mockResolvedValue({ kind: "buffered" });
     const store = await import("@/lib/composer/landing-image-store");
     const bytes = imageBytes("buffered paste");
-    const hash = await store.startImageWrite().put(bytes);
+    const hash = await putAndEnd(store.startImageWrite(), bytes);
     expect(put).toHaveBeenCalledWith(hash, bytes, 0);
     expect(await store.getImageBytes(hash)).toEqual(bytes);
     expect(store.hasLandingImageBytes(hash)).toBe(true);
@@ -84,7 +85,7 @@ describe("desktop draft images", () => {
 
   it("a pasted image survives Chromium losing its storage", async () => {
     const bytes = imageBytes("pasted");
-    const hash = await (await freshStore()).startImageWrite().put(bytes);
+    const hash = await putAndEnd((await freshStore()).startImageWrite(), bytes);
 
     installFreshIndexedDb();
     localStorage.clear();
@@ -146,10 +147,13 @@ describe("desktop draft images", () => {
     expect(store.hasLandingImageBytes(hash)).toBe(false);
   });
 
-  it("imports an earlier build's partitions once, leaving move handoffs alone", async () => {
+  it("imports an earlier build's partitions and move handoffs once, skipping images that do not match their hash", async () => {
     const kept = imageBytes("kept");
     const keptHash = await sha256Hex(kept);
-    const misnamed = await sha256Hex(imageBytes("misnamed"));
+    // A window move the app stopped inside: the handoff holds the only copy.
+    const moved = imageBytes("moved");
+    const movedHash = await sha256Hex(moved);
+    const handoff = "traycer-gui-app:draft-move:draft-1:landing-images";
     await rawPut(
       "traycer-gui-app:window-0:landing-images",
       "bytes",
@@ -159,7 +163,7 @@ describe("desktop draft images", () => {
     await rawPut(
       "traycer-gui-app:window-0:landing-images",
       "bytes",
-      misnamed,
+      await sha256Hex(imageBytes("misnamed")),
       imageBytes("other bytes"),
     );
     await rawPut(
@@ -168,25 +172,17 @@ describe("desktop draft images", () => {
       keptHash,
       4,
     );
-    await rawPut(
-      "traycer-gui-app:draft-move:draft-1:landing-images",
-      "bytes",
-      keptHash,
-      kept,
-    );
+    await rawPut(handoff, "bytes", movedHash, moved);
 
     await freshWindow();
     const store = await import("@/lib/composer/landing-image-store");
 
     // A read that misses while the import runs waits for it.
-    expect(await store.getImageBytes(keptHash)).toEqual(kept);
-    expect([...main.blobs.keys()]).toEqual([keptHash]);
-    expect([...main.pinned]).toEqual([keptHash]);
-    await vi.waitUntil(async () => (await indexedDB.databases()).length === 1);
-    const names = (await indexedDB.databases()).map(({ name }) => name);
-    expect(names).toEqual([
-      "traycer-gui-app:draft-move:draft-1:landing-images",
-    ]);
+    expect(await store.getImageBytes(movedHash)).toEqual(moved);
+    const imported = [keptHash, movedHash].sort();
+    expect([...main.blobs.keys()].sort()).toEqual(imported);
+    expect([...main.pinned].sort()).toEqual(imported);
+    await vi.waitUntil(async () => (await indexedDB.databases()).length === 0);
   });
 
   it("keeps a candidate absent when a read sent before the pass answers during it", async () => {
@@ -245,7 +241,7 @@ describe("desktop draft images", () => {
 
   it("never deletes bytes from the renderer", async () => {
     const store = await freshStore();
-    const hash = await store.startImageWrite().put(imageBytes("pasted"));
+    const hash = await putAndEnd(store.startImageWrite(), imageBytes("pasted"));
     store.releaseSession(hash);
 
     expect(await store.reclaimImageBytes(hash, () => false)).toBe("kept");

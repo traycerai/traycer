@@ -79,7 +79,7 @@ import { worktreeListAllForHostResponseSchemaV16 } from "@traycer/protocol/host"
 import { listTerminalsResponseSchemaV23 } from "@traycer/protocol/host/terminal/unary-schemas";
 import { worktreeDeleteByPathServerFrameSchemaV13 } from "@traycer/protocol/host/worktree-delete-stream";
 import {
-  hostNotificationsCloudFeedSubscribeServerFrameSchemaV18,
+  hostNotificationsCloudFeedSubscribeServerFrameSchemaV19,
   hostNotificationsSubscribeServerFrameSchemaV110,
 } from "@traycer/protocol/host/notifications/host-notifications";
 import {
@@ -1446,17 +1446,41 @@ describe("callHostRpc", () => {
     },
   );
 
-  const unknownProfileCodes: ReadonlyArray<"RPC_ERROR" | "removed-by-person"> =
-    ["RPC_ERROR", "removed-by-person"];
-  it.each(unknownProfileCodes)(
-    "maps the unknown-profile refusal under %s to INVALID_ARGUMENT",
-    async (wire) => {
-      const message =
-        'No profile "work" is registered for provider "claude-code".';
+  it("maps an older host's unknown-profile refusal under RPC_ERROR to INVALID_ARGUMENT", async () => {
+    const message =
+      'No profile "work" is registered for provider "claude-code".';
+    const mapped = await toAgentCliError(
+      Promise.reject(
+        new HostRpcError({
+          code: "RPC_ERROR",
+          message,
+          requestId: "r1",
+          method: "agent.sendMessage",
+          fatalDetails: null,
+        }),
+      ),
+    ).catch((error: unknown) => error);
+
+    expect(mapped).toMatchObject({
+      code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+      message: `traycer: ${message}`,
+      details: null,
+      exitCode: 1,
+    });
+  });
+
+  // The host names the removed account's id in its sentence; the CLI prints
+  // the missing-profile sentence instead, whatever the host said.
+  it.each([
+    'No profile "work" is registered for provider "claude-code".',
+    "The provider request was refused for another reason.",
+  ])(
+    "maps removed-by-person to the missing-profile sentence (%s)",
+    async (message) => {
       const mapped = await toAgentCliError(
         Promise.reject(
           new HostRpcError({
-            code: wire,
+            code: "removed-by-person",
             message,
             requestId: "r1",
             method: "agent.sendMessage",
@@ -1467,34 +1491,12 @@ describe("callHostRpc", () => {
 
       expect(mapped).toMatchObject({
         code: CLI_ERROR_CODES.INVALID_ARGUMENT,
-        message: `traycer: ${message}`,
+        message: "traycer: That profile no longer exists. Choose a profile.",
         details: null,
         exitCode: 1,
       });
     },
   );
-
-  it("keeps an unrelated removed-by-person refusal unexpected", async () => {
-    const message = "The provider request was refused for another reason.";
-    const mapped = await toAgentCliError(
-      Promise.reject(
-        new HostRpcError({
-          code: "removed-by-person",
-          message,
-          requestId: "r1",
-          method: "agent.sendMessage",
-          fatalDetails: null,
-        }),
-      ),
-    ).catch((error: unknown) => error);
-
-    expect(mapped).toMatchObject({
-      code: CLI_ERROR_CODES.UNEXPECTED,
-      message,
-      details: null,
-      exitCode: 1,
-    });
-  });
 
   // Control: an RPC_ERROR whose message is not a profile-selection refusal
   // stays UNEXPECTED and captured, so a host-side request-validation defect
@@ -2749,11 +2751,11 @@ describe("canonical stream frame pairing (notification feeds)", () => {
     ).toBe(hostNotificationsSubscribeServerFrameSchemaV110);
   });
 
-  it("hostNotificationsCloudFeedSubscribeServerFrameSchemaV18 is the canonical serverFrameSchema for host.notifications.cloudFeed.subscribe", () => {
+  it("hostNotificationsCloudFeedSubscribeServerFrameSchemaV19 is the canonical serverFrameSchema for host.notifications.cloudFeed.subscribe", () => {
     expect(
       latestStreamServerFrameSchema(
         hostStreamRpcRegistry["host.notifications.cloudFeed.subscribe"],
       ),
-    ).toBe(hostNotificationsCloudFeedSubscribeServerFrameSchemaV18);
+    ).toBe(hostNotificationsCloudFeedSubscribeServerFrameSchemaV19);
   });
 });

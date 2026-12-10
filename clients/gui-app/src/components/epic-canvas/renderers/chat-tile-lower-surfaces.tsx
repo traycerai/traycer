@@ -1,3 +1,4 @@
+import { dropStartupKeysFor } from "@/lib/composer/startup-keys";
 import { PoolComposerActions } from "@/components/composer/pool-composer-actions";
 import { usePoolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -11,6 +12,7 @@ import {
   memo,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useState,
   type ReactNode,
@@ -32,6 +34,7 @@ import type {
   ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { InterviewAnswer } from "@traycer/protocol/persistence/epic/schemas";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { ChatForkMode } from "@/components/chat/chat-message";
 import {
   ChatComposer,
@@ -39,6 +42,7 @@ import {
   type ChatComposerSubmitInput,
 } from "@/components/chat/composer/chat-composer";
 import { ChatComposerBannerPortalProvider } from "@/components/chat/composer/chat-composer-banner-portal";
+import { ComposerStartupTileContext } from "@/components/chat/composer/composer-startup-text-context";
 import { ComposerFocusLayoutContext } from "@/components/home/composer/composer-focus-layout-context";
 import { useKeyboardFocusLayoutWithin } from "@/hooks/ui/use-keyboard-focus-layout";
 import { SubagentContinueAsChatButton } from "@/components/chat/segments/subagent-continue-as-chat-button";
@@ -47,7 +51,11 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { ChatProviderFallbackState } from "@/components/chat/fallback/fallback-state";
 import { ChatLowerDock } from "@/components/chat/chat-lower-dock";
+import { CHAT_SANDBOXES_ROW_CLASS } from "@/components/chat/chat-sandboxes-panel";
+import { LiveSandboxStatusRow } from "@/components/sandboxes/live-sandbox-status-row";
 import { ChatDockCompactStripProvider } from "@/components/chat/chat-dock-compact-strip";
+import { dockMemberMaterialised } from "@/components/chat/chat-dock-fold";
+import type { ChatDockSection } from "@/lib/chat/chat-dock-sections";
 import { useShortLandscape } from "@/hooks/ui/use-short-landscape";
 import {
   type ChatLowerSurfaceTopSpacing,
@@ -75,10 +83,15 @@ import {
   chatBackgroundSectionVisible,
   lowerScrollRegionMaxHeightClass,
   lowerSurfaceFrame,
+  type LowerSurfaceFrame,
+  type LowerSurfaceFrameInput,
 } from "@/lib/chat/chat-lower-scroll-budget";
 import type { WorkspaceComposerAvailability } from "@/lib/composer/workspace-composer-availability";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import { usePortForwardsForChat } from "@/stores/port-forwards/port-forwards-for-chat";
+import { useChatAgentSandboxes } from "@/hooks/sandboxes/use-chat-agent-sandboxes";
+import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
+import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import {
   useHeldManagedCommandsForChat,
   useManagedCommandsForChat,
@@ -176,6 +189,11 @@ export interface ChatLowerAccessState {
   /** The serving host has a copy, not authority over the owner's workspace. */
   readonly isCopy: boolean;
   readonly isViewer: boolean;
+  /**
+   * The chat's sandboxes offer this person Open only. Unlike `isViewer`, a
+   * viewer who may park a message in a resting chat stays read-only here.
+   */
+  readonly sandboxesReadOnly: boolean;
   readonly canAct: boolean;
   /**
    * Why this surface cannot be typed into, when the reason is not the ordinary
@@ -335,11 +353,6 @@ export interface ChatLowerComposerState {
    * in a team's task.
    */
   readonly onContinueOnTeamHosts: (teamHostIds: ReadonlySet<string>) => void;
-  /**
-   * The host's `suggestedPrompt` (`chat.subscribe@1.20`), offered as the
-   * composer's placeholder.
-   */
-  readonly suggestedPrompt: string | undefined;
 }
 
 interface ComposerSurfaceModel {
@@ -398,416 +411,505 @@ export function ChatDockWorkspaceControls(props: {
   );
 }
 
-export function ChatLowerInteractionSurfaces(
-  props: ChatLowerInteractionSurfacesProps,
-) {
-  const stopControls = useAgentStopControls({
-    epicId: props.epicId,
-    rootAgentId: props.chatId,
-  });
-  const activeAgents = stopControls.descendants;
-  const tabHostClient = useTabHostClient();
-  const agentStop = useAgentStop(tabHostClient);
-  const [stopConfirmation, setStopConfirmation] = useState<{
-    readonly kind: "turn" | "children";
-    readonly target: ChatStopConfirmationTarget;
-    readonly readTarget: () => ChatStopConfirmationTarget;
-  } | null>(null);
-  // The SAME signal that puts Stop beside Send (`composer-send-button`), so
-  // the confirmation exists exactly where the mis-tap does and desktop is
-  // untouched by construction rather than by a second rule agreeing with the
-  // first.
-  const phoneLayout = useIsMobileViewport();
+/**
+ * Memoized: a stream frame that changes none of these props (the transcript's
+ * own frames) re-renders the tile body above, not the composer and queues.
+ */
+export const ChatLowerInteractionSurfaces = memo(
+  function ChatLowerInteractionSurfaces(
+    props: ChatLowerInteractionSurfacesProps,
+  ) {
+    const stopControls = useAgentStopControls({
+      epicId: props.epicId,
+      rootAgentId: props.chatId,
+    });
+    const activeAgents = stopControls.descendants;
+    const tabHostClient = useTabHostClient();
+    const agentStop = useAgentStop(tabHostClient);
+    const [stopConfirmation, setStopConfirmation] = useState<{
+      readonly kind: "turn" | "children";
+      readonly target: ChatStopConfirmationTarget;
+      readonly readTarget: () => ChatStopConfirmationTarget;
+    } | null>(null);
+    // The SAME signal that puts Stop beside Send (`composer-send-button`), so
+    // the confirmation exists exactly where the mis-tap does and desktop is
+    // untouched by construction rather than by a second rule agreeing with the
+    // first.
+    const phoneLayout = useIsMobileViewport();
 
-  // Destructure the turn prop for stable use in callbacks
-  const turnOnStopTurn = props.turn.onStopTurn;
-  const turnActiveTurnStatus = props.turn.activeTurnStatus;
-  const turnStopDisabled = props.turn.stopDisabled;
-  const turnSteerCapable = props.turn.steerCapable;
-  const turnSteerProtocolSupported = props.turn.steerProtocolSupported;
-  const turnAutoPermissionModeProtocolSupported =
-    props.turn.autoPermissionModeProtocolSupported;
-  const turnUltracodeProtocolSupported = props.turn.ultracodeProtocolSupported;
-  const turnGetDraftBlobBridgeSupported =
-    props.turn.getDraftBlobBridgeSupported;
-  const turnGetQueuedSteerRestartConfirmationSupported =
-    props.turn.getQueuedSteerRestartConfirmationSupported;
-  const turnGetActiveTurnForSteer = props.turn.getActiveTurnForSteer;
-  const turnGetStopConfirmationTarget = props.turn.getStopConfirmationTarget;
+    // Destructure the turn prop for stable use in callbacks
+    const turnOnStopTurn = props.turn.onStopTurn;
+    const turnActiveTurnStatus = props.turn.activeTurnStatus;
+    const turnStopDisabled = props.turn.stopDisabled;
+    const turnSteerCapable = props.turn.steerCapable;
+    const turnSteerProtocolSupported = props.turn.steerProtocolSupported;
+    const turnAutoPermissionModeProtocolSupported =
+      props.turn.autoPermissionModeProtocolSupported;
+    const turnUltracodeProtocolSupported =
+      props.turn.ultracodeProtocolSupported;
+    const turnGetDraftBlobBridgeSupported =
+      props.turn.getDraftBlobBridgeSupported;
+    const turnGetQueuedSteerRestartConfirmationSupported =
+      props.turn.getQueuedSteerRestartConfirmationSupported;
+    const turnGetActiveTurnForSteer = props.turn.getActiveTurnForSteer;
+    const turnGetStopConfirmationTarget = props.turn.getStopConfirmationTarget;
 
-  // Read the store at confirmation time: a queued turn can start before React
-  // renders again. Neither dialog may redirect the original Stop to that turn.
-  const isConfirmedTurnCurrent = (): boolean => {
-    if (
-      stopConfirmation === null ||
-      stopConfirmation.readTarget !== turnGetStopConfirmationTarget
-    ) {
-      return false;
-    }
-    const current = turnGetStopConfirmationTarget();
-    return (
-      current.turnId === stopConfirmation.target.turnId &&
-      current.revision === stopConfirmation.target.revision &&
-      current.connectionEpoch === stopConfirmation.target.connectionEpoch
-    );
-  };
+    // Read the store at confirmation time: a queued turn can start before React
+    // renders again. Neither dialog may redirect the original Stop to that turn.
+    const isConfirmedTurnCurrent = (): boolean => {
+      if (
+        stopConfirmation === null ||
+        stopConfirmation.readTarget !== turnGetStopConfirmationTarget
+      ) {
+        return false;
+      }
+      const current = turnGetStopConfirmationTarget();
+      return (
+        current.turnId === stopConfirmation.target.turnId &&
+        current.revision === stopConfirmation.target.revision &&
+        current.connectionEpoch === stopConfirmation.target.connectionEpoch
+      );
+    };
 
-  // Intercept the composer Stop button: when this chat has active
-  // sub-agents, raise the cascade prompt instead of stopping only its turn.
-  // The button ignores the return value, so `null` here is just "handled".
-  const requestStopTurn = useCallback((): string | null => {
-    if (activeAgents.length > 0 || phoneLayout) {
-      // The lifecycle revision distinguishes separate activations even when
-      // both have a null turn ID. Keep it through the child-agent handoff too.
-      setStopConfirmation({
-        kind: activeAgents.length > 0 ? "children" : "turn",
-        target: turnGetStopConfirmationTarget(),
-        readTarget: turnGetStopConfirmationTarget,
-      });
-      return null;
-    }
-    return turnOnStopTurn();
-  }, [
-    activeAgents.length,
-    phoneLayout,
-    turnGetStopConfirmationTarget,
-    turnOnStopTurn,
-  ]);
-
-  const turnWithCascade = useMemo(
-    () => ({
-      activeTurnStatus: turnActiveTurnStatus,
-      steerCapable: turnSteerCapable,
-      steerProtocolSupported: turnSteerProtocolSupported,
-      autoPermissionModeProtocolSupported:
-        turnAutoPermissionModeProtocolSupported,
-      ultracodeProtocolSupported: turnUltracodeProtocolSupported,
-      getDraftBlobBridgeSupported: turnGetDraftBlobBridgeSupported,
-      getQueuedSteerRestartConfirmationSupported:
-        turnGetQueuedSteerRestartConfirmationSupported,
-      getActiveTurnForSteer: turnGetActiveTurnForSteer,
-      getStopConfirmationTarget: turnGetStopConfirmationTarget,
-      stopDisabled: turnStopDisabled,
-      onStopTurn: requestStopTurn,
-    }),
-    [
-      turnActiveTurnStatus,
-      turnSteerCapable,
-      turnSteerProtocolSupported,
-      turnAutoPermissionModeProtocolSupported,
-      turnUltracodeProtocolSupported,
-      turnGetDraftBlobBridgeSupported,
-      turnGetQueuedSteerRestartConfirmationSupported,
-      turnGetActiveTurnForSteer,
+    // Intercept the composer Stop button: when this chat has active
+    // sub-agents, raise the cascade prompt instead of stopping only its turn.
+    // The button ignores the return value, so `null` here is just "handled".
+    const requestStopTurn = useCallback((): string | null => {
+      if (activeAgents.length > 0 || phoneLayout) {
+        // The lifecycle revision distinguishes separate activations even when
+        // both have a null turn ID. Keep it through the child-agent handoff too.
+        setStopConfirmation({
+          kind: activeAgents.length > 0 ? "children" : "turn",
+          target: turnGetStopConfirmationTarget(),
+          readTarget: turnGetStopConfirmationTarget,
+        });
+        return null;
+      }
+      return turnOnStopTurn();
+    }, [
+      activeAgents.length,
+      phoneLayout,
       turnGetStopConfirmationTarget,
-      turnStopDisabled,
-      requestStopTurn,
-    ],
-  );
+      turnOnStopTurn,
+    ]);
 
-  // Memoize on the underlying approvals array: `visibleComposerApprovals`
-  // returns a fresh array every call (`.filter`), so without this the derived
-  // `composerModel` memo would get a new dependency identity each render and
-  // re-render the composer on every streaming token. Render-count proof:
-  // chat-tile-composer-rerender.test.tsx.
-  const visiblePendingApprovals = useMemo(
-    () => visibleComposerApprovals(props.approvals.pendingApprovals),
-    [props.approvals.pendingApprovals],
-  );
-  const pendingApprovalCount =
-    props.approvals.pendingFileEditApprovals.length +
-    visiblePendingApprovals.length;
-  const hasPendingApprovals = composerHasBlockingApprovals(
-    props.approvals.pendingApprovals,
-    props.approvals.pendingFileEditApprovals.length,
-  );
-  // No MCP App may be fullscreen while the agent needs something answered.
-  useFullscreenBlocker(hasPendingApprovals || props.interview.pending !== null);
-  // Read here rather than inside the dock: the same counts decide the dock's
-  // Background section and the spacing of everything below it. Scoped to the
-  // tile's bound host - that is the host the tile opened the session under,
-  // and a same-id chat on another machine is a different agent.
-  const runningManagedCommands = useRunningManagedCommandsForChat({
-    epicId: props.epicId,
-    chatId: props.chatId,
-    hostId: props.hostId,
-  });
-  const runningManagedCommandCount = runningManagedCommands.length;
-  // A second read rather than a bigger first one: the sets overlap, so this is
-  // not a partition, and only the union decides whether the section exists. A
-  // hold that only a human can clear belongs to a shell that has FINISHED, so a
-  // chat holding output while running nothing - the case Deliver exists for -
-  // has a running count of zero and must open the section on this alone.
-  const heldManagedCommands = useHeldManagedCommandsForChat({
-    epicId: props.epicId,
-    chatId: props.chatId,
-    hostId: props.hostId,
-  });
-  const heldManagedCommandCount = heldManagedCommands.length;
-  // A third read of the same slice, for the one thing the running list cannot
-  // say: a shell that is no longer running because it FAILED. The Background
-  // pill's ring is the section's only channel while its row is folded away,
-  // and a failure is the one arrival on that strip that is not simply news, so
-  // it radiates the destructive tone instead of the primary one.
-  const managedCommands = useManagedCommandsForChat(
-    props.epicId,
-    props.chatId,
-    props.hostId,
-  );
-  const backgroundFailureToken = useMemo(
-    () => failedManagedCommandPulseToken(managedCommands),
-    [managedCommands],
-  );
-  // A forward outlives the turn that made it, so an otherwise idle chat can
-  // still hold one; it opens the section on its own, like a hold does.
-  const portForwards = usePortForwardsForChat({
-    epicId: props.epicId,
-    chatId: props.chatId,
-    hostId: props.hostId,
-  });
-  const portForwardCount = portForwards.length;
-  const backgroundVisible = chatBackgroundSectionVisible({
-    backgroundItemCount: props.backgroundItems?.length ?? 0,
-    runningManagedCommandCount,
-    heldManagedCommandCount,
-    portForwardCount,
-  });
-  const activeAgentsVisible =
-    stopControls.self !== null && activeAgents.length > 0;
-  // With the keyboard up on a short viewport and this chat's composer focused,
-  // only its one row stays over the transcript, so the dock gives its height up
-  // and nothing around the row spaces itself against it.
-  const [lowerSurfaces, setLowerSurfaces] = useState<HTMLElement | null>(null);
-  const keyboardFocusLayout = useKeyboardFocusLayoutWithin(lowerSurfaces);
-  const focusLayout = useComposerRestsOnOneRow(keyboardFocusLayout);
-  const dockShown = dockDrawn(props.subagentView, keyboardFocusLayout);
-  const chrome = useChatDockChrome({
-    snapshotLoaded: props.runtime.snapshotLoaded,
-    epicId: props.epicId,
-    chatId: props.chatId,
-    restore: props.restoreContext,
-    selfAgent: stopControls.self,
-    activeAgents,
-    activeAgentsVisible,
-    backgroundVisible,
-    backgroundItems: props.backgroundItems,
-    runningManagedCommands,
-    heldManagedCommands,
-    backgroundFailureToken,
-    portForwardCount,
-    queue: props.queue.value,
-    todo: props.todo,
-  });
-  // What each dock member DRAWS below the transcript, and what that means for
-  // the composer's top edge: `lowerSurfaceFrame`
-  // (`lib/chat/chat-lower-scroll-budget.ts`) is the one place that decides it,
-  // and the browser fixture calls the same function.
-  const {
-    pinnedStackVisible,
-    queueVisible,
-    dockAgentsVisible,
-    dockBackgroundVisible,
-    topSpacing: lowerSurfaceTopSpacing,
-  } = lowerSurfaceFrame({
-    folded: chrome.folded,
-    // The dock is not drawn under a subagent's conversation (see
-    // `subagentView`) or on the focus layout, so none of its members shapes the
-    // spacing below it.
-    openSection: dockShown ? chrome.openSection : null,
-    todoHasContent:
-      dockShown && props.runtime.snapshotLoaded && props.todo !== null,
-    filesChangedHasContent:
-      dockShown && chrome.hotspots.filesChanged.hasContent,
-    activeAgentsHasContent: dockShown && activeAgentsVisible,
-    backgroundHasContent: dockShown && backgroundVisible,
-    queueItemCount: dockShown ? props.queue.value.items.length : 0,
-  });
-  const approvalVisible = approvalSurfaceVisible(
-    props.runtime.snapshotLoaded,
-    props.access.isViewer,
-    pendingApprovalCount,
-  );
-  const scrollRegionMaxHeightClass = lowerScrollRegionMaxHeightClass({
-    pinnedStackVisible,
-    queueVisible,
-    backgroundVisible: dockBackgroundVisible,
-    activeAgentsVisible: dockAgentsVisible,
-    approvalVisible,
-  });
-  const pinnedStackTopSpacing: ChatPinnedStackTopSpacing = approvalVisible
-    ? "compact"
-    : "normal";
+    const turnWithCascade = useMemo(
+      () => ({
+        activeTurnStatus: turnActiveTurnStatus,
+        steerCapable: turnSteerCapable,
+        steerProtocolSupported: turnSteerProtocolSupported,
+        autoPermissionModeProtocolSupported:
+          turnAutoPermissionModeProtocolSupported,
+        ultracodeProtocolSupported: turnUltracodeProtocolSupported,
+        getDraftBlobBridgeSupported: turnGetDraftBlobBridgeSupported,
+        getQueuedSteerRestartConfirmationSupported:
+          turnGetQueuedSteerRestartConfirmationSupported,
+        getActiveTurnForSteer: turnGetActiveTurnForSteer,
+        getStopConfirmationTarget: turnGetStopConfirmationTarget,
+        stopDisabled: turnStopDisabled,
+        onStopTurn: requestStopTurn,
+      }),
+      [
+        turnActiveTurnStatus,
+        turnSteerCapable,
+        turnSteerProtocolSupported,
+        turnAutoPermissionModeProtocolSupported,
+        turnUltracodeProtocolSupported,
+        turnGetDraftBlobBridgeSupported,
+        turnGetQueuedSteerRestartConfirmationSupported,
+        turnGetActiveTurnForSteer,
+        turnGetStopConfirmationTarget,
+        turnStopDisabled,
+        requestStopTurn,
+      ],
+    );
 
-  // Memoize layout props since they depend on visibility flags that only change
-  // when content appears/disappears, not per token
-  const approvalLayout = useMemo(
-    () => ({
-      topSpacing: "normal" as const,
-      slotBottomSpacing:
-        pinnedStackVisible || queueVisible
-          ? ("none" as const)
-          : ("normal" as const),
-    }),
-    [pinnedStackVisible, queueVisible],
-  );
-
-  const composerLayout = useMemo(
-    () => ({
-      topSpacing: lowerSurfaceTopSpacing,
-      slotBottomSpacing: "normal" as const,
-    }),
-    [lowerSurfaceTopSpacing],
-  );
-
-  const composerModel = useMemo(
-    () => ({
-      viewTabId: props.viewTabId,
-      ownerHostId: props.access.ownerHostId ?? props.hostId,
-      runtime: props.runtime,
-      access: props.access,
-      turn: turnWithCascade,
-      interview: props.interview,
-      approvals: {
-        ...props.approvals,
-        pendingApprovals: visiblePendingApprovals,
-      },
-      queue: props.queue,
-      composer: props.composer,
-      providerFallback: props.providerFallback,
-      pendingApprovalCount,
-      hasPendingApprovals,
-      subagentView: props.subagentView,
-    }),
-    [
-      props.viewTabId,
+    // Memoize on the underlying approvals array: `visibleComposerApprovals`
+    // returns a fresh array every call (`.filter`), so without this the derived
+    // `composerModel` memo would get a new dependency identity each render and
+    // re-render the composer on every streaming token. Render-count proof:
+    // chat-tile-composer-rerender.test.tsx.
+    const visiblePendingApprovals = useMemo(
+      () => visibleComposerApprovals(props.approvals.pendingApprovals),
+      [props.approvals.pendingApprovals],
+    );
+    const pendingApprovalCount =
+      props.approvals.pendingFileEditApprovals.length +
+      visiblePendingApprovals.length;
+    const hasPendingApprovals = composerHasBlockingApprovals(
+      props.approvals.pendingApprovals,
+      props.approvals.pendingFileEditApprovals.length,
+    );
+    // No MCP App may be fullscreen while the agent needs something answered.
+    useFullscreenBlocker(
+      hasPendingApprovals || props.interview.pending !== null,
+    );
+    // Read here rather than inside the dock: the same counts decide the dock's
+    // Background section and the spacing of everything below it. Scoped to the
+    // tile's bound host - that is the host the tile opened the session under,
+    // and a same-id chat on another machine is a different agent.
+    const runningManagedCommands = useRunningManagedCommandsForChat({
+      epicId: props.epicId,
+      chatId: props.chatId,
+      hostId: props.hostId,
+    });
+    const runningManagedCommandCount = runningManagedCommands.length;
+    // A second read rather than a bigger first one: the sets overlap, so this is
+    // not a partition, and only the union decides whether the section exists. A
+    // hold that only a human can clear belongs to a shell that has FINISHED, so a
+    // chat holding output while running nothing - the case Deliver exists for -
+    // has a running count of zero and must open the section on this alone.
+    const heldManagedCommands = useHeldManagedCommandsForChat({
+      epicId: props.epicId,
+      chatId: props.chatId,
+      hostId: props.hostId,
+    });
+    const heldManagedCommandCount = heldManagedCommands.length;
+    // A third read of the same slice, for the one thing the running list cannot
+    // say: a shell that is no longer running because it FAILED. The Background
+    // pill's ring is the section's only channel while its row is folded away,
+    // and a failure is the one arrival on that strip that is not simply news, so
+    // it radiates the destructive tone instead of the primary one.
+    const managedCommands = useManagedCommandsForChat(
+      props.epicId,
+      props.chatId,
       props.hostId,
-      props.runtime,
-      props.access,
-      turnWithCascade,
-      props.interview,
-      props.approvals,
-      visiblePendingApprovals,
-      props.queue,
-      props.composer,
-      props.providerFallback,
+    );
+    const backgroundFailureToken = useMemo(
+      () => failedManagedCommandPulseToken(managedCommands),
+      [managedCommands],
+    );
+    // A forward outlives the turn that made it, so an otherwise idle chat can
+    // still hold one; it opens the section on its own, like a hold does.
+    const portForwards = usePortForwardsForChat({
+      epicId: props.epicId,
+      chatId: props.chatId,
+      hostId: props.hostId,
+    });
+    const portForwardCount = portForwards.length;
+    const backgroundVisible = chatBackgroundSectionVisible({
+      backgroundItemCount: props.backgroundItems?.length ?? 0,
+      runningManagedCommandCount,
+      heldManagedCommandCount,
+      portForwardCount,
+    });
+    const paneVisible = usePaneVisible();
+    const tabSelected = useTabBodySelected();
+    const sandboxes = useChatAgentSandboxes(
+      props.epicId,
+      props.chatId,
+      turnActiveTurnStatus === "running",
+      paneVisible && tabSelected && props.subagentView === null,
+    );
+    const sandboxRow = useChatSandboxRow(props.access.sandboxesReadOnly);
+    const activeAgentsVisible =
+      stopControls.self !== null && activeAgents.length > 0;
+    // With the keyboard up on a short viewport and this chat's composer focused,
+    // only its one row stays over the transcript, so the dock gives its height up
+    // and nothing around the row spaces itself against it.
+    const [lowerSurfaces, setLowerSurfaces] = useState<HTMLElement | null>(
+      null,
+    );
+    const keyboardFocusLayout = useKeyboardFocusLayoutWithin(lowerSurfaces);
+    const focusLayout = useComposerRestsOnOneRow(keyboardFocusLayout);
+    const dockShown = dockDrawn(props.subagentView, keyboardFocusLayout);
+    const chrome = useChatDockChrome({
+      snapshotLoaded: props.runtime.snapshotLoaded,
+      epicId: props.epicId,
+      chatId: props.chatId,
+      restore: props.restoreContext,
+      selfAgent: stopControls.self,
+      activeAgents,
+      activeAgentsVisible,
+      backgroundVisible,
+      backgroundItems: props.backgroundItems,
+      runningManagedCommands,
+      heldManagedCommands,
+      backgroundFailureToken,
+      portForwardCount,
+      sandboxes,
+      queue: props.queue.value,
+      todo: props.todo,
+    });
+    // What each dock member DRAWS below the transcript, and what that means for
+    // the composer's top edge: `lowerSurfaceFrame`
+    // (`lib/chat/chat-lower-scroll-budget.ts`) is the one place that decides it,
+    // and the browser fixture calls the same function. A Hidden member draws
+    // nothing whatever it holds.
+    const onScreen = (section: ChatDockSection, hasContent: boolean): boolean =>
+      hasContent && dockMemberMaterialised(chrome.hotspots[section]);
+    const {
+      pinnedStackVisible,
+      queueVisible,
+      dockAgentsVisible,
+      dockBackgroundVisible,
+      dockSandboxesVisible,
+      topSpacing: lowerSurfaceTopSpacing,
+    } = drawnDockFrame(dockShown, {
+      folded: chrome.folded,
+      openSection: chrome.openSection,
+      todoHasContent: onScreen(
+        "todo",
+        props.runtime.snapshotLoaded && props.todo !== null,
+      ),
+      filesChangedHasContent: onScreen(
+        "filesChanged",
+        chrome.hotspots.filesChanged.hasContent,
+      ),
+      activeAgentsHasContent: onScreen("activeAgents", activeAgentsVisible),
+      backgroundHasContent: onScreen("background", backgroundVisible),
+      sandboxesHasContent: onScreen(
+        "sandboxes",
+        chrome.hotspots.sandboxes.hasContent,
+      ),
+      queueItemCount: props.queue.value.items.length,
+    });
+    const approvalVisible = approvalSurfaceVisible(
+      props.runtime.snapshotLoaded,
+      props.access.isViewer,
       pendingApprovalCount,
-      hasPendingApprovals,
-      props.subagentView,
-    ],
-  );
+    );
+    const scrollRegionMaxHeightClass = lowerScrollRegionMaxHeightClass({
+      pinnedStackVisible,
+      queueVisible,
+      backgroundVisible: dockBackgroundVisible,
+      activeAgentsVisible: dockAgentsVisible,
+      sandboxesVisible: dockSandboxesVisible,
+      approvalVisible,
+    });
+    const pinnedStackTopSpacing: ChatPinnedStackTopSpacing = approvalVisible
+      ? "compact"
+      : "normal";
 
-  return (
-    <ChatComposerBannerPortalProvider hidden={keyboardFocusLayout}>
-      <div ref={setLowerSurfaces} className="contents">
-        <ChatDockCompactStripProvider value={chrome.strip}>
-          <RuntimeGatedApprovalSurface
-            model={composerModel}
-            layout={approvalLayout}
-          />
-          {/* Hidden, never unmounted, under a subagent's conversation (see
+    // Memoize layout props since they depend on visibility flags that only change
+    // when content appears/disappears, not per token
+    const approvalLayout = useMemo(
+      () => ({
+        topSpacing: "normal" as const,
+        slotBottomSpacing:
+          pinnedStackVisible || queueVisible
+            ? ("none" as const)
+            : ("normal" as const),
+      }),
+      [pinnedStackVisible, queueVisible],
+    );
+
+    const composerLayout = useMemo(
+      () => ({
+        topSpacing: lowerSurfaceTopSpacing,
+        slotBottomSpacing: "normal" as const,
+      }),
+      [lowerSurfaceTopSpacing],
+    );
+
+    const composerModel = useMemo(
+      () => ({
+        viewTabId: props.viewTabId,
+        ownerHostId: props.access.ownerHostId ?? props.hostId,
+        runtime: props.runtime,
+        access: props.access,
+        turn: turnWithCascade,
+        interview: props.interview,
+        approvals: {
+          ...props.approvals,
+          pendingApprovals: visiblePendingApprovals,
+        },
+        queue: props.queue,
+        composer: props.composer,
+        providerFallback: props.providerFallback,
+        pendingApprovalCount,
+        hasPendingApprovals,
+        subagentView: props.subagentView,
+      }),
+      [
+        props.viewTabId,
+        props.hostId,
+        props.runtime,
+        props.access,
+        turnWithCascade,
+        props.interview,
+        props.approvals,
+        visiblePendingApprovals,
+        props.queue,
+        props.composer,
+        props.providerFallback,
+        pendingApprovalCount,
+        hasPendingApprovals,
+        props.subagentView,
+      ],
+    );
+
+    return (
+      <ChatComposerBannerPortalProvider hidden={keyboardFocusLayout}>
+        <div ref={setLowerSurfaces} className="contents">
+          <ChatDockCompactStripProvider value={chrome.strip}>
+            <RuntimeGatedApprovalSurface
+              model={composerModel}
+              layout={approvalLayout}
+            />
+            {/* Hidden, never unmounted, under a subagent's conversation (see
             `subagentView`) and on the focus layout: the dock holds state a remount would lose - which
             panel is open, where it is scrolled, the Background rows' own
             memory of their parents. */}
-          <div
-            className={cn(
-              dockShown
-                ? "contents max-md:short-landscape:block max-md:short-landscape:max-h-20 max-md:short-landscape:shrink-0 max-md:short-landscape:overflow-y-auto"
-                : "hidden",
-            )}
-            inert={!dockShown}
-          >
-            <ChatLowerDock
-              snapshotLoaded={props.runtime.snapshotLoaded}
-              epicId={props.epicId}
-              chatId={props.chatId}
-              viewTabId={props.viewTabId}
-              selfAgent={stopControls.self}
-              activeAgents={activeAgents}
-              todo={props.todo}
-              restore={props.restoreContext}
-              queue={props.queue.value}
-              folded={chrome.folded}
-              dockOrder={chrome.dockOrder}
-              hotspots={chrome.hotspots}
-              backgroundItems={props.backgroundItems}
-              runningManagedCommandCount={runningManagedCommandCount}
-              heldManagedCommandCount={heldManagedCommandCount}
-              portForwardCount={portForwardCount}
-              backgroundStopPendingTaskIds={props.backgroundStopPendingTaskIds}
-              backgroundStopAllPending={props.backgroundStopAllPending}
-              backgroundSessionStopPending={props.backgroundSessionStopPending}
-              activeTurnStatus={props.turn.activeTurnStatus}
-              canAct={props.access.canAct}
-              queueResumeRequested={props.queue.resumeRequested}
-              queueKeepPausedRequested={props.queue.keepPausedRequested}
-              readOnly={props.access.isViewer}
-              editingQueueItemId={props.queue.editingItemId}
-              topSpacing={pinnedStackTopSpacing}
-              scrollRegionMaxHeightClass={scrollRegionMaxHeightClass}
-              onQueuePause={props.queue.onPause}
-              onQueueResume={props.queue.onResume}
-              onQueueEdit={props.queue.onEdit}
-              onQueueCancel={props.queue.onCancel}
-              onQueueAbortSteer={props.queue.onAbortSteer}
-              onQueueReorder={props.queue.onReorder}
-              onQueueSteerNow={props.queue.onSteerNow}
-              onBackgroundItemClick={props.onBackgroundItemClick}
-              onBackgroundItemStop={props.queue.onStopBackgroundItem}
-              onBackgroundItemsStopAll={props.queue.onStopAllBackgroundItems}
-              onBackgroundSessionStop={props.queue.onStopBackgroundSession}
+            <div
+              className={cn(
+                dockShown
+                  ? "contents max-md:short-landscape:block max-md:short-landscape:max-h-20 max-md:short-landscape:shrink-0 max-md:short-landscape:overflow-y-auto"
+                  : "hidden",
+              )}
+              inert={!dockShown}
+            >
+              <ChatLowerDock
+                snapshotLoaded={props.runtime.snapshotLoaded}
+                epicId={props.epicId}
+                chatId={props.chatId}
+                viewTabId={props.viewTabId}
+                selfAgent={stopControls.self}
+                activeAgents={activeAgents}
+                todo={props.todo}
+                restore={props.restoreContext}
+                queue={props.queue.value}
+                folded={chrome.folded}
+                dockOrder={chrome.dockOrder}
+                hotspots={chrome.hotspots}
+                backgroundItems={props.backgroundItems}
+                sandboxes={sandboxes}
+                sandboxRow={sandboxRow}
+                runningManagedCommandCount={runningManagedCommandCount}
+                heldManagedCommandCount={heldManagedCommandCount}
+                portForwardCount={portForwardCount}
+                backgroundStopPendingTaskIds={
+                  props.backgroundStopPendingTaskIds
+                }
+                backgroundStopAllPending={props.backgroundStopAllPending}
+                backgroundSessionStopPending={
+                  props.backgroundSessionStopPending
+                }
+                activeTurnStatus={props.turn.activeTurnStatus}
+                canAct={props.access.canAct}
+                queueResumeRequested={props.queue.resumeRequested}
+                queueKeepPausedRequested={props.queue.keepPausedRequested}
+                readOnly={props.access.isViewer}
+                editingQueueItemId={props.queue.editingItemId}
+                topSpacing={pinnedStackTopSpacing}
+                scrollRegionMaxHeightClass={scrollRegionMaxHeightClass}
+                onQueuePause={props.queue.onPause}
+                onQueueResume={props.queue.onResume}
+                onQueueEdit={props.queue.onEdit}
+                onQueueCancel={props.queue.onCancel}
+                onQueueAbortSteer={props.queue.onAbortSteer}
+                onQueueReorder={props.queue.onReorder}
+                onQueueSteerNow={props.queue.onSteerNow}
+                onBackgroundItemClick={props.onBackgroundItemClick}
+                onBackgroundItemStop={props.queue.onStopBackgroundItem}
+                onBackgroundItemsStopAll={props.queue.onStopAllBackgroundItems}
+                onBackgroundSessionStop={props.queue.onStopBackgroundSession}
+              />
+            </div>
+            <ComposerFocusLayoutContext value={focusLayout}>
+              <ChatComposerRegion
+                model={composerModel}
+                layout={composerLayout}
+              />
+            </ComposerFocusLayoutContext>
+            <StopChildrenDialog
+              open={stopConfirmation?.kind === "children"}
+              onOpenChange={(open) => {
+                if (!open) setStopConfirmation(null);
+              }}
+              agents={activeAgents}
+              onStopAll={() => {
+                setStopConfirmation(null);
+                if (!isConfirmedTurnCurrent()) return;
+                agentStop.mutate({
+                  epicId: props.epicId,
+                  agentId: props.chatId,
+                  cascade: true,
+                });
+              }}
+              onStopOnlyThis={() => {
+                setStopConfirmation(null);
+                if (!isConfirmedTurnCurrent()) return;
+                turnOnStopTurn();
+              }}
             />
-          </div>
-          <ComposerFocusLayoutContext value={focusLayout}>
-            <ChatComposerRegion model={composerModel} layout={composerLayout} />
-          </ComposerFocusLayoutContext>
-          <StopChildrenDialog
-            open={stopConfirmation?.kind === "children"}
-            onOpenChange={(open) => {
-              if (!open) setStopConfirmation(null);
-            }}
-            agents={activeAgents}
-            onStopAll={() => {
-              setStopConfirmation(null);
-              if (!isConfirmedTurnCurrent()) return;
-              agentStop.mutate({
-                epicId: props.epicId,
-                agentId: props.chatId,
-                cascade: true,
-              });
-            }}
-            onStopOnlyThis={() => {
-              setStopConfirmation(null);
-              if (!isConfirmedTurnCurrent()) return;
-              turnOnStopTurn();
-            }}
-          />
-          <ConfirmDestructiveDialog
-            open={stopConfirmation?.kind === "turn"}
-            onOpenChange={(open) => {
-              if (!open) setStopConfirmation(null);
-            }}
-            title="Stop this turn?"
-            description="The agent will stop working on its current response."
-            cascadeSummary={null}
-            actionLabel="Stop"
-            blockedReason={null}
-            isPending={false}
-            onConfirm={() => {
-              setStopConfirmation(null);
-              if (stopConfirmation === null || !isConfirmedTurnCurrent())
-                return;
-              // A sub-agent can start while this dialog is open. Go back through
-              // the same gate, retaining the turn this confirmation belongs to.
-              if (activeAgents.length > 0) {
-                setStopConfirmation({ ...stopConfirmation, kind: "children" });
-                return;
-              }
-              turnOnStopTurn();
-            }}
-          />
-        </ChatDockCompactStripProvider>
-      </div>
-    </ChatComposerBannerPortalProvider>
+            <ConfirmDestructiveDialog
+              open={stopConfirmation?.kind === "turn"}
+              onOpenChange={(open) => {
+                if (!open) setStopConfirmation(null);
+              }}
+              title="Stop this turn?"
+              description="The agent will stop working on its current response."
+              cascadeSummary={null}
+              actionLabel="Stop"
+              blockedReason={null}
+              isPending={false}
+              onConfirm={() => {
+                setStopConfirmation(null);
+                if (stopConfirmation === null || !isConfirmedTurnCurrent())
+                  return;
+                // A sub-agent can start while this dialog is open. Go back through
+                // the same gate, retaining the turn this confirmation belongs to.
+                if (activeAgents.length > 0) {
+                  setStopConfirmation({
+                    ...stopConfirmation,
+                    kind: "children",
+                  });
+                  return;
+                }
+                turnOnStopTurn();
+              }}
+            />
+          </ChatDockCompactStripProvider>
+        </div>
+      </ChatComposerBannerPortalProvider>
+    );
+  },
+);
+
+/**
+ * What the dock draws, given what each member has to show. The dock is not
+ * drawn under a subagent's conversation (see `subagentView`) or on the focus
+ * layout, so there none of its members shapes the spacing below it.
+ */
+function drawnDockFrame(
+  dockShown: boolean,
+  content: LowerSurfaceFrameInput,
+): LowerSurfaceFrame {
+  if (dockShown) return lowerSurfaceFrame(content);
+  return lowerSurfaceFrame({
+    folded: content.folded,
+    openSection: null,
+    todoHasContent: false,
+    filesChangedHasContent: false,
+    activeAgentsHasContent: false,
+    backgroundHasContent: false,
+    sandboxesHasContent: false,
+    queueItemCount: 0,
+  });
+}
+
+/**
+ * One sandbox in the dock's Sandboxes panel: the status row its chat card
+ * draws, at row density. No creation start to count from here, so a sandbox
+ * still coming up shows its state without an elapsed. A viewer can open the
+ * information for a sandbox in their list and changes nothing from the chat.
+ */
+function useChatSandboxRow(
+  readOnly: boolean,
+): (sandbox: SandboxSummary) => ReactNode {
+  return useCallback(
+    (sandbox: SandboxSummary) => (
+      <LiveSandboxStatusRow
+        summary={sandbox}
+        density="row"
+        creatingSince={null}
+        readOnly={readOnly}
+        className={CHAT_SANDBOXES_ROW_CLASS}
+        testId="chat-sandboxes-row"
+      />
+    ),
+    [readOnly],
   );
 }
 
@@ -898,6 +1000,10 @@ function ComposerSurface(props: {
     ownerUnavailable,
     hideComposer,
     stateLine,
+  );
+  useStartupKeysDropUnlessComposer(
+    model,
+    !hideComposer && stateLine === null && !showPoolActions,
   );
   if (hideComposer) return null;
   if (stateLine !== null) {
@@ -996,6 +1102,28 @@ function ComposerSurface(props: {
       />
     </>
   );
+}
+
+/**
+ * Text typed while the window started is for this tile's composer only: once
+ * the chat has loaded, anything else in the composer's place drops it.
+ * `slotOpen` is whether the slot is neither hidden nor taken by a state line
+ * or pool actions; the rest of the composer's substitutes are read here.
+ */
+function useStartupKeysDropUnlessComposer(
+  model: ComposerSurfaceModel,
+  slotOpen: boolean,
+): void {
+  const tile = useContext(ComposerStartupTileContext);
+  const showsComposer =
+    slotOpen &&
+    !model.access.isViewer &&
+    model.interview.pending === null &&
+    model.subagentView === null;
+  const loaded = model.runtime.snapshotLoaded;
+  useEffect(() => {
+    if (tile !== null && loaded && !showsComposer) dropStartupKeysFor(tile);
+  }, [tile, loaded, showsComposer]);
 }
 
 function composerSlotHidden(
@@ -1183,7 +1311,6 @@ function LiveChatComposer(props: {
           <ChatComposerOpencodeLineHeld />
         </>
       }
-      suggestedPrompt={model.composer.suggestedPrompt}
       restingSandbox={model.access.restingSandbox ?? null}
     />
   );

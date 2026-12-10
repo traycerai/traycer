@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ChosenSignIn } from "@/lib/auth/auth-service";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -17,8 +18,8 @@ const binding = vi.hoisted(
         readonly deleteBot: (
           request: BotDeleteRequest,
         ) => Promise<BotDeleteResult>;
-        readonly getIdentityGeneration: () => number;
-        readonly isIdentityCurrent: (generation: number) => boolean;
+        readonly chosenSignIn: () => ChosenSignIn;
+        readonly signInCurrent: (chosen: ChosenSignIn) => boolean;
       };
     } | null;
   } => ({ current: null }),
@@ -50,8 +51,13 @@ describe("useBotDeleteMutation", () => {
       const sent: BotDeleteRequest[] = [];
       binding.current = {
         auth: {
-          getIdentityGeneration: () => 1,
-          isIdentityCurrent: (generation) => generation === 1,
+          chosenSignIn: () => ({
+            identityGeneration: 1,
+            accountGeneration: 0,
+            sessionFamily: null,
+            userId: "viewer",
+          }),
+          signInCurrent: (chosen) => chosen.identityGeneration === 1,
           deleteBot: (request) => {
             sent.push(request);
             return Promise.resolve({ kind: "ok" as const, deleted });
@@ -85,8 +91,13 @@ describe("useBotDeleteMutation", () => {
     const queryClient = new QueryClient();
     binding.current = {
       auth: {
-        getIdentityGeneration: () => 1,
-        isIdentityCurrent: (generation) => generation === 1,
+        chosenSignIn: () => ({
+          identityGeneration: 1,
+          accountGeneration: 0,
+          sessionFamily: null,
+          userId: "viewer",
+        }),
+        signInCurrent: (chosen) => chosen.identityGeneration === 1,
         deleteBot: () =>
           Promise.resolve({
             kind: "refused" as const,
@@ -118,8 +129,14 @@ describe("useBotDeleteMutation", () => {
     const sent: BotDeleteRequest[] = [];
     binding.current = {
       auth: {
-        getIdentityGeneration: () => generation.value,
-        isIdentityCurrent: (pressedAt) => pressedAt === generation.value,
+        chosenSignIn: () => ({
+          identityGeneration: generation.value,
+          accountGeneration: 0,
+          sessionFamily: null,
+          userId: "viewer",
+        }),
+        signInCurrent: (chosen) =>
+          chosen.identityGeneration === generation.value,
         deleteBot: (request) => {
           sent.push(request);
           return Promise.resolve({ kind: "ok" as const, deleted: true });

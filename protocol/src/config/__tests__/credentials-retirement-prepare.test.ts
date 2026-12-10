@@ -138,7 +138,6 @@ describe("credentials mutation store", () => {
         ).toBe(false);
         expect(JSON.parse(readFileSync(journalPath, "utf8"))).toEqual({
           receipts: [],
-          evictedThrough: 0,
           pending: null,
         });
       } finally {
@@ -166,7 +165,6 @@ describe("credentials mutation store", () => {
       }
       expect(JSON.parse(readFileSync(journalPath, "utf8"))).toEqual({
         receipts: [],
-        evictedThrough: 0,
         pending: null,
       });
       expect(await store.read()).toEqual(successor);

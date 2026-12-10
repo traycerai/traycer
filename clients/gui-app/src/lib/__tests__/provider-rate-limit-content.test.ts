@@ -1,8 +1,6 @@
+import type { ProviderRateLimits as ProviderRateLimitSnapshot } from "@traycer/protocol/host";
 import { describe, expect, it } from "vitest";
-import {
-  NO_EPISODE,
-  type ProviderRateLimitSnapshot,
-} from "@/lib/rate-limits/rate-limit-envelope";
+import { NO_EPISODE } from "@/lib/rate-limits/rate-limit-envelope";
 import type { RateLimitChatCredential } from "@traycer/protocol/host";
 import { envelopeFromRateLimits } from "@/lib/rate-limits/__tests__/rate-limit-envelope-fixtures";
 import {
@@ -475,14 +473,30 @@ describe("formatChatCredentialNotice", () => {
     ],
   ])("words %s", (_name, credential, parts) => {
     expect(
-      formatChatCredentialNotice(credential).map((part) => [
+      formatChatCredentialNotice("claude-code", credential).map((part) => [
         part.text,
         part.code,
       ]),
     ).toEqual(parts);
-    expect(chatCredentialNoticeText(credential)).toBe(
+    expect(chatCredentialNoticeText("claude-code", credential)).toBe(
       parts.map(([text]) => text).join(""),
     );
+  });
+
+  it("names the Antigravity plan for an Antigravity account", () => {
+    expect(
+      formatChatCredentialNotice("antigravity", {
+        kind: "api-key",
+        source: "GEMINI_API_KEY",
+      }).map((part) => [part.text, part.code]),
+    ).toEqual([
+      ["Chats here are billed to ", false],
+      ["GEMINI_API_KEY", true],
+      [
+        ", not your Antigravity plan, so there are no plan limits to show.",
+        false,
+      ],
+    ]);
   });
 });
 

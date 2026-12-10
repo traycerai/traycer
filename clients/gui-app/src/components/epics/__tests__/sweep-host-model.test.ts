@@ -16,7 +16,6 @@ const HEALTH: HostHealth = {
   label: "Online",
   detail: null,
   tone: "live",
-  live: true,
 };
 
 function hostOption(hostId: string): HostScopeOption {

@@ -277,6 +277,7 @@ function expectPut(
       os: null,
       value,
       revision,
+      from: null,
     },
   ]);
 }
@@ -293,6 +294,7 @@ function expectSnapshotPut(
     os: null,
     value,
     revision,
+    from: null,
   });
 }
 

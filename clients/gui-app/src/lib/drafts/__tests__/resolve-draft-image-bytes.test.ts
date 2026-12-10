@@ -1,3 +1,4 @@
+import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -82,7 +83,7 @@ afterEach(() => {
 describe("resolveDraftImageBytes", () => {
   it("resolves a local hit with no host request at all", async () => {
     const bytes = pngBytes();
-    const hash = await startImageWrite().put(bytes);
+    const hash = await putAndEnd(startImageWrite(), bytes);
     let calls = 0;
     const request: FakeRequest = ((_method, _params) => {
       calls += 1;

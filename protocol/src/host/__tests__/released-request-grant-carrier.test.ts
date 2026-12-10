@@ -90,19 +90,6 @@ const grantCases: readonly ReleasedGrantCase[] = [
     },
   },
   {
-    method: "config.env.localOverride.set",
-    releasedRequest: {
-      target: { kind: "variable", key: "LOG_LEVEL" },
-      value: "debug",
-      executableWriteGrant: null,
-    },
-    currentRequest: {
-      target: { kind: "variable", key: "LOG_LEVEL" },
-      value: "debug",
-      executableWriteGrant: null,
-    },
-  },
-  {
     method: "environment.agentDefinitions.put",
     releasedRequest: {
       name: "reviewer.md",

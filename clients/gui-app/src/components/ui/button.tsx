@@ -204,8 +204,7 @@ const buttonVariants = cva(
           "h-8 min-w-0 max-w-full shrink justify-start gap-1.5 px-1",
         // A full-width clickable ROW instead of a centered control: content
         // left-aligns and the box grows to fit it rather than clipping to a
-        // fixed height. Session import's already-imported task row is the
-        // one call site.
+        // fixed height.
         "card-row":
           "h-auto min-w-0 justify-start gap-3 rounded-xl px-4 py-3 text-left",
         // The route chip's box: `RouteChip`'s geometry (`ui/route-chip.tsx`),

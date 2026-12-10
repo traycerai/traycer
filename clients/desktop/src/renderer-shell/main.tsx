@@ -5,6 +5,7 @@ import {
   importLegacyLocalStorage,
   installDesktopLandingSends,
   installDesktopUndeliveredSends,
+  keepStartupKeys,
   openDesktopPreferences,
 } from "@traycer-clients/gui-app/preferences";
 
@@ -21,6 +22,8 @@ declare global {
 }
 
 async function start(): Promise<void> {
+  // First, so text typed while the app loads reaches the restored chat.
+  keepStartupKeys(window);
   window.addEventListener(
     "unhandledrejection",
     logUnhandledRunnerHostRejection,

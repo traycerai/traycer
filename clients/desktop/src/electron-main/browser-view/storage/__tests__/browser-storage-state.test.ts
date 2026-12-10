@@ -2,6 +2,7 @@ import type { Cookie, CookiesSetDetails } from "electron";
 import { describe, expect, it, vi } from "vitest";
 import {
   BrowserPrimaryProfileSnapshotCoordinator,
+  browserJarCookies,
   cookieKeyId,
   captureBrowserPrimaryProfile,
   mergeObservedProfileCookies,
@@ -10,6 +11,60 @@ import {
   type BrowserStorageCaptureWebContents,
   type BrowserStorageSession,
 } from "../browser-storage-state";
+import { FakeCookieJar, makeCookie } from "./cookie-jar-fixture";
+
+/**
+ * `[::1]` is how Chromium spells an IPv6 host, in a URL and in its jar, and a
+ * real tab on a home's loopback lands on exactly such a site. The canonical
+ * cookie host drops the brackets; neither a URL nor the jar's domain filter
+ * accepts it that way.
+ */
+describe("an IPv6-literal cookie host", () => {
+  it("applies a host cookie on an IPv6 literal through a URL that keeps the brackets", async () => {
+    const written: CookiesSetDetails[] = [];
+
+    const result = await mergeObservedProfileCookies(
+      [
+        {
+          name: "dev-sid",
+          value: "v",
+          domain: "[::1]",
+          path: "/",
+          expires: -1,
+          httpOnly: false,
+          secure: false,
+          sameSite: "Lax",
+          partitionKey: null,
+        },
+      ],
+      {
+        cookies: {
+          get: () => Promise.resolve([]),
+          set: (details: CookiesSetDetails) => {
+            written.push(details);
+            return Promise.resolve();
+          },
+          flushStore: () => Promise.resolve(),
+        },
+      },
+      [],
+      (_key) => undefined,
+    );
+
+    expect(result).toEqual({ applied: 1, refused: [] });
+    expect(written.map((details) => details.url)).toEqual(["http://[::1]/"]);
+  });
+
+  it("reads the jar's cookies of an IPv6-literal scope", async () => {
+    const jar = new FakeCookieJar();
+    jar.seed(makeCookie({ name: "dev-sid", domain: "[::1]" }));
+    jar.seed(makeCookie({ name: "other", domain: "example.com" }));
+
+    const cookies = await browserJarCookies("::1", { cookies: jar });
+
+    expect(cookies.map((cookie) => cookie.name)).toEqual(["dev-sid"]);
+  });
+});
 
 /**
  * `mergeObservedProfileCookies` is what every host->jar write goes through,

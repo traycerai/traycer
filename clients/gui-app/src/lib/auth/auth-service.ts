@@ -8,6 +8,7 @@ import {
   type SignInRequestRecordAnswer,
 } from "@traycer-clients/shared/host-client/provider-sign-in-request";
 import type { ProviderLoginSignInRequest } from "@traycer/protocol/host/provider-schemas";
+import type { EnvironmentWriteTarget } from "@traycer-clients/shared/environment/expected-host";
 import {
   setProfileRecordEnabledViaHttp,
   setProfileRecordColorViaHttp,
@@ -97,6 +98,7 @@ import type {
   SandboxControlFailure,
   SandboxCostsFetchResult,
   SandboxCostFetchResult,
+  SandboxFetchResult,
   SandboxCreateFetchResult,
   SandboxListFetchResult,
   SandboxLifecycleVerbFetchResult,
@@ -247,6 +249,7 @@ import {
   recordRotatedBearer,
 } from "@/lib/clock/app-server-clock";
 import { AuthTokenStore } from "./auth-token-store";
+import { pressSignIn } from "./press-sign-in";
 import {
   clearProvisionalSessionSnapshot,
   readProvisionalSessionSnapshot,
@@ -317,6 +320,9 @@ const LINK_LOGIN_APPROVAL_TIMEOUT_MS = 120_000;
 /** So a write sent later can tell an ended sign-in from a refreshed token. */
 export interface ChosenSignIn {
   readonly identityGeneration: number;
+  readonly accountGeneration: number;
+  /** The live token's session family; null for a token that names none. */
+  readonly sessionFamily: string | null;
   readonly userId: string | null;
 }
 
@@ -993,7 +999,9 @@ export class AuthService
   // newer `signIn()` that lands inside that window - the newer transition
   // always wins over the already-started finalization.
   private identityGeneration: number = 0;
-  private sandboxSessionGeneration = 0;
+  // Advances at the one commit site whenever the live account changes, local,
+  // projected or reconciled, signed out included; a token rotation leaves it.
+  private accountGeneration = 0;
   // The single in-flight sign-in attempt, or null when no attempt is live. Holds
   // the main-process device poll handle so superseding the attempt cancels it.
   // Set before the shell is asked to start the device poll; cleared by a
@@ -2588,7 +2596,7 @@ export class AuthService
    * before their first await and re-check through this after each one, so a
    * newer `signIn()` / `signOut()` / `dispose()` always wins over an
    * already-started save/rotate/provision. A direct bot write's caller fences
-   * its own later steps the same way (`hooks/bots/bot-write-sign-in.ts`).
+   * its own later steps the same way (`lib/auth/press-sign-in.ts`).
    */
   isIdentityCurrent(generation: number): boolean {
     return !this.disposed && generation === this.identityGeneration;
@@ -4057,6 +4065,17 @@ export class AuthService
     return result;
   }
 
+  async getSandbox(sandboxId: string): Promise<SandboxFetchResult> {
+    const refusal = this.sandboxControlRefusal();
+    if (refusal !== null) return refusal;
+    const bearer = this.cloudBearer();
+    if (bearer === null) return { kind: "unauthorized" };
+    const era = this.currentAuthEra();
+    const result = await this.runnerHost.getSandbox(bearer, sandboxId);
+    this.assertLiveAuthEra(era);
+    return result;
+  }
+
   async getSandboxCatalogue(
     context: SandboxCatalogueReadinessRequest | null,
   ): Promise<SandboxCatalogueFetchResult> {
@@ -4087,14 +4106,43 @@ export class AuthService
   chosenSignIn(): ChosenSignIn {
     return {
       identityGeneration: this.identityGeneration,
+      accountGeneration: this.accountGeneration,
+      sessionFamily: this.liveSessionFamily(),
       userId: this.currentProfile?.userId ?? null,
     };
   }
 
   /**
+   * Whether `chosen` is still the sign-in this window sends on. A local sign-in
+   * or sign-out ends it when it starts; an account change from anywhere,
+   * another window's included, ends it when it lands; the same account signed
+   * in again elsewhere ends it once the tokens name different session
+   * families. A token rotation within the session keeps it.
+   */
+  signInCurrent(chosen: ChosenSignIn): boolean {
+    if (
+      this.disposed ||
+      chosen.identityGeneration !== this.identityGeneration ||
+      chosen.accountGeneration !== this.accountGeneration
+    )
+      return false;
+    const live = this.liveSessionFamily();
+    return (
+      chosen.sessionFamily === null ||
+      live === null ||
+      live === chosen.sessionFamily
+    );
+  }
+
+  private liveSessionFamily(): string | null {
+    return this.currentBearer === null
+      ? null
+      : readAccessTokenFamilyId(this.currentBearer);
+  }
+
+  /**
    * A sign-in that has ended throws instead of sending as someone else; a same-user
-   * refresh has not. The user check covers a switch projected from another window,
-   * which leaves the identity generation unchanged.
+   * refresh has not.
    */
   async setTeamChatAutoArchive(
     teamId: string,
@@ -4103,11 +4151,7 @@ export class AuthService
   ): Promise<TeamChatAutoArchiveWriteResult> {
     if (this.sandboxControlUnavailableReason() !== null)
       return { kind: "failed" };
-    if (
-      !this.isIdentityCurrent(chosenBy.identityGeneration) ||
-      (this.currentProfile?.userId ?? null) !== chosenBy.userId
-    )
-      throw new SupersededAuthEraError();
+    if (!this.signInCurrent(chosenBy)) throw new SupersededAuthEraError();
     const bearer = this.cloudBearer();
     if (bearer === null) return { kind: "unauthorized" };
     return this.runnerHost.setTeamChatAutoArchive(bearer, teamId, request);
@@ -4298,8 +4342,8 @@ export class AuthService
   }
 
   /** Advances when the live account leaves, independently of sign-out attempts. */
-  getSandboxSessionGeneration(): number {
-    return this.sandboxSessionGeneration;
+  getAccountGeneration(): number {
+    return this.accountGeneration;
   }
 
   async createSandbox(
@@ -4622,7 +4666,7 @@ export class AuthService
 
   /** The person's own provider-key change, sent only on a verified session. */
   async changeProviderKeyRecord(
-    environmentId: string,
+    target: EnvironmentWriteTarget,
     providerId: ProviderKeyProviderId,
     change: ProviderApiKeyChange,
     callerSignal: AbortSignal | null,
@@ -4632,9 +4676,11 @@ export class AuthService
     return changeProviderKeyRecordViaHttp(
       this.runnerHost.authnBaseUrl,
       bearer,
-      environmentId,
+      pressSignIn(this).isCurrent,
+      target.environmentId,
       providerId,
       change,
+      target.expectedHost,
       callerSignal,
     );
   }
@@ -4654,7 +4700,7 @@ export class AuthService
   }
 
   async signOutProfileRecord(
-    environmentId: string,
+    target: EnvironmentWriteTarget,
     providerId: string,
     profileId: string,
     callerSignal: AbortSignal | null,
@@ -4665,15 +4711,17 @@ export class AuthService
     return signOutProfileRecordViaHttp(
       this.runnerHost.authnBaseUrl,
       bearer,
-      environmentId,
+      pressSignIn(this).isCurrent,
+      target.environmentId,
       providerId,
       profileId,
+      target.expectedHost,
       callerSignal,
     );
   }
 
   async removeProfileRecord(
-    environmentId: string,
+    target: EnvironmentWriteTarget,
     providerId: string,
     profileId: string,
     callerSignal: AbortSignal | null,
@@ -4684,15 +4732,17 @@ export class AuthService
     return removeProfileRecordViaHttp(
       this.runnerHost.authnBaseUrl,
       bearer,
-      environmentId,
+      pressSignIn(this).isCurrent,
+      target.environmentId,
       providerId,
       profileId,
+      target.expectedHost,
       callerSignal,
     );
   }
 
   async nameProfileRecord(
-    environmentId: string,
+    target: EnvironmentWriteTarget,
     providerId: string,
     change: ProfileRecordNameChange,
     callerSignal: AbortSignal | null,
@@ -4703,16 +4753,18 @@ export class AuthService
     return nameProfileRecordViaHttp(
       this.runnerHost.authnBaseUrl,
       bearer,
-      environmentId,
+      pressSignIn(this).isCurrent,
+      target.environmentId,
       providerId,
       change.profileId,
       change.name,
+      target.expectedHost,
       callerSignal,
     );
   }
 
   async setProfileRecordColor(
-    environmentId: string,
+    target: EnvironmentWriteTarget,
     harnessId: string,
     change: ProfileRecordColorChange,
     callerSignal: AbortSignal | null,
@@ -4722,15 +4774,17 @@ export class AuthService
     return setProfileRecordColorViaHttp(
       this.runnerHost.authnBaseUrl,
       bearer,
-      environmentId,
+      pressSignIn(this).isCurrent,
+      target.environmentId,
       harnessId,
       change,
+      target.expectedHost,
       callerSignal,
     );
   }
 
   async setProfileRecordEnabled(
-    environmentId: string,
+    target: EnvironmentWriteTarget,
     harnessId: string,
     change: ProfileRecordEnabledChange,
     callerSignal: AbortSignal | null,
@@ -4740,10 +4794,12 @@ export class AuthService
     const result = await setProfileRecordEnabledViaHttp(
       this.runnerHost.authnBaseUrl,
       bearer,
-      environmentId,
+      pressSignIn(this).isCurrent,
+      target.environmentId,
       harnessId,
       change.profileId,
       change.enabled,
+      target.expectedHost,
       callerSignal,
     );
     return result.kind === "unauthorized" || result.kind === "not-found"
@@ -6780,7 +6836,7 @@ export class AuthService
       ) {
         retireStagedCreatesBeforeSignOut();
       }
-      this.sandboxSessionGeneration += 1;
+      this.accountGeneration += 1;
     }
     this.currentBearer = bearer;
     this.currentProfile = profile;
@@ -7588,16 +7644,13 @@ export class AuthService
    * operation sends nothing more. A same-user refresh keeps it.
    */
   environmentCloud(): EnvironmentCloud {
-    const userId = this.currentProfile?.userId ?? null;
-    const generation = this.identityGeneration;
+    const chosen = this.chosenSignIn();
     return {
       authnBaseUrl: this.runnerHost.authnBaseUrl,
       bearer: { kind: "cloud", getBearerToken: () => this.cloudBearer() },
       transport: this.runnerHost.environmentTransport,
       onOriginSignIn: () =>
-        userId !== null &&
-        this.currentProfile?.userId === userId &&
-        this.identityGeneration === generation,
+        chosen.userId !== null && this.signInCurrent(chosen),
     };
   }
 }

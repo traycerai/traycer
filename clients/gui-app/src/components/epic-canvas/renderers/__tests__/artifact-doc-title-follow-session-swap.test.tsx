@@ -28,6 +28,8 @@ const HOST_ID = "test-host";
 const DEFAULT_TITLE = "New spec";
 const RENAME_PERSIST_DEBOUNCE_MS = 800;
 
+const noReadinessSubscription = (_listener: () => void) => () => undefined;
+
 const editors: Editor[] = [];
 
 function makeEditor(): Editor {
@@ -99,6 +101,8 @@ function recordingSession(): RecordingSession {
 interface HookProps {
   readonly editor: Editor | null;
   readonly editable: boolean;
+  readonly serverReady: boolean;
+  readonly isServerReady: () => boolean;
 }
 
 function renderTitleFollowWith(initialProps: HookProps) {
@@ -110,6 +114,9 @@ function renderTitleFollowWith(initialProps: HookProps) {
         node: artifactNode(),
         viewTabId: VIEW_TAB_ID,
         editable: props.editable,
+        serverReady: props.serverReady,
+        isServerReady: props.isServerReady,
+        subscribeReadiness: noReadinessSubscription,
       }),
     {
       initialProps,
@@ -123,7 +130,12 @@ function renderTitleFollowWith(initialProps: HookProps) {
 }
 
 function renderTitleFollow(editor: Editor) {
-  return renderTitleFollowWith({ editor, editable: true });
+  return renderTitleFollowWith({
+    editor,
+    editable: true,
+    serverReady: true,
+    isServerReady: () => true,
+  });
 }
 
 function renames(session: RecordingSession): EpicWriteCommandIntent[] {
@@ -176,6 +188,93 @@ describe("a heading rename waiting out its debounce while the task's session is 
     ]);
   });
 
+  it("defers a heading follow until the server is ready, then sends it once", async () => {
+    const session = recordingSession();
+    mountEpicSession(session.session);
+    const editor = makeEditor();
+    let serverReady = false;
+    const isServerReady = (): boolean => serverReady;
+    const rendered = renderTitleFollowWith({
+      editor,
+      editable: true,
+      serverReady: false,
+      isServerReady,
+    });
+
+    act(() => {
+      editor.commands.setContent("<h1>Deferred title</h1>", {
+        emitUpdate: true,
+      });
+    });
+    await act(() => vi.advanceTimersByTimeAsync(RENAME_PERSIST_DEBOUNCE_MS));
+    expect(renames(session)).toEqual([]);
+
+    serverReady = true;
+    act(() =>
+      rendered.rerender({
+        editor,
+        editable: true,
+        serverReady: true,
+        isServerReady,
+      }),
+    );
+    await act(() => vi.advanceTimersByTimeAsync(RENAME_PERSIST_DEBOUNCE_MS));
+    expect(renames(session)).toEqual([
+      {
+        kind: "rename-artifact",
+        artifactId: ARTIFACT_ID,
+        title: "Deferred title",
+      },
+    ]);
+  });
+
+  it.each([false, true])(
+    "carries a deferred first heading through session replacement (explicit: %s)",
+    async (explicit) => {
+      const outgoing = recordingSession();
+      const successor = recordingSession();
+      mountEpicSession(outgoing.session);
+      const editor = makeEditor();
+      let ready = false;
+      const isServerReady = () => ready;
+      const rendered = renderTitleFollowWith({
+        editor,
+        editable: true,
+        serverReady: false,
+        isServerReady,
+      });
+      act(() => {
+        editor.commands.setContent("<h1>First heading</h1>", {
+          emitUpdate: true,
+        });
+      });
+      act(() => replaceMountedEpicSession(outgoing.session, successor.session));
+      if (explicit) successor.setTitle("Explicit title");
+      ready = true;
+      act(() =>
+        rendered.rerender({
+          editor,
+          editable: true,
+          serverReady: true,
+          isServerReady,
+        }),
+      );
+      await act(() => vi.advanceTimersByTimeAsync(RENAME_PERSIST_DEBOUNCE_MS));
+      expect(renames(outgoing)).toEqual([]);
+      expect(renames(successor)).toEqual(
+        explicit
+          ? []
+          : [
+              {
+                kind: "rename-artifact",
+                artifactId: ARTIFACT_ID,
+                title: "First heading",
+              },
+            ],
+      );
+    },
+  );
+
   it("sends the rename through the successor once the debounce has elapsed", async () => {
     const { outgoing, successor } = typeThenReplace();
 
@@ -198,11 +297,21 @@ describe("a heading rename waiting out its debounce while the task's session is 
   }>([
     {
       label: "has no editor yet",
-      firstRun: () => ({ editor: null, editable: true }),
+      firstRun: () => ({
+        editor: null,
+        editable: true,
+        serverReady: true,
+        isServerReady: () => true,
+      }),
     },
     {
       label: "is not editable yet",
-      firstRun: (editor) => ({ editor, editable: false }),
+      firstRun: (editor) => ({
+        editor,
+        editable: false,
+        serverReady: true,
+        isServerReady: () => true,
+      }),
     },
   ])(
     "sends the rename through the successor when its first run $label",
@@ -211,7 +320,12 @@ describe("a heading rename waiting out its debounce while the task's session is 
       const successor = recordingSession();
       mountEpicSession(outgoing.session);
       const editor = makeEditor();
-      const rendered = renderTitleFollowWith({ editor, editable: true });
+      const rendered = renderTitleFollowWith({
+        editor,
+        editable: true,
+        serverReady: true,
+        isServerReady: () => true,
+      });
       act(() => {
         editor.commands.setContent("<h1>Zeta</h1>", { emitUpdate: true });
       });
@@ -221,7 +335,12 @@ describe("a heading rename waiting out its debounce while the task's session is 
         rendered.rerender(firstRun(editor));
       });
       act(() => {
-        rendered.rerender({ editor, editable: true });
+        rendered.rerender({
+          editor,
+          editable: true,
+          serverReady: true,
+          isServerReady: () => true,
+        });
       });
 
       await act(() => vi.advanceTimersByTimeAsync(RENAME_PERSIST_DEBOUNCE_MS));

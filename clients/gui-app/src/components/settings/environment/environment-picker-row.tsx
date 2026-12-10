@@ -41,7 +41,8 @@ export function EnvironmentPickerRow(props: {
   readonly badge: string | null;
   /** What the badge means, on hover; `null` for none. */
   readonly badgeTooltip: string | null;
-  readonly subtitle: string;
+  /** `null` draws no second line. */
+  readonly subtitle: string | null;
   /** Indented under Personal, as a Local row is. */
   readonly nested: boolean;
   readonly disabled: boolean;
@@ -75,9 +76,11 @@ export function EnvironmentPickerRow(props: {
           </TooltipWrapper>
         )}
       </span>
-      <span className="max-w-full text-ui-xs whitespace-normal wrap-anywhere text-muted-foreground">
-        {props.subtitle}
-      </span>
+      {props.subtitle === null ? null : (
+        <span className="max-w-full text-ui-xs whitespace-normal wrap-anywhere text-muted-foreground">
+          {props.subtitle}
+        </span>
+      )}
     </DropdownMenuRadioItem>
   );
   if (props.verb === null) return row;

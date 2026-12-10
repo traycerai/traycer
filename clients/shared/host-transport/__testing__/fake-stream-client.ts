@@ -355,3 +355,20 @@ export class FakeStreamClient implements IHostStreamClient<HostStreamRpcRegistry
     return () => undefined;
   }
 }
+
+/**
+ * A {@link FakeStreamClient} whose sessions report no outbound debt, as
+ * `openHostTunnel` requires of the stream a tunnel binds.
+ */
+export class FakeTunnelStreamClient extends FakeStreamClient {
+  override subscribe(method: string, params: unknown): FakeStreamSession {
+    return Object.assign(super.subscribe(method, params), {
+      outboundDebtBytes(): number {
+        return 0;
+      },
+      onOutboundProgress(): void {
+        return;
+      },
+    });
+  }
+}

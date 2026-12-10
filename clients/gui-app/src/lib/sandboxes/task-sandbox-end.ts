@@ -11,7 +11,10 @@ const endTime = new Intl.DateTimeFormat("en-US", {
   hourCycle: "h23",
 });
 
-function taskSandboxEndCause(end: TaskSandboxEnd): string {
+/** `by Priya`, `after 30 idle minutes`; empty for a cause with no words. */
+export function taskSandboxEndCause(
+  end: Pick<TaskSandboxEnd, "cause" | "actor" | "idleMinutes">,
+): string {
   if (end.actor !== null) return `by ${end.actor}`;
   switch (end.cause) {
     case "idle":

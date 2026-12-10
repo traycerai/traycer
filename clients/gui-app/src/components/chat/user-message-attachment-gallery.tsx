@@ -69,6 +69,10 @@ export function UserMessageAttachmentGallery({
     index: 0,
   });
   const galleryRef = useRef<HTMLDivElement>(null);
+  // Only the keyboard puts focus on a thumbnail (a mouse press leaves it
+  // where it was), so a viewer opened from a focused thumbnail returns focus
+  // to the set, and any other open leaves it to the dialog's own return.
+  const openedFromFocusedThumbRef = useRef(false);
   if (images.length === 0) return null;
   const shown = images.at(viewer.index);
   return (
@@ -88,7 +92,11 @@ export function UserMessageAttachmentGallery({
             key={image.key}
             attachment={image.attachment}
             displayLabel={image.label}
-            onOpen={() => setViewer({ open: true, index })}
+            onOpen={() => {
+              openedFromFocusedThumbRef.current =
+                galleryRef.current?.contains(document.activeElement) ?? false;
+              setViewer({ open: true, index });
+            }}
           />
         ))}
       </div>
@@ -103,11 +111,12 @@ export function UserMessageAttachmentGallery({
           // Focus returns to the thumbnail of the image last shown, which
           // after stepping through the set is not the one that opened it.
           onCloseAutoFocus={(event) => {
+            if (!openedFromFocusedThumbRef.current) return;
             event.preventDefault();
             const thumbs = galleryRef.current?.querySelectorAll<HTMLElement>(
               "[data-user-message-image-thumb]",
             );
-            thumbs?.[viewer.index]?.focus();
+            thumbs?.[viewer.index]?.focus({ preventScroll: true });
           }}
         >
           {/* Keyed so each image opens fitted, never at its neighbour's zoom. */}
@@ -215,6 +224,9 @@ function ImageAttachmentThumb({
         aria-label={triggerAriaLabel}
         aria-haspopup="dialog"
         data-user-message-image-thumb=""
+        // Focus left on a clicked thumbnail drew its ring, its tooltip and
+        // the message's action bar once the viewer closed.
+        onMouseDown={(event) => event.preventDefault()}
         onClick={onOpen}
         // muted-fill-ok: thumb trigger sits on the chat canvas backdrop / user bubble, not a raised surface
         className="group relative size-12 overflow-hidden rounded-md border border-border/70 bg-muted/40 outline-none transition-colors hover:border-foreground/40 focus-visible:ring-2 focus-visible:ring-ring"

@@ -2,7 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StoredCredentials } from "@traycer-clients/shared/platform/runner-host";
 import { MobileRunnerHost } from "../src/mobile-runner-host";
 
-const storage = vi.hoisted(() => ({ values: new Map<string, string>() }));
+const storage = vi.hoisted(() => ({
+  values: new Map<string, string>(),
+  keys: vi.fn(),
+  get: vi.fn(),
+  set: vi.fn(),
+  remove: vi.fn(),
+}));
 const authMocks = vi.hoisted(() => ({
   refresh: vi.fn(),
   probe: vi.fn(),
@@ -12,24 +18,10 @@ const authMocks = vi.hoisted(() => ({
 
 vi.mock("capacitor-secure-storage-plugin", () => ({
   SecureStoragePlugin: {
-    keys: vi.fn(async () => ({ value: [...storage.values.keys()] })),
-    get: vi.fn(async ({ key }: { readonly key: string }) => ({
-      value: storage.values.get(key) ?? "",
-    })),
-    set: vi.fn(
-      async ({
-        key,
-        value,
-      }: {
-        readonly key: string;
-        readonly value: string;
-      }) => {
-        storage.values.set(key, value);
-      },
-    ),
-    remove: vi.fn(async ({ key }: { readonly key: string }) => {
-      storage.values.delete(key);
-    }),
+    keys: storage.keys,
+    get: storage.get,
+    set: storage.set,
+    remove: storage.remove,
   },
 }));
 
@@ -117,8 +109,69 @@ function setBeforeDestructiveChange(
   Reflect.apply(method, target, [hook]);
 }
 
+const CREDENTIALS_KEY = "traycer.credentials";
+
+/** `SecureStoragePlugin.get` calls for the credentials item: each one a decrypt. */
+function credentialReads(): number {
+  return storage.get.mock.calls.filter(
+    ([input]) => input.key === CREDENTIALS_KEY,
+  ).length;
+}
+
+function storedCredentials(userId: string): StoredCredentials {
+  return {
+    token: accessToken(`family-${userId}`),
+    refreshToken: `refresh-${userId}`,
+    savedAt: "2026-08-05T00:00:00.000Z",
+    user: identity(userId),
+  };
+}
+
+function seedStored(credentials: StoredCredentials): void {
+  storage.values.set(CREDENTIALS_KEY, JSON.stringify(credentials));
+}
+
+function deferred<T>(): {
+  readonly promise: Promise<T>;
+  readonly resolve: (value: T) => void;
+} {
+  let resolve: (value: T) => void = () => {
+    throw new Error("deferred was not created");
+  };
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 beforeEach(() => {
   storage.values.clear();
+  storage.keys.mockReset();
+  storage.get.mockReset();
+  storage.set.mockReset();
+  storage.remove.mockReset();
+  storage.keys.mockImplementation(async () => ({
+    value: [...storage.values.keys()],
+  }));
+  storage.get.mockImplementation(async ({ key }: { readonly key: string }) => ({
+    value: storage.values.get(key) ?? "",
+  }));
+  storage.set.mockImplementation(
+    async ({
+      key,
+      value,
+    }: {
+      readonly key: string;
+      readonly value: string;
+    }) => {
+      storage.values.set(key, value);
+    },
+  );
+  storage.remove.mockImplementation(
+    async ({ key }: { readonly key: string }) => {
+      storage.values.delete(key);
+    },
+  );
   authMocks.refresh.mockReset();
   authMocks.probe.mockReset();
   authMocks.validate.mockReset();
@@ -128,6 +181,120 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+describe("MobileTokenStore stored credential reads", () => {
+  it("serves a read after a write from the written value without reading storage", async () => {
+    seedStored(storedCredentials("user-a"));
+    const tokenStore = host().tokenStore;
+    await tokenStore.get();
+
+    await tokenStore.signIn(
+      { token: accessToken("family-b"), refreshToken: "refresh-b" },
+      identity("user-b"),
+    );
+
+    await expect(tokenStore.get()).resolves.toMatchObject({
+      token: accessToken("family-b"),
+      user: { id: "user-b" },
+    });
+    expect(credentialReads()).toBe(1);
+  });
+
+  it("serves a read after sign-out as signed out without reading storage, and removes the item", async () => {
+    seedStored(storedCredentials("user-a"));
+    const tokenStore = host().tokenStore;
+    await tokenStore.get();
+
+    await tokenStore.delete(undefined);
+
+    await expect(tokenStore.get()).resolves.toBeNull();
+    expect(credentialReads()).toBe(1);
+    expect(storage.remove).toHaveBeenCalledWith({ key: CREDENTIALS_KEY });
+  });
+
+  it.each([
+    "read released, then write released",
+    "write free, read released last",
+  ])(
+    "ends with the written value when a write lands while the first read is in flight (%s)",
+    async (order) => {
+      const holdsWrite = order === "read released, then write released";
+      seedStored(storedCredentials("user-a"));
+      const heldRead = deferred<{ readonly value: string }>();
+      const heldWrite = deferred<void>();
+      const before = storage.values.get(CREDENTIALS_KEY) ?? "";
+      storage.get.mockImplementationOnce(() => heldRead.promise);
+      storage.set.mockImplementationOnce(
+        async ({
+          key,
+          value,
+        }: {
+          readonly key: string;
+          readonly value: string;
+        }) => {
+          if (holdsWrite) await heldWrite.promise;
+          storage.values.set(key, value);
+        },
+      );
+      const tokenStore = host().tokenStore;
+
+      const read = tokenStore.get();
+      await vi.waitFor(() => expect(credentialReads()).toBe(1));
+      const write = tokenStore.signIn(
+        { token: accessToken("family-b"), refreshToken: "refresh-b" },
+        identity("user-b"),
+      );
+
+      if (holdsWrite) {
+        heldRead.resolve({ value: before });
+        await vi.waitFor(() => expect(storage.set).toHaveBeenCalledOnce());
+        heldWrite.resolve();
+      } else {
+        heldRead.resolve({ value: before });
+      }
+
+      await expect(read).resolves.toMatchObject({ user: { id: "user-a" } });
+      await write;
+      await expect(tokenStore.get()).resolves.toMatchObject({
+        token: accessToken("family-b"),
+        user: { id: "user-b" },
+      });
+      expect(credentialReads()).toBe(1);
+    },
+  );
+
+  it("reads storage again after a read throws, and returns the stored credential", async () => {
+    seedStored(storedCredentials("user-a"));
+    storage.get.mockRejectedValueOnce(new Error("native store unavailable"));
+    const tokenStore = host().tokenStore;
+
+    await expect(tokenStore.get()).rejects.toThrow("native store unavailable");
+    await expect(tokenStore.get()).resolves.toMatchObject({
+      user: { id: "user-a" },
+    });
+    expect(credentialReads()).toBe(2);
+  });
+
+  it("drops the remembered value when a write rejects, and reads storage on the next get", async () => {
+    seedStored(storedCredentials("user-a"));
+    const tokenStore = host().tokenStore;
+    await tokenStore.get();
+    storage.set.mockRejectedValueOnce(new Error("native store unavailable"));
+
+    await expect(
+      tokenStore.signIn(
+        { token: accessToken("family-b"), refreshToken: "refresh-b" },
+        identity("user-b"),
+      ),
+    ).rejects.toThrow("native store unavailable");
+
+    await expect(tokenStore.get()).resolves.toMatchObject({
+      token: accessToken("family-user-a"),
+      user: { id: "user-a" },
+    });
+    expect(credentialReads()).toBe(2);
+  });
 });
 
 describe("MobileTokenStore commit feed", () => {

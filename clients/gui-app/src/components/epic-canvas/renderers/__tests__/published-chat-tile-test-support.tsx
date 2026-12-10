@@ -1147,6 +1147,7 @@ export function installPublishedChatTileHooks(): void {
           sessions: null,
           updatesExternallyManaged: null,
           previousExit: null,
+          recordsHub: false,
         }),
         "epic.listCollaborators": () => ({
           collaborators: collaboratorList.entries,
@@ -1386,6 +1387,7 @@ export function mountPublishedChatCanvas() {
     retain: () => () => undefined,
     reopen: () => undefined,
     servingFor: () => null,
+    endedUnservedFor: () => false,
   };
 
   type PoolDirectoryListener = Parameters<
@@ -1626,6 +1628,9 @@ export function mountPublishedChatCanvas() {
       wsStreamClient: transport.streamClient,
       epicId,
       chatId,
+      expected: null,
+      expectationChecked: false,
+      onExpectationChecked: () => undefined,
       callbacks,
     });
   }

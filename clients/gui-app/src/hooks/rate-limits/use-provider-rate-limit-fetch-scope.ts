@@ -1,3 +1,4 @@
+import { ANTIGRAVITY_USAGE_REQUIREMENT } from "@/lib/rate-limits/antigravity-usage-capability";
 import { useMemo } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
@@ -37,7 +38,15 @@ export function useProviderRateLimitFetchScope(): ProviderRateLimitFetchScope | 
       hostId,
       queryClient,
       request: (method, params, responseTimeoutMs) =>
-        client.requestWithResponseTimeout(method, params, responseTimeoutMs),
+        client.requestWithOptions(method, params, {
+          responseTimeoutMs,
+          idempotencyKey: null,
+          signal: undefined,
+          requiredHostMethodVersion:
+            params.providerId === "antigravity"
+              ? ANTIGRAVITY_USAGE_REQUIREMENT
+              : null,
+        }),
     };
   }, [client, hostId, queryClient]);
 }

@@ -317,6 +317,29 @@ describe.each(STORES)("a caret move on a mirrored $name", (store) => {
 
 const [START_PAGE, CHAT, NEW_AGENT] = STORES;
 
+describe("same-content setDraftContent selection changes", () => {
+  beforeEach(() => {
+    installFreshIndexedDb();
+    resetStores();
+  });
+
+  afterEach(resetStores);
+
+  it("stay selection-only for a mirrored start-page draft", async () => {
+    await applyIncomingDraftDocument(START_PAGE.document);
+    const host = mirror(() => Promise.resolve(START_PAGE.document));
+    await host.listingApplied;
+
+    useLandingDraftStore
+      .getState()
+      .setDraftContent(DRAFT_ID, ROW.portable.content, MOVED_CARET);
+    await host.session.flush([DRAFT_ID]);
+
+    expect(landingDraft()?.selection).toEqual(MOVED_CARET);
+    expect(host.upserts).toEqual([]);
+  });
+});
+
 describe.each([START_PAGE, CHAT, NEW_AGENT])(
   "a host listing after a caret move on a mirrored $name",
   (store) => {

@@ -4,18 +4,29 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   act,
   cleanup,
   fireEvent,
   render,
+  screen,
   waitFor,
   within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import * as Y from "yjs";
+import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
+import { CHAT_ANCHOR_SETTLE_FALLBACK_MS } from "@/components/chat/chat-messages";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -27,6 +38,7 @@ import {
   __setChatStreamClientFactoryForTests,
 } from "@/lib/registries/chat-session-registry";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
@@ -62,12 +74,18 @@ import {
 import { useTabsStore } from "@/stores/tabs/store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import { resetTileSurfaceMembershipForTesting } from "@/components/epic-canvas/surface-host/tile-surface-membership";
+import { appLogger } from "@/lib/logger";
+import { isTileSurfacePaintHeld } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
+import { REVEAL_PAINT_HOLD_CAP_MS } from "@/components/epic-canvas/renderers/chat-tile-reveal-paint-hold";
 import {
   getTileSurfaceEnvironment,
   publishTileSurfaceEnvironment,
   resetTileSurfaceEnvironmentRegistryForTesting,
 } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
-import { resetTileSurfaceGeometryCoordinatorForTesting } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
+import {
+  remeasureTileSurfaceGeometry,
+  resetTileSurfaceGeometryCoordinatorForTesting,
+} from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
 import { resetChatRemoteDeletionRegistryForTesting } from "@/components/epic-canvas/surface-host/remote-deleted-chat-registry";
 import {
   HOSTED_TILE_INSTANCE_ID_ATTRIBUTE,
@@ -90,6 +108,11 @@ import { chatTabPersistenceTabKey } from "@/stores/chats/chat-tab-persistence-ke
 import { evictChatTabPersistenceForEpic } from "@/stores/chats/chat-tab-persistence-eviction";
 import { resetPendingHydrationRestoreForTesting } from "@/stores/chats/chat-tab-pending-hydration-restore";
 import type { Message } from "@traycer/protocol/persistence/epic/messages";
+import type {
+  ListGuiAgentModelsResponse,
+  ListGuiHarnessesResponse,
+} from "@traycer/protocol/host/index";
+import { queryKeys } from "@/lib/query-keys";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 
 /**
@@ -130,16 +153,22 @@ vi.mock("@/hooks/terminal/use-terminal-rename-for-mutation", () => ({
   useTerminalRenameFor: () => ({ mutate: () => undefined }),
 }));
 
-vi.mock("@/hooks/notifications/use-host-notification-indicators-query", () => ({
-  useHostNotificationIndicators: () => ({
-    data: { epics: {}, chats: {} },
-    copy: { kind: "released" as const },
-    isPending: false,
-    isFetching: false,
-    error: null,
-    refetch: () => Promise.resolve(),
+vi.mock(
+  "@/hooks/notifications/use-host-notification-indicators-query",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/notifications/use-host-notification-indicators-query")
+    >()),
+    useHostNotificationIndicators: () => ({
+      data: { epics: {}, chats: {} },
+      copy: { kind: "released" as const },
+      isPending: false,
+      isFetching: false,
+      error: null,
+      refetch: () => Promise.resolve(),
+    }),
   }),
-}));
+);
 
 vi.mock(
   "@/components/home/host-workspace-selector/host-workspace-selector",
@@ -787,10 +816,19 @@ function noopKeybindingRouter(): KeybindingRouter {
   };
 }
 
-function renderMatrix(options: { readonly strictMode: boolean } | undefined) {
+function renderMatrix(
+  options:
+    | { readonly strictMode: boolean; readonly seedTabHostCatalog: boolean }
+    | undefined,
+) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
+  // The query client keeps no entry nothing observes (`gcTime: 0`), so a
+  // tile that needs the tab host's catalog warm gets it before it mounts.
+  if (options?.seedTabHostCatalog === true) {
+    seedTabHostModelCatalog(queryClient);
+  }
   const tree: ReactNode = (
     <TestRouterProvider>
       <QueryClientProvider client={queryClient}>
@@ -1112,6 +1150,189 @@ function seedSamePaneLongPair(
     "p1",
   );
   return stream;
+}
+
+// ---------------------------------------------------------------------------
+// Hide/show geometry-read helpers (kept thread switch reads no layout)
+// ---------------------------------------------------------------------------
+
+type ScrollGeometryName = "scrollTop" | "scrollHeight" | "clientHeight";
+
+function findPropertyDescriptor(
+  node: object,
+  name: ScrollGeometryName,
+): PropertyDescriptor {
+  let current: object | null = node;
+  while (current !== null) {
+    const descriptor = Object.getOwnPropertyDescriptor(current, name);
+    if (descriptor !== undefined) return descriptor;
+    const prototype: unknown = Object.getPrototypeOf(current);
+    current = typeof prototype === "object" ? prototype : null;
+  }
+  throw new Error(`expected a ${name} property on the scroll node`);
+}
+
+/**
+ * Wraps the scroll node's geometry getters so a row can ask which of them a
+ * given act read. Writes pass through to the real property.
+ */
+function observeScrollGeometryReads(node: HTMLElement): {
+  capture(run: () => void): ReadonlyArray<ScrollGeometryName>;
+} {
+  let reads: ScrollGeometryName[] = [];
+  for (const name of ["scrollTop", "scrollHeight", "clientHeight"] as const) {
+    const original = findPropertyDescriptor(node, name);
+    Object.defineProperty(node, name, {
+      configurable: true,
+      get(): unknown {
+        reads.push(name);
+        return original.get === undefined
+          ? original.value
+          : original.get.call(node);
+      },
+      set(value: unknown) {
+        original.set?.call(node, value);
+      },
+    });
+  }
+  return {
+    capture(run) {
+      reads = [];
+      run();
+      return [...reads];
+    },
+  };
+}
+
+function setTopLevelVisible(instanceId: string, visible: boolean): void {
+  const environment = getTileSurfaceEnvironment(instanceId);
+  if (environment === null) {
+    throw new Error(`expected a published environment for ${instanceId}`);
+  }
+  act(() => {
+    publishTileSurfaceEnvironment({
+      ...environment,
+      presentation: {
+        topLevelVisible: visible,
+        topLevelFocused: environment.presentation.topLevelFocused,
+      },
+    });
+  });
+}
+
+async function mountLongTrackedChat(messageCount: number): Promise<{
+  readonly container: HTMLElement;
+  readonly scrollNode: HTMLElement;
+  readonly stream: ChatStreamFactoryHandle;
+  readonly messages: ReadonlyArray<Message>;
+}> {
+  const messages = buildLongTranscriptMessages(CHAT_TRACKED, messageCount);
+  setLegendListScrollContainerScrollHeightOverride(
+    transcriptScrollHeightPx(messageCount),
+  );
+  enableLegendListBrowserScrollEvents();
+  const stream = installChatStreamFactory(
+    new Map([[CHAT_TRACKED.id, messages]]),
+  );
+  seedCanvas(pane("p1", [CHAT_TRACKED.instanceId]), [CHAT_TRACKED], "p1");
+  const { container } = renderMatrix(undefined);
+  await waitForHostedChatLoaded(container, CHAT_TRACKED.instanceId);
+  await settleLegendList();
+  return {
+    container,
+    scrollNode: messagesScroll(container, CHAT_TRACKED.instanceId),
+    stream,
+    messages,
+  };
+}
+
+/** A free reader parked mid-transcript, as row 14 parks one. */
+async function parkFreeReader(scrollNode: HTMLElement): Promise<number> {
+  const readingPosition =
+    LEGEND_LIST_HEADER_PX + 20 * LEGEND_LIST_ROW_HEIGHT_PX - 24;
+  act(() => {
+    fireEvent.wheel(scrollNode, { deltaY: -80 });
+    scrollNode.scrollTop = readingPosition;
+    fireEvent.scroll(scrollNode);
+  });
+  await settleLegendList();
+  expect(scrollNode.dataset.scrollMode).toBe("free-scrolling");
+  return scrollNode.scrollTop;
+}
+
+const TAB_HOST_MODEL_SLUG = "claude-sonnet";
+const TAB_HOST_MODEL_LABEL = "Sonnet Catalog Label";
+
+/** Assistant turns that name the model by slug, so only the catalog can label them. */
+function buildModelSlugTranscript(
+  chat: EpicCanvasTileRef,
+  count: number,
+): Message[] {
+  return buildLongTranscriptMessages(chat, count).map((message) => {
+    if (message.role !== "assistant") {
+      return message;
+    }
+    return {
+      ...message,
+      sender: { ...message.sender, agentId: TAB_HOST_MODEL_SLUG },
+    };
+  });
+}
+
+/**
+ * Warms the tab host's catalog cache the way the tile's own composer does: the
+ * transcript's label read only observes these entries and never fetches them.
+ */
+function seedTabHostModelCatalog(queryClient: QueryClient): void {
+  const harnesses: ListGuiHarnessesResponse = {
+    harnesses: [
+      {
+        id: "claude",
+        label: "Claude Code",
+        enabled: true,
+        available: true,
+        error: null,
+        modes: ["gui"],
+        requiresApiKey: false,
+        supportedPermissionModes: ["supervised"],
+        nativeAutoJudge: false,
+        availabilityPending: false,
+      },
+    ],
+  };
+  const models: ListGuiAgentModelsResponse = {
+    harnessId: "claude",
+    models: [
+      {
+        harnessId: "claude",
+        slug: TAB_HOST_MODEL_SLUG,
+        label: TAB_HOST_MODEL_LABEL,
+        description: null,
+        contextWindow: null,
+        maxOutputTokens: null,
+        defaultReasoningEffort: null,
+        supportedReasoningEfforts: [],
+        defaultServiceTier: null,
+        supportedServiceTiers: [],
+        deprecationNotice: null,
+        metadata: {},
+      },
+    ],
+  };
+  const harnessesKey = queryKeys.hostMethod(
+    HOST_ID,
+    "agent.gui.listHarnesses",
+    {},
+  );
+  const modelsKey = queryKeys.hostMethod(HOST_ID, "agent.gui.listModels", {
+    harnessId: "claude",
+    workingDirectory: null,
+  });
+  // The entries stay while the tile mounts and while its label read detaches.
+  queryClient.setQueryDefaults(harnessesKey, { gcTime: Infinity });
+  queryClient.setQueryDefaults(modelsKey, { gcTime: Infinity });
+  queryClient.setQueryData(harnessesKey, harnesses);
+  queryClient.setQueryData(modelsKey, models);
 }
 
 // ---------------------------------------------------------------------------
@@ -1727,7 +1948,10 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
       [CHAT_TRACKED, CHAT_SIBLING],
       "p1",
     );
-    const { container } = renderMatrix({ strictMode: true });
+    const { container } = renderMatrix({
+      strictMode: true,
+      seedTabHostCatalog: false,
+    });
     await waitForHostedChatLoaded(container, CHAT_TRACKED.instanceId);
 
     // StrictMode (dev-only) double-invokes the passive effects of the
@@ -2570,5 +2794,634 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
         hostId: CHAT_TRACKED.hostId,
       })?.mode,
     ).toBe("following-end");
+  });
+
+  it("row 27 - a topLevelVisible hide then show of a settled free reader reads no scroll geometry and leaves scrollTop and mode", async () => {
+    const { scrollNode } = await mountLongTrackedChat(80);
+    const parked = await parkFreeReader(scrollNode);
+    const geometry = observeScrollGeometryReads(scrollNode);
+
+    const hideReads = geometry.capture(() =>
+      setTopLevelVisible(CHAT_TRACKED.instanceId, false),
+    );
+    const showReads = geometry.capture(() =>
+      setTopLevelVisible(CHAT_TRACKED.instanceId, true),
+    );
+    await settleLegendList();
+
+    expect(hideReads).toEqual([]);
+    expect(showReads).toEqual([]);
+    expect(scrollNode.scrollTop).toBe(parked);
+    expect(scrollNode.dataset.scrollMode).toBe("free-scrolling");
+  });
+
+  it("row 28 - a topLevelVisible hide then show of a settled bottom follower reads no scroll geometry and leaves scrollTop and mode", async () => {
+    const { scrollNode } = await mountLongTrackedChat(80);
+    await gestureToTrueBottom(scrollNode);
+    const atBottom = scrollNode.scrollTop;
+    const geometry = observeScrollGeometryReads(scrollNode);
+
+    const hideReads = geometry.capture(() =>
+      setTopLevelVisible(CHAT_TRACKED.instanceId, false),
+    );
+    const showReads = geometry.capture(() =>
+      setTopLevelVisible(CHAT_TRACKED.instanceId, true),
+    );
+    await settleLegendList();
+
+    expect(hideReads).toEqual([]);
+    expect(showReads).toEqual([]);
+    expect(scrollNode.scrollTop).toBe(atBottom);
+    expect(scrollNode.dataset.scrollMode).toBe("following-end");
+  });
+
+  it("row 29 - content arriving while hidden: a follower shows at the new strict bottom", async () => {
+    const { container, scrollNode, stream, messages } =
+      await mountLongTrackedChat(80);
+    await gestureToTrueBottom(scrollNode);
+    const beforeHide = scrollNode.scrollTop;
+
+    setTopLevelVisible(CHAT_TRACKED.instanceId, false);
+    await settleLegendList();
+    const grown = appendLongTranscriptTail(CHAT_TRACKED, messages, 20);
+    setLegendListScrollContainerScrollHeightOverride(
+      transcriptScrollHeightPx(grown.length),
+    );
+    stream.pushMessages(CHAT_TRACKED.id, grown);
+    await settleLegendList();
+    setTopLevelVisible(CHAT_TRACKED.instanceId, true);
+    await settleLegendList();
+
+    const shown = messagesScroll(container, CHAT_TRACKED.instanceId);
+    expect(shown.dataset.scrollMode).toBe("following-end");
+    expect(shown.scrollTop).toBeGreaterThan(beforeHide);
+    expect(shown.scrollTop).toBe(maxScrollTopFor(shown));
+  });
+
+  it("row 30 - content arriving while hidden: a free reader keeps its scrollTop", async () => {
+    const { container, scrollNode, stream, messages } =
+      await mountLongTrackedChat(80);
+    const parked = await parkFreeReader(scrollNode);
+
+    setTopLevelVisible(CHAT_TRACKED.instanceId, false);
+    await settleLegendList();
+    const grown = appendLongTranscriptTail(CHAT_TRACKED, messages, 20);
+    setLegendListScrollContainerScrollHeightOverride(
+      transcriptScrollHeightPx(grown.length),
+    );
+    stream.pushMessages(CHAT_TRACKED.id, grown);
+    await settleLegendList();
+    setTopLevelVisible(CHAT_TRACKED.instanceId, true);
+    await settleLegendList();
+
+    const shown = messagesScroll(container, CHAT_TRACKED.instanceId);
+    expect(shown.dataset.scrollMode).toBe("free-scrolling");
+    expect(shown.scrollTop).toBe(parked);
+  });
+
+  it("row 31 - a free reader whose scrollTop moved while hidden takes the live check on show and is restored", async () => {
+    const { scrollNode } = await mountLongTrackedChat(80);
+    const parked = await parkFreeReader(scrollNode);
+    const geometry = observeScrollGeometryReads(scrollNode);
+
+    setTopLevelVisible(CHAT_TRACKED.instanceId, false);
+    await settleLegendList();
+    // A write dispatches the scroll event a browser reports for a node that
+    // was moved while concealed.
+    act(() => {
+      scrollNode.scrollTop = 0;
+    });
+    const showReads = geometry.capture(() =>
+      setTopLevelVisible(CHAT_TRACKED.instanceId, true),
+    );
+    await settleLegendList();
+
+    expect(showReads.length).toBeGreaterThan(0);
+    expect(scrollNode.scrollTop).toBe(parked);
+    expect(scrollNode.dataset.scrollMode).toBe("free-scrolling");
+  });
+  it("row 32 - a bottom follower whose scroll node reports a scroll while hidden takes the live check on show and is at the strict bottom", async () => {
+    const { scrollNode } = await mountLongTrackedChat(80);
+    await gestureToTrueBottom(scrollNode);
+    const atBottom = scrollNode.scrollTop;
+    const geometry = observeScrollGeometryReads(scrollNode);
+
+    setTopLevelVisible(CHAT_TRACKED.instanceId, false);
+    await settleLegendList();
+    // A report from the concealed node, as an animated jump still landing
+    // delivers one; it leaves the node short of the end.
+    act(() => {
+      scrollNode.scrollTop = atBottom - 200;
+    });
+    const showReads = geometry.capture(() =>
+      setTopLevelVisible(CHAT_TRACKED.instanceId, true),
+    );
+    await settleLegendList();
+
+    expect(showReads.length).toBeGreaterThan(0);
+    expect(scrollNode.dataset.scrollMode).toBe("following-end");
+    expect(scrollNode.scrollTop).toBe(maxScrollTopFor(scrollNode));
+  });
+  it("row 33 - a hosted chat whose record is shown at 0x0 reads the scroll node when it is hidden", async () => {
+    const { scrollNode } = await mountLongTrackedChat(80);
+    const slot = getTileSurfaceEnvironment(CHAT_TRACKED.instanceId)?.services
+      .geometryAnchorElement;
+    if (slot === undefined) {
+      throw new Error("expected the tracked chat's geometry anchor");
+    }
+    slot.getBoundingClientRect = () => ({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 0,
+      bottom: 0,
+      width: 0,
+      height: 0,
+      toJSON: () => ({}),
+    });
+    act(() => remeasureTileSurfaceGeometry());
+    const geometry = observeScrollGeometryReads(scrollNode);
+
+    const hideReads = geometry.capture(() =>
+      setTopLevelVisible(CHAT_TRACKED.instanceId, false),
+    );
+
+    expect(hideReads.length).toBeGreaterThan(0);
+  });
+
+  it("row 34 - a free reader whose navigation is still landing at the show takes the live check on show", async () => {
+    const { container, scrollNode } = await mountLongTrackedChat(80);
+    await parkFreeReader(scrollNode);
+    await advanceLegendListTime(PILL_SHOW_DEBOUNCE_MS + 40);
+    const pill = within(
+      hostedRecord(container, CHAT_TRACKED.instanceId),
+    ).getByRole("button", { name: "Scroll to end" });
+    const geometry = observeScrollGeometryReads(scrollNode);
+
+    act(() => {
+      fireEvent.click(pill);
+    });
+    setTopLevelVisible(CHAT_TRACKED.instanceId, false);
+    // No clock advance since the click: its loop has not validated and
+    // settled, so it is still in flight when the record is shown (row 35 is
+    // the same sequence after the loop has ended).
+    const showReads = geometry.capture(() =>
+      setTopLevelVisible(CHAT_TRACKED.instanceId, true),
+    );
+    await settleLegendList();
+
+    expect(showReads.length).toBeGreaterThan(0);
+    // The navigation's intent (the end) is what the show leaves: a follower
+    // at the strict bottom, as the old read-on-show path ends too.
+    expect(scrollNode.dataset.scrollMode).toBe("following-end");
+    expect(scrollNode.scrollTop).toBe(maxScrollTopFor(scrollNode));
+  });
+
+  it("row 35 - a navigation that has fully settled at the strict bottom, then a hide and show with nothing between, reads no scroll geometry", async () => {
+    const { container, scrollNode } = await mountLongTrackedChat(80);
+    await parkFreeReader(scrollNode);
+    await advanceLegendListTime(PILL_SHOW_DEBOUNCE_MS + 40);
+    const pill = within(
+      hostedRecord(container, CHAT_TRACKED.instanceId),
+    ).getByRole("button", { name: "Scroll to end" });
+    act(() => {
+      fireEvent.click(pill);
+    });
+    await settleLegendList();
+    await advanceLegendListTime(CHAT_ANCHOR_SETTLE_FALLBACK_MS * 4);
+    expect(scrollNode.dataset.scrollMode).toBe("following-end");
+    expect(scrollNode.scrollTop).toBe(maxScrollTopFor(scrollNode));
+    const atBottom = scrollNode.scrollTop;
+    const geometry = observeScrollGeometryReads(scrollNode);
+
+    const hideReads = geometry.capture(() =>
+      setTopLevelVisible(CHAT_TRACKED.instanceId, false),
+    );
+    const showReads = geometry.capture(() =>
+      setTopLevelVisible(CHAT_TRACKED.instanceId, true),
+    );
+    await settleLegendList();
+
+    expect(hideReads).toEqual([]);
+    expect(showReads).toEqual([]);
+    expect(scrollNode.dataset.scrollMode).toBe("following-end");
+    expect(scrollNode.scrollTop).toBe(atBottom);
+  });
+  it("row 36 - an empty loaded chat hidden while a cross-tile jump waits for its first row: the landing stays parked until the show, then lands", async () => {
+    const stream = installChatStreamFactory(new Map([[CHAT_TRACKED.id, []]]));
+    enableLegendListBrowserScrollEvents();
+    seedCanvas(pane("p1", [CHAT_TRACKED.instanceId]), [CHAT_TRACKED], "p1");
+    const { container } = renderMatrix(undefined);
+    await waitFor(() => {
+      const record = queryHostedRecord(container, CHAT_TRACKED.instanceId);
+      expect(record?.querySelector('[data-testid="chat-tile"]')).not.toBeNull();
+    });
+    await settleLegendList();
+    const record = hostedRecord(container, CHAT_TRACKED.instanceId);
+    expect(
+      record.querySelector('[data-testid="chat-messages-scroll"]'),
+    ).toBeNull();
+
+    const target = `${CHAT_TRACKED.id}-message-40`;
+    act(() => {
+      useChatTranscriptJumpStore
+        .getState()
+        .requestJump(CHAT_TRACKED.hostId, CHAT_TRACKED.id, {
+          kind: "message",
+          messageId: target,
+        });
+    });
+    setTopLevelVisible(CHAT_TRACKED.instanceId, false);
+    await settleLegendList();
+
+    const messages = buildLongTranscriptMessages(CHAT_TRACKED, 80);
+    setLegendListScrollContainerScrollHeightOverride(
+      transcriptScrollHeightPx(messages.length),
+    );
+    stream.pushMessages(CHAT_TRACKED.id, messages);
+    await settleLegendList();
+
+    const highlighted = (): Element | null =>
+      hostedRecord(container, CHAT_TRACKED.instanceId).querySelector(
+        '[class*="ring-primary/80"]',
+      );
+    const scrollNode = messagesScroll(container, CHAT_TRACKED.instanceId);
+    // Parked while hidden: the list sits at its bootstrap end, nothing has
+    // landed on the target row and its highlight is not spent.
+    expect(highlighted()).toBeNull();
+    expect(scrollNode.scrollTop).toBe(maxScrollTopFor(scrollNode));
+
+    setTopLevelVisible(CHAT_TRACKED.instanceId, true);
+    await settleLegendList();
+
+    const targetTop = LEGEND_LIST_HEADER_PX + 40 * LEGEND_LIST_ROW_HEIGHT_PX;
+    expect(highlighted()).not.toBeNull();
+    expect(Math.abs(scrollNode.scrollTop - targetTop)).toBeLessThan(
+      LEGEND_LIST_ROW_HEIGHT_PX,
+    );
+  });
+
+  it("row 37 - a topLevelVisible hide then show keeps the transcript's model labels and reads no scroll geometry", async () => {
+    const messages = buildModelSlugTranscript(CHAT_TRACKED, 80);
+    setLegendListScrollContainerScrollHeightOverride(
+      transcriptScrollHeightPx(messages.length),
+    );
+    enableLegendListBrowserScrollEvents();
+    installChatStreamFactory(new Map([[CHAT_TRACKED.id, messages]]));
+    seedCanvas(pane("p1", [CHAT_TRACKED.instanceId]), [CHAT_TRACKED], "p1");
+    const { container } = renderMatrix({
+      strictMode: false,
+      seedTabHostCatalog: true,
+    });
+    await waitForHostedChatLoaded(container, CHAT_TRACKED.instanceId);
+    await settleLegendList();
+    const record = hostedRecord(container, CHAT_TRACKED.instanceId);
+    const scrollNode = messagesScroll(container, CHAT_TRACKED.instanceId);
+    // The label is the "Model" row of the assistant footer's hover card.
+    const footer = within(record).getAllByTestId("assistant-elapsed-footer")[0];
+    const shownLabel = (): string | null => {
+      act(() => footer.focus());
+      const row = screen.queryByText(TAB_HOST_MODEL_LABEL);
+      const text = row === null ? null : row.textContent;
+      act(() => footer.blur());
+      return text;
+    };
+    expect(shownLabel()).toBe(TAB_HOST_MODEL_LABEL);
+    const geometry = observeScrollGeometryReads(scrollNode);
+
+    const hideReads = geometry.capture(() =>
+      setTopLevelVisible(CHAT_TRACKED.instanceId, false),
+    );
+    await settleLegendList();
+    expect(shownLabel()).toBe(TAB_HOST_MODEL_LABEL);
+    const showReads = geometry.capture(() =>
+      setTopLevelVisible(CHAT_TRACKED.instanceId, true),
+    );
+    await settleLegendList();
+
+    expect(hideReads).toEqual([]);
+    expect(showReads).toEqual([]);
+    expect(shownLabel()).toBe(TAB_HOST_MODEL_LABEL);
+  });
+
+  /**
+   * The tracked chat with a dock whose rect height the test sets, and a
+   * ResizeObserver it delivers through. `insetBelowPill` is the transcript's
+   * bottom inset: the pill sits `composerOverlayHeight + 4` from the end.
+   */
+  async function mountChatWithMovableDock(initialDockHeight: number) {
+    vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+      DeliverableResizeObserver.instances.clear();
+    });
+    let dockHeight = initialDockHeight;
+    // The viewport metrics own every element's rect; the dock's height is the
+    // one these rows move.
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect");
+    const viewportRect = rect.getMockImplementation();
+    if (viewportRect === undefined) throw new Error("no viewport metrics");
+    rect.mockImplementation(function (this: HTMLElement) {
+      if (!this.hasAttribute("data-chat-lower-surfaces-overlay")) {
+        return viewportRect.call(this);
+      }
+      return new DOMRect(0, 0, 0, dockHeight);
+    });
+    const { container } = await mountLongTrackedChat(80);
+    const record = hostedRecord(container, CHAT_TRACKED.instanceId);
+    const insetBelowPill = (): string => {
+      const pill = record.querySelector<HTMLElement>(
+        'button[aria-label="Scroll to end"]',
+      );
+      expect(pill).not.toBeNull();
+      return pill?.style.bottom ?? "";
+    };
+    const setDockHeight = (next: number): void => {
+      dockHeight = next;
+      act(() => DeliverableResizeObserver.deliver());
+    };
+    setDockHeight(initialDockHeight);
+    return { insetBelowPill, setDockHeight };
+  }
+
+  it("row 38 - a dock that grows while its tile is hidden moves the transcript's bottom inset before the show, and the show moves none", async () => {
+    const { insetBelowPill, setDockHeight } =
+      await mountChatWithMovableDock(100);
+    expect(insetBelowPill()).toBe("104px");
+
+    // The hide drops the dock's focused-only banner: the hold's baseline.
+    setTopLevelVisible(CHAT_TRACKED.instanceId, false);
+    setDockHeight(60);
+    expect(insetBelowPill()).toBe("104px");
+
+    // A card the dock gains while hidden moves the inset at once.
+    setDockHeight(90);
+    expect(insetBelowPill()).toBe("134px");
+
+    // The show draws the banner again: the dock is back to its first height
+    // plus the card, and the inset is where it already was.
+    setTopLevelVisible(CHAT_TRACKED.instanceId, true);
+    setDockHeight(130);
+    await settleLegendList();
+    expect(insetBelowPill()).toBe("134px");
+  });
+
+  it("row 39 - a dock hidden at an unchanged size that a card then grows moves the inset before the show, and the show moves none", async () => {
+    const { insetBelowPill, setDockHeight } =
+      await mountChatWithMovableDock(100);
+    expect(insetBelowPill()).toBe("104px");
+
+    // No banner to drop: the hold's baseline delivery sees no change.
+    setTopLevelVisible(CHAT_TRACKED.instanceId, false);
+    setDockHeight(100);
+    expect(insetBelowPill()).toBe("104px");
+
+    setDockHeight(300);
+    expect(insetBelowPill()).toBe("304px");
+
+    setTopLevelVisible(CHAT_TRACKED.instanceId, true);
+    setDockHeight(300);
+    await settleLegendList();
+    expect(insetBelowPill()).toBe("304px");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A hidden chat tile skips its stream; a reveal mid-stream holds its paint
+// ---------------------------------------------------------------------------
+
+interface TurnStreamHandle {
+  /** Emits a snapshot whose run state is a streaming turn, or idle. */
+  readonly push: (
+    messages: ReadonlyArray<Message>,
+    turn: "streaming" | "settled",
+  ) => void;
+}
+
+/**
+ * `installChatStreamFactory` only ever emits idle snapshots, and a hidden tile
+ * keeps up at rest, so a stream needs a turn the host reports as running.
+ * Snapshots are still built by `emitChatSnapshot`; only the run state differs.
+ */
+function installTurnStreamFactory(
+  chat: EpicCanvasTileRef,
+  initial: ReadonlyArray<Message>,
+): TurnStreamHandle {
+  let callbacks: ChatStreamCallbacks | null = null;
+  const emit = (
+    target: ChatStreamCallbacks,
+    messages: ReadonlyArray<Message>,
+    turn: "streaming" | "settled",
+  ): void => {
+    emitChatSnapshot(
+      chat,
+      {
+        ...target,
+        onSnapshot: (frame) => {
+          target.onSnapshot({
+            ...frame,
+            snapshot: {
+              ...frame.snapshot,
+              runStatus: turn === "streaming" ? "running" : "idle",
+              turnInProgress: turn === "streaming",
+            },
+          });
+        },
+      },
+      messages,
+    );
+  };
+  __setChatStreamClientFactoryForTests((_epicId, _chatId, opened) => {
+    callbacks = opened;
+    setTimeout(() => {
+      opened.onConnectionStatus("open", null, null, null);
+      emit(opened, initial, "settled");
+    }, 0);
+    return {
+      sendAction: () => undefined,
+      sameTurnSteeringProtocolSupported: () => true,
+      draftBlobBridgeSupported: () => true,
+      requestTranscriptRange: () => undefined,
+      requestResnapshot: () => undefined,
+      close: () => undefined,
+    };
+  });
+  return {
+    push: (messages, turn) => {
+      if (callbacks === null) throw new Error("expected an open chat stream");
+      const open = callbacks;
+      act(() => {
+        emit(open, messages, turn);
+      });
+    },
+  };
+}
+
+/** Sorted: the list recycles its row elements, so DOM order is not row order. */
+function renderedRowIds(container: HTMLElement, instanceId: string): string[] {
+  return Array.from(
+    hostedRecord(container, instanceId).querySelectorAll("[data-message-id]"),
+    (row) => row.getAttribute("data-message-id") ?? "",
+  ).sort();
+}
+
+function liveMessageCount(): number {
+  const handle = __getChatSessionRegistryForTests().listHandles().at(0);
+  if (handle === undefined) throw new Error("expected a live chat session");
+  return handle.store.getState().messages.length;
+}
+
+describe("a hidden chat tile skips its stream (real ChatTile, ChatMessages and LegendList)", () => {
+  const COUNT = 80;
+  const GROWN = 90;
+
+  async function mountFollowingTurn(): Promise<{
+    readonly container: HTMLElement;
+    readonly stream: TurnStreamHandle;
+    readonly messages: ReadonlyArray<Message>;
+    readonly grown: ReadonlyArray<Message>;
+    readonly unmount: () => void;
+  }> {
+    const messages = buildLongTranscriptMessages(CHAT_TRACKED, COUNT);
+    const grown = appendLongTranscriptTail(
+      CHAT_TRACKED,
+      messages,
+      GROWN - COUNT,
+    );
+    setLegendListScrollContainerScrollHeightOverride(
+      transcriptScrollHeightPx(COUNT),
+    );
+    enableLegendListBrowserScrollEvents();
+    const stream = installTurnStreamFactory(CHAT_TRACKED, messages);
+    seedCanvas(pane("p1", [CHAT_TRACKED.instanceId]), [CHAT_TRACKED], "p1");
+    const { container, unmount } = renderMatrix(undefined);
+    await waitForHostedChatLoaded(container, CHAT_TRACKED.instanceId);
+    await settleLegendList();
+    await gestureToTrueBottom(
+      messagesScroll(container, CHAT_TRACKED.instanceId),
+    );
+    stream.push(messages, "streaming");
+    await settleLegendList();
+    return { container, stream, messages, grown, unmount };
+  }
+
+  /** The newest message the list has drawn, by its place in the transcript. */
+  const newestRowIndex = (container: HTMLElement): number =>
+    Math.max(
+      ...renderedRowIds(container, CHAT_TRACKED.instanceId).flatMap((id) => {
+        const index = Number(id.slice(id.lastIndexOf("-") + 1));
+        return Number.isNaN(index) ? [] : [index];
+      }),
+    );
+
+  it("C1 - draws no new rows while the turn streams, and catches up when it settles, still hidden", async () => {
+    const { container, stream, grown } = await mountFollowingTurn();
+
+    setTopLevelVisible(CHAT_TRACKED.instanceId, false);
+    await settleLegendList();
+    const newestAtHide = newestRowIndex(container);
+    const rowsAtHide = renderedRowIds(container, CHAT_TRACKED.instanceId);
+    stream.push(grown, "streaming");
+    await settleLegendList();
+
+    expect(liveMessageCount()).toBe(GROWN);
+    expect(renderedRowIds(container, CHAT_TRACKED.instanceId)).toEqual(
+      rowsAtHide,
+    );
+
+    setLegendListScrollContainerScrollHeightOverride(
+      transcriptScrollHeightPx(GROWN),
+    );
+    stream.push(grown, "settled");
+    await settleLegendList();
+    expect(newestRowIndex(container)).toBeGreaterThan(newestAtHide);
+    expect(newestRowIndex(container)).toBe(GROWN - 1);
+    expect(
+      hostedRecord(container, CHAT_TRACKED.instanceId).hasAttribute(
+        "data-paint-held",
+      ),
+    ).toBe(false);
+  });
+
+  it("C2 - a reveal mid-stream holds the record until the transcript reports itself laid out, well before the cap", async () => {
+    const { container, stream, grown } = await mountFollowingTurn();
+    const debug = vi.spyOn(appLogger, "debug");
+    setTopLevelVisible(CHAT_TRACKED.instanceId, false);
+    await settleLegendList();
+    stream.push(grown, "streaming");
+    await settleLegendList();
+    const newestAtHide = newestRowIndex(container);
+    const record = hostedRecord(container, CHAT_TRACKED.instanceId);
+
+    setLegendListScrollContainerScrollHeightOverride(
+      transcriptScrollHeightPx(GROWN),
+    );
+    setTopLevelVisible(CHAT_TRACKED.instanceId, true);
+    expect(record.getAttribute("data-paint-held")).toBe("true");
+
+    let elapsedMs = 0;
+    while (record.hasAttribute("data-paint-held")) {
+      if (elapsedMs >= REVEAL_PAINT_HOLD_CAP_MS) {
+        throw new Error("the hold was never released by the transcript");
+      }
+      await advanceLegendListFrames(1);
+      elapsedMs += 16;
+    }
+
+    expect(elapsedMs).toBeLessThan(REVEAL_PAINT_HOLD_CAP_MS / 2);
+    expect(debug).not.toHaveBeenCalledWith(
+      "[chat-tile] revealed transcript painted before laid out",
+      expect.anything(),
+    );
+    expect(newestRowIndex(container)).toBeGreaterThan(newestAtHide);
+    const scrollNode = messagesScroll(container, CHAT_TRACKED.instanceId);
+    expect(scrollNode.dataset.scrollMode).toBe("following-end");
+    expect(scrollNode.scrollTop).toBe(maxScrollTopFor(scrollNode));
+  });
+
+  async function revealMidStream(): Promise<{
+    readonly unmount: () => void;
+  }> {
+    const { stream, grown, unmount } = await mountFollowingTurn();
+    setTopLevelVisible(CHAT_TRACKED.instanceId, false);
+    await settleLegendList();
+    stream.push(grown, "streaming");
+    await settleLegendList();
+    setTopLevelVisible(CHAT_TRACKED.instanceId, true);
+    expect(isTileSurfacePaintHeld(CHAT_TRACKED.instanceId)).toBe(true);
+    return { unmount };
+  }
+
+  it("C3a - hiding during a hold releases it", async () => {
+    await revealMidStream();
+    setTopLevelVisible(CHAT_TRACKED.instanceId, false);
+    expect(isTileSurfacePaintHeld(CHAT_TRACKED.instanceId)).toBe(false);
+  });
+
+  it("C3b - unmounting during a hold releases it", async () => {
+    const { unmount } = await revealMidStream();
+    unmount();
+    expect(isTileSurfacePaintHeld(CHAT_TRACKED.instanceId)).toBe(false);
+  });
+
+  it("C4 - a reveal with nothing behind takes no hold", async () => {
+    const { container, stream, grown } = await mountFollowingTurn();
+    setTopLevelVisible(CHAT_TRACKED.instanceId, false);
+    await settleLegendList();
+    setTopLevelVisible(CHAT_TRACKED.instanceId, true);
+    expect(isTileSurfacePaintHeld(CHAT_TRACKED.instanceId)).toBe(false);
+
+    setTopLevelVisible(CHAT_TRACKED.instanceId, false);
+    await settleLegendList();
+    stream.push(grown, "settled");
+    await settleLegendList();
+    setTopLevelVisible(CHAT_TRACKED.instanceId, true);
+    expect(isTileSurfacePaintHeld(CHAT_TRACKED.instanceId)).toBe(false);
+    expect(
+      hostedRecord(container, CHAT_TRACKED.instanceId).hasAttribute(
+        "data-paint-held",
+      ),
+    ).toBe(false);
   });
 });

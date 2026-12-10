@@ -87,6 +87,8 @@ export interface FakeBridgePair {
    * primitive whose whole value is being a dumb pipe.
    */
   setDelivery(next: FakeBridgeDelivery): void;
+  /** Holds the next matching frame from main to worker without queuing other frames. */
+  holdNextMainFrame(matches: (message: unknown) => boolean): () => void;
 }
 
 export type FakeBridgeDelivery = "sync" | "queued";
@@ -105,6 +107,8 @@ export function createFakeBridgePair(
   // `setDelivery`. Read at each delivery rather than captured, so a flip
   // applies to every frame after it and to none before.
   let deliveryMode: FakeBridgeDelivery = delivery;
+  let heldMainMatch: ((message: unknown) => boolean) | null = null;
+  let releaseHeldMainFrame: (() => void) | null = null;
 
   const mainListeners = new Set<(message: unknown) => void>();
   const workerListeners = new Set<(message: unknown) => void>();
@@ -135,6 +139,11 @@ export function createFakeBridgePair(
           // mutate the collection being walked.
           for (const listener of [...peers]) listener(delivered);
         };
+        if (record === fromMain && heldMainMatch?.(delivered) === true) {
+          heldMainMatch = null;
+          releaseHeldMainFrame = deliver;
+          return;
+        }
         if (deliveryMode === "sync") {
           deliver();
           return;
@@ -210,6 +219,18 @@ export function createFakeBridgePair(
     },
     setDelivery(next): void {
       deliveryMode = next;
+    },
+    holdNextMainFrame(matches): () => void {
+      if (heldMainMatch !== null || releaseHeldMainFrame !== null) {
+        throw new Error("fake bridge pair already has a held main frame");
+      }
+      heldMainMatch = matches;
+      return () => {
+        heldMainMatch = null;
+        const release = releaseHeldMainFrame;
+        releaseHeldMainFrame = null;
+        release?.();
+      };
     },
     sever(): void {
       severed = true;

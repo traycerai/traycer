@@ -57,6 +57,8 @@ const captured = vi.hoisted(() => ({
   transportOpens: [] as string[],
   /** Transports the registry tore back down. */
   transportCloses: 0,
+  /** Each time main closed what a departed account left in the manager. */
+  departedAccountCloses: 0,
   /** Everyone main told to re-read the auth session. */
   authChangeListeners: [] as Array<() => void>,
   authSnapshot: {
@@ -148,10 +150,13 @@ vi.mock("../../browser-sessions/browser-sessions-transport", async () => {
 
 vi.mock("../../app/logger", () => ({
   log: {
+    debug: vi.fn(),
     info: vi.fn(),
     warn: vi.fn(),
   },
   describeLogError: (err: unknown) => String(err),
+  isDebugEnabled: () => false,
+  sanitizeLogFields: (fields: unknown) => fields,
 }));
 
 vi.mock("../../app/cert-trust", () => ({
@@ -192,8 +197,8 @@ vi.mock("../../browser-view/browser-view-manager", () => ({
       });
     }
 
-    acceptTab(): Promise<void> {
-      return Promise.resolve();
+    acceptTab(): Promise<"activated"> {
+      return Promise.resolve("activated");
     }
 
     controlElectronTab(
@@ -202,6 +207,11 @@ vi.mock("../../browser-view/browser-view-manager", () => ({
     ): Promise<boolean> {
       captured.controlledTabs.push({ windowId, input });
       return Promise.resolve(true);
+    }
+
+    closeDepartedAccountGuests(): Promise<void> {
+      captured.departedAccountCloses += 1;
+      return Promise.resolve();
     }
 
     dispose(): void {}
@@ -223,6 +233,7 @@ vi.mock("../../browser-view/browser-session", () => ({
   BROWSER_VIEW_EPHEMERAL_PARTITION: "traycer-browser-ephemeral",
   onBrowserPrimaryProfileDelta: vi.fn(() => () => undefined),
   onBrowserViewCertificateError: vi.fn(),
+  onBrowserViewPasskeyRequest: vi.fn(),
   onBrowserViewDownloadChange: vi.fn(),
   readBrowserViewPendingCertificateError: vi.fn(() => null),
   registerBrowserViewWebContents: vi.fn(),
@@ -264,6 +275,12 @@ vi.mock("../../browser-view/storage/browser-storage-state", () => ({
       reason: null,
     }),
   ),
+  browserStorageCookies: vi.fn(() => []),
+  cookieKeyId: (key: {
+    readonly domain: string;
+    readonly name: string;
+    readonly path: string;
+  }) => `${key.domain}\u0000${key.name}\u0000${key.path}`,
 }));
 
 function makeBridge() {
@@ -364,6 +381,7 @@ describe("native browser tab IPC", () => {
     captured.controlledTabs = [];
     captured.transportOpens = [];
     captured.transportCloses = 0;
+    captured.departedAccountCloses = 0;
     captured.authChangeListeners = [];
     captured.authSnapshot = SIGNED_OUT;
     captured.browserWindowOptions = [];
@@ -469,6 +487,7 @@ describe("native browser tab IPC", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/background",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState,
       // The provenance main prices the seed's jar write against.
       connectionId: "connection-1",
@@ -563,5 +582,7 @@ describe("native browser tab IPC", () => {
 
     expect(captured.transportCloses).toBe(1);
     expect(captured.transportOpens).toEqual(["user-1"]);
+    // What the account left in main beyond the stream's own guests goes too.
+    expect(captured.departedAccountCloses).toBe(1);
   });
 });

@@ -168,7 +168,7 @@ export interface PromptHandoffRecovery {
  * ordinary path once the import that won the race has finished.
  */
 export interface PromptHandoffOutcome {
-  /** The installed draft's id, or `null` when the identity fence refused it. */
+  /** The installed draft's id, or `null` when there was no install. */
   readonly draftId: string | null;
   /** The install preserved the full prompt and its attachments. */
   readonly complete: boolean;
@@ -203,7 +203,7 @@ type ImportOutcome =
  * install, because every await above it is a window in which a sign-out or a
  * user switch could have moved the account this text belongs to.
  *
- * Resolves to the installed draft id (or `null` when the fence refused it)
+ * Resolves to the installed draft id (or `null` when there was no install)
  * together with `readsSettled` - see {@link PromptHandoffOutcome}. Rejects only
  * if even the text-only fallback cannot be installed as `durability` asks,
  * which the caller treats as unrecoverable.
@@ -237,11 +237,17 @@ export async function buildUnrecordedPromptHandoff(args: {
    * saved; `"in-memory"` for one whose copy is already gone.
    */
   readonly durability: LandingDraftDurability;
+  /** A caller retaining the source can retry without publishing a partial draft. */
+  readonly requireComplete?: boolean;
 }): Promise<PromptHandoffOutcome> {
   // Started BEFORE the race and held afterwards, whichever leg wins. The race
   // bounds how long the handoff waits; it does not cancel anything, so this
   // promise is the only remaining owner of whatever the import allocates.
   const pending = resolveHandoffImages(args.content, args.readHashImage);
+  const fallback = (cause: DroppedImageCause) =>
+    args.requireComplete === true
+      ? Promise.resolve(null)
+      : installTextOnly({ ...args, cause });
   try {
     // BOUNDED. `readHashImage` reaches the host for a digest this window does
     // not hold locally, and that read can hang - it is the same leg
@@ -265,7 +271,7 @@ export async function buildUnrecordedPromptHandoff(args: {
       });
       // Awaited INSIDE the try on purpose: a rejection from the text-only path
       // must reach the catch below, not escape to the caller.
-      const draftId = await installTextOnly({ ...args, cause: "timed-out" });
+      const draftId = await fallback("timed-out");
       return { draftId, readsSettled, complete: false };
     }
     if (raced.kind === "failed") throw raced.error;
@@ -273,12 +279,14 @@ export async function buildUnrecordedPromptHandoff(args: {
     // images are the only loss, so it takes the same text-only install rather
     // than throwing.
     if (raced.kind === "refused") {
-      const draftId = await installTextOnly({ ...args, cause: "capacity" });
+      const draftId = await fallback("capacity");
       return { draftId, readsSettled: Promise.resolve(), complete: false };
     }
     try {
       const complete =
         raced.droppedInline === 0 && args.browserAnnotations.length === 0;
+      if (args.requireComplete === true && !complete)
+        return { draftId: null, readsSettled: Promise.resolve(), complete };
       const draftId = installHandoffDraft({
         recovery: args.recovery,
         content: raced.result.content,
@@ -314,7 +322,7 @@ export async function buildUnrecordedPromptHandoff(args: {
       raced.result.reservation.release();
     }
   } catch (error: unknown) {
-    const draftId = await installTextOnly({ ...args, cause: causeOf(error) });
+    const draftId = await fallback(causeOf(error));
     // The import either settled (that is how we got here) or has already had
     // its reservation released by the `finally` above.
     return { draftId, readsSettled: Promise.resolve(), complete: false };
@@ -618,7 +626,7 @@ function blobReaderFor(
  * One builder for both paths so the two cannot drift into describing the same
  * loss differently - and so a NEW kind of loss has one place to be added.
  */
-function teardownQualification(args: {
+export function teardownQualification(args: {
   readonly reason: string;
   readonly reasonIsRemovedProfile: boolean;
   readonly droppedImages: number;

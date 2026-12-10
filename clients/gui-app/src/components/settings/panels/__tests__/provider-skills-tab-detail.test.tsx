@@ -40,8 +40,32 @@ vi.mock("../use-skill-environment-route", () => ({
   }),
 }));
 
+// Holds the save's hash of its baseline open while a test changes the list
+// under it; otherwise the real hash.
+const hashGate = vi.hoisted(() => ({
+  held: null as Promise<void> | null,
+  waiting: 0,
+}));
+vi.mock("@/lib/workspace/file-content-revision", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/lib/workspace/file-content-revision")
+    >();
+  return {
+    ...actual,
+    fileContentRevision: async (content: string) => {
+      if (hashGate.held !== null) {
+        hashGate.waiting += 1;
+        await hashGate.held;
+      }
+      return actual.fileContentRevision(content);
+    },
+  };
+});
+
 const skillMocks = vi.hoisted(() => ({
   skills: [] as ProviderSkill[],
+  readOnly: false,
   removeScopes: [] as string[],
   editScopes: [] as string[],
   updateScopes: [] as string[],
@@ -95,7 +119,7 @@ vi.mock("@/components/settings/panels/use-provider-native-scope", async () => {
 
 vi.mock("@/hooks/providers/use-providers-skills-list-query", () => ({
   useProvidersSkillsList: () => ({
-    data: { skills: skillMocks.skills },
+    data: { skills: skillMocks.skills, readOnly: skillMocks.readOnly },
     isLoading: false,
     isPending: false,
     isError: false,
@@ -279,6 +303,9 @@ const FIND_SKILLS: ProviderSkill = {
 describe("<ProviderSkillsTab /> skill detail", () => {
   beforeEach(() => {
     skillMocks.skills = [FIND_SKILLS];
+    skillMocks.readOnly = false;
+    hashGate.held = null;
+    hashGate.waiting = 0;
     skillMocks.removeScopes = [];
     skillMocks.editScopes = [];
     skillMocks.updateScopes = [];
@@ -800,6 +827,32 @@ describe("<ProviderSkillsTab /> skill detail", () => {
     expect(edit).toBeDefined();
     expect(document.activeElement).toBe(edit);
     expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
+  });
+
+  it("sends no edit when the list turns read-only while the save is hashing its baseline", async () => {
+    skillMocks.editScopes = ["global"];
+    const { rerender } = render(<ProviderSkillsTab state={skillsState()} />);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open find-skills (Shared)" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.change(screen.getByLabelText("Name"), {
+      target: { value: "find-skills-v2" },
+    });
+    const hashing = Promise.withResolvers<void>();
+    hashGate.held = hashing.promise;
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(hashGate.waiting).toBe(1));
+    skillMocks.readOnly = true;
+    rerender(<ProviderSkillsTab state={skillsState()} />);
+    hashing.resolve();
+
+    expect(
+      await within(screen.getByRole("dialog")).findByText(
+        /its skills are read-only here/u,
+      ),
+    ).toBeTruthy();
+    expect(skillMocks.mutations).toEqual([]);
   });
 
   it("preserves instruction scroll position when switching modes", async () => {

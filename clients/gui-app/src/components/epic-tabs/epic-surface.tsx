@@ -100,6 +100,7 @@ export function EpicSurface(props: EpicSurfaceProps) {
                     active={Boolean(activity.focused && routeMatches)}
                     focusedAt={activeSearch?.focusedAt}
                     focusArtifactId={activeSearch?.focusArtifactId}
+                    focusAgentPublicId={activeSearch?.focusAgentPublicId}
                     focusThreadId={activeSearch?.focusThreadId}
                     focusPaneId={activeSearch?.focusPaneId}
                     focusTileInstanceId={activeSearch?.focusTileInstanceId}

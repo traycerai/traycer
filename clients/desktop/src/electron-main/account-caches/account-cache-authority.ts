@@ -14,8 +14,6 @@ export interface AccountCacheLedger {
   /** The newest generation issued; later ones are above it. `null` while unread. */
   issuedAccountCacheGeneration(): number | null;
   provenAccountCacheFloor(hash: string): number | null;
-  /** An account found only in the caches; one the WAL cannot prove is retired. */
-  noteCachedAccount(hash: string): void;
   onCacheAuthorityChanged(listener: () => void): () => void;
 }
 
@@ -297,7 +295,6 @@ export class AccountCacheAuthority {
       if (name === LEGACY_CHAT_PART_BUCKET) return true;
       const bucket = parseChatPartBucketName(name);
       if (bucket === null) return false;
-      this.options.ledger.noteCachedAccount(bucket.accountHash);
       const floor = this.options.ledger.provenAccountCacheFloor(
         bucket.accountHash,
       );
@@ -601,7 +598,6 @@ export class AccountCacheAuthority {
           await this.options.files.remove(name);
           continue;
         }
-        this.options.ledger.noteCachedAccount(match[1]);
         const floor = this.options.ledger.provenAccountCacheFloor(match[1]);
         if (floor === null) {
           owed = true;

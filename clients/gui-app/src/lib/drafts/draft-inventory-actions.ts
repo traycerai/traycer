@@ -142,6 +142,7 @@ export function openChatDraftRow(
       focus: {
         focusedAt: undefined,
         focusArtifactId: undefined,
+        focusAgentPublicId: undefined,
         focusThreadId: undefined,
         migrationSource: undefined,
       },

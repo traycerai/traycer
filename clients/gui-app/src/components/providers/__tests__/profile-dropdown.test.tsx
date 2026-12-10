@@ -9,7 +9,11 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 import type { ProfileDropdownShortcutHint } from "../profile-dropdown";
-import { profileCommitId, resolveProfilePin } from "../provider-profile-model";
+import {
+  PROFILE_DISABLED_HINT,
+  profileCommitId,
+  resolveProfilePin,
+} from "../provider-profile-model";
 
 // Render the Radix dropdown menu inline + always-open so tests can assert /
 // click its rows without fighting pointer-open semantics in jsdom (mirrors
@@ -85,6 +89,7 @@ vi.mock("@/components/ui/dropdown-menu", () => {
 
 import { ProfileDropdown } from "../profile-dropdown";
 
+import { profileWithStanding } from "@/components/settings/panels/__tests__/provider-profile-standing-fixture";
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 function profile(
   profileId: string,
@@ -165,6 +170,7 @@ interface RenderDropdownInput {
     profileId: string | null,
     enabled: boolean,
   ) => void;
+  readonly offersSignIns: boolean;
   readonly admissionByProfileId: ReadonlyMap<
     string | null,
     { readonly disabled: boolean; readonly reason: string | null }
@@ -177,6 +183,7 @@ function renderDropdown(
 ) {
   return render(
     <ProfileDropdown
+      unresolvedTriggerProfile={null}
       providerLabel="Codex"
       profiles={input.profiles}
       pin={resolveProfilePin(input.profiles, [], input.activeProfileId)}
@@ -202,6 +209,7 @@ function renderDropdown(
       admissionByProfileId={input.admissionByProfileId}
       showTerminalBadge={showTerminalBadge}
       terminalComputerName={null}
+      offersSignIns={input.offersSignIns}
     />,
   );
 }
@@ -231,6 +239,7 @@ function baseDropdownInput(
     profileEnablementDisabledReason:
       overrides.profileEnablementDisabledReason ?? (() => null),
     onSetProfileEnabled: overrides.onSetProfileEnabled ?? vi.fn(),
+    offersSignIns: overrides.offersSignIns ?? false,
     admissionByProfileId:
       overrides.admissionByProfileId === undefined
         ? null
@@ -239,6 +248,122 @@ function baseDropdownInput(
 }
 
 describe("<ProfileDropdown />", () => {
+  it("announces account status ahead of the sign-in probe", () => {
+    const base = profile("record", "Record", "authenticated", true);
+    const rows: ProviderProfile[] = [
+      {
+        ...base,
+        profileId: "revoking",
+        label: "Revoking",
+        presence: { kind: "revoking", cause: "signed-out-by-person" },
+      },
+      {
+        ...profileWithStanding(
+          { material: "refused-by-provider", cause: "material-rejected" },
+          {},
+        ),
+        profileId: "refused",
+        label: "Refused",
+        auth: { ...base.auth, status: "unauthenticated" },
+      },
+      {
+        ...profileWithStanding(
+          { material: "signed-out", cause: "signed-out-by-person" },
+          {},
+        ),
+        profileId: "signed-out",
+        label: "Lapsed",
+      },
+      {
+        ...base,
+        profileId: "waiting",
+        label: "Waiting",
+        personNotice: "waiting",
+        presence: { kind: "no-home" },
+      },
+      {
+        ...base,
+        profileId: "unreadable",
+        label: "Unreadable",
+        readability: { kind: "unreadable", reason: "bad row" },
+      },
+      { ...base, profileId: "healthy", label: "Healthy" },
+    ];
+    renderDropdown(
+      baseDropdownInput({
+        profiles: rows,
+        shortcutHintForIndex: noShortcutHint,
+      }),
+      false,
+    );
+    for (const [label, status] of [
+      ["Revoking", "Disconnecting: signed out."],
+      ["Refused", "Refused by provider"],
+      ["Lapsed", "Signed out"],
+      ["Waiting", "Not ready yet"],
+      ["Unreadable", "Unreadable profile"],
+    ] as const) {
+      const item = screen.getByRole("menuitem", { name: new RegExp(label) });
+      expect(item.textContent).toContain(status);
+      expect(item.getAttribute("aria-label")).toContain(status);
+    }
+    expect(screen.getByRole("menuitem", { name: /Healthy/ }).textContent).toBe(
+      "Healthy",
+    );
+  });
+
+  it.each([
+    [true, "Not on this computer yet"],
+    [false, "Not on this device yet"],
+  ] as const)(
+    "names a missing home by where the list offers sign-ins (offersSignIns %s) and an unanswered standing as Unknown",
+    (offersSignIns, missingHome) => {
+      const base = profile("record", "Record", "authenticated", true);
+      const rows: ProviderProfile[] = [
+        {
+          ...base,
+          profileId: "missing-home",
+          label: "Missing home",
+          auth: { ...base.auth, status: "unknown" },
+          presence: { kind: "no-home" },
+        },
+        {
+          ...profileWithStanding(
+            {
+              cause: "install-incomparable",
+              observation: {
+                source: "custodian",
+                status: "unknown",
+                capturedAt: 1,
+              },
+            },
+            {},
+          ),
+          profileId: "unanswered",
+          label: "Unanswered",
+        },
+      ];
+      renderDropdown(
+        baseDropdownInput({
+          profiles: rows,
+          offersSignIns,
+          shortcutHintForIndex: noShortcutHint,
+        }),
+        false,
+      );
+      const missing = screen.getByRole("menuitem", { name: /Missing home/ });
+      expect(missing.textContent).toContain(missingHome);
+      expect(missing.getAttribute("aria-label")).toContain(missingHome);
+      const unanswered = screen.getByRole("menuitem", { name: /Unanswered/ });
+      expect(unanswered.textContent).toContain("Unknown");
+      expect(unanswered.getAttribute("aria-label")).toContain("Unknown");
+      expect(unanswered.textContent).not.toContain("install-incomparable");
+      expect(unanswered.getAttribute("aria-label")).not.toContain(
+        "install-incomparable",
+      );
+    },
+  );
+
   afterEach(() => cleanup());
 
   it("moves focus between a profile row and its enablement switch", () => {
@@ -418,6 +543,41 @@ describe("<ProfileDropdown />", () => {
     expect(disabledLabel.parentElement).toBe(profileName.parentElement);
     expect(profileName.className).toContain("flex-1");
     expect(profileName.className).toContain("truncate");
+  });
+
+  it("refuses a pick of a disabled account with why and what to do where the list offers no switch", () => {
+    const onSelectProfile = vi.fn();
+    renderDropdown(
+      baseDropdownInput({
+        profiles: [WORK, PERSONAL_DISABLED],
+        profileEnablementAvailable: false,
+        onSelectProfile,
+      }),
+      false,
+    );
+
+    const disabledRow = screen.getByRole("menuitem", { name: /^Personal/ });
+    expect(disabledRow.getAttribute("aria-disabled")).toBe("true");
+    expect(disabledRow.textContent).toContain(PROFILE_DISABLED_HINT);
+    expect(disabledRow.getAttribute("aria-label")).toContain(
+      PROFILE_DISABLED_HINT,
+    );
+    fireEvent.click(disabledRow);
+    expect(onSelectProfile).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole("menuitem", { name: "Work" }).textContent,
+    ).not.toContain(PROFILE_DISABLED_HINT);
+  });
+
+  it("names no refusal on a disabled account the list can switch on and pick", () => {
+    renderDropdown(
+      baseDropdownInput({ profiles: [WORK, PERSONAL_DISABLED] }),
+      false,
+    );
+
+    const disabledRow = screen.getByRole("menuitem", { name: /^Personal/ });
+    expect(disabledRow.getAttribute("aria-disabled")).toBeNull();
+    expect(disabledRow.textContent).not.toContain(PROFILE_DISABLED_HINT);
   });
 
   it("keeps selection and enablement as sibling actions", () => {

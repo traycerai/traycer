@@ -122,7 +122,13 @@ function ShareOnXDialogContent(props: ShareOnXDialogProps): ReactNode {
   );
   const usageClient = useHostClientForHostId(hostId);
   const usageRequest = useMemo(
-    () => buildUsageSummaryRequest({ windowDays: 7, epicId, plane: null }),
+    () =>
+      buildUsageSummaryRequest({
+        windowDays: 7,
+        epicId,
+        plane: null,
+        owner: null,
+      }),
     [epicId],
   );
   const usageQuery = useUsageSummaryForClient(

@@ -160,7 +160,8 @@ export function ProviderSkillDetailDialog(props: {
   readonly policyFeedback: ReactNode;
   /**
    * Why this skill's settings can't be changed here, or `null`. A skill that
-   * is one of the person's settings is changed in the dashboard; Remove stays.
+   * is one of the person's settings is changed in Settings ▸ Personal; Remove
+   * stays.
    */
   readonly lockedNote: string | null;
   readonly canEdit: boolean;

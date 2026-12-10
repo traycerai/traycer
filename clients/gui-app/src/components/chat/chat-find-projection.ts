@@ -890,6 +890,9 @@ function approvalHeaderSearchText(
 function toolSegmentSearchText(segment: ToolSegment): ReadonlyArray<string> {
   // A stamped setup card paints live setup state and is `data-find-skip`.
   if (segment.sandboxSetupProposal !== undefined) return [];
+  // The sandbox card paints live state from the app's list, never the call's
+  // text, and is `data-find-skip` too.
+  if (segment.sandbox !== undefined) return [];
   // A page row paints nothing find can reach: its document is inside a
   // sandboxed frame, and the row's own chrome is `data-find-skip`.
   if (segment.artifact !== null) return [];

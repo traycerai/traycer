@@ -53,9 +53,10 @@ export function appendBlocks(
 /**
  * Single reusable action for quoting into a chat tab's draft - a future
  * keybinding or command-palette entry calls this same function. Riding
- * `replaceDraft(address, next, null)` intentionally reuses the composer's
- * existing `setContent(..., null)` -> `focus("end")` path, so this adds no
- * focus code of its own.
+ * `replaceDraft(address, next, null)` moves the target composer's caret to the
+ * end and focuses it only when that composer is already active in a focused
+ * pane; cross-tile quotes update an inactive or split-partner draft silently
+ * without stealing focus.
  */
 export function appendQuoteToDraft(
   address: ChatDraftAddress,

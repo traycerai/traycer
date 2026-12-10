@@ -83,7 +83,13 @@ function ownerResult(
 ): HostOwnershipResult {
   return {
     kind: "ok",
-    host: { hostId, owner, kind: "personal", remoteAccess: false },
+    host: {
+      hostId,
+      owner,
+      kind: "personal",
+      sharingGeneration: null,
+      environmentId: null,
+    },
   };
 }
 
@@ -250,7 +256,7 @@ afterEach(() => {
 });
 
 describe("landing team line uses the resolved host owner", () => {
-  it("reads local ownership even while Remote access is off", async () => {
+  it("reads local ownership with no remote entry for the host", async () => {
     const harness = await createOwnerHarness({
       owner: { current: TEAM_OWNER },
       remoteEntries: [],

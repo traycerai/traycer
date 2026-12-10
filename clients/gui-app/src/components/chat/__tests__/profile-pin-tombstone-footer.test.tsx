@@ -154,7 +154,8 @@ describe("transcript footer pin", () => {
       removed: [],
       profileId: "missing-id",
     });
-    expect(screen.getByText("Ran on Desk label (removed)")).toBeDefined();
+    expect(screen.getByText("Ran on Desk label")).toBeDefined();
+    expect(screen.queryByText(/\(removed\)/)).toBeNull();
   });
 
   it("a 10.10-shaped list draws no footer for a listed id and keeps it for an unknown id", () => {
@@ -184,6 +185,7 @@ describe("transcript footer pin", () => {
       removed: [],
       profileId: "missing-id",
     });
-    expect(screen.getByText("Ran on Desk label (removed)")).toBeDefined();
+    expect(screen.getByText("Ran on Desk label")).toBeDefined();
+    expect(screen.queryByText(/\(removed\)/)).toBeNull();
   });
 });

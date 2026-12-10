@@ -11,10 +11,11 @@ import type {
   InterviewAnswer,
   InterviewQuestion,
 } from "@traycer/protocol/persistence/epic/schemas";
+import { registerComposerFocus } from "@/lib/composer/composer-focus-registry";
 import {
-  focusActiveComposer,
-  registerComposerFocus,
-} from "@/lib/composer/composer-focus-registry";
+  cancelPrimaryFocusIntent,
+  requestPrimaryFocusIfEligible,
+} from "@/lib/focus/primary-focus-coordinator";
 import { questionAllowsCustomAnswer } from "@/components/chat/segments/interview-custom-answer";
 import { usePaneActivationFocusIntent } from "@/components/epic-canvas/pane-activation";
 import { chatTileCatalogActivity } from "@/components/epic-canvas/renderers/chat-tile-surface-activity";
@@ -718,9 +719,30 @@ export function useInterviewCard(args: UseInterviewCardArgs) {
     freeTextQuestion || (allowsCustomAnswer && draft.otherSelected);
   useEffect(() => {
     if (!focusActive || wantsFieldFocus) return;
+    if (!isPaneFocusedNow()) return;
     if (paneActivationFocusIntent.shouldYieldAutoFocus()) return;
-    focusActiveComposer();
-  }, [safeIndex, focusActive, paneActivationFocusIntent, wantsFieldFocus]);
+    requestPrimaryFocusIfEligible({
+      kind: "composer",
+      surfaceId: composerSurfaceId,
+    });
+  }, [
+    composerSurfaceId,
+    safeIndex,
+    focusActive,
+    isPaneFocusedNow,
+    paneActivationFocusIntent,
+    wantsFieldFocus,
+  ]);
+
+  useEffect(
+    () => () => {
+      cancelPrimaryFocusIntent(
+        (target) =>
+          target.kind === "composer" && target.surfaceId === composerSurfaceId,
+      );
+    },
+    [composerSurfaceId],
+  );
 
   // Join the composer focus registry so the active-pane focus flow and the
   // "focus editor" shortcut reach this card - it stands in for the Tiptap

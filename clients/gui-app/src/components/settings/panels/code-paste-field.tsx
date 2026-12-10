@@ -86,7 +86,10 @@ export function CodePasteField({
   const locked =
     codePaste.phase === "submitting" || codePaste.phase === "verifying";
   const trimmed = rawCode.trim();
-  const isValid = isValidPastedCode(trimmed);
+  const isAntigravity = codePaste.providerId === "antigravity";
+  const isValid = isAntigravity
+    ? trimmed.length > 0
+    : isValidPastedCode(trimmed);
   const showFormatHint = !locked && trimmed.length > 0 && !isValid;
   const displayValue =
     locked && lastSubmittedCode !== null
@@ -109,7 +112,8 @@ export function CodePasteField({
   const submit = (code: string): void => {
     if (disabled || locked) return;
     if (submitStartedRef.current) return;
-    if (!isValidPastedCode(code)) return;
+    if (isAntigravity ? code.trim().length === 0 : !isValidPastedCode(code))
+      return;
     submitStartedRef.current = true;
     setLastSubmittedCode(code);
     codePaste.submit(code);
@@ -146,13 +150,15 @@ export function CodePasteField({
           onPaste={(event) => {
             if (locked) return;
             event.preventDefault();
-            const pasted = event.clipboardData.getData("text").trim();
+            const text = event.clipboardData.getData("text");
+            const pasted = isAntigravity ? text : text.trim();
             setRawCode(pasted);
             codePaste.touch();
             submit(pasted);
           }}
           onKeyDown={(event) => {
-            if (event.key === "Enter") submit(trimmed);
+            if (event.key === "Enter")
+              submit(isAntigravity ? rawCode : trimmed);
           }}
           font="mono"
           size="sm"
@@ -163,7 +169,7 @@ export function CodePasteField({
           variant="secondary"
           aria-label="Submit code"
           disabled={disabled || locked || !isValid}
-          onClick={() => submit(trimmed)}
+          onClick={() => submit(isAntigravity ? rawCode : trimmed)}
         >
           {codePaste.phase !== "idle" ? (
             <MutedAgentSpinner />
@@ -172,7 +178,7 @@ export function CodePasteField({
           )}
         </Button>
       </div>
-      {showFormatHint ? (
+      {showFormatHint && !isAntigravity ? (
         <p className="text-ui-xs text-muted-foreground">
           The code should look like <code>abc123#xyz789</code>.
         </p>

@@ -22,13 +22,16 @@ import {
   bundledBuildReloadClient,
   resolveBundledDevelopment,
 } from "./scripts/bundled-build-reload";
+import { checkoutCommit } from "./scripts/checkout-commit";
+import { resolveMobileEnvironment } from "./scripts/mobile-environment";
 import { phoneTiersAtEveryWidth } from "./scripts/phone-tier-css";
 import { sentryDsnFromEnv } from "./scripts/sentry-dsn";
 import {
-  RELAY_BASE_URL,
-  shippedConfig,
-  type ShippedMobileEnvironment,
-} from "./scripts/shipped-config";
+  mobileSentryReleaseFromEnv,
+  sentryUploadOptionsFromEnv,
+  sentryWorkerPluginOptions,
+} from "./scripts/sentry-upload";
+import { RELAY_BASE_URL, shippedConfig } from "./scripts/shipped-config";
 
 // Dev-server endpoint that re-reads the host's pid.json on every request. The
 // baked define config only captures the host port as of Vite startup; the dev
@@ -42,46 +45,6 @@ import {
 const DEV_HOST_PATH = "/__traycer/dev-host";
 const BUNDLED_BUILD_PATH = "/__traycer/bundled-build";
 const GUI_MODE_ENV = "TRAYCER_GUI_MODE";
-type MobileEnvironment = "dev" | ShippedMobileEnvironment;
-
-interface SentrySourcemapUpload {
-  readonly org: string;
-  readonly project: string;
-  readonly authToken: string;
-}
-
-/**
- * Sourcemap upload credentials, or `null` when the build should not upload -
- * every local build, and any CI lane that has not exported all three. Mirrors
- * the desktop renderer's gate (`vite.renderer.config.ts`), split out because
- * here the answer ALSO decides whether sourcemaps are emitted at all: see the
- * `build.sourcemap` note below.
- */
-function sentrySourcemapUploadFromEnv(
-  env: NodeJS.ProcessEnv,
-): SentrySourcemapUpload | null {
-  const org = env.SENTRY_ORG?.trim() ?? "";
-  const project = env.SENTRY_PROJECT?.trim() ?? "";
-  const authToken = env.SENTRY_AUTH_TOKEN?.trim() ?? "";
-  if (org.length === 0 || project.length === 0 || authToken.length === 0) {
-    return null;
-  }
-  return { org, project, authToken };
-}
-
-function resolveMobileEnvironment(): MobileEnvironment {
-  const raw = process.env.TRAYCER_MOBILE_ENV;
-  if (raw === undefined || raw.trim().length === 0 || raw === "dev") {
-    return "dev";
-  }
-  if (raw === "staging" || raw === "production") {
-    return raw;
-  }
-  throw new Error(
-    `TRAYCER_MOBILE_ENV must be dev, staging or production (got "${raw}")`,
-  );
-}
-
 interface DevHostPid {
   readonly hostId: string;
   readonly version: string;
@@ -324,6 +287,9 @@ async function guiAppDevConfig(): Promise<TraycerMobileBakedConfig> {
     // verify reporting end to end from the dev loop. Events then land tagged
     // `environment: "dev"`.
     sentryDsn: sentryDsnFromEnv(process.env),
+    sentryRelease: mobileSentryReleaseFromEnv(process.env),
+    // The dev loop builds no release, so there is no build commit to name.
+    buildCommit: "",
     devHost: {
       devHostPath: DEV_HOST_PATH,
       host: {
@@ -344,22 +310,41 @@ async function guiAppDevConfig(): Promise<TraycerMobileBakedConfig> {
   };
 }
 
+/**
+ * The commit a shipped bundle tags its reports with. A miss never fails the
+ * build, but a build that uploads sourcemaps is a release build, and its log
+ * should say that its reports will carry no `commit` tag.
+ */
+function shippedBuildCommit(uploadsSourcemaps: boolean): string {
+  const commit = checkoutCommit(mobileRoot);
+  if (commit.length === 0 && uploadsSourcemaps) {
+    console.warn(
+      "[sentry] could not read the checkout's HEAD commit: reports from this build carry no `commit` tag",
+    );
+  }
+  return commit;
+}
+
 export default defineConfig(async (): Promise<UserConfig> => {
-  const environment = resolveMobileEnvironment();
+  const environment = resolveMobileEnvironment(process.env.TRAYCER_MOBILE_ENV);
   const bundledDevelopment = resolveBundledDevelopment(
     environment,
     process.env[GUI_MODE_ENV],
   );
-  const config =
-    environment === "dev"
-      ? await guiAppDevConfig()
-      : shippedConfig(environment, sentryDsnFromEnv(process.env));
+  const webOutDir = resolve(mobileRoot, "dist", "web");
   // Never under the bundled dev loop: it emits full sourcemaps for local
   // debugging, and an upload pass would delete them from under the developer.
   const sentryUpload = bundledDevelopment
     ? null
-    : sentrySourcemapUploadFromEnv(process.env);
-  const webOutDir = resolve(mobileRoot, "dist", "web");
+    : sentryUploadOptionsFromEnv(process.env, webOutDir);
+  const config =
+    environment === "dev"
+      ? await guiAppDevConfig()
+      : shippedConfig(environment, {
+          sentryDsn: sentryDsnFromEnv(process.env),
+          sentryRelease: mobileSentryReleaseFromEnv(process.env),
+          buildCommit: shippedBuildCommit(sentryUpload !== null),
+        });
 
   // The dev server (and its pid.json endpoint) exist only for the loopback
   // scaffolding; a shipped build neither serves nor needs a port. The
@@ -436,25 +421,20 @@ export default defineConfig(async (): Promise<UserConfig> => {
       })),
       // Uploads the hidden sourcemaps (and injects the debug ids + release
       // that let Sentry match an event to them), then DELETES the `.map`
-      // files: `webDir` is copied wholesale into both native projects by
-      // `cap sync`, so anything left in `dist/web` ships inside the IPA/APK.
-      ...(sentryUpload === null
-        ? []
-        : [
-            sentryVitePlugin({
-              org: sentryUpload.org,
-              project: sentryUpload.project,
-              authToken: sentryUpload.authToken,
-              sourcemaps: {
-                filesToDeleteAfterUpload: [join(webOutDir, "**", "*.map")],
-              },
-            }),
-          ]),
+      // files (`scripts/sentry-upload.ts`).
+      ...(sentryUpload === null ? [] : [sentryVitePlugin(sentryUpload)]),
     ],
     // Worker bundles are separate builds that do not see `plugins`, and each
     // worker keeps its own copy of its source - the epic runtime runs several.
+    // Uploading builds also stamp each worker chunk's debug id there, so the
+    // page build's upload sends worker maps too (`scripts/sentry-upload.ts`).
     worker: {
-      plugins: () => [asciiOnlyOutput()],
+      plugins: () => [
+        asciiOnlyOutput(),
+        ...(sentryUpload === null
+          ? []
+          : [sentryVitePlugin(sentryWorkerPluginOptions(sentryUpload))]),
+      ],
     },
     resolve: {
       alias: {
