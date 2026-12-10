@@ -532,7 +532,7 @@ async function publishRestoredDraft(
       writePressEnded(press)
     )
       return;
-    const response = await sendOnPress(press, "drafts.upsert", () =>
+    const response = await sendOnPress(press, "drafts.upsert", null, () =>
       upsertMirroredDraft(owner, write, signal),
     );
     if (draftMirrorWriteIsCurrent(signal) && !writePressEnded(press))

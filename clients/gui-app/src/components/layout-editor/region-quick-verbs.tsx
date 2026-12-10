@@ -42,6 +42,7 @@ import { openLayoutEditor } from "@/lib/layout/editor-session";
 import { activateTabIntent } from "@/lib/tab-navigation";
 import { opensNestedContextMenu } from "@/lib/dom/nested-context-menu";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   regionValuesHidden,
   type LayoutValues,
@@ -96,11 +97,18 @@ let pendingQuickVerb: {
   readonly regionId: RegionId;
   readonly verb: QuickVerbId;
 } | null = null;
+let stopQuickVerbAccountWatch: (() => void) | null = null;
+
+function clearPendingQuickVerb(): void {
+  pendingQuickVerb = null;
+  stopQuickVerbAccountWatch?.();
+  stopQuickVerbAccountWatch = null;
+}
 
 function resolvePendingQuickVerb(undone: boolean): void {
   const verb = pendingQuickVerb;
   if (verb === null) return;
-  pendingQuickVerb = null;
+  clearPendingQuickVerb();
   Analytics.getInstance().track(AnalyticsEvent.LayoutQuickVerb, {
     region: verb.regionId,
     verb: verb.verb,
@@ -139,6 +147,10 @@ function runQuickVerb(input: {
   const previous = readControlValue(values, key);
   writeControlValue(regionId, key, quickVerbValue(verb, regionId));
   pendingQuickVerb = { regionId, verb };
+  stopQuickVerbAccountWatch = useAuthStore.subscribe((next, previous) => {
+    if (next.contextMetadata?.userId !== previous.contextMetadata?.userId)
+      clearPendingQuickVerb();
+  });
   toast(quickVerbToast(verb, regionId, regionName), {
     id: QUICK_VERB_TOAST_ID,
     duration: QUICK_VERB_TOAST_DURATION_MS,
