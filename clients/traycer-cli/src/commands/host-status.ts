@@ -316,15 +316,24 @@ function renderHumanStatus(
     lines.push(...kvBlock(c, lastUpdateRows(c, output.lastUpdateAttempt)));
   }
 
-  if (output.lastHandoffFailure?.kind === "interrupted-order-unknown") {
-    lines.push("", output.lastHandoffFailure.message);
-  } else if (output.lastHandoffFailure !== undefined) {
-    const { command, kind, message } = output.lastHandoffFailure;
-    const result =
-      kind === "no-relaunch"
-        ? "finished without relaunching"
-        : "did not finish";
-    lines.push("", `The last \`traycer ${command}\` ${result}: ${message}`);
+  if (output.lastHandoffFailure !== undefined) {
+    const status = output.lastHandoffFailure;
+    if ("command" in status) {
+      const { command, kind, message, incompleteReason } = status;
+      const result =
+        kind === "no-relaunch"
+          ? "finished without relaunching"
+          : "did not finish";
+      const prefix =
+        incompleteReason === undefined ? "The last" : "Recorded outcome.";
+      const note = incompleteReason === undefined ? "" : ` ${incompleteReason}`;
+      lines.push(
+        "",
+        `${prefix} \`traycer ${command}\` ${result}: ${message}${note}`,
+      );
+    } else {
+      lines.push("", status.message);
+    }
   }
 
   if (output.lastDownloadFailure !== null) {

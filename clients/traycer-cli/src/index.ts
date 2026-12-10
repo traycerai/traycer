@@ -207,6 +207,8 @@ import {
   finishAfterProcessFatal,
   finishAndExit,
   isProcessFatal,
+  markCommandSettled,
+  markCommandStarted,
   markProcessFatal,
 } from "./runner/exit";
 import { parsePositiveIntegerArg } from "./runner/parse-positive-integer-arg";
@@ -4196,8 +4198,10 @@ const hostStopWorkerId = isTraycerCliEntrypoint(entryArgv)
   ? selectWindowsHostStopWorker(process.argv)
   : null;
 if (hostStopWorkerId !== null) {
+  markCommandStarted();
   void runWindowsHostStopWorker(hostStopWorkerId, executeWindowsHostStopRequest)
     .catch(() => 1)
+    .finally(markCommandSettled)
     .then(finishAndExit);
 }
 

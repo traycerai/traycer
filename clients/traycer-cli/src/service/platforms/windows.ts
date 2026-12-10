@@ -3475,6 +3475,9 @@ async function readSlotProcessTable(
         cwd: undefined,
         timeoutMs: WINDOWS_PROCESS_SCAN_TIMEOUT_MS,
         tolerateNonZeroExit: true,
+        ...(typeof hostHomes === "string"
+          ? {}
+          : { stdin: JSON.stringify(hostHomes.flatMap(slotHostProcessPaths)) }),
       },
     );
   } catch (cause) {
@@ -3585,14 +3588,15 @@ function buildSlotProcessTableScanScript(
   hostHomes: string | readonly string[],
   callerPid: number | null,
 ): string {
-  const hostPaths = powershellStringArray(
-    typeof hostHomes === "string"
-      ? slotHostProcessPaths(hostHomes)
-      : hostHomes.flatMap(slotHostProcessPaths),
-  );
   return [
     "$ErrorActionPreference = 'SilentlyContinue'",
-    `$hostPaths = @(${hostPaths})`,
+    // A move can cover enough source slots to exceed the Windows argv limit.
+    typeof hostHomes === "string"
+      ? `$hostPaths = @(${powershellStringArray(slotHostProcessPaths(hostHomes))})`
+      : [
+          "$hostPaths = ConvertFrom-Json -InputObject ([IO.StreamReader]::new([Console]::OpenStandardInput()).ReadToEnd()) -ErrorAction Stop",
+          "if (-not $hostPaths) { exit 1 }",
+        ].join("\n"),
     // Materialised once: the parent lookup and the row projection must come
     // from the same snapshot, or the ages being compared are from two reads.
     "$table = @(Get-CimInstance Win32_Process)",

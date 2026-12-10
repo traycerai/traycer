@@ -193,6 +193,7 @@ const clock = vi.hoisted(() => ({ now: 0 }));
 vi.mock("node:timers/promises", () => ({
   setTimeout: (ms: number): Promise<void> => {
     clock.now += ms;
+    faults.onRetrySleep?.();
     return Promise.resolve();
   },
 }));
@@ -205,15 +206,46 @@ const faults = vi.hoisted(() => ({
   /** Runs after a pending record was renamed to its claim, with the claim's path. */
   afterRename: null as ((claimed: string) => Promise<void>) | null,
   afterResultStage: null as ((path: string) => Promise<void>) | null,
-  beforeResultRename: null as ((path: string) => Promise<void>) | null,
+  receiptReadFailures: 0,
+  syncRenameFailures: 0,
+  syncRenameCalls: 0,
+  onRetrySleep: null as (() => void) | null,
   /** Removing a claimed record fails, as a file still held open does. */
   stuckClaimedRemoval: false,
   claimedRemovalCode: "EBUSY",
 }));
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    renameSync: (from: string, to: string) => {
+      if (typeof to === "string" && to.endsWith(".result.json")) {
+        faults.syncRenameCalls += 1;
+        if (faults.syncRenameFailures > 0) {
+          faults.syncRenameFailures -= 1;
+          throw Object.assign(new Error("sharing violation"), {
+            code: "EBUSY",
+          });
+        }
+      }
+      return actual.renameSync(from, to);
+    },
+  };
+});
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
+    readFile: async (...args: Parameters<typeof actual.readFile>) => {
+      if (
+        String(args[0]).includes("handoff-failure-") &&
+        faults.receiptReadFailures > 0
+      ) {
+        faults.receiptReadFailures -= 1;
+        throw Object.assign(new Error("sharing denied"), { code: "EACCES" });
+      }
+      return actual.readFile(...args);
+    },
     writeFile: async (...args: Parameters<typeof actual.writeFile>) => {
       await actual.writeFile(...args);
       const path = String(args[0]);
@@ -230,7 +262,6 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       return actual.unlink(path);
     },
     rename: async (from: string, to: string) => {
-      if (to.endsWith(".result.json")) await faults.beforeResultRename?.(from);
       if (
         /handoff-[^\\/]+\.json$/u.test(from) &&
         to.endsWith(".claimed.json")
@@ -281,6 +312,7 @@ import {
   buildWindowsHandoffTaskXml,
   setWindowsDefinitionDepsForTests,
   setWindowsTaskHiddenProbeForTests,
+  windowsDataMoveStopTarget,
 } from "../windows";
 import { windowsHandoffTaskName } from "../windows-task-gate";
 import {
@@ -676,7 +708,10 @@ beforeEach(async () => {
   faults.rename.calls = 0;
   faults.afterRename = null;
   faults.afterResultStage = null;
-  faults.beforeResultRename = null;
+  faults.receiptReadFailures = 0;
+  faults.syncRenameFailures = 0;
+  faults.syncRenameCalls = 0;
+  faults.onRetrySleep = null;
   faults.stuckClaimedRemoval = false;
   faults.claimedRemovalCode = "EBUSY";
   clock.now = 1_000;
@@ -734,6 +769,50 @@ async function publishHost(pid: number): Promise<void> {
 }
 
 describe("deciding whether a command is handed off", () => {
+  it("sends every source home beyond the Windows argv limit to one process snapshot", async () => {
+    const homes = Array.from({ length: 150 }, (_, index) =>
+      join(
+        osHome.current,
+        ".traycer",
+        "host",
+        "dev-runs",
+        `slot-${index}-${"x".repeat(65)}`,
+      ),
+    );
+    const expected = homes.flatMap((home) => {
+      const normalize = (value: string): string =>
+        value
+          .replace(/[\\/]+$/u, "")
+          .toLowerCase()
+          .replaceAll("/", "\\");
+      return [
+        `${normalize(join(home, "install"))}\\`,
+        `${normalize(join(home, "install-staging"))}\\`,
+        normalize(join(home, "install.old-")),
+        normalize(join(home, "host.log")),
+        normalize(join(home, "pid.json")),
+      ];
+    });
+    const calls: { args: readonly string[]; stdin: string | undefined }[] = [];
+    const target = await windowsDataMoveStopTarget(
+      homes,
+      process.pid,
+      async (_command, args, options) => {
+        calls.push({ args, stdin: options.stdin });
+        return ok(JSON.stringify([rowAt(process.pid, 0, false, 30)]));
+      },
+    );
+
+    expect(JSON.stringify(expected).length).toBeGreaterThan(32_767);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.args.join(" ").length).toBeLessThan(32_767);
+    expect(
+      calls[0]?.args.join(" ").match(/Get-CimInstance Win32_Process/gu),
+    ).toHaveLength(1);
+    expect(JSON.parse(calls[0]?.stdin ?? "null")).toEqual(expected);
+    expect(target).toMatchObject({ ancestry: "none", slotObserved: false });
+  });
+
   it("refuses the move before the worker claims when source A names this process despite a path miss", async () => {
     const nativePlatform = originalPlatform?.value;
     if (nativePlatform === undefined) throw new Error("no native platform");
@@ -816,10 +895,16 @@ describe("deciding whether a command is handed off", () => {
     });
     world.scheduler.tasks.delete(hostTaskName);
     let sourceIncluded = false;
-    runner.run = async (command, args) => {
+    runner.run = async (command, args, options) => {
       if (command === "powershell.exe" && !world.workerRunning) {
-        const script = args.join(" ").toLowerCase().replaceAll("/", "\\");
-        sourceIncluded = script.includes("host\\dev-runs\\a\\install\\");
+        const paths: unknown = JSON.parse(options?.stdin ?? "[]");
+        sourceIncluded =
+          Array.isArray(paths) &&
+          paths.some(
+            (path: unknown) =>
+              typeof path === "string" &&
+              path.endsWith("host\\dev-runs\\a\\install\\"),
+          );
         return ok(
           JSON.stringify([
             rowAt(HOST_PID, 1, sourceIncluded, 10),
@@ -3534,7 +3619,6 @@ describe("sweeping abandoned hand-offs", () => {
       await release.promise;
     };
     faults.afterResultStage = hold;
-    faults.beforeResultRename = hold;
     const pending = handoffWindowsHostStop(RESTART, () =>
       Promise.resolve(false),
     );
@@ -3543,7 +3627,6 @@ describe("sweeping abandoned hand-offs", () => {
     const publishedBeforeFatal = existsSync(publishedPath);
     fatal = true;
     faults.afterResultStage = null;
-    faults.beforeResultRename = null;
     release.resolve();
 
     const handoff = await pending;
@@ -3559,6 +3642,45 @@ describe("sweeping abandoned hand-offs", () => {
       text: ["restarted"],
     });
   });
+
+  it.each([false, true])(
+    "a sharing violation during result rename retries unless a fatal lands in backoff: %s",
+    async (fatalInBackoff) => {
+      world.table = BESIDE_HOST;
+      world.inJob = true;
+      let fatal = false;
+      vi.spyOn(runnerExit, "isProcessFatal").mockImplementation(() => fatal);
+      world.outcome = {
+        exitCode: 0,
+        error: null,
+        data: { restarted: true },
+        text: ["restarted"],
+      };
+      faults.syncRenameFailures = 1;
+      faults.onRetrySleep = () => {
+        if (fatalInBackoff) fatal = true;
+      };
+
+      const handoff = await handoffWindowsHostStop(RESTART, () =>
+        Promise.resolve(false),
+      );
+      const outcome = await handoff?.wait?.();
+
+      expect(faults.syncRenameCalls).toBe(fatalInBackoff ? 1 : 2);
+      if (fatalInBackoff) {
+        expect(outcome).toMatchObject({
+          exitCode: 1,
+          error: {
+            code: CLI_ERROR_CODES.UNEXPECTED,
+            details: { commandExitCode: 0, commandResult: { restarted: true } },
+          },
+          text: ["restarted"],
+        });
+      } else {
+        expect(outcome).toEqual(world.outcome);
+      }
+    },
+  );
 
   it("retains a typed refusal when a fatal occurs while its worker settles status", async () => {
     await claimedWorker(DEAD, RESTART);
@@ -3807,6 +3929,7 @@ describe("sweeping abandoned hand-offs", () => {
     expect(paths.every((path) => existsSync(path))).toBe(true);
 
     world.taskState = () => "unreadable";
+    faults.receiptReadFailures = 1;
     world.outcome = {
       ...world.outcome,
       error: {
@@ -3816,11 +3939,34 @@ describe("sweeping abandoned hand-offs", () => {
       },
     };
     await handoffWindowsHostStop(later, () => Promise.resolve(false));
+    expect(faults.receiptReadFailures).toBe(0);
     world.taskState = () => "3";
     await expect(readWindowsHostHandoffFailure()).resolves.toEqual({
       command: "host stop",
       message: "C refused",
     });
+
+    const receiptPath = join(
+      world.bootstrapDir,
+      `handoff-failure-${label.id}.json`,
+    );
+    const beforeDenied = await readFile(receiptPath, "utf8");
+    faults.receiptReadFailures = 12;
+    world.outcome = {
+      ...world.outcome,
+      error: {
+        code: CLI_ERROR_CODES.HOST_BUSY,
+        message: "D refused",
+        details: null,
+      },
+    };
+    await handoffWindowsHostStop(later, () => Promise.resolve(false));
+    expect(world.workerExit).toBe(1);
+    await expect(readWindowsHostHandoffFailure()).resolves.toMatchObject({
+      kind: "incomplete",
+    });
+    expect(faults.receiptReadFailures).toBe(0);
+    expect(await readFile(receiptPath, "utf8")).toBe(beforeDenied);
 
     world.taskState = () => "unreadable";
     await clearWindowsHostHandoffFailure();
@@ -3844,6 +3990,16 @@ describe("sweeping abandoned hand-offs", () => {
     await expect(readWindowsHostHandoffFailure()).resolves.toEqual({
       command: "host restart",
       message: "Traycer could not confirm the command finished.",
+    });
+  });
+
+  it("reports incomplete status when the receipt cannot be read", async () => {
+    await claimedWorker(DEAD, RESTART);
+    await mkdir(join(world.bootstrapDir, `handoff-failure-${label.id}.json`));
+
+    await expect(readWindowsHostHandoffFailure()).resolves.toMatchObject({
+      kind: "incomplete",
+      message: expect.any(String),
     });
   });
 
@@ -3889,7 +4045,10 @@ describe("sweeping abandoned hand-offs", () => {
       JSON.stringify(receipt),
     );
 
-    await expect(readWindowsHostHandoffFailure()).resolves.toEqual(receipt);
+    await expect(readWindowsHostHandoffFailure()).resolves.toMatchObject({
+      ...receipt,
+      incompleteReason: expect.any(String),
+    });
     expect(world.stateReads).toBeLessThanOrEqual(4);
   });
 
@@ -3903,7 +4062,10 @@ describe("sweeping abandoned hand-offs", () => {
 
     vi.stubGlobal("performance", { now: () => clock.now });
     try {
-      await expect(readWindowsHostHandoffFailure()).resolves.toBeNull();
+      await expect(readWindowsHostHandoffFailure()).resolves.toMatchObject({
+        kind: "incomplete",
+        message: expect.any(String),
+      });
       expect(world.stateReads).toBe(1);
     } finally {
       vi.unstubAllGlobals();

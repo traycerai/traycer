@@ -112,6 +112,7 @@ const TASK_STATE_POLL_MS = 1_000;
 const POLL_MS = 100;
 const STATUS_HANDOFF_PROBE_LIMIT = 4;
 const UNFINISHED_COMMAND = "Traycer could not confirm the command finished.";
+const INCOMPLETE_HANDOFF_SCAN = "Traycer could not check all recent hand-offs.";
 const TASK_OPTIONS = {
   env: undefined,
   cwd: undefined,
@@ -131,10 +132,17 @@ export async function readWindowsHostHandoffFailure(): Promise<HostHandoffStatus
   const receipt = await readHandoffStatusReceipt(
     lastFailurePath(profile),
   ).catch(() => undefined);
-  if (receipt === undefined) return null;
+  if (receipt === undefined)
+    return {
+      kind: "incomplete",
+      message: "Traycer could not read the last hand-off result.",
+    };
   const superseded = new Set(receipt?.supersededDeadWorkerIds);
-  const names = await readdir(dataBootstrapDir(profile)).catch(() => []);
-  const ids = claimedHandoffIds(label, names).filter(
+  const names = await readdir(dataBootstrapDir(profile)).catch(
+    (error: unknown) =>
+      isErrnoException(error) && error.code === "ENOENT" ? [] : null,
+  );
+  const ids = claimedHandoffIds(label, names ?? []).filter(
     (id) => !superseded.has(id),
   );
   let interrupted: HostHandoffFailure | null = null;
@@ -160,28 +168,44 @@ export async function readWindowsHostHandoffFailure(): Promise<HostHandoffStatus
     if (interrupted !== null) return orderUnconfirmed;
     interrupted = { command: request.command, message: UNFINISHED_COMMAND };
   }
-  if (interrupted !== null)
-    return scanStoppedEarly || performance.now() >= deadline
-      ? orderUnconfirmed
-      : interrupted;
-  if (receipt === null || receipt.kind === "cleared") return null;
+  const incomplete =
+    names === null || scanStoppedEarly || performance.now() >= deadline;
+  if (interrupted !== null) return incomplete ? orderUnconfirmed : interrupted;
+  if (receipt === null || receipt.kind === "cleared")
+    return incomplete
+      ? { kind: "incomplete", message: INCOMPLETE_HANDOFF_SCAN }
+      : null;
   const { command, kind, message } = receipt;
-  return kind === undefined ? { command, message } : { command, kind, message };
+  return {
+    command,
+    message,
+    ...(kind === undefined ? {} : { kind }),
+    ...(incomplete ? { incompleteReason: INCOMPLETE_HANDOFF_SCAN } : {}),
+  };
 }
 
 async function readHandoffStatusReceipt(
   path: string,
 ): Promise<HostHandoffReceipt | null> {
-  const raw = await readFile(path, "utf8").catch((error: unknown) => {
-    if (isErrnoException(error) && error.code === "ENOENT") return null;
-    throw error;
-  });
-  if (raw === null) return null;
-  try {
-    const parsed = hostHandoffFailureReceiptSchema.safeParse(JSON.parse(raw));
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
+  for (let retry = 0; ; retry += 1) {
+    let raw: string;
+    try {
+      raw = await readFile(path, "utf8");
+    } catch (error) {
+      if (isErrnoException(error) && error.code === "ENOENT") return null;
+      // A sharing violation can keep the prior receipt briefly unreadable.
+      // Preserve its supersession evidence if the bounded retry cannot read it.
+      const delay = windowsRenameRetryDelayMs(error, retry);
+      if (delay === null) throw error;
+      await sleep(delay);
+      continue;
+    }
+    try {
+      const parsed = hostHandoffFailureReceiptSchema.safeParse(JSON.parse(raw));
+      return parsed.success ? parsed.data : null;
+    } catch {
+      return null;
+    }
   }
 }
 
@@ -1252,7 +1276,13 @@ export async function runWindowsHostStopWorker(
         label,
         last,
         predecessors,
-      );
+      ).catch((error: unknown) => {
+        createCliLogger(label.environment).warn(
+          "Could not publish host hand-off status because the previous receipt could not be read",
+          {},
+        );
+        throw error;
+      });
       await writeHandoffStatus(last, failure, superseded);
       for (const dead of predecessors)
         await retireDeadHandoff(profile, label, dead);

@@ -10,11 +10,7 @@ import { isServiceMutationAuthorityError } from "../mutation-authority";
 import { unescapeXml } from "../escape-xml";
 import { windowsTaskName, type ServiceLabel } from "../label";
 import { taskDefinitionWithoutComments } from "./windows-task-definition";
-import type {
-  EndedStdinRunOptions,
-  RunOptions,
-  RunResult,
-} from "../process-runner";
+import type { RunOptions, RunResult } from "../process-runner";
 import {
   WINDOWS_TASK_CREATE_BUDGET_MS,
   WINDOWS_TASK_OWNERSHIP_READ_BOUND_MS,
@@ -860,16 +856,11 @@ async function createGatedTask(
       );
       return confirmed;
     }
-    const createOnlyIfAbsent: EndedStdinRunOptions = {
-      ...options,
-      endStdin: true,
-    };
     try {
-      await run(
-        "schtasks",
-        ["/Create", "/TN", taskName, "/XML", xmlPath],
-        createOnlyIfAbsent,
-      );
+      await run("schtasks", ["/Create", "/TN", taskName, "/XML", xmlPath], {
+        ...options,
+        stdin: "",
+      });
       return confirmed;
     } catch (cause) {
       if (isServiceMutationAuthorityError(cause)) throw cause;

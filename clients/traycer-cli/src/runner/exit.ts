@@ -95,19 +95,17 @@ export function isProcessFatal(): boolean {
   return processFatal;
 }
 
-// Whether the runner is inside a command's body right now. Set by
-// `runCommand` around the one `await fn(ctx)`; read by the process-fatal path
-// below to decide who finishes the process.
-let commandInFlight = false;
+// A Windows hand-off worker still owes its caller a result after the nested
+// command body returns. Only the outermost completion releases the fatal ceiling.
+let commandsInFlight = 0;
 
-/** The runner is about to hand control to a command body. */
 export function markCommandStarted(): void {
-  commandInFlight = true;
+  commandsInFlight += 1;
 }
 
-/** The command body has settled (returned or thrown); the runner owns the exit again. */
 export function markCommandSettled(): void {
-  commandInFlight = false;
+  commandsInFlight -= 1;
+  if (commandsInFlight !== 0) return;
   if (fatalInFlightCeiling !== null) {
     clearTimeout(fatalInFlightCeiling);
     fatalInFlightCeiling = null;
@@ -162,7 +160,7 @@ let fatalInFlightCeiling: NodeJS.Timeout | null = null;
  * finish the process for us, and this does what the handler always did.
  */
 export function finishAfterProcessFatal(): Promise<void> {
-  if (!commandInFlight) return finishAndExit(1);
+  if (commandsInFlight === 0) return finishAndExit(1);
   recordExitCode(1);
   if (fatalInFlightCeiling === null) {
     const timer = setTimeout(() => {

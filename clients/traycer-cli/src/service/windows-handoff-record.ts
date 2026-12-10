@@ -91,9 +91,9 @@ const hostHandoffFailureSchema = z.strictObject({
 
 export type HostHandoffFailure = z.infer<typeof hostHandoffFailureSchema>;
 export type HostHandoffStatus =
-  | HostHandoffFailure
+  | (HostHandoffFailure & { readonly incompleteReason?: string })
   | {
-      readonly kind: "interrupted-order-unknown";
+      readonly kind: "incomplete" | "interrupted-order-unknown";
       readonly message: string;
     };
 
