@@ -658,6 +658,7 @@ describe("AuthService cloud calls", () => {
           providers: [],
           removedProfiles: [],
           providerKeys: [],
+          accountAliases: [],
         },
       });
       await expect(

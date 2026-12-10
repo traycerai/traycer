@@ -4211,7 +4211,7 @@ function renderPendingUserMessage(
     ...senderAvatarField(ctx.resolveUserSenderAvatarUrl(message.sender)),
     ...senderUserIdField(ctx.resolveUserSenderId?.(message.sender) ?? null),
     assistantMeta: null,
-    statusLabel: "Pending",
+    statusLabel: "Sending",
     agentSenderInfo: agentSenderInfoFromSender(message.sender),
     agentMessage: null,
     runState: null,

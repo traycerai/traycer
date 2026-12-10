@@ -32,7 +32,10 @@ the shared install-mutation / host-restart facades (contender-enforcement
 ticket). Within one process, `acquireUpdateAttemptLock` refuses a re-entrant
 acquisition with a distinct `held-in-process` outcome rather than letting a
 caller wait on itself — Desktop genuinely runs several would-be contenders
-(activation, pending revision repair, prefetch) in one process.
+(activation, pending revision repair, prefetch) in one process. A caller that
+never holds the lock when it asks may pass `awaitInProcessHolder` instead, and
+waits for the other holder's release: Desktop's launch-time start of an
+installed host and its launch registration repair both do.
 
 ## Ordering is `attemptId + generation + sequence`. Never `updatedAt`.
 
