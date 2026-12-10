@@ -63,10 +63,12 @@ import {
 } from "@/lib/drafts/draft-mirror-coordinator";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
+  applyLandingDraftDesktopProjection,
   applyLandingHostDocuments,
   emptyLandingDraftWorkspaceSnapshot,
   freshLandingMirrorState,
   LANDING_DRAFT_PERSIST_KEY,
+  landingDraftRememberSynced,
   setLandingDraftDesktopProjectionBridge,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
@@ -1272,12 +1274,15 @@ describe("mounted landing editor host body updates", () => {
       pool: "ready",
     });
     const draftId = "landing-pool-return-focus-control";
-    const initial = landingDocument(draftId, 1, typed("ordinary body A"));
+    const initial = landingDocument(draftId, 1, typed("recovered body B"));
     await applyIncomingDraftDocument({
       ...initial,
       portable: { ...initial.portable, selection: null },
     });
 
+    act(() => {
+      authority.goCold("host-test");
+    });
     render(
       <DraftSurfaceProvider draftId={draftId}>
         <WindowHostLatches
@@ -1293,16 +1298,19 @@ describe("mounted landing editor host body updates", () => {
         </WindowHostLatches>
       </DraftSurfaceProvider>,
     );
-    await waitForEditorReady();
     const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
     if (runtime === null)
       throw new Error("expected the retained draft runtime");
     expect(runtime.pendingHostProjection()).toBeNull();
+    expect(runtime.hasPendingRecovery()).toBe(false);
+    expect(runtime.store.getState().selection).toBeNull();
 
-    act(() => {
-      authority.goCold("host-test");
-    });
     expect(screen.queryByTestId("composer-editor")).toBeNull();
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === draftId),
+    ).toMatchObject({ selection: null, content: initial.portable.content });
     const focusSentinel = document.createElement("button");
     document.body.appendChild(focusSentinel);
     focusSentinel.focus();
@@ -1325,6 +1333,13 @@ describe("mounted landing editor host body updates", () => {
       await waitForEditorReady();
       expect(mocks.projectHostDraftFocus).not.toHaveBeenCalled();
       expect(runtime.pendingHostProjection()).toBeNull();
+      act(() => draftRuntimeRegistry.flush(draftId));
+      expect(JSON.stringify(editorDocument())).toContain("recovered body B");
+      expect(
+        collectDraftMirrorDirtyWrites("host-test").find(
+          (entry) => entry.write.draftId === draftId,
+        ),
+      ).toBeUndefined();
     } finally {
       focusSentinel.remove();
     }
@@ -1350,7 +1365,31 @@ describe("mounted landing editor host body updates", () => {
     });
     const draftId = "landing-pool-ordinary-recovery-control";
     const bodyA = typed("ordinary recovery body A");
-    const bodyB = typed("ordinary recovery body B");
+    const bodyB = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "ordinary recovery body B" }],
+        },
+      ],
+    } satisfies JsonContent;
+    const desktopUpdate = vi.fn((_patch: DesktopPerWindowStatePatch) =>
+      Promise.resolve(),
+    );
+    setLandingDraftDesktopProjectionBridge({
+      update: desktopUpdate,
+      flush: () => Promise.resolve(),
+      dispose: () => undefined,
+    });
+    const emptyProjection = {
+      epicTabs: [],
+      activeTabId: null,
+      canvasByTabId: {},
+      activeLandingDraftId: null,
+      landingDrafts: [],
+    };
+    applyLandingDraftDesktopProjection(emptyProjection);
     const initial = landingDocument(draftId, 1, bodyA);
     await applyIncomingDraftDocument({
       ...initial,
@@ -1379,15 +1418,40 @@ describe("mounted landing editor host body updates", () => {
     const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
     if (runtime === null)
       throw new Error("expected the retained draft runtime");
-    const recoveryConfirmed = vi.fn();
-    expect(
-      runtime.applyRecoveryUpgrade(
-        landingDraftContentFingerprint(bodyA),
-        bodyB,
-        recoveryConfirmed,
-      ),
-    ).toBe(true);
+    act(() => {
+      applyLandingDraftDesktopProjection({
+        ...emptyProjection,
+        landingDrafts: [
+          {
+            id: draftId,
+            content: bodyB,
+            selection: null,
+            lastTouchedAt: 20,
+            settings: null,
+            workspace: null,
+            closed: false,
+            mirrorHostId: "host-test",
+          },
+        ],
+        landingRecoveryUpgrades: {
+          [draftId]: {
+            token: "ordinary-recovery-token",
+            previousFingerprint: landingDraftContentFingerprint(bodyA),
+            fingerprint: landingDraftContentFingerprint(bodyB),
+          },
+        },
+      });
+    });
     const recoveryRevision = runtime.store.getState().contentRevision;
+    const recovered = useLandingDraftStore
+      .getState()
+      .drafts.find((draft) => draft.id === draftId);
+    if (recovered === undefined) throw new Error("expected the recovered row");
+    expect(recovered.content).toEqual(bodyB);
+    expect(recovered.generation).toBeGreaterThan(recovered.syncedGeneration);
+    act(() => {
+      landingDraftRememberSynced(draftId, 2, recovered.generation, "host-test");
+    });
 
     const acceptedB = landingDocument(draftId, 2, bodyB);
     await applyIncomingDraftDocument({
@@ -1395,7 +1459,7 @@ describe("mounted landing editor host body updates", () => {
       lastTouchedAt: 20,
       portable: { ...acceptedB.portable, selection: null },
     });
-    expect(runtime.pendingHostProjection()).toEqual({ bodyChanged: false });
+    expect(runtime.pendingHostProjection()).toBeNull();
     expect(runtime.hasPendingRecovery()).toBe(true);
     act(() => {
       authority.goCold("host-test");
@@ -1420,9 +1484,16 @@ describe("mounted landing editor host body updates", () => {
       });
       await waitForEditorReady();
       await waitFor(() => {
-        expect(recoveryConfirmed).toHaveBeenCalledTimes(1);
+        expect(
+          desktopUpdate.mock.calls.filter(([patch]) =>
+            patch.landingDraftEdits?.some(
+              (edit) =>
+                edit.kind === "confirm-recovery" && edit.draftId === draftId,
+            ),
+          ),
+        ).toHaveLength(1);
       });
-      expect(mocks.projectHostDraftFocus).toHaveBeenCalledTimes(1);
+      expect(mocks.projectHostDraftFocus).not.toHaveBeenCalled();
       expect(runtime.store.getState().contentRevision).toBe(recoveryRevision);
       expect(runtime.pendingHostProjection()).toBeNull();
       act(() => draftRuntimeRegistry.flush(draftId));
@@ -1431,10 +1502,8 @@ describe("mounted landing editor host body updates", () => {
         .drafts.find((draft) => draft.id === draftId);
       expect(rowAfterFirstReturn).toMatchObject({
         content: bodyB,
-        selection: null,
-        lastTouchedAt: 20,
-        generation: 0,
-        syncedGeneration: 0,
+        generation: recovered.generation,
+        syncedGeneration: recovered.generation,
       });
       const firstReturnWrite = collectDraftMirrorDirtyWrites("host-test").find(
         (entry) => entry.write.draftId === draftId,
@@ -1466,11 +1535,20 @@ describe("mounted landing editor host body updates", () => {
       );
       expect.soft(rowAfterSecondReturn).toMatchObject({
         content: bodyB,
-        generation: 0,
-        syncedGeneration: 0,
+        generation: recovered.generation,
+        syncedGeneration: recovered.generation,
       });
       expect.soft(nextWrite).toEqual(firstReturnWrite);
-      expect.soft(recoveryConfirmed).toHaveBeenCalledTimes(1);
+      expect
+        .soft(
+          desktopUpdate.mock.calls.filter(([patch]) =>
+            patch.landingDraftEdits?.some(
+              (edit) =>
+                edit.kind === "confirm-recovery" && edit.draftId === draftId,
+            ),
+          ),
+        )
+        .toHaveLength(1);
       expect.soft(mocks.projectHostDraftFocus).not.toHaveBeenCalled();
       expect
         .soft(runtime.store.getState().contentRevision)
