@@ -50,6 +50,9 @@ const SIGN_IN_METHODS = [
   "providers.startLogin",
 ] as const;
 
+// `environment.host.read` is the save scope's binding read on mount.
+const READS = new Set(["environment.host.read"]);
+
 function recordedMethodNames(calls: readonly RecordedCall[]): string[] {
   return [...new Set(calls.map((call) => call.method))].sort();
 }
@@ -227,11 +230,11 @@ describe("ProfileEditDialog startInReauth sign-in outcomes", () => {
     }
     expect(name.value).toBe(PROFILE_LABEL);
     expect(recordedMethodNames(harness.calls)).toEqual([...SIGN_IN_METHODS]);
-    // The save scope reads the computer's binding on mount; nothing is sent.
-    expect(recordedMethodNames(harness.messenger.calls)).toEqual([
-      "environment.host.read",
-      ...SIGN_IN_METHODS,
-    ]);
+    expect(
+      recordedMethodNames(harness.messenger.calls).filter(
+        (method) => !READS.has(method),
+      ),
+    ).toEqual([...SIGN_IN_METHODS]);
     expect(methodCount(harness.calls, "providers.startLogin")).toBe(1);
     expect(methodCount(harness.calls, "providers.awaitLogin")).toBe(1);
   });

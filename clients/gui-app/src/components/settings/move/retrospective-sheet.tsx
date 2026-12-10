@@ -44,7 +44,6 @@ export type RetrospectivePageId = Extract<
   | "permissions"
   | "agents"
   | "secrets"
-  | "agent-definitions"
   | "browser-agent-access"
   | "machine-setup"
 >;
