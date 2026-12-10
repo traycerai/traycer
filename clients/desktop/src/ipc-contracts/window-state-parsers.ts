@@ -183,7 +183,19 @@ export function parseLandingDraft(
     ...(sandboxSetupFixFile === undefined ? {} : { sandboxSetupFixFile }),
     ...(sandboxSetupOrigin === undefined ? {} : { sandboxSetupOrigin }),
     ...(sandboxSetupStage === undefined ? {} : { sandboxSetupStage }),
+    ...(isCleanCloudCopy(obj) ? { cloudCopy: true } : {}),
   };
+}
+
+/** A row with any local edit on it is not a clean copy of a cloud draft. */
+function isCleanCloudCopy(obj: Record<string, unknown>): boolean {
+  return (
+    obj.cloudCopy === true &&
+    obj.localContentEdit !== true &&
+    obj.retainedEdit !== true &&
+    (typeof obj.localContentEditId !== "string" ||
+      obj.localContentEditId.length === 0)
+  );
 }
 
 export function parseLandingDrafts(

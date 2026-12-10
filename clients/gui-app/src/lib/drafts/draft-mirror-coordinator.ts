@@ -84,6 +84,7 @@ import {
   deleteLandingDraftOnHost,
   dropForeignLandingMirrorsAbsent,
   dropLandingAbsentFromList,
+  landingDraftIsCleanCloudCopy,
   landingDraftIsDirty,
   landingDraftRememberSynced,
   landingDraftsUseDesktopProjection,
@@ -3032,9 +3033,10 @@ export function reserveCloudDraftSweepFence(
  * Drop local mirrors of cloud rows a settled directory no longer lists.
  * `fenceSeq` is the position that directory's request took when it was
  * dispatched: a row ingested, or listed by a later-dispatched directory,
- * since then is kept. A replica qualifies once clean. An OWN row
- * adopted on another host qualifies only when it was published (an
- * unpublished own row is never listed) and that host has no mirror
+ * since then is kept. A replica qualifies once clean, and so does a row a
+ * desktop rebuild left with no origin while it is still a clean cloud copy.
+ * An OWN row adopted on another host qualifies only when it was published
+ * (an unpublished own row is never listed) and that host has no mirror
  * session here (a mounted session delivers its own tombstones, and its
  * unsynced writes may not have reached the directory yet).
  */
@@ -3048,6 +3050,8 @@ export function sweepAbsentCloudDraftMirrors(
       return false;
     }
     if (draft.origin === "replica") return true;
+    if (draft.origin === null && landingDraftIsCleanCloudCopy(draft))
+      return true;
     // A row with no recorded publication state is treated as unpublished.
     return (
       draft.publication !== null &&

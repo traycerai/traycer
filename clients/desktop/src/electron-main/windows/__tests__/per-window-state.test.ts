@@ -601,4 +601,70 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     expect(ownership.snapshot()).toEqual([]);
     await store.flush();
   });
+
+  it("drops cloudCopy from a saved row that a recovery marks as locally edited", async () => {
+    const store = new DesktopStateStore({
+      filePath: join(tempDir, "recovery-over-cloud-copy.json"),
+      logger,
+    });
+    await store.load();
+    const perWindowState = new PerWindowState(store);
+    // Only the delivery ledger's admission is stood in for.
+    perWindowState.bindDeliveredLandingDrafts({
+      retiredState: () => "live",
+      retirementReady: () => true,
+      sentFingerprints: () => new Set(),
+      latestSendSequence: () => null,
+      deliveryRevision: () => 0,
+      removalsWritten: () => undefined,
+      onRetirementChange: () => () => undefined,
+      claimLandingRecoveryWrite: () => "recovery-token",
+    });
+    const row = {
+      id: "draft-a",
+      content: { type: "doc" },
+      selection: null,
+      lastTouchedAt: 1,
+      settings: null,
+      workspace: null,
+      closed: false,
+    };
+    await perWindowState.update("window-a", {
+      landingDraftEdits: [
+        {
+          kind: "create",
+          draft: { ...row, cloudCopy: true },
+          clearRevision: 0,
+        },
+      ],
+    });
+    const recovered = { type: "doc", content: [{ type: "paragraph" }] };
+
+    await perWindowState.update("window-a", {
+      landingDraftEdits: [
+        {
+          kind: "create",
+          draft: { ...row, content: recovered },
+          clearRevision: 0,
+          recovery: {
+            actionId: "action-a",
+            complete: true,
+            scope: {
+              hostId: "host-a",
+              accountId: "account-a",
+              epicId: "epic-a",
+              chatId: "chat-a",
+            },
+          },
+        },
+      ],
+    });
+
+    const [saved] = perWindowState.get("window-a").landingDrafts;
+    expect(saved).toMatchObject({
+      content: recovered,
+      localContentEdit: true,
+    });
+    expect(saved).not.toHaveProperty("cloudCopy");
+  });
 });
