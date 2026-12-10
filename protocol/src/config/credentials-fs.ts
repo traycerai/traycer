@@ -134,12 +134,19 @@ export function windowsRenameRetryDelayMs(
   error: unknown,
   retryIndex: number,
 ): number | null {
-  if (process.platform !== "win32") return null;
-  const code = errorCode(error);
-  if (code === null || !TRANSIENT_WINDOWS_RENAME_ERROR_CODES.has(code)) {
-    return null;
-  }
+  if (!isTransientWindowsFsError(error)) return null;
   return WINDOWS_RENAME_RETRY_DELAYS_MS[retryIndex] ?? null;
+}
+
+/**
+ * Whether `error` is a refusal that Windows gives while something else still
+ * has the file open and that ends without anyone acting on it. Never true off
+ * win32, where the same codes are permission faults that stay.
+ */
+export function isTransientWindowsFsError(error: unknown): boolean {
+  if (process.platform !== "win32") return false;
+  const code = errorCode(error);
+  return code !== null && TRANSIENT_WINDOWS_RENAME_ERROR_CODES.has(code);
 }
 
 export async function renameWithWindowsRetry(

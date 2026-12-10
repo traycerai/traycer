@@ -12,7 +12,12 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { dirname } from "node:path";
-import { credentialsWrite, errorCode, isDiskFullError } from "./credentials-fs";
+import {
+  credentialsWrite,
+  errorCode,
+  isDiskFullError,
+  isTransientWindowsFsError,
+} from "./credentials-fs";
 import { probeProcessLivenessAsync } from "./process-liveness";
 
 /**
@@ -133,7 +138,7 @@ export async function acquireCredentialsLock(
       return { acquired: true, handle: makeHandle(opts.lockPath, content) };
     }
     // Contended: inspect the current holder and decide whether to break it.
-    const holder = await readLock(opts.lockPath);
+    const holder = await readContendedLock(opts.lockPath);
     if (holder.kind === "gone") {
       // Vanished between our EEXIST and this read - retry immediately.
       continue;
@@ -153,7 +158,7 @@ export async function acquireCredentialsLock(
           continue;
         }
       }
-    } else {
+    } else if (holder.kind === "unparseable") {
       const ageMs = await lockFileAgeMs(opts.lockPath);
       if (ageMs === null || ageMs >= ORPHAN_LOCK_GRACE_MS) {
         if ((await breakStaleLock(opts.lockPath, holder.raw)) === "removed") {
@@ -494,6 +499,23 @@ function parseLockContent(raw: string): LockContent | null {
     acquiredAt: typeof obj.acquiredAt === "number" ? obj.acquiredAt : 0,
     reason: typeof obj.reason === "string" ? obj.reason : "",
   };
+}
+
+/**
+ * The lock as an acquirer that found it taken reads it. On Windows a lock
+ * whose removal has begun stays listed, and refuses to open, until the last
+ * handle to it closes. A refused read is therefore a lock that is still held:
+ * the acquirer waits within its deadline, and neither takes nor breaks it.
+ */
+async function readContendedLock(
+  lockPath: string,
+): Promise<ReadLockResult | { readonly kind: "refused" }> {
+  try {
+    return await readLock(lockPath);
+  } catch (err) {
+    if (isTransientWindowsFsError(err)) return { kind: "refused" };
+    throw err;
+  }
 }
 
 async function lockFileAgeMs(lockPath: string): Promise<number | null> {

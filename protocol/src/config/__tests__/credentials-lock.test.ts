@@ -32,6 +32,13 @@ const lockRemoval = vi.hoisted(() => ({
   heldEntered: null as (() => void) | null,
   releaseHeld: null as (() => Promise<void>) | null,
 }));
+// The lock's own name can be made to refuse its next `refusals` reads.
+const lockRead = vi.hoisted(() => ({
+  path: null as string | null,
+  refusals: 0,
+  code: "EPERM",
+  onRefused: null as (() => void) | null,
+}));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
@@ -39,6 +46,16 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     readFile: (...args: Parameters<typeof actual.readFile>) => {
       if (String(args[0]) === lockRemoval.observedPath)
         lockRemoval.ownerChecks += 1;
+      if (String(args[0]) === lockRead.path && lockRead.refusals > 0) {
+        lockRead.refusals -= 1;
+        lockRead.onRefused?.();
+        return Promise.reject(
+          Object.assign(new Error("read refused"), {
+            code: lockRead.code,
+            syscall: "open",
+          }),
+        );
+      }
       return actual.readFile(...args);
     },
     unlink: async (
@@ -70,6 +87,32 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 
 const isWindows = process.platform === "win32";
+const ORIGINAL_PLATFORM_DESCRIPTOR = Object.getOwnPropertyDescriptor(
+  process,
+  "platform",
+);
+if (ORIGINAL_PLATFORM_DESCRIPTOR === undefined) {
+  throw new Error("process.platform has no own property descriptor");
+}
+
+function stubPlatform(platform: NodeJS.Platform): void {
+  Object.defineProperty(process, "platform", {
+    value: platform,
+    configurable: true,
+  });
+}
+
+function refuseLockReads(
+  lockPath: string,
+  code: string,
+  refusals: number,
+  onRefused: (() => void) | null,
+): void {
+  lockRead.path = lockPath;
+  lockRead.code = code;
+  lockRead.refusals = refusals;
+  lockRead.onRefused = onRefused;
+}
 const ORPHAN_LOCK_GRACE_MS = 60_000;
 
 function writeRawLock(lockPath: string, value: unknown): void {
@@ -189,6 +232,11 @@ describe("acquireCredentialsLock", () => {
     lockRemoval.heldPath = null;
     lockRemoval.heldEntered = null;
     lockRemoval.releaseHeld = null;
+    lockRead.path = null;
+    lockRead.refusals = 0;
+    lockRead.code = "EPERM";
+    lockRead.onRefused = null;
+    Object.defineProperty(process, "platform", ORIGINAL_PLATFORM_DESCRIPTOR);
     vi.restoreAllMocks();
     rmSync(workDir, { recursive: true, force: true });
   });
@@ -396,6 +444,63 @@ describe("acquireCredentialsLock", () => {
       if (result.acquired) await result.handle.release();
     },
   );
+
+  it("a waiter whose read of the lock is refused once on Windows takes the lock when the holder lets go", async () => {
+    writeRawLock(lockPath, { pid: process.pid, acquisitionNonce: "held" });
+    stubPlatform("win32");
+    const refused = deferred();
+    refuseLockReads(lockPath, "EPERM", 1, refused.resolve);
+
+    const waiter = acquireCredentialsLock(opts({ waitMs: 5_000 }));
+    await refused.promise;
+    rmSync(lockPath);
+
+    const result = await waiter;
+    if (!result.acquired) throw new Error("the lock was not acquired");
+    expect(JSON.parse(readFileSync(lockPath, "utf8")).acquisitionNonce).toBe(
+      result.handle.nonce,
+    );
+    await result.handle.release();
+  });
+
+  it("a lock that refuses every read on Windows is reported busy and left in place", async () => {
+    writeRawLock(lockPath, { pid: process.pid, acquisitionNonce: "held" });
+    stubPlatform("win32");
+    refuseLockReads(lockPath, "EACCES", Number.POSITIVE_INFINITY, null);
+
+    const result = await acquireCredentialsLock(opts({ waitMs: 150 }));
+
+    expect(result).toEqual({ acquired: false });
+    expect(JSON.parse(readFileSync(lockPath, "utf8")).acquisitionNonce).toBe(
+      "held",
+    );
+  });
+
+  it("a refused read of the lock off Windows fails the acquire", async () => {
+    writeRawLock(lockPath, { pid: process.pid, acquisitionNonce: "held" });
+    stubPlatform("linux");
+    refuseLockReads(lockPath, "EPERM", 1, null);
+
+    await expect(
+      acquireCredentialsLock(opts({ waitMs: 150 })),
+    ).rejects.toMatchObject({ code: "EPERM" });
+    expect(JSON.parse(readFileSync(lockPath, "utf8")).acquisitionNonce).toBe(
+      "held",
+    );
+  });
+
+  it("a read of the lock that fails for another reason on Windows fails the acquire", async () => {
+    writeRawLock(lockPath, { pid: process.pid, acquisitionNonce: "held" });
+    stubPlatform("win32");
+    refuseLockReads(lockPath, "EIO", 1, null);
+
+    await expect(
+      acquireCredentialsLock(opts({ waitMs: 150 })),
+    ).rejects.toMatchObject({ code: "EIO" });
+    expect(JSON.parse(readFileSync(lockPath, "utf8")).acquisitionNonce).toBe(
+      "held",
+    );
+  });
 
   it("takes over an unparseable lock older than the orphan grace window", async () => {
     writeRawLock(lockPath, "this is not valid json");
