@@ -199,7 +199,7 @@ export function useHostOptions(): HostOptions {
   const activeHostId = useEffectiveHostId();
   // A minute: this clock only feeds relative-time labels, which are allowed to
   // be up to a tick behind. Nothing here holds a gate on it.
-  const nowMs = useNowMs(HOST_OPTION_LABEL_TICK_MS);
+  const nowMs = useNowMs(HOST_OPTION_LABEL_TICK_MS, true);
 
   const directoryQuery = useHostDirectoryList();
   const registryQuery = useRegisteredHosts();

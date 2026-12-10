@@ -1,19 +1,29 @@
 import "./team-provider-profiles-test-support";
 import {
+  act,
   fireEvent,
   render,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
+import { onlineManager } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
+import { toast } from "sonner";
 import { describe, expect, it } from "vitest";
 import { TeamProviders } from "@/components/settings/environment/team-providers";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  admitCurrentUserToTeamWindow,
+  controlTeamSignIn,
+  mountTeamPageThroughBoundary,
   mountVerifiedTeamProvidersPage,
   poolSource,
+  teamProfileRecordHttpBoundary,
 } from "./team-configuration-test-support";
+import { reachableHost } from "./mcp-skills-test-support";
 import {
+  profile,
   teamProfile,
   profileTriggerName,
   openProfileEditor,
@@ -73,6 +83,58 @@ describe("TeamProviders profile editing", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "Edit profile" })).toBeNull();
     });
+  });
+
+  it("tells the next account nothing in the edit dialog, and sends nothing as them, when the window switched while a rename was held", async () => {
+    teamProfileRecordHttpBoundary.list = {
+      status: 200,
+      body: { enabled: false },
+    };
+    const harness = mountTeamPageThroughBoundary(
+      "editor",
+      {
+        ...handlers(() => [profile(true, 4)]),
+        "environment.configuration.items.put": () => ({
+          outcome: "saved",
+          revision: 5,
+        }),
+        "environment.host.list": () => ({ hosts: [reachableHost] }),
+      },
+      "providers",
+    );
+    await waitFor(() => {
+      expect(useAuthStore.getState().contextMetadata?.userId).toBe(
+        "team-test-user",
+      );
+    });
+    admitCurrentUserToTeamWindow();
+    const signIn = controlTeamSignIn(harness);
+    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    await screen.findByRole("button", {
+      name: profileTriggerName("Work", false),
+    });
+    const dialog = await openProfileEditor();
+    fireEvent.change(within(dialog).getByLabelText("Profile name"), {
+      target: { value: "Desk" },
+    });
+    onlineManager.setOnline(false);
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Save changes" }),
+    );
+    await waitFor(() =>
+      expect(harness.queryClient.isMutating()).toBeGreaterThan(0),
+    );
+
+    signIn.switchTo("user-b");
+    admitCurrentUserToTeamWindow();
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(
+      within(dialog).queryByText("Couldn't save these settings."),
+    ).toBeNull();
+    expect(harness.paramsOf("environment.configuration.items.put")).toEqual([]);
   });
 
   it("recolors the selected profile through Manage and warns when another profile uses that color", async () => {

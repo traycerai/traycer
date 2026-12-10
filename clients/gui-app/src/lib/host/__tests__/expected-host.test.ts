@@ -55,13 +55,20 @@ describe("expectedHostOf", () => {
     };
 
     const result = await writeForExpectedHost(
-      "old",
-      expectedHostOf(client.createRequester(host), hostId, queryClient),
+      {
+        environmentId: "old",
+        expectedHost: expectedHostOf(
+          client.createRequester(host),
+          hostId,
+          queryClient,
+        ),
+      },
       (writtenHostId) => {
         writes.push(writtenHostId ?? "");
         return Promise.resolve(refusal);
       },
       (answer) => isHostNotBound(answer.status, answer.body),
+      () => true,
     );
 
     expect(result).toBe(refusal);

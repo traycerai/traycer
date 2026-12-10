@@ -12,6 +12,7 @@ import {
   expectedHostHeaders,
   isHostNotBound,
   writeForExpectedHost,
+  WriteSignInEndedError,
   type EnvironmentWriteTarget,
   type ExpectedHost,
 } from "../environment/expected-host";
@@ -78,11 +79,14 @@ const writtenEnablementSchema = z.object({
 
 /**
  * A revision-checked edit on the person's session, with no local write. The only
- * retry is the one a `host_not_bound` refusal earns.
+ * retry is the one a `host_not_bound` refusal earns. `signInCurrent` says
+ * whether the sign-in `bearerToken` is from still sends: no request after the
+ * first goes once it has ended, and the edit throws `WriteSignInEndedError`.
  */
 export function setProfileRecordEnabledViaHttp(
   authnBaseUrl: string,
   bearerToken: string,
+  signInCurrent: () => boolean,
   environmentId: string,
   harnessId: string,
   profileId: string,
@@ -93,6 +97,7 @@ export function setProfileRecordEnabledViaHttp(
   return writeProfileRecordItem({
     authnBaseUrl,
     bearerToken,
+    signInCurrent,
     environmentId,
     harnessId,
     profileId,
@@ -105,6 +110,7 @@ export function setProfileRecordEnabledViaHttp(
 export async function setProfileRecordColorViaHttp(
   authnBaseUrl: string,
   bearerToken: string,
+  signInCurrent: () => boolean,
   environmentId: string,
   harnessId: string,
   change: ProfileRecordColorChange,
@@ -114,6 +120,7 @@ export async function setProfileRecordColorViaHttp(
   const result = await writeProfileRecordItem({
     authnBaseUrl,
     bearerToken,
+    signInCurrent,
     environmentId,
     harnessId,
     profileId: change.profileId,
@@ -129,6 +136,7 @@ export async function setProfileRecordColorViaHttp(
 interface ProfileRecordItemWrite {
   readonly authnBaseUrl: string;
   readonly bearerToken: string;
+  readonly signInCurrent: () => boolean;
   readonly environmentId: string;
   readonly harnessId: string;
   readonly profileId: string;
@@ -148,10 +156,10 @@ async function writeProfileRecordItem(
   input: ProfileRecordItemWrite,
 ): Promise<ProfileRecordItemWriteResult> {
   const answer = await writeForExpectedHost(
-    input.environmentId,
-    input.expectedHost,
+    { environmentId: input.environmentId, expectedHost: input.expectedHost },
     (hostId) => writeProfileRecordItemIn(input, hostId),
     (written) => written.kind === "host-not-bound",
+    input.signInCurrent,
   );
   return answer.kind === "host-not-bound" ? { kind: "conflict" } : answer;
 }
@@ -218,6 +226,8 @@ async function writeProfileRecordItemIn(
     if (value === null || typeof value !== "object" || Array.isArray(value)) {
       return { kind: "failed" };
     }
+    // The read went out on this sign-in; the edit goes only while it is current.
+    if (!input.signInCurrent()) throw new WriteSignInEndedError();
     const written = await untilAborted(
       fetch(new URL(`${itemsUrl.pathname}/managed_profile`, base), {
         method: "PUT",
@@ -257,7 +267,8 @@ async function writeProfileRecordItemIn(
     );
     if (!confirmed.success) return { kind: "failed" };
     return { kind: "ok", enabled: confirmed.data.item.value.enabled };
-  } catch {
+  } catch (error) {
+    if (error instanceof WriteSignInEndedError) throw error;
     return { kind: "failed" };
   } finally {
     abort.clear();

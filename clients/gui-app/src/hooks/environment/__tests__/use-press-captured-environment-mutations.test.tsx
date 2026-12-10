@@ -30,6 +30,7 @@ import { environmentMutationKeys } from "@/lib/query-keys";
 
 interface PressTestAuth {
   getIdentityGeneration(): number;
+  chosenSignIn(): { identityGeneration: number; userId: string | null };
   isIdentityCurrent(generation: number): boolean;
   environmentCloud(): EnvironmentCloud;
 }
@@ -81,6 +82,10 @@ afterEach(() => {
 function authForCurrentGeneration(): PressTestAuth {
   return {
     getIdentityGeneration: () => generation.value,
+    chosenSignIn: () => ({
+      identityGeneration: generation.value,
+      userId: "viewer",
+    }),
     isIdentityCurrent: (pressedAt) => pressedAt === generation.value,
     environmentCloud: () => {
       const pressedAt = generation.value;

@@ -1,9 +1,15 @@
 import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-host";
 import { useEffect, useState, type ReactNode } from "react";
-import { useMutation } from "@tanstack/react-query";
-import { toast } from "sonner";
+import {
+  onPressedSignIn,
+  pressedSignInEnded,
+  type PressedCloudSave,
+  useAuthSavePress,
+  useEnvironmentHandOver,
+} from "@/hooks/environment/use-environment-cloud";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useAuthService } from "@/lib/host";
-import { useEnvironmentHandOver } from "@/hooks/environment/use-environment-cloud";
+import { toastSaveFailure } from "@/lib/host-error-toast";
 import { environmentMutationKeys } from "@/lib/query-keys";
 import type {
   ProviderId,
@@ -60,31 +66,44 @@ export function TeamSyncedProviderProfiles(props: {
   const viewingHostId = useTeamViewingHost().viewingHost?.hostId ?? null;
   const auth = useAuthService();
   const handOver = useEnvironmentHandOver();
-  const put = useMutation({
-    mutationKey: environmentMutationKeys.providersSetEnabled(),
-    retry: false,
-    mutationFn: async (request: {
+  const press = useAuthSavePress(auth);
+  const put = usePressCapturedMutation<
+    void,
+    Error,
+    {
       readonly environmentId: string;
       readonly profileId: string;
       readonly enabled: boolean;
-    }) => {
-      const result = await auth.setProfileRecordEnabled(
-        // A team page names its environment; no computer's placement chose it.
-        { environmentId: request.environmentId, expectedHost: null },
-        providerIdToGuiHarnessId(props.providerId),
-        { profileId: request.profileId, enabled: request.enabled },
-        null,
-      );
-      if (result.kind === "forbidden")
-        throw new Error("You don't have permission to do that.");
-      if (result.kind === "conflict")
-        throw new Error("This connection changed. Refresh and try again.");
-      if (result.kind === "failed")
-        throw new Error("Couldn't update profile availability.");
-      // This page reads the cloud's list; a computer runs from its own copy.
-      await handOver(request.environmentId);
     },
-    onError: (error: Error) => toast.error(error.message),
+    PressedCloudSave
+  >(press, {
+    mutationKey: environmentMutationKeys.providersSetEnabled(),
+    retry: false,
+    mutationFn: (request, pressed) =>
+      onPressedSignIn(
+        pressed,
+        "profile-records.set-enabled",
+        "Couldn't update profile availability.",
+        async () => {
+          const result = await auth.setProfileRecordEnabled(
+            // A team page names its environment; no computer's placement chose it.
+            { environmentId: request.environmentId, expectedHost: null },
+            providerIdToGuiHarnessId(props.providerId),
+            { profileId: request.profileId, enabled: request.enabled },
+            null,
+          );
+          if (result.kind === "forbidden")
+            throw new Error("You don't have permission to do that.");
+          if (result.kind === "conflict")
+            throw new Error("This connection changed. Refresh and try again.");
+          if (result.kind === "failed")
+            throw new Error("Couldn't update profile availability.");
+          // This page reads the cloud's list; a computer runs from its own copy.
+          if (!pressedSignInEnded(pressed))
+            await handOver(request.environmentId);
+        },
+      ),
+    onError: (error) => toastSaveFailure(error, error.message),
     onSettled: () => records?.reread(),
   });
   const [pickedId, setPickedId] = useState<string | null>(null);

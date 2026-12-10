@@ -98,12 +98,36 @@ function identityOf(
   ]);
 }
 
+/**
+ * The intent an early start launches with. A new task's draft that carries
+ * none in a folder has its chat bound, at the chat's first open, to one Local
+ * row per folder with the first as primary; the start names those rows, so
+ * the agent it starts is the one that chat's first turn adopts. The create
+ * itself still carries none.
+ */
+function startIntentOf(launch: NewChatLaunch): WorktreeIntent | null {
+  if (
+    launch.worktreeIntent !== null ||
+    launch.target.kind !== "new_task" ||
+    launch.workspaceMode === "folderless" ||
+    launch.workspaceFolders.length === 0
+  ) {
+    return launch.worktreeIntent;
+  }
+  return {
+    entries: launch.workspaceFolders.map((workspacePath, index) => ({
+      kind: "local",
+      workspacePath,
+      repoIdentifier: null,
+      isPrimary: index === 0,
+    })),
+  };
+}
+
 interface PrestartStream {
   readonly identity: string;
   readonly epicId: string;
   readonly chatId: string;
-  /** The host's last state on the current subscription; null before its first. */
-  state: ChatDraftPrestartState | null;
   readonly close: () => void;
 }
 
@@ -119,10 +143,6 @@ function closedUnderneath(reason: StreamCloseReason | null): boolean {
     reason.kind === "caller" ||
     reason.details.code === "CLIENT_CLOSED"
   );
-}
-
-function acknowledged(stream: PrestartStream): boolean {
-  return stream.state === "starting" || stream.state === "ready";
 }
 
 /**
@@ -146,7 +166,10 @@ export interface NewChatPrestartDraft {
   readonly hostId: string | null;
   /** Whether the draft may hold an agent at all: false closes the stream. */
   readonly eligible: boolean;
-  /** What Send would launch with, or null while Send would not be allowed. */
+  /**
+   * What Send would launch with, or null while there is nothing to start:
+   * Send would not be allowed, or what it would launch is not known yet.
+   */
   readonly launch: NewChatLaunch | null;
 }
 
@@ -215,9 +238,12 @@ class NewChatPrestartSlot {
 
   /**
    * The stream's ids, single-use: the stream leaves this slot whatever the
-   * answer, and the next stream needs a new edit. Given only when the host
-   * acknowledged the stream and it was opened for `launch`; otherwise the
-   * stream closes and the Send gets fresh ids.
+   * answer, and the next stream needs a new edit. Given whenever the stream
+   * was opened for `launch`, answered by the host or not: the host holds its
+   * agent for a create naming those ids if the stream's open reached it
+   * first, and its id check refuses the open otherwise, so the chat gets one
+   * agent either way. A stream opened for other inputs closes, and the Send
+   * gets fresh ids.
    */
   take(
     draftKey: string,
@@ -228,10 +254,7 @@ class NewChatPrestartSlot {
     this.stream = null;
     this.setGate(AWAITING_EDIT);
     if (stream === null) return freshLaunchIds(launch.target);
-    if (
-      !acknowledged(stream) ||
-      stream.identity !== identityOf(draftKey, hostId, launch)
-    ) {
+    if (stream.identity !== identityOf(draftKey, hostId, launch)) {
       stream.close();
       return freshLaunchIds(launch.target);
     }
@@ -252,8 +275,9 @@ class NewChatPrestartSlot {
       this.release();
       return;
     }
-    // Send would not be allowed (or has nowhere to go): what the stream was
-    // opened for still stands, so it is neither closed nor replaced.
+    // Nothing to start (Send would not be allowed, what it would launch is
+    // not known yet, or it has nowhere to go): what the stream was opened for
+    // still stands, so it is neither closed nor replaced.
     if (launch === null || hostId === null) return;
     const identity = identityOf(draftKey, hostId, launch);
     if (this.stream !== null) {
@@ -294,14 +318,13 @@ class NewChatPrestartSlot {
           : { kind: "task_chat" },
       settings: launch.settings,
       workspaceMode: launch.workspaceMode,
-      worktreeIntent: launch.worktreeIntent,
+      worktreeIntent: startIntentOf(launch),
     });
     let closed = false;
     const stream: PrestartStream = {
       identity,
       epicId,
       chatId,
-      state: null,
       close: () => {
         if (closed) return;
         closed = true;
@@ -313,15 +336,9 @@ class NewChatPrestartSlot {
       const frame =
         chatDraftPrestartSubscribeServerFrameSchema.safeParse(envelope);
       if (!frame.success) return;
-      stream.state = frame.data.state;
       this.onState(stream, frame.data.state, frame.data.reason);
     });
-    session.onStatusChange((status, reason, _retryCause, continuity) => {
-      // A subscription the host no longer holds is acknowledged again only
-      // by the first frame its re-declare brings.
-      if (status === "reconnecting" && continuity !== "held") {
-        stream.state = null;
-      }
+    session.onStatusChange((status, reason) => {
       if (status !== "closed" || closed) return;
       if (closedUnderneath(reason)) this.dropped(stream);
       else this.ended(stream, false);
@@ -407,7 +424,7 @@ export function useNewChatPrestartSlot(): NewChatPrestartSlotState {
  * Keeps one agent started on `hostId` for the new chat a draft would create,
  * from the person's first edit (`slot.noteEdit`) while the draft is
  * `eligible`. A launch change replaces the stream with new ids; `launch`
- * null (Send would not be allowed) leaves it as it is; `eligible` false or
+ * null (nothing to start yet) leaves it as it is; `eligible` false or
  * an unmount closes it. Returns the element that holds the host's stream
  * client, to be rendered beside the composer.
  */

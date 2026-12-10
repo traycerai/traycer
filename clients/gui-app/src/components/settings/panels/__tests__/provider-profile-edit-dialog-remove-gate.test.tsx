@@ -17,6 +17,8 @@ import {
 } from "@testing-library/react";
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
+import { createTestSignIn } from "@/hooks/environment/__tests__/test-sign-in";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
@@ -25,6 +27,9 @@ const fixture = vi.hoisted(() => ({
   offersSignIns: false,
   profileRecordsEnvironmentId: undefined as string | undefined,
   auth: {
+    environmentCloud: (): EnvironmentCloud => {
+      throw new Error("the test sign-in is not set");
+    },
     signOutProfileRecord: vi.fn<ProfileRecordClient["signOutProfileRecord"]>(),
     removeProfileRecord: vi.fn<ProfileRecordClient["removeProfileRecord"]>(),
   },
@@ -243,6 +248,8 @@ describe("<ProfileEditDialog /> remove gate by profile kind", () => {
   beforeEach(() => {
     fixture.offersSignIns = false;
     fixture.profileRecordsEnvironmentId = undefined;
+    const signIn = createTestSignIn("user-1");
+    fixture.auth.environmentCloud = () => signIn.environmentCloud();
     fixture.auth.signOutProfileRecord.mockReset().mockResolvedValue({
       kind: "ok",
       profileId: "profile-managed",
