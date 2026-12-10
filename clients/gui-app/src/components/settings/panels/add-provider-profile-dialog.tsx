@@ -547,7 +547,10 @@ function ProviderProfileSignInDialog({
               finalizeError={recolorProfile.error}
               duplicateProfile={duplicateProfile}
               naming={naming}
-              namingError={reportedSaveFailure(renameProfile.error)}
+              namingError={reportedSaveFailure(
+                renameProfile.error,
+                "Couldn't rename profile.",
+              )}
               namingRecordFailure={namingRecordFailure}
               emailRevealed={emailRevealed}
               setEmailRevealed={setEmailRevealed}

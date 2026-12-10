@@ -1,5 +1,12 @@
 import { HostBelowMinimumError } from "@/lib/host/host-below-minimum-error";
-import { createContext, use, useEffect, useRef, type Context } from "react";
+import {
+  createContext,
+  use,
+  useEffect,
+  useMemo,
+  useRef,
+  type Context,
+} from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   HostRequestAbortedError,
@@ -242,39 +249,13 @@ function createStableHostCompatibilityContext(): HostCompatibilityContextValue {
 export const HostCompatibilityContext = createStableHostCompatibilityContext();
 
 /**
- * ⚠ THE RETURNED OBJECT IS FRESH ON EVERY RENDER OF THE PROVIDER. Read fields
- * off it; never depend on the object itself.
- *
- * `useHostCompatibilityProbeForClient` builds its answer as an object literal
- * on each of its four arms, with `retry` as a fresh closure, so there is no
- * arm on which the identity survives a render. `HostCompatibilityProvider`
- * then passes it straight to `<HostCompatibilityContext.Provider value={…}>`
- * and re-renders on every `leasesChanged` (it reads `useHostLeases()` for the
- * incompatible-host recovery probes), and context propagation deliberately
- * pierces the `props.children` bailout - so every consumer of this hook is
- * re-entered on every lease delivery in the app.
- *
- * That costs nothing TODAY, and only because all three consumers happen to
- * read the primitive: `harness-catalog-prefetcher.tsx` and
- * `epic-tab-existence-reconciler.tsx` both narrow to `compatibility.status`,
- * and `host-readiness-controller.tsx` feeds the object into a `useMemo` whose
- * body is a pure derivation, in a component that re-renders on every lease
- * delivery anyway. Put this object in a `useEffect` dep array and that changes
- * from a defeated memo into a side effect firing on every lease change to any
- * host - the hazard is latent, not absent, and nothing but this note stands
- * between a reader and it.
- *
- * ⚠ A `useMemo` on the provider's `recoveryHosts` is NOT the remedy, though it
- * is the one a perf audit (2026-08-17) proposed. That array is consumed as a
- * keyed list, so React reconciles it by `key` and fresh elements change
- * nothing; the CONTEXT VALUE is the only identity that propagates. Memoizing
- * the list would close the finding while leaving every consequence in place.
- * The real remedy is memoizing the verdict at its source - which means a
- * `useCallback` on `retry` and a `useMemo` over all four arms of
- * `useHostCompatibilityProbeForClient`, whose arm ORDER is load-bearing
- * (terminal verdict before held data, see its body). Judged not worth that
- * risk for a cost measured at nil above; recorded so the next reader inherits
- * the measurement instead of the row.
+ * The verdict keeps its identity while nothing it carries changes:
+ * `useHostCompatibilityProbeForClient` memoises it on the four answer fields
+ * it holds, the error and the failed verdict's `retrying`. So a consumer
+ * re-renders when the verdict does, not on every `leasesChanged` the provider
+ * re-renders for, and not on a `host.status` poll whose answer repeats those
+ * fields. The arms keep their order inside the memo (a terminal verdict
+ * before held data, see `compatibilityVerdict`).
  */
 export function useHostCompatibility(): HostCompatibility {
   const compatibility = use(HostCompatibilityContext);
@@ -407,15 +388,73 @@ export function useHostCompatibilityProbeForClient(
       gcTime: Infinity,
     },
   });
+  const { data, error, isError, refetch } = probe;
+  // The verdict is rebuilt only when something it carries changes. It carries
+  // four fields of the answer, and the answer itself moves on every poll
+  // (update progress, store counters), so it depends on those four rather than
+  // on the answer object, and on the error: a fetch starting, or an answer
+  // whose four fields repeat, leaves it - and every `useHostCompatibility()`
+  // consumer - as it was. `retrying` is the one fetch-state field a verdict
+  // carries, and only the failed verdict: `isFetching` is read there alone so
+  // the query does not re-render this hook when a healthy poll starts.
+  const busy = data?.busy;
+  const busySessionCount = data?.busySessionCount;
+  const busyBreakdown = data?.busyBreakdown;
+  const hostVersion = data?.hostVersion;
+  const hostStatus = useMemo(
+    () =>
+      hostStatusSnapshot(busy, busySessionCount, busyBreakdown, hostVersion),
+    [busy, busySessionCount, busyBreakdown, hostVersion],
+  );
+  const retrying = data === undefined && isError && probe.isFetching;
+  return useMemo(
+    () =>
+      compatibilityVerdict({
+        hostStatus,
+        error,
+        isError,
+        retrying,
+        retry: () => void refetch(),
+      }),
+    [hostStatus, error, isError, retrying, refetch],
+  );
+}
+
+/** The four answer fields a compatible verdict carries; `null` with no answer. */
+function hostStatusSnapshot(
+  busy: boolean | undefined,
+  busySessionCount: number | null | undefined,
+  busyBreakdown: HostBusyBreakdown | null | undefined,
+  hostVersion: string | undefined,
+): HostStatusSnapshot | null {
+  if (
+    busy === undefined ||
+    busySessionCount === undefined ||
+    busyBreakdown === undefined ||
+    hostVersion === undefined
+  )
+    return null;
+  return { busy, busySessionCount, busyBreakdown, hostVersion };
+}
+
+interface ProbeAnswer {
+  readonly hostStatus: HostStatusSnapshot | null;
+  readonly error: HostRpcError | null;
+  readonly isError: boolean;
+  readonly retrying: boolean;
+  readonly retry: () => void;
+}
+
+function compatibilityVerdict(answer: ProbeAnswer): HostCompatibility {
   // A terminal verdict is checked FIRST so a genuine incompatibility still
   // wins over a held verdict below: the only way `host.status` answers
   // INCOMPATIBLE under an unchanged query key is a host that was replaced or
   // updated underneath us, and that answer must not be suppressed.
-  if (probe.error !== null && isTerminalHostCompatibilityError(probe.error)) {
+  if (answer.error !== null && isTerminalHostCompatibilityError(answer.error)) {
     return {
       status: "incompatible",
-      retry: () => void probe.refetch(),
-      error: probe.error,
+      retry: answer.retry,
+      error: answer.error,
     };
   }
   // A present answer IS the compatible verdict, fresh or held. The fresh case
@@ -433,20 +472,15 @@ export function useHostCompatibilityProbeForClient(
   // cannot change without the host changing, and a host swap re-keys this
   // query (it is host-id scoped), so holding here can never mask a real
   // verdict.
-  if (probe.data !== undefined) {
+  if (answer.hostStatus !== null) {
     return {
       status: "compatible",
-      retry: () => void probe.refetch(),
-      degraded: probe.isError,
-      hostStatus: {
-        busy: probe.data.busy,
-        busySessionCount: probe.data.busySessionCount,
-        busyBreakdown: probe.data.busyBreakdown,
-        hostVersion: probe.data.hostVersion,
-      },
+      retry: answer.retry,
+      degraded: answer.isError,
+      hostStatus: answer.hostStatus,
     };
   }
-  if (probe.isError) {
+  if (answer.isError && answer.error !== null) {
     // An errored probe with NO held answer is not automatically a verdict.
     // A pending-class transport error says the request never got a chance:
     // the session is still dialing, or the call was cancelled as the binding
@@ -457,18 +491,18 @@ export function useHostCompatibilityProbeForClient(
     // still-in-progress state it is; the strip shows amber and the query's
     // own lifecycle (transport retry, availability recovery, an explicit
     // Retry) settles it one way or the other.
-    if (isPendingHostProbeError(probe.error)) {
-      return { status: "checking", retry: () => void probe.refetch() };
+    if (isPendingHostProbeError(answer.error)) {
+      return { status: "checking", retry: answer.retry };
     }
     return {
       status: "failed",
-      retry: () => void probe.refetch(),
-      retrying: probe.isFetching,
-      error: probe.error,
-      unreachable: isHostUnreachableError(probe.error),
+      retry: answer.retry,
+      retrying: answer.retrying,
+      error: answer.error,
+      unreachable: isHostUnreachableError(answer.error),
     };
   }
-  return { status: "checking", retry: () => void probe.refetch() };
+  return { status: "checking", retry: answer.retry };
 }
 
 /**
@@ -482,9 +516,12 @@ export function useHostCompatibilityProbeForClient(
  * An EFFECT, not a report from the state machine above, which is a render
  * function: reporting from render is a side effect React is free to run twice
  * (StrictMode does), and the double report would be indistinguishable from two
- * genuine probes. Keyed on the identity of the verdict rather than on mount
- * count, so a re-render, a remount, or a second StrictMode pass with the same
- * (host, verdict) reports once.
+ * genuine probes. It runs after every render of its caller, not only when the
+ * verdict changes: the verdict keeps its identity across answers that repeat
+ * it, but an answer can carry a newer session anchor, captured as it resolves,
+ * and the caller's next render reports it. The key below dedupes, so a
+ * re-render, a remount, or a second StrictMode pass with the same (host,
+ * verdict, session) reports once.
  *
  * `probedOnSessionId` NAMES THE SESSION THE VERDICT WAS PRODUCED ON, captured
  * as the probe resolved (see `compatAnchorAtSuccess`) rather than looked up
@@ -588,7 +625,7 @@ export function useHostCompatibilityAuthorityReport(
               clientCompatibility: verdict.clientCompatibility,
             },
     });
-  }, [compatibility, hostId]);
+  });
 }
 
 /**

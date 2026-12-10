@@ -21,7 +21,6 @@ import type { HostDirectoryService } from "@/lib/host";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
 import { queryClient } from "@/lib/query-client";
 import { authQueryKeys, sandboxMutationKeys } from "@/lib/query-keys";
-import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import { formatCreditsRequired } from "@/lib/sandboxes/sandbox-pricing";
 import {
   sandboxCreditShortLine,
@@ -420,13 +419,14 @@ function runSandboxWake(input: {
 }): Promise<SandboxWakeOutcome | null> {
   const { client, binding, hostId, configuration, gesture, report } = input;
   const { auth, directory } = binding;
-  // The account this wake runs for. A wake that ends under another account
+  // The sign-in this wake runs for. A wake that ends under another sign-in
   // stops polling (see `readSandboxFacts`), and reports and refreshes nothing:
-  // its outcome, a credit shortfall included, is the first account's. The next
-  // wake under the right account starts fresh.
-  const startedBy = signedInUserId();
+  // its outcome, a credit shortfall included, is the first sign-in's. The next
+  // wake under the right sign-in starts fresh.
+  const chosen = auth.chosenSignIn();
+  const startedBy = chosen.userId;
   const current = (): boolean =>
-    signedInUserId() === startedBy && input.onOriginSignIn?.() !== false;
+    auth.signInCurrent(chosen) && input.onOriginSignIn?.() !== false;
   const observer = new QueryMutationObserver<SandboxWakeRun>(client, {
     mutationKey: sandboxMutationKeys.wake(hostId),
     mutationFn: () =>

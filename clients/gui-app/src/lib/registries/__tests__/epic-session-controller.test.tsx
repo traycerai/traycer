@@ -431,7 +431,34 @@ function createTestHostClient(
   client.setRequestContext(
     createRequestContextFixture({ origin: "renderer", bearerToken: "test" }),
   );
+  followSignedInRequestContext(client);
   return client.createRequester(hostEntry);
+}
+
+/**
+ * The host speaks as the signed-in account, as the app's runtime sets it.
+ * Signed out it keeps the fixture's default account, which owns no queue.
+ */
+function followSignedInRequestContext(
+  client: HostClient<HostRpcRegistry>,
+): void {
+  let applied: string | null = null;
+  const apply = (): void => {
+    const userId = useAuthStore.getState().profile?.userId ?? null;
+    if (userId === applied) return;
+    applied = userId;
+    client.setRequestContext(
+      createRequestContextFixture({
+        ...(userId === null
+          ? {}
+          : { identity: { userId, username: userId, providerHandle: null } }),
+        origin: "renderer",
+        bearerToken: "test",
+      }),
+    );
+  };
+  apply();
+  onTestFinished(useAuthStore.subscribe(apply));
 }
 
 function unauthorizedEpicClose(doorReason: string | null): StreamCloseReason {
@@ -4717,6 +4744,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     spine.setRequestContext(
       createRequestContextFixture({ origin: "renderer", bearerToken: "test" }),
     );
+    followSignedInRequestContext(spine);
     const outgoingClient = spine.createRequesterForHostId(hostId);
     const poolClient = spine.createRequesterForHostId(POOL_HOST_ID);
     const clients = new Map([
@@ -7207,6 +7235,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           return null;
         },
       });
+      resetAuth("signed-in", "synthetic-user");
       setTestEffectiveHost("host-a", true);
       openTestEpicTab(TAB_ID, EPIC_ID, "Synthetic task title");
       controller.attachSurface(EPIC_ID, TAB_ID);

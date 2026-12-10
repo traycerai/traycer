@@ -3,9 +3,16 @@ import type { ProviderProfileAccentColor } from "@traycer/protocol/host/provider
 import { composeRequestAbort, untilAborted } from "../auth/request-abort";
 import { PATH_ID_PATTERN } from "./path-id";
 import {
+  MANAGED_PROFILE_IDENTITY_CAPABILITY,
+  managedProfileEntryId,
+  releasedManagedProfileValue,
+} from "../environment/authn-environment-schemas";
+import { CAPABILITIES_HEADER } from "../environment/environment-cloud";
+import {
   expectedHostHeaders,
   isHostNotBound,
   writeForExpectedHost,
+  WriteSignInEndedError,
   type EnvironmentWriteTarget,
   type ExpectedHost,
 } from "../environment/expected-host";
@@ -72,11 +79,14 @@ const writtenEnablementSchema = z.object({
 
 /**
  * A revision-checked edit on the person's session, with no local write. The only
- * retry is the one a `host_not_bound` refusal earns.
+ * retry is the one a `host_not_bound` refusal earns. `signInCurrent` says
+ * whether the sign-in `bearerToken` is from still sends: no request after the
+ * first goes once it has ended, and the edit throws `WriteSignInEndedError`.
  */
 export function setProfileRecordEnabledViaHttp(
   authnBaseUrl: string,
   bearerToken: string,
+  signInCurrent: () => boolean,
   environmentId: string,
   harnessId: string,
   profileId: string,
@@ -87,6 +97,7 @@ export function setProfileRecordEnabledViaHttp(
   return writeProfileRecordItem({
     authnBaseUrl,
     bearerToken,
+    signInCurrent,
     environmentId,
     harnessId,
     profileId,
@@ -99,6 +110,7 @@ export function setProfileRecordEnabledViaHttp(
 export async function setProfileRecordColorViaHttp(
   authnBaseUrl: string,
   bearerToken: string,
+  signInCurrent: () => boolean,
   environmentId: string,
   harnessId: string,
   change: ProfileRecordColorChange,
@@ -108,6 +120,7 @@ export async function setProfileRecordColorViaHttp(
   const result = await writeProfileRecordItem({
     authnBaseUrl,
     bearerToken,
+    signInCurrent,
     environmentId,
     harnessId,
     profileId: change.profileId,
@@ -123,6 +136,7 @@ export async function setProfileRecordColorViaHttp(
 interface ProfileRecordItemWrite {
   readonly authnBaseUrl: string;
   readonly bearerToken: string;
+  readonly signInCurrent: () => boolean;
   readonly environmentId: string;
   readonly harnessId: string;
   readonly profileId: string;
@@ -134,18 +148,18 @@ interface ProfileRecordItemWrite {
 }
 
 /**
- * Both edits read the exact record's item and preserve every other value. A
- * retry after `host_not_bound` reads the item again; a refusal that stands
- * answers as any other 409 does.
+ * Both edits write the item the record reads (its family's entry) and keep
+ * every other value a released reader sees. A retry after `host_not_bound`
+ * reads the item again; a refusal that stands answers as any other 409 does.
  */
 async function writeProfileRecordItem(
   input: ProfileRecordItemWrite,
 ): Promise<ProfileRecordItemWriteResult> {
   const answer = await writeForExpectedHost(
-    input.environmentId,
-    input.expectedHost,
+    { environmentId: input.environmentId, expectedHost: input.expectedHost },
     (hostId) => writeProfileRecordItemIn(input, hostId),
     (written) => written.kind === "host-not-bound",
+    input.signInCurrent,
   );
   return answer.kind === "host-not-bound" ? { kind: "conflict" } : answer;
 }
@@ -180,7 +194,10 @@ async function writeProfileRecordItemIn(
     const listed = await untilAborted(
       fetch(itemsUrl, {
         method: "GET",
-        headers,
+        headers: {
+          ...headers,
+          [CAPABILITIES_HEADER]: MANAGED_PROFILE_IDENTITY_CAPABILITY,
+        },
         redirect: "manual",
         signal: abort.signal,
       }),
@@ -195,23 +212,30 @@ async function writeProfileRecordItemIn(
     );
     const parsed = itemsSchema.safeParse(body);
     if (!parsed.success) return { kind: "failed" };
-    const key = `${harnessId}:${profileId}`;
-    const item = parsed.data.items.find(
-      (entry) => entry.kind === "managed_profile" && entry.key === key,
-    );
+    const itemOf = (id: string) =>
+      parsed.data.items.find(
+        (entry) =>
+          entry.kind === "managed_profile" &&
+          entry.key === `${harnessId}:${id}`,
+      );
+    const own = itemOf(profileId);
+    if (own === undefined) return { kind: "conflict" };
+    const item = itemOf(managedProfileEntryId(own.value, profileId));
     if (item === undefined) return { kind: "conflict" };
     const value = item.value;
     if (value === null || typeof value !== "object" || Array.isArray(value)) {
       return { kind: "failed" };
     }
+    // The read went out on this sign-in; the edit goes only while it is current.
+    if (!input.signInCurrent()) throw new WriteSignInEndedError();
     const written = await untilAborted(
       fetch(new URL(`${itemsUrl.pathname}/managed_profile`, base), {
         method: "PUT",
         headers: { ...headers, ...expectedHostHeaders(hostId) },
         body: JSON.stringify({
-          key,
+          key: item.key,
           os: null,
-          value: { ...value, ...patch },
+          value: { ...releasedManagedProfileValue(value), ...patch },
           revision: item.revision,
           upload: null,
         }),
@@ -243,7 +267,8 @@ async function writeProfileRecordItemIn(
     );
     if (!confirmed.success) return { kind: "failed" };
     return { kind: "ok", enabled: confirmed.data.item.value.enabled };
-  } catch {
+  } catch (error) {
+    if (error instanceof WriteSignInEndedError) throw error;
     return { kind: "failed" };
   } finally {
     abort.clear();

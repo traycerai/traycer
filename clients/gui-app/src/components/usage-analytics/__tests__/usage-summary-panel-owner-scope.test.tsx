@@ -22,7 +22,7 @@ afterEach(cleanup);
 
 const STRANGER_ID = "env_01ARZ3NDEKTSV4RRFFQ69G5FAX";
 
-const OPTIONS = buildUsageOwnerOptions(ENVIRONMENTS);
+const OPTIONS = buildUsageOwnerOptions(ENVIRONMENTS, false);
 
 function renderPanel(initial: UsageOwnerControl): {
   readonly requests: UsageSummaryRequest[];
@@ -109,6 +109,25 @@ describe("<UsageSummaryPanel /> owner scope", () => {
         true,
       );
     });
+  });
+
+  it("offers My usage before the team option", async () => {
+    const user = userEvent.setup();
+    renderPanel({
+      kind: "picker",
+      options: buildUsageOwnerOptions(ENVIRONMENTS, true),
+      defaultOwner: { kind: "mine" },
+    });
+
+    await screen.findByTestId("usage-cost-figure");
+    const picker = screen.getByTestId("usage-owner-picker");
+    expect(picker.textContent).toContain("My usage");
+    await user.click(picker);
+    expect(
+      (await screen.findAllByRole("option")).map(
+        (option) => option.textContent,
+      ),
+    ).toEqual(["My usage", "acme"]);
   });
 
   it("keeps the picked owner when the window and the host filter change", async () => {

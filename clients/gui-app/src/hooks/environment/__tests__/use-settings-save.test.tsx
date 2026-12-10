@@ -10,7 +10,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { toast } from "sonner";
@@ -65,7 +65,9 @@ import { useProvidersMcpMutate } from "@/hooks/providers/use-providers-mcp-mutat
 import { useRecolorProviderProfile } from "@/hooks/providers/use-recolor-provider-profile-mutation";
 import { useRpcShellConfigController } from "@/components/settings/panels/shell/use-rpc-shell-config-controller";
 import type { ShellConfigController } from "@/components/settings/panels/shell/shell-config-controller";
+import { wasRequestNotSent } from "@traycer/protocol/host-transport/remote/rpc-types";
 import {
+  SettingsSaveSignInEndedError,
   everyAnswerProposes,
   sendFollowedSave,
 } from "@/lib/environment/settings-save-follow";
@@ -95,22 +97,10 @@ import {
 } from "@/stores/settings/settings-save-memory-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { ProfileEditDialog } from "@/components/settings/panels/provider-profile-edit-dialog";
+import { EnvOverrideEditor } from "@/components/settings/panels/env-override-editor";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
-vi.mock(
-  "@/hooks/providers/use-remove-provider-profile-mutation",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/hooks/providers/use-remove-provider-profile-mutation")
-    >()),
-    useRemoveProviderProfile: () => ({
-      mutate: vi.fn(),
-      isPending: false,
-      error: null,
-    }),
-  }),
-);
 vi.mock("@/hooks/providers/use-sign-out-provider-profile-mutation", () => ({
   useSignOutProviderProfile: () => ({
     mutate: vi.fn(),
@@ -793,6 +783,12 @@ function makeSaveHarness(overrides: {
   const authService = new AuthService({ runnerHost });
   const auth = Object.assign(authService, {
     environmentCloud,
+    // The harness signs in through the auth store, so its press and its
+    // memory read the account from there.
+    chosenSignIn: () => ({
+      ...AuthService.prototype.chosenSignIn.call(authService),
+      userId: useAuthStore.getState().contextMetadata?.userId ?? null,
+    }),
   });
   const directoryService = createAuthBoundHostDirectory({
     auth: authService,
@@ -1153,6 +1149,97 @@ function records(): readonly SettingsSaveMemoryRecord[] {
   return Object.values(useSettingsSaveMemoryStore.getState().records);
 }
 
+const NO_ROW_NOTES: ReadonlyMap<string, ReactNode> = new Map();
+
+/** The real env-override editor, saving through the real set-override mutation. */
+function EnvOverridePage(): ReactNode {
+  const typed = useRef<string | null>(null);
+  const setOverride = useProvidersSetEnvOverride(
+    () => typed.current,
+    () => undefined,
+  );
+  return (
+    <EnvOverrideEditor
+      overrides={[]}
+      disabled={false}
+      rowNotes={NO_ROW_NOTES}
+      staleRefusal={null}
+      namePlaceholder="OPENAI_API_KEY"
+      emptyLabel="No environment variables."
+      onCommit={async (_oldKey, key, value) => {
+        typed.current = value;
+        await setOverride.mutateAsync({
+          providerId: PROVIDER_ID,
+          key,
+          executableWriteGrant: null,
+        });
+      }}
+      onDelete={() => undefined}
+    />
+  );
+}
+
+/** Renders the page with a variable typed in and its Apply button ready. */
+function renderEnvOverridePage(harness: SaveHarness): {
+  readonly apply: () => void;
+  readonly closePage: () => void;
+} {
+  const view = render(harness.wrapper({ children: <EnvOverridePage /> }));
+  fireEvent.click(screen.getByRole("button", { name: "Add a variable" }));
+  fireEvent.change(screen.getByLabelText("New variable name"), {
+    target: { value: "CODEX_API_KEY" },
+  });
+  fireEvent.change(screen.getByLabelText("New variable value"), {
+    target: { value: "new-value" },
+  });
+  return {
+    apply: () =>
+      fireEvent.click(screen.getByRole("button", { name: "Apply variable" })),
+    closePage: () => view.rerender(harness.wrapper({ children: null })),
+  };
+}
+
+/** The same account signing out and in again within one render batch. */
+function reenterSameAccountNow(): void {
+  authIdentityGeneration += 1;
+  useAuthStore.getState().setSignedOut();
+  authIdentityGeneration += 1;
+  setAccount(ACCOUNT_A);
+}
+
+const stopWatching: (() => void)[] = [];
+
+/** Whether any record was ever remembered from now on, even one removed again. */
+function watchRemembered(): () => boolean {
+  let remembered = false;
+  stopWatching.push(
+    useSettingsSaveMemoryStore.subscribe((state) => {
+      if (Object.keys(state.records).length > 0) remembered = true;
+    }),
+  );
+  return () => remembered;
+}
+
+/** The save's own mutation has ended, however it ended. */
+async function waitForSaveToEnd(harness: SaveHarness): Promise<void> {
+  await waitFor(() => {
+    const mutations = harness.queryClient.getMutationCache().getAll();
+    expect(mutations.length).toBeGreaterThan(0);
+    expect(
+      mutations.every((mutation) => mutation.state.status !== "pending"),
+    ).toBe(true);
+  });
+}
+
+function expectNothingSent(harness: SaveHarness): void {
+  expect(harness.saveRequests).toEqual([]);
+  expect(itemWrites(harness)).toEqual([]);
+  expect(harness.recordsAtSend).toEqual([]);
+}
+
+const ENV_FAILED_TOAST = "Couldn't save the variable.";
+const ENV_FAILED_LINE = "Couldn't save this variable.";
+
 function storedRows(accountId: string): readonly string[] {
   const prefix = `${settingsSaveMemoryKey(accountId)}:records:`;
   const rows: string[] = [];
@@ -1179,6 +1266,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  for (const stop of stopWatching.splice(0)) stop();
   for (const harness of activeHarnesses.splice(0)) harness.dispose();
   addressableHostMock.id = HOST_ID;
   vi.restoreAllMocks();
@@ -1699,25 +1787,33 @@ describe("settings-save callers", () => {
     });
     await waitFor(() => expect(addressSpy).toHaveBeenCalled());
     await signOutAndReenterSameAccount();
+    let refusal: unknown = null;
     await act(async () => {
       itemsGate.resolve(answer);
-      await expect(deleting).rejects.toBeInstanceOf(HostRequestAbortedError);
+      refusal = await deleting.then(
+        () => null,
+        (error: unknown) => error,
+      );
     });
     await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
 
+    if (!(refusal instanceof SettingsSaveSignInEndedError))
+      throw new Error("the delete was not refused as an ended sign-in");
+    // Nothing of the press left, so the refusal says it was never sent.
+    expect(wasRequestNotSent(refusal)).toBe(true);
     expect(harness.saveRequests).toEqual([]);
     expect(harness.recordsAtSend).toEqual([]);
     expect(records()).toEqual([]);
   }
 
-  it("does not send a delete whose base read answers after same-account re-entry", async () => {
+  it("refuses a delete whose base read answers after same-account re-entry, and sends nothing", async () => {
     await runSameAccountReentryReadCase({
       status: 200,
       text: JSON.stringify({ items: [row("macos", "old-value", 3)] }),
     });
   });
 
-  it("does not send a delete whose base read fails after same-account re-entry", async () => {
+  it("refuses a delete whose base read fails after same-account re-entry, and sends nothing", async () => {
     await runSameAccountReentryReadCase({ status: 503, text: "" });
   });
 
@@ -3490,6 +3586,11 @@ describe("on a computer running Personal", () => {
       expect(harness.saveRequests).toEqual([]);
     });
 
+    function removeThroughDialog(): void {
+      fireEvent.click(screen.getByRole("button", { name: "Remove profile" }));
+      fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    }
+
     const LEFT =
       "These settings no longer apply to this computer. Nothing was saved.";
     const NOT_READ_YET =
@@ -3535,33 +3636,48 @@ describe("on a computer running Personal", () => {
           true,
           placement,
         );
+        const profile = editableManagedProfile(true);
         harness.state.listedProviders = [
-          {
-            ...providerMutationState("claude-code"),
-            profiles: [editableManagedProfile(true)],
-          },
+          { ...providerMutationState("claude-code"), profiles: [profile] },
         ];
-        const { result } = renderHook(
-          () => useRemoveProviderProfileForClient(harness.client),
-          { wrapper: harness.wrapper },
-        );
+        const toastError = vi.spyOn(toast, "error");
+        renderManagedProfileDialog(harness, profile);
         await waitForPreparedReads(harness, "managed_profile");
 
-        let failure: unknown = null;
-        await act(async () => {
-          await result.current
-            .mutateAsync({ providerId: "claude-code", profileId: "p1" })
-            .catch((error: unknown) => {
-              failure = error;
-            });
-        });
+        removeThroughDialog();
 
-        expect(failure).toBeInstanceOf(HostRpcError);
-        expect(failure).toHaveProperty("message", message);
+        await waitFor(() => expect(toastError).toHaveBeenCalledWith(message));
+        expect(toastError).not.toHaveBeenCalledWith("Couldn't remove profile.");
         expect(itemWrites(harness)).toEqual([]);
         expect(harness.saveRequests).toEqual([]);
       },
     );
+
+    it("says the account could not be removed when its sign-in ended while the computer's list was read, and writes nothing", async () => {
+      const harness = namedProfileHarness(true);
+      const profile = editableManagedProfile(true);
+      harness.state.listedProviders = [
+        { ...providerMutationState("claude-code"), profiles: [profile] },
+      ];
+      const toastError = vi.spyOn(toast, "error");
+      renderManagedProfileDialog(harness, profile);
+      await waitForPreparedReads(harness, "managed_profile");
+      const listAnswered = deferred<void>();
+      harness.state.providersListGate = listAnswered;
+
+      removeThroughDialog();
+      await waitFor(() => expect(harness.state.providersListGate).toBeNull());
+      await signOutAndReenterSameAccount();
+      listAnswered.resolve(undefined);
+
+      await waitFor(() =>
+        expect(toastError).toHaveBeenCalledWith("Couldn't remove profile."),
+      );
+      expect(screen.getByText("Couldn't remove profile.")).toBeTruthy();
+      expect(screen.queryByText(/sign-in ended/)).toBeNull();
+      expect(itemWrites(harness)).toEqual([]);
+      expect(harness.saveRequests).toEqual([]);
+    });
 
     it.each([
       {
@@ -3813,5 +3929,178 @@ describe("on a computer running Personal", () => {
       ]);
       expect(harness.saveRequests).toEqual([]);
     });
+  });
+});
+
+describe("a press whose sign-in ended", () => {
+  it("says so on the page for a press made before its computer's environment is read, when the sign-in ended before the follow began", async () => {
+    const harness = makeSaveHarness({});
+    const toastError = vi.spyOn(toast, "error");
+    const page = renderEnvOverridePage(harness);
+
+    act(() => {
+      page.apply();
+      reenterSameAccountNow();
+    });
+
+    expect(await screen.findByText(ENV_FAILED_LINE)).toBeTruthy();
+    expect(toastError).toHaveBeenCalledWith(ENV_FAILED_TOAST);
+    expectNothingSent(harness);
+  });
+
+  it("says so on the page when the sign-in ended while the hold was hashed, and sends nothing", async () => {
+    const harness = makeSaveHarness({});
+    const digest = deferred<string>();
+    const digestSpy = vi
+      .spyOn(environmentReview, "settingValueDigest")
+      .mockReturnValue(digest.promise);
+    const toastError = vi.spyOn(toast, "error");
+    const page = renderEnvOverridePage(harness);
+    await waitForPreparedReads(harness, "env_override");
+    act(() => page.apply());
+    await waitFor(() => expect(digestSpy).toHaveBeenCalled());
+
+    await signOutAndReenterSameAccount();
+    act(() => digest.resolve("held-digest"));
+
+    expect(await screen.findByText(ENV_FAILED_LINE)).toBeTruthy();
+    expect(toastError).toHaveBeenCalledWith(ENV_FAILED_TOAST);
+    expectNothingSent(harness);
+  });
+
+  it("says so on the page when the sign-in ended after the item was read, before anything is remembered", async () => {
+    const harness = makeSaveHarness({});
+    const digestSpy = vi.spyOn(environmentReview, "settingValueDigest");
+    const toastError = vi.spyOn(toast, "error");
+    const remembered = watchRemembered();
+    const page = renderEnvOverridePage(harness);
+    await waitForPreparedReads(harness, "env_override");
+    const baseAddress = settingsSaveMapping.settingsSaveBaseAddress;
+    vi.spyOn(settingsSaveMapping, "settingsSaveBaseAddress").mockImplementation(
+      (save) => {
+        act(() => reenterSameAccountNow());
+        return baseAddress(save);
+      },
+    );
+
+    act(() => page.apply());
+
+    expect(await screen.findByText(ENV_FAILED_LINE)).toBeTruthy();
+    expect(toastError).toHaveBeenCalledWith(ENV_FAILED_TOAST);
+    expect(digestSpy).not.toHaveBeenCalled();
+    expect(remembered()).toBe(false);
+    expect(records()).toEqual([]);
+    expect(storedRows(ACCOUNT_A)).toEqual([]);
+    expectNothingSent(harness);
+  });
+
+  it("says so on the page when the account's memory moved while the hold was hashed", async () => {
+    const harness = makeSaveHarness({});
+    const digest = deferred<string>();
+    const digestSpy = vi
+      .spyOn(environmentReview, "settingValueDigest")
+      .mockReturnValue(digest.promise);
+    const toastError = vi.spyOn(toast, "error");
+    const remembered = watchRemembered();
+    const page = renderEnvOverridePage(harness);
+    await waitForPreparedReads(harness, "env_override");
+    act(() => page.apply());
+    await waitFor(() => expect(digestSpy).toHaveBeenCalled());
+
+    useSettingsSaveMemoryStore.persist.setOptions({
+      name: settingsSaveMemoryKey(ACCOUNT_B),
+    });
+    act(() => digest.resolve("held-digest"));
+
+    expect(await screen.findByText(ENV_FAILED_LINE)).toBeTruthy();
+    expect(toastError).toHaveBeenCalledWith(ENV_FAILED_TOAST);
+    expect(remembered()).toBe(false);
+    expectNothingSent(harness);
+  });
+
+  it("says so on the page when the account's memory moved as the hold was remembered", async () => {
+    const harness = makeSaveHarness({});
+    const toastError = vi.spyOn(toast, "error");
+    const page = renderEnvOverridePage(harness);
+    await waitForPreparedReads(harness, "env_override");
+    stopWatching.push(
+      useSettingsSaveMemoryStore.subscribe((state) => {
+        if (Object.keys(state.records).length === 0) return;
+        useSettingsSaveMemoryStore.persist.setOptions({
+          name: settingsSaveMemoryKey(ACCOUNT_B),
+        });
+      }),
+    );
+
+    act(() => page.apply());
+
+    expect(await screen.findByText(ENV_FAILED_LINE)).toBeTruthy();
+    expect(toastError).toHaveBeenCalledWith(ENV_FAILED_TOAST);
+    expectNothingSent(harness);
+  });
+
+  it("takes the toast down when another account signs in after it was shown", async () => {
+    const harness = makeSaveHarness({});
+    const digest = deferred<string>();
+    const digestSpy = vi
+      .spyOn(environmentReview, "settingValueDigest")
+      .mockReturnValue(digest.promise);
+    const toastError = vi.spyOn(toast, "error");
+    const dismiss = vi.spyOn(toast, "dismiss");
+    const page = renderEnvOverridePage(harness);
+    await waitForPreparedReads(harness, "env_override");
+    act(() => page.apply());
+    await waitFor(() => expect(digestSpy).toHaveBeenCalled());
+    await signOutAndReenterSameAccount();
+    act(() => digest.resolve("held-digest"));
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith(ENV_FAILED_TOAST),
+    );
+    const shown: unknown = toastError.mock.results[0]?.value;
+    expect(dismiss).not.toHaveBeenCalledWith(shown);
+
+    act(() => setAccount(ACCOUNT_B));
+
+    expect(dismiss).toHaveBeenCalledWith(shown);
+  });
+
+  it("tells a page nothing when another account signed in before the press was followed", async () => {
+    const harness = makeSaveHarness({});
+    const toastError = vi.spyOn(toast, "error");
+    const page = renderEnvOverridePage(harness);
+    await waitForPreparedReads(harness, "env_override");
+
+    act(() => {
+      setAccount(ACCOUNT_B);
+      page.apply();
+    });
+    await waitForSaveToEnd(harness);
+
+    expect(screen.queryByText(ENV_FAILED_LINE)).toBeNull();
+    expect(toastError).not.toHaveBeenCalled();
+    expectNothingSent(harness);
+    expect(records()).toEqual([]);
+  });
+
+  it("tells nothing once the page is gone when the same account signs in again", async () => {
+    const harness = makeSaveHarness({});
+    const digest = deferred<string>();
+    const digestSpy = vi
+      .spyOn(environmentReview, "settingValueDigest")
+      .mockReturnValue(digest.promise);
+    const toastError = vi.spyOn(toast, "error");
+    const page = renderEnvOverridePage(harness);
+    await waitForPreparedReads(harness, "env_override");
+    act(() => page.apply());
+    await waitFor(() => expect(digestSpy).toHaveBeenCalled());
+
+    page.closePage();
+    await signOutAndReenterSameAccount();
+    act(() => digest.resolve("held-digest"));
+    await waitForSaveToEnd(harness);
+
+    expect(screen.queryByText(ENV_FAILED_LINE)).toBeNull();
+    expect(toastError).not.toHaveBeenCalled();
+    expectNothingSent(harness);
   });
 });

@@ -16,6 +16,7 @@ import {
   hostClientUnavailableError,
   useHostMutation,
 } from "@/hooks/host/use-host-query";
+import { PressLegs, type WritePress } from "@/hooks/use-write-press";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { bytesToBase64 } from "@/lib/composer/image-base64";
 import { ARTIFACT_IMAGE_PREPARE_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/artifact-image-prepare-response-timeout";
@@ -226,6 +227,19 @@ export function useArtifactImageOperations(
 }
 
 /**
+ * An owed image's Finish has no press behind it. The owed-image flow sends it
+ * only through a session of the account that pasted the image, so it checks
+ * no press's sign-in and tells no page.
+ */
+function owedImageWrite(): WritePress {
+  return {
+    signIn: null,
+    notice: { shows: () => false, hold: (dismiss) => dismiss() },
+    legs: new PressLegs(),
+  };
+}
+
+/**
  * The same Prepare and Finish for a caller outside React: an image already in
  * a body whose bytes are owed after the task moved, which outlives its tile.
  */
@@ -261,7 +275,7 @@ export const artifactImageOperationsOutsideReact = {
         idempotencyKey: () => commitKey(operationId, attempt),
       },
       { ...request, operationId, commit: true },
-      null,
+      { write: owedImageWrite(), settings: null },
     ).then(commitAnswer),
   abort: (
     client: ArtifactImageClient,
@@ -276,6 +290,6 @@ export const artifactImageOperationsOutsideReact = {
         idempotencyKey: () => abortKey(operationId),
       },
       { ...request, operationId, commit: false },
-      null,
+      { write: owedImageWrite(), settings: null },
     ).then(abortAnswer),
 };

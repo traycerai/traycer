@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   undoNotice,
   type UndoOutcome,
@@ -7,10 +7,13 @@ import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-m
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
 import {
   invalidateEnvironmentReads,
-  useEnvironmentCloud,
+  onPressedSignIn,
+  useCloudSavePress,
   useEnvironmentHandOver,
+  type PressedCloudSave,
 } from "@/hooks/environment/use-environment-cloud";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { environmentCloudHostError } from "@/lib/environment/environment-cloud-calls";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 import { toastFromHostError } from "@/lib/host-error-toast";
@@ -28,24 +31,31 @@ const UNDO_READS = [
 
 export function useEnvironmentUndoMutation() {
   const queryClient = useQueryClient();
-  const cloud = useEnvironmentCloud();
+  const press = useCloudSavePress();
   const handOver = useEnvironmentHandOver();
   const { environmentId } = usePersonalEnvironment(true);
-  return useMutation<UndoOutcome, HostRpcError, { readonly noticeId: string }>({
+  return usePressCapturedMutation<
+    UndoOutcome,
+    HostRpcError,
+    { readonly noticeId: string },
+    PressedCloudSave
+  >(() => press(null), {
     mutationKey: environmentMutationKeys.undo(),
-    mutationFn: ({ noticeId }) =>
-      withHostQueryErrorBoundary(METHOD, async () => {
-        cloudVerdictPreflight(METHOD)();
-        if (cloud === null || environmentId === null)
-          throw hostClientUnavailableError(METHOD);
-        try {
-          const undone = await undoNotice(cloud(), environmentId, noticeId);
-          await handOver(environmentId);
-          return undone;
-        } catch (error) {
-          throw environmentCloudHostError(METHOD, error);
-        }
-      }),
+    mutationFn: ({ noticeId }, pressed) =>
+      onPressedSignIn(pressed, METHOD, null, (cloud) =>
+        withHostQueryErrorBoundary(METHOD, async () => {
+          cloudVerdictPreflight(METHOD)();
+          if (cloud === null || environmentId === null)
+            throw hostClientUnavailableError(METHOD);
+          try {
+            const undone = await undoNotice(cloud, environmentId, noticeId);
+            await handOver(environmentId);
+            return undone;
+          } catch (error) {
+            throw environmentCloudHostError(METHOD, error);
+          }
+        }),
+      ),
     onSettled: () => {
       void invalidateEnvironmentReads(queryClient, UNDO_READS);
     },

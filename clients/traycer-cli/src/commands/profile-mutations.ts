@@ -19,11 +19,10 @@ import {
   signedOutCliError,
   storedCredentialRejectedCliError,
 } from "../internal/host-door-words";
+import { handSaveToRunningHost } from "../internal/config-host-write";
 import {
-  callHostRpcAtResolvedEndpoint,
   callHostRpcWithDispatch,
   PLAIN_DISPATCH,
-  resolveEndpoint,
   toAgentCliError,
   type HostRpcDispatch,
 } from "../internal/host-rpc";
@@ -107,30 +106,8 @@ async function withRecordSignIn<Answer extends { readonly kind: string }>(
     },
   );
   if (answer.kind === "ok")
-    await handRecordWriteToHost(listedAuth, environmentId);
+    await handSaveToRunningHost(listedAuth, environmentId);
   return answer;
-}
-
-/**
- * The running host draws a record's row, and admits turns on it, from its own
- * copy of the record list, which no shared file stands in for, so an accepted
- * write is handed to it from any session, an agent's included.
- */
-async function handRecordWriteToHost(
-  listedAuth: HostAuth,
-  environmentId: string,
-): Promise<void> {
-  try {
-    await callHostRpcAtResolvedEndpoint(
-      "environment.readNow",
-      { environmentId },
-      await resolveEndpoint(),
-      listedAuth,
-      PLAIN_DISPATCH,
-    );
-  } catch {
-    // The write stands; the host's bell brings it.
-  }
 }
 
 function recordActionError(
@@ -180,6 +157,8 @@ export function buildProfileRenameCommand(opts: {
           nameProfileRecordViaHttp(
             baseUrl,
             token,
+            // A CLI command runs on the one sign-in it read.
+            () => true,
             recordEnvironmentId,
             providerId,
             profileId,
@@ -288,6 +267,8 @@ async function setRecordEnabled(
     setProfileRecordEnabledViaHttp(
       baseUrl,
       token,
+      // A CLI command runs on the one sign-in it read.
+      () => true,
       environmentId,
       GUI_HARNESS_BY_PROVIDER_ID[providerId],
       profileId,
@@ -389,6 +370,8 @@ export function buildProfileRemoveCommand(opts: {
           removeProfileRecordViaHttp(
             baseUrl,
             token,
+            // A CLI command runs on the one sign-in it read.
+            () => true,
             target.environmentId,
             providerId,
             profileId,

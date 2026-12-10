@@ -138,7 +138,8 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
 }));
 
 vi.mock("@/lib/host/use-worktree-delete-stream-transport", () => ({
-  useWorktreeDeleteStreamTransportFactory: () => mocks.openStreamTransport,
+  useWorktreeDeleteStreamTransportFactory: () => () =>
+    mocks.openStreamTransport,
 }));
 
 vi.mock("@/lib/epics/run-worktree-cleanup", async (importOriginal) => ({

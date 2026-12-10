@@ -2114,7 +2114,7 @@ describe("runStagedSandbox for a pending send that holds a durable Stop", () => 
       onTestFinished(() => catalogue.resolve(catalogueAnswer));
       const { auth, deps } = harness({}, true);
       const generation = vi
-        .spyOn(auth, "getSandboxSessionGeneration")
+        .spyOn(auth, "getAccountGeneration")
         .mockReturnValue(1);
       vi.spyOn(auth, "getSandboxCatalogue").mockImplementationOnce(() => {
         preflight.resolve();

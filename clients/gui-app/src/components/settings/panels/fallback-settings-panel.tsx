@@ -701,7 +701,11 @@ function FallbackPolicyEditor(props: {
           });
         })
         .catch((error: unknown) => {
-          if (reportedSaveFailure(error) === null) {
+          const reported = reportedSaveFailure(
+            error,
+            refusedWithoutReason("draft"),
+          );
+          if (reported === null) {
             setOverrideOrigins((origins) => {
               const nextOrigins = new Map(origins);
               nextOrigins.delete(requestId);
@@ -710,7 +714,7 @@ function FallbackPolicyEditor(props: {
             dispatch({ type: "save-abandoned", requestId });
             return;
           }
-          const failure = classifyFallbackSaveFailure(error, "draft");
+          const failure = classifyFallbackSaveFailure(reported, "draft");
           dispatch({
             type: "save-failed",
             requestId,
