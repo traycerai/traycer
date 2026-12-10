@@ -75,170 +75,168 @@ export interface SplitTabItemProps {
  * is selected, the focused member is raised and the accent underline runs
  * under the control and the other member (`SplitMemberChrome`).
  */
-export const SplitTabItem = memo(
-  function SplitTabItem(props: SplitTabItemProps): ReactNode {
-    const dropData = useMemo<HeaderTabSlotDropData>(
-      () => ({
-        kind: HEADER_TAB_SLOT_DND_TYPE,
-        index: props.stripIndex,
-        isTrailing: false,
-      }),
-      [props.stripIndex],
-    );
-    const { setNodeRef } = useDroppable({
-      id: getHeaderStripItemSlotDropId(props.item.id),
-      data: dropData,
-    });
-    const isDragging = useEpicDndStore(
-      (state) =>
-        state.activeHeaderTab !== null &&
-        state.activeHeaderTab.stripItemId === props.item.id,
-    );
-    // While the selection slides here, the traveller draws the joined box.
-    const concealed = useConcealedForTravel(props.item.id);
-    const joinPane = useHeaderSplitJoinPane(props.item);
-    const joined =
-      props.isActive && !isDragging && !concealed ? joinPane : null;
-    const quickActionsTab =
-      memberTab(props.item.left) ?? memberTab(props.item.right);
+const splitTabItemPropsEqual = stripItemPinPropsEqual<SplitTabItemProps>(
+  (props) => stripItemTabs(props.item),
+);
 
-    const transition = useHeaderTabDisplacementTransition();
-    // A split group is a strip item like any other, so it takes part in the
-    // commit re-base like any other. It rendered its own `animate={{x}}` frame
-    // and was therefore never registered - which made the widest item in the
-    // strip exempt from every commit, in both directions, while its neighbours
-    // were corrected.
-    const frameRef = useRef<HTMLDivElement | null>(null);
-    const x = useStripItemDisplacement({
-      nodeRef: frameRef,
-      offset: props.offsetX,
-      transition,
-    });
-    const groupJoining = useStripItemJoining(props.item.id);
-    const setFrameRef = useCallback(
-      (node: HTMLDivElement | null) => {
-        frameRef.current = node;
-        setNodeRef(node);
-      },
-      [setNodeRef],
-    );
-    // A reopened split comes back through either of its tabs' marks.
-    useStripEntrance(
-      frameRef,
-      [memberTab(props.item.left), memberTab(props.item.right)]
-        .flatMap((tab) => (tab === null ? [] : [tabRefKey(tab)]))
-        .join(" "),
-      "tab",
-    );
-    return (
-      <m.div
-        ref={setFrameRef}
-        initial={false}
-        animate={{ opacity: isDragging ? 0 : 1 }}
-        style={{ x }}
-        // Explicit x from the drag model - deliberately NOT `layout="position"`
-        // plus CSS `order`. That pairing strands a translateX when the item set
-        // changes under an in-flight projection; binding x to state makes the
-        // class unrepresentable rather than merely currently unreachable.
-        transition={transition}
-        // A split group is one strip item, but it is never a merge target: the
-        // pair target carries a single TabRef and a two-ref item has no
-        // unambiguous one. Passing over it reorders.
-        data-strip-item-id={props.item.id}
-        data-strip-item-mergeable="false"
-        data-group-joining={groupJoining}
-        role="group"
-        aria-label="Split tab group"
-        data-testid={`split-tab-group-${props.item.id}`}
-        data-active={props.isActive ? "true" : "false"}
-        // Two ordinary tab footprints plus the leading quick-actions control.
-        // The extra width keeps that control from stealing either title's
-        // share. Capped by viewport width (not just the rem ceiling) so the
-        // frame stays fluid on narrow windows instead of pinning to 31rem.
-        className="group/joining relative flex w-[min(60vw,31rem)] min-w-[min(60vw,26.25rem)] group-data-[tab-layout=shrink]/strip:min-w-36 max-w-[min(60vw,31rem)] flex-[1_1_min(60vw,31rem)] items-end [container-type:inline-size]"
-      >
-        <SplitTabLayout
-          splitId={props.item.id}
-          selectedSide={props.isActive ? props.item.focusedSide : null}
-          joined={joined}
-          control={
-            quickActionsTab === null ? null : (
-              <SplitQuickActions
-                splitId={props.item.id}
-                tab={quickActionsTab}
-                focusedSide={props.item.focusedSide}
-                engaged={props.isActive}
-                placement="top-bar"
-                onSplitCommand={props.onSplitCommand}
-              />
-            )
-          }
-          left={
-            <SplitMember
-              member={props.item.left}
-              partner={memberTab(props.item.right)}
-              side="left"
-              focused={
-                props.isActive ? props.item.focusedSide === "left" : false
-              }
-              stripItemId={props.item.id}
-              stripIndex={props.stripIndex}
-              memberIndex={props.leftMemberIndex}
-              onClose={props.onClose}
-              onCloseOtherTabs={props.onCloseOtherTabs}
-              onDuplicateTab={props.onDuplicateTab}
-              canCloseOtherTabs={props.canCloseOtherTabs}
-              onOpenInNewWindow={props.onOpenInNewWindow}
-              canOpenInNewWindow={props.canOpenInNewWindow}
+export const SplitTabItem = memo(function SplitTabItem(
+  props: SplitTabItemProps,
+): ReactNode {
+  const dropData = useMemo<HeaderTabSlotDropData>(
+    () => ({
+      kind: HEADER_TAB_SLOT_DND_TYPE,
+      index: props.stripIndex,
+      isTrailing: false,
+    }),
+    [props.stripIndex],
+  );
+  const { setNodeRef } = useDroppable({
+    id: getHeaderStripItemSlotDropId(props.item.id),
+    data: dropData,
+  });
+  const isDragging = useEpicDndStore(
+    (state) =>
+      state.activeHeaderTab !== null &&
+      state.activeHeaderTab.stripItemId === props.item.id,
+  );
+  // While the selection slides here, the traveller draws the joined box.
+  const concealed = useConcealedForTravel(props.item.id);
+  const joinPane = useHeaderSplitJoinPane(props.item);
+  const joined = props.isActive && !isDragging && !concealed ? joinPane : null;
+  const quickActionsTab =
+    memberTab(props.item.left) ?? memberTab(props.item.right);
+
+  const transition = useHeaderTabDisplacementTransition();
+  // A split group is a strip item like any other, so it takes part in the
+  // commit re-base like any other. It rendered its own `animate={{x}}` frame
+  // and was therefore never registered - which made the widest item in the
+  // strip exempt from every commit, in both directions, while its neighbours
+  // were corrected.
+  const frameRef = useRef<HTMLDivElement | null>(null);
+  const x = useStripItemDisplacement({
+    nodeRef: frameRef,
+    offset: props.offsetX,
+    transition,
+  });
+  const groupJoining = useStripItemJoining(props.item.id);
+  const setFrameRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      frameRef.current = node;
+      setNodeRef(node);
+    },
+    [setNodeRef],
+  );
+  // A reopened split comes back through either of its tabs' marks.
+  useStripEntrance(
+    frameRef,
+    [memberTab(props.item.left), memberTab(props.item.right)]
+      .flatMap((tab) => (tab === null ? [] : [tabRefKey(tab)]))
+      .join(" "),
+    "tab",
+  );
+  return (
+    <m.div
+      ref={setFrameRef}
+      initial={false}
+      animate={{ opacity: isDragging ? 0 : 1 }}
+      style={{ x }}
+      // Explicit x from the drag model - deliberately NOT `layout="position"`
+      // plus CSS `order`. That pairing strands a translateX when the item set
+      // changes under an in-flight projection; binding x to state makes the
+      // class unrepresentable rather than merely currently unreachable.
+      transition={transition}
+      // A split group is one strip item, but it is never a merge target: the
+      // pair target carries a single TabRef and a two-ref item has no
+      // unambiguous one. Passing over it reorders.
+      data-strip-item-id={props.item.id}
+      data-strip-item-mergeable="false"
+      data-group-joining={groupJoining}
+      role="group"
+      aria-label="Split tab group"
+      data-testid={`split-tab-group-${props.item.id}`}
+      data-active={props.isActive ? "true" : "false"}
+      // Two ordinary tab footprints plus the leading quick-actions control.
+      // The extra width keeps that control from stealing either title's
+      // share. Capped by viewport width (not just the rem ceiling) so the
+      // frame stays fluid on narrow windows instead of pinning to 31rem.
+      className="group/joining relative flex w-[min(60vw,31rem)] min-w-[min(60vw,26.25rem)] group-data-[tab-layout=shrink]/strip:min-w-36 max-w-[min(60vw,31rem)] flex-[1_1_min(60vw,31rem)] items-end [container-type:inline-size]"
+    >
+      <SplitTabLayout
+        splitId={props.item.id}
+        selectedSide={props.isActive ? props.item.focusedSide : null}
+        joined={joined}
+        control={
+          quickActionsTab === null ? null : (
+            <SplitQuickActions
+              splitId={props.item.id}
+              tab={quickActionsTab}
+              focusedSide={props.item.focusedSide}
+              engaged={props.isActive}
+              placement="top-bar"
               onSplitCommand={props.onSplitCommand}
-              showDropIndicatorBefore={props.showDropIndicatorBefore}
-              showDropIndicatorAfter={false}
-              taskPinnedStates={props.taskPinnedStates}
-              pendingSetPinnedEpicIds={props.pendingSetPinnedEpicIds}
-              onSetTaskPinned={props.onSetTaskPinned}
-              onTaskPinMenuOpen={props.onTaskPinMenuOpen}
             />
-          }
-          right={
-            <SplitMember
-              member={props.item.right}
-              partner={memberTab(props.item.left)}
-              side="right"
-              focused={
-                props.isActive ? props.item.focusedSide === "right" : false
-              }
-              stripItemId={props.item.id}
-              stripIndex={props.stripIndex}
-              memberIndex={props.rightMemberIndex}
-              onClose={props.onClose}
-              onCloseOtherTabs={props.onCloseOtherTabs}
-              onDuplicateTab={props.onDuplicateTab}
-              canCloseOtherTabs={props.canCloseOtherTabs}
-              onOpenInNewWindow={props.onOpenInNewWindow}
-              canOpenInNewWindow={props.canOpenInNewWindow}
-              onSplitCommand={props.onSplitCommand}
-              showDropIndicatorBefore={false}
-              showDropIndicatorAfter={props.showDropIndicatorAfter}
-              taskPinnedStates={props.taskPinnedStates}
-              pendingSetPinnedEpicIds={props.pendingSetPinnedEpicIds}
-              onSetTaskPinned={props.onSetTaskPinned}
-              onTaskPinMenuOpen={props.onTaskPinMenuOpen}
-            />
-          }
-        />
-        {/*
+          )
+        }
+        left={
+          <SplitMember
+            member={props.item.left}
+            partner={memberTab(props.item.right)}
+            side="left"
+            focused={props.isActive ? props.item.focusedSide === "left" : false}
+            stripItemId={props.item.id}
+            stripIndex={props.stripIndex}
+            memberIndex={props.leftMemberIndex}
+            onClose={props.onClose}
+            onCloseOtherTabs={props.onCloseOtherTabs}
+            onDuplicateTab={props.onDuplicateTab}
+            canCloseOtherTabs={props.canCloseOtherTabs}
+            onOpenInNewWindow={props.onOpenInNewWindow}
+            canOpenInNewWindow={props.canOpenInNewWindow}
+            onSplitCommand={props.onSplitCommand}
+            showDropIndicatorBefore={props.showDropIndicatorBefore}
+            showDropIndicatorAfter={false}
+            taskPinnedStates={props.taskPinnedStates}
+            pendingSetPinnedEpicIds={props.pendingSetPinnedEpicIds}
+            onSetTaskPinned={props.onSetTaskPinned}
+            onTaskPinMenuOpen={props.onTaskPinMenuOpen}
+          />
+        }
+        right={
+          <SplitMember
+            member={props.item.right}
+            partner={memberTab(props.item.left)}
+            side="right"
+            focused={
+              props.isActive ? props.item.focusedSide === "right" : false
+            }
+            stripItemId={props.item.id}
+            stripIndex={props.stripIndex}
+            memberIndex={props.rightMemberIndex}
+            onClose={props.onClose}
+            onCloseOtherTabs={props.onCloseOtherTabs}
+            onDuplicateTab={props.onDuplicateTab}
+            canCloseOtherTabs={props.canCloseOtherTabs}
+            onOpenInNewWindow={props.onOpenInNewWindow}
+            canOpenInNewWindow={props.canOpenInNewWindow}
+            onSplitCommand={props.onSplitCommand}
+            showDropIndicatorBefore={false}
+            showDropIndicatorAfter={props.showDropIndicatorAfter}
+            taskPinnedStates={props.taskPinnedStates}
+            pendingSetPinnedEpicIds={props.pendingSetPinnedEpicIds}
+            onSetTaskPinned={props.onSetTaskPinned}
+            onTaskPinMenuOpen={props.onTaskPinMenuOpen}
+          />
+        }
+      />
+      {/*
         Outside the padded inner row so it lands on the group's own right edge,
         where an ordinary tab's separator sits - not inset against the trailing
         half's label.
       */}
-        <HeaderTabSeparator visible={props.showSeparatorAfter} />
-      </m.div>
-    );
-  },
-  stripItemPinPropsEqual<SplitTabItemProps>((props) =>
-    stripItemTabs(props.item),
-  ),
-);
+      <HeaderTabSeparator visible={props.showSeparatorAfter} />
+    </m.div>
+  );
+}, splitTabItemPropsEqual);
 
 function memberTab(member: HeaderStripMember): HeaderTab | null {
   return member.kind === "tab" ? member.tab : null;

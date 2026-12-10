@@ -1,4 +1,10 @@
-import { useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
+import {
+  useMemo,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+  useCallback,
+} from "react";
 import type { HostNotificationsEntityRef } from "@traycer/protocol/host/notifications/contracts";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import { VERTICAL_STRIP_AXIS } from "@/components/epic-canvas/dnd/strip-axis";
@@ -284,6 +290,15 @@ function useSideStripHandlers(
     onSetTaskPinned,
     onTaskPinMenuOpen,
   } = controller;
+  // Its own callback: made inside the object below, it would change with the
+  // pin batch and hand every row new props.
+  const splitWithMotion = useCallback(
+    (id: TabSplitCommandId, tab: HeaderTab) => {
+      prepareSplitMotion(tab);
+      onSplitCommand(id, tab);
+    },
+    [onSplitCommand],
+  );
   return useMemo(
     () => ({
       onClose,
@@ -292,10 +307,7 @@ function useSideStripHandlers(
       onDuplicateTab,
       onOpenInNewWindow,
       canOpenInNewWindow,
-      onSplitCommand: (id: TabSplitCommandId, tab: HeaderTab) => {
-        prepareSplitMotion(tab);
-        onSplitCommand(id, tab);
-      },
+      onSplitCommand: splitWithMotion,
       taskPinnedStates,
       pendingSetPinnedEpicIds,
       onSetTaskPinned,
@@ -308,7 +320,7 @@ function useSideStripHandlers(
       onDuplicateTab,
       onOpenInNewWindow,
       canOpenInNewWindow,
-      onSplitCommand,
+      splitWithMotion,
       taskPinnedStates,
       pendingSetPinnedEpicIds,
       onSetTaskPinned,

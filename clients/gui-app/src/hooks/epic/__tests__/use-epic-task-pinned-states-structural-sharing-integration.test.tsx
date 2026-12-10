@@ -2,7 +2,7 @@ import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type {
   GetTaskContextsResponse,
   ListTaskLight,
@@ -124,6 +124,7 @@ import {
   useEpicTaskPinnedStates,
   useRetryUnansweredTaskPinReading,
 } from "@/hooks/epic/use-epic-task-pinned-states-query";
+import { hostQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 const PROFILE = { userId: USER_ID, userName: "U", email: "u@example.com" };
@@ -209,5 +210,119 @@ describe("useEpicTaskPinnedStates + useRetryUnansweredTaskPinReading - real useQ
       pinnedKnown: true,
     });
     expect(transport.dispatched).toHaveLength(2);
+  });
+});
+
+describe("useEpicTaskPinnedStates while a changed task list is being asked", () => {
+  afterEach(() => {
+    cleanup();
+    useAuthStore.getState().setSignedOut();
+    vi.restoreAllMocks();
+  });
+
+  /** Holds every `epic.getTaskContexts` request until the case answers it. */
+  function holdRequests(): Array<(value: GetTaskContextsResponse) => void> {
+    const held: Array<(value: GetTaskContextsResponse) => void> = [];
+    vi.spyOn(mockClient, "requestWithSignal").mockImplementation(
+      () =>
+        new Promise<GetTaskContextsResponse>((resolve) => {
+          held.push(resolve);
+        }),
+    );
+    return held;
+  }
+
+  async function renderAnswered() {
+    useAuthStore.getState().setSignedIn(PROFILE, CONTEXT, []);
+    const held = holdRequests();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const view = renderHook(
+      (epicIds: ReadonlyArray<string>) => useEpicTaskPinnedStates(epicIds),
+      {
+        initialProps: ["epic-a", "epic-b"],
+        wrapper: makeWrapper(queryClient),
+      },
+    );
+    act(() => {
+      held[0]?.(
+        response({
+          "epic-a": { pinned: true },
+          "epic-b": { pinned: false },
+        }),
+      );
+    });
+    await waitFor(() => {
+      expect(view.result.current.get("epic-b")?.pinnedKnown).toBe(true);
+    });
+    return { ...view, held };
+  }
+
+  it("keeps the open tasks' readings until the new batch answers", async () => {
+    const { result, rerender, held } = await renderAnswered();
+
+    rerender(["epic-a", "epic-b", "epic-c"]);
+
+    expect(held).toHaveLength(2);
+    expect(result.current.get("epic-a")).toMatchObject({
+      pinned: true,
+      pinnedKnown: true,
+    });
+    expect(result.current.get("epic-b")).toMatchObject({
+      pinned: false,
+      pinnedKnown: true,
+    });
+    expect(result.current.get("epic-c")).toBeUndefined();
+
+    act(() => {
+      held[1]?.(
+        response({
+          "epic-a": { pinned: false },
+          "epic-b": { pinned: false },
+          "epic-c": { pinned: true },
+        }),
+      );
+    });
+    await waitFor(() => {
+      expect(result.current.get("epic-c")?.pinned).toBe(true);
+    });
+    expect(result.current.get("epic-a")?.pinned).toBe(false);
+  });
+
+  it("never stands in an answer the account got through another host", () => {
+    useAuthStore.getState().setSignedIn(PROFILE, CONTEXT, []);
+    const held = holdRequests();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    queryClient.setQueryData(
+      hostQueryKeys.epicTaskContexts("host-2", USER_ID, ["epic-a"]),
+      response({ "epic-a": { pinned: true } }),
+    );
+
+    const { result } = renderHook(() => useEpicTaskPinnedStates(["epic-a"]), {
+      wrapper: makeWrapper(queryClient),
+    });
+
+    expect(held).toHaveLength(1);
+    expect(result.current.size).toBe(0);
+  });
+
+  it("never stands one account's readings in for another's", async () => {
+    const { result, held } = await renderAnswered();
+
+    act(() => {
+      useAuthStore
+        .getState()
+        .setSignedIn(
+          { ...PROFILE, userId: "user-2" },
+          { ...CONTEXT, userId: "user-2" },
+          [],
+        );
+    });
+
+    expect(held).toHaveLength(2);
+    expect(result.current.size).toBe(0);
   });
 });

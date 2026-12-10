@@ -476,46 +476,48 @@ interface HeaderStripTabItemProps extends StripItemPinProps {
   readonly onTaskPinMenuOpen: (epicId: string) => void;
 }
 
-const HeaderStripTabItem = memo(
-  function HeaderStripTabItem(props: HeaderStripTabItemProps): ReactNode {
-    const pinRead = taskPinReadOf(
-      props.tab,
-      props.taskPinnedStates,
-      props.pendingSetPinnedEpicIds,
-    );
-    const dnd = useMemo(
-      () => ({
-        stripItemId: props.itemId,
-        index: props.stripIndex,
-        isDropSlot: true,
-      }),
-      [props.itemId, props.stripIndex],
-    );
-    return (
-      <TabItem
-        tab={props.tab}
-        index={props.index}
-        dnd={dnd}
-        chrome="own"
-        includeMotionFrame
-        offsetX={props.offsetX}
-        isActive={props.isActive}
-        showSeparatorAfter={props.showSeparatorAfter}
-        showDropIndicatorBefore={props.showDropIndicatorBefore}
-        showDropIndicatorAfter={props.showDropIndicatorAfter}
-        onClose={props.onClose}
-        onCloseOtherTabs={props.onCloseOtherTabs}
-        onDuplicateTab={props.onDuplicateTab}
-        canCloseOtherTabs={props.canCloseOtherTabs}
-        onOpenInNewWindow={props.onOpenInNewWindow}
-        canOpenInNewWindow={props.canOpenInNewWindow}
-        onSplitCommand={props.onSplitCommand}
-        taskPinnedState={pinRead.taskPinnedState}
-        isTaskPinPending={pinRead.isTaskPinPending}
-        onSetTaskPinned={props.onSetTaskPinned}
-        onTaskPinMenuOpen={props.onTaskPinMenuOpen}
-      />
-    );
-  },
-  stripItemPinPropsEqual<HeaderStripTabItemProps>((props) => [props.tab]),
-);
+const headerStripTabItemPropsEqual =
+  stripItemPinPropsEqual<HeaderStripTabItemProps>((props) => [props.tab]);
+
+const HeaderStripTabItem = memo(function HeaderStripTabItem(
+  props: HeaderStripTabItemProps,
+): ReactNode {
+  const pinRead = taskPinReadOf(
+    props.tab,
+    props.taskPinnedStates,
+    props.pendingSetPinnedEpicIds,
+  );
+  const dnd = useMemo(
+    () => ({
+      stripItemId: props.itemId,
+      index: props.stripIndex,
+      isDropSlot: true,
+    }),
+    [props.itemId, props.stripIndex],
+  );
+  return (
+    <TabItem
+      tab={props.tab}
+      index={props.index}
+      dnd={dnd}
+      chrome="own"
+      includeMotionFrame
+      offsetX={props.offsetX}
+      isActive={props.isActive}
+      showSeparatorAfter={props.showSeparatorAfter}
+      showDropIndicatorBefore={props.showDropIndicatorBefore}
+      showDropIndicatorAfter={props.showDropIndicatorAfter}
+      onClose={props.onClose}
+      onCloseOtherTabs={props.onCloseOtherTabs}
+      onDuplicateTab={props.onDuplicateTab}
+      canCloseOtherTabs={props.canCloseOtherTabs}
+      onOpenInNewWindow={props.onOpenInNewWindow}
+      canOpenInNewWindow={props.canOpenInNewWindow}
+      onSplitCommand={props.onSplitCommand}
+      taskPinnedState={pinRead.taskPinnedState}
+      isTaskPinPending={pinRead.isTaskPinPending}
+      onSetTaskPinned={props.onSetTaskPinned}
+      onTaskPinMenuOpen={props.onTaskPinMenuOpen}
+    />
+  );
+}, headerStripTabItemPropsEqual);

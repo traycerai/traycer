@@ -100,6 +100,7 @@ describe("combineTaskPinnedStateResults", () => {
           ),
           status: "success",
           isFetching: false,
+          isPlaceholderData: false,
         },
         {
           data: taskContexts(
@@ -110,8 +111,14 @@ describe("combineTaskPinnedStateResults", () => {
           ),
           status: "success",
           isFetching: false,
+          isPlaceholderData: false,
         },
-        { data: undefined, status: "success", isFetching: false },
+        {
+          data: undefined,
+          status: "success",
+          isFetching: false,
+          isPlaceholderData: false,
+        },
       ],
       [["epic-a"], ["epic-b"], []],
     );
@@ -132,6 +139,63 @@ describe("combineTaskPinnedStateResults", () => {
     ]);
   });
 
+  it("reads a current answer over an earlier one standing in, which fills only the rest", () => {
+    const pinnedStates = combineTaskPinnedStateResults(
+      [
+        {
+          data: taskContexts(
+            {
+              first: { status: "found", task: listTaskLight("epic-a", true) },
+            },
+            undefined,
+          ),
+          status: "success",
+          isFetching: false,
+          isPlaceholderData: false,
+        },
+        {
+          data: taskContexts(
+            {
+              first: { status: "found", task: listTaskLight("epic-a", false) },
+              second: { status: "found", task: listTaskLight("epic-b", true) },
+            },
+            undefined,
+          ),
+          status: "success",
+          isFetching: true,
+          isPlaceholderData: true,
+        },
+      ],
+      [["epic-a"], ["epic-b"]],
+    );
+
+    expect(pinnedStates.get("epic-a")?.pinned).toBe(true);
+    expect(pinnedStates.get("epic-b")?.pinned).toBe(true);
+  });
+
+  it("takes only its own chunk's ids from an answer standing in, and leaves the rest absent", () => {
+    const pinnedStates = combineTaskPinnedStateResults(
+      [
+        {
+          data: taskContexts(
+            {
+              first: { status: "found", task: listTaskLight("epic-a", true) },
+              other: { status: "found", task: listTaskLight("epic-x", true) },
+            },
+            undefined,
+          ),
+          status: "success",
+          isFetching: true,
+          isPlaceholderData: true,
+        },
+      ],
+      [["epic-a", "epic-b"]],
+    );
+
+    // "epic-b" is still being asked: absent, so its menu keeps loading.
+    expect([...pinnedStates.keys()]).toEqual(["epic-a"]);
+  });
+
   it("marks a row local when the host's localHomedTaskIds names it", () => {
     // The populated arm: `localHomedTaskIds` is a real answer that must flip
     // `home` to `"local"` for exactly the ids it names.
@@ -146,6 +210,7 @@ describe("combineTaskPinnedStateResults", () => {
           ),
           status: "success",
           isFetching: false,
+          isPlaceholderData: false,
         },
       ],
       [["epic-a"]],
@@ -175,6 +240,7 @@ describe("combineTaskPinnedStateResults", () => {
           ),
           status: "success",
           isFetching: false,
+          isPlaceholderData: false,
         },
       ],
       [["epic-a"]],
@@ -212,15 +278,31 @@ describe("combineTaskPinnedStateResults - unanswered vs still-in-flight", () => 
           ),
           status: "success",
           isFetching: false,
+          isPlaceholderData: false,
         },
         // A whole chunk errored - settled, with no data at all.
-        { data: undefined, status: "error", isFetching: false },
+        {
+          data: undefined,
+          status: "error",
+          isFetching: false,
+          isPlaceholderData: false,
+        },
         // In flight: a first fetch, or a background refetch of a previously
         // successful query. `isFetching` alone is what keeps this out.
-        { data: undefined, status: "pending", isFetching: true },
+        {
+          data: undefined,
+          status: "pending",
+          isFetching: true,
+          isPlaceholderData: false,
+        },
         // Never asked at all (disabled, or not yet enabled): pending and not
         // fetching.
-        { data: undefined, status: "pending", isFetching: false },
+        {
+          data: undefined,
+          status: "pending",
+          isFetching: false,
+          isPlaceholderData: false,
+        },
       ],
       [["epic-a", "epic-b"], ["epic-c", "epic-d"], ["epic-e"], ["epic-f"]],
     );
@@ -813,6 +895,45 @@ describe("useRetryUnansweredTaskPinReading", () => {
 
     stopUnanswered();
     stopAnswered();
+  });
+
+  it("keeps one callback as the ids change, and re-asks the chunk the epic is in now", async () => {
+    useAuthStore.getState().setSignedIn(PROFILE, CONTEXT, []);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const { result, rerender } = renderHook(
+      (epicIds: ReadonlyArray<string>) =>
+        useRetryUnansweredTaskPinReading(epicIds),
+      { initialProps: ["epic-a"], wrapper: wrapper(queryClient) },
+    );
+    const retry = result.current;
+
+    // "epic-b" opens: the strip now asks for both in one chunk, which settles
+    // without resolving either.
+    rerender(["epic-a", "epic-b"]);
+    expect(result.current).toBe(retry);
+    let fetches = 0;
+    const observer = new QueryObserver<GetTaskContextsResponse>(queryClient, {
+      queryKey: hostQueryKeys.epicTaskContexts(HOST_ID, USER_ID, [
+        "epic-a",
+        "epic-b",
+      ]),
+      queryFn: () => {
+        fetches += 1;
+        return Promise.resolve(taskContexts({}, undefined));
+      },
+      staleTime: Infinity,
+    });
+    const stop = observer.subscribe(() => undefined);
+    await waitFor(() => {
+      expect(observer.getCurrentResult().isFetching).toBe(false);
+    });
+
+    retry("epic-b");
+
+    expect(fetches).toBe(2);
+    stop();
   });
 
   it("does not refetch anything once the query already answered the epic", async () => {

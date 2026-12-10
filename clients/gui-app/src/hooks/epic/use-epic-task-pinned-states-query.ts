@@ -10,6 +10,7 @@ import {
   useQuery,
   useQueryClient,
   type Query,
+  type QueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -21,6 +22,7 @@ import {
   type TaskContextUnknownReason,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { useHostQueries } from "@/hooks/host/use-host-queries";
+import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import {
   useHostNegotiatedMethodVersions,
   type NegotiatedMethodVersion,
@@ -232,6 +234,9 @@ export function useEpicTaskPinnedStates(
   epicIds: ReadonlyArray<string>,
 ): ReadonlyMap<string, TaskPinnedState> {
   const client = useHostClient();
+  const queryClient = useQueryClient();
+  // The host the batch's query keys name (`useHostQueries` keys on it).
+  const { hostId } = useReactiveHostReadiness(client);
   const localHomedEpicIds = useLocalHomedOpenEpicIds(epicIds);
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   // `contextMetadata.userId` admits the local plane and is deliberately not
@@ -303,6 +308,13 @@ export function useEpicTaskPinnedStates(
           previous,
           keepAnsweredOverTransientUnknown(previous, incoming),
         ),
+      // A changed task list re-chunks (the chunks are the sorted ids), so a
+      // chunk can come back under a new key. Until it answers, the answers
+      // this account already received through this host stand in instead of
+      // every tab reading as unasked; the fetch still runs and replaces them.
+      // Read from the cache: `useQueries` gives a new key a new observer,
+      // which is handed no previous data.
+      placeholderData: () => cachedTaskContexts(queryClient, hostId, userId),
     },
     combine,
   });
@@ -320,6 +332,41 @@ export function useEpicTaskPinnedStates(
       ),
     [queried, localHomedEpicIds, localPinReadings, localRows.hostIds],
   );
+}
+
+/**
+ * The task contexts this account received through this host, as one response,
+ * newest answer last. Only answers for a chunk's own ids are read out of it
+ * ({@link combineTaskPinnedStateResults}).
+ */
+function cachedTaskContexts(
+  queryClient: QueryClient,
+  hostId: string | null,
+  userId: string | null,
+): GetTaskContextsResponse | undefined {
+  if (hostId === null || userId === null) return undefined;
+  const answered = queryClient
+    .getQueryCache()
+    .findAll({
+      predicate: (query) =>
+        epicTaskContextsQueryKeyMatchesScope(query.queryKey, {
+          hostId,
+          userId,
+        }),
+    })
+    .sort((a, b) => a.state.dataUpdatedAt - b.state.dataUpdatedAt)
+    .flatMap((query) =>
+      isTaskContextsResponse(query.state.data) ? [query.state.data] : [],
+    );
+  if (answered.length === 0) return undefined;
+  return {
+    tasks: Object.fromEntries(
+      answered.flatMap((response) => Object.entries(response.tasks)),
+    ),
+    localHomedTaskIds: answered.flatMap(
+      (response) => response.localHomedTaskIds ?? [],
+    ),
+  };
 }
 
 /** Local rows for open epics, read from the host holding each live session. */
@@ -576,6 +623,15 @@ export function overlayLocalHomedPinnedStates(
   return overlaid;
 }
 
+/** A stand-in supplies only its own chunk's ids that no current answer resolved. */
+function standInSupplies(
+  chunk: ReadonlySet<string>,
+  resolved: ReadonlyMap<string, TaskPinnedState>,
+  epicId: string,
+): boolean {
+  return chunk.has(epicId) && !resolved.has(epicId);
+}
+
 /**
  * The batch's readings, plus an UNANSWERED entry for every requested id whose
  * batch has settled without resolving it.
@@ -594,15 +650,27 @@ export function combineTaskPinnedStateResults(
   results: ReadonlyArray<
     Pick<
       UseQueryResult<GetTaskContextsResponse, HostRpcError>,
-      "data" | "status" | "isFetching"
+      "data" | "status" | "isFetching" | "isPlaceholderData"
     >
   >,
   requestedTaskIds: ReadonlyArray<ReadonlyArray<string>>,
 ): ReadonlyMap<string, TaskPinnedState> {
   if (results.length === 0) return EMPTY_TASK_PINNED_STATES;
   const pinnedStates = new Map<string, TaskPinnedState>();
-  for (const result of results) {
+  // A stand-in (a re-chunked query's cached answers) fills only ids of its own
+  // chunk that no current answer resolved: an id that moved to a chunk which
+  // has answered reads that answer.
+  const answeredFirst = [
+    ...results.flatMap((result, index) =>
+      result.isPlaceholderData ? [] : [{ result, index }],
+    ),
+    ...results.flatMap((result, index) =>
+      result.isPlaceholderData ? [{ result, index }] : [],
+    ),
+  ];
+  for (const { result, index } of answeredFirst) {
     if (result.data === undefined) continue;
+    const chunk = new Set(requestedTaskIds[index] ?? []);
     // Absent (a pre-`@1.2` host, or one that predates the key) means the host
     // did not answer, so no id is marked local and the pin action keeps
     // exactly its released behaviour. An EMPTY array is a real answer: none.
@@ -614,6 +682,11 @@ export function combineTaskPinnedStateResults(
       const task = resolution.task;
       const epicId = task.epic?.light?.id;
       if (epicId === undefined) continue;
+      if (
+        result.isPlaceholderData &&
+        !standInSupplies(chunk, pinnedStates, epicId)
+      )
+        continue;
       // Carried through rather than collapsed into the boolean. Collapsing it
       // is exactly how the tab strip lost it.
       pinnedStates.set(epicId, {
