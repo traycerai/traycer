@@ -1049,6 +1049,7 @@ function PersonMessageSegment(
       bodyFindUnitId={chatFindA2ASendBodyUnitId(id)}
       isStreaming={isStreaming}
       expectReply={send.expectReply}
+      srLabel={delivery.srLabel}
       status={
         settled ? null : <ToolBadge state={badgeState} endState={endState} />
       }
@@ -1074,6 +1075,8 @@ function PersonMessageText(props: {
   readonly bodyFindUnitId: string;
   readonly isStreaming: boolean;
   readonly expectReply: boolean;
+  /** What the card told a screen reader: that this text was sent, and how it fared. */
+  readonly srLabel: string;
   readonly status: ReactNode;
   readonly deliveryBadge: ReactNode;
   readonly deliveryNote: ReactNode;
@@ -1089,6 +1092,7 @@ function PersonMessageText(props: {
     );
   return (
     <div data-testid="person-message-text" className="flex flex-col gap-1">
+      <span className="sr-only">{props.srLabel}</span>
       <div
         data-chat-find-unit={props.bodyFindUnitId}
         {...{ [SPOKEN_TEXT_ATTR]: "" }}
