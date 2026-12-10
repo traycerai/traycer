@@ -22,13 +22,13 @@ import {
   createOutcomeIsDecidable,
   EPIC_EXISTENCE_POLL_BUDGET_MS,
   pollEpicExistence,
-  resetEpicExistencePollForTests,
   type EpicExistenceClient,
   type EpicExistenceVerdict,
 } from "@/lib/epics/epic-existence-poll";
 
 const EPIC = "epic-1";
 const HOST = "host-1";
+const alwaysCurrent = (): boolean => true;
 
 interface ProbeCall {
   readonly method: string;
@@ -107,7 +107,6 @@ function watchPoll(promise: Promise<EpicExistenceVerdict>): {
 }
 
 afterEach(() => {
-  resetEpicExistencePollForTests();
   vi.useRealTimers();
 });
 
@@ -121,6 +120,7 @@ describe("pollEpicExistence", () => {
       client,
       hostId: HOST,
       epicId: EPIC,
+      isCurrent: alwaysCurrent,
     });
 
     expect(verdict).toBe("exists");
@@ -144,7 +144,12 @@ describe("pollEpicExistence", () => {
       }),
     );
 
-    const promise = pollEpicExistence({ client, hostId: HOST, epicId: EPIC });
+    const promise = pollEpicExistence({
+      client,
+      hostId: HOST,
+      epicId: EPIC,
+      isCurrent: alwaysCurrent,
+    });
     await vi.advanceTimersByTimeAsync(0);
     expect(calls).toHaveLength(1);
 
@@ -161,7 +166,12 @@ describe("pollEpicExistence", () => {
     );
 
     const poll = watchPoll(
-      pollEpicExistence({ client, hostId: HOST, epicId: EPIC }),
+      pollEpicExistence({
+        client,
+        hostId: HOST,
+        epicId: EPIC,
+        isCurrent: alwaysCurrent,
+      }),
     );
     // EXACTLY the budget, not the budget plus slack. Advancing past it was what
     // let the unclamped backoff hide: the schedule's last sleep started at 55s
@@ -184,7 +194,12 @@ describe("pollEpicExistence", () => {
     );
 
     const poll = watchPoll(
-      pollEpicExistence({ client, hostId: HOST, epicId: EPIC }),
+      pollEpicExistence({
+        client,
+        hostId: HOST,
+        epicId: EPIC,
+        isCurrent: alwaysCurrent,
+      }),
     );
     // Sampled one tick SHORT of the deadline, which is the whole point. Taking
     // the baseline at 60,000 ms folds a probe issued at exactly the deadline
@@ -217,7 +232,12 @@ describe("pollEpicExistence", () => {
     );
 
     const poll = watchPoll(
-      pollEpicExistence({ client, hostId: HOST, epicId: EPIC }),
+      pollEpicExistence({
+        client,
+        hostId: HOST,
+        epicId: EPIC,
+        isCurrent: alwaysCurrent,
+      }),
     );
 
     await vi.advanceTimersByTimeAsync(EPIC_EXISTENCE_POLL_BUDGET_MS - 1);
@@ -246,29 +266,99 @@ describe("pollEpicExistence", () => {
       client,
       hostId: HOST,
       epicId: EPIC,
+      isCurrent: alwaysCurrent,
     });
 
     expect(verdict).toBe("unknown");
     expect(calls).toHaveLength(1);
   });
 
-  it("shares one in-flight poll across two concurrent callers for the same host+epic", async () => {
-    let requestCount = 0;
-    const { client } = fakeClient(() => {
-      requestCount += 1;
-      return Promise.resolve({
-        tasks: { [EPIC]: { status: "found", task: {} } },
-      });
+  it("keeps same-pair polls independently owned by their attempts", async () => {
+    const replies = [
+      Promise.withResolvers<{
+        readonly tasks: Record<string, TaskContextRow>;
+      }>(),
+      Promise.withResolvers<{
+        readonly tasks: Record<string, TaskContextRow>;
+      }>(),
+    ];
+    const started = [
+      Promise.withResolvers<void>(),
+      Promise.withResolvers<void>(),
+    ];
+    const { client, calls } = fakeClient((call) => {
+      started[call]?.resolve();
+      const reply = replies[call];
+      if (reply === undefined) throw new Error("unexpected extra probe");
+      return reply.promise;
+    });
+    let firstCurrent = true;
+    const first = pollEpicExistence({
+      client,
+      hostId: HOST,
+      epicId: EPIC,
+      isCurrent: () => firstCurrent,
+    });
+    await started[0]?.promise;
+    const second = pollEpicExistence({
+      client,
+      hostId: HOST,
+      epicId: EPIC,
+      isCurrent: alwaysCurrent,
+    });
+    await started[1]?.promise;
+
+    firstCurrent = false;
+    replies[0]?.resolve({
+      tasks: { [EPIC]: { status: "found", task: {} } },
+    });
+    await expect(first).resolves.toBe("unknown");
+    replies[1]?.resolve({
+      tasks: { [EPIC]: { status: "found", task: {} } },
     });
 
-    const [first, second] = await Promise.all([
-      pollEpicExistence({ client, hostId: HOST, epicId: EPIC }),
-      pollEpicExistence({ client, hostId: HOST, epicId: EPIC }),
-    ]);
+    await expect(second).resolves.toBe("exists");
+    expect(calls).toHaveLength(2);
+  });
 
-    expect(first).toBe("exists");
-    expect(second).toBe("exists");
-    expect(requestCount).toBe(1);
+  it("does not probe when the attempt ended before its first probe", async () => {
+    const { client, calls } = fakeClient(() =>
+      Promise.resolve({ tasks: { [EPIC]: { status: "found", task: {} } } }),
+    );
+    await expect(
+      pollEpicExistence({
+        client,
+        hostId: HOST,
+        epicId: EPIC,
+        isCurrent: () => false,
+      }),
+    ).resolves.toBe("unknown");
+    expect(calls).toHaveLength(0);
+  });
+
+  it("does not accept a found answer after its attempt ends", async () => {
+    const reply = Promise.withResolvers<{
+      readonly tasks: Record<string, TaskContextRow>;
+    }>();
+    const started = Promise.withResolvers<void>();
+    const { client, calls } = fakeClient(() => {
+      started.resolve();
+      return reply.promise;
+    });
+    let current = true;
+    const poll = pollEpicExistence({
+      client,
+      hostId: HOST,
+      epicId: EPIC,
+      isCurrent: () => current,
+    });
+    await started.promise;
+    current = false;
+    reply.resolve({
+      tasks: { [EPIC]: { status: "found", task: {} } },
+    });
+    await expect(poll).resolves.toBe("unknown");
+    expect(calls).toHaveLength(1);
   });
 
   it("client: null answers 'unknown' and registers no poll for a later caller to join", async () => {
@@ -276,6 +366,7 @@ describe("pollEpicExistence", () => {
       client: null,
       hostId: HOST,
       epicId: EPIC,
+      isCurrent: alwaysCurrent,
     });
     expect(verdict).toBe("unknown");
 
@@ -290,7 +381,12 @@ describe("pollEpicExistence", () => {
     );
 
     await expect(
-      pollEpicExistence({ client, hostId: HOST, epicId: EPIC }),
+      pollEpicExistence({
+        client,
+        hostId: HOST,
+        epicId: EPIC,
+        isCurrent: alwaysCurrent,
+      }),
     ).resolves.toBe("exists");
     expect(calls).toHaveLength(1);
   });
@@ -304,6 +400,7 @@ describe("pollEpicExistence", () => {
       client,
       hostId: null,
       epicId: EPIC,
+      isCurrent: alwaysCurrent,
     });
 
     expect(verdict).toBe("unknown");
@@ -584,7 +681,12 @@ describe("a keyed create retried to exhaustion", () => {
       Promise.resolve({ tasks: { [EPIC]: { status: "found", task: {} } } }),
     );
     await expect(
-      pollEpicExistence({ client, hostId: HOST, epicId: EPIC }),
+      pollEpicExistence({
+        client,
+        hostId: HOST,
+        epicId: EPIC,
+        isCurrent: alwaysCurrent,
+      }),
     ).resolves.toBe("exists");
   });
 });
