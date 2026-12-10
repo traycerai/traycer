@@ -28,7 +28,10 @@ vi.mock("@/lib/host/fleet-refresh", () => ({
 }));
 
 import { useDeregisterHostFromAccount } from "@/hooks/auth/use-deregister-host-mutation";
-import { useTeamComputerClaim } from "@/hooks/auth/use-team-computers";
+import {
+  claimFailureText,
+  useTeamComputerClaim,
+} from "@/hooks/auth/use-team-computers";
 import {
   useTeamComputerInstallTokenLatest,
   useTeamComputerInstallTokenMutation,
@@ -120,6 +123,23 @@ describe("the team computer install token whose press's sign-in ended while held
 });
 
 describe("the team computer claim whose press's sign-in ended while held", () => {
+  it("hides a refusal answered after its sign-in ended", async () => {
+    const reply = Promise.withResolvers<{ kind: "not-found" }>();
+    const release = vi
+      .spyOn(held().auth, "releaseTeamComputer")
+      .mockReturnValue(reply.promise);
+    const queryClient = newQueryClient();
+    const { result } = renderHook(
+      () => useTeamComputerClaim(ENVIRONMENT_ID, undefined),
+      { wrapper: clientWrapper(queryClient) },
+    );
+    act(() => result.current.mutate(HOST_ID));
+    await waitFor(() => expect(release).toHaveBeenCalled());
+    await held().switchTo("user-b");
+    reply.resolve({ kind: "not-found" });
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(claimFailureText(result.current.error)).toBeNull();
+  });
   it("is not sent once another account signed in", async () => {
     const release = vi.spyOn(held().auth, "releaseTeamComputer");
     const queryClient = newQueryClient();

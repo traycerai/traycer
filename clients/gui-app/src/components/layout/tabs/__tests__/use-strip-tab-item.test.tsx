@@ -849,6 +849,77 @@ describe("useStripTabItem through a bare presentation", () => {
     }
   });
 
+  it("re-reads the original pool title after an ended direct rename loses its answer", async () => {
+    const signIn = await createRealSignInBinding();
+    try {
+      bound.binding = signIn.binding;
+      const queryClient = new QueryClient({
+        defaultOptions: {
+          queries: { retry: false },
+          mutations: { retry: false },
+        },
+      });
+      const answer = Promise.withResolvers<{ updated: true }>();
+      const requesterFixture = createTitleRequesterFixture();
+      requesterFixture.messenger.setHandlers({
+        "epic.updateTitle": () => answer.promise,
+      });
+      titleRequesterState.client = requesterFixture.client;
+      signInTaskTitleTestUser();
+      mountPoolServingWithHomeOffline();
+      seedPoolCloudHistoryRow(queryClient, EPIC_ID);
+      const pageKey = cloudEpicTasksQueryKey(
+        POOL_HOST_ID,
+        TITLE_TEST_USER_ID,
+        LIST_CLOUD_TASKS_REQUEST,
+      );
+      const session = registerEditableEpicSession({
+        epicId: EPIC_ID,
+        title: "Task title",
+        userId: TITLE_TEST_USER_ID,
+        hostId: TITLE_TEST_HOME_HOST_ID,
+        writes: [],
+      });
+      await renderInAppWithQueryClient(
+        <BareRow input={makeInput()} />,
+        IDLE_LEADER,
+        NO_PROMPT_LIT_INDICATORS,
+        queryClient,
+      );
+      const input = await beginStripTitleRename();
+      act(() => session.release());
+      submitStripTitleRename(input, "Changed title");
+      await waitFor(() =>
+        expect(titleUpdateCalls(requesterFixture.messenger)).toHaveLength(1),
+      );
+      const noticesBefore = toast.getToasts().length;
+      await signIn.switchTo("user-b");
+      answer.reject(
+        new HostRpcError({
+          code: "RPC_ERROR",
+          requestId: "lost-title",
+          method: "epic.updateTitle",
+          message: "lost answer",
+          fatalDetails: null,
+        }),
+      );
+      await waitFor(() =>
+        expect(queryClient.getQueryState(pageKey)?.isInvalidated).toBe(true),
+      );
+      expect(
+        toast
+          .getToasts()
+          .slice(noticesBefore)
+          .filter(
+            (notice) =>
+              "title" in notice && notice.title === HOST_UNKNOWN_OUTCOME_NOTICE,
+          ),
+      ).toHaveLength(0);
+    } finally {
+      signIn.dispose();
+    }
+  });
+
   it("uses the explicit strip host ahead of pool row evidence after detachment", async () => {
     const queryClient = new QueryClient({
       defaultOptions: {

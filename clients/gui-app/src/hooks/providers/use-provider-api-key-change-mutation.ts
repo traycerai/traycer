@@ -162,6 +162,7 @@ export function useProviderApiKeyChangeMutation<Variables>(
             expectedHostOf(client, client.getActiveHostId(), queryClient),
           );
           if (
+            write.notice.shows() &&
             outcome.result !== null &&
             outcome.result !== "installed" &&
             outcome.result !== "unchanged"

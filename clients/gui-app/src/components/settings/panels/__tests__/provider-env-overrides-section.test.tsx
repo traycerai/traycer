@@ -72,6 +72,8 @@ vi.mock("@/components/ui/agent-spinning-dots", async (importOriginal) => ({
 }));
 
 import type { ReactNode } from "react";
+import { toast } from "sonner";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import {
   QueryClient,
   QueryClientProvider,
@@ -686,9 +688,82 @@ describe("ProviderEnvOverridesSection on a Personal page with a held value", () 
     };
     const ROW: readonly EnvOverrideValue[] = [{ key: KEY, value: HELD_VALUE }];
 
+    it("does not report an ended variable save already handled by its inner mutation", async () => {
+      const signIn = await createRealSignInBinding();
+      const failure = vi.spyOn(toast, "error");
+      try {
+        signInBound.binding = signIn.binding;
+        const queryClient = new QueryClient({
+          defaultOptions: { queries: { retry: false, gcTime: 0 } },
+        });
+        const error = new SettingsSaveSignInEndedError(
+          "providers.setEnvOverride",
+          { shows: () => true, hold: () => undefined },
+          null,
+          null,
+        );
+        mocks.setOverrideMutate.mockRejectedValueOnce(error);
+        mountOnPersonalPage(
+          [],
+          { localOverrides: [OWN_VALUE], secrets: [] },
+          <ProviderEnvOverridesSection
+            providerId="claude-code"
+            overrides={ROW}
+            envOverrideScope="harness-and-native-config"
+          />,
+          queryClient,
+        );
+        fireEvent.click(
+          await screen.findByRole("button", { name: "Use everywhere" }),
+        );
+        await waitFor(() =>
+          expect(mocks.setOverrideMutate).toHaveBeenCalledTimes(1),
+        );
+        await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+        expect(failure).not.toHaveBeenCalled();
+      } finally {
+        failure.mockRestore();
+        signIn.dispose();
+      }
+    });
+
+    it("reports a locally refused first leg", async () => {
+      const signIn = await createRealSignInBinding();
+      const failure = vi.spyOn(toast, "error");
+      try {
+        signInBound.binding = signIn.binding;
+        const queryClient = new QueryClient({
+          defaultOptions: { queries: { retry: false, gcTime: 0 } },
+        });
+        mountOnPersonalPage(
+          [],
+          { localOverrides: [OWN_VALUE], secrets: [] },
+          <ProviderEnvOverridesSection
+            providerId="claude-code"
+            overrides={ROW}
+            envOverrideScope="harness-and-native-config"
+          />,
+          queryClient,
+        );
+        vi.spyOn(signIn.auth, "signInCurrent").mockReturnValue(false);
+        fireEvent.click(
+          await screen.findByRole("button", { name: "Use everywhere" }),
+        );
+        await waitFor(() =>
+          expect(failure).toHaveBeenCalledWith("Couldn't save the variable."),
+        );
+        expect(mocks.setOverrideMutate).not.toHaveBeenCalled();
+        expect(clearOverride).not.toHaveBeenCalled();
+      } finally {
+        failure.mockRestore();
+        signIn.dispose();
+      }
+    });
+
     async function heldFirstLeg(
       signIn: RealSignInBinding,
       press: () => Promise<void>,
+      reenter: boolean,
     ): Promise<{
       readonly queryClient: QueryClient;
       readonly release: () => void;
@@ -716,7 +791,9 @@ describe("ProviderEnvOverridesSection on a Personal page with a held value", () 
         "fetch",
         (input: string | URL | Request, init: RequestInit | undefined) => {
           const bearer = new Headers(init?.headers).get("Authorization");
-          return bearer === "Bearer token-a" || bearer === "Bearer token-b"
+          return bearer === "Bearer token-a" ||
+            bearer === "Bearer token-a2" ||
+            bearer === "Bearer token-b"
             ? Promise.resolve(
                 profileResponse(
                   bearer === "Bearer token-b" ? "user-b" : "user-a",
@@ -729,7 +806,8 @@ describe("ProviderEnvOverridesSection on a Personal page with a held value", () 
       await waitFor(() =>
         expect(mocks.setOverrideMutate).toHaveBeenCalledTimes(1),
       );
-      await signIn.switchTo("user-b");
+      if (reenter) await signIn.reenter();
+      else await signIn.switchTo("user-b");
       return { queryClient, release: () => held.resolve() };
     }
 
@@ -743,6 +821,7 @@ describe("ProviderEnvOverridesSection on a Personal page with a held value", () 
               await screen.findByRole("button", { name: "Use everywhere" }),
             );
           },
+          false,
         );
         release();
         await waitFor(() => expect(queryClient.isMutating()).toBe(0));
@@ -763,6 +842,7 @@ describe("ProviderEnvOverridesSection on a Personal page with a held value", () 
             fireEvent.change(name, { target: { value: "ANTHROPIC_TOKEN" } });
             fireEvent.blur(name);
           },
+          false,
         );
         release();
         await waitFor(() => expect(queryClient.isMutating()).toBe(0));
@@ -772,6 +852,44 @@ describe("ProviderEnvOverridesSection on a Personal page with a held value", () 
         signIn.dispose();
       }
     });
+
+    it.each([
+      ["Use everywhere", "Couldn't stop this computer keeping its own value."],
+      ["rename", "Couldn't remove the variable."],
+    ])(
+      "reports the locally refused second leg of %s",
+      async (kind, message) => {
+        const signIn = await createRealSignInBinding();
+        const failure = vi.spyOn(toast, "error");
+        try {
+          const { queryClient, release } = await heldFirstLeg(
+            signIn,
+            async () => {
+              if (kind === "Use everywhere") {
+                fireEvent.click(
+                  await screen.findByRole("button", { name: "Use everywhere" }),
+                );
+              } else {
+                const name = await screen.findByLabelText(`Name for ${KEY}`);
+                fireEvent.change(name, {
+                  target: { value: "ANTHROPIC_TOKEN" },
+                });
+                fireEvent.blur(name);
+              }
+            },
+            true,
+          );
+          release();
+          await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+          expect(clearOverride).not.toHaveBeenCalled();
+          expect(mocks.deleteOverrideMutate).not.toHaveBeenCalled();
+          expect(failure).toHaveBeenCalledWith(message);
+        } finally {
+          failure.mockRestore();
+          signIn.dispose();
+        }
+      },
+    );
   });
 
   describe("a provider variable beside the Personal secrets", () => {

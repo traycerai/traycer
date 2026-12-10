@@ -524,24 +524,24 @@ export function useManagedCommandConfigure(
         toastFromHostError(error, "Couldn't change it."),
     }),
     mutationFn: (variables, write) =>
-      withHostRpcErrorBoundary("managedCommand.configure", () => {
-        const client = transientClientForEntry(
-          defaultClient,
-          directory.findById(variables.hostId),
-        );
-        if (client === null) {
-          return Promise.reject(
-            hostClientUnavailableError("managedCommand.configure"),
+      withHostRpcErrorBoundary("managedCommand.configure", () =>
+        onWritePress(write, "managedCommand.configure", null, () => {
+          const client = transientClientForEntry(
+            defaultClient,
+            directory.findById(variables.hostId),
           );
-        }
-        return onWritePress(write, "managedCommand.configure", null, () =>
-          client.request("managedCommand.configure", {
+          if (client === null) {
+            return Promise.reject(
+              hostClientUnavailableError("managedCommand.configure"),
+            );
+          }
+          return client.request("managedCommand.configure", {
             epicId: variables.epicId,
             commandId: variables.commandId,
             relaunchOnHostRestart: variables.relaunchOnHostRestart,
-          }),
-        );
-      }),
+          });
+        }),
+      ),
   });
 }
 

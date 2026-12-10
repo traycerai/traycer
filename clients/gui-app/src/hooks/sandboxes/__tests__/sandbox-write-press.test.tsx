@@ -236,12 +236,7 @@ describe("a sandbox wake", () => {
 
     await held().reenter();
     list.release();
-    // Where a wake that has not ended would send its verb.
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    });
-
-    expect(verb).not.toHaveBeenCalled();
     await expect(wake).resolves.toBeNull();
+    expect(verb).not.toHaveBeenCalled();
   });
 });

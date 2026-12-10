@@ -26,6 +26,7 @@ import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
+  failedOnPress,
   sendOnPress,
   useWritePress,
   type WritePress,
@@ -126,66 +127,68 @@ export function BrowserCreatePicker(props: {
       // The open waits for its device's stream, so it goes out only on the
       // sign-in the person chose the device on.
       mutationFn: async (hostId, write) =>
-        withOwner(hostId, async (sessions) => {
-          if (sessions.hostId !== hostId || sessions.lifecycle !== "live")
-            throw new Error(
-              "Couldn't connect to the selected device. Try again.",
-            );
-          if (
-            tilePlacementForCategory(
-              useSettingsStore.getState().tilePlacement,
-              "browser",
-            ) === "pip"
-          ) {
-            const opened = await sendOnPress(
-              write,
-              "browser.sessions",
-              null,
-              () =>
-                openBrowserTabFromSessions(
-                  sessions,
-                  null,
-                  DEFAULT_BROWSER_TILE_URL,
+        failedOnPress(write, "browser.sessions", null, () =>
+          withOwner(hostId, async (sessions) => {
+            if (sessions.hostId !== hostId || sessions.lifecycle !== "live")
+              throw new Error(
+                "Couldn't connect to the selected device. Try again.",
+              );
+            if (
+              tilePlacementForCategory(
+                useSettingsStore.getState().tilePlacement,
+                "browser",
+              ) === "pip"
+            ) {
+              const opened = await sendOnPress(
+                write,
+                "browser.sessions",
+                null,
+                () =>
+                  openBrowserTabFromSessions(
+                    sessions,
+                    null,
+                    DEFAULT_BROWSER_TILE_URL,
+                  ),
+              );
+              openTile(
+                tileIntent(
+                  makeBrowserSessionTileRef({ hostId, ...opened }),
+                  { tabId: props.tabId },
+                  "explicit",
+                  "direct_ui",
                 ),
+                "user",
+              );
+              props.onOpened?.();
+              return;
+            }
+            const pending = preparePendingBrowserTile(
+              sessions,
+              DEFAULT_BROWSER_TILE_URL,
             );
-            openTile(
-              tileIntent(
-                makeBrowserSessionTileRef({ hostId, ...opened }),
-                { tabId: props.tabId },
-                "explicit",
-                "direct_ui",
+            flushSync(() =>
+              openTile(
+                tileIntent(
+                  pending.node,
+                  { tabId: props.tabId },
+                  "explicit",
+                  "direct_ui",
+                ),
+                "user",
               ),
-              "user",
             );
+            if (!pending.observe()) return;
             props.onOpened?.();
-            return;
-          }
-          const pending = preparePendingBrowserTile(
-            sessions,
-            DEFAULT_BROWSER_TILE_URL,
-          );
-          flushSync(() =>
-            openTile(
-              tileIntent(
-                pending.node,
-                { tabId: props.tabId },
-                "explicit",
-                "direct_ui",
-              ),
-              "user",
-            ),
-          );
-          if (!pending.observe()) return;
-          props.onOpened?.();
-          try {
-            await sendOnPress(write, "browser.sessions", null, () =>
-              pending.request.send(),
-            );
-          } catch (error) {
-            pending.request.dismiss();
-            throw error;
-          }
-        }),
+            try {
+              await sendOnPress(write, "browser.sessions", null, () =>
+                pending.request.send(),
+              );
+            } catch (error) {
+              pending.request.dismiss();
+              throw error;
+            }
+          }),
+        ),
       onError: (error) => {
         if (error instanceof HostRpcError) {
           toastFromHostError(error, "Couldn't add browser.");

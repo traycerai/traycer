@@ -34,6 +34,7 @@ vi.mock("sonner", () => ({
 const bound = vi.hoisted(
   (): { binding: RealSignInBinding["binding"] | null } => ({ binding: null }),
 );
+const directoryState = vi.hoisted(() => ({ available: true }));
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
   useHostBinding: () => bound.binding,
@@ -42,7 +43,7 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => ({
 vi.mock("@/lib/host", () => ({
   useHostClient: () => hostClient,
   useHostDirectory: () => ({
-    findById: () => mockLocalHostEntry,
+    findById: () => (directoryState.available ? mockLocalHostEntry : null),
   }),
 }));
 
@@ -94,6 +95,7 @@ function wrapper(props: { readonly children: ReactNode }): ReactNode {
 }
 
 beforeEach(() => {
+  directoryState.available = true;
   received = [];
   gates = [];
   queryClient = new QueryClient({
@@ -412,6 +414,43 @@ describe("useManagedCommandConfigure", () => {
         expect(header.result.current.isError).toBe(true);
       });
 
+      expect(received).toEqual([true]);
+      expect(toast.error).not.toHaveBeenCalled();
+    } finally {
+      signIn.dispose();
+    }
+  });
+
+  it("keeps an unavailable queued client's failure on its ended press", async () => {
+    const signIn = await createRealSignInBinding();
+    try {
+      bound.binding = signIn.binding;
+      const target = {
+        hostId: mockLocalHostEntry.hostId,
+        commandId: COMMAND_ID,
+      };
+      const row = renderHook(() => useManagedCommandConfigure(target), {
+        wrapper,
+      });
+      const header = renderHook(() => useManagedCommandConfigure(target), {
+        wrapper,
+      });
+      const variables = { ...target, epicId: EPIC_ID };
+      act(() => {
+        row.result.current.mutate({
+          ...variables,
+          relaunchOnHostRestart: true,
+        });
+        header.result.current.mutate({
+          ...variables,
+          relaunchOnHostRestart: false,
+        });
+      });
+      await waitFor(() => expect(received).toEqual([true]));
+      await signIn.switchTo("user-b");
+      directoryState.available = false;
+      act(() => gates[0].release());
+      await waitFor(() => expect(header.result.current.isError).toBe(true));
       expect(received).toEqual([true]);
       expect(toast.error).not.toHaveBeenCalled();
     } finally {

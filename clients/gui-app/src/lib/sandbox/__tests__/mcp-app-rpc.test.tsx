@@ -194,6 +194,28 @@ describe("useMcpAppRpc once the sign-in the app was shown under ended", () => {
     expect(mocks.request).not.toHaveBeenCalled();
   });
 
+  it.each(["user-b", null])(
+    "refuses all calls when the requester names %s while the store still names the owner",
+    async (requesterUserId) => {
+      mocks.createRequesterForHostId.mockReturnValue({
+        request: mocks.request,
+        getRequestContextUserId: () => requesterUserId,
+      });
+      const { result } = renderHook(() => useMcpAppRpc(), {
+        wrapper: tabWrapper(HOST_ID, null),
+      });
+      const notOwner = { kind: "error", code: "not-owner", message: null };
+      await expect(result.current.callTool(call)).resolves.toEqual(notOwner);
+      await expect(result.current.readResource(read)).resolves.toEqual(
+        notOwner,
+      );
+      await expect(result.current.updateModelContext(context)).resolves.toEqual(
+        notOwner,
+      );
+      expect(mocks.request).not.toHaveBeenCalled();
+    },
+  );
+
   it("sends every call again once the same account signs back in", async () => {
     const signIn = await createRealSignInBinding();
     try {

@@ -49,6 +49,7 @@ import {
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
+import { toastIndeterminateHostWrite } from "@/lib/owner-host-write-error-toast";
 import {
   onWritePress,
   useWritePress,
@@ -379,13 +380,15 @@ export function useStripTabItem(input: StripTabItemInput): StripTabItem {
               });
               return;
             }
-            // A rename whose sign-in ended is said only where its notice
-            // shows, never as an unknown outcome to whoever is signed in.
-            if (
-              error instanceof SettingsSaveSignInEndedError ||
-              !settleUnknownEpicTitleWrite(error, queryClient, hostId, userId)
-            )
-              toastFromHostError(error, "Couldn't rename epic.");
+            const unknown = settleUnknownEpicTitleWrite(
+              error,
+              queryClient,
+              hostId,
+              userId,
+            );
+            if (unknown && !(error instanceof SettingsSaveSignInEndedError))
+              toastIndeterminateHostWrite();
+            else toastFromHostError(error, "Couldn't rename epic.");
           },
         ),
       );

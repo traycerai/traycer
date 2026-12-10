@@ -267,6 +267,57 @@ describe("useEpicDeleteAgentSubtree", () => {
     }
   });
 
+  it("shows confirmed progress when the same account signs back in during a delete", async () => {
+    const signIn = await createRealSignInBinding();
+    try {
+      bound.binding = signIn.binding;
+      deletionRuntime.setHoldFirstChat(true);
+      const { result } = renderHook(() => useEpicDeleteAgentSubtree(), {
+        wrapper,
+      });
+      act(() => {
+        void result.current.deleteSubtree("root", CONFIRMED_IDS);
+      });
+      await waitFor(() => expect(deletionRuntime.calls).toHaveLength(1));
+      await signIn.reenter();
+      act(() => deletionRuntime.releaseFirst());
+      await waitFor(() => expect(result.current.mutation.isError).toBe(true));
+      const error = result.current.mutation.error;
+      expect(error?.message).toBe(
+        "Deleted 1 of 3 agents; stopped at “chat-child”: Couldn't confirm deletion.",
+      );
+      expect(reportedSaveFailure(error, error?.message ?? "")?.message).toBe(
+        error?.message,
+      );
+    } finally {
+      signIn.dispose();
+    }
+  });
+
+  it("keeps progress when an in-flight delete fails after the same account signs back in", async () => {
+    const signIn = await createRealSignInBinding();
+    try {
+      bound.binding = signIn.binding;
+      deletionRuntime.setHoldFirstChat(true);
+      deletionRuntime.setFailureChatId("chat-grandchild");
+      const { result } = renderHook(() => useEpicDeleteAgentSubtree(), {
+        wrapper,
+      });
+      act(() => {
+        void result.current.deleteSubtree("root", CONFIRMED_IDS);
+      });
+      await waitFor(() => expect(deletionRuntime.calls).toHaveLength(1));
+      await signIn.reenter();
+      act(() => deletionRuntime.releaseFirst());
+      await waitFor(() => expect(result.current.mutation.isError).toBe(true));
+      expect(result.current.mutation.error?.message).toBe(
+        "Deleted 0 of 3 agents; stopped at “chat-grandchild”: Couldn't confirm deletion.",
+      );
+    } finally {
+      signIn.dispose();
+    }
+  });
+
   it("stops on the first rejected delete and rolls back that member", async () => {
     deletionRuntime.setFailureChatId("chat-child");
     const { result } = renderHook(() => useEpicDeleteAgentSubtree(), {

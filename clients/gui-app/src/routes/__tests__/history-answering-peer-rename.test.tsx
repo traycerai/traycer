@@ -888,9 +888,14 @@ describe("a History rename whose sign-in ends before its answer", () => {
 
     expect(titleUpdateCalls(messenger)).toEqual([]);
     expect(toast.getToasts()).toHaveLength(noticesBefore);
+    expect(
+      queryClient.getQueryState(
+        cloudEpicTasksQueryKey(POOL_HOST_ID, USER_ID, LIST_CLOUD_TASKS_REQUEST),
+      )?.isInvalidated,
+    ).toBe(false);
   });
 
-  it("reports no unknown outcome, and re-reads no title, when the answer is lost after it ended", async () => {
+  it("re-reads the original title scope without an unknown notice when the answer is lost after it ended", async () => {
     const answer = Promise.withResolvers<{ updated: true }>();
     const { real, queryClient, messenger, input, status } =
       await renderRenameOnRealSignIn(
@@ -915,10 +920,16 @@ describe("a History rename whose sign-in ends before its answer", () => {
     await waitFor(() => expect(status()).toBe("error"));
 
     expect(toast.getToasts()).toHaveLength(noticesBefore);
-    expect(
-      queryClient.getQueryState(
-        cloudEpicTasksQueryKey(POOL_HOST_ID, USER_ID, LIST_CLOUD_TASKS_REQUEST),
-      )?.isInvalidated,
-    ).toBe(false);
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryState(
+          cloudEpicTasksQueryKey(
+            POOL_HOST_ID,
+            USER_ID,
+            LIST_CLOUD_TASKS_REQUEST,
+          ),
+        )?.isInvalidated,
+      ).toBe(true),
+    );
   });
 });

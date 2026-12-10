@@ -7,6 +7,8 @@ import {
   type WritePress,
 } from "@/hooks/use-write-press";
 import { organizationKeys } from "@/lib/query-keys/organization-query-keys";
+import { toastFromHostError } from "@/lib/host-error-toast";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import {
   useId,
   useRef,
@@ -313,10 +315,17 @@ function LabelEditor(props: {
         if (organization === null) return;
         // A new label is attached once it exists: both go out only on the
         // sign-in the person saved on.
-        const command = (action: OrganizationCommandAction): Promise<void> =>
-          sendOnPress(write, "organization.command", null, () =>
-            organization.command(action),
-          );
+        const command = (action: OrganizationCommandAction): Promise<void> => {
+          let started = false;
+          return sendOnPress(write, "organization.command", null, () => {
+            started = true;
+            return organization.command(action);
+          }).catch((error: unknown) => {
+            if (!started && error instanceof SettingsSaveSignInEndedError)
+              toastFromHostError(error, "Couldn't save organization changes.");
+            throw error;
+          });
+        };
         const editor = props.editor;
         let labelId: string = crypto.randomUUID();
         if (editor.kind === "edit") labelId = editor.label.labelId;

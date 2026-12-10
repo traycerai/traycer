@@ -119,6 +119,62 @@ async function updateHeldPastSignInEnd(
 }
 
 describe("useProviderUpdateForClient", () => {
+  it("hides a failed post-update read from the next account", async () => {
+    const signIn = await createRealSignInBinding();
+    try {
+      bound.binding = signIn.binding;
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const read =
+        Promise.withResolvers<
+          ResponseOfMethod<HostRpcRegistry, "providers.list">
+        >();
+      let reads = 0;
+      const spine = new HostClient<HostRpcRegistry>({
+        registry: hostRpcRegistry,
+        invalidator: createHostQueryInvalidator(queryClient),
+        findHostById: (hostId) =>
+          hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
+        messenger: new MockHostMessenger<HostRpcRegistry>({
+          registry: hostRpcRegistry,
+          requestId: () => "provider-update-request",
+          handlers: {
+            "providers.list": () =>
+              ++reads === 1
+                ? Promise.resolve({ providers: [], native: null })
+                : read.promise,
+          },
+        }),
+      });
+      spine.setRequestContext(
+        createRequestContextFixture({
+          origin: "renderer",
+          bearerToken: "provider-update-token",
+        }),
+      );
+      sent.ensure.mockResolvedValue(undefined);
+      const client = spine.createRequester(mockLocalHostEntry);
+      const { result } = renderHook(
+        () => useProviderUpdateForClient(client, mockLocalHostEntry.hostId),
+        {
+          wrapper: (props: { readonly children: ReactNode }) =>
+            createElement(QueryClientProvider, {
+              client: queryClient,
+              children: props.children,
+            }),
+        },
+      );
+      act(() => result.current.update?.("claude"));
+      await waitFor(() => expect(reads).toBe(2));
+      await signIn.switchTo("user-b");
+      read.reject(new Error("read failed"));
+      await waitFor(() => expect(result.current.pending).toBe(false));
+      expect(result.current.failure).toBeNull();
+    } finally {
+      signIn.dispose();
+    }
+  });
   it("sends no update once the sign-in ended while the list read before it was held", async () => {
     const failure = await updateHeldPastSignInEnd((signIn) =>
       signIn.switchTo("user-b"),

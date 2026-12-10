@@ -23,6 +23,7 @@ import { providersListQueryKey, providersMutationKeys } from "@/lib/query-keys";
 import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
+  failedOnPress,
   sendOnPress,
   useWritePress,
   type WritePress,
@@ -99,32 +100,35 @@ export function useProviderUpdateForClient(
     WritePress
   >(capturePress, {
     mutationKey: providersMutationKeys.updateProvider(hostId),
-    mutationFn: (variables, write): Promise<UpdatePress> => {
-      if (client === null) {
-        return Promise.reject(new Error("No host to update the provider on."));
-      }
-      // The check and the update each wait for what came before them, so
-      // both go out only on the press's sign-in.
-      return runPress(
-        {
-          client,
-          queryClient,
-          canRefresh,
-          refresh: (packId) =>
-            sendOnPress(
-              write,
-              "providers.refreshPackDiscovery",
-              UPDATE_FAILED,
-              () => refresh.mutateAsync({ packId }),
-            ),
-          ensure: (providerId) =>
-            sendOnPress(write, "providers.ensurePack", UPDATE_FAILED, () =>
-              ensure.mutateAsync({ providerId }),
-            ),
-        },
-        variables,
-      );
-    },
+    mutationFn: (variables, write): Promise<UpdatePress> =>
+      failedOnPress(write, "providers.ensurePack", UPDATE_FAILED, () => {
+        if (client === null) {
+          return Promise.reject(
+            new Error("No host to update the provider on."),
+          );
+        }
+        // The check and the update each wait for what came before them, so
+        // both go out only on the press's sign-in.
+        return runPress(
+          {
+            client,
+            queryClient,
+            canRefresh,
+            refresh: (packId) =>
+              sendOnPress(
+                write,
+                "providers.refreshPackDiscovery",
+                UPDATE_FAILED,
+                () => refresh.mutateAsync({ packId }),
+              ),
+            ensure: (providerId) =>
+              sendOnPress(write, "providers.ensurePack", UPDATE_FAILED, () =>
+                ensure.mutateAsync({ providerId }),
+              ),
+          },
+          variables,
+        );
+      }),
   });
   // A press belongs to the host it was made on.
   const ours = press.variables?.hostId === (client?.getActiveHostId() ?? null);

@@ -12,6 +12,8 @@ import { useAppearanceEdits } from "@/hooks/organization/use-appearance-edits";
 import { PressLegs, type WritePress } from "@/hooks/use-write-press";
 import { pressSignIn } from "@/lib/auth/press-sign-in";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { toast } from "sonner";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 
 const TASK = "task-1";
 
@@ -81,6 +83,73 @@ async function queueBehindAHeldEdit() {
 }
 
 describe("an appearance edit queued behind one that is out", () => {
+  it("does not report an ended command already handled by its provider", async () => {
+    const error = new SettingsSaveSignInEndedError(
+      "organization.command",
+      { shows: () => true, hold: () => undefined },
+      null,
+      null,
+    );
+    const send = vi
+      .fn<(action: OrganizationAction) => Promise<string>>()
+      .mockRejectedValue(error);
+    const sender = { getRequestContextUserId: () => "user-a" };
+    const { result } = renderHook(() =>
+      useAppearanceEdits({ scope: "scope-a", view: VIEW, send, sender }),
+    );
+    const press: WritePress = {
+      signIn: null,
+      notice: { shows: () => true, hold: () => undefined },
+      legs: new PressLegs(),
+    };
+    const failure = vi.spyOn(toast, "error");
+    try {
+      await act(async () => {
+        await expect(
+          result.current.edit(
+            { kind: "appearance", taskId: TASK, icon: "A" },
+            press,
+          ),
+        ).rejects.toBe(error);
+      });
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(failure).not.toHaveBeenCalled();
+    } finally {
+      failure.mockRestore();
+    }
+  });
+  it("reports an immediate refusal on the original notice", async () => {
+    const real = await createRealSignInBinding();
+    signIn = real;
+    const send = vi.fn<(action: OrganizationAction) => Promise<string>>();
+    const sender = { getRequestContextUserId: () => "user-a" };
+    const { result } = renderHook(() =>
+      useAppearanceEdits({ scope: "scope-a", view: VIEW, send, sender }),
+    );
+    const press: WritePress = {
+      signIn: pressSignIn(real.auth),
+      notice: { shows: () => true, hold: () => undefined },
+      legs: new PressLegs(),
+    };
+    await real.reenter();
+    const failure = vi.spyOn(toast, "error");
+    try {
+      await act(async () => {
+        await expect(
+          result.current.edit(
+            { kind: "appearance", taskId: TASK, icon: "A" },
+            press,
+          ),
+        ).rejects.toThrow();
+      });
+      expect(send).not.toHaveBeenCalled();
+      expect(failure).toHaveBeenCalledWith(
+        "Couldn't save organization changes.",
+      );
+    } finally {
+      failure.mockRestore();
+    }
+  });
   it("goes out, merged, once the account that queued it has signed back in", async () => {
     const { real, send, queued, release } = await queueBehindAHeldEdit();
 

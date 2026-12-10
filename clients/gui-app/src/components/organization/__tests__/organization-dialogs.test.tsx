@@ -27,6 +27,8 @@ import {
   type RealSignInBinding,
 } from "@/hooks/environment/__tests__/real-sign-in-binding";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { toast } from "sonner";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import { captureOrganizationDialogOpener } from "@/components/organization/organization-dialog-focus";
 import {
   DropdownMenu,
@@ -711,6 +713,70 @@ describe("organization dialogs", () => {
       expect(onClose).not.toHaveBeenCalled();
     } finally {
       signIn.dispose();
+    }
+  });
+
+  it("reports the refused label attachment to the same account", async () => {
+    const signIn = await createRealSignInBinding();
+    const failure = vi.spyOn(toast, "error");
+    try {
+      bound.binding = signIn.binding;
+      const user = userEvent.setup();
+      state.view.taskLabels = { "task-1": { labels: [], removed: [] } };
+      const heldCreate = Promise.withResolvers<void>();
+      state.command.mockReturnValueOnce(heldCreate.promise);
+      render(
+        <OrganizationDialogHost
+          dialog={{ kind: "labels", taskId: "task-1", canEdit: true }}
+          onClose={vi.fn()}
+        />,
+      );
+      await user.click(screen.getByRole("button", { name: "Create label" }));
+      await user.type(screen.getByLabelText("Name"), "Fresh label");
+      await user.click(
+        screen.getByRole("button", { name: "Create and apply" }),
+      );
+      await waitFor(() => expect(state.command).toHaveBeenCalledTimes(1));
+      await signIn.reenter();
+      heldCreate.resolve();
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+      expect(state.command).toHaveBeenCalledTimes(1);
+      expect(failure).toHaveBeenCalledWith(
+        "Couldn't save organization changes.",
+      );
+    } finally {
+      failure.mockRestore();
+      signIn.dispose();
+    }
+  });
+
+  it("does not report an ended label command already handled by its provider", async () => {
+    const failure = vi.spyOn(toast, "error");
+    try {
+      const error = new SettingsSaveSignInEndedError(
+        "organization.command",
+        { shows: () => true, hold: () => undefined },
+        null,
+        null,
+      );
+      state.command.mockRejectedValueOnce(error);
+      const user = userEvent.setup();
+      render(
+        <OrganizationDialogHost
+          dialog={{ kind: "labels", taskId: "task-1", canEdit: true }}
+          onClose={vi.fn()}
+        />,
+      );
+      await user.click(screen.getByRole("button", { name: "Create label" }));
+      await user.type(screen.getByLabelText("Name"), "Fresh label");
+      await user.click(
+        screen.getByRole("button", { name: "Create and apply" }),
+      );
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+      expect(state.command).toHaveBeenCalledTimes(1);
+      expect(failure).not.toHaveBeenCalled();
+    } finally {
+      failure.mockRestore();
     }
   });
 

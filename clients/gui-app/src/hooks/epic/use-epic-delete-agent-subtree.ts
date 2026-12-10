@@ -89,16 +89,22 @@ export function useEpicDeleteAgentSubtree() {
       const rollback = prepareAgentDelete(target.id);
       const progress = `Deleted ${deletedCount} of ${targets.length} agents; stopped at “${target.name}”: `;
       // Results are dependent: never delete a parent after a child's refusal.
-      const response = await sendOnPress(
+      const response = await failedOnPress(
         write,
         DELETE_METHOD,
-        DELETE_UNCONFIRMED,
+        `${progress}${DELETE_UNCONFIRMED}`,
         () =>
-          deleteChat.mutateAsync({
-            epicId: handle.epicId,
-            chatId: target.id,
-            hostId: target.hostId,
-          }),
+          sendOnPress(
+            write,
+            DELETE_METHOD,
+            `${progress}${DELETE_UNCONFIRMED}`,
+            () =>
+              deleteChat.mutateAsync({
+                epicId: handle.epicId,
+                chatId: target.id,
+                hostId: target.hostId,
+              }),
+          ),
       ).catch((error: unknown) => {
         rollback();
         // The press's own failure, in the dialog's words for it.
@@ -106,7 +112,7 @@ export function useEpicDeleteAgentSubtree() {
           throw pressEndedError(
             write,
             DELETE_METHOD,
-            DELETE_UNCONFIRMED,
+            `${progress}${DELETE_UNCONFIRMED}`,
             error.answer,
           );
         const reason =

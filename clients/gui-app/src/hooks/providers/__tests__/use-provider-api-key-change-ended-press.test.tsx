@@ -63,6 +63,7 @@ interface Harness {
   readonly queryClient: QueryClient;
   readonly calls: (method: string) => number;
   readonly begin: PromiseWithResolvers<ProvidersBeginApiKeyChangeResponse>;
+  readonly client: HostClient<HostRpcRegistry>;
 }
 
 let harness: Harness | null = null;
@@ -96,11 +97,13 @@ async function mountHarness(): Promise<Harness> {
     "providers.beginApiKeyChange": { major: 1, minor: 0 },
     "providers.setApiKey": { major: 2, minor: 1 },
   });
-  held.client = spine.createRequester(mockLocalHostEntry);
+  const client = spine.createRequester(mockLocalHostEntry);
+  held.client = client;
   return {
     signIn,
     queryClient,
     begin,
+    client,
     calls: (method) =>
       messenger.calls.filter((call) => call.method === method).length,
   };
@@ -129,6 +132,66 @@ afterEach(() => {
 });
 
 describe("a provider key change whose press's sign-in ended while its begin was held", () => {
+  it("does not report a partially saved key to the next account", async () => {
+    harness = await mountHarness();
+    const current = harness;
+    const record = Promise.withResolvers<{
+      kind: "record";
+      record: {
+        profileId: string;
+        providerId: "cursor";
+        state: "live";
+        signInNumber: string;
+        recordRevision: string;
+        personIntentNumber: string;
+      };
+    }>();
+    const save = vi
+      .spyOn(current.signIn.auth, "changeProviderKeyRecord")
+      .mockReturnValue(record.promise);
+    const wrapper = (props: { readonly children: ReactNode }) => (
+      <QueryClientProvider client={current.queryClient}>
+        {props.children}
+      </QueryClientProvider>
+    );
+    const { result } = renderHook(
+      () =>
+        useProvidersSetApiKey(
+          null,
+          () => "sk-test-key",
+          () => undefined,
+        ),
+      { wrapper },
+    );
+    act(() => result.current.mutate({ providerId: "cursor" }));
+    await waitFor(() =>
+      expect(current.calls("providers.beginApiKeyChange")).toBe(1),
+    );
+    current.begin.resolve({
+      mode: "record",
+      changeToken: "token",
+      environmentId: "env-1",
+    });
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    await current.signIn.switchTo("user-b");
+    current.client.setRequestContext(
+      createRequestContextFixture({ origin: "renderer", bearerToken: "tok-2" }),
+    );
+    record.resolve({
+      kind: "record",
+      record: {
+        profileId: "profile-1",
+        providerId: "cursor",
+        state: "live",
+        signInNumber: "1",
+        recordRevision: "1",
+        personIntentNumber: "1",
+      },
+    });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(result.current.data?.keyChangeResult).toBe("unavailable");
+    expect(storedToastTitles()).toEqual([]);
+  });
   it.each([
     {
       name: "a legacy begin answer",

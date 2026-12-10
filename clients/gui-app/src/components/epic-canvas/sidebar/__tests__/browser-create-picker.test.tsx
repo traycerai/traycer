@@ -388,6 +388,29 @@ describe("BrowserCreatePicker", () => {
     }
   });
 
+  it("keeps an owner lookup failure on the ended press", async () => {
+    const signIn = await createRealSignInBinding();
+    try {
+      bound.binding = signIn.binding;
+      const lookup = Promise.withResolvers<never>();
+      state.withOwner.mockReturnValue(lookup.promise);
+      const user = await openPicker();
+      await user.click(screen.getByRole("menuitem", { name: /Work Mac/ }));
+      await waitFor(() => expect(state.withOwner).toHaveBeenCalledTimes(1));
+      await signIn.switchTo("user-b");
+      lookup.reject(new Error("owner changed"));
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+      const [failure] = vi.mocked(toastFromHostError).mock.calls[0] ?? [];
+      expect(failure).toBeInstanceOf(SettingsSaveSignInEndedError);
+      if (!(failure instanceof SettingsSaveSignInEndedError))
+        throw new Error("expected ended press");
+      expect(failure.notice.shows()).toBe(false);
+      expect(reportableErrorToast).not.toHaveBeenCalled();
+    } finally {
+      signIn.dispose();
+    }
+  });
+
   it("keeps desktop Add browser inert on a cold pool with no dialable owner", () => {
     state.hosts = [
       fakeHost("offline-browser-owner", "Offline Browser Host", "online", {}),

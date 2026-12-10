@@ -12,6 +12,8 @@ import type {
 } from "@traycer/protocol/host/organization/contracts";
 import type { AppearanceAction } from "@/hooks/organization/organization-context";
 import { sendOnPress, type WritePress } from "@/hooks/use-write-press";
+import { toastFromHostError } from "@/lib/host-error-toast";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import {
   sendsAsQueueOwner,
   type QueuedWriteSender,
@@ -276,9 +278,17 @@ export function useAppearanceEdits(args: {
           queued: null,
         };
         tasks.set(taskId, opened);
-        return start(opened, patch, (command) =>
-          sendOnPress(press, "organization.command", null, () => send(command)),
-        );
+        return start(opened, patch, (command) => {
+          let started = false;
+          return sendOnPress(press, "organization.command", null, () => {
+            started = true;
+            return send(command);
+          }).catch((error: unknown) => {
+            if (!started && error instanceof SettingsSaveSignInEndedError)
+              toastFromHostError(error, "Couldn't save organization changes.");
+            throw error;
+          });
+        });
       }
       const queuedBy = sender.getRequestContextUserId();
       const merged = { ...patch };
