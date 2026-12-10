@@ -54,10 +54,10 @@ interface TraycerMobileBakedConfig {
    */
   readonly sentryDsn: string;
   /**
-   * The Sentry release of a build that uploads sourcemaps,
-   * `traycer-mobile@<version>` - read from the same upload options that name
-   * the sourcemaps' release (`scripts/sentry-upload.ts`) - or `""` for a
-   * build that uploads none.
+   * The Sentry release, `traycer-mobile@<VITE_APP_VERSION>`, or `""` when the
+   * build names no version (`scripts/sentry-upload.ts`). The page sets it
+   * explicitly, and `cap sync` hands the same name to the native SDKs, so both
+   * layers report under one release whether or not sourcemaps were uploaded.
    */
   readonly sentryRelease: string;
   /**

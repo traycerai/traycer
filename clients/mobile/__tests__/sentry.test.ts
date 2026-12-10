@@ -169,7 +169,7 @@ describe("sentryInitOptions", () => {
     });
   });
 
-  it("names the baked release, and names none when the build uploads nothing", () => {
+  it("names the baked release, and names none when the build has no version", () => {
     const unnamed = sentryInitOptions(
       {
         sentryDsn: "https://example.ingest.sentry.io/1",

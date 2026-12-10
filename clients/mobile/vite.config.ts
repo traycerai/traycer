@@ -23,8 +23,10 @@ import {
   resolveBundledDevelopment,
 } from "./scripts/bundled-build-reload";
 import { checkoutCommit } from "./scripts/checkout-commit";
+import { resolveMobileEnvironment } from "./scripts/mobile-environment";
 import { sentryDsnFromEnv } from "./scripts/sentry-dsn";
 import {
+  mobileSentryReleaseFromEnv,
   sentryUploadOptionsFromEnv,
   sentryWorkerPluginOptions,
 } from "./scripts/sentry-upload";
@@ -86,21 +88,6 @@ const SHIPPED_RETURN_SCHEMES = {
   staging: "traycer-staging",
   production: "traycer",
 } as const;
-
-type MobileEnvironment = "dev" | keyof typeof SHIPPED_ENVIRONMENTS;
-
-function resolveMobileEnvironment(): MobileEnvironment {
-  const raw = process.env.TRAYCER_MOBILE_ENV;
-  if (raw === undefined || raw.trim().length === 0 || raw === "dev") {
-    return "dev";
-  }
-  if (raw === "staging" || raw === "production") {
-    return raw;
-  }
-  throw new Error(
-    `TRAYCER_MOBILE_ENV must be dev, staging or production (got "${raw}")`,
-  );
-}
 
 function shippedConfig(
   environment: keyof typeof SHIPPED_ENVIRONMENTS,
@@ -367,9 +354,8 @@ async function guiAppDevConfig(): Promise<TraycerMobileBakedConfig> {
     // verify reporting end to end from the dev loop. Events then land tagged
     // `environment: "dev"`.
     sentryDsn: sentryDsnFromEnv(process.env),
-    // The dev loop builds no release, so there is no release or build commit
-    // to name.
-    sentryRelease: "",
+    sentryRelease: mobileSentryReleaseFromEnv(process.env),
+    // The dev loop builds no release, so there is no build commit to name.
     buildCommit: "",
     devHost: {
       devHostPath: DEV_HOST_PATH,
@@ -407,7 +393,7 @@ function shippedBuildCommit(uploadsSourcemaps: boolean): string {
 }
 
 export default defineConfig(async (): Promise<UserConfig> => {
-  const environment = resolveMobileEnvironment();
+  const environment = resolveMobileEnvironment(process.env.TRAYCER_MOBILE_ENV);
   const bundledDevelopment = resolveBundledDevelopment(
     environment,
     process.env[GUI_MODE_ENV],
@@ -423,7 +409,7 @@ export default defineConfig(async (): Promise<UserConfig> => {
       ? await guiAppDevConfig()
       : shippedConfig(environment, {
           sentryDsn: sentryDsnFromEnv(process.env),
-          sentryRelease: sentryUpload?.release?.name ?? "",
+          sentryRelease: mobileSentryReleaseFromEnv(process.env),
           buildCommit: shippedBuildCommit(sentryUpload !== null),
         });
 

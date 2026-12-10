@@ -11,5 +11,8 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(AuthSessionPlugin.class);
         registerPlugin(SandboxArtifactsPlugin.class);
         super.onCreate(savedInstanceState);
+        // Null when WebView failed to load: Capacitor then shows its own
+        // no-WebView screen, and there is no web view to watch.
+        if (bridge != null) bridge.addWebViewListener(new WebContentProcessGoneListener());
     }
 }

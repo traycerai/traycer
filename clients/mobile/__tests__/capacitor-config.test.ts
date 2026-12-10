@@ -1,0 +1,78 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+// The crash-reporting block is computed when the module loads, so each case
+// imports a fresh copy under its own environment.
+async function loadConfig() {
+  vi.resetModules();
+  return (await import("../capacitor.config")).default;
+}
+
+const SENTRY_DSN = "https://abc123@o123.ingest.us.sentry.io/456789";
+
+describe("capacitor config native crash reporting", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("names a dev release and leaves the commit off when no environment is set", async () => {
+    vi.stubEnv("TRAYCER_MOBILE_ENV", undefined);
+    vi.stubEnv("TRAYCER_MOBILE_SENTRY_DSN", SENTRY_DSN);
+    vi.stubEnv("VITE_APP_VERSION", "1.2.3");
+
+    const reporting = crashReporting(await loadConfig());
+
+    expect(reporting.dsn).toBe(SENTRY_DSN);
+    expect(reporting.release).toBe("traycer-mobile@1.2.3");
+    expect(reporting.environment).toBe("dev");
+    expect(reporting.commit).toBe("");
+  });
+
+  it("names the staging environment and the checkout's commit", async () => {
+    vi.stubEnv("TRAYCER_MOBILE_ENV", "staging");
+    vi.stubEnv("TRAYCER_MOBILE_SENTRY_DSN", SENTRY_DSN);
+    vi.stubEnv("VITE_APP_VERSION", "1.2.3");
+
+    const reporting = crashReporting(await loadConfig());
+
+    expect(reporting.dsn).toBe(SENTRY_DSN);
+    expect(reporting.release).toBe("traycer-mobile@1.2.3");
+    expect(reporting.environment).toBe("staging");
+    expect(reporting.commit).toMatch(/^[0-9a-f]{40}$/);
+  });
+
+  it("leaves the dsn empty when none is set", async () => {
+    vi.stubEnv("TRAYCER_MOBILE_ENV", undefined);
+    vi.stubEnv("TRAYCER_MOBILE_SENTRY_DSN", undefined);
+    vi.stubEnv("VITE_APP_VERSION", "1.2.3");
+
+    const reporting = crashReporting(await loadConfig());
+
+    expect(reporting.dsn).toBe("");
+  });
+
+  it("refuses a DSN when the version is missing", async () => {
+    vi.stubEnv("TRAYCER_MOBILE_ENV", undefined);
+    vi.stubEnv("TRAYCER_MOBILE_SENTRY_DSN", SENTRY_DSN);
+    vi.stubEnv("VITE_APP_VERSION", undefined);
+
+    await expect(loadConfig()).rejects.toThrow(/VITE_APP_VERSION is required/);
+  });
+});
+
+function crashReporting(config: { plugins?: object }) {
+  const plugins = config.plugins as
+    | {
+        TraycerCrashReporting?: {
+          dsn: string;
+          release: string;
+          environment: string;
+          commit: string;
+        };
+      }
+    | undefined;
+  const block = plugins?.TraycerCrashReporting;
+  if (block === undefined) {
+    throw new Error("TraycerCrashReporting missing");
+  }
+  return block;
+}
