@@ -233,7 +233,9 @@ import {
 import { CourierThreadProvider } from "@/components/courier/courier-thread-provider";
 import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
 import {
+  foldHoldsRowId,
   isOldHistoryRow,
+  type ClosedOldHistoryFold,
   oldHistoryCut,
   type OldHistoryCut,
 } from "@/lib/chat/old-history-cut";
@@ -1482,6 +1484,25 @@ interface ChatMessagesInnerProps extends ChatMessagesProps {
 }
 
 /**
+ * Whether a closed fold holds a saved reading place: its row, or the row a
+ * saved part of a turn belongs to. Never for a chat with no fold.
+ */
+function foldHoldsSavedPlaceAt(
+  saved: SavedChatTabScrollState | null,
+  rowKeys: readonly string[],
+  fold: ClosedOldHistoryFold | null,
+): boolean {
+  if (fold === null || saved === null || saved.mode === "following-end") {
+    return false;
+  }
+  const anchor = saved.anchorMessageId;
+  if (anchor === null) return false;
+  if (foldHoldsRowId(fold, anchor)) return true;
+  const savedRow = savedChatTabAnchorRowKey(saved, rowKeys);
+  return savedRow !== null && foldHoldsRowId(fold, savedRow);
+}
+
+/**
  * Non-null only when the
  * mount-time restore had to clamp away from the true saved anchor - i.e.
  * `restoreChatTabState` silently substituted a neighbor because `messages`
@@ -2676,6 +2697,18 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const restoredTabState = mountRestore.restored;
   const rawSavedTabState = mountRestore.raw;
   const restoreSourceSnapshotRef = useRef(rawSavedTabState);
+  // A saved place in the old conversation the closed fold holds: the mount
+  // opens at the chat's head, on the fold, instead of parking at the tail
+  // until the restore below sets the reader down there.
+  const [opensOnFold] = useState(() =>
+    foldHoldsSavedPlaceAt(
+      rawSavedTabState,
+      chatRows.map((row) => row.key),
+      oldHistoryCutNow?.kind === "fold"
+        ? { cut: oldHistoryCutNow, messages, window: transcriptWindow }
+        : null,
+    ),
+  );
   // Per mounted transcript, exactly like the row-stability caches: row ids are
   // chat-scoped, and a memory that outlived its tile would hold heights
   // measured at a width this one may not share.
@@ -2702,6 +2735,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         rowSkeleton,
         rowHeightMemory,
       );
+    if (opensOnFold) {
+      return seatTranscriptRowSliceAround(chatRows, 0, heightOf, budget);
+    }
     const anchorIndex =
       restoredTabState.mode === "free-scrolling" &&
       restoredTabState.anchorMessageId !== null
@@ -2902,16 +2938,18 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // Whether a closed fold holds the row with this id, held or known only by
   // the skeleton.
   const foldHoldsRow = useCallback(
-    (rowId: string): boolean => {
-      const held = messagesRef.current.find((message) => message.id === rowId);
-      if (held !== undefined) return hiddenByFold(held);
-      if (oldHistoryCutNow?.kind !== "fold" || oldHistoryOpen) return false;
-      const placed = transcriptWindow?.skeleton.find(
-        (entry) => entry?.rowId === rowId,
-      );
-      return placed !== undefined && placed.createdAt < oldHistoryCutNow.before;
-    },
-    [hiddenByFold, oldHistoryCutNow, oldHistoryOpen, transcriptWindow],
+    (rowId: string): boolean =>
+      oldHistoryCutNow?.kind === "fold" &&
+      !oldHistoryOpen &&
+      foldHoldsRowId(
+        {
+          cut: oldHistoryCutNow,
+          messages: messagesRef.current,
+          window: transcriptWindow,
+        },
+        rowId,
+      ),
+    [oldHistoryCutNow, oldHistoryOpen, transcriptWindow],
   );
   const listRowsRef = useRef(listRows);
   const chatRowsRef = useRef(chatRows);
@@ -3095,9 +3133,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // A saved position with no row to land on yet (a part of a turn the tail
   // snapshot no longer reaches) parks at the tail until the catch-up below
   // answers for it: the row arrives and the restore lands, or the transcript
-  // proves the row gone and the reader follows the latest.
+  // proves the row gone and the reader follows the latest. One the closed
+  // fold holds opens at the head instead (`opensOnFold`).
   const initialParkAtEnd =
-    !initialIsAtEnd && restoredTabState.anchorMessageId === null;
+    !initialIsAtEnd &&
+    restoredTabState.anchorMessageId === null &&
+    !opensOnFold;
   const initialScrollMode: ChatTimelineScrollMode = initialIsAtEnd
     ? "following-end"
     : "free-scrolling";
@@ -6088,17 +6129,20 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       });
     },
   );
-  // Whether a closed fold holds the saved place: its row, or the row a saved
-  // part of a turn belongs to.
-  const foldHoldsSavedPlace = useEffectEvent((anchorId: string): boolean => {
-    if (foldHoldsRow(anchorId)) return true;
-    if (rawSavedTabState === null) return false;
-    const savedRow = savedChatTabAnchorRowKey(
+  // Whether the fold, while it is closed, holds the saved place.
+  const foldHoldsSavedPlace = useEffectEvent((): boolean =>
+    foldHoldsSavedPlaceAt(
       rawSavedTabState,
       chatRows.map((row) => row.key),
-    );
-    return savedRow !== null && foldHoldsRow(savedRow);
-  });
+      oldHistoryCutNow?.kind === "fold" && !oldHistoryOpen
+        ? {
+            cut: oldHistoryCutNow,
+            messages: messagesRef.current,
+            window: transcriptWindow,
+          }
+        : null,
+    ),
+  );
   // Whether a row missing from the list is gone rather than late. A skeleton
   // mid-stream has not named every row, and a window recovering from a void is
   // being renamed. The legacy line has no such signal, so its restore waits.
@@ -6173,7 +6217,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       // A saved place in the old conversation a closed fold holds is neither
       // gone nor late: the reader is set down on the fold, as one on those
       // rows is when it arrives.
-      if (foldHoldsSavedPlace(anchorId)) {
+      if (foldHoldsSavedPlace()) {
         landOnFold();
         return;
       }

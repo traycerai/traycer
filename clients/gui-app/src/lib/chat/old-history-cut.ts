@@ -83,6 +83,27 @@ export function oldHistoryOrdinalEnd(input: {
   return end;
 }
 
+/** A chat's closed fold: its cut, and the rows it is read against. */
+export interface ClosedOldHistoryFold {
+  readonly cut: OldHistoryCut & { readonly kind: "fold" };
+  readonly messages: readonly ChatMessage[];
+  readonly window: TranscriptWindow | null;
+}
+
+/**
+ * Whether a closed fold holds the row named `rowId`: a held row of the old
+ * conversation, or one only the skeleton describes, made before the cut.
+ */
+export function foldHoldsRowId(
+  fold: ClosedOldHistoryFold,
+  rowId: string,
+): boolean {
+  const held = fold.messages.find((message) => message.id === rowId);
+  if (held !== undefined) return isOldHistoryRow(fold.cut, held);
+  const placed = fold.window?.skeleton.find((entry) => entry?.rowId === rowId);
+  return placed !== undefined && placed.createdAt < fold.cut.before;
+}
+
 function isPendingSend(message: ChatMessage): boolean {
   return isUnstoredLocalSend(message);
 }
