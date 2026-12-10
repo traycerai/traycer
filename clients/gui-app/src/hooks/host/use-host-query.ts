@@ -691,6 +691,7 @@ export interface UseHostMutationOptions<
   readonly signalFor?:
     | ((variables: TVariables) => AbortSignal | undefined)
     | null;
+  readonly dispatchSignalFor?: (variables: TVariables) => AbortSignal | undefined;
 }
 
 type FollowSettingsSave<
@@ -742,20 +743,24 @@ export function useHostMutation<
     ResponseOfMethod<Registry, Method>,
     HostRpcError,
     TVariables,
-    PressedSettingsSave<Registry, Method> | null,
+    { readonly save: PressedSettingsSave<Registry, Method> | null; readonly dispatchSignal: AbortSignal | undefined },
     TContext
   >(
     (variables) => {
       const follow = args.followSettingsSave;
-      if (follow === undefined) return null;
       try {
+        const dispatchSignal = args.dispatchSignalFor?.(variables);
+        if (follow === undefined) return { save: null, dispatchSignal };
         return {
+          dispatchSignal,
+          save: {
           follow,
           origin: captureSettingsSaveOrigin(follow.source),
           client:
             typeof args.client === "function"
               ? args.client(variables)
               : args.client,
+          },
         };
       } catch (error) {
         throw toHostRpcError(error, args.method);
@@ -766,7 +771,11 @@ export function useHostMutation<
       // Boundary-wrapped so a throw inside the caller-supplied `mapVariables`
       // (pre-flight validation) surfaces as the declared `HostRpcError`.
       mutationFn: (variables, pressed) =>
-        dispatchHostMutation(args, variables, pressed),
+        dispatchHostMutation(
+          { ...args, dispatchSignalFor: () => pressed.dispatchSignal },
+          variables,
+          pressed.save,
+        ),
     },
   );
 }
@@ -799,6 +808,7 @@ export function dispatchHostMutation<
       );
     }
     const fence = startHostAccountFence(client);
+    const dispatchSignal = args.dispatchSignalFor?.(variables);
     const mapped = args.mapVariables(variables);
     const params =
       args.prepareRequest === undefined
@@ -812,7 +822,7 @@ export function dispatchHostMutation<
       signal?.throwIfAborted();
       if (!fence.admits())
         return Promise.reject(hostAccountChangedError(args.method));
-      if (idempotencyKey !== null) {
+      if (idempotencyKey !== null || dispatchSignal !== undefined) {
         return client.requestWithOptions(args.method, params, {
           idempotencyKey,
           // The method's own scheduling budget. A keyed create is a small
@@ -822,6 +832,7 @@ export function dispatchHostMutation<
           responseTimeoutMs: null,
           requiredHostMethodVersion: requirement,
           signal,
+          ...(dispatchSignal === undefined ? {} : { dispatchSignal }),
         });
       }
       if (requirement !== null)
