@@ -23,14 +23,22 @@ import {
   openProfileMenu,
   profileRowSwitch,
   profileTriggerName,
+  railButton,
 } from "./team-providers-test-support";
 import {
+  ACCOUNT_01_ID,
+  ACCOUNT_NAMES,
+  AMBIGUOUS,
+  AMBIGUOUS_WITH_REMOVED,
   ENTRY_ID,
   FOLDED_ID,
   MEMBER_BEFORE_NAME_CHOICE,
   MEMBER_ID,
   ONE_ACCOUNT_SCENARIOS,
   oneAccountRecordList,
+  REAL_SHAPE,
+  RECORD_ITEM_REVISION,
+  REMOVED_FOLDED,
   storedProfileRow,
 } from "./team-one-account-record-test-support";
 
@@ -90,6 +98,29 @@ async function renameThroughManage(name: string): Promise<void> {
   await userEvent.click(
     within(dialog).getByRole("button", { name: "Save changes" }),
   );
+}
+
+/** Mounts the cloud-read Personal page and opens the shown provider's picker. */
+async function openPersonalPicker(
+  answer: typeof REAL_SHAPE,
+  providerName: string,
+): Promise<string[]> {
+  teamProfileRecordHttpBoundary.list = { status: 200, body: answer.list };
+  teamProfileRecordHttpBoundary.items = {
+    status: 200,
+    body: { items: answer.items },
+  };
+  const harness = mountPersonalProvidersThroughBoundary(handlers(() => []));
+  render(<TeamProviders />, { wrapper: harness.Wrapper });
+  await screen.findByRole("button", { name: /^Claude Code profile: / });
+  if (providerName !== "Claude Code")
+    await userEvent.click(railButton(providerName));
+  await userEvent.click(
+    await screen.findByRole("button", {
+      name: new RegExp(`^${providerName} profile: `),
+    }),
+  );
+  return (await screen.findAllByRole("menuitem")).map(accessibleName);
 }
 
 /** The stored value of a profile as a released reader writes it back. */
@@ -192,18 +223,24 @@ describe("TeamProviders with one account record", () => {
               name: "Chosen",
               mergedInto: null,
               revision: 7,
+              harnessId: "claude",
+              needsLink: false,
             }),
             storedProfileRow({
               profileId: MEMBER_ID,
               name: "MemberOwn",
               mergedInto: ENTRY_ID,
               revision: 1,
+              harnessId: "claude",
+              needsLink: false,
             }),
             storedProfileRow({
               profileId: FOLDED_ID,
               name: "Chosen",
               mergedInto: null,
               revision: 2,
+              harnessId: "claude",
+              needsLink: false,
             }),
           ],
         },
@@ -315,6 +352,8 @@ describe("TeamProviders with one account record", () => {
               name: "Solo",
               mergedInto: null,
               revision: 3,
+              harnessId: "claude",
+              needsLink: false,
             }),
           ],
         },
@@ -332,4 +371,74 @@ describe("TeamProviders with one account record", () => {
       expect(itemPutBodies("env-personal")).toEqual([body]);
     },
   );
+
+  it("lists each account the record list names once when a computer's offered ids are aliased to records with their own items", async () => {
+    expect(await openPersonalPicker(REAL_SHAPE, "Claude Code")).toEqual(
+      ACCOUNT_NAMES,
+    );
+  });
+
+  it("Manage on that account writes the record's own item", async () => {
+    teamProfileRecordHttpBoundary.list = {
+      status: 200,
+      body: REAL_SHAPE.list,
+    };
+    teamProfileRecordHttpBoundary.items = {
+      status: 200,
+      body: { items: REAL_SHAPE.items },
+    };
+    const harness = mountPersonalProvidersThroughBoundary(handlers(() => []));
+    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    await screen.findByRole("button", {
+      name: profileTriggerName("Account 01", false),
+    });
+    const settled = writeSettled(
+      harness.queryClient,
+      environmentMutationKeys.configurationItemsPut(),
+    );
+
+    await renameThroughManage("Renamed");
+    await settled;
+
+    expect(itemPutBodies("env-personal")).toEqual([
+      {
+        key: `claude:${ACCOUNT_01_ID}`,
+        os: null,
+        value: releasedProfileValue({
+          name: "Renamed",
+          color: null,
+          enabled: true,
+        }),
+        revision: RECORD_ITEM_REVISION,
+        upload: null,
+      },
+    ]);
+  });
+
+  it("folds an environment-aliased Grok item and keeps the one with no record", async () => {
+    expect(await openPersonalPicker(REAL_SHAPE, "Grok")).toEqual([
+      "Grok account",
+      "Unlinked grok",
+    ]);
+  });
+
+  it("folds an id two records claim into neither", async () => {
+    expect(await openPersonalPicker(AMBIGUOUS, "Claude Code")).toEqual([
+      "Account X",
+      "Account Y",
+      "Shared id",
+    ]);
+  });
+
+  it("lists no item of a removed account, whether offered under an old id or left under its own", async () => {
+    expect(await openPersonalPicker(REMOVED_FOLDED, "Claude Code")).toEqual([
+      "Account 02",
+    ]);
+  });
+
+  it("keeps the row of an id that two computers' aliases give to a removed account and another", async () => {
+    expect(
+      await openPersonalPicker(AMBIGUOUS_WITH_REMOVED, "Claude Code"),
+    ).toEqual(["Account L", "Mixed id", "Two removed"]);
+  });
 });
