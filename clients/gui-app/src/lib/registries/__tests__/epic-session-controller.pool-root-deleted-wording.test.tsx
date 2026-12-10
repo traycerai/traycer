@@ -130,8 +130,8 @@ function closedWith(notice: string) {
   };
 }
 
-const DELETED_BY_NAME = `Epic "${TAB_NAME}" was deleted by Synthetic Deleter`;
-const DELETED = `Epic "${TAB_NAME}" was deleted`;
+const DELETED_BY_NAME = `Task "${TAB_NAME}" was deleted by Synthetic Deleter`;
+const DELETED = `Task "${TAB_NAME}" was deleted`;
 const ACCESS_LOST = `You no longer have access to "${TAB_NAME}"`;
 
 describe("a pool task ended because its root room was deleted, with who deleted it", () => {

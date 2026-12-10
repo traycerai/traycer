@@ -52,10 +52,10 @@ export function OpenEpicInNewWindowDialog(
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <ExternalLink className="size-4" />
-            Open Epic in New Window
+            Open task in New Window
           </DialogTitle>
           <DialogDescription className="sr-only">
-            Select an Epic to move or focus in a Traycer window.
+            Select a task to move or focus in a Traycer window.
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-2">
@@ -64,7 +64,7 @@ export function OpenEpicInNewWindowDialog(
               type="button"
               variant="ghost"
               size="icon-sm"
-              aria-label="Refresh epics"
+              aria-label="Refresh tasks"
               disabled={refresh.refreshing || hostId === null}
               onClick={refresh.trigger}
             >
@@ -157,7 +157,7 @@ function OpenEpicPickerBody(props: OpenEpicPickerBodyProps): ReactNode {
   if (props.state.kind === "error") {
     return (
       <div className="grid gap-2 rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-ui-sm">
-        <p className="font-medium text-destructive">Couldn't load Epics.</p>
+        <p className="font-medium text-destructive">Couldn't load tasks.</p>
         <div className="flex flex-wrap gap-2">
           <Button
             type="button"
@@ -169,10 +169,10 @@ function OpenEpicPickerBody(props: OpenEpicPickerBodyProps): ReactNode {
           </Button>
           <ReportIssueAction
             context={createReportIssueContext({
-              title: "Couldn't load Epics",
+              title: "Couldn't load tasks",
               message: null,
               code: null,
-              source: "Open Epic in new window",
+              source: "Open task in new window",
             })}
             presentation="text"
             className={undefined}
@@ -193,7 +193,7 @@ function OpenEpicPickerBody(props: OpenEpicPickerBodyProps): ReactNode {
           className={undefined}
           tone="muted"
         />
-        Loading Epics…
+        Loading tasks…
       </div>
     );
   }
@@ -204,12 +204,12 @@ function OpenEpicPickerBody(props: OpenEpicPickerBodyProps): ReactNode {
         data-testid="open-epic-new-window-refused"
       >
         Your sign-in couldn&apos;t be confirmed, so this host can&apos;t list
-        your Epics until it reconnects.
+        your tasks until it reconnects.
       </p>
     );
   }
   if (props.state.kind === "empty") {
-    return <p className="text-ui-sm text-muted-foreground">No Epics yet.</p>;
+    return <p className="text-ui-sm text-muted-foreground">No tasks yet.</p>;
   }
   return (
     <div className="max-h-80 overflow-y-auto">

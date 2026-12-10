@@ -51,8 +51,8 @@ export function DeleteAccountSettingsPanel(): ReactNode {
     >
       <div className="flex flex-col items-start gap-4 px-5 py-5">
         <p className="max-w-[72ch] text-ui-sm text-muted-foreground">
-          Deleting your account removes your profile, sessions, epics, chats and
-          generated documents from Traycer. This cannot be undone.
+          Deleting your account removes your profile, sessions, tasks, agents
+          and generated documents from Traycer. This cannot be undone.
         </p>
         <p className="max-w-[72ch] text-ui-sm text-muted-foreground">
           Requests are processed by our team within 30 days. You will receive a

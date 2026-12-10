@@ -11,7 +11,7 @@ export const SANDBOX_FIRST_BOOT_FAILURE_COPIES = [
   ["wake-complete:generation_superseded", "A newer start replaced this one."],
   ["wake-complete:unknown", "The sandbox couldn't finish starting."],
   ["envelope-delivery", "The sandbox couldn't receive its settings."],
-  ["chat-store-newer", "The sandbox needs an update to open its saved chats."],
+  ["chat-store-newer", "The sandbox needs an update to open its saved agents."],
   ["boot-token-mint", "The sandbox couldn't sign in to Traycer."],
   ["boot-token-delivery", "The sandbox couldn't sign in to Traycer."],
   ["grant_set_failed", "The sandbox couldn't get access to its settings."],

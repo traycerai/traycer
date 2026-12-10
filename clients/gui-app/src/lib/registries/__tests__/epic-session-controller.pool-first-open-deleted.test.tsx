@@ -341,8 +341,8 @@ function oneToast(text: string) {
   };
 }
 
-const DELETED_BY_NAME = `Epic "${TITLE}" was deleted by ${DELETER}`;
-const DELETED = `Epic "${TITLE}" was deleted`;
+const DELETED_BY_NAME = `Task "${TITLE}" was deleted by ${DELETER}`;
+const DELETED = `Task "${TITLE}" was deleted`;
 const ACCESS_LOST = `You no longer have access to "${TITLE}"`;
 
 describe("a first open of a task another desktop deleted", () => {

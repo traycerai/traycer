@@ -1193,6 +1193,18 @@ const QUEUE_WIDE_PAUSE_HOST_REASONS: ReadonlySet<string> = new Set([
   "Queue paused while the host tries a fallback for the failed turn.",
 ]);
 
+// These reasons are stored verbatim so older hosts can resume the same queue.
+const QUEUE_ROW_REASON_LABELS: ReadonlyMap<string, string> = new Map([
+  [
+    "Queue paused: this message's settings are not supported on the provider the chat switched to, so it was left on the previous one. Resume it to run it anyway.",
+    "Queue paused: this message's settings are not supported on the provider the agent switched to, so it was left on the previous one. Resume it to run it anyway.",
+  ],
+  [
+    "This message was accepted but did not start before the chat closed. Resume the queue to send it.",
+    "This message was accepted but did not start before the agent closed. Resume the queue to send it.",
+  ],
+]);
+
 /**
  * The host's per-row note on why the row is held (`item.fallbackReason`).
  *
@@ -1218,7 +1230,7 @@ function QueuedMessageFallbackReason(props: {
   }
   return (
     <p className="mt-1 text-ui-xs text-muted-foreground wrap-break-word">
-      {reason}
+      {QUEUE_ROW_REASON_LABELS.get(reason) ?? reason}
     </p>
   );
 }

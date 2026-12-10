@@ -1,3 +1,5 @@
+import type { AppearanceAction } from "@/hooks/organization/organization-context";
+import type { WritePress } from "@/hooks/use-write-press";
 import {
   act,
   cleanup,
@@ -51,6 +53,9 @@ const state = vi.hoisted(() => {
   const command = vi.fn<(action: OrganizationAction) => Promise<void>>(() =>
     Promise.resolve(),
   );
+  const editAppearance = vi.fn<
+    (action: AppearanceAction, press: WritePress) => Promise<void>
+  >(() => Promise.resolve());
   const organization = {
     supported: true,
     hostSupport: true as boolean | null,
@@ -62,6 +67,7 @@ const state = vi.hoisted(() => {
     ),
     openDialog: vi.fn(),
     command,
+    editAppearance,
     refresh: () => Promise.resolve(),
   };
   const collaboratorRows: Array<{
@@ -78,7 +84,14 @@ const state = vi.hoisted(() => {
         })
       | null;
   } = { current: null };
-  return { command, collaboratorRows, organization, override, view };
+  return {
+    command,
+    editAppearance,
+    collaboratorRows,
+    organization,
+    override,
+    view,
+  };
 });
 
 const queryClient = new QueryClient({
@@ -169,6 +182,8 @@ function resetOrganization(): void {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   state.command.mockReset();
   state.command.mockImplementation(() => Promise.resolve());
+  state.editAppearance.mockReset();
+  state.editAppearance.mockImplementation(() => Promise.resolve());
   state.view.catalog = [];
   state.view.groups = {
     version: "0",
@@ -202,16 +217,16 @@ describe("organization Revision 2", () => {
     await user.type(icon, "UI");
     fireEvent.blur(icon);
 
-    await waitFor(() => expect(state.command).toHaveBeenCalledOnce());
-    expect(state.command.mock.calls[0]?.[0]).toEqual({
+    await waitFor(() => expect(state.editAppearance).toHaveBeenCalledOnce());
+    expect(state.editAppearance.mock.calls[0]?.[0]).toEqual({
       kind: "appearance",
       taskId: "task-1",
       icon: "UI",
     });
 
     await user.click(screen.getByRole("button", { name: "Default" }));
-    await waitFor(() => expect(state.command).toHaveBeenCalledTimes(2));
-    expect(state.command.mock.calls[1]?.[0]).toEqual({
+    await waitFor(() => expect(state.editAppearance).toHaveBeenCalledTimes(2));
+    expect(state.editAppearance.mock.calls[1]?.[0]).toEqual({
       kind: "appearance",
       taskId: "task-1",
       color: null,
@@ -240,8 +255,8 @@ describe("organization Revision 2", () => {
     expect(document.activeElement).toBe(icon);
     await user.keyboard("{Enter}");
 
-    await waitFor(() => expect(state.command).toHaveBeenCalledOnce());
-    expect(state.command.mock.calls[0]?.[0]).toEqual({
+    await waitFor(() => expect(state.editAppearance).toHaveBeenCalledOnce());
+    expect(state.editAppearance.mock.calls[0]?.[0]).toEqual({
       kind: "appearance",
       taskId: "task-1",
       icon: "UI",
@@ -367,8 +382,8 @@ describe("organization Revision 2", () => {
   it("keeps a context-menu picker connected and focused after a deferred icon save", async () => {
     const user = userEvent.setup();
     let resolveSave: (() => void) | undefined;
-    state.command.mockImplementation((action) => {
-      if (action.kind === "appearance" && action.icon !== undefined) {
+    state.editAppearance.mockImplementation((action) => {
+      if (action.icon !== undefined) {
         return new Promise<void>((resolve) => {
           resolveSave = resolve;
         });
@@ -566,13 +581,13 @@ describe("organization Revision 2", () => {
     await user.type(icon, "UI");
     await user.click(screen.getByRole("button", { name: "Reset" }));
 
-    await waitFor(() => expect(state.command).toHaveBeenCalledTimes(2));
-    expect(state.command.mock.calls[0]?.[0]).toEqual({
+    await waitFor(() => expect(state.editAppearance).toHaveBeenCalledTimes(2));
+    expect(state.editAppearance.mock.calls[0]?.[0]).toEqual({
       kind: "appearance",
       taskId: "task-1",
       icon: "UI",
     });
-    expect(state.command.mock.calls[1]?.[0]).toEqual({
+    expect(state.editAppearance.mock.calls[1]?.[0]).toEqual({
       kind: "appearance",
       taskId: "task-1",
       color: null,
@@ -611,6 +626,7 @@ describe("organization Revision 2", () => {
     await user.click(screen.getByRole("button", { name: "Default" }));
     await user.click(screen.getByRole("button", { name: "Choose color" }));
     await user.click(screen.getByRole("button", { name: "Reset" }));
+    expect(state.editAppearance).not.toHaveBeenCalled();
     expect(state.command).not.toHaveBeenCalled();
   });
 
@@ -626,8 +642,8 @@ describe("organization Revision 2", () => {
   it("keeps the drafted icon visible and read-only until its save is acknowledged", async () => {
     const user = userEvent.setup();
     let resolveSave: (() => void) | undefined;
-    state.command.mockImplementation((action) => {
-      if (action.kind === "appearance" && action.icon !== undefined) {
+    state.editAppearance.mockImplementation((action) => {
+      if (action.icon !== undefined) {
         return new Promise<void>((resolve) => {
           resolveSave = resolve;
         });
@@ -659,8 +675,8 @@ describe("organization Revision 2", () => {
   it("does not reclaim focus from Default after an icon save started by Enter", async () => {
     const user = userEvent.setup();
     let resolveIconSave: (() => void) | undefined;
-    state.command.mockImplementation((action) => {
-      if (action.kind === "appearance" && action.icon !== undefined) {
+    state.editAppearance.mockImplementation((action) => {
+      if (action.icon !== undefined) {
         return new Promise<void>((resolve) => {
           resolveIconSave = resolve;
         });
@@ -677,7 +693,7 @@ describe("organization Revision 2", () => {
 
     const defaultButton = screen.getByRole("button", { name: "Default" });
     await user.click(defaultButton);
-    expect(state.command.mock.calls[1]?.[0]).toEqual({
+    expect(state.editAppearance.mock.calls[1]?.[0]).toEqual({
       kind: "appearance",
       taskId: "task-1",
       color: null,

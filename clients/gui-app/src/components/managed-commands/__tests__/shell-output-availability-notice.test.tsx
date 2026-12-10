@@ -160,7 +160,7 @@ describe("ShellOutputAvailabilityNotice", () => {
     });
 
     expect(
-      screen.getByText("You no longer have access to this epic's shells."),
+      screen.getByText("You no longer have access to this task's shells."),
     ).not.toBeNull();
     expect(screen.getByRole("status").getAttribute("data-availability")).toBe(
       "unauthorized",

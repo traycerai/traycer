@@ -18,7 +18,7 @@ export const CHAT_ACTION_REPORT_CONTEXT = createReportIssueContext({
   title: "Agent action failed",
   message: null,
   code: null,
-  source: "Chat",
+  source: "Agent",
 });
 
 /** `keepsLineBreaks`: built from the removed-account code, whose app words follow "Was removed" on the next line. */

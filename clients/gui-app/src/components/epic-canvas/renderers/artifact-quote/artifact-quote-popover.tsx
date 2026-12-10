@@ -248,7 +248,7 @@ function ArtifactQuoteTargets(props: {
       trigger={
         <button
           type="button"
-          aria-label="Send to chat"
+          aria-label="Send to agent"
           tabIndex={-1}
           className="block size-px overflow-hidden opacity-0"
         />

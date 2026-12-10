@@ -566,7 +566,7 @@ describe("the page error pill", () => {
     const error = pageError("boom");
     fromPage("Home", (props) => props.onPageError?.(error));
 
-    fireEvent.click(screen.getByRole("button", { name: "Add to chat" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add to agent" }));
     expect(onAddError).toHaveBeenCalledWith(HOME, error);
     expect(events.onAddError).toHaveBeenCalledWith(HOME, error);
   });
@@ -576,7 +576,7 @@ describe("the page error pill", () => {
     mount({ viewOnly: true, live: true, onAddError });
     fromPage("Home", (props) => props.onPageError?.(pageError("boom")));
     expect(pill().textContent).toBe("boom");
-    expect(screen.queryByRole("button", { name: "Add to chat" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add to agent" })).toBeNull();
     expect(onAddError).not.toHaveBeenCalled();
   });
 
@@ -780,7 +780,7 @@ describe("the fullscreen board", () => {
       "boom",
     );
     expect(
-      within(fullscreenHeader()).getByRole("button", { name: "Add to chat" }),
+      within(fullscreenHeader()).getByRole("button", { name: "Add to agent" }),
     ).toBeDefined();
   });
 
@@ -791,7 +791,7 @@ describe("the fullscreen board", () => {
     fromPage("Home", (props) => props.onPageError?.(error));
 
     fireEvent.click(
-      within(fullscreenHeader()).getByRole("button", { name: "Add to chat" }),
+      within(fullscreenHeader()).getByRole("button", { name: "Add to agent" }),
     );
 
     expect(isFullscreen()).toBe(false);
@@ -807,7 +807,7 @@ describe("the fullscreen board", () => {
     );
     expect(
       within(fullscreenHeader()).queryByRole("button", {
-        name: "Add to chat",
+        name: "Add to agent",
       }),
     ).toBeNull();
   });

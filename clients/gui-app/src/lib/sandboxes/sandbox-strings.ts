@@ -363,8 +363,8 @@ export function audienceClause(
   configuration: SandboxConfigurationCopy,
 ): string {
   return configuration.kind === "personal"
-    ? "Chats and files in this task are visible to everyone in the task."
-    : "Chats and files in this task are visible to everyone in the task, who may be outside the team.";
+    ? "Agents and files in this task are visible to everyone in the task."
+    : "Agents and files in this task are visible to everyone in the task, who may be outside the team.";
 }
 
 /**
@@ -372,7 +372,7 @@ export function audienceClause(
  * the reader may not learn it ({@link REACH_UNNAMED_HOSTS}).
  */
 export function reachSentence(host: string): string {
-  return `Agents here cannot work with the agents on ${host}; the task still shares its files and chats.`;
+  return `Agents here cannot work with the agents on ${host}; the task still shares its files and agents.`;
 }
 export const REACH_UNNAMED_HOSTS = "your hosts";
 
@@ -836,7 +836,7 @@ export function burstIdleShortLine(idleMinutes: number): string {
 }
 
 export const FILES_NOT_RECOVERABLE =
-  "Files on this sandbox cannot be recovered; published chats stay readable.";
+  "Files on this sandbox cannot be recovered; published conversations stay readable.";
 
 /** Keep's preview before it acts. */
 const KEEP_STOPS_DELETING = "Stops deleting itself when idle.";

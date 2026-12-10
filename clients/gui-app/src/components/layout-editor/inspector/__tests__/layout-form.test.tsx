@@ -4,6 +4,7 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -87,9 +88,8 @@ describe("LayoutAllSettings (L-06)", () => {
   it("lists the five surface areas, in reading order, and nothing else", () => {
     render(<Harness />);
 
-    const rows = screen.getAllByRole("button", {
-      name: new RegExp(SURFACE_AREAS.map((area) => area.label).join("|")),
-    });
+    const settings = screen.getByRole("list", { name: "All settings" });
+    const rows = within(settings).getAllByRole("button");
     expect(rows.map((row) => row.getAttribute("data-layout-area"))).toEqual(
       SURFACE_AREAS.map((area) => area.id),
     );
@@ -199,7 +199,7 @@ describe("Find (item 2, item 6)", () => {
       render(<Harness />);
 
       fireEvent.change(filterInput(), { target: { value: query } });
-      expect(screen.queryAllByRole("button", { name: /^Chat$/ })).toHaveLength(
+      expect(screen.queryAllByRole("button", { name: /^Agent$/ })).toHaveLength(
         0,
       );
       expect(findResult(region)).not.toBeNull();
@@ -225,7 +225,7 @@ describe("Find (item 2, item 6)", () => {
     const result = findResult("minimap");
     const mark = result.querySelector("mark");
     expect(mark?.textContent).toBe("Minimap");
-    expect(result.textContent).toContain("Chat");
+    expect(result.textContent).toContain("Agent");
     // No detail matched the query itself, so the second line falls back to
     // Minimap's own current state (its side, under the default arrangement).
     expect(result.textContent).toContain("Right");

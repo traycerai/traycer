@@ -42,7 +42,7 @@ import {
   adoptDraftImageHandoff,
   draftImageHashes,
 } from "@/lib/composer/landing-image-move";
-import { appLogger } from "@/lib/logger";
+import { appLogger, describeLogError } from "@/lib/logger";
 import { isMobileApp } from "@/lib/mobile-app";
 import type { DraftSelection } from "@/stores/composer/composer-draft-store";
 import {
@@ -208,6 +208,8 @@ export interface LandingDraftTab {
    * draft/v1 portable payload (`closed`), not from a host SQLite column.
    */
   readonly closed: boolean;
+  /** A cached view whose host authority can only be decided once placement binds. */
+  readonly pendingView?: PendingLandingView | undefined;
   /**
    * The sandbox the message given back into this draft was going to. Local
    * to this device: the landing composer stages it again while it holds no
@@ -260,7 +262,11 @@ export function isOpenLandingDraft(draft: LandingDraftTab): boolean {
   );
 }
 
-/** Local persist cap for adopted mirrors; unadopted drafts are never LRU'd. */
+/**
+ * How many synced own drafts the window's localStorage tier keeps (web and
+ * mobile). It bounds that write only: the store and the strip keep every draft
+ * the host holds, and the host listing returns the rest after a reload.
+ */
 export const MAX_LOCAL_ADOPTED_LANDING_MIRRORS = 30;
 
 // Defined in the dependency-free leaf `./landing-draft-content` (so the store
@@ -311,8 +317,32 @@ export interface InstallLandingDraftInput {
   };
 }
 
+interface OmittedLandingDraft {
+  readonly id: string;
+  readonly adoptionHostId: string;
+  readonly closed: boolean | "requested";
+}
+
+type PendingLandingView =
+  | { readonly kind: "cached" }
+  | { readonly kind: "host-closed"; readonly closed: boolean }
+  | { readonly kind: "close-requested" };
+
+function pendingViewAfterTabGesture(
+  pendingView: PendingLandingView | undefined,
+  local: boolean,
+): PendingLandingView | undefined {
+  // A device-local gesture can supersede a queued close while leaving the
+  // owner's flag available to any unsent body edit.
+  return local && pendingView?.kind !== "close-requested"
+    ? pendingView
+    : undefined;
+}
+
 interface LandingDraftStoreState {
   readonly drafts: ReadonlyArray<LandingDraftTab>;
+  /** Views whose bodies were outside the browser cache's offline budget. */
+  readonly omittedDrafts: ReadonlyMap<string, OmittedLandingDraft>;
   readonly pendingLandingDraftId: string | null;
   readonly activeDraftId: string | null;
   /**
@@ -558,6 +588,8 @@ export function setLandingDraftDesktopProjectionBridge(
   hasAppliedDesktopProjection = false;
   imageAdoptionAttemptedDraftIds.clear();
   setLandingDraftLocalPersistenceEnabled(bridge === null);
+  if (bridge !== null && useLandingDraftStore.getState().omittedDrafts.size > 0)
+    useLandingDraftStore.setState({ omittedDrafts: new Map() });
 }
 
 /** Main's copy of this window's landing drafts, brought up to date. */
@@ -1007,6 +1039,11 @@ function parsePersistedLandingDrafts(
       if (typeof id !== "string" || !isLandingDraftDocContent(content)) {
         return [];
       }
+      const mirror = parseLandingMirrorFields(raw);
+      const { pendingView } = parsePendingLandingView(raw.pendingView);
+      const cleanMirror =
+        mirror.adoption.state === "adopted" &&
+        mirror.generation === mirror.syncedGeneration;
       return [
         {
           id,
@@ -1020,7 +1057,7 @@ function parsePersistedLandingDrafts(
           ...(typeof raw.workspaceSeedPending === "boolean"
             ? { workspaceSeedPending: raw.workspaceSeedPending }
             : {}),
-          ...parseLandingMirrorFields(raw),
+          ...mirror,
           ...(typeof raw.editAccount === "string"
             ? { editAccount: raw.editAccount }
             : {}),
@@ -1029,6 +1066,8 @@ function parsePersistedLandingDrafts(
             ? { runSettingsKey: raw.runSettingsKey }
             : {}),
           closed: raw.closed === true,
+          pendingView:
+            pendingView ?? (cleanMirror ? { kind: "cached" } : undefined),
           returnedSandbox: parseReturnedSandbox(raw.returnedSandbox),
           accountFollowsDefault: raw.accountFollowsDefault === true,
           namedHostId: parseNamedHostId(raw.namedHostId),
@@ -1039,6 +1078,17 @@ function parsePersistedLandingDrafts(
       ];
     }),
   );
+}
+
+function parsePendingLandingView(
+  value: unknown,
+): Pick<LandingDraftTab, "pendingView"> {
+  if (!isRecord(value)) return {};
+  if (value.kind === "close-requested" || value.kind === "cached")
+    return { pendingView: { kind: value.kind } };
+  if (value.kind === "host-closed" && typeof value.closed === "boolean")
+    return { pendingView: { kind: value.kind, closed: value.closed } };
+  return {};
 }
 
 function parseSetupFixFileField(
@@ -1167,10 +1217,18 @@ function destroyLandingDraft(
   id: string,
   cause: "discard" | "host-delete" | "pending-launch",
 ): void {
-  const { drafts, activeDraftId } = get();
+  const { drafts, activeDraftId, omittedDrafts } = get();
   const closing = drafts.find((d) => d.id === id);
   if (closing === undefined) {
     if (cause === "host-delete") {
+      if (omittedDrafts.has(id) && retireLandingDraft(id, null)) {
+        set({
+          omittedDrafts: filterOmittedDrafts(
+            omittedDrafts,
+            (row) => row.id !== id,
+          ),
+        });
+      }
       if (!desktopLandingSends()) completeLandingDraftDelete(id);
       pruneRecoveryDraft(id);
     }
@@ -1193,7 +1251,7 @@ function destroyLandingDraft(
     closing.adoption.state === "adopted" &&
     !(desktopLandingSends() && landingRowIsForeign(closing))
   ) {
-    notifyDraftLocalDelete(id);
+    notifyDraftLocalDelete(id, null);
   }
   set({
     drafts: drafts.filter((d) => d.id !== id),
@@ -1283,6 +1341,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
   persist(
     (set, get) => ({
       drafts: [],
+      omittedDrafts: new Map(),
       pendingLandingDraftId: null,
       activeDraftId: null,
       resumeDraftId: null,
@@ -1498,7 +1557,15 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       closeDraft: (id) => {
         const detached = typeof id !== "string";
         if (typeof id !== "string") id = id.detachedDraftId;
-        if (!get().drafts.some((d) => d.id === id)) return;
+        if (!get().drafts.some((d) => d.id === id)) {
+          const view = get().omittedDrafts.get(id);
+          if (!detached && view?.closed === false) {
+            const omittedDrafts = new Map(get().omittedDrafts);
+            omittedDrafts.set(id, { ...view, closed: "requested" });
+            set({ omittedDrafts });
+          }
+          return;
+        }
         // Flush pending runtime writes first so emptiness is judged on the
         // canonical document, not a still-debounced keystroke.
         draftRuntimeRegistry.close(id);
@@ -1531,6 +1598,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
               ? {
                   ...d,
                   closed: true,
+                  pendingView: pendingViewAfterTabGesture(d.pendingView, local),
                   returnedSandbox:
                     shape === null
                       ? d.returnedSandbox
@@ -1600,6 +1668,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
               ? {
                   ...d,
                   closed: false,
+                  pendingView: pendingViewAfterTabGesture(d.pendingView, local),
                   generation: local ? d.generation : d.generation + 1,
                 }
               : d,
@@ -1894,22 +1963,33 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       // persisted mid-ingest would otherwise restore its caret against a
       // document one node shorter than the one those positions were measured
       // in.
-      partialize: (state) => ({
-        drafts: state.drafts.map((draft) => ({
-          ...draft,
-          editAccount:
-            draft.generation > draft.syncedGeneration
-              ? draft.editAccount
-              : undefined,
-          settings:
-            draft.settings === null
-              ? null
-              : chatRunSettingsSchemaPreUltracode.parse(draft.settings),
-          ...stripBase64ImageNodesWithSelection(draft.content, draft.selection),
-        })),
-        activeDraftId: state.activeDraftId,
-        resumeDraftId: state.resumeDraftId,
-      }),
+      // With local persistence off (desktop, whose window file holds the
+      // drafts) nothing is written, so nothing is serialized either.
+      partialize: (state) => {
+        const { drafts, omittedDrafts } = localPersistenceEnabled
+          ? persistedLandingMirrors(state)
+          : { drafts: [], omittedDrafts: [] };
+        return {
+          drafts: drafts.map((draft) => ({
+            ...draft,
+            editAccount:
+              draft.generation > draft.syncedGeneration
+                ? draft.editAccount
+                : undefined,
+            settings:
+              draft.settings === null
+                ? null
+                : chatRunSettingsSchemaPreUltracode.parse(draft.settings),
+            ...stripBase64ImageNodesWithSelection(
+              draft.content,
+              draft.selection,
+            ),
+          })),
+          omittedDrafts,
+          activeDraftId: state.activeDraftId,
+          resumeDraftId: state.resumeDraftId,
+        };
+      },
       // Sanitize the localStorage payload on rehydration the same way
       // `readProjectedDrafts` sanitizes the desktop projection, so a legacy tab
       // (pre-`content` retype / pre-`workspace`) can't rehydrate a shape whose
@@ -1923,6 +2003,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         return {
           ...currentState,
           drafts,
+          omittedDrafts: parseOmittedDrafts(persisted.omittedDrafts, drafts),
           activeDraftId: parsePersistedActiveDraftId(
             persisted.activeDraftId,
             drafts,
@@ -2937,11 +3018,22 @@ function parseLandingMirrorFields(
   | "publication"
   | "confirmedHostBlobHashes"
 > {
+  const { generation, syncedGeneration } = raw;
+  // Current payloads store both counters with the body. Replaying a known
+  // clean snapshot as dirty can publish a device-only view to its owner.
+  const generations =
+    typeof generation === "number" &&
+    Number.isSafeInteger(generation) &&
+    typeof syncedGeneration === "number" &&
+    Number.isSafeInteger(syncedGeneration) &&
+    syncedGeneration >= 0 &&
+    generation >= syncedGeneration
+      ? { generation, syncedGeneration }
+      : { generation: 1, syncedGeneration: 0 };
   return {
     adoption: parseLandingAdoption(raw.adoption),
     hostRevision: nonNegativeNumber(raw.hostRevision),
-    generation: 1,
-    syncedGeneration: 0,
+    ...generations,
     ownerHostId: parseNullableId(raw.ownerHostId),
     origin: parseDraftOrigin(raw.origin),
     supersedes: parseNullableId(raw.supersedes),
@@ -3223,7 +3315,7 @@ export function deleteLandingDraftOnHost(
   pruneRecoveryDraft(draftId);
   draftRuntimeRegistry.close(draftId);
   // Routed while the row still exists; the receipt names the host.
-  notifyDraftLocalDelete(draftId);
+  notifyDraftLocalDelete(draftId, null);
   useLandingDraftStore.setState({
     drafts: drafts.filter((d) => d.id !== draftId),
     activeDraftId: activeDraftId === draftId ? null : activeDraftId,
@@ -3310,6 +3402,131 @@ function incomingClosedState(
     return existing.closed;
   }
   return portableClosed;
+}
+
+function incomingLandingView(
+  document: LandingHostDocument,
+  existing: LandingDraftTab | undefined,
+  omitted: OmittedLandingDraft | undefined,
+): Pick<LandingDraftTab, "closed" | "pendingView"> {
+  const hostClosed = document.portable.closed;
+  if (
+    omitted?.closed === "requested" ||
+    existing?.pendingView?.kind === "close-requested"
+  ) {
+    return hostClosed
+      ? { closed: true }
+      : { closed: true, pendingView: { kind: "close-requested" } };
+  }
+  if (
+    existing?.pendingView !== undefined &&
+    existing.adoption.state === "adopted"
+  ) {
+    if (existing.origin === "replica") return { closed: existing.closed };
+    return restoredLandingView(
+      document,
+      existing.closed,
+      existing.adoption.hostId,
+    );
+  }
+  if (omitted !== undefined)
+    return restoredLandingView(
+      document,
+      omitted.closed,
+      omitted.adoptionHostId,
+    );
+  return { closed: incomingClosedState(document.origin, hostClosed, existing) };
+}
+
+function restoredLandingView(
+  document: LandingHostDocument,
+  savedClosed: boolean,
+  adoptionHostId: string,
+): Pick<LandingDraftTab, "closed" | "pendingView"> {
+  const hostClosed = document.portable.closed;
+  // A ready mirror can disappear while placement still names the composer host.
+  const placement = landingPlacementHostId() ?? readComposerHostIdSnapshot();
+  if (
+    document.origin === "replica" ||
+    (placement !== null && placement !== adoptionHostId)
+  )
+    return { closed: savedClosed };
+  if (placement === null && savedClosed !== hostClosed)
+    return {
+      closed: savedClosed,
+      pendingView: { kind: "host-closed", closed: hostClosed },
+    };
+  return { closed: hostClosed };
+}
+
+function resolvePendingLandingView(draftId: string, placement: string): void {
+  const state = useLandingDraftStore.getState();
+  const draft = state.drafts.find((row) => row.id === draftId);
+  if (draft?.pendingView === undefined || draft.pendingView.kind === "cached")
+    return;
+  const pending = draft.pendingView;
+  const ownsView =
+    draft.origin !== "replica" &&
+    draft.adoption.state === "adopted" &&
+    draft.adoption.hostId === placement;
+  if (
+    pending.kind === "close-requested" &&
+    isEmptyLandingDraftContent(draft.content)
+  ) {
+    state.closeDraft(draftId);
+    return;
+  }
+  const closed =
+    pending.kind === "host-closed" && ownsView ? pending.closed : draft.closed;
+  const publishClose = pending.kind === "close-requested" && ownsView;
+  const pendingView = ownsView
+    ? undefined
+    : hostViewForUnsentBody(draft, pending);
+  if (pendingView === pending) return;
+  useLandingDraftStore.setState({
+    drafts: state.drafts.map((row) =>
+      row === draft
+        ? {
+            ...draft,
+            closed,
+            pendingView,
+            generation: draft.generation + Number(publishClose),
+          }
+        : row,
+    ),
+    activeDraftId:
+      closed && state.activeDraftId === draftId ? null : state.activeDraftId,
+  });
+  if (publishClose) {
+    notifyDraftLocalEdit(draftId);
+    notifyDraftLocalFlush(draftId);
+  }
+}
+
+/** Keep the owner's flag available to an unsent edit on a foreign placement. */
+function hostViewForUnsentBody(
+  draft: LandingDraftTab,
+  pending: Exclude<PendingLandingView, { kind: "cached" }>,
+): PendingLandingView | undefined {
+  if (draft.origin !== "own" || draft.generation <= draft.syncedGeneration)
+    return undefined;
+  return pending.kind === "host-closed"
+    ? pending
+    : { kind: "host-closed", closed: false };
+}
+
+export function resolvePendingLandingDraftViews(placement: string): void {
+  if (!localPersistenceEnabled) return;
+  for (const draft of useLandingDraftStore.getState().drafts) {
+    if (draft.pendingView === undefined) continue;
+    try {
+      resolvePendingLandingView(draft.id, placement);
+    } catch (error: unknown) {
+      appLogger.warn("[landing-draft] deferred view could not be saved", {
+        error: describeLogError(error),
+      });
+    }
+  }
 }
 
 /**
@@ -3416,6 +3633,7 @@ function landingRowFromHostDocument(
   document: Extract<DraftDocument, { readonly kind: "landing" }>,
   content: JsonContent,
   existing: LandingDraftTab | undefined,
+  omitted: OmittedLandingDraft | undefined,
 ): LandingDraftTab {
   return {
     id: document.draftId,
@@ -3444,11 +3662,7 @@ function landingRowFromHostDocument(
     supersedes: null,
     publication: document.publication,
     confirmedHostBlobHashes: existing?.confirmedHostBlobHashes ?? [],
-    closed: incomingClosedState(
-      document.origin,
-      document.portable.closed,
-      existing,
-    ),
+    ...incomingLandingView(document, existing, omitted),
     returnedSandbox: keptReturnedSandbox(existing),
     namedHostId: keptNamedHostId(existing),
   };
@@ -3470,20 +3684,25 @@ function importedLandingEditWins(
   );
 }
 
-/**
- * Applies a landing document to the store. Returns whether the row was
- * mutated by it: a retired id, or an older document from the row's current
- * owner, is rejected without touching the row.
- */
-export function applyLandingHostDocument(
-  document: DraftDocument,
+type LandingHostDocument = Extract<DraftDocument, { kind: "landing" }>;
+
+/** What a landing document does to the row it names. */
+type LandingHostDocumentPlan =
+  | { readonly kind: "refused" }
+  | {
+      readonly kind: "merge";
+      readonly existing: LandingDraftTab;
+      readonly importedEdit: boolean;
+    }
+  | { readonly kind: "row"; readonly next: LandingDraftTab };
+
+function planLandingHostDocument(
+  document: LandingHostDocument,
   content: JsonContent,
-): boolean {
-  if (document.kind !== "landing" || !landingDraftMayRestore(document.draftId))
-    return false;
-  const existing = useLandingDraftStore
-    .getState()
-    .drafts.find((draft) => draft.id === document.draftId);
+  existing: LandingDraftTab | undefined,
+  omitted: OmittedLandingDraft | undefined,
+): LandingHostDocumentPlan {
+  if (!landingDraftMayRestore(document.draftId)) return { kind: "refused" };
   // Image reads can finish out of order after subscribe-frame admission.
   // Cloud heads use synthetic revision 0 (unknown), even for a newer head
   // fetched while the owner is offline. Compare only actual host revisions;
@@ -3493,7 +3712,7 @@ export function applyLandingHostDocument(
     document.revision > 0 &&
     existing.hostRevision > document.revision
   )
-    return false;
+    return { kind: "refused" };
   const importedEdit = importedLandingEditWins(
     existing,
     document.lastTouchedAt,
@@ -3502,50 +3721,205 @@ export function applyLandingHostDocument(
   if (
     existing !== undefined &&
     (importedEdit || existing.generation > existing.syncedGeneration)
-  ) {
-    if (importedEdit) {
-      const edit = landingContentEdit(existing);
-      useLandingDraftStore.setState((state) => ({
-        drafts: state.drafts.map((draft) =>
-          draft.id === document.draftId ? { ...draft, ...edit } : draft,
-        ),
-      }));
-    }
-    // A local edit in flight wins on content; the host wins on placement.
-    adoptLandingDraft(document.draftId, document.adoption.hostId);
-    // The document's OWNER, not its adoption host: this records whose
-    // revision `document.revision` is, and the two differ on a replica.
-    landingDraftRememberSynced(
-      document.draftId,
-      document.revision,
-      existing.syncedGeneration,
-      document.ownerHostId,
-    );
-    if (importedEdit) notifyDraftNeedsSync(document.draftId);
-    return true;
+  )
+    return { kind: "merge", existing, importedEdit };
+  return {
+    kind: "row",
+    next: landingRowFromHostDocument(document, content, existing, omitted),
+  };
+}
+
+function mergeLandingHostDocument(
+  document: LandingHostDocument,
+  existing: LandingDraftTab,
+  importedEdit: boolean,
+): void {
+  if (importedEdit) {
+    const edit = landingContentEdit(existing);
+    useLandingDraftStore.setState((state) => ({
+      drafts: state.drafts.map((draft) =>
+        draft.id === document.draftId ? { ...draft, ...edit } : draft,
+      ),
+    }));
   }
-  const next = landingRowFromHostDocument(document, content, existing);
-  useLandingDraftStore.setState((state) => {
-    const without = state.drafts.filter((draft) => draft.id !== next.id);
-    const drafts = evictAdoptedLandingMirrors([...without, next]);
-    const activeDraftId =
-      next.closed && state.activeDraftId === next.id
-        ? null
-        : state.activeDraftId;
+  // A local edit in flight wins on content; the host wins on placement.
+  adoptLandingDraft(document.draftId, document.adoption.hostId);
+  // The document's OWNER, not its adoption host: this records whose
+  // revision `document.revision` is, and the two differ on a replica.
+  landingDraftRememberSynced(
+    document.draftId,
+    document.revision,
+    existing.syncedGeneration,
+    document.ownerHostId,
+  );
+  if (importedEdit) notifyDraftNeedsSync(document.draftId);
+}
+
+interface LandingHostRow {
+  readonly document: LandingHostDocument;
+  readonly next: LandingDraftTab;
+}
+
+function finishLandingHostRow({ document, next }: LandingHostRow): void {
+  rememberHostDocumentRunSettingsSuccessor(document, next);
+  if (next.pendingView === undefined) return;
+  const placement = landingPlacementHostId();
+  if (placement !== null) resolvePendingLandingView(next.id, placement);
+}
+
+/**
+ * The store after `rows` land in order, as if each were written alone: a row
+ * replaces its draft and moves to the end, in the order of its last write.
+ */
+function withLandingHostRows(
+  state: LandingDraftStoreState,
+  rows: ReadonlyArray<LandingHostRow>,
+): Pick<
+  LandingDraftStoreState,
+  "drafts" | "omittedDrafts" | "activeDraftId" | "resumeDraftId"
+> {
+  const written = new Map<string, LandingDraftTab>();
+  let { activeDraftId, resumeDraftId } = state;
+  for (const { document, next } of rows) {
+    written.delete(next.id);
+    written.set(next.id, next);
+    if (next.closed && activeDraftId === next.id) activeDraftId = null;
     // A successor of this device's resume draft (a host re-mint, or a fork
     // made on another device) is the same draft to the person: "New task"
     // follows it, as it follows a fork made here (`forkDraft`). The ancestor
     // may already be gone (its tombstone can arrive first), so this matches
     // on the remembered id, not on a row.
-    const resumeDraftId =
-      document.supersedes !== null &&
-      state.resumeDraftId === document.supersedes
-        ? next.id
-        : state.resumeDraftId;
-    return { drafts, activeDraftId, resumeDraftId };
-  });
-  rememberHostDocumentRunSettingsSuccessor(document, next);
+    if (document.supersedes !== null && resumeDraftId === document.supersedes)
+      resumeDraftId = next.id;
+  }
+  const drafts = [
+    ...state.drafts.filter((draft) => !written.has(draft.id)),
+    ...written.values(),
+  ];
+  const omittedDrafts = filterOmittedDrafts(
+    state.omittedDrafts,
+    (row) => !written.has(row.id),
+  );
+  return { drafts, omittedDrafts, activeDraftId, resumeDraftId };
+}
+
+/**
+ * Applies a landing document to the store. Returns whether the row was
+ * mutated by it: a retired id, or an older document from the row's current
+ * owner, is rejected without touching the row.
+ */
+export function applyLandingHostDocument(
+  document: DraftDocument,
+  content: JsonContent,
+): boolean {
+  if (document.kind !== "landing") return false;
+  const state = useLandingDraftStore.getState();
+  const existing = state.drafts.find((draft) => draft.id === document.draftId);
+  const plan = planLandingHostDocument(
+    document,
+    content,
+    existing,
+    state.omittedDrafts.get(document.draftId),
+  );
+  if (plan.kind === "refused") return false;
+  if (plan.kind === "merge") {
+    mergeLandingHostDocument(document, plan.existing, plan.importedEdit);
+    return true;
+  }
+  const row = { document, next: plan.next };
+  useLandingDraftStore.setState((state) => withLandingHostRows(state, [row]));
+  finishLandingHostRow(row);
   return true;
+}
+
+/**
+ * {@link applyLandingHostDocument} for each document in order, batching plain
+ * rows in one store write. Every row of the tab strip reads the landing
+ * store, so a relaunch's listing, which rewrites every draft, would otherwise
+ * reach every tab once per draft. Dirty merges run alone. A close is
+ * published before a later reopen. A row replacing an omitted view lands
+ * before a second document for that same draft is planned.
+ */
+export function applyLandingHostDocuments(
+  documents: ReadonlyArray<LandingHostDocument>,
+): ReadonlyArray<LandingHostInstallResult> {
+  const results: LandingHostInstallResult[] = [];
+  let pending: (LandingHostRow & { readonly index: number })[] = [];
+  const pendingById = new Map<string, LandingDraftTab>();
+  let storedById: ReadonlyMap<string, LandingDraftTab> | null = null;
+  const write = (): void => {
+    if (pending.length === 0) return;
+    const rows = pending;
+    pending = [];
+    pendingById.clear();
+    storedById = null;
+    try {
+      useLandingDraftStore.setState((state) =>
+        withLandingHostRows(state, rows),
+      );
+    } catch (error: unknown) {
+      for (const { index } of rows) results[index] = { error };
+      return;
+    }
+    for (const { document, next, index } of rows) {
+      try {
+        finishLandingHostRow({ document, next });
+        results[index] = { taken: true };
+      } catch (error: unknown) {
+        results[index] = { error };
+      }
+    }
+  };
+  for (const [index, document] of documents.entries()) {
+    const id = document.draftId;
+    let state = useLandingDraftStore.getState();
+    // The first row consumes the saved view and may finish a queued close.
+    // Let both take effect before planning another document for this draft.
+    if (pendingById.has(id) && state.omittedDrafts.has(id)) {
+      write();
+      state = useLandingDraftStore.getState();
+    }
+    storedById ??= firstLandingDraftById(state.drafts);
+    const existing = pendingById.get(id) ?? storedById.get(id);
+    try {
+      const plan = planLandingHostDocument(
+        document,
+        document.portable.content,
+        existing,
+        state.omittedDrafts.get(id),
+      );
+      if (plan.kind === "refused") {
+        results[index] = { taken: false };
+      } else if (plan.kind === "merge") {
+        write();
+        storedById = null;
+        mergeLandingHostDocument(document, plan.existing, plan.importedEdit);
+        results[index] = { taken: true };
+      } else {
+        pending.push({ document, next: plan.next, index });
+        pendingById.set(id, plan.next);
+        // An unmounted draft's stage owner watches for the row to close.
+        if (existing?.closed === false && plan.next.closed) write();
+      }
+    } catch (error: unknown) {
+      results[index] = { error };
+    }
+  }
+  write();
+  return results;
+}
+
+type LandingHostInstallResult =
+  | { readonly taken: boolean }
+  | { readonly error: unknown };
+
+function firstLandingDraftById(
+  drafts: ReadonlyArray<LandingDraftTab>,
+): ReadonlyMap<string, LandingDraftTab> {
+  const byId = new Map<string, LandingDraftTab>();
+  for (const draft of drafts)
+    if (!byId.has(draft.id)) byId.set(draft.id, draft);
+  return byId;
 }
 
 function rememberHostDocumentRunSettingsSuccessor(
@@ -3682,20 +4056,36 @@ export function dropLandingAbsentFromList(
     if (listedIds.has(draft.id) || !landingDraftMayRestore(draft.id)) continue;
     useLandingDraftStore.getState().dropLocalMirror(draft.id);
   }
+  const before = useLandingDraftStore.getState().omittedDrafts;
+  const omittedDrafts = filterOmittedDrafts(
+    before,
+    (row) => row.adoptionHostId !== hostId || listedIds.has(row.id),
+  );
+  if (omittedDrafts !== before)
+    useLandingDraftStore.setState({ omittedDrafts });
 }
 
 /**
  * Pin the local mirror while any image hash is not yet confirmed on the
  * host. Once every hash has been `putBlob`/`readBlob`-acked, the row is
- * evictable again — the host is now the byte home.
+ * evictable again — the host is now the byte home. Cache the hashes by
+ * document so a caret-only write can reuse them.
  */
+const landingDraftImageHashes = new WeakMap<JsonContent, readonly string[]>();
+
 function landingDraftPinsLocalImageBytes(draft: LandingDraftTab): boolean {
-  const confirmed = new Set(draft.confirmedHostBlobHashes);
-  for (const atom of collectImageAtoms(draft.content)) {
-    if (atom.hash === null || !SHA256_HEX.test(atom.hash)) continue;
-    if (!confirmed.has(atom.hash)) return true;
+  let hashes = landingDraftImageHashes.get(draft.content);
+  if (hashes === undefined) {
+    const collected: string[] = [];
+    for (const { hash } of collectImageAtoms(draft.content)) {
+      if (hash !== null && SHA256_HEX.test(hash)) collected.push(hash);
+    }
+    landingDraftImageHashes.set(draft.content, collected);
+    hashes = collected;
   }
-  return false;
+  if (hashes.length === 0) return false;
+  const confirmed = new Set(draft.confirmedHostBlobHashes);
+  return hashes.some((hash) => !confirmed.has(hash));
 }
 
 export function rememberLandingBlobsOnHost(
@@ -3713,33 +4103,104 @@ export function rememberLandingBlobsOnHost(
   }));
 }
 
-function evictAdoptedLandingMirrors(
-  drafts: ReadonlyArray<LandingDraftTab>,
-): ReadonlyArray<LandingDraftTab> {
-  const activeId = useLandingDraftStore.getState().activeDraftId;
+/**
+ * The drafts the localStorage tier writes: every draft except the oldest
+ * synced own mirrors past {@link MAX_LOCAL_ADOPTED_LANDING_MIRRORS}, which the
+ * host listing restores. Unadopted, dirty, active, recovery, image-pinned
+ * and open resume drafts are always written.
+ */
+function persistedLandingMirrors({
+  drafts,
+  omittedDrafts,
+  activeDraftId,
+  resumeDraftId,
+}: Pick<
+  LandingDraftStoreState,
+  "drafts" | "omittedDrafts" | "activeDraftId" | "resumeDraftId"
+>): {
+  readonly drafts: readonly LandingDraftTab[];
+  readonly omittedDrafts: readonly OmittedLandingDraft[];
+} {
   // Only confirmed own mirrors count. A restored replica knows its host
-  // before the listing supplies its origin and must not evict an own row.
+  // before the listing supplies its origin and must not displace an own row.
   const adopted = drafts.filter(
     (draft) =>
       draft.adoption.state === "adopted" &&
       draft.origin === "own" &&
-      draft.id !== activeId &&
+      draft.id !== activeDraftId &&
+      (draft.id !== resumeDraftId || draft.closed) &&
       draft.generation <= draft.syncedGeneration,
   );
   const overflow = adopted.length - MAX_LOCAL_ADOPTED_LANDING_MIRRORS;
-  if (overflow <= 0) return drafts;
+  if (overflow <= 0)
+    return { drafts, omittedDrafts: [...omittedDrafts.values()] };
   const recoveryIds = recoveryDraftIds();
-  const evictable = adopted.filter(
+  const unwritable = adopted.filter(
     (draft) =>
       !recoveryIds.has(draft.id) && !landingDraftPinsLocalImageBytes(draft),
   );
-  const evictIds = new Set(
-    [...evictable]
-      .sort((left, right) => left.lastTouchedAt - right.lastTouchedAt)
-      .slice(0, overflow)
-      .map((draft) => draft.id),
-  );
-  return drafts.filter((draft) => !evictIds.has(draft.id));
+  const unwritten = unwritable
+    .sort((left, right) => left.lastTouchedAt - right.lastTouchedAt)
+    .slice(0, overflow);
+  const unwrittenIds = new Set(unwritten.map((draft) => draft.id));
+  const views = new Map(omittedDrafts);
+  for (const draft of unwritten) {
+    if (draft.adoption.state === "adopted") {
+      views.set(draft.id, {
+        id: draft.id,
+        adoptionHostId: draft.adoption.hostId,
+        closed:
+          draft.pendingView?.kind === "close-requested"
+            ? "requested"
+            : draft.closed,
+      });
+    }
+  }
+  return {
+    drafts: drafts.filter((draft) => !unwrittenIds.has(draft.id)),
+    omittedDrafts: [...views.values()],
+  };
+}
+
+function parseOmittedDrafts(
+  value: unknown,
+  drafts: readonly LandingDraftTab[],
+): ReadonlyMap<string, OmittedLandingDraft> {
+  const omitted = new Map<string, OmittedLandingDraft>();
+  if (!localPersistenceEnabled || !Array.isArray(value)) return omitted;
+  const cached = new Set(drafts.map((draft) => draft.id));
+  for (const row of value) {
+    if (
+      !isRecord(row) ||
+      typeof row.id !== "string" ||
+      row.id === "" ||
+      typeof row.adoptionHostId !== "string" ||
+      row.adoptionHostId === "" ||
+      (typeof row.closed !== "boolean" && row.closed !== "requested") ||
+      cached.has(row.id) ||
+      landingDraftIsRetired(row.id)
+    )
+      continue;
+    omitted.set(row.id, {
+      id: row.id,
+      adoptionHostId: row.adoptionHostId,
+      closed: row.closed,
+    });
+  }
+  return omitted;
+}
+
+function filterOmittedDrafts(
+  omitted: ReadonlyMap<string, OmittedLandingDraft>,
+  keep: (draft: OmittedLandingDraft) => boolean,
+): ReadonlyMap<string, OmittedLandingDraft> {
+  let next: Map<string, OmittedLandingDraft> | undefined;
+  for (const row of omitted.values()) {
+    if (keep(row)) continue;
+    next ??= new Map(omitted);
+    next.delete(row.id);
+  }
+  return next ?? omitted;
 }
 
 /**
@@ -3747,10 +4208,15 @@ function evictAdoptedLandingMirrors(
  * a pending host delete: the owner receipt still routes reconnect retries.
  */
 export function dropRetiredLandingDrafts(): void {
-  const retired = useLandingDraftStore
-    .getState()
-    .drafts.filter((draft) => landingDraftIsRetired(draft.id));
-  if (retired.length === 0) return;
+  const state = useLandingDraftStore.getState();
+  const retired = state.drafts.filter((draft) =>
+    landingDraftIsRetired(draft.id),
+  );
+  const omittedDrafts = filterOmittedDrafts(
+    state.omittedDrafts,
+    (row) => !landingDraftIsRetired(row.id),
+  );
+  if (retired.length === 0 && omittedDrafts === state.omittedDrafts) return;
   for (const draft of retired) {
     if (desktopLandingDraftIsDelivered(draft.id))
       draftRuntimeRegistry.flush(draft.id);
@@ -3759,6 +4225,7 @@ export function dropRetiredLandingDrafts(): void {
   }
   useLandingDraftStore.setState((state) => ({
     drafts: state.drafts.filter((draft) => !landingDraftIsRetired(draft.id)),
+    omittedDrafts,
     activeDraftId:
       state.activeDraftId !== null && landingDraftIsRetired(state.activeDraftId)
         ? null

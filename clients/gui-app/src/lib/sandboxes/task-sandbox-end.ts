@@ -40,5 +40,5 @@ export function taskSandboxEndLine(name: string, end: TaskSandboxEnd): string {
   const when = `${endDate.format(end.destroyedAt)} at ${endTime.format(end.destroyedAt)}`;
   const cause = taskSandboxEndCause(end);
   const after = cause.length > 0 ? ` ${cause}` : "";
-  return `${name} was destroyed on ${when}${after}. Its files are gone; this chat stays readable.`;
+  return `${name} was destroyed on ${when}${after}. Its files are gone; this conversation stays readable.`;
 }

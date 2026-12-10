@@ -4980,7 +4980,7 @@ describe("ported: update-progress marker (T16)", () => {
     // The refusal `installer/apply.ts` throws from `assertHostStoreFormatFloor`
     // (before the busy gate), reaching this arm through `applyHostWithAttempt`.
     const flagMessage =
-      "host apply: refusing to install host 2.0.0 over 1.0.0 - it reads chat store format 1, and 1 epic on this machine carries a newer one. Install a host that can read them instead, or rerun with --accept-store-format-loss to install it anyway and lose access to those chats.";
+      "host apply: refusing to install host 2.0.0 over 1.0.0 - it reads agent data store format 1, and 1 epic on this machine carries a newer one. Install a host that can read them instead, or rerun with --accept-store-format-loss to install it anyway and lose access to those agents.";
     mocks.applyHostWithAttempt.mockRejectedValue(
       cliError({
         code: CLI_ERROR_CODES.HOST_STORE_FORMAT_FLOOR,

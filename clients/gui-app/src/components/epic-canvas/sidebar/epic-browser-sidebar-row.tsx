@@ -285,7 +285,7 @@ function BrowserTabStateSlot(props: {
       >
         <button
           type="button"
-          aria-label={`Open driving chat: ${names.join(", ")}`}
+          aria-label={`Open driving agent: ${names.join(", ")}`}
           className="flex size-6 cursor-pointer items-center justify-center rounded-sm text-info-foreground outline-none hover:bg-info/10 focus-visible:ring-2 focus-visible:ring-ring"
           onClick={() => props.onOpenDrivingChat(driver)}
         >

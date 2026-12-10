@@ -604,7 +604,7 @@ describe("<ChatDeadTileBanner />", () => {
 });
 
 describe("<ChatDeadTileBanner /> for a team environment's chat (environmentOwned)", () => {
-  const HOST_FACT = "This chat's host isn't available.";
+  const HOST_FACT = "This agent's host isn't available.";
 
   it("distinguishes an unavailable host from missing history, with the copy shown", () => {
     for (const reason of [
@@ -695,9 +695,11 @@ describe("<ChatDeadTileBanner /> for a team environment's chat (environmentOwned
     );
 
     const report = screen.getByTestId("report-context");
-    expect(report.getAttribute("data-title")).toBe("Chat host isn't available");
+    expect(report.getAttribute("data-title")).toBe(
+      "Agent host isn't available",
+    );
     expect(report.getAttribute("data-message")).toBe(
-      "The chat's host isn't available.",
+      "The agent's host isn't available.",
     );
   });
 

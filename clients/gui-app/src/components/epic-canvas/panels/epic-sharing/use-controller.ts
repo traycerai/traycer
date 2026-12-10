@@ -261,7 +261,7 @@ export function useEpicSharingPanelController(
           title: "Could not invite collaborators",
           message: null,
           code: null,
-          source: "Epic sharing",
+          source: "Task sharing",
         },
       );
     }
@@ -692,9 +692,9 @@ function buildRevokeTitle(target: RevokeTarget | null): string {
 
 function buildRevokeDescription(target: RevokeTarget | null): string {
   if (target?.kind === "team") {
-    return "Everyone relying on this team grant will immediately lose access to this epic.";
+    return "Everyone relying on this team grant will immediately lose access to this task.";
   }
-  return "They will immediately lose access to this epic, and any open sessions they have will be closed.";
+  return "They will immediately lose access to this task, and any open sessions they have will be closed.";
 }
 
 function computeIsLoading(query: {

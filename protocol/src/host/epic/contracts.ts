@@ -2352,7 +2352,7 @@ export const epicGetChatRunSettingsDowngradeV40ToV30 = defineDowngradePath<
         error: {
           code: "DOWNGRADE_UNSUPPORTED",
           message:
-            "Reading this chat's run settings requires a newer Traycer client.",
+            "Reading this agent's run settings requires a newer Traycer client.",
         },
       };
     }
@@ -2375,7 +2375,7 @@ export const epicGetChatRunSettingsDowngradeV40ToV20 = defineDowngradePath<
         error: {
           code: "DOWNGRADE_UNSUPPORTED",
           message:
-            "Reading this chat's run settings requires a newer Traycer client.",
+            "Reading this agent's run settings requires a newer Traycer client.",
         },
       };
     }
@@ -2398,7 +2398,7 @@ export const epicGetChatRunSettingsDowngradeV40ToV10 = defineDowngradePath<
         error: {
           code: "DOWNGRADE_UNSUPPORTED",
           message:
-            "Reading this chat's run settings requires a newer Traycer client.",
+            "Reading this agent's run settings requires a newer Traycer client.",
         },
       };
     }
@@ -2435,7 +2435,7 @@ export const epicGetChatRunSettingsDowngradeV30ToV20 = defineDowngradePath<
         error: {
           code: "DOWNGRADE_UNSUPPORTED",
           message:
-            "Reading this chat's run settings requires a newer Traycer client.",
+            "Reading this agent's run settings requires a newer Traycer client.",
         },
       };
     }
@@ -2458,7 +2458,7 @@ export const epicGetChatRunSettingsDowngradeV30ToV10 = defineDowngradePath<
         error: {
           code: "DOWNGRADE_UNSUPPORTED",
           message:
-            "Reading this chat's run settings requires a newer Traycer client.",
+            "Reading this agent's run settings requires a newer Traycer client.",
         },
       };
     }
@@ -2513,7 +2513,7 @@ export const epicGetChatRunSettingsDowngradeV20ToV10 = defineDowngradePath<
         error: {
           code: "DOWNGRADE_UNSUPPORTED",
           message:
-            "Reading this chat's run settings requires a newer Traycer client.",
+            "Reading this agent's run settings requires a newer Traycer client.",
         },
       };
     }
@@ -2787,7 +2787,7 @@ export const epicGetChatRunSettingsDowngradeV42ToV30 = defineDowngradePath<
         error: {
           code: "DOWNGRADE_UNSUPPORTED",
           message:
-            "Reading this chat's run settings requires a newer Traycer client.",
+            "Reading this agent's run settings requires a newer Traycer client.",
         },
       };
     }
@@ -2810,7 +2810,7 @@ export const epicGetChatRunSettingsDowngradeV42ToV20 = defineDowngradePath<
         error: {
           code: "DOWNGRADE_UNSUPPORTED",
           message:
-            "Reading this chat's run settings requires a newer Traycer client.",
+            "Reading this agent's run settings requires a newer Traycer client.",
         },
       };
     }
@@ -2833,7 +2833,7 @@ export const epicGetChatRunSettingsDowngradeV42ToV10 = defineDowngradePath<
         error: {
           code: "DOWNGRADE_UNSUPPORTED",
           message:
-            "Reading this chat's run settings requires a newer Traycer client.",
+            "Reading this agent's run settings requires a newer Traycer client.",
         },
       };
     }

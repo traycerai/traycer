@@ -111,7 +111,7 @@ const UNREACHABLE_STOP_REASON = "Runs on another device";
  * rather than a unary RPC (`focus-background.ts`), so it exists in the job's own
  * chat and nowhere else - which is where this sends the user, not to another
  * machine. */
-const BACKGROUND_ITEM_STOP_REASON = "Stop this from the chat";
+const BACKGROUND_ITEM_STOP_REASON = "Stop this in the conversation";
 
 /** Why a background row's stop is disabled, which is never the same question
  * for the two planes the section lists: a managed command is unstoppable only

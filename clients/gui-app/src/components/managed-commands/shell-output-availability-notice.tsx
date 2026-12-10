@@ -167,7 +167,7 @@ function panelSentence(availability: ShellOutputPanelAvailability): ReactNode {
           // more than that refusal does.
           "This shell is no longer on this host.";
     case "unauthorized":
-      return "You no longer have access to this epic's shells.";
+      return "You no longer have access to this task's shells.";
   }
 }
 

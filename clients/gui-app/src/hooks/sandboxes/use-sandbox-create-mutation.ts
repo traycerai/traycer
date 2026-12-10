@@ -1,8 +1,10 @@
+import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
-  useMutation,
-  useQueryClient,
-  type UseMutationResult,
-} from "@tanstack/react-query";
+  onWritePress,
+  useWritePress,
+  type WritePress,
+} from "@/hooks/use-write-press";
 import { toast } from "sonner";
 import type { SandboxControlFailure } from "@traycer-clients/shared/host-client/sandbox-control";
 import {
@@ -95,41 +97,51 @@ export function useSandboxCreate(
   const queryClient = useQueryClient();
   // The account the sandbox list and costs are keyed by.
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
-  return useMutation({
+  const press = useWritePress();
+  return usePressCapturedMutation<
+    SandboxCreateAccepted,
+    Error,
+    SandboxCreateSubmit,
+    WritePress,
+    SandboxCreateContext
+  >(press, {
     mutationKey: sandboxMutationKeys.create(userId),
     onMutate: (): SandboxCreateContext => ({
       directory: binding === null ? null : binding.directory,
       userId: signedInUserId(),
     }),
-    mutationFn: async ({
-      request,
-      teamName,
-    }): Promise<SandboxCreateAccepted> => {
-      if (binding === null) {
-        throw new SandboxCreateError(
-          "Sign in to create a sandbox.",
-          null,
-          null,
-          null,
-        );
-      }
-      const result = await binding.auth.createSandbox(request);
-      if (result.kind === "ok") {
-        return result.accepted;
-      }
-      // Worded for whoever sent it: a refusal for want of the team's
-      // credits tells only someone who can buy them how much to add.
-      throw new SandboxCreateError(
-        sandboxFailureMessageFor(
-          result,
-          sandboxCreateFailureMessage(result, teamName),
-          { buysTeamCredits, teamName },
-        ),
-        result.kind === "refused" ? result.code : null,
-        result.kind === "refused" ? result.reason : null,
-        result,
-      );
-    },
+    mutationFn: ({ request, teamName }, write) =>
+      onWritePress(
+        write,
+        "sandboxes.create",
+        "Couldn't create the sandbox.",
+        async (): Promise<SandboxCreateAccepted> => {
+          if (binding === null) {
+            throw new SandboxCreateError(
+              "Sign in to create a sandbox.",
+              null,
+              null,
+              null,
+            );
+          }
+          const result = await binding.auth.createSandbox(request);
+          if (result.kind === "ok") {
+            return result.accepted;
+          }
+          // Worded for whoever sent it: a refusal for want of the team's
+          // credits tells only someone who can buy them how much to add.
+          throw new SandboxCreateError(
+            sandboxFailureMessageFor(
+              result,
+              sandboxCreateFailureMessage(result, teamName),
+              { buysTeamCredits, teamName },
+            ),
+            result.kind === "refused" ? result.code : null,
+            result.kind === "refused" ? result.reason : null,
+            result,
+          );
+        },
+      ),
     onSuccess: (_accepted, { request }, context) => {
       if (!settledForStartingAccount(context)) return;
       toast.success(`Created ${request.displayName}`);
