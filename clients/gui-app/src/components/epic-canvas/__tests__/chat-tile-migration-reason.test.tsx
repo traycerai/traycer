@@ -34,6 +34,7 @@ import {
   chatHarness,
   cleanUpQueueEditTileTest,
   editRow,
+  editPausedRowInBotChat,
   emitChatSnapshot,
   emitPendingQuestion,
   EPIC_ID,
@@ -248,6 +249,23 @@ describe("a chat with a reason while the task's chats are updated", () => {
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it("saves nothing from a dialog armed on a parked message in a bot's chat before the reason arrived, and says why", async () => {
+    hostState.turnRunning = true;
+    await editPausedRowInBotChat(null, [SHELL_UNDER_A]);
+    pickInEdit(LOCAL_PICK);
+    void saveEdit(submitCapture.onSubmitMessage);
+    await screen.findByTestId("teardown-commit-dialog");
+    publishKindlessRecord();
+
+    setResult({ kindlessAreUpdating: true });
+    const toastsBefore = toastTitles().length;
+    fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
+
+    expect(queueEditFrames()).toHaveLength(0);
+    expect(screen.getByTestId("teardown-commit-dialog")).toBeTruthy();
+    expect(toastTitles().slice(toastsBefore)).toContain(UPDATING_NOTICE);
   });
 
   it("saves nothing from a dialog armed before the reason arrived, and says why", async () => {
@@ -513,6 +531,25 @@ describe("a chat on another computer that runs an older Traycer", () => {
 
     expect(await saveEdit(sendBefore)).toBe(false);
     expect(chatHarness.sent).toEqual([]);
+  });
+
+  it("saves nothing from a dialog armed on a parked message in a bot's chat before that computer was known to be older, and says why", async () => {
+    hostState.turnRunning = true;
+    await editPausedRowInBotChat(null, [SHELL_UNDER_A]);
+    pickInEdit(LOCAL_PICK);
+    void saveEdit(submitCapture.onSubmitMessage);
+    await screen.findByTestId("teardown-commit-dialog");
+
+    chatHostShows(BASE_COMPUTER_METHODS);
+    const toastsBefore = toastTitles().length;
+    fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
+
+    expect(queueEditFrames()).toHaveLength(0);
+    expect(
+      toastTitles()
+        .slice(toastsBefore)
+        .some((title) => OLDER_NOTICE.test(title)),
+    ).toBe(true);
   });
 
   it("saves nothing from a dialog armed before that computer was known to be older, and says why", async () => {

@@ -37,6 +37,9 @@ import {
   LOCAL_PICK,
   hostState,
   resetQueueEditTileTest,
+  chatIsClassic,
+  renderPausedRowInBotChat,
+  LOCAL_FOLDER,
   cleanUpQueueEditTileTest,
   renderChatTile,
   waitForChatTileLoaded,
@@ -52,7 +55,12 @@ function unrelatedCreateChatError(): HostRpcError {
   });
 }
 
-beforeEach(resetQueueEditTileTest);
+beforeEach(() => {
+  resetQueueEditTileTest();
+  // A queued message is a row of the queue panel, with Edit, in a chat that is
+  // not a bot's or a thread's; a bot's chat draws it as a sent message.
+  chatIsClassic(true);
+});
 afterEach(cleanUpQueueEditTileTest);
 
 /**
@@ -251,6 +259,53 @@ describe("chat-tile queue edit save-and-steer routing (decision 14)", () => {
     expect(
       chatHarness.sent.some((frame) => frame.kind === "queueSteerNow"),
     ).toBe(false);
+  });
+});
+
+/**
+ * In a bot's or a thread's chat the one queue row a person can still edit is
+ * her own parked one (Stop, a sign-out or a restart parks it), and saving it is
+ * only a save: the composer hands the tile a plain "auto" send from Enter and
+ * from Cmd/Ctrl+Enter alike (`use-chat-composer-submit`), never a steer and
+ * never the restart question. This is the tile's half, with the real tile.
+ */
+describe("chat-tile queue edit in a bot's chat", () => {
+  it("saves a parked row's edit as a queueEdit alone, with no steer and no restart dialog", async () => {
+    await renderPausedRowInBotChat(LOCAL_FOLDER, null, []);
+    expect(
+      screen
+        .queryByRole("button", { name: "Steer queued message now" })
+        ?.hasAttribute("disabled") ?? true,
+    ).toBe(true);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Edit queued message" }),
+    );
+    await waitFor(() => {
+      expect(submitCapture.onSubmitMessage).not.toBeNull();
+    });
+    const onSubmitMessage = submitCapture.onSubmitMessage;
+    if (onSubmitMessage === null) {
+      throw new Error("expected ChatTile to wire onSubmitMessage");
+    }
+
+    act(() => {
+      const accepted = onSubmitMessage({
+        content: QUEUED_CONTENT,
+        contentText: "edited queue item",
+        attachments: [],
+        settings: QUEUED_SETTINGS,
+        deliveryPolicy: "auto",
+        restore: { content: QUEUED_CONTENT, browserAnnotations: [] },
+        restartConfirmed: false,
+      });
+      expect(accepted).toBe(true);
+    });
+
+    const kinds = chatHarness.sent.map((frame) => frame.kind);
+    expect(kinds).toContain("queueEdit");
+    expect(kinds).not.toContain("queueSteerNow");
+    expect(screen.queryByTestId("steer-conflict-dialog")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });
 
