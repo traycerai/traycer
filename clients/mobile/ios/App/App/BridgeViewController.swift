@@ -29,6 +29,7 @@ class BridgeViewController: CAPBridgeViewController {
         artifactHandler.plugin = artifacts
         bridge?.registerPluginInstance(artifacts)
         bridge?.registerPluginInstance(AuthSessionPlugin())
+        bridge?.registerPluginInstance(CrashContextPlugin())
         installSandboxGuards()
         forwardStatusBarTaps()
         forwardQuoteRequests()

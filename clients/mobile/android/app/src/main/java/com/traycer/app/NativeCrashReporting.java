@@ -2,13 +2,24 @@ package com.traycer.app;
 
 import android.app.ActivityManager;
 import android.app.Application;
+import android.app.ApplicationExitInfo;
 import android.content.Context;
 import android.os.Build;
 import android.os.Process;
+import androidx.lifecycle.Lifecycle;
 import com.getcapacitor.CapConfig;
+import io.sentry.Breadcrumb;
+import io.sentry.Hint;
+import io.sentry.SentryEvent;
 import io.sentry.android.core.SentryAndroid;
 import io.sentry.android.core.SentryAndroidOptions;
+import io.sentry.hints.AbnormalExit;
+import io.sentry.hints.NativeCrashExit;
+import io.sentry.protocol.Browser;
+import io.sentry.util.HintUtils;
 import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
 import org.json.JSONObject;
 
 /**
@@ -30,6 +41,9 @@ final class NativeCrashReporting {
     // place and deletes one it cannot read, so a process sending from a folder
     // another process is writing to can lose that report.
     private static final String HOST_PAGE_CACHE_DIR = "sentry-hostpage";
+    // The process a host page runs in (`HostPageActivity` on main). Nothing on
+    // this release line starts one, so no exit record names it here.
+    static final String HOST_PAGE_PROCESS_SUFFIX = ":hostpage";
 
     // Set once reporting has started in this process; null while it is off.
     private static SentryAndroidOptions started;
@@ -93,8 +107,12 @@ final class NativeCrashReporting {
         options.addInAppInclude("com.traycer.app");
 
         options.setSendDefaultPii(false);
-        // App runs are counted by the page's sessions only.
-        options.setEnableAutoSessionTracking(false);
+        // App runs are counted here, as sessions, by the main process alone:
+        // `:hostpage` is part of a run, not one. `init` has already set the
+        // distinct id to the SDK's installation id, kept for the life of the
+        // install; cleared, a session carries no id at all.
+        options.setEnableAutoSessionTracking(mainProcess);
+        options.setDistinctId(null);
         // Counts of what the SDK dropped are a separate item on the wire; the
         // projection decides what leaves, so nothing reports on it.
         options.setSendClientReports(false);
@@ -131,13 +149,49 @@ final class NativeCrashReporting {
         // that process's next start: the app's, or the next host page's.
         if (!mainProcess) options.setCacheDirPath(new File(context.getCacheDir(), HOST_PAGE_CACHE_DIR).getAbsolutePath());
 
-        options.setBeforeSend((event, hint) ->
-            WebContentProcessGone.isUnhandledRendererAbort(event) ? null : CrashReportProjection.project(event));
+        options.setBeforeSend((event, hint) -> {
+            if (WebContentProcessGone.isUnhandledRendererAbort(event)) return null;
+            if (isHostPageExit(context, hint)) dropMainPageContext(event);
+            return CrashReportProjection.project(event);
+        });
+    }
+
+    /**
+     * Whether this report is of an exit Android recorded for `:hostpage`. The
+     * main process reads the exit records of every process at its next start,
+     * and the SDK fills each in from the main process's saved scope, the
+     * page's. Neither the event nor its hint names the process, but the hint
+     * keeps the record's time, which finds it in Android's list.
+     */
+    private static boolean isHostPageExit(Context context, Hint hint) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false;
+        Object exit = HintUtils.getSentrySdkHint(hint);
+        Long exitedAt = exit instanceof AbnormalExit ? ((AbnormalExit) exit).timestamp()
+            : exit instanceof NativeCrashExit ? ((NativeCrashExit) exit).timestamp()
+            : null;
+        if (exitedAt == null) return false;
+        String hostPage = context.getPackageName() + HOST_PAGE_PROCESS_SUFFIX;
+        ActivityManager activityManager = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+        for (ApplicationExitInfo record : activityManager.getHistoricalProcessExitReasons(null, 0, 0)) {
+            if (record.getTimestamp() == exitedAt && hostPage.equals(record.getProcessName())) return true;
+        }
+        return false;
+    }
+
+    /** `:hostpage` runs no page of ours: nothing the main page set describes it. */
+    private static void dropMainPageContext(SentryEvent event) {
+        event.setTag(CrashReportProjection.TAG_SCREEN, WebContentProcessGone.SCREEN_HOST_PAGE);
+        event.getContexts().remove(CrashReportProjection.CONTEXT_SCREEN_DETAILS);
+        event.getContexts().remove(Browser.TYPE);
+        if (event.getBreadcrumbs() == null) return;
+        List<Breadcrumb> kept = new ArrayList<>(event.getBreadcrumbs());
+        kept.removeIf(breadcrumb -> CrashContextPlugin.PAGE_ORIGIN.equals(breadcrumb.getOrigin()));
+        event.setBreadcrumbs(kept);
     }
 
     /** See {@link WebContentProcessGone#storeForNextStart}; nothing while reporting is off. */
-    static void reportWebContentProcessGone(String webView, boolean crashed) {
-        if (started != null) WebContentProcessGone.storeForNextStart(started, webView, crashed);
+    static void reportWebContentProcessGone(String webView, boolean crashed, Lifecycle activity) {
+        if (started != null) WebContentProcessGone.storeForNextStart(started, webView, crashed, activity);
     }
 
     private static String processName(Context context) {

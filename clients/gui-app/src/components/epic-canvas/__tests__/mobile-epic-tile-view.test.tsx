@@ -8,6 +8,7 @@ import {
   type SurfaceSyncEntry,
 } from "@/stores/sync/surface-sync-store";
 import { selectMobileTile } from "@/components/epic-canvas/mobile/mobile-tile-selection";
+import { useEngagedMobileTileStore } from "@/stores/engaged-mobile-tile-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
@@ -273,6 +274,7 @@ describe("<MobileEpicTileView />", () => {
   afterEach(() => {
     cleanup();
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    useEngagedMobileTileStore.setState({ byTabId: new Map() });
     epicSession.value = { transportStatus: "open", snapshotLoaded: true };
     useSurfaceSyncStore.setState({ entries: {} });
     epicHandleMock.wakeTransport.mockClear();
@@ -429,6 +431,28 @@ describe("<MobileEpicTileView />", () => {
     // The split STRUCTURE + sizes are unchanged - only activation moved.
     expect(paneIds(after?.root ?? null)).toEqual(["pane-A", "pane-B"]);
     expect(after?.sizesByGroupId).toEqual(before?.sizesByGroupId);
+  });
+
+  it("publishes the tile in use, and removes it when the view unmounts", () => {
+    seed(twoPaneCanvas("pane-A"));
+    const view = renderView();
+    expect(
+      useEngagedMobileTileStore.getState().byTabId.get(VIEW_TAB_ID)?.id,
+    ).toBe("spec-1");
+
+    act(() => {
+      useEpicCanvasStore
+        .getState()
+        .prepareSetActiveTileTabFocusTarget(VIEW_TAB_ID, "pane-B", "inst-3");
+    });
+    expect(
+      useEngagedMobileTileStore.getState().byTabId.get(VIEW_TAB_ID)?.id,
+    ).toBe("spec-3");
+
+    view.unmount();
+    expect(useEngagedMobileTileStore.getState().byTabId.has(VIEW_TAB_ID)).toBe(
+      false,
+    );
   });
 
   it("renders the inline opener (not a blank screen) for an empty pane", () => {
