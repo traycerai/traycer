@@ -28,10 +28,11 @@ export interface CanvasMemorySteps {
 
 /**
  * The boards the canvas would have live, less those it has stepped back.
- * `onScreen` is nearest the centre of the view first; the board in full
- * screen or playing (`shown`) counts as on screen. A canvas opened while
- * pressure was already up has seen no rise yet, so it keeps to the boards on
- * screen, and at critical to the one nearest the centre.
+ * `onScreen` is nearest the centre of the view first. `shown` are the boards
+ * the person asked for (in full screen, playing, tapped from a paused card),
+ * live whatever the level. A canvas opened while pressure was already up has
+ * seen no rise yet, so it keeps to the boards on screen, and at critical to
+ * the one nearest the centre.
  */
 export function withoutSteppedBack(
   desired: ReadonlySet<string>,
@@ -76,9 +77,7 @@ function nextSteps(
     return current.holding === null ? current : { ...current, holding: null };
   const liveOnScreen = onScreen.filter((path) => liveBoards.has(path));
   if (level === "warning")
-    return current.holding === null
-      ? { ...current, holding: new Set(liveOnScreen), onScreenOnly: true }
-      : current;
+    return { ...current, holding: new Set(liveOnScreen), onScreenOnly: true };
   return {
     paused: new Set([...current.paused, ...liveOnScreen.slice(1)]),
     holding: new Set(liveOnScreen.slice(0, 1)),
@@ -147,15 +146,18 @@ export function useCanvasMemorySteps(artifactId: string): {
   return { steps, step, resume };
 }
 
-/** Calls `onChange` with each change in the app's pressure level. */
-export function useMemoryPressureChange(
-  onChange: (level: MemoryPressureLevel) => void,
+/**
+ * Calls `onNotice` with the level of each notice the app gets, a repeat of
+ * the same level included: each is a fresh step.
+ */
+export function useMemoryPressureNotice(
+  onNotice: (level: MemoryPressureLevel) => void,
 ): void {
-  const changed = useEffectEvent(onChange);
+  const noticed = useEffectEvent(onNotice);
   useEffect(
     () =>
       useMemoryPressureStore.subscribe((state, previous) => {
-        if (state.level !== previous.level) changed(state.level);
+        if (state.notice !== previous.notice) noticed(state.level);
       }),
     [],
   );

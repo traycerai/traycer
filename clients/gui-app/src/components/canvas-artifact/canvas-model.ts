@@ -147,7 +147,10 @@ export function adjacentFullscreenBoard(
   const index = sequence.indexOf(path);
   return index < 0 ? null : (sequence[index + direction] ?? null);
 }
-/** The page's boards nearest the centre of the view first, page order breaking ties. */
+/**
+ * The page's boards nearest the centre of the view first, page order breaking
+ * ties.
+ */
 function nearestBoards(
   boards: Readonly<Record<string, CanvasBoard>>,
   pageBoards: readonly string[],
@@ -200,7 +203,10 @@ export function selectLiveBoards({
   readonly viewport: CanvasBoardFrame;
   readonly fullscreenBoard: string | null;
   readonly playingBoard: string | null;
-  /** Boards the person asked to see again, by a tap on a paused card. */
+  /**
+   * Boards the person asked to see again, by a tap on a paused card: ranked
+   * after the playing board and admitted whatever the budget.
+   */
   readonly shownBoards: readonly string[];
   readonly recentBoards: readonly string[];
   readonly slotBudget: number;
@@ -224,8 +230,14 @@ export function selectLiveBoards({
     if (!available(path)) continue;
     const weight =
       1 + Math.floor((byteLengths?.[path] ?? 0) / LIVE_BOARD_BYTES_PER_SLOT);
-    // Even an unusually large board must be viewable when it has priority.
-    if (live.size > 0 && used + weight > slotBudget) continue;
+    // Even an unusually large board must be viewable when it has priority, and
+    // a board the person asked to see is theirs whatever the budget.
+    if (
+      live.size > 0 &&
+      used + weight > slotBudget &&
+      !shownBoards.includes(path)
+    )
+      continue;
     live.add(path);
     used += weight;
   }

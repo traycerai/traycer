@@ -20,6 +20,10 @@ export {
 } from "@/lib/canvas-page";
 export { setNativeCompositionEnd } from "@/lib/native-composition";
 export {
+  followMemoryPressure,
+  type MemoryPressureLevel,
+} from "@/stores/memory-pressure-store";
+export {
   hostRpcRegistry,
   type HostRpcRegistry,
   type MessengerFactory,

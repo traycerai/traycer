@@ -23,6 +23,7 @@ import {
   TraycerApp,
   hostRpcRegistry,
   initializeWindowLineage,
+  followMemoryPressure,
   setCanvasPageOpener,
   setMobileApp,
   setMobileAppPlatform,
@@ -81,7 +82,7 @@ import {
   pushRegistrationTarget,
 } from "../push-registration";
 import { PushBinding } from "../push-binding";
-import { takeCanvasesBeforePageEnded } from "../canvas-recovery";
+import { takeStartState } from "../canvas-recovery";
 
 /**
  * OS push exists only inside the native shells - the dev web entry has no
@@ -360,11 +361,15 @@ async function mount(input: {
   // Asked once, before the host exists, because `IFileSaveHost.downloadFile`
   // is read synchronously at render time - a capability that resolved later
   // would leave a Download control on screen that the shell cannot honour.
-  // Read before the first render, so a canvas reopened after the page's
-  // process ended shows the boards it had live as paused from its first frame.
-  const beforePageEnded = takeCanvasesBeforePageEnded();
+  // Both before the first render: a canvas reopened after the page's process
+  // ended shows the boards it had live as paused from its first frame, and
+  // follows the memory pressure the app is under, which is most often why
+  // that process ended. The listener first, so no change is missed.
+  const startPressure = followMemoryPressure();
+  const startState = takeStartState();
   const directDownloads = await supportsDirectDownload();
-  const canvasesBeforePageEnded = await beforePageEnded;
+  const { canvases: canvasesBeforePageEnded, pressure } = await startState;
+  startPressure(pressure);
   // The scheme registration ships with the NATIVE shell (Info.plist /
   // AndroidManifest; the iOS staging release lane re-stamps its own), and
   // the baked config names that same scheme. Platform still decides whether

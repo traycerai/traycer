@@ -58,6 +58,9 @@ enum CrashReporting {
     /// Held for the life of the app: a released source stops delivering.
     private static var memoryPressureSource: DispatchSourceMemoryPressure?
     private static var memoryPressureObservers: [(String) -> Void] = []
+    /// The last level, for a page that loads while pressure is up (the page
+    /// reloaded after its process ended, most often under pressure).
+    private static var memoryPressureLevel = MemoryPressure.normal
     private static let memoryPressureObserversLock = NSLock()
     /// How long after the app's return from the background the end of a page
     /// process still counts as one in the background. iOS delivers the end of
@@ -150,6 +153,13 @@ enum CrashReporting {
         memoryPressureObserversLock.unlock()
     }
 
+    /// The memory pressure level now: the last one the source reported.
+    static func currentMemoryPressure() -> String {
+        memoryPressureObserversLock.lock()
+        defer { memoryPressureObserversLock.unlock() }
+        return memoryPressureLevel.rawValue
+    }
+
     /// Puts every change in memory pressure into the trail, with its level and
     /// time, so a crash report shows whether iOS warned before it ended the app
     /// or its page, how early, and at what level, and hands it to the page.
@@ -179,6 +189,7 @@ enum CrashReporting {
         breadcrumb.setData(value: level.rawValue, key: "level")
         SentrySDK.addBreadcrumb(breadcrumb)
         memoryPressureObserversLock.lock()
+        memoryPressureLevel = level
         let observers = memoryPressureObservers
         memoryPressureObserversLock.unlock()
         for observer in observers {

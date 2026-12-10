@@ -60,7 +60,9 @@ public class CanvasRecoveryPlugin: CAPPlugin, CAPBridgedPlugin {
         call.resolve()
     }
 
-    /// What the page showed before the process ended, once.
+    /// What the page showed before the process ended, once, and the memory
+    /// pressure now: the page reads both before its first render, so a page
+    /// reloaded under pressure starts stepped back.
     @objc func take(_ call: CAPPluginCall) {
         Self.lock.lock()
         let canvases = Self.beforePageEnded
@@ -68,6 +70,7 @@ public class CanvasRecoveryPlugin: CAPPlugin, CAPBridgedPlugin {
         Self.lock.unlock()
         call.resolve([
             "canvases": canvases.map { ["artifactId": $0.key, "liveBoards": $0.value] },
+            "pressure": CrashReporting.currentMemoryPressure(),
         ])
     }
 }

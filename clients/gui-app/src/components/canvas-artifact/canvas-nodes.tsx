@@ -396,7 +396,7 @@ export const CanvasBoardNode = memo(function CanvasBoardNode({
             width={frame.w}
             height={frame.h}
             paused={data.paused}
-            onResume={() => actions.resumeBoard(data.path)}
+            onResume={() => actions.showPausedBoard(data.path)}
           />
         ) : (
           <div

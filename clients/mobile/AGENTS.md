@@ -275,8 +275,9 @@ device. Android sets no `android:screenOrientation`.
   `HostPageActivity` closes the page); on iOS the guard also sets aside the
   canvases the main page showed and their live boards, by canvas and in memory
   only (`CanvasRecoveryPlugin.swift`), the reloaded page reads them before its
-  first render (`src/web/main.tsx`), and each canvas shows its boards paused
-  when it is shown again. On Android the process ends right after
+  first render with the memory pressure level now, waiting at most 300 ms
+  (`src/web/main.tsx`), and each canvas shows its boards paused when it is
+  shown again. On Android the process ends right after
   the callback (WebView ends the app; the host page ends `:hostpage`), so
   `WebContentProcessGone.java` writes the report, already projected, into that
   process's SDK envelope cache, and its next start (the app's, or the next host

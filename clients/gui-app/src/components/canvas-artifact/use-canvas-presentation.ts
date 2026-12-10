@@ -19,7 +19,7 @@ import type { CanvasFullscreenSizing } from "./canvas-fullscreen";
 import { useCanvasFullscreenSurface } from "./use-canvas-fullscreen-surface";
 import {
   useCanvasMemorySteps,
-  useMemoryPressureChange,
+  useMemoryPressureNotice,
   useRememberShownCanvas,
   withoutSteppedBack,
 } from "./use-canvas-memory-steps";
@@ -137,7 +137,9 @@ export function useCanvasPresentation({
           viewport: view,
           fullscreenBoard: activeFullscreen,
           playingBoard,
-          shownBoards: shownBoards.filter((path) => onScreen.includes(path)),
+          shownBoards: shownBoards.filter(
+            (path) => onScreen.includes(path) && !memory.steps.paused.has(path),
+          ),
           recentBoards,
           slotBudget: liveSlotBudget,
         }),
@@ -145,7 +147,7 @@ export function useCanvasPresentation({
           steps: memory.steps,
           level,
           onScreen,
-          shown: [activeFullscreen, playingBoard],
+          shown: [activeFullscreen, playingBoard, ...shownBoards],
         },
       ),
     [
@@ -188,10 +190,31 @@ export function useCanvasPresentation({
     release,
     level === "normal",
   );
-  useMemoryPressureChange((next) => memory.step(next, liveBoards, onScreen));
+  // The board in full screen is the one kept, even while its frame waits for
+  // another to finish releasing.
+  useMemoryPressureNotice((level) =>
+    memory.step(
+      level,
+      activeFullscreen === null
+        ? liveBoards
+        : new Set([...liveBoards, activeFullscreen]),
+      onScreen,
+    ),
+  );
   useRememberShownCanvas(artifactId, liveBoards, visible);
   const { resume } = memory;
+  // Play and full screen show a paused board as they open it; they rank by
+  // their own place in the selection, as always.
   const resumeBoard = useCallback(
+    (path: string): void => {
+      resume(path);
+      rememberBoard(path);
+    },
+    [resume, rememberBoard],
+  );
+  // A tap on a paused card: the person's explicit choice, so the board ranks
+  // ahead of the boards merely in view.
+  const showPausedBoard = useCallback(
     (path: string): void => {
       resume(path);
       setShownBoards((previous) =>
@@ -271,6 +294,7 @@ export function useCanvasPresentation({
     liveBoards,
     pausedBoards: memory.steps.paused,
     resumeBoard,
+    showPausedBoard,
     onBridge,
     onBoardStatus,
     renderedBoards,

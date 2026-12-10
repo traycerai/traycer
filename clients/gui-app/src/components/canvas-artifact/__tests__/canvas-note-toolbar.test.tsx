@@ -35,7 +35,7 @@ function mountProperties(note: CanvasNote): Mock<UpdateNote> {
     growNoteHeight: () => undefined,
     fitBoardHeight: () => undefined,
     fullscreen: () => undefined,
-    resumeBoard: () => undefined,
+    showPausedBoard: () => undefined,
   };
   render(
     <CanvasNodeContext.Provider value={actions}>

@@ -60,8 +60,8 @@ export interface CanvasNodeActions {
   /** Writes a measured height for a board whose layout entry has none yet. */
   readonly fitBoardHeight: (path: string, height: number) => void;
   readonly fullscreen: (path: string) => void;
-  /** Shows a board paused to save memory again. */
-  readonly resumeBoard: (path: string) => void;
+  /** Shows a board paused to save memory again, on a tap on its card. */
+  readonly showPausedBoard: (path: string) => void;
 }
 export const CanvasNodeContext = createContext<CanvasNodeActions | null>(null);
 export function useCanvasNodeActions(): CanvasNodeActions {

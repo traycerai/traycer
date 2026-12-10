@@ -64,7 +64,7 @@ function actionsFor(viewOnly: boolean): CanvasNodeActions {
     growNoteHeight: () => undefined,
     fitBoardHeight,
     fullscreen: () => undefined,
-    resumeBoard: () => undefined,
+    showPausedBoard: () => undefined,
   };
 }
 
