@@ -181,6 +181,9 @@ interface Transport {
   }>;
 }
 
+/** The account `openFocusRig` signs in when it is given none. */
+const RIG_ACCOUNT = "synthetic-user";
+
 /** The real image operations over a scripted host transport. */
 function scriptedTransport(): Transport {
   const prepares: PrepareArtifactImageRequest[] = [];
@@ -221,10 +224,17 @@ function scriptedTransport(): Transport {
       },
     }),
   });
+  // Requests as the account the rig signs in, as a session's client does: an
+  // owed image is sent only as the account that pasted it.
   client.setRequestContext(
     createRequestContextFixture({
       origin: "renderer",
       bearerToken: "synthetic",
+      identity: {
+        userId: RIG_ACCOUNT,
+        username: RIG_ACCOUNT,
+        providerHandle: null,
+      },
     }),
   );
   return {

@@ -617,9 +617,12 @@ const methodCensus: readonly (readonly [
   ],
   [
     "src/hooks/artifacts/use-artifact-image-operations.ts",
+    // The owed Prepare names its method twice: once for its one request, and
+    // once as the label of the refusal `sendOnPress` returns, unsent, when the
+    // account sending is not the one that pasted the image. One dispatch.
     "Task session image operations, in React and for an owed image outside it",
     {
-      "epic.prepareArtifactImage": 6,
+      "epic.prepareArtifactImage": 7,
       "epic.finishArtifactImage": 5,
     },
   ],
