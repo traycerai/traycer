@@ -28,10 +28,8 @@ const binding = vi.hoisted(
         readonly updateBotRunSettings: (
           request: BotUpdateRunSettingsRequest,
         ) => Promise<BotSetupWriteResult>;
-        readonly getIdentityGeneration: () => number;
         readonly chosenSignIn: () => ChosenSignIn;
         readonly signInCurrent: (chosen: ChosenSignIn) => boolean;
-        readonly isIdentityCurrent: (generation: number) => boolean;
       };
     } | null;
   } => ({ current: null }),
@@ -99,7 +97,6 @@ describe("useBotUpdateRunSettingsMutation", () => {
             bot: { ...request, replyMode: "thread" },
           });
         },
-        getIdentityGeneration: () => 1,
         chosenSignIn: () => ({
           identityGeneration: 1,
           accountGeneration: 0,
@@ -107,7 +104,6 @@ describe("useBotUpdateRunSettingsMutation", () => {
           userId: "viewer",
         }),
         signInCurrent: (chosen) => chosen.identityGeneration === 1,
-        isIdentityCurrent: (generation) => generation === 1,
       },
     };
     const listKey = hostQueryKeys.method<HostRpcRegistry, "bot.list">(
@@ -210,7 +206,6 @@ describe("useBotUpdateRunSettingsMutation", () => {
     const sent: BotUpdateRunSettingsRequest[] = [];
     binding.current = {
       auth: {
-        getIdentityGeneration: () => generation.value,
         chosenSignIn: () => ({
           identityGeneration: generation.value,
           accountGeneration: 0,
@@ -219,7 +214,6 @@ describe("useBotUpdateRunSettingsMutation", () => {
         }),
         signInCurrent: (chosen) =>
           chosen.identityGeneration === generation.value,
-        isIdentityCurrent: (pressedAt) => pressedAt === generation.value,
         updateBotRunSettings: (request) => {
           sent.push(request);
           return Promise.resolve({

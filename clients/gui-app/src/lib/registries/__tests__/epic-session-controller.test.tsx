@@ -438,7 +438,10 @@ function createTestHostClient(
   return client.createRequester(hostEntry);
 }
 
-/** The host speaks as whoever is signed in, as the app's runtime sets it. */
+/**
+ * The host speaks as the signed-in account, as the app's runtime sets it.
+ * Signed out it keeps the fixture's default account, which owns no queue.
+ */
 function followSignedInRequestContext(
   client: HostClient<HostRpcRegistry>,
 ): void {

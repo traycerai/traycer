@@ -20,10 +20,8 @@ import {
 } from "@/hooks/bots/use-bot-slack-mutations";
 
 interface PressTestAuth {
-  getIdentityGeneration(): number;
   chosenSignIn(): ChosenSignIn;
   signInCurrent(chosen: ChosenSignIn): boolean;
-  isIdentityCurrent(generation: number): boolean;
   registerSlackApp(
     request: SlackAppRegisterRequest,
   ): Promise<SlackAppWriteResult>;
@@ -73,7 +71,6 @@ afterEach(() => {
 
 function pressTestAuth(): PressTestAuth {
   return {
-    getIdentityGeneration: () => generation.value,
     chosenSignIn: () => ({
       identityGeneration: generation.value,
       accountGeneration: 0,
@@ -81,7 +78,6 @@ function pressTestAuth(): PressTestAuth {
       userId: "viewer",
     }),
     signInCurrent: (chosen) => chosen.identityGeneration === generation.value,
-    isIdentityCurrent: (pressedAt) => pressedAt === generation.value,
     registerSlackApp: () => {
       dispatches.push("register");
       return Promise.resolve<SlackAppWriteResult>({ kind: "ok", app: APP });
