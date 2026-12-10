@@ -73,12 +73,27 @@ import {
 } from "@/providers/settings-save-editor-context";
 
 /**
- * On a computer running Personal, writes the save to the service instead of
- * the computer. Not followed on any host but the requester's; not sent once
- * the pressed sign-in ended.
+ * Follows supported settings to the service on the requester's computer and
+ * the pressed sign-in. Other saves retain their computer route.
  */
+type FollowedSettingsSave =
+  | Exclude<SettingsSave, { method: "config.agentMemories.set" }>
+  | (Extract<SettingsSave, { method: "config.agentMemories.set" }> & {
+      readonly displayedItem?: {
+        readonly environmentId: string;
+        readonly revision: number | null | "unavailable";
+      };
+    });
+
+function hasDisplayedMemoryItem(save: FollowedSettingsSave): boolean {
+  return (
+    save.method === "config.agentMemories.set" &&
+    save.displayedItem !== undefined
+  );
+}
+
 export type PrepareSettingsSave = (
-  save: SettingsSave,
+  save: FollowedSettingsSave,
   sentOn: string | null,
   origin: SettingsSaveOrigin,
 ) => Promise<PendingSettingsSave>;
@@ -271,28 +286,66 @@ function rowsReader(
 async function followPress(
   scope: SaveScope,
   operation: SaveOperation,
-  save: SettingsSave,
+  save: FollowedSettingsSave,
 ): Promise<PendingSettingsSave> {
   // Where such an act goes is the computer's to say, never authn's host row,
   // which a move or a Stop clears before the act reaches the computer.
   if (scope.runsPersonal && isComputerNamedSave(save)) {
     return followNamedItem(scope, operation, save);
   }
-  return followSave(scope, operation, save).catch(() => NOTHING_TO_FOLLOW);
+  return followSave(scope, operation, save).catch(() =>
+    hasDisplayedMemoryItem(save)
+      ? { kind: "refused", error: new ConfigurationNotReadError(save.method) }
+      : NOTHING_TO_FOLLOW,
+  );
 }
 
-/** Any other computer is sent the save: a team's takes it, or refuses it. */
+type MemorySaveBase =
+  | {
+      readonly kind: "proceed";
+      readonly displayed: boolean;
+      readonly revision: number | null | undefined;
+    }
+  | PendingSettingsSave;
+
+/** Establishes whether this press has a usable displayed memory baseline. */
+function memorySaveBase(
+  scope: SaveScope,
+  save: FollowedSettingsSave,
+): MemorySaveBase {
+  const displayed =
+    save.method === "config.agentMemories.set" ? save.displayedItem : undefined;
+  if (displayed === undefined) {
+    return scope.runsPersonal
+      ? { kind: "proceed", displayed: false, revision: undefined }
+      : NOTHING_TO_FOLLOW;
+  }
+  if (displayed.environmentId !== scope.environmentId)
+    return { kind: "refused", error: computerLeft(save.method) };
+  if (displayed.revision === "unavailable")
+    return {
+      kind: "refused",
+      error: new ConfigurationNotReadError(save.method),
+    };
+  return { kind: "proceed", displayed: true, revision: displayed.revision };
+}
+
+/** Follow supported settings using the baseline visible to the editor. */
 async function followSave(
   scope: SaveScope,
   operation: SaveOperation,
-  save: SettingsSave,
+  save: FollowedSettingsSave,
 ): Promise<PendingSettingsSave> {
-  if (!scope.runsPersonal) return NOTHING_TO_FOLLOW;
+  const memory = memorySaveBase(scope, save);
+  if (memory.kind !== "proceed") return memory;
   const { queryClient, environmentId, hostId } = scope;
   const reads = saveReads(scope, operation);
   const rowsOf = rowsReader(queryClient, reads);
   const host = await queryClient.fetchQuery(saveHostQuery(reads, hostId));
-  if (host === null) return NOTHING_TO_FOLLOW;
+  if (host === null)
+    return !memory.displayed
+      ? NOTHING_TO_FOLLOW
+      : { kind: "refused", error: computerLeft(save.method) };
   const address = settingsSaveBaseAddress(save);
   const baseRows =
     address === null ? [] : await rowsOf(address.kind, address.key);
@@ -302,6 +355,11 @@ async function followSave(
   };
   const mapping = settingsSaveItemEdit(save, base);
   if (mapping.kind !== "proposal") {
+    if (memory.displayed)
+      return {
+        kind: "refused",
+        error: new ConfigurationNotReadError(save.method),
+      };
     return unchangedOnService(environmentId, save, base, baseRows);
   }
   const { edit } = mapping;
@@ -319,7 +377,10 @@ async function followSave(
     write: () =>
       writeToService(scope, operation, {
         edit,
-        revision: revisionShown(save, revision),
+        revision:
+          memory.revision === undefined
+            ? revisionShown(save, revision)
+            : memory.revision,
         method: save.method,
       }),
   };
@@ -641,9 +702,8 @@ function useSaveScope(
 }
 
 /**
- * A host in no environment, one authn does not list, or a failed read: the
- * save goes to the computer. On a computer running Personal, an account or MCP
- * server act whose read fails goes nowhere (`followNamedItem`).
+ * Saves with a displayed memory item refuse an unreadable or changed binding.
+ * Other acts keep their established host route and Personal's named-item rules.
  */
 export function useSettingsSave(
   client: HostClient<HostRpcRegistry> | null,
@@ -653,7 +713,7 @@ export function useSettingsSave(
   const notice = useSaveNotice();
   return useCallback(
     async (
-      save: SettingsSave,
+      save: FollowedSettingsSave,
       sentOn: string | null,
       origin: SettingsSaveOrigin,
     ): Promise<PendingSettingsSave> => {
@@ -681,12 +741,21 @@ export function useSettingsSave(
             }
           : { kind: "abandoned", method: save.method };
       if (!pressedOn.onOriginSignIn()) return ended();
-      if (scope === null) return NOTHING_TO_FOLLOW;
+      if (scope === null)
+        return hasDisplayedMemoryItem(save)
+          ? {
+              kind: "refused",
+              error: new ConfigurationNotReadError(save.method),
+            }
+          : NOTHING_TO_FOLLOW;
       // A save prepared once anyone else is signed in is not sent.
       const isEditorsAccount = (): boolean =>
         signedInViewer() === scope.viewerId;
       if (!isEditorsAccount()) return ended();
-      if (sentOn !== scope.hostId) return NOTHING_TO_FOLLOW;
+      if (sentOn !== scope.hostId)
+        return hasDisplayedMemoryItem(save)
+          ? { kind: "refused", error: computerLeft(save.method) }
+          : NOTHING_TO_FOLLOW;
       const operation: SaveOperation = {
         cloud: pressedOn,
         order: scope.ledger.take(),

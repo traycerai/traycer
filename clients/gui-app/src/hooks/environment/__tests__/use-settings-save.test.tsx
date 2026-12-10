@@ -32,6 +32,7 @@ import { EXPECTED_HOST_ID_HEADER } from "@traycer-clients/shared/environment/exp
 import type { EnvironmentProposalsResponse } from "@traycer/protocol/host/environment/settings-proposals";
 import type { ConfigShellGetResponseV11 } from "@traycer/protocol/host/config/index";
 import { hostRpcRegistry } from "@traycer/protocol/host";
+import { configAgentMemoriesGetUpgradeV10ToV11 } from "@traycer/protocol/host/config/contracts";
 import { harnessIdOfProvider } from "@traycer/protocol/host/environment/item-identity";
 import {
   recordNegotiatedHostManifest,
@@ -85,6 +86,8 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { ProfileEditDialog } from "@/components/settings/panels/provider-profile-edit-dialog";
 import { EnvOverrideEditor } from "@/components/settings/panels/env-override-editor";
+import { AgentMemoriesSettingsPanel } from "@/components/settings/panels/agent-memories-settings-panel";
+import { AGENT_MEMORIES } from "@/components/settings/panels/agent-memories.definitions";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
@@ -282,6 +285,7 @@ function renderManagedProfileDialog(
 }
 
 interface MutableAuthnState {
+  memoryItemRevision: number | null | "unavailable" | undefined;
   rows: readonly AuthnItemRow[];
   rowsByKind: Readonly<Record<string, readonly AuthnItemRow[]>>;
   hostListed: boolean;
@@ -423,6 +427,8 @@ function keptWrite(
 }
 
 function makeSaveHarness(overrides: {
+  readonly memoryItemRevision?: number | null | "unavailable" | undefined;
+  readonly memoryGetMinor?: number | undefined;
   readonly rows?: readonly AuthnItemRow[];
   readonly hostListed?: boolean;
   readonly failHosts?: boolean;
@@ -438,6 +444,7 @@ function makeSaveHarness(overrides: {
 }): SaveHarness {
   const listeners = new Set<() => void>();
   const state: MutableAuthnState = {
+    memoryItemRevision: overrides.memoryItemRevision,
     rows: overrides.rows ?? [row("macos", "old-value", 3)],
     rowsByKind: overrides.rowsByKind ?? {},
     hostListed: overrides.hostListed ?? true,
@@ -578,6 +585,31 @@ function makeSaveHarness(overrides: {
         hostEvents.push("request:environment.readNow");
         return { applied: true };
       },
+      "config.agentMemories.get": () => {
+        const read = {
+          enabled: false,
+          revision: 1,
+          environmentId: ENVIRONMENT_ID,
+        };
+        if (overrides.memoryGetMinor === 0)
+          return configAgentMemoriesGetUpgradeV10ToV11.upgradeResponse(read);
+        return {
+          ...read,
+          ...(state.memoryItemRevision === undefined
+            ? {}
+            : { itemRevision: state.memoryItemRevision }),
+        };
+      },
+      "config.agentMemories.set": (request) => {
+        captureSave("config.agentMemories.set", request);
+        return {
+          enabled: request.enabled,
+          state: "saved",
+          revision: 2,
+          environmentId: ENVIRONMENT_ID,
+          uploadId: null,
+        };
+      },
       "providers.list": async (request) => {
         hostEvents.push("request:providers.list");
         if (state.failProvidersList) throw new Error("Test list failed");
@@ -671,6 +703,11 @@ function makeSaveHarness(overrides: {
     },
   });
   recordNegotiatedHostManifest(HOST_ID, {
+    "config.agentMemories.get": {
+      major: 1,
+      minor: overrides.memoryGetMinor ?? 1,
+    },
+    "config.agentMemories.set": { major: 1, minor: 0 },
     "environment.status": { major: 1, minor: 1 },
     "environment.host.read": { major: 1, minor: 1 },
     "environment.readNow": { major: 1, minor: 0 },
@@ -1000,6 +1037,205 @@ afterEach(() => {
   resetHostConnectionRegistryForTest();
   useAuthStore.setState(useAuthStore.getInitialState(), true);
   window.localStorage.clear();
+});
+
+describe("Memories on a computer running a team environment", () => {
+  it("uses an initialized missing item as a null revision", async () => {
+    const harness = makeSaveHarness({
+      ownerKind: "organization",
+      memoryItemRevision: null,
+    });
+    render(harness.wrapper({ children: <AgentMemoriesSettingsPanel /> }));
+    const toggle = await screen.findByRole("switch", {
+      name: AGENT_MEMORIES.definitions.traycerMemories.label,
+    });
+    await waitFor(() => expect(toggle.hasAttribute("disabled")).toBe(false));
+    await waitForPreparedReads(harness, "agent_memory");
+    fireEvent.click(toggle);
+    await waitForSaveToEnd(harness);
+    expect(itemWrites(harness)).toHaveLength(1);
+    expect(
+      keptWriteSchema.parse(itemWrites(harness)[0]?.body).revision,
+    ).toBeNull();
+    expect(harness.saveRequests).not.toContain("config.agentMemories.set");
+  });
+
+  it("does not send a save after its pressed sign-in ends", async () => {
+    const harness = makeSaveHarness({
+      ownerKind: "organization",
+      memoryItemRevision: 1,
+    });
+    const itemsGate = deferred<EnvironmentTransportAnswer>();
+    harness.state.itemReadGates.push(itemsGate);
+    render(harness.wrapper({ children: <AgentMemoriesSettingsPanel /> }));
+    const toggle = await screen.findByRole("switch", {
+      name: AGENT_MEMORIES.definitions.traycerMemories.label,
+    });
+    await waitFor(() => expect(toggle.hasAttribute("disabled")).toBe(false));
+    await waitFor(() =>
+      expect(
+        harness.authnRequests.some((request) =>
+          request.url.includes("/items?kind=agent_memory"),
+        ),
+      ).toBe(true),
+    );
+    const checksBeforePress = harness.state.originSignInChecks;
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(harness.state.originSignInChecks).toBeGreaterThan(
+        checksBeforePress,
+      ),
+    );
+    act(() => setAccount(ACCOUNT_B));
+    act(() =>
+      itemsGate.resolve({ status: 200, text: JSON.stringify({ items: [] }) }),
+    );
+    await waitForSaveToEnd(harness);
+    expectNothingSent(harness);
+  });
+
+  it("keeps the service role refusal and does not retry it on the computer", async () => {
+    const harness = makeSaveHarness({
+      ownerKind: "organization",
+      memoryItemRevision: 1,
+    });
+    harness.state.itemWriteAnswer = { status: 403, text: "" };
+    render(harness.wrapper({ children: <AgentMemoriesSettingsPanel /> }));
+    const toggle = await screen.findByRole("switch", {
+      name: AGENT_MEMORIES.definitions.traycerMemories.label,
+    });
+    await waitFor(() => expect(toggle.hasAttribute("disabled")).toBe(false));
+    await waitForPreparedReads(harness, "agent_memory");
+    fireEvent.click(toggle);
+    await waitForSaveToEnd(harness);
+    const mutation = harness.queryClient.getMutationCache().getAll().at(-1);
+    expect(mutation?.state.error).toMatchObject({ code: "E_ROLE_FORBIDDEN" });
+    expect(itemWrites(harness)).toHaveLength(1);
+    expect(harness.saveRequests).not.toContain("config.agentMemories.set");
+  });
+
+  it("writes the shown item revision through the service while the computer remains bound", async () => {
+    const memory = itemRow(
+      { kind: "agent_memory", key: "memory" },
+      "any",
+      { enabled: false },
+      1,
+    );
+    const harness = makeSaveHarness({
+      ownerKind: "organization",
+      memoryItemRevision: 1,
+      rowsByKind: { agent_memory: [memory] },
+    });
+    harness.state.serviceKeepsWrites = true;
+    render(harness.wrapper({ children: <AgentMemoriesSettingsPanel /> }));
+    const toggle = await screen.findByRole("switch", {
+      name: AGENT_MEMORIES.definitions.traycerMemories.label,
+    });
+    await waitFor(() => expect(toggle.hasAttribute("disabled")).toBe(false));
+    await waitForPreparedReads(harness, "agent_memory");
+    fireEvent.click(toggle);
+    await waitForSaveToEnd(harness);
+    expect(itemWrites(harness)).toHaveLength(1);
+    expect(keptWriteSchema.parse(itemWrites(harness)[0]?.body)).toMatchObject({
+      revision: 1,
+      value: { enabled: true },
+    });
+    expect(harness.saveRequests).not.toContain("config.agentMemories.set");
+  });
+
+  it("does not write locally if the computer leaves before the save", async () => {
+    const harness = makeSaveHarness({
+      ownerKind: "organization",
+      memoryItemRevision: 1,
+    });
+    render(harness.wrapper({ children: <AgentMemoriesSettingsPanel /> }));
+    const toggle = await screen.findByRole("switch", {
+      name: AGENT_MEMORIES.definitions.traycerMemories.label,
+    });
+    await waitFor(() => expect(toggle.hasAttribute("disabled")).toBe(false));
+    await waitForPreparedReads(harness, "agent_memory");
+    harness.state.hostEnvironmentId = "another-environment";
+    fireEvent.click(toggle);
+    await waitForSaveToEnd(harness);
+    expect(harness.saveRequests).not.toContain("config.agentMemories.set");
+    expect(
+      harness.authnRequests.some(
+        (request) =>
+          request.headers[EXPECTED_HOST_ID_HEADER] === HOST_ID &&
+          request.method === "PUT",
+      ),
+    ).toBe(true);
+  });
+
+  it("refuses a stale edit when the service changes away and back from the value shown", async () => {
+    const memoryRow = (revision: number, enabled: boolean): AuthnItemRow =>
+      itemRow(
+        { kind: "agent_memory", key: "memory" },
+        "any",
+        { enabled },
+        revision,
+      );
+    const harness = makeSaveHarness({
+      ownerKind: "organization",
+      memoryItemRevision: 1,
+      rowsByKind: { agent_memory: [memoryRow(3, false)] },
+    });
+    harness.state.serviceKeepsWrites = true;
+    render(harness.wrapper({ children: <AgentMemoriesSettingsPanel /> }));
+    const toggle = await screen.findByRole("switch", {
+      name: AGENT_MEMORIES.definitions.traycerMemories.label,
+    });
+    await waitFor(() => expect(toggle.hasAttribute("disabled")).toBe(false));
+    await waitForPreparedReads(harness, "agent_memory");
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(toggle);
+    await waitForSaveToEnd(harness);
+    expect(itemWrites(harness)).toHaveLength(1);
+    expect(keptWriteSchema.parse(itemWrites(harness)[0]?.body).revision).toBe(
+      1,
+    );
+    expect(harness.saveRequests).not.toContain("config.agentMemories.set");
+    expect(harness.state.rowsByKind.agent_memory).toEqual([
+      memoryRow(3, false),
+    ]);
+  });
+
+  it.each(["unavailable", undefined] as const)(
+    "does not send a newer host's bound save without an item baseline (%s)",
+    async (memoryItemRevision) => {
+      const harness = makeSaveHarness({
+        ownerKind: "organization",
+        memoryGetMinor: 1,
+        memoryItemRevision,
+      });
+      render(harness.wrapper({ children: <AgentMemoriesSettingsPanel /> }));
+      const toggle = await screen.findByRole("switch", {
+        name: AGENT_MEMORIES.definitions.traycerMemories.label,
+      });
+      await waitFor(() => expect(toggle.hasAttribute("disabled")).toBe(false));
+      await waitForPreparedReads(harness, "agent_memory");
+      fireEvent.click(toggle);
+      await waitForSaveToEnd(harness);
+      expectNothingSent(harness);
+    },
+  );
+
+  it("keeps an older computer's save on its existing host route", async () => {
+    const harness = makeSaveHarness({
+      ownerKind: "organization",
+      memoryGetMinor: 0,
+    });
+    render(harness.wrapper({ children: <AgentMemoriesSettingsPanel /> }));
+    const toggle = await screen.findByRole("switch", {
+      name: AGENT_MEMORIES.definitions.traycerMemories.label,
+    });
+    await waitFor(() => expect(toggle.hasAttribute("disabled")).toBe(false));
+    await waitForPreparedReads(harness, "agent_memory");
+    fireEvent.click(toggle);
+    await waitForSaveToEnd(harness);
+    expect(harness.saveRequests).toEqual(["config.agentMemories.set"]);
+    expect(itemWrites(harness)).toEqual([]);
+  });
 });
 
 describe("on a computer not running Personal", () => {

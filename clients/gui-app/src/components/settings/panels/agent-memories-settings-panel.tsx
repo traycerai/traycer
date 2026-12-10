@@ -205,7 +205,21 @@ function AgentMemoriesRow(): ReactNode {
       source: cloudSource,
       follow: (request, sentOn, pressedOn) =>
         prepareSave(
-          { method: AGENT_MEMORIES_SET, request },
+          read !== undefined &&
+            read.environmentId !== null &&
+            read.itemRevision !== "legacy"
+            ? {
+                method: AGENT_MEMORIES_SET,
+                request,
+                displayedItem: {
+                  environmentId: read.environmentId,
+                  revision:
+                    read.itemRevision === undefined
+                      ? "unavailable"
+                      : read.itemRevision,
+                },
+              }
+            : { method: AGENT_MEMORIES_SET, request },
           sentOn.getActiveHostId(),
           pressedOn,
         ),
@@ -485,6 +499,11 @@ function AgentMemoriesRow(): ReactNode {
               enabled: answer.enabled,
               revision: answer.revision,
               environmentId: answer.environmentId,
+              ...(read?.itemRevision === "legacy" &&
+              read.environmentId !== null &&
+              read.environmentId === answer.environmentId
+                ? { itemRevision: "legacy" as const }
+                : {}),
             };
             finishAfterRead({ kind: "settled" });
             return;

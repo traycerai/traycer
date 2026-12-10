@@ -5,6 +5,7 @@ import {
 import {
   configAgentMemoriesGetRequestSchema,
   configAgentMemoriesResponseSchema,
+  configAgentMemoriesResponseSchemaV10,
   configAgentMemoriesSetRequestSchema,
   configAgentMemoriesSetResponseSchema,
   configAgentMemoriesSetResponseSchemaV10,
@@ -220,7 +221,25 @@ export const configAgentMemoriesGetV10 = defineRpcContract({
   method: "config.agentMemories.get",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: configAgentMemoriesGetRequestSchema,
+  responseSchema: configAgentMemoriesResponseSchemaV10,
+});
+
+/** Adds the displayed memory item's revision when the host has a snapshot. */
+export const configAgentMemoriesGetV11 = defineRpcContract({
+  method: "config.agentMemories.get",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: configAgentMemoriesGetRequestSchema,
   responseSchema: configAgentMemoriesResponseSchema,
+});
+
+export const configAgentMemoriesGetUpgradeV10ToV11 = defineUpgradePath<
+  typeof configAgentMemoriesGetV10,
+  typeof configAgentMemoriesGetV11
+>({
+  from: configAgentMemoriesGetV10.schemaVersion,
+  to: configAgentMemoriesGetV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => ({ ...response, itemRevision: "legacy" }),
 });
 
 /** Turns the configuration's shared memories for agents on or off. */

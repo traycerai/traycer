@@ -4,7 +4,7 @@ import {
   HostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 
-/** A Personal setting the service saved: where, and at which revision (null when it answered none). */
+/** A setting the service saved: where, and at which revision (null when it answered none). */
 export interface ServiceSave {
   readonly environmentId: string;
   readonly revision: number | null;
@@ -16,9 +16,8 @@ export type PendingSettingsSave =
   /** Ends as an aborted request, which no notice reports. */
   | { readonly kind: "abandoned"; readonly method: string }
   /**
-   * A Personal setting on a computer running Personal: written to the service
-   * on the press's own sign-in, and the computer has it once `write` resolves.
-   * The computer is never sent the save, which it would refuse.
+   * Written to the service on the press's own sign-in. The computer is never
+   * sent the save, which it would refuse.
    */
   | {
       readonly kind: "service";

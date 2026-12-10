@@ -506,7 +506,7 @@ export type ConfigAgentMemoriesGetRequest = z.infer<
  * what was asked for does not make it this write's. `null` before the host's
  * first read of the configuration, and for a host serving none.
  */
-export const configAgentMemoriesResponseSchema = lazySchema(() =>
+export const configAgentMemoriesResponseSchemaV10 = lazySchema(() =>
   z.object({
     enabled: z.boolean(),
     revision: z.number().int().nonnegative().nullable(),
@@ -519,6 +519,19 @@ export const configAgentMemoriesResponseSchema = lazySchema(() =>
      * `null` on a host serving none.
      */
     environmentId: z.string().min(1).nullable(),
+  }),
+);
+/** The displayed item revision; legacy marks a read upgraded from an older host. */
+export const configAgentMemoriesResponseSchema = lazySchema(() =>
+  configAgentMemoriesResponseSchemaV10.extend({
+    itemRevision: z
+      .union([
+        z.number().int().nonnegative(),
+        z.null(),
+        z.literal("unavailable"),
+        z.literal("legacy"),
+      ])
+      .optional(),
   }),
 );
 export type ConfigAgentMemoriesResponse = z.infer<

@@ -154,8 +154,17 @@ function nextOf<T>(queue: T[]): T {
 
 function handlers(): MockHandlerMap<HostRpcRegistry> {
   return {
-    "config.agentMemories.get": () =>
-      script.get ? script.get() : nextOf(script.reads),
+    "config.agentMemories.get": () => {
+      const upgraded = (
+        response: ConfigAgentMemoriesResponse,
+      ): ConfigAgentMemoriesResponse =>
+        response.itemRevision === undefined
+          ? { ...response, itemRevision: "legacy" }
+          : response;
+      return script.get
+        ? script.get().then(upgraded)
+        : upgraded(nextOf(script.reads));
+    },
     "config.agentMemories.set": (request) => script.set(request),
     "environment.status": () =>
       script.status ? script.status() : nextOf(script.statuses),
@@ -231,6 +240,52 @@ afterEach(() => {
   toast.dismiss();
   vi.restoreAllMocks();
   vi.useRealTimers();
+});
+
+const cachedReads = (
+  harness: TeamPageHarness,
+): (ConfigAgentMemoriesResponse | undefined)[] =>
+  harness.queryClient
+    .getQueryCache()
+    .getAll()
+    .filter(
+      (entry) =>
+        JSON.stringify(entry.queryKey).includes("config.agentMemories.get") &&
+        entry.state.data !== undefined,
+    )
+    .map((entry) => entry.state.data as ConfigAgentMemoriesResponse);
+
+describe("an older host with an applied memory save", () => {
+  it("sends a second flip on the same legacy route", async () => {
+    script.set = (request) => ({
+      enabled: request.enabled,
+      state: "applied",
+      revision: 6,
+      environmentId: ENV,
+      uploadId: null,
+    });
+    const harness = mount();
+    await flipOn();
+    const toggle = screen.getByRole("switch", { name: SWITCH_NAME });
+    await waitFor(() => {
+      expect(toggle.getAttribute("aria-checked")).toBe("true");
+      expect(toggle.hasAttribute("disabled")).toBe(false);
+    });
+    expect(cachedReads(harness)).toEqual([
+      { ...read(true, 6), itemRevision: "legacy" },
+    ]);
+    const originalGets = [...harness.paramsOf("config.agentMemories.get")];
+    expect(originalGets).toHaveLength(1);
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    await user.click(toggle);
+    await waitFor(() =>
+      expect(harness.paramsOf("config.agentMemories.set")).toEqual([
+        { enabled: true },
+        { enabled: false },
+      ]),
+    );
+    expect(harness.paramsOf("config.agentMemories.get")).toEqual(originalGets);
+  });
 });
 
 describe("Memories ▸ the host row's write", () => {
@@ -1658,20 +1713,6 @@ describe("Memories ▸ the host row's write", () => {
       state: "local_only",
       enabled,
     });
-    const cachedReads = (
-      harness: TeamPageHarness,
-    ): (ConfigAgentMemoriesResponse | undefined)[] =>
-      harness.queryClient
-        .getQueryCache()
-        .getAll()
-        .filter(
-          (entry) =>
-            JSON.stringify(entry.queryKey).includes(
-              "config.agentMemories.get",
-            ) && entry.state.data !== undefined,
-        )
-        .map((entry) => entry.state.data as ConfigAgentMemoriesResponse);
-
     it("takes the answer as the read of a row that read no configuration, settled, with no environment or revision of its own", async () => {
       script.reads = [{ enabled: false, revision: null, environmentId: null }];
       script.set = () => localOnly(true);
@@ -1706,7 +1747,9 @@ describe("Memories ▸ the host row's write", () => {
           .getByRole("switch", { name: SWITCH_NAME })
           .getAttribute("aria-checked"),
       ).toBe("false");
-      expect(cachedReads(harness)).toEqual([read(false, 5)]);
+      expect(cachedReads(harness)).toEqual([
+        { ...read(false, 5), itemRevision: "legacy" },
+      ]);
     });
   });
 });

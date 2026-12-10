@@ -609,6 +609,8 @@ import {
 } from "@traycer/protocol/host/lifecycle/contracts";
 import {
   configAgentMemoriesGetV10,
+  configAgentMemoriesGetV11,
+  configAgentMemoriesGetUpgradeV10ToV11,
   configAgentMemoriesSetV10,
   configAgentMemoriesSetV11,
   configAgentMemoriesSetUpgradeV10ToV11,
@@ -7664,11 +7666,15 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "config.agentMemories.get": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: configAgentMemoriesGetV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: configAgentMemoriesGetV11,
+          upgradeFromPreviousVersion: configAgentMemoriesGetUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
