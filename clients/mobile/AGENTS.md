@@ -144,8 +144,7 @@ have to move together or the app half-changes shell:
   and its cleanup deletes them.
   Each report also names the screen in front: gui-app calls
   `IRunnerHost.reportVisibleScreen` whenever it changes
-  (`VisibleScreenPublisher`; inside a task, the tile in use: of two side by
-  side, the one last touched), and
+  (`VisibleScreenPublisher`; inside a task, the tile in use), and
   `approveVisibleScreen` (`src/sentry.ts`) sets the `screen` tag, one fixed
   word, and for a canvas the `screen_details` context, `boards` and
   `live_boards` only. Leaving a screen replaces both: the counts are cleared
@@ -170,8 +169,7 @@ have to move together or the app half-changes shell:
   `ios/App/App/CrashReporting.swift`, started from `AppDelegate` before the
   bridge; Android `sentry-android-core` (pinned exactly in
   `android/app/build.gradle`, no NDK) in `NativeCrashReporting.java`, started
-  from `TraycerApplication` in every app process (main and `:hostpage`),
-  with its allow-list in `CrashReportProjection.java`. Their settings are
+  from `TraycerApplication`, with its allow-list in `CrashReportProjection.java`. Their settings are
   `plugins.TraycerCrashReporting` in `capacitor.config.ts` (`dsn`,
   `release`, `environment`, `commit`), computed by the page's own helpers so
   both layers report alike; an empty `dsn` is off. Errors only: crashes and
@@ -187,11 +185,7 @@ have to move together or the app half-changes shell:
   the run as the SDK closes it. No
   sessions on iOS (every sentry-cocoa session carries its installation id,
   stable per install), and no tracing, replay, screenshots, network
-  breadcrumbs or client reports. Android's main process tells an exit of
-  `:hostpage` apart by its record's time (`isHostPageExit`) and reports it as
-  `screen: host_page`, without the main page's `screen_details`, `browser` or
-  forwarded trail; the SDK still lets it close the main process's previous
-  session, which it decides from the exit's hint alone.
+  breadcrumbs or client reports.
   `beforeSend` rebuilds every event from an allow-list: the exception's type,
   its wording and the stack, threads with their names, the page's approved
   `device` / `os` / `app` fields plus the memory readings the SDK takes
@@ -226,7 +220,7 @@ have to move together or the app half-changes shell:
   `Web view content process ended: <screen>` (iOS adds ` (in background)`;
   Android adds what it states and the app's state, e.g. ` (crashed)` or
   ` (killed, in background)`) at level
-  error with tags `webview` (`main` / `host_page`), `screen` and `app_state`
+  error with tags `webview` (`main`), `screen` and `app_state`
   (`in_use` / `background`; Android adds `render_process`: `crashed` /
   `killed`), grouped by platform, screen and those states, when a web view's
   content process dies. iOS states no reason, and counts an end as in the
@@ -234,23 +228,17 @@ have to move together or the app half-changes shell:
   10 s of the app's return from it (iOS reports a process it reclaimed while the
   app was suspended only once the app is back) unless the main page has called
   `TraycerCrashContext` since that return, which shows its process was alive
-  after it; so an end in use within those 10 s before the page has called, and
-  any such end of the host page, which never calls, reads as background. The
-  host page's report drops the main page's `screen_details` and `browser` and
-  keeps its trail. Android counts it as in the background when the activity
-  showing the web view (`MainActivity`, or `HostPageActivity` in `:hostpage`)
-  is not resumed as the callback runs: Android calls it at once. Before the
-  page names a screen the report's is `unknown`, and `:hostpage`'s is always
-  `host_page`. Recovery is what it was
-  (iOS: `SandboxNavigationGuard` forwards to Capacitor's handler,
-  `HostPageViewController` closes the page; Android:
-  `WebContentProcessGoneListener` lets WebView end the app as before, and
-  `HostPageActivity` closes the page). On Android the process ends right after
-  the callback (WebView ends the app; the host page ends `:hostpage`), so
-  `WebContentProcessGone.java` writes the report, already projected, into that
-  process's SDK envelope cache, and its next start (the app's, or the next host
-  page's) sends it. WebView's abort after a crash, a native crash on Android
-  12+, is always dropped. `:hostpage` keeps its own SDK cache folder. Native
+  after it; so an end in use within those 10 s before the page has called
+  reads as background. Android counts it as in the background when the
+  activity showing the web view (`MainActivity`) is not resumed as the
+  callback runs: Android calls it at once. Before the page names a screen the
+  report's is `unknown`. Recovery is what it was (iOS:
+  `SandboxNavigationGuard` forwards to Capacitor's handler; Android:
+  `WebContentProcessGoneListener` lets WebView end the app as before). On
+  Android the process ends right after the callback (WebView ends the app),
+  so `WebContentProcessGone.java` writes the report, already projected, into
+  the SDK envelope cache, and the app's next start sends it. WebView's abort
+  after a crash, a native crash on Android 12+, is always dropped. Native
   stacks are unreadable in Sentry
   unless the release lane uploads the archive's dSYMs (Release builds
   `dwarf-with-dsym`) and the R8 mapping under the UUID it passes as the
