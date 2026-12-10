@@ -2,6 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <application
+        android:name=".TraycerApplication"
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
@@ -29,6 +30,20 @@
         <property
             android:name="android.window.PROPERTY_COMPAT_ALLOW_RESTRICTED_RESIZABILITY"
             android:value="true" />
+
+        <!--
+            Crash reporting starts in TraycerApplication with the app's own
+            settings (NativeCrashReporting.java); the SDK's start-up provider
+            would otherwise start it with its defaults.
+        -->
+        <meta-data android:name="io.sentry.auto-init" android:value="false" />
+        <!--
+            Names the R8 mapping a release build's crashes are read with. The
+            release workflow passes the UUID it uploads the mapping under as
+            the Gradle property sentryProguardUuid; without it this is empty
+            and reports carry no mapping reference.
+        -->
+        <meta-data android:name="io.sentry.proguard-uuid" android:value="${sentryProguardUuid}" />
 
         <!--
             adjustResize is the Android half of the Keyboard config in

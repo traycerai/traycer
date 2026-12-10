@@ -10,6 +10,10 @@ android {
         versionCode 1
         versionName "1.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        // The UUID the release workflow uploads this build's R8 mapping under
+        // (`-PsentryProguardUuid=<uuid>`), read into the manifest's
+        // `io.sentry.proguard-uuid`. Empty in every other build.
+        manifestPlaceholders = [sentryProguardUuid: (findProperty('sentryProguardUuid') ?: '')]
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
              // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
@@ -42,6 +46,9 @@ dependencies {
     // transitive Gson dependency. Its model annotations must resolve in R8.
     implementation 'com.google.code.gson:gson:2.15.0'
     implementation project(':capacitor-android')
+    // Crash reporting for the app's own processes (NativeCrashReporting.java).
+    // Core only: native crashes come from Android's exit record, no NDK.
+    implementation "io.sentry:sentry-android-core:8.67.0"
     testImplementation "junit:junit:$junitVersion"
     // JVM tests run the real org.json (android.jar only stubs it). Public Domain; test scope only.
     testImplementation "org.json:json:20251224"
