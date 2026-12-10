@@ -23,16 +23,10 @@ import type { BotSubscriptionSnapshot } from "@/hooks/bots/use-bot-subscription"
 const binding = vi.hoisted(
   (): {
     current: {
-      readonly auth: {
+      readonly auth: EndablePressBinding["auth"] & {
         readonly updateBotRunSettings: (
           request: BotUpdateRunSettingsRequest,
         ) => Promise<BotSetupWriteResult>;
-        readonly getIdentityGeneration: () => number;
-        readonly chosenSignIn: () => {
-          readonly identityGeneration: number;
-          readonly userId: string | null;
-        };
-        readonly isIdentityCurrent: (generation: number) => boolean;
       };
     } | null;
   } => ({ current: null }),
@@ -43,6 +37,10 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => ({
 }));
 
 import { useBotUpdateRunSettingsMutation } from "@/hooks/bots/use-bot-mutations";
+import {
+  createEndablePressBinding,
+  type EndablePressBinding,
+} from "@/hooks/epic/__tests__/endable-press-binding";
 
 const BOT_ID = "bot_01ARZ3NDEKTSV4RRFFQ69G5FAV";
 
@@ -91,8 +89,10 @@ describe("useBotUpdateRunSettingsMutation", () => {
   it("sends the write on the person's sign-in and invalidates every host's cached bot list", async () => {
     const queryClient = createAppQueryClient();
     const sent: BotUpdateRunSettingsRequest[] = [];
+    const press = createEndablePressBinding();
     binding.current = {
       auth: {
+        ...press.auth,
         updateBotRunSettings: (request) => {
           sent.push(request);
           return Promise.resolve({
@@ -100,9 +100,6 @@ describe("useBotUpdateRunSettingsMutation", () => {
             bot: { ...request, replyMode: "thread" },
           });
         },
-        getIdentityGeneration: () => 1,
-        chosenSignIn: () => ({ identityGeneration: 1, userId: "viewer" }),
-        isIdentityCurrent: (generation) => generation === 1,
       },
     };
     const listKey = hostQueryKeys.method<HostRpcRegistry, "bot.list">(
@@ -201,16 +198,11 @@ describe("useBotUpdateRunSettingsMutation", () => {
 
   it("does not dispatch run settings after the pressed sign-in ends", async () => {
     const queryClient = createAppQueryClient();
-    const generation = { value: 1 };
+    const press = createEndablePressBinding();
     const sent: BotUpdateRunSettingsRequest[] = [];
     binding.current = {
       auth: {
-        getIdentityGeneration: () => generation.value,
-        chosenSignIn: () => ({
-          identityGeneration: generation.value,
-          userId: "viewer",
-        }),
-        isIdentityCurrent: (pressedAt) => pressedAt === generation.value,
+        ...press.auth,
         updateBotRunSettings: (request) => {
           sent.push(request);
           return Promise.resolve({
@@ -246,7 +238,7 @@ describe("useBotUpdateRunSettingsMutation", () => {
     let abandoned: Promise<unknown> | undefined;
     act(() => {
       abandoned = result.current.mutateAsync(request);
-      generation.value += 1;
+      press.endOnSameAccount();
     });
     await act(async () => {
       await expect(abandoned).resolves.toBeNull();

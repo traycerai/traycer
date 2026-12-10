@@ -17,18 +17,19 @@ import {
   useBotSlackInstallUrlMutation,
   useBotSlackRegisterMutation,
 } from "@/hooks/bots/use-bot-slack-mutations";
+import {
+  createEndablePressBinding,
+  type EndablePressBinding,
+} from "@/hooks/epic/__tests__/endable-press-binding";
 
-interface PressTestAuth {
-  getIdentityGeneration(): number;
-  chosenSignIn(): { identityGeneration: number; userId: string | null };
-  isIdentityCurrent(generation: number): boolean;
+type PressTestAuth = EndablePressBinding["auth"] & {
   registerSlackApp(
     request: SlackAppRegisterRequest,
   ): Promise<SlackAppWriteResult>;
   mintSlackAppInstallUrl(botId: string): Promise<SlackAppInstallUrlResult>;
   disconnectSlackApp(botId: string): Promise<SlackAppWriteResult>;
   setSlackAppDms(request: SlackAppDmsRequest): Promise<SlackAppWriteResult>;
-}
+};
 
 const binding = vi.hoisted((): { current: { auth: PressTestAuth } | null } => ({
   current: null,
@@ -59,24 +60,19 @@ const REGISTER_REQUEST: SlackAppRegisterRequest = {
   signingSecret: "synthetic-signing-secret",
 };
 
-let generation = { value: 1 };
+let press = createEndablePressBinding();
 let dispatches: string[] = [];
 
 afterEach(() => {
   cleanup();
   binding.current = null;
-  generation = { value: 1 };
+  press = createEndablePressBinding();
   dispatches = [];
 });
 
 function pressTestAuth(): PressTestAuth {
   return {
-    getIdentityGeneration: () => generation.value,
-    chosenSignIn: () => ({
-      identityGeneration: generation.value,
-      userId: "viewer",
-    }),
-    isIdentityCurrent: (pressedAt) => pressedAt === generation.value,
+    ...press.auth,
     registerSlackApp: () => {
       dispatches.push("register");
       return Promise.resolve<SlackAppWriteResult>({ kind: "ok", app: APP });
@@ -130,7 +126,7 @@ describe("the press-captured Slack mutations", () => {
 
     await act(async () => {
       const pending = result.current.mutateAsync(REGISTER_REQUEST);
-      generation.value += 1;
+      press.endOnSameAccount();
       await expect(pending).resolves.toBeNull();
     });
     expect(dispatches).toEqual(["register"]);
@@ -154,7 +150,7 @@ describe("the press-captured Slack mutations", () => {
 
     await act(async () => {
       const pending = result.current.mutateAsync(variables);
-      generation.value += 1;
+      press.endOnSameAccount();
       await expect(pending).resolves.toBeNull();
     });
     expect(dispatches).toEqual(["install-url"]);
@@ -173,7 +169,7 @@ describe("the press-captured Slack mutations", () => {
 
     await act(async () => {
       const pending = result.current.mutateAsync();
-      generation.value += 1;
+      press.endOnSameAccount();
       await expect(pending).resolves.toBeNull();
     });
     expect(dispatches).toEqual(["disconnect"]);
@@ -192,7 +188,7 @@ describe("the press-captured Slack mutations", () => {
 
     await act(async () => {
       const pending = result.current.mutateAsync(true);
-      generation.value += 1;
+      press.endOnSameAccount();
       await expect(pending).resolves.toBeNull();
     });
     expect(dispatches).toEqual(["dms-off"]);

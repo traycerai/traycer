@@ -33,6 +33,7 @@ vi.mock("@/lib/host/runtime", () => ({
   useHostClient: () => runtimeMock.client,
   // The SPINE, a separate export.
   useHostRuntimeClient: () => runtimeMock.client,
+  useHostBinding: () => null,
 }));
 
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
