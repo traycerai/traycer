@@ -52,7 +52,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
 import {
-  taskPanelChatList,
+  isTaskBotOrThread,
   useOwningBotChatId,
 } from "@/components/task-bots/chat-rows";
 import { TaskChatTabIcon } from "@/components/task-bots/task-chat-tab-icon";
@@ -625,9 +625,7 @@ export function TabItemIcon(props: {
   // other chat in such a tile, a bot's agent, keeps its status.
   const botOrThread = useMaybeEpicStore(
     (state: OpenEpicState) =>
-      !props.taskPane &&
-      chatId !== null &&
-      taskPanelChatList(state, chatId) !== null,
+      !props.taskPane && chatId !== null && isTaskBotOrThread(state, chatId),
     false,
   );
   const existing =
