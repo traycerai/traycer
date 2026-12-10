@@ -37,11 +37,16 @@ import { isJsonContent } from "@/lib/editor/prosemirror-json";
 import { sameJsonContent } from "@/stores/home/landing-draft-content";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import { mintSendableComposerDraftId } from "@/lib/drafts/draft-ids";
+import {
+  currentDraftEditAccount,
+  owedByAnotherAccount,
+} from "@/lib/drafts/draft-edit-account";
 import { runSettingsFromDraftEcho } from "@/lib/drafts/draft-write-codec";
 import { containsPendingInlineImageNode } from "@/lib/composer/image-atoms";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import {
   notifyDraftLocalDelete,
+  notifyDraftNeedsSync,
   notifyDraftLocalEdit,
 } from "@/lib/drafts/draft-local-edits";
 import type { LandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-store";
@@ -293,6 +298,9 @@ const mergePatch = (
       [epicId]: {
         ...current,
         ...partial,
+        editAccount: Object.keys(partial).some((key) => key !== "selection")
+          ? (currentDraftEditAccount() ?? current.editAccount)
+          : current.editAccount,
         draftId,
         lastTouchedAt: Date.now(),
         generation: current.generation + 1,
@@ -340,14 +348,14 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
       setSelection: (epicId, selection) => {
         const current = get().draftPatchesByEpicId[epicId] ?? EMPTY_DRAFT_PATCH;
         if (sameNewChatSelection(current.selection, selection)) return;
-        notifyDraftLocalEdit(
+        notifyDraftNeedsSync(
           applyNewChatLocalPatch(epicId, { selection }, false),
         );
       },
       clearSelection: (epicId) => {
         const current = get().draftPatchesByEpicId[epicId] ?? EMPTY_DRAFT_PATCH;
         if (current.selection === null) return;
-        notifyDraftLocalEdit(
+        notifyDraftNeedsSync(
           applyNewChatLocalPatch(epicId, { selection: null }, false),
         );
       },
@@ -940,6 +948,17 @@ export function newChatDraftRememberSynced(
   });
 }
 
+function differentAccountOwnsDirtyNewChat(
+  current: NewConversationModalDraftPatch,
+  draftId: string,
+): boolean {
+  return (
+    current.generation > current.syncedGeneration &&
+    current.draftId !== draftId &&
+    owedByAnotherAccount(current.editAccount)
+  );
+}
+
 /** @returns whether the patch took this document; see `applyHostDocument`. */
 export function applyNewChatHostDocument(document: DraftDocument): boolean {
   if (document.kind !== "new-chat") return false;
@@ -969,6 +988,7 @@ export function applyNewChatHostDocument(document: DraftDocument): boolean {
   // A dirty row keeps its text, so the incoming document's image hashes
   // stay unrooted. Report that only its identity was applied.
   const contentLands = current.generation <= current.syncedGeneration;
+  if (differentAccountOwnsDirtyNewChat(current, document.draftId)) return false;
   const identity = {
     draftId: document.draftId,
     hostRevision: document.revision,

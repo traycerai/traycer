@@ -339,7 +339,9 @@ function attemptDeliveryDelete(
     : deleteDeliveredLandingDraft(deleteTarget, draftId, client);
   return deletion.then((outcome) => {
     if (
-      (outcome === "deleted" || outcome === "absent") &&
+      (outcome === "deleted" ||
+        outcome === "absent" ||
+        outcome === "unsupported") &&
       sendingAccount(deleteTarget) === "signed-in"
     )
       confirmDeliveredLandingDraftDelete(draftId, revision, deleteTarget);

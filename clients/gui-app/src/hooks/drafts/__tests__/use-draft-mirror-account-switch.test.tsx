@@ -2,6 +2,7 @@ import { act } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import type { DraftDocument } from "@traycer/protocol/host";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import { accountBucketHash } from "@traycer-clients/shared/auth/account-bucket-hash";
 import { DRAFT_UPSERT_DEBOUNCE_MS } from "@/lib/drafts/draft-mirror-timing";
 import {
   acknowledgedProjection,
@@ -198,7 +199,7 @@ it("leaves browser-persisted mirror revisions in place across a switch", async (
   expect(browser.storedBrowserDrafts()).toBe(savedRows);
 });
 
-it("publishes the fork's last keystroke through the next account with no ancestor pointer", async () => {
+it("keeps a fork's debounced keystroke with its author until that account returns", async () => {
   const { projectInto, readWindows, windows } = await savedWindowFile();
   const warm = await openWindow(
     previous,
@@ -221,6 +222,7 @@ it("publishes the fork's last keystroke through the next account with no ancesto
     expect.objectContaining({
       id: "local-fork",
       localContentEdit: true,
+      editAccount: accountBucketHash(previous),
       content: content("my edit"),
     }),
   );
@@ -230,22 +232,153 @@ it("publishes the fork's last keystroke through the next account with no ancesto
     replicaListing,
     acknowledgedProjection,
   );
-  warm.attachTransport(incoming);
-  for (const renderer of [cold, warm]) {
-    await afterLandingApply(() => {
-      const publication = renderer
-        .writes()
-        .find(
-          ({ owner, draft }) =>
-            owner === incoming && draft.draftId === "local-fork",
-        )?.draft;
-      expect(publication?.kind).toBe("landing");
-      expect(publication?.supersedes).toBeNull();
-      expect(
-        publication?.kind === "landing" && publication.portable.content,
-      ).toEqual(content("my edit"));
-    });
-  }
+  const incomingTransport = warm.attachTransport(incoming);
+  await afterLandingApply(() =>
+    expect(cold.transport.sessions).toHaveLength(1),
+  );
+  await afterLandingApply(() =>
+    expect(incomingTransport.sessions).toHaveLength(1),
+  );
+  await vi.advanceTimersByTimeAsync(DRAFT_UPSERT_DEBOUNCE_MS);
+  expect(
+    cold.writes().filter(({ draft }) => draft.draftId === "local-fork"),
+  ).toEqual([]);
+  expect(
+    warm.writes().filter(({ draft }) => draft.draftId === "local-fork"),
+  ).toEqual([]);
+
+  warm.oldWrite.resolve();
+  warm.switchBack();
+  const returningTransport = warm.attachTransport(previous);
+  await afterLandingApply(() =>
+    expect(returningTransport.sessions).toHaveLength(1),
+  );
+  await vi.advanceTimersByTimeAsync(DRAFT_UPSERT_DEBOUNCE_MS);
+  const publication = warm
+    .writes()
+    .find(
+      ({ owner, draft }) =>
+        owner === previous && draft.draftId === "local-fork",
+    )?.draft;
+  expect(publication?.kind).toBe("landing");
+  expect(publication?.supersedes).toBeNull();
+  expect(
+    publication?.kind === "landing" && publication.portable.content,
+  ).toEqual(content("my edit"));
+});
+
+it("keeps the author of a queued home editor change through sign-out and the next sign-in", async () => {
+  const renderer = await openWindow(
+    previous,
+    savedProjection,
+    distinctListing,
+    acknowledgedProjection,
+  );
+  await afterLandingApply(() =>
+    expect(renderer.transport.sessions).toHaveLength(1),
+  );
+
+  renderer.queueLandingEdit("outgoing-clean", "queued keystroke by A");
+  renderer.signOut();
+  renderer.switchAccount();
+
+  expect(renderer.landingEditAccount("outgoing-clean")).toBe(
+    accountBucketHash(previous),
+  );
+  expect(renderer.rows()).toContainEqual({
+    id: "outgoing-clean",
+    body: content("queued keystroke by A"),
+    hostRevision: 0,
+  });
+
+  const incomingTransport = renderer.attachTransport(incoming);
+  await afterLandingApply(() =>
+    expect(incomingTransport.sessions).toHaveLength(1),
+  );
+  await vi.advanceTimersByTimeAsync(DRAFT_UPSERT_DEBOUNCE_MS);
+  expect(
+    renderer.writes().filter(({ draft }) => draft.draftId === "outgoing-clean"),
+  ).toEqual([]);
+  expect(renderer.landingEditAccount("outgoing-clean")).toBe(
+    accountBucketHash(previous),
+  );
+
+  renderer.oldWrite.resolve();
+  renderer.switchBack();
+  const returningTransport = renderer.attachTransport(previous);
+  await afterLandingApply(() =>
+    expect(returningTransport.sessions).toHaveLength(1),
+  );
+  await vi.advanceTimersByTimeAsync(DRAFT_UPSERT_DEBOUNCE_MS);
+  const returnedWrites = renderer
+    .writes()
+    .filter(({ draft }) => draft.draftId === "outgoing-clean");
+  expect(returnedWrites).toHaveLength(1);
+  expect(returnedWrites[0]).toMatchObject({
+    owner: previous,
+    draft: {
+      draftId: "outgoing-clean",
+      portable: { content: content("queued keystroke by A") },
+    },
+  });
+});
+
+it("does not assign a queued home edit made while signed out to the next account", async () => {
+  const renderer = await openWindow(
+    previous,
+    savedProjection,
+    distinctListing,
+    acknowledgedProjection,
+  );
+  await afterLandingApply(() =>
+    expect(renderer.transport.sessions).toHaveLength(1),
+  );
+
+  renderer.signOut();
+  renderer.queueLandingEdit("outgoing-clean", "typed while signed out");
+  renderer.switchAccount();
+
+  expect(renderer.landingEditAccount("outgoing-clean")).toBeUndefined();
+  expect(renderer.rows()).toContainEqual({
+    id: "outgoing-clean",
+    body: content("typed while signed out"),
+    hostRevision: 0,
+  });
+});
+
+it("lets B claim a later real home editor change and save it as B", async () => {
+  const renderer = await openWindow(
+    previous,
+    savedProjection,
+    distinctListing,
+    acknowledgedProjection,
+  );
+  await afterLandingApply(() =>
+    expect(renderer.transport.sessions).toHaveLength(1),
+  );
+  renderer.queueLandingEdit("outgoing-clean", "first edited by A");
+  renderer.switchAccount();
+  const incomingTransport = renderer.attachTransport(incoming);
+  await afterLandingApply(() =>
+    expect(incomingTransport.sessions).toHaveLength(1),
+  );
+  await vi.advanceTimersByTimeAsync(DRAFT_UPSERT_DEBOUNCE_MS);
+
+  renderer.queueLandingEdit("outgoing-clean", "then edited by B");
+  await vi.advanceTimersByTimeAsync(DRAFT_UPSERT_DEBOUNCE_MS);
+  expect(renderer.landingEditAccount("outgoing-clean")).toBe(
+    accountBucketHash(incoming),
+  );
+  await renderer.flushMirror();
+
+  const bWrites = renderer
+    .writes()
+    .filter(({ draft }) => draft.draftId === "outgoing-clean");
+  expect(bWrites).toHaveLength(1);
+  expect(bWrites[0]).toMatchObject({
+    owner: incoming,
+    draft: { portable: { content: content("then edited by B") } },
+  });
 });
 
 it("keeps a saved replica whose owner is different from the host listing it", async () => {

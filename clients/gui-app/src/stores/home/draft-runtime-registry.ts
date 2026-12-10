@@ -5,6 +5,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftSelection } from "@/stores/composer/composer-draft-store";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import { EMPTY_LANDING_DRAFT_CONTENT } from "./landing-draft-content";
+import { currentDraftEditAccount } from "@/lib/drafts/draft-edit-account";
 
 const DRAFT_CONTENT_DEBOUNCE_MS = 300;
 
@@ -19,6 +20,7 @@ export interface DraftRuntimeSource {
     draftId: string,
     content: JsonContent,
     selection: DraftSelection | null,
+    editAccount: string | null,
   ) => void;
   /**
    * Durably persists a caret move alone. Kept separate from `write` so a
@@ -94,6 +96,7 @@ type PendingDraftWrite =
       readonly kind: "document";
       readonly content: JsonContent;
       readonly selection: DraftSelection | null;
+      readonly editAccount: string | null;
     }
   | {
       readonly kind: "selection";
@@ -150,7 +153,12 @@ export class DraftRuntime {
   setSnapshot(content: JsonContent, selection: DraftSelection | null): void {
     const current = this.store.getState();
     this.confirmRecovery = null;
-    this.pending = { kind: "document", content, selection };
+    this.pending = {
+      kind: "document",
+      content,
+      selection,
+      editAccount: currentDraftEditAccount(),
+    };
     this.scheduleFlush();
     this.store.setState({
       content,
@@ -227,7 +235,12 @@ export class DraftRuntime {
     const pending = this.pending;
     this.pending = null;
     if (pending.kind === "document") {
-      this.source()?.write(this.draftId, pending.content, pending.selection);
+      this.source()?.write(
+        this.draftId,
+        pending.content,
+        pending.selection,
+        pending.editAccount,
+      );
     } else {
       this.source()?.writeSelection(this.draftId, pending.selection);
     }

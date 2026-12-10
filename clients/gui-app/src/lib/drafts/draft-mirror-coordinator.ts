@@ -2157,6 +2157,7 @@ export async function deleteDeliveredLandingDraft(
     if (!sendsAsQueueOwner(client, target.accountId)) return "failed";
     return removed ? "deleted" : "absent";
   } catch (error) {
+    if (!sendsAsQueueOwner(client, target.accountId)) return "failed";
     if (isDraftDeleteAbsent(error)) return "absent";
     if (isDraftsCapabilityMissing(error)) return "unsupported";
     return "failed";

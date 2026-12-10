@@ -32,6 +32,10 @@ import {
   type ChatDraftAddress,
 } from "@/lib/drafts/chat-draft-address";
 import { notifyDraftLocalEdit } from "@/lib/drafts/draft-local-edits";
+import {
+  currentDraftEditAccount,
+  owedByAnotherAccount,
+} from "@/lib/drafts/draft-edit-account";
 import type { LandingDraftDeleteTarget } from "@traycer-clients/shared/landing-send-operations";
 import {
   desktopLandingDraftAdmission,
@@ -424,7 +428,7 @@ export const useInterviewDraftStore = create<InterviewDraftStore>()((set) => ({
         lastTouchedAt: Date.now(),
         generation: (current?.generation ?? 0) + 1,
         syncedGeneration: current?.syncedGeneration ?? 0,
-        editAccount: current?.editAccount,
+        editAccount: currentDraftEditAccount() ?? current?.editAccount,
       };
       writeStoredDraft(address, blockId, next);
       return {
@@ -670,6 +674,11 @@ export function applyInterviewHostDocument(document: DraftDocument): void {
       blockId,
     );
     if (current !== null && current.generation > current.syncedGeneration) {
+      if (
+        current.draftId !== document.draftId &&
+        owedByAnotherAccount(current.editAccount)
+      )
+        return state;
       const keep: StoredInterviewDraft = {
         ...current,
         draftId: document.draftId,

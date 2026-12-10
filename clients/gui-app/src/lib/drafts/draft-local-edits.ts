@@ -48,11 +48,9 @@ export function notifyDraftLocalEdit(draftId: string): void {
 }
 
 /**
- * A row that arrived here already dirty (read back from storage, projected
- * from another window, imported): routed like an edit, but the edit was not
- * made here, so the account it records is left as it is.
+ * Schedule an already-owned edit or a view change without changing its owner.
  */
-export function notifyDraftArrivedDirty(draftId: string): void {
+export function notifyDraftNeedsSync(draftId: string): void {
   editListener?.(draftId, false);
 }
 

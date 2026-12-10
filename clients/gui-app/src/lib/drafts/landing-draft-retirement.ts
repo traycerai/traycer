@@ -110,19 +110,17 @@ export function retireLandingDraft(
 export function retireLandingDraftForRetract(
   draftId: string,
   hostId: string,
-): void {
+): boolean {
   if (desktopLandingSends()) {
     const accountId = currentDraftBlobOwnerId();
-    if (accountId !== null)
-      retireDesktopLandingDraft(
-        draftId,
-        { hostId, accountId, retract: true },
-        false,
-      );
-    return;
+    return retireDesktopLandingDraft(
+      draftId,
+      accountId === null ? null : { hostId, accountId, retract: true },
+      false,
+    );
   }
   const receipt = readRetirement(draftId);
-  if (receipt?.pendingDelete === true) return;
+  if (receipt?.pendingDelete === true) return true;
   writeRetirement(draftId, {
     ...receipt,
     hostId,
@@ -130,6 +128,7 @@ export function retireLandingDraftForRetract(
     ownerResolved: true,
     retract: true,
   });
+  return true;
 }
 
 /**

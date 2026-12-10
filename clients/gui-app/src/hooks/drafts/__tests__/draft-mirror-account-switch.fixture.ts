@@ -197,6 +197,8 @@ export interface OpenedWindow {
   readonly moveCaret: () => void;
   readonly forkReplica: () => void;
   readonly queueForkEdit: () => void;
+  readonly queueLandingEdit: (id: string, text: string) => void;
+  readonly landingEditAccount: (id: string) => string | undefined;
   readonly installDraft: (id: string) => void;
   readonly bindAdoptionHost: (hostId: string | null) => void;
   readonly flushMirror: () => Promise<void>;
@@ -391,6 +393,14 @@ export async function openWindow(
       if (runtime === null) throw new Error("The fork has no editor runtime");
       runtime.setSnapshot(content("my edit"), { from: 2, to: 2 });
     },
+    queueLandingEdit: (id, text) => {
+      const runtime = draftRuntimeRegistry.getOrHydrate(id);
+      if (runtime === null) throw new Error("The landing draft has no runtime");
+      runtime.setSnapshot(content(text), { from: 2, to: 2 });
+    },
+    landingEditAccount: (id) =>
+      useLandingDraftStore.getState().drafts.find((draft) => draft.id === id)
+        ?.editAccount,
     installDraft: (id: string) =>
       act(() => {
         expect(

@@ -4,7 +4,7 @@ import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import { hostRpcRegistry } from "@traycer/protocol/host";
+import { hostRpcRegistry, type DraftDocument } from "@traycer/protocol/host";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
   DRAFT_LIST_OPTIONS,
@@ -83,8 +83,13 @@ export interface BrowserWindow {
   }>;
 }
 
-export async function openBrowserWindow(
+export function openBrowserWindow(account: string): Promise<BrowserWindow> {
+  return openBrowserWindowWithListing(account, () => []);
+}
+
+export async function openBrowserWindowWithListing(
   account: string,
+  listing: (owner: string | null) => DraftDocument[],
 ): Promise<BrowserWindow> {
   vi.resetModules();
   const { useAuthStore } = await import("@/stores/auth/auth-store");
@@ -115,10 +120,10 @@ export async function openBrowserWindow(
   });
   const client = root.createRequester(mockLocalHostEntry);
   const host = { supportsDrafts: true };
-  const listing = DRAFT_LIST_OPTIONS.callerVersion;
+  const listingVersion = DRAFT_LIST_OPTIONS.callerVersion;
   const upsert = RELEASED_DRAFT_UPSERT_OPTIONS.callerVersion;
   const removal = RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS.callerVersion;
-  messenger.setHandlerAtVersion("drafts.list", listing, () => {
+  messenger.setHandlerAtVersion("drafts.list", listingVersion, () => {
     if (!host.supportsDrafts)
       throw new HostRpcError({
         code: "E_HOST_UNSUPPORTED",
@@ -127,7 +132,11 @@ export async function openBrowserWindow(
         method: "drafts.list",
         fatalDetails: null,
       });
-    return { drafts: [], tombstones: [], snapshotSeq: 1 };
+    return {
+      drafts: listing(client.getRequestContextUserId()),
+      tombstones: [],
+      snapshotSeq: 1,
+    };
   });
   messenger.setHandlerAtVersion("drafts.upsert", upsert, ({ draft }) => ({
     draft: {

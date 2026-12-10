@@ -138,6 +138,13 @@ interface MirrorHostModules {
   readonly mock: typeof import("@traycer-clients/shared/host-client/mock/mock-host-messenger");
 }
 
+interface FakeMirrorClient {
+  readonly requester: HostRequester<HostRpcRegistry>;
+  readonly setOwner: (owner: string | null) => void;
+  readonly upserts: () => Array<{ draftId: string; owner: string }>;
+  readonly dispose: () => void;
+}
+
 /** Holds the host's replies without changing its epic or draft rows. */
 class FakeHost {
   reachable = true;
@@ -236,6 +243,13 @@ class FakeHost {
     return {
       requester: root.createRequester(entry),
       setOwner,
+      upserts: () =>
+        messenger.calls
+          .filter(({ method }) => method === "drafts.upsert")
+          .map(({ params, authority }) => ({
+            draftId: (params as { draft: { draftId: string } }).draft.draftId,
+            owner: authority.bearer.identity.userId,
+          })),
       dispose: () => root.dispose(),
     };
   }
@@ -319,6 +333,8 @@ interface SendWindow {
   readonly auth: typeof import("@/stores/auth/auth-store");
   readonly mirror: typeof import("@/lib/drafts/draft-mirror-coordinator");
   readonly bindMirror: () => void;
+  readonly setMirrorAccount: (owner: string) => void;
+  readonly mirrorUpserts: () => Array<{ draftId: string; owner: string }>;
   /** Starts this window's driver, as the app mounts it. */
   readonly drive: () => void;
   readonly driveWithoutMirror: () => void;
@@ -417,6 +433,22 @@ async function openWindow(
     window.windowStartedAt === undefined
       ? {}
       : { windowStartedAt: window.windowStartedAt };
+  let mirrorClient: FakeMirrorClient | null = null;
+  const bindMirrorFor = (owner: string): void => {
+    const client = window.host.mirrorClient(owner, mirrorModules);
+    mirrorClient = client;
+    mirror.bindLandingAdoptionHost(HOST);
+    mirror.acquireDraftMirrorSession({
+      hostId: HOST,
+      client: client.requester,
+      streamClient: fakeDraftStreamClient(),
+      timing: undefined,
+    });
+    stops.push(() => {
+      mirror.releaseDraftMirrorSession(HOST);
+      client.dispose();
+    });
+  };
   return {
     id: window.id,
     held,
@@ -427,18 +459,16 @@ async function openWindow(
     bindMirror: () => {
       if (window.userId === null || window.userId === undefined)
         throw new Error("sign in before binding the mirror");
-      const client = window.host.mirrorClient(window.userId, mirrorModules);
-      mirror.acquireDraftMirrorSession({
-        hostId: HOST,
-        client: client.requester,
-        streamClient: fakeDraftStreamClient(),
-        timing: undefined,
-      });
-      stops.push(() => {
-        mirror.releaseDraftMirrorSession(HOST);
-        client.dispose();
-      });
+      bindMirrorFor(window.userId);
     },
+    setMirrorAccount: (owner) => {
+      mirror.releaseDraftMirrorSession(HOST);
+      mirrorClient?.dispose();
+      mirrorClient = null;
+      signIn(auth, owner);
+      bindMirrorFor(owner);
+    },
+    mirrorUpserts: () => mirrorClient?.upserts() ?? [],
     drive: () => {
       stops.push(
         held.startHeldLandingSends({ clientFor, ...subscriptions, ...startup }),
@@ -3085,6 +3115,65 @@ describe("a landing Send on the desktop", () => {
     const replacement = main.windows.get("w2").landingDrafts.at(0);
     expect(replacement?.content).toEqual(doc("new unsent text"));
     expect(replacement?.id).not.toBe(DRAFT);
+    if (replacement === undefined) throw new Error("no retained replacement");
+    expect(replacement.retainedEdit).toBe(true);
+    expect(shownDrafts(sibling)).toContain(replacement.id);
+    expect(textOf(sibling, replacement.id)).toEqual(doc("new unsent text"));
+    expect(
+      sibling.drafts.useLandingDraftStore
+        .getState()
+        .drafts.find(({ id }) => id === replacement.id),
+    ).toMatchObject({
+      generation: 1,
+      syncedGeneration: 0,
+      localContentGeneration: 1,
+    });
+
+    sibling.bindMirror();
+    await sibling.mirror.flushDraftMirrorSessions([replacement.id]);
+    await elapse(300);
+    await vi.waitFor(() =>
+      expect(sibling.mirrorUpserts()).toContainEqual({
+        draftId: replacement.id,
+        owner: ALICE,
+      }),
+    );
+    await vi.waitFor(() => {
+      const acknowledged = main.windows
+        .get("w2")
+        .landingDrafts.find(({ id }) => id === replacement.id);
+      expect(acknowledged?.retainedEdit).toBeUndefined();
+    });
+    const acknowledgedRow = sibling.drafts.useLandingDraftStore
+      .getState()
+      .drafts.find(({ id }) => id === replacement.id);
+    expect(acknowledgedRow).toMatchObject({
+      generation: acknowledgedRow?.syncedGeneration,
+      editAccount: undefined,
+      content: doc("new unsent text"),
+    });
+
+    sibling.setMirrorAccount(BOB);
+    await vi.waitFor(() =>
+      expect(
+        sibling.mirrorUpserts().filter(({ owner }) => owner === BOB),
+      ).toEqual([]),
+    );
+    await landed(sibling.drafts.flushLandingDraftProjection());
+
+    main.closeWindow("w2");
+    const cold = await openWindow(main, { id: "w2", userId: BOB, host });
+    expect(shownDrafts(cold)).toEqual([replacement.id]);
+    expect(textOf(cold, replacement.id)).toEqual(doc("new unsent text"));
+    const coldRow = cold.drafts.useLandingDraftStore
+      .getState()
+      .drafts.find(({ id }) => id === replacement.id);
+    expect(coldRow).toMatchObject({
+      generation: coldRow?.syncedGeneration,
+      editAccount: undefined,
+    });
+    cold.bindMirror();
+    await vi.waitFor(() => expect(cold.mirrorUpserts()).toEqual([]));
   });
 
   it("keeps recent-tab recovery when the delivery ledger is temporarily unreadable", async () => {

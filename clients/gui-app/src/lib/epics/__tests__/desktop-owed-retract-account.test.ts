@@ -76,11 +76,20 @@ const foreignDocument: DraftDocument = {
 async function openDesktopWindow(
   bridge: (preload: LandingSendsBridge) => LandingSendsBridge,
 ) {
+  return openDesktopWindowWithRetractResult(bridge, "success");
+}
+
+async function openDesktopWindowWithRetractResult(
+  bridge: (preload: LandingSendsBridge) => LandingSendsBridge,
+  retractResult: "success" | "unsupported" | "transient",
+) {
   vi.resetModules();
   const desktop = await LandingSendsTestMain.start(null);
   main = desktop;
   const preload = desktop.openWindow("w1");
   const port = await import("@/lib/persist/landing-sends-port");
+  const { HostRpcError } =
+    await import("@traycer-clients/shared/host-transport/host-messenger");
   port.installDesktopLandingSends(bridge(preload.landingSends));
   const { useAuthStore } = await import("@/stores/auth/auth-store");
   const messengers =
@@ -106,7 +115,19 @@ async function openDesktopWindow(
   messenger.setHandlerAtVersion(
     "drafts.retract",
     RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS.callerVersion,
-    () => ({ retracted: true }),
+    () => {
+      if (retractResult === "unsupported")
+        throw new HostRpcError({
+          code: "E_HOST_UNSUPPORTED",
+          message: "draft retraction is unsupported",
+          requestId: "retract",
+          method: "drafts.retract",
+          fatalDetails: null,
+        });
+      if (retractResult === "transient")
+        throw new Error("temporary host failure");
+      return { retracted: true };
+    },
   );
   const signIn = (userId: string) => {
     root.setRequestContext(
@@ -185,8 +206,7 @@ it("retracts a deleted foreign draft only as the account that deleted it", async
 
   desktop.signIn(ACCOUNT_B);
   await desktop.mount();
-  // Past the driver's longest wait between attempts.
-  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  await vi.advanceTimersByTimeAsync(5_000);
   expect(desktop.retracts()).toEqual([]);
   expect(desktop.main.view().deliveries).toMatchObject([owedByA]);
 
@@ -225,4 +245,52 @@ it("keeps the delete of a draft whose owner it just learned in main, under the s
   expect(JSON.parse(window.localStorage.getItem(RECEIPT) ?? "null")).toEqual(
     unresolved,
   );
+});
+
+it("records the full foreign retract target before the mounted delivery driver sees retirement", async () => {
+  const desktop = await openDesktopWindow((preload) => preload);
+  await desktop.apply(foreignDocument);
+  await desktop.mount();
+
+  desktop.drafts.useLandingDraftStore.getState().deleteDraft(DRAFT);
+
+  expect(desktop.main.view().deliveries).toMatchObject([owedByA]);
+  expect(
+    desktop.drafts.useLandingDraftStore
+      .getState()
+      .drafts.some(({ id }) => id === DRAFT),
+  ).toBe(false);
+});
+
+it("settles an unsupported foreign retract but keeps a transient failure owed", async () => {
+  const unsupported = await openDesktopWindowWithRetractResult(
+    (preload) => preload,
+    "unsupported",
+  );
+  await unsupported.apply(foreignDocument);
+  await unsupported.mount();
+  unsupported.drafts.useLandingDraftStore.getState().deleteDraft(DRAFT);
+
+  await vi.waitFor(() =>
+    expect(unsupported.main.view().deliveries).toEqual([]),
+  );
+  expect(unsupported.retracts()).toEqual([
+    { draftId: DRAFT, owner: ACCOUNT_A },
+  ]);
+
+  const transient = await openDesktopWindowWithRetractResult(
+    (preload) => preload,
+    "transient",
+  );
+  await transient.apply(foreignDocument);
+  await transient.mount();
+  transient.drafts.useLandingDraftStore.getState().deleteDraft(DRAFT);
+
+  await vi.waitFor(() => expect(transient.retracts()).toHaveLength(1));
+  expect(transient.main.view().deliveries).toMatchObject([owedByA]);
+  await vi.advanceTimersByTimeAsync(5_000);
+  await vi.waitFor(() =>
+    expect(transient.retracts().length).toBeGreaterThan(1),
+  );
+  expect(transient.main.view().deliveries).toMatchObject([owedByA]);
 });

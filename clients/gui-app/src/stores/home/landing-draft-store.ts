@@ -78,7 +78,12 @@ import {
   landingDraftPresentation,
   recordDesktopLandingDraftRetirement,
   retireLandingDraft,
+  retireLandingDraftForRetract,
 } from "@/lib/drafts/landing-draft-retirement";
+import {
+  currentDraftEditAccount,
+  currentDraftEditAccountValue,
+} from "@/lib/drafts/draft-edit-account";
 import {
   resolvePrimaryPath,
   trimFoldersPreservingPrimary,
@@ -114,7 +119,7 @@ import {
 } from "@/lib/sandboxes/returned-sandbox";
 import {
   landingPlacementHostId,
-  notifyDraftArrivedDirty,
+  notifyDraftNeedsSync,
   notifyDraftLocalDelete,
   notifyDraftLocalEdit,
   notifyDraftLocalFlush,
@@ -408,6 +413,12 @@ interface LandingDraftStoreState {
     id: string,
     content: JsonContent,
     selection: DraftSelection | null,
+  ) => void;
+  setDraftContentForAccount: (
+    id: string,
+    content: JsonContent,
+    selection: DraftSelection | null,
+    editAccount: string | null,
   ) => void;
   /**
    * Persists a caret move alone, bumping `lastTouchedAt` without touching or
@@ -786,7 +797,7 @@ function applyRestoredLandingDrafts(
   } finally {
     applyingDesktopProjection = false;
   }
-  for (const id of acceptedEdits) notifyDraftArrivedDirty(id);
+  for (const id of acceptedEdits) notifyDraftNeedsSync(id);
 }
 
 /** Whether `snapshot` is main's notice of delivered drafts, now applied. */
@@ -1135,7 +1146,15 @@ function retireRemovedLandingDraft(
     routeDelete && draft.adoption.state === "adopted"
       ? draft.adoption.hostId
       : null;
-  if (!retireLandingDraft(draft.id, hostId)) return false;
+  const retractHost =
+    routeHostDelete && !routeDelete && desktopLandingSends()
+      ? landingPlacementHostId()
+      : null;
+  const retired =
+    retractHost === null
+      ? retireLandingDraft(draft.id, hostId)
+      : retireLandingDraftForRetract(draft.id, retractHost);
+  if (!retired) return false;
   if (!routeDelete && !desktopLandingSends())
     completeLandingDraftDelete(draft.id);
   if (routeHostDelete) retireDesktopDraftRunSelection(draft);
@@ -1171,7 +1190,8 @@ function destroyLandingDraft(
   if (
     routeHostDelete &&
     !retireAfterLaunch &&
-    closing.adoption.state === "adopted"
+    closing.adoption.state === "adopted" &&
+    !(desktopLandingSends() && landingRowIsForeign(closing))
   ) {
     notifyDraftLocalDelete(id);
   }
@@ -1345,7 +1365,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
               : d,
           ),
         }));
-        notifyDraftLocalEdit(id);
+        notifyDraftNeedsSync(id);
         return true;
       },
 
@@ -1376,6 +1396,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           // adopts and publishes it on the next sweep.
           generation: 1,
           localContentGeneration: 1,
+          editAccount: currentDraftEditAccountValue(),
           // One-shot pointer for that first publish: the host retracts the
           // ancestor's cloud row, and the ancestor's own host tombstones
           // (or re-mints) its local row from there.
@@ -1421,6 +1442,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           workspaceSeedPending: input.workspaceSeedPending ?? false,
           ...freshLandingMirrorState(),
           ...installedLandingContent(),
+          editAccount: currentDraftEditAccountValue(),
           closed: input.closed,
           returnedSandbox:
             input.returnedSandbox === null
@@ -1524,7 +1546,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
             state.activeDraftId === id ? null : state.activeDraftId,
         }));
         if (!local) {
-          notifyDraftLocalEdit(id);
+          notifyDraftNeedsSync(id);
           notifyDraftLocalFlush(id);
         }
         // Retained drafts stay in `currentDrafts()` so this sweep must not
@@ -1586,7 +1608,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           resumeDraftId: id,
         }));
         if (!local) {
-          notifyDraftLocalEdit(id);
+          notifyDraftNeedsSync(id);
           notifyDraftLocalFlush(id);
         }
       },
@@ -1618,6 +1640,15 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       },
 
       setDraftContent: (id, content, selection) => {
+        get().setDraftContentForAccount(
+          id,
+          content,
+          selection,
+          currentDraftEditAccount(),
+        );
+      },
+
+      setDraftContentForAccount: (id, content, selection, editAccount) => {
         const draft = get().drafts.find((d) => d.id === id);
         if (!draft) return;
         // The in-memory draft content is CANONICAL: it is both the source the
@@ -1645,11 +1676,14 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
                   selection,
                   lastTouchedAt: Date.now(),
                   ...edit,
+                  editAccount: contentChanged
+                    ? (editAccount ?? d.editAccount)
+                    : d.editAccount,
                 }
               : d,
           ),
         }));
-        notifyDraftLocalEdit(id);
+        notifyDraftNeedsSync(id);
       },
 
       setDraftSelection: (id, selection) => {
@@ -1673,7 +1707,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
               : d,
           ),
         }));
-        if (!local) notifyDraftLocalEdit(id);
+        if (!local) notifyDraftNeedsSync(id);
       },
 
       setDraftRunSelection: (id, settings, followsDefault) => {
@@ -1707,6 +1741,13 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           );
           return;
         }
+        const current = get().drafts.find((draft) => draft.id === id);
+        if (
+          current === undefined ||
+          (current.settings !== null &&
+            sameChatRunSettings(current.settings, settings))
+        )
+          return;
         set((state) => {
           const draft = state.drafts.find((d) => d.id === id);
           if (draft === undefined) return state;
@@ -1723,6 +1764,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
                     ...d,
                     settings: { ...settings },
                     generation: d.generation + 1,
+                    editAccount: currentDraftEditAccount() ?? d.editAccount,
                   }
                 : d,
             ),
@@ -1776,7 +1818,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
             state,
             id,
             () => remembered ?? emptyLandingDraftWorkspaceSnapshot(),
-            remembered === null,
+            { seedPendingOnChange: remembered === null, editAccount: null },
           ),
         );
       },
@@ -1790,7 +1832,10 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
             id,
             (workspace) =>
               mergeLandingDraftWorkspaceFolders(workspace, folders),
-            false,
+            {
+              seedPendingOnChange: false,
+              editAccount: currentDraftEditAccount(),
+            },
           ),
         );
         const afterSet = new Set(
@@ -1807,7 +1852,10 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
             id,
             (workspace) =>
               removeLandingDraftWorkspaceFolder(workspace, folderPath),
-            false,
+            {
+              seedPendingOnChange: false,
+              editAccount: currentDraftEditAccount(),
+            },
           ),
         );
         notifyDraftLocalEdit(id);
@@ -1820,7 +1868,10 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
             id,
             (workspace) =>
               setLandingDraftWorkspacePrimary(workspace, folderPath),
-            false,
+            {
+              seedPendingOnChange: false,
+              editAccount: currentDraftEditAccount(),
+            },
           ),
         );
         notifyDraftLocalEdit(id);
@@ -1898,10 +1949,10 @@ draftRuntimeRegistry.configure({
       ? null
       : { content: draft.content, selection: draft.selection };
   },
-  write: (draftId, content, selection) => {
+  write: (draftId, content, selection, editAccount) => {
     useLandingDraftStore
       .getState()
-      .setDraftContent(draftId, content, selection);
+      .setDraftContentForAccount(draftId, content, selection, editAccount);
   },
   writeSelection: (draftId, selection) => {
     useLandingDraftStore.getState().setDraftSelection(draftId, selection);
@@ -2245,7 +2296,11 @@ function projectLandingMirrorState(
   draft: LandingDraftTab,
 ): Pick<
   DesktopPerWindowLandingDraft,
-  "mirrorHostId" | "localContentEdit" | "localContentEditId" | "editAccount"
+  | "mirrorHostId"
+  | "localContentEdit"
+  | "localContentEditId"
+  | "editAccount"
+  | "retainedEdit"
 > {
   const mirrorHostId =
     draft.ownerHostId ??
@@ -2255,6 +2310,9 @@ function projectLandingMirrorState(
       ? {}
       : { localContentEditId: draft.localContentEditId }),
     ...(mirrorHostId === null ? {} : { mirrorHostId }),
+    ...(draft.retainedContentEditId === undefined
+      ? {}
+      : { retainedEdit: true as const }),
     ...((draft.localContentGeneration ?? 0) > draft.syncedGeneration
       ? {
           localContentEdit: true,
@@ -2484,7 +2542,10 @@ function updateDraftWorkspace(
   update: (
     workspace: LandingDraftWorkspaceSnapshot,
   ) => LandingDraftWorkspaceSnapshot,
-  seedPendingOnChange: boolean,
+  options: {
+    readonly seedPendingOnChange: boolean;
+    readonly editAccount: string | null;
+  },
 ): LandingDraftStoreState | Pick<LandingDraftStoreState, "drafts"> {
   const draft = state.drafts.find((d) => d.id === id);
   if (draft === undefined) return state;
@@ -2496,8 +2557,9 @@ function updateDraftWorkspace(
         ? {
             ...d,
             workspace: nextWorkspace,
-            workspaceSeedPending: seedPendingOnChange,
+            workspaceSeedPending: options.seedPendingOnChange,
             generation: d.generation + 1,
+            editAccount: options.editAccount ?? d.editAccount,
           }
         : d,
     ),
@@ -3049,17 +3111,28 @@ export function restoreLandingMirrorsAfterAccountChange(): void {
     useLandingDraftStore.setState((state) => ({
       drafts: state.drafts.map((draft) => ({
         ...draft,
-        ...restoreDesktopLandingMirrorFields({
-          ...projectLandingMirrorState(draft),
-          ...(draft.retainedContentEditId === undefined
-            ? {}
-            : { retainedEdit: true }),
-        }),
+        ...restoreDesktopLandingMirrorFields(projectLandingMirrorState(draft)),
       })),
     }));
   } finally {
     applyingDesktopProjection = wasApplyingProjection;
   }
+}
+
+function settledLandingOwnerFields(
+  draft: LandingDraftTab,
+  collectedGeneration: number,
+): Pick<LandingDraftTab, "editAccount" | "retainedContentEditId"> {
+  return {
+    ...(draft.editAccount === undefined ||
+    collectedGeneration < draft.generation
+      ? {}
+      : { editAccount: undefined }),
+    ...(draft.retainedContentEditId === undefined ||
+    collectedGeneration < draft.generation
+      ? {}
+      : { retainedContentEditId: undefined }),
+  };
 }
 
 export function landingDraftRememberSynced(
@@ -3120,10 +3193,7 @@ export function landingDraftRememberSynced(
     collectedGeneration < draft.localContentGeneration
       ? {}
       : { localContentGeneration: undefined }),
-    ...(draft.editAccount === undefined ||
-    collectedGeneration < draft.generation
-      ? {}
-      : { editAccount: undefined }),
+    ...settledLandingOwnerFields(draft, collectedGeneration),
   };
   if (shallow({ ...draft, ...synced }, draft)) return;
   useLandingDraftStore.setState((state) => ({
@@ -3449,7 +3519,7 @@ export function applyLandingHostDocument(
       existing.syncedGeneration,
       document.ownerHostId,
     );
-    if (importedEdit) notifyDraftArrivedDirty(document.draftId);
+    if (importedEdit) notifyDraftNeedsSync(document.draftId);
     return true;
   }
   const next = landingRowFromHostDocument(document, content, existing);

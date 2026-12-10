@@ -39,7 +39,10 @@ import {
   mintDraftId,
   mintSendableComposerDraftId,
 } from "@/lib/drafts/draft-ids";
-import { notifyDraftLocalEdit } from "@/lib/drafts/draft-local-edits";
+import {
+  notifyDraftNeedsSync,
+  notifyDraftLocalEdit,
+} from "@/lib/drafts/draft-local-edits";
 import {
   currentDraftEditAccount,
   owedByAnotherAccount,
@@ -575,7 +578,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           bumpRevision: false,
           bumpResetEpoch: false,
         });
-        notifyDraftLocalEdit(draftId);
+        notifyDraftNeedsSync(draftId);
       },
       replaceDraft: (address, content, selection) => {
         const key = writableChatDraftKey(address);
@@ -701,6 +704,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
                 supersedes: previousId,
                 publication: null,
                 generation: current.generation + 1,
+                editAccount: currentDraftEditAccount() ?? current.editAccount,
               },
             },
           };
@@ -1264,6 +1268,9 @@ function touchLocalComposerDraft(
           draftId,
           lastTouchedAt: Date.now(),
           generation: current.generation + 1,
+          editAccount: patch.bumpRevision
+            ? (currentDraftEditAccount() ?? current.editAccount)
+            : current.editAccount,
           revision: patch.bumpRevision
             ? current.revision + 1
             : current.revision,

@@ -7,15 +7,19 @@ import {
   sendsAsQueueOwner,
   type QueuedWriteSender,
 } from "@/lib/auth/queued-write-owner";
-import { currentDraftBlobOwnerId } from "./draft-blob-transport";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 /**
  * The signed-in account as an unsent edit or an owed delete records it: its
  * bucket hash, never the account id. `null` while nobody is signed in.
  */
 export function currentDraftEditAccount(): string | null {
-  const userId = currentDraftBlobOwnerId();
+  const userId = useAuthStore.getState().contextMetadata?.userId ?? null;
   return userId === null ? null : accountBucketHash(userId);
+}
+
+export function currentDraftEditAccountValue(): string | undefined {
+  return currentDraftEditAccount() ?? undefined;
 }
 
 /**
