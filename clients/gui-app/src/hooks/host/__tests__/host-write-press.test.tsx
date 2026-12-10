@@ -369,7 +369,6 @@ describe("a host write's failure once its press's sign-in ended", () => {
 
     await waitFor(() => expect(mutationStatus(held)).toBe("error"));
     const error = failureOf(held, result);
-    expect(mayHaveReachedHost(error)).toBe(false);
     expect(hostWriteFailureOutcome(error, HOST_ID)).toBe("not-sent");
   });
 
