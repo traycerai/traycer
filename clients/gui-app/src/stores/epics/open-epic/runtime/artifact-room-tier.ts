@@ -1,3 +1,4 @@
+import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import {
   captureRendererBodyCut,
   type RendererBodyBasis,
@@ -9,6 +10,7 @@ import {
   type BodyBatchProof,
   snapshotContainsBodyUpdate,
   snapshotContainsSnapshot,
+  snapshotSharesHistory,
 } from "./body-update-coverage";
 import { completeSnapshot } from "./worker/owed-body-work";
 import { bodyOwesWork } from "./body-work-custody";
@@ -866,6 +868,33 @@ export interface ArtifactRoomTier {
   dispose(): void;
 }
 
+/**
+ * Whether `update` holds the same body as `doc`, whatever its history. Read
+ * from copies, so the live replica's root keeps its type. A room with any
+ * other root answers false.
+ */
+function readsTheSame(
+  artifactRoomId: string,
+  doc: Y.Doc,
+  update: Uint8Array,
+): boolean {
+  const body = artifactBodyFragmentName(artifactRoomId);
+  if ([...doc.share.keys()].some((name) => name !== body)) return false;
+  const held = new Y.Doc();
+  const other = new Y.Doc();
+  try {
+    Y.applyUpdate(held, Y.encodeStateAsUpdate(doc));
+    Y.applyUpdate(other, update);
+    if ([...other.share.keys()].some((name) => name !== body)) return false;
+    return (
+      held.getXmlFragment(body).toJSON() === other.getXmlFragment(body).toJSON()
+    );
+  } finally {
+    held.destroy();
+    other.destroy();
+  }
+}
+
 export function createArtifactRoomTier(
   sources: ArtifactRoomTierSources,
 ): ArtifactRoomTier {
@@ -1036,18 +1065,30 @@ export function createArtifactRoomTier(
   /** Keep the true source of an offline edit when a full seed independently
    * rebuilds the body under the same GUID. The named grant will place the
    * archived cut on the new replica before sending any bytes.
+   *
+   * A basis that holds something shows whether the seed kept its history. An
+   * empty one (typed on an empty copy) is in every seed, and with no basis
+   * nothing is outstanding. Then the replica's own items are the history: a
+   * seed that shares none of them rebuilt the body, and merged raw the
+   * replica's items would land beside the rebuilt ones. The replica is
+   * replaced only when the rebuilt body reads the same, so a rebuild that
+   * dropped words still gets them back from the reconcile.
    */
   function fullSeedNeedsPlacement(input: ArtifactRoomSnapshotInput): boolean {
     if (input.seed !== "full" || input.docGuid === null) return false;
     const entry = replicas.get(input.artifactRoomId);
     if (entry === undefined) return false;
-    const basis = freezeOutgoingBasis(entry);
-    if (basis === null) return false;
     const incoming = Y.createSnapshot(
       Y.decodeUpdate(input.snapshotBytes).ds,
       Y.decodeStateVector(Y.encodeStateVectorFromUpdate(input.snapshotBytes)),
     );
-    return !snapshotContainsSnapshot(incoming, basis);
+    const basis = freezeOutgoingBasis(entry);
+    if (basis !== null && basis.sv.size > 0)
+      return !snapshotContainsSnapshot(incoming, basis);
+    return (
+      !snapshotSharesHistory(incoming, Y.snapshot(entry.doc)) &&
+      readsTheSame(input.artifactRoomId, entry.doc, input.snapshotBytes)
+    );
   }
 
   /**

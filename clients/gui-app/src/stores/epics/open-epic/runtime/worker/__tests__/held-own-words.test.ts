@@ -841,3 +841,61 @@ describe.each(paths)(
     });
   },
 );
+
+describe("a carry from an empty document", () => {
+  /** The writer's carry onto `head`, with the server's copy known or not. */
+  function carryOnto(
+    head: Y.Doc,
+    held: readonly Held[],
+    known: boolean,
+  ): { readonly after: Y.Doc; readonly update: Uint8Array | null } {
+    const candidate = copy(head, 901);
+    const staged = stageBodyCarries(
+      artifactId,
+      {
+        candidate,
+        authority: known ? Y.snapshot(head) : null,
+        attempt: new BodyCarryAttempt(),
+      },
+      held.map(({ capture, cut }) => ({
+        work: new OwedBodyWork(),
+        sourceBinding: binding,
+        source: capture,
+        authored: cut,
+      })),
+    );
+    const after = copy(head, 902);
+    if (staged.update !== null) Y.applyUpdate(after, staged.update);
+    return { after, update: staged.update };
+  }
+
+  it("adds no empty paragraph when the server's copy is known and holds the writer's per-key words from the same history, with later words", () => {
+    const writer = writerOf([]);
+    writer.enter(0);
+    writer.type([0], "Doc B");
+    const head = copy(writer.doc, 201);
+    appendAt(head, [0], " later");
+
+    const { after, update } = carryOnto(head, writer.held, true);
+
+    expect(shape(after)).toEqual(["<paragraph>Doc B later</paragraph>"]);
+    expect(update === null || update.byteLength === 0).toBe(true);
+  });
+
+  it("today's result with an unknown server copy: the writer's one cut from empty and later words from the same history keep both paragraphs and write", () => {
+    const writer = writerOf([]);
+    writer.edit(() =>
+      writer.doc.getXmlFragment(bodyName).insert(0, [build(P("Doc B start."))]),
+    );
+    const head = copy(writer.doc, 201);
+    appendAt(head, [0], " later");
+
+    const { after, update } = carryOnto(head, writer.held, false);
+
+    expect(shape(after)).toEqual([
+      "<paragraph>Doc B start. later</paragraph>",
+      "<paragraph>Doc B start.</paragraph>",
+    ]);
+    expect(update).not.toBeNull();
+  });
+});

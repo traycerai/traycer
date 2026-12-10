@@ -35,6 +35,27 @@ export function snapshotContainsSnapshot(
   return containsDeleteRanges(covered.ds, compared.ds);
 }
 
+/**
+ * Whether `covered` holds `basis`, and so shares the history behind it. An
+ * empty basis is contained in every document and proves nothing shared.
+ */
+export function snapshotHoldsHistory(
+  covered: Y.Snapshot,
+  basis: Y.Snapshot,
+): boolean {
+  return basis.sv.size > 0 && snapshotContainsSnapshot(covered, basis);
+}
+
+/** Whether `covered` holds any struct of a writer `compared` holds. */
+export function snapshotSharesHistory(
+  covered: Y.Snapshot,
+  compared: Y.Snapshot,
+): boolean {
+  for (const [client, clock] of compared.sv)
+    if (clock > 0 && (covered.sv.get(client) ?? 0) > 0) return true;
+  return false;
+}
+
 export function snapshotContainsBodyUpdate(
   covered: Y.Snapshot,
   update: Uint8Array,
