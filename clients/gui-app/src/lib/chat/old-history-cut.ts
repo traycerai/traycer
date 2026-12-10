@@ -1,6 +1,7 @@
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 import type { ChatMessage } from "@/stores/composer/chat-store";
+import { isUnstoredLocalSend } from "@/components/chat/user-row-status-label";
 
 /**
  * Where an old chat's view divides its rows: the conversation from before
@@ -83,5 +84,5 @@ export function oldHistoryOrdinalEnd(input: {
 }
 
 function isPendingSend(message: ChatMessage): boolean {
-  return message.role === "user" && message.statusLabel === "Pending";
+  return isUnstoredLocalSend(message);
 }
