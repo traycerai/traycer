@@ -95,8 +95,8 @@ const blobUnsupportedHosts = new Set<string>();
  *  - `rememberLandingBlobsOnHost` reads `putDraftBlobs`' return, and
  *    `landingDraftPinsLocalImageBytes` stops pinning a landing draft's local
  *    bytes once every hash in it is "confirmed on the host". A stale
- *    acknowledgement there authorizes `evictAdoptedLandingMirrors` to discard
- *    the draft holding the only copy of the image.
+ *    acknowledgement there lets `persistedLandingMirrors` leave out of the
+ *    localStorage tier the draft holding the only copy of the image.
  *
  * The second is the one that costs bytes rather than a round trip, and it is
  * exactly the host-restart case: the old conversation's ack cannot establish
