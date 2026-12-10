@@ -1,6 +1,10 @@
 import { v4 as uuidv4 } from "uuid";
-import { openTileIntoTargetGroup } from "@/lib/commands/actions/open-into-target";
 import { teamSandboxOwnerIdentity } from "@/lib/chats/team-sandbox-owner-identity";
+import {
+  commitWithoutNavigation,
+  MANUAL_TILE_OPEN,
+  openTileWithNavigation,
+} from "@/lib/canvas/tile-open/open-tile";
 import { readNestedFocusNavigation } from "@/lib/nested-focus-navigation-ref";
 import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
 import { openInSidePane } from "@/lib/bots-in-tasks";
@@ -19,6 +23,7 @@ import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import {
   isOpenableEpicNodeKind,
   makeOpenableNodeRef,
+  type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
@@ -139,8 +144,9 @@ export function openTaskArtifact(
 
 /**
  * Opens an agent's chat in the task canvas's active pane, as the command
- * palette's Agents page opens it, focusing a tab already open for it. Its
- * tile keeps an agent's chat closed to people.
+ * palette's Agents page opens it, focusing a tab already open for it. A
+ * canvas with no pane yet places the tile itself. Its tile keeps an agent's
+ * chat closed to people.
  */
 export function openAgentChat(
   tabId: string,
@@ -151,19 +157,27 @@ export function openAgentChat(
   if (canvas === undefined) return;
   const firstPaneId =
     canvas.root === null ? null : (collectPanes(canvas.root)[0]?.id ?? null);
+  const paneId = canvas.activePaneId ?? firstPaneId;
   const sandboxOwner = teamSandboxOwnerIdentity(chat.hostId, chat.userId);
-  openTileIntoTargetGroup({
-    tabId,
-    groupId: canvas.activePaneId ?? firstPaneId,
-    ref: {
-      id: chat.id,
-      instanceId: uuidv4(),
-      type: "chat",
-      name: displayTitle(chat.title, "agent"),
-      hostId: chat.hostId ?? sessionHostId,
-      ...(sandboxOwner === undefined ? {} : { ownerUserId: sandboxOwner }),
+  const ref: EpicCanvasTileRef = {
+    id: chat.id,
+    instanceId: uuidv4(),
+    type: "chat",
+    name: displayTitle(chat.title, "agent"),
+    hostId: chat.hostId ?? sessionHostId,
+    ...(sandboxOwner === undefined ? {} : { ownerUserId: sandboxOwner }),
+  };
+  openTileWithNavigation(
+    {
+      node: ref,
+      target: { tabId },
+      gesture: "explicit",
+      modifiers: null,
+      placement: paneId === null ? null : { kind: "tab", paneId, index: null },
+      dedupe: true,
+      source: "direct_ui",
     },
-    dedupe: true,
-    navigateNestedFocus: readNestedFocusNavigation() ?? undefined,
-  });
+    readNestedFocusNavigation() ?? commitWithoutNavigation,
+    { ...MANUAL_TILE_OPEN, provenance: "user" },
+  );
 }
