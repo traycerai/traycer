@@ -17,6 +17,7 @@ import type { DraftDocument } from "@traycer/protocol/host";
 import { SurfacePresentationBoundary } from "@/components/layout/surface-presentation-boundary";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
+import { editorOf } from "@/components/bots/__tests__/bot-box-test-support";
 import { putOnlyRequester } from "@/lib/composer/__tests__/file-attachment-fixtures";
 import {
   attachedFileNames,
@@ -26,6 +27,7 @@ import {
 } from "@/lib/composer/__tests__/file-drop-fixtures";
 import { createAppQueryClient } from "@/lib/query-client";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
+import { emptyLandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-store";
 import {
   useStagedSandboxStore,
   type StagedSandboxTarget,
@@ -234,6 +236,81 @@ describe("new-conversation modal: a file dropped while a sandbox is staged", () 
 });
 
 describe("new-conversation modal mounted editor host updates", () => {
+  it("applies the host caret when only its workspace changes", async () => {
+    const body = typed("same body");
+    bindNewChatDraftHost("epic-1", SESSION_HOST_ID);
+    await applyIncomingDraftDocument(
+      newChatDocument(1, body, DEFAULT_NEW_CHAT_DRAFT_ID),
+    );
+    await mountModal();
+    const handle = testState.editorRef?.current;
+    if (handle === null || handle === undefined)
+      throw new Error("the modal's editor is not mounted");
+    const editor = screen.getByTestId("composer-editor");
+    act(() => handle.focusAtEnd("hold-view"));
+    expect(editorOf(editor).state.selection.from).not.toBe(1);
+
+    await applyIncomingDraftDocument({
+      ...newChatDocument(2, body, DEFAULT_NEW_CHAT_DRAFT_ID),
+      workspace: { folders: [], folderInfoByPath: {}, primaryPath: null },
+    });
+
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+        ?.selection,
+    ).toEqual({ from: 1, to: 1 });
+    expect(editorOf(editor).state.selection.from).toBe(1);
+    expect(collectDraftMirrorDirtyWrites(SESSION_HOST_ID)).toEqual([]);
+    await userEvent.keyboard("!");
+    expect(JSON.stringify(editorDocument())).toContain("!same body");
+  });
+
+  it.each(["workspace", "document"] as const)("keeps the right body when a local %s edit follows a pending host body", async (edit) => {
+    const initial = typed("original body");
+    const hostBody = typed("accepted body");
+    bindNewChatDraftHost("epic-1", SESSION_HOST_ID);
+    await applyIncomingDraftDocument(
+      newChatDocument(1, initial, DEFAULT_NEW_CHAT_DRAFT_ID),
+    );
+    await mountModal();
+    const editor = testState.editorRef?.current;
+    const ready = testState.handleEditorReady;
+    if (editor === null || editor === undefined || ready === null)
+      throw new Error("expected the modal editor and ready callback");
+    const isReady = vi.spyOn(editor, "isReady").mockReturnValue(false);
+    await applyIncomingDraftDocument(
+      newChatDocument(2, hostBody, DEFAULT_NEW_CHAT_DRAFT_ID),
+    );
+    expect(editorDocument()).toEqual(initial);
+    let expected = hostBody;
+    if (edit === "workspace") {
+      act(() => {
+        useNewConversationModalStore.getState().addResolvedFolders(
+          "epic-1",
+          emptyLandingDraftWorkspaceSnapshot(),
+          [{ path: "/project", name: "project", repoIdentifier: null, hostId: SESSION_HOST_ID }],
+        );
+      });
+    } else {
+      act(() => editor.focusAtEnd("hold-view"));
+      await userEvent.keyboard("!");
+      expected = editorDocument();
+      expect(JSON.stringify(expected)).toContain("original body!");
+    }
+    isReady.mockReturnValue(true);
+    act(() => ready());
+    expect(editorDocument()).toEqual(expected);
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+        ?.content,
+    ).toEqual(expected);
+    const write = collectDraftMirrorDirtyWrites(SESSION_HOST_ID).find(
+      ({ write }) => write.draftId === DEFAULT_NEW_CHAT_DRAFT_ID,
+    );
+    expect(write?.write.portable.content).toEqual(expected);
+    isReady.mockRestore();
+  });
+
   it("shows a changed host body after moving the caret, and types into that body", async () => {
     const localContent = typed("local body");
     const hostContent = typed("host body");
