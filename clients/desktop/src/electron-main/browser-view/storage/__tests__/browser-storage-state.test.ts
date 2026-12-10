@@ -16,8 +16,8 @@ import { FakeCookieJar, makeCookie } from "./cookie-jar-fixture";
 /**
  * `[::1]` is how Chromium spells an IPv6 host, in a URL and in its jar, and a
  * real tab on a home's loopback lands on exactly such a site. The canonical
- * cookie host drops the brackets; neither a URL nor the jar's domain filter
- * accepts it that way.
+ * cookie host drops the brackets; a URL will not take it that way, and the jar
+ * does not file it that way.
  */
 describe("an IPv6-literal cookie host", () => {
   it("applies a host cookie on an IPv6 literal through a URL that keeps the brackets", async () => {
@@ -60,7 +60,7 @@ describe("an IPv6-literal cookie host", () => {
     jar.seed(makeCookie({ name: "dev-sid", domain: "[::1]" }));
     jar.seed(makeCookie({ name: "other", domain: "example.com" }));
 
-    const cookies = await browserJarCookies("::1", { cookies: jar });
+    const cookies = await browserJarCookies("::1", jar);
 
     expect(cookies.map((cookie) => cookie.name)).toEqual(["dev-sid"]);
   });

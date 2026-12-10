@@ -14,7 +14,9 @@ import {
   browserSessionsClientFrameV23Schema,
   browserSessionsClientFrameV24Schema,
   browserSessionsClientFrameV25Schema,
+  browserSessionsClientFrameV26Schema,
   browserSessionsServerFrameSchema,
+  browserSessionsServerFrameV26Schema,
   browserSessionsServerFrameV21Schema,
   browserSessionsServerFrameV23Schema,
   browserSessionsServerFrameV24Schema,
@@ -93,15 +95,15 @@ const forgetApplied = {
 describe("browser.sessions@2.6 contract", () => {
   it("registers browserSessionsV26 cleanly in hostStreamRpcRegistry and preserves 2.5/2.4 stream compatibility", () => {
     const browserSessionsLine = hostStreamRpcRegistry["browser.sessions"][2];
-    expect(browserSessionsLine.latestMinor).toBe(6);
+    expect(browserSessionsLine.latestMinor).toBe(7);
     expect(browserSessionsLine.versions[5].contract).toBe(browserSessionsV25);
     expect(browserSessionsLine.versions[6].contract).toBe(browserSessionsV26);
 
     expect(browserSessionsV26.serverFrameSchema).toBe(
-      browserSessionsServerFrameSchema,
+      browserSessionsServerFrameV26Schema,
     );
     expect(browserSessionsV26.clientFrameSchema).toBe(
-      browserSessionsClientFrameSchema,
+      browserSessionsClientFrameV26Schema,
     );
     expect(browserSessionsV25.serverFrameSchema).toBe(
       browserSessionsServerFrameV25Schema,
