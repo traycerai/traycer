@@ -14,6 +14,10 @@ import { loginCommand } from "../../commands/login";
 import { PROCESS_PROFILE_LOGIN_IO } from "../../commands/profile-login";
 import { whoamiCommand } from "../../commands/whoami";
 import * as hostRpc from "../../internal/host-rpc";
+import type {
+  ConfigEnvListResponse,
+  ConfigShellGetResponseV11,
+} from "@traycer/protocol/host/config/schemas";
 import { readConfig } from "../../internal/config-env-direct";
 import {
   getShellViaRunningHost,
@@ -898,18 +902,38 @@ describe("managed machine CLI authentication command handlers", () => {
     });
 
     it("reads the environment's variables and the shell selection through the door", async () => {
+      const variables: ConfigEnvListResponse = {
+        entries: [
+          { key: "FOO", value: "bar" },
+          { key: "GONE", value: null },
+        ],
+      };
+      const shell: ConfigShellGetResponseV11 = {
+        path: "/bin/fixture-shell",
+        args: ["-l"],
+        synthesised: false,
+        entries: [{ path: "/bin/fixture-shell", args: ["-l"] }],
+      };
       const seen = await installDoor((method) => ({
-        result:
-          method === "config.env.list"
-            ? { variables: [] }
-            : { selected: null, entries: [] },
+        result: method === "config.env.list" ? variables : shell,
       }));
 
-      await expect(listEnvViaRunningHost(null)).resolves.toEqual({
-        variables: [],
+      const listed = await runCli(["config", "env", "list", "--json"]);
+      expect(listed.exitCode).toBe(0);
+      expect(JSON.parse(listed.stdout)).toMatchObject({
+        type: "result",
+        data: variables.entries,
       });
-      await expect(getShellViaRunningHost(null)).resolves.toMatchObject({
-        selected: null,
+
+      const got = await runCli(["config", "shell", "get", "--json"]);
+      expect(got.exitCode).toBe(0);
+      expect(JSON.parse(got.stdout)).toMatchObject({
+        type: "result",
+        data: {
+          path: shell.path,
+          args: shell.args,
+          synthesised: shell.synthesised,
+        },
       });
       expect(seen).toEqual(["config.env.list", "config.shell.get"]);
     });
