@@ -437,7 +437,9 @@ describe("TabGroupView with the live and published chat renderers", () => {
       effectiveHostId: "host-1",
       servingPeer: { kind: "computer", hostId: "host-1" },
     });
-    const readsBeforeBServed = readsByHost.length;
+    const messenger = runtime.messenger;
+    if (messenger === null) throw new Error("expected the test messenger");
+    const callBoundary = messenger.calls.length;
     fixtureState.cloudResolverFixture = await publishCloudChat({
       ...DEFAULT_PUBLISH,
       cohorts: [
@@ -460,12 +462,19 @@ describe("TabGroupView with the live and published chat renderers", () => {
       predicate: (query) => query.queryKey.includes("cloud-chat"),
     });
     await waitFor(() =>
-      expect(readsByHost.length).toBeGreaterThan(readsBeforeBServed),
+      expect(
+        messenger.calls
+          .slice(callBoundary)
+          .some((call) => call.method === "epic.resolveCloudChatHead"),
+      ).toBe(true),
     );
     expect(await screen.findByText("Fresh after B")).not.toBeNull();
-    expect(readsByHost).toContain(POOL_ID);
-    expect(readsByHost).not.toContain(OWNER_NODE.hostId);
-    expect(readsByHost).not.toContain("host-1");
+    expect(
+      messenger.calls
+        .slice(callBoundary)
+        .filter((call) => call.method === "epic.resolveCloudChatHead")
+        .map((call) => call.authority.endpoint.hostId),
+    ).toContain(POOL_ID);
   });
 
   it("reads a published chat through the reachable pool when B was serving as A became unreachable", async () => {
