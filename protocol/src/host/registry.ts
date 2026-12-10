@@ -786,6 +786,11 @@ import {
   hostUsageSummaryDowngradeV30ToV20,
   hostUsageSummaryUpgradeV10ToV20,
   hostUsageSummaryUpgradeV20ToV30,
+  hostUsageSummaryUpgradeV30ToV40,
+  hostUsageSummaryDowngradeV40ToV10,
+  hostUsageSummaryDowngradeV40ToV20,
+  hostUsageSummaryDowngradeV40ToV30,
+  hostUsageSummaryV40,
   hostUsageSummaryV10,
   hostUsageSummaryV20,
   hostUsageSummaryV30,
@@ -8340,6 +8345,20 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {
         1: hostUsageSummaryDowngradeV30ToV10,
         2: hostUsageSummaryDowngradeV30ToV20,
+      },
+    },
+    4: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostUsageSummaryV40,
+          upgradeFromPreviousVersion: hostUsageSummaryUpgradeV30ToV40,
+        },
+      },
+      downgradePathsFromLatest: {
+        1: hostUsageSummaryDowngradeV40ToV10,
+        2: hostUsageSummaryDowngradeV40ToV20,
+        3: hostUsageSummaryDowngradeV40ToV30,
       },
     },
   },

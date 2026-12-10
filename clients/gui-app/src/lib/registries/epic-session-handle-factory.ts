@@ -15,7 +15,6 @@ import {
 import { createLateBoundProjectionTarget } from "@/stores/epics/open-epic/runtime/worker/late-bound-projection-target";
 import type { EpicRuntimeProjection } from "@/stores/epics/open-epic/runtime/epic-runtime-projection";
 import { appLogger } from "@/lib/logger";
-import { useAuthStore } from "@/stores/auth/auth-store";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { ARTIFACT_SUBSCRIBE_METHOD } from "@traycer-clients/shared/host-transport/artifact-stream-client";
 import {
@@ -417,16 +416,13 @@ export function createEpicSessionHandle(
         }
         try {
           // A retained pool worker can have posted this call before its
-          // transport ended. Its old request context no longer owns a send.
-          if (
-            hostId === POOL_HOST_ID &&
-            (transportClosed ||
-              (useAuthStore.getState().profile?.userId ?? null) !== userId)
-          ) {
+          // transport ended.
+          if (hostId === POOL_HOST_ID && transportClosed) {
             throw new EpicWriteCommandTransportUnavailableError();
           }
+          // The dispatch sends only as `userId`, the account that queued it.
           const sent = await dispatchEpicWriteCommand(
-            { epicId, requester: requesterForHandleHost },
+            { epicId, requester: requesterForHandleHost, owner: userId },
             commandId,
             narrowed,
           );

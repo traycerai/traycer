@@ -1339,20 +1339,12 @@ Enter is a new line and leaving the field saves; in the single-line field Enter
 saves. A paste with a line break into the single-line field switches that row to
 the multi-line field with the pasted text. A row keeps the multi-line field once
 shown, even when its last line break is removed. The multi-line field reads every line break as LF, so an
-edited value is saved with LF; a value left untouched is never written. On
-the host a
-provider-variable notice came from, "Keep dev-box's value on dev-box" writes
-the value that host has now as its own (`config.env.localOverride.set`, the
-value read as the page reads it: `providers.list`) and
-then undoes the change everywhere; an undo that is refused leaves the kept
-value, equal to the current one, and the row says why. A
-provider-variable row this host keeps its own value for shows the shared
-value with "dev-box uses: error · Use everywhere" beneath, and its Set and
-Remove change
-the shared value only. Use everywhere saves the host's value as the shared one
-and then clears the host's own (`config.env.localOverride.clear`). A variable has no own value on a computer in an environment: every
-computer uses the environment's, so a variable notice offers no Keep and a
-Variables row shows only Pending. A team's host shows no
+edited value is saved with LF; a value left untouched is never written. No
+computer keeps a value of its own: every computer uses the environment's, so a
+notice offers only Undo, and a Variables or Env row's only note is Pending.
+The exception is a host whose version still layers own values: one it already
+holds stays in effect there until the host updates, and the app neither shows
+nor clears it. A team's host shows no
 notices: its Personal pages are read-only (`inert`) under the team line,
 like a host whose version predates these settings. That covers every page that
 saves an item kind through the computer, Memories included, and on Permissions

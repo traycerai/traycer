@@ -103,9 +103,10 @@ function deliveringUserMessageActions(
 }
 
 /**
- * The actions of a row the host is still delivering: the chat's opening prompt
- * before it reaches the model. It offers copy and nothing else - no edit, no
- * delete - and shows where it is. Once it starts it is an ordinary message; if
+ * The actions of a row still on its way to the model: a local copy the host
+ * has not stored, or a chat's opening prompt the host has not started. It
+ * offers copy and nothing else - no edit, no delete - and its overline shows
+ * where it is. Once it starts it is an ordinary message; if
  * it is withdrawn it leaves the transcript and its text goes back to the
  * composer, so there is never a state in which it waits on the user.
  *
@@ -127,8 +128,8 @@ const PREPARING_WAIT_SHOWN_ACTIONS = deliveringUserMessageActions(null);
 
 /**
  * The actions of a row the host has accepted and not started. `pending` always
- * reads "Sending": the host has not yet confirmed it has the prompt, and nothing
- * else on screen says so.
+ * reads "Sending": the model does not have the prompt yet, and nothing else on
+ * screen says so.
  *
  * `preparing` reads "Setting up" only when nothing else on screen shows the
  * wait, and a status here would repeat it. Two things can: the setup card,
@@ -1087,7 +1088,7 @@ export function useChatMessageActions(
           interviewDeliveryRetry,
         };
       }
-      if (message.statusLabel === "Pending")
+      if (message.statusLabel === "Sending")
         return DELIVERING_USER_MESSAGE_ACTIONS.pending;
       const persistentMessageId = editablePersistentMessageId(message);
       if (persistentMessageId === null) return null;

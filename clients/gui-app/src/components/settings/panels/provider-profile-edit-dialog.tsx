@@ -1,5 +1,12 @@
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
-import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
+import {
+  SettingsSaveSignInEndedError,
+  reportedSaveFailure,
+} from "@/lib/environment/settings-save-follow";
+import {
+  pressedSignInEnded,
+  useAuthSavePress,
+} from "@/hooks/environment/use-environment-cloud";
 import { useSignOutProviderProfile } from "@/hooks/providers/use-sign-out-provider-profile-mutation";
 import {
   brokeredProfileConnection,
@@ -61,7 +68,11 @@ import { useCachedProviderProfilesReader } from "@/hooks/providers/use-cached-pr
 import { useProviderProfileAddFlowStore } from "@/stores/settings/provider-profile-add-flow-store";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
-import { useHostClient, type HostRpcRegistry } from "@/lib/host";
+import {
+  useHostBinding,
+  useHostClient,
+  type HostRpcRegistry,
+} from "@/lib/host";
 import { redactEmail } from "@/lib/providers/redact-email";
 import {
   ProviderProfileReauthPanel,
@@ -97,12 +108,46 @@ const PROFILE_REMOVE_PRESENTATION = {
   },
 } as const;
 
+/**
+ * One press for a whole Save. `begin` takes it as the Save starts; the
+ * recolour after its rename asks the answer `begin` gave, which is true while
+ * the Save's sign-in is current. Once it has ended, the colour is never sent
+ * and `notSent` holds it.
+ */
+function useSaveRecolorPress(): {
+  readonly begin: () => () => boolean;
+  readonly notSent: Error | null;
+} {
+  const savePress = useAuthSavePress(useHostBinding()?.auth ?? null);
+  const [notSent, setNotSent] = useState<Error | null>(null);
+  const begin = (): (() => boolean) => {
+    const pressed = savePress();
+    setNotSent(null);
+    return () => {
+      if (!pressedSignInEnded(pressed)) return true;
+      setNotSent(
+        new SettingsSaveSignInEndedError(
+          "profile-records.color",
+          pressed.notice,
+          null,
+          null,
+        ),
+      );
+      return false;
+    };
+  };
+  return { begin, notSent };
+}
+
 function ProfileEditErrors(props: {
   readonly renameError: Error | null;
   readonly recolorError: Error | null;
+  /** A Save's colour not sent because its sign-in ended after the rename. */
+  readonly recolorNotSent: Error | null;
   readonly removeError: Error | null;
 }): ReactNode {
-  const editError = props.renameError ?? props.recolorError;
+  const editError =
+    props.renameError ?? props.recolorNotSent ?? props.recolorError;
   return (
     <>
       {editError !== null ? (
@@ -869,6 +914,7 @@ function ProfileEditDialogContent(props: ProfileEditDialogProps): ReactNode {
     props.profile,
     props.profileRecordsEnvironmentId,
   );
+  const recolorPress = useSaveRecolorPress();
   const [switchingAccountOverride, setSwitchingAccount] = useState<
     boolean | null
   >(null);
@@ -924,11 +970,16 @@ function ProfileEditDialogContent(props: ProfileEditDialogProps): ReactNode {
 
   const commitProfile = (onSuccess: () => void): void => {
     if (savePending || invalid) return;
+    // One press for the whole Save. Its recolour after a rename starts only
+    // while the Save's sign-in is current, and takes its own press in that
+    // same tick, so both legs go on the Save's sign-in, recorded or not.
+    const mayRecolor = recolorPress.begin();
     const recolorIfNeeded = (): void => {
       if (accentColor === null || accentColor === committedAccentColor) {
         onSuccess();
         return;
       }
+      if (!mayRecolor()) return;
       recolorProfile.mutate(
         {
           providerId,
@@ -1104,9 +1155,22 @@ function ProfileEditDialogContent(props: ProfileEditDialogProps): ReactNode {
       />
 
       <ProfileEditErrors
-        renameError={reportedSaveFailure(renameProfile.error)}
-        recolorError={reportedSaveFailure(recolorProfile.error)}
-        removeError={removeProfile.error}
+        renameError={reportedSaveFailure(
+          renameProfile.error,
+          "Couldn't rename profile.",
+        )}
+        recolorError={reportedSaveFailure(
+          recolorProfile.error,
+          "Couldn't recolor profile.",
+        )}
+        recolorNotSent={reportedSaveFailure(
+          recolorPress.notSent,
+          "Couldn't recolor profile.",
+        )}
+        removeError={reportedSaveFailure(
+          removeProfile.error,
+          "Couldn't remove profile.",
+        )}
       />
     </ProfileEditDialogPresentation>
   );

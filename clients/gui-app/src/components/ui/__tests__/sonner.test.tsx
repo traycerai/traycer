@@ -1,18 +1,14 @@
-import { render } from "@testing-library/react";
+import { act, render } from "@testing-library/react";
 import type { ToasterProps } from "sonner";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Toaster } from "@/components/ui/sonner";
+import { createThemeFromPreset } from "@/lib/themes/theme-library";
+import { useSettingsStore } from "@/stores/settings/settings-store";
+import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
 
 type SonnerToasterSpy = (props: ToasterProps) => void;
 
 const sonnerToasterProps = vi.hoisted(() => vi.fn<SonnerToasterSpy>());
-const themeState = vi.hoisted<{ theme: string | undefined }>(() => ({
-  theme: "dark",
-}));
-
-vi.mock("next-themes", () => ({
-  useTheme: () => ({ theme: themeState.theme }),
-}));
 
 vi.mock("sonner", () => ({
   Toaster: (props: ToasterProps) => {
@@ -21,10 +17,23 @@ vi.mock("sonner", () => ({
   },
 }));
 
+function resetThemeState(): void {
+  window.localStorage.clear();
+  useThemeLibraryStore.setState({
+    version: 2,
+    themes: [],
+    selected: { light: null, dark: null },
+    contrast: 100,
+    draft: null,
+    error: null,
+  });
+  useSettingsStore.setState({ theme: "dark", themePreset: "neutral" });
+}
+
 describe("<Toaster />", () => {
   beforeEach(() => {
     sonnerToasterProps.mockClear();
-    themeState.theme = "dark";
+    resetThemeState();
   });
 
   it("enables close buttons by default", () => {
@@ -76,12 +85,38 @@ describe("<Toaster />", () => {
     expect(lastSonnerToasterProps().closeButton).toBe(false);
   });
 
-  it("normalizes unsupported theme values to the system theme", () => {
-    themeState.theme = "unsupported";
+  it("passes Traycer's resolved theme to Sonner and updates when the theme or draft changes", () => {
+    useSettingsStore.setState({ theme: "light", themePreset: "neutral" });
 
     render(<Toaster />);
 
-    expect(lastSonnerToasterProps().theme).toBe("system");
+    expect(lastSonnerToasterProps().theme).toBe("light");
+
+    act(() => {
+      useSettingsStore.getState().setTheme("dark");
+    });
+
+    expect(lastSonnerToasterProps().theme).toBe("dark");
+
+    act(() => {
+      useThemeLibraryStore
+        .getState()
+        .setDraft(createThemeFromPreset("neutral", "light"));
+    });
+
+    expect(lastSonnerToasterProps().theme).toBe("light");
+
+    act(() => {
+      useThemeLibraryStore.getState().setDraft(null);
+    });
+
+    expect(lastSonnerToasterProps().theme).toBe("dark");
+  });
+
+  it("allows callers to override the theme prop explicitly", () => {
+    render(<Toaster theme="light" />);
+
+    expect(lastSonnerToasterProps().theme).toBe("light");
   });
 });
 

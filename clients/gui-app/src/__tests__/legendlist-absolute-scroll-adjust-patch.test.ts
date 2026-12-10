@@ -968,6 +968,284 @@ function twoRowList(
   return { ctx: { state: proxy }, data, averageSizes, itemTypeChangedInBatch };
 }
 
+interface ScrollReport {
+  nativeEvent: {
+    contentOffset: { x: number; y: number };
+    contentSize: { height: number; width: number };
+  };
+}
+
+function scrollReport(y: number): ScrollReport {
+  return {
+    nativeEvent: {
+      contentOffset: { x: 0, y },
+      contentSize: { height: 2000, width: 400 },
+    },
+  };
+}
+
+interface InitialScrollState {
+  props: {
+    horizontal: boolean;
+    drawDistance: number;
+    onLoad?: () => void;
+    onScroll?: (report: ScrollReport) => void;
+  };
+  deferredPublicOnScrollEvent: ScrollReport | undefined;
+  scrollHistory: unknown[];
+  scroll: number;
+  scrollPending: number;
+  scheduledWork: {
+    cancel: (name: string) => void;
+    frame: (callback: () => void, name: string) => void;
+  };
+  refScroller: { current: { getCurrentScrollOffset: () => number } | null };
+  didContainersLayout: boolean;
+  didFinishInitialScroll: boolean;
+  scrollingTo: { isInitialScroll?: boolean; offset: number } | undefined;
+  initialScroll: { index: number } | undefined;
+  initialScrollSession:
+    | {
+        kind: "bootstrap";
+        bootstrap: object | undefined;
+        completion: object;
+        previousDataLength: number;
+      }
+    | undefined;
+  preservedEndAnchorCorrection: object | undefined;
+}
+
+/**
+ * A list whose rows are laid out and whose initial scroll to the end has been
+ * dispatched and not finished, so they are still hidden (no `readyToRender`).
+ */
+function initialScrollInFlight(): {
+  ctx: {
+    state: InitialScrollState;
+    values: Map<string, unknown>;
+    listeners: Map<string, Set<(value: unknown) => void>>;
+  };
+  state: InitialScrollState;
+  isReadyToRender: () => boolean;
+  runFrames: () => void;
+} {
+  const frames: Array<() => void> = [];
+  const state: InitialScrollState = {
+    props: { horizontal: false, drawDistance: 0 },
+    scrollHistory: [],
+    scroll: 0,
+    scrollPending: 900,
+    scheduledWork: {
+      cancel: () => undefined,
+      frame: (callback) => {
+        frames.push(callback);
+      },
+    },
+    deferredPublicOnScrollEvent: undefined,
+    refScroller: { current: null },
+    didContainersLayout: true,
+    didFinishInitialScroll: false,
+    scrollingTo: { isInitialScroll: true, offset: 900 },
+    initialScroll: { index: 9 },
+    initialScrollSession: {
+      kind: "bootstrap",
+      bootstrap: {},
+      completion: { watchdog: { startScroll: 0, targetOffset: 900 } },
+      previousDataLength: 10,
+    },
+    preservedEndAnchorCorrection: {},
+  };
+  const values = new Map<string, unknown>();
+  return {
+    ctx: { state, values, listeners: new Map() },
+    state,
+    isReadyToRender: () => values.get("readyToRender") === true,
+    runFrames: () => {
+      for (const frame of frames.splice(0)) frame();
+    },
+  };
+}
+
+/**
+ * `scrollTo` and `onScroll` of the installed build with the build's own
+ * handling of the initial scroll: the yield, the session and preserved-target
+ * bookkeeping, the native watchdog, the render-state flip and the held scroll
+ * report. Stubbed: the offset math, the render-range pin, the layout update
+ * (which only records the offset), the edge anchor, the completion check, what
+ * first render sets off, and the scroller write, whose offsets are `writes`.
+ */
+function loadScrollRuntime(source: string): {
+  scrollTo: (ctx: object, params: object) => void;
+  onScroll: (ctx: object, report: ScrollReport) => void;
+  writes: number[];
+} {
+  const functions = [
+    "scrollTo",
+    "yieldInitialScrollToCommand",
+    "setInitialRenderState",
+    "syncInitialScrollNativeWatchdog",
+    "setInitialScrollSession",
+    "createInitialScrollSession",
+    "clearInitialScrollSession",
+    "hasInitialScrollSessionCompletion",
+    "ensureInitialScrollSessionCompletion",
+    "getBootstrapInitialScrollSession",
+    "clearBootstrapInitialScrollSession",
+    "clearPreservedInitialScrollTarget",
+    "clearPreservedInitialScrollTargetTimeout",
+    "peek$",
+    "set$",
+    "onScroll",
+    "shouldDeferPublicOnScroll",
+    "cloneScrollEvent",
+    "releaseDeferredPublicOnScroll",
+    "withResolvedContentOffset",
+    "trackInitialScrollNativeProgress",
+    "clearFinishedBootstrapInitialScrollTargetIfMovedAway",
+  ].map((name) => sliceFunction(source, name));
+  const objects = ["initialScrollCompletion", "initialScrollWatchdog"].map(
+    (name) => {
+      const start = source.indexOf(`var ${name} = {`);
+      const end = source.indexOf("\n};\n", start);
+      if (start === -1 || end === -1) {
+        throw new Error(`${name} is not in the installed build`);
+      }
+      return source.slice(start, end + 3);
+    },
+  );
+  const writes: number[] = [];
+  const built: unknown = runInNewContext(
+    `const INITIAL_SCROLL_MIN_TARGET_OFFSET = 1;
+    const INITIAL_DRAW_DISTANCE = 100;
+    const Platform = { OS: "web" };
+    const calculateOffsetWithOffsetPosition = (ctx, offset) => offset;
+    const clampScrollOffset = (ctx, offset) => offset;
+    const getAverageSizeSnapshot = () => undefined;
+    const cancelScrollCompletionChecks = () => {};
+    const pinScrollTargetRenderRange = () => {};
+    const updateScroll = (ctx, offset) => { ctx.state.scroll = offset; };
+    const doScrollTo = (ctx, { offset }) => { recordWrite(offset); };
+    const recordEdgeAnchor = () => {};
+    const checkFinishedScroll = () => {};
+    const resumeReaderAnchor = () => {};
+    const setAdaptiveRender = () => {};
+    const scheduleFullDrawDistancePrewarm = () => {};
+    ${[...objects, ...functions].join("\n")}
+    ({ scrollTo, onScroll })`,
+    {
+      recordWrite: (offset: number): void => {
+        writes.push(offset);
+      },
+    },
+  );
+  if (!isRecord(built)) throw new Error("no scroll runtime");
+  const { scrollTo, onScroll } = built;
+  if (typeof scrollTo !== "function" || typeof onScroll !== "function") {
+    throw new Error("scrollTo and onScroll are not in the installed build");
+  }
+  return {
+    scrollTo: (ctx, params) => {
+      Reflect.apply(scrollTo, undefined, [ctx, params]);
+    },
+    onScroll: (ctx, report) => {
+      Reflect.apply(onScroll, undefined, [ctx, report]);
+    },
+    writes,
+  };
+}
+
+/** One size applied, with the list's `didDataChange` at that moment. */
+interface AppliedSize {
+  readonly itemKey: string;
+  readonly didDataChange: boolean;
+  readonly applyingMeasurementsAwaitingData: boolean | undefined;
+}
+
+/** The installed `updateItemSizesBatch`, with the application of one size
+ *  and the flush stubbed to record that they ran. */
+function loadUpdateItemSizesBatch(source: string): {
+  readonly update: (ctx: object, measurements: readonly object[]) => void;
+  readonly applied: AppliedSize[];
+  readonly flushed: unknown[];
+} {
+  const body = sliceFunction(source, "updateItemSizesBatch");
+  const applied: AppliedSize[] = [];
+  const flushed: unknown[] = [];
+  const factory: unknown = runInNewContext(
+    `(function (applyItemSize, mergeItemSizeUpdateResult, flushItemSizeUpdates) { ${body}\n return updateItemSizesBatch; })`,
+    {},
+  );
+  if (typeof factory !== "function") throw new Error("no factory");
+  const updateItemSizesBatch: unknown = Reflect.apply(factory, undefined, [
+    (
+      ctx: {
+        state: {
+          didDataChange: boolean;
+          applyingMeasurementsAwaitingData?: boolean;
+        };
+      },
+      itemKey: string,
+    ) =>
+      applied.push({
+        itemKey,
+        didDataChange: ctx.state.didDataChange,
+        applyingMeasurementsAwaitingData:
+          ctx.state.applyingMeasurementsAwaitingData,
+      }),
+    () => undefined,
+    (ctx: unknown) => flushed.push(ctx),
+  ]);
+  if (typeof updateItemSizesBatch !== "function") {
+    throw new Error("no updateItemSizesBatch");
+  }
+  return {
+    update: (ctx, measurements) => {
+      Reflect.apply(updateItemSizesBatch, undefined, [ctx, measurements]);
+    },
+    applied,
+    flushed,
+  };
+}
+
+/**
+ * The callback of `LegendListInner`'s data-change layout effect in the
+ * installed build, cut out by its text. It is not a function of its own: it
+ * reads `state` and `ctx` from the component, and calls the three given here.
+ */
+function loadDataChangeEffect(
+  source: string,
+): (scope: {
+  readonly state: object;
+  readonly ctx: object;
+  readonly doInitialAllocateContainers: () => boolean;
+  readonly checkResetContainers: () => void;
+  readonly updateItemSizesBatch: (
+    ctx: object,
+    measurements: readonly object[],
+  ) => void;
+}) => void {
+  const opening = "useLayoutEffect(() => {";
+  const [start, end] = [
+    `${opening}\n    const {\n      didColumnsChange,\n      didDataChange,\n      isFirst,`,
+    "  }, [dataProp, dataKey, dataVersion, numColumnsProp, nextScrollAxisGap]);",
+  ].map((marker) => {
+    const parts = source.split(marker);
+    if (parts.length !== 2) {
+      throw new Error("the data-change effect is not in the installed build");
+    }
+    return parts[0].length;
+  });
+  const body = source.slice(start + opening.length, end);
+  const effect: unknown = runInNewContext(
+    `(function ({ state, ctx, doInitialAllocateContainers, checkResetContainers, updateItemSizesBatch }) {${body}})`,
+    {},
+  );
+  if (typeof effect !== "function") throw new Error("no effect");
+  return (scope) => {
+    Reflect.apply(effect, undefined, [scope]);
+  };
+}
+
 describe("@legendapp/list web patch", () => {
   const require = createRequire(import.meta.url);
   // The package's `exports` map hides `package.json` and has no main entry;
@@ -983,6 +1261,166 @@ describe("@legendapp/list web patch", () => {
     "react-native.web.js",
     "react-native.web.mjs",
   ]) {
+    it.each([
+      { target: "an offset", command: { offset: 300, animated: false } },
+      { target: "a row", command: { index: 3, offset: 300, animated: true } },
+    ])(
+      `${file} yields the initial scroll in flight to a command for $target`,
+      ({ command }) => {
+        const { scrollTo, writes } = loadScrollRuntime(
+          readFileSync(join(packageDir, file), "utf8"),
+        );
+        const { ctx, state, isReadyToRender } = initialScrollInFlight();
+
+        scrollTo(ctx, command);
+
+        expect(state.didFinishInitialScroll).toBe(true);
+        expect(isReadyToRender()).toBe(true);
+        expect(state.initialScrollSession).toBeUndefined();
+        expect(state.initialScroll).toBeUndefined();
+        expect(state.preservedEndAnchorCorrection).toBeUndefined();
+        expect(state.scrollingTo).toMatchObject(command);
+        expect(state.scrollingTo?.isInitialScroll).toBeUndefined();
+        expect(writes).toEqual([command.offset]);
+      },
+    );
+
+    it.each([
+      {
+        write: "the initial scroll's own next dispatch",
+        arrange: (): void => undefined,
+        params: { isInitialScroll: true, offset: 950 },
+      },
+      {
+        write: "a write that records no command",
+        arrange: (): void => undefined,
+        params: { noScrollingTo: true, offset: 300 },
+      },
+      {
+        write: "a command after the initial scroll has finished",
+        arrange: (state: InitialScrollState): void => {
+          state.didFinishInitialScroll = true;
+        },
+        params: { offset: 300 },
+      },
+      {
+        write: "a command with no initial scroll in flight",
+        arrange: (state: InitialScrollState): void => {
+          state.scrollingTo = undefined;
+        },
+        params: { offset: 300 },
+      },
+    ])(`${file} does not yield the initial scroll to $write`, (row) => {
+      const { scrollTo } = loadScrollRuntime(
+        readFileSync(join(packageDir, file), "utf8"),
+      );
+      const { ctx, state, isReadyToRender } = initialScrollInFlight();
+      row.arrange(state);
+      const finished = state.didFinishInitialScroll;
+      const target = state.initialScroll;
+      const correction = state.preservedEndAnchorCorrection;
+
+      scrollTo(ctx, row.params);
+
+      expect(state.didFinishInitialScroll).toBe(finished);
+      expect(isReadyToRender()).toBe(false);
+      expect(state.initialScroll).toBe(target);
+      expect(state.preservedEndAnchorCorrection).toBe(correction);
+      expect(state.initialScrollSession?.bootstrap).toBeDefined();
+    });
+
+    it(`${file} leaves the scroller to a command issued while the initial scroll yields`, () => {
+      const { scrollTo, writes } = loadScrollRuntime(
+        readFileSync(join(packageDir, file), "utf8"),
+      );
+      const { ctx, state } = initialScrollInFlight();
+      state.props.onLoad = () => {
+        scrollTo(ctx, { offset: 600, animated: false });
+      };
+
+      scrollTo(ctx, { offset: 300, animated: false });
+
+      expect(state.scrollingTo?.offset).toBe(600);
+      expect(state.scrollPending).toBe(600);
+      expect(writes).toEqual([600]);
+    });
+
+    it(`${file} delivers the report held at the yield at the offset the scroller holds on the next frame`, () => {
+      const { scrollTo } = loadScrollRuntime(
+        readFileSync(join(packageDir, file), "utf8"),
+      );
+      const { ctx, state, runFrames } = initialScrollInFlight();
+      const delivered: number[] = [];
+      state.props.onScroll = (report) => {
+        delivered.push(report.nativeEvent.contentOffset.y);
+      };
+      state.deferredPublicOnScrollEvent = scrollReport(900);
+      // The scroller clamps the command's write short of its target.
+      state.refScroller.current = { getCurrentScrollOffset: () => 250 };
+
+      scrollTo(ctx, { offset: 300, animated: false });
+      expect(state.scroll).toBe(300);
+      runFrames();
+
+      expect(delivered).toEqual([250]);
+    });
+
+    it(`${file} delivers the report held at the yield on the next frame, at the list's offset when there is no scroller`, () => {
+      const { scrollTo } = loadScrollRuntime(
+        readFileSync(join(packageDir, file), "utf8"),
+      );
+      const { ctx, state, runFrames } = initialScrollInFlight();
+      const delivered: number[] = [];
+      state.props.onScroll = (report) => {
+        delivered.push(report.nativeEvent.contentOffset.y);
+      };
+      state.deferredPublicOnScrollEvent = scrollReport(900);
+
+      scrollTo(ctx, { offset: 300, animated: false });
+      expect(delivered).toEqual([]);
+      // The list's offset moves off the command's target before the frame.
+      state.scroll = 280;
+      runFrames();
+
+      expect(delivered).toEqual([280]);
+    });
+
+    it(`${file} drops the report held at the yield once a fresher one arrives before the frame`, () => {
+      const { scrollTo, onScroll } = loadScrollRuntime(
+        readFileSync(join(packageDir, file), "utf8"),
+      );
+      const { ctx, state, runFrames } = initialScrollInFlight();
+      const delivered: number[] = [];
+      state.props.onScroll = (report) => {
+        delivered.push(report.nativeEvent.contentOffset.y);
+      };
+      state.deferredPublicOnScrollEvent = scrollReport(900);
+
+      scrollTo(ctx, { offset: 300, animated: false });
+      onScroll(ctx, scrollReport(500));
+      runFrames();
+
+      expect(delivered).toEqual([500]);
+    });
+
+    it(`${file} retires a held report before it delivers a fresh one`, () => {
+      const { onScroll } = loadScrollRuntime(
+        readFileSync(join(packageDir, file), "utf8"),
+      );
+      const { ctx, state } = initialScrollInFlight();
+      state.didFinishInitialScroll = true;
+      state.scrollingTo = undefined;
+      state.deferredPublicOnScrollEvent = scrollReport(900);
+      const heldAtDelivery: Array<ScrollReport | undefined> = [];
+      state.props.onScroll = () => {
+        heldAtDelivery.push(state.deferredPublicOnScrollEvent);
+      };
+
+      onScroll(ctx, scrollReport(500));
+
+      expect(heldAtDelivery).toEqual([undefined]);
+    });
+
     it(`${file} renders the requested key while the index belongs to the previous slice`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       const body = sliceFunction(source, "getRenderedItem");
@@ -1971,14 +2409,20 @@ recheckReaderAnchor(ctx);`,
     // the first-paint scroll over the reader and the list withheld its scroll
     // reports until it finished: hiding then saved the restored row, not the
     // one the reader had scrolled to. The cancel finishes the initial scroll
-    // at the observed offset instead; one not yet issued is left alone.
+    // at the observed offset instead; one not yet issued is left alone. In
+    // `react.*` that finish's re-layout anchors nothing (`readerTookView`):
+    // the rows the list last drew are the first paint's, and holding them
+    // carried a reader who had wheeled to the top back down by every
+    // re-estimate above them.
     it(`${file} finishes an in-flight first-paint scroll where the reader is when it is cancelled`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       expect(source).toContain(
         "const isInitialScrollInFlight = !!(state.scrollingTo && state.scrollingTo.isInitialScroll);\n      ++imperativeScrollToken;\n      const runPendingScrollToEnd = state.runPendingScrollToEnd;\n      cancelImperativeScroll(state);\n      state.runPendingScrollToEnd = runPendingScrollToEnd;",
       );
       expect(source).toContain(
-        "        clearBootstrapInitialScrollSession(state);\n        finishInitialScroll(ctx, {\n          recalculateItems: true,\n          resolvedOffset: getObservedBootstrapInitialScrollOffset(state)\n        });\n      }\n      return true;",
+        file.startsWith("react.")
+          ? "        clearBootstrapInitialScrollSession(state);\n        finishInitialScroll(ctx, {\n          readerTookView: true,\n          recalculateItems: true,\n          resolvedOffset: getObservedBootstrapInitialScrollOffset(state)\n        });\n      }\n      return true;"
+          : "        clearBootstrapInitialScrollSession(state);\n        finishInitialScroll(ctx, {\n          recalculateItems: true,\n          resolvedOffset: getObservedBootstrapInitialScrollOffset(state)\n        });\n      }\n      return true;",
       );
     });
 
@@ -2120,15 +2564,16 @@ recheckReaderAnchor(ctx);`,
     // Anchoring that re-layout keeps the rows the scroll left on screen there,
     // except at the end, where anchoring inflates the content for a frame.
     // `react.*` alone holds the estimates above the view in that pass, and
-    // releases them only after the initial scroll to the end.
-    it(`${file} recalculates a settled scroll with MVCP unless it finished at the end`, () => {
+    // releases them only after the initial scroll to the end. It anchors
+    // nothing there after the reader took the view from the scroll either.
+    it(`${file} recalculates a settled scroll with MVCP unless it finished at the end${file.startsWith("react.") ? " or the reader took the view from it" : ""}`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       expect(source).toContain(
         "const finishedAtEnd = contentSize < state.scrollLength || distanceFromEnd <= EDGE_POSITION_EPSILON;",
       );
       expect(source).toContain(
         file.startsWith("react.")
-          ? "state.triggerCalculateItemsInView) == null ? void 0 : _b.call(state, { doMVCP: !finishedAtEnd, forceFullItemPositions: true, refreshEstimatesAtEnd: finishedAtEnd && !!initialScrollToEnd && liveAtEnd });"
+          ? "state.triggerCalculateItemsInView) == null ? void 0 : _b.call(state, { doMVCP: !finishedAtEnd && !readerTookView, forceFullItemPositions: true, refreshEstimatesAtEnd: finishedAtEnd && !!initialScrollToEnd && liveAtEnd });"
           : "state.triggerCalculateItemsInView) == null ? void 0 : _b.call(state, { doMVCP: !finishedAtEnd, forceFullItemPositions: true });",
       );
     });
@@ -2260,6 +2705,129 @@ recheckReaderAnchor(ctx);`,
       expect([...itemTypeChangedInBatch]).toEqual(["k"]);
       expect(averageSizes.assistant).toMatchObject({ avg: 100, num: 1 });
     });
+
+    // A commit that brings new data runs the containers' layout effects before
+    // the list's data pass, while the key and index caches still describe the
+    // old rows.
+    it(`${file} holds the sizes measured while new data waits for its pass`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const { update, applied, flushed } = loadUpdateItemSizesBatch(source);
+      const state = {
+        didDataChange: true,
+        indexByKey: new Map([
+          ["a", 0],
+          ["b", 1],
+        ]),
+        props: { data: ["a", "b"] },
+        measurementsAwaitingData: undefined,
+      };
+      const first = { itemKey: "a", size: { height: 100, width: 300 } };
+      const second = { itemKey: "b", size: { height: 200, width: 300 } };
+
+      update({ state }, [first]);
+      update({ state }, [second]);
+
+      expect(applied).toEqual([]);
+      expect(flushed).toEqual([]);
+      expect(state.measurementsAwaitingData).toEqual([first, second]);
+    });
+
+    it(`${file} applies the sizes measured with no data pass waiting`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const { update, applied, flushed } = loadUpdateItemSizesBatch(source);
+      const ctx = {
+        state: {
+          didDataChange: false,
+          indexByKey: new Map([["a", 0]]),
+          props: { data: ["a"] },
+          measurementsAwaitingData: undefined,
+        },
+      };
+
+      update(ctx, [{ itemKey: "a", size: { height: 100, width: 300 } }]);
+
+      expect(applied).toEqual([
+        {
+          itemKey: "a",
+          didDataChange: false,
+          applyingMeasurementsAwaitingData: undefined,
+        },
+      ]);
+      expect(flushed).toEqual([ctx]);
+      expect(ctx.state.measurementsAwaitingData).toBeUndefined();
+    });
+
+    it(`${file} applies the held sizes once the data pass has run`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const { update, applied } = loadUpdateItemSizesBatch(source);
+      const runDataChangeEffect = loadDataChangeEffect(source);
+      const state = {
+        didDataChange: true,
+        didColumnsChange: false,
+        isFirst: false,
+        indexByKey: new Map([["a", 0]]),
+        props: { data: ["a"] },
+        measurementsAwaitingData: undefined,
+        applyingMeasurementsAwaitingData: undefined,
+      };
+      const ctx = { state };
+      const appliedBeforeDataPass: number[] = [];
+
+      update(ctx, [{ itemKey: "a", size: { height: 100, width: 300 } }]);
+      runDataChangeEffect({
+        state,
+        ctx,
+        doInitialAllocateContainers: () => false,
+        checkResetContainers: () => appliedBeforeDataPass.push(applied.length),
+        updateItemSizesBatch: update,
+      });
+
+      expect(appliedBeforeDataPass).toEqual([0]);
+      expect(applied).toEqual([
+        {
+          itemKey: "a",
+          didDataChange: false,
+          applyingMeasurementsAwaitingData: true,
+        },
+      ]);
+      expect(state.measurementsAwaitingData).toBeUndefined();
+      expect(state.applyingMeasurementsAwaitingData).toBeUndefined();
+    });
+
+    it.each([true, false])(
+      `${file} handles a locked size pass with replay flag %s`,
+      (replaying) => {
+        const source = readFileSync(join(packageDir, file), "utf8");
+        const body = sliceFunction(source, "runOrScheduleMVCPRecalculate");
+        const calls: unknown[][] = [];
+        const frames: string[] = [];
+        const factory: unknown = runInNewContext(
+          `(function (getReaderAnchor, calculateItemsInView, getDeferredSizePassBaseline) { ${body}\n return runOrScheduleMVCPRecalculate; })`,
+          {},
+        );
+        if (typeof factory !== "function") throw new Error("no factory");
+        const run: unknown = Reflect.apply(factory, undefined, [
+          () => undefined,
+          (...args: unknown[]) => calls.push(args),
+          () => 0,
+        ]);
+        if (typeof run !== "function") throw new Error("no recalculation");
+        const ctx = {
+          state: {
+            mvcpAnchorLock: {},
+            applyingMeasurementsAwaitingData: replaying,
+            userScrollAnchorReset: undefined,
+            scheduledWork: {
+              has: () => false,
+              frame: (_callback: () => void, key: string) => frames.push(key),
+            },
+          },
+        };
+        Reflect.apply(run, undefined, [ctx]);
+        expect(calls).toEqual(replaying ? [[ctx, { doMVCP: true }]] : []);
+        expect(frames).toEqual(replaying ? [] : ["mvcpRecalculate"]);
+      },
+    );
 
     // A size batch that changes a type but recalculates nothing still leaves
     // its keys for a pass already waiting for its frame: they are rows that

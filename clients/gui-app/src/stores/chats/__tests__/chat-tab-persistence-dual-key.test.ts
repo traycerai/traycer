@@ -23,6 +23,7 @@ import {
   restoreChatTabStateForMount,
   saveChatTabState,
 } from "@/stores/chats/chat-tab-state-cache";
+import { contentFingerprint } from "@/lib/text-hash";
 import {
   chatTabPersistenceChatKey,
   chatTabPersistenceTabKey,
@@ -658,6 +659,59 @@ describe("ticket 15 dual-key scroll cache", () => {
       anchorIndex: null,
       offset: 0,
     });
+  });
+});
+
+describe("a saved reader's paragraph", () => {
+  const rowKeys = ["row-before", "turn", "row-after"];
+  const saved = {
+    mode: "free-scrolling" as const,
+    anchorMessageId: "turn",
+    anchorIndex: 1,
+    offset: -120,
+    readerAnchorFallbacks: [{ key: "row-after", offset: 300 }],
+  };
+  const readerAnchorReading = {
+    key: "turn",
+    blockId: "text-later",
+    tagName: "P",
+    headFingerprint: contentFingerprint("The paragraph"),
+    occurrence: 0,
+    offsetInRow: 136,
+    rowWidth: 640,
+  };
+
+  afterEach(() => {
+    window.localStorage.clear();
+  });
+
+  it("restores a save from an older client, which has no reading, as it was written", () => {
+    const id = chatIdIdentity("older-save");
+    saveChatTabState({ identity: id, ...saved });
+
+    expect(restoreChatTabStateForMount(id, rowKeys)).toStrictEqual(saved);
+  });
+
+  it("round-trips the reading with the position", () => {
+    const id = chatIdIdentity("reading-save");
+    saveChatTabState({ identity: id, ...saved, readerAnchorReading });
+
+    expect(restoreChatTabStateForMount(id, rowKeys)).toStrictEqual({
+      ...saved,
+      readerAnchorReading,
+    });
+  });
+
+  it("reads nothing from a save whose reading is malformed", () => {
+    const id = chatIdIdentity("malformed-reading");
+    saveChatTabState({
+      identity: id,
+      ...saved,
+      readerAnchorReading: { ...readerAnchorReading, occurrence: -1 },
+    });
+
+    expect(peekSavedChatTabState(id)).toBeNull();
+    expect(restoreChatTabStateForMount(id, rowKeys).mode).toBe("following-end");
   });
 });
 

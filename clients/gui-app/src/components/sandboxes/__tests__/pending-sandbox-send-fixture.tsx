@@ -330,6 +330,7 @@ export const NO_AGENT_SENTENCE = "Codex can't run on api-refactor.";
 
 interface FakeClient {
   readonly hostId: string;
+  readonly getRequestContextUserId: () => string | null;
   readonly requestWithOptions: (
     method: string,
     params: { readonly sha256: string },
@@ -432,6 +433,8 @@ const mocks = vi.hoisted(() => ({
     >(),
   /** Hosts whose client is not available here, as a host not dialled yet. */
   nullClientHosts: new Set<string>(),
+  /** The account every host client's requests go out under; null: the signed-in one. */
+  requestContextUserId: null as string | null,
   /**
    * What the backend answers to the NEXT model read, per host. A query keeps
    * its first answer fixed (like the host catalog's, which never goes stale)
@@ -511,6 +514,7 @@ const clients = vi.hoisted(
       string,
       {
         readonly hostId: string;
+        readonly getRequestContextUserId: () => string | null;
         readonly requestWithOptions: (
           method: string,
           params: { readonly sha256: string },
@@ -529,6 +533,10 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
     if (known !== undefined) return known;
     const created = {
       hostId,
+      getRequestContextUserId: () =>
+        mocks.requestContextUserId ??
+        useAuthStore.getState().contextMetadata?.userId ??
+        null,
       requestWithOptions: (
         method: string,
         params: { readonly sha256: string } | PutFileBlobVariables["request"],
@@ -800,7 +808,7 @@ const hostBinding = vi.hoisted(() => {
     createSandbox: mocks.createSandbox,
     getSandboxCatalogue: () =>
       Promise.resolve({ kind: "ok", catalogue: { providers: [] } }),
-    getSandboxSessionGeneration: () => sandboxSession.generation,
+    getAccountGeneration: () => sandboxSession.generation,
     getTeamEnvironment: () =>
       Promise.resolve<TeamEnvironmentFetchResult>({
         kind: "ok",
@@ -1642,6 +1650,7 @@ beforeEach(() => {
   mocks.rejectFilePut = false;
   mocks.readSetupLog.mockReset();
   mocks.nullClientHosts.clear();
+  mocks.requestContextUserId = null;
   mocks.modelsByHost.clear();
   mocks.modelsByHostProfile.clear();
   mocks.modelReadErrorHosts.clear();

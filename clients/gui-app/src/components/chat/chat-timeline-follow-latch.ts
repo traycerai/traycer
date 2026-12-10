@@ -396,7 +396,8 @@ interface ChatTimelineReaderAnchorRow {
 /** Where the reader was reading: the row the reading line falls in, the block
  *  at that line inside it with the first characters of its text, and that
  *  block's top (the line's, when the row has no block there) in the row and
- *  down from the viewport's top. */
+ *  down from the viewport's top; and the row's width, which laid that block
+ *  out where it is in the row. */
 interface ChatTimelineReaderAnchorReading {
   readonly row: ChatTimelineReaderAnchorRow;
   readonly element: Element | null;
@@ -405,6 +406,7 @@ interface ChatTimelineReaderAnchorReading {
   readonly occurrence?: number;
   readonly offsetInRow: number;
   readonly screenOffset: number;
+  readonly rowWidth: number;
 }
 
 export interface ChatTimelineReaderAnchorCapture {
@@ -596,7 +598,8 @@ type ArmedReaderDeparture =
       readonly source: "gesture";
       readonly direction: ChatTimelineReaderScrollDirection;
       /** False when fresh issue-time geometry proves this gesture cannot move
-       *  in its requested direction (for example, wheel-up at scrollTop=0). */
+       *  in its requested direction (for example, wheel-up at scrollTop=0
+       *  where the ledger had it, `readerGestureMayMove`). */
       readonly blocksAutomaticCorrection: boolean;
       /** Live geometry at the gesture's event, carried with every announced
        *  write since (`noteScrollerMoved`); null when unmeasurable. Its own
@@ -1149,7 +1152,7 @@ interface TailBlock {
 
 const TAIL_BLOCK_HEAD_LENGTH = 64;
 
-function tailBlockHead(node: Element): string {
+export function tailBlockHead(node: Element): string {
   // 4 | 8 is NodeFilter.SHOW_TEXT | NodeFilter.SHOW_CDATA_SECTION, spelled as
   // values so no global is needed, as the list spells it.
   const walker = node.ownerDocument.createTreeWalker(node, 4 | 8);
@@ -1540,7 +1543,7 @@ interface ReaderAnchorLine {
 function readerAnchorReadingAt(
   row: ChatTimelineReaderAnchorRow,
   rowElement: Element,
-  rowTop: number,
+  rowBox: DOMRect,
   { readingY, viewportTop }: ReaderAnchorLine,
 ): ChatTimelineReaderAnchorReading {
   let element: Element | null = null;
@@ -1567,8 +1570,9 @@ function readerAnchorReadingAt(
     blockId: block?.dataset.blockId ?? null,
     head,
     ...(occurrence === undefined ? {} : { occurrence }),
-    offsetInRow: pointTop - rowTop,
+    offsetInRow: pointTop - rowBox.top,
     screenOffset: pointTop - viewportTop,
+    rowWidth: rowBox.width,
   };
 }
 
@@ -1614,7 +1618,7 @@ function captureReaderAnchor(
     const row = { ...identity, screenTop: rect.top - viewport.top };
     rows.push(row);
     if (rect.top <= readingY && rect.bottom > readingY) {
-      reading = readerAnchorReadingAt(row, element, rect.top, {
+      reading = readerAnchorReadingAt(row, element, rect, {
         readingY,
         viewportTop: viewport.top,
       });
@@ -1758,6 +1762,29 @@ function canReaderGestureMove(
   return geometry.scrollHeight - geometry.clientHeight - geometry.scrollTop > 0;
 }
 
+/** Whether a reader gesture can move the view, judged on fresh geometry; an
+ *  unmeasurable view cannot prove it cannot. A gesture away from the end that
+ *  finds the view at the top, below which the ledger last had it, has already
+ *  moved it: a passive wheel can scroll before its dispatch, and its report is
+ *  still to come. Off the end, nothing else moves the view unannounced
+ *  (`expectedScrollTopRef`). */
+function readerGestureMayMove(
+  geometry: ChatTimelineScrollGeometry | null,
+  accountedBeforeInput: number | null,
+  direction: ChatTimelineReaderScrollDirection,
+): boolean {
+  if (geometry === null || canReaderGestureMove(geometry, direction)) {
+    return true;
+  }
+  return (
+    direction === "away-from-end" &&
+    accountedBeforeInput !== null &&
+    !isChatTimelineAtStrictBottom(geometry) &&
+    restingScrollTop(geometry) <
+      accountedBeforeInput - CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
+  );
+}
+
 /**
  * Replaces the rejected render-gated `maintainScrollAtEnd` design entirely.
  *
@@ -1888,6 +1915,11 @@ export function useChatTimelineFollowLatch(
   // a nested scroller owned may never move the transcript: that scroller's
   // `scrollend` ends the wait instead (`handleScrollEnd`).
   const departureAwaitsReportRef = useRef<DepartureAwaitingReport>(null);
+  // Whether an unannounced departure is retiring the list's end command.
+  // Retiring it can finish the list's first-paint scroll, which releases the
+  // scroll report the list held back while it painted: that report is the
+  // departure's own move, arriving before the reader is published as detached.
+  const publishingDepartureRef = useRef(false);
   const armedReaderDepartureRef = useRef<ArmedReaderDeparture>(null);
   const activeCorrectionRef = useRef<ActiveEndCorrection | null>(null);
   const pendingEndCorrectionScrollRef = useRef<Promise<void> | null>(null);
@@ -2591,8 +2623,11 @@ export function useChatTimelineFollowLatch(
         liveGeometry !== null && isChatTimelineGeometryMeasurable(liveGeometry)
           ? liveGeometry
           : null;
-      const blocksAutomaticCorrection =
-        geometry === null || canReaderGestureMove(geometry, intent.direction);
+      const blocksAutomaticCorrection = readerGestureMayMove(
+        geometry,
+        accountedBeforeInput,
+        intent.direction,
+      );
       const isTouchContact =
         armedReaderDepartureRef.current?.source === "touch";
       startReaderAnchorTravel(
@@ -2783,7 +2818,9 @@ export function useChatTimelineFollowLatch(
       }
       readerDepartureScrollTopRef.current = geometry.scrollTop;
       departureAwaitsReportRef.current = null;
+      publishingDepartureRef.current = true;
       supersedePendingEndCorrection();
+      publishingDepartureRef.current = false;
       onReaderGestureRef.current?.({
         direction: "away-from-end",
         freezeInFlightScroll: true,
@@ -3735,7 +3772,9 @@ export function useChatTimelineFollowLatch(
   const observeLiveGeometry = useCallback((): void => {
     if (isConcealedFromReader()) return;
     noteReaderAnchorActivity();
-    judgeLiveGeometry();
+    // Judged as a following reader's drift, the departure's own move would
+    // take the reader back to the end they are leaving.
+    if (!publishingDepartureRef.current) judgeLiveGeometry();
   }, [isConcealedFromReader, judgeLiveGeometry, noteReaderAnchorActivity]);
 
   // The reader reached the end they asked for while the transcript held

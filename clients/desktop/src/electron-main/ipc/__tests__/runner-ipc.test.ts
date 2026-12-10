@@ -1348,8 +1348,7 @@ describe("RunnerIpcBridge", () => {
       });
       const beforeStaleEnd = presentationPayloads(windowA).length;
 
-      windowA.setDestroyed(true);
-      eventA.sender.destroy();
+      // A's attempt is superseded: ending it from its live window leaves B's.
       await cancel(eventA, attemptA);
       expect(presentationPayloads(windowA)).toHaveLength(beforeStaleEnd);
       expect(latestPresentation(windowB)).toMatchObject({

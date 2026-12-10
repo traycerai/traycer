@@ -113,6 +113,13 @@ export type EnvironmentRemovedProfile = NonNullable<
   ProvidersListResponse["removedProfiles"]
 >[number];
 
+/** An old id and the record, listed or removed, it answers to. */
+export interface EnvironmentAccountAlias {
+  readonly providerId: string;
+  readonly oldProfileId: string;
+  readonly profileId: string;
+}
+
 export interface EnvironmentProfileRecords {
   readonly profileSyncEnabled: boolean;
   /** Each row lists the environment's aliases that name it. */
@@ -122,6 +129,12 @@ export interface EnvironmentProfileRecords {
   }[];
   readonly removedProfiles: readonly EnvironmentRemovedProfile[];
   readonly providerKeys: readonly EnvironmentProviderKeyRecord[];
+  /**
+   * Every old id that answers to one record, listed or removed, for a caller that is no computer:
+   * each environment alias, and a computer's alias when no environment alias names its id, the id is
+   * no record's own, and every computer's alias for it names the same record.
+   */
+  readonly accountAliases: readonly EnvironmentAccountAlias[];
 }
 
 export type ProfileRecordListResult =
@@ -220,6 +233,7 @@ const recordAliasSchema = z.strictObject({
   oldProfileId: profileIdSchema,
   profileId: profileIdSchema,
 });
+type RecordAlias = z.infer<typeof recordAliasSchema>;
 const providerKeyListRowSchema = z
   .strictObject({
     profileId: profileIdSchema,
@@ -390,6 +404,7 @@ export async function readProfileRecordsViaHttp(
         providers: [],
         removedProfiles: [],
         providerKeys: [],
+        accountAliases: [],
       },
     };
   const { records, removed, aliases } = parsed.data;
@@ -453,13 +468,66 @@ export async function readProfileRecordsViaHttp(
         profileId: entry.profileId,
         aliases: aliasesOf(entry.harnessId, entry.profileId),
       })),
+      accountAliases: accountAliasesOf(
+        aliases,
+        new Set(
+          [...records, ...removed].map(
+            (entry) => `${entry.harnessId}:${entry.profileId}`,
+          ),
+        ),
+      ),
     },
   };
+}
+
+/**
+ * A computer's alias names an id that computer stored. With no computer in view authn refuses an id
+ * that computers gave to two records (`profile_record_alias_ambiguous`), and a record's own id is
+ * that record's whatever an alias says.
+ */
+function accountAliasesOf(
+  aliases: readonly RecordAlias[],
+  recordIds: ReadonlySet<string>,
+): EnvironmentAccountAlias[] {
+  const environment = aliases.filter(
+    (alias) => alias.sourceScope === "environment",
+  );
+  const environmentIds = new Set(
+    environment.map((alias) => `${alias.harnessId}:${alias.oldProfileId}`),
+  );
+  // null once two computers' aliases name two records.
+  const computers = new Map<string, RecordAlias | null>();
+  for (const alias of aliases) {
+    const id = `${alias.harnessId}:${alias.oldProfileId}`;
+    if (
+      alias.sourceScope === "environment" ||
+      environmentIds.has(id) ||
+      recordIds.has(id)
+    )
+      continue;
+    const earlier = computers.get(id);
+    computers.set(
+      id,
+      earlier === undefined ||
+        (earlier !== null && earlier.profileId === alias.profileId)
+        ? alias
+        : null,
+    );
+  }
+  return [
+    ...environment,
+    ...[...computers.values()].filter((alias) => alias !== null),
+  ].map((alias) => ({
+    providerId: providerOf(alias.harnessId),
+    oldProfileId: alias.oldProfileId,
+    profileId: alias.profileId,
+  }));
 }
 
 export async function signOutProfileRecordViaHttp(
   authnBaseUrl: string,
   bearerToken: string,
+  signInCurrent: () => boolean,
   environmentId: string,
   providerId: string,
   profileId: string,
@@ -469,6 +537,7 @@ export async function signOutProfileRecordViaHttp(
   const answer = await writeRecord(
     authnBaseUrl,
     bearerToken,
+    signInCurrent,
     environmentId,
     providerId,
     profileId,
@@ -483,6 +552,7 @@ export async function signOutProfileRecordViaHttp(
 export async function removeProfileRecordViaHttp(
   authnBaseUrl: string,
   bearerToken: string,
+  signInCurrent: () => boolean,
   environmentId: string,
   providerId: string,
   profileId: string,
@@ -492,6 +562,7 @@ export async function removeProfileRecordViaHttp(
   const answer = await writeRecord(
     authnBaseUrl,
     bearerToken,
+    signInCurrent,
     environmentId,
     providerId,
     profileId,
@@ -506,6 +577,7 @@ export async function removeProfileRecordViaHttp(
 export async function nameProfileRecordViaHttp(
   authnBaseUrl: string,
   bearerToken: string,
+  signInCurrent: () => boolean,
   environmentId: string,
   providerId: string,
   profileId: string,
@@ -516,6 +588,7 @@ export async function nameProfileRecordViaHttp(
   const answer = await writeRecord(
     authnBaseUrl,
     bearerToken,
+    signInCurrent,
     environmentId,
     providerId,
     profileId,
@@ -545,9 +618,11 @@ function actionResult(
   return { kind: "ok", ...parsed.data };
 }
 
+/** No request after the first goes once `signInCurrent` says its sign-in ended. */
 async function writeRecord(
   authnBaseUrl: string,
   bearerToken: string,
+  signInCurrent: () => boolean,
   environmentId: string,
   providerId: string,
   profileId: string,
@@ -559,8 +634,7 @@ async function writeRecord(
   if (!profileIdSchema.safeParse(profileId).success) return null;
   const harnessId = harnessOf(providerId);
   return writeForExpectedHost(
-    environmentId,
-    expectedHost,
+    { environmentId, expectedHost },
     (hostId) =>
       callRecord(
         authnBaseUrl,
@@ -572,5 +646,6 @@ async function writeRecord(
         callerSignal,
       ),
     (answer) => answer !== null && isHostNotBound(answer.status, answer.body),
+    signInCurrent,
   );
 }

@@ -1,6 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { useTheme } from "next-themes";
-import { Toaster as Sonner, type ToasterProps } from "sonner";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { Toaster as Sonner, toast, type ToasterProps } from "sonner";
+import { flushSync } from "react-dom";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { DismissableLayer } from "radix-ui/internal";
 import {
   CircleCheckIcon,
@@ -11,6 +19,7 @@ import {
 import { ProgressToastIcon } from "@/components/ui/progress-toast-icon";
 import { cn } from "@/lib/utils";
 import { isMobileApp } from "@/lib/mobile-app";
+import { getResolvedTheme, subscribeResolvedTheme } from "@/lib/theme-applier";
 import { APP_HEADER_HEIGHT } from "@/components/layout/header/app-header-height";
 import {
   listTileRects,
@@ -22,9 +31,9 @@ import {
   type ToasterAnchor,
   type ToasterSize,
 } from "@/components/ui/toaster-anchor";
-// Where the close button sits on a touch device. A stylesheet, not classes:
-// sonner injects its own CSS unlayered, which outranks every Tailwind utility
-// (see the file).
+// Unlayered overrides for sonner's runtime-injected stylesheet (touch close
+// button placement, modal pointer-events, and description colour - see the
+// file).
 import "./sonner.css";
 
 const TOAST_CLASS_NAME = cn("cn-toast", "group/toast");
@@ -98,8 +107,24 @@ const MOBILE_APP_TOASTER_TOP = `calc(var(--safe-area-inset-top) + ${APP_HEADER_H
 const MOBILE_APP_TOASTER_OFFSET = { top: MOBILE_APP_TOASTER_TOP };
 
 const Toaster = ({ ...props }: ToasterProps) => {
-  const { theme = "system" } = useTheme();
-  const toasterTheme = normalizeToasterTheme(theme);
+  const [accountGeneration, setAccountGeneration] = useState(0);
+  // Clear the outgoing account's toasts before effects announce the new state.
+  useLayoutEffect(
+    () =>
+      useAuthStore.subscribe((next, previous) => {
+        if (next.contextMetadata?.userId !== previous.contextMetadata?.userId) {
+          toast.dismiss();
+          // Retire Sonner's pending dismissals before a new account can reuse an id.
+          flushSync(() => setAccountGeneration((generation) => generation + 1));
+        }
+      }),
+    [],
+  );
+  const resolvedTheme = useSyncExternalStore(
+    subscribeResolvedTheme,
+    getResolvedTheme,
+    getResolvedTheme,
+  );
   const sectionRef = useRef<HTMLElement | null>(null);
   // Sonner mounts the `<ol>` only while a toast exists (see the selector
   // comment above), so this is also the "is a toast currently visible" flag
@@ -145,7 +170,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
     return () => {
       observer.disconnect();
     };
-  }, []);
+  }, [accountGeneration]);
 
   useEffect(() => subscribeTileRects(recomputeAnchor), [recomputeAnchor]);
 
@@ -156,8 +181,8 @@ const Toaster = ({ ...props }: ToasterProps) => {
       onPointerDownCapture={allowErrorToastTextSelection}
     >
       <Sonner
+        key={accountGeneration}
         ref={sectionRef}
-        theme={toasterTheme}
         className="toaster group"
         icons={{
           success: <CircleCheckIcon className="size-4" />,
@@ -182,6 +207,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
           },
         }}
         {...props}
+        theme={props.theme ?? resolvedTheme}
         closeButton={props.closeButton ?? true}
         position={
           props.position ?? (mobileApp ? MOBILE_APP_TOASTER_ANCHOR : anchor)
@@ -226,19 +252,6 @@ function activateNotificationToastSurface(
 
   if (action === undefined || action === null) return;
   action.click();
-}
-
-function normalizeToasterTheme(
-  theme: string | undefined,
-): ToasterProps["theme"] {
-  if (isValidToasterTheme(theme)) return theme;
-  return "system";
-}
-
-function isValidToasterTheme(
-  theme: string | undefined,
-): theme is "light" | "dark" | "system" {
-  return theme === "light" || theme === "dark" || theme === "system";
 }
 
 export { Toaster };

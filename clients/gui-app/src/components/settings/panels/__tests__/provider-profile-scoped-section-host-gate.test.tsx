@@ -6,7 +6,6 @@ import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-envi
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   NO_NOTICES,
-  NO_OVERRIDES,
   NO_REVIEW,
   PersonalPageContext,
 } from "@/components/settings/personal/personal-page-context";
@@ -174,7 +173,6 @@ function renderSection(
               pick: PERSONAL_PICK,
               state: { kind: "unknown" },
               hostName,
-              localOverrides: NO_OVERRIDES,
               hostId: "host-1",
               client: null,
               notices: NO_NOTICES,

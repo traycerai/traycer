@@ -299,6 +299,10 @@ export function pendingSandboxSendFacts(
       ),
     terminalDisposition: stored?.ended === true,
     stopRequested: stored?.stopRequested === true,
+    // Whether the send's account is present, for every effect it gates. A
+    // send finishes for the account that queued it and never goes out under
+    // another: that is asked at each send itself (`sendsAsQueueOwner`), on
+    // the account the request goes out under.
     accountActive:
       (useAuthStore.getState().profile?.userId ?? null) === send.userId,
     owns: ownsPendingSandboxSend(id),

@@ -48,10 +48,7 @@ import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import type {
-  EnvironmentStatusResponseV13,
-  LocalOverride,
-} from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import {
   usePersonalRowNotes,
@@ -73,7 +70,7 @@ import {
 
 const HOST_ID = "host-a";
 const HOST_NAME = "dev-box";
-const STATUS_METHODS = ["environment.status", "environment.localOverrides"];
+const STATUS_METHODS = ["environment.status"];
 
 afterEach(() => {
   cleanup();
@@ -81,27 +78,6 @@ afterEach(() => {
   scopeOverrides.current = {};
   useSettingsEnvironmentPickStore.setState({ pick: null });
 });
-
-function variableOverride(key: string): LocalOverride {
-  return {
-    target: { kind: "variable", key },
-    os: "any",
-    value: "local-value",
-    setAt: 1,
-  };
-}
-
-function envOverrideOverride(
-  key: string,
-  providerId: "claude-code" | "codex",
-): LocalOverride {
-  return {
-    target: { kind: "env_override", providerId, key },
-    os: "any",
-    value: "local-value",
-    setAt: 1,
-  };
-}
 
 interface HostCalls {
   status: number;
@@ -116,12 +92,8 @@ function RowNotesProbe(props: {
   const notes = usePersonalRowNotes(props.target);
   return (
     <ul data-testid="row-notes">
-      {[...notes.entries()].map(([key, note]) => (
-        <li key={key}>
-          {note.kind === "pending"
-            ? `${key}: Pending`
-            : `${key}: ${note.hostName} uses: ${note.value}`}
-        </li>
+      {[...notes.keys()].map((key) => (
+        <li key={key}>{`${key}: Pending`}</li>
       ))}
     </ul>
   );
@@ -166,7 +138,6 @@ function renderFrame(options: {
   /** `null` records nothing: no handshake has completed yet. */
   readonly methods: readonly string[] | null;
   readonly status: EnvironmentStatusResponseV13;
-  readonly overrides: readonly LocalOverride[];
   readonly target: PersonalRowNotesTarget;
 }): HostCalls {
   const calls: HostCalls = { status: 0 };
@@ -175,7 +146,6 @@ function renderFrame(options: {
       calls.status += 1;
       return options.status;
     },
-    "environment.localOverrides": () => ({ overrides: [...options.overrides] }),
   };
   const { client } = buildEnvironmentClient({ hostId: HOST_ID, handlers });
   if (options.methods !== null) {
@@ -210,7 +180,6 @@ describe("<PersonalPageFrame /> on a host that does not advertise environment.st
       section: "shell",
       methods: ["host.status"],
       status: environmentStatusFixture({}),
-      overrides: [],
       target: VARIABLE_TARGET,
     });
     const line = await screen.findByTestId("personal-page-read-only");
@@ -243,7 +212,6 @@ describe("<PersonalPageFrame /> on a host with a ready status", () => {
           pendingUploadFixture({ kind: "variable", key: "WAITING" }),
         ],
       }),
-      overrides: [],
       target: VARIABLE_TARGET,
     });
     await screen.findByText("WAITING: Pending");
@@ -258,7 +226,6 @@ describe("<PersonalPageFrame /> on a host with a ready status", () => {
       section: "shell",
       methods: STATUS_METHODS,
       status: environmentStatusFixture({ principal: null }),
-      overrides: [],
       target: VARIABLE_TARGET,
     });
     await vi.waitFor(() => {
@@ -274,7 +241,6 @@ describe("<PersonalPageFrame /> on a host with a ready status", () => {
       section: "shell",
       methods: null,
       status: environmentStatusFixture({}),
-      overrides: [],
       target: VARIABLE_TARGET,
     });
     expect(
@@ -327,7 +293,6 @@ describe("<PersonalPageFrame /> around a page that is not a Personal page", () =
       status: environmentStatusFixture({
         items: [itemStatusFixture({ kind: "variable", key: "LOG_LEVEL" })],
       }),
-      overrides: [variableOverride("LOG_LEVEL")],
       target: VARIABLE_TARGET,
     });
     await vi.waitFor(() => {
@@ -409,91 +374,13 @@ describe("<PersonalPageFrame /> for a Local Secrets page below the minimum", () 
   });
 });
 
-// `environment.localOverrides` and `pendingUploads` come from the fake host
-// above, which drives these rows.
-describe("usePersonalRowNotes (localOverrides and pendingUploads from the fake host)", () => {
+describe("usePersonalRowNotes (pendingUploads from the fake host)", () => {
   function notes(): string[] {
     return within(screen.getByTestId("row-notes"))
       .queryAllByRole("listitem")
       .map((item) => item.textContent)
       .sort();
   }
-
-  const CLAUDE_ENV_TARGET = {
-    kind: "env_override",
-    providerId: "claude-code",
-    keyPrefix: "claude:",
-  } as const;
-
-  it("notes a provider's own variable on the host that holds it", async () => {
-    renderFrame({
-      section: "providers",
-      methods: STATUS_METHODS,
-      status: environmentStatusFixture({
-        items: [
-          itemStatusFixture({
-            kind: "env_override",
-            key: "claude:ANTHROPIC_BASE_URL",
-          }),
-        ],
-      }),
-      overrides: [envOverrideOverride("ANTHROPIC_BASE_URL", "claude-code")],
-      target: CLAUDE_ENV_TARGET,
-    });
-    await vi.waitFor(() => {
-      expect(notes()).toEqual([
-        "ANTHROPIC_BASE_URL: dev-box uses: local-value",
-      ]);
-    });
-  });
-
-  it("notes no own value for a variable: the environment's is used on every host", async () => {
-    renderFrame({
-      section: "shell",
-      methods: STATUS_METHODS,
-      status: environmentStatusFixture({
-        items: [itemStatusFixture({ kind: "variable", key: "LOG_LEVEL" })],
-        // The pending note proves the page rendered what it read; the
-        // variable's own value beside it must not produce a note.
-        pendingUploads: [
-          pendingUploadFixture({ kind: "variable", key: "WAITING" }),
-        ],
-      }),
-      overrides: [variableOverride("LOG_LEVEL")],
-      target: VARIABLE_TARGET,
-    });
-    await vi.waitFor(() => {
-      expect(notes()).toEqual(["WAITING: Pending"]);
-    });
-  });
-
-  it("ignores an override of another provider or target kind", async () => {
-    renderFrame({
-      section: "providers",
-      methods: STATUS_METHODS,
-      status: environmentStatusFixture({
-        items: [
-          itemStatusFixture({
-            kind: "env_override",
-            key: "claude:ANTHROPIC_BASE_URL",
-          }),
-        ],
-      }),
-      // The provider's own note appearing proves the overrides were read;
-      // the other provider's and the variable beside it make no note.
-      overrides: [
-        envOverrideOverride("ANTHROPIC_BASE_URL", "claude-code"),
-        envOverrideOverride("OPENAI_BASE_URL", "codex"),
-        variableOverride("LOG_LEVEL"),
-      ],
-      target: CLAUDE_ENV_TARGET,
-    });
-    await vi.waitFor(() => {
-      expect(notes()).toEqual([
-        "ANTHROPIC_BASE_URL: dev-box uses: local-value",
-      ]);
-    });
-  });
 
   it("notes an edit still waiting for its receipt as Pending", async () => {
     renderFrame({
@@ -513,7 +400,6 @@ describe("usePersonalRowNotes (localOverrides and pendingUploads from the fake h
           }),
         ],
       }),
-      overrides: [],
       target: VARIABLE_TARGET,
     });
     await vi.waitFor(() => {
@@ -521,7 +407,7 @@ describe("usePersonalRowNotes (localOverrides and pendingUploads from the fake h
     });
   });
 
-  it("reads a provider's Env by its own target: its overrides, and pending keys without the harness prefix", async () => {
+  it("reads a provider's Env by its own target: pending keys without the harness prefix", async () => {
     renderFrame({
       section: "shell",
       methods: STATUS_METHODS,
@@ -531,48 +417,10 @@ describe("usePersonalRowNotes (localOverrides and pendingUploads from the fake h
           pendingUploadFixture({ kind: "env_override", key: "codex:OTHER" }),
         ],
       }),
-      overrides: [
-        envOverrideOverride("ANTHROPIC_BASE_URL", "claude-code"),
-        envOverrideOverride("OPENAI_BASE_URL", "codex"),
-        variableOverride("LOG_LEVEL"),
-      ],
-      target: {
-        kind: "env_override",
-        providerId: "claude-code",
-        keyPrefix: "claude:",
-      },
+      target: { kind: "env_override", keyPrefix: "claude:" },
     });
     await vi.waitFor(() => {
-      expect(notes()).toEqual([
-        "ANTHROPIC_BASE_URL: dev-box uses: local-value",
-        "WAITING: Pending",
-      ]);
-    });
-  });
-
-  it("lets Pending win over Overridden for the same key", async () => {
-    renderFrame({
-      section: "providers",
-      methods: STATUS_METHODS,
-      status: environmentStatusFixture({
-        pendingUploads: [
-          pendingUploadFixture({
-            kind: "env_override",
-            key: "claude:ANTHROPIC_BASE_URL",
-          }),
-        ],
-      }),
-      overrides: [
-        envOverrideOverride("ANTHROPIC_BASE_URL", "claude-code"),
-        envOverrideOverride("OPENAI_BASE_URL", "claude-code"),
-      ],
-      target: CLAUDE_ENV_TARGET,
-    });
-    await vi.waitFor(() => {
-      expect(notes()).toEqual([
-        "ANTHROPIC_BASE_URL: Pending",
-        "OPENAI_BASE_URL: dev-box uses: local-value",
-      ]);
+      expect(notes()).toEqual(["WAITING: Pending"]);
     });
   });
 });
@@ -611,7 +459,6 @@ describe("<PersonalPageFrame /> around a page that reads the variables", () => {
           reads.status += 1;
           return facts.status;
         },
-        "environment.localOverrides": () => ({ overrides: [] }),
         "config.env.list": () => {
           reads.variables += 1;
           return { entries: [{ key: "LOG_LEVEL", value: "error" }] };

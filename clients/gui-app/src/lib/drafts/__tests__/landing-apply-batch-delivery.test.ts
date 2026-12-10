@@ -9,13 +9,22 @@ import type {
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import {
   applyIncomingDraftDocument,
+  LANDING_APPLY_WINDOW_MS,
   resetDraftMirrorCoordinatorForTests,
+  settleLandingAppliesForTests,
 } from "@/lib/drafts/draft-mirror-coordinator";
 import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
+import { typed } from "@/lib/drafts/__tests__/draft-listing-test-support";
 import { installDesktopLandingSends } from "@/lib/persist/landing-sends-port";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { EMPTY_LANDING_DRAFT_CONTENT } from "@/stores/home/landing-draft-content";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { watchLandingDraftOpen } from "@/stores/home/landing-draft-owner-watch";
+import {
+  applyLandingHostDocuments,
+  applyLandingHostDocument,
+  LANDING_DRAFT_PERSIST_KEY,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
 
 const HOST_ID = "host-held-batch";
 const DRAFT_ID = "draft-held-batch";
@@ -121,6 +130,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   useAuthStore.setState({ contextMetadata: null });
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   resetLandingDraftRetirementsForTests();
@@ -135,9 +145,6 @@ it.each([
   async ({ switchedTo, expected }) => {
     const main = installMain();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    onTestFinished(() => {
-      vi.useRealTimers();
-    });
     let settled = false;
     const applied = applyIncomingDraftDocument(document).then(() => {
       settled = true;
@@ -165,3 +172,237 @@ it.each([
     ).toBe(false);
   },
 );
+
+it("writes a landing turn once and preserves sequential order and last-write wins", async () => {
+  installMain();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const documents = [
+    { ...document, draftId: "batch-first", lastTouchedAt: 1 },
+    { ...document, draftId: "batch-same", revision: 1, lastTouchedAt: 2 },
+    {
+      ...document,
+      draftId: "batch-same",
+      revision: 2,
+      lastTouchedAt: 3,
+    },
+    { ...document, draftId: "batch-last", lastTouchedAt: 4 },
+  ];
+
+  for (const row of documents)
+    applyLandingHostDocument(row, row.portable.content);
+  const sequential = useLandingDraftStore.getState();
+  const expected = {
+    ids: sequential.drafts.map((draft) => draft.id),
+    revisions: sequential.drafts.map((draft) => draft.hostRevision),
+    activeDraftId: sequential.activeDraftId,
+    resumeDraftId: sequential.resumeDraftId,
+  };
+
+  useLandingDraftStore.setState({
+    drafts: [],
+    activeDraftId: null,
+    resumeDraftId: null,
+  });
+  expect(useLandingDraftStore.getState().drafts).toEqual([]);
+  let notifications = 0;
+  const unsubscribe = useLandingDraftStore.subscribe(() => {
+    notifications += 1;
+  });
+  onTestFinished(unsubscribe);
+  const applies = documents.map((row) => applyIncomingDraftDocument(row));
+  await vi.advanceTimersByTimeAsync(0);
+  await vi.advanceTimersByTimeAsync(16);
+  await Promise.all(applies);
+
+  const actual = useLandingDraftStore.getState();
+  expect(actual.drafts.map((draft) => draft.id)).toEqual(expected.ids);
+  expect(notifications).toBe(1);
+  expect({
+    ids: actual.drafts.map((draft) => draft.id),
+    revisions: actual.drafts.map((draft) => draft.hostRevision),
+    activeDraftId: actual.activeDraftId,
+    resumeDraftId: actual.resumeDraftId,
+  }).toEqual(expected);
+  expect(
+    actual.drafts.find((draft) => draft.id === "batch-same")?.hostRevision,
+  ).toBe(2);
+});
+
+it("writes rows around a dirty merge and keeps local content with host placement", async () => {
+  installMain();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const localContent = typed("local edit");
+  const hostContent = typed("host copy");
+  applyLandingHostDocument(
+    {
+      ...document,
+      draftId: "dirty-middle",
+      portable: { ...document.portable, content: hostContent },
+    },
+    hostContent,
+  );
+  useLandingDraftStore.setState((state) => ({
+    drafts: state.drafts.map((draft) =>
+      draft.id === "dirty-middle"
+        ? {
+            ...draft,
+            content: localContent,
+            generation: draft.syncedGeneration + 1,
+          }
+        : draft,
+    ),
+  }));
+  const documents: DraftDocument[] = [
+    { ...document, draftId: "before-dirty" },
+    {
+      ...document,
+      draftId: "dirty-middle",
+      revision: 4,
+      lastTouchedAt: 40,
+      adoption: { state: "adopted", hostId: "new-placement-host" },
+      portable: { ...document.portable, content: hostContent },
+    },
+    { ...document, draftId: "after-dirty" },
+  ];
+  const applies = documents.map((row) => applyIncomingDraftDocument(row));
+  await vi.advanceTimersByTimeAsync(0);
+  await vi.advanceTimersByTimeAsync(16);
+  await Promise.all(applies);
+
+  const rows = useLandingDraftStore.getState().drafts;
+  expect(rows.map((draft) => draft.id)).toEqual([
+    "dirty-middle",
+    "before-dirty",
+    "after-dirty",
+  ]);
+  expect(rows.find((draft) => draft.id === "dirty-middle")).toMatchObject({
+    content: localContent,
+    lastTouchedAt: 1,
+    adoption: { state: "adopted", hostId: "new-placement-host" },
+    hostRevision: 4,
+  });
+});
+
+it("refuses an older document without interrupting the other rows in its turn", async () => {
+  installMain();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const current = { ...document, draftId: "revision-fenced", revision: 3 };
+  applyLandingHostDocument(current, current.portable.content);
+  const older = { ...current, revision: 2, lastTouchedAt: 0 };
+  const documents = [
+    { ...document, draftId: "revision-before" },
+    older,
+    { ...document, draftId: "revision-after" },
+  ];
+  const applies = documents.map((row) => applyIncomingDraftDocument(row));
+  await vi.advanceTimersByTimeAsync(0);
+  await vi.advanceTimersByTimeAsync(16);
+  await Promise.all(applies);
+
+  expect(applyLandingHostDocuments([older])).toEqual([{ taken: false }]);
+  expect(
+    useLandingDraftStore.getState().drafts.map((draft) => draft.id),
+  ).toEqual(["revision-fenced", "revision-before", "revision-after"]);
+  expect(
+    useLandingDraftStore
+      .getState()
+      .drafts.find((draft) => draft.id === "revision-fenced")?.hostRevision,
+  ).toBe(3);
+});
+
+it("abandons the old turn on reset and gives the next turn its own window", async () => {
+  installMain();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const halfTurn = LANDING_APPLY_WINDOW_MS / 2;
+  const abandoned = applyIncomingDraftDocument(document);
+  await vi.advanceTimersByTimeAsync(halfTurn);
+  const oldTurn = settleLandingAppliesForTests();
+  resetDraftMirrorCoordinatorForTests();
+  await Promise.all([oldTurn, abandoned]);
+
+  const next = applyIncomingDraftDocument({
+    ...document,
+    draftId: "next-turn",
+  });
+  await vi.advanceTimersByTimeAsync(halfTurn);
+  expect(useLandingDraftStore.getState().drafts).toEqual([]);
+
+  await vi.advanceTimersByTimeAsync(halfTurn);
+  await next;
+  expect(useLandingDraftStore.getState().drafts.map(({ id }) => id)).toEqual([
+    "next-turn",
+  ]);
+});
+
+it("publishes a draft's close to its stage owner before a same-turn reopen", async () => {
+  installMain();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  applyLandingHostDocument(document, document.portable.content);
+  const onGone = vi.fn();
+  onTestFinished(watchLandingDraftOpen(document.draftId)(onGone));
+  expect(onGone).not.toHaveBeenCalled();
+
+  const closed = applyIncomingDraftDocument({
+    ...document,
+    revision: 4,
+    portable: { ...document.portable, closed: true },
+  });
+  const reopened = applyIncomingDraftDocument({ ...document, revision: 5 });
+  await vi.advanceTimersByTimeAsync(LANDING_APPLY_WINDOW_MS);
+  await Promise.all([closed, reopened]);
+
+  expect(onGone).toHaveBeenCalledOnce();
+  expect(useLandingDraftStore.getState().drafts[0]).toMatchObject({
+    closed: false,
+    hostRevision: 5,
+  });
+});
+
+it("rejects a failed dirty merge without rejecting or skipping its neighbours", async () => {
+  installMain();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  applyLandingHostDocument(document, document.portable.content);
+  useLandingDraftStore.setState((state) => ({
+    drafts: state.drafts.map((draft) => ({ ...draft, generation: 1 })),
+  }));
+
+  const failure = new DOMException("Quota exceeded", "QuotaExceededError");
+  const setItem = Storage.prototype.setItem.bind(window.localStorage);
+  let failed = false;
+  const storage = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation((key, value) => {
+      if (
+        !failed &&
+        key === LANDING_DRAFT_PERSIST_KEY &&
+        value.includes("quota-test-host")
+      ) {
+        failed = true;
+        throw failure;
+      }
+      setItem(key, value);
+    });
+  onTestFinished(() => storage.mockRestore());
+
+  const results = Promise.allSettled([
+    applyIncomingDraftDocument({ ...document, draftId: "quota-before" }),
+    applyIncomingDraftDocument({
+      ...document,
+      revision: 4,
+      adoption: { state: "adopted", hostId: "quota-test-host" },
+    }),
+    applyIncomingDraftDocument({ ...document, draftId: "quota-after" }),
+  ]);
+  await vi.advanceTimersByTimeAsync(LANDING_APPLY_WINDOW_MS);
+
+  expect(await results).toEqual([
+    { status: "fulfilled", value: undefined },
+    { status: "rejected", reason: failure },
+    { status: "fulfilled", value: undefined },
+  ]);
+  expect(useLandingDraftStore.getState().drafts.map(({ id }) => id)).toEqual([
+    document.draftId,
+    "quota-before",
+    "quota-after",
+  ]);
+});

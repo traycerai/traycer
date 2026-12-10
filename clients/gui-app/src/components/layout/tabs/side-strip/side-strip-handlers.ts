@@ -1,4 +1,4 @@
-import { useMemo, type KeyboardEvent } from "react";
+import { useCallback, useMemo, type KeyboardEvent } from "react";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import { VERTICAL_STRIP_AXIS } from "@/components/epic-canvas/dnd/strip-axis";
 import { listNavigationKey } from "@/lib/keybindings/list-navigation-key";
@@ -80,6 +80,15 @@ export function useSideStripHandlers(
     onSetTaskPinned,
     onTaskPinMenuOpen,
   } = controller;
+  // Its own callback: made inside the object below, it would change with the
+  // pin batch and hand every row new props.
+  const splitWithMotion = useCallback(
+    (id: TabSplitCommandId, tab: HeaderTab) => {
+      prepareSplitMotion(tab);
+      onSplitCommand(id, tab);
+    },
+    [onSplitCommand],
+  );
   return useMemo(
     () => ({
       onClose,
@@ -88,10 +97,7 @@ export function useSideStripHandlers(
       onDuplicateTab,
       onOpenInNewWindow,
       canOpenInNewWindow,
-      onSplitCommand: (id: TabSplitCommandId, tab: HeaderTab) => {
-        prepareSplitMotion(tab);
-        onSplitCommand(id, tab);
-      },
+      onSplitCommand: splitWithMotion,
       taskPinnedStates,
       pendingSetPinnedEpicIds,
       onSetTaskPinned,
@@ -104,7 +110,7 @@ export function useSideStripHandlers(
       onDuplicateTab,
       onOpenInNewWindow,
       canOpenInNewWindow,
-      onSplitCommand,
+      splitWithMotion,
       taskPinnedStates,
       pendingSetPinnedEpicIds,
       onSetTaskPinned,

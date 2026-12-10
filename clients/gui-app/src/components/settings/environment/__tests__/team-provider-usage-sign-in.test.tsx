@@ -16,6 +16,7 @@ import {
   teamProfileRecord,
   teamProfileRecordHttpBoundary,
   teamProfileRecordsBody,
+  teamProfileRecordsBodyWithHistory,
   type TeamBoundaryPageHarness,
   type TeamPageRole,
 } from "./team-configuration-test-support";
@@ -48,6 +49,10 @@ const loginHostIds = loginRequests.hostIds;
 const VIEWING_HOST_ID = reachableHost.hostId;
 const TEAM_PROFILE_ID = "agy-team";
 const SIGN_IN_LINE = "Sign in to see usage";
+/** The viewing host's own id for an account the team records under another. */
+const HOST_LOCAL_PROFILE_ID = "00000000-0000-4000-8000-000000000601";
+const ALIASED_RECORD_ID = "00000000-0000-4000-8000-000000000602";
+const OTHER_COMPUTER_ID = "a3d5e7f9-1b2c-4d6e-8f90-5a4b3c2d1e0f";
 
 const TEAM_RECORD = teamProfileRecord({
   profileId: TEAM_PROFILE_ID,
@@ -63,6 +68,7 @@ beforeEach(() => {
   useProvidersFocusStore.setState(useProvidersFocusStore.getInitialState());
   loginRequests.hostIds.length = 0;
   hostPersonNotice.current = null;
+  hostProfileId.current = TEAM_PROFILE_ID;
 });
 
 afterEach(() => {
@@ -71,6 +77,9 @@ afterEach(() => {
 });
 
 const hostPersonNotice: { current: "waiting" | null } = { current: null };
+
+/** The id the viewing host lists the profile under, and the plan is linked by. */
+const hostProfileId: { current: string } = { current: TEAM_PROFILE_ID };
 
 const listedHosts: { current: readonly EnvironmentHostRecordV12[] } = {
   current: [],
@@ -93,7 +102,7 @@ async function mountTeamAntigravity(
       "environment.plans.list": () => ({
         plans: [
           {
-            profileId: TEAM_PROFILE_ID,
+            profileId: hostProfileId.current,
             harness: "antigravity",
             status: "linked" as const,
             linkedBy: { name: "Ada", you: false },
@@ -108,7 +117,7 @@ async function mountTeamAntigravity(
             usageReporting: true,
             profiles: [
               teamProviderProfile({
-                profileId: TEAM_PROFILE_ID,
+                profileId: hostProfileId.current,
                 label: "Team Antigravity",
                 authStatus: "authenticated",
                 personNotice: hostPersonNotice.current,
@@ -193,6 +202,71 @@ describe("team Providers usage sign-in", () => {
         },
       ]);
     });
+  });
+
+  /** The page once the records, which alias the host's id to one, have drawn. */
+  async function mountWithAliasedHostProfile(sourceScope: string) {
+    hostProfileId.current = HOST_LOCAL_PROFILE_ID;
+    const harness = await mountTeamAntigravity("editor", [reachableHost]);
+    teamProfileRecordHttpBoundary.list = {
+      status: 200,
+      body: teamProfileRecordsBodyWithHistory(
+        [
+          teamProfileRecord({
+            profileId: ALIASED_RECORD_ID,
+            harnessId: "antigravity",
+            name: "Recorded account",
+            readerLabel: "live",
+            kind: "oauth_code",
+          }),
+        ],
+        {
+          removed: [],
+          aliases: [
+            {
+              harnessId: "antigravity",
+              sourceScope,
+              oldProfileId: HOST_LOCAL_PROFILE_ID,
+              profileId: ALIASED_RECORD_ID,
+            },
+          ],
+        },
+      ),
+    };
+    useProvidersFocusStore.getState().setFocusHarnessId("antigravity");
+    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    await screen.findByRole("button", {
+      name: "Antigravity profile: Recorded account",
+    });
+    const line = await screen.findByRole("button", { name: SIGN_IN_LINE });
+    return { harness, line };
+  }
+
+  it("signs in to the record an environment alias names for the viewing host's id", async () => {
+    const { harness, line } = await mountWithAliasedHostProfile("environment");
+    expect(line.hasAttribute("disabled")).toBe(false);
+
+    await userEvent.click(line);
+
+    await waitFor(() => {
+      expect(harness.paramsOf("providers.startLogin")).toMatchObject([
+        {
+          providerId: "antigravity",
+          target: { profileId: ALIASED_RECORD_ID },
+        },
+      ]);
+    });
+  });
+
+  it("offers no quota sign-in for the viewing host's id when only another computer's alias names it", async () => {
+    const { harness, line } =
+      await mountWithAliasedHostProfile(OTHER_COMPUTER_ID);
+    expect(line.hasAttribute("disabled")).toBe(true);
+
+    await userEvent.click(line);
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(harness.paramsOf("providers.startLogin")).toEqual([]);
   });
 
   it("offers no quota sign-in for a profile the viewed host marks waiting", async () => {

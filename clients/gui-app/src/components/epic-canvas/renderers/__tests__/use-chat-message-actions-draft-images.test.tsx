@@ -1052,7 +1052,7 @@ describe("opening prompt delivery status beside the setup card or working row", 
       result.current.messageActionsFor({
         ...baseMessage(),
         persistentMessageId: null,
-        statusLabel: "Pending",
+        statusLabel: "Sending",
       }),
     ).toMatchObject({ type: "user", enabled: false, deliveryPhase: "pending" });
   });

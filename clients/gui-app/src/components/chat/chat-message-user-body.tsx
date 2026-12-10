@@ -104,6 +104,7 @@ import type {
   ChatMessageUserActions,
 } from "./chat-message";
 import { ChatMessageTimestamp } from "./chat-message-timestamp";
+import { userRowStatusLabel } from "./user-row-status-label";
 import { useSentMessageSelection } from "./sent-message-selection";
 import {
   createSentImageBytes,
@@ -258,8 +259,8 @@ export function UserMessageBody({
           agentMessage={message.agentMessage}
           agentSenderInfo={message.agentSenderInfo}
           sentAt={message.sentAt ?? message.createdAt}
+          status={userRowStatusLabel(message, actions)}
         />
-        <MessageDeliveryFooter actions={actions} />
       </>
     );
   }
@@ -278,12 +279,14 @@ function AgentMessageDisplayView({
   agentMessage,
   agentSenderInfo,
   sentAt,
+  status,
 }: {
   messageId: string;
   messageText: string;
   agentMessage: ChatMessageModel["agentMessage"];
   agentSenderInfo: NonNullable<ChatMessageModel["agentSenderInfo"]>;
   sentAt: number;
+  status: string | null;
 }): ReactNode {
   const tileInstanceId = useChatCollapsibleTileInstanceId();
   const collapsibleKey = useMemo(
@@ -356,10 +359,10 @@ function AgentMessageDisplayView({
         />
         {expectReply ? <ReplyExpectedIcon /> : null}
       </span>
-      <ChatMessageTimestamp
-        timestamp={sentAt}
-        separated={false}
-        instanceId={messageId}
+      <ReceivedHeaderStamp
+        status={status}
+        sentAt={sentAt}
+        messageId={messageId}
       />
     </>
   );
@@ -621,7 +624,6 @@ function UserMessageDisplayView({
         copyText={copyText}
         structuredContent={message.structuredContent}
       />
-      <MessageDeliveryFooter actions={actions} />
       {profileProvenance !== null && tombstoneIdentity !== null ? (
         <UserMessageTombstonedProfileFooter
           profileId={tombstoneIdentity.profileId}
@@ -768,31 +770,25 @@ function UserMessageMoreItems(props: {
   return <DropdownMenuItem onSelect={onCopy}>Copy text</DropdownMenuItem>;
 }
 
-/**
- * Where the host is with a row it has not started yet - the chat's opening
- * prompt while its worktree and session are set up. Nothing to act on: once it
- * starts it is an ordinary message, and a withdrawn row has left the
- * transcript with its text back in the composer.
- */
-function MessageDeliveryFooter({
-  actions,
+/** Until the model has the message, its status stands where the time goes. */
+function ReceivedHeaderStamp({
+  status,
+  sentAt,
+  messageId,
 }: {
-  readonly actions: ChatMessageUserActions | null;
+  readonly status: string | null;
+  readonly sentAt: number;
+  readonly messageId: string;
 }): ReactNode {
-  const phase = actions?.deliveryPhase ?? null;
-  if (phase === null) return null;
+  if (status !== null) {
+    return <span className="shrink-0 text-muted-foreground/50">{status}</span>;
+  }
   return (
-    <div
-      className="mt-2 flex flex-wrap items-center justify-end gap-2 text-ui-xs text-muted-foreground"
-      role="status"
-    >
-      <span>{phase === "pending" ? "Sending" : "Setting up"}</span>
-      <AgentSpinningDots
-        className={undefined}
-        testId={undefined}
-        variant={undefined}
-      />
-    </div>
+    <ChatMessageTimestamp
+      timestamp={sentAt}
+      separated={false}
+      instanceId={messageId}
+    />
   );
 }
 

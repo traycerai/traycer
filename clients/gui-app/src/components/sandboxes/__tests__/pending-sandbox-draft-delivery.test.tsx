@@ -51,6 +51,14 @@ import {
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { createMessageSessionHarness } from "./message-session-harness";
 
+// The handoff driver sends on the window's host client, as its owner.
+vi.mock("@/lib/host/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
+  useHostBinding: () => ({
+    hostClient: { getRequestContextUserId: () => "user-1" },
+  }),
+}));
+
 it("keeps the modal take through sandbox creation and owes deletion after the fallback is returned", async () => {
   const ledger = await LandingSendsTestMain.start(null);
   onTestFinished(() => ledger.remove());

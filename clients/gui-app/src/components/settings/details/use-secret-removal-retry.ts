@@ -80,6 +80,7 @@ export function useSecretRemovalRetry(): DetailsItemRetry {
   // pending/refusal state.
   const retry = useSecretsOperationMutation<string | null, DetailsSubject>({
     mutationKey: settingsDetailsMutationKeys.secretRemovalRetry(),
+    failedText: "That didn't go through.",
     mutationFn: async (subject, send) => {
       const versions = await send("environment.secrets.versions", {
         environmentId: subject.environmentId,

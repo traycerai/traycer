@@ -40,6 +40,7 @@ import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messen
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { OpencodeLine } from "@traycer/protocol/common/opencode-line";
 import { useChatSessionHandleForContainer } from "@/lib/registries/chat-session-registry";
@@ -1830,6 +1831,7 @@ function PendingDispatchDriver(props: {
     <PendingMessageDispatchDriver
       send={send}
       dispatch={dispatch}
+      client={client}
       policy={policy}
     />
   ) : (
@@ -1884,6 +1886,7 @@ function PendingCreateDispatchDriver(props: {
 function PendingMessageDispatchDriver(props: {
   readonly send: PendingSandboxSend;
   readonly dispatch: PendingSandboxSendDispatch;
+  readonly client: HostClient<HostRpcRegistry> | null;
   readonly policy: PendingDispatchPolicy;
 }): ReactNode {
   const handle = useChatSessionHandleForContainer(
@@ -1900,10 +1903,11 @@ function PendingMessageDispatchDriver(props: {
 function PendingMessageDispatchSession(props: {
   readonly send: PendingSandboxSend;
   readonly dispatch: PendingSandboxSendDispatch;
+  readonly client: HostClient<HostRpcRegistry> | null;
   readonly policy: PendingDispatchPolicy;
   readonly handle: ChatSessionStoreHandle;
 }): ReactNode {
-  const { send, dispatch, policy, handle } = props;
+  const { send, dispatch, client, policy, handle } = props;
   const snapshot = useStore(
     handle.store,
     useShallow((state) => ({
@@ -1958,7 +1962,13 @@ function PendingMessageDispatchSession(props: {
       "observe",
       pendingSandboxSendFacts(send.id, policy.environment),
     );
-    if (!plan.effects.includes("dispatch")) return;
+    // Sent only as the account that queued it, asked with no await before
+    // the send; another account's leaves it held for its own.
+    if (
+      !plan.effects.includes("dispatch") ||
+      !sendsAsQueueOwner(client, send.userId)
+    )
+      return;
     if (
       usePendingSandboxSendStore.getState().holdObservation(send.id, plan) ===
       null
@@ -1972,6 +1982,7 @@ function PendingMessageDispatchSession(props: {
         .markDispatchUncertain(send.id, dispatch);
     }
   }, [
+    client,
     dispatch,
     handle,
     policy.dispatchAllowed,

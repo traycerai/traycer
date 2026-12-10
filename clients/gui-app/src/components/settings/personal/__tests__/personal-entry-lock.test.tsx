@@ -333,7 +333,6 @@ function renderPage(
   const handlers: MockHandlerMap<HostRpcRegistry> = {
     "environment.status": () =>
       environmentStatusFixture({ items: [...applied] }),
-    "environment.localOverrides": () => ({ overrides: [] }),
     "providers.nativeMutate": (request) => {
       rig.sent.push(request);
       return Promise.resolve({
@@ -347,7 +346,6 @@ function renderPage(
   const { client } = buildEnvironmentClient({ hostId: HOST_ID, handlers });
   recordNegotiatedHostManifest(HOST_ID, {
     "environment.status": { major: 1, minor: 1 },
-    "environment.localOverrides": { major: 1, minor: 0 },
     "providers.nativeMutate": { major: 1, minor: 1 },
   });
   hostMock.client = client;

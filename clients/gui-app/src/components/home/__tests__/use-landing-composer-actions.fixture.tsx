@@ -162,6 +162,7 @@ vi.mock("@/lib/host", () => ({
 }));
 
 vi.mock("@/lib/host/runtime", () => ({
+  useHostBinding: () => null,
   getHostBindingSnapshot: () => ({
     // No requester for a named host: a factory landing's kind write finds no
     // client and offers its retry, rather than reaching a transport.

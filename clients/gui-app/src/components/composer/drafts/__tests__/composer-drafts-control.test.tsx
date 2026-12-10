@@ -7,7 +7,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { RefObject } from "react";
+import { Profiler, type RefObject } from "react";
 
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
@@ -22,6 +22,10 @@ import {
 } from "@/components/composer/drafts/__tests__/drafts-list-test-fixtures";
 import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
+import {
+  landingDocument,
+  listDrafts,
+} from "@/lib/drafts/__tests__/draft-listing-test-support";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import {
   Analytics,
@@ -38,6 +42,8 @@ import {
   openActiveDraftsControl,
   resetActiveDraftsControlForTests,
 } from "@/lib/commands/active-drafts-control-registry";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 
 /**
@@ -175,6 +181,8 @@ describe("ComposerDraftsControl", () => {
     resetDraftMirrorCoordinatorForTests();
     resetActiveDraftsControlForTests();
     useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    useComposerDraftStore.setState({ drafts: {} });
+    useNewConversationModalStore.getState().resetForTests();
     actions.openRow.mockReset();
     actions.copyRow.mockReset();
     actions.deleteRow.mockReset();
@@ -194,6 +202,27 @@ describe("ComposerDraftsControl", () => {
     expect(
       screen.getAllByText("Ship the release notes").length,
     ).toBeGreaterThan(0);
+  });
+
+  it("counts and lists a synced Start-page draft past the local persist cap", async () => {
+    installFreshIndexedDb();
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    await listDrafts(
+      Array.from({ length: 31 }, (_, index) => ({
+        ...landingDocument(`synced-start-${index}`, 1, `synced draft ${index}`),
+        lastTouchedAt: index,
+      })),
+      [],
+    );
+    renderLandingControl(null);
+
+    expect(
+      screen.getByRole("button", {
+        name: "Drafts: 31. Open drafts.",
+      }),
+    ).toBeDefined();
+    openList();
+    expect(listedRowIds()).toContain("synced-start-0");
   });
 
   // H02: the start-page control has no filter any more - always `current`,
@@ -304,6 +333,64 @@ describe("ComposerDraftsControl", () => {
     const empty = screen.getByRole("button", { name: /drafts/i });
     expect(empty.getAttribute("aria-label")).toBe("Drafts");
     expect(empty.textContent).toBe("Drafts");
+  });
+
+  it.each([
+    {
+      composer: "a chat",
+      type: () => {
+        useComposerDraftStore
+          .getState()
+          .setSnapshot(
+            { epicId: "epic-1", chatId: "chat-1" },
+            typed("typing in a chat"),
+            null,
+          );
+      },
+    },
+    {
+      composer: "the new-agent",
+      type: () => {
+        useNewConversationModalStore
+          .getState()
+          .setContent("epic-1", typed("typing a new agent's prompt"));
+      },
+    },
+  ])("does not re-render for a keystroke in $composer composer", ({ type }) => {
+    const onRender = vi.fn();
+    render(
+      <Profiler id="drafts-control" onRender={onRender}>
+        {landingControl("landing-active", true)}
+      </Profiler>,
+    );
+    onRender.mockClear();
+
+    act(type);
+
+    expect(onRender).not.toHaveBeenCalled();
+  });
+
+  it("recounts when another start-page draft gets text", () => {
+    useLandingDraftStore.setState({
+      drafts: [
+        ...useLandingDraftStore.getState().drafts,
+        landingTab({
+          id: "landing-blank",
+          content: { type: "doc", content: [{ type: "paragraph" }] },
+        }),
+      ],
+    });
+    renderLandingControl("landing-active");
+    const trigger = screen.getByRole("button", { name: /drafts/i });
+    expect(trigger.getAttribute("aria-label")).toBe("Drafts: 1. Open drafts.");
+
+    act(() => {
+      useLandingDraftStore
+        .getState()
+        .setDraftContent("landing-blank", typed("A second thought"), null);
+    });
+
+    expect(trigger.getAttribute("aria-label")).toBe("Drafts: 2. Open drafts.");
   });
 
   it("renders a mention as a chip in the row, not the raw @ serialised form", () => {

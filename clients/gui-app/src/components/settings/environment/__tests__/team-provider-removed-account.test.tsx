@@ -482,6 +482,42 @@ describe("a team sign-in result that names an id the list folded into another ro
     expect(colourWrites()).toEqual([]);
   });
 
+  it("confirms no account for an id only another computer's alias names", async () => {
+    const oldId = "offered-alias";
+    await mountSignInThatReads(
+      { kind: "already-signed-in", profileId: oldId },
+      teamProfileRecordsBodyWithHistory([ACCOUNT_A, ACCOUNT_B], {
+        removed: [],
+        aliases: [
+          {
+            harnessId: "claude",
+            sourceScope: "a3d5e7f9-1b2c-4d6e-8f90-5a4b3c2d1e0f",
+            oldProfileId: oldId,
+            profileId: ACCOUNT_B.profileId,
+          },
+        ],
+      }),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Manage" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Switch account" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Add a profile" });
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Sign in" }),
+    );
+
+    expect(
+      await within(dialog).findByText("Couldn't confirm sign-in."),
+    ).toBeTruthy();
+    expect(
+      within(dialog).queryByText("Already signed in as Account B"),
+    ).toBeNull();
+    expect(colourWrites()).toEqual([]);
+  });
+
   it("selects and colours the live row the id resolves to", async () => {
     const OLD_ID = "team-account-old-id";
     await mountSignInThatReads(

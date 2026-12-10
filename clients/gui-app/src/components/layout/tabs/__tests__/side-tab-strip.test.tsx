@@ -58,6 +58,8 @@ import {
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { EpicWaitingReason } from "@/hooks/epic/use-epic-activity-status";
 import type { TaskPinnedState } from "@/hooks/epic/use-epic-task-pinned-states-query";
+import type { StripTabItemInput } from "@/components/layout/tabs/use-strip-tab-item";
+import { TASK_PIN_VIEWER } from "@/components/layout/__tests__/task-pin-host-fixture";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { getDefaultBindings, type ActionId } from "@/lib/keybindings/actions";
@@ -199,6 +201,17 @@ vi.mock("@/lib/animation/use-motion-enabled", async (importOriginal) => {
   return { ...actual, useMotionEnabled: () => motion.enabled };
 });
 
+/**
+ * The host's side of `epic.getTaskContexts`. `live` runs the strip over the
+ * real pin hooks, reading through this; every other case has no readings.
+ */
+const taskContextsTestState = vi.hoisted(
+  (): { live: boolean; readonly pinned: Set<string> } => ({
+    live: false,
+    pinned: new Set(),
+  }),
+);
+
 vi.mock(
   "@/hooks/epic/use-epic-task-pinned-states-query",
   async (importOriginal) => {
@@ -206,9 +219,36 @@ vi.mock(
       await importOriginal<
         typeof import("@/hooks/epic/use-epic-task-pinned-states-query")
       >();
+    const none = new Map<string, TaskPinnedState>();
+    const useNoStates = () => none;
     return {
       ...actual,
-      useEpicTaskPinnedStates: () => new Map<string, TaskPinnedState>(),
+      useEpicTaskPinnedStates: (epicIds: ReadonlyArray<string>) => {
+        const useStates = taskContextsTestState.live
+          ? actual.useEpicTaskPinnedStates
+          : useNoStates;
+        return useStates(epicIds);
+      },
+    };
+  },
+);
+
+// A passthrough over the real hook, which every tab row calls once per render:
+// it records which tabs rendered.
+const stripTabRenders = vi.hoisted((): string[] => []);
+vi.mock(
+  "@/components/layout/tabs/use-strip-tab-item",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/components/layout/tabs/use-strip-tab-item")
+      >();
+    return {
+      ...actual,
+      useStripTabItem: (input: StripTabItemInput) => {
+        stripTabRenders.push(input.tab.id);
+        return actual.useStripTabItem(input);
+      },
     };
   },
 );
@@ -218,10 +258,13 @@ vi.mock("@/hooks/epic/use-epic-set-pinned-mutation", async (importOriginal) => {
     await importOriginal<
       typeof import("@/hooks/epic/use-epic-set-pinned-mutation")
     >();
+  // One value each, as the real hooks return: every row is keyed on them.
+  const setPinned = { mutate: vi.fn() };
+  const pending = new Set<string>();
   return {
     ...actual,
-    useEpicSetPinned: () => ({ mutate: vi.fn() }),
-    usePendingSetPinnedEpicIds: () => new Set<string>(),
+    useEpicSetPinned: () => setPinned,
+    usePendingSetPinnedEpicIds: () => pending,
   };
 });
 
@@ -237,12 +280,15 @@ vi.mock("@/hooks/epic/use-epic-pin-local-home-support", () => ({
 // reads subscribe to it; no host runtime is mounted here.
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
+  const { taskPinHostClient } =
+    await import("@/components/layout/__tests__/task-pin-host-fixture");
+  const hostClient = {
+    ...taskPinHostClient("host-a", taskContextsTestState.pinned),
+    onChange: () => () => undefined,
+  };
   return {
     ...actual,
-    useHostClient: () => ({
-      getActiveHostId: () => "host-a",
-      onChange: () => () => undefined,
-    }),
+    useHostClient: () => hostClient,
   };
 });
 
@@ -927,6 +973,87 @@ describe("<SideTabStrip />", () => {
     expect(screen.getAllByTestId("side-strip-skeleton-row")).toHaveLength(2);
     expect(screen.queryByTestId("header-tab-strip-scroll")).toBeNull();
     expectTopBlockAndFoot();
+  });
+
+  describe("with task-pin readings from the host", () => {
+    /** Runs what is due now: the host's answers and the query notifications. */
+    const settle = () => act(() => vi.advanceTimersByTimeAsync(0));
+
+    async function renderAnsweredStrip(): Promise<void> {
+      openEpicTabs(["1", "2", "3", "4"]);
+      const router = buildRouter("/elsewhere", LEFT_STRIP, undefined);
+      render(<RouterProvider router={router} />);
+      await act(() => router.load());
+      await settle();
+    }
+
+    function pinMenuLabel(tabId: string): string | null {
+      fireEvent.contextMenu(screen.getByTestId(`tab-epic-${tabId}`));
+      const label = screen.getByTestId(`tab-pin-history-${tabId}`).textContent;
+      fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+      return label;
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      taskContextsTestState.live = true;
+      taskContextsTestState.pinned.add("e-2");
+      useAuthStore
+        .getState()
+        .setSignedIn(TASK_PIN_VIEWER.profile, TASK_PIN_VIEWER.context, []);
+    });
+
+    afterEach(() => {
+      cleanup();
+      useAuthStore.getState().setSignedOut();
+      taskContextsTestState.live = false;
+      taskContextsTestState.pinned.clear();
+      vi.useRealTimers();
+    });
+
+    it("does not re-render the rows already open when another task opens", async () => {
+      await renderAnsweredStrip();
+      expect(pinMenuLabel("e-2")).toBe("Unpin Task in History");
+      await settle();
+      stripTabRenders.length = 0;
+
+      const added: TabRef = { kind: "epic", id: "e-5" };
+      act(() => {
+        useEpicCanvasStore
+          .getState()
+          .seedEpic(added.id, { tabId: added.id, name: "5" }, []);
+        useTabsStore.setState((state) => ({
+          items: [
+            ...state.items,
+            { kind: "tab", id: tabItemId(added), ref: added },
+          ],
+          stripOrder: [...state.stripOrder, added],
+        }));
+      });
+      await settle();
+
+      expect(stripTabRenders).toContain("e-5");
+      expect(stripTabRenders).not.toContain("e-2");
+      expect(stripTabRenders).not.toContain("e-3");
+    });
+
+    it("re-renders only the row whose reading changed", async () => {
+      await renderAnsweredStrip();
+      expect(pinMenuLabel("e-2")).toBe("Unpin Task in History");
+      await settle();
+      stripTabRenders.length = 0;
+
+      taskContextsTestState.pinned.delete("e-2");
+      await act(async () => {
+        const refetched = queryClient.refetchQueries();
+        await vi.advanceTimersByTimeAsync(0);
+        await refetched;
+      });
+      await settle();
+
+      expect(new Set(stripTabRenders)).toEqual(new Set(["e-2"]));
+      expect(pinMenuLabel("e-2")).toBe("Pin Task in History");
+    });
   });
 
   it("registers tab.split.* and epic.close exactly once", async () => {

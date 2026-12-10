@@ -1,12 +1,18 @@
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
+  failedOnPress,
+  pendingOnPress,
+  sendOnPress,
+  useWritePress,
+  type WritePress,
+} from "@/hooks/use-write-press";
+import {
   captureSettingsSaveOrigin,
   type SettingsSaveOrigin,
 } from "@/lib/environment/settings-save-origin";
 import {
   queryOptions,
   replaceEqualDeep,
-  useMutation,
   useQuery,
   useQueryClient,
   type QueryClient,
@@ -664,6 +670,8 @@ export interface UseHostMutationOptions<
     response: ResponseOfMethod<Registry, Method>,
     variables: TVariables,
     redispatch: () => Promise<ResponseOfMethod<Registry, Method>>,
+    // Any other leg it sends goes out on this press (`sendOnPress`).
+    press: WritePress,
   ) => Promise<ResponseOfMethod<Registry, Method>>;
   /**
    * Re-shapes an error thrown by the DISPATCH before the boundary normalizes
@@ -731,6 +739,14 @@ interface PressedSettingsSave<
   readonly client: HostRequester<Registry> | null;
 }
 
+export interface PressedHostWrite<
+  Registry extends VersionedRpcRegistry,
+  Method extends keyof Registry & string,
+> {
+  readonly write: WritePress;
+  readonly settings: PressedSettingsSave<Registry, Method> | null;
+}
+
 /**
  * Thin typed wrapper over TanStack `useMutation` that dispatches the
  * caller's params straight into `HostClient.request`.
@@ -748,24 +764,29 @@ export function useHostMutation<
   TVariables,
   TContext
 > {
+  const press = useWritePress();
   return usePressCapturedMutation<
     ResponseOfMethod<Registry, Method>,
     HostRpcError,
     TVariables,
-    PressedSettingsSave<Registry, Method> | null,
+    PressedHostWrite<Registry, Method>,
     TContext
   >(
     (variables) => {
+      const write = press();
       const follow = args.followSettingsSave;
-      if (follow === undefined) return null;
+      if (follow === undefined) return { write, settings: null };
       try {
         return {
-          follow,
-          origin: captureSettingsSaveOrigin(follow.source),
-          client:
-            typeof args.client === "function"
-              ? args.client(variables)
-              : args.client,
+          write,
+          settings: {
+            follow,
+            origin: captureSettingsSaveOrigin(follow.source),
+            client:
+              typeof args.client === "function"
+                ? args.client(variables)
+                : args.client,
+          },
         };
       } catch (error) {
         throw toHostRpcError(error, args.method);
@@ -792,12 +813,30 @@ export function dispatchHostMutation<
     "options" | "followSettingsSave"
   >,
   variables: TVariables,
-  pressed: PressedSettingsSave<Registry, Method> | null,
+  { write, settings }: PressedHostWrite<Registry, Method>,
+): Promise<ResponseOfMethod<Registry, Method>> {
+  return failedOnPress(write, args.method, null, () =>
+    dispatchOnPress(args, variables, write, settings),
+  );
+}
+
+function dispatchOnPress<
+  Registry extends VersionedRpcRegistry,
+  Method extends keyof Registry & string,
+  TVariables,
+>(
+  args: Omit<
+    UseHostMutationOptions<Registry, Method, unknown, TVariables>,
+    "options" | "followSettingsSave"
+  >,
+  variables: TVariables,
+  write: WritePress,
+  settings: PressedSettingsSave<Registry, Method> | null,
 ): Promise<ResponseOfMethod<Registry, Method>> {
   return withHostMutationErrorBoundary(args.method, async () => {
     let client: HostRequester<Registry> | null;
-    if (pressed !== null) {
-      client = pressed.client;
+    if (settings !== null) {
+      client = settings.client;
     } else if (typeof args.client === "function") {
       client = args.client(variables);
     } else {
@@ -854,19 +893,24 @@ export function dispatchHostMutation<
             dispatch().catch((cause: unknown) => {
               throw mapDispatchError(cause);
             });
+    const send = (): Promise<ResponseOfMethod<Registry, Method>> =>
+      sendOnPress(write, args.method, null, mappedDispatch);
     const dispatched =
-      pressed === null
-        ? await mappedDispatch()
+      settings === null
+        ? await send()
         : await sendFollowedSave(
-            await pressed.follow.follow(params, client, pressed.origin),
-            mappedDispatch,
-            pressed.follow.proposes,
+            pendingOnPress(
+              write,
+              await settings.follow.follow(params, client, settings.origin),
+            ),
+            send,
+            settings.follow.proposes,
             (saved) =>
-              pressed.follow.answerSaved({
+              settings.follow.answerSaved({
                 request: params,
                 client,
                 saved,
-                send: mappedDispatch,
+                send,
               }),
           );
     // Between the dispatch and `onResponse`, so a substituted response is
@@ -876,7 +920,7 @@ export function dispatchHostMutation<
     const response =
       resolveResponse === undefined
         ? dispatched
-        : await resolveResponse(dispatched, variables, mappedDispatch);
+        : await resolveResponse(dispatched, variables, send, write);
     args.onResponse?.(response, variables);
     return response;
   });
@@ -926,53 +970,74 @@ export function useHostMutationWithResponseTimeout<
   TContext
 > {
   const baseOptions = args.options ?? {};
-  return useMutation<
+  const press = useWritePress();
+  return usePressCapturedMutation<
     ResponseOfMethod<Registry, Method>,
     HostRpcError,
     TVariables,
+    WritePress,
     TContext
-  >({
+  >(press, {
     ...withHostMutationLifecycleBoundary(args.method, baseOptions),
-    mutationFn: (variables) =>
-      withHostMutationErrorBoundary(args.method, async () => {
-        const client =
-          typeof args.client === "function"
-            ? args.client(variables)
-            : args.client;
-        if (client === null) {
-          return Promise.reject<ResponseOfMethod<Registry, Method>>(
-            hostClientUnavailableError(args.method),
-          );
-        }
-        const signal =
-          args.signalFor === null ? undefined : args.signalFor(variables);
-        const dispatchSignal = args.dispatchSignalFor?.(variables);
-        const idempotencyKey = args.idempotencyKey?.(variables) ?? null;
-        const requirement = args.requiredHostMethodVersion?.(variables) ?? null;
-        const response =
-          signal === undefined &&
-          dispatchSignal === undefined &&
-          idempotencyKey === null &&
-          requirement === null
-            ? await client.requestWithResponseTimeout(
-                args.method,
-                args.mapVariables(variables),
-                args.responseTimeoutMs,
-              )
-            : await client.requestWithOptions(
-                args.method,
-                args.mapVariables(variables),
-                {
-                  responseTimeoutMs: args.responseTimeoutMs,
-                  idempotencyKey,
-                  requiredHostMethodVersion: requirement,
-                  signal,
-                  ...(dispatchSignal === undefined ? {} : { dispatchSignal }),
-                },
-              );
-        args.onResponse?.(response, variables);
-        return response;
-      }),
+    mutationFn: (variables, write) =>
+      failedOnPress(write, args.method, null, () =>
+        dispatchWithResponseTimeout(args, variables, write),
+      ),
+  });
+}
+
+function dispatchWithResponseTimeout<
+  Registry extends VersionedRpcRegistry,
+  Method extends keyof Registry & string,
+  TContext,
+  TVariables,
+>(
+  args: UseHostMutationOptions<Registry, Method, TContext, TVariables> & {
+    readonly responseTimeoutMs: number;
+    readonly dispatchSignalFor?: (
+      variables: TVariables,
+    ) => AbortSignal | undefined;
+    readonly signalFor:
+      | ((variables: TVariables) => AbortSignal | undefined)
+      | null;
+  },
+  variables: TVariables,
+  write: WritePress,
+): Promise<ResponseOfMethod<Registry, Method>> {
+  return withHostMutationErrorBoundary(args.method, async () => {
+    const client =
+      typeof args.client === "function" ? args.client(variables) : args.client;
+    if (client === null) {
+      return Promise.reject<ResponseOfMethod<Registry, Method>>(
+        hostClientUnavailableError(args.method),
+      );
+    }
+    const signal =
+      args.signalFor === null ? undefined : args.signalFor(variables);
+    const dispatchSignal = args.dispatchSignalFor?.(variables);
+    const idempotencyKey = args.idempotencyKey?.(variables) ?? null;
+    const requirement = args.requiredHostMethodVersion?.(variables) ?? null;
+    const params = args.mapVariables(variables);
+    const response = await sendOnPress(write, args.method, null, () =>
+      signal === undefined &&
+      dispatchSignal === undefined &&
+      idempotencyKey === null &&
+      requirement === null
+        ? client.requestWithResponseTimeout(
+            args.method,
+            params,
+            args.responseTimeoutMs,
+          )
+        : client.requestWithOptions(args.method, params, {
+            responseTimeoutMs: args.responseTimeoutMs,
+            idempotencyKey,
+            requiredHostMethodVersion: requirement,
+            signal,
+            ...(dispatchSignal === undefined ? {} : { dispatchSignal }),
+          }),
+    );
+    args.onResponse?.(response, variables);
+    return response;
   });
 }
 

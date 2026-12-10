@@ -16,6 +16,12 @@ import {
   type ChosenSignIn,
 } from "@/lib/auth/auth-service";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
+import { useSaveNotice } from "@/hooks/environment/use-save-notice";
+import {
+  SettingsSaveSignInEndedError,
+  type SaveNotice,
+} from "@/lib/environment/settings-save-follow";
+import { toastFromHostError } from "@/lib/host-error-toast";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import {
   authQueryKeys,
@@ -66,13 +72,16 @@ export function useTeamChatAutoArchiveSetMutation(
 ): UseMutationResult<
   TeamChatAutoArchiveRecord,
   Error,
-  TeamChatAutoArchiveSave
+  TeamChatAutoArchiveSave,
+  { readonly notice: SaveNotice }
 > {
   const auth = useHostBinding()?.auth ?? null;
   const queryClient = useQueryClient();
+  const notice = useSaveNotice();
   return useMutation({
     mutationKey: chatAutoArchiveMutationKeys.setTeam(teamId),
     scope: teamChatAutoArchiveWriteScope(teamId),
+    onMutate: () => ({ notice: notice() }),
     mutationFn: async (save) => {
       if (auth === null) throw new Error();
       const result = await auth.setTeamChatAutoArchive(
@@ -93,8 +102,25 @@ export function useTeamChatAutoArchiveSetMutation(
       await queryClient.cancelQueries({ queryKey });
       queryClient.setQueryData(queryKey, record);
     },
-    onError: (error) => {
-      if (error instanceof SupersededAuthEraError) return;
+    onError: (error, save, ctx) => {
+      if (
+        error instanceof SupersededAuthEraError ||
+        (auth !== null && !auth.signInCurrent(save.chosenBy))
+      ) {
+        // Failed, sent or not, once the sign-in it was chosen on ended. Said
+        // only where its notice shows.
+        if (ctx !== undefined)
+          toastFromHostError(
+            new SettingsSaveSignInEndedError(
+              "teamChatAutoArchive.set",
+              ctx.notice,
+              null,
+              null,
+            ),
+            "Couldn't save the auto-archive setting.",
+          );
+        return;
+      }
       toastFromAuthError(error, "Couldn't save the auto-archive setting.");
     },
   });

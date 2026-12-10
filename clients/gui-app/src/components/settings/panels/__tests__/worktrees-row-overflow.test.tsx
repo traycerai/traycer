@@ -69,7 +69,7 @@ function renderSingleRow(
   render(
     <Wrapper>
       <WorktreesList
-        openStreamTransport={() => {
+        openStreamTransport={() => () => {
           throw new Error("delete is not exercised in this test file");
         }}
         hostId="host-a"

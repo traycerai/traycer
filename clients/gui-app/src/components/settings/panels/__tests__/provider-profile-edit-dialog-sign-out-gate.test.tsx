@@ -23,6 +23,7 @@ import {
 } from "@testing-library/react";
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createTestSignIn } from "@/hooks/environment/__tests__/test-sign-in";
 import {
   HostRpcError,
   HostTransportFailureError,
@@ -51,6 +52,9 @@ const fixture = vi.hoisted(() => ({
     throw new Error("no host binding answer");
   },
   auth: {
+    environmentCloud: (): EnvironmentCloud => {
+      throw new Error("the test sign-in is not set");
+    },
     signOutProfileRecord: vi.fn<ProfileRecordClient["signOutProfileRecord"]>(),
     removeProfileRecord: vi.fn<ProfileRecordClient["removeProfileRecord"]>(),
   },
@@ -545,7 +549,10 @@ function installSignOutClient() {
       requestId += 1;
       return `req-sign-out-${String(requestId)}`;
     },
-    handlers: { "providers.signOutProfile": () => ({ signedOut: true }) },
+    handlers: {
+      "providers.signOutProfile": () => ({ signedOut: true }),
+      "environment.readNow": () => ({ applied: true }),
+    },
   });
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
@@ -587,6 +594,8 @@ describe("<ProfileEditDialog /> sign-out gate", () => {
     fixture.listScope = undefined;
     fixture.environments = undefined;
     fixture.profileRecordsEnvironmentId = undefined;
+    const signIn = createTestSignIn("user-1");
+    fixture.auth.environmentCloud = () => signIn.environmentCloud();
     fixture.auth.signOutProfileRecord.mockReset().mockResolvedValue({
       kind: "ok",
       profileId: "profile-work",
@@ -714,7 +723,7 @@ describe("<ProfileEditDialog /> sign-out gate", () => {
     expect(fixture.authnRequests).toEqual([]);
   });
 
-  it("signs out in the listed environment when the host cannot offer sign-ins", async () => {
+  it("signs out in the listed environment when the host cannot offer sign-ins, and hands the sign-out to the computer", async () => {
     fixture.profileRecordsEnvironmentId = "listed-environment";
     fixture.supportsSignOut = false;
     const messenger = installSignOutClient();
@@ -746,8 +755,15 @@ describe("<ProfileEditDialog /> sign-out gate", () => {
       "profile-work",
       null,
     );
-    expect(messenger.calls).toEqual([]);
     await waitFor(() => expect(fixture.openChanges).toEqual([false]));
+    expect(
+      messenger.calls.map(({ method, params }) => ({ method, params })),
+    ).toEqual([
+      {
+        method: "environment.readNow",
+        params: { environmentId: "listed-environment" },
+      },
+    ]);
   });
 
   it("asks for an update when a record list has no environment witness", async () => {

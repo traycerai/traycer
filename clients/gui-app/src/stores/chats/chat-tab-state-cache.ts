@@ -25,6 +25,26 @@ export interface SavedChatTabScrollState {
     readonly key: string;
     readonly offset: number;
   }>;
+  /** The paragraph the reader was reading in the anchor row. Absent in saved
+   *  states from older clients, and when the reader's anchor did not describe
+   *  the view saved. */
+  readonly readerAnchorReading?: SavedChatReaderAnchorReading;
+}
+
+/** A block's element in row `key`, named by what another width keeps: its
+ *  block, tag, a fingerprint of its first characters (not the text) and which
+ *  of the block's elements with that tag and fingerprint it is; its top below
+ *  the row's top as the reader saw it, and the row's width then. A row laid
+ *  out at another width puts it elsewhere in the row, and the restore places
+ *  the row so it is read where it was. */
+export interface SavedChatReaderAnchorReading {
+  readonly key: string;
+  readonly blockId: string;
+  readonly tagName: string;
+  readonly headFingerprint: string;
+  readonly occurrence: number;
+  readonly offsetInRow: number;
+  readonly rowWidth: number;
 }
 
 const DEFAULT_CHAT_TAB_SCROLL_STATE: SavedChatTabScrollState = {
@@ -52,6 +72,24 @@ function validReaderAnchorFallbacks(value: unknown): boolean {
   );
 }
 
+function validReaderAnchorReading(value: unknown): boolean {
+  return (
+    value === undefined ||
+    (isRecord(value) &&
+      typeof value.key === "string" &&
+      typeof value.blockId === "string" &&
+      typeof value.tagName === "string" &&
+      typeof value.headFingerprint === "string" &&
+      typeof value.occurrence === "number" &&
+      Number.isInteger(value.occurrence) &&
+      value.occurrence >= 0 &&
+      typeof value.offsetInRow === "number" &&
+      Number.isFinite(value.offsetInRow) &&
+      typeof value.rowWidth === "number" &&
+      Number.isFinite(value.rowWidth))
+  );
+}
+
 function isSavedChatTabScrollState(
   value: unknown,
 ): value is SavedChatTabScrollState {
@@ -67,7 +105,8 @@ function isSavedChatTabScrollState(
     (value.anchorIndex === null || Number.isFinite(value.anchorIndex)) &&
     typeof value.offset === "number" &&
     Number.isFinite(value.offset) &&
-    validReaderAnchorFallbacks(value.readerAnchorFallbacks)
+    validReaderAnchorFallbacks(value.readerAnchorFallbacks) &&
+    validReaderAnchorReading(value.readerAnchorReading)
   );
 }
 

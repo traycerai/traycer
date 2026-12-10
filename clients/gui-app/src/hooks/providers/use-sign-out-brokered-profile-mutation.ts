@@ -1,5 +1,4 @@
 import {
-  useMutation,
   useQueryClient,
   type QueryClient,
   type UseMutationResult,
@@ -25,6 +24,14 @@ import type {
 } from "@traycer/protocol/host/provider-schemas";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import {
+  failedOnPress,
+  sendOnPress,
+  useWritePress,
+  type WritePress,
+} from "@/hooks/use-write-press";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import { environmentCloudHostError } from "@/lib/environment/environment-cloud-calls";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import { expectedHostOf } from "@/lib/host/expected-host";
@@ -206,20 +213,34 @@ async function disconnect(
     return answer.outcome === "unlinked" ? "unlinked" : "already_disconnected";
   };
   const outcome = await writeForExpectedHost(
-    environmentId,
-    expectedHostOf(client, client.getActiveHostId(), queryClient),
+    {
+      environmentId,
+      expectedHost: expectedHostOf(
+        client,
+        client.getActiveHostId(),
+        queryClient,
+      ),
+    },
     disconnectIn,
     (answer) => answer === "host_not_bound",
+    () => cloud?.onOriginSignIn() === true,
   );
   // A second refusal is the one any other 409 from this unlink gives.
   if (outcome === "host_not_bound") throw bindingChanged();
   return outcome === "unlinked";
 }
 
+/** Both legs' sign-in, taken at the press: the unlink's cloud and the host's. */
+interface PressedSignOut {
+  readonly write: WritePress;
+  readonly cloud: EnvironmentCloud | null;
+}
+
 /**
  * Once this call ended the connection, a host that never answers the sign-out
  * is not a failure: the host signs out from the environment's published
- * sign-out when it reads it. A refusal the host answers still fails.
+ * sign-out when it reads it. The same holds for a host leg the press's ended
+ * sign-in keeps from going out. A refusal the host answers still fails.
  */
 export function useSignOutBrokeredProfile(): UseMutationResult<
   void,
@@ -230,31 +251,38 @@ export function useSignOutBrokeredProfile(): UseMutationResult<
   const source = useEnvironmentCloud();
   const client = useHostClient();
   const queryClient = useQueryClient();
-  return useMutation<
+  const press = useWritePress();
+  return usePressCapturedMutation<
     void,
     HostRpcError,
     BrokeredProfileConnection,
+    PressedSignOut,
     { readonly hostId: string | null }
-  >({
+  >(() => ({ write: press(), cloud: source === null ? null : source() }), {
     onMutate: () => ({ hostId: client.getActiveHostId() }),
-    mutationFn: async (connection) => {
-      const ended = await disconnect(
-        client,
-        source === null ? null : source(),
-        connection,
-        queryClient,
-      );
-      await withHostMutationErrorBoundary(SIGN_OUT_METHOD, async () => {
-        try {
-          await client.request(SIGN_OUT_METHOD, {
-            providerId: connection.providerId,
-            profileId: connection.profileId,
-          });
-        } catch (error) {
-          if (!ended || !hostAnswerMissing(error)) throw error;
-        }
-      });
-    },
+    mutationFn: (connection, { write, cloud }) =>
+      failedOnPress(write, SIGN_OUT_METHOD, null, async () => {
+        const ended = await disconnect(client, cloud, connection, queryClient);
+        await withHostMutationErrorBoundary(SIGN_OUT_METHOD, async () => {
+          try {
+            await sendOnPress(write, SIGN_OUT_METHOD, null, () =>
+              client.request(SIGN_OUT_METHOD, {
+                providerId: connection.providerId,
+                profileId: connection.profileId,
+              }),
+            );
+          } catch (error) {
+            if (
+              !ended ||
+              !(
+                hostAnswerMissing(error) ||
+                error instanceof SettingsSaveSignInEndedError
+              )
+            )
+              throw error;
+          }
+        });
+      }),
     onSuccess: (_data, connection, context) => {
       if (context.hostId === null) return;
       retireProfileUsage(

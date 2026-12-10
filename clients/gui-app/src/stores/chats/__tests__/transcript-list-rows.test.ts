@@ -87,7 +87,7 @@ function pendingModel(id: string): ChatMessageModel {
   return {
     ...modelWithoutPersistentMessageId(id),
     role: "user",
-    statusLabel: "Pending",
+    statusLabel: "Sending",
   };
 }
 
@@ -2087,10 +2087,10 @@ describe("Codex retry row suppression", () => {
 });
 
 describe("tier-parameterized backing", () => {
-  it("a Pending model the skeleton names with no live record behind it seats at its ordinal", () => {
+  it("a Sending model the skeleton names with no live record behind it seats at its ordinal", () => {
     // BACKING_CHANNELS' status-label channel is live-only, and seatLiveRecords
     // now consumes the FULL live channel set (not the old row-id/persistent-id
-    // subset). A model the renderer itself calls "Pending" is live-backed
+    // subset). A model the renderer itself calls "Sending" is live-backed
     // through that channel alone - no span, no live record, no persistent id
     // needed - so it must seat at the ordinal the skeleton names for it.
     // Under the old two-channel seatLiveRecords this model backed nothing:

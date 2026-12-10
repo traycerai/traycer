@@ -649,7 +649,11 @@ export class TabCommandCoordinator {
       this.onSourceStoreChange();
     });
     useLandingDraftStore.subscribe((next, previous) => {
-      if (next.drafts === previous.drafts) return;
+      if (
+        next.drafts === previous.drafts &&
+        next.omittedDrafts === previous.omittedDrafts
+      )
+        return;
       this.onSourceStoreChange();
     });
   }
@@ -1222,8 +1226,10 @@ export class TabCommandCoordinator {
       !landingDraftMayRestore(draftId)
     )
       return null;
-    const drafts = useLandingDraftStore.getState().drafts;
+    const { drafts, omittedDrafts } = useLandingDraftStore.getState();
     const present = drafts.some((draft) => draft.id === draftId);
+    // The layout can hold this ID while its body is still on the host.
+    if (!present && omittedDrafts.has(draftId)) return null;
     const open = drafts.some(
       (draft) => draft.id === draftId && isOpenLandingDraft(draft),
     );
@@ -1459,9 +1465,10 @@ export class TabCommandCoordinator {
     const nextRef: TabRef = { kind: "draft", id: command.nextDraftId };
     const layout = currentLayout();
     if (findStripItemForRef(layout, previous) === null) return null;
-    const drafts = useLandingDraftStore.getState().drafts;
+    const { drafts, omittedDrafts } = useLandingDraftStore.getState();
     if (
-      !drafts.some((draft) => draft.id === command.previousDraftId) ||
+      (!drafts.some((draft) => draft.id === command.previousDraftId) &&
+        omittedDrafts.get(command.previousDraftId)?.closed !== false) ||
       drafts.some((draft) => draft.id === command.nextDraftId) ||
       !landingDraftMayRestore(command.nextDraftId)
     ) {
@@ -2247,13 +2254,21 @@ export class TabCommandCoordinator {
   } {
     const knownSources = tabSourceRefs();
     const knownKeys = new Set(knownSources.map(tabRefKey));
+    const { omittedDrafts } = useLandingDraftStore.getState();
+    // The browser keeps the layout while a cold draft waits for its body.
+    // A pending view can keep a saved ref, but only a live row can add one.
     const removals = flattenLayoutRefs(layout).filter(
       (ref) =>
-        isSourceBackedTabKind(ref.kind) && !knownKeys.has(tabRefKey(ref)),
+        isSourceBackedTabKind(ref.kind) &&
+        !knownKeys.has(tabRefKey(ref)) &&
+        (ref.kind !== "draft" || omittedDrafts.get(ref.id)?.closed !== false),
     );
     const withoutMissing = removals.reduce(layoutWithRemovedRef, layout);
+    const placedKeys = new Set(
+      withoutMissing.items.flatMap(flattenStripItemRefs).map(tabRefKey),
+    );
     const additions = knownSources.filter(
-      (ref) => findStripItemForRef(withoutMissing, ref) === null,
+      (ref) => !placedKeys.has(tabRefKey(ref)),
     );
     const withAdditions = additions.reduce(createLayoutItem, withoutMissing);
     const keepSelection =

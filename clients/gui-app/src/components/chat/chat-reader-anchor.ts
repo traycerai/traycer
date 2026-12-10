@@ -8,14 +8,22 @@ import { chatTimelineRowKeyForBlock } from "@/components/chat/chat-messages-scro
 import {
   matchingReaderAnchorNodes,
   readerAnchorNodeMatches,
+  tailBlockHead,
   type ChatTimelineReaderAnchorCapture,
 } from "@/components/chat/chat-timeline-follow-latch";
+import { contentFingerprint } from "@/lib/text-hash";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import type {
   ChatTabScrollMode,
+  SavedChatReaderAnchorReading,
   SavedChatTabScrollState,
 } from "@/stores/chats/chat-tab-state-cache";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
+
+/** How far the reading may stand from where the reader's anchor saw it. */
+const SAVED_READING_HELD_PX = 1;
+/** How far two widths of a row may differ and still lay it out alike. */
+const SAVED_READING_SAME_WIDTH_PX = 1;
 
 interface ReaderAnchorPlacement {
   readonly key: string;
@@ -126,18 +134,28 @@ export function sameReaderAnchorPlacements(
   );
 }
 
-export function resolveReaderAnchorNode(
-  list: {
-    getState: () => Pick<LegendListState, "indexByKey" | "elementAtIndex">;
-  } | null,
-  key: string,
-  reading: NonNullable<ReaderAnchorPlacement["reading"]>,
-): Element | null {
+interface RenderedRows {
+  readonly getState: () => Pick<
+    LegendListState,
+    "indexByKey" | "elementAtIndex"
+  >;
+}
+
+function renderedRow(list: RenderedRows | null, key: string): Element | null {
   const state = list?.getState();
   const index = state?.indexByKey(key);
   const row: unknown =
     index === undefined ? null : state?.elementAtIndex(index);
-  if (!(row instanceof Element)) return null;
+  return row instanceof Element ? row : null;
+}
+
+export function resolveReaderAnchorNode(
+  list: RenderedRows | null,
+  key: string,
+  reading: NonNullable<ReaderAnchorPlacement["reading"]>,
+): Element | null {
+  const row = renderedRow(list, key);
+  if (row === null) return null;
   const { element, blockId, head } = reading;
   const matches = (node: Element): boolean =>
     readerAnchorNodeMatches(node, head);
@@ -149,6 +167,122 @@ export function resolveReaderAnchorNode(
   return (
     matchingReaderAnchorNodes(block, element, head)[reading.occurrence] ?? null
   );
+}
+
+/** The elements of a saved reading's block in `row` with its tag and the
+ *  fingerprint of its first characters, in tree order; none when the row does
+ *  not draw the block. */
+function savedReadingCandidates(
+  row: Element,
+  reading: Pick<
+    SavedChatReaderAnchorReading,
+    "blockId" | "tagName" | "headFingerprint"
+  >,
+): Element[] {
+  const block = row.querySelector(
+    `[data-block-id="${CSS.escape(reading.blockId)}"]`,
+  );
+  if (block === null) return [];
+  return [block, ...block.querySelectorAll("*")].filter(
+    (node) =>
+      node.tagName === reading.tagName &&
+      contentFingerprint(tailBlockHead(node)) === reading.headFingerprint,
+  );
+}
+
+/**
+ * The view offset that places row `key` with the saved reading's element where
+ * the reader read it: `viewOffset` itself unless the reading is of that row and
+ * the row is rendered at another width than it was read at, which lays the
+ * element out elsewhere in the row.
+ */
+export function readingViewOffset(
+  list: RenderedRows | null,
+  key: string,
+  viewOffset: number,
+  reading: SavedChatReaderAnchorReading | null,
+): number {
+  if (reading === null || reading.key !== key) return viewOffset;
+  const row = renderedRow(list, key);
+  if (row === null) return viewOffset;
+  const rowBox = row.getBoundingClientRect();
+  if (Math.abs(rowBox.width - reading.rowWidth) < SAVED_READING_SAME_WIDTH_PX) {
+    return viewOffset;
+  }
+  const node = savedReadingCandidates(row, reading).at(reading.occurrence);
+  if (node === undefined) return viewOffset;
+  const shift =
+    node.getBoundingClientRect().top - rowBox.top - reading.offsetInRow;
+  return viewOffset - shift;
+}
+
+/** The reader's anchor, when it reads in row `key` and still describes the
+ *  view; one taken before the reader's last move describes another, and has
+ *  moved both its row and its element.
+ *  - Its row stands where the anchor saw it: the reading is as it was taken,
+ *    even when a width change has just reflowed the row and the list has not
+ *    held the element yet.
+ *  - Its element does: the list held it through a reflow by moving its row,
+ *    so the reading is where the element sits in the row now, at the row's
+ *    width now. */
+function savedReaderAnchorReading(
+  list: LegendListRef,
+  scrollableNode: Element,
+  capture: ChatTimelineReaderAnchorCapture | null | undefined,
+  key: string | null,
+): SavedChatReaderAnchorReading | null {
+  const reading = capture?.reading;
+  if (
+    !reading ||
+    key === null ||
+    reading.element === null ||
+    reading.blockId === null
+  ) {
+    return null;
+  }
+  const { rowId, segmentId } = reading.row;
+  if ((segmentId === null ? rowId : `${rowId}#${segmentId}`) !== key) {
+    return null;
+  }
+  const row = renderedRow(list, key);
+  if (row === null) return null;
+  const named = {
+    blockId: reading.blockId,
+    tagName: reading.element.tagName,
+    headFingerprint: contentFingerprint(tailBlockHead(reading.element)),
+  };
+  const occurrence = savedReadingCandidates(row, named).indexOf(
+    reading.element,
+  );
+  if (occurrence === -1) return null;
+  const viewportTop = scrollableNode.getBoundingClientRect().top;
+  const rowBox = row.getBoundingClientRect();
+  if (
+    Math.abs(rowBox.top - viewportTop - reading.row.screenTop) <=
+    SAVED_READING_HELD_PX
+  ) {
+    return {
+      key,
+      ...named,
+      occurrence,
+      offsetInRow: reading.offsetInRow,
+      rowWidth: reading.rowWidth,
+    };
+  }
+  const elementTop = reading.element.getBoundingClientRect().top;
+  if (
+    Math.abs(elementTop - viewportTop - reading.screenOffset) >
+    SAVED_READING_HELD_PX
+  ) {
+    return null;
+  }
+  return {
+    key,
+    ...named,
+    occurrence,
+    offsetInRow: elementTop - rowBox.top,
+    rowWidth: rowBox.width,
+  };
 }
 
 function captureChatReaderFallbacks(
@@ -182,7 +316,10 @@ export function savedReaderAnchorFields(input: {
   readonly node: Element;
   readonly capture: ChatTimelineReaderAnchorCapture | null | undefined;
   readonly key: string | null;
-}): Pick<SavedChatTabScrollState, "anchorRowKey" | "readerAnchorFallbacks"> {
+}): Pick<
+  SavedChatTabScrollState,
+  "anchorRowKey" | "readerAnchorFallbacks" | "readerAnchorReading"
+> {
   const { mode, row, list, node, capture, key } = input;
   const owner =
     row?.kind === "hydrated" && row.part !== null
@@ -195,7 +332,15 @@ export function savedReaderAnchorFields(input: {
     capture,
     key,
   );
-  return readerAnchorFallbacks.length > 0
-    ? { ...owner, readerAnchorFallbacks }
-    : owner;
+  const readerAnchorReading = savedReaderAnchorReading(
+    list,
+    node,
+    capture,
+    key,
+  );
+  return {
+    ...owner,
+    ...(readerAnchorFallbacks.length > 0 ? { readerAnchorFallbacks } : {}),
+    ...(readerAnchorReading === null ? {} : { readerAnchorReading }),
+  };
 }

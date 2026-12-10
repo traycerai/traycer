@@ -487,7 +487,8 @@ const MOCK_HOST_CLIENT = {
   // mock fails every case in this file at once through the error boundary.
   getActiveHost: () => MOCK_HOST_ENTRY,
   getRequestContext: () => null,
-  getRequestContextUserId: () => "user-test",
+  // The account a queued handoff was made for.
+  getRequestContextUserId: () => "owner-1",
   onChange: () => () => undefined,
 };
 interface NamedChatTileRequester extends Omit<
@@ -782,6 +783,16 @@ vi.mock("lucide-react", async (importOriginal) => {
     },
   };
 });
+
+// A registered handoff goes out only on the account the window dials as, which
+// the binding's client names; the driver reads the binding from here.
+vi.mock("@/lib/host/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
+  useHostBinding: () =>
+    Object.keys(useInitialChatHandoffStore.getState().handoffs).length > 0
+      ? MOCK_HOST_BINDING
+      : null,
+}));
 
 vi.mock("@/lib/host", () => ({
   useHostBinding: () =>
@@ -9456,7 +9467,7 @@ describe("<ChatTile />", () => {
       });
     });
     // Nothing else is on screen yet, so the row carries the wait itself.
-    expect(screen.getByText("Setting up")).not.toBeNull();
+    expect(screen.getByText(/ - Setting up$/)).not.toBeNull();
 
     act(() => {
       chatHarness.callbacks().onTurnStateChanged({
@@ -9483,7 +9494,7 @@ describe("<ChatTile />", () => {
     });
 
     expect(screen.getByTestId("assistant-run-indicator")).not.toBeNull();
-    expect(screen.queryByText("Setting up")).toBeNull();
+    expect(screen.queryByText(/ - Setting up$/)).toBeNull();
   });
 
   describe("the workspace selector's owner-active guard", () => {

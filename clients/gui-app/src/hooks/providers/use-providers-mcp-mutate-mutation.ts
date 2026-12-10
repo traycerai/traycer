@@ -1,5 +1,12 @@
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
+  failedOnPress,
+  pendingOnPress,
+  sendOnPress,
+  useWritePress,
+  type WritePress,
+} from "@/hooks/use-write-press";
+import {
   captureSettingsSaveOrigin,
   type SettingsSaveOrigin,
 } from "@/lib/environment/settings-save-origin";
@@ -98,6 +105,7 @@ interface McpMutateSnapshot {
 }
 
 interface PressedMcpMutation {
+  readonly write: WritePress;
   readonly prepare: PrepareSettingsSave;
   readonly origin: SettingsSaveOrigin;
   readonly client: HostClient<HostRpcRegistry>;
@@ -147,6 +155,7 @@ export function useProvidersMcpMutate(
   const queryClient = useQueryClient();
   const prepareSave = useSettingsSave(client, SAVED_KINDS);
   const cloudSource = useEnvironmentCloud();
+  const press = useWritePress();
   return usePressCapturedMutation<
     McpMutateResult,
     HostRpcError,
@@ -155,6 +164,7 @@ export function useProvidersMcpMutate(
     McpMutateContext
   >(
     () => ({
+      write: press(),
       prepare: prepareSave,
       origin: captureSettingsSaveOrigin(cloudSource),
       client,
@@ -165,102 +175,127 @@ export function useProvidersMcpMutate(
       // requester. Keep the observer attached while that host's readiness changes.
       mutationKey: providersMutationKeys.mcpMutate(),
       onMutate: () => ({ hostId: client.getActiveHostId() }),
-      mutationFn: async (variables, pressed) => {
-        const { client: pressedClient, hostId } = pressed;
-        const listParams = {
-          providerId: variables.providerId,
-          scope: variables.scope,
-          workspaceRoot: variables.workspaceRoot,
-          account: variables.account,
-        };
-        const listKey = providersNativeQueryKeys.mcpList(hostId, listParams);
-        const listQuery = queryClient.getQueryCache().find({
-          queryKey: listKey,
-          exact: true,
-        });
-        // This snapshot only decides whether to reconcile after applying the
-        // confirmed response; it must never suppress a successful mutation.
-        const snapshot: McpMutateSnapshot = {
-          listQuery,
-          mutationCompletionRevision: getMutationCompletionRevision(listQuery),
-          listParams,
-          listData: queryClient.getQueryData<McpListData>(listKey),
-        };
-        const target = variables.mutation;
-        let mutation: ProvidersMcpMutateAction;
-        if (target.action === "add" || target.action === "update") {
-          if (readTransport === null) {
-            throw new Error("MCP transport input is unavailable.");
-          }
-          mutation = { ...target, transport: readTransport() };
-        } else {
-          mutation = target;
-        }
-        const hasAccount =
-          variables.account !== undefined && variables.account !== null;
-        const requiresAccountFloor =
-          hasAccount || variables.providerId === "antigravity";
-        const request: RequestOfMethod<
-          HostRpcRegistry,
-          "providers.nativeMutate"
-        > = {
-          providerId: variables.providerId,
-          executableWriteGrant: null,
-          expectedEnvironmentId: null,
-          ...(hasAccount ? { account: variables.account } : {}),
-          mutation: {
-            kind: "mcp",
-            scope: variables.scope,
-            workspaceRoot: variables.workspaceRoot,
-            mutation,
-          },
-        };
-        const save: SettingsSave = {
-          method: "providers.nativeMutate",
-          request,
-        };
-        const sendToComputer = async (): Promise<McpMutateAnswer> => ({
-          kind: "host",
-          response: requiresAccountFloor
-            ? await pressedClient.requestWithSignalRequiringHostMethodVersion(
+      mutationFn: (variables, pressed) =>
+        failedOnPress(
+          pressed.write,
+          "providers.nativeMutate",
+          null,
+          async () => {
+            const { write, client: pressedClient, hostId } = pressed;
+            const listParams = {
+              providerId: variables.providerId,
+              scope: variables.scope,
+              workspaceRoot: variables.workspaceRoot,
+              account: variables.account,
+            };
+            const listKey = providersNativeQueryKeys.mcpList(
+              hostId,
+              listParams,
+            );
+            const listQuery = queryClient.getQueryCache().find({
+              queryKey: listKey,
+              exact: true,
+            });
+            // This snapshot only decides whether to reconcile after applying the
+            // confirmed response; it must never suppress a successful mutation.
+            const snapshot: McpMutateSnapshot = {
+              listQuery,
+              mutationCompletionRevision:
+                getMutationCompletionRevision(listQuery),
+              listParams,
+              listData: queryClient.getQueryData<McpListData>(listKey),
+            };
+            const target = variables.mutation;
+            let mutation: ProvidersMcpMutateAction;
+            if (target.action === "add" || target.action === "update") {
+              if (readTransport === null) {
+                throw new Error("MCP transport input is unavailable.");
+              }
+              mutation = { ...target, transport: readTransport() };
+            } else {
+              mutation = target;
+            }
+            const hasAccount =
+              variables.account !== undefined && variables.account !== null;
+            const requiresAccountFloor =
+              hasAccount || variables.providerId === "antigravity";
+            const request: RequestOfMethod<
+              HostRpcRegistry,
+              "providers.nativeMutate"
+            > = {
+              providerId: variables.providerId,
+              executableWriteGrant: null,
+              expectedEnvironmentId: null,
+              ...(hasAccount ? { account: variables.account } : {}),
+              mutation: {
+                kind: "mcp",
+                scope: variables.scope,
+                workspaceRoot: variables.workspaceRoot,
+                mutation,
+              },
+            };
+            const save: SettingsSave = {
+              method: "providers.nativeMutate",
+              request,
+            };
+            const sendToComputer = async (): Promise<McpMutateAnswer> => ({
+              kind: "host",
+              response: await sendOnPress(
+                write,
                 "providers.nativeMutate",
-                request,
-                undefined,
-                ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
-              )
-            : await pressedClient.request("providers.nativeMutate", request),
-        });
-        // The list as this computer holds it once it has the service's value.
-        // A server the computer kept through a Remove (a local edit made
-        // since) stays listed; its own Remove of it is a later press.
-        const savedByService = async (): Promise<McpMutateAnswer> => ({
-          kind: "service",
-          data: mapProvidersListToMcpServers({
-            response: requiresAccountFloor
-              ? await pressedClient.requestWithSignalRequiringHostMethodVersion(
+                null,
+                () =>
+                  requiresAccountFloor
+                    ? pressedClient.requestWithSignalRequiringHostMethodVersion(
+                        "providers.nativeMutate",
+                        request,
+                        undefined,
+                        ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
+                      )
+                    : pressedClient.request("providers.nativeMutate", request),
+              ),
+            });
+            // The list as this computer holds it once it has the service's value.
+            // A server the computer kept through a Remove (a local edit made
+            // since) stays listed; its own Remove of it is a later press.
+            const savedByService = async (): Promise<McpMutateAnswer> => ({
+              kind: "service",
+              data: mapProvidersListToMcpServers({
+                response: await sendOnPress(
+                  write,
                   "providers.list",
-                  nativeMcpListParams(listParams),
-                  undefined,
-                  ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
-                )
-              : await pressedClient.request(
-                  "providers.list",
-                  nativeMcpListParams(listParams),
+                  null,
+                  () =>
+                    requiresAccountFloor
+                      ? pressedClient.requestWithSignalRequiringHostMethodVersion(
+                          "providers.list",
+                          nativeMcpListParams(listParams),
+                          undefined,
+                          ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
+                        )
+                      : pressedClient.request(
+                          "providers.list",
+                          nativeMcpListParams(listParams),
+                        ),
                 ),
-          }),
-        });
-        const answer = await sendFollowedSave<McpMutateAnswer>(
-          await pressed.prepare(save, hostId, pressed.origin),
-          sendToComputer,
-          everyAnswerProposes,
-          savedByService,
-        );
-        const data =
-          answer.kind === "host"
-            ? mapNativeMutateToMcpMutate({ response: answer.response })
-            : answer.data;
-        return { data, snapshot };
-      },
+              }),
+            });
+            const answer = await sendFollowedSave<McpMutateAnswer>(
+              pendingOnPress(
+                write,
+                await pressed.prepare(save, hostId, pressed.origin),
+              ),
+              sendToComputer,
+              everyAnswerProposes,
+              savedByService,
+            );
+            const data =
+              answer.kind === "host"
+                ? mapNativeMutateToMcpMutate({ response: answer.response })
+                : answer.data;
+            return { data, snapshot };
+          },
+        ),
       onSuccess: ({ data, snapshot }, _variables, ctx) => {
         if (ctx.hostId === null) return;
         const listKey = providersNativeQueryKeys.mcpList(
