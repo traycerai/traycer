@@ -24,7 +24,10 @@ import {
 } from "./scripts/bundled-build-reload";
 import { checkoutCommit } from "./scripts/checkout-commit";
 import { sentryDsnFromEnv } from "./scripts/sentry-dsn";
-import { sentryUploadOptionsFromEnv } from "./scripts/sentry-upload";
+import {
+  sentryUploadOptionsFromEnv,
+  sentryWorkerPluginOptions,
+} from "./scripts/sentry-upload";
 
 // Dev-server endpoint that re-reads the host's pid.json on every request. The
 // baked define config only captures the host port as of Vite startup; the dev
@@ -101,7 +104,10 @@ function resolveMobileEnvironment(): MobileEnvironment {
 
 function shippedConfig(
   environment: keyof typeof SHIPPED_ENVIRONMENTS,
-  crashReporting: Pick<TraycerMobileBakedConfig, "sentryDsn" | "buildCommit">,
+  crashReporting: Pick<
+    TraycerMobileBakedConfig,
+    "sentryDsn" | "sentryRelease" | "buildCommit"
+  >,
 ): TraycerMobileBakedConfig {
   const backends = SHIPPED_ENVIRONMENTS[environment];
   return {
@@ -114,6 +120,7 @@ function shippedConfig(
     hostLabel: "Traycer Mobile",
     returnScheme: SHIPPED_RETURN_SCHEMES[environment],
     sentryDsn: crashReporting.sentryDsn,
+    sentryRelease: crashReporting.sentryRelease,
     buildCommit: crashReporting.buildCommit,
     // No loopback host to dial: the shipped client discovers hosts through
     // the registry (`remoteFetcher={null}` → gui-app's default fetcher).
@@ -360,7 +367,9 @@ async function guiAppDevConfig(): Promise<TraycerMobileBakedConfig> {
     // verify reporting end to end from the dev loop. Events then land tagged
     // `environment: "dev"`.
     sentryDsn: sentryDsnFromEnv(process.env),
-    // The dev loop builds no release, so there is no build commit to name.
+    // The dev loop builds no release, so there is no release or build commit
+    // to name.
+    sentryRelease: "",
     buildCommit: "",
     devHost: {
       devHostPath: DEV_HOST_PATH,
@@ -414,6 +423,7 @@ export default defineConfig(async (): Promise<UserConfig> => {
       ? await guiAppDevConfig()
       : shippedConfig(environment, {
           sentryDsn: sentryDsnFromEnv(process.env),
+          sentryRelease: sentryUpload?.release?.name ?? "",
           buildCommit: shippedBuildCommit(sentryUpload !== null),
         });
 
@@ -496,8 +506,15 @@ export default defineConfig(async (): Promise<UserConfig> => {
     ],
     // Worker bundles are separate builds that do not see `plugins`, and each
     // worker keeps its own copy of its source - the epic runtime runs several.
+    // Uploading builds also stamp each worker chunk's debug id there, so the
+    // page build's upload sends worker maps too (`scripts/sentry-upload.ts`).
     worker: {
-      plugins: () => [asciiOnlyOutput()],
+      plugins: () => [
+        asciiOnlyOutput(),
+        ...(sentryUpload === null
+          ? []
+          : [sentryVitePlugin(sentryWorkerPluginOptions(sentryUpload))]),
+      ],
     },
     resolve: {
       alias: {

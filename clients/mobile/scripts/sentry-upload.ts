@@ -49,3 +49,31 @@ export function sentryUploadOptionsFromEnv(
     },
   };
 }
+
+/**
+ * The plugin's options inside a worker build, given the page build's.
+ *
+ * Vite builds each worker apart from the page, with `worker.plugins` alone, so
+ * without a plugin there a worker chunk carries no debug id: the page build's
+ * upload skips it, its map is deleted unsent, and a frame from worker code
+ * cannot be matched to source. This instance only stamps the debug id: an
+ * empty `assets` is the plugin's own "upload nothing", and it creates,
+ * finalises and injects no release - the worker runs no Sentry client to read
+ * one. The page build's upload then sends the worker chunk and its map with
+ * everything else in `dist/web`, and its cleanup deletes the map. This
+ * instance names no files of its own to delete, so it cannot remove a map
+ * before the page build has sent it. (`"disable-upload"` would stamp the map
+ * as well, and makes Vite emit each worker map twice.)
+ */
+export function sentryWorkerPluginOptions(
+  pageBuild: SentryVitePluginOptions,
+): SentryVitePluginOptions {
+  return {
+    org: pageBuild.org,
+    project: pageBuild.project,
+    authToken: pageBuild.authToken,
+    telemetry: false,
+    release: { inject: false, create: false, finalize: false },
+    sourcemaps: { assets: [] },
+  };
+}

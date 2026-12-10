@@ -4,7 +4,12 @@ import { App } from "@capacitor/app";
 import { Capacitor } from "@capacitor/core";
 import { Keyboard } from "@capacitor/keyboard";
 import { PushNotifications } from "@capacitor/push-notifications";
-import { init as initSentry } from "@sentry/browser";
+import {
+  addIntegration as addSentryIntegration,
+  init as initSentry,
+  makeFetchTransport,
+  webWorkerIntegration,
+} from "@sentry/browser";
 import {
   AndroidSettings,
   IOSSettings,
@@ -156,13 +161,17 @@ function bootstrap(): void {
   // `init` nor the device and app info read after it reads anything of the
   // kind. A `null` here (no DSN baked - every local build) leaves reporting
   // off and gui-app's own `isInitialized()` gate false, exactly as before.
-  const sentryOptions = sentryInitOptions(config);
+  const sentryOptions = sentryInitOptions(config, makeFetchTransport);
   if (sentryOptions !== null) {
     initSentry(sentryOptions);
     // Startup never waits on the native calls behind it. The dev browser tab
     // has no phone to describe, and as a dev build no build commit either.
     if (Capacitor.isNativePlatform()) {
       attachBuildAndPhoneDetails(config.buildCommit);
+      // Asks gui-app to report its runtime worker's failures
+      // (`worker-error-reports.ts`), before any worker starts. The dev
+      // browser tab does not ask.
+      addSentryIntegration(webWorkerIntegration({ worker: [] }));
     }
   }
   // Before the app's first request: Capacitor's native HTTP proxy refuses a

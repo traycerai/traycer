@@ -24,10 +24,10 @@ const fetchCalls = vi.fn(
 );
 vi.stubGlobal("fetch", fetchCalls);
 
-// `beforeBreadcrumb` stores the bare origin. `beforeSend` runs the shared
-// scrub again, and a bare origin's pathname is `/`, so the sent url keeps it.
-const AUTHN_ORIGIN = "https://authn.example/";
-const SERVER_ORIGIN = "https://server.example/";
+// Request URLs are one slash. Masking runs after the shared scrub and reads
+// the origin again, so a sent breadcrumb url is the bare origin.
+const AUTHN_ORIGIN = "https://authn.example";
+const SERVER_ORIGIN = "https://server.example";
 const LINK_STATUS = `${AUTHN_ORIGIN}/api/v3/auth/link/status`;
 const SIGN_IN_CODE = "ABCD-1234";
 const RELATIVE_PERSON = "/api/v3/environments/env-7f3a/people/user-42";

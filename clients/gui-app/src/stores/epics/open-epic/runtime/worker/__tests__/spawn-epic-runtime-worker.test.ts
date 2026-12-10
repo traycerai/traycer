@@ -1,4 +1,12 @@
+import { flush } from "@sentry/browser";
 import { describe, expect, it, vi } from "vitest";
+import {
+  arrayOf,
+  eventsFrom,
+  fieldOf,
+  resetSentry,
+  startWebWorkerClient,
+} from "../../../../../../../../mobile/__tests__/sentry-test-support";
 import {
   createFakeBridgePair,
   type FakeBridgePair,
@@ -794,5 +802,145 @@ describe("the negotiated manifest crossing to the worker", () => {
     expect(armOf(host)).toBe(before);
 
     host.shutdown();
+  });
+
+  it("reports a bridge fatal and does not report a worker fault", async () => {
+    await resetSentry();
+    const sent = startWebWorkerClient(undefined);
+
+    try {
+      const faulted = createFixture(false);
+      const faultHandle = spawnEpicRuntimeWorker(
+        spawnOptions(
+          { createWorker: () => faulted.worker, projection: SILENT_PROJECTION },
+          {},
+        ),
+      );
+      faulted.faultWorker("the epic runtime worker module failed to load");
+      const flushedFault = await flush(2_000);
+      if (!flushedFault) throw new Error("Sentry client did not flush");
+      expect(eventsFrom(sent)).toEqual([]);
+      faultHandle.dispose();
+
+      const fatal = createFixture(false);
+      const fatalHandle = spawnEpicRuntimeWorker(
+        spawnOptions(
+          { createWorker: () => fatal.worker, projection: SILENT_PROJECTION },
+          {},
+        ),
+      );
+      fatalHandle.ready.catch(() => undefined);
+      fatal.pair.worker.post(
+        {
+          frame: "event",
+          event: { kind: "fatal", message: "runtime blew up", stack: null },
+        },
+        [],
+      );
+      expect(fatal.terminate).toHaveBeenCalled();
+      expect(
+        mainEvents(fatal.pair).some((event) => event.kind === "shutdown"),
+      ).toBe(true);
+      expect(eventsFrom(sent)).toEqual([]);
+      await Promise.resolve();
+      const events = eventsFrom(sent);
+      expect(events).toHaveLength(1);
+      const exception = arrayOf(
+        fieldOf(fieldOf(events[0], "exception"), "values"),
+      )[0];
+      expect(fieldOf(exception, "type")).toBe("EpicRuntimeWorkerFatal");
+      expect(fieldOf(exception, "value")).toBe("runtime blew up");
+      expect(fieldOf(exception, "stacktrace")).toBeUndefined();
+      expect(JSON.stringify(events)).not.toContain("module failed to load");
+      fatalHandle.dispose();
+    } finally {
+      await resetSentry();
+    }
+  });
+
+  it("finishes teardown before a report, and contains a report that throws", async () => {
+    await resetSentry();
+    const sent = startWebWorkerClient(() => {
+      throw new Error("parser blew up");
+    });
+    const queued: Array<() => void> = [];
+    const original = globalThis.queueMicrotask.bind(globalThis);
+    globalThis.queueMicrotask = (callback: () => void) => {
+      queued.push(callback);
+    };
+    const fatal = createFixture(false);
+    const fatalHandle = spawnEpicRuntimeWorker(
+      spawnOptions(
+        { createWorker: () => fatal.worker, projection: SILENT_PROJECTION },
+        {},
+      ),
+    );
+    fatalHandle.ready.catch(() => undefined);
+    try {
+      fatal.pair.worker.post(
+        {
+          frame: "event",
+          event: {
+            kind: "fatal",
+            message: "runtime blew up",
+            stack:
+              "Error: runtime blew up\n    at tick (http://localhost:3000/assets/app.js:1:1)",
+          },
+        },
+        [],
+      );
+      expect(fatal.terminate).toHaveBeenCalledTimes(1);
+      expect(
+        mainEvents(fatal.pair).some((event) => event.kind === "shutdown"),
+      ).toBe(true);
+      expect(eventsFrom(sent)).toEqual([]);
+      expect(queued).toHaveLength(1);
+      const report = queued[0];
+      expect(() => {
+        report();
+      }).not.toThrow();
+      expect(fatal.terminate).toHaveBeenCalledTimes(1);
+      expect(eventsFrom(sent)).toEqual([]);
+    } finally {
+      globalThis.queueMicrotask = original;
+      fatalHandle.dispose();
+      await resetSentry();
+    }
+  });
+
+  it("finishes teardown when the scheduler itself throws", async () => {
+    await resetSentry();
+    startWebWorkerClient(undefined);
+    const original = globalThis.queueMicrotask.bind(globalThis);
+    globalThis.queueMicrotask = () => {
+      throw new Error("scheduler blew up");
+    };
+    const fatal = createFixture(false);
+    const fatalHandle = spawnEpicRuntimeWorker(
+      spawnOptions(
+        { createWorker: () => fatal.worker, projection: SILENT_PROJECTION },
+        {},
+      ),
+    );
+    fatalHandle.ready.catch(() => undefined);
+    try {
+      expect(() => {
+        fatal.pair.worker.post(
+          {
+            frame: "event",
+            event: { kind: "fatal", message: "runtime blew up", stack: null },
+          },
+          [],
+        );
+      }).not.toThrow();
+      expect(fatal.terminate).toHaveBeenCalledTimes(1);
+      expect(
+        mainEvents(fatal.pair).some((event) => event.kind === "shutdown"),
+      ).toBe(true);
+    } finally {
+      globalThis.queueMicrotask = original;
+      fatalHandle.dispose();
+      await resetSentry();
+    }
   });
 });

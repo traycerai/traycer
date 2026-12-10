@@ -7,8 +7,11 @@ import {
   getGlobalScope,
   getIsolationScope,
   init,
+  webWorkerIntegration,
   type BrowserOptions,
 } from "@sentry/browser";
+import { serializeEnvelope, type Envelope } from "@sentry/core";
+import type { TransportFactory } from "../src/report-egress";
 import { sentryInitOptions, type SentryBakedConfig } from "../src/sentry";
 
 const DSN = "https://public@sentry.invalid/1";
@@ -24,47 +27,99 @@ export function arrayOf(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
 }
 
-export function eventFrom(envelopes: readonly unknown[]): unknown {
+export function eventsFrom(envelopes: readonly unknown[]): unknown[] {
+  const events: unknown[] = [];
   for (const envelope of envelopes) {
     for (const item of arrayOf(arrayOf(envelope)[1])) {
       const pair = arrayOf(item);
       if (fieldOf(pair[0], "type") === "event") {
-        return pair[1];
+        events.push(pair[1]);
       }
     }
   }
-  return undefined;
+  return events;
+}
+
+export function eventFrom(envelopes: readonly unknown[]): unknown {
+  return eventsFrom(envelopes)[0];
+}
+
+function memoryTransport(sent: unknown[]): TransportFactory {
+  return () => ({
+    send: (envelope) => {
+      sent.push(envelope);
+      return Promise.resolve({ statusCode: 200 });
+    },
+    flush: () => Promise.resolve(true),
+  });
 }
 
 /**
- * The shell's options through the real browser SDK, with an in-memory
- * transport. `defaultIntegrations: false` keeps the SDK's own integrations
- * off the envelope unless `integrations` names one. `integrations: []` alone
- * still installs the defaults, so callers pass that explicitly.
+ * The bare browser SDK with the `WebWorker` integration the phone adds and
+ * none of the shell's hooks, so what a gui-app worker report leaves with is
+ * decided by gui-app alone and not by the phone's projection. `stackParser`
+ * replaces the SDK's parser when a test needs the report itself to throw.
+ */
+export function startWebWorkerClient(
+  stackParser: BrowserOptions["stackParser"] | undefined,
+): unknown[] {
+  const sent: unknown[] = [];
+  init({
+    dsn: DSN,
+    defaultIntegrations: false,
+    integrations: [webWorkerIntegration({ worker: [] })],
+    transport: memoryTransport(sent),
+    ...(stackParser === undefined ? {} : { stackParser }),
+  });
+  return sent;
+}
+
+/**
+ * The text the memory transport was handed. The shell passes that transport
+ * in as `network`, so this is the envelope after the closed projection, which
+ * is the only form that leaves the phone.
+ */
+export function wireOf(envelope: unknown): string {
+  if (!isEnvelope(envelope)) {
+    throw new Error("expected an envelope");
+  }
+  const wire = serializeEnvelope(envelope);
+  if (typeof wire !== "string") {
+    throw new Error("expected a text envelope");
+  }
+  return wire;
+}
+
+function isEnvelope(value: unknown): value is Envelope {
+  return Array.isArray(value) && Array.isArray(value[1]);
+}
+
+/**
+ * The shell's options through the real browser SDK. The memory transport is
+ * the `network` argument, not a `transport` override, so every envelope is
+ * rebuilt before it is recorded. `defaultIntegrations: false` keeps the SDK's
+ * own integrations off unless `integrations` names one. `integrations: []`
+ * alone still installs the defaults, so callers pass that explicitly.
  */
 function openClient(
   environment: SentryBakedConfig["environment"],
   integrations: BrowserOptions["integrations"],
+  sentryRelease: string,
+  tunnel: string | undefined,
 ): unknown[] {
-  const options = sentryInitOptions({
-    sentryDsn: DSN,
-    environment,
-  });
+  const sent: unknown[] = [];
+  const options = sentryInitOptions(
+    { sentryDsn: DSN, sentryRelease, environment },
+    memoryTransport(sent),
+  );
   if (options === null) {
     throw new Error("sentryInitOptions returned null for a configured DSN");
   }
-  const sent: unknown[] = [];
   init({
     ...options,
     defaultIntegrations: false,
     integrations,
-    transport: () => ({
-      send: (envelope) => {
-        sent.push(envelope);
-        return Promise.resolve({ statusCode: 200 });
-      },
-      flush: () => Promise.resolve(true),
-    }),
+    ...(tunnel === undefined ? {} : { tunnel }),
   });
   return sent;
 }
@@ -72,23 +127,53 @@ function openClient(
 export function startClient(
   environment: SentryBakedConfig["environment"],
 ): unknown[] {
-  return openClient(environment, []);
+  return openClient(environment, [], "", undefined);
+}
+
+/** The shell's options, plus exactly the integrations named. */
+export function startClientWith(
+  integrations: BrowserOptions["integrations"],
+): unknown[] {
+  return openClient("production", integrations, "", undefined);
+}
+
+/** The shell's options, with a release so the SDK will send a session. */
+export function startReleasedClient(
+  environment: SentryBakedConfig["environment"],
+  release: string,
+): unknown[] {
+  return openClient(environment, [], release, undefined);
+}
+
+/**
+ * The shell's options, with a tunnel so the SDK puts the DSN on the envelope
+ * header. The projection has to take it back off.
+ */
+export function startTunneledClient(
+  environment: SentryBakedConfig["environment"],
+): unknown[] {
+  return openClient(environment, [], "", "https://tunnel.example/ingest");
 }
 
 /** The shell's options, plus the SDK's own fetch breadcrumb and nothing else. */
 export function startClientWithFetchBreadcrumbs(
   environment: SentryBakedConfig["environment"],
 ): unknown[] {
-  return openClient(environment, [
-    breadcrumbsIntegration({
-      console: false,
-      dom: false,
-      fetch: true,
-      history: false,
-      sentry: false,
-      xhr: false,
-    }),
-  ]);
+  return openClient(
+    environment,
+    [
+      breadcrumbsIntegration({
+        console: false,
+        dom: false,
+        fetch: true,
+        history: false,
+        sentry: false,
+        xhr: false,
+      }),
+    ],
+    "",
+    undefined,
+  );
 }
 
 export async function capturedEvent(

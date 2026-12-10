@@ -1,6 +1,9 @@
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { sentryUploadOptionsFromEnv } from "../scripts/sentry-upload";
+import {
+  sentryUploadOptionsFromEnv,
+  sentryWorkerPluginOptions,
+} from "../scripts/sentry-upload";
 
 const WEB_OUT = "/build/mobile/dist/web";
 
@@ -77,5 +80,21 @@ describe("sentryUploadOptionsFromEnv", () => {
         WEB_OUT,
       ),
     ).toThrow(/VITE_APP_VERSION is required/);
+  });
+});
+
+describe("sentryWorkerPluginOptions", () => {
+  it("stamps a worker build without uploading, releasing, or deleting maps", () => {
+    const pageBuild = sentryUploadOptionsFromEnv(CREDENTIALS, WEB_OUT);
+    expect(pageBuild).not.toBeNull();
+    if (pageBuild === null) return;
+    expect(sentryWorkerPluginOptions(pageBuild)).toEqual({
+      org: "traycer",
+      project: "traycer-mobile",
+      authToken: "sntrys_token",
+      telemetry: false,
+      release: { inject: false, create: false, finalize: false },
+      sourcemaps: { assets: [] },
+    });
   });
 });

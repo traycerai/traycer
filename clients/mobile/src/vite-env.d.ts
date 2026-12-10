@@ -54,6 +54,13 @@ interface TraycerMobileBakedConfig {
    */
   readonly sentryDsn: string;
   /**
+   * The Sentry release of a build that uploads sourcemaps,
+   * `traycer-mobile@<version>` - read from the same upload options that name
+   * the sourcemaps' release (`scripts/sentry-upload.ts`) - or `""` for a
+   * build that uploads none.
+   */
+  readonly sentryRelease: string;
+  /**
    * The HEAD commit of the checkout a shipped bundle was built from
    * (`scripts/checkout-commit.ts`), or `""` for a dev build or when git cannot
    * say. Tagged on every Sentry event, because many staging builds share one

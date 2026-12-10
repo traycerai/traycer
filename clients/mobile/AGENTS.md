@@ -101,11 +101,41 @@ have to move together or the app half-changes shell:
   `device`, `os`, `app` and `browser` contexts from the Device and App
   plugins: model, maker, emulator, system name and version, WebView version,
   bundle id, version and build number. Never the device's name or an
-  identifier. `beforeBreadcrumb` cuts every trail URL to its origin
-  (`src/sentry.ts`): a path names the person, team, environment,
+  identifier. Every trail URL is cut to its origin (`projectBreadcrumb`,
+  `src/report-egress.ts`): a path names the person, team, environment,
   organisation or session it acts on, and no list of route words can tell a
   word from a value in a parameter's place. The router keeps an in-memory
   history, so the trail has no navigation entries.
+  The bar for what a phone report carries, set by the product owner: never
+  an email address, a credential or secret (what the shared scrub catches),
+  a raw object dumped into a report, or the path and query of a trail URL;
+  always an error's own wording as written - code names, file names,
+  numbers, versions and opaque internal ids - with the trail, the build and
+  phone details, and the tags the app's own code sets. The phone's only way
+  out is its transport (`src/report-egress.ts`), wherever this entry runs
+  with a DSN - the installed app, and the dev browser tab when a developer
+  exports one: every envelope is rebuilt there from named fields, so a field
+  nobody listed (the user, request headers, an extra object) never leaves.
+  Release and environment come from the baked config, the build and phone
+  details from what the shell approved, names (breadcrumb categories,
+  mechanism types, drop reasons) only from fixed enums, and
+  frames only from files of the exact `/assets/<name>-<hash>.js` shape the
+  build emits on the app's own origin. Free text (`src/report-text-mask.ts`)
+  keeps its wording, with the shared credential redaction applied and emails
+  in any script masked, under a length cap; a console line gui-app's logger
+  wrote keeps only its record's labels (source, level, message, an error's
+  name and message). `beforeSend` and `beforeBreadcrumb` run the same
+  projections first, then the shared scrub. `beforeSend` alone also reports a
+  page rejection whose reason is not an Error by its type, as the worker
+  does: only it sees the reason. The installed app adds
+  `webWorkerIntegration` after `init`, which is what makes gui-app report the
+  epic runtime worker's failures (`worker-error-reports.ts`: it opts each
+  worker in, then reports its debug ids, reduced rejections and bridge
+  `fatal` from a closed set of fields); the desktop and the dev browser tab
+  add none, so their workers never even register. Uploading builds stamp
+  worker chunks with debug ids too (`worker.plugins`,
+  `scripts/sentry-upload.ts`), so the page build's upload sends their maps
+  and its cleanup deletes them.
   Every event and breadcrumb passes the shared scrub
   (`clients/shared/platform/sentry-scrub.ts`, the same hooks the desktop
   renderer installs) - not optional, the link-login code rides in a query
