@@ -10,6 +10,7 @@
  * provider tracks in a ref and hands in here.
  */
 import { v4 as uuidv4 } from "uuid";
+import { onWritePress, type WritePress } from "@/hooks/use-write-press";
 import {
   ACTIVE_AGENT_DND_TYPE,
   ARTIFACT_TAB_DND_TYPE,
@@ -699,6 +700,8 @@ export interface SidebarReparentDropInput {
   readonly newParentId: string | null;
   /** The panel the drop landed in - gates a root (un-nest) drop by family. */
   readonly panelId: RootCreatePanelId;
+  /** The sign-in the drop was made on: an agent's move is sent only on it. */
+  readonly press: WritePress;
   /** The canvas tab the drop happened in - scopes the new-parent expand. */
   readonly viewTabId: string;
   /**
@@ -839,12 +842,15 @@ export async function commitSidebarReparentDrop(
       void retire("failed");
       return;
     }
-    void client
-      .request("epic.reparentChat", {
+    // Checked after the overlay's round trip: a drop whose sign-in ended
+    // meanwhile sends nothing, and its overlay retires as failed below.
+    void onWritePress(input.press, "epic.reparentChat", null, () =>
+      client.request("epic.reparentChat", {
         epicId: input.epicId,
         chatId: input.sourceNodeId,
         newParentId: input.newParentId,
-      })
+      }),
+    )
       .then(() => {
         // The commit landed in the host's registry. The push stream brings
         // the moved pointer back when it is live; when it is disconnected,
