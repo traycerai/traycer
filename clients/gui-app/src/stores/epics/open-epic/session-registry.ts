@@ -1,3 +1,4 @@
+import { HELD_BODY_RESTORE_HOLD_MS } from "./held-body-restore-hold";
 import { OwedBodyWork } from "./runtime/worker/owed-body-work";
 import type {
   OpenEpicState,
@@ -375,16 +376,6 @@ interface HeldBodyRestoreState {
    */
   readonly unplaced: Set<() => void>;
 }
-
-/**
- * The longest a restore waits. It bounds reading the kept edits from the
- * device: a read takes milliseconds, and a storage engine that stops answering
- * must not keep the document from opening. For a body already shown it also
- * bounds placing them, because that body is read-only only for the restore. A
- * body not shown yet places them in its first install whenever it comes. What
- * is not placed in time stays on the device for the next open.
- */
-const HELD_BODY_RESTORE_HOLD_MS = 5_000;
 
 /**
  * What the registry holds per epic: the handle, the subscriptions that make a

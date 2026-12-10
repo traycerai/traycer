@@ -1,4 +1,8 @@
 import { waitFor } from "@testing-library/react";
+import {
+  captureTimeouts,
+  type CapturedTimeouts,
+} from "@/lib/registries/test-support/captured-timeouts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
@@ -10,10 +14,13 @@ import { assertTestFixture } from "@/lib/registries/test-support/epic-session-po
 import * as stageModule from "@/stores/epics/open-epic/runtime/worker/stage-body-carries";
 
 let restore: (() => void) | undefined;
+let timeouts: CapturedTimeouts;
 beforeEach(() => {
   restore = prepareHeldBodyReleaseWorld();
+  timeouts = captureTimeouts([5_000], "store.ts");
 });
 afterEach(() => {
+  timeouts.restore();
   restore?.();
   vi.restoreAllMocks();
 });
@@ -70,7 +77,11 @@ it("retries placement when discovery adds a second retained source", async () =>
   });
   await rig.poolLeaves();
   await rig.computerSeeds({ paragraphs: ["base"], position: undefined });
-  await waitFor(() => expect(firstCapture).toHaveBeenCalledOnce());
+  await waitFor(() => expect(timeouts.pending(5_000), "proof timer").toBe(1));
+  timeouts.fire(5_000);
+  await waitFor(() =>
+    expect(firstCapture, "first capture").toHaveBeenCalledOnce(),
+  );
   await rig.openTile();
   const secondSource = registry.peek(epicId);
   assertTestFixture(secondSource, "expected the computer");
@@ -99,12 +110,19 @@ it("retries placement when discovery adds a second retained source", async () =>
   });
   await rig.secondPoolSeeds(["base"], undefined);
   const winner = registry.peek(epicId);
-  await waitFor(() => expect(candidateCapture).toHaveBeenCalledOnce());
+  await waitFor(() => expect(timeouts.pending(5_000), "proof timer").toBe(1));
+  timeouts.fire(5_000);
+  await waitFor(() =>
+    expect(candidateCapture, "candidate capture").toHaveBeenCalledOnce(),
+  );
   expect(secondScan).toHaveBeenCalledOnce();
   const stage = vi.spyOn(stageModule, "stageBodyCarries");
   releaseSecond();
   await rig.send();
   releaseCandidate();
+  await rig.send();
+  await waitFor(() => expect(timeouts.pending(5_000), "proof timer").toBe(1));
+  timeouts.fire(5_000);
   await rig.send();
   await waitFor(() => expect(rig.computerWriteUpdates()).toHaveLength(1));
   await rig.answerCurrentServer();

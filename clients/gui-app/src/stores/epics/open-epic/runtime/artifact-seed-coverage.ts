@@ -207,11 +207,18 @@ export type ArchiveProofSeed = Pick<
   "update" | "receipt" | "publishedSeq"
 >;
 
-/** Only a certified prefix can be retired before replaying the remaining work. */
+/**
+ * Only a certified prefix can be retired before replaying the remaining work.
+ *
+ * A pool acknowledgement certifies a cloud write. The caller sets
+ * `cloudAcknowledged` only after checking that the destination holds those edits;
+ * replaying the acknowledged edits would otherwise duplicate that write.
+ */
 export function proveAcknowledgedArchive(
   artifactId: string,
   archive: readonly AcknowledgedBodyCarry[],
   seed: ArchiveProofSeed,
+  cloudAcknowledged: boolean,
 ): AcknowledgedArchiveProof | null {
   const destination = decodeArchiveAuthority(artifactId, seed.update);
   if (destination === null || archive.length === 0) return null;
@@ -223,7 +230,8 @@ export function proveAcknowledgedArchive(
   const cuts = new Map(
     archive.map(({ cutId, source, publishedSeq }) => [
       cutId,
-      positionCoversAcknowledgement(publishedSeq, seed.publishedSeq) ||
+      cloudAcknowledged ||
+        positionCoversAcknowledgement(publishedSeq, seed.publishedSeq) ||
         receipted.has(cutId) ||
         snapshotContainsBodyUpdate(destination.snapshot, source.localUpdate),
     ]),

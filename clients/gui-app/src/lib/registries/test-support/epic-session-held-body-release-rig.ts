@@ -461,6 +461,7 @@ export interface ReleaseRigOptions {
   readonly minors: { readonly pool: number; readonly computer: number };
   /** Keep the initial computer installed until the test moves the window. */
   readonly staysOnComputer: boolean;
+  readonly startsOnPool?: true;
   readonly sourcePosition?: number;
   /** A test-owned recording handoff is registered separately when false. */
   readonly recordMountedEditor?: boolean;
@@ -759,7 +760,9 @@ export async function openReleaseRig(
 
   // The window opens on the person's computer, holds nothing, and is moved to
   // the pool.
-  setTestEffectiveHost("host-a", true);
+  const startsOnPool = options.startsOnPool === true;
+  const initialHostId = startsOnPool ? POOL_HOST_ID : "host-a";
+  setTestEffectiveHost(initialHostId, true);
   openTestEpicTab(tabId, epicId, "Release task");
   controller.attachSurface(epicId, tabId);
   const openHost = async (hostId: string, index: number, epoch: string) => {
@@ -849,8 +852,16 @@ export async function openReleaseRig(
       });
   };
 
-  const source = await openHost("host-a", 0, `${name}-first-epoch`);
-  const sourceDoc = served(base, initialParagraphs, undefined);
+  const source = await openHost(
+    initialHostId,
+    0,
+    startsOnPool ? `${name}-pool` : `${name}-first-epoch`,
+  );
+  const sourceDoc = served(
+    startsOnPool ? base + 1 : base,
+    initialParagraphs,
+    undefined,
+  );
   const sourceBaseUpdate = Y.encodeStateAsUpdate(sourceDoc);
   const confirmedSourceUpdates: Uint8Array[] = [];
   let returnedComputerSeedUpdate: Uint8Array | null = null;
@@ -858,7 +869,7 @@ export async function openReleaseRig(
   await options.seedGate;
   await act(async () => {
     sendDoc(source.lane, source.guid, sourceDoc, {
-      position: options.sourcePosition,
+      position: startsOnPool ? 70 : options.sourcePosition,
       receipt: undefined,
     });
     await source.worker.flush();
@@ -868,15 +879,13 @@ export async function openReleaseRig(
       source.handle.store.getState().getArtifactBodyAvailability(artifactId),
     ).toBe("ready"),
   );
-  if (options.staysOnComputer) {
-    followTile();
-    source.releaseFirstLease();
-  } else {
-    source.releaseFirstLease();
-  }
+  if (startsOnPool || options.staysOnComputer) followTile();
+  source.releaseFirstLease();
 
   // w2 on the pool.
-  const poolDoc = served(base + 1, initialParagraphs, undefined);
+  const poolDoc = startsOnPool
+    ? sourceDoc
+    : served(base + 1, initialParagraphs, undefined);
   const poolBeforeOtherWindow = { vector: Y.encodeStateVector(poolDoc) };
   const openOnPool = async () => {
     const opened = await openHost(POOL_HOST_ID, 1, `${name}-pool`);
@@ -905,7 +914,9 @@ export async function openReleaseRig(
     expect(tile.handle).toBe(opened.handle);
     return opened;
   };
-  const poolSession = options.staysOnComputer ? null : await openOnPool();
+  let poolSession: typeof source | null = startsOnPool ? source : null;
+  if (!startsOnPool && !options.staysOnComputer)
+    poolSession = await openOnPool();
   const pool = () => {
     assertTestFixture(poolSession, "the window never moved to the pool");
     return poolSession;
@@ -1519,7 +1530,11 @@ export async function openReleaseRig(
       );
     },
     computerSeeds: async (seed) => {
-      const computer = await openHost("host-a", 2, `${name}-computer`);
+      const computer = await openHost(
+        "host-a",
+        startsOnPool ? 1 : 2,
+        `${name}-computer`,
+      );
       computerSession = computer.session;
       const seedCompanion = await prepareCompanionSeed(
         computer,

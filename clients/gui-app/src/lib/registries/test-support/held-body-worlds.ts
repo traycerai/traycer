@@ -32,6 +32,7 @@ export const line = (...words: readonly string[]): readonly string[] => [
 ];
 
 export interface WorldOptions {
+  readonly startsOnPool?: true;
   readonly name: string;
   readonly userId: string;
   readonly makeBody?: (
@@ -99,6 +100,7 @@ export async function startWorld(options: WorldOptions): Promise<World> {
       paragraphs: line(),
       minors: MINORS,
       staysOnComputer: false,
+      ...(options.startsOnPool === true ? { startsOnPool: true } : {}),
       userId: options.userId,
       ...(options.makeBody === undefined ? {} : { makeBody: options.makeBody }),
       ...(options.typeOnceShown === undefined
