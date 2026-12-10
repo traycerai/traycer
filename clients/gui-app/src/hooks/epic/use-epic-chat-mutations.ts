@@ -1,3 +1,4 @@
+import { toast } from "sonner";
 import {
   QueryClient,
   useMutation,
@@ -84,7 +85,11 @@ import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import { readCachedChatPublicationId } from "@/hooks/chats/use-chat-publication-targets";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
-import { blobClientOnPress } from "@/hooks/use-write-press";
+import {
+  blobClientOnPress,
+  writePressEnded,
+  writePressTold,
+} from "@/hooks/use-write-press";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
 /**
@@ -352,26 +357,45 @@ function useCreateChatForClient(
       if (response.refusal?.kind !== "missing-attachment-bytes") {
         return response;
       }
+      const finish = (result: typeof response): typeof response => {
+        if (
+          result.refusal?.kind === "missing-attachment-bytes" &&
+          writePressTold(press)
+        ) {
+          const shown = reportEpicCreateRefusal(
+            result.refusal,
+            client?.getActiveHostId() ?? null,
+          );
+          press.notice.hold(() => toast.dismiss(shown));
+        }
+        return result;
+      };
       const hostId = client?.getActiveHostId() ?? null;
-      if (client === null || hostId === null) return response;
+      if (client === null || hostId === null) return finish(response);
       const content = variables.initialMessage?.content ?? null;
-      if (content === null) return response;
+      if (content === null) return finish(response);
       const hashes = hashOnlyImageHashes(content);
-      if (hashes.length === 0) return response;
+      if (hashes.length === 0) return finish(response);
       // Retracted before the re-upload, exactly as on `epic.create`'s twin:
       // this refusal is the only evidence the client gets that its ack memo is
       // wrong, and a hash whose re-upload fails here must not keep reading as
       // confirmed to the next message that carries it.
       invalidateDraftBlobConfirmations(hostId, hashes);
       // The press's own legs: once its sign-in ends, no image goes out.
-      await putDraftBlobs(
-        hostId,
-        blobClientOnPress(press, client),
-        hashes,
-        currentDraftBlobOwnerId(),
-      );
+      try {
+        await putDraftBlobs(
+          hostId,
+          blobClientOnPress(press, client),
+          hashes,
+          currentDraftBlobOwnerId(),
+        );
+      } catch (error: unknown) {
+        if (writePressEnded(press)) return finish(response);
+        throw error;
+      }
+      if (writePressEnded(press)) return finish(response);
       if (ownerAway()) return response;
-      return redispatch();
+      return finish(await redispatch());
     },
     options: {
       mutationKey: epicMutationKeys.createChat(),
@@ -396,7 +420,8 @@ function useCreateChatForClient(
         // belongs to the caller, which is the only side that knows what it
         // registered.
         if (data.refusal !== undefined) {
-          reportEpicCreateRefusal(data.refusal, ctx.hostId);
+          if (data.refusal.kind !== "missing-attachment-bytes")
+            reportEpicCreateRefusal(data.refusal, ctx.hostId);
           clearEpicCreateSeedPending(params.epicId, params.chatId);
           return;
         }
