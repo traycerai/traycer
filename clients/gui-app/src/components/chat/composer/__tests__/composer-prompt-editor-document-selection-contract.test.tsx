@@ -364,12 +364,13 @@ describe("ComposerPromptEditor document vs selection contract", () => {
   it("projects a changed host body without focus, callbacks, or an undo step", async () => {
     const onDocumentChange = vi.fn();
     const onSelectionChange = vi.fn();
+    const ready = Promise.withResolvers<void>();
     const handleRef: { current: ComposerPromptEditorHandle | null } = {
       current: null,
     };
     const view = render(
       <Harness
-        onEditorReady={null}
+        onEditorReady={ready.resolve}
         handleRef={handleRef}
         onDocumentChange={onDocumentChange}
         onSelectionChange={onSelectionChange}
@@ -377,7 +378,7 @@ describe("ComposerPromptEditor document vs selection contract", () => {
         initialSelection={null}
       />,
     );
-    await flushEditor();
+    await act(async () => ready.promise);
     const handle = handleRef.current;
     const dom = mountedInput(view.container);
     if (handle === null) throw new Error("editor handle or view missing");
@@ -413,12 +414,13 @@ describe("ComposerPromptEditor document vs selection contract", () => {
   it("projects a host selection without changing content generations", async () => {
     const onDocumentChange = vi.fn();
     const onSelectionChange = vi.fn();
+    const ready = Promise.withResolvers<void>();
     const handleRef: { current: ComposerPromptEditorHandle | null } = {
       current: null,
     };
     const view = render(
       <Harness
-        onEditorReady={null}
+        onEditorReady={ready.resolve}
         handleRef={handleRef}
         onDocumentChange={onDocumentChange}
         onSelectionChange={onSelectionChange}
@@ -426,7 +428,7 @@ describe("ComposerPromptEditor document vs selection contract", () => {
         initialSelection={{ from: 1, to: 1 }}
       />,
     );
-    await flushEditor();
+    await act(async () => ready.promise);
     const handle = handleRef.current;
     const dom = mountedInput(view.container);
     if (handle === null) throw new Error("editor handle or view missing");

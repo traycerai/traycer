@@ -396,18 +396,44 @@ async function confirmCreateAttachmentHashes(input: {
   return confirmed.byHash;
 }
 
-function isAcceptedHostBodyChange(
+type PendingHostDraftProjection = {
+  readonly draftId: string;
+  readonly revision: number;
+  readonly bodyChanged: boolean;
+};
+
+function sameDraftSelection(
+  left: NewConversationModalDraftPatch["selection"],
+  right: NewConversationModalDraftPatch["selection"],
+): boolean {
+  return left?.from === right?.from && left?.to === right?.to;
+}
+
+function acceptedHostDraftProjection(
   before: NewConversationModalDraftPatch,
   after: NewConversationModalDraftPatch,
   initialContent: JsonContent,
-): boolean {
-  return (
-    after.content !== null &&
-    after.generation === before.generation &&
-    after.generation <= after.syncedGeneration &&
-    after.revision !== before.revision &&
-    !sameDraftHostContent(before.content ?? initialContent, after.content)
+  pending: PendingHostDraftProjection | null,
+): PendingHostDraftProjection | null {
+  if (
+    after.draftId === null ||
+    after.content === null ||
+    after.generation !== before.generation ||
+    after.generation > after.syncedGeneration ||
+    after.revision === before.revision
+  )
+    return null;
+  const bodyChanged = !sameDraftHostContent(
+    before.content ?? initialContent,
+    after.content,
   );
+  const selectionChanged = !sameDraftSelection(before.selection, after.selection);
+  if (!bodyChanged && !selectionChanged && pending === null) return null;
+  return {
+    draftId: after.draftId,
+    revision: after.revision,
+    bodyChanged: bodyChanged || pending?.bodyChanged === true,
+  };
 }
 
 function captureReadyForPress<T>(
@@ -1646,7 +1672,7 @@ function ComputerNewConversationModalBody(
     };
   });
   const projectedDraftChanged = useRef(false);
-  const hostDraftChanged = useRef<string | null>(null);
+  const hostDraftChanged = useRef<PendingHostDraftProjection | null>(null);
   const syncProjectedDraft = useCallback(() => {
     const editor = editorRef.current;
     if (!projectedDraftChanged.current || editor === null || !editor.isReady())
@@ -1662,19 +1688,23 @@ function ComputerNewConversationModalBody(
   }, [epicId, seed.content]);
   const syncHostDraft = useCallback(() => {
     const editor = editorRef.current;
-    const hostDraftId = hostDraftChanged.current;
-    if (hostDraftId === null || editor === null || !editor.isReady()) return;
-    hostDraftChanged.current = null;
+    const pending = hostDraftChanged.current;
+    if (pending === null || editor === null || !editor.isReady()) return;
     const patch =
       useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
     if (
-      patch?.draftId !== hostDraftId ||
+      patch?.draftId !== pending.draftId ||
       patch.content === null ||
-      patch.generation > patch.syncedGeneration
-    )
+      patch.revision !== pending.revision
+    ) {
+      hostDraftChanged.current = null;
       return;
-    if (!editor.projectHostDraft(patch.content, patch.selection, true))
-      hostDraftChanged.current = hostDraftId;
+    }
+    if (
+      editor.projectHostDraft(patch.content, patch.selection, pending.bodyChanged) &&
+      hostDraftChanged.current === pending
+    )
+      hostDraftChanged.current = null;
   }, [epicId]);
   const syncRetiredDraft = useEffectEvent(syncProjectedDraft);
   const syncAcceptedHostDraft = useEffectEvent(syncHostDraft);
@@ -1693,11 +1723,17 @@ function ComputerNewConversationModalBody(
         if (
           before?.draftId === null ||
           before?.draftId === undefined ||
-          after?.draftId !== before.draftId ||
-          !isAcceptedHostBodyChange(before, after, initialContent)
+          after?.draftId !== before.draftId
         )
           return;
-        hostDraftChanged.current = after.draftId;
+        const projection = acceptedHostDraftProjection(
+          before,
+          after,
+          initialContent,
+          hostDraftChanged.current,
+        );
+        if (projection === null) return;
+        hostDraftChanged.current = projection;
         syncAcceptedHostDraft();
       }),
     [epicId, initialContent],
