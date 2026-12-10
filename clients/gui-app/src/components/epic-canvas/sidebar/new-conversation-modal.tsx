@@ -388,10 +388,6 @@ async function confirmCreateAttachmentHashes(input: {
   return confirmed.byHash;
 }
 
-/**
- * The Epic remembers the workspace its new agent was created in, so the next
- * one opens there; a create with no workspace intent leaves the memory alone.
- */
 function isAcceptedHostBodyChange(
   before: NewConversationModalDraftPatch,
   after: NewConversationModalDraftPatch,
@@ -406,6 +402,10 @@ function isAcceptedHostBodyChange(
   );
 }
 
+/**
+ * The Epic remembers the workspace its new agent was created in, so the next
+ * one opens there; a create with no workspace intent leaves the memory alone.
+ */
 function rememberCreatedEpicIntent(
   lifetime: AccountWriteLifetime,
   intent: WorktreeIntent | null,
