@@ -173,3 +173,19 @@ paths = [
   '''^clients/desktop/src/electron-main/ipc/__tests__/runner-ipc\.test\.ts$''',
 ]
 regexes = ['''^TRAYCER_API_KEY_PRIVACY_CANARY_7a56d9$''']
+[[rules.allowlists]]
+description = "Outputs of the deterministic test vector for the hybrid session handshake (`Noise_NKhyb`): the two transport keys a handshake derives from the inputs in the adjacent `vector.json`, whose secrets are the fixed fill bytes 0x11, 0x22, 0x33, 0x44 and 0x55. An independent Go program in the same folder reproduces them, which is the point of recording them. They protect nothing: anyone can recompute them from the public inputs. The generic-api-key rule fires on the field names `initiatorSendKey` and `responderSendKey`. Scoped to the two exact values and the one file so any other value there still reports. The full-history Secret scan reads the unmerged branch that introduces the file (`pq-hik/t6`), so main needs this before that branch lands."
+condition = "AND"
+regexTarget = "secret"
+paths = [
+  '''^protocol/src/crypto/noise/__tests__/vectors/nkhyb/expected\.json$''',
+]
+regexes = [
+  '''^(?:e66d610fd6a6c153af7fd8547a82aeafb2a62e857cda09112eea52ccd7b92fe9|410d9659b72461faa30988d21a4cb87ab2b8b7d30a8e8d3cc4f3d418ec0d9aef)$''',
+]
+[[rules.allowlists]]
+description = "Domain-separation label of the key digest a host puts in a session handshake reply: `SHA-256(label || public key)`. A label is public by construction and is written in the protocol's documentation; the generic-api-key rule fires on the constant's name, `PQ_KEY_DIGEST_LABEL`. Scoped to the exact string and the one source file so any other value there still reports. Needed on main before the introducing branch (`pq-hik/t6`) lands, for the same full-history reason as the entry above."
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^protocol/src/host-transport/remote/noise-channel\.ts$''']
+regexes = ['''^traycer-pq-key-digest-v1$''']

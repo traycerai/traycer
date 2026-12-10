@@ -24,3 +24,8 @@ b07f76ad2f448057054f6da186c1ba74ecbf0f92:clients/gui-app/src/components/settings
 91ad79a0cae9b8fe6440b441bfc1a68f1842f1cd:clients/shared/host-transport/__tests__/ws-stream-local-grant-recovery.test.ts:generic-api-key:138
 5af03c0319024e2172d38fcde4e70aa465d219dd:clients/shared/host-transport/__tests__/ws-stream-local-grant-recovery.test.ts:generic-api-key:138
 2c9a9e883fddf19a046a75445aae5b89b1d4db5d:clients/shared/host-transport/__tests__/ws-stream-local-grant-recovery.test.ts:generic-api-key:138
+3d0a01fd963551812db52234669f8e5c2e32838c:clients/shared/host-transport/__tests__/browser-stream-clients.test.ts:generic-api-key:1098
+3d0a01fd963551812db52234669f8e5c2e32838c:clients/shared/host-transport/__tests__/browser-stream-clients.test.ts:generic-api-key:1150
+3d0a01fd963551812db52234669f8e5c2e32838c:protocol/src/host/__tests__/native-loopback-contracts.test.ts:generic-api-key:38
+3d0a01fd963551812db52234669f8e5c2e32838c:protocol/src/host/browser/__tests__/browser-sessions-v23-contract.test.ts:generic-api-key:37
+ed38eff306a883ad45541cc7d4b593f8bee0f12c:clients/shared/auth/__tests__/host-token-file.test.ts:generic-api-key:1488
