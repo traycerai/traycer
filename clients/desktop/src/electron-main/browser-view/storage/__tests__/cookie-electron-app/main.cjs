@@ -23,7 +23,7 @@ const SITE_CLEAR_SEEDS = [
     domain: "www.site.test",
   },
   { url: "https://a.b.site.test/", name: "deep_host_only" },
-  // R12b's: a host-only cookie a page on a port set, under `rt-e2e.localhost`.
+  // A host-only cookie on a subdomain, set by a page on a port.
   { url: "http://ls-site.rt-e2e.localhost:5174/", name: "rt_ls_marker" },
   { url: "https://notsite.test/", name: "lookalike" },
   { url: "https://other.test/", name: "unrelated" },
