@@ -32,6 +32,7 @@ import {
 } from "react";
 import { v4 as uuidv4 } from "uuid";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { DraftDocument } from "@traycer/protocol/host";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 
 import {
@@ -52,8 +53,16 @@ import {
   resetLandingImageBudgetReservationsForTesting,
 } from "@/lib/composer/landing-image-budget";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
+import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
+import {
+  applyIncomingDraftDocument,
+  bindLandingAdoptionHost,
+  collectDraftMirrorDirtyWrites,
+  resetDraftMirrorCoordinatorForTests,
+} from "@/lib/drafts/draft-mirror-coordinator";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
+  applyLandingHostDocuments,
   emptyLandingDraftWorkspaceSnapshot,
   freshLandingMirrorState,
   LANDING_DRAFT_PERSIST_KEY,
@@ -61,6 +70,8 @@ import {
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
+import { editorOf } from "@/components/bots/__tests__/bot-box-test-support";
+import { DraftSurfaceProvider } from "@/providers/draft-surface-provider";
 import type { FileAttachmentUploadClient } from "@/lib/composer/file-attachment-upload";
 import { putOnlyRequester } from "@/lib/composer/__tests__/file-attachment-fixtures";
 import {
@@ -97,6 +108,8 @@ const mocks = vi.hoisted(() => ({
   capturedHandle: {
     current: null as ComposerPromptEditorHandle | null,
   },
+  deferEditorReady: false,
+  deferredEditorReady: null as (() => void) | null,
   /** What the renderer's file drop host resolves a dropped file to. */
   resolveDroppedFilePaths: vi.fn<
     (files: ReadonlyArray<File>) => Promise<string[]>
@@ -233,7 +246,7 @@ vi.mock(
     const wrapHandle = (
       instance: ComposerPromptEditorHandle,
     ): ComposerPromptEditorHandle => ({
-      isReady: () => instance.isReady(),
+      isReady: () => !mocks.deferEditorReady && instance.isReady(),
       getEditorIncarnation: () => instance.getEditorIncarnation(),
       hasFocus: () => false,
       focus: () => instance.focus(),
@@ -245,6 +258,8 @@ vi.mock(
         instance.setContent(content, selection),
       syncContent: (content, selection) =>
         instance.syncContent(content, selection),
+      projectHostDraft: (content, selection, bodyChanged) =>
+        instance.projectHostDraft(content, selection, bodyChanged),
       resetContent: (content, selection) =>
         instance.resetContent(content, selection),
       insertFileAttachment: (attrs) => instance.insertFileAttachment(attrs),
@@ -280,6 +295,13 @@ vi.mock(
       };
       return React.createElement(actual.ComposerPromptEditor, {
         ...props,
+        onEditorReady: () => {
+          if (mocks.deferEditorReady) {
+            mocks.deferredEditorReady = () => props.onEditorReady?.();
+            return;
+          }
+          props.onEditorReady?.();
+        },
         ref: setRef,
       });
     });
@@ -677,6 +699,8 @@ beforeEach(async () => {
   mocks.scheduleLandingImageReconcile.mockImplementation(() => undefined);
   mocks.rewriteResults.length = 0;
   mocks.capturedHandle.current = null;
+  mocks.deferEditorReady = false;
+  mocks.deferredEditorReady = null;
   mocks.resolveDroppedFilePaths.mockReset();
   mocks.resolveDroppedFilePaths.mockResolvedValue([]);
   mocks.readNativeClipboardFilePaths.mockReset();
@@ -717,6 +741,8 @@ afterEach(() => {
   resetLandingImageBudgetReservationsForTesting();
   setLandingDraftDesktopProjectionBridge(null);
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+  mocks.deferEditorReady = false;
+  mocks.deferredEditorReady = null;
   useSelectionAuthorityStore.getState().reset();
   vi.useRealTimers();
   // Only the queue-serialization controls install a createImageBitmap
@@ -749,6 +775,51 @@ function KeyedLandingComposerHarness(): ReactElement {
       workspaceControls={() => null}
     />
   );
+}
+
+function typed(text: string): JsonContent {
+  return {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+  };
+}
+
+function landingDocument(
+  draftId: string,
+  revision: number,
+  content: JsonContent,
+): Extract<DraftDocument, { readonly kind: "landing" }> {
+  const workspace = emptyLandingDraftWorkspaceSnapshot();
+  return {
+    kind: "landing",
+    draftId,
+    revision,
+    lastTouchedAt: revision,
+    ownerHostId: "host-test",
+    origin: "own",
+    adoption: { state: "adopted", hostId: "host-test" },
+    target: { epicId: null, chatId: null, blockId: null },
+    workspace: {
+      folders: [...workspace.folders],
+      folderInfoByPath: { ...workspace.folderInfoByPath },
+      primaryPath: workspace.primaryPath,
+    },
+    supersedes: null,
+    publication: {
+      status: "unpublished",
+      lastPublishedAt: null,
+      publishedRevision: null,
+      halted: null,
+    },
+    portable: {
+      content,
+      selection: { from: 1, to: 1 },
+      runSettings: null,
+      composerMode: "chat",
+      blobHashes: [],
+      closed: false,
+    },
+  };
 }
 
 function WindowHostLatches(props: {
@@ -929,6 +1000,336 @@ describe("a Start page opened before the host was ever ready (real editor)", () 
     expect(
       JSON.stringify(mocks.submit.mock.calls[0]?.[0].editor.getJSON()),
     ).toContain("draft before pool and across pool");
+  });
+});
+
+describe("mounted landing editor host body updates", () => {
+  afterEach(() => resetDraftMirrorCoordinatorForTests());
+
+  it("shows a changed host body after moving the caret and sends edits from it", async () => {
+    resetDraftMirrorCoordinatorForTests();
+    bindLandingAdoptionHost("host-test");
+    const draftId = "mounted-landing-draft";
+    const localContent = typed("local body");
+    const hostContent = typed("host body");
+    await applyIncomingDraftDocument(landingDocument(draftId, 1, localContent));
+
+    render(
+      <LandingComposer
+        draftId={draftId}
+        pendingCreateId={null}
+        initialSettings={null}
+        workspaceControls={() => null}
+      />,
+    );
+    await waitForEditorReady();
+    const editor = screen.getByRole("textbox", {
+      name: "Ask Traycer anything. @ mention for context",
+    });
+    const handle = mocks.capturedHandle.current;
+    if (handle === null) throw new Error("the landing editor is not mounted");
+    act(() => handle.focusAtEnd("hold-view"));
+    await waitFor(() => {
+      const draft = useLandingDraftStore
+        .getState()
+        .drafts.find((entry) => entry.id === draftId);
+      expect(draft?.selection).not.toEqual({ from: 1, to: 1 });
+    });
+    await applyIncomingDraftDocument(landingDocument(draftId, 2, hostContent));
+
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find((entry) => entry.id === draftId)?.content,
+    ).toEqual(hostContent);
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find((entry) => entry.id === draftId)?.selection,
+    ).toEqual({ from: 1, to: 1 });
+    expect(editorDocument()).toEqual(hostContent);
+    await userEvent.type(editor, " typed");
+    act(() => draftRuntimeRegistry.flush(draftId));
+    await waitFor(() => {
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.find((entry) => entry.id === draftId)?.content,
+      ).toEqual(editorDocument());
+    });
+    expect(
+      JSON.stringify(collectDraftMirrorDirtyWrites("host-test")),
+    ).toContain("host body typed");
+  });
+
+  it("applies a host body received before editor readiness over a null mount selection", async () => {
+    resetDraftMirrorCoordinatorForTests();
+    bindLandingAdoptionHost("host-test");
+    const draftId = "landing-host-update-before-ready";
+    const initialBase = landingDocument(draftId, 1, typed("body B"));
+    const initial = {
+      ...initialBase,
+      portable: { ...initialBase.portable, selection: null },
+    };
+    await applyIncomingDraftDocument(initial);
+    mocks.deferEditorReady = true;
+
+    const mounted = render(
+      <LandingComposer
+        draftId={draftId}
+        pendingCreateId={null}
+        initialSettings={null}
+        workspaceControls={() => null}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("composer-editor")).toBeTruthy();
+      expect(mocks.capturedHandle.current).not.toBeNull();
+      expect(mocks.deferredEditorReady).not.toBeNull();
+    });
+    expect(mocks.capturedHandle.current?.isReady()).toBe(false);
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === draftId)?.selection,
+    ).toBeNull();
+
+    const accepted = landingDocument(draftId, 2, typed("body C"));
+    const acceptedSelection = { from: 5, to: 5 };
+    await applyIncomingDraftDocument({
+      ...accepted,
+      portable: { ...accepted.portable, selection: acceptedSelection },
+    });
+    expect(JSON.stringify(editorDocument())).toContain("body B");
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === draftId)?.selection,
+    ).toEqual(acceptedSelection);
+
+    const ready = mocks.deferredEditorReady;
+    mocks.deferEditorReady = false;
+    if (ready === null) throw new Error("expected deferred editor readiness");
+    act(() => ready());
+    await waitFor(() => {
+      expect(JSON.stringify(editorDocument())).toContain("body C");
+      expect(mocks.capturedHandle.current?.isReady()).toBe(true);
+    });
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === draftId)?.selection,
+    ).toEqual(acceptedSelection);
+
+    const editor = screen.getByRole("textbox", {
+      name: "Ask Traycer anything. @ mention for context",
+    });
+    await userEvent.type(editor, " typed");
+    act(() => draftRuntimeRegistry.flush(draftId));
+    expect(
+      JSON.stringify(collectDraftMirrorDirtyWrites("host-test")),
+    ).toContain("body C typed");
+
+    mounted.unmount();
+    render(
+      <LandingComposer
+        draftId={draftId}
+        pendingCreateId={null}
+        initialSettings={null}
+        workspaceControls={() => null}
+      />,
+    );
+    await waitForEditorReady();
+    expect(JSON.stringify(editorDocument())).toContain("body C typed");
+    await userEvent.type(
+      screen.getByRole("textbox", {
+        name: "Ask Traycer anything. @ mention for context",
+      }),
+      " again",
+    );
+    act(() => draftRuntimeRegistry.flush(draftId));
+    expect(
+      JSON.stringify(collectDraftMirrorDirtyWrites("host-test")),
+    ).toContain("body C typed again");
+  });
+
+  it("applies the final caret from a batched A-to-B-to-A host listing without changing Send validity", async () => {
+    resetDraftMirrorCoordinatorForTests();
+    bindLandingAdoptionHost("host-test");
+    const draftId = "landing-host-caret-only";
+    await applyIncomingDraftDocument(
+      landingDocument(draftId, 1, typed("stable host body")),
+    );
+    render(
+      <LandingComposer
+        draftId={draftId}
+        pendingCreateId={null}
+        initialSettings={null}
+        workspaceControls={() => null}
+      />,
+    );
+    await waitForEditorReady();
+    const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
+    const handle = mocks.capturedHandle.current;
+    if (runtime === null || handle === null)
+      throw new Error("expected the mounted landing runtime and editor");
+    const contentRevision = runtime.store.getState().contentRevision;
+    const editorGeneration = handle.draftGeneration();
+    const attempt = runtime.startSubmission(
+      {
+        refKey: "landing-host-caret-only",
+        activeItemId: null,
+        focusedRefKey: null,
+        layoutRevision: "layout-1",
+      },
+      null,
+    );
+    if (attempt === null) throw new Error("expected a pending Send attempt");
+    act(() => handle.focusAtEnd("hold-view"));
+    const editorElement = screen.getByRole("textbox", {
+      name: "Ask Traycer anything. @ mention for context",
+    });
+    await waitFor(() => {
+      expect(editorOf(editorElement).state.selection.from).toBeGreaterThan(4);
+    });
+
+    const finalSelection = { from: 4, to: 4 };
+    const firstA = landingDocument(draftId, 2, typed("stable host body"));
+    const intermediateB = landingDocument(
+      draftId,
+      3,
+      typed("intermediate host body"),
+    );
+    const finalA = landingDocument(draftId, 4, typed("stable host body"));
+    act(() => {
+      expect(
+        applyLandingHostDocuments([
+          firstA,
+          intermediateB,
+          {
+            ...finalA,
+            lastTouchedAt: 20,
+            portable: { ...finalA.portable, selection: finalSelection },
+          },
+        ]),
+      ).toEqual([{ taken: true }, { taken: true }, { taken: true }]);
+    });
+
+    expect(editorOf(editorElement).state.selection.from).toBe(
+      finalSelection.from,
+    );
+    expect(editorOf(editorElement).state.selection.to).toBe(finalSelection.to);
+    expect(runtime.canStartCreate(attempt)).toBe(true);
+    expect(runtime.store.getState().contentRevision).toBe(contentRevision);
+    expect(handle.draftGeneration()).toBe(editorGeneration);
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === draftId),
+    ).toMatchObject({ lastTouchedAt: 20, generation: 0, syncedGeneration: 0 });
+    expect(collectDraftMirrorDirtyWrites("host-test")).toEqual([]);
+    expect(runtime.finishSubmission(attempt)).toBe(true);
+  });
+
+  it("projects a batched recovery echo at readiness without local caret recency", async () => {
+    resetDraftMirrorCoordinatorForTests();
+    bindLandingAdoptionHost("host-test");
+    const draftId = "landing-recovery-listing-before-ready";
+    const bodyA = typed("pre-recovery host body A");
+    const bodyB = typed("recovered host body B");
+    const initialBase = landingDocument(draftId, 1, bodyA);
+    const initial = {
+      ...initialBase,
+      portable: { ...initialBase.portable, selection: null },
+    };
+    await applyIncomingDraftDocument(initial);
+    mocks.deferEditorReady = true;
+
+    render(
+      <DraftSurfaceProvider draftId={draftId}>
+        <LandingComposer
+          draftId={draftId}
+          pendingCreateId={null}
+          initialSettings={null}
+          workspaceControls={() => null}
+        />
+      </DraftSurfaceProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("composer-editor")).toBeTruthy();
+      expect(mocks.capturedHandle.current).not.toBeNull();
+      expect(mocks.deferredEditorReady).not.toBeNull();
+    });
+    const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
+    const handle = mocks.capturedHandle.current;
+    if (runtime === null || handle === null)
+      throw new Error("expected the mounted landing runtime and editor");
+    expect(runtime.attached()).toBe(true);
+    const editorGeneration = handle.draftGeneration();
+    const recoveryConfirmed = vi.fn();
+    expect(
+      runtime.applyRecoveryUpgrade(
+        landingDraftContentFingerprint(bodyA),
+        bodyB,
+        recoveryConfirmed,
+      ),
+    ).toBe(true);
+    const recoveryRevision = runtime.store.getState().contentRevision;
+    const intermediateC = landingDocument(
+      draftId,
+      2,
+      typed("intermediate host body C"),
+    );
+    const hostBBase = landingDocument(draftId, 3, bodyB);
+    const hostB = {
+      ...hostBBase,
+      lastTouchedAt: 20,
+      portable: {
+        ...hostBBase.portable,
+        selection: null,
+      },
+    };
+    const focusSentinel = document.createElement("button");
+    document.body.appendChild(focusSentinel);
+    focusSentinel.focus();
+
+    expect(applyLandingHostDocuments([intermediateC, hostB])).toEqual([
+      { taken: true },
+      { taken: true },
+    ]);
+    expect(recoveryConfirmed).not.toHaveBeenCalled();
+    expect(runtime.store.getState().contentRevision).toBe(recoveryRevision);
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === draftId),
+    ).toMatchObject({ lastTouchedAt: 20, generation: 0, syncedGeneration: 0 });
+
+    const ready = mocks.deferredEditorReady;
+    mocks.deferEditorReady = false;
+    if (ready === null) throw new Error("expected deferred editor readiness");
+    act(() => ready());
+
+    await waitFor(() => {
+      expect(recoveryConfirmed).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(editorDocument())).toContain(
+        "recovered host body B",
+      );
+    });
+    expect(handle.draftGeneration()).toBe(editorGeneration + 1);
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === draftId)?.selection,
+    ).toBeNull();
+    expect(document.activeElement).toBe(focusSentinel);
+    expect(runtime.store.getState().contentRevision).toBe(recoveryRevision);
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === draftId),
+    ).toMatchObject({ lastTouchedAt: 20, generation: 0, syncedGeneration: 0 });
+    focusSentinel.remove();
   });
 });
 

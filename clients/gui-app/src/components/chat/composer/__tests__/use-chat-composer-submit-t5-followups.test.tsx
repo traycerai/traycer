@@ -222,6 +222,10 @@ function mutableFakeEditor(initial: JsonContent): {
       },
       setContent: () => undefined,
       syncContent: () => undefined,
+      projectHostDraft: (nextContent: JsonContent) => {
+        content = nextContent;
+        return true;
+      },
       resetContent: () => undefined,
       insertFileAttachment: () => false,
       settleFileAttachment: () => false,
@@ -855,6 +859,7 @@ describe("R5 (6, drive-red): the bridge capability is read live at the decision,
           clear: () => undefined,
           setContent: () => undefined,
           syncContent: () => undefined,
+          projectHostDraft: () => true,
           resetContent: () => undefined,
           insertFileAttachment: () => false,
           settleFileAttachment: () => false,
@@ -969,6 +974,7 @@ describe("R5 (7): the deferred steer confirm reads the same live getter", () => 
           clear: () => undefined,
           setContent: () => undefined,
           syncContent: () => undefined,
+          projectHostDraft: () => true,
           resetContent: () => undefined,
           insertFileAttachment: () => false,
           settleFileAttachment: () => false,
