@@ -45,6 +45,7 @@ import type {
 } from "@traycer-clients/shared/environment/environment-cloud";
 import type { ActivateResult } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
+import type { ChosenSignIn } from "@/lib/auth/auth-service";
 import {
   teamSubscription,
   userSubscription,
@@ -242,6 +243,17 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
   getHostBindingSnapshot: () => ({
     auth: {
+      chosenSignIn: (): ChosenSignIn => ({
+        identityGeneration: harness.originGeneration,
+        accountGeneration: harness.originGeneration,
+        sessionFamily: null,
+        userId: harness.user?.user.id ?? null,
+      }),
+      signInCurrent: (chosen: ChosenSignIn) =>
+        harness.originCurrent &&
+        chosen.identityGeneration === harness.originGeneration &&
+        chosen.accountGeneration === harness.originGeneration &&
+        chosen.userId === (harness.user?.user.id ?? null),
       sandboxControlUnavailableReason: () => harness.controlUnavailable,
       listSandboxes: harness.listSandboxes,
       runSandboxVerb: harness.runSandboxVerb,
