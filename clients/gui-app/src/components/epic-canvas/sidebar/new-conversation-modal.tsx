@@ -2616,6 +2616,7 @@ function ComputerNewConversationModalBody(
             // Synchronous with the final required-set read above it: nothing can
             // arrive between that check and this send.
             commit: (base64ByHash) => {
+              if (writePressEnded(press)) return;
               const live = editorRef.current;
               // No editor at all: there is nothing to send and nothing to
               // re-enter for. The only plain abort here.
@@ -2703,7 +2704,6 @@ function ComputerNewConversationModalBody(
                 })
               )
                 return;
-              if (writePressEnded(press)) return;
               void submitPreparedDraftRef.current(
                 inlined,
                 wireHashes.length > 0,

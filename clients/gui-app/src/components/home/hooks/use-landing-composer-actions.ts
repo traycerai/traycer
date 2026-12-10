@@ -146,7 +146,10 @@ import {
   beginLandingSend,
   type LandingSend,
 } from "@/lib/epics/held-landing-sends";
-import { desktopLandingSends } from "@/lib/persist/landing-sends-port";
+import {
+  desktopLandingSends,
+  readLandingSendStamps,
+} from "@/lib/persist/landing-sends-port";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
@@ -496,7 +499,6 @@ export function useLandingComposerActions(
       readonly chat: CreateEpicChatSeedV14 | null;
       /** `epic.create@1.3`'s owner; `null` is the person. */
       readonly owner: LandingOwnerTeam | null;
-      readonly ownerState: "resolve" | "settled";
       readonly workspaceFolders: ReadonlyArray<string>;
       readonly workspaceFolderInfoByPath: Readonly<
         Record<string, WorkspaceFolderInfo>
@@ -521,13 +523,7 @@ export function useLandingComposerActions(
        */
       readonly captureSeedRecovery: (recover: () => void) => void;
     }): Promise<LandingEpicCreateResult> => {
-      const resolvedOwner =
-        input.ownerState === "settled"
-          ? input.owner
-          : ownerForCreate(input.hostId, input.owner);
-      const owner = epicCreateOwnerFor(
-        resolvedOwner instanceof Promise ? await resolvedOwner : resolvedOwner,
-      );
+      const owner = epicCreateOwnerFor(input.owner);
       const profile = useAuthStore.getState().profile;
       const hostId = input.hostId;
       const optimisticRows = buildOptimisticWorkspaceBindingRows(
@@ -691,7 +687,7 @@ export function useLandingComposerActions(
         })
         .then((response) => ({ ...response, createdOwner: owner }));
     },
-    [createEpicMutateAsync, ownerForCreate, queryClient],
+    [createEpicMutateAsync, queryClient],
   );
 
   // Everything from building `submittedContent` through the optimistic
@@ -760,6 +756,7 @@ export function useLandingComposerActions(
       });
       const { epicId, chatId } = launchIds;
       let createDispatched = false;
+      let ownerContinuationOwnsLaunch = false;
       try {
         // Pre-mint so the same ids ride on `epic.createChat`'s `initialMessage`
         // (turn-overlap) and any fallback `send`; the host dedupes on them.
@@ -807,410 +804,480 @@ export function useLandingComposerActions(
         });
         if (landingSend === null) return;
 
-        // A message this device did not save is not sent; the draft stays, and
-        // nothing is remembered for an epic that is never created.
-        if (
-          !registerMintedFirstMessageHandoff({
-            hostId: activeHostId,
-            userId,
-            epicId,
-            chatId,
-            content: handoffContent,
-            settings,
-            worktreeIntent: workspaceContext.worktreeIntent,
-            placement: null,
-            messageId,
-            clientActionId,
-            createdAt: now,
-          })
-        ) {
-          void landingSend.settle("given-up");
-          reportMessageNotSaved();
+        const stopBeforeDispatch = (): void => {
+          if (!landingSend.pastDeadline()) void landingSend.settle("given-up");
           draftRuntimeRegistry.complete(attempt);
-          return;
-        }
-        // The host request remains a one-shot mutation. Local handoff state is
-        // prepared before it, but the draft/layout is deliberately untouched
-        // until this exact runtime's create reports success. Last-run memory is
-        // keyed by the host the chat is created on (`activeHostId`, resolved
-        // and null-guarded above).
-        const lastRunSettings = lastRunSettingsOf(toolbar, settings);
-        applyAccountWrite(workspaceContext.lifetime, () => {
-          const preferences = useComposerRunSettingsStore.getState();
-          preferences.setGlobalRunSettings(activeHostId, lastRunSettings, now);
-          preferences.setEpicRunSettings(
-            epicId,
-            activeHostId,
-            lastRunSettings,
-            now,
-          );
-        });
-        rememberLandingWorktreeIntent(workspaceContext, epicId, now);
-        // Stored untitled; the displayed label is derived at render via
-        // `epicDisplayTitle`.
-        const epicTitle = "";
-        const tabId = uuidv4();
-        // Spinner anchor is the pre-generation title (empty here); it clears once
-        // a non-empty title is projected or the backstop fires.
-        if (initialMessage !== null) {
-          // Anchor the chat-title spinner on the empty store (mirrors the epic
-          // spinner above): the chat is created with
-          // an empty title, so the expected pre-generation value is `""`. The
-          // spinner shows while the projected title is still empty and clears once
-          // a non-empty AI title is projected (or the 30s backstop fires).
-          useEpicCanvasStore.getState().markChatTitlePending(chatId, "");
-        }
-
-        if (!runtime.markCreateStarted(attempt)) {
-          void landingSend.settle("given-up");
-          draftRuntimeRegistry.complete(attempt);
-          return;
-        }
-        // Mark before the one-shot create request so the existence reconciler
-        // cannot prune the result while `epic.listTasks` still lags it. The
-        // create host rides along so the epic session opens against the machine
-        // that holds the local-first warm slot - any other host cold-opens into
-        // a cloud NOT_FOUND until the create host's background connect lands.
-        markEpicCreatedThisSession(epicId, activeHostId);
-
-        // Where the epic's tab goes once the create is known to have landed.
-        //
-        // TWO ARMS REACH IT and they must place identically: the response, and -
-        // now that the create is keyed - an existence poll that finds the epic
-        // after the response was lost. Written as one closure rather than
-        // duplicated so the second arm cannot drift into a different placement,
-        // which is the kind of divergence nothing would notice until someone
-        // lost a tab.
-        const placeLandedEpic = (
-          settlement: DraftSubmissionSettlement,
-        ): void => {
-          args.onCreated?.(epicId);
-          if (settlement.kind === "current") {
-            placeCreatedDraftEpic({
-              draftId: attempt.draftId,
-              epicId,
-              tabId,
-              epicTitle,
-              editor,
-              placement: attempt.placement,
-              activate: () => {
-                // The create continuation can settle after the user opens
-                // Settings / History. Keep the normal underlying transition
-                // from draft to Epic, but carry that foreground overlay onto
-                // the Epic route so async completion cannot dismiss it.
-                const preserveSystemOverlay =
-                  (getSystemTabModalApi()?.active ?? null) !== null;
-                activateTabIntent(
-                  navigate,
-                  existingEpicTabIntent({ epicId, tabId, focus: undefined }),
-                  preserveSystemOverlay
-                    ? { search: (previous) => previous }
-                    : undefined,
-                );
-              },
-            });
-            return;
-          }
-          // Content changed after send: keep that later edit. A close during
-          // create used to be the same branch because close destroyed the row;
-          // now close retains, so `"closed"` must still delete, or
-          // the sent text stays as a draft alongside the new epic.
-          placeCreatedEpicInBackground(epicId, epicTitle);
-          if (settlement.kind === "closed") {
-            useLandingDraftStore.getState().deleteDraft(attempt.draftId);
-          }
+          launchIds.close();
         };
-
-        // A landed send is placed only once main holds the landing: until then
-        // its draft stays, sending, and main is retried with the same outcome.
-        // A Clear or the deadline that took the send first leaves it be.
-        const landOnceSettled = (
-          place: (settlement: DraftSubmissionSettlement) => void,
-        ): void => {
-          if (landingSend.stamp === null) {
-            place(draftRuntimeRegistry.settlement(attempt));
+        const canStartOwnedCreate = (): boolean => {
+          if (landingSend.pastDeadline()) {
             draftRuntimeRegistry.complete(attempt);
-            return;
+            return false;
           }
-          void landingSend.land((settled) => {
-            const current = draftRuntimeRegistry.settlement(attempt);
-            if (settled === "settled" && current.kind === "retired") {
-              discardRetiredLandingEpic({ epicId, chatId });
-              landingSend.dropAsSent();
-            } else if (settled === "settled") {
-              place(current);
-            }
+          const stamp = landingSend.stamp;
+          const view = stamp === null ? null : readLandingSendStamps();
+          const currentStamp = view?.stamps[attempt.draftId] ?? null;
+          if (landingSend.pastDeadline()) {
             draftRuntimeRegistry.complete(attempt);
-          });
-        };
-
-        // The opt-in, on the four facts this surface has in hand. It travels with
-        // the UI for the state it produces (the queued row, the setup card and
-        // its Retry), which all ship in the same change - so no client ever asks
-        // for a worktree created after the response without being able to show
-        // the user what is happening to it.
-        const deferWorktreeProvisioning = shouldDeferWorktreeProvisioning({
-          hostId: activeHostId,
-          method: "epic.create",
-          hasInitialMessage: initialMessage !== null,
-          workspaceMode: workspaceContext.workspaceMode,
-          worktreeIntent: workspaceContext.worktreeIntent,
-        });
-
-        // Filled synchronously by `createLandingEpic` before it dispatches, and
-        // read only on the one branch that learns a rejected create landed after
-        // all. A holder rather than a bare `let` so no flow analysis has to
-        // reason about an assignment that happens inside a callback.
-        const seedRecovery: { run: (() => void) | null } = { run: null };
-        const created = createLandingEpic({
-          epicId,
-          hostId: activeHostId,
-          title: epicTitle,
-          initialUserPrompt: text,
-          workspaceFolders: workspaceContext.workspaceFolders,
-          workspaceFolderInfoByPath: workspaceContext.workspaceFolderInfoByPath,
-          now,
-          captureSeedRecovery: (recover) => {
-            seedRecovery.run = recover;
-          },
-          owner: args.owner,
-          ownerState: "resolve",
-          chat: {
-            chatId,
-            parentId: null,
-            hostId: activeHostId,
-            // Stored untitled; the "Untitled agent" / first-message fallback is a
-            // render concern, never baked into the stored title.
-            title: "",
-            workspaceMode: workspaceContext.workspaceMode,
-            worktreeIntent: workspaceContext.worktreeIntent,
-            initialMessage,
-            // Spread rather than a `false` literal: absent and `false` mean the
-            // same thing to the host, but a plain local-folder create on a `@1.2`
-            // host is supposed to ship NO field, and a request that names the key
-            // only when it is asking for something keeps the wire honest about
-            // which creates opted in.
-            ...(deferWorktreeProvisioning
-              ? { deferWorktreeProvisioning: true }
-              : {}),
-          },
-        });
-        // Once the create has reached the host, closing the stream releases
-        // nothing the chat uses: the host claimed its early agent, or refuses
-        // its late open.
-        createDispatched = true;
-        void created.then(launchIds.close, launchIds.close);
-        void created
-          .then((response) => {
-            const settlement = draftRuntimeRegistry.settlement(attempt);
-            if (
-              settlement.kind === "retired" &&
-              response.refusal === undefined
-            ) {
-              landOnceSettled(() => {
-                discardRetiredLandingEpic({ epicId, chatId });
-                landingSend.dropAsSent();
-              });
-              return;
-            }
-            if (settlement.kind === "retired") {
-              discardRetiredLandingEpic({ epicId, chatId });
+            return false;
+          }
+          if (
+            writePressEnded(input.press) ||
+            !runtime.canStartCreate(attempt) ||
+            (stamp !== null &&
+              (currentStamp?.epicId !== stamp.epicId ||
+                currentStamp.sentAt !== stamp.sentAt))
+          ) {
+            if (!landingSend.pastDeadline())
               void landingSend.settle("given-up");
+            draftRuntimeRegistry.complete(attempt);
+            return false;
+          }
+          return true;
+        };
+        const dispatchWithOwner = (owner: LandingOwnerTeam | null): void => {
+          try {
+            if (!canStartOwnedCreate()) return;
+
+            // A message this device did not save is not sent; the draft stays, and
+            // nothing is remembered for an epic that is never created.
+            if (
+              !registerMintedFirstMessageHandoff({
+                hostId: activeHostId,
+                userId,
+                epicId,
+                chatId,
+                content: handoffContent,
+                settings,
+                worktreeIntent: workspaceContext.worktreeIntent,
+                placement: null,
+                messageId,
+                clientActionId,
+                createdAt: now,
+              })
+            ) {
+              if (!landingSend.pastDeadline()) {
+                void landingSend.settle("given-up");
+                if (!writePressEnded(input.press)) reportMessageNotSaved();
+              }
               draftRuntimeRegistry.complete(attempt);
               return;
             }
-            // A REFUSAL resolves this promise rather than rejecting it -
-            // `epic.create@1.1` carries it as an optional key on the ordinary
-            // response - so every line below has to be skipped explicitly. None
-            // of it is harmless on a create that did not happen: it would open a
-            // tab and navigate into an epic the host never made, then leave the
-            // user on a route whose `epic.subscribe` fails with a second,
-            // unrelated-looking error. The host also rejects the pending-create
-            // gates on refusal, so those racing opens WILL fail; that is correct
-            // and must not be narrated twice.
-            //
-            // Settled exactly like the rejection arm below, which is the same
-            // fact from the other side: local state was staged for an epic that
-            // will not exist, and that includes the handoff registered above -
-            // left `pending` it would outlive the epic it names. The draft and
-            // the staged worktree intent survive on purpose, so a repaired store
-            // makes resubmitting work. `useEpicCreateForClient.onSuccess` owns
-            // the user-facing message.
-            if (response.refusal !== undefined) {
-              if (writePressEnded(input.press)) {
-                discardRetiredLandingEpic({ epicId, chatId });
+            // The host request remains a one-shot mutation. Local handoff state is
+            // prepared before it, but the draft/layout is deliberately untouched
+            // until this exact runtime's create reports success. Last-run memory is
+            // keyed by the host the chat is created on (`activeHostId`, resolved
+            // and null-guarded above).
+            const lastRunSettings = lastRunSettingsOf(toolbar, settings);
+            applyAccountWrite(workspaceContext.lifetime, () => {
+              const preferences = useComposerRunSettingsStore.getState();
+              preferences.setGlobalRunSettings(
+                activeHostId,
+                lastRunSettings,
+                now,
+              );
+              preferences.setEpicRunSettings(
+                epicId,
+                activeHostId,
+                lastRunSettings,
+                now,
+              );
+            });
+            rememberLandingWorktreeIntent(workspaceContext, epicId, now);
+            // Stored untitled; the displayed label is derived at render via
+            // `epicDisplayTitle`.
+            const epicTitle = "";
+            const tabId = uuidv4();
+            // Spinner anchor is the pre-generation title (empty here); it clears once
+            // a non-empty title is projected or the backstop fires.
+            if (initialMessage !== null) {
+              // Anchor the chat-title spinner on the empty store (mirrors the epic
+              // spinner above): the chat is created with
+              // an empty title, so the expected pre-generation value is `""`. The
+              // spinner shows while the projected title is still empty and clears once
+              // a non-empty AI title is projected (or the 30s backstop fires).
+              useEpicCanvasStore.getState().markChatTitlePending(chatId, "");
+            }
+
+            if (landingSend.pastDeadline()) {
+              draftRuntimeRegistry.complete(attempt);
+              return;
+            }
+            if (!runtime.markCreateStarted(attempt)) {
+              if (!landingSend.pastDeadline())
                 void landingSend.settle("given-up");
+              draftRuntimeRegistry.complete(attempt);
+              return;
+            }
+            // Mark before the one-shot create request so the existence reconciler
+            // cannot prune the result while `epic.listTasks` still lags it. The
+            // create host rides along so the epic session opens against the machine
+            // that holds the local-first warm slot - any other host cold-opens into
+            // a cloud NOT_FOUND until the create host's background connect lands.
+            markEpicCreatedThisSession(epicId, activeHostId);
+
+            // Where the epic's tab goes once the create is known to have landed.
+            //
+            // TWO ARMS REACH IT and they must place identically: the response, and -
+            // now that the create is keyed - an existence poll that finds the epic
+            // after the response was lost. Written as one closure rather than
+            // duplicated so the second arm cannot drift into a different placement,
+            // which is the kind of divergence nothing would notice until someone
+            // lost a tab.
+            const placeLandedEpic = (
+              settlement: DraftSubmissionSettlement,
+            ): void => {
+              args.onCreated?.(epicId);
+              if (settlement.kind === "current") {
+                placeCreatedDraftEpic({
+                  draftId: attempt.draftId,
+                  epicId,
+                  tabId,
+                  epicTitle,
+                  editor,
+                  placement: attempt.placement,
+                  activate: () => {
+                    // The create continuation can settle after the user opens
+                    // Settings / History. Keep the normal underlying transition
+                    // from draft to Epic, but carry that foreground overlay onto
+                    // the Epic route so async completion cannot dismiss it.
+                    const preserveSystemOverlay =
+                      (getSystemTabModalApi()?.active ?? null) !== null;
+                    activateTabIntent(
+                      navigate,
+                      existingEpicTabIntent({
+                        epicId,
+                        tabId,
+                        focus: undefined,
+                      }),
+                      preserveSystemOverlay
+                        ? { search: (previous) => previous }
+                        : undefined,
+                    );
+                  },
+                });
+                return;
+              }
+              // Content changed after send: keep that later edit. A close during
+              // create used to be the same branch because close destroyed the row;
+              // now close retains, so `"closed"` must still delete, or
+              // the sent text stays as a draft alongside the new epic.
+              placeCreatedEpicInBackground(epicId, epicTitle);
+              if (settlement.kind === "closed") {
+                useLandingDraftStore.getState().deleteDraft(attempt.draftId);
+              }
+            };
+
+            // A landed send is placed only once main holds the landing: until then
+            // its draft stays, sending, and main is retried with the same outcome.
+            // A Clear or the deadline that took the send first leaves it be.
+            const landOnceSettled = (
+              place: (settlement: DraftSubmissionSettlement) => void,
+            ): void => {
+              if (landingSend.stamp === null) {
+                place(draftRuntimeRegistry.settlement(attempt));
                 draftRuntimeRegistry.complete(attempt);
                 return;
               }
-              settleUnlandedLandingEpic({
-                epicId,
-                chatId,
-                hostId: activeHostId,
-                userId,
-              });
-              void landingSend.settle("given-up");
-              draftRuntimeRegistry.complete(attempt);
-              return;
-            }
-            // The server accepted the exact staged worktree intent. Failed
-            // preparation and rejected create paths leave it intact for retry.
-            useFirstTaskGuideStore.getState().dismiss();
-            clearConsumedLandingWorktreeIntent(workspaceContext);
-            // Re-anchor the create-race window on COMPLETION - see the terminal
-            // flow's copy for why. This flow needs it most: the tab is opened
-            // below, INSIDE this handler, so a create slower than the window
-            // would hand the session an already-expired seed and open it on the
-            // effective host - the exact race this marker exists to prevent.
-            markEpicCreatedThisSession(epicId, activeHostId);
-            // The host committed the chat before answering, so its tile may
-            // subscribe without waiting for the epic projection to list it.
-            markInitialChatLanded(activeHostId, epicId, chatId);
-            // The host already kicked the provider turn from `initialMessage`;
-            // jump the handoff straight to `sending` so the driver does not
-            // re-send. (Re-sends are harmless - the host dedupes on
-            // `messageId` - but skipping the round-trip is cheaper.)
-            if (response.initialTurnStarted === true) {
-              useInitialChatHandoffStore
-                .getState()
-                .markInitialTurnStarted(
-                  { hostId: activeHostId, userId, epicId },
-                  chatId,
-                );
-            }
-            landOnceSettled(placeLandedEpic);
-          })
-          .catch((error: unknown) => {
-            // A stamped send the host did not answer is not settled here: unless
-            // the look below finds its epic first, the deadline settles it with
-            // one look at the host (`held-landing-sends.ts`). An answer of any
-            // other kind gives it up now.
-            const leftToDeadline =
-              landingSend.stamp !== null && createLeftNoAnswer(error);
-            if (!leftToDeadline) void landingSend.settle("given-up");
-            // A retired attempt takes the same exit as the success path above:
-            // the id-scoped leftovers still have to go, but `markFailed` must
-            // not - it would mark the outgoing identity's handoff as failed
-            // after its attempt was retired.
-            if (draftRuntimeRegistry.settlement(attempt).kind === "retired") {
-              discardRetiredLandingEpic({ epicId, chatId });
-              draftRuntimeRegistry.complete(attempt);
-              return;
-            }
-            if (writePressEnded(input.press)) {
-              discardRetiredLandingEpic({ epicId, chatId });
-              draftRuntimeRegistry.complete(attempt);
-              return;
-            }
-            // ONE class of rejection no longer means "the epic never landed".
-            // This create carries `idempotencyKey = epicId`, so an ambiguous
-            // post-send drop (or a `keyReuseConflict`) leaves an epic the host
-            // can be asked about by name - and tearing local state down for an
-            // epic that DOES exist is the expensive mistake here: the handoff
-            // moves to `failed`, the create marker is dropped, and the user is
-            // told a task they now own was not created. Every other rejection is
-            // its own answer and settles immediately, as before.
-            // A create the deadline cancelled is the deadline's to settle.
-            if (
-              !(error instanceof HostRpcError) ||
-              error instanceof HostRequestAbortedError ||
-              !createOutcomeIsDecidable(error)
-            ) {
-              if (!leftToDeadline)
-                settleUnlandedLandingEpic({
-                  epicId,
-                  chatId,
-                  hostId: activeHostId,
-                  userId,
-                });
-              draftRuntimeRegistry.complete(attempt);
-              return;
-            }
-            // This Send owns the poll, its notice and its settlement.
-            void pollEpicExistence({
-              client: submitClient,
-              hostId: activeHostId,
-              epicId,
-              isCurrent: () => !writePressEnded(input.press),
-            }).then(
-              (verdict) => {
-                if (writePressEnded(input.press)) {
+              void landingSend.land((settled) => {
+                const current = draftRuntimeRegistry.settlement(attempt);
+                if (settled === "settled" && current.kind === "retired") {
                   discardRetiredLandingEpic({ epicId, chatId });
-                  draftRuntimeRegistry.complete(attempt);
-                  return;
+                  landingSend.dropAsSent();
+                } else if (settled === "settled") {
+                  place(current);
                 }
-                // Past its deadline a stamped send is the deadline's: a late
-                // reading here decides nothing.
-                if (verdict !== "exists" || landingSend.pastDeadline()) {
-                  if (!leftToDeadline) {
-                    toastCreateOutcomeUnknown(error);
-                    settleUnlandedLandingEpic({
-                      epicId,
-                      chatId,
-                      hostId: activeHostId,
-                      userId,
-                    });
-                  }
-                  draftRuntimeRegistry.complete(attempt);
-                  return;
-                }
-                // The create landed; only its answer was lost. This is the
-                // success arm above minus the two things a lost response cannot
-                // supply: the refusal check (a refusal is a RESOLVED body, so it
-                // cannot arrive here) and `initialTurnStarted`. Leaving the
-                // handoff `pending` is right rather than lossy - the driver
-                // re-sends the seeded message, and the host dedupes it on
-                // `messageId`, which is exactly the fallback path a `false`
-                // answer would have taken.
-                const settled = draftRuntimeRegistry.settlement(attempt);
-                if (settled.kind === "retired") {
+                draftRuntimeRegistry.complete(attempt);
+              });
+            };
+
+            // The opt-in, on the four facts this surface has in hand. It travels with
+            // the UI for the state it produces (the queued row, the setup card and
+            // its Retry), which all ship in the same change - so no client ever asks
+            // for a worktree created after the response without being able to show
+            // the user what is happening to it.
+            const deferWorktreeProvisioning = shouldDeferWorktreeProvisioning({
+              hostId: activeHostId,
+              method: "epic.create",
+              hasInitialMessage: initialMessage !== null,
+              workspaceMode: workspaceContext.workspaceMode,
+              worktreeIntent: workspaceContext.worktreeIntent,
+            });
+
+            // Filled synchronously by `createLandingEpic` before it dispatches, and
+            // read only on the one branch that learns a rejected create landed after
+            // all. A holder rather than a bare `let` so no flow analysis has to
+            // reason about an assignment that happens inside a callback.
+            const seedRecovery: { run: (() => void) | null } = { run: null };
+            const created = createLandingEpic({
+              epicId,
+              hostId: activeHostId,
+              title: epicTitle,
+              initialUserPrompt: text,
+              workspaceFolders: workspaceContext.workspaceFolders,
+              workspaceFolderInfoByPath:
+                workspaceContext.workspaceFolderInfoByPath,
+              now,
+              captureSeedRecovery: (recover) => {
+                seedRecovery.run = recover;
+              },
+              owner,
+              chat: {
+                chatId,
+                parentId: null,
+                hostId: activeHostId,
+                // Stored untitled; the "Untitled agent" / first-message fallback is a
+                // render concern, never baked into the stored title.
+                title: "",
+                workspaceMode: workspaceContext.workspaceMode,
+                worktreeIntent: workspaceContext.worktreeIntent,
+                initialMessage,
+                // Spread rather than a `false` literal: absent and `false` mean the
+                // same thing to the host, but a plain local-folder create on a `@1.2`
+                // host is supposed to ship NO field, and a request that names the key
+                // only when it is asking for something keeps the wire honest about
+                // which creates opted in.
+                ...(deferWorktreeProvisioning
+                  ? { deferWorktreeProvisioning: true }
+                  : {}),
+              },
+            });
+            // Once the create has reached the host, closing the stream releases
+            // nothing the chat uses: the host claimed its early agent, or refuses
+            // its late open.
+            createDispatched = true;
+            void created.then(launchIds.close, launchIds.close);
+            void created
+              .then((response) => {
+                const settlement = draftRuntimeRegistry.settlement(attempt);
+                if (
+                  settlement.kind === "retired" &&
+                  response.refusal === undefined
+                ) {
                   landOnceSettled(() => {
                     discardRetiredLandingEpic({ epicId, chatId });
                     landingSend.dropAsSent();
                   });
                   return;
                 }
-                clearConsumedLandingWorktreeIntent(workspaceContext);
-                // Re-anchored HERE rather than left at its submit-time stamp: the
-                // poll can run for a minute, and the marker's window is what
-                // keeps the opening session on the create host.
-                markEpicCreatedThisSession(epicId, activeHostId);
-                // And so is the binding seed, which `createLandingEpic`'s own
-                // `.catch` tore down before this poll ever started - correctly,
-                // for every rejection that means what it says. This one does not:
-                // the epic exists, the host may still be provisioning its
-                // worktree, and without the entry the tile's hold driver finds
-                // nothing to release and the listing this create seeded stays
-                // empty until an unrelated refetch. Restored BEFORE the tab is
-                // placed, so the tile mounts onto the seeded rows rather than
-                // onto the hole.
-                seedRecovery.run?.();
-                landOnceSettled(placeLandedEpic);
-              },
-              () => {
-                if (writePressEnded(input.press)) {
+                if (settlement.kind === "retired") {
                   discardRetiredLandingEpic({ epicId, chatId });
+                  void landingSend.settle("given-up");
                   draftRuntimeRegistry.complete(attempt);
                   return;
                 }
-                if (!leftToDeadline) {
-                  toastCreateOutcomeUnknown(error);
+                // A REFUSAL resolves this promise rather than rejecting it -
+                // `epic.create@1.1` carries it as an optional key on the ordinary
+                // response - so every line below has to be skipped explicitly. None
+                // of it is harmless on a create that did not happen: it would open a
+                // tab and navigate into an epic the host never made, then leave the
+                // user on a route whose `epic.subscribe` fails with a second,
+                // unrelated-looking error. The host also rejects the pending-create
+                // gates on refusal, so those racing opens WILL fail; that is correct
+                // and must not be narrated twice.
+                //
+                // Settled exactly like the rejection arm below, which is the same
+                // fact from the other side: local state was staged for an epic that
+                // will not exist, and that includes the handoff registered above -
+                // left `pending` it would outlive the epic it names. The draft and
+                // the staged worktree intent survive on purpose, so a repaired store
+                // makes resubmitting work. `useEpicCreateForClient.onSuccess` owns
+                // the user-facing message.
+                if (response.refusal !== undefined) {
+                  if (writePressEnded(input.press)) {
+                    discardRetiredLandingEpic({ epicId, chatId });
+                    void landingSend.settle("given-up");
+                    draftRuntimeRegistry.complete(attempt);
+                    return;
+                  }
                   settleUnlandedLandingEpic({
                     epicId,
                     chatId,
                     hostId: activeHostId,
                     userId,
                   });
+                  void landingSend.settle("given-up");
+                  draftRuntimeRegistry.complete(attempt);
+                  return;
                 }
-                draftRuntimeRegistry.complete(attempt);
-              },
-            );
-          });
+                // The server accepted the exact staged worktree intent. Failed
+                // preparation and rejected create paths leave it intact for retry.
+                useFirstTaskGuideStore.getState().dismiss();
+                clearConsumedLandingWorktreeIntent(workspaceContext);
+                // Re-anchor the create-race window on COMPLETION - see the terminal
+                // flow's copy for why. This flow needs it most: the tab is opened
+                // below, INSIDE this handler, so a create slower than the window
+                // would hand the session an already-expired seed and open it on the
+                // effective host - the exact race this marker exists to prevent.
+                markEpicCreatedThisSession(epicId, activeHostId);
+                // The host committed the chat before answering, so its tile may
+                // subscribe without waiting for the epic projection to list it.
+                markInitialChatLanded(activeHostId, epicId, chatId);
+                // The host already kicked the provider turn from `initialMessage`;
+                // jump the handoff straight to `sending` so the driver does not
+                // re-send. (Re-sends are harmless - the host dedupes on
+                // `messageId` - but skipping the round-trip is cheaper.)
+                if (response.initialTurnStarted === true) {
+                  useInitialChatHandoffStore
+                    .getState()
+                    .markInitialTurnStarted(
+                      { hostId: activeHostId, userId, epicId },
+                      chatId,
+                    );
+                }
+                landOnceSettled(placeLandedEpic);
+              })
+              .catch((error: unknown) => {
+                // A stamped send the host did not answer is not settled here: unless
+                // the look below finds its epic first, the deadline settles it with
+                // one look at the host (`held-landing-sends.ts`). An answer of any
+                // other kind gives it up now.
+                const leftToDeadline =
+                  landingSend.stamp !== null && createLeftNoAnswer(error);
+                if (!leftToDeadline) void landingSend.settle("given-up");
+                // A retired attempt takes the same exit as the success path above:
+                // the id-scoped leftovers still have to go, but `markFailed` must
+                // not - it would mark the outgoing identity's handoff as failed
+                // after its attempt was retired.
+                if (
+                  draftRuntimeRegistry.settlement(attempt).kind === "retired"
+                ) {
+                  discardRetiredLandingEpic({ epicId, chatId });
+                  draftRuntimeRegistry.complete(attempt);
+                  return;
+                }
+                if (writePressEnded(input.press)) {
+                  discardRetiredLandingEpic({ epicId, chatId });
+                  draftRuntimeRegistry.complete(attempt);
+                  return;
+                }
+                // ONE class of rejection no longer means "the epic never landed".
+                // This create carries `idempotencyKey = epicId`, so an ambiguous
+                // post-send drop (or a `keyReuseConflict`) leaves an epic the host
+                // can be asked about by name - and tearing local state down for an
+                // epic that DOES exist is the expensive mistake here: the handoff
+                // moves to `failed`, the create marker is dropped, and the user is
+                // told a task they now own was not created. Every other rejection is
+                // its own answer and settles immediately, as before.
+                // A create the deadline cancelled is the deadline's to settle.
+                if (
+                  !(error instanceof HostRpcError) ||
+                  error instanceof HostRequestAbortedError ||
+                  !createOutcomeIsDecidable(error)
+                ) {
+                  if (!leftToDeadline)
+                    settleUnlandedLandingEpic({
+                      epicId,
+                      chatId,
+                      hostId: activeHostId,
+                      userId,
+                    });
+                  draftRuntimeRegistry.complete(attempt);
+                  return;
+                }
+                // This Send owns the poll, its notice and its settlement.
+                void pollEpicExistence({
+                  client: submitClient,
+                  hostId: activeHostId,
+                  epicId,
+                  isCurrent: () => !writePressEnded(input.press),
+                }).then(
+                  (verdict) => {
+                    if (writePressEnded(input.press)) {
+                      discardRetiredLandingEpic({ epicId, chatId });
+                      draftRuntimeRegistry.complete(attempt);
+                      return;
+                    }
+                    // Past its deadline a stamped send is the deadline's: a late
+                    // reading here decides nothing.
+                    if (verdict !== "exists" || landingSend.pastDeadline()) {
+                      if (!leftToDeadline) {
+                        toastCreateOutcomeUnknown(error);
+                        settleUnlandedLandingEpic({
+                          epicId,
+                          chatId,
+                          hostId: activeHostId,
+                          userId,
+                        });
+                      }
+                      draftRuntimeRegistry.complete(attempt);
+                      return;
+                    }
+                    // The create landed; only its answer was lost. This is the
+                    // success arm above minus the two things a lost response cannot
+                    // supply: the refusal check (a refusal is a RESOLVED body, so it
+                    // cannot arrive here) and `initialTurnStarted`. Leaving the
+                    // handoff `pending` is right rather than lossy - the driver
+                    // re-sends the seeded message, and the host dedupes it on
+                    // `messageId`, which is exactly the fallback path a `false`
+                    // answer would have taken.
+                    const settled = draftRuntimeRegistry.settlement(attempt);
+                    if (settled.kind === "retired") {
+                      landOnceSettled(() => {
+                        discardRetiredLandingEpic({ epicId, chatId });
+                        landingSend.dropAsSent();
+                      });
+                      return;
+                    }
+                    clearConsumedLandingWorktreeIntent(workspaceContext);
+                    // Re-anchored HERE rather than left at its submit-time stamp: the
+                    // poll can run for a minute, and the marker's window is what
+                    // keeps the opening session on the create host.
+                    markEpicCreatedThisSession(epicId, activeHostId);
+                    // And so is the binding seed, which `createLandingEpic`'s own
+                    // `.catch` tore down before this poll ever started - correctly,
+                    // for every rejection that means what it says. This one does not:
+                    // the epic exists, the host may still be provisioning its
+                    // worktree, and without the entry the tile's hold driver finds
+                    // nothing to release and the listing this create seeded stays
+                    // empty until an unrelated refetch. Restored BEFORE the tab is
+                    // placed, so the tile mounts onto the seeded rows rather than
+                    // onto the hole.
+                    seedRecovery.run?.();
+                    landOnceSettled(placeLandedEpic);
+                  },
+                  () => {
+                    if (writePressEnded(input.press)) {
+                      discardRetiredLandingEpic({ epicId, chatId });
+                      draftRuntimeRegistry.complete(attempt);
+                      return;
+                    }
+                    if (!leftToDeadline) {
+                      toastCreateOutcomeUnknown(error);
+                      settleUnlandedLandingEpic({
+                        epicId,
+                        chatId,
+                        hostId: activeHostId,
+                        userId,
+                      });
+                    }
+                    draftRuntimeRegistry.complete(attempt);
+                  },
+                );
+              });
+          } finally {
+            if (!createDispatched) launchIds.close();
+          }
+        };
+        let owner: LandingOwnerTeam | null | Promise<LandingOwnerTeam | null>;
+        try {
+          owner = ownerForCreate(activeHostId, args.owner);
+        } catch {
+          ownerContinuationOwnsLaunch = true;
+          stopBeforeDispatch();
+          return;
+        }
+        ownerContinuationOwnsLaunch = true;
+        if (owner instanceof Promise) {
+          void owner.then(dispatchWithOwner, stopBeforeDispatch);
+        } else {
+          dispatchWithOwner(owner);
+        }
       } finally {
-        if (!createDispatched) launchIds.close();
+        if (!ownerContinuationOwnsLaunch) launchIds.close();
       }
     },
-    [createLandingEpic, navigate, submitClient],
+    [createLandingEpic, navigate, ownerForCreate, submitClient],
   );
 
   // On the desktop main's copy of the draft is brought up to date first: the
@@ -1843,7 +1910,6 @@ export function useLandingComposerActions(
         captureSeedRecovery: () => undefined,
         chat: null,
         owner: args.owner,
-        ownerState: "settled",
       })
         .then(async (response) => {
           if (!sameAccount()) return;

@@ -31,11 +31,7 @@ import {
 import type { HostRpcRegistry } from "@/lib/host";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useHostMutation } from "@/hooks/host/use-host-query";
-import {
-  blobClientOnPress,
-  writePressEnded,
-  writePressTold,
-} from "@/hooks/use-write-press";
+import { blobClientOnPress, writePressEnded } from "@/hooks/use-write-press";
 import {
   EPIC_CREATE_TEAM_OWNER_MINOR,
   epicCreateFloor,
@@ -181,13 +177,12 @@ export function useEpicCreateForClient(
       const finish = (result: typeof response): typeof response => {
         if (
           result.refusal?.kind === "missing-attachment-bytes" &&
-          writePressTold(press)
+          !writePressEnded(press)
         ) {
-          const shown = reportEpicCreateRefusal(
+          reportEpicCreateRefusal(
             result.refusal,
             client?.getActiveHostId() ?? null,
           );
-          press.notice.hold(() => toast.dismiss(shown));
         }
         return result;
       };

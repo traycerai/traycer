@@ -5,10 +5,17 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { v4 as uuidv4 } from "uuid";
 import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import {
+  failedOnPress,
+  sendOnPress,
+  useWritePress,
+  type WritePress,
+} from "@/hooks/use-write-press";
+import { toastSaveFailure } from "@/lib/host-error-toast";
 import type { BrowserSessionsState } from "@/lib/browser-view/sessions/browser-sessions-coordinator";
 import { browserSessionsRefusal } from "@traycer-clients/shared/platform/browser-view";
 import { browserMutationKeys } from "@/lib/query-keys/browser-mutation-keys";
@@ -99,6 +106,17 @@ interface LandingBrowserDispatch {
   readonly hold: LandingBrowserOpenHold | null;
 }
 
+interface LandingBrowserOpenContext {
+  readonly hostId: string | null;
+  readonly hold: LandingBrowserOpenHold | null;
+}
+
+/** The method a Start Page open's failure names. */
+export const LANDING_BROWSER_OPEN_METHOD = "browser.sessions";
+
+/** What a Start Page open says when its sign-in ended before it was sent. */
+export const LANDING_BROWSER_OPEN_FAILED = "Couldn't open the tab. Try again.";
+
 export interface LandingBrowserOpenTab {
   /** A tab has been asked for and the device has not answered yet. */
   readonly isOpening: boolean;
@@ -177,72 +195,89 @@ export function useLandingBrowserOpenTab(args: {
   }, [browserSessions]);
   const openTabKey = browserMutationKeys.openTab(hostId);
   const tabCount = landingBrowserTabCount(sessions, hostId);
-  const openMutation = useMutation({
+  const press = useWritePress();
+  const openMutation = usePressCapturedMutation<
+    LandingBrowserTabRef,
+    Error,
+    LandingBrowserDispatch,
+    WritePress,
+    LandingBrowserOpenContext
+  >(press, {
     mutationKey: openTabKey,
     // Shared with the popup opener on this device, so the two cannot be in
     // flight at once and the cap re-check below reads a count that includes
     // whatever the other one just opened. See `openTabScope`.
     scope: { id: browserMutationKeys.openTabScope(hostId) },
-    mutationFn: async (
-      dispatched: LandingBrowserDispatch,
-    ): Promise<LandingBrowserTabRef> => {
-      // The device this open is for was fixed at dispatch. Its stream state is
-      // read NOW, from the latest render's entries for that device - whatever
-      // device the panel targets by now.
-      const target = dispatched.hostId;
-      const live =
-        target === null ? null : (sessionsRef.current[target] ?? null);
-      // `inventoryReady` belongs in THIS guard rather than being left to the
-      // cap check below: a live stream that has not published an inventory has
-      // no count, so the cap check passes vacuously and the open goes to a
-      // device whose tabs nobody has counted. The device has not spoken yet -
-      // which is what the connecting refusal says, and it is not the cap's
-      // sentence to say.
-      if (
-        target === null ||
-        live === null ||
-        live.lifecycle !== "live" ||
-        !live.inventoryReady
-      ) {
-        throw new Error(browserSessionsRefusal(live));
-      }
-      // Re-checked here and not only at the affordance: the chord opens a tab
-      // without ever rendering the chooser's disabled card, and the count can
-      // move between the render that enabled a card and the click on it - or,
-      // through the shared scope, between the dispatch and this line.
-      const count = landingBrowserTabCount(live, target);
-      if (count !== null && count >= LANDING_BROWSER_TAB_CAP) {
-        throw new Error(landingBrowserCapMessage());
-      }
-      const opened = await live.openTab(null, DEFAULT_BROWSER_TILE_URL);
-      return {
-        kind: "browser",
-        instanceId: `landing-browser-${uuidv4()}`,
-        hostId: target,
-        sessionId: opened.sessionId,
-        tabId: opened.tabId,
-        name: defaultLandingBrowserTitle({
-          title: null,
-          url: DEFAULT_BROWSER_TILE_URL,
-        }),
-        titleSource: "default",
-      };
-    },
+    // Captured at `open()`: an open held behind the scope past its sign-in's
+    // end is not sent.
+    mutationFn: (dispatched, write) =>
+      failedOnPress(
+        write,
+        LANDING_BROWSER_OPEN_METHOD,
+        LANDING_BROWSER_OPEN_FAILED,
+        async (): Promise<LandingBrowserTabRef> => {
+          // The device this open is for was fixed at dispatch. Its stream state
+          // is read NOW, from the latest render's entries for that device -
+          // whatever device the panel targets by now.
+          const target = dispatched.hostId;
+          const live =
+            target === null ? null : (sessionsRef.current[target] ?? null);
+          // `inventoryReady` belongs in THIS guard rather than being left to
+          // the cap check below: a live stream that has not published an
+          // inventory has no count, so the cap check passes vacuously and the
+          // open goes to a device whose tabs nobody has counted. The device has
+          // not spoken yet - which is what the connecting refusal says, and it
+          // is not the cap's sentence to say.
+          if (
+            target === null ||
+            live === null ||
+            live.lifecycle !== "live" ||
+            !live.inventoryReady
+          ) {
+            throw new Error(browserSessionsRefusal(live));
+          }
+          // Re-checked here and not only at the affordance: the chord opens a
+          // tab without ever rendering the chooser's disabled card, and the
+          // count can move between the render that enabled a card and the
+          // click on it - or, through the shared scope, between the dispatch
+          // and this line.
+          const count = landingBrowserTabCount(live, target);
+          if (count !== null && count >= LANDING_BROWSER_TAB_CAP) {
+            throw new Error(landingBrowserCapMessage());
+          }
+          const opened = await sendOnPress(
+            write,
+            LANDING_BROWSER_OPEN_METHOD,
+            LANDING_BROWSER_OPEN_FAILED,
+            () => live.openTab(null, DEFAULT_BROWSER_TILE_URL),
+          );
+          return {
+            kind: "browser",
+            instanceId: `landing-browser-${uuidv4()}`,
+            hostId: target,
+            sessionId: opened.sessionId,
+            tabId: opened.tabId,
+            name: defaultLandingBrowserTitle({
+              title: null,
+              url: DEFAULT_BROWSER_TILE_URL,
+            }),
+            titleSource: "default",
+          };
+        },
+      ),
     // The device this request is for, captured at dispatch - the house rule for
     // a host-swap race, and here it is what lets the settle clear the right
     // latch. Reading `hostId` in `onSettled` instead would read the host of
     // whatever render the answer happened to arrive in.
-    onMutate: (
-      dispatched,
-    ): {
-      readonly hostId: string | null;
-      readonly hold: LandingBrowserOpenHold | null;
-    } => ({ hostId: dispatched.hostId, hold: dispatched.hold }),
+    onMutate: (dispatched): LandingBrowserOpenContext => ({
+      hostId: dispatched.hostId,
+      hold: dispatched.hold,
+    }),
     onSuccess: (tab, dispatched) => {
       onOpened(tab, dispatched.request);
     },
-    onError: (cause: Error) => {
-      toast.error(cause.message);
+    onError: (cause) => {
+      toastSaveFailure(cause, cause.message);
     },
     onSettled: (_tab, _cause, _request, context) => {
       if (context === undefined) return;
@@ -333,6 +368,11 @@ export interface LandingBrowserLinkRequest {
    * its settle, or the unmount cleanup - and by nobody else.
    */
   readonly hold: LandingBrowserOpenHold | null;
+  /**
+   * The sign-in the page raised this ask on, taken with the revision: an ask
+   * queued behind another past its sign-in's end is not sent.
+   */
+  readonly press: WritePress;
 }
 
 /** Unanswered asks per device, in the order the page raised them. */
@@ -412,6 +452,7 @@ export function useLandingBrowserOpenLink(args: {
   // second ask of a batch sees the first.
   const queuesRef = useRef<LandingBrowserLinkQueues>({});
   const pendingHostIds = useLandingBrowserOpenReservations();
+  const press = useWritePress();
   const settle = useCallback((hostId: string): void => {
     // Only a device's head is ever in flight, so the settled ask is the one
     // that leaves - and the render that follows dispatches the next.
@@ -472,13 +513,14 @@ export function useLandingBrowserOpenLink(args: {
             selectionRevision,
             requestId: uuidv4(),
             hold,
+            press: press(),
           },
         ],
       };
       queuesRef.current = next;
       setQueues(next);
     },
-    [],
+    [press],
   );
   const openers = (
     <>

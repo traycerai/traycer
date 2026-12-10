@@ -14,7 +14,16 @@ import {
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
 import type { ManagedCommand } from "@traycer/protocol/host/managed-command/unary-schemas";
+import {
+  HostTransportFailureError,
+  markNeverSent,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import {
+  createRealSignInBinding,
+  type RealSignInBinding,
+} from "@/hooks/environment/__tests__/real-sign-in-binding";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 /**
  * "Stop all" over a chat's host-supervised commands, driven against a real
@@ -33,6 +42,14 @@ const directoryState = vi.hoisted(() => ({
 
 vi.mock("sonner", () => ({
   toast: { error: toastError, success: vi.fn(), info: vi.fn() },
+}));
+
+const bound = vi.hoisted(
+  (): { binding: RealSignInBinding["binding"] | null } => ({ binding: null }),
+);
+vi.mock("@/lib/host/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
+  useHostBinding: () => bound.binding,
 }));
 
 vi.mock("@/lib/host", () => ({
@@ -55,6 +72,7 @@ vi.mock("@/lib/host", () => ({
 }));
 
 import {
+  useManagedCommandStop,
   useManagedCommandStopAll,
   useManagedCommandStopAllIsPending,
 } from "@/hooks/managed-command/use-managed-command-lifecycle-mutations";
@@ -69,6 +87,8 @@ let releaseStopGate: (() => void) | null = null;
 const stoppedCommandIds: string[] = [];
 /** The stops left with the chat's host, as it received them. */
 const owedStops: { chatId: string; commandId: string }[] = [];
+/** When set, a stop waits on it, then fails as never having reached its host. */
+let unreachedGate: Promise<void> | null = null;
 /** How the chat's host answers a stop left with it; `refuses` rejects. */
 let chatHostAnswer: "pending" | "not-found" | "refuses" = "pending";
 
@@ -107,6 +127,7 @@ beforeEach(() => {
   chatHostAnswer = "pending";
   stopGate = null;
   releaseStopGate = null;
+  unreachedGate = null;
   refusedCommandIds.clear();
   stoppedCommandIds.length = 0;
   queryClient = new QueryClient({
@@ -117,6 +138,18 @@ beforeEach(() => {
     requestId: () => "stop-all-request",
     handlers: {
       "managedCommand.stop": async (request) => {
+        if (unreachedGate !== null) {
+          await unreachedGate;
+          const notReached = new HostTransportFailureError({
+            code: "RPC_ERROR",
+            message: "the shell's host was not reached",
+            requestId: "stop-all-request",
+            method: "managedCommand.stop",
+            fatalDetails: null,
+          });
+          markNeverSent(notReached);
+          throw notReached;
+        }
         if (stopGate !== null) await stopGate;
         if (refusedCommandIds.has(request.commandId)) {
           throw new Error(`no such process: ${request.commandId}`);
@@ -161,6 +194,9 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   hostClient.dispose();
+  bound.binding = null;
+  useAuthStore.getState().setSignedOut();
+  vi.unstubAllGlobals();
 });
 
 describe("useManagedCommandStopAll", () => {
@@ -385,4 +421,82 @@ describe("useManagedCommandStopAll", () => {
       expect(owedStops).toEqual([]);
     },
   );
+});
+
+describe("a stop pressed under a sign-in that ends while the shell's host is dialled", () => {
+  async function inFlightUnreached(
+    signIn: RealSignInBinding,
+    press: () => void,
+  ): Promise<() => void> {
+    bound.binding = signIn.binding;
+    directoryState.undialableHostIds.clear();
+    let release: () => void = () => undefined;
+    unreachedGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    act(press);
+    await waitFor(() => {
+      expect(
+        queryClient
+          .getMutationCache()
+          .getAll()
+          .some((mutation) => mutation.state.status === "pending"),
+      ).toBe(true);
+    });
+    await signIn.switchTo("user-b");
+    return release;
+  }
+
+  it("sends no stop to the chat's host, and says nothing, for one shell", async () => {
+    const signIn = await createRealSignInBinding();
+    try {
+      bound.binding = signIn.binding;
+      const { result } = renderHook(() => useManagedCommandStop(), { wrapper });
+      const release = await inFlightUnreached(signIn, () => {
+        result.current.mutate({
+          epicId: EPIC_ID,
+          hostId: mockRemoteHostEntry.hostId,
+          commandId: "cmd-remote",
+          chat: { hostId: mockLocalHostEntry.hostId, chatId: "chat-1" },
+        });
+      });
+      release();
+      await waitFor(() => {
+        expect(result.current.isError).toBe(true);
+      });
+
+      expect(owedStops).toEqual([]);
+      expect(toastError).not.toHaveBeenCalled();
+    } finally {
+      signIn.dispose();
+    }
+  });
+
+  it("sends no stop to the chat's host, and says nothing, for a batch", async () => {
+    const signIn = await createRealSignInBinding();
+    try {
+      bound.binding = signIn.binding;
+      const { result } = renderHook(() => useManagedCommandStopAll("chat-1"), {
+        wrapper,
+      });
+      const release = await inFlightUnreached(signIn, () => {
+        result.current.mutate({
+          epicId: EPIC_ID,
+          chatHostId: mockLocalHostEntry.hostId,
+          targets: [
+            { hostId: mockRemoteHostEntry.hostId, commandId: "cmd-remote" },
+          ],
+        });
+      });
+      release();
+      await waitFor(() => {
+        expect(result.current.isError).toBe(true);
+      });
+
+      expect(owedStops).toEqual([]);
+      expect(toastError).not.toHaveBeenCalled();
+    } finally {
+      signIn.dispose();
+    }
+  });
 });

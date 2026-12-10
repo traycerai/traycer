@@ -1467,7 +1467,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
   });
 
   it("removes the outgoing account's routed record quarantine before completing sign-out", async () => {
-    const auth = makeStore();
+    const auth = await recoveredStore();
     const opts = { sharedRecords: true } as const;
     await auth.signIn(
       { token: "prefs-owner", refreshToken: "refresh" },
@@ -3082,7 +3082,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
   it.each(["cancel", "undo"] as const)(
     "does not restore a discarded attempt after a stale %s",
     async (discard) => {
-      const store = makeStore();
+      const store = await recoveredStore();
       const replacementUser = {
         id: "u2",
         email: "bob@traycer.ai",
@@ -3150,7 +3150,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
   });
 
   it("does not return an unavailable replacement from a pending cancellation", async () => {
-    const store = makeStore();
+    const store = await recoveredStore();
     const replacementUser = { id: "u2", email: "bob@traycer.ai", name: "Bob" };
     await store.signIn(
       { token: "pending-b", refreshToken: "b-refresh" },
