@@ -27,6 +27,7 @@ export interface UsageDailyChartProps {
    */
   readonly groupBy: UsageChartGroupBy | "sandbox";
   readonly formatValue?: (value: number, metric: UsageMetric) => string;
+  readonly missingAsGap?: boolean;
 }
 
 /**
@@ -60,8 +61,16 @@ export function UsageDailyChart(props: UsageDailyChartProps): ReactNode {
         metric,
         hiddenSeries,
         formatValue: props.formatValue,
+        missingAsGap: props.missingAsGap,
       }),
-    [visibleColumns, hiddenSeries, scale, metric, props.formatValue],
+    [
+      visibleColumns,
+      hiddenSeries,
+      scale,
+      metric,
+      props.formatValue,
+      props.missingAsGap,
+    ],
   );
   const toggleSeries = (seriesKey: string) => {
     setHiddenSeries((prev) => {
@@ -93,6 +102,7 @@ export function UsageDailyChart(props: UsageDailyChartProps): ReactNode {
         hiddenSeries={hiddenSeries}
         groupBy={groupBy}
         formatValue={props.formatValue}
+        missingAsGap={props.missingAsGap === true}
       />
       {/* The `>= 2` gate keeps a one-chip legend off a single-series chart,
           where filtering is meaningless. It must not apply when that lone
@@ -132,6 +142,7 @@ function UsageDailyChartDataTable(props: {
   readonly metric: UsageMetric;
   readonly hiddenSeries: ReadonlySet<string>;
   readonly groupBy: UsageChartGroupBy | "sandbox";
+  readonly missingAsGap: boolean;
   readonly formatValue:
     | ((value: number, metric: UsageMetric) => string)
     | undefined;
@@ -157,12 +168,17 @@ function UsageDailyChartDataTable(props: {
             <th scope="row">{formatDayLabel(column.day)}</th>
             {visibleKeys.map((seriesKey) => (
               <td key={seriesKey}>
-                {(props.formatValue ?? formatMetricValue)(
-                  column.segments.find(
-                    (segment) => segment.seriesKey === seriesKey,
-                  )?.value ?? 0,
-                  metric,
-                )}
+                {props.missingAsGap &&
+                !column.segments.some(
+                  (segment) => segment.seriesKey === seriesKey,
+                )
+                  ? "Unavailable"
+                  : (props.formatValue ?? formatMetricValue)(
+                      column.segments.find(
+                        (segment) => segment.seriesKey === seriesKey,
+                      )?.value ?? 0,
+                      metric,
+                    )}
               </td>
             ))}
           </tr>
