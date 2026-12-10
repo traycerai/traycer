@@ -1418,6 +1418,16 @@ import {
   createPublishedChatSessionHandle,
 } from "@/lib/chats/published-chat-session";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
+import {
+  publishTileSurfaceEnvironment,
+  resetTileSurfaceEnvironmentRegistryForTesting,
+} from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
+import { resetTileSurfaceMembershipForTesting } from "@/components/epic-canvas/surface-host/tile-surface-membership";
+import { resetTileSurfaceGeometryCoordinatorForTesting } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
+import { buildSyntheticTileSurfaceEnvironment } from "@/components/epic-canvas/surface-host/__tests__/synthetic-tile-surface-fixture";
+import { useTabsStore } from "@/stores/tabs/store";
+import { pane as canvasPane } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
 
 const EPIC_ID = "epic-chat-tile";
 const NEXT_CONVERSATION_TAB_ID = "chat-tile-next-conversation-tab";
@@ -12443,6 +12453,105 @@ describe("<ChatTile />", () => {
     expect(ownerlessChatHandle.store.getState().pendingUserMessages).toEqual(
       pendingBeforeLoss,
     );
+  });
+
+  it("keeps a composing word's message box out of an inert record when the hosted session turns read-only, until the word ends", async () => {
+    harness.install(seedDocWithChat, "editor");
+    chatHarness.install("owner", []);
+    cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
+    useComposerDraftStore.setState({ drafts: {} });
+    const instanceId = CHAT_ARTIFACT.instanceId;
+    onTestFinished(() => {
+      cleanup();
+      resetTileSurfaceMembershipForTesting();
+      resetTileSurfaceEnvironmentRegistryForTesting();
+      resetTileSurfaceGeometryCoordinatorForTesting();
+      useTabsStore.setState(useTabsStore.getInitialState(), true);
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    });
+    useEpicCanvasStore.setState({
+      tabsById: {
+        "tab-1": { tabId: "tab-1", epicId: EPIC_ID, name: "Epic" },
+      },
+      canvasByTabId: {
+        "tab-1": {
+          root: canvasPane("p1", [instanceId]),
+          activePaneId: "p1",
+          tilesByInstanceId: { [instanceId]: CHAT_ARTIFACT },
+          sizesByGroupId: {},
+        },
+      },
+      openTabOrder: ["tab-1"],
+      activeTabId: "tab-1",
+    });
+    useTabsStore.setState((state) => ({
+      ...state,
+      items: [
+        {
+          kind: "tab" as const,
+          id: "tab:epic:tab-1",
+          ref: { kind: "epic" as const, id: "tab-1" },
+        },
+      ],
+      activeItemId: "tab:epic:tab-1",
+      stripOrder: [{ kind: "epic" as const, id: "tab-1" }],
+    }));
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    render(
+      chatTileProviders(
+        queryClient,
+        <StableTileSurfaceHost
+          renderRecordBody={() => (
+            <ChatTile
+              node={CHAT_ARTIFACT}
+              viewTabId="tab-1"
+              tileId="p1"
+              isActive
+            />
+          )}
+        />,
+        CHAT_ARTIFACT.hostId,
+      ),
+    );
+    const publish = (readOnly: boolean): void => {
+      act(() => {
+        publishTileSurfaceEnvironment(
+          buildSyntheticTileSurfaceEnvironment(instanceId, {
+            identity: {
+              instanceId,
+              tileKind: "chat",
+              contentId: CHAT_ARTIFACT.id,
+              epicId: EPIC_ID,
+              hostId: CHAT_ARTIFACT.hostId,
+            },
+            presentation: {
+              topLevelVisible: true,
+              topLevelFocused: true,
+              readOnly,
+            },
+          }),
+        );
+      });
+    };
+    publish(false);
+    const editor = await screen.findByTestId("composer-editor");
+    const paragraph = editor.querySelector("p");
+    if (paragraph === null) throw new Error("expected the editor paragraph");
+    fireEvent.compositionStart(editor);
+    paragraph.appendChild(document.createTextNode("composedword"));
+
+    publish(true);
+
+    expect(screen.getByTestId("composer-editor")).toBe(editor);
+    expect(editor.closest("[inert]")).toBeNull();
+
+    fireEvent.compositionEnd(editor);
+    await waitFor(() => {
+      expect(editor.closest("[inert]")).not.toBeNull();
+    });
+    expect(chatDraftPlainText()).toBe("composedword");
   });
 
   it("shows the pool actions at once when the cloud starts serving and no word is being composed", async () => {
