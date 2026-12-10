@@ -5898,17 +5898,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     navigateToMessageRef.current = navigateToMessage;
   }, [navigateToMessage]);
 
-  // A fold that arrives while the reader is on the rows it takes leaves
-  // nothing on screen to hold them at: they are set down on the fold, the
-  // chat's first row, rather than wherever the shorter list leaves them. A
-  // reader with a row from the cut down in view is held at it as usual.
-  const landedFoldArrivals = useRef(foldArrivals);
-  useLayoutEffect(() => {
-    if (landedFoldArrivals.current === foldArrivals) return;
-    landedFoldArrivals.current = foldArrivals;
-    if (readerCapture === null || placements.length > 0) return;
-    // Set down on it, the reader sees the fold there, not arriving.
-    setFoldArrivalsEased(foldArrivals);
+  // A reader whose place is in the old conversation a closed fold holds is
+  // set down on the fold, the chat's first row: where that place is while
+  // the fold is closed.
+  const landOnFold = useCallback((): void => {
     releaseForExplicitNavigation();
     const toFold = (): void => {
       issueFreeTimelineNavigation(
@@ -5924,13 +5917,24 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     if (revealChatEnd("head", toFold) !== "in-slice") return;
     toFold();
   }, [
-    foldArrivals,
     issueFreeTimelineNavigation,
-    placements,
-    readerCapture,
     releaseForExplicitNavigation,
     revealChatEnd,
   ]);
+
+  // A fold that arrives while the reader is on the rows it takes leaves
+  // nothing on screen to hold them at, so they are set down on it rather than
+  // wherever the shorter list leaves them. A reader with a row from the cut
+  // down in view is held at it as usual.
+  const landedFoldArrivals = useRef(foldArrivals);
+  useLayoutEffect(() => {
+    if (landedFoldArrivals.current === foldArrivals) return;
+    landedFoldArrivals.current = foldArrivals;
+    if (readerCapture === null || placements.length > 0) return;
+    // Set down on it, the reader sees the fold there, not arriving.
+    setFoldArrivalsEased(foldArrivals);
+    landOnFold();
+  }, [foldArrivals, landOnFold, placements, readerCapture]);
 
   // The iOS status-bar tap asks for the top. A bare scroll there would read
   // to the follow latch as layout settling and be pulled back to the newest
@@ -6084,6 +6088,17 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       });
     },
   );
+  // Whether a closed fold holds the saved place: its row, or the row a saved
+  // part of a turn belongs to.
+  const foldHoldsSavedPlace = useEffectEvent((anchorId: string): boolean => {
+    if (foldHoldsRow(anchorId)) return true;
+    if (rawSavedTabState === null) return false;
+    const savedRow = savedChatTabAnchorRowKey(
+      rawSavedTabState,
+      chatRows.map((row) => row.key),
+    );
+    return savedRow !== null && foldHoldsRow(savedRow);
+  });
   // Whether a row missing from the list is gone rather than late. A skeleton
   // mid-stream has not named every row, and a window recovering from a void is
   // being renamed. The legacy line has no such signal, so its restore waits.
@@ -6155,6 +6170,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     };
     const index = rowIndexByKeyRef.current.get(anchorId);
     if (index === undefined) {
+      // A saved place in the old conversation a closed fold holds is neither
+      // gone nor late: the reader is set down on the fold, as one on those
+      // rows is when it arrives.
+      if (foldHoldsSavedPlace(anchorId)) {
+        landOnFold();
+        return;
+      }
       if (rawSavedTabState === null) return;
       // A saved row the chat holds outside the list's slice: re-seat around
       // it, and this effect lands it when the rows change.
@@ -6211,6 +6233,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     everyRowIsNamed,
     fullscreenPinnedRowKeys,
     identity,
+    landOnFold,
     listRows,
     noteRestoreIssued,
     onVisibleOrdinalRangeChange,
