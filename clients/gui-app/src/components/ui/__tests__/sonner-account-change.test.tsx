@@ -84,6 +84,48 @@ describe("the app toaster across account changes", () => {
     expect(activeIds()).toContain(next);
   });
 
+  it("keeps a rendered notice when the next account reuses its id", async () => {
+    vi.useFakeTimers();
+    try {
+      render(<Toaster />);
+      act(() => {
+        toast.error("Old account", { id: "shared-notice", duration: Infinity });
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(screen.getByText("Old account")).toBeTruthy();
+
+      act(() => {
+        signedIn("user-b");
+        toast.error("New account", { id: "shared-notice", duration: Infinity });
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+
+      expect(screen.queryByText("Old account")).toBeNull();
+      expect(screen.getByText("New account")).toBeTruthy();
+      expect(toast.getToasts()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: "shared-notice",
+            title: "New account",
+          }),
+        ]),
+      );
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps the session-expired toast raised by the sign-out", async () => {
     render(
       <>
@@ -138,6 +180,10 @@ describe("the app toaster across account changes", () => {
         userId: "user-a",
       });
       expect(result.outcome).toBe("applied");
+      await waitFor(() =>
+        expect(signIn.auth.getCurrentSessionSnapshot().token).toBe("rotated-a"),
+      );
+      expect(signIn.auth.getCurrentSessionSnapshot().token).toBe("rotated-a");
       act(() => signedIn("user-a"));
       expect(activeIds()).toEqual(expect.arrayContaining([success, failure]));
     } finally {
