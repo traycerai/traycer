@@ -30,6 +30,7 @@ import {
   tabNavigationMock,
 } from "./bot-tab-surface-mocks";
 import { act, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { answer, snapshot, TAB_HOST } from "./bot-tab-surface-harness";
@@ -233,7 +234,7 @@ describe("<BotTabSurface /> on a listed computer whose lease reads it dead offli
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
-  it("puts the line above an open channel, with no press, when its computer goes off and takes it away when it returns", () => {
+  it("puts the line above an open channel, with no press, when its computer goes off and takes it away when it returns", async () => {
     const authority = mountTestSelectionAuthority({
       hosts: [
         { hostId: TAB_HOST, kind: "remote", teamOwned: false, route: "relay" },
@@ -245,6 +246,8 @@ describe("<BotTabSurface /> on a listed computer whose lease reads it dead offli
     render(surface());
     expect(screen.getByTestId("stub-channel")).toBeTruthy();
     expect(screen.queryByTestId("bot-tab-host-offline")).toBeNull();
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Channel box"), "a draft in flight");
 
     act(() => {
       authority.goCold(TAB_HOST);
@@ -254,6 +257,9 @@ describe("<BotTabSurface /> on a listed computer whose lease reads it dead offli
       OFFLINE_LINE,
     );
     expect(screen.getByTestId("stub-channel")).toBeTruthy();
+    expect(
+      screen.getByLabelText<HTMLTextAreaElement>("Channel box").value,
+    ).toBe("a draft in flight");
     expect(screen.queryByTestId("bot-tab-error")).toBeNull();
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(screen.getByLabelText("Channel box")).toBeTruthy();
