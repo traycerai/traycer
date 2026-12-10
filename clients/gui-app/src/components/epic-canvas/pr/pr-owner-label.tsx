@@ -39,7 +39,7 @@ import { displayTitle } from "@/lib/display-title";
 import { cn } from "@/lib/utils";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 
-const DELETED_OWNER_LABEL = "Removed chat";
+const DELETED_OWNER_LABEL = "Removed agent";
 const OwnerIcon = EPIC_NODE_ICONS.chat;
 
 /**
@@ -396,7 +396,7 @@ function PrOwnerBadge(props: {
   // A deleted owner renders NOTHING. `usePresentPrOwners` already dropped it
   // upstream, so this is the belt to that braces - reachable only if the
   // projection changes between the filter and this resolve. Rendering the old
-  // "Removed chat" text here would put an untitled, unclickable entry back in a
+  // "Removed agent" text here would put an untitled, unclickable entry back in a
   // row of pills, which is what it was removed for.
   if (label === null) return null;
 

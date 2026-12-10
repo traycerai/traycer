@@ -31,7 +31,7 @@ export function CanvasErrorPill({
       </Tooltip>
       {onAdd === null ? null : (
         <Button type="button" variant="ghost" size="xs" onClick={onAdd}>
-          Add to chat
+          Add to agent
         </Button>
       )}
     </div>

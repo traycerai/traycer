@@ -90,7 +90,7 @@ export function EpicSidebarCloudChatRow(
   props: EpicSidebarCloudChatRowProps,
 ): ReactNode {
   const { chat, hasChildren, expanded, expansionId, onToggleExpanded } = props;
-  const title = chat.title ?? "Untitled chat";
+  const title = chat.title ?? "Untitled agent";
   const placement = useColumnOverlayPlacement("row");
   const handleToggle = useCallback(
     (event: MouseEvent<HTMLSpanElement>) => {

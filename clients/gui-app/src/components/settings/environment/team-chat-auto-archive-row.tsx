@@ -85,7 +85,7 @@ function TeamChatAutoArchiveRowBody(props: {
       bounds={record === undefined ? null : TEAM_CHAT_AUTO_ARCHIVE_IDLE_SECONDS}
       disabled={record === undefined || !props.canEdit}
       pending={setPolicy.isPending}
-      includeLabel="Include chats members started"
+      includeLabel="Include agents members started"
       save={save}
     />
   );

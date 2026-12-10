@@ -68,7 +68,7 @@ describe("<EpicMigrationModal />", () => {
     const layer = screen.getByTestId("epic-migration-layer");
     const overlay = screen.getByTestId("epic-migration-overlay");
     const modal = screen.getByRole("dialog", {
-      name: "Migrating your epic",
+      name: "Migrating your task",
     });
     const shell = screen.getByTestId("epic-shell");
     const tabButton = screen.getByRole("button", { name: "Tab A" });
@@ -102,7 +102,7 @@ describe("<EpicMigrationModal />", () => {
     );
 
     expect(
-      screen.getByRole("dialog", { name: "This epic needs an update" }),
+      screen.getByRole("dialog", { name: "This task needs an update" }),
     ).toBeTruthy();
     expect(
       screen.getByTestId("epic-migration-not-allowed-close-button"),

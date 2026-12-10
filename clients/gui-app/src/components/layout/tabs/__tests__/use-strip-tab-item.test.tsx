@@ -592,7 +592,7 @@ describe("useStripTabItem through a bare presentation", () => {
     const input = await screen.findByTestId(
       `tab-title-input-epic-${EPIC_TAB.id}`,
     );
-    expect(input.getAttribute("aria-label")).toBe("Edit epic title");
+    expect(input.getAttribute("aria-label")).toBe("Edit task title");
     // Guards the NON-MODAL tab menu: a modal menu's focus trap pulls focus
     // back as it closes, the input blur-commits and unmounts, and this fails.
     await waitFor(() => expect(document.activeElement).toBe(input));
@@ -753,7 +753,7 @@ describe("useStripTabItem through a bare presentation", () => {
               ),
           ).toHaveLength(1);
         } else {
-          expect(renameError).toHaveBeenCalledWith("Couldn't rename epic.");
+          expect(renameError).toHaveBeenCalledWith("Couldn't rename task.");
         }
       });
       expect(renameSuccess).not.toHaveBeenCalled();

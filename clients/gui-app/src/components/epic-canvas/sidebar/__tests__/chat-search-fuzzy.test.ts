@@ -65,7 +65,7 @@ describe("chatSearchTitle", () => {
   it("renders the same 'Untitled' fallback the row does", () => {
     // Searching by the visible label is the whole contract: a user who reads
     // "Untitled chat" on a row must be able to type it and find that row.
-    expect(chatSearchTitle({ title: "", type: "chat" })).toBe("Untitled chat");
+    expect(chatSearchTitle({ title: "", type: "chat" })).toBe("Untitled agent");
   });
 
   it("keeps the raw title for a type the display map does not know", () => {

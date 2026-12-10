@@ -295,7 +295,7 @@ export function notificationHooksRemovedMessage(
 }
 
 const SANDBOX_FILES_LINE =
-  "Files on this sandbox cannot be recovered; published chats stay readable.";
+  "Files on this sandbox cannot be recovered; published conversations stay readable.";
 
 /** The confirmed event's clock time in the viewer's current time zone. */
 function sandboxEventTime(at: number): string {

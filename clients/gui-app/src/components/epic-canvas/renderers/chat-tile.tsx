@@ -4693,8 +4693,8 @@ function useChatTileSessionViewModel(
         onHistoryUnavailable: (reason) => {
           toast(
             reason === "no-checkpoint"
-              ? "This agent hasn't replied yet, so the side chat starts without its history."
-              : "This host can't fork chat history yet, so the side chat starts without it.",
+              ? "This agent hasn't replied yet, so the side conversation starts without its history."
+              : "This host can't fork conversation history yet, so the side conversation starts without it.",
           );
         },
       });

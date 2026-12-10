@@ -897,7 +897,7 @@ describe("RoutingCard", () => {
     it("switch: only the count clauses, exactly", () => {
       renderCountdown(withCounts(switchHold(12_000), 2, 1), true);
       expect(screen.getByTestId("routing-cost-line").textContent).toBe(
-        "2 queued messages move with it · 1 other chat in this task is also switching",
+        "2 queued messages move with it · 1 other agent in this task is also switching",
       );
     });
 
@@ -910,7 +910,7 @@ describe("RoutingCard", () => {
 
       renderCountdown(withCounts(switchHold(12_000), 0, 3), true);
       expect(screen.getByTestId("routing-cost-line").textContent).toBe(
-        "3 other chats in this task are also switching",
+        "3 other agents in this task are also switching",
       );
     });
 

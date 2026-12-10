@@ -946,7 +946,7 @@ export function useChatComposerSubmit(
                 title: "Annotation image missing",
                 message: null,
                 code: null,
-                source: "Chat composer",
+                source: "Composer",
               },
             );
             return;

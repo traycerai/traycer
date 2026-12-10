@@ -1,7 +1,7 @@
 # Where Traycer keeps its data
 
 Traycer keeps everything it manages in one data folder: sign-ins and
-credentials, chat and agent history, Traycer-managed provider accounts,
+credentials, agent history, Traycer-managed provider accounts,
 managed worktrees, downloaded hosts, models and runtimes. By default that is
 `~/.traycer` (`C:\Users\<you>\.traycer` on Windows).
 
@@ -53,7 +53,7 @@ installation already exists; use `data migrate` to move that one.
 2. Quit Traycer Desktop, let any other `traycer` commands finish, and close
    shells or editors open in managed worktrees.
 3. Run `traycer data migrate --to <folder>`. Traycer shows what moves and
-   what stays, then how each chat will continue (below),
+   what stays, then how each agent will continue (below),
    and asks before it starts. It stops Traycer hosts and their agents itself,
    then waits for every other Traycer process to exit; if one is still
    running after about two minutes, the move stops and tells you which.
@@ -70,19 +70,22 @@ stopped and `traycer data status` says where it stopped:
   longer be undone, even if nothing has been written there yet.
   `traycer data recover` finishes it. Moving back is a new move.
 
-## Chats after a move
+<a id="chats-after-a-move"></a>
+<a id="chats-and-terminal-agents-after-a-move"></a>
+
+## Agents after a move
 
 Traycer predicts, per session, how it continues in the new folder and shows
 it before the move starts:
 
 - **Expected to continue**: the provider resumes its session.
-- **New provider session**: the chat continues from the history Traycer
+- **New provider session**: the conversation continues from the history Traycer
   shows; provider-only state (todos, permissions, background tasks) does not
   carry over.
 - **Held**: the session cannot resume yet; start a new agent to keep
   working. The original stays as it was.
 
-Provider files are copied unchanged. Links in old chat history can still
+Provider files are copied unchanged. Links in old conversations can still
 show old paths.
 
 If any session would continue in a new provider session or is uncertain, the

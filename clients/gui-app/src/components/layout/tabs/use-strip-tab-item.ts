@@ -319,7 +319,7 @@ export function useStripTabItem(input: StripTabItemInput): StripTabItem {
               next,
             );
           },
-          source: "Epic tabs",
+          source: "Task tabs",
           handle,
         });
         return;
@@ -333,13 +333,13 @@ export function useStripTabItem(input: StripTabItemInput): StripTabItem {
       });
       if (client === null) {
         reportableErrorToast(
-          "Couldn't reach the host to rename the epic.",
+          "Couldn't reach the host to rename the task.",
           undefined,
           {
-            title: "Could not rename Epic",
+            title: "Could not rename task",
             message: "The host was unavailable.",
             code: null,
-            source: "Epic tabs",
+            source: "Task tabs",
           },
         );
         return;
@@ -363,18 +363,18 @@ export function useStripTabItem(input: StripTabItemInput): StripTabItem {
             },
             (error: unknown) => {
               if (!(error instanceof HostRpcError)) {
-                reportableErrorToast("Couldn't rename epic.", undefined, {
-                  title: "Could not rename Epic",
+                reportableErrorToast("Couldn't rename task.", undefined, {
+                  title: "Could not rename task",
                   message: null,
                   code: null,
-                  source: "Epic tabs",
+                  source: "Task tabs",
                 });
                 return;
               }
               if (
                 !settleUnknownEpicTitleWrite(error, queryClient, hostId, userId)
               )
-                toastFromHostError(error, "Couldn't rename epic.");
+                toastFromHostError(error, "Couldn't rename task.");
             },
           ),
       );
@@ -395,7 +395,7 @@ export function useStripTabItem(input: StripTabItemInput): StripTabItem {
     // reject on a real bridge fault, and unhandled that is a rename which
     // silently did nothing.
     onCommit: (next: string) => {
-      settleDetachedEpicTitleCommit(commitEpicTitle(next), "Epic tabs");
+      settleDetachedEpicTitleCommit(commitEpicTitle(next), "Task tabs");
     },
   });
 

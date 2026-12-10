@@ -65,8 +65,8 @@ export type FeedbackDraftReadOnlyReason =
 const READ_ONLY_COPY: Record<FeedbackDraftReadOnlyReason, string> = {
   "source-unavailable":
     "This feedback draft is unavailable. Try again when its computer is connected.",
-  "no-chat": "Open this chat in the desktop app to send it.",
-  "not-allowed": "Only someone who can act in this chat can send it.",
+  "no-chat": "Open this agent in the desktop app to send it.",
+  "not-allowed": "Only someone who can act in this agent can send it.",
   "host-unsupported": "Update Traycer on this computer to send it.",
 };
 

@@ -1465,7 +1465,7 @@ describe("commitInstallFromSource", () => {
         }),
       ).rejects.toMatchObject({
         code: "E_HOST_STORE_FORMAT_FLOOR",
-        message: expect.stringContaining("it reads chat store format 20"),
+        message: expect.stringContaining("it reads agent data store format 20"),
       });
     });
 

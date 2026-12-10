@@ -95,7 +95,7 @@ describe("DeleteAccountSettingsPanel", () => {
     ).toBeDefined();
     expect(
       screen.getByText(
-        "Deleting your account removes your profile, sessions, epics, chats and generated documents from Traycer. This cannot be undone.",
+        "Deleting your account removes your profile, sessions, tasks, agents and generated documents from Traycer. This cannot be undone.",
       ),
     ).toBeDefined();
     expect(

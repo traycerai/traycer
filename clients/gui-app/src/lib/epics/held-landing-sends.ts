@@ -984,7 +984,7 @@ function applySettled(
     if (sendingAccount(stamp) !== "signed-in") return;
     markEpicCreatedThisSession(stamp.epicId, stamp.hostId);
     useEpicCanvasStore.getState().openEpicTabInBackground(stamp.epicId, "");
-    toast.info("Epic created in the background.");
+    toast.info("Task created in the background.");
     return;
   }
   try {
@@ -999,7 +999,7 @@ function applySettled(
   } catch {
     // The handoff is the sending account's; another account has none here.
   }
-  toast.error("Couldn't create epic.");
+  toast.error("Couldn't create task.");
 }
 
 function sameStamp(

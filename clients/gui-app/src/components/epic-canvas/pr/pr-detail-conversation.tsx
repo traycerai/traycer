@@ -93,7 +93,7 @@ export function PrDetailDescriptionCard(props: {
             Description
           </h2>
           <PrQuoteAction
-            label="Quote the description into the selected chat"
+            label="Quote the description to the selected agent"
             testId="pr-detail-description-quote"
             onQuote={props.onQuote}
           />
@@ -204,7 +204,7 @@ function PrConversationRow(props: {
           <span className="flex-1" aria-hidden />
           <PrRelativeTime timestamp={item.createdAt} />
           <PrQuoteAction
-            label={`Quote ${formatPrActorName(item.author)}'s ${item.kind} into the selected chat`}
+            label={`Quote ${formatPrActorName(item.author)}'s ${item.kind} to the selected agent`}
             testId="pr-detail-activity-quote"
             onQuote={
               props.onQuoteItem === null
@@ -415,7 +415,7 @@ function PrReviewThreadCard(props: {
           </span>
         ) : null}
         <PrQuoteAction
-          label={`Quote the inline comment on ${anchor.label} into the selected chat`}
+          label={`Quote the inline comment on ${anchor.label} to the selected agent`}
           testId="pr-detail-thread-quote"
           onQuote={
             props.onQuoteThread === null

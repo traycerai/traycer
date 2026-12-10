@@ -134,7 +134,7 @@ function savedPolicy(
 }
 
 const ROW_DESCRIPTION =
-  "Tidy up chats agents started once they go quiet. Applies on all your hosts.";
+  "Tidy up agents created by other agents once they go quiet. Applies on all your hosts.";
 
 const NEVER_SAVED: ChatAutoArchiveGetResponse = {
   policy: null,
@@ -171,7 +171,7 @@ function mainSwitch(): HTMLButtonElement {
 
 function includeSwitch(): HTMLButtonElement {
   return screen.getByRole<HTMLButtonElement>("switch", {
-    name: "Include chats I started",
+    name: "Include agents I started",
   });
 }
 
@@ -196,7 +196,7 @@ function unitSelect(): HTMLButtonElement {
 function expectOptionsAbsent(): void {
   expect(screen.queryByRole("combobox", { name: "Archive after" })).toBeNull();
   expect(
-    screen.queryByRole("switch", { name: "Include chats I started" }),
+    screen.queryByRole("switch", { name: "Include agents I started" }),
   ).toBeNull();
   expect(
     screen.queryByRole("textbox", { name: "Custom idle time" }),
@@ -490,7 +490,7 @@ describe("<ChatAutoArchiveSettingsRow />", () => {
     it("toggles the include switch from its label", () => {
       harness.query.data = SAVED_ENABLED_PRESET;
       renderRow();
-      fireEvent.click(screen.getByText("Include chats I started"));
+      fireEvent.click(screen.getByText("Include agents I started"));
       expectWrite({ ...ENABLED_PRESET_WRITE, includeUserCreated: true });
     });
 

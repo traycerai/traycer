@@ -538,8 +538,8 @@ function ProviderApiKeyCta(props: {
         Connect {props.label}
       </span>
       <p className="max-w-[min(90vw,16rem)] text-balance text-ui-xs text-muted-foreground">
-        {props.label} needs an API key to list models and start chats. Add yours
-        in Provider settings to get started.
+        {props.label} needs an API key to list models and start agents. Add
+        yours in Provider settings to get started.
       </p>
       <Button
         size="sm"

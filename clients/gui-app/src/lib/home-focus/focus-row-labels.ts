@@ -53,7 +53,7 @@ export function focusTierWord(tier: FocusAgentRow["tier"]): string {
 const AGENT_SURFACE_NAMES: Readonly<
   Record<NonNullable<FocusAgentRow["surface"]>, string>
 > = {
-  chat: "Chat",
+  chat: "Agent",
 };
 
 export function focusAgentDisplayName(agent: FocusAgentRow): string {

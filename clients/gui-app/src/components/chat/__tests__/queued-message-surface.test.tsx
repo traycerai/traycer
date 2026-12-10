@@ -2067,7 +2067,7 @@ describe("<QueuedMessagePanel /> paused pill by pausedReason", () => {
 
     it("is drawn under a Paused pill when a routing restamp was rejected", () => {
       const restampReason =
-        "Queue paused: this message's settings are not supported on the provider the chat switched to, so it was left on the previous one. Resume it to run it anyway.";
+        "Queue paused: this message's settings are not supported on the provider the agent switched to, so it was left on the previous one. Resume it to run it anyway.";
       const row = renderReasonRow(
         pausedQueue("routing"),
         promptWithReason("paused", restampReason),

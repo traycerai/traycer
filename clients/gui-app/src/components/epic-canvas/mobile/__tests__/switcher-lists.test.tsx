@@ -540,7 +540,7 @@ describe("<SwitcherArtifactsList />", () => {
     holder.activeId = "tk-2";
     render(<SwitcherArtifactsList {...PROPS} />);
 
-    const tree = screen.getByRole("tree", { name: "Epic artifacts tree" });
+    const tree = screen.getByRole("tree", { name: "Task artifacts tree" });
     const items = screen.getAllByRole("treeitem");
     expect(items).toHaveLength(3);
     // The rows are windowed, so they are siblings under the tree and each
@@ -589,7 +589,7 @@ describe("<SwitcherArtifactsList />", () => {
     expect(screen.getByTestId("switcher-artifact-row-tk-299")).toBeDefined();
     expect(screen.queryByTestId("switcher-artifact-row-tk-0")).toBeNull();
 
-    const tree = screen.getByRole("tree", { name: "Epic artifacts tree" });
+    const tree = screen.getByRole("tree", { name: "Task artifacts tree" });
     tree.scrollTop = 300 * 46;
     fireEvent.scroll(tree);
     expect(screen.getByTestId("switcher-artifact-row-tk-0")).toBeDefined();

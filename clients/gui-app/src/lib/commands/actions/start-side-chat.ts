@@ -251,7 +251,7 @@ export function startSideChat(args: StartSideChatArgs): CancelFn | null {
                 scope,
                 chatId,
                 clientActionId,
-                "Couldn't start the side chat.",
+                "Couldn't start the side conversation.",
               );
           }
         },
@@ -285,7 +285,7 @@ export function startSideChat(args: StartSideChatArgs): CancelFn | null {
           scope,
           chatId,
           clientActionId,
-          "The side chat was cancelled.",
+          "The side conversation was cancelled.",
         );
     }
   };

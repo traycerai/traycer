@@ -586,13 +586,13 @@ function storeFormatFloorRefusal(
   // those chats. An indeterminate one says what is actually known.
   const flag =
     verdict.kind === "blocked"
-      ? ` and lose access to those chats${taskStore === null ? "" : " and to local tasks"}`
-      : `, which may lose access to those chats${taskStore === null ? "" : " and will lose access to local tasks"}`;
+      ? ` and lose access to those agents${taskStore === null ? "" : " and to local tasks"}`
+      : `, which may lose access to those agents${taskStore === null ? "" : " and will lose access to local tasks"}`;
   const remedy = `Install a host that can read them instead, or rerun with --accept-store-format-loss to install it anyway${flag}.`;
   const message =
     verdict.kind === "blocked"
-      ? `${head} - it reads chat store format ${verdict.targetChatDb}, and ${countedEpics(verdict.epics.length)} on this machine ${verdict.epics.length === 1 ? "carries" : "carry"} a newer one (${describeReadings(verdict.epics)}).${describeBlockedFailures(verdict.failures)} Those chats would be unreadable to it, and a host that meets a store it cannot open crash-loops rather than reporting it.${taskStoreSentence} ${remedy}`
-      : `${head} - ${describeIndeterminate(input, verdict)}, so it cannot be shown that those chats survive the swap.${describeUnplacedInstalled(input, installed)}${taskStoreSentence} ${remedy}`;
+      ? `${head} - it reads agent data store format ${verdict.targetChatDb}, and ${countedEpics(verdict.epics.length)} on this machine ${verdict.epics.length === 1 ? "carries" : "carry"} a newer one (${describeReadings(verdict.epics)}).${describeBlockedFailures(verdict.failures)} Those agents would be unreadable to it, and a host that meets a store it cannot open crash-loops rather than reporting it.${taskStoreSentence} ${remedy}`
+      : `${head} - ${describeIndeterminate(input, verdict)}, so it cannot be shown that those agents survive the swap.${describeUnplacedInstalled(input, installed)}${taskStoreSentence} ${remedy}`;
   return cliError({
     code: CLI_ERROR_CODES.HOST_STORE_FORMAT_FLOOR,
     message,
@@ -637,7 +637,7 @@ function describeIndeterminate(
       input.provenance.targetEntry === null
         ? ""
         : "its registry entry publishes none, ";
-    return `this CLI cannot tell which chat store format ${input.targetVersion} reads (${entry}its archive declares no usable format, and it is newer than the versions this CLI has a built-in answer for)`;
+    return `this CLI cannot tell which agent data store format ${input.targetVersion} reads (${entry}its archive declares no usable format, and it is newer than the versions this CLI has a built-in answer for)`;
   }
   return `${countedEpics(verdict.failures.length)} on this machine could not be read (${describeFailures(verdict.failures)})`;
 }
@@ -673,7 +673,7 @@ function describeUnplacedInstalled(
 }
 
 function countedEpics(count: number): string {
-  return count === 1 ? "1 epic" : `${count} epics`;
+  return count === 1 ? "1 task" : `${count} tasks`;
 }
 
 function describeReadings(readings: readonly ChatDbStampReading[]): string {
@@ -705,13 +705,13 @@ function describeFailures(failures: readonly ChatDbStampFailure[]): string {
 function describeFailureReason(reason: ChatDbStampFailureReason): string {
   switch (reason) {
     case "linked-epic-directory":
-      return "the epic directory is a symbolic link";
+      return "the task directory is a symbolic link";
     case "linked-chat-directory":
-      return "the chat directory is a symbolic link";
+      return "the agent directory is a symbolic link";
     case "epic-state-not-a-directory":
-      return "the epic entry is not a directory";
+      return "the task entry is not a directory";
     case "chat-directory-not-a-directory":
-      return "the chat entry is not a directory";
+      return "the agent entry is not a directory";
     case "unreadable-epic-state-directory":
       return "the epic-state directory could not be read";
     case "chat-db-not-a-file":
@@ -1281,13 +1281,13 @@ function quiescenceFormatsVerdict(
   target: HostStoreFormatsKnowledge,
   installed: HostStoreFormatsKnowledge | null,
 ): string {
-  if (target.kind !== "known") return "its chat store format is unknown";
+  if (target.kind !== "known") return "its agent data store format is unknown";
   if (installed === null) {
-    return "no installed build vouches for this machine's chat stores";
+    return "no installed build vouches for this machine's agent data stores";
   }
   return installed.kind === "known"
-    ? "it reads an older chat store format"
-    : "its chat store format cannot be compared with the installed build's";
+    ? "it reads an older agent data store format"
+    : "its agent data store format cannot be compared with the installed build's";
 }
 
 function quiescenceRefusal(
@@ -1306,7 +1306,7 @@ function quiescenceRefusal(
   const message =
     reason === "service-manager-unreachable"
       ? `${args.site}: ${describeQuiescenceGap(reason)}. Nothing has been replaced. Run this from a desktop or login session.`
-      : `${args.site}: refusing to install host ${args.targetVersion} over ${describeInstalled(args)} - ${formatsVerdict}, and ${describeQuiescenceGap(reason)}. Nothing has been replaced. Stop the host and retry, or rerun with --accept-store-format-loss to install it anyway and lose access to any chats it cannot open.`;
+      : `${args.site}: refusing to install host ${args.targetVersion} over ${describeInstalled(args)} - ${formatsVerdict}, and ${describeQuiescenceGap(reason)}. Nothing has been replaced. Stop the host and retry, or rerun with --accept-store-format-loss to install it anyway and lose access to any agents it cannot open.`;
   return cliError({
     code: CLI_ERROR_CODES.HOST_STORE_FORMAT_FLOOR,
     message,

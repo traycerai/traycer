@@ -55,7 +55,7 @@ export function useEpicUpdateTitle() {
             delta.title,
           );
         }
-        toast.success("Epic renamed");
+        toast.success("Task renamed");
       },
       onError: (error, _variables, ctx) => {
         if (
@@ -66,7 +66,7 @@ export function useEpicUpdateTitle() {
             ctx?.userId ?? null,
           )
         )
-          toastFromHostError(error, "Couldn't rename epic.");
+          toastFromHostError(error, "Couldn't rename task.");
       },
     },
   });

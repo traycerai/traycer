@@ -744,7 +744,7 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     openHistory();
 
     expect(
-      screen.getByText("Planning, Untitled chat", { selector: "p" }),
+      screen.getByText("Planning, Untitled agent", { selector: "p" }),
     ).toBeTruthy();
   });
 

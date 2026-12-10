@@ -35,7 +35,7 @@ export function PrQuoteTargetPicker(props: {
   if (props.targets.length === 0) {
     return (
       <p className="text-ui-xs text-muted-foreground/70">
-        No chats in this epic yet
+        No agents in this task yet
       </p>
     );
   }
@@ -51,7 +51,7 @@ export function PrQuoteTargetPicker(props: {
           className={cn("min-w-0", props.variant === "card" && "w-full")}
         >
           <span className="min-w-0 flex-1 truncate text-left text-foreground">
-            {props.target?.title ?? "Choose a chat"}
+            {props.target?.title ?? "Choose an agent"}
           </span>
           <ChevronDown
             className="size-3 shrink-0 text-muted-foreground"
@@ -75,7 +75,7 @@ export function PrQuoteTargetPicker(props: {
             if (picked !== undefined) props.onSelectTarget(picked);
           }}
         >
-          <DropdownMenuLabel>Chats in this epic</DropdownMenuLabel>
+          <DropdownMenuLabel>Agents in this task</DropdownMenuLabel>
           {props.targets.map((entry) => (
             <PrQuoteTargetItem key={entry.id} entry={entry} />
           ))}

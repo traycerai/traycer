@@ -355,7 +355,7 @@ const TURN_ERROR_SENTENCE =
   "Held because the last turn failed. Resume to send it.";
 const HOLD_REASON = "Queue paused while routing recovers the failed turn.";
 const RESTAMP_REASON =
-  "Queue paused: this message's settings are not supported on the provider the chat switched to, so it was left on the previous one. Resume it to run it anyway.";
+  "Queue paused: this message's settings are not supported on the provider the agent switched to, so it was left on the previous one. Resume it to run it anyway.";
 
 const SETTINGS: ChatRunSettings = {
   ultracode: false,

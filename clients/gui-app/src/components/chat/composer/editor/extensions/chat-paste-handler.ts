@@ -803,7 +803,7 @@ function showUnavailablePastedImageToast(removedCount: number): void {
       title: "Pasted image unavailable",
       message: null,
       code: null,
-      source: "Chat composer",
+      source: "Composer",
     },
   );
 }

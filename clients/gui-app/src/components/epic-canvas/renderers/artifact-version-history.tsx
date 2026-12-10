@@ -176,7 +176,7 @@ function multipleAgentsDetail(
 ): string {
   if (provenance.agents.length === 0) return "Several agents";
   return provenance.agents
-    .map((agent) => agent.chatTitle?.trim() || "Untitled chat")
+    .map((agent) => agent.chatTitle?.trim() || "Untitled agent")
     .join(", ");
 }
 
@@ -239,7 +239,7 @@ function AgentProvenanceDetail(props: {
   readonly chatAccessibleName: string | undefined;
   readonly onOpenChat: (chatId: string) => void;
 }): ReactNode {
-  const title = props.provenance.chatTitle?.trim() || "Untitled chat";
+  const title = props.provenance.chatTitle?.trim() || "Untitled agent";
   return (
     <p className="px-3 pb-3 text-ui-xs text-muted-foreground">
       Agent ·{" "}
@@ -1038,7 +1038,7 @@ function VersionObservationList(props: {
     ].join(", ");
     const chatName =
       entry.provenance.kind === "agent"
-        ? `${entry.provenance.chatTitle?.trim() || "Untitled chat"}, ${capturedAt}`
+        ? `${entry.provenance.chatTitle?.trim() || "Untitled agent"}, ${capturedAt}`
         : undefined;
     const day = dayLabel(entry.capturedAt);
     const showDay = day !== previousDay;

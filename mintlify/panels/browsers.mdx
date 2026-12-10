@@ -15,7 +15,7 @@ The **Browsers** panel lists the browser tabs in the open Task.
 | **Browsers** panel | Click **Add browser** in the panel header, or in the empty panel. |
 | Pane opener | Press ⌘T / Ctrl+T, or click into an empty group. Choose **Browser**, then **New browser**. See [Pane opener](/panels#pane-opener). |
 | Pasting an address | Paste an address that starts with `http://` or `https://` into the pane opener, then choose **Open** followed by the address. |
-| Links | Links you click in chats, artifacts and terminals open in the in-app browser. To send them to your default browser instead, change **Open links** in [Opening behavior](/settings/opening-behavior). |
+| Links | Links you click in messages, artifacts and terminals open in the in-app browser. To send them to your default browser instead, change **Open links** in [Opening behavior](/settings/opening-behavior). |
 | Start page | ⌘⌥B / Ctrl+Alt+B opens a browser tab in the start page panel, or choose **Browser** in the panel's **New tab** chooser. See [Start page panel](/panels#start-page-panel). |
 
 A new tab starts on a blank page. Type in the address bar ("Search or enter a website address"). Search terms go to your **Default search engine**. Under **Local servers**, the page also lists dev servers that terminals have printed, so you can open one with a click.
@@ -44,7 +44,7 @@ A row can show one of these icons:
 
 | Icon | Meaning |
 |---|---|
-| Robot, "Driven by …" | An agent is using this tab. Click the icon to open that agent's chat. |
+| Robot, "Driven by …" | An agent is using this tab. Click the icon to open that agent’s conversation. |
 | Moon, "Browser asleep" | The tab isn't running. It keeps its address and starts again when you open it. |
 | Warning, "Browser failed. Open to recover." | Open the tab to recover it. |
 
@@ -69,7 +69,7 @@ Browser tabs belong to the Task and are kept when the app or the host restarts.
 
 ### Annotate A Page
 
-Click **Annotate page**, then **Select** a part of the page or **Draw** on it. Describe the change you want, then click **Send to chat**. The annotation goes to an agent's composer, where you can add to it before you send. By default it goes to the agent that last used this browser. If no agent has, it goes to the composer you used last.
+Click **Annotate page**, then **Select** a part of the page or **Draw** on it. Describe the change you want, then click **Send to agent**. The annotation goes to an agent's composer, where you can add to it before you send. By default it goes to the agent that last used this browser. If no agent has, it goes to the composer you used last.
 
 Click the button again, now labeled **Stop annotating**, to finish.
 
@@ -95,7 +95,7 @@ Agents open a private session when you ask them for privacy or isolation.
 
 When **Let agents use the in-app browser** is on in [Settings → Browser → Agents](/settings/browser#agents), agents get Traycer's browser as a tool. It is on by default, and it is set per host. When it's off, agents use their own browser tooling instead.
 
-- **Watch an agent.** A tab an agent is using shows the robot icon in the Browsers panel, with the tooltip "Driven by" and the agent's name. Click the row to watch the tab, or click the icon to open the agent's chat.
+- **Watch an agent.** A tab an agent is using shows the robot icon in the Browsers panel, with the tooltip "Driven by" and the agent's name. Click the row to watch the tab, or click the icon to open the agent’s conversation.
 - **Where agent tabs go.** Tabs an agent opens stay in the Browsers panel without opening on the canvas. To open them like any other browser tab, set **Agent-opened tabs** to **Like any browser tile** in [Browser settings](/settings/browser#agent-opened-tabs).
 - **Risky actions.** Before an action that is visible to others, destructive, paid, or hard to reverse, such as posting a form publicly, sending a message, paying or deleting, an agent asks you to confirm. It waits until you confirm or cancel.
 
