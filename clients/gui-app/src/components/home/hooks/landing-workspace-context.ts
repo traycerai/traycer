@@ -9,7 +9,10 @@ import {
   type AccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
 import { hostQueryKeys } from "@/lib/query-keys";
-import { readCachedDefaultWorktreeIntent } from "@/lib/worktree/cached-default-worktree-intent";
+import {
+  cachedFolderSummariesSettled,
+  readCachedDefaultWorktreeIntent,
+} from "@/lib/worktree/cached-default-worktree-intent";
 import { effectiveWorktreeIntent } from "@/lib/worktree/effective-worktree-intent";
 import { orderFoldersPrimaryFirst } from "@/lib/worktree/resolve-primary-path";
 import { deriveWorkspaceMode } from "@/lib/worktree/workspace-mode";
@@ -37,6 +40,8 @@ export interface LandingWorkspaceContext {
     Record<string, WorkspaceFolderInfo>
   >;
   readonly worktreeIntent: WorktreeIntent | null;
+  /** Whether every folder's cached summary has resolved on `hostId`. */
+  readonly folderSummariesSettled: boolean;
   readonly worktreeIntentSuspended: boolean;
   readonly workspaceMode: WorktreeBindingWorkspaceMode;
   readonly draftId: string | null;
@@ -80,6 +85,11 @@ export function readLandingWorkspaceContext(
         ),
       ),
       workspaceFolderInfoByPath: activeDraft.workspace.folderInfoByPath,
+      folderSummariesSettled: cachedFolderSummariesSettled(
+        queryClient,
+        hostId,
+        activeDraft.workspace,
+      ),
       worktreeIntentSuspended,
       draftId: exactDraftId,
       hostId,
@@ -104,6 +114,11 @@ export function readLandingWorkspaceContext(
       readCachedDefaultWorktreeIntent(queryClient, hostId, globalWorkspace),
     ),
     workspaceFolderInfoByPath: globalBucket.folderInfoByPath,
+    folderSummariesSettled: cachedFolderSummariesSettled(
+      queryClient,
+      hostId,
+      globalWorkspace,
+    ),
     worktreeIntentSuspended,
     draftId: null,
     hostId,
@@ -216,13 +231,22 @@ function launchWorkspaceSource(
     if (!stale) return current.workspace;
     stale = false;
     const context = readLandingWorkspaceContext(draftId, queryClient, hostId);
-    const workspace = context.worktreeIntentSuspended
-      ? null
-      : {
-          workspaceMode: context.workspaceMode,
-          worktreeIntent: context.worktreeIntent,
-          workspaceFolders: context.workspaceFolders,
-        };
+    // Folders with no intent start their agent on Local rows
+    // (`startIntentOf`), which is what the chat runs only once their summaries
+    // say none is a git folder with a fork source; until they answer, no start.
+    const summariesPending =
+      context.worktreeIntent === null &&
+      context.workspaceMode !== "folderless" &&
+      context.workspaceFolders.length > 0 &&
+      !context.folderSummariesSettled;
+    const workspace =
+      context.worktreeIntentSuspended || summariesPending
+        ? null
+        : {
+            workspaceMode: context.workspaceMode,
+            worktreeIntent: context.worktreeIntent,
+            workspaceFolders: context.workspaceFolders,
+          };
     const key = JSON.stringify(workspace);
     if (key !== current.key) current = { key, workspace };
     return current.workspace;

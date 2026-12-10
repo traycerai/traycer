@@ -137,8 +137,11 @@ describe("opening", () => {
       { worktreeIntent: importIntent },
       importIntent,
     ],
-    ["a folderless draft", { workspaceMode: "folderless" }, null],
-    ["a draft with no folders", { workspaceFolders: [] }, null],
+    [
+      "a folderless draft",
+      { workspaceMode: "folderless", workspaceFolders: [] },
+      null,
+    ],
     [
       "a chat inside a task",
       {
