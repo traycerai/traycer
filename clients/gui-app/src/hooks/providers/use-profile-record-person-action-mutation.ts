@@ -7,12 +7,15 @@ import {
 } from "@traycer-clients/shared/host-client/profile-record-actions";
 import {
   onPressedSignIn,
+  pressedSignInEnded,
   useAuthSavePress,
+  useHandOverFromClient,
   type PressedCloudSave,
 } from "@/hooks/environment/use-environment-cloud";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useAuthService, useHostClient } from "@/lib/host";
+import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import { expectedHostOf } from "@/lib/host/expected-host";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { hostQueryKeys, providersMutationKeys } from "@/lib/query-keys";
@@ -41,6 +44,7 @@ export function useProfileRecordPersonAction(
   const client = useHostClient();
   const queryClient = useQueryClient();
   const hostId = useRequesterHostId(client);
+  const handOver = useHandOverFromClient();
   const fallback = PROFILE_RECORD_FAILURE_COPY.action[action];
   const press = useAuthSavePress(auth);
   return usePressCapturedMutation<
@@ -85,6 +89,14 @@ export function useProfileRecordPersonAction(
                   null,
                 );
           if (result.kind !== "ok") throw new Error(result.message);
+          // The list re-read on success comes from the computer's own copy,
+          // which has this write only once it has read the cloud's list again.
+          const computer =
+            hostId === null
+              ? null
+              : resolveNamedHostClient({ hostClient: client }, hostId);
+          if (computer !== null && !pressedSignInEnded(pressed))
+            await handOver(computer, environmentId);
           return result;
         },
       ),

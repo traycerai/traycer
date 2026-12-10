@@ -24,10 +24,11 @@ import {
   hostNameFromLabel,
 } from "@/lib/host/host-name";
 import {
-  handOverToHost,
   onPressedSignIn,
   pressedSignInEnded,
   useAuthSavePress,
+  useHandOverFromClient,
+  type ClientHandOver,
   type PressedCloudSave,
 } from "@/hooks/environment/use-environment-cloud";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
@@ -57,6 +58,7 @@ export function useAccountProfileSetEnabledForClient(
   const queryClient = useQueryClient();
   const hostId = useRequesterHostId(client);
   const press = useAuthSavePress(auth);
+  const handOver = useHandOverFromClient();
   const hostLabel = useHostDirectoryEntry(hostId)?.label ?? null;
   const record = usePressCapturedMutation<
     boolean,
@@ -110,6 +112,7 @@ export function useAccountProfileSetEnabledForClient(
               signInCurrent: () => !pressedSignInEnded(pressed),
             },
             result,
+            handOver,
           );
           // Said only where the press may still be told.
           return (
@@ -156,11 +159,12 @@ async function settleOnComputer(
     readonly signInCurrent: () => boolean;
   },
   result: ProfileRecordEnablementResult,
+  handOver: ClientHandOver,
 ): Promise<boolean> {
   const pickedUp =
     result.kind === "ok" &&
     computer.signInCurrent() &&
-    (await handOverToHost(computer.client, computer.environmentId));
+    (await handOver(computer.client, computer.environmentId));
   if (result.kind !== "failed")
     await queryClient.invalidateQueries({
       queryKey: hostQueryKeys.method<HostRpcRegistry, "providers.list">(

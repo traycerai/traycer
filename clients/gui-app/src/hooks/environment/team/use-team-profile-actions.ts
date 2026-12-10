@@ -3,7 +3,9 @@ import { PROFILE_RECORD_FAILURE_COPY } from "@traycer-clients/shared/host-client
 import { providerIdSchema } from "@traycer/protocol/host/provider-schemas";
 import {
   onPressedSignIn,
+  pressedSignInEnded,
   useAuthSavePress,
+  useEnvironmentHandOver,
   type PressedCloudSave,
 } from "@/hooks/environment/use-environment-cloud";
 import { retireTeamProfileUsage } from "@/lib/rate-limits/retire-profile-usage";
@@ -19,9 +21,15 @@ interface TeamProfileActionRequest {
   readonly pressed: PressedCloudSave;
 }
 
-/** A team page names its environment; no computer's placement chose it, so its writes name no computer. */
+/**
+ * A team page names its environment; no computer's placement chose it, so its
+ * writes name no computer. Each accepted write is handed over while its press's
+ * sign-in holds: this page reads the cloud's list, and a computer runs from its
+ * own copy.
+ */
 export function useTeamProfileActions(reread: () => Promise<unknown>) {
   const auth = useAuthService();
+  const handOver = useEnvironmentHandOver();
   const press = useAuthSavePress(auth);
   const queryClient = useQueryClient();
   const retire = (request: TeamProfileActionRequest): void => {
@@ -50,6 +58,8 @@ export function useTeamProfileActions(reread: () => Promise<unknown>) {
             null,
           );
           if (result.kind !== "ok") throw new Error(result.message);
+          if (!pressedSignInEnded(request.pressed))
+            await handOver(request.environmentId);
         },
       ),
     onSuccess: (_data, request) => retire(request),
@@ -72,6 +82,8 @@ export function useTeamProfileActions(reread: () => Promise<unknown>) {
             null,
           );
           if (result.kind !== "ok") throw new Error(result.message);
+          if (!pressedSignInEnded(request.pressed))
+            await handOver(request.environmentId);
         },
       ),
     onSuccess: (_data, request) => retire(request),
@@ -96,6 +108,8 @@ export function useTeamProfileActions(reread: () => Promise<unknown>) {
             null,
           );
           if (result.kind !== "ok") throw new Error(result.message);
+          if (!pressedSignInEnded(request.pressed))
+            await handOver(request.environmentId);
           return result.name;
         },
       ),

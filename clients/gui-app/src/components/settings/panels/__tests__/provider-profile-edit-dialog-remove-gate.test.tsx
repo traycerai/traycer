@@ -5,10 +5,14 @@ import type {
 import type { ProfileRecordClient } from "@traycer-clients/shared/host-client/profile-record-actions";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
-import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import {
+  MockHostMessenger,
+  type MockHandlerMap,
+} from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -167,7 +171,7 @@ function renderDialog(profile: ProviderProfile) {
       mutations: { retry: false },
     },
   });
-  return render(
+  const view = render(
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <ProfileEditDialog
@@ -194,9 +198,10 @@ function renderDialog(profile: ProviderProfile) {
       </TooltipProvider>
     </QueryClientProvider>,
   );
+  return { ...view, queryClient };
 }
 
-function installClient() {
+function installClient(handlers: MockHandlerMap<HostRpcRegistry>) {
   let requestId = 0;
   const messenger = new MockHostMessenger<HostRpcRegistry>({
     registry: hostRpcRegistry,
@@ -204,7 +209,7 @@ function installClient() {
       requestId += 1;
       return `req-profile-remove-${String(requestId)}`;
     },
-    handlers: {},
+    handlers,
   });
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
@@ -371,12 +376,14 @@ describe("<ProfileEditDialog /> remove gate by profile kind", () => {
     ).toBeTruthy();
   });
 
-  it("removes the sole enabled record when the host cannot offer sign-ins and selects the remaining profile", async () => {
+  it("removes the sole enabled record when the host cannot offer sign-ins, hands the removal to the computer and selects the remaining profile", async () => {
     fixture.profileRecordsEnvironmentId = "listed-environment";
     fixture.remainingProfiles = [
       { ...profileOfKind("managed"), profileId: "remaining-profile" },
     ];
-    const messenger = installClient();
+    const messenger = installClient({
+      "environment.readNow": () => ({ applied: true }),
+    });
     renderDialog({
       ...profileOfKind("managed"),
       environmentProfileId: "profile-managed",
@@ -397,16 +404,64 @@ describe("<ProfileEditDialog /> remove gate by profile kind", () => {
       null,
     );
     expect(fixture.localRemove).not.toHaveBeenCalled();
-    expect(messenger.calls).toEqual([]);
     await waitFor(() =>
       expect(fixture.selectedProfileIds).toEqual(["remaining-profile"]),
     );
     expect(fixture.openChanges).toEqual([false]);
+    expect(
+      messenger.calls.map(({ method, params }) => ({ method, params })),
+    ).toEqual([
+      {
+        method: "environment.readNow",
+        params: { environmentId: "listed-environment" },
+      },
+    ]);
+  });
+
+  it("hands nothing to the computer when the sign-in changes while an accepted removal is in flight", async () => {
+    fixture.profileRecordsEnvironmentId = "listed-environment";
+    const signIn = createTestSignIn("user-1");
+    fixture.auth.environmentCloud = () => signIn.environmentCloud();
+    let accept: () => void = () => undefined;
+    fixture.auth.removeProfileRecord.mockReturnValue(
+      new Promise((resolve) => {
+        accept = () =>
+          resolve({
+            kind: "ok",
+            profileId: "profile-managed",
+            harnessId: "opencode",
+            recordRevision: "record-rev-1",
+          });
+      }),
+    );
+    const messenger = installClient({
+      "environment.readNow": () => ({ applied: true }),
+    });
+    const { queryClient } = renderDialog({
+      ...profileOfKind("managed"),
+      environmentProfileId: "profile-managed",
+      aliases: [],
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove profile" }));
+    fireEvent.click(screen.getByTestId("confirm-action"));
+    await waitFor(() =>
+      expect(fixture.auth.removeProfileRecord).toHaveBeenCalledTimes(1),
+    );
+
+    act(() => signIn.switchTo("user-2"));
+    act(() => accept());
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+    expect(fixture.auth.removeProfileRecord).toHaveBeenCalledTimes(1);
+    expect(
+      messenger.calls.map(({ method, params }) => ({ method, params })),
+    ).toEqual([]);
   });
 
   it("does not remove a record when the list has no environment witness", async () => {
     fixture.offersSignIns = true;
-    const messenger = installClient();
+    const messenger = installClient({});
     renderDialog({
       ...profileOfKind("managed"),
       environmentProfileId: "profile-managed",

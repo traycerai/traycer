@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { z } from "zod";
+import { releasedManagedProfileValue } from "@traycer-clients/shared/environment/authn-environment-schemas";
 import { PROFILE_RECORD_FAILURE_COPY } from "@traycer-clients/shared/host-client/profile-record-actions";
 import {
   providerProfileAccentColorSchema,
@@ -103,7 +103,7 @@ export function ConfigurationProfiles(props: {
         kind: "managed_profile",
         key: item.key,
         os: null,
-        value: { ...z.record(z.string(), z.json()).parse(item.value), enabled },
+        value: { ...releasedManagedProfileValue(item.value), enabled },
         revision: item.revision,
         from: null,
       },
@@ -259,7 +259,7 @@ function ConfigurationProfileEditor(props: {
         key: baseline.key,
         os: null,
         value: {
-          ...z.record(z.string(), z.json()).parse(baseline.value),
+          ...releasedManagedProfileValue(baseline.value),
           ...(labelOverride === null ? {} : { name: trimmedLabel }),
           ...(accentColorOverride === null
             ? {}

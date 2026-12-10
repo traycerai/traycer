@@ -8,6 +8,10 @@ import {
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type { AuthService } from "@/lib/auth/auth-service";
 import { TeamProfileApiKeyForm } from "@/components/settings/environment/team-profile-api-key-form";
 import {
@@ -15,6 +19,7 @@ import {
   resetTeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { teamProviderProfile } from "@/components/settings/environment/__tests__/team-providers-test-support";
+import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createAppQueryClient } from "@/lib/query-client";
 
 const authHolder = vi.hoisted(() => ({
@@ -33,7 +38,11 @@ vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
   return {
     ...actual,
-    useHostBinding: () => ({ auth: authHolder.service }),
+    useHostBinding: () => ({
+      auth: authHolder.service,
+      hostClient: boundHostClient,
+      hostId: mockLocalHostEntry.hostId,
+    }),
   };
 });
 
@@ -83,8 +92,9 @@ interface ReplayDiagnostics {
   readonly requestCountUnchanged: boolean;
 }
 
+/** What the replace mutation resolves with: the answer, under `answer`. */
 interface MutationOutcome {
-  readonly kind: string;
+  readonly answer: { readonly kind: string };
 }
 
 interface SubmittedInputReference {
@@ -92,6 +102,29 @@ interface SubmittedInputReference {
   readonly clear: () => void;
 }
 
+/** The binding's computer, which an accepted key is handed over to. */
+function createBoundHostClient(): HostClient<HostRpcRegistry> {
+  const spine = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    invalidator: { invalidateHostScope: () => undefined },
+    findHostById: (hostId) =>
+      hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
+    messenger: new MockHostMessenger<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      requestId: () => "req-key-retention",
+      handlers: { "environment.readNow": () => ({ applied: true }) },
+    }),
+  });
+  spine.setRequestContext(
+    createRequestContextFixture({
+      origin: "renderer",
+      bearerToken: "synthetic-key-retention-test",
+    }),
+  );
+  return spine.createRequester(mockLocalHostEntry);
+}
+
+const boundHostClient = createBoundHostClient();
 const queryClients: QueryClient[] = [];
 const mutationCacheUnsubscribers: Array<() => void> = [];
 const consoleRestorers: Array<() => void> = [];
@@ -238,14 +271,17 @@ function isMutationOutcome(value: unknown): value is MutationOutcome {
   return (
     typeof value === "object" &&
     value !== null &&
-    "kind" in value &&
-    typeof value.kind === "string"
+    "answer" in value &&
+    typeof value.answer === "object" &&
+    value.answer !== null &&
+    "kind" in value.answer &&
+    typeof value.answer.kind === "string"
   );
 }
 
 function latestMutationKind(queryClient: QueryClient): string | null {
   const data = latestMutation(queryClient).state.data;
-  return isMutationOutcome(data) ? data.kind : null;
+  return isMutationOutcome(data) ? data.answer.kind : null;
 }
 
 function latestSubmittedInput(message: string): SubmittedInputReference | null {
@@ -292,7 +328,7 @@ async function replayRetainedMutation(
     return {
       refused: false,
       returnedUnauthorized:
-        isMutationOutcome(outcome) && outcome.kind === "unauthorized",
+        isMutationOutcome(outcome) && outcome.answer.kind === "unauthorized",
       errorContainsSecret: false,
       requestCountUnchanged: boundary.calls.length === countBeforeReplay,
     };
