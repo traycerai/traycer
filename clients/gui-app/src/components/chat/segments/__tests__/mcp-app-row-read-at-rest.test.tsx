@@ -21,6 +21,7 @@ import {
   type ReadAtRestPeers,
 } from "@/components/epic-canvas/__tests__/chat-tile-read-at-rest-peers";
 import { readAtRestState } from "@/components/epic-canvas/__tests__/chat-tile-read-at-rest-state";
+import { SAVED_CREATOR_USER_ID } from "@/components/epic-canvas/__tests__/chat-tile-evicted-send-mock-state";
 import { McpAppRow } from "@/components/chat/segments/mcp-app-row";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -93,7 +94,7 @@ vi.mock("@/components/sandbox/sandbox-frame", () => ({
 const EPIC_ID = "epic-1";
 const CHAT_ID = "chat-1";
 const COMPUTER_ID = COMPUTER_ENTRY.hostId;
-const VIEWER_ID = "mcp-viewer";
+const VIEWER_ID = SAVED_CREATOR_USER_ID;
 const SERVER = "Sheets";
 
 // The chat's computer is the tab's bound host; the cloud serves the chat. The
@@ -237,27 +238,41 @@ describe("<McpAppRow /> in a chat whose computer is unreachable", () => {
     // The app is still on screen, showing its last result.
     expect(screen.getByTestId("sandbox-frame")).toBeTruthy();
     expect(mcpAppMethodsSentTo(peers, "computer")).toEqual([]);
+    expect(mcpAppMethodsSentTo(peers, "pool")).toEqual([]);
   });
 });
 
 describe("<McpAppRow /> with a reachable computer", () => {
-  it("sends the app's call to the computer whichever peer the scope's serving host names", async () => {
+  it("sends a signed-in viewer's app call to the computer while the cloud serves", async () => {
     const peers = renderRow({
       scope: cloudServedScope(false),
       tabHostId: COMPUTER_ID,
     });
+    peers.setComputerHandlers({
+      "chat.mcpApp.callTool": () => ({
+        kind: "result",
+        result: { content: [{ type: "text", text: "row result 42" }] },
+      }),
+    });
     await screen.findByTestId("sandbox-frame");
 
     await act(async () => {
-      await askAsApp("tools/call", { name: "t", arguments: {} }).catch(
-        () => undefined,
-      );
+      expect(
+        await askAsApp("tools/call", { name: "t", arguments: {} }),
+      ).toEqual({
+        content: [{ type: "text", text: "row result 42" }],
+      });
     });
 
     expect(mcpAppMethodsSentTo(peers, "computer")).toEqual([
       "chat.mcpApp.callTool",
     ]);
     expect(mcpAppMethodsSentTo(peers, "pool")).toEqual([]);
+    expect(
+      peers.computer.calls
+        .filter((call) => call.method === "chat.mcpApp.callTool")
+        .map((call) => call.authority.endpoint.hostId),
+    ).toEqual([COMPUTER_ID]);
   });
 });
 

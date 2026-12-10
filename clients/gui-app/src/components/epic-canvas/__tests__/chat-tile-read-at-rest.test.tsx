@@ -931,6 +931,11 @@ describe("an MCP App in a chat the cloud serves while its computer is reachable"
         .methodsSentTo("pool")
         .filter((method) => method.startsWith("chat.mcpApp.")),
     ).toEqual([]);
+    expect(
+      peers.computer.calls
+        .filter((call) => call.method === "chat.mcpApp.callTool")
+        .map((call) => call.authority.endpoint.hostId),
+    ).toEqual([COMPUTER_ENTRY.hostId]);
     expect(screen.queryByTestId("mcp-app-unreachable")).toBeNull();
   });
 });
