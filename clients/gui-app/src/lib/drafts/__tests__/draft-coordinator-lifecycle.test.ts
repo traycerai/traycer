@@ -1526,7 +1526,7 @@ describe("session/write plane: fork carries supersedes", () => {
       activeDraftId: null,
     });
 
-    notifyDraftLocalDelete(id);
+    notifyDraftLocalDelete(id, null);
 
     await vi.waitFor(() => {
       expect(retracts).toEqual([id]);
