@@ -1,11 +1,4 @@
 import { v4 as uuidv4 } from "uuid";
-import { teamSandboxOwnerIdentity } from "@/lib/chats/team-sandbox-owner-identity";
-import {
-  commitWithoutNavigation,
-  MANUAL_TILE_OPEN,
-  openTileWithNavigation,
-} from "@/lib/canvas/tile-open/open-tile";
-import { readNestedFocusNavigation } from "@/lib/nested-focus-navigation-ref";
 import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
 import { openInSidePane } from "@/lib/bots-in-tasks";
 import {
@@ -22,7 +15,6 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   isOpenableEpicNodeKind,
   makeOpenableNodeRef,
-  type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
@@ -142,37 +134,25 @@ export function openTaskArtifact(
 }
 
 /**
- * Opens an agent's chat in the task canvas's active pane, as the command
- * palette's Agents page opens it, focusing a tab already open for it. The
- * canvas places the tile: in its active pane, else its first, else a new
- * one. Its tile keeps an agent's chat closed to people.
+ * Opens an agent's chat beside its bot, in the task's side pane, as a
+ * thread's or an artifact's row opens: a tab already open for it is focused,
+ * and a task with no side pane gets one. Its tile keeps an agent's chat
+ * closed to people.
  */
 export function openAgentChat(
-  tabId: string,
+  taskId: string,
   sessionHostId: string,
   chat: TaskChatRow,
 ): void {
-  if (useEpicCanvasStore.getState().canvasByTabId[tabId] === undefined) return;
-  const sandboxOwner = teamSandboxOwnerIdentity(chat.hostId, chat.userId);
-  const ref: EpicCanvasTileRef = {
-    id: chat.id,
-    instanceId: uuidv4(),
-    type: "chat",
-    name: displayTitle(chat.title, "agent"),
-    hostId: chat.hostId ?? sessionHostId,
-    ...(sandboxOwner === undefined ? {} : { ownerUserId: sandboxOwner }),
-  };
-  openTileWithNavigation(
-    {
-      node: ref,
-      target: { tabId },
-      gesture: "explicit",
-      modifiers: null,
-      placement: null,
-      dedupe: true,
-      source: "direct_ui",
-    },
-    readNestedFocusNavigation() ?? commitWithoutNavigation,
-    { ...MANUAL_TILE_OPEN, provenance: "user" },
+  openInSidePane(
+    taskId,
+    taskChatTileRef({
+      taskId,
+      chatId: chat.id,
+      name: displayTitle(chat.title, "agent"),
+      ownerHostId: chat.hostId,
+      ownerUserId: chat.userId,
+      sessionHostId,
+    }),
   );
 }

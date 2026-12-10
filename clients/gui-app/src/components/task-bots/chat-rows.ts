@@ -25,10 +25,10 @@ export function threadParentId(chat: ChatProjection | null): string | null {
 
 /**
  * The task panel list that has a row for a chat: Bots for a bot, Threads for
- * a thread. Any other chat (a bot's agent, an artifact's chat, an archived
- * bot or thread) has no row in the panel.
+ * a thread, Agents for an agent. Any other chat (an artifact's chat, an
+ * archived chat) has no row in the panel.
  */
-export type TaskPanelChatList = "bots" | "threads" | null;
+export type TaskPanelChatList = "bots" | "threads" | "agents" | null;
 
 export function taskPanelChatList(
   state: Pick<OpenEpicState, "chats" | "artifacts" | "deletedArtifacts">,
@@ -50,6 +50,7 @@ export function taskPanelChatList(
       return bot !== null && bot.archivedAt === null ? "threads" : null;
     }
     case "agent":
+      return "agents";
     case "artifact-chat":
     case null:
       return null;

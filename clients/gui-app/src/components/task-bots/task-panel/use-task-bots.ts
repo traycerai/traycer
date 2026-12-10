@@ -28,10 +28,12 @@ import {
   botGroup,
   needsYouByChat,
   summarizeTaskBots,
+  taskAgentsOutsideBots,
   taskBotAgents,
   taskChatRowOf,
   type ArchivedTaskBot,
   type BotGroup,
+  type TaskAgentRow,
   type TaskBotAgents,
   type TaskBotSummary,
   type TaskChatRow,
@@ -152,6 +154,43 @@ export function useOpenTaskBotAgents(
       epicId,
       failures,
       needsYouPrompts,
+      rows,
+    ],
+  );
+}
+
+/**
+ * The open task's agents that are not archived and that no group of `placed`
+ * lists, with their states.
+ */
+export function useOpenTaskAgentsOutsideBots(
+  epicId: string,
+  placed: ReadonlyArray<TaskBotAgents>,
+): ReadonlyArray<TaskAgentRow> {
+  const rows = useOpenTaskChatRows();
+  const artifacts = useEpicStore((state) => state.artifacts);
+  const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
+  const activity = useEpicAgentActivity(epicId);
+  const needsYouPrompts = useNeedsYouPrompts();
+  const failures = useTaskChatFailures(epicId, rows);
+  return useMemo(
+    () =>
+      taskAgentsOutsideBots({
+        placed,
+        chats: rows,
+        artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
+        activity,
+        needsYou: needsYouByChat(needsYouPrompts, epicId),
+        failures,
+      }),
+    [
+      activity,
+      artifacts,
+      deletedArtifacts,
+      epicId,
+      failures,
+      needsYouPrompts,
+      placed,
       rows,
     ],
   );

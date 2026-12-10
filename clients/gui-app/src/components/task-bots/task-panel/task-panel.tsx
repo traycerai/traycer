@@ -267,12 +267,14 @@ function TaskPanelBody(props: {
             </TeammateTaskBotsContext>
           </ScrollContent>
           <ScrollContent value="agents">
-            <TaskPanelAgentsTab
-              epicId={epicId}
-              tabId={tabId}
-              sessionHostId={handle.hostId}
-              bots={bots}
-            />
+            <TeammateTaskBotsContext value={teammateBots}>
+              <TaskPanelAgentsTab
+                epicId={epicId}
+                tabId={tabId}
+                sessionHostId={handle.hostId}
+                bots={bots}
+              />
+            </TeammateTaskBotsContext>
           </ScrollContent>
           <ScrollContent value="artifacts">
             <TaskPanelArtifactsTab
