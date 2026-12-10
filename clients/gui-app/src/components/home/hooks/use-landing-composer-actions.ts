@@ -36,6 +36,7 @@ import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
 import {
   toastCreateOutcomeUnknown,
   useEpicCreateForClient,
+  type EpicCreateDeadline,
 } from "@/hooks/epic/use-epic-create-mutation";
 import {
   ATTACH_ENVIRONMENT_NEEDS_OWN_HOST_COPY,
@@ -144,6 +145,7 @@ import {
 } from "@/lib/epics/epic-existence-poll";
 import {
   beginLandingSend,
+  landingSendDeadlineSignal,
   type LandingSend,
 } from "@/lib/epics/held-landing-sends";
 import { desktopLandingSends } from "@/lib/persist/landing-sends-port";
@@ -489,6 +491,7 @@ export function useLandingComposerActions(
   const createLandingEpic = useCallback(
     async (input: {
       readonly epicId: string;
+      readonly deadline: EpicCreateDeadline | null;
       /** The validated placement host - never re-read off a client here. */
       readonly hostId: string;
       readonly title: string;
@@ -528,6 +531,14 @@ export function useLandingComposerActions(
       const owner = epicCreateOwnerFor(
         resolvedOwner instanceof Promise ? await resolvedOwner : resolvedOwner,
       );
+      if (input.deadline?.pastDeadline() === true) {
+        throw new HostRequestAbortedError({
+          message: "Host write lifetime ended",
+          requestId: "",
+          method: "epic.create",
+          mayHaveDispatched: false,
+        });
+      }
       const profile = useAuthStore.getState().profile;
       const hostId = input.hostId;
       const optimisticRows = buildOptimisticWorkspaceBindingRows(
@@ -618,6 +629,8 @@ export function useLandingComposerActions(
         armEpicCreateSeedHoldTimer(input.epicId, seedChatId);
       });
       return createEpicMutateAsync({
+        deadline: input.deadline,
+        request: {
         epic: buildEpicLight({
           id: input.epicId,
           title: input.title,
@@ -637,6 +650,7 @@ export function useLandingComposerActions(
         // A team owner is floored at `epic.create@1.3` by the create
         // mutation, so it never reaches a host that would strip it.
         owner,
+        },
       })
         .then((response) => {
           // A REFUSAL resolves, so it arrives HERE and not in the `.catch`
@@ -964,6 +978,10 @@ export function useLandingComposerActions(
         const seedRecovery: { run: (() => void) | null } = { run: null };
         const created = createLandingEpic({
           epicId,
+          deadline: landingSend.stamp === null ? null : {
+            signal: landingSendDeadlineSignal(epicId),
+            pastDeadline: landingSend.pastDeadline,
+          },
           hostId: activeHostId,
           title: epicTitle,
           initialUserPrompt: text,
@@ -1002,6 +1020,10 @@ export function useLandingComposerActions(
         void created.then(launchIds.close, launchIds.close);
         void created
           .then((response) => {
+            if (response.refusal !== undefined && landingSend.pastDeadline()) {
+              draftRuntimeRegistry.complete(attempt);
+              return;
+            }
             const settlement = draftRuntimeRegistry.settlement(attempt);
             if (
               settlement.kind === "retired" &&
@@ -1081,6 +1103,10 @@ export function useLandingComposerActions(
             landOnceSettled(placeLandedEpic);
           })
           .catch((error: unknown) => {
+            if (landingSend.pastDeadline()) {
+              draftRuntimeRegistry.complete(attempt);
+              return;
+            }
             // A stamped send the host did not answer is not settled here: unless
             // the look below finds its epic first, the deadline settles it with
             // one look at the host (`held-landing-sends.ts`). An answer of any
@@ -1134,6 +1160,10 @@ export function useLandingComposerActions(
               isCurrent: () => !writePressEnded(input.press),
             }).then(
               (verdict) => {
+                if (landingSend.pastDeadline()) {
+                  draftRuntimeRegistry.complete(attempt);
+                  return;
+                }
                 if (writePressEnded(input.press)) {
                   discardRetiredLandingEpic({ epicId, chatId });
                   draftRuntimeRegistry.complete(attempt);
@@ -1188,6 +1218,10 @@ export function useLandingComposerActions(
                 landOnceSettled(placeLandedEpic);
               },
               () => {
+                if (landingSend.pastDeadline()) {
+                  draftRuntimeRegistry.complete(attempt);
+                  return;
+                }
                 if (writePressEnded(input.press)) {
                   discardRetiredLandingEpic({ epicId, chatId });
                   draftRuntimeRegistry.complete(attempt);
@@ -1831,6 +1865,7 @@ export function useLandingComposerActions(
       };
       void createLandingEpic({
         epicId,
+        deadline: null,
         hostId,
         title: "",
         initialUserPrompt: args.text,
