@@ -173,7 +173,9 @@ const managedProfileValueRecordSchema = lazySchema(() =>
 
 /**
  * The `managed_profile` fields authn owns and answers only to a reader that
- * declares {@link MANAGED_PROFILE_IDENTITY_CAPABILITY}.
+ * declares {@link MANAGED_PROFILE_IDENTITY_CAPABILITY}. Equals the fields
+ * `projectManagedProfileValue` strips in the internal repository, which names
+ * them in place and has no constant for them.
  */
 const MANAGED_PROFILE_SERVER_OWNED_FIELDS: ReadonlySet<string> = new Set([
   "bindingVersion",
