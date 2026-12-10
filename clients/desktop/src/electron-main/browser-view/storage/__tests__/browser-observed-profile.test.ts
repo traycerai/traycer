@@ -159,6 +159,8 @@ class ObservedApplyHarness {
    * module's own suite.
    */
   readonly headlessOriginKeyIds = new Set<string>();
+  /** Sites with a sign-out from this jar its homes have not answered. */
+  readonly unansweredRemovalSites = new Set<string>();
   /** Keys the applier armed an observer insert mark for, before writing them. */
   readonly announcedKeys: BrowserCookieKey[] = [];
   /** Keys the applier handed back after the jar refused the write. */
@@ -198,7 +200,7 @@ class ObservedApplyHarness {
       now: () => Date.now(),
       isForgottenPendingAck: (gate) =>
         (this.forgottenAt.get(gate.domain) ?? 0) > gate.acked,
-      isRemovalUnanswered: () => false,
+      isRemovalUnanswered: (domain) => this.unansweredRemovalSites.has(domain),
       isHeadlessOriginKey: (keyId) =>
         !this.ownershipRuleEnabled || this.headlessOriginKeyIds.has(keyId),
       claimHeadlessOriginKeys: (keys) => {
@@ -1061,6 +1063,43 @@ describe("observed sign-in ownership rule", () => {
     await queued;
     expect(queuedRan).toBe(true);
   });
+
+  it.each([
+    {
+      change: "a sign-out of the site",
+      outcome: "removal-unanswered",
+      land: (harness: ObservedApplyHarness): void => {
+        harness.unansweredRemovalSites.add("example.com");
+      },
+    },
+    {
+      change: "a forget of the site",
+      outcome: "ledger-unacked",
+      land: (harness: ObservedApplyHarness): void => {
+        harness.forgottenAt.set("example.com", 1);
+      },
+    },
+  ])(
+    "writes nothing and keeps no claim when $change lands while it reads the jar",
+    async ({ outcome, land }) => {
+      const harness = new ObservedApplyHarness();
+      let releaseRead = (): void => undefined;
+      harness.readGate = new Promise<void>((resolve) => {
+        releaseRead = () => resolve();
+      });
+
+      const applying = harness.applyFrame([
+        observedCookie({ name: "sid", domain: "example.com", expires: -1 }),
+      ]);
+      await vi.advanceTimersByTimeAsync(0);
+      land(harness);
+      releaseRead();
+
+      expect((await applying).outcome).toBe(outcome);
+      expect(await harness.jar.get({ domain: "example.com" })).toEqual([]);
+      expect(harness.headlessOriginKeyIds.size).toBe(0);
+    },
+  );
 
   it("refuses a stale slice replayed over a cookie the desktop rotated after contributing it", async () => {
     // The reconnect shape: the host contributed `sid`, the user then signed in

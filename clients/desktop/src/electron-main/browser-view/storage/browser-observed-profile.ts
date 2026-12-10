@@ -437,18 +437,27 @@ export async function applyBrowserObservedProfile(
     ) {
       return refuseFrame(scope, "over-bound");
     }
-    return await dependencies.serializeOnDomain(scope, async () => {
+    /**
+     * Whether a forget or a sign-out of the site holds this write back. Asked
+     * on arrival, and again just before the write: either can land while the
+     * jar is read or the claims are taken.
+     */
+    const heldBack = (): "ledger-unacked" | "removal-unanswered" | null => {
       if (
         dependencies.isForgottenPendingAck({
           acked: observed.forgetLedgerAcked,
           domain: scope,
         })
       ) {
-        return refuseFrame(scope, "ledger-unacked");
+        return "ledger-unacked";
       }
-      if (dependencies.isRemovalUnanswered(scope)) {
-        return refuseFrame(scope, "removal-unanswered");
-      }
+      return dependencies.isRemovalUnanswered(scope)
+        ? "removal-unanswered"
+        : null;
+    };
+    return await dependencies.serializeOnDomain(scope, async () => {
+      const heldOnArrival = heldBack();
+      if (heldOnArrival !== null) return refuseFrame(scope, heldOnArrival);
       const target = dependencies.getTargetJar();
       // Read inside the serialized section for both ownership and comparison.
       const jarCookies = await browserJarCookies(scope, target.session);
@@ -495,14 +504,26 @@ export async function applyBrowserObservedProfile(
         refused: [],
       };
       if (classified.survivors.length > 0) {
+        const survivorKeys = classified.survivors.map((cookie) => ({
+          domain: cookie.domain,
+          name: cookie.name,
+          path: cookie.path,
+        }));
+        // Only the claims this write takes are its to give back.
+        const claimed = target.durableJar
+          ? survivorKeys.filter(
+              (key) => !dependencies.isHeadlessOriginKey(cookieKeyId(key)),
+            )
+          : [];
         if (target.durableJar) {
-          await dependencies.claimHeadlessOriginKeys(
-            classified.survivors.map((cookie) => ({
-              domain: cookie.domain,
-              name: cookie.name,
-              path: cookie.path,
-            })),
-          );
+          await dependencies.claimHeadlessOriginKeys(survivorKeys);
+        }
+        const heldBeforeWrite = heldBack();
+        if (heldBeforeWrite !== null) {
+          if (claimed.length > 0) {
+            await dependencies.releaseHeadlessOriginKeys(claimed);
+          }
+          return refuseFrame(scope, heldBeforeWrite);
         }
         merged = await mergeObservedProfileCookies(
           classified.survivors,
