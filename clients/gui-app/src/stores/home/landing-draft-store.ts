@@ -114,6 +114,7 @@ import {
 } from "@/lib/sandboxes/returned-sandbox";
 import {
   landingPlacementHostId,
+  notifyDraftArrivedDirty,
   notifyDraftLocalDelete,
   notifyDraftLocalEdit,
   notifyDraftLocalFlush,
@@ -173,6 +174,11 @@ export interface LandingDraftTab {
   readonly retainedContentEditId?: string | null | undefined;
   readonly generation: number;
   readonly syncedGeneration: number;
+  /**
+   * The account that made the unsent edit, as its bucket hash. Saved only
+   * while the edit is owed; only that account's session saves the row.
+   */
+  readonly editAccount?: string;
   readonly ownerHostId: string | null;
   readonly origin: "own" | "replica" | null;
   /**
@@ -780,7 +786,7 @@ function applyRestoredLandingDrafts(
   } finally {
     applyingDesktopProjection = false;
   }
-  for (const id of acceptedEdits) notifyDraftLocalEdit(id);
+  for (const id of acceptedEdits) notifyDraftArrivedDirty(id);
 }
 
 /** Whether `snapshot` is main's notice of delivered drafts, now applied. */
@@ -1004,6 +1010,9 @@ function parsePersistedLandingDrafts(
             ? { workspaceSeedPending: raw.workspaceSeedPending }
             : {}),
           ...parseLandingMirrorFields(raw),
+          ...(typeof raw.editAccount === "string"
+            ? { editAccount: raw.editAccount }
+            : {}),
           ...(typeof raw.runSettingsKey === "string" &&
           raw.runSettingsKey.length > 0
             ? { runSettingsKey: raw.runSettingsKey }
@@ -1837,6 +1846,10 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       partialize: (state) => ({
         drafts: state.drafts.map((draft) => ({
           ...draft,
+          editAccount:
+            draft.generation > draft.syncedGeneration
+              ? draft.editAccount
+              : undefined,
           settings:
             draft.settings === null
               ? null
@@ -2232,7 +2245,7 @@ function projectLandingMirrorState(
   draft: LandingDraftTab,
 ): Pick<
   DesktopPerWindowLandingDraft,
-  "mirrorHostId" | "localContentEdit" | "localContentEditId"
+  "mirrorHostId" | "localContentEdit" | "localContentEditId" | "editAccount"
 > {
   const mirrorHostId =
     draft.ownerHostId ??
@@ -2243,7 +2256,12 @@ function projectLandingMirrorState(
       : { localContentEditId: draft.localContentEditId }),
     ...(mirrorHostId === null ? {} : { mirrorHostId }),
     ...((draft.localContentGeneration ?? 0) > draft.syncedGeneration
-      ? { localContentEdit: true }
+      ? {
+          localContentEdit: true,
+          ...(draft.editAccount === undefined
+            ? {}
+            : { editAccount: draft.editAccount }),
+        }
       : {}),
   };
 }
@@ -2799,6 +2817,7 @@ type DesktopLandingMirrorFields = Pick<
   | "generation"
   | "localContentGeneration"
   | "syncedGeneration"
+  | "editAccount"
   | "ownerHostId"
   | "origin"
   | "supersedes"
@@ -2880,7 +2899,7 @@ function parseLandingAdoption(value: unknown): LandingDraftAdoption {
 function restoreDesktopLandingMirrorFields(
   saved: Pick<
     DesktopPerWindowLandingDraft,
-    "mirrorHostId" | "localContentEdit" | "retainedEdit"
+    "mirrorHostId" | "localContentEdit" | "retainedEdit" | "editAccount"
   >,
 ): DesktopLandingMirrorFields {
   const { mirrorHostId } = saved;
@@ -2890,6 +2909,7 @@ function restoreDesktopLandingMirrorFields(
     ...freshLandingMirrorFields(),
     generation: localContentEdit ? 1 : 0,
     localContentGeneration: localContentEdit ? 1 : undefined,
+    editAccount: localContentEdit ? saved.editAccount : undefined,
   };
   return mirrorHostId === undefined
     ? mirror
@@ -2915,6 +2935,7 @@ function mirrorFieldsFromExisting(
     generation: existing.generation,
     localContentGeneration: existing.localContentGeneration,
     syncedGeneration: existing.syncedGeneration,
+    editAccount: existing.editAccount,
     ownerHostId: existing.ownerHostId,
     origin: existing.origin,
     supersedes: existing.supersedes,
@@ -2988,6 +3009,31 @@ export function landingDraftIsDirty(draftId: string): boolean {
     draft.generation > draft.syncedGeneration &&
     landingDraftMayRestore(draftId)
   );
+}
+
+/**
+ * Record the account that made the row's unsent edit; a row with nothing
+ * unsent records none. Not an edit itself: the row keeps its place, its
+ * generation and its edit time. `false` when no row holds `draftId`.
+ */
+export function setLandingDraftEditAccount(
+  draftId: string,
+  editAccount: string,
+): boolean {
+  const draft = useLandingDraftStore
+    .getState()
+    .drafts.find((entry) => entry.id === draftId);
+  if (draft === undefined) return false;
+  if (
+    draft.generation > draft.syncedGeneration &&
+    draft.editAccount !== editAccount
+  )
+    useLandingDraftStore.setState((state) => ({
+      drafts: state.drafts.map((entry) =>
+        entry.id === draftId ? { ...entry, editAccount } : entry,
+      ),
+    }));
+  return true;
 }
 
 export function restoreLandingMirrorsAfterAccountChange(): void {
@@ -3074,6 +3120,10 @@ export function landingDraftRememberSynced(
     collectedGeneration < draft.localContentGeneration
       ? {}
       : { localContentGeneration: undefined }),
+    ...(draft.editAccount === undefined ||
+    collectedGeneration < draft.generation
+      ? {}
+      : { editAccount: undefined }),
   };
   if (shallow({ ...draft, ...synced }, draft)) return;
   useLandingDraftStore.setState((state) => ({
@@ -3399,7 +3449,7 @@ export function applyLandingHostDocument(
       existing.syncedGeneration,
       document.ownerHostId,
     );
-    if (importedEdit) notifyDraftLocalEdit(document.draftId);
+    if (importedEdit) notifyDraftArrivedDirty(document.draftId);
     return true;
   }
   const next = landingRowFromHostDocument(document, content, existing);

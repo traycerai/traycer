@@ -13,7 +13,9 @@ import {
   draftsUpsertRequestSchema,
   hostRpcRegistry,
   type DraftDocument,
+  type DraftWrite,
 } from "@traycer/protocol/host";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftHeadReaderRecord } from "@traycer/protocol/persistence/draft/schemas";
 import { DRAFT_HEAD_DIALECT } from "@traycer/protocol/persistence/draft/version";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
@@ -24,6 +26,7 @@ import type {
 import type { HostStreamClientBinding } from "@/hooks/host/use-host-stream-client-for";
 import { RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS } from "@/lib/drafts/draft-capability";
 import { remoteAwareOwnerIdentity } from "@/lib/host/transport-key";
+import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 
 export const host = mockLocalHostEntry;
 export const previous = "account-before";
@@ -174,6 +177,45 @@ export function distinctListing(owner: string | null): DraftDocument[] {
 
 export const acknowledgedProjection = { update: () => Promise.resolve(true) };
 
+export interface OpenedWindow {
+  readonly oldWrite: { promise: Promise<void>; resolve: () => void };
+  readonly rows: () => Array<{
+    id: string;
+    body: JsonContent;
+    hostRevision: number | null;
+  }>;
+  readonly writes: () => Array<{
+    draft: DraftWrite;
+    owner: string;
+  }>;
+  readonly transport: FakeStreamClient;
+  readonly flushProjection: () => Promise<void>;
+  readonly storedBrowserDrafts: () => string | null;
+  readonly moveCaret: () => void;
+  readonly forkReplica: () => void;
+  readonly queueForkEdit: () => void;
+  readonly installDraft: (id: string) => void;
+  readonly bindAdoptionHost: (hostId: string | null) => void;
+  readonly flushMirror: () => Promise<void>;
+  readonly settleBootstrap: () => Promise<void>;
+  readonly signOut: () => void;
+  readonly switchAccount: () => void;
+  readonly switchBack: () => void;
+  readonly mountCloudIngest: (
+    summary: CloudChatSummary,
+    read: () => Promise<{ kind: "ok"; record: DraftHeadReaderRecord }>,
+  ) => Promise<void>;
+  readonly cloudHeadReading: (summary: CloudChatSummary) => boolean;
+  readonly roundTripAccount: () => void;
+  readonly finishOldFrameAfterRoundTrip: () => Promise<void>;
+  readonly finishAbandonedCloudHead: (
+    summary: CloudChatSummary,
+    document: DraftDocument,
+  ) => Promise<void>;
+  readonly attachTransport: (owner: string) => FakeStreamClient;
+  readonly listedAccounts: () => string[];
+}
+
 export async function openWindow(
   accountId: string,
   projection: DesktopPerWindowSnapshot,
@@ -182,7 +224,7 @@ export async function openWindow(
     update: (patch: DesktopPerWindowStatePatch) => Promise<unknown>;
     flushDisk?: () => Promise<void>;
   } | null,
-) {
+): Promise<OpenedWindow> {
   // Each desktop renderer has its own store and session registry. Drive only
   // the transport selection seam, where a committed render can still receive
   // its prior binding even after the unary context has moved.
@@ -363,6 +405,20 @@ export async function openWindow(
     bindAdoptionHost: (hostId: string | null) =>
       mirror.bindLandingAdoptionHost(hostId),
     flushMirror: () => mirror.flushDraftMirrorSessions(null),
+    /**
+     * Wait out the mounted mirror's bootstrap, its writes included. The
+     * listing must have no rows to apply: those wait on the faked clock.
+     */
+    settleBootstrap: async () => {
+      const session = mirror.acquireDraftMirrorSession({
+        hostId: host.hostId,
+        client,
+        streamClient: fakeDraftStreamClient(),
+        timing: undefined,
+      });
+      await session.refresh();
+      mirror.releaseDraftMirrorSession(host.hostId);
+    },
     signOut: () =>
       act(() => {
         spine.setRequestContext(null);

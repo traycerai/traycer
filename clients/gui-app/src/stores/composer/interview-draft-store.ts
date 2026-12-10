@@ -66,6 +66,11 @@ export interface StoredInterviewDraft extends InterviewDraftPayload {
   readonly lastTouchedAt: number;
   readonly generation: number;
   readonly syncedGeneration: number;
+  /**
+   * The account that made the unsent edit, as its bucket hash. Saved only
+   * while the edit is owed; only that account's session saves the row.
+   */
+  readonly editAccount?: string;
 }
 
 type StoredInterviewDrafts = Readonly<
@@ -166,6 +171,8 @@ function parseStoredDraft(value: unknown): ParsedStoredDraft | null {
       // legacy and starts dirty exactly once.
       generation: countOrDefault(value.generation, 1),
       syncedGeneration: countOrDefault(value.syncedGeneration, 0),
+      editAccount:
+        typeof value.editAccount === "string" ? value.editAccount : undefined,
     },
   };
 }
@@ -353,19 +360,24 @@ function writeStoredDraft(
 ): void {
   if (typeof window === "undefined") return;
   const key = interviewDraftKey(address.epicId, address.chatId, blockId);
+  const row = JSON.stringify({
+    ...draft,
+    editAccount:
+      draft.generation > draft.syncedGeneration ? draft.editAccount : undefined,
+  });
   if (draftsOnDesktop) {
     sendDraftFieldEdits(INTERVIEW_DRAFTS_KEY, [
       {
         kind: "set",
         path: ["drafts", desktopEntryOf(key)],
-        value: JSON.stringify(draft),
+        value: row,
       },
     ]);
     return;
   }
   // Boundary: localStorage can throw when full or disabled in a hardened shell.
   try {
-    window.localStorage.setItem(key, JSON.stringify(draft));
+    window.localStorage.setItem(key, row);
   } catch (error) {
     appLogger.warn("[interview-draft] persist write failed", {
       error: describeLogError(error),
@@ -412,6 +424,7 @@ export const useInterviewDraftStore = create<InterviewDraftStore>()((set) => ({
         lastTouchedAt: Date.now(),
         generation: (current?.generation ?? 0) + 1,
         syncedGeneration: current?.syncedGeneration ?? 0,
+        editAccount: current?.editAccount,
       };
       writeStoredDraft(address, blockId, next);
       return {
@@ -572,6 +585,36 @@ function withStoredDraft(
   };
 }
 
+/**
+ * Record the account that made the draft's unsent edit; a draft with nothing
+ * unsent records none. Not an edit itself: the draft keeps its generation and
+ * its edit time. `false` when no draft holds `draftId`.
+ */
+export function setInterviewDraftEditAccount(
+  draftId: string,
+  editAccount: string,
+): boolean {
+  const found = findInterviewByDraftId(draftId);
+  if (found === null) return false;
+  const { draft } = found;
+  if (
+    draft.generation <= draft.syncedGeneration ||
+    draft.editAccount === editAccount
+  )
+    return true;
+  const next: StoredInterviewDraft = { ...found.draft, editAccount };
+  writeStoredDraft(found.address, found.blockId, next);
+  useInterviewDraftStore.setState((state) => ({
+    draftsByAddress: withStoredDraft(
+      state.draftsByAddress,
+      found.address,
+      found.blockId,
+      next,
+    ),
+  }));
+  return true;
+}
+
 export function interviewDraftRememberSynced(
   draftId: string,
   hostRevision: number,
@@ -593,6 +636,10 @@ export function interviewDraftRememberSynced(
         collectedGeneration >= current.generation
           ? current.generation
           : current.syncedGeneration,
+      editAccount:
+        collectedGeneration >= current.generation
+          ? undefined
+          : current.editAccount,
     };
     writeStoredDraft(found.address, found.blockId, next);
     return {

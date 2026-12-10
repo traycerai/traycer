@@ -171,6 +171,9 @@ export function parseLandingDraft(
       ? { mirrorHostId: obj.mirrorHostId }
       : {}),
     ...(obj.localContentEdit === true ? { localContentEdit: true } : {}),
+    ...(typeof obj.editAccount === "string" && obj.editAccount.length > 0
+      ? { editAccount: obj.editAccount }
+      : {}),
     ...(typeof obj.localContentEditId === "string" &&
     obj.localContentEditId.length > 0
       ? { localContentEditId: obj.localContentEditId }

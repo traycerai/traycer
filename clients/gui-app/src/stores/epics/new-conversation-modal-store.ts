@@ -87,6 +87,11 @@ export interface NewConversationModalDraftPatch {
   readonly generation: number;
   readonly syncedGeneration: number;
   /**
+   * The account that made the unsent edit, as its bucket hash. Saved only
+   * while the edit is owed; only that account's session saves the row.
+   */
+  readonly editAccount?: string;
+  /**
    * Display snapshot for the drafts list, recorded by the mounted modal
    * (`setNewChatEpicTitle`). Not on the wire - the epic title comes from the
    * open-epic projector, which exists only for open epics, while the list
@@ -536,6 +541,8 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
             lastTouchedAt: nonNegativeNumber(raw.lastTouchedAt),
             generation: nonNegativeNumber(raw.generation),
             syncedGeneration: nonNegativeNumber(raw.syncedGeneration),
+            editAccount:
+              typeof raw.editAccount === "string" ? raw.editAccount : undefined,
             epicTitle: typeof raw.epicTitle === "string" ? raw.epicTitle : null,
             ownerHostId: parseNullableId(raw.ownerHostId),
           };
@@ -608,6 +615,8 @@ function persistedPatch(
 ): PersistedDraftPatch {
   return {
     ...patch,
+    editAccount:
+      patch.generation > patch.syncedGeneration ? patch.editAccount : undefined,
     settings:
       patch.settings === null
         ? null
@@ -737,6 +746,35 @@ export function newChatDraftIsDirty(draftId: string): boolean {
   return found.patch.generation > found.patch.syncedGeneration;
 }
 
+/**
+ * Record the account that made the patch's unsent edit; a patch with nothing
+ * unsent records none. Not an edit itself: the patch keeps its generation and
+ * its edit time. `false` when no patch holds `draftId`.
+ */
+export function setNewChatDraftEditAccount(
+  draftId: string,
+  editAccount: string,
+): boolean {
+  const found = findNewChatByDraftId(draftId);
+  if (found === null) return false;
+  const { patch } = found;
+  if (
+    patch.generation > patch.syncedGeneration &&
+    patch.editAccount !== editAccount
+  )
+    useNewConversationModalStore.setState((state) => {
+      const current = state.draftPatchesByEpicId[found.epicId];
+      if (current === undefined) return state;
+      return {
+        draftPatchesByEpicId: {
+          ...state.draftPatchesByEpicId,
+          [found.epicId]: { ...current, editAccount },
+        },
+      };
+    });
+  return true;
+}
+
 export function newChatDraftRememberSynced(
   draftId: string,
   hostRevision: number,
@@ -772,6 +810,10 @@ export function newChatDraftRememberSynced(
             collectedGeneration >= current.generation
               ? current.generation
               : current.syncedGeneration,
+          editAccount:
+            collectedGeneration >= current.generation
+              ? undefined
+              : current.editAccount,
         },
       },
     };
@@ -850,6 +892,7 @@ export function applyNewChatHostDocument(document: DraftDocument): boolean {
         lastTouchedAt: document.lastTouchedAt,
         revision: current.revision + 1,
         syncedGeneration: current.generation,
+        editAccount: undefined,
       },
     },
   }));

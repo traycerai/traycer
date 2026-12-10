@@ -10,6 +10,10 @@ import {
   type LandingDraftRetirementMirror,
 } from "@/lib/persist/landing-sends-port";
 import { currentDraftBlobOwnerId } from "./draft-blob-transport";
+import {
+  currentDraftEditAccount,
+  owedByAnotherAccount,
+} from "./draft-edit-account";
 import type { PendingHostDelete } from "./draft-mirror-session";
 
 import {
@@ -29,10 +33,19 @@ function readRetirement(draftId: string): LandingDraftRetirement | undefined {
   );
 }
 
+/**
+ * The only receipt writer. A pending request is recorded against the
+ * signed-in account, so only its session sends or settles it; a settled
+ * receipt keeps no account.
+ */
 function writeRetirement(
   draftId: string,
-  retirement: LandingDraftRetirement,
+  written: LandingDraftRetirement,
 ): void {
+  const editAccount = written.pendingDelete
+    ? (currentDraftEditAccount() ?? undefined)
+    : undefined;
+  const retirement = { ...written, editAccount };
   try {
     window.localStorage.setItem(
       landingDraftRetirementKey(draftId),
@@ -89,13 +102,25 @@ export function retireLandingDraft(
 /**
  * Record that a retired foreign row's cloud entry is to be retracted
  * through `hostId` (the placement host, on the user's authority), so the
- * request is retried by that host's session like a pending delete until
- * the host answers. A receipt already pending a request is left alone.
+ * request is retried like a pending delete until the host answers. On the
+ * desktop it is main's delete record for the signed-in account, sent by that
+ * account only; signed out, nothing is owed. Elsewhere a receipt already
+ * pending a request is left alone.
  */
 export function retireLandingDraftForRetract(
   draftId: string,
   hostId: string,
 ): void {
+  if (desktopLandingSends()) {
+    const accountId = currentDraftBlobOwnerId();
+    if (accountId !== null)
+      retireDesktopLandingDraft(
+        draftId,
+        { hostId, accountId, retract: true },
+        false,
+      );
+    return;
+  }
   const receipt = readRetirement(draftId);
   if (receipt?.pendingDelete === true) return;
   writeRetirement(draftId, {
@@ -107,12 +132,22 @@ export function retireLandingDraftForRetract(
   });
 }
 
+/**
+ * A host document names the owner of a draft retired before its owner was
+ * known, so its delete is now owed through that host. On the desktop it is
+ * main's delete record for the signed-in account, like every owed delete
+ * there, and the receipt is left as it was: no desktop receipt owes a delete.
+ */
 export function resolveLandingDraftRetirementOwner(
   draftId: string,
   hostId: string,
 ): void {
   const receipt = readRetirement(draftId);
   if (receipt === undefined || receipt.ownerResolved) return;
+  if (desktopLandingSends()) {
+    recordDesktopLandingDraftRetirement(draftId, hostId, false);
+    return;
+  }
   writeRetirement(draftId, {
     ...receipt,
     hostId,
@@ -224,7 +259,10 @@ export function pendingLandingDraftRetractHostId(
   return receipt?.retract === true ? receipt.hostId : null;
 }
 
-/** Every receipt still pending a request through `hostId`, with its kind. */
+/**
+ * Every receipt still pending a request through `hostId`, with its kind,
+ * except the ones another account owes.
+ */
 export function pendingLandingDraftDeletesForHost(
   hostId: string,
 ): readonly PendingHostDelete[] {
@@ -232,6 +270,7 @@ export function pendingLandingDraftDeletesForHost(
   for (const draftId of retiredIds()) {
     const receipt = pendingLandingRetirement(draftId);
     if (receipt?.hostId !== hostId) continue;
+    if (owedByAnotherAccount(receipt.editAccount)) continue;
     out.push({ draftId, retract: receipt.retract });
   }
   return out;
