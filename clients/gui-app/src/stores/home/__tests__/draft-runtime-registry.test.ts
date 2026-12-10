@@ -576,6 +576,125 @@ describe("DraftRuntimeRegistry", () => {
     );
   });
 
+  it("retains an accepted host projection until its exact consumer observes it", () => {
+    const initial = landingDocument("draft-a", 1, "body A");
+    expect(applyLandingHostDocument(initial, initial.portable.content)).toBe(
+      true,
+    );
+    const runtime = draftRuntimeRegistry.getOrHydrate("draft-a");
+    if (runtime === null) throw new Error("expected keyed draft runtime");
+    expect(runtime.attached()).toBe(false);
+
+    const accepted = landingDocument("draft-a", 2, "body B");
+    expect(applyLandingHostDocument(accepted, accepted.portable.content)).toBe(
+      true,
+    );
+    const projection = runtime.pendingHostProjection();
+    if (projection === null)
+      throw new Error("expected accepted host projection to remain pending");
+    expect(projection).toEqual({ bodyChanged: true });
+
+    expect(runtime.consumeHostProjection({ bodyChanged: true })).toBe(false);
+    expect(runtime.pendingHostProjection()).toBe(projection);
+    expect(runtime.consumeHostProjection(projection)).toBe(true);
+    expect(runtime.pendingHostProjection()).toBeNull();
+  });
+
+  it("keeps a superseding host projection when an older consumer finishes late", () => {
+    const initial = landingDocument("draft-a", 1, "body A");
+    expect(applyLandingHostDocument(initial, initial.portable.content)).toBe(
+      true,
+    );
+    const runtime = draftRuntimeRegistry.getOrHydrate("draft-a");
+    if (runtime === null) throw new Error("expected keyed draft runtime");
+
+    const first = landingDocument("draft-a", 2, "body B");
+    expect(applyLandingHostDocument(first, first.portable.content)).toBe(true);
+    const firstProjection = runtime.pendingHostProjection();
+    if (firstProjection === null)
+      throw new Error("expected first host projection");
+
+    const second = landingDocument("draft-a", 3, "body C");
+    expect(applyLandingHostDocument(second, second.portable.content)).toBe(
+      true,
+    );
+    const secondProjection = runtime.pendingHostProjection();
+    if (secondProjection === null)
+      throw new Error("expected superseding host projection");
+    expect(secondProjection).not.toBe(firstProjection);
+    expect(runtime.consumeHostProjection(firstProjection)).toBe(false);
+    expect(runtime.pendingHostProjection()).toBe(secondProjection);
+    expect(runtime.consumeHostProjection(secondProjection)).toBe(true);
+    expect(runtime.pendingHostProjection()).toBeNull();
+  });
+
+  it("retires a pending projection when a recovery upgrade applies", () => {
+    useLandingDraftStore.getState().createDraftWithId("draft-a", null);
+    const runtime = draftRuntimeRegistry.attach("draft-a");
+    if (runtime === null) throw new Error("expected keyed draft runtime");
+
+    const hostBodyB = content("host body B");
+    runtime.applyHostDocument(hostBodyB, { from: 1, to: 1 }, true);
+    expect(runtime.pendingHostProjection()).toMatchObject({ bodyChanged: true });
+    const recoveredBodyC = content("recovered body C");
+    expect(
+      runtime.applyRecoveryUpgrade(
+        landingDraftContentFingerprint(hostBodyB),
+        recoveredBodyC,
+        vi.fn(),
+      ),
+    ).toBe(true);
+    expect(runtime.pendingHostProjection()).toBeNull();
+    expect(runtime.store.getState().content).toEqual(recoveredBodyC);
+  });
+
+  it("clears pending projections on selection and document edits", () => {
+    useLandingDraftStore.getState().createDraftWithId("draft-a", null);
+    const runtime = draftRuntimeRegistry.attach("draft-a");
+    if (runtime === null) throw new Error("expected keyed draft runtime");
+
+    runtime.applyHostDocument(content("host body D"), { from: 2, to: 2 }, true);
+    expect(runtime.pendingHostProjection()).toMatchObject({ bodyChanged: true });
+    runtime.setSelection({ from: 4, to: 4 });
+    expect(runtime.pendingHostProjection()).toBeNull();
+
+    runtime.applyHostDocument(content("host body E"), { from: 3, to: 3 }, true);
+    expect(runtime.pendingHostProjection()).toMatchObject({ bodyChanged: true });
+    const localBody = content("genuine local edit");
+    runtime.setSnapshot(localBody, { from: 5, to: 5 });
+    expect(runtime.pendingHostProjection()).toBeNull();
+    vi.advanceTimersByTime(300);
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === "draft-a")?.content,
+    ).toEqual(localBody);
+  });
+
+  it("clears a pending host projection when the person closes the draft", () => {
+    const initial = landingDocument("draft-a", 1, "body A");
+    expect(applyLandingHostDocument(initial, initial.portable.content)).toBe(
+      true,
+    );
+    const runtime = draftRuntimeRegistry.attach("draft-a");
+    if (runtime === null) throw new Error("expected keyed draft runtime");
+
+    const accepted = landingDocument("draft-a", 2, "accepted host body");
+    expect(applyLandingHostDocument(accepted, accepted.portable.content)).toBe(
+      true,
+    );
+    expect(runtime.pendingHostProjection()).toMatchObject({ bodyChanged: true });
+
+    useLandingDraftStore.getState().closeDraft("draft-a");
+
+    expect(runtime.pendingHostProjection()).toBeNull();
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === "draft-a")?.closed,
+    ).toBe(true);
+  });
+
   it("keeps the final host selection across an A to B to A landing batch", () => {
     const initial = landingDocument("draft-a", 1, "body A");
     expect(applyLandingHostDocument(initial, initial.portable.content)).toBe(
@@ -620,6 +739,87 @@ describe("DraftRuntimeRegistry", () => {
     });
     vi.advanceTimersByTime(300);
     expect(setDraftSelectionSpy).not.toHaveBeenCalled();
+  });
+
+  it("keeps B recovery confirmation when an intermediate closed C is replaced by reopened B", () => {
+    const initial = landingDocument("draft-a", 1, "body A");
+    expect(applyLandingHostDocument(initial, initial.portable.content)).toBe(
+      true,
+    );
+    const runtime = draftRuntimeRegistry.attach("draft-a");
+    if (runtime === null) throw new Error("expected keyed draft runtime");
+
+    const recoveredB = content("body B");
+    const recoveryConfirmed = vi.fn();
+    expect(
+      runtime.applyRecoveryUpgrade(
+        landingDraftContentFingerprint(runtime.store.getState().content),
+        recoveredB,
+        recoveryConfirmed,
+      ),
+    ).toBe(true);
+    const recoveryRevision = runtime.store.getState().contentRevision;
+
+    const closedBBase = landingDocument("draft-a", 2, "body B");
+    const closedB = {
+      ...closedBBase,
+      portable: {
+        ...closedBBase.portable,
+        content: recoveredB,
+        closed: true,
+      },
+    };
+    expect(applyLandingHostDocument(closedB, recoveredB)).toBe(true);
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === "draft-a"),
+    ).toMatchObject({ content: recoveredB, closed: true });
+    expect(runtime.hasPendingRecovery()).toBe(true);
+    expect(recoveryConfirmed).not.toHaveBeenCalled();
+
+    const closedCBase = landingDocument(
+      "draft-a",
+      3,
+      "intermediate body C",
+    );
+    const closedC = {
+      ...closedCBase,
+      portable: {
+        ...closedCBase.portable,
+        content: content("intermediate body C"),
+        closed: true,
+      },
+    };
+    const reopenedBBase = landingDocument("draft-a", 4, "body B");
+    const reopenedB = {
+      ...reopenedBBase,
+      portable: { ...reopenedBBase.portable, content: recoveredB },
+    };
+    expect(applyLandingHostDocuments([closedC, reopenedB])).toEqual([
+      { taken: true },
+      { taken: true },
+    ]);
+
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === "draft-a"),
+    ).toMatchObject({
+      content: recoveredB,
+      closed: false,
+      hostRevision: 4,
+    });
+    expect(runtime.store.getState()).toMatchObject({
+      content: recoveredB,
+      contentRevision: recoveryRevision,
+    });
+    expect(runtime.hasPendingRecovery()).toBe(true);
+    expect(recoveryConfirmed).not.toHaveBeenCalled();
+
+    runtime.confirmRecoveryUpgrade(recoveryRevision);
+    expect(recoveryConfirmed).toHaveBeenCalledTimes(1);
+    expect(runtime.hasPendingRecovery()).toBe(false);
   });
 
   it("does not turn a null host selection into local recency or a content write", () => {
