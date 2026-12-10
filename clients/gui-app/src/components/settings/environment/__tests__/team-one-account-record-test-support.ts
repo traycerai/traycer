@@ -75,6 +75,38 @@ export function oneAccountRecordList(input: {
   );
 }
 
+export const MEMBER_BEFORE_NAME_CHOICE = {
+  record: "a folded member's record, before a name choice",
+  items: [
+    storedProfileRow({
+      profileId: ENTRY_ID,
+      name: "EntryName",
+      mergedInto: null,
+      revision: 1,
+    }),
+    storedProfileRow({
+      profileId: MEMBER_ID,
+      name: "MemberOwn",
+      mergedInto: ENTRY_ID,
+      revision: 1,
+    }),
+    storedProfileRow({
+      profileId: FOLDED_ID,
+      name: "FoldedName",
+      mergedInto: null,
+      revision: 1,
+    }),
+  ],
+  list: oneAccountRecordList({
+    profileId: MEMBER_ID,
+    name: "EntryName",
+    otherNames: ["FoldedName"],
+    aliasedIds: [ENTRY_ID, FOLDED_ID],
+  }),
+  rowName: /^(EntryName|FoldedName|MemberOwn)/,
+  listedName: "EntryName",
+};
+
 /**
  * One record each. `rowName` matches every name a row for it could carry;
  * `listedName` is the record's own name.
@@ -130,37 +162,7 @@ export const ONE_ACCOUNT_SCENARIOS = [
     rowName: /^Chosen/,
     listedName: "Chosen",
   },
-  {
-    record: "a folded member's record, before a name choice",
-    items: [
-      storedProfileRow({
-        profileId: ENTRY_ID,
-        name: "EntryName",
-        mergedInto: null,
-        revision: 1,
-      }),
-      storedProfileRow({
-        profileId: MEMBER_ID,
-        name: "MemberOwn",
-        mergedInto: ENTRY_ID,
-        revision: 1,
-      }),
-      storedProfileRow({
-        profileId: FOLDED_ID,
-        name: "FoldedName",
-        mergedInto: null,
-        revision: 1,
-      }),
-    ],
-    list: oneAccountRecordList({
-      profileId: MEMBER_ID,
-      name: "EntryName",
-      otherNames: ["FoldedName"],
-      aliasedIds: [ENTRY_ID, FOLDED_ID],
-    }),
-    rowName: /^(EntryName|FoldedName|MemberOwn)/,
-    listedName: "EntryName",
-  },
+  MEMBER_BEFORE_NAME_CHOICE,
   {
     record: "a folded member's record, after a name choice",
     items: [

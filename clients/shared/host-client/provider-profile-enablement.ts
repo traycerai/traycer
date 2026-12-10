@@ -3,6 +3,11 @@ import type { ProviderProfileAccentColor } from "@traycer/protocol/host/provider
 import { composeRequestAbort, untilAborted } from "../auth/request-abort";
 import { PATH_ID_PATTERN } from "./path-id";
 import {
+  MANAGED_PROFILE_IDENTITY_CAPABILITY,
+  releasedManagedProfileValue,
+} from "../environment/authn-environment-schemas";
+import { CAPABILITIES_HEADER } from "../environment/environment-cloud";
+import {
   expectedHostHeaders,
   isHostNotBound,
   writeForExpectedHost,
@@ -63,6 +68,8 @@ const itemsSchema = z.object({
     }),
   ),
 });
+
+const foldedMemberSchema = z.object({ mergedInto: z.string() });
 
 const writtenEnablementSchema = z.object({
   item: z.object({
@@ -134,9 +141,9 @@ interface ProfileRecordItemWrite {
 }
 
 /**
- * Both edits read the exact record's item and preserve every other value. A
- * retry after `host_not_bound` reads the item again; a refusal that stands
- * answers as any other 409 does.
+ * Both edits write the item the record reads (its family's entry) and keep
+ * every other value a released reader sees. A retry after `host_not_bound`
+ * reads the item again; a refusal that stands answers as any other 409 does.
  */
 async function writeProfileRecordItem(
   input: ProfileRecordItemWrite,
@@ -180,7 +187,10 @@ async function writeProfileRecordItemIn(
     const listed = await untilAborted(
       fetch(itemsUrl, {
         method: "GET",
-        headers,
+        headers: {
+          ...headers,
+          [CAPABILITIES_HEADER]: MANAGED_PROFILE_IDENTITY_CAPABILITY,
+        },
         redirect: "manual",
         signal: abort.signal,
       }),
@@ -195,10 +205,17 @@ async function writeProfileRecordItemIn(
     );
     const parsed = itemsSchema.safeParse(body);
     if (!parsed.success) return { kind: "failed" };
-    const key = `${harnessId}:${profileId}`;
-    const item = parsed.data.items.find(
-      (entry) => entry.kind === "managed_profile" && entry.key === key,
-    );
+    const itemOf = (id: string) =>
+      parsed.data.items.find(
+        (entry) =>
+          entry.kind === "managed_profile" &&
+          entry.key === `${harnessId}:${id}`,
+      );
+    const own = itemOf(profileId);
+    if (own === undefined) return { kind: "conflict" };
+    // A record reads its family's entry, and authn never chains `mergedInto`.
+    const folded = foldedMemberSchema.safeParse(own.value);
+    const item = folded.success ? itemOf(folded.data.mergedInto) : own;
     if (item === undefined) return { kind: "conflict" };
     const value = item.value;
     if (value === null || typeof value !== "object" || Array.isArray(value)) {
@@ -209,9 +226,9 @@ async function writeProfileRecordItemIn(
         method: "PUT",
         headers: { ...headers, ...expectedHostHeaders(hostId) },
         body: JSON.stringify({
-          key,
+          key: item.key,
           os: null,
-          value: { ...value, ...patch },
+          value: { ...releasedManagedProfileValue(value), ...patch },
           revision: item.revision,
           upload: null,
         }),

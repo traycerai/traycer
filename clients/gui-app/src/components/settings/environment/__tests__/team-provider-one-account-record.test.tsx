@@ -17,6 +17,7 @@ import {
   teamProfileRecordHttpBoundary,
 } from "./team-configuration-test-support";
 import {
+  accessibleName,
   handlers,
   openProfileEditor,
   openProfileMenu,
@@ -26,6 +27,7 @@ import {
 import {
   ENTRY_ID,
   FOLDED_ID,
+  MEMBER_BEFORE_NAME_CHOICE,
   MEMBER_ID,
   ONE_ACCOUNT_SCENARIOS,
   oneAccountRecordList,
@@ -120,6 +122,31 @@ describe("TeamProviders with one account record", () => {
       expect(
         await screen.findAllByRole("menuitem", { name: rowName }),
       ).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    { answer: "is off", list: { status: 200, body: { enabled: false } } },
+    { answer: "can't be read", list: { status: 503, body: null } },
+  ])(
+    "keeps Personal's rows as listed when the record list $answer",
+    async ({ list }) => {
+      teamProfileRecordHttpBoundary.list = list;
+      teamProfileRecordHttpBoundary.items = {
+        status: 200,
+        body: { items: MEMBER_BEFORE_NAME_CHOICE.items },
+      };
+      const harness = mountPersonalProvidersThroughBoundary(handlers(() => []));
+      render(<TeamProviders />, { wrapper: harness.Wrapper });
+
+      await userEvent.click(
+        await screen.findByRole("button", { name: /^Claude Code profile: / }),
+      );
+
+      expect(
+        (await screen.findAllByRole("menuitem")).map(accessibleName),
+      ).toEqual(["EntryName", "FoldedName"]);
+      expect(screen.queryByText(/Couldn't read /)).toBeNull();
     },
   );
 

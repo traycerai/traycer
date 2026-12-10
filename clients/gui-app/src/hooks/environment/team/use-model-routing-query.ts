@@ -7,7 +7,6 @@ import {
   useConfigurationItemsQuery,
   type ConfigurationItem,
 } from "./use-configuration-items-query";
-import { configurationProfileValueSchema } from "./configuration-item-values";
 
 const valueSchema = z.object({ document: fallbackPolicySchema });
 export function useConfigurationModelRoutingQuery() {
@@ -23,16 +22,7 @@ export function useConfigurationModelRoutingQuery() {
             ? createDefaultFallbackPolicy()
             : valueSchema.parse(row.value).document,
         revision: row?.revision ?? null,
-        profiles: items.flatMap((item) =>
-          item.kind === "managed_profile"
-            ? [
-                {
-                  key: item.key,
-                  ...configurationProfileValueSchema.parse(item.value),
-                },
-              ]
-            : [],
-        ),
+        profileItems: items.filter((item) => item.kind === "managed_profile"),
       };
     },
   );

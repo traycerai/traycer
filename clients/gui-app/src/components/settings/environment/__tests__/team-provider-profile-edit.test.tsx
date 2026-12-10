@@ -27,7 +27,6 @@ describe("TeamProviders profile editing", () => {
       name: "Work",
       revision: 4,
       enabled: true,
-      mergedInto: "kept-work",
       accountIdentity: "Work label",
     });
     const harness = mountVerifiedTeamProvidersPage(poolSource("editor"), {
@@ -65,7 +64,6 @@ describe("TeamProviders profile editing", () => {
             accountIdentity: "Work label",
             needsLink: false,
             enabled: true,
-            mergedInto: "kept-work",
           },
           revision: 4,
           from: null,
@@ -84,7 +82,6 @@ describe("TeamProviders profile editing", () => {
       name: "Work",
       revision: 6,
       enabled: true,
-      mergedInto: "kept-work",
       accountIdentity: "Work label",
     });
     const home = teamProfile({
@@ -92,7 +89,6 @@ describe("TeamProviders profile editing", () => {
       name: "Home",
       revision: 2,
       enabled: true,
-      mergedInto: "kept-home",
       accountIdentity: "Home label",
       color: sharedColor,
     });
@@ -134,7 +130,6 @@ describe("TeamProviders profile editing", () => {
             accountIdentity: "Work label",
             needsLink: false,
             enabled: true,
-            mergedInto: "kept-work",
           },
           revision: 6,
           from: null,
@@ -149,7 +144,6 @@ describe("TeamProviders profile editing", () => {
       name: "Work",
       revision: 11,
       enabled: true,
-      mergedInto: "kept-work",
       accountIdentity: "Work label",
     });
     const harness = mountVerifiedTeamProvidersPage(poolSource("editor"), {
@@ -200,7 +194,6 @@ describe("TeamProviders profile editing", () => {
       name: "Work",
       revision: 3,
       enabled: true,
-      mergedInto: "kept-work",
       accountIdentity: "Work label",
     });
     const limit = "a".repeat(64);
@@ -248,7 +241,6 @@ describe("TeamProviders profile editing", () => {
             accountIdentity: "Work label",
             needsLink: false,
             enabled: true,
-            mergedInto: "kept-work",
           },
           revision: 3,
           from: null,
@@ -263,7 +255,6 @@ describe("TeamProviders profile editing", () => {
       name: "Work",
       revision: 4,
       enabled: true,
-      mergedInto: "kept-work",
       accountIdentity: "Work label",
     });
     const harness = mountVerifiedTeamProvidersPage(poolSource("editor"), {
@@ -307,7 +298,6 @@ describe("TeamProviders profile editing", () => {
           accountIdentity: "Work label",
           needsLink: false,
           enabled: true,
-          mergedInto: "kept-work",
         },
         revision: 4,
         from: null,
@@ -324,7 +314,6 @@ describe("TeamProviders profile editing", () => {
       name: "Work",
       revision: 4,
       enabled: true,
-      mergedInto: "kept-work",
       accountIdentity: "Work label",
     });
     const renamed = teamProfile({
@@ -332,7 +321,6 @@ describe("TeamProviders profile editing", () => {
       name: "Teammate name",
       revision: 5,
       enabled: true,
-      mergedInto: "kept-work",
       accountIdentity: "Work label",
     });
     let current = stored;
@@ -377,7 +365,6 @@ describe("TeamProviders profile editing", () => {
           accountIdentity: "Work label",
           needsLink: false,
           enabled: true,
-          mergedInto: "kept-work",
         },
         revision: 4,
         from: null,
@@ -394,7 +381,6 @@ describe("TeamProviders profile editing", () => {
       name: "Work",
       revision: 4,
       enabled: true,
-      mergedInto: "kept-work",
       accountIdentity: "Work label",
     });
     const recolored = teamProfile({
@@ -402,7 +388,6 @@ describe("TeamProviders profile editing", () => {
       name: "Work",
       revision: 5,
       enabled: true,
-      mergedInto: "kept-work",
       accountIdentity: "Work label",
       color: "#3b82f6",
     });
@@ -448,7 +433,6 @@ describe("TeamProviders profile editing", () => {
           accountIdentity: "Work label",
           needsLink: false,
           enabled: true,
-          mergedInto: "kept-work",
         },
         revision: 4,
         from: null,
@@ -467,7 +451,6 @@ describe("TeamProviders profile editing", () => {
       accountIdentity: "Work label",
       needsLink: false,
       enabled: true,
-      mergedInto: "kept-work",
     };
     const teammateColor = "#3b82f6";
     const reread = { ...stored, color: teammateColor };
@@ -476,7 +459,6 @@ describe("TeamProviders profile editing", () => {
       name: stored.name,
       revision: 4,
       enabled: stored.enabled,
-      mergedInto: stored.mergedInto,
       accountIdentity: stored.accountIdentity,
       color: stored.color,
     });
@@ -489,7 +471,6 @@ describe("TeamProviders profile editing", () => {
             name: reread.name,
             revision: 5,
             enabled: reread.enabled,
-            mergedInto: reread.mergedInto,
             accountIdentity: reread.accountIdentity,
             color: reread.color,
           });
@@ -556,7 +537,6 @@ describe("TeamProviders profile editing", () => {
       accountIdentity: "Work label",
       needsLink: false,
       enabled: true,
-      mergedInto: "kept-work",
     };
     const pickedColor = "#ef4444";
     const reread = { ...stored, name: "Home" };
@@ -565,7 +545,6 @@ describe("TeamProviders profile editing", () => {
       name: stored.name,
       revision: 4,
       enabled: stored.enabled,
-      mergedInto: stored.mergedInto,
       accountIdentity: stored.accountIdentity,
       color: stored.color,
     });
@@ -578,7 +557,6 @@ describe("TeamProviders profile editing", () => {
             name: reread.name,
             revision: 5,
             enabled: reread.enabled,
-            mergedInto: reread.mergedInto,
             accountIdentity: reread.accountIdentity,
             color: reread.color,
           });

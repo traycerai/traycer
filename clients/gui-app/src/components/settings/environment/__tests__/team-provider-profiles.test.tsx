@@ -407,7 +407,6 @@ describe("TeamProviders profiles", () => {
         name,
         revision: 1,
         enabled: true,
-        mergedInto: key,
         accountIdentity: null,
       });
     const company = personalProfile("claude:7e7f75f1", "Company");
@@ -1041,7 +1040,6 @@ describe("TeamProviders profiles", () => {
       accountIdentity: "Work label",
       needsLink: false,
       enabled: true,
-      mergedInto: "kept-work",
     };
     const homeValue = {
       name: "Home",
@@ -1050,7 +1048,6 @@ describe("TeamProviders profiles", () => {
       accountIdentity: "Home label",
       needsLink: false,
       enabled: true,
-      mergedInto: "kept-home",
     };
     const work = configurationItem({
       kind: "managed_profile",
@@ -1140,7 +1137,6 @@ describe("TeamProviders profiles", () => {
       name: "Work",
       revision: 4,
       enabled: true,
-      mergedInto: "kept-work",
       accountIdentity: null,
     });
     const harness = mountVerifiedTeamProvidersPage(poolSource("editor"), {
@@ -1151,7 +1147,6 @@ describe("TeamProviders profiles", () => {
           name: "Work",
           revision: 5,
           enabled: false,
-          mergedInto: "kept-work",
           accountIdentity: null,
         });
         return {
@@ -1182,7 +1177,6 @@ describe("TeamProviders profiles", () => {
           accountIdentity: null,
           needsLink: false,
           enabled: false,
-          mergedInto: "kept-work",
         },
         revision: 4,
         from: null,
@@ -1249,7 +1243,6 @@ describe("TeamProviders profiles", () => {
           name: "Work",
           revision: 4,
           enabled: true,
-          mergedInto: "kept-work",
           accountIdentity: "Work label",
         }),
         teamProfile({
@@ -1257,7 +1250,6 @@ describe("TeamProviders profiles", () => {
           name: "Home",
           revision: 8,
           enabled: false,
-          mergedInto: "kept-home",
           accountIdentity: "Home label",
         }),
       ]),
