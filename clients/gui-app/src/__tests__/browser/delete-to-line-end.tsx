@@ -106,12 +106,13 @@ flushSync(() => root.render(<Fixture />));
 // Installed as the app's provider installs it.
 installDeleteToLineEnd(window);
 
-(document.getElementById("claimed") as HTMLElement).addEventListener(
-  "keydown",
-  (event) => {
-    if (event.key === "Delete" && event.metaKey) event.preventDefault();
-  },
-);
+const claimedField = document.getElementById("claimed") as HTMLElement;
+claimedField.addEventListener("keydown", (event) => {
+  if (event.key === "Delete" && event.metaKey) {
+    event.preventDefault();
+    claimedField.dataset.claimedDelete = "true";
+  }
+});
 
 const editor = new Editor({
   element: document.getElementById("tiptap") as HTMLElement,
