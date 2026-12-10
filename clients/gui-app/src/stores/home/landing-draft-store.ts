@@ -3357,20 +3357,24 @@ function importedLandingEditWins(
   );
 }
 
-/**
- * Applies a landing document to the store. Returns whether the row was
- * mutated by it: a retired id, or an older document from the row's current
- * owner, is rejected without touching the row.
- */
-export function applyLandingHostDocument(
-  document: DraftDocument,
+type LandingHostDocument = Extract<DraftDocument, { kind: "landing" }>;
+
+/** What a landing document does to the row it names. */
+type LandingHostDocumentPlan =
+  | { readonly kind: "refused" }
+  | {
+      readonly kind: "merge";
+      readonly existing: LandingDraftTab;
+      readonly importedEdit: boolean;
+    }
+  | { readonly kind: "row"; readonly next: LandingDraftTab };
+
+function planLandingHostDocument(
+  document: LandingHostDocument,
   content: JsonContent,
-): boolean {
-  if (document.kind !== "landing" || !landingDraftMayRestore(document.draftId))
-    return false;
-  const existing = useLandingDraftStore
-    .getState()
-    .drafts.find((draft) => draft.id === document.draftId);
+  existing: LandingDraftTab | undefined,
+): LandingHostDocumentPlan {
+  if (!landingDraftMayRestore(document.draftId)) return { kind: "refused" };
   // Image reads can finish out of order after subscribe-frame admission.
   // Cloud heads use synthetic revision 0 (unknown), even for a newer head
   // fetched while the owner is offline. Compare only actual host revisions;
@@ -3380,7 +3384,7 @@ export function applyLandingHostDocument(
     document.revision > 0 &&
     existing.hostRevision > document.revision
   )
-    return false;
+    return { kind: "refused" };
   const importedEdit = importedLandingEditWins(
     existing,
     document.lastTouchedAt,
@@ -3389,50 +3393,159 @@ export function applyLandingHostDocument(
   if (
     existing !== undefined &&
     (importedEdit || existing.generation > existing.syncedGeneration)
-  ) {
-    if (importedEdit) {
-      const edit = landingContentEdit(existing);
-      useLandingDraftStore.setState((state) => ({
-        drafts: state.drafts.map((draft) =>
-          draft.id === document.draftId ? { ...draft, ...edit } : draft,
-        ),
-      }));
-    }
-    // A local edit in flight wins on content; the host wins on placement.
-    adoptLandingDraft(document.draftId, document.adoption.hostId);
-    // The document's OWNER, not its adoption host: this records whose
-    // revision `document.revision` is, and the two differ on a replica.
-    landingDraftRememberSynced(
-      document.draftId,
-      document.revision,
-      existing.syncedGeneration,
-      document.ownerHostId,
-    );
-    if (importedEdit) notifyDraftLocalEdit(document.draftId);
-    return true;
+  )
+    return { kind: "merge", existing, importedEdit };
+  return {
+    kind: "row",
+    next: landingRowFromHostDocument(document, content, existing),
+  };
+}
+
+function mergeLandingHostDocument(
+  document: LandingHostDocument,
+  existing: LandingDraftTab,
+  importedEdit: boolean,
+): void {
+  if (importedEdit) {
+    const edit = landingContentEdit(existing);
+    useLandingDraftStore.setState((state) => ({
+      drafts: state.drafts.map((draft) =>
+        draft.id === document.draftId ? { ...draft, ...edit } : draft,
+      ),
+    }));
   }
-  const next = landingRowFromHostDocument(document, content, existing);
-  useLandingDraftStore.setState((state) => {
-    const without = state.drafts.filter((draft) => draft.id !== next.id);
-    const drafts = [...without, next];
-    const activeDraftId =
-      next.closed && state.activeDraftId === next.id
-        ? null
-        : state.activeDraftId;
+  // A local edit in flight wins on content; the host wins on placement.
+  adoptLandingDraft(document.draftId, document.adoption.hostId);
+  // The document's OWNER, not its adoption host: this records whose
+  // revision `document.revision` is, and the two differ on a replica.
+  landingDraftRememberSynced(
+    document.draftId,
+    document.revision,
+    existing.syncedGeneration,
+    document.ownerHostId,
+  );
+  if (importedEdit) notifyDraftLocalEdit(document.draftId);
+}
+
+interface LandingHostRow {
+  readonly document: LandingHostDocument;
+  readonly next: LandingDraftTab;
+}
+
+/**
+ * The store after `rows` land in order, as if each were written alone: a row
+ * replaces its draft and moves to the end, in the order of its last write.
+ */
+function withLandingHostRows(
+  state: LandingDraftStoreState,
+  rows: ReadonlyArray<LandingHostRow>,
+): Pick<LandingDraftStoreState, "drafts" | "activeDraftId" | "resumeDraftId"> {
+  const written = new Map<string, LandingDraftTab>();
+  let { activeDraftId, resumeDraftId } = state;
+  for (const { document, next } of rows) {
+    written.delete(next.id);
+    written.set(next.id, next);
+    if (next.closed && activeDraftId === next.id) activeDraftId = null;
     // A successor of this device's resume draft (a host re-mint, or a fork
     // made on another device) is the same draft to the person: "New task"
     // follows it, as it follows a fork made here (`forkDraft`). The ancestor
     // may already be gone (its tombstone can arrive first), so this matches
     // on the remembered id, not on a row.
-    const resumeDraftId =
-      document.supersedes !== null &&
-      state.resumeDraftId === document.supersedes
-        ? next.id
-        : state.resumeDraftId;
-    return { drafts, activeDraftId, resumeDraftId };
-  });
-  rememberHostDocumentRunSettingsSuccessor(document, next);
+    if (document.supersedes !== null && resumeDraftId === document.supersedes)
+      resumeDraftId = next.id;
+  }
+  const drafts = [
+    ...state.drafts.filter((draft) => !written.has(draft.id)),
+    ...written.values(),
+  ];
+  return { drafts, activeDraftId, resumeDraftId };
+}
+
+/**
+ * Applies a landing document to the store. Returns whether the row was
+ * mutated by it: a retired id, or an older document from the row's current
+ * owner, is rejected without touching the row.
+ */
+export function applyLandingHostDocument(
+  document: DraftDocument,
+  content: JsonContent,
+): boolean {
+  if (document.kind !== "landing") return false;
+  const existing = useLandingDraftStore
+    .getState()
+    .drafts.find((draft) => draft.id === document.draftId);
+  const plan = planLandingHostDocument(document, content, existing);
+  if (plan.kind === "refused") return false;
+  if (plan.kind === "merge") {
+    mergeLandingHostDocument(document, plan.existing, plan.importedEdit);
+    return true;
+  }
+  const row = { document, next: plan.next };
+  useLandingDraftStore.setState((state) => withLandingHostRows(state, [row]));
+  rememberHostDocumentRunSettingsSuccessor(document, plan.next);
   return true;
+}
+
+/**
+ * {@link applyLandingHostDocument} for each document in order, with their
+ * row writes in one store write. Every row of the tab strip reads the landing
+ * store, so a relaunch's listing, which rewrites every draft, would otherwise
+ * reach every tab once per draft. A document that merges into a dirty or
+ * locally edited row is applied alone, after the rows before it are written.
+ * @returns per document, whether a row took it.
+ */
+export function applyLandingHostDocuments(
+  documents: ReadonlyArray<LandingHostDocument>,
+): ReadonlyArray<boolean> {
+  const taken: boolean[] = [];
+  let pending: LandingHostRow[] = [];
+  const pendingById = new Map<string, LandingDraftTab>();
+  let storedById: ReadonlyMap<string, LandingDraftTab> | null = null;
+  const write = (): void => {
+    if (pending.length === 0) return;
+    const rows = pending;
+    pending = [];
+    pendingById.clear();
+    storedById = null;
+    useLandingDraftStore.setState((state) => withLandingHostRows(state, rows));
+    for (const { document, next } of rows)
+      rememberHostDocumentRunSettingsSuccessor(document, next);
+  };
+  for (const document of documents) {
+    storedById ??= firstLandingDraftById(
+      useLandingDraftStore.getState().drafts,
+    );
+    const existing =
+      pendingById.get(document.draftId) ?? storedById.get(document.draftId);
+    const plan = planLandingHostDocument(
+      document,
+      document.portable.content,
+      existing,
+    );
+    if (plan.kind === "refused") {
+      taken.push(false);
+    } else if (plan.kind === "merge") {
+      write();
+      storedById = null;
+      mergeLandingHostDocument(document, plan.existing, plan.importedEdit);
+      taken.push(true);
+    } else {
+      pending.push({ document, next: plan.next });
+      pendingById.set(document.draftId, plan.next);
+      taken.push(true);
+    }
+  }
+  write();
+  return taken;
+}
+
+function firstLandingDraftById(
+  drafts: ReadonlyArray<LandingDraftTab>,
+): ReadonlyMap<string, LandingDraftTab> {
+  const byId = new Map<string, LandingDraftTab>();
+  for (const draft of drafts)
+    if (!byId.has(draft.id)) byId.set(draft.id, draft);
+  return byId;
 }
 
 function rememberHostDocumentRunSettingsSuccessor(

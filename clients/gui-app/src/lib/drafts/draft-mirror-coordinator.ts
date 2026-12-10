@@ -80,6 +80,7 @@ import {
   adoptLandingDraft,
   applyLandingHostDelete,
   applyLandingHostDocument,
+  applyLandingHostDocuments,
   collectLandingDirtyWrites,
   collectUnadoptedLandingDrafts,
   deleteLandingDraftOnHost,
@@ -1304,6 +1305,16 @@ export const LANDING_APPLY_WINDOW_MS = 16;
 
 let landingApplyTurn: Promise<void> | null = null;
 
+interface WaitingLandingRow {
+  readonly document: Extract<DraftDocument, { kind: "landing" }>;
+  readonly stillCurrent: () => boolean;
+  readonly settle: (taken: boolean) => void;
+  readonly fail: (error: unknown) => void;
+}
+
+/** The landing documents waiting for the current turn, in arrival order. */
+let landingTurnRows: WaitingLandingRow[] = [];
+
 /**
  * The window's turn, shared by every landing apply that reaches it before it
  * ends. They resume in the order they arrived, so an older document still
@@ -1313,6 +1324,7 @@ function nextLandingApplyTurn(): Promise<void> {
   landingApplyTurn ??= new Promise((resolve) => {
     setTimeout(() => {
       landingApplyTurn = null;
+      installLandingTurn(landingTurnRows.splice(0));
       resolve();
     }, LANDING_APPLY_WINDOW_MS);
   });
@@ -1495,18 +1507,70 @@ async function installComposerHostDocument(
 }
 
 /** A landing document past its reads: it waits for its turn, then installs. */
-async function installLandingHostDocument(
+function installLandingHostDocument(
   document: Extract<DraftDocument, { kind: "landing" }>,
   stillCurrent: () => boolean,
   onQueued: (() => void) | null,
 ): Promise<boolean> {
-  const turn = nextLandingApplyTurn();
+  const { promise, resolve, reject } = Promise.withResolvers<boolean>();
+  landingTurnRows.push({
+    document,
+    stillCurrent,
+    settle: resolve,
+    fail: reject,
+  });
+  void nextLandingApplyTurn();
   onQueued?.();
-  await turn;
-  // The owner first: the retirement check binds deletes to the current account.
-  if (applyWasAbandoned(stillCurrent, document)) return false;
-  // Re-checked after the turn: a delete routed meanwhile retired it.
-  if (rejectRetiredDraftDocument(document)) return false;
+  return promise;
+}
+
+/**
+ * Installs a turn's landing documents in arrival order, the plain ones in one
+ * store write (`applyLandingHostDocuments`). A successor of another draft
+ * re-keys or inherits that draft's tab, so it installs on its own, after the
+ * rows before it. A row whose check throws fails alone; a failed write fails
+ * the rows written with it.
+ */
+function installLandingTurn(rows: ReadonlyArray<WaitingLandingRow>): void {
+  let plain: WaitingLandingRow[] = [];
+  const installPlain = (): void => {
+    if (plain.length === 0) return;
+    const batch = plain;
+    plain = [];
+    try {
+      const taken = applyLandingHostDocuments(batch.map((row) => row.document));
+      batch.forEach((row, index) => {
+        row.settle(taken[index] ?? false);
+      });
+    } catch (error: unknown) {
+      for (const row of batch) row.fail(error);
+    }
+  };
+  for (const row of rows) {
+    try {
+      // The owner first: the retirement check binds deletes to the current
+      // account. Re-checked after the turn: a delete routed meanwhile retired it.
+      if (
+        applyWasAbandoned(row.stillCurrent, row.document) ||
+        rejectRetiredDraftDocument(row.document)
+      ) {
+        row.settle(false);
+      } else if (row.document.supersedes === null) {
+        plain.push(row);
+      } else {
+        installPlain();
+        row.settle(installLandingSuccessor(row.document));
+      }
+    } catch (error: unknown) {
+      row.fail(error);
+    }
+  }
+  installPlain();
+}
+
+function installLandingSuccessor(
+  document: Extract<DraftDocument, { kind: "landing" }>,
+): boolean {
   // A re-key moves the row to this document's id; the row is live and its
   // hashes are rooted under the new identity.
   if (rekeyLandingTabInPlace(document)) return true;
@@ -2362,6 +2426,7 @@ export function resetDraftMirrorCoordinatorForTests(): void {
   cloudIngestSeq = 0;
   cloudIngestSeqByDraft.clear();
   landingApplyTurn = null;
+  landingTurnRows = [];
   cloudSweepFenceByRow.clear();
   cloudSweepFenceByDraftId.clear();
   cloudDraftHeads.clear();
