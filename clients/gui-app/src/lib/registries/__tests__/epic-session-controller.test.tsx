@@ -24531,8 +24531,17 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
                   fragment,
                   "expected the held source body during stale capture",
                 );
+                expect(artifactParagraphTexts(fragment)).toEqual([
+                  PUBLISHED,
+                  A_WORD,
+                ]);
                 appendArtifactParagraph(fragment, editDuringRead);
-                await flushSource(rig);
+                const sourceWorker = rig.spy.workers.at(0);
+                assertTestFixture(
+                  sourceWorker,
+                  "expected the computer's worker",
+                );
+                await sourceWorker.flush();
                 return value;
               });
               return {
@@ -24613,12 +24622,12 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
           await flushSource(rig);
           await flushSuccessor(pool);
           await waitFor(() => expect(sentOnLane(pool, guid)).toHaveLength(1));
-          expect(await expectCarriedOnce(rig, served, concurrentWord)).toEqual([
-            PUBLISHED,
-            A_WORD,
-            B_WORD,
-            concurrentWord,
-          ]);
+          const carried = await expectCarriedOnce(rig, served, concurrentWord);
+          expect(carried.slice(0, 2)).toEqual([PUBLISHED, A_WORD]);
+          // B's edit and the held source edit are concurrent Yjs siblings.
+          expect(carried.slice(2).sort()).toEqual(
+            [B_WORD, concurrentWord].sort(),
+          );
           expect(writer.suspensions).not.toContain(true);
           expect(sentOnLane(pool, guid)).toHaveLength(1);
         });
