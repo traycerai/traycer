@@ -217,8 +217,8 @@ function withOwnWrite(
 
 /**
  * Only a row holding the value this editor's own save wrote moves the base; a
- * row with another value leaves it, so the next edit is refused as stale. A
- * read answered after a later save moved the same row's base leaves it there.
+ * row with another value leaves it. A read answered after a later save moved
+ * the same row's base leaves it there.
  */
 async function keepOwnWrite(
   scope: SaveScope,

@@ -1101,7 +1101,7 @@ Personal and team page is (`PersonalPageFrame`). In a pool
 build, configuration read families use the pool requester's readiness,
 capabilities and cache identity even with no selected computer. This includes
 running computers, items, MCP servers, plans, secrets and member dialogs;
-host-owned status, local values and held-item reviews retain their target host.
+host-owned status, local values and retrospective evidence retain their target host.
 The MCP servers page (`environment-mcp-servers.tsx`) lists every server once
 from `environment.configuration.mcpServers.list`. The list is headed **Connected
 servers**, with **Add a server** at the end of that heading, including on the
