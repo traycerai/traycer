@@ -1,5 +1,10 @@
+import type { WritePress } from "@/hooks/use-write-press";
+
 type DraftLocalEditListener = (draftId: string) => void;
-type DraftLocalDeleteListener = (draftId: string) => void;
+type DraftLocalDeleteListener = (
+  draftId: string,
+  press: WritePress | null,
+) => void;
 type DraftLocalFlushListener = (draftId: string) => void;
 
 type LandingPlacementHostReader = () => string | null;
@@ -47,8 +52,11 @@ export function notifyDraftLocalEdit(draftId: string): void {
   editListener?.(draftId);
 }
 
-export function notifyDraftLocalDelete(draftId: string): void {
-  deleteListener?.(draftId);
+export function notifyDraftLocalDelete(
+  draftId: string,
+  press: WritePress | null,
+): void {
+  deleteListener?.(draftId, press);
 }
 
 /** Flush the pending upsert on draft close / reopen. */

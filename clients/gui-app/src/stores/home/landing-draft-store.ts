@@ -1222,7 +1222,7 @@ function destroyLandingDraft(
     !retireAfterLaunch &&
     closing.adoption.state === "adopted"
   ) {
-    notifyDraftLocalDelete(id);
+    notifyDraftLocalDelete(id, null);
   }
   set({
     drafts: drafts.filter((d) => d.id !== id),
@@ -3196,7 +3196,7 @@ export function deleteLandingDraftOnHost(
   pruneRecoveryDraft(draftId);
   draftRuntimeRegistry.close(draftId);
   // Routed while the row still exists; the receipt names the host.
-  notifyDraftLocalDelete(draftId);
+  notifyDraftLocalDelete(draftId, null);
   useLandingDraftStore.setState({
     drafts: drafts.filter((d) => d.id !== draftId),
     activeDraftId: activeDraftId === draftId ? null : activeDraftId,
