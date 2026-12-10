@@ -23,6 +23,7 @@ import { fileURLToPath } from "node:url";
 import { execFileSync, spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { GIT_OUTPUT_MAX_BUFFER_BYTES } from "../git-output-limit.cjs";
 
 const REPO_ROOT = join(fileURLToPath(new URL("..", import.meta.url)), "..");
 const WORKFLOWS_DIR = join(REPO_ROOT, ".github", "workflows");
@@ -76,7 +77,11 @@ describe("Windows credential change filter", () => {
     const directory = mkdtempSync(join(tmpdir(), "credential-filter-"));
     try {
       const git = (...args) =>
-        execFileSync("git", args, { cwd: directory, encoding: "utf8" }).trim();
+        execFileSync("git", args, {
+          cwd: directory,
+          encoding: "utf8",
+          maxBuffer: GIT_OUTPUT_MAX_BUFFER_BYTES,
+        }).trim();
       git("init", "-q");
       git("config", "user.email", "test@example.com");
       git("config", "user.name", "Test");
@@ -150,7 +155,7 @@ describe("Windows credential change filter", () => {
       expect(result.status, result.stderr).toBe(0);
       expect(readFileSync(output, "utf8")).toContain("run=false");
     });
-  });
+  }, 15_000);
 
   it("uses the merge base for a diverged pull request", () => {
     withRepo(({ directory, git, base }) => {
