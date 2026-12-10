@@ -2818,7 +2818,7 @@ export class HostController {
       isConvergeReady,
       publishStartGrant,
       target,
-      null,
+      downOnlyStart === null ? null : { kind: "recover-down" },
     );
     if (second.kind !== "retryable-readiness-timeout") return second;
     return this.failedAfterServiceCycle(second.message);
@@ -3435,7 +3435,7 @@ export class HostController {
           postCommitContinuation,
           false,
           null,
-          false,
+          afterRegister !== null,
         ),
     );
     if (outcome.kind === "nonterminal-attempt") {
@@ -4483,20 +4483,8 @@ export class HostController {
     const ensure = await this.runPackagedMacBytesEnsure(force, keepInstalled);
     if (ensure.kind === "refused") return ensure.outcome;
     const result = ensure.result;
-    // Bytes-only ensure never starts the service itself - skip the
-    // activation cycle ONLY when nothing changed (`action === "noop"`), the
-    // caller didn't force it, AND the host is already reachable, modulo one
-    // opportunistic check: apply a pending LaunchAgent revision if the host
-    // has been idle since it was last cycled (see
-    // `applyPendingLoginItemRevisionIfIdle`). Fixup B6: this used to key
-    // off reachability ALONE - a live OLD process (still running the
-    // pre-ensure version) made "reachable" true regardless of what `action`
-    // just reported, so newly installed bytes never got activated, and an
-    // explicit `force: true` was silently dropped the moment any host
-    // (stale or not) happened to already be up. `action`/`force` now both
-    // override "already reachable"; otherwise drive the same locked
-    // register cycle `activateInstalled` uses so SMAppService (re-)starts
-    // it and picks up the plist revision.
+    // A no-op can leave only startup or a pending LaunchAgent revision to
+    // finish. A missed probe is common while another holder is starting it.
     if (
       result.action === "noop" &&
       !force &&
@@ -4515,6 +4503,7 @@ export class HostController {
           value: { running: true, version: runningRuntimeVersion },
         };
       }
+      return this.startOrAwaitInstalledHost();
     }
     return this.activatePackagedMacForConverge(force, null);
   }
@@ -4584,8 +4573,20 @@ export class HostController {
       this.reachabilityProbe,
     );
     return version === null
-      ? this.activatePackagedMacForConverge(false, null)
+      ? this.startOrAwaitInstalledHost()
       : { kind: "ok", value: { running: true, version } };
+  }
+
+  private async startOrAwaitInstalledHost(): Promise<
+    MutationOutcome<ConvergeReadyOk>
+  > {
+    const start = await this.activatePackagedMacForConverge(false, {
+      kind: "recover-down",
+    });
+    return start.kind === "deferred" &&
+      start.message === HOST_NO_LONGER_DOWN.message
+      ? this.awaitHostStartedElsewhere()
+      : start;
   }
 
   /**

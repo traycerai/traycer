@@ -17946,6 +17946,62 @@ describe("the packaged-Mac park kickstart, and CLI-owned --defer-if-parked", () 
     });
   }
 
+  it("does not boot out a fresh reachable host while a no-op convergence waits for the lock", async () => {
+    vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+    writeInstallRecord("production", {
+      version: RC_INSTALLED_VERSION,
+      runtimeVersion: RC_INSTALLED_VERSION,
+    });
+    writePidMetadata("production", {
+      version: RC_INSTALLED_VERSION,
+      pid: process.pid,
+    });
+    vi.mocked(waitForHostReady).mockResolvedValue({
+      ready: true,
+      version: RC_INSTALLED_VERSION,
+      pid: process.pid,
+      startedAt: "2026-01-01T00:00:00.000Z",
+      reason: "ready",
+    });
+    const lockRequested = deferred<void>();
+    let reachable = false;
+    const controller = newControllerWithReachability(
+      "production",
+      async () => reachable,
+    );
+    stageEnsureNoopAnd(async () => ({ data: {} }));
+    const held = await acquireDesktopCliLock({
+      lockPath: cliLockPath("production"),
+      reason: "queued-noop-recovery-test",
+      waitMs: 0,
+      pollIntervalMs: 10,
+    });
+    if (held.kind !== "acquired") throw new Error("could not hold CLI lock");
+
+    updateLockAsk.onAsk = (reason) => {
+      if (reason === "host-controller-activate") lockRequested.resolve();
+    };
+    try {
+      const convergence = controller.convergeReady(
+        false,
+        { kind: "background" },
+        "pinned-minimum",
+      );
+      await lockRequested.promise;
+      reachable = true;
+      await held.handle.release();
+      await expect(convergence).resolves.toEqual({
+        kind: "ok",
+        value: { running: true, version: RC_INSTALLED_VERSION },
+      });
+      expect(unregisterHostLoginItemGuarded).not.toHaveBeenCalled();
+      expect(registerHostLoginItem).not.toHaveBeenCalled();
+    } finally {
+      updateLockAsk.onAsk = null;
+      await held.handle.release();
+    }
+  });
+
   it("(r1) linked teardown, job loaded: `waiting-for-work` starts through `host service start`", async () => {
     const { controller, comeUp } = stageParkedHostDownMutable();
     rcWriteAttemptRecord(
