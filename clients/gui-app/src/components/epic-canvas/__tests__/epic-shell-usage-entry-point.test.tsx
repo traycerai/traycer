@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import * as Y from "yjs";
@@ -20,6 +20,14 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
+import { TestRouterProvider } from "@/__tests__/with-test-router";
+import { EpicUsageEntryPoint } from "@/components/epic-canvas/panels/epic-usage-entry-point";
+import {
+  clearSandboxUsage,
+  openSandboxUsage,
+  useSandboxUsageNavigation,
+} from "@/stores/sandboxes/sandbox-usage-navigation";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { EpicShell } from "@/components/epic-canvas/epic-shell";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TestEpicSessionTab } from "@/lib/registries/test-support/test-epic-session-tab";
@@ -138,6 +146,7 @@ function emptyWorktreeListResponse(): WorktreeListResponse {
 }
 
 const usageSummaryCallCount = { current: 0 };
+const sandboxSummaryCallCount = { current: 0 };
 /** Every `host.usage.summary` request payload this suite has seen, in order. */
 const usageSummaryRequests: UsageSummaryRequest[] = [];
 
@@ -155,6 +164,14 @@ const liveHostClientSpine = new HostClient<HostRpcRegistry>({
         usageSummaryCallCount.current += 1;
         usageSummaryRequests.push(request);
         return pricedUsageSummaryResponse();
+      },
+      "host.usage.sandboxSummary": () => {
+        sandboxSummaryCallCount.current += 1;
+        return {
+          window: { fromAtMs: 0, toAtMs: 1 },
+          coverage: "complete",
+          sandboxes: [],
+        };
       },
       "worktree.listAllForHost": () => emptyWorktreeListResponse(),
     },
@@ -183,7 +200,7 @@ vi.mock("@/lib/host", async (importOriginal) => {
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (hostId: string | null) =>
-    hostId === HOST_ID ? liveHostClient : null,
+    hostId === null || hostId === HOST_ID ? liveHostClient : null,
 }));
 
 // The app-wide EFFECTIVE host, kept MOVABLE so one arm below can pull it away
@@ -344,16 +361,56 @@ describe("<EpicShell /> usage entry point - real host RPC round trip", () => {
     window.localStorage.clear();
     __getOpenEpicRegistryForTests().disposeAll();
     usageSummaryCallCount.current = 0;
+    sandboxSummaryCallCount.current = 0;
     usageSummaryRequests.length = 0;
+    clearSandboxUsage();
     effectiveHostId.current = HOST_ID;
   });
 
   afterEach(() => {
     cleanup();
+    clearSandboxUsage();
+    useAuthStore.setState({ status: "signed-out", contextMetadata: null });
     __getOpenEpicRegistryForTests().disposeAll();
     // RESTORED, not nulled - see `previousWorkerFactory`.
     __setEpicRuntimeWorkerFactoryForTests(previousWorkerFactory);
     resetNegotiatedManifests();
+  });
+
+  it("opens selected sandbox usage without borrowing the effective host when the session host is unresolved", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    effectiveHostId.current = HOST_ID;
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-fixture-1", username: "viewer" },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TestRouterProvider>
+          <TooltipProvider>
+            <EpicUsageEntryPoint epicId={EPIC_ID} />
+          </TooltipProvider>
+        </TestRouterProvider>
+      </QueryClientProvider>,
+    );
+    expect(screen.queryByTestId("epic-usage-entry-point")).toBeNull();
+    act(() =>
+      openSandboxUsage(EPIC_ID, "sandbox-selected", "Selected sandbox"),
+    );
+    expect(await screen.findByRole("dialog")).toBeDefined();
+    expect(
+      await screen.findByRole("heading", { name: "Selected sandbox" }),
+    ).toBeDefined();
+    expect(useSandboxUsageNavigation.getState().request).toMatchObject({
+      epicId: EPIC_ID,
+      sandboxId: "sandbox-selected",
+    });
+    expect(screen.queryByTestId("epic-usage-entry-point")).toBeNull();
+    expect(usageSummaryCallCount.current).toBe(0);
+    expect(sandboxSummaryCallCount.current).toBe(0);
+    queryClient.clear();
   });
 
   it("renders a numberless entry point once the session is live and the host has negotiated host.usage.summary - never fetching ambiently", async () => {

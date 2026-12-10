@@ -162,7 +162,7 @@ export function buildUsageTooltipHtml(
   entries: readonly UsageTooltipEntry[],
   metric: UsageMetric,
 ): string {
-  const nonZero = entries.filter((entry) => entry.value > 0);
+  const nonZero = entries.filter((entry) => entry.value !== 0);
   const header = `<div style="font-weight:500;margin-bottom:2px">${escapeHtml(day)}</div>`;
   if (nonZero.length === 0) {
     return `${header}<div style="opacity:0.7">No usage</div>`;

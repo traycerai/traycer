@@ -10,11 +10,16 @@ import { useTaskHosts } from "@/hooks/epic/use-task-hosts-query";
 
 /** What the task's hosts read as: nothing, a retryable failure, or the hosts. */
 export type TaskHostsView =
-  | { readonly kind: "none" }
+  | { readonly kind: "none"; readonly resolved?: true }
   | { readonly kind: "error"; readonly retry: () => void }
-  | { readonly kind: "hosts"; readonly hosts: readonly TaskHostRow[] };
+  | {
+      readonly kind: "hosts";
+      readonly hosts: readonly TaskHostRow[];
+      readonly stale?: true;
+    };
 
 const NO_TASK_HOSTS: TaskHostsView = { kind: "none" };
+const EMPTY_TASK_HOSTS: TaskHostsView = { kind: "none", resolved: true };
 
 /**
  * The task's hosts as the Agents panel's reach marks and the composer's mirror
@@ -35,17 +40,25 @@ export function useTaskHostsView(epicId: string): TaskHostsView {
   const withheld = !cloudAuthorized || viewerUserId.length === 0;
   const { data, refetch } = hosts;
   const failed = hosts.isError && hosts.error.code !== "E_HOST_UNSUPPORTED";
+  const refused =
+    hosts.isError &&
+    (hosts.error.code === "FORBIDDEN" || hosts.error.code === "UNAUTHORIZED");
   // The same state gives the same object, so a context carrying the view
   // re-renders its readers only when the view changes.
   const own = useMemo<TaskHostsView>(() => {
     if (withheld) return NO_TASK_HOSTS;
+    if (refused) return { kind: "error", retry: () => void refetch() };
     if (data !== undefined) {
-      return data.hosts.length === 0
-        ? NO_TASK_HOSTS
-        : { kind: "hosts", hosts: data.hosts };
+      if (data.hosts.length === 0)
+        return hosts.isError ? NO_TASK_HOSTS : EMPTY_TASK_HOSTS;
+      return {
+        kind: "hosts",
+        hosts: data.hosts,
+        ...(hosts.isError ? { stale: true } : {}),
+      };
     }
     if (failed) return { kind: "error", retry: () => void refetch() };
     return NO_TASK_HOSTS;
-  }, [withheld, data, failed, refetch]);
-  return held ?? own;
+  }, [withheld, refused, data, failed, hosts.isError, refetch]);
+  return withheld ? NO_TASK_HOSTS : (held ?? own);
 }

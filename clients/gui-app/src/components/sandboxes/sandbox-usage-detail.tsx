@@ -1,0 +1,618 @@
+import { queryOptions, useQuery } from "@tanstack/react-query";
+import { useHostBinding } from "@/lib/host";
+import { useSandboxReadsEnabled } from "@/hooks/sandboxes/use-sandbox-list-query";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
+import { sandboxQueryKeys } from "@/lib/query-keys";
+import { useEffect, useState, type ReactNode } from "react";
+import { type ResourcesProjectionPayload } from "@traycer-clients/shared/host-transport/resources-stream-client";
+import { acquireSharedGlobalResourceStream } from "@/stores/resources/shared-global-resource-stream";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import { sandboxRowStateWord } from "@traycer/protocol/host/host-status";
+import type { TaskHostRow } from "@traycer/protocol/host/task-host-summary";
+import { Button } from "@/components/ui/button";
+import { useSurfaceHostStreamBinding } from "@/hooks/host/use-surface-host-stream-binding";
+import { type TaskHostsView } from "@/hooks/epic/use-task-hosts-view";
+import {
+  useTaskSandboxRows,
+  type TaskSandboxRows,
+} from "@/hooks/sandboxes/use-task-sandbox-rows";
+import { useSandboxCost } from "@/hooks/sandboxes/use-sandbox-cost-query";
+import { useSandboxGuestReading } from "@/hooks/sandboxes/use-sandbox-guest-reading";
+import { formatSandboxMillicredits } from "@/lib/usage-analytics/format-sandbox-millicredits";
+import { formatSandboxUsageMinutes } from "@/lib/sandboxes/format-usage-duration";
+import { useSampledNow } from "@/lib/relative-time";
+import { UsageDailyChart } from "@/components/usage-analytics/usage-daily-chart";
+import { buildUsageSeriesScale } from "@/lib/usage-analytics/usage-series-scale";
+import { lastNCalendarDays } from "@/lib/usage-analytics/day-window";
+import { getViewerTimeZone } from "@/lib/usage-analytics/viewer-timezone";
+import { formatCpuPercent } from "@/lib/resources/format-resource-usage";
+import { formatMemoryBytesOrUnavailable } from "@/lib/resources/memory-metric";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import type { StreamRuntimeBinding } from "@/lib/host/stream-runtime-context";
+import type {
+  GuestResourceSnapshotWire,
+  OwnerResourceSnapshotWireV15,
+  ResourceOwnerKindWireV14,
+} from "@traycer/protocol/host/resources/subscribe";
+import {
+  openSandboxUsage,
+  useSandboxUsageNavigation,
+} from "@/stores/sandboxes/sandbox-usage-navigation";
+
+interface SandboxUsageDetailProps {
+  readonly epicId: string;
+  readonly sandboxId: string;
+  readonly lifetimeAwakeMinutes?: number | null;
+  readonly dailyCharges?: SandboxDailyCharges | null;
+  readonly taskData?: TaskSandboxRows;
+}
+
+export function SandboxUsageDetail(props: SandboxUsageDetailProps): ReactNode {
+  return props.taskData === undefined ? (
+    <StandaloneSandboxUsageDetail {...props} />
+  ) : (
+    <SandboxUsageDetailContent {...props} taskData={props.taskData} />
+  );
+}
+
+function StandaloneSandboxUsageDetail(
+  props: SandboxUsageDetailProps,
+): ReactNode {
+  const taskData = useTaskSandboxRows(props.epicId);
+  return <SandboxUsageDetailContent {...props} taskData={taskData} />;
+}
+
+function SandboxUsageDetailContent(
+  props: SandboxUsageDetailProps & { readonly taskData: TaskSandboxRows },
+): ReactNode {
+  const { hosts, taskRows, selected, hint, reportingAllowed } =
+    useSandboxDetailView(props.sandboxId, props.taskData);
+  return (
+    <div className="space-y-4">
+      <div className="grid gap-4 @lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+        <aside className="min-w-0 space-y-2">
+          <h3 className="text-ui-sm font-semibold">Sandboxes in this task</h3>
+          {hosts.kind !== "hosts" &&
+          !(hosts.kind === "none" && hosts.resolved === true) ? (
+            <p className="text-ui-xs text-muted-foreground">Unavailable</p>
+          ) : null}
+          {taskRows.map((row) => (
+            <Button
+              key={row.id}
+              type="button"
+              variant={row.id === props.sandboxId ? "secondary" : "ghost"}
+              size="sm"
+              className="w-full justify-start"
+              onClick={() =>
+                openSandboxUsage(props.epicId, row.id, row.displayName)
+              }
+            >
+              <span>{row.displayName}</span>
+              <span className="ml-auto text-muted-foreground">
+                {sandboxRowStateWord(row)}
+              </span>
+            </Button>
+          ))}
+        </aside>
+        {selected === null ? (
+          <div>
+            <h3 className="text-ui-sm font-semibold">{hint ?? "Sandbox"}</h3>
+            <p className="text-ui-sm text-muted-foreground">
+              Sandbox information unavailable.
+            </p>
+          </div>
+        ) : (
+          <SelectedSandbox
+            key={selected.id}
+            summary={selected}
+            epicId={props.epicId}
+            lifetimeAwakeMinutes={
+              reportingAllowed ? (props.lifetimeAwakeMinutes ?? null) : null
+            }
+            dailyCharges={
+              reportingAllowed ? (props.dailyCharges ?? null) : null
+            }
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+interface SandboxDetailView {
+  readonly hosts: TaskHostsView;
+  readonly taskRows: readonly SandboxSummary[];
+  readonly selected: SandboxSummary | null;
+  readonly hint: string | null;
+  readonly reportingAllowed: boolean;
+}
+
+function useSandboxDetailView(
+  sandboxId: string,
+  taskData: TaskSandboxRows,
+): SandboxDetailView {
+  const { hosts, rows, taskRows, listResolved, listError } = taskData;
+  const enabled = useSandboxReadsEnabled();
+  const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
+  const authorizedSelection = useSelectedSandbox(sandboxId, rows);
+  // An errored list can retain newer lifecycle evidence than the detail read.
+  // Withhold the selection until the list succeeds again.
+  const currentSelection = listError ? null : authorizedSelection;
+  const hint = useSandboxUsageNavigation((state) =>
+    enabled &&
+    userId !== null &&
+    state.request?.viewerId === userId &&
+    state.request.sandboxId === sandboxId
+      ? state.request.name
+      : null,
+  );
+  const origin = useSandboxUsageNavigation((state) =>
+    enabled &&
+    userId !== null &&
+    state.request?.viewerId === userId &&
+    state.request.sandboxId === sandboxId
+      ? state.request.origin
+      : undefined,
+  );
+  const listed = rows.some((row) => row.id === sandboxId);
+  const taskHost =
+    hosts.kind === "hosts" && currentSelection !== null
+      ? hosts.hosts.find((row) => row.hostId === currentSelection.hostId)
+      : undefined;
+  const selected = useBoundSandboxSelection({
+    currentSelection,
+    taskHost,
+    listed,
+    listResolved,
+    origin,
+  });
+  return {
+    hosts,
+    taskRows,
+    selected,
+    hint,
+    reportingAllowed:
+      selected !== null &&
+      taskHost !== undefined &&
+      taskHost.sandboxEnd === null,
+  };
+}
+
+function useBoundSandboxSelection(input: {
+  readonly currentSelection: SandboxSummary | null;
+  readonly taskHost: TaskHostRow | undefined;
+  readonly listed: boolean;
+  readonly listResolved: boolean;
+  readonly origin: "card" | "task" | undefined;
+}): SandboxSummary | null {
+  const [wasTaskBound, setWasTaskBound] = useState(false);
+  const [wasListed, setWasListed] = useState(false);
+  const [omission, setOmission] = useState(false);
+  const taskBound = input.taskHost !== undefined;
+  if (taskBound && !wasTaskBound) setWasTaskBound(true);
+  if (input.listed && !wasListed) setWasListed(true);
+  const currentOmission = wasListed && !input.listed;
+  if (input.listResolved && currentOmission !== omission)
+    setOmission(currentOmission);
+  const listOmitted = input.listResolved ? currentOmission : omission;
+  const ended = taskHostEnded(input.taskHost);
+  const allowed = taskBound || (input.origin === "card" && !wasTaskBound);
+  return allowed && !ended && !listOmitted ? input.currentSelection : null;
+}
+
+function taskHostEnded(host: TaskHostRow | undefined): boolean {
+  return host !== undefined && host.sandboxEnd !== null;
+}
+
+function useSelectedSandbox(
+  sandboxId: string,
+  rows: readonly SandboxSummary[],
+): SandboxSummary | null {
+  const auth = useHostBinding()?.auth ?? null;
+  const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
+  const enabled = useSandboxReadsEnabled();
+  const selectedQuery = useQuery(
+    queryOptions({
+      queryKey: sandboxQueryKeys.detail(auth, userId, sandboxId),
+      meta: signInReadMeta(userId, null),
+      enabled: enabled && auth !== null && userId !== null,
+      retry: false,
+      queryFn: async () => {
+        if (auth === null) return null;
+        const result = await auth.getSandbox(sandboxId);
+        return result.kind === "ok" ? result.sandbox : null;
+      },
+    }),
+  );
+  const authorizedSelection =
+    !enabled ||
+    userId === null ||
+    selectedQuery.isFetching ||
+    selectedQuery.isError
+      ? null
+      : (selectedQuery.data ?? null);
+  const listedSelection = rows.find((row) => row.id === sandboxId);
+  if (authorizedSelection === null) return null;
+  if (listedSelection === undefined) return authorizedSelection;
+  if (listedSelection.hostId !== authorizedSelection.hostId) return null;
+  if (listedSelection.lastTransitionAt > authorizedSelection.lastTransitionAt)
+    return listedSelection;
+  if (listedSelection.lastTransitionAt < authorizedSelection.lastTransitionAt)
+    return authorizedSelection;
+  return listedSelection.state === authorizedSelection.state
+    ? listedSelection
+    : null;
+}
+
+interface SelectedSandboxProps {
+  readonly summary: SandboxSummary;
+  readonly epicId: string;
+  readonly lifetimeAwakeMinutes: number | null;
+  readonly dailyCharges: SandboxDailyCharges | null;
+}
+
+function SelectedSandbox(props: SelectedSandboxProps): ReactNode {
+  return props.summary.state === "awake" ? (
+    <AwakeSelectedSandbox {...props} />
+  ) : (
+    <SelectedSandboxContent {...props} binding={null} />
+  );
+}
+
+function AwakeSelectedSandbox(props: SelectedSandboxProps): ReactNode {
+  const binding = useSurfaceHostStreamBinding(props.summary.hostId);
+  return <SelectedSandboxContent {...props} binding={binding} />;
+}
+
+function SelectedSandboxContent(
+  props: SelectedSandboxProps & {
+    readonly binding: StreamRuntimeBinding | null;
+  },
+): ReactNode {
+  const { summary } = props;
+  const cost = useSandboxCost(summary, true);
+  return (
+    <section className="min-w-0 space-y-4">
+      <div>
+        <h3 className="text-ui-sm font-semibold">{summary.displayName}</h3>
+        <p className="text-ui-xs text-muted-foreground">
+          {summary.state} · {summary.os} · {summary.cpus} vCPU
+        </p>
+      </div>
+      <div className="grid grid-cols-3 gap-2 text-ui-sm">
+        {summary.state === "awake" ? (
+          <SelectedGuestMetrics
+            hostId={summary.hostId}
+            binding={props.binding}
+          />
+        ) : (
+          <GuestMetricValues guest={null} />
+        )}
+        <div>
+          <span className="block text-muted-foreground">Awake</span>
+          {summary.state === "awake" ? (
+            <CurrentAwakeDuration since={summary.lastTransitionAt} />
+          ) : (
+            "Unavailable"
+          )}
+        </div>
+      </div>
+      {summary.state === "awake" ? (
+        <SandboxProcesses
+          hostId={summary.hostId}
+          epicId={props.epicId}
+          binding={props.binding}
+        />
+      ) : (
+        <p className="text-ui-sm text-muted-foreground">
+          {summary.state === "suspended" || summary.state === "stopped"
+            ? "Not running"
+            : "Running processes unavailable."}
+        </p>
+      )}
+      <section className="space-y-2">
+        <h4 className="text-ui-sm font-semibold">Cost</h4>
+        <div className="text-ui-sm">
+          Total awake time
+          <br />
+          {props.lifetimeAwakeMinutes === null
+            ? "Unavailable"
+            : formatSandboxUsageMinutes(props.lifetimeAwakeMinutes)}
+        </div>
+        {cost.data === null || cost.data === undefined || cost.isError ? (
+          <p className="text-ui-sm text-muted-foreground">Cost unavailable.</p>
+        ) : (
+          <div className="flex flex-wrap gap-4 text-ui-sm">
+            <div>
+              Latest daily estimate (UTC)
+              <br />
+              {formatSandboxMillicredits(cost.data.todayMillicredits)}
+            </div>
+            <div>
+              Charged since{" "}
+              {new Date(cost.data.charged.sinceCreatedAt).toLocaleDateString()}
+              <br />
+              {formatSandboxMillicredits(
+                cost.data.charged.computeMillicredits +
+                  cost.data.charged.storageMillicredits,
+              )}
+            </div>
+            <div>
+              Current rate
+              <br />
+              {`${formatSandboxMillicredits(cost.data.currentRateMillicreditsPerHour)} an hour`}
+            </div>
+          </div>
+        )}
+        <SandboxDailyChargeChart charges={props.dailyCharges} />
+      </section>
+    </section>
+  );
+}
+
+function CurrentAwakeDuration(props: { readonly since: number }): ReactNode {
+  const now = useSampledNow();
+  return formatSandboxUsageMinutes(
+    Math.floor(Math.max(0, now - props.since) / 60_000),
+  );
+}
+
+function SelectedGuestMetrics(props: {
+  readonly hostId: string;
+  readonly binding: StreamRuntimeBinding | null;
+}): ReactNode {
+  const instance =
+    props.binding?.hostId === props.hostId
+      ? props.binding.wsStreamClient.instanceId
+      : null;
+  const reading = useSandboxGuestReading(props.hostId, true, instance);
+  return <GuestMetricValues guest={reading?.guest ?? null} />;
+}
+
+function GuestMetricValues(props: {
+  readonly guest: GuestResourceSnapshotWire | null;
+}): ReactNode {
+  const guest = props.guest;
+  return (
+    <>
+      <div>
+        <span className="block text-muted-foreground">CPU</span>
+        {guest?.cpuPercent === null || guest?.cpuPercent === undefined
+          ? "Unavailable"
+          : formatCpuPercent(guest.cpuPercent)}
+      </div>
+      <div>
+        <span className="block text-muted-foreground">Memory</span>
+        {formatMemoryBytesOrUnavailable(guest?.memoryUsedBytes ?? null)}
+      </div>
+    </>
+  );
+}
+
+export interface SandboxDailyCharges {
+  readonly coverage: "complete" | "partial";
+  readonly days: readonly {
+    readonly date: string;
+    readonly settledAmountMc: number;
+  }[];
+  readonly windowDays: number;
+  readonly fromAtMs: number;
+  readonly toAtMs: number;
+}
+
+const SANDBOX_CHART_SCALE = buildUsageSeriesScale(["Sandbox"]);
+
+function SandboxDailyChargeChart(props: {
+  readonly charges: SandboxDailyCharges | null;
+}): ReactNode {
+  const charges = props.charges;
+  if (
+    charges === null ||
+    charges.coverage !== "complete" ||
+    charges.toAtMs <= charges.fromAtMs
+  )
+    return (
+      <div>
+        <h4 className="text-ui-sm font-semibold">Daily sandbox cost</h4>
+        <p className="text-ui-sm text-muted-foreground">Unavailable</p>
+      </div>
+    );
+  const amounts = new Map(
+    charges.days.map((day) => [day.date, day.settledAmountMc]),
+  );
+  const timezone = getViewerTimeZone();
+  const firstDay = lastNCalendarDays(1, timezone, charges.fromAtMs)[0];
+  const dates = lastNCalendarDays(
+    charges.windowDays,
+    timezone,
+    charges.toAtMs - 1,
+  ).filter((day) => day >= firstDay);
+  const columns = dates.map((day) => {
+    const total = (amounts.get(day) ?? 0) / 1000;
+    return { day, total, segments: [{ seriesKey: "Sandbox", value: total }] };
+  });
+  return (
+    <section className="space-y-2">
+      <h4 className="text-ui-sm font-semibold">Daily sandbox cost</h4>
+      <UsageDailyChart
+        columns={columns}
+        scale={SANDBOX_CHART_SCALE}
+        metric="cost"
+        groupBy="sandbox"
+        formatValue={(value) =>
+          formatSandboxMillicredits(Math.round(value * 1000))
+        }
+      />
+    </section>
+  );
+}
+
+function SandboxProcesses(props: {
+  readonly hostId: string;
+  readonly epicId: string;
+  readonly binding: StreamRuntimeBinding | null;
+}): ReactNode {
+  const binding = props.binding;
+  if (binding === null || binding.hostId !== props.hostId)
+    return (
+      <p className="text-ui-sm text-muted-foreground">
+        Running processes unavailable.
+      </p>
+    );
+  return (
+    <SandboxProcessStream
+      key={binding.wsStreamClient.instanceId}
+      binding={binding}
+      epicId={props.epicId}
+    />
+  );
+}
+
+function SandboxProcessStream(props: {
+  readonly binding: StreamRuntimeBinding;
+  readonly epicId: string;
+}): ReactNode {
+  const { binding } = props;
+  const [projection, setProjection] =
+    useState<ResourcesProjectionPayload | null>(null);
+  const [unavailable, setUnavailable] = useState(false);
+  const [incompatible, setIncompatible] = useState(false);
+  useEffect(() => {
+    let closed = false;
+    let unsupported = false;
+    const timeout = setTimeout(() => {
+      if (!closed) setUnavailable(true);
+    }, 10_000);
+    const stream = acquireSharedGlobalResourceStream(
+      binding.wsStreamClient,
+      binding.hostId,
+      {
+        onSnapshot: (value) => {
+          if (!closed) {
+            clearTimeout(timeout);
+            setProjection(value);
+            if (!unsupported) setUnavailable(false);
+          }
+        },
+        onUpdate: (value) => {
+          if (!closed) {
+            clearTimeout(timeout);
+            setProjection(value);
+            if (!unsupported) setUnavailable(false);
+          }
+        },
+        onConnectionStatus: (status) => {
+          if (closed) return;
+          if (status === "closed" || status === "reconnecting") {
+            setProjection(null);
+            setUnavailable(true);
+          }
+        },
+        onScopeSupport: (support) => {
+          unsupported = support === "unsupported";
+          if (!closed) setIncompatible(unsupported);
+        },
+      },
+    );
+    stream.setDemand("interactive");
+    return () => {
+      closed = true;
+      clearTimeout(timeout);
+      stream.close();
+    };
+  }, [binding]);
+  if (incompatible)
+    return (
+      <p className="text-ui-sm text-muted-foreground">
+        This sandbox runs an older version of Traycer, so what is running on it
+        can't be shown.
+      </p>
+    );
+  if (unavailable)
+    return (
+      <p className="text-ui-sm text-muted-foreground">
+        Running processes unavailable.
+      </p>
+    );
+  if (projection === null)
+    return (
+      <p className="text-ui-sm text-muted-foreground">
+        Loading running processes…
+      </p>
+    );
+  return (
+    <section className="space-y-2">
+      <h4 className="text-ui-sm font-semibold">Your running processes</h4>
+      <p className="text-ui-xs text-muted-foreground">
+        One-off commands aren't included.
+      </p>
+      {projection.owners.length === 0 ? (
+        <p className="text-ui-sm text-muted-foreground">
+          No tracked processes.
+        </p>
+      ) : (
+        projection.owners.map((row) => (
+          <SandboxProcessOwner
+            key={`${row.owner.epicId}:${row.owner.kind}:${row.owner.ownerId}`}
+            row={row}
+            epicId={props.epicId}
+          />
+        ))
+      )}
+    </section>
+  );
+}
+
+function SandboxProcessOwner(props: {
+  readonly row: OwnerResourceSnapshotWireV15;
+  readonly epicId: string;
+}): ReactNode {
+  const { row, epicId } = props;
+  const title = useMaybeEpicStore(
+    (state) =>
+      row.owner.epicId === epicId &&
+      row.owner.kind === "chat" &&
+      Object.hasOwn(state.chats.byId, row.owner.ownerId)
+        ? state.chats.byId[row.owner.ownerId].title
+        : null,
+    null,
+  );
+  return (
+    <div className="space-y-1 border-b py-2 text-ui-sm">
+      <div className="flex justify-between gap-3">
+        <span>
+          {title ||
+            row.managedCommand?.description ||
+            row.activeProcessName ||
+            ownerKindLabel(row.owner.kind)}
+          <span className="block text-ui-xs text-muted-foreground">
+            {ownerKindLabel(row.owner.kind)}
+          </span>
+        </span>
+        <span>
+          {formatCpuPercent(row.cpuPercent)} ·{" "}
+          {formatMemoryBytesOrUnavailable(row.rssBytes)}
+        </span>
+      </div>
+      {row.processes.map((process) => (
+        <div
+          key={process.pid}
+          className="flex justify-between gap-3 pl-4 text-ui-xs text-muted-foreground"
+        >
+          <span>{process.name}</span>
+          <span>
+            {formatCpuPercent(process.cpuPercent)} ·{" "}
+            {formatMemoryBytesOrUnavailable(process.rssBytes)}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ownerKindLabel(kind: ResourceOwnerKindWireV14): string {
+  if (kind === "managed-command") return "Command";
+  if (kind === "terminal") return "Terminal";
+  return "Agent";
+}

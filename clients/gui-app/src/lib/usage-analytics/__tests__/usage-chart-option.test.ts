@@ -206,6 +206,25 @@ describe("buildUsageTooltipHtml", () => {
     expect(html).not.toContain("codex");
   });
 
+  it("includes negative corrections in the tooltip without inventing zero entries", () => {
+    const html = buildUsageTooltipHtml(
+      "Dec 10",
+      [
+        {
+          label: "Sandbox correction",
+          colorVar: "var(--usage-series-1)",
+          value: -0.25,
+        },
+        { label: "Zero", colorVar: "var(--usage-series-2)", value: 0 },
+      ],
+      "cost",
+    );
+    expect(html).toContain("Sandbox correction");
+    expect(html).toContain("-$0.25");
+    expect(html).not.toContain("No usage");
+    expect(html).not.toContain("Zero");
+  });
+
   it("says no-usage instead of rendering an empty body", () => {
     const html = buildUsageTooltipHtml("Aug 1", [], "cost");
     expect(html).toContain("No usage");

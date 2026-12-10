@@ -1,0 +1,1233 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
+import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { remoteAwareOwnerIdentity } from "@/lib/host/transport-key";
+import {
+  recordStreamClientIdentity,
+  recordStreamClientViewer,
+} from "@/lib/host/stream-runtime-context";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type Mock,
+} from "vitest";
+import type {
+  ResourcesProjectionPayload,
+  ResourcesStreamClientOptions,
+} from "@traycer-clients/shared/host-transport/resources-stream-client";
+import type {
+  SandboxCost,
+  SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
+import {
+  sandboxCostFixture,
+  sandboxSummaryFixture,
+} from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { getEChartsMockInstances } from "../../../../__tests__/test-browser-apis";
+import type { UsageChartOption } from "@/lib/usage-analytics/usage-chart-option";
+import { ChatViewerContext } from "@/components/chat/chat-status-capabilities";
+import { SandboxUsageDetail } from "@/components/sandboxes/sandbox-usage-detail";
+import { GlobalResourcesStreamMount } from "@/providers/resources-stream-mount";
+import { resourcesRegistry } from "@/stores/resources/resources-registry";
+import { useSandboxGuestReading } from "@/hooks/sandboxes/use-sandbox-guest-reading";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useSandboxUsageNavigation } from "@/stores/sandboxes/sandbox-usage-navigation";
+
+const fake = vi.hoisted(() => ({
+  rows: [] as SandboxSummary[],
+  streams: [] as {
+    options: ResourcesStreamClientOptions;
+    close: Mock;
+    setDemand: Mock;
+  }[],
+  bindings: new Map<
+    string,
+    { hostId: string; wsStreamClient: IHostStreamClient<HostStreamRpcRegistry> }
+  >(),
+  auth: { getSandbox: vi.fn() },
+  costError: false,
+  cost: null as SandboxCost | null,
+  readsEnabled: true,
+  listFetching: false,
+  listError: false,
+  taskHostsRefused: false,
+  taskHosts: [] as string[],
+  taskHostsResolved: true,
+  endedHosts: [] as string[],
+  lifetimeAwakeMinutes: 185 as number | null,
+  dailyCharges: null as {
+    coverage: "complete" | "partial";
+    days: readonly { date: string; settledAmountMc: number }[];
+    windowDays: number;
+    fromAtMs: number;
+    toAtMs: number;
+  } | null,
+}));
+
+vi.mock(
+  "@traycer-clients/shared/host-transport/resources-stream-client",
+  () => ({
+    ResourcesStreamClient: class {
+      readonly close = vi.fn();
+      readonly setDemand = vi.fn();
+      constructor(options: ResourcesStreamClientOptions) {
+        fake.streams.push({
+          options,
+          close: this.close,
+          setDemand: this.setDemand,
+        });
+      }
+    },
+  }),
+);
+vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/host/stream-runtime-context")
+  >()),
+  useWsStreamClient: () => fake.bindings.get("host-a")?.wsStreamClient ?? null,
+  useStreamHostId: () => "host-a",
+}));
+vi.mock("@/hooks/resources/use-global-resources-unsupported", () => ({
+  useGlobalResourcesPreCheckUnsupported: () => false,
+  useGlobalResourcesUnsupported: () => false,
+}));
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => null,
+  useHostDirectoryEntryForHostId: (hostId: string | null) =>
+    hostId === "host-a" ? DIRECTORY_A : null,
+}));
+vi.mock("@/hooks/host/use-retry-on-host-update", () => ({
+  useRetryOnHostUpdate: () => null,
+}));
+vi.mock("@/lib/host", () => {
+  const binding = { auth: fake.auth };
+  return { useHostBinding: () => binding };
+});
+vi.mock("@/lib/usage-analytics/viewer-timezone", () => ({
+  getViewerTimeZone: () => "UTC",
+}));
+vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
+  useSandboxList: () => ({
+    data: { sandboxes: fake.rows },
+    isSuccess: true,
+    isError: fake.listError,
+    isFetching: fake.listFetching,
+    dataUpdatedAt: 100,
+  }),
+  useSandboxReadsEnabled: () => fake.readsEnabled,
+}));
+vi.mock("@/hooks/epic/use-task-hosts-view", () => ({
+  useTaskHostsView: () => {
+    if (fake.taskHostsRefused) return { kind: "error", retry: () => undefined };
+    if (!fake.taskHostsResolved) return { kind: "none" };
+    return {
+      kind: "hosts",
+      hosts: fake.taskHosts.map((hostId) => ({
+        hostId,
+        sandboxEnd: fake.endedHosts.includes(hostId)
+          ? {
+              state: "destroyed",
+              destroyedAt: 1,
+              cause: "verb",
+              actor: null,
+              idleMinutes: null,
+            }
+          : null,
+      })),
+    };
+  },
+}));
+vi.mock("@/hooks/sandboxes/use-sandbox-cost-query", () => ({
+  useSandboxCost: () => ({ data: fake.cost, isError: fake.costError }),
+}));
+vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
+  useSurfaceHostStreamBinding: (hostId: string) =>
+    fake.bindings.get(hostId) ?? null,
+}));
+
+const DIRECTORY_A: HostDirectoryEntry = {
+  hostId: "host-a",
+  label: "Host",
+  kind: "local",
+  websocketUrl: "ws://127.0.0.1:1",
+  version: null,
+  transportDialability: "dialable",
+};
+
+function streamClient(
+  instanceId: string,
+): IHostStreamClient<HostStreamRpcRegistry> {
+  const client: IHostStreamClient<HostStreamRpcRegistry> = {
+    instanceId,
+    subscribe: () => {
+      throw new Error("not exercised");
+    },
+    subscribeWithParamsProvider: () => {
+      throw new Error("not exercised");
+    },
+    close: () => undefined,
+    isClosed: () => false,
+    isReady: () => false,
+    notifyBearerRotated: () => undefined,
+    notifyCloudVerdictChanged: () => undefined,
+    reconnectAll: () => undefined,
+    getMethodSupport: () => "unknown",
+    subscribeMethodSupport: () => () => undefined,
+    getMethodSchemaVersion: () => null,
+    subscribeAvailabilityRecovered: () => () => undefined,
+    getClosedReason: () => null,
+    onClosed: () => () => undefined,
+  };
+  recordStreamClientViewer(client, "viewer-1");
+  recordStreamClientIdentity(
+    client,
+    remoteAwareOwnerIdentity(DIRECTORY_A, "viewer-1"),
+  );
+  return client;
+}
+
+const emptyProjection: ResourcesProjectionPayload = {
+  epicId: "epic-1",
+  sampledAt: 1,
+  app: null,
+  owners: [],
+  epic: null,
+  epics: [],
+  hostTree: null,
+  other: null,
+  restricted: null,
+};
+
+function GuestReadout(): ReactNode {
+  const guest = useSandboxGuestReading("host-a", true, "stream-a");
+  return (
+    <>
+      <output data-testid="guest-readout">
+        {guest?.guest.cpuPercent ?? "Unavailable"}
+      </output>
+      <output data-testid="tracked-readout">
+        {guest?.trackedCount ?? "Unavailable"}
+      </output>
+    </>
+  );
+}
+
+function UsageHarness(): ReactNode {
+  const request = useSandboxUsageNavigation((state) => state.request);
+  if (request === null) return null;
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => useSandboxUsageNavigation.setState({ request: null })}
+      >
+        Close
+      </button>
+      <SandboxUsageDetail
+        lifetimeAwakeMinutes={fake.lifetimeAwakeMinutes}
+        dailyCharges={fake.dailyCharges}
+        epicId={request.epicId}
+        sandboxId={request.sandboxId}
+      />
+    </>
+  );
+}
+
+function mountUsage(
+  sandboxId: string,
+  viewer: boolean,
+  origin: "card" | "task",
+): QueryClient {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  useSandboxUsageNavigation.setState({
+    request: {
+      epicId: "epic-1",
+      sandboxId,
+      name: null,
+      origin,
+      viewerId: "viewer-1",
+    },
+  });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <ChatViewerContext value={viewer}>
+        <UsageHarness />
+      </ChatViewerContext>
+    </QueryClientProvider>,
+  );
+  return queryClient;
+}
+
+beforeEach(() => {
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "viewer-1", username: "Viewer" },
+  });
+  fake.rows = [
+    sandboxSummaryFixture({
+      id: "a",
+      hostId: "host-a",
+      displayName: "Sandbox A",
+      state: "awake",
+    }),
+    sandboxSummaryFixture({
+      id: "b",
+      hostId: "host-b",
+      displayName: "Sandbox B",
+      state: "awake",
+    }),
+    sandboxSummaryFixture({
+      id: "sleeping",
+      hostId: "host-sleeping",
+      displayName: "Sleeping",
+      state: "suspended",
+    }),
+  ];
+  fake.taskHosts = fake.rows.map((row) => row.hostId);
+  fake.taskHostsResolved = true;
+  fake.taskHostsRefused = false;
+  fake.listFetching = false;
+  fake.listError = false;
+  fake.endedHosts = [];
+  fake.dailyCharges = null;
+  fake.lifetimeAwakeMinutes = 185;
+  fake.costError = false;
+  fake.cost = null;
+  fake.readsEnabled = true;
+  fake.streams.length = 0;
+  fake.bindings.clear();
+  for (const row of fake.rows) {
+    fake.bindings.set(row.hostId, {
+      hostId: row.hostId,
+      wsStreamClient: streamClient(`stream-${row.id}`),
+    });
+  }
+  fake.auth.getSandbox.mockReset();
+  fake.auth.getSandbox.mockImplementation((id: string) =>
+    Promise.resolve({
+      kind: "ok",
+      sandbox: fake.rows.find((row) => row.id === id),
+    }),
+  );
+});
+
+afterEach(() => {
+  cleanup();
+  resourcesRegistry.disposeAll();
+  vi.useRealTimers();
+  useAuthStore.setState({ status: "signed-out", contextMetadata: null });
+  useSandboxUsageNavigation.setState({ request: null });
+});
+
+describe("sandbox usage resource subscriptions", () => {
+  it.each(["detail", "monitor"] as const)(
+    "shares the monitor and detail stream when %s closes first",
+    async (firstToClose) => {
+      const monitor = render(<GlobalResourcesStreamMount interactive />);
+      mountUsage("a", false, "task");
+      await screen.findByText("Loading running processes…");
+      expect(fake.streams).toHaveLength(1);
+      const stream = fake.streams[0];
+      expect(stream.setDemand).toHaveBeenLastCalledWith("interactive");
+      if (firstToClose === "detail") {
+        act(() => useSandboxUsageNavigation.setState({ request: null }));
+        expect(stream.close).not.toHaveBeenCalled();
+        expect(stream.setDemand).toHaveBeenLastCalledWith("interactive");
+        monitor.unmount();
+      } else {
+        monitor.unmount();
+        expect(stream.close).not.toHaveBeenCalled();
+        expect(stream.setDemand).toHaveBeenLastCalledWith("interactive");
+        act(() => useSandboxUsageNavigation.setState({ request: null }));
+      }
+      expect(stream.close).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("replaces the shared stream on reconnect and rejects frames from its previous incarnation", async () => {
+    const monitor = render(<GlobalResourcesStreamMount interactive />);
+    mountUsage("a", false, "task");
+    await screen.findByText("Loading running processes…");
+    expect(fake.streams).toHaveLength(1);
+    const first = fake.streams[0];
+    act(() => first.options.callbacks.onSnapshot(emptyProjection));
+    expect(screen.getByText("No tracked processes.")).toBeDefined();
+    act(() => first.options.callbacks.onConnectionStatus("reconnecting", null));
+    expect(screen.queryByText("No tracked processes.")).toBeNull();
+    act(() => first.options.callbacks.onConnectionStatus("open", null));
+    await waitFor(() => expect(fake.streams).toHaveLength(2));
+    expect(first.close).toHaveBeenCalledTimes(1);
+    act(() => first.options.callbacks.onUpdate(emptyProjection));
+    expect(screen.queryByText("No tracked processes.")).toBeNull();
+    act(() => fake.streams[1].options.callbacks.onSnapshot(emptyProjection));
+    expect(screen.getByText("No tracked processes.")).toBeDefined();
+    monitor.unmount();
+    act(() => useSandboxUsageNavigation.setState({ request: null }));
+    expect(fake.streams[1].close).toHaveBeenCalledTimes(1);
+  });
+
+  it("fences replaced transports and promotes the previous publisher only after a fresh frame", async () => {
+    const monitor = render(
+      <>
+        <GlobalResourcesStreamMount interactive />
+        <GuestReadout />
+      </>,
+    );
+    mountUsage("a", false, "task");
+    await screen.findByText("Loading running processes…");
+    expect(fake.streams).toHaveLength(1);
+    const first = fake.streams[0];
+    const owner: ResourcesProjectionPayload["owners"][number] = {
+      owner: {
+        kind: "terminal",
+        hostId: "host-a",
+        epicId: "epic-1",
+        ownerId: "terminal-1",
+      },
+      sampledAt: 1,
+      rootPids: [100],
+      harnessId: null,
+      managedCommand: null,
+      activeProcessName: "Shell",
+      processCount: 1,
+      cpuPercent: 12,
+      rssBytes: null,
+      pssBytes: null,
+      privateBytes: null,
+      processes: [],
+    };
+    const frame = (
+      cpuPercent: number,
+      sampleOffset: number,
+    ): ResourcesProjectionPayload => ({
+      ...emptyProjection,
+      owners: [
+        owner,
+        { ...owner, owner: { ...owner.owner, ownerId: "terminal-2" } },
+        {
+          ...owner,
+          owner: { ...owner.owner, ownerId: "idle" },
+          processCount: 0,
+        },
+      ],
+      guest: {
+        sampledAt: Date.now() + sampleOffset,
+        cpuPercent,
+        memoryUsedBytes: 1024,
+        memoryTotalBytes: 2048,
+      },
+    });
+    act(() => first.options.callbacks.onConnectionStatus("open", null));
+    act(() => first.options.callbacks.onSnapshot(frame(25, 1)));
+    expect(screen.getByTestId("guest-readout").textContent).toBe("25");
+    expect(screen.getByTestId("tracked-readout").textContent).toBe("2");
+    expect(screen.getByText("25%")).toBeDefined();
+
+    fake.bindings.set("host-a", {
+      hostId: "host-a",
+      wsStreamClient: streamClient("replacement"),
+    });
+    act(() =>
+      useSandboxUsageNavigation.setState({
+        request: {
+          epicId: "epic-1",
+          sandboxId: "a",
+          name: null,
+          origin: "task",
+          viewerId: "viewer-1",
+        },
+      }),
+    );
+    await waitFor(() => expect(fake.streams).toHaveLength(2));
+    const second = fake.streams[1];
+    act(() => second.options.callbacks.onConnectionStatus("open", null));
+    expect(screen.getByTestId("guest-readout").textContent).toBe("Unavailable");
+    expect(screen.getByTestId("tracked-readout").textContent).toBe(
+      "Unavailable",
+    );
+    expect(screen.queryByText("25%")).toBeNull();
+    act(() => first.options.callbacks.onUpdate(frame(30, 2)));
+    expect(screen.getByTestId("guest-readout").textContent).toBe("Unavailable");
+    act(() => second.options.callbacks.onSnapshot(frame(40, 3)));
+    expect(screen.getByTestId("guest-readout").textContent).toBe("Unavailable");
+    expect(screen.getByText("40%")).toBeDefined();
+    act(() => first.options.callbacks.onUpdate(frame(50, 4)));
+    expect(screen.getByTestId("guest-readout").textContent).toBe("Unavailable");
+
+    act(() =>
+      second.options.callbacks.onConnectionStatus("reconnecting", null),
+    );
+    expect(screen.getByTestId("guest-readout").textContent).toBe("Unavailable");
+    act(() => first.options.callbacks.onUpdate(frame(35, 5)));
+    expect(screen.getByTestId("guest-readout").textContent).toBe("35");
+    act(() => second.options.callbacks.onConnectionStatus("open", null));
+    await waitFor(() => expect(fake.streams).toHaveLength(3));
+    const third = fake.streams[2];
+    expect(screen.getByTestId("guest-readout").textContent).toBe("35");
+    act(() => second.options.callbacks.onUpdate(frame(60, 6)));
+    expect(screen.getByTestId("guest-readout").textContent).toBe("35");
+    act(() => third.options.callbacks.onConnectionStatus("open", null));
+    expect(screen.getByTestId("guest-readout").textContent).toBe("Unavailable");
+    act(() => third.options.callbacks.onSnapshot(frame(45, 7)));
+    expect(screen.getByText("45%")).toBeDefined();
+
+    act(() => useSandboxUsageNavigation.setState({ request: null }));
+    expect(third.close).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("guest-readout").textContent).toBe("Unavailable");
+    act(() => third.options.callbacks.onUpdate(frame(60, 8)));
+    expect(screen.getByTestId("guest-readout").textContent).toBe("Unavailable");
+    act(() => first.options.callbacks.onUpdate(frame(35, 9)));
+    expect(screen.getByTestId("guest-readout").textContent).toBe("35");
+    monitor.unmount();
+    expect(first.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("reopens a terminally closed shared stream when the monitor returns while detail remains", async () => {
+    const monitor = render(<GlobalResourcesStreamMount interactive />);
+    mountUsage("a", false, "task");
+    await screen.findByText("Loading running processes…");
+    expect(fake.streams).toHaveLength(1);
+    const first = fake.streams[0];
+    act(() => first.options.callbacks.onSnapshot(emptyProjection));
+    expect(screen.getByText("No tracked processes.")).toBeDefined();
+    act(() => first.options.callbacks.onConnectionStatus("closed", null));
+    expect(screen.queryByText("No tracked processes.")).toBeNull();
+    monitor.unmount();
+    const reopenedMonitor = render(<GlobalResourcesStreamMount interactive />);
+    await waitFor(() => expect(fake.streams).toHaveLength(2));
+    expect(first.close).toHaveBeenCalledTimes(1);
+    act(() => first.options.callbacks.onUpdate(emptyProjection));
+    expect(screen.queryByText("No tracked processes.")).toBeNull();
+    act(() => fake.streams[1].options.callbacks.onSnapshot(emptyProjection));
+    expect(screen.getByText("No tracked processes.")).toBeDefined();
+    reopenedMonitor.unmount();
+    act(() => useSandboxUsageNavigation.setState({ request: null }));
+    expect(fake.streams[1].close).toHaveBeenCalledTimes(1);
+  });
+
+  it("labels picker rows with each sandbox lifecycle state", async () => {
+    mountUsage("a", false, "task");
+    const awake = await screen.findByRole("button", { name: /Sandbox A/ });
+    const sleeping = screen.getByRole("button", { name: /Sleeping/ });
+    expect(awake.textContent).toMatch(/awake/i);
+    expect(sleeping.textContent).toMatch(/suspended/i);
+  });
+
+  it("shows the current awake stint from its transition and lifetime awake only once", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: 1_800_000_000_000 });
+    fake.rows = fake.rows.map((row) =>
+      row.id === "a"
+        ? { ...row, lastTransitionAt: 1_800_000_000_000 - 5 * 60_000 }
+        : row,
+    );
+    mountUsage("a", false, "task");
+    const heading = await screen.findByRole("heading", { name: "Sandbox A" });
+    const detail = heading.closest("section");
+    if (detail === null) throw new Error("selected sandbox section is missing");
+    expect(within(detail).getByText("5m")).toBeDefined();
+    expect(within(detail).getAllByText(/3h 5m/)).toHaveLength(1);
+    act(() =>
+      useSandboxUsageNavigation.setState({
+        request: {
+          epicId: "epic-1",
+          sandboxId: "sleeping",
+          name: "Sleeping",
+          origin: "task",
+          viewerId: "viewer-1",
+        },
+      }),
+    );
+    await screen.findByText("Not running");
+    const sleepingHeading = screen.getByRole("heading", { name: "Sleeping" });
+    const sleepingDetail = sleepingHeading.closest("section");
+    if (sleepingDetail === null)
+      throw new Error("selected sandbox section is missing");
+    expect(within(sleepingDetail).queryByText("5m")).toBeNull();
+    const awakeMetric = within(sleepingDetail).getByText("Awake").parentElement;
+    if (awakeMetric === null) throw new Error("missing awake metric");
+    expect(within(awakeMetric).getByText("Unavailable")).toBeDefined();
+    expect(within(sleepingDetail).getAllByText(/3h 5m/)).toHaveLength(1);
+    expect(within(sleepingDetail).getByText("Not running")).toBeDefined();
+  });
+
+  it("subscribes only to the selected host, releases on switch and close, and ignores late samples", async () => {
+    const user = userEvent.setup();
+    mountUsage("a", false, "task");
+    await waitFor(() => expect(fake.streams).toHaveLength(1));
+    const first = fake.streams[0];
+    expect(first.options.wsStreamClient).toBe(
+      fake.bindings.get("host-a")?.wsStreamClient,
+    );
+    expect(first.options.scope).toEqual({ kind: "global" });
+    expect(first.setDemand).toHaveBeenLastCalledWith("interactive");
+    await user.click(screen.getByRole("button", { name: /Sandbox B/ }));
+    await waitFor(() => expect(fake.streams).toHaveLength(2));
+    const second = fake.streams[1];
+    expect(first.close).toHaveBeenCalledTimes(1);
+    expect(second.options.wsStreamClient).toBe(
+      fake.bindings.get("host-b")?.wsStreamClient,
+    );
+    act(() => first.options.callbacks.onSnapshot(emptyProjection));
+    expect(screen.getByText("Loading running processes…")).toBeDefined();
+    expect(screen.queryByText("No tracked processes.")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    expect(second.close).toHaveBeenCalledTimes(1);
+    act(() => second.options.callbacks.onUpdate(emptyProjection));
+    expect(screen.queryByText("No tracked processes.")).toBeNull();
+    expect(fake.streams).toHaveLength(2);
+  });
+
+  it("closes the stream and hides detail after a verified host leaves the task", async () => {
+    mountUsage("a", false, "task");
+    await waitFor(() => expect(fake.streams).toHaveLength(1));
+    expect(screen.getByText(/Total awake time/)).toBeDefined();
+    fake.taskHosts = fake.taskHosts.filter((hostId) => hostId !== "host-a");
+    act(() =>
+      useSandboxUsageNavigation.setState({
+        request: { epicId: "epic-1", sandboxId: "a", name: "Selected sandbox" },
+      }),
+    );
+    expect(screen.getByText("Sandbox information unavailable.")).toBeDefined();
+    expect(screen.queryByText(/Total awake time/)).toBeNull();
+    expect(fake.streams[0].close).toHaveBeenCalledTimes(1);
+  });
+
+  it("allows an initially unbound card through its sandbox-specific authorized read", async () => {
+    fake.taskHosts = fake.taskHosts.filter((hostId) => hostId !== "host-a");
+    fake.cost = sandboxCostFixture({ sandboxId: "a", todayMillicredits: 1234 });
+    fake.dailyCharges = {
+      coverage: "complete",
+      windowDays: 7,
+      fromAtMs: Date.UTC(2026, 11, 4),
+      toAtMs: Date.UTC(2026, 11, 11),
+      days: [{ date: "2026-12-10", settledAmountMc: 9876 }],
+    };
+    mountUsage("a", false, "card");
+    await waitFor(() => expect(fake.auth.getSandbox).toHaveBeenCalledWith("a"));
+    await waitFor(() => expect(fake.streams).toHaveLength(1));
+    expect(screen.getByText(/Total awake time/).textContent).toContain(
+      "Unavailable",
+    );
+    expect(screen.queryByText("3h 5m")).toBeNull();
+    const daily = screen.getByRole("heading", {
+      name: "Daily sandbox cost",
+    }).parentElement;
+    if (daily === null) throw new Error("Missing daily cost section");
+    expect(within(daily).getByText("Unavailable")).toBeDefined();
+    expect(within(daily).queryByTestId("usage-daily-chart")).toBeNull();
+    expect(
+      screen.getByText(/Latest daily estimate \(UTC\)/).textContent,
+    ).toContain("$1.234");
+    expect(screen.queryByText("Sandbox information unavailable.")).toBeNull();
+  });
+
+  it.each(["unresolved", "unbound"] as const)(
+    "withholds a task-origin selection while membership is %s",
+    async (state) => {
+      if (state === "unresolved") fake.taskHostsResolved = false;
+      else
+        fake.taskHosts = fake.taskHosts.filter((hostId) => hostId !== "host-a");
+      const queryClient = mountUsage("a", false, "task");
+      await waitFor(() =>
+        expect(fake.auth.getSandbox).toHaveBeenCalledWith("a"),
+      );
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      expect(
+        screen.getByText("Sandbox information unavailable."),
+      ).toBeDefined();
+      expect(screen.queryByText(/Total awake time/)).toBeNull();
+      expect(fake.streams).toHaveLength(0);
+    },
+  );
+
+  it.each(["list omission", "sandbox end"] as const)(
+    "hides detail when an established task binding is removed by %s",
+    async (reason) => {
+      const retained = fake.rows[0];
+      fake.auth.getSandbox.mockResolvedValue({ kind: "ok", sandbox: retained });
+      mountUsage("a", false, "task");
+      await waitFor(() => expect(fake.streams).toHaveLength(1));
+      if (reason === "list omission")
+        fake.rows = fake.rows.filter((row) => row.id !== "a");
+      else fake.endedHosts = ["host-a"];
+      act(() =>
+        useSandboxUsageNavigation.setState({
+          request: {
+            epicId: "epic-1",
+            sandboxId: "a",
+            name: "Selected sandbox",
+            viewerId: "viewer-1",
+            origin: "task",
+          },
+        }),
+      );
+      expect(
+        screen.getByText("Sandbox information unavailable."),
+      ).toBeDefined();
+      expect(screen.queryByText(/Total awake time/)).toBeNull();
+      expect(fake.streams[0].close).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("does not revive a confirmed list omission during a later refetch or failure", async () => {
+    const initial = fake.rows[0];
+    fake.auth.getSandbox.mockResolvedValue({ kind: "ok", sandbox: initial });
+    mountUsage("a", false, "task");
+    await waitFor(() => expect(fake.streams).toHaveLength(1));
+    fake.rows = fake.rows.filter((row) => row.id !== "a");
+    act(() =>
+      useSandboxUsageNavigation.setState({
+        request: {
+          epicId: "epic-1",
+          sandboxId: "a",
+          name: "Selected sandbox",
+          origin: "task",
+          viewerId: "viewer-1",
+        },
+      }),
+    );
+    expect(screen.getByText("Sandbox information unavailable.")).toBeDefined();
+    expect(fake.streams[0].close).toHaveBeenCalledTimes(1);
+    for (const state of ["fetching", "error"] as const) {
+      fake.listFetching = state === "fetching";
+      fake.listError = state === "error";
+      act(() =>
+        useSandboxUsageNavigation.setState({
+          request: {
+            epicId: "epic-1",
+            sandboxId: "a",
+            name: state,
+            origin: "task",
+            viewerId: "viewer-1",
+          },
+        }),
+      );
+      expect(
+        screen.getByText("Sandbox information unavailable."),
+      ).toBeDefined();
+      expect(screen.queryByText(/Total awake time/)).toBeNull();
+      expect(fake.streams).toHaveLength(1);
+    }
+  });
+
+  it("releases a previously authorized stream when task-host access is refused", async () => {
+    mountUsage("a", false, "task");
+    await waitFor(() => expect(fake.streams).toHaveLength(1));
+    fake.taskHostsRefused = true;
+    act(() =>
+      useSandboxUsageNavigation.setState({
+        request: {
+          epicId: "epic-1",
+          sandboxId: "a",
+          name: "Selected sandbox",
+          origin: "task",
+          viewerId: "viewer-1",
+        },
+      }),
+    );
+    expect(screen.getByText("Sandbox information unavailable.")).toBeDefined();
+    expect(screen.queryByText(/Total awake time/)).toBeNull();
+    expect(fake.streams[0].close).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides the previous viewer's navigation hint after identity changes", () => {
+    fake.taskHostsResolved = false;
+    fake.auth.getSandbox.mockResolvedValue({ kind: "unauthorized" });
+    mountUsage("a", false, "card");
+    act(() =>
+      useSandboxUsageNavigation.setState({
+        request: {
+          epicId: "epic-1",
+          sandboxId: "a",
+          name: "Private sandbox name",
+          origin: "card",
+          viewerId: "viewer-1",
+        },
+      }),
+    );
+    expect(
+      screen.getByRole("heading", { name: "Private sandbox name" }),
+    ).toBeDefined();
+    act(() =>
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId: "viewer-2", username: "Viewer 2" },
+      }),
+    );
+    expect(screen.queryByText("Private sandbox name")).toBeNull();
+    expect(screen.getByRole("heading", { name: /^Sandbox$/ })).toBeDefined();
+  });
+
+  it("requests a fresh stream after reconnect and ignores the old stream's late samples", async () => {
+    mountUsage("a", false, "task");
+    await waitFor(() => expect(fake.streams).toHaveLength(1));
+    const first = fake.streams[0];
+    act(() => first.options.callbacks.onSnapshot(emptyProjection));
+    expect(screen.getByText("No tracked processes.")).toBeDefined();
+    act(() => first.options.callbacks.onConnectionStatus("reconnecting", null));
+    expect(screen.queryByText("No tracked processes.")).toBeNull();
+    act(() => first.options.callbacks.onConnectionStatus("open", null));
+    await waitFor(() => expect(fake.streams).toHaveLength(2));
+    expect(first.close).toHaveBeenCalledTimes(1);
+    act(() => first.options.callbacks.onUpdate(emptyProjection));
+    expect(screen.queryByText("No tracked processes.")).toBeNull();
+    act(() => fake.streams[1].options.callbacks.onSnapshot(emptyProjection));
+    expect(screen.getByText("No tracked processes.")).toBeDefined();
+  });
+
+  it("hides cached selected data and releases its stream as soon as reads are disabled", async () => {
+    mountUsage("a", false, "task");
+    await waitFor(() => expect(fake.streams).toHaveLength(1));
+    act(() => fake.streams[0].options.callbacks.onSnapshot(emptyProjection));
+    expect(screen.getByText("No tracked processes.")).toBeDefined();
+    fake.readsEnabled = false;
+    act(() =>
+      useSandboxUsageNavigation.setState({
+        request: { epicId: "epic-1", sandboxId: "a", name: "Selected sandbox" },
+      }),
+    );
+    expect(screen.getByText("Sandbox information unavailable.")).toBeDefined();
+    expect(screen.queryByText("No tracked processes.")).toBeNull();
+    expect(fake.streams[0].close).toHaveBeenCalledTimes(1);
+    act(() => fake.streams[0].options.callbacks.onUpdate(emptyProjection));
+    expect(screen.queryByText("No tracked processes.")).toBeNull();
+  });
+
+  it("releases the stream when a newer live list reports suspension", async () => {
+    const initial = fake.rows[0];
+    fake.auth.getSandbox.mockResolvedValue({ kind: "ok", sandbox: initial });
+    mountUsage("a", false, "task");
+    await waitFor(() => expect(fake.streams).toHaveLength(1));
+    fake.rows = fake.rows.map((row) =>
+      row.id === "a"
+        ? {
+            ...row,
+            state: "suspended",
+            lastTransitionAt: row.lastTransitionAt + 1,
+          }
+        : row,
+    );
+    act(() =>
+      useSandboxUsageNavigation.setState({
+        request: { epicId: "epic-1", sandboxId: "a", name: "Selected sandbox" },
+      }),
+    );
+    expect(await screen.findByText("Not running")).toBeDefined();
+    expect(fake.streams[0].close).toHaveBeenCalledTimes(1);
+    expect(fake.streams).toHaveLength(1);
+    fake.listError = true;
+    act(() =>
+      useSandboxUsageNavigation.setState({
+        request: {
+          epicId: "epic-1",
+          sandboxId: "a",
+          name: "Selected sandbox",
+          origin: "task",
+          viewerId: "viewer-1",
+        },
+      }),
+    );
+    expect(screen.getByText("Sandbox information unavailable.")).toBeDefined();
+    expect(screen.queryByText("Not running")).toBeNull();
+    expect(screen.queryByText("Loading running processes…")).toBeNull();
+    expect(fake.streams).toHaveLength(1);
+  });
+
+  it("does not let an older awake list override a newer suspended authorized read", async () => {
+    const listed = fake.rows[0];
+    fake.auth.getSandbox.mockResolvedValue({
+      kind: "ok",
+      sandbox: {
+        ...listed,
+        state: "suspended",
+        lastTransitionAt: listed.lastTransitionAt + 1,
+      },
+    });
+    mountUsage("a", false, "task");
+    expect(await screen.findByText("Not running")).toBeDefined();
+    expect(fake.streams).toHaveLength(0);
+  });
+
+  it.each(["state", "host"] as const)(
+    "withholds equal-time state or host disagreement: %s",
+    async (conflict) => {
+      const listed = fake.rows[0];
+      fake.auth.getSandbox.mockResolvedValue({
+        kind: "ok",
+        sandbox:
+          conflict === "state"
+            ? { ...listed, state: "suspended" }
+            : { ...listed, hostId: "different-host" },
+      });
+      const queryClient = mountUsage("a", false, "task");
+      await waitFor(() =>
+        expect(fake.auth.getSandbox).toHaveBeenCalledWith("a"),
+      );
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      expect(
+        screen.getByText("Sandbox information unavailable."),
+      ).toBeDefined();
+      expect(screen.queryByText(/Total awake time/)).toBeNull();
+      expect(fake.streams).toHaveLength(0);
+    },
+  );
+
+  it("clears the old projection when the same host gets a replacement binding", async () => {
+    mountUsage("a", false, "task");
+    await waitFor(() => expect(fake.streams).toHaveLength(1));
+    const first = fake.streams[0];
+    act(() => first.options.callbacks.onSnapshot(emptyProjection));
+    expect(screen.getByText("No tracked processes.")).toBeDefined();
+    fake.bindings.set("host-a", {
+      hostId: "host-a",
+      wsStreamClient: streamClient("stream-a-replacement"),
+    });
+    act(() =>
+      useSandboxUsageNavigation.setState({
+        request: { epicId: "epic-1", sandboxId: "a", name: "Selected sandbox" },
+      }),
+    );
+    expect(fake.streams).toHaveLength(2);
+    expect(first.close).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Loading running processes…")).toBeDefined();
+    expect(screen.queryByText("No tracked processes.")).toBeNull();
+    act(() => first.options.callbacks.onUpdate(emptyProjection));
+    expect(screen.queryByText("No tracked processes.")).toBeNull();
+    act(() => fake.streams[1].options.callbacks.onSnapshot(emptyProjection));
+    expect(screen.getByText("No tracked processes.")).toBeDefined();
+  });
+
+  it("shows tracked owner and process readings with their coverage boundary", async () => {
+    mountUsage("a", false, "task");
+    await waitFor(() => expect(fake.streams).toHaveLength(1));
+    const projection: ResourcesProjectionPayload = {
+      ...emptyProjection,
+      owners: [
+        {
+          owner: {
+            kind: "managed-command",
+            hostId: "host-a",
+            epicId: "epic-1",
+            ownerId: "command-1",
+          },
+          sampledAt: 1,
+          rootPids: [100],
+          harnessId: null,
+          managedCommand: {
+            commandId: "command-1",
+            monitoring: true,
+            description: "Run checks",
+            createdByAgentId: "agent-1",
+          },
+          activeProcessName: "node",
+          processCount: 1,
+          cpuPercent: 12,
+          rssBytes: 100 * 1024 * 1024,
+          pssBytes: null,
+          privateBytes: null,
+          processes: [
+            {
+              pid: 100,
+              parentPid: null,
+              rootPid: 100,
+              name: "node",
+              command: null,
+              cpuPercent: 5,
+              rssBytes: null,
+              pssBytes: null,
+              privateBytes: null,
+              descriptor: null,
+            },
+          ],
+        },
+      ],
+    };
+    act(() => fake.streams[0].options.callbacks.onSnapshot(projection));
+    expect(screen.getByText("One-off commands aren't included.")).toBeDefined();
+    expect(screen.getByText("Run checks")).toBeDefined();
+    expect(screen.getByText("Command")).toBeDefined();
+    expect(screen.getByText("node")).toBeDefined();
+    expect(screen.getByText("12% · 100 MB")).toBeDefined();
+    expect(screen.getByText("5.0% · Unavailable")).toBeDefined();
+    expect(screen.queryByText("No tracked processes.")).toBeNull();
+    expect(screen.queryByText("5.0% · 0 B")).toBeNull();
+  });
+
+  it.each([false, true])(
+    "keeps command and terminal owners read-only after selection changes (viewer: %s)",
+    async (viewer) => {
+      const user = userEvent.setup();
+      mountUsage("a", viewer, "task");
+      await waitFor(() => expect(fake.streams).toHaveLength(1));
+      const command: ResourcesProjectionPayload["owners"][number] = {
+        owner: {
+          kind: "managed-command",
+          hostId: "host-a",
+          epicId: "epic-1",
+          ownerId: "command-1",
+        },
+        sampledAt: 1,
+        rootPids: [100],
+        harnessId: null,
+        managedCommand: {
+          commandId: "command-1",
+          monitoring: true,
+          description: "Run checks",
+          createdByAgentId: "agent-1",
+        },
+        activeProcessName: "node",
+        processCount: 1,
+        cpuPercent: 12,
+        rssBytes: null,
+        pssBytes: null,
+        privateBytes: null,
+        processes: [],
+      };
+      const terminal: ResourcesProjectionPayload["owners"][number] = {
+        ...command,
+        owner: {
+          kind: "terminal",
+          hostId: "host-a",
+          epicId: "another-epic",
+          ownerId: "terminal-1",
+        },
+        managedCommand: null,
+        activeProcessName: "Shell",
+      };
+      act(() =>
+        fake.streams[0].options.callbacks.onSnapshot({
+          ...emptyProjection,
+          owners: [command, terminal],
+        }),
+      );
+      const processSection = screen
+        .getByRole("heading", { name: "Your running processes" })
+        .closest("section");
+      if (processSection === null) throw new Error("Missing process section");
+      expect(within(processSection).getByText("Run checks")).toBeDefined();
+      expect(within(processSection).getByText("Shell")).toBeDefined();
+      expect(within(processSection).queryAllByRole("button")).toEqual([]);
+
+      await user.click(screen.getByRole("button", { name: /Sandbox B/ }));
+      await waitFor(() => expect(fake.streams).toHaveLength(2));
+      act(() =>
+        fake.streams[1].options.callbacks.onSnapshot({
+          ...emptyProjection,
+          owners: [
+            { ...command, owner: { ...command.owner, hostId: "host-b" } },
+            { ...terminal, owner: { ...terminal.owner, hostId: "host-b" } },
+          ],
+        }),
+      );
+      const switchedSection = screen
+        .getByRole("heading", { name: "Your running processes" })
+        .closest("section");
+      if (switchedSection === null)
+        throw new Error("Missing switched process section");
+      expect(within(switchedSection).getByText("Run checks")).toBeDefined();
+      expect(within(switchedSection).getByText("Shell")).toBeDefined();
+      expect(within(switchedSection).queryAllByRole("button")).toEqual([]);
+    },
+  );
+
+  it("plots complete selected-window daily charges including a negative correction and preserves exact amounts", async () => {
+    fake.dailyCharges = {
+      coverage: "complete",
+      windowDays: 7,
+      fromAtMs: Date.UTC(2026, 11, 9),
+      toAtMs: Date.UTC(2026, 11, 11),
+      days: [
+        { date: "2026-12-09", settledAmountMc: 12345 },
+        { date: "2026-12-10", settledAmountMc: -250 },
+      ],
+    };
+    mountUsage("sleeping", false, "task");
+    expect(
+      await screen.findByRole("heading", { name: "Daily sandbox cost" }),
+    ).toBeDefined();
+    expect(await screen.findByTestId("usage-daily-chart")).toBeDefined();
+    await waitFor(() => {
+      const option = getEChartsMockInstances().at(-1)?.options.at(-1);
+      expect(option).toBeDefined();
+      if (option === undefined) throw new Error("No daily chart option");
+      const chart = option as UsageChartOption;
+      const series = Array.isArray(chart.series)
+        ? chart.series
+        : [chart.series];
+      expect(
+        series.some(
+          (entry) =>
+            entry?.data?.includes(12.345) === true &&
+            entry.data.includes(-0.25),
+        ),
+      ).toBe(true);
+    });
+    const exactTable = screen.getByRole("table", {
+      name: "Settled sandbox charges",
+    });
+    expect(within(exactTable).getAllByRole("row")).toHaveLength(3);
+    expect(within(exactTable).getByText("Dec 9")).toBeDefined();
+    expect(within(exactTable).getByText("Dec 10")).toBeDefined();
+    expect(within(exactTable).queryByText("Dec 8")).toBeNull();
+    expect(screen.getByTestId("usage-daily-chart-data-table")).toBe(exactTable);
+    expect(screen.getAllByRole("table")).toHaveLength(1);
+    expect(within(exactTable).getByText("$12.345")).toBeDefined();
+    expect(within(exactTable).getByText("-$0.25")).toBeDefined();
+  });
+
+  it.each(["partial", "unavailable"] as const)(
+    "does not plot invented zero days for %s reporting",
+    async (coverage) => {
+      fake.dailyCharges =
+        coverage === "partial"
+          ? {
+              coverage: "partial",
+              windowDays: 7,
+              fromAtMs: Date.UTC(2026, 11, 4),
+              toAtMs: Date.UTC(2026, 11, 11),
+              days: [{ date: "2026-12-10", settledAmountMc: 12345 }],
+            }
+          : null;
+      mountUsage("sleeping", false, "task");
+      expect(
+        await screen.findByRole("heading", { name: "Daily sandbox cost" }),
+      ).toBeDefined();
+      const heading = screen.getByRole("heading", {
+        name: "Daily sandbox cost",
+      });
+      const section = heading.parentElement;
+      if (section === null) throw new Error("Missing daily cost section");
+      expect(within(section).getByText("Unavailable")).toBeDefined();
+      expect(within(section).queryByTestId("usage-daily-chart")).toBeNull();
+    },
+  );
+
+  it("keeps millicredit precision in the selected sandbox cost", async () => {
+    fake.cost = sandboxCostFixture({
+      sandboxId: "sleeping",
+      todayMillicredits: 12345,
+      charged: {
+        computeMillicredits: 12000,
+        storageMillicredits: 345,
+        sinceCreatedAt: 1,
+      },
+      currentRateMillicreditsPerHour: 12345,
+    });
+    mountUsage("sleeping", false, "task");
+    expect(
+      await screen.findByText(/Latest daily estimate \(UTC\)/),
+    ).toBeDefined();
+    expect(
+      screen.getByText(/Latest daily estimate \(UTC\)/).textContent,
+    ).toContain("$12.345");
+    expect(screen.getByText(/Charged since/).textContent).toContain("$12.345");
+    expect(screen.getByText(/Current rate/).textContent).toContain("$12.345");
+  });
+
+  it("renders multi-day lifetime awake time in the selected sandbox", async () => {
+    fake.lifetimeAwakeMinutes = 1776;
+    mountUsage("sleeping", false, "task");
+    await screen.findByText("Not running");
+    expect(screen.getByText(/Total awake time/).textContent).toContain(
+      "1d 5h 36m",
+    );
+  });
+
+  it("keeps lifetime awake time visible when the separate cost read fails", async () => {
+    fake.costError = true;
+    mountUsage("sleeping", false, "task");
+    expect(await screen.findByText("Cost unavailable.")).toBeDefined();
+    expect(screen.getByText(/Total awake time/).textContent).toContain("3h 5m");
+    expect(fake.streams).toHaveLength(0);
+  });
+
+  it("does not subscribe for a suspended sandbox", async () => {
+    mountUsage("sleeping", false, "task");
+    expect(await screen.findByText("Not running")).toBeDefined();
+    expect(fake.streams).toHaveLength(0);
+  });
+
+  it("explains when the sandbox version cannot provide resources", async () => {
+    mountUsage("a", false, "task");
+    await waitFor(() => expect(fake.streams).toHaveLength(1));
+    act(() => fake.streams[0].options.callbacks.onScopeSupport("unsupported"));
+    expect(
+      screen.getByText(
+        "This sandbox runs an older version of Traycer, so what is running on it can't be shown.",
+      ),
+    ).toBeDefined();
+    expect(screen.queryByText("No tracked processes.")).toBeNull();
+  });
+
+  it("reports an unanswered connection as unavailable after ten seconds", async () => {
+    const binding = fake.bindings.get("host-a");
+    if (binding === undefined) throw new Error("Missing host binding");
+    fake.bindings.delete("host-a");
+    mountUsage("a", false, "task");
+    await screen.findByText("Running processes unavailable.");
+    expect(fake.auth.getSandbox).toHaveBeenCalledWith("a");
+    expect(fake.streams).toHaveLength(0);
+    vi.useFakeTimers();
+    fake.bindings.set("host-a", binding);
+    act(() =>
+      useSandboxUsageNavigation.setState({
+        request: {
+          epicId: "epic-1",
+          sandboxId: "a",
+          name: "Sandbox A",
+          viewerId: "viewer-1",
+        },
+      }),
+    );
+    expect(fake.streams).toHaveLength(1);
+    expect(screen.getByText("Loading running processes…")).toBeDefined();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(9_999);
+    });
+    expect(screen.getByText("Loading running processes…")).toBeDefined();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(screen.getByText("Running processes unavailable.")).toBeDefined();
+    expect(screen.queryByText(/older version/)).toBeNull();
+    expect(screen.queryByText("No tracked processes.")).toBeNull();
+  });
+
+  it("does not claim no processes when access to the sandbox is denied", async () => {
+    fake.auth.getSandbox.mockResolvedValue({ kind: "unauthorized" });
+    mountUsage("a", false, "task");
+    await waitFor(() => expect(fake.auth.getSandbox).toHaveBeenCalledWith("a"));
+    expect(
+      await screen.findByText("Sandbox information unavailable."),
+    ).toBeDefined();
+    expect(screen.queryByText("No tracked processes.")).toBeNull();
+    expect(fake.streams).toHaveLength(0);
+  });
+
+  it("reports an unavailable host binding without opening a stream", async () => {
+    fake.bindings.delete("host-a");
+    mountUsage("a", false, "task");
+    expect(
+      await screen.findByText("Running processes unavailable."),
+    ).toBeDefined();
+    expect(screen.queryByText("No tracked processes.")).toBeNull();
+    expect(fake.streams).toHaveLength(0);
+  });
+});

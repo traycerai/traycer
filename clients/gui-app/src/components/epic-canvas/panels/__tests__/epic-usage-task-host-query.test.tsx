@@ -1,0 +1,162 @@
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, expect, it, vi } from "vitest";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { EpicUsageDialog } from "@/components/epic-canvas/panels/epic-usage-dialog";
+import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
+import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
+import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
+import { EpicSessionHostClientContext } from "@/lib/registries/epic-session-registry";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useSandboxUsageNavigation } from "@/stores/sandboxes/sandbox-usage-navigation";
+
+const fake = vi.hoisted(() => ({ getSandbox: vi.fn() }));
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostBinding: () => ({ auth: { getSandbox: fake.getSandbox } }),
+}));
+vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/chats/use-cloud-chat-queries")
+  >()),
+  useCloudChatHasCloudAuthorization: () => true,
+  useCloudChatViewerId: () => "user-fixture-1",
+}));
+vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
+  useSandboxList: () => ({
+    data: { sandboxes: [sandbox] },
+    isError: false,
+    isFetching: false,
+  }),
+  useSandboxReadsEnabled: () => true,
+}));
+vi.mock("@/hooks/sandboxes/use-sandbox-cost-query", () => ({
+  useSandboxCost: () => ({ data: null, isError: false }),
+}));
+vi.mock("@/hooks/usage-analytics/use-sandbox-usage-summary-query", () => ({
+  useSandboxUsageSummary: () => ({ data: undefined, isError: false }),
+}));
+vi.mock(
+  "@/hooks/usage-analytics/use-usage-summary-query",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/usage-analytics/use-usage-summary-query")
+    >()),
+    useUsageSummaryForClient: () => ({
+      data: undefined,
+      error: null,
+      isLoading: false,
+      isError: false,
+    }),
+  }),
+);
+vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
+  useSystemTabModalActions: () => ({ openSettings: () => undefined }),
+}));
+
+const sandbox = sandboxSummaryFixture({
+  id: "sandbox-a",
+  hostId: "host-a",
+  displayName: "Alpha",
+  state: "suspended",
+});
+
+afterEach(() => {
+  cleanup();
+  useAuthStore.setState({ status: "signed-out", contextMetadata: null });
+  useSandboxUsageNavigation.setState({ request: null });
+  fake.getSandbox.mockReset();
+});
+
+function UsageSurface(props: { readonly client: HostClient<HostRpcRegistry> }) {
+  const request = useSandboxUsageNavigation((state) => state.request);
+  return (
+    <EpicUsageDialog
+      epicId="epic-1"
+      client={props.client}
+      open
+      onOpenChange={() => undefined}
+      chatTitles={null}
+      selectedSandboxId={request?.sandboxId ?? null}
+      onSandboxOverview={() =>
+        useSandboxUsageNavigation.setState({ request: null })
+      }
+    />
+  );
+}
+
+it("holds one real task-host query across overview, selected detail and return", async () => {
+  const user = userEvent.setup();
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-fixture-1", username: "viewer" },
+  });
+  fake.getSandbox.mockResolvedValue({ kind: "ok", sandbox });
+  const hostCalls = vi.fn(() => ({
+    hosts: [
+      {
+        hostId: "host-a",
+        label: "Alpha",
+        principal: { kind: "user" as const, id: "user-fixture-1" },
+        reach: "same_principal" as const,
+        sandboxEnd: null,
+      },
+    ],
+  }));
+  const spine = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    schedulingPolicy: hostRpcSchedulingPolicy,
+    invalidator: { invalidateHostScope: () => undefined },
+    findHostById: (hostId) =>
+      hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
+    messenger: new MockHostMessenger<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      requestId: () => "req-task-hosts",
+      handlers: { "epic.listTaskHosts": hostCalls },
+    }),
+  });
+  spine.setRequestContext(
+    createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
+  );
+  const client = spine.createRequester(mockLocalHostEntry);
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <EpicSessionHostClientContext value={client}>
+        <UsageSurface client={client} />
+      </EpicSessionHostClientContext>
+    </QueryClientProvider>,
+  );
+  await waitFor(() => expect(hostCalls).toHaveBeenCalledTimes(1));
+  const queries = queryClient.getQueryCache().findAll({
+    predicate: (query) =>
+      hostQueryKeys.matchesMethodOnAnyHost(
+        query.queryKey,
+        "epic.listTaskHosts",
+      ),
+  });
+  expect(queries).toHaveLength(1);
+  const taskHostsQuery = queries[0];
+  expect(taskHostsQuery.getObserversCount()).toBe(1);
+  const sandboxes = await screen.findByRole("button", {
+    name: /^Sandboxes$/,
+  });
+  await waitFor(() => expect(sandboxes.hasAttribute("disabled")).toBe(false));
+  await user.click(sandboxes);
+  expect(await screen.findByRole("heading", { name: "Alpha" })).toBeDefined();
+  expect(taskHostsQuery.getObserversCount()).toBe(1);
+  expect(hostCalls).toHaveBeenCalledTimes(1);
+  await user.click(screen.getByRole("button", { name: /^Overview$/ }));
+  expect(taskHostsQuery.getObserversCount()).toBe(1);
+  expect(hostCalls).toHaveBeenCalledTimes(1);
+  view.unmount();
+  expect(taskHostsQuery.getObserversCount()).toBe(0);
+  queryClient.clear();
+});

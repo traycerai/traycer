@@ -1,0 +1,61 @@
+import { describe, expect, it } from "vitest";
+import { hostRpcRegistry } from "@traycer/protocol/host/index";
+import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
+
+const entry = hostRpcRegistry["host.usage.sandboxSummary"];
+const contract = entry[1].versions[0].contract;
+const request = {
+  epicId: "epic-1",
+  owner: null,
+  timezone: "UTC",
+  windowDays: 7,
+  window: "epic",
+} as const;
+
+describe("host.usage.sandboxSummary@1.0", () => {
+  it("is optional for older hosts and carries the requested scope", () => {
+    expect(entry.degrade).toEqual({ kind: "unsupported" });
+    expect(RELEASED_FLOOR_METHOD_NAMES).not.toContain(contract.method);
+    expect(entry[1].latestMinor).toBe(0);
+    expect(contract.requestSchema.parse(request)).toEqual(request);
+    expect(
+      contract.requestSchema.safeParse({ ...request, windowDays: 0 }).success,
+    ).toBe(false);
+    expect(
+      contract.requestSchema.safeParse({ ...request, hostId: "host-1" })
+        .success,
+    ).toBe(false);
+  });
+
+  it("preserves settled amounts, time and explicit missing coverage independently", () => {
+    const response = {
+      window: { fromAtMs: 1000, toAtMs: 2000 },
+      coverage: "partial",
+      sandboxes: [
+        {
+          sandboxId: "sandbox-1",
+          settledAmountMc: -10,
+          awakeMinutes: 12,
+          suspendedMinutes: 5,
+          lifetimeAwakeMinutes: 100,
+          days: [{ date: "2026-12-01", settledAmountMc: -10 }],
+        },
+        {
+          sandboxId: "sandbox-2",
+          settledAmountMc: null,
+          awakeMinutes: null,
+          suspendedMinutes: null,
+          lifetimeAwakeMinutes: null,
+          days: [],
+        },
+      ],
+    };
+    expect(contract.responseSchema.parse(response)).toEqual(response);
+    expect(
+      contract.responseSchema.safeParse({
+        ...response,
+        sandboxes: [{ ...response.sandboxes[0], awakeMinutes: -1 }],
+      }).success,
+    ).toBe(false);
+  });
+});

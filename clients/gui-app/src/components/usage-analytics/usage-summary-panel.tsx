@@ -3,6 +3,8 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { SandboxUsageSummary } from "@/components/usage-analytics/sandbox-usage-summary";
+import { useSandboxUsageSummary } from "@/hooks/usage-analytics/use-sandbox-usage-summary-query";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useUsageImageExport } from "@/hooks/usage-analytics/use-usage-image-export";
 import { UsageExportImageActions } from "@/components/usage-analytics/usage-export-image-actions";
@@ -379,6 +381,14 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
           />
         </div>
       </div>
+      <AccountSandboxUsage
+        client={props.client}
+        owner={resolvedOwner}
+        windowDays={windowDays}
+        hostId={hostId}
+        plane={plane}
+        model={query.isError ? null : (query.data ?? null)}
+      />
       <UsageSummaryPanelBody
         ownerReady={ownerReady}
         query={query}
@@ -397,6 +407,34 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
         }
       />
     </div>
+  );
+}
+
+function AccountSandboxUsage(props: {
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly owner: UsageOwnerScope | null;
+  readonly windowDays: number;
+  readonly hostId: string | null;
+  readonly plane: "local-only" | null;
+  readonly model: UsageSummaryResponse | null;
+}): ReactNode {
+  const enabled =
+    props.owner !== null && props.hostId === null && props.plane === null;
+  const query = useSandboxUsageSummary({
+    client: props.client,
+    epicId: null,
+    owner: props.owner,
+    windowDays: props.windowDays,
+    enabled,
+    membershipKey: null,
+  });
+  return (
+    <SandboxUsageSummary
+      summary={enabled && !query.isError ? (query.data ?? null) : null}
+      model={props.model}
+      onSelect={null}
+      showPartialCombined
+    />
   );
 }
 
@@ -582,6 +620,7 @@ function UsageSummaryPanelBody(props: {
         data-testid="usage-export-region"
       >
         <div className="flex flex-col gap-3">
+          <span className="text-ui-xs text-muted-foreground">Models</span>
           <UsageCostFigure
             totals={summary.totals}
             coverage={coverage}
