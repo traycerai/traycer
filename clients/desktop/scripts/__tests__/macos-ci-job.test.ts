@@ -16,6 +16,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build, type Plugin } from "esbuild";
 import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
+import { z } from "zod";
 
 const DESKTOP_ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -31,8 +33,21 @@ const workflow = readFileSync(
   "utf8",
 );
 
-function firstGroup(pattern: RegExp): string {
-  const match = pattern.exec(workflow);
+const macosChangesJobSchema = z.object({
+  jobs: z.object({
+    "macos-packaging-changes": z.object({
+      steps: z.array(
+        z.object({
+          id: z.string().optional(),
+          run: z.string().optional(),
+        }),
+      ),
+    }),
+  }),
+});
+
+function firstGroup(source: string, pattern: RegExp): string {
+  const match = pattern.exec(source);
   if (match === null) {
     throw new Error(`test.yml no longer matches ${String(pattern)}`);
   }
@@ -40,6 +55,7 @@ function firstGroup(pattern: RegExp): string {
 }
 
 const desktopFiles = firstGroup(
+  workflow,
   /name: Desktop darwin-only test files\n[\s\S]*?bunx vitest run\n([\s\S]*?)\n\s*(?:#|- )/,
 )
   .trim()
@@ -48,17 +64,27 @@ const desktopFiles = firstGroup(
 const sharedFile = path.join(
   SHARED_ROOT,
   firstGroup(
+    workflow,
     /working-directory: clients\/shared\n\s*run: bunx vitest run (\S+)/,
   ),
 );
 
+const macosFilterStep = macosChangesJobSchema
+  .parse(parse(workflow))
+  .jobs["macos-packaging-changes"].steps.find((step) => step.id === "filter");
+if (macosFilterStep?.run === undefined) {
+  throw new Error(
+    'test.yml is missing macos-packaging-changes step "filter" with a run script',
+  );
+}
+const macosFilterAwk = firstGroup(macosFilterStep.run, /\| awk '([\s\S]*?)'/);
+
 // Runs the filter's real awk program over paths and answers the ones it keeps.
 function filterKeeps(paths: ReadonlyArray<string>): ReadonlyArray<string> {
-  const { status, stdout } = spawnSync(
-    "awk",
-    [firstGroup(/\| awk '([\s\S]*?)'/)],
-    { input: `${paths.join("\n")}\n`, encoding: "utf8" },
-  );
+  const { status, stdout } = spawnSync("awk", [macosFilterAwk], {
+    input: `${paths.join("\n")}\n`,
+    encoding: "utf8",
+  });
   expect(status).toBe(0);
   return stdout.split("\n").filter((line) => line !== "");
 }
