@@ -85,6 +85,7 @@ import {
 } from "@/lib/worktree/resolve-primary-path";
 import {
   EMPTY_LANDING_DRAFT_CONTENT,
+  sameDraftHostContent,
   sameJsonContent,
 } from "./landing-draft-content";
 import {
@@ -3509,12 +3510,19 @@ function runSettingsKeyForHostDocument(
 }
 
 /** The row a host document makes, over this window's row of its id. */
-function landingRowFromHostDocument(
-  document: Extract<DraftDocument, { readonly kind: "landing" }>,
-  content: JsonContent,
-  existing: LandingDraftTab | undefined,
-  omitted: OmittedLandingDraft | undefined,
-): LandingDraftTab {
+function landingRowFromHostDocument({
+  document,
+  content,
+  existing,
+  omitted,
+  sameBody,
+}: {
+  readonly document: Extract<DraftDocument, { readonly kind: "landing" }>;
+  readonly content: JsonContent;
+  readonly existing: LandingDraftTab | undefined;
+  readonly omitted: OmittedLandingDraft | undefined;
+  readonly sameBody: boolean;
+}): LandingDraftTab {
   const preferences = localDraftPreferencesForHostDocument(document, existing);
   const workspace =
     document.workspace === null
@@ -3525,7 +3533,7 @@ function landingRowFromHostDocument(
   // content edit.
   const sameContent =
     existing !== undefined &&
-    sameJsonContent(existing.content, content) &&
+    sameBody &&
     sameLandingDraftWorkspace(existing.workspace, workspace) &&
     sameNullableChatRunSettings(existing.settings, preferences.settings);
   return {
@@ -3538,12 +3546,9 @@ function landingRowFromHostDocument(
     ...preferences,
     workspace,
     adoption: { state: "adopted", hostId: document.adoption.hostId },
-    localContentEditId:
-      existing !== undefined && sameJsonContent(existing.content, content)
-        ? existing.localContentEditId
-        : undefined,
+    localContentEditId: sameBody ? existing?.localContentEditId : undefined,
     retainedContentEditId: existing?.retainedContentEditId,
-    hostRevision: document.revision,
+    hostRevision: landingHostRevision(document, existing),
     generation: existing?.generation ?? 0,
     syncedGeneration: existing?.generation ?? 0,
     ownerHostId: document.ownerHostId,
@@ -3560,10 +3565,23 @@ function landingRowFromHostDocument(
   };
 }
 
+/** A cloud head has no revision and cannot erase an owner's known frontier. */
+function landingHostRevision(
+  document: Extract<DraftDocument, { readonly kind: "landing" }>,
+  existing: LandingDraftTab | undefined,
+): number {
+  return document.revision === 0 &&
+    existing !== undefined &&
+    existing.id === document.draftId &&
+    existing.ownerHostId === document.ownerHostId
+    ? existing.hostRevision
+    : document.revision;
+}
+
 function importedLandingEditWins(
   draft: LandingDraftTab | undefined,
   hostEditTime: number,
-  hostContent: JsonContent,
+  sameBody: boolean,
 ): boolean {
   // The 1.5.x window file kept the content and edit time without mirror state.
   return (
@@ -3572,7 +3590,7 @@ function importedLandingEditWins(
     draft.adoption.state === "unadopted" &&
     draft.generation === 0 &&
     draft.lastTouchedAt > hostEditTime &&
-    !sameJsonContent(draft.content, hostContent)
+    !sameBody
   );
 }
 
@@ -3605,19 +3623,29 @@ function planLandingHostDocument(
     existing.hostRevision > document.revision
   )
     return { kind: "refused" };
+  if (
+    existing !== undefined &&
+    existing.generation > existing.syncedGeneration
+  )
+    return { kind: "merge", existing, importedEdit: false };
+  const sameBody =
+    existing !== undefined && sameDraftHostContent(existing.content, content);
   const importedEdit = importedLandingEditWins(
     existing,
     document.lastTouchedAt,
-    content,
+    sameBody,
   );
-  if (
-    existing !== undefined &&
-    (importedEdit || existing.generation > existing.syncedGeneration)
-  )
+  if (existing !== undefined && importedEdit)
     return { kind: "merge", existing, importedEdit };
   return {
     kind: "row",
-    next: landingRowFromHostDocument(document, content, existing, omitted),
+    next: landingRowFromHostDocument({
+      document,
+      content,
+      existing,
+      omitted,
+      sameBody,
+    }),
   };
 }
 
