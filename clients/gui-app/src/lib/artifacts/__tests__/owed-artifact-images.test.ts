@@ -73,6 +73,8 @@ const ARTIFACT_ID = "artifact-owed-image";
 const SRC = "images/shot.png";
 const OTHER_SRC = "images/unrelated.png";
 const HASH = "b".repeat(64);
+/** The account every fixture session, client and owed image belongs to unless a case names another. */
+const OWNER = AUTHENTICATED_USER_FIXTURE_ID;
 const TODAYS_MESSAGE = "Couldn't add the image to this artifact.";
 
 type Attachment = "found" | "missing" | "downloading" | "throws";
@@ -133,13 +135,30 @@ function callMethods(server: FakeServer): string[] {
   return server.calls.map((call) => call.method);
 }
 
+/** Makes `client` request as `account`, which is what a session of that account's client does. */
+function requestAs(client: HostClient<HostRpcRegistry>, account: string): void {
+  client.setRequestContext(
+    createRequestContextFixture({
+      origin: "renderer",
+      bearerToken: "tok",
+      identity: { userId: account, username: account, providerHandle: null },
+    }),
+  );
+}
+
 function fakeServer(isServing: () => boolean): FakeServer {
-  return fakeServerAt(isServing, mockLocalHostEntry);
+  return fakeServerAs(isServing, OWNER);
+}
+
+/** A server whose client requests as `account`, as a session of that account's client does. */
+function fakeServerAs(isServing: () => boolean, account: string): FakeServer {
+  return fakeServerAt(isServing, mockLocalHostEntry, account);
 }
 
 function fakeServerAt(
   isServing: () => boolean,
   entry: HostDirectoryEntry,
+  account: string,
 ): FakeServer {
   const calls: ServerCall[] = [];
   const messenger = new MockHostMessenger<HostRpcRegistry>({
@@ -192,12 +211,7 @@ function fakeServerAt(
     schedulingPolicy: hostRpcSchedulingPolicy,
   });
   const client = spine.createRequester(entry);
-  client.setRequestContext(
-    createRequestContextFixture({
-      origin: "renderer",
-      bearerToken: "tok",
-    }),
-  );
+  requestAs(client, account);
   const server: FakeServer = {
     client,
     messenger,
@@ -245,7 +259,7 @@ function srcsInBody(body: Y.XmlFragment): string[] {
     .map((image) => String(image.getAttribute("src")));
 }
 
-function owedImage(userId: string | null): OwedArtifactImage {
+function owedImage(userId: string): OwedArtifactImage {
   return {
     epicId: EPIC_ID,
     artifactId: ARTIFACT_ID,
@@ -271,7 +285,7 @@ function expectTodaysMessageOnce(): void {
  * waits for the task to be served, which `serve` makes true.
  */
 function sessionWithBody(initialBody: ReadonlyArray<Y.XmlElement>) {
-  return sessionOfWithBody(initialBody, null);
+  return sessionOfWithBody(initialBody, OWNER);
 }
 
 /** `sessionWithBody`, opened for the account `userId`. */
@@ -405,12 +419,12 @@ function mountServingOf(
   return session;
 }
 
-/** `mountServingOf`, for a session with no account. */
+/** `mountServingOf`, for a session of the default account. */
 function mountServing(
   server: FakeServer,
   initialBody: ReadonlyArray<Y.XmlElement>,
 ) {
-  return mountServingOf(server, initialBody, null);
+  return mountServingOf(server, initialBody, OWNER);
 }
 
 describe("finishOwedArtifactImage", () => {
@@ -421,7 +435,7 @@ describe("finishOwedArtifactImage", () => {
     openedHandles.push(handle);
     mountEpicSession(handle);
 
-    const finished = finishOwedArtifactImage(owedImage(null));
+    const finished = finishOwedArtifactImage(owedImage(OWNER));
     serving = true;
     serve(handle, server);
 
@@ -436,8 +450,8 @@ describe("finishOwedArtifactImage", () => {
     const server = fakeServer(() => true);
     const { body } = mountServing(server, [imageElement(), imageElement()]);
 
-    const first = finishOwedArtifactImage(owedImage(null));
-    const second = finishOwedArtifactImage(owedImage(null));
+    const first = finishOwedArtifactImage(owedImage(OWNER));
+    const second = finishOwedArtifactImage(owedImage(OWNER));
 
     expect(second).toBe(first);
     await expect(first).resolves.toBe("committed");
@@ -455,7 +469,7 @@ describe("finishOwedArtifactImage", () => {
       imageElement(),
     ]);
 
-    await expect(finishOwedArtifactImage(owedImage(null))).resolves.toBe(
+    await expect(finishOwedArtifactImage(owedImage(OWNER))).resolves.toBe(
       "refused",
     );
 
@@ -483,7 +497,7 @@ describe("finishOwedArtifactImage", () => {
         imageElement(),
       ]);
 
-      await expect(finishOwedArtifactImage(owedImage(null))).resolves.toBe(
+      await expect(finishOwedArtifactImage(owedImage(OWNER))).resolves.toBe(
         "refused",
       );
 
@@ -500,7 +514,7 @@ describe("finishOwedArtifactImage", () => {
     const { handle, body } = mountServing(server, [imageElement()]);
     setReadOnly(handle, true);
 
-    await expect(finishOwedArtifactImage(owedImage(null))).resolves.toBe(
+    await expect(finishOwedArtifactImage(owedImage(OWNER))).resolves.toBe(
       "refused",
     );
 
@@ -512,7 +526,7 @@ describe("finishOwedArtifactImage", () => {
     const server = fakeServer(() => true);
     mountServing(server, [imageElementAt(OTHER_SRC)]);
 
-    await expect(finishOwedArtifactImage(owedImage(null))).resolves.toBe(
+    await expect(finishOwedArtifactImage(owedImage(OWNER))).resolves.toBe(
       "removed",
     );
 
@@ -534,7 +548,7 @@ describe("finishOwedArtifactImage", () => {
     expect(srcsInBody(bodyA)).toEqual([SRC, SRC]);
     expect(srcsInBody(bodyB)).toEqual([SRC, SRC]);
     const secondCommit = Promise.withResolvers<void>();
-    const lost = fakeServer(() => true);
+    const lost = fakeServerAs(() => true, "user-a");
     lost.commit = () => {
       if (lost.calls.filter((call) => call.method === "commit").length === 2)
         secondCommit.resolve();
@@ -564,12 +578,12 @@ describe("finishOwedArtifactImage", () => {
     expect(reportableErrorToast).not.toHaveBeenCalled();
 
     // The next session of account B serves, then one of account A again.
-    const serverB = fakeServer(() => true);
+    const serverB = fakeServerAs(() => true, "user-b");
     const sessionB = serveFragmentOn(
       openLoadedEpicSessionOf(EPIC_ID, "test-host", "user-b"),
       bodyB,
     );
-    const serverA = fakeServer(() => true);
+    const serverA = fakeServerAs(() => true, "user-a");
     const sessionA = serveFragmentOn(
       openLoadedEpicSessionOf(EPIC_ID, "test-host", "user-a"),
       bodyA,
@@ -605,7 +619,7 @@ describe("finishOwedArtifactImage", () => {
           throw readOnlyAnswer();
         };
       const first = warmControllerSession(readOnly, [imageElement()]);
-      const finished = finishOwedArtifactImage(owedImage("alice"));
+      const finished = finishOwedArtifactImage(owedImage(OWNER));
       await answered.promise;
 
       await vi.waitFor(() => {
@@ -630,7 +644,7 @@ describe("finishOwedArtifactImage", () => {
       // next: a computer's session of the same account.
       closeTestEpicTab("tab-owed-image");
       const computer = fakeServer(() => true);
-      const successor = sessionOfWithBody([imageElement()], "alice");
+      const successor = sessionOfWithBody([imageElement()], OWNER);
       openedHandles.push(successor.handle);
       serve(successor.handle, computer);
       mountEpicSession(successor.handle);
@@ -675,7 +689,7 @@ describe("finishOwedArtifactImage", () => {
       const { handle } = mountServing(server, [imageElement()]);
       makeTerminal(handle);
 
-      await expect(finishOwedArtifactImage(owedImage(null))).resolves.toBe(
+      await expect(finishOwedArtifactImage(owedImage(OWNER))).resolves.toBe(
         "refused",
       );
 
@@ -695,7 +709,7 @@ describe("finishOwedArtifactImage", () => {
       },
     });
 
-    const finished = finishOwedArtifactImage(owedImage(null));
+    const finished = finishOwedArtifactImage(owedImage(OWNER));
     await advanceWithoutAnyEvent(60_000);
 
     expect(await Promise.race([finished, Promise.resolve("waiting")])).toBe(
@@ -732,7 +746,7 @@ describe("finishOwedArtifactImage", () => {
     };
     const { handle, body } = mountServing(server, [imageElement()]);
 
-    const finished = finishOwedArtifactImage(owedImage(null));
+    const finished = finishOwedArtifactImage(owedImage(OWNER));
     await vi.waitFor(() => expect(prepares).toBe(1));
     await advanceWithoutAnyEvent(10 * 60_000);
 
@@ -766,7 +780,7 @@ describe("finishOwedArtifactImage", () => {
     expect(controller.readEntryStatusForTests(EPIC_ID)?.demandHeld).toBe(false);
     expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(false);
 
-    const finished = finishOwedArtifactImage(owedImage("alice"));
+    const finished = finishOwedArtifactImage(owedImage(OWNER));
     await commitStarted.promise;
 
     expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(true);
@@ -798,7 +812,7 @@ describe("finishOwedArtifactImage", () => {
     serve(outgoing.handle, first);
     serve(successor.handle, second);
 
-    const finished = finishOwedArtifactImage(owedImage(null));
+    const finished = finishOwedArtifactImage(owedImage(OWNER));
     await commitStarted.promise;
     replaceMountedEpicSession(outgoing.handle, successor.handle);
     firstCommit.resolve(artifactImageFinishResponseFixtures.commit.committed);
@@ -814,17 +828,17 @@ describe("finishOwedArtifactImage", () => {
       targetAnswer("E_IDEMPOTENCY_OUTCOME_UNKNOWN");
     const pool = poolHostDirectoryEntry("wss://pool.traycer.invalid/rpc");
     if (pool === null) throw new Error("expected a pool entry");
-    const server = fakeServerAt(() => true, pool);
+    const server = fakeServerAt(() => true, pool, OWNER);
     server.commit = () => {
       throw unknown();
     };
     useAuthStore.setState({ status: "signed-in" });
     server.attachment = "found";
-    mountServingOf(server, [imageElement()], AUTHENTICATED_USER_FIXTURE_ID);
+    mountServingOf(server, [imageElement()], OWNER);
 
-    await expect(
-      finishOwedArtifactImage(owedImage(AUTHENTICATED_USER_FIXTURE_ID)),
-    ).resolves.toBe("committed");
+    await expect(finishOwedArtifactImage(owedImage(OWNER))).resolves.toBe(
+      "committed",
+    );
 
     expect(callMethods(server)).toEqual(["prepare", "commit"]);
     expect(server.fetches).toBe(1);
@@ -865,8 +879,8 @@ function warmControllerSession(
   });
   useAuthStore.setState({
     status: "signed-in",
-    profile: { userId: "alice", userName: "alice", email: "alice" },
-    contextMetadata: { userId: "alice", username: "alice" },
+    profile: { userId: OWNER, userName: OWNER, email: OWNER },
+    contextMetadata: { userId: OWNER, username: OWNER },
   });
   openTestEpicTab("tab-owed-image", EPIC_ID, "Named");
   setEpicSurfaceVisibility(EPIC_ID, "tab-owed-image", true);
@@ -898,7 +912,7 @@ describe("an image owed after the surface that held its session is evicted", () 
     const server = fakeServer(() => true);
     const { body } = warmControllerSession(server, [imageElement()]);
 
-    await expect(finishOwedArtifactImage(owedImage("alice"))).resolves.toBe(
+    await expect(finishOwedArtifactImage(owedImage(OWNER))).resolves.toBe(
       "committed",
     );
 
@@ -960,7 +974,7 @@ describe("an owed image the serving session cannot take now", () => {
       ]);
       const { body } = mountServing(server, [imageElement()]);
 
-      const finished = finishOwedArtifactImage(owedImage(null));
+      const finished = finishOwedArtifactImage(owedImage(OWNER));
       await prepares.reached(1);
       await vi.advanceTimersByTimeAsync(1_999);
       expect(prepares.times).toHaveLength(1);
@@ -986,7 +1000,7 @@ describe("an owed image the serving session cannot take now", () => {
     ]);
     const { body } = mountServing(server, [imageElement()]);
 
-    const finished = finishOwedArtifactImage(owedImage(null));
+    const finished = finishOwedArtifactImage(owedImage(OWNER));
     await prepares.reached(1);
     await vi.advanceTimersByTimeAsync(1_999);
     expect(prepares.times).toHaveLength(1);
@@ -1012,7 +1026,7 @@ describe("an owed image the serving session cannot take now", () => {
     };
     const { body } = mountServing(server, [imageElement()]);
 
-    const finished = finishOwedArtifactImage(owedImage(null));
+    const finished = finishOwedArtifactImage(owedImage(OWNER));
     // The seven tries end, then the backoff before the next round.
     await vi.advanceTimersByTimeAsync(10_000);
 
@@ -1042,7 +1056,7 @@ describe("an owed image the serving session cannot take now", () => {
       const { handle } = mountServing(first, [imageElement()]);
       const second = fakeServer(() => true);
 
-      const finished = finishOwedArtifactImage(owedImage(null));
+      const finished = finishOwedArtifactImage(owedImage(OWNER));
       await prepares.reached(1);
       await vi.advanceTimersByTimeAsync(0);
       // A chat delta and an unrelated state change on the same session.
@@ -1069,7 +1083,7 @@ describe("an owed image the serving session cannot take now", () => {
     const prepares = scriptPrepares(server, [prepareRefused("io-error")]);
     const { handle } = mountServing(server, [imageElement()]);
 
-    const finished = finishOwedArtifactImage(owedImage(null));
+    const finished = finishOwedArtifactImage(owedImage(OWNER));
     await prepares.reached(1);
     const gapsSeconds = [2, 4, 8, 16, 32, 64, 128, 256, 300, 300];
     for (const [index, gap] of gapsSeconds.entries()) {
@@ -1110,7 +1124,7 @@ describe("an owed image the serving session cannot take now", () => {
     const timeouts = vi.spyOn(server.messenger, "requestWithResponseTimeout");
     mountServing(server, [imageElement()]);
 
-    await expect(finishOwedArtifactImage(owedImage(null))).resolves.toBe(
+    await expect(finishOwedArtifactImage(owedImage(OWNER))).resolves.toBe(
       "committed",
     );
 
@@ -1154,18 +1168,18 @@ describe("an owed image of an account that is no longer signed in", () => {
         stop();
       };
     });
-    signInAs("alice");
+    signInAs(OWNER);
     const unavailable = fakeServer(() => true);
     const prepares = scriptPrepares(unavailable, [
       prepareRefused("budget-exceeded"),
     ]);
-    const alice = sessionOfWithBody([imageElement()], "alice");
+    const alice = sessionOfWithBody([imageElement()], OWNER);
     openedHandles.push(alice.handle);
     mountEpicSession(alice.handle);
     serve(alice.handle, unavailable);
     vi.useFakeTimers();
 
-    const finished = finishOwedArtifactImage(owedImage("alice"));
+    const finished = finishOwedArtifactImage(owedImage(OWNER));
     await prepares.reached(1);
     await vi.advanceTimersByTimeAsync(0);
     expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(true);
@@ -1177,7 +1191,7 @@ describe("an owed image of an account that is no longer signed in", () => {
     openedHandles.push(bob.handle);
     serve(
       bob.handle,
-      fakeServer(() => true),
+      fakeServerAs(() => true, "bob"),
     );
     replaceMountedEpicSession(alice.handle, bob.handle);
     await vi.advanceTimersByTimeAsync(0);
@@ -1186,9 +1200,9 @@ describe("an owed image of an account that is no longer signed in", () => {
     expect(heldEpics).toEqual([]);
 
     // The account signs back in and a writable session of it serves.
-    signInAs("alice");
+    signInAs(OWNER);
     const writable = fakeServer(() => true);
-    const again = sessionOfWithBody([imageElement()], "alice");
+    const again = sessionOfWithBody([imageElement()], OWNER);
     openedHandles.push(again.handle);
     serve(again.handle, writable);
     replaceMountedEpicSession(bob.handle, again.handle);
@@ -1207,7 +1221,7 @@ describe("finishOwedArtifactImageAfterReadOnly", () => {
     const first = mountServing(readOnly, [imageElement()]);
 
     const finished = finishOwedArtifactImageAfterReadOnly(
-      owedImage(null),
+      owedImage(OWNER),
       readOnly.client,
     );
     await advanceWithoutAnyEvent(60_000);
@@ -1230,7 +1244,7 @@ describe("finishOwedArtifactImageAfterReadOnly", () => {
     const other = fakeServer(() => true);
 
     await expect(
-      finishOwedArtifactImageAfterReadOnly(owedImage(null), other.client),
+      finishOwedArtifactImageAfterReadOnly(owedImage(OWNER), other.client),
     ).resolves.toBe("committed");
 
     expect(callMethods(serving)).toEqual(["prepare", "commit"]);
@@ -1311,7 +1325,7 @@ describe("an owed image against the exit fence", () => {
     };
     mountServing(server, [imageElement()]);
     const exit = exitBridge();
-    const finished = finishOwedArtifactImage(owedImage(null));
+    const finished = finishOwedArtifactImage(owedImage(OWNER));
     await preparing.promise;
 
     exit.askExitSnapshot();
@@ -1339,7 +1353,7 @@ describe("an owed image against the exit fence", () => {
     old.attachment = "missing";
     const first = mountServing(old, [imageElement()]);
     const exit = exitBridge();
-    const finished = finishOwedArtifactImage(owedImage(null));
+    const finished = finishOwedArtifactImage(owedImage(OWNER));
     await preparing.promise;
     exit.askExitSnapshot();
     await exit.answered;
@@ -1374,7 +1388,7 @@ describe("an owed image against the exit fence", () => {
     };
     mountServing(server, [imageElement()]);
     const exit = exitBridge();
-    const finished = finishOwedArtifactImage(owedImage(null));
+    const finished = finishOwedArtifactImage(owedImage(OWNER));
     await committing.promise;
 
     exit.askExitSnapshot();
@@ -1386,4 +1400,104 @@ describe("an owed image against the exit fence", () => {
     await expect(finished).resolves.toBe("committed");
     expect(exit.replies).toEqual([{ heldFenceId: FENCE_ID, snapshot: [] }]);
   }, 5_000);
+});
+
+describe("an owed image whose account is switched before its send", () => {
+  const OTHER = "someone-else";
+
+  function committedCount(server: FakeServer): number {
+    return callMethods(server).filter((method) => method === "commit").length;
+  }
+
+  async function expectStillWaiting(finished: Promise<string>): Promise<void> {
+    expect(await Promise.race([finished, Promise.resolve("waiting")])).toBe(
+      "waiting",
+    );
+  }
+
+  it("sends no Commit and no Abort as the other account, keeps the image with no message, and commits once the owner is back", async () => {
+    vi.useFakeTimers();
+    const server = fakeServer(() => true);
+    const answer = server.prepare;
+    let switched = false;
+    server.prepare = () => {
+      if (!switched) requestAs(server.client, OTHER);
+      switched = true;
+      return answer();
+    };
+    const { body } = mountServing(server, [imageElement()]);
+
+    const finished = finishOwedArtifactImage(owedImage(OWNER));
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(callMethods(server)).toEqual(["prepare"]);
+    expect(srcsInBody(body)).toEqual([SRC]);
+    expect(reportableErrorToast).not.toHaveBeenCalled();
+    await expectStillWaiting(finished);
+
+    requestAs(server.client, OWNER);
+    await vi.advanceTimersByTimeAsync(300_000);
+
+    await expect(finished).resolves.toBe("committed");
+    expect(committedCount(server)).toBe(1);
+    expect(callMethods(server)).not.toContain("abort");
+    expect(srcsInBody(body)).toEqual([SRC]);
+    expect(reportableErrorToast).not.toHaveBeenCalled();
+  });
+
+  it("sends no second Commit as the other account between retries, and commits once the owner is back", async () => {
+    vi.useFakeTimers();
+    const server = fakeServer(() => true);
+    const firstCommit = Promise.withResolvers<void>();
+    let commits = 0;
+    server.commit = () => {
+      commits += 1;
+      if (commits > 1)
+        return artifactImageFinishResponseFixtures.commit.committed;
+      firstCommit.resolve();
+      return artifactImageFinishResponseFixtures.commit.notYetConverged;
+    };
+    const { body } = mountServing(server, [imageElement()]);
+
+    const finished = finishOwedArtifactImage(owedImage(OWNER));
+    await firstCommit.promise;
+    requestAs(server.client, OTHER);
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(committedCount(server)).toBe(1);
+    expect(callMethods(server)).not.toContain("abort");
+    expect(srcsInBody(body)).toEqual([SRC]);
+    expect(reportableErrorToast).not.toHaveBeenCalled();
+    await expectStillWaiting(finished);
+
+    requestAs(server.client, OWNER);
+    await vi.advanceTimersByTimeAsync(300_000);
+
+    await expect(finished).resolves.toBe("committed");
+    expect(committedCount(server)).toBe(2);
+    expect(callMethods(server)).not.toContain("abort");
+    expect(reportableErrorToast).not.toHaveBeenCalled();
+  });
+
+  it("sends no Prepare as the other account, keeps the image with no message, and prepares and commits once the owner is back", async () => {
+    vi.useFakeTimers();
+    const server = fakeServerAs(() => true, OTHER);
+    const { body } = mountServing(server, [imageElement()]);
+
+    const finished = finishOwedArtifactImage(owedImage(OWNER));
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(server.calls).toEqual([]);
+    expect(srcsInBody(body)).toEqual([SRC]);
+    expect(reportableErrorToast).not.toHaveBeenCalled();
+    await expectStillWaiting(finished);
+
+    requestAs(server.client, OWNER);
+    await vi.advanceTimersByTimeAsync(300_000);
+
+    await expect(finished).resolves.toBe("committed");
+    expect(callMethods(server)).toEqual(["prepare", "commit"]);
+    expect(srcsInBody(body)).toEqual([SRC]);
+    expect(reportableErrorToast).not.toHaveBeenCalled();
+  });
 });

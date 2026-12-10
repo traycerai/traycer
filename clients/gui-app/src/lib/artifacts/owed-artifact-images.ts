@@ -473,7 +473,7 @@ async function prepareRound(
 ): Promise<ArtifactImagePreparation | RoundResult> {
   try {
     return await operations.prepareBytes(
-      serving.client,
+      { client: serving.client, owner: image.userId },
       image.epicId,
       image.bytes,
     );
@@ -499,11 +499,12 @@ async function commitPrepared(
   preparation: ArtifactImagePreparation,
 ): Promise<RoundResult> {
   const { client } = serving;
+  const sender = { client, owner: image.userId };
   const request = { epicId: image.epicId, artifactId: image.artifactId };
   const moved = (): boolean => !stillServes(serving, image);
   try {
     await commitArtifactImageWithRetry((attempt) =>
-      operations.commit(client, request, preparation.operationId, attempt),
+      operations.commit(sender, request, preparation.operationId, attempt),
     );
     // A commit that landed after the task left answers for a server that no
     // longer holds the body: the next one takes the bytes too.
@@ -519,7 +520,7 @@ async function commitPrepared(
         : { outcome: "moved", error: cause };
     }
     void operations
-      .abort(client, request, preparation.operationId)
+      .abort(sender, request, preparation.operationId)
       .catch(() => {});
     if (isReadOnlyAnswer(cause)) return { outcome: "read-only", error: cause };
     // Retries ran out because the image is gone, not because it was refused.

@@ -446,28 +446,28 @@ vi.mock(
     // on the same mocks, so one assertion names the server any send reached.
     artifactImageOperationsOutsideReact: {
       prepareBytes: (
-        client: unknown,
+        sender: { readonly client: unknown },
         _epicId: string,
         bytes: Uint8Array,
-      ): Promise<unknown> => imageOperations.prepareBytes(client, bytes),
+      ): Promise<unknown> => imageOperations.prepareBytes(sender.client, bytes),
       commit: (
-        client: unknown,
+        sender: { readonly client: unknown },
         request: { readonly artifactId: string },
         operationId: string,
         attempt: number,
       ): Promise<unknown> =>
         imageOperations.commit(
-          client,
+          sender.client,
           request.artifactId,
           operationId,
           attempt,
         ),
       abort: (
-        client: unknown,
+        sender: { readonly client: unknown },
         request: { readonly artifactId: string },
         operationId: string,
       ): Promise<unknown> =>
-        imageOperations.abort(client, request.artifactId, operationId),
+        imageOperations.abort(sender.client, request.artifactId, operationId),
     },
   }),
 );
