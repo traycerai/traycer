@@ -11,6 +11,7 @@ import {
   defaultToolbar,
   editorHandleForPrompt,
   createdEpicIdFromRequests,
+  foldedChatIdFromCreateEpicPayload,
 } from "./use-landing-composer-actions.fixture";
 import {
   installPrestartHost,
@@ -55,6 +56,7 @@ import {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   landingDraftContentFingerprint,
+  HELD_LANDING_SEND_DEADLINE_MS,
   type LandingSendsView,
 } from "@traycer-clients/shared/landing-send-operations";
 import { LandingSendsTestMain } from "@/lib/persist/__tests__/landing-sends-test-main";
@@ -70,6 +72,12 @@ import {
   landingSendDeadlineSignal,
   startHeldLandingSends,
 } from "@/lib/epics/held-landing-sends";
+import { hostQueryKeys } from "@/lib/query-keys";
+import {
+  clearEpicCreateSeedPending,
+  markEpicCreateSeedPending,
+  readEpicCreateSeed,
+} from "@/lib/worktree/pending-epic-create-seeds";
 import { closeAllNewChatPrestarts } from "@/lib/epics/new-chat-prestart";
 import { createDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
 
@@ -244,6 +252,211 @@ describe("useLandingComposerActions", () => {
             expect(await readFile(path, "utf8")).not.toContain(slot);
           }
         } finally {
+          queryClient.clear();
+        }
+      },
+    );
+
+    it.each([
+      ["untouched idle", "refusal", "remove"],
+      ["host refreshed", "rejection", "keep"],
+      ["active fetch", "refusal", "keep"],
+      ["replaced hold", "rejection", "keep"],
+    ] as const)(
+      "clears a late %s seed without disturbing its query during a %s",
+      async (cacheState, outcome, queryEffect) => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+        const desktop = await openDesktopWindow();
+        const draftId = `late-${cacheState.replaceAll(" ", "-")}`;
+        openDraftTab(draftId);
+        useLandingDraftStore.getState().addDraftResolvedFolders(draftId, [
+          {
+            path: WORKSPACE_PATH,
+            name: "traycer",
+            repoIdentifier: { owner: "traycerai", repo: "traycer" },
+            hostId: TEST_HOST_ID,
+          },
+        ]);
+        useLandingDraftStore
+          .getState()
+          .setDraftWorkspacePrimary(draftId, WORKSPACE_PATH);
+        const draftProjection = flushLandingDraftProjection();
+        await desktop.disk.flush();
+        await draftProjection;
+        const reply = deferred<unknown>();
+        const dispatched = deferred<void>();
+        landingMocks.request.mockImplementation((method) => {
+          if (method !== "epic.create") return Promise.resolve({});
+          dispatched.resolve();
+          return reply.promise;
+        });
+        const queryClient = new QueryClient({
+          defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+        });
+        const { result } = renderHook(
+          () => useLandingComposerActions(useTestPlacementTarget()),
+          { wrapper: queryClientWrapper(queryClient) },
+        );
+        let seedIds: { readonly epicId: string; readonly chatId: string } | null =
+          null;
+        let stopObservingSubmission: (() => void) | null = null;
+        const activeFetch = deferred<{ readonly rows: readonly [] }>();
+        let fetching: Promise<unknown> | null = null;
+        try {
+          submitDraft(result, draftId);
+          await dispatched.promise;
+          expect(createCalls()).toHaveLength(1);
+          const epicId = createdEpicIdFromRequests();
+          if (epicId === null) throw new Error("expected create epic id");
+          const createRequest = landingMocks.request.mock.calls.find(
+            ([method]) => method === "epic.create",
+          );
+          const chatId =
+            createRequest === undefined
+              ? null
+              : foldedChatIdFromCreateEpicPayload(createRequest[1]);
+          if (chatId === null) throw new Error("expected folded create chat id");
+          seedIds = { epicId, chatId };
+          const key = hostQueryKeys.method(
+            TEST_HOST_ID,
+            "worktree.listBindingsForEpic",
+            { epicId },
+          );
+          const seededQuery = queryClient.getQueryCache().find({
+            queryKey: key,
+            exact: true,
+          });
+          expect(seededQuery).toBeDefined();
+          const seededData = queryClient.getQueryData(key);
+          const seededUpdateCount = seededQuery?.state.dataUpdateCount;
+          expect(seededData).toMatchObject({
+            rows: [expect.objectContaining({ workspacePath: WORKSPACE_PATH })],
+          });
+          const ownedSeed = readEpicCreateSeed(epicId, chatId);
+          expect(ownedSeed).not.toBeNull();
+
+          const replacementRelease = vi.fn();
+          if (cacheState === "replaced hold") {
+            markEpicCreateSeedPending(epicId, chatId, {
+              hostId: TEST_HOST_ID,
+              seededMessageId: null,
+              seedRows: true,
+              heldForDeferredCreate: true,
+              release: replacementRelease,
+            });
+          }
+
+          let fetchCalls = 0;
+          const fetchStarted = deferred<void>();
+          if (cacheState === "host refreshed") {
+            queryClient.setQueryData(key, { rows: [] });
+          } else if (cacheState === "active fetch") {
+            fetching = queryClient.fetchQuery({
+              queryKey: key,
+              staleTime: 0,
+              queryFn: () => {
+                fetchCalls += 1;
+                fetchStarted.resolve();
+                return activeFetch.promise;
+              },
+            });
+            await fetchStarted.promise;
+          }
+          const stamp = desktop.stamps()[draftId];
+          if (stamp === undefined) throw new Error("expected a stamped send");
+          const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
+          if (runtime === null)
+            throw new Error("expected the submitted draft runtime");
+          const submissionFinished = deferred<void>();
+          let sawSubmitting = runtime.store.getState().isSubmitting;
+          stopObservingSubmission = runtime.store.subscribe((state) => {
+            if (state.isSubmitting) sawSubmitting = true;
+            else if (sawSubmitting) submissionFinished.resolve();
+          });
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(HELD_LANDING_SEND_DEADLINE_MS);
+          });
+          expect(landingSendDeadlineSignal(epicId)?.aborted).toBe(true);
+          expect(readEpicCreateSeed(epicId, chatId)?.release).toBe(
+            cacheState === "replaced hold"
+              ? replacementRelease
+              : ownedSeed?.release,
+          );
+          expect(
+            queryClient.getQueryCache().find({ queryKey: key, exact: true }),
+          ).toBe(seededQuery);
+
+          if (outcome === "refusal") {
+            reply.resolve({
+              roomInfo: null,
+              task: null,
+              refusal: {
+                kind: "local-store-unavailable",
+                message: "Create was refused.",
+                remedy: "Retry after repairing the store.",
+              },
+            });
+          } else {
+            reply.reject(
+              new HostTransportFailureError({
+                code: "RPC_ERROR",
+                message: "Create response arrived after the deadline.",
+                requestId: "late-create",
+                method: "epic.create",
+                fatalDetails: null,
+              }),
+            );
+          }
+          await submissionFinished.promise;
+          if (cacheState === "replaced hold") {
+            expect(readEpicCreateSeed(epicId, chatId)?.release).toBe(
+              replacementRelease,
+            );
+          } else {
+            expect(readEpicCreateSeed(epicId, chatId)).toBeNull();
+          }
+          expect(desktop.stamps()[draftId]).toEqual(stamp);
+          expect(desktop.draftIds("w1")).toEqual([draftId]);
+          expect(landingMocks.navigate).not.toHaveBeenCalled();
+          expect(pollMocks.pollEpicExistence).not.toHaveBeenCalled();
+          expect(toast.error).not.toHaveBeenCalled();
+          expect(createCalls()).toHaveLength(1);
+          expect(
+            landingMocks.request.mock.calls.some(
+              (call) => call[0] === "worktree.listBindingsForEpic",
+            ),
+          ).toBe(false);
+
+          const query = queryClient.getQueryCache().find({
+            queryKey: key,
+            exact: true,
+          });
+          if (queryEffect === "remove") {
+            expect(query).toBeUndefined();
+          } else {
+            expect(query).toBe(seededQuery);
+            expect(query?.state.dataUpdateCount).toBe(
+              cacheState === "host refreshed"
+                ? (seededUpdateCount ?? 0) + 1
+                : seededUpdateCount,
+            );
+            if (cacheState === "host refreshed")
+              expect(queryClient.getQueryData(key)).toEqual({ rows: [] });
+            if (cacheState === "active fetch") {
+              expect(query?.state.fetchStatus).toBe("fetching");
+              expect(fetchCalls).toBe(1);
+              activeFetch.resolve({ rows: [] });
+              await fetching;
+            }
+          }
+          if (cacheState === "replaced hold")
+            clearEpicCreateSeedPending(epicId, chatId);
+        } finally {
+          activeFetch.resolve({ rows: [] });
+          await fetching?.catch(() => undefined);
+          stopObservingSubmission?.();
+          if (seedIds !== null)
+            clearEpicCreateSeedPending(seedIds.epicId, seedIds.chatId);
           queryClient.clear();
         }
       },
