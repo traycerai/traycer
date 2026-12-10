@@ -1598,6 +1598,11 @@ function installLandingSuccessor(
 }
 
 function landingComposerWrite(draft: LandingDraftTab) {
+  const pending = draft.pendingView;
+  // A genuine body edit can sync before placement decides the local view.
+  let closed = draft.closed;
+  if (pending?.kind === "host-closed") closed = pending.closed;
+  if (pending?.kind === "close-requested") closed = false;
   return composerDraftWrite({
     draftId: draft.id,
     kind: "landing",
@@ -1608,7 +1613,7 @@ function landingComposerWrite(draft: LandingDraftTab) {
     selection: draft.selection,
     runSettings: draft.settings,
     workspace: draft.workspace,
-    closed: draft.closed,
+    closed,
     supersedes: draft.supersedes,
   });
 }

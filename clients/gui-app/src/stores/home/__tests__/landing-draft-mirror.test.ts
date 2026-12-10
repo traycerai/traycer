@@ -19,7 +19,10 @@ import type {
   ServerFrameHandler,
 } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { setMobileApp } from "@/lib/mobile-app";
-import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
+import {
+  fakeDraftStreamClient,
+  signallingDraftStreamClient,
+} from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import {
   acquireDraftMirrorSession,
   adoptUnadoptedLandingDraftsForHost,
@@ -177,6 +180,51 @@ function listedWebLandingDrafts(count: number) {
     ...landingDocument(`web-draft-${index}`, 1, `Web draft ${index}`),
     lastTouchedAt: index,
   }));
+}
+
+async function recordOwnerListingWrites(
+  rows: readonly Extract<DraftDocument, { kind: "landing" }>[],
+  draftId: string,
+): Promise<readonly DraftWrite[]> {
+  const subscribed = Promise.withResolvers<void>();
+  const writes: DraftWrite[] = [];
+  const session = acquireDraftMirrorSession({
+    hostId: OWNER_HOST_ID,
+    client: withDraftTestRequestMethods({
+      request: (method: string, params: { readonly draft: DraftWrite }) => {
+        if (method === "drafts.list")
+          return Promise.resolve({
+            drafts: rows,
+            tombstones: [],
+            snapshotSeq: 1,
+            scopeId: null,
+          });
+        if (method !== "drafts.upsert" || params.draft.kind !== "landing")
+          return Promise.reject(new Error(`unexpected ${method}`));
+        const write = params.draft;
+        writes.push(write);
+        const previous = rows.find((row) => row.draftId === write.draftId);
+        if (previous === undefined)
+          throw new Error(`unexpected draft ${write.draftId}`);
+        return Promise.resolve({
+          draft: {
+            ...previous,
+            revision: previous.revision + 1,
+            portable: {
+              ...previous.portable,
+              content: write.portable.content,
+              closed: write.portable.closed,
+            },
+          },
+        });
+      },
+    }) as never,
+    streamClient: signallingDraftStreamClient(() => subscribed.resolve()),
+    timing: { debounceMs: 0, maxWaitMs: 0 },
+  });
+  await subscribed.promise;
+  await session.flush([draftId]);
+  return writes.filter((write) => write.draftId === draftId);
 }
 
 function frozenLandingHostDocument(
@@ -995,6 +1043,93 @@ describe("landing draft host-mirror bookkeeping", () => {
         ).toBe(!resolvedClosed);
       },
     );
+
+    it.each([
+      { view: "close", bindBeforeBody: false },
+      { view: "reopen", bindBeforeBody: false },
+      { view: "pending close", bindBeforeBody: false },
+      { view: "pending close", bindBeforeBody: true },
+    ])(
+      "keeps a clean $view local through a second reload (early bind: $bindBeforeBody)",
+      async ({ view, bindBeforeBody }) => {
+        const [oldest, retained, ...newer] = listedWebLandingDrafts(32);
+        const closed = view !== "reopen";
+        const rows = [
+          { ...oldest, portable: { ...oldest.portable, closed: !closed } },
+          retained,
+          ...newer,
+        ];
+        bindLandingAdoptionHost("placement-host");
+        await listDraftsOnHost(rows, [], OWNER_HOST_ID);
+        const store = useLandingDraftStore.getState();
+        if (view === "close") store.closeDraft(oldest.draftId);
+        if (view === "reopen") store.openDraft(oldest.draftId);
+        store.openDraft(retained.draftId);
+        expect(persistedLandingDraftIds()).not.toContain(oldest.draftId);
+
+        await reloadWebLandingAndTabs();
+        if (view === "pending close")
+          useLandingDraftStore.getState().closeDraft(oldest.draftId);
+        if (bindBeforeBody) bindLandingAdoptionHost("placement-host");
+        recordClosedHeaderTab({
+          kind: "draft",
+          draftId: oldest.draftId,
+          hostId: OWNER_HOST_ID,
+          index: 0,
+        });
+        await listDraftsOnHost(rows, [], OWNER_HOST_ID);
+        expect(persistedLandingDraftIds()).toContain(oldest.draftId);
+
+        await reloadWebLandingAndTabs();
+        expect(landingDraftIsDirty(oldest.draftId)).toBe(false);
+        expect(await recordOwnerListingWrites(rows, oldest.draftId)).toEqual(
+          [],
+        );
+        bindLandingAdoptionHost("placement-host");
+        expect(
+          useLandingDraftStore
+            .getState()
+            .drafts.find(({ id }) => id === oldest.draftId),
+        ).toMatchObject({ closed });
+      },
+    );
+
+    it("sends a real body edit after reload and keeps the owner's closed flag", async () => {
+      const [oldest, retained, ...newer] = listedWebLandingDrafts(32);
+      const rows = [
+        { ...oldest, portable: { ...oldest.portable, closed: true } },
+        retained,
+        ...newer,
+      ];
+      bindLandingAdoptionHost("placement-host");
+      await listDraftsOnHost(rows, [], OWNER_HOST_ID);
+      useLandingDraftStore.getState().openDraft(oldest.draftId);
+      useLandingDraftStore.getState().openDraft(retained.draftId);
+      expect(persistedLandingDraftIds()).not.toContain(oldest.draftId);
+
+      await reloadWebLandingAndTabs();
+      await listDraftsOnHost(rows, [], OWNER_HOST_ID);
+      resetDraftMirrorCoordinatorForTests();
+      const edit = landingDocument(oldest.draftId, 1, "Unsent edit").portable
+        .content;
+      useLandingDraftStore
+        .getState()
+        .setDraftContent(oldest.draftId, edit, null);
+      expect(persistedLandingDraftIds()).toContain(oldest.draftId);
+
+      await reloadWebLandingAndTabs();
+      bindLandingAdoptionHost("placement-host");
+      expect(landingDraftIsDirty(oldest.draftId)).toBe(true);
+      const writes = await recordOwnerListingWrites(rows, oldest.draftId);
+      expect(writes).toHaveLength(1);
+      expect(writes[0].portable).toMatchObject({ content: edit, closed: true });
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.find(({ id }) => id === oldest.draftId),
+      ).toMatchObject({ content: edit, closed: false });
+      expect(landingDraftIsDirty(oldest.draftId)).toBe(false);
+    });
   });
 
   it("always persists active and dirty mirrors outside the synced own-mirror budget", () => {

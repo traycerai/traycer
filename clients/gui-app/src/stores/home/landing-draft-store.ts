@@ -313,6 +313,7 @@ interface OmittedLandingDraft {
 }
 
 type PendingLandingView =
+  | { readonly kind: "cached" }
   | { readonly kind: "host-closed"; readonly closed: boolean }
   | { readonly kind: "close-requested" };
 
@@ -1010,6 +1011,11 @@ function parsePersistedLandingDrafts(
       if (typeof id !== "string" || !isLandingDraftDocContent(content)) {
         return [];
       }
+      const mirror = parseLandingMirrorFields(raw);
+      const { pendingView } = parsePendingLandingView(raw.pendingView);
+      const cleanMirror =
+        mirror.adoption.state === "adopted" &&
+        mirror.generation === mirror.syncedGeneration;
       return [
         {
           id,
@@ -1023,13 +1029,14 @@ function parsePersistedLandingDrafts(
           ...(typeof raw.workspaceSeedPending === "boolean"
             ? { workspaceSeedPending: raw.workspaceSeedPending }
             : {}),
-          ...parseLandingMirrorFields(raw),
+          ...mirror,
           ...(typeof raw.runSettingsKey === "string" &&
           raw.runSettingsKey.length > 0
             ? { runSettingsKey: raw.runSettingsKey }
             : {}),
           closed: raw.closed === true,
-          ...parsePendingLandingView(raw.pendingView),
+          pendingView:
+            pendingView ?? (cleanMirror ? { kind: "cached" } : undefined),
           returnedSandbox: parseReturnedSandbox(raw.returnedSandbox),
           accountFollowsDefault: raw.accountFollowsDefault === true,
           namedHostId: parseNamedHostId(raw.namedHostId),
@@ -1046,7 +1053,7 @@ function parsePendingLandingView(
   value: unknown,
 ): Pick<LandingDraftTab, "pendingView"> {
   if (!isRecord(value)) return {};
-  if (value.kind === "close-requested")
+  if (value.kind === "close-requested" || value.kind === "cached")
     return { pendingView: { kind: value.kind } };
   if (value.kind === "host-closed" && typeof value.closed === "boolean")
     return { pendingView: { kind: value.kind, closed: value.closed } };
@@ -2917,11 +2924,22 @@ function parseLandingMirrorFields(
   | "publication"
   | "confirmedHostBlobHashes"
 > {
+  const { generation, syncedGeneration } = raw;
+  // Current payloads store both counters with the body. Replaying a known
+  // clean snapshot as dirty can publish a device-only view to its owner.
+  const generations =
+    typeof generation === "number" &&
+    Number.isSafeInteger(generation) &&
+    typeof syncedGeneration === "number" &&
+    Number.isSafeInteger(syncedGeneration) &&
+    syncedGeneration >= 0 &&
+    generation >= syncedGeneration
+      ? { generation, syncedGeneration }
+      : { generation: 1, syncedGeneration: 0 };
   return {
     adoption: parseLandingAdoption(raw.adoption),
     hostRevision: nonNegativeNumber(raw.hostRevision),
-    generation: 1,
-    syncedGeneration: 0,
+    ...generations,
     ownerHostId: parseNullableId(raw.ownerHostId),
     origin: parseDraftOrigin(raw.origin),
     supersedes: parseNullableId(raw.supersedes),
@@ -3267,12 +3285,17 @@ function incomingLandingView(
       ? { closed: true }
       : { closed: true, pendingView: { kind: "close-requested" } };
   }
-  if (existing?.pendingView !== undefined)
+  if (
+    existing?.pendingView !== undefined &&
+    existing.adoption.state === "adopted"
+  ) {
+    if (existing.origin === "replica") return { closed: existing.closed };
     return restoredLandingView(
       document,
       existing.closed,
-      document.adoption.hostId,
+      existing.adoption.hostId,
     );
+  }
   if (omitted !== undefined)
     return restoredLandingView(
       document,
@@ -3306,8 +3329,9 @@ function restoredLandingView(
 function resolvePendingLandingView(draftId: string, placement: string): void {
   const state = useLandingDraftStore.getState();
   const draft = state.drafts.find((row) => row.id === draftId);
-  const pending = draft?.pendingView;
-  if (draft === undefined || pending === undefined) return;
+  if (draft?.pendingView === undefined || draft.pendingView.kind === "cached")
+    return;
+  const pending = draft.pendingView;
   const ownsView =
     draft.origin !== "replica" &&
     draft.adoption.state === "adopted" &&
@@ -3322,13 +3346,17 @@ function resolvePendingLandingView(draftId: string, placement: string): void {
   const closed =
     pending.kind === "host-closed" && ownsView ? pending.closed : draft.closed;
   const publishClose = pending.kind === "close-requested" && ownsView;
+  const pendingView = ownsView
+    ? undefined
+    : hostViewForUnsentBody(draft, pending);
+  if (pendingView === pending) return;
   useLandingDraftStore.setState({
     drafts: state.drafts.map((row) =>
       row === draft
         ? {
             ...draft,
             closed,
-            pendingView: undefined,
+            pendingView,
             generation: draft.generation + Number(publishClose),
           }
         : row,
@@ -3340,6 +3368,18 @@ function resolvePendingLandingView(draftId: string, placement: string): void {
     notifyDraftLocalEdit(draftId);
     notifyDraftLocalFlush(draftId);
   }
+}
+
+/** Keep the owner's flag available to an unsent edit on a foreign placement. */
+function hostViewForUnsentBody(
+  draft: LandingDraftTab,
+  pending: Exclude<PendingLandingView, { kind: "cached" }>,
+): PendingLandingView | undefined {
+  if (draft.origin !== "own" || draft.generation <= draft.syncedGeneration)
+    return undefined;
+  if (pending.kind === "host-closed")
+    return pending.closed === draft.closed ? undefined : pending;
+  return { kind: "host-closed", closed: false };
 }
 
 export function resolvePendingLandingDraftViews(placement: string): void {
