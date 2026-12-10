@@ -17,6 +17,7 @@ export default defineConfig({
       hostLabel: "Traycer Mobile (vitest)",
       returnScheme: "traycer-dev",
       sentryDsn: "",
+      buildCommit: "",
       devHost: null,
     }),
   },

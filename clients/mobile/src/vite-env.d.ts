@@ -53,6 +53,13 @@ interface TraycerMobileBakedConfig {
    * presence in the bundle is not a leak.
    */
   readonly sentryDsn: string;
+  /**
+   * The HEAD commit of the checkout a shipped bundle was built from
+   * (`scripts/checkout-commit.ts`), or `""` for a dev build or when git cannot
+   * say. Tagged on every Sentry event, because many staging builds share one
+   * version and so one release name.
+   */
+  readonly buildCommit: string;
   /** Dev host scaffolding, or `null` in shipped (staging/production) builds. */
   readonly devHost: TraycerMobileDevHost | null;
 }

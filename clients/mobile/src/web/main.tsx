@@ -43,7 +43,7 @@ import { installNativeHttpToken } from "./native-http-token";
 import { AuthSession, MobileAuthSheet } from "../auth-sheet";
 import { SANDBOXES_UNAVAILABLE_IN_STAGING } from "@traycer-clients/shared/host-client/sandbox-control";
 import { MobileRunnerHost } from "../mobile-runner-host";
-import { sentryInitOptions } from "../sentry";
+import { attachBuildAndPhoneDetails, sentryInitOptions } from "../sentry";
 import { MobileDeviceDescriber } from "../device-describer";
 import { MobileFileSave, supportsDirectDownload } from "../file-save";
 import { MobileLinkCodeScanner } from "../link-code-scanner";
@@ -151,14 +151,19 @@ function restrictFramesToSandboxLoader(): void {
 function bootstrap(): void {
   // Crash reporting comes up before anything that can fail, so a bootstrap
   // error below is the first thing it sees rather than the one it misses.
-  // Synchronous and touching no OS capability, so it sits safely above the
-  // once-only deep-link read further down - that ordering rule is about
-  // nothing CONSUMING the launch URL first, and `init` reads nothing of the
+  // It sits safely above the once-only deep-link read further down - that
+  // ordering rule is about nothing CONSUMING the launch URL first, and neither
+  // `init` nor the device and app info read after it reads anything of the
   // kind. A `null` here (no DSN baked - every local build) leaves reporting
   // off and gui-app's own `isInitialized()` gate false, exactly as before.
   const sentryOptions = sentryInitOptions(config);
   if (sentryOptions !== null) {
     initSentry(sentryOptions);
+    // Startup never waits on the native calls behind it. The dev browser tab
+    // has no phone to describe, and as a dev build no build commit either.
+    if (Capacitor.isNativePlatform()) {
+      attachBuildAndPhoneDetails(config.buildCommit);
+    }
   }
   // Before the app's first request: Capacitor's native HTTP proxy refuses a
   // request without the per-launch token (`native-http-token.ts`).
