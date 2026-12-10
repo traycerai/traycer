@@ -6,12 +6,14 @@ import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { ProfileRecordClient } from "@traycer-clients/shared/host-client/profile-record-actions";
+import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
   DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
   type ProvidersListResponse,
 } from "@traycer/protocol/host/provider-schemas";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
+import { createTestSignIn } from "@/hooks/environment/__tests__/test-sign-in";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { createAppQueryClient } from "@/lib/query-client";
@@ -19,6 +21,9 @@ import { useNameProfileRecordForClient } from "@/hooks/providers/use-name-profil
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 
 const auth = vi.hoisted(() => ({
+  environmentCloud: (): EnvironmentCloud => {
+    throw new Error("the test sign-in is not set");
+  },
   nameProfileRecord: vi.fn<ProfileRecordClient["nameProfileRecord"]>(),
 }));
 
@@ -109,6 +114,8 @@ describe("useNameProfileRecordForClient", () => {
     const queryClient = createAppQueryClient();
     let authnName = "Work";
     let computerName = "Work";
+    const signIn = createTestSignIn("user-1");
+    auth.environmentCloud = () => signIn.environmentCloud();
     auth.nameProfileRecord.mockReset();
     auth.nameProfileRecord.mockImplementation(
       (_target, harnessId, change, _signal) => {
