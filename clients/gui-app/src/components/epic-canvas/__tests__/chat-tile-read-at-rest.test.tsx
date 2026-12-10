@@ -1251,7 +1251,7 @@ describe("a feedback draft in a chat Traycer cloud serves", () => {
 
     expect(
       await screen.findByText(
-        "Only someone who can act in this chat can send it.",
+        "Only someone who can act in this agent can send it.",
       ),
     ).not.toBeNull();
     expect(screen.queryByText("Include diagnostic data")).toBeNull();
@@ -1261,13 +1261,13 @@ describe("a feedback draft in a chat Traycer cloud serves", () => {
   it("keeps telling a viewer who cannot act that only someone who can may send it when the computer becomes unreachable", async () => {
     await openDraftLive(POOL_VIEWER_ACCESS, {});
     await screen.findByText(
-      "Only someone who can act in this chat can send it.",
+      "Only someone who can act in this agent can send it.",
     );
 
     computerIs("unreachable");
 
     expect(
-      screen.getByText("Only someone who can act in this chat can send it."),
+      screen.getByText("Only someone who can act in this agent can send it."),
     ).not.toBeNull();
     expect(screen.queryByText("Include diagnostic data")).toBeNull();
     expect(screen.queryByText(FEEDBACK_UNAVAILABLE)).toBeNull();

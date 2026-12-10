@@ -233,7 +233,7 @@ describe("a pool task ended because its root room was deleted", () => {
       presentedFailed: false,
       toasts: [
         [
-          `Epic "${TAB_NAME}" was deleted`,
+          `Task "${TAB_NAME}" was deleted`,
           { id: `epic-access:${EPIC_ID}`, cancel: null },
         ],
       ],

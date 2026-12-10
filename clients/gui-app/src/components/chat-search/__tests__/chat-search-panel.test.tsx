@@ -234,7 +234,7 @@ describe("ChatSearchPanel: Traycer cloud with no computer serving", () => {
     try {
       render(<ChatSearchPanel onClose={vi.fn()} />);
       fireEvent.change(
-        screen.getByRole("searchbox", { name: "Search chats" }),
+        screen.getByRole("searchbox", { name: "Search agents" }),
         { target: { value: "hello" } },
       );
       await act(async () => {

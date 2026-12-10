@@ -12748,7 +12748,7 @@ describe("<ChatTile />", () => {
 
     expect(
       await screen.findByText(
-        "e2e-sbx-p1 was destroyed on Oct 28 at 01:27 by you. Its files are gone; this chat stays readable.",
+        "e2e-sbx-p1 was destroyed on Oct 28 at 01:27 by you. Its files are gone; this conversation stays readable.",
       ),
     ).toBeTruthy();
     expect(screen.queryByTestId("composer-editor")).toBeNull();

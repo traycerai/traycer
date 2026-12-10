@@ -204,7 +204,7 @@ describe("an open by address whose pool close is CHAT_INDEX_UNAVAILABLE", () => 
     );
     await waitFor(() =>
       expect(document.body.textContent).toContain(
-        "This chat could not be identified",
+        "This agent could not be identified",
       ),
     );
     expect(cloudResolverRequests).toContainEqual({
