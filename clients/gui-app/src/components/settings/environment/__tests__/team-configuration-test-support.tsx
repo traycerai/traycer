@@ -175,7 +175,8 @@ export interface TeamProfileRecordRemovedRow {
 
 export interface TeamProfileRecordAliasRow {
   readonly harnessId: string;
-  readonly sourceScope: "environment";
+  /** A host id (UUID) or "environment". */
+  readonly sourceScope: string;
   readonly oldProfileId: string;
   readonly profileId: string;
 }

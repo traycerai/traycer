@@ -1,8 +1,4 @@
-import {
-  useMutation,
-  useQueryClient,
-  type UseMutationResult,
-} from "@tanstack/react-query";
+import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import {
   useEpicBatchUpdateRoles,
   useEpicGrantAccess,
@@ -23,6 +19,13 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import { appLogger } from "@/lib/logger";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import {
+  sendOnPress,
+  useWritePress,
+  type WritePress,
+} from "@/hooks/use-write-press";
 import { epicMutationKeys } from "@/lib/query-keys";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import {
@@ -45,6 +48,11 @@ function cloudAuthorizedNow(): boolean {
   return authorizesCloudCapability(useAuthStore.getState().status);
 }
 
+/**
+ * Keeps a batch's invites queued without calling them failed: its outcome is
+ * unknown, or it was not sent because its press's sign-in ended and its
+ * notice no longer shows, so no one else is told of it.
+ */
 function keepUnconfirmedInvites(
   keys: Set<string>,
   invites: ReadonlyArray<QueuedInvite>,
@@ -52,9 +60,10 @@ function keepUnconfirmedInvites(
   onPool: boolean,
 ): void {
   if (
-    onPool &&
-    error instanceof HostRpcError &&
-    hostWriteFailureOutcome(error, POOL_HOST_ID) === "unknown"
+    (error instanceof SettingsSaveSignInEndedError && !error.notice.shows()) ||
+    (onPool &&
+      error instanceof HostRpcError &&
+      hostWriteFailureOutcome(error, POOL_HOST_ID) === "unknown")
   ) {
     for (const invite of invites) keys.add(inviteKey(invite));
   }
@@ -88,7 +97,8 @@ export interface QueuedInviteBatches {
  * Splits the queue into re-invites (existing user ids) and net-new identifiers,
  * then runs `epic.batchUpdateRoles` and `epic.grantAccess` sequentially so
  * mid-queue failures land in the structured per-invite result. The caller
- * owns the user-facing summary toasts.
+ * owns the user-facing summary toasts. Both batches go out only on the
+ * sign-in the person sent them on.
  */
 export function useEpicSendQueuedInvites(): UseMutationResult<
   SendQueuedInvitesResult,
@@ -104,16 +114,21 @@ export function useEpicSendQueuedInvites(): UseMutationResult<
   // then refuse at their own preflight and the ctx hostId is honestly null.
   const client = useEpicSessionHostClient();
   const queryClient = useQueryClient();
+  const press = useWritePress();
 
-  return useMutation<
+  return usePressCapturedMutation<
     SendQueuedInvitesResult,
     Error,
     SendQueuedInvitesArgs,
+    WritePress,
     EpicCollaboratorsCacheOwner
-  >({
+  >(press, {
     mutationKey: epicMutationKeys.sendQueuedInvites(),
     onMutate: () => captureEpicCollaboratorsCacheOwner(client),
-    mutationFn: async ({ epicId, queuedInvites, existingByInviteKey }) => {
+    mutationFn: async (
+      { epicId, queuedInvites, existingByInviteKey },
+      write,
+    ) => {
       const inviteBatches = buildQueuedInviteBatches({
         queuedInvites,
         existingByInviteKey,
@@ -127,16 +142,22 @@ export function useEpicSendQueuedInvites(): UseMutationResult<
       if (inviteBatches.reInvites.length > 0 && cloudAuthorizedNow()) {
         const onPool = client?.getActiveHostId() === POOL_HOST_ID;
         try {
-          const response = await batchUpdateRoles.mutateAsync({
-            epicId,
-            input: {
-              intent: "invite",
-              changes: inviteBatches.reInvites.map((item) => ({
-                userId: item.userId,
-                newRole: item.invite.role,
-              })),
-            },
-          });
+          const response = await sendOnPress(
+            write,
+            "epic.batchUpdateRoles",
+            null,
+            () =>
+              batchUpdateRoles.mutateAsync({
+                epicId,
+                input: {
+                  intent: "invite",
+                  changes: inviteBatches.reInvites.map((item) => ({
+                    userId: item.userId,
+                    newRole: item.invite.role,
+                  })),
+                },
+              }),
+          );
           const directUsers = projectCollaborators(
             response.collaborators,
           ).directUsers;
@@ -174,17 +195,23 @@ export function useEpicSendQueuedInvites(): UseMutationResult<
       if (inviteBatches.newInvites.length > 0 && cloudAuthorizedNow()) {
         const onPool = client?.getActiveHostId() === POOL_HOST_ID;
         try {
-          const response = await grantAccess.mutateAsync({
-            epicId,
-            input: {
-              kind: "users",
-              invites: inviteBatches.newInvites.map((invite) => ({
-                identifier: invite.identifier,
-                identifierType: invite.identifierType,
-                role: invite.role,
-              })),
-            },
-          });
+          const response = await sendOnPress(
+            write,
+            "epic.grantAccess",
+            null,
+            () =>
+              grantAccess.mutateAsync({
+                epicId,
+                input: {
+                  kind: "users",
+                  invites: inviteBatches.newInvites.map((invite) => ({
+                    identifier: invite.identifier,
+                    identifierType: invite.identifierType,
+                    role: invite.role,
+                  })),
+                },
+              }),
+          );
           const directUsers = projectCollaborators(
             response.collaborators,
           ).directUsers;

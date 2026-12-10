@@ -101,6 +101,7 @@ function seedLegacyProviderRecords(
     providers: [],
     removedProfiles: [],
     providerKeys: [],
+    accountAliases: [],
   });
 }
 

@@ -22,6 +22,10 @@ import {
 } from "@/components/composer/drafts/__tests__/drafts-list-test-fixtures";
 import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
+import {
+  landingDocument,
+  listDrafts,
+} from "@/lib/drafts/__tests__/draft-listing-test-support";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import {
   Analytics,
@@ -198,6 +202,27 @@ describe("ComposerDraftsControl", () => {
     expect(
       screen.getAllByText("Ship the release notes").length,
     ).toBeGreaterThan(0);
+  });
+
+  it("counts and lists a synced Start-page draft past the local persist cap", async () => {
+    installFreshIndexedDb();
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    await listDrafts(
+      Array.from({ length: 31 }, (_, index) => ({
+        ...landingDocument(`synced-start-${index}`, 1, `synced draft ${index}`),
+        lastTouchedAt: index,
+      })),
+      [],
+    );
+    renderLandingControl(null);
+
+    expect(
+      screen.getByRole("button", {
+        name: "Drafts: 31. Open drafts.",
+      }),
+    ).toBeDefined();
+    openList();
+    expect(listedRowIds()).toContain("synced-start-0");
   });
 
   // H02: the start-page control has no filter any more - always `current`,

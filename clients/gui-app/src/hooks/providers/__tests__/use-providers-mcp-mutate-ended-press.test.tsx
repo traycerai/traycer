@@ -154,6 +154,37 @@ afterEach(() => {
 });
 
 describe("an MCP mutate whose press's sign-in ended", () => {
+  it("reports an unavailable input as the ended press", async () => {
+    harness = await mountHarness();
+    const current = harness;
+    const { result } = renderHook(
+      () =>
+        useProvidersMcpMutate(() => {
+          vi.spyOn(current.signIn.auth, "signInCurrent").mockReturnValue(false);
+          throw new Error("MCP transport input is unavailable.");
+        }, null),
+      {
+        wrapper: (props: { readonly children: ReactNode }) => (
+          <QueryClientProvider client={current.queryClient}>
+            {props.children}
+          </QueryClientProvider>
+        ),
+      },
+    );
+    act(() =>
+      result.current.mutate({
+        providerId: "claude-code",
+        scope: "global",
+        workspaceRoot: null,
+        mutation: { action: "add", name: "docs" },
+        suppressToast: undefined,
+      }),
+    );
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    endedFailure(result.current.error);
+    expect(storedToastTitles()).toEqual([FALLBACK_TOAST]);
+    expect(current.calls("providers.nativeMutate")).toBe(0);
+  });
   it.each([
     {
       name: "says nothing to another account",
