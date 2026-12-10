@@ -82,7 +82,7 @@ export function UnsyncedCloseDialog(props: UnsyncedCloseDialogProps) {
           <DialogTitle>
             {reload || closeWindow
               ? "You have unsynced changes."
-              : "You have unsynced changes for this Epic."}
+              : "You have unsynced changes for this task."}
           </DialogTitle>
           {!closeWindow ? (
             <DialogDescription>

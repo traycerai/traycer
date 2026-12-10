@@ -137,7 +137,7 @@ export const FILE_ARTIFACT_VIEWER_ICONS: Readonly<
 };
 
 export const EPIC_NODE_LABELS: Readonly<Record<EpicNodeKind, string>> = {
-  chat: "Chat",
+  chat: "Agent",
   spec: "Spec",
   ticket: "Ticket",
   story: "Story",
@@ -231,7 +231,7 @@ export const EPIC_NODE_PLACEHOLDER_TEXT: Readonly<
 };
 
 export const DEFAULT_EPIC_NODE_NAMES: Readonly<Record<EpicNodeKind, string>> = {
-  chat: "New chat",
+  chat: "New agent",
   spec: "New spec",
   ticket: "New ticket",
   story: "New story",

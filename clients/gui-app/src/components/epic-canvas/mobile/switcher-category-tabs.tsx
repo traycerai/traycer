@@ -8,10 +8,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { TabsList, TabsTrigger } from "@/components/ui/tabs";
-import {
-  switcherCategoryTitle,
-  type SwitcherCategories,
-} from "@/components/epic-canvas/mobile/switcher-categories";
+import type { SwitcherCategories } from "@/components/epic-canvas/mobile/switcher-categories";
 import { type LeftPanelId } from "@/lib/left-panel-ids";
 import { isMobileApp } from "@/lib/mobile-app";
 import { cn } from "@/lib/utils";
@@ -164,7 +161,7 @@ export function SwitcherCategoryTabs(props: {
               data-testid={`mobile-switcher-tab-${definition.id}`}
             >
               <Icon className="size-4" />
-              {switcherCategoryTitle(definition)}
+              {definition.title}
             </TabsTrigger>
           );
         })}
@@ -233,7 +230,7 @@ function SwitcherMoreMenu(props: {
               }}
             >
               <Icon />
-              {switcherCategoryTitle(definition)}
+              {definition.title}
             </DropdownMenuItem>
           );
         })}

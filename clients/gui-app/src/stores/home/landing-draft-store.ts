@@ -3779,11 +3779,12 @@ export function applyLandingHostDocument(
 }
 
 /**
- * {@link applyLandingHostDocument} for each document in order, with their
- * row writes in one store write. Every row of the tab strip reads the landing
+ * {@link applyLandingHostDocument} for each document in order, batching plain
+ * rows in one store write. Every row of the tab strip reads the landing
  * store, so a relaunch's listing, which rewrites every draft, would otherwise
- * reach every tab once per draft. Dirty merges run alone. An open row's
- * close is published before a later document can reopen it.
+ * reach every tab once per draft. Dirty merges run alone. A close is
+ * published before a later reopen. A row replacing an omitted view lands
+ * before a second document for that same draft is planned.
  */
 export function applyLandingHostDocuments(
   documents: ReadonlyArray<LandingHostDocument>,
@@ -3852,21 +3853,26 @@ export function applyLandingHostDocuments(
     }
   };
   for (const [index, document] of documents.entries()) {
-    if (preflightErrors.has(document.draftId)) {
-      results[index] = { error: preflightErrors.get(document.draftId) };
+    const id = document.draftId;
+    if (preflightErrors.has(id)) {
+      results[index] = { error: preflightErrors.get(id) };
       continue;
     }
-    storedById ??= firstLandingDraftById(
-      useLandingDraftStore.getState().drafts,
-    );
-    const existing =
-      pendingById.get(document.draftId) ?? storedById.get(document.draftId);
+    let state = useLandingDraftStore.getState();
+    // The first row consumes the saved view and may finish a queued close.
+    // Let both take effect before planning another document for this draft.
+    if (pendingById.has(id) && state.omittedDrafts.has(id)) {
+      write();
+      state = useLandingDraftStore.getState();
+    }
+    storedById ??= firstLandingDraftById(state.drafts);
+    const existing = pendingById.get(id) ?? storedById.get(id);
     try {
       const plan = planLandingHostDocument(
         document,
         document.portable.content,
         existing,
-        useLandingDraftStore.getState().omittedDrafts.get(document.draftId),
+        state.omittedDrafts.get(id),
       );
       if (plan.kind === "refused") {
         results[index] = { taken: false };
@@ -3880,11 +3886,9 @@ export function applyLandingHostDocuments(
           document,
           next: plan.next,
           index,
-          replacedBody:
-            draftRuntimeRegistry.hasRuntime(document.draftId) &&
-            plan.bodyChanged,
+          replacedBody: draftRuntimeRegistry.hasRuntime(id) && plan.bodyChanged,
         });
-        pendingById.set(document.draftId, plan.next);
+        pendingById.set(id, plan.next);
         // An unmounted draft's stage owner watches for the row to close.
         if (existing?.closed === false && plan.next.closed) write();
       }

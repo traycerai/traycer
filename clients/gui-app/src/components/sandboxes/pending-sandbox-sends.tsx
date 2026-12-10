@@ -1495,7 +1495,7 @@ function prepareAndDeliverSend(input: {
 }
 
 const CAPTURE_HOST_UPDATE_LINE =
-  "Update the host to start a chat with this capture.";
+  "Update the host to start an agent with this capture.";
 
 const CAPTURE_PREPARATION_FAILURES = {
   unsupported: {

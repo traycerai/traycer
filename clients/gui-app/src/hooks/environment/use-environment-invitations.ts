@@ -1,3 +1,9 @@
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import {
+  onWritePress,
+  useWritePress,
+  type WritePress,
+} from "@/hooks/use-write-press";
 import type { RequestContext } from "@traycer/protocol/auth/request-context";
 import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
 import { noteHostMembershipChanged } from "@/lib/host/local-admission-invalidation";
@@ -5,7 +11,6 @@ import { requestFleetRefresh } from "@/lib/host/fleet-refresh";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import {
   queryOptions,
-  useMutation,
   useQuery,
   useQueryClient,
   type QueryClient,
@@ -139,12 +144,23 @@ export function useEnvironmentInvitationAcceptMutation() {
     void binding?.directory.refresh();
     requestFleetRefresh(runnerHost);
   };
-  return useMutation({
+  const press = useWritePress();
+  return usePressCapturedMutation(press, {
     mutationKey: environmentMutationKeys.invitationsAccept(),
-    mutationFn: (request: EnvironmentInvitationsAcceptRequest) => {
-      if (auth === null) throw new Error("Sign in to accept this invitation.");
-      return auth.acceptEnvironmentInvitation(request.environmentId);
-    },
+    mutationFn: (
+      request: EnvironmentInvitationsAcceptRequest,
+      write: WritePress,
+    ) =>
+      onWritePress(
+        write,
+        "environments.invitations.accept",
+        "Couldn't accept this invitation. Try again.",
+        async () => {
+          if (auth === null)
+            throw new Error("Sign in to accept this invitation.");
+          return auth.acceptEnvironmentInvitation(request.environmentId);
+        },
+      ),
     onMutate: () => ({
       auth,
       viewerUserId,

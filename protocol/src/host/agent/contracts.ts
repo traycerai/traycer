@@ -451,7 +451,7 @@ export const agentListHarnessModelsDowngradeV2ToV1 = defineDowngradePath<
         error: {
           code: "DOWNGRADE_UNSUPPORTED",
           message:
-            "agent.listHarnessModels without epic and sender agent context requires a newer Traycer host.",
+            "agent.listHarnessModels without task and sender agent context requires a newer Traycer host.",
         },
       };
     }

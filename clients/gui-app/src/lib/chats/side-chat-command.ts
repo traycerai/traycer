@@ -141,7 +141,7 @@ function dropLeadingBreak(
 }
 
 const SIDE_CHAT_COMMAND_DESCRIPTION =
-  "Ask a side question in a forked copy of this chat, without interrupting it";
+  "Ask a side question in a forked copy of this agent, without interrupting it";
 
 /**
  * The picker rows for the two names. Local to the composer - the host has no

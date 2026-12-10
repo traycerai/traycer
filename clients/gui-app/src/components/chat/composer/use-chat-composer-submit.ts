@@ -931,7 +931,7 @@ export function useChatComposerSubmit(
                 title: "Annotation image read timed out",
                 message: null,
                 code: null,
-                source: "Chat composer",
+                source: "Composer",
               },
             );
             return;
@@ -946,7 +946,7 @@ export function useChatComposerSubmit(
                 title: "Annotation image missing",
                 message: null,
                 code: null,
-                source: "Chat composer",
+                source: "Composer",
               },
             );
             return;

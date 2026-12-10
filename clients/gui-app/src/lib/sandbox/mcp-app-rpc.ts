@@ -1,4 +1,4 @@
-import { createContext, use, useMemo } from "react";
+import { createContext, use, useMemo, useState } from "react";
 import type {
   ChatMcpAppCallToolRequest,
   ChatMcpAppCallToolResponse,
@@ -9,8 +9,10 @@ import type {
 } from "@traycer/protocol/host/chat/mcp-app";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
+import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
 import { useHostBinding } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 /**
  * The `chat.mcpApp.*` calls an MCP App row makes, typed by the protocol
@@ -20,7 +22,11 @@ import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
  * {@link McpAppRpcContext}. Production calls go to the host the tab is bound
  * to. A host
  * without the methods answers `E_HOST_UNSUPPORTED` itself, and the row shows
- * the app read-only from its stored result.
+ * the app read-only from its stored result. Every call, reads included, goes
+ * out only as the account the app was shown to (`sendsAsQueueOwner`). The row
+ * is shown again when the signed-in account changes (`McpAppRow` keys on it),
+ * so this refuses only a call already in flight from the old frame, with the
+ * host's own `not-owner` answer.
  */
 export interface McpAppRpc {
   readonly callTool: (
@@ -36,10 +42,21 @@ export interface McpAppRpc {
 
 export const McpAppRpcContext = createContext<McpAppRpc | null>(null);
 
+/** The answer the host gives a caller that does not own the chat. */
+const NOT_OWNER: Extract<ChatMcpAppCallToolResponse, { kind: "error" }> = {
+  kind: "error",
+  code: "not-owner",
+  message: null,
+};
+
 export function useMcpAppRpc(): McpAppRpc {
   const override = use(McpAppRpcContext);
   const hostId = use(TabHostContext);
   const binding = useHostBinding();
+  // Taken once per row: an account change shows the row again.
+  const [shownTo] = useState(
+    () => useAuthStore.getState().contextMetadata?.userId ?? null,
+  );
   return useMemo<McpAppRpc>(() => {
     if (override !== null) return override;
     const client =
@@ -53,12 +70,23 @@ export function useMcpAppRpc(): McpAppRpc {
         updateModelContext: () => unavailable("chat.mcpApp.updateModelContext"),
       };
     }
+    // The row's account and the request's, with no await before the send.
+    const shownToNow = (): boolean =>
+      useAuthStore.getState().contextMetadata?.userId === shownTo &&
+      sendsAsQueueOwner(client, shownTo);
     return {
-      callTool: (params) => client.request("chat.mcpApp.callTool", params),
+      callTool: (params) =>
+        shownToNow()
+          ? client.request("chat.mcpApp.callTool", params)
+          : Promise.resolve(NOT_OWNER),
       readResource: (params) =>
-        client.request("chat.mcpApp.readResource", params),
+        shownToNow()
+          ? client.request("chat.mcpApp.readResource", params)
+          : Promise.resolve(NOT_OWNER),
       updateModelContext: (params) =>
-        client.request("chat.mcpApp.updateModelContext", params),
+        shownToNow()
+          ? client.request("chat.mcpApp.updateModelContext", params)
+          : Promise.resolve(NOT_OWNER),
     };
-  }, [override, hostId, binding]);
+  }, [override, hostId, binding, shownTo]);
 }

@@ -265,7 +265,7 @@ function describeUnsyncableWork(
   const titles = epics.map((epic) => epic.title).join(", ");
   const subject =
     epics.length === 1
-      ? "1 Epic has changes"
-      : `${epics.length} Epics have changes`;
+      ? "1 task has changes"
+      : `${epics.length} tasks have changes`;
   return `${subject} that cannot be saved - they were kept when their host changed and have nowhere left to sync to. Installing restarts Traycer and discards them: ${titles}.${unknownSuffix}`;
 }

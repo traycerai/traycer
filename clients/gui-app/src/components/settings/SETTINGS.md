@@ -3499,8 +3499,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     in flight and settles on `set`'s echo. A change applies from the chat's
     next message: the deny list and settings are part of the options
     signature, so the next turn restarts the kept-alive query.
-  - **Chats started by agents** (Claude Code only). Use memories in chats
-    started by agents defaults off and applies when provider memories are on.
+  - **Agents started by another agent** (Claude Code only). The memory switch defaults off and applies when provider memories are on.
     Use a shorter skill list defaults on and shows fewer skill descriptions
     and turns off Slack and document skills. Both apply when the session
     next starts. The controls are available on hosts that support them.

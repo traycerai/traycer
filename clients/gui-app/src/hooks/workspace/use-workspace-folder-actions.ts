@@ -163,12 +163,12 @@ export function useWorkspaceFolderActionsForClient(
       },
       onError: (error) => {
         reportableErrorToast(
-          "Couldn't remove repository from epic",
+          "Couldn't remove repository from task",
           {
             description: readWorkspaceActionErrorMessage(error),
           },
           {
-            title: "Could not remove repository from Epic",
+            title: "Could not remove repository from task",
             message: null,
             code: null,
             source: "Folders",

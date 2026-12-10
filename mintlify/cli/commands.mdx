@@ -73,7 +73,7 @@ export PATH="$HOME/.traycer/cli/bin:$PATH"
 | Command | Purpose |
 | --- | --- |
 | `traycer login` | Sign in with a device code. The CLI prints a URL and a short code, tries to open the URL in your browser, and waits until you approve. You can approve on any device, so this also works over SSH. If a host is already running on this machine and is not yet authorized, this authorizes it too. |
-| `traycer logout` | Sign out. Removes the stored credentials, which also signs Traycer Desktop out on this machine, and clears the local cache of chat content. A host that is already running keeps its own credential until it stops. |
+| `traycer logout` | Sign out. Removes the stored credentials, which also signs Traycer Desktop out on this machine, and clears the local cache of published conversations. A host that is already running keeps its own credential until it stops. |
 | `traycer whoami` | Check the stored sign-in with Traycer and print the signed-in user. This can refresh the stored credentials. |
 | `traycer whoami --local` | Print the stored identity without contacting Traycer. It cannot tell whether the session has expired or been revoked. |
 | `traycer link-phone` | Sign in the [Traycer mobile app](/account/mobile-app) by scanning a code. Needs an existing sign-in and an interactive terminal. It waits until you approve or reject the phone that scanned the code. |
@@ -130,7 +130,7 @@ Options for these commands:
 | `--no-service-register` | `install`, `ensure` | Install the files only, without registering or starting the OS service. `host install` does not support it on Windows. |
 | `--keep-installed` | `ensure` | Keep whichever host version is installed instead of moving to this CLI's default. |
 | `--no-linger` | `install`, `ensure`, `host service install` | Linux only: skip `loginctl enable-linger`. |
-| `--accept-store-format-loss` | `install`, `ensure`, `update`, `apply` | Install a host even though chats or local tasks on this machine were saved in a newer format than it can read. Those chats and local tasks are unavailable while that host is installed. |
+| `--accept-store-format-loss` | `install`, `ensure`, `update`, `apply` | Install a host even though agents or local tasks on this machine were saved in a newer format than it can read. Those agents and local tasks are unavailable while that host is installed. |
 
 The CLI reads the host's connection details from `host/` inside the selected data folder.
 
@@ -196,7 +196,7 @@ traycer host claim
 ```
 
 This computer will become yours. The team will lose access to it. Running
-chats will stop. Pass `--yes` to skip the question in a script.
+agents will stop. Pass `--yes` to skip the question in a script.
 
 
 ## CLI Commands
@@ -450,7 +450,7 @@ There is no flag for the Task. Commands that need these values read them from th
 | Neither | `agent list-harnesses` and `agent list-harness-models` |
 | Neither, and refused when either is set | `task create` |
 
-Run outside an agent, these commands fail with "epic id required - set TRAYCER_EPIC_ID." or "sender agent id required - set TRAYCER_AGENT_ID."
+Run outside an agent, these commands fail with "task id required - set TRAYCER_EPIC_ID." or "sender agent id required - set TRAYCER_AGENT_ID."
 
 ## JSON Output
 
@@ -465,7 +465,7 @@ With `--json`, the CLI writes NDJSON to stdout: one JSON object per line. A comm
 For example, an agent command run outside an agent ends with:
 
 ```json
-{"type":"result","status":"error","error":{"code":"E_INVALID_ARGUMENT","message":"traycer: epic id required - set TRAYCER_EPIC_ID.","details":null},"timestamp":"2026-09-27T10:00:00.000Z"}
+{"type":"result","status":"error","error":{"code":"E_INVALID_ARGUMENT","message":"traycer: task id required - set TRAYCER_EPIC_ID.","details":null},"timestamp":"2026-09-27T10:00:00.000Z"}
 ```
 
 - `--no-progress` drops the `progress` lines. Setting `CI` or `TRAYCER_NONINTERACTIVE` does the same.

@@ -24,8 +24,8 @@ function CanvasProof({ hostId }: { readonly hostId: string }) {
       <div className="flex items-center gap-3 border-b px-4 py-2">
         <h1 className="text-ui-sm font-semibold">Canvas proof</h1>
         <p className="text-ui-xs text-muted-foreground">
-          Select page elements to inspect, retype, format, or add them to chat.
-          Changes show a refusal because these pages are samples.
+          Select page elements to inspect, retype, format, or send them to an
+          agent. Changes show a refusal because these pages are samples.
         </p>
       </div>
       <div className="min-h-0 flex-1">

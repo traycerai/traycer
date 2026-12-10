@@ -1941,7 +1941,7 @@ function ComputerNewConversationModalBody(
       if (records.length > 0 && !hostCreatesChatWithAnnotations(hostId)) {
         raiseHostNotice({
           kind: "refused",
-          message: "Update the host to start a chat with this capture.",
+          message: "Update the host to start an agent with this capture.",
           action: null,
         });
         return null;

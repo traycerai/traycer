@@ -184,7 +184,7 @@ describe("<TabSwitcherSheet />", () => {
 
   it("labels the chats category 'Chats' and renders the active tab as an underline, not a box", () => {
     renderSheet(true, () => {});
-    const active = screen.getByRole("tab", { name: "Chats" });
+    const active = screen.getByRole("tab", { name: "Agents" });
     expect(active.getAttribute("data-state")).toBe("active");
     // The visible active indicator is a collision-free `::before` underline. The
     // trigger's single `::after` is claimed by the mobile touch hit-slop, so
@@ -612,7 +612,7 @@ describe("<TabSwitcherSheet /> category rail pan", () => {
     it("does not drag the sheet when a rightward pan starts on the rail", () => {
       renderSheet(true, () => {});
       expect(
-        pan(screen.getByRole("tab", { name: "Chats" }), { x: 220, y: 300 }),
+        pan(screen.getByRole("tab", { name: "Agents" }), { x: 220, y: 300 }),
       ).toBe("");
     });
 
@@ -635,7 +635,7 @@ describe("<TabSwitcherSheet /> category rail pan", () => {
     it("drags the sheet down when a downward pan starts on the rail", () => {
       renderPastOpenGuard();
       expect(
-        pan(screen.getByRole("tab", { name: "Chats" }), { x: 100, y: 420 }),
+        pan(screen.getByRole("tab", { name: "Agents" }), { x: 100, y: 420 }),
       ).toBe("translate3d(0, 120px, 0)");
     });
 

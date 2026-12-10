@@ -1,6 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { useMutation } from "@tanstack/react-query";
-import type { OrganizationAction } from "@traycer/protocol/host/organization/contracts";
+
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -10,7 +9,10 @@ import {
   useOrganizationTasks,
   useOrganizationView,
   useTaskOrganization,
+  type AppearanceAction,
 } from "@/hooks/organization/organization-context";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import { useWritePress, type WritePress } from "@/hooks/use-write-press";
 import { organizationKeys } from "@/lib/query-keys/organization-query-keys";
 import { effectiveTabColor } from "@/stores/tabs/tab-groups";
 
@@ -27,16 +29,26 @@ export function TaskAppearancePicker({ taskId }: { readonly taskId: string }) {
   );
   const group = useTaskOrganization(taskId, undefined)?.group ?? null;
   const [draftIcon, setDraftIcon] = useState<string | null>(null);
-  const colorDraft = useCustomColorDraft(organization?.command, taskId);
-  const saveIconMutation = useMutation({
+  // Each edit takes its sign-in when it is made.
+  const press = useWritePress();
+  const colorDraft = useCustomColorDraft(
+    organization?.editAppearance,
+    taskId,
+    press,
+  );
+  const saveIconMutation = usePressCapturedMutation<
+    void,
+    Error,
+    string,
+    WritePress
+  >(press, {
     mutationKey: organizationKeys.workflow("save-icon"),
-    mutationFn: async (submitted: string) => {
+    mutationFn: async (submitted, write) => {
       if (!organization) return;
-      await organization.command({
-        kind: "appearance",
-        taskId,
-        icon: submitted.trim() || null,
-      });
+      await organization.editAppearance(
+        { kind: "appearance", taskId, icon: submitted.trim() || null },
+        write,
+      );
       setDraftIcon((current) => (current === submitted ? null : current));
     },
   });
@@ -106,7 +118,7 @@ export function TaskAppearancePicker({ taskId }: { readonly taskId: string }) {
             onClick={() => {
               colorDraft.discard();
               void organization
-                ?.command(reset)
+                ?.editAppearance(reset, press())
                 .then(() => setDraftIcon(null))
                 .catch(() => undefined);
             }}
@@ -130,24 +142,32 @@ interface CustomColorDraft {
  * A custom color the native picker is passing over is drawn on its swatch
  * only, and saved once: when the picker commits it, or when this control
  * closes with it still unsaved. An explicit choice made meanwhile (a swatch,
- * Default, Reset) replaces it, so closing then saves nothing.
+ * Default, Reset) replaces it, so closing then saves nothing. One saved on
+ * close goes out on the sign-in it was picked on.
  */
 function useCustomColorDraft(
-  command: ((action: OrganizationAction) => Promise<void>) | undefined,
+  editAppearance:
+    | ((action: AppearanceAction, press: WritePress) => Promise<void>)
+    | undefined,
   taskId: string,
+  press: () => WritePress,
 ): CustomColorDraft {
   const [color, setColor] = useState<string | null>(null);
-  const unsaved = useRef<string | null>(null);
+  const unsaved = useRef<{
+    readonly color: string;
+    readonly press: WritePress;
+  } | null>(null);
   useEffect(
     () => () => {
       const pending = unsaved.current;
       if (pending === null) return;
       unsaved.current = null;
-      void command?.({ kind: "appearance", taskId, color: pending }).catch(
-        () => undefined,
-      );
+      void editAppearance?.(
+        { kind: "appearance", taskId, color: pending.color },
+        pending.press,
+      ).catch(() => undefined);
     },
-    [command, taskId],
+    [editAppearance, taskId],
   );
   function discard() {
     unsaved.current = null;
@@ -156,14 +176,15 @@ function useCustomColorDraft(
   return {
     color,
     preview: (next) => {
-      unsaved.current = next;
+      unsaved.current = { color: next, press: press() };
       setColor(next);
     },
     save: (next) => {
       discard();
-      void command?.({ kind: "appearance", taskId, color: next }).catch(
-        () => undefined,
-      );
+      void editAppearance?.(
+        { kind: "appearance", taskId, color: next },
+        press(),
+      ).catch(() => undefined);
     },
     discard,
   };
@@ -206,7 +227,7 @@ function resetActionOf(
     | undefined,
   taskId: string,
   grouped: boolean,
-): OrganizationAction | null {
+): AppearanceAction | null {
   const color = !grouped && Boolean(appearance?.color);
   const icon = Boolean(appearance?.icon);
   if (!color && !icon) return null;

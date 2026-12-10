@@ -81,6 +81,26 @@ describe("bot box draft operations", () => {
     expect(next).toEqual({ version: 1, state: { accounts: {} } });
   });
 
+  it("puts a write's boxes after forgetting the same bot, so only they remain", () => {
+    const next = apply(
+      recordWith({ bot: { one: box("old one"), two: box("old two") } }),
+      {
+        kind: "bot-box-write",
+        account: "a",
+        forgetBots: ["bot"],
+        boxes: [
+          {
+            botId: "bot",
+            key: "one",
+            next: box("new one"),
+            when: { kind: "always" },
+          },
+        ],
+      },
+    );
+    expect(next).toEqual(recordWith({ bot: { one: box("new one") } }));
+  });
+
   it("sets a reply only on a stored box", () => {
     const replyTo = { messageId: "m", author: "ann", line: "hi" };
     const operation: BotBoxDraftOperation = {

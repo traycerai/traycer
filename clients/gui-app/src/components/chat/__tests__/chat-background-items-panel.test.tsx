@@ -1153,10 +1153,10 @@ describe("<BackgroundItemsPanel />", () => {
       fireEvent.pointerEnter(row);
       fireEvent.focus(row);
       const tooltip = screen.getByText(
-        /output that arrived as this chat was stopped is held back/,
+        /output that arrived as this agent was stopped is held back/,
       );
       expect(tooltip.textContent).toContain(
-        "output that arrived as this chat was stopped is held back",
+        "output that arrived as this agent was stopped is held back",
       );
       expect(tooltip.textContent).not.toContain("as you stopped this chat");
     } finally {

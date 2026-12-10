@@ -191,7 +191,7 @@ export function useChatCloneOnHostSwitch(
               mode,
           );
           toast(
-            `${hostLabelAtSentenceStart(targetHostLabel)} can't run this chat's permission mode - ${attempted.join(" or ")} ${attempted.length === 1 ? "isn't" : "aren't"} available for ${harnessLabel(resolution.harnessId)} there.`,
+            `${hostLabelAtSentenceStart(targetHostLabel)} can't run this agent's permission mode - ${attempted.join(" or ")} ${attempted.length === 1 ? "isn't" : "aren't"} available for ${harnessLabel(resolution.harnessId)} there.`,
           );
         },
         onProfileSelectionRequired: (resolution) => {

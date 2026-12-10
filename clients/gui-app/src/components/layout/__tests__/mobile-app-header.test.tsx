@@ -598,7 +598,7 @@ describe("MobileAppHeader", () => {
       const title = await screen.findByTestId("mobile-epic-header-title");
       renderComposer();
       fireEvent.keyDown(title, { key: "Enter" });
-      expect(document.activeElement).toBe(screen.getByLabelText("Epic title"));
+      expect(document.activeElement).toBe(screen.getByLabelText("Task title"));
       expect(appHeader().hidden).toBe(false);
     });
   });
