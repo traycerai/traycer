@@ -19,6 +19,7 @@ import {
 } from "@/stores/epics/open-epic/session-registry";
 import { getRetentionProfile } from "@/stores/replica-memory/retention-profile";
 import { heldBodyJournal } from "@/lib/persist/held-body-journal";
+import { appLogger, describeLogError } from "@/lib/logger";
 // RE-EXPORTED, not re-declared. The liveness cell moved to the module that owns
 // `acquireMounted`, because that seam is what has to consult it - and this
 // module imports THAT one, so a map declared here could not be read there
@@ -224,6 +225,21 @@ export const registry = new OpenEpicSessionRegistry({
   maxLive: () => getRetentionProfile().maxLiveEpics,
   onPoolReplacementWrites: adoptPoolReplacementWrites,
   heldBodyJournal,
+  // Loaded on first use: the images module reads this registry, so importing
+  // it here would read the registry before it is built.
+  onHeldBodyPlaced: (handle, artifactId, edits) => {
+    void import("@/lib/artifacts/owed-artifact-images")
+      .then((images) =>
+        images.dropRestoredImagesWithoutBytes(handle, artifactId, edits),
+      )
+      .catch((cause: unknown) => {
+        appLogger.warn("Restored images could not be checked", {
+          epicId: handle.epicId,
+          artifactId,
+          error: describeLogError(cause),
+        });
+      });
+  },
 });
 const ownershipReleasedListeners = new Set<(epicId: string) => void>();
 

@@ -4,6 +4,7 @@ import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type {
   BodyEdit,
   ReleaseRig,
+  ReleaseRigOptions,
 } from "@/lib/registries/test-support/epic-session-held-body-release-rig";
 import type { RecordingBodyEditorHandoff } from "@/lib/registries/test-support/recording-body-editor-handoff";
 
@@ -48,6 +49,13 @@ export interface WorldOptions {
   readonly seedGate?: Promise<void>;
   /** The rig reports the runtime workers' fatals. */
   readonly tapWorkerFatals?: true;
+  /**
+   * The clients the task's sessions request through, built once the world's
+   * modules exist so it reads this world's negotiated versions.
+   */
+  readonly buildHostClients?: () => Promise<
+    NonNullable<ReleaseRigOptions["resolveHostClient"]>
+  >;
 }
 
 type RigModule =
@@ -93,6 +101,7 @@ export async function startWorld(options: WorldOptions): Promise<World> {
     await import("@/lib/registries/epic-session-controller");
   const preferencesModule = await import("@/lib/persist/preference-storage");
   restoreWorld = rigModule.prepareHeldBodyReleaseWorld();
+  const resolveHostClient = await options.buildHostClients?.();
   const open = () =>
     rigModule.openReleaseRig({
       name: options.name,
@@ -111,6 +120,7 @@ export async function startWorld(options: WorldOptions): Promise<World> {
         ? {}
         : { onEditorHandoff: options.onEditorHandoff }),
       ...(options.seedGate === undefined ? {} : { seedGate: options.seedGate }),
+      ...(resolveHostClient === undefined ? {} : { resolveHostClient }),
       ...(options.tapWorkerFatals === undefined
         ? {}
         : { tapWorkerFatals: options.tapWorkerFatals }),

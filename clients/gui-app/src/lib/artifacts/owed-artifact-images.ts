@@ -12,6 +12,7 @@ import {
   type ArtifactImageClient,
   type ArtifactImagePreparation,
 } from "@/hooks/artifacts/use-artifact-image-operations";
+import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
 import { setEpicDraftHeld } from "@/lib/epics/epic-draft-guard";
 import {
   holdArtifactBody,
@@ -37,6 +38,7 @@ import type {
   OpenEpicState,
   OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
+import type { RestoredRendererEdit } from "@/stores/epics/open-epic/runtime/worker/named-body-obligations";
 
 export function artifactImageElements(
   parent: Y.XmlFragment | Y.XmlElement,
@@ -789,5 +791,102 @@ async function settleOwedArtifactImage(
     }
   } finally {
     releaseDemand();
+  }
+}
+
+/** The `attachmentHash` of each image node `edits` insert. */
+function insertedImageHashes(
+  edits: readonly RestoredRendererEdit[],
+): Set<string> {
+  const hashes = new Set<string>();
+  for (const { update } of edits) {
+    for (const struct of Y.decodeUpdate(update).structs) {
+      if (!(struct instanceof Y.Item) || struct.parentSub !== "attachmentHash")
+        continue;
+      const content: readonly unknown[] = struct.content.getContent();
+      if (typeof content[0] === "string") hashes.add(content[0]);
+    }
+  }
+  return hashes;
+}
+
+/** Whether this app owes `hash`'s bytes to the artifact, for any account. */
+function owedHere(epicId: string, artifactId: string, hash: string): boolean {
+  for (const key of owing.keys()) {
+    const [, owedEpicId, owedArtifactId, , owedHash] = key.split("\u0000");
+    if (
+      owedEpicId === epicId &&
+      owedArtifactId === artifactId &&
+      owedHash === hash
+    )
+      return true;
+  }
+  return false;
+}
+
+/** Drops restored images whose bytes the serving server definitely lacks. */
+export async function dropRestoredImagesWithoutBytes(
+  handle: OpenEpicStoreHandle,
+  artifactId: string,
+  edits: readonly RestoredRendererEdit[],
+): Promise<void> {
+  const { epicId } = handle;
+  const unowed = (hash: string): boolean => !owedHere(epicId, artifactId, hash);
+  const hashes = [...insertedImageHashes(edits)].filter(unowed);
+  const client = getEpicSessionHandleHostClient(handle);
+  if (
+    hashes.length === 0 ||
+    client === null ||
+    !sendsAsQueueOwner(client, handle.userId)
+  )
+    return;
+  let hold: ArtifactBodyHold;
+  try {
+    hold = await holdArtifactBody(handle, artifactId, "linger");
+  } catch {
+    return;
+  }
+  try {
+    const missing = new Set<string>();
+    for (const attachmentHash of hashes) {
+      const image = { epicId, artifactId, attachmentHash };
+      // oxlint-disable-next-line react-doctor/async-await-in-loop -- fetch returns the entire image, so only one byte response is held at a time.
+      if (!(await attachmentHeldBy(client, image))) missing.add(attachmentHash);
+    }
+    if (missing.size === 0) return;
+    const removed = await runEpicWrite(() => {
+      const state = handle.store.getState();
+      if (
+        getOpenEpicRegistry().peek(epicId) !== handle ||
+        getEpicSessionHandleHostClient(handle) !== client ||
+        !sendsAsQueueOwner(client, handle.userId) ||
+        state.getArtifactFragment(artifactId) !== hold.fragment ||
+        state.artifactRooms.readOnlyByArtifactId?.[artifactId] === true
+      )
+        return Promise.resolve(0);
+      const fragment = hold.fragment;
+      const doc = fragment.doc;
+      if (doc === null) return Promise.resolve(0);
+      let count = 0;
+      rollbackAdmittedBodyWrite(() =>
+        doc.transact(() => {
+          for (const image of artifactImageElements(fragment)) {
+            const hash: unknown = image.getAttribute("attachmentHash");
+            const src: unknown = image.getAttribute("src");
+            if (
+              typeof hash === "string" &&
+              typeof src === "string" &&
+              missing.has(hash) &&
+              unowed(hash)
+            )
+              count += removeArtifactImagesAt(fragment, src).length;
+          }
+        }),
+      );
+      return Promise.resolve(count);
+    });
+    if (removed > 0) reportArtifactImageFailure(null);
+  } finally {
+    hold.release();
   }
 }

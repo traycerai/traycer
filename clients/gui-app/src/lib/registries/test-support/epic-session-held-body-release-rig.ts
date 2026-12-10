@@ -53,6 +53,7 @@ import {
   installTestEpicSessionEnvironment,
   openTestEpicTab,
   setTestEffectiveHost,
+  type TestEpicSessionEnvironment,
 } from "@/lib/registries/test-support/epic-session-controller-test-support";
 import {
   assertPoolTaskLanes,
@@ -479,6 +480,8 @@ export interface ReleaseRigOptions {
   readonly seedGate?: Promise<void>;
   /** The rig reports the `fatal` of each runtime worker it spawns, as `workerFatals`. */
   readonly tapWorkerFatals?: true;
+  /** The clients the task's sessions request through. */
+  readonly resolveHostClient?: TestEpicSessionEnvironment["resolveHostClient"];
 }
 
 /** Reset what the registry, workers and stores keep between tests. */
@@ -523,8 +526,11 @@ export async function openReleaseRig(
     profile: { userId, userName: userId, email: userId },
     contextMetadata: { userId, username: userId },
   });
+  const environment = defaultTestEpicSessionEnvironment();
   installTestEpicSessionEnvironment({
-    ...defaultTestEpicSessionEnvironment(),
+    ...environment,
+    resolveHostClient:
+      options.resolveHostClient ?? environment.resolveHostClient,
     openTransport: (hostId) => {
       const transport = fakeDurableStreamTransports().opener(hostId);
       const minor =
