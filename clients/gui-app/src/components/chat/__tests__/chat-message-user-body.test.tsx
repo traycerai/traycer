@@ -188,12 +188,18 @@ vi.mock("@/providers/use-open-epic-handle", () => ({
 
 const TAB_HOST_ID = "host-1";
 
-function render(ui: ReactNode) {
-  return rtlRender(
+function TestProviders({ children }: { readonly children: ReactNode }) {
+  return (
     <ChatExpansionTestProviders tileInstanceId="user-body-test-tile">
-      <TabHostProvider hostId={TAB_HOST_ID}>{ui}</TabHostProvider>
-    </ChatExpansionTestProviders>,
+      <TabHostProvider hostId={TAB_HOST_ID}>{children}</TabHostProvider>
+    </ChatExpansionTestProviders>
   );
+}
+
+// A wrapper option, not an inline tree, so `rerender` keeps the providers and
+// updates the row in place.
+function render(ui: ReactNode) {
+  return rtlRender(ui, { wrapper: TestProviders });
 }
 
 // Cross-task opens go through the top-level task navigation seam
@@ -2475,8 +2481,35 @@ describe("<ChatMessage /> delivery status in the sender overline", () => {
       { ...prompt, statusLabel: "Sending" },
       deliveryUserActions("pending"),
     );
-    expect(screen.getAllByText(/Sending/)).toHaveLength(1);
-    expect(screen.queryByRole("status")).toBeNull();
+    screen.getByText("You - Sending");
+    // The one other "Sending" is the row's hidden announcement, not a footer.
+    expect(screen.getAllByText("Sending")).toEqual([
+      screen.getByRole("status"),
+    ]);
+  });
+
+  it("announces a change of status from the same live region", () => {
+    const { rerender } = render(
+      <ChatMessage
+        message={prompt}
+        actions={deliveryUserActions("pending")}
+        backgroundToolBlockIds={NO_BACKGROUND_TOOL_BLOCK_IDS}
+        nextStepActions={null}
+      />,
+    );
+    const region = screen.getByRole("status");
+    expect(region.textContent).toBe("Sending");
+
+    rerender(
+      <ChatMessage
+        message={prompt}
+        actions={deliveryUserActions("preparing")}
+        backgroundToolBlockIds={NO_BACKGROUND_TOOL_BLOCK_IDS}
+        nextStepActions={null}
+      />,
+    );
+    expect(screen.getByRole("status")).toBe(region);
+    expect(region.textContent).toBe("Setting up");
   });
 
   it("a started row shows its time and no status", () => {

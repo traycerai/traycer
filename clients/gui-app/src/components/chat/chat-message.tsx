@@ -331,6 +331,12 @@ function ChatMessageImpl(props: ChatMessageProps) {
     >
       {message.agentSenderInfo === null ? overline : null}
       <UserMessageBody message={message} actions={userActions} />
+      {/* Mounted for the row's life, so a change of status - "Sending" to
+          "Setting up" - is announced; the visible status above is not a live
+          region, as its stamp would announce every tick. */}
+      <span className="sr-only" role="status">
+        {status ?? ""}
+      </span>
     </div>
   );
 }
