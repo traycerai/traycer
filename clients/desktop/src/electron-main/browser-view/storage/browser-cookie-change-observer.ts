@@ -420,12 +420,6 @@ export class BrowserCookieChangeObserver {
   }
 
   /**
-   * Detaches for good. The epoch moves here too: dropping the open windows
-   * cannot reach a flush that is already awaiting its slice, and that slice
-   * landing after disposal would emit a delta from an observer the caller has
-   * every reason to believe is silent.
-   */
-  /**
    * Flush every open coalescing window immediately and wait for any
    * already-running slice reads/emits to complete.
    */
@@ -466,13 +460,32 @@ export class BrowserCookieChangeObserver {
     await Promise.all([...triggered, ...this.inFlightFlushes]);
   }
 
+  /**
+   * Detaches for good. The epoch moves here too: dropping the open windows
+   * cannot reach a flush that is already awaiting its slice, and that slice
+   * landing after disposal would emit a delta from an observer the caller has
+   * every reason to believe is silent.
+   */
   dispose(): void {
-    if (this.listener !== null) {
-      this.options.cookies.off("changed", this.listener);
-      this.listener = null;
-    }
+    this.detach();
     this.suppressionEpoch += 1;
     this.dropAllWindows();
+  }
+
+  /**
+   * Detaches for good, and emits what it had not emitted rather than dropping
+   * it: each open window is read now, as a flush reads it, and a read already
+   * in flight lands. Nothing the jar does after this is heard.
+   */
+  async retire(): Promise<void> {
+    this.detach();
+    await this.flush();
+  }
+
+  private detach(): void {
+    if (this.listener === null) return;
+    this.options.cookies.off("changed", this.listener);
+    this.listener = null;
   }
 
   private recordChange(cookie: Cookie, cause: string, removed: boolean): void {

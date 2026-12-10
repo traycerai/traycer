@@ -270,16 +270,18 @@ class FakePolicySession {
 class FakeJarSession extends FakePolicySession {
   private jar: Cookie[] = [];
   private readonly changeListeners = new Set<FakeCookieChangeListener>();
+  /** While set, a read of the jar answers only once it settles. */
+  readGate: Promise<void> | null = null;
 
   override readonly cookies = {
-    get: (filter: { readonly domain: string }): Promise<Cookie[]> =>
-      Promise.resolve(
-        this.jar.filter(
-          (cookie) =>
-            cookie.domain === filter.domain ||
-            cookie.domain === `.${filter.domain}`,
-        ),
-      ),
+    get: async (filter: { readonly domain: string }): Promise<Cookie[]> => {
+      if (this.readGate !== null) await this.readGate;
+      return this.jar.filter(
+        (cookie) =>
+          cookie.domain === filter.domain ||
+          cookie.domain === `.${filter.domain}`,
+      );
+    },
     on: (_event: "changed", listener: FakeCookieChangeListener): void => {
       this.changeListeners.add(listener);
     },
@@ -1205,6 +1207,48 @@ describe("each account's own durable jar", () => {
 
     expect(domains).toEqual(["user-b:b.test"]);
   });
+
+  it.each([
+    { when: "its window is still open", readInFlight: false },
+    { when: "its read of the jar is in flight", readInFlight: true },
+  ])(
+    "reports a sign-out the leaving account made just before the switch, naming that account, when $when, and nothing its jar does after",
+    async ({ readInFlight }) => {
+      const mod = await import("../browser-session");
+      const { BROWSER_COOKIE_DELTA_WINDOW_MS } =
+        await import("../storage/browser-cookie-change-observer");
+      const reported: unknown[] = [];
+      mod.onBrowserPrimaryProfileDelta((delta, userId) =>
+        reported.push({
+          userId,
+          domain: delta.domain,
+          removed: delta.removedKeys.map((key) => key.name),
+        }),
+      );
+      mod.setBrowserPrimaryAccount("user-a");
+      mod.ensureBrowserViewSession(PRIMARY);
+      const jarA = jarOf(mod.browserViewPartitionForAccount("user-a"));
+      const session = persistentCookie("user_session", "github.com");
+      jarA.seed(session);
+      let releaseRead = (): void => undefined;
+      jarA.readGate = new Promise<void>((resolve) => {
+        releaseRead = () => resolve();
+      });
+
+      jarA.signOut(session);
+      if (readInFlight) {
+        await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
+      }
+      mod.setBrowserPrimaryAccount("user-b");
+      jarA.signIn(persistentCookie("a_session", "a.test"));
+      releaseRead();
+      await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
+
+      expect(reported).toEqual([
+        { userId: "user-a", domain: "github.com", removed: ["user_session"] },
+      ]);
+    },
+  );
 
   it("marks a sign-out in the signed-in account's jar as it happens, before its delta goes, and tells its listeners", async () => {
     const mod = await import("../browser-session");
