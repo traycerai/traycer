@@ -409,6 +409,18 @@ function sameDraftSelection(
   return left?.from === right?.from && left?.to === right?.to;
 }
 
+/** Keep a pending host body through metadata edits, but not a local body edit. */
+function pendingAfterLocalDraftChange(
+  pending: PendingHostDraftProjection | null,
+  before: NewConversationModalDraftPatch,
+  after: NewConversationModalDraftPatch,
+): PendingHostDraftProjection | null {
+  if (pending === null || before.generation === after.generation)
+    return pending;
+  if (before.content !== after.content) return null;
+  return { ...pending, revision: after.revision };
+}
+
 function acceptedHostDraftProjection(
   before: NewConversationModalDraftPatch,
   after: NewConversationModalDraftPatch,
@@ -1733,6 +1745,11 @@ function ComputerNewConversationModalBody(
           after?.draftId !== before.draftId
         )
           return;
+        hostDraftChanged.current = pendingAfterLocalDraftChange(
+          hostDraftChanged.current,
+          before,
+          after,
+        );
         const projection = acceptedHostDraftProjection(
           before,
           after,
