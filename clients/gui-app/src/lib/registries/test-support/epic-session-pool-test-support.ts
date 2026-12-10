@@ -57,6 +57,15 @@ import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 import type { ArtifactLaneStreamClient } from "@traycer-clients/shared/epic-lanes";
+import { createAuthAwareMessenger } from "@traycer-clients/shared/host-transport/auth-aware-messenger";
+import {
+  createDoorAwareRetryingMessenger,
+  DEFAULT_TRANSPORT_RETRY_POLICY,
+} from "@traycer-clients/shared/host-transport/retrying-messenger";
+import type { IHostMessenger } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { RefusalAwareAuthRevalidator } from "@traycer-clients/shared/auth/bearer-revalidator";
+import { hostNobodySignedIn } from "@/stores/host/host-door-state-store";
+import { recordingRefusedHost } from "@/lib/host/refused-host";
 import { act } from "@testing-library/react";
 import { nextPoolConnectionLineageId } from "@/lib/host/window-lineage";
 import type { EpicRuntimeStreamFactories } from "@/stores/epics/open-epic/runtime/worker/epic-runtime-composition";
@@ -589,6 +598,16 @@ export class FakePoolEndpoint {
   private acknowledgeOpen: boolean;
   /** A scripted server's view of the frames; none for a rig that only reads sockets. */
   observer: PoolWireObserver | null = null;
+  /** Capabilities the pool's OPEN_ACK advertises. */
+  advertisedCapabilities: readonly string[] = [];
+  /** A scripted answer to a unary REQUEST other than the liveness probe. */
+  requestHandler:
+    | ((
+        socket: PoolEndpointSocket,
+        streamId: number,
+        json: Record<string, unknown>,
+      ) => void)
+    | null = null;
   private readonly backendForPhysicalDial: (dialIndex: number) => string;
 
   constructor(
@@ -731,7 +750,11 @@ export class FakePoolEndpoint {
     streamId: number,
     json: Record<string, unknown> | null,
   ): void {
-    if (json?.method !== HOST_STATUS_LIVENESS_PROBE.method) return;
+    if (json === null) return;
+    if (json.method !== HOST_STATUS_LIVENESS_PROBE.method) {
+      this.requestHandler?.(socket, streamId, json);
+      return;
+    }
     socket.sendResponse(streamId, {
       requestId: json.requestId,
       method: HOST_STATUS_LIVENESS_PROBE.method,
@@ -802,7 +825,7 @@ export class FakePoolEndpoint {
           }).filter(([method]) => !omittedStreamMethods.has(method)),
         ),
       },
-      capabilities: [],
+      capabilities: this.advertisedCapabilities,
     };
   }
 }
@@ -925,4 +948,48 @@ class FakePoolEndpointSocket implements PoolEndpointSocket {
       this.onmessage?.({ type: "binary", data: bytes });
     }
   }
+}
+
+/** A host FATAL's details as they ride the wire. */
+export function wireFatal(code: string, retryable: boolean) {
+  return {
+    code,
+    reason: code,
+    incompatibleMethods: null,
+    upgradeGuidance: null,
+    retryable,
+  };
+}
+
+/**
+ * The app's own unary messenger stack (door-aware retrying with three
+ * attempts, over the auth-aware messenger) on a real `RemoteSession` dialing
+ * `endpoint`.
+ */
+export function realPoolMessengerStack(
+  endpoint: FakePoolEndpoint,
+  userId: string,
+): IHostMessenger<HostRpcRegistry> {
+  const bearerSource = {
+    identity: { userId },
+    getBearerToken: () => "pool-test-bearer",
+  };
+  const transport = endpoint.openTransport(userId, () => bearerSource);
+  const auth: RefusalAwareAuthRevalidator = {
+    revalidateExpectedBearer: () => Promise.resolve("rejected"),
+    revalidateRefusedBearer: () => Promise.resolve("rejected"),
+    admissionOf: () => () => undefined,
+  };
+  return recordingRefusedHost(
+    createDoorAwareRetryingMessenger(
+      createAuthAwareMessenger(
+        transport.remoteTransport.messenger,
+        auth,
+        "always",
+      ),
+      DEFAULT_TRANSPORT_RETRY_POLICY,
+      hostNobodySignedIn,
+      new Set(),
+    ),
+  );
 }

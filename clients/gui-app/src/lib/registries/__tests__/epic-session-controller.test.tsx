@@ -145,6 +145,9 @@ import { markTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-ty
 import { commitSidebarReparentDrop } from "@/components/epic-canvas/dnd/root-dnd-commits";
 import { EpicWriteCommandsDialog } from "@/components/epic-canvas/panels/epic-write-commands-dialog";
 import { adoptPoolReplacementWrites } from "@/lib/registries/pool-replacement-write-disposition";
+import { UNARY_CAPABILITY_IDEMPOTENCY_KEY } from "@traycer/protocol/framework/ws-protocol";
+import { retireAllRemoteSessions } from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
+import { poolHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import * as hostWriteNotice from "@/lib/host/host-write-notice";
 import {
   ExpiredEpicWriteOutcomeError,
@@ -208,8 +211,10 @@ import {
   FakePoolEndpoint,
   installPoolTaskTransportSpy,
   poolOpenLineage,
+  realPoolMessengerStack,
   poolStateLaneSnapshot as stateLaneSnapshot,
   poolStatusLaneSnapshot as statusLaneSnapshot,
+  wireFatal,
   PUBLICATION_REPLACEMENT_WIRE_INPUTS,
   sendPoolTaskSnapshots,
   type CapturedPoolBodyLane,
@@ -2662,6 +2667,8 @@ interface HoldFencedPoolCandidateOptions {
   readonly epicId: string;
   readonly tabId: string;
   readonly writeHandlers: MockHandlerMap<HostRpcRegistry>;
+  /** A pool requester built over the real messenger stack, in place of the mock one. */
+  readonly poolRequester?: HostClient<HostRpcRegistry>;
   readonly initialStateSnapshot?: (epoch: string) => EpicStateSnapshotFrame;
   readonly beforeFence:
     | ((fixture: {
@@ -2677,20 +2684,28 @@ interface HoldFencedPoolCandidateOptions {
 async function holdFencedPoolCandidate(
   options: HoldFencedPoolCandidateOptions,
 ): Promise<FencedPoolCandidateFixture> {
-  const { epicId, tabId, writeHandlers, initialStateSnapshot, beforeFence } =
-    options;
+  const {
+    epicId,
+    tabId,
+    writeHandlers,
+    poolRequester,
+    initialStateSnapshot,
+    beforeFence,
+  } = options;
   const controller = getEpicSessionController();
   const registry = __getOpenEpicRegistryForTests();
   const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
   const unaryCalls: string[] = [];
   const writeRequestEvidence: TestWriteRequestEvidence[] = [];
-  const poolClient = createTestHostClient({
-    hostId: POOL_HOST_ID,
-    taskCalls: [],
-    writeCalls: unaryCalls,
-    writeRequestEvidence,
-    writeHandlers,
-  });
+  const poolClient =
+    poolRequester ??
+    createTestHostClient({
+      hostId: POOL_HOST_ID,
+      taskCalls: [],
+      writeCalls: unaryCalls,
+      writeRequestEvidence,
+      writeHandlers,
+    });
   installTestEpicSessionEnvironment({
     ...defaultTestEpicSessionEnvironment(),
     resolveHostClient: (hostId) =>
@@ -2786,6 +2801,166 @@ async function holdFencedPoolCandidate(
     writeRequestEvidence,
     originalOutcome,
   };
+}
+
+interface RealStackPoolWrite {
+  readonly requester: HostClient<HostRpcRegistry>;
+  readonly endpoint: FakePoolEndpoint;
+  /** Every keyed `epic.updateTitle` frame the pool saw, in order. */
+  readonly frames: { readonly socket: number; readonly key: unknown }[];
+  /** How many times the pool applied the title. */
+  readonly applied: { count: number };
+  /** The first frame has reached the pool and is held there. */
+  readonly firstFrame: Promise<void>;
+  /** The pool's answer to the held first frame, then to each resend. */
+  readonly answerHeldFirstFrame: () => void;
+  readonly dispose: () => void;
+}
+
+/** How the scripted pool answers a held write's first frame and each resend. */
+interface RealStackPoolWriteScript {
+  readonly first: "restarting" | "refusal";
+  readonly answers: readonly ("task-unavailable" | "ok")[];
+}
+
+/**
+ * A pool requester over the app's own messenger stack (door-aware retrying,
+ * three attempts, then the auth-aware messenger) on a real `RemoteSession`
+ * dialing a scripted pool. `answers` scripts each frame after the first, which
+ * is held until `answerHeldFirstFrame`.
+ */
+function realStackPoolWrite(
+  script: RealStackPoolWriteScript,
+): RealStackPoolWrite {
+  const endpoint = new FakePoolEndpoint(
+    "wss://pool.test/lost-05b-replacement",
+    {
+      omittedStreamMethods: [],
+      acknowledgeOpen: true,
+    },
+  );
+  endpoint.advertisedCapabilities = [UNARY_CAPABILITY_IDEMPOTENCY_KEY];
+  const frames: { socket: number; key: unknown }[] = [];
+  const applied = { count: 0 };
+  const firstFrame = Promise.withResolvers<void>();
+  let held: {
+    socket: PoolEndpointSocket;
+    streamId: number;
+    json: Record<string, unknown>;
+  } | null = null;
+  endpoint.requestHandler = (socket, streamId, json) => {
+    frames.push({
+      socket: endpoint.sockets.indexOf(socket),
+      key: json.idempotencyKey,
+    });
+    if (held === null) {
+      held = { socket, streamId, json };
+      firstFrame.resolve();
+      return;
+    }
+    const answer = script.answers[frames.length - 2];
+    if (answer === "task-unavailable") {
+      socket.sendFatal(streamId, wireFatal("TASK_READ_UNAVAILABLE", true));
+      return;
+    }
+    applied.count += 1;
+    socket.sendResponse(streamId, {
+      requestId: json.requestId,
+      method: json.method,
+      result: { updated: true },
+      error: null,
+    });
+  };
+  const messenger = realPoolMessengerStack(endpoint, "lost-05b-user");
+  const entry = poolHostDirectoryEntry(endpoint.url);
+  assertTestFixture(entry, "expected a pool directory entry");
+  const client = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    messenger,
+    invalidator: { invalidateHostScope: () => undefined },
+    findHostById: (hostId) => (hostId === POOL_HOST_ID ? entry : null),
+  });
+  client.setRequestContext(
+    createRequestContextFixture({ origin: "renderer", bearerToken: "test" }),
+  );
+  followSignedInRequestContext(client);
+  return {
+    requester: client.createRequester(entry),
+    endpoint,
+    frames,
+    applied,
+    firstFrame: firstFrame.promise,
+    answerHeldFirstFrame: () => {
+      assertTestFixture(held, "expected a held first frame");
+      if (script.first === "restarting") {
+        held.socket.sendFatal(0, wireFatal("HOST_RESTARTING", true));
+        return;
+      }
+      held.socket.sendResponse(held.streamId, {
+        requestId: held.json.requestId,
+        method: held.json.method,
+        result: null,
+        error: { code: "FORBIDDEN", message: "no access" },
+      });
+    },
+    dispose: () => {
+      client.dispose();
+      retireAllRemoteSessions();
+    },
+  };
+}
+
+/** The first frame is held, the task is replaced twice, then the pool answers. */
+async function replacePoolTaskWhileWriteHeld(
+  script: RealStackPoolWriteScript,
+  name: string,
+) {
+  const wire = realStackPoolWrite(script);
+  onTestFinished(wire.dispose);
+  const fixture = await holdFencedPoolCandidate({
+    epicId: `epic-${name}`,
+    tabId: `tab-${name}`,
+    writeHandlers: successfulPoolWriteHandlers,
+    poolRequester: wire.requester,
+    beforeFence: null,
+  });
+  const noticeAtFrames: number[] = [];
+  const notice = vi
+    .spyOn(hostWriteNotice, "toastIndeterminateHostWrite")
+    .mockImplementation(() => {
+      noticeAtFrames.push(wire.frames.length);
+    });
+  onTestFinished(() => notice.mockRestore());
+  act(() => {
+    fixture.candidate.status.onConnectionStatus("open", null, null, null);
+    fixture.candidate.state.onConnectionStatus("open", null, null, null);
+    fixture.candidate.status.onSnapshot(statusLaneSnapshot(`${name}-2`), true);
+    fixture.candidate.state.onSnapshot(
+      stateLaneSnapshot(`${name}-2`, "Synthetic task title"),
+    );
+  });
+  await wire.firstFrame;
+  act(() => {
+    fixture.candidate.status.onSnapshot(statusLaneSnapshot(`${name}-3`), true);
+  });
+  await waitFor(() => expect(fixture.spy.sessions).toHaveLength(3));
+  const second = fixture.spy.sessions.at(2);
+  assertPoolTaskLanes(second, "expected the H2 pool task lanes");
+  act(() => {
+    second.status.onConnectionStatus("open", null, null, null);
+    second.state.onConnectionStatus("open", null, null, null);
+    second.status.onSnapshot(statusLaneSnapshot(`${name}-3`), true);
+    second.state.onSnapshot(
+      stateLaneSnapshot(`${name}-3`, "Synthetic task title"),
+    );
+  });
+  await waitFor(() =>
+    expect(fixture.registry.peek(fixture.epicId)).not.toBe(
+      fixture.originalHandle,
+    ),
+  );
+  wire.answerHeldFirstFrame();
+  return { wire, fixture, notice, noticeAtFrames };
 }
 
 interface ControlledEpicStream {
@@ -6770,7 +6945,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     });
   });
 
-  it("does not replay an H1 title after its captured unary has an ambiguous completion", async () => {
+  it("settles an H1 title from its captured unary's own answer after two replacements, without replaying it or showing the notice", async () => {
     const titleReply = Promise.withResolvers<{ readonly updated: boolean }>();
     const titleRequestStarted = Promise.withResolvers<void>();
     let firstTitleRequest = true;
@@ -6846,12 +7021,9 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     titleReply.resolve({ updated: true });
     const outcome = await fixture.originalOutcome;
     expect(fixture.unaryCalls).toEqual(["epic.updateTitle"]);
-    expect(outcome.kind).toBe("rejected");
-    if (outcome.kind === "rejected") {
-      expect(outcome.cause).toBeInstanceOf(ExpiredEpicWriteOutcomeError);
-    }
+    expect(outcome.kind).toBe("resolved");
     expect(dispositionCalls).toBe(2);
-    expect(neutralNotice).toHaveBeenCalledTimes(1);
+    expect(neutralNotice).not.toHaveBeenCalled();
     expectOriginalCommandRequest(
       fixture.writeRequestEvidence,
       fixture.commandId,
@@ -6861,6 +7033,58 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         updatedAt: 2000,
       },
     );
+  });
+
+  it("lost-05b: a keyed send answered after a pool replacement resolves its waiter, with no notice and one application", async () => {
+    const { wire, fixture, notice } = await replacePoolTaskWhileWriteHeld(
+      { first: "restarting", answers: ["task-unavailable", "ok"] },
+      "lost-05b-device",
+    );
+    const outcome = await fixture.originalOutcome;
+    expect(outcome.kind).toBe("resolved");
+    expect(notice).not.toHaveBeenCalled();
+    expect(wire.applied.count).toBe(1);
+    expect(wire.frames.map((frame) => frame.key)).toEqual([
+      fixture.commandId,
+      fixture.commandId,
+      fixture.commandId,
+    ]);
+    expect(wire.frames.map((frame) => frame.socket)).toEqual([0, 1, 1]);
+  });
+
+  it("lost-05b: a send whose episode ends with no answer after a replacement shows the notice once and rejects the waiter", async () => {
+    const { wire, fixture, notice, noticeAtFrames } =
+      await replacePoolTaskWhileWriteHeld(
+        {
+          first: "restarting",
+          answers: ["task-unavailable", "task-unavailable"],
+        },
+        "lost-05b-exhausted",
+      );
+    const outcome = await fixture.originalOutcome;
+    expect(outcome.kind).toBe("rejected");
+    if (outcome.kind === "rejected") {
+      expect(outcome.cause).toBeInstanceOf(ExpiredEpicWriteOutcomeError);
+    }
+    expect(notice).toHaveBeenCalledTimes(1);
+    // Never while a keyed resend is still in flight: after the third frame.
+    expect(noticeAtFrames).toEqual([3]);
+    expect(wire.applied.count).toBe(0);
+    expect(wire.frames).toHaveLength(3);
+  });
+
+  it("lost-05b: a refusal after a replacement reaches the waiter and shows no notice", async () => {
+    const { wire, fixture, notice } = await replacePoolTaskWhileWriteHeld(
+      { first: "refusal", answers: [] },
+      "lost-05b-refusal",
+    );
+    const record = await fixture.originalHandle.store
+      .getState()
+      .waitForWriteCommand(fixture.commandId);
+    expect(record.resolution).toMatchObject({ kind: "rejected" });
+    expect(notice).not.toHaveBeenCalled();
+    expect(wire.applied.count).toBe(0);
+    expect(wire.frames).toHaveLength(1);
   });
 
   it("does not replay an ambiguous title after the same pool handle reconnects", async () => {
