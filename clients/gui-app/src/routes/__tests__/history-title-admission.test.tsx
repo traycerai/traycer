@@ -84,7 +84,6 @@ const IDLE_LEADER: LeaderState = {
   modOwnerScopeId: null,
   altOwnerScopeId: null,
   modShiftOwnerScopeId: null,
-  pathname: "/",
 };
 const indicators: SurfaceNotificationIndicators = {
   epics: {
