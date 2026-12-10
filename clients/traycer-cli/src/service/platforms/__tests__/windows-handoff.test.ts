@@ -3256,6 +3256,47 @@ describe("sweeping abandoned hand-offs", () => {
     return [claimed, launcher];
   }
 
+  it("retains a worker interrupted after a stop-only restart publishes its receipt", async () => {
+    const later: WindowsHandoffRequest = {
+      ...RESTART,
+      command: "host stop",
+      args: ["host", "stop"],
+    };
+    const paths = await claimedWorker(DEAD, later);
+    let observed: unknown = null;
+    let interrupted = false;
+    world.taskState = () => (interrupted ? "3" : "4");
+    world.outcome = {
+      exitCode: 0,
+      error: null,
+      data: { restarted: false },
+      text: ["Traycer did not restart."],
+    };
+    const write = bootstrapRecords.writeFileAtomic;
+    vi.spyOn(bootstrapRecords, "writeFileAtomic").mockImplementation(
+      async (path, data) => {
+        await write(path, data);
+        if (!path.endsWith(`handoff-failure-${label.id}.json`)) return;
+        observed = await readWindowsHostHandoffFailure();
+        interrupted = true;
+      },
+    );
+
+    await handoffWindowsHostStop(RESTART, () => Promise.resolve(false));
+
+    expect(observed).toEqual({
+      command: "host restart",
+      kind: "no-relaunch",
+      message: "Traycer did not restart.",
+    });
+    expect(world.scheduler.tasks.has(windowsHandoffTaskName(DEAD))).toBe(true);
+    expect(paths.every((path) => existsSync(path))).toBe(true);
+    await expect(readWindowsHostHandoffFailure()).resolves.toEqual({
+      command: "host stop",
+      message: "Traycer could not confirm the command finished.",
+    });
+  });
+
   it("keeps dead-worker evidence and its task when saving status fails", async () => {
     const paths = await claimedWorker(DEAD, RESTART);
     for (const path of paths) await age(path, OLD_MS);
@@ -3371,15 +3412,13 @@ describe("sweeping abandoned hand-offs", () => {
     };
     const success = clearWindowsHostHandoffFailure();
     await entered.promise;
-    const previousWasCleared = !existsSync(status);
     const newer = { command: "host stop", message: "new failure" };
     try {
-      await writeFile(status, JSON.stringify(newer));
+      await bootstrapRecords.writeFileAtomic(status, JSON.stringify(newer));
     } finally {
       release.resolve();
       await success;
     }
-    expect(previousWasCleared).toBe(true);
     await expect(readWindowsHostHandoffFailure()).resolves.toEqual(newer);
   });
 

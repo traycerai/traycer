@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { BigIntStats } from "node:fs";
 import { lstat, readdir, readFile, rename, rm, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, win32 } from "node:path";
@@ -139,14 +140,40 @@ async function finishSuccessfulHandoff(
   currentId: string | null,
   receipt: HostHandoffFailure | null,
 ): Promise<void> {
-  // Settle the receipt before Scheduler work. A later outcome can publish
-  // while the sweep is in progress.
   const last = lastFailurePath(profile);
-  if (receipt === null) await rm(last, { force: true }).catch(() => undefined);
-  else
-    await writeFileAtomic(last, JSON.stringify(receipt)).catch(() => undefined);
-  for await (const dead of otherDeadHandoffs(profile, label, currentId))
+  const previous = await handoffReceiptIdentity(last);
+  const predecessors = await collectDeadPredecessors(profile, label, currentId);
+  // Keep a different receipt published while discovery was reading Scheduler.
+  // Retirement below only touches the captured workers and their sidecars.
+  const current = await handoffReceiptIdentity(last);
+  if (
+    previous !== undefined &&
+    current !== undefined &&
+    previous?.dev === current?.dev &&
+    previous?.ino === current?.ino
+  ) {
+    if (receipt !== null)
+      await writeHandoffStatus(last, receipt, predecessors).catch(
+        () => undefined,
+      );
+    else if (previous !== null)
+      await rm(last, { force: true }).catch(() => undefined);
+  }
+  for (const dead of predecessors)
     await retireDeadHandoff(profile, label, dead);
+}
+
+async function handoffReceiptIdentity(
+  path: string,
+): Promise<Pick<BigIntStats, "dev" | "ino"> | null | undefined> {
+  try {
+    const stats = await lstat(path, { bigint: true });
+    return stats.ino === 0n ? undefined : stats;
+  } catch (error) {
+    return isErrnoException(error) && error.code === "ENOENT"
+      ? null
+      : undefined;
+  }
 }
 
 export async function sweepWindowsHandoffsAfterRecovery(
@@ -420,18 +447,41 @@ async function* deadHandoffs(
   }
 }
 
-async function* otherDeadHandoffs(
+async function collectDeadPredecessors(
   profile: string,
   label: ServiceLabel,
   currentId: string | null,
-): AsyncGenerator<DeadHandoff> {
+): Promise<DeadHandoff[]> {
   const names = await readdir(dataBootstrapDir(profile)).catch(() => []);
   const ids = claimedHandoffIds(label, names).filter((id) => id !== currentId);
-  if (ids.length === 0) return;
+  if (ids.length === 0) return [];
   const secured = await secureWindowsHandoffBootstrap(profile).catch(
     () => null,
   );
-  if (secured?.ok === true) yield* deadHandoffs(profile, label, ids);
+  if (secured?.ok !== true) return [];
+  const predecessors: DeadHandoff[] = [];
+  for await (const dead of deadHandoffs(profile, label, ids))
+    predecessors.push(dead);
+  return predecessors;
+}
+
+function writeHandoffStatus(
+  path: string,
+  receipt: HostHandoffFailure,
+  predecessors: readonly DeadHandoff[],
+): Promise<void> {
+  const supersededDeadWorkerIds = predecessors
+    .filter(({ request }) => request.kind === "host")
+    .map(({ id }) => id);
+  return writeFileAtomic(
+    path,
+    JSON.stringify({
+      ...receipt,
+      ...(supersededDeadWorkerIds.length === 0
+        ? {}
+        : { supersededDeadWorkerIds }),
+    }),
+  );
 }
 
 async function retireDeadHandoff(
@@ -1009,23 +1059,20 @@ export async function runWindowsHostStopWorker(
       ) {
         // Only retire failures already observed before this receipt was
         // published. A worker that dies later still has its own evidence.
-        const predecessors: DeadHandoff[] = [];
-        for await (const dead of otherDeadHandoffs(profile, label, id)) {
-          if (dead.request.kind === "host") predecessors.push(dead);
-        }
-        await writeFileAtomic(
+        const predecessors = (
+          await collectDeadPredecessors(profile, label, id)
+        ).filter(({ request }) => request.kind === "host");
+        await writeHandoffStatus(
           last,
-          JSON.stringify({
+          {
             command: record.request.command,
             message:
               startFailure ??
               outcome.error?.message ??
               outcome.text.at(-1) ??
               UNFINISHED_COMMAND,
-            ...(predecessors.length === 0
-              ? {}
-              : { supersededDeadWorkerIds: predecessors.map(({ id }) => id) }),
-          }),
+          },
+          predecessors,
         );
         for (const dead of predecessors)
           await retireDeadHandoff(profile, label, dead);
