@@ -87,11 +87,14 @@ export function writePressTold(press: WritePress): boolean {
 /**
  * A press's failure once its sign-in ended, marked for what the press sent:
  * never sent when none of its legs left, the host's own answer when that is
- * what the last leg got, and may have reached the host otherwise.
+ * what the last leg got, and may have reached the host otherwise. Its message
+ * is `pageText`, the surface's own words for a failure, where the surface
+ * shows the error's message; null where it says its own fallback.
  */
 export function pressEndedError(
   press: WritePress,
   method: string,
+  pageText: string | null,
   failure: unknown,
 ): SettingsSaveSignInEndedError {
   const answer =
@@ -99,7 +102,7 @@ export function pressEndedError(
   const ended = new SettingsSaveSignInEndedError(
     method,
     press.notice,
-    null,
+    pageText,
     answer,
   );
   if (!press.legs.mayHaveSent()) markNeverSent(ended);
@@ -117,10 +120,11 @@ export function pressEndedError(
 export function sendOnPress<T>(
   press: WritePress,
   method: string,
+  pageText: string | null,
   send: () => Promise<T>,
 ): Promise<T> {
   return writePressEnded(press)
-    ? Promise.reject(pressEndedError(press, method, null))
+    ? Promise.reject(pressEndedError(press, method, pageText, null))
     : press.legs.send(send);
 }
 
@@ -140,9 +144,9 @@ export function blobClientOnPress(
 ): DraftBlobClient {
   return {
     request: (method, params) =>
-      sendOnPress(press, method, () => client.request(method, params)),
+      sendOnPress(press, method, null, () => client.request(method, params)),
     requestWithOptions: (method, params, options) =>
-      sendOnPress(press, method, () =>
+      sendOnPress(press, method, null, () =>
         client.requestWithOptions(method, params, options),
       ),
   };
@@ -157,6 +161,7 @@ export function blobClientOnPress(
 export function failedOnPress<T>(
   press: WritePress,
   method: string,
+  pageText: string | null,
   run: () => Promise<T>,
 ): Promise<T> {
   return run().catch((error: unknown) => {
@@ -164,7 +169,23 @@ export function failedOnPress<T>(
       !(error instanceof SettingsSaveSignInEndedError) &&
       writePressEnded(press)
     )
-      throw pressEndedError(press, method, error);
+      throw pressEndedError(press, method, pageText, error);
     throw error;
   });
+}
+
+/**
+ * One leg on its press: `run` is sent only while the press's sign-in is
+ * current ({@link sendOnPress}), and a failure once it ended is that press's
+ * ({@link failedOnPress}), in `pageText`.
+ */
+export function onWritePress<T>(
+  press: WritePress,
+  method: string,
+  pageText: string | null,
+  run: () => Promise<T>,
+): Promise<T> {
+  return failedOnPress(press, method, pageText, () =>
+    sendOnPress(press, method, pageText, run),
+  );
 }

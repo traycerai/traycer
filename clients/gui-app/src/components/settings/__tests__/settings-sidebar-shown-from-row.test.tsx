@@ -292,6 +292,13 @@ vi.mock("@/lib/host", async (importOriginal) => ({
     },
     directory: null,
     auth: {
+      chosenSignIn: () => ({
+        identityGeneration: 1,
+        accountGeneration: 1,
+        sessionFamily: null,
+        userId: "test-user",
+      }),
+      signInCurrent: () => true,
       environmentCloud: () => ({ onOriginSignIn: () => true }),
       deregisterHostFromAccount: (hostId: string) => {
         harness.accountRemovals.push(hostId);

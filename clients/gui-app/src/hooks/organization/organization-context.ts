@@ -11,6 +11,19 @@ import type {
 } from "@traycer/protocol/host/organization/contracts";
 import type { TaskOrganization } from "@traycer/protocol/host/organization/schemas";
 import type { OrganizationDialog } from "@/components/organization/organization-dialogs";
+import type { WritePress } from "@/hooks/use-write-press";
+
+export type AppearanceAction = Extract<
+  OrganizationAction,
+  { kind: "appearance" }
+>;
+
+/** Every organization edit but appearance, which goes through `editAppearance`. */
+export type OrganizationCommandAction = Exclude<
+  OrganizationAction,
+  { kind: "appearance" }
+>;
+
 export interface OrganizationContextValue {
   readonly client: HostClient<HostRpcRegistry>;
   readonly supported: boolean;
@@ -43,12 +56,17 @@ export interface OrganizationContextValue {
   readonly subscribeView: (listener: () => void) => () => void;
   readonly register: (key: string, taskIds: readonly string[]) => () => void;
   readonly openDialog: (dialog: OrganizationDialog) => void;
+  /** Sends one edit other than an appearance edit. */
+  readonly command: (action: OrganizationCommandAction) => Promise<void>;
   /**
-   * Sends one edit. An appearance edit is drawn in {@link view} at once and
-   * sent one at a time per task: one made while another is out waits for it,
-   * and the promise settles with the command that carried it.
+   * Sends one appearance edit, made with `press`. It is drawn in the view at
+   * once and sent one at a time per task: one made while another is out waits
+   * for it, and the promise settles with the command that carried it.
    */
-  readonly command: (action: OrganizationAction) => Promise<void>;
+  readonly editAppearance: (
+    action: AppearanceAction,
+    press: WritePress,
+  ) => Promise<void>;
   readonly refresh: () => Promise<void>;
 }
 export const OrganizationContext =

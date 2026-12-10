@@ -995,7 +995,7 @@ export class DraftMirrorSession {
     try {
       const response = await (press === null
         ? this.rpc.delete(draftId, signal)
-        : sendOnPress(press, "drafts.delete", () =>
+        : sendOnPress(press, "drafts.delete", null, () =>
             this.rpc.delete(draftId, signal),
           ));
       if (!draftMirrorWriteIsCurrent(signal) || deletePressEnded(press))
