@@ -1154,6 +1154,98 @@ function loadScrollRuntime(source: string): {
   };
 }
 
+/** One size applied, with the list's `didDataChange` at that moment. */
+interface AppliedSize {
+  readonly itemKey: string;
+  readonly didDataChange: boolean;
+  readonly applyingMeasurementsAwaitingData: boolean | undefined;
+}
+
+/** The installed `updateItemSizesBatch`, with the application of one size
+ *  and the flush stubbed to record that they ran. */
+function loadUpdateItemSizesBatch(source: string): {
+  readonly update: (ctx: object, measurements: readonly object[]) => void;
+  readonly applied: AppliedSize[];
+  readonly flushed: unknown[];
+} {
+  const body = sliceFunction(source, "updateItemSizesBatch");
+  const applied: AppliedSize[] = [];
+  const flushed: unknown[] = [];
+  const factory: unknown = runInNewContext(
+    `(function (applyItemSize, mergeItemSizeUpdateResult, flushItemSizeUpdates) { ${body}\n return updateItemSizesBatch; })`,
+    {},
+  );
+  if (typeof factory !== "function") throw new Error("no factory");
+  const updateItemSizesBatch: unknown = Reflect.apply(factory, undefined, [
+    (
+      ctx: {
+        state: {
+          didDataChange: boolean;
+          applyingMeasurementsAwaitingData?: boolean;
+        };
+      },
+      itemKey: string,
+    ) =>
+      applied.push({
+        itemKey,
+        didDataChange: ctx.state.didDataChange,
+        applyingMeasurementsAwaitingData:
+          ctx.state.applyingMeasurementsAwaitingData,
+      }),
+    () => undefined,
+    (ctx: unknown) => flushed.push(ctx),
+  ]);
+  if (typeof updateItemSizesBatch !== "function") {
+    throw new Error("no updateItemSizesBatch");
+  }
+  return {
+    update: (ctx, measurements) => {
+      Reflect.apply(updateItemSizesBatch, undefined, [ctx, measurements]);
+    },
+    applied,
+    flushed,
+  };
+}
+
+/**
+ * The callback of `LegendListInner`'s data-change layout effect in the
+ * installed build, cut out by its text. It is not a function of its own: it
+ * reads `state` and `ctx` from the component, and calls the three given here.
+ */
+function loadDataChangeEffect(
+  source: string,
+): (scope: {
+  readonly state: object;
+  readonly ctx: object;
+  readonly doInitialAllocateContainers: () => boolean;
+  readonly checkResetContainers: () => void;
+  readonly updateItemSizesBatch: (
+    ctx: object,
+    measurements: readonly object[],
+  ) => void;
+}) => void {
+  const opening = "useLayoutEffect(() => {";
+  const [start, end] = [
+    `${opening}\n    const {\n      didColumnsChange,\n      didDataChange,\n      isFirst,`,
+    "  }, [dataProp, dataKey, dataVersion, numColumnsProp, nextScrollAxisGap]);",
+  ].map((marker) => {
+    const parts = source.split(marker);
+    if (parts.length !== 2) {
+      throw new Error("the data-change effect is not in the installed build");
+    }
+    return parts[0].length;
+  });
+  const body = source.slice(start + opening.length, end);
+  const effect: unknown = runInNewContext(
+    `(function ({ state, ctx, doInitialAllocateContainers, checkResetContainers, updateItemSizesBatch }) {${body}})`,
+    {},
+  );
+  if (typeof effect !== "function") throw new Error("no effect");
+  return (scope) => {
+    Reflect.apply(effect, undefined, [scope]);
+  };
+}
+
 describe("@legendapp/list web patch", () => {
   const require = createRequire(import.meta.url);
   // The package's `exports` map hides `package.json` and has no main entry;
@@ -2613,6 +2705,129 @@ recheckReaderAnchor(ctx);`,
       expect([...itemTypeChangedInBatch]).toEqual(["k"]);
       expect(averageSizes.assistant).toMatchObject({ avg: 100, num: 1 });
     });
+
+    // A commit that brings new data runs the containers' layout effects before
+    // the list's data pass, while the key and index caches still describe the
+    // old rows.
+    it(`${file} holds the sizes measured while new data waits for its pass`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const { update, applied, flushed } = loadUpdateItemSizesBatch(source);
+      const state = {
+        didDataChange: true,
+        indexByKey: new Map([
+          ["a", 0],
+          ["b", 1],
+        ]),
+        props: { data: ["a", "b"] },
+        measurementsAwaitingData: undefined,
+      };
+      const first = { itemKey: "a", size: { height: 100, width: 300 } };
+      const second = { itemKey: "b", size: { height: 200, width: 300 } };
+
+      update({ state }, [first]);
+      update({ state }, [second]);
+
+      expect(applied).toEqual([]);
+      expect(flushed).toEqual([]);
+      expect(state.measurementsAwaitingData).toEqual([first, second]);
+    });
+
+    it(`${file} applies the sizes measured with no data pass waiting`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const { update, applied, flushed } = loadUpdateItemSizesBatch(source);
+      const ctx = {
+        state: {
+          didDataChange: false,
+          indexByKey: new Map([["a", 0]]),
+          props: { data: ["a"] },
+          measurementsAwaitingData: undefined,
+        },
+      };
+
+      update(ctx, [{ itemKey: "a", size: { height: 100, width: 300 } }]);
+
+      expect(applied).toEqual([
+        {
+          itemKey: "a",
+          didDataChange: false,
+          applyingMeasurementsAwaitingData: undefined,
+        },
+      ]);
+      expect(flushed).toEqual([ctx]);
+      expect(ctx.state.measurementsAwaitingData).toBeUndefined();
+    });
+
+    it(`${file} applies the held sizes once the data pass has run`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const { update, applied } = loadUpdateItemSizesBatch(source);
+      const runDataChangeEffect = loadDataChangeEffect(source);
+      const state = {
+        didDataChange: true,
+        didColumnsChange: false,
+        isFirst: false,
+        indexByKey: new Map([["a", 0]]),
+        props: { data: ["a"] },
+        measurementsAwaitingData: undefined,
+        applyingMeasurementsAwaitingData: undefined,
+      };
+      const ctx = { state };
+      const appliedBeforeDataPass: number[] = [];
+
+      update(ctx, [{ itemKey: "a", size: { height: 100, width: 300 } }]);
+      runDataChangeEffect({
+        state,
+        ctx,
+        doInitialAllocateContainers: () => false,
+        checkResetContainers: () => appliedBeforeDataPass.push(applied.length),
+        updateItemSizesBatch: update,
+      });
+
+      expect(appliedBeforeDataPass).toEqual([0]);
+      expect(applied).toEqual([
+        {
+          itemKey: "a",
+          didDataChange: false,
+          applyingMeasurementsAwaitingData: true,
+        },
+      ]);
+      expect(state.measurementsAwaitingData).toBeUndefined();
+      expect(state.applyingMeasurementsAwaitingData).toBeUndefined();
+    });
+
+    it.each([true, false])(
+      `${file} handles a locked size pass with replay flag %s`,
+      (replaying) => {
+        const source = readFileSync(join(packageDir, file), "utf8");
+        const body = sliceFunction(source, "runOrScheduleMVCPRecalculate");
+        const calls: unknown[][] = [];
+        const frames: string[] = [];
+        const factory: unknown = runInNewContext(
+          `(function (getReaderAnchor, calculateItemsInView, getDeferredSizePassBaseline) { ${body}\n return runOrScheduleMVCPRecalculate; })`,
+          {},
+        );
+        if (typeof factory !== "function") throw new Error("no factory");
+        const run: unknown = Reflect.apply(factory, undefined, [
+          () => undefined,
+          (...args: unknown[]) => calls.push(args),
+          () => 0,
+        ]);
+        if (typeof run !== "function") throw new Error("no recalculation");
+        const ctx = {
+          state: {
+            mvcpAnchorLock: {},
+            applyingMeasurementsAwaitingData: replaying,
+            userScrollAnchorReset: undefined,
+            scheduledWork: {
+              has: () => false,
+              frame: (_callback: () => void, key: string) => frames.push(key),
+            },
+          },
+        };
+        Reflect.apply(run, undefined, [ctx]);
+        expect(calls).toEqual(replaying ? [[ctx, { doMVCP: true }]] : []);
+        expect(frames).toEqual(replaying ? [] : ["mvcpRecalculate"]);
+      },
+    );
 
     // A size batch that changes a type but recalculates nothing still leaves
     // its keys for a pass already waiting for its frame: they are rows that
