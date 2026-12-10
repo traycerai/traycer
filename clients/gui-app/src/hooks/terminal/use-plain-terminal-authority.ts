@@ -289,8 +289,6 @@ function acquireSharedPlainTerminalStream(args: {
   readonly capabilityIncarnation: string;
   /** `onEnded`: the host ended it, for a reason a new subscription can answer. */
   readonly open: (onEnded: () => void) => OpenedPlainTerminalStream;
-  /** Asks the list again when its last read failed or holds nothing. */
-  readonly rereadIfUnsettled: () => void;
 }): () => void {
   let owners = sharedStreamOwners.get(args.queryClient);
   if (owners === undefined) {
@@ -354,16 +352,15 @@ function acquireSharedPlainTerminalStream(args: {
       unpin: args.streamBinding?.unpin ?? null,
       // Each ready edge of the session is the host back, possibly restarted.
       // The session re-subscribes what it still carries, but not a stream
-      // that ended or one its resume does not continue, and a read that
-      // failed in the drop around the edge is never asked again otherwise:
-      // left alone, the pane and the list wait on them for good.
+      // that ended or one its resume does not continue: left alone, the pane
+      // and the list wait on it for good. A read that failed is the host
+      // scope's recovery sweep's to ask again.
       stopRecovery: args.streamClient.subscribeAvailabilityRecovered(() => {
         if (created === null || ownerMap.get(args.ownerKey) !== created) {
           return;
         }
         reopenedThisEdge = created.opened.needsReopen();
         reopenIfStranded();
-        args.rereadIfUnsettled();
       }),
     };
     owner = created;
@@ -619,12 +616,6 @@ export function usePlainTerminalAuthority(args: {
       streamBinding: args.streamBinding ?? null,
       endpointUrl,
       capabilityIncarnation: args.capabilityIncarnation,
-      rereadIfUnsettled: () => {
-        const state = queryClient.getQueryState(queryKey);
-        if (state === undefined) return;
-        if (state.status !== "error" && state.data !== undefined) return;
-        void queryClient.refetchQueries({ queryKey, exact: true });
-      },
       open: (onEnded) => {
         let connectionEpisode = 0;
         let connectionPhase: "pre-open" | "open" | "closed" = "pre-open";
