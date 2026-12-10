@@ -772,6 +772,19 @@ class WindowedHostDouble {
     });
   }
 
+  /** A turn leaves the transcript, and the re-index that follows names every
+   *  row but its two. */
+  dropTurn(turn: number): void {
+    const dropped = new Set([
+      `message-${String(turn * 2)}`,
+      `message-${String(turn * 2 + 1)}`,
+    ]);
+    this.records = this.records.filter(
+      (record) => !dropped.has(record.messageId),
+    );
+    this.reindex();
+  }
+
   /**
    * A turn this client did not send: the double accepts a user message,
    * marks the turn running, and publishes a re-index.
@@ -1602,6 +1615,7 @@ export function WindowedFixture(): ReactElement {
         handle.store.getState().requestTranscriptOrdinal(ordinal),
       readerMovedReports: (): number => readerMovedReports,
       reindex: (): void => host.reindex(),
+      dropTurn: (turn: number): void => host.dropTurn(turn),
       startForeignTurn: (): void => host.startForeignTurn(),
       finishTurnReindexed: (): void => {
         stopStream();
