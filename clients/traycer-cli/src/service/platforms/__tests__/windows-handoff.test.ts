@@ -3319,6 +3319,91 @@ describe("sweeping abandoned hand-offs", () => {
     await expect(readWindowsHostHandoffFailure()).resolves.toBeNull();
   });
 
+  it("a successful hand-off retires an earlier dead worker even when writing its failure would fail", async () => {
+    const paths = await claimedWorker(DEAD, RESTART);
+    let alive = true;
+    world.taskState = () => (alive ? "4" : "3");
+    world.duringExecute = () => {
+      alive = false;
+      return Promise.resolve();
+    };
+    const write = bootstrapRecords.writeFileAtomic;
+    const statusWrite = vi
+      .spyOn(bootstrapRecords, "writeFileAtomic")
+      .mockImplementation((path, data) =>
+        path.includes("handoff-failure-")
+          ? Promise.reject(new Error("status denied"))
+          : write(path, data),
+      );
+    try {
+      const handoff = await handoffWindowsHostStop(RESTART, () =>
+        Promise.resolve(false),
+      );
+      expect(handoff?.wait).toBeNull();
+      expect(world.executed).toEqual([RESTART]);
+      expect(paths.every((path) => !existsSync(path))).toBe(true);
+      expect(deleted(DEAD)).toBe(true);
+      await expect(readWindowsHostHandoffFailure()).resolves.toBeNull();
+    } finally {
+      statusWrite.mockRestore();
+    }
+  });
+
+  it("leaves an old unresolved claim when its strict state read is unknown", async () => {
+    const paths = await claimedWorker(DEAD, RESTART);
+    for (const path of paths) await age(path, OLD_MS);
+    world.taskState = () => (world.stateReads === 1 ? "unreadable" : "3");
+
+    await sweepWindowsHandoffsAfterRecovery(osHome.current);
+
+    expect(paths.every((path) => existsSync(path))).toBe(true);
+    expect(deleted(DEAD)).toBe(false);
+    await expect(readWindowsHostHandoffFailure()).resolves.toMatchObject({
+      command: "host restart",
+    });
+    expect(world.stateReads).toBeGreaterThanOrEqual(2);
+  });
+
+  it("preserves a live old worker's freshly published result for its waiter during the age sweep", async () => {
+    world.table = BESIDE_HOST;
+    world.inJob = true;
+    const handoff = await handoffWindowsHostStop(RESTART, () =>
+      Promise.resolve(false),
+    );
+    expect(handoff?.wait).toEqual(expect.any(Function));
+    const id = /Handoff-(.+)$/u.exec(world.runs.at(-1) ?? "")?.[1];
+    if (id === undefined) throw new Error("no task ran");
+    const prefix = join(world.bootstrapDir, `${HANDOFF_PREFIX}${id}`);
+    await rm(`${prefix}.result.json`, { force: true });
+    const paths = await claimedWorker(id, RESTART);
+    for (const path of paths) await age(path, OLD_MS);
+    world.stateReads = 0;
+    world.taskState = () => (world.stateReads === 1 ? "unreadable" : "3");
+    let published = false;
+    const finishWorker = async (): Promise<void> => {
+      await writeFile(
+        `${prefix}.result.json`,
+        JSON.stringify({
+          ...world.outcome,
+          workerAncestry: "outside-slot",
+          workerInJob: false,
+        }),
+      );
+      world.scheduler.tasks.delete(windowsHandoffTaskName(id));
+      published = true;
+    };
+    world.onStateRead = async (reads) => {
+      if (reads === 2) await finishWorker();
+    };
+
+    await sweepWindowsHandoffsAfterRecovery(osHome.current);
+    // A sweep that leaves the unresolved claim alone never performs a second
+    // read; the worker can still complete after the sweep returns.
+    if (!published) await finishWorker();
+
+    await expect(handoff?.wait?.()).resolves.toEqual(world.outcome);
+  });
+
   it("a successful hand-off preserves another still-running worker", async () => {
     const paths = await claimedWorker(DEAD, RESTART);
     world.taskState = () => "4";

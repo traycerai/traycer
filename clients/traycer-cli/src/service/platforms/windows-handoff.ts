@@ -144,7 +144,7 @@ async function clearHandoffFailure(
   if (claimedHandoffIds(label, names).length > 0) {
     try {
       const secured = await secureWindowsHandoffBootstrap(profile);
-      if (secured.ok) await sweepDeadHandoffs(profile, label, names);
+      if (secured.ok) await sweepDeadHandoffs(profile, label, names, null);
     } catch {
       // Clear the stored failure even when Scheduler cleanup is unavailable.
     }
@@ -313,7 +313,10 @@ function handoffTaskFailureReason(
 async function removeTask(
   target: WindowsHandoffTaskTarget,
   launcher: string,
-  finished: { readonly expectedXml: string | null } | null,
+  finished:
+    | { readonly expectedXml: string }
+    | { readonly claimed: string; readonly outcome: string }
+    | null,
 ): Promise<boolean> {
   const ownership = windowsTaskRelocationDeps().ownership;
   let finishedXml: string | null = null;
@@ -322,14 +325,14 @@ async function removeTask(
     if (preflight.kind === "not-owned") throw preflight.error;
     if (preflight.task.kind === "caller") {
       finishedXml = preflight.task.xml;
-      if (finished.expectedXml !== null && finishedXml !== finished.expectedXml)
+      if ("expectedXml" in finished && finishedXml !== finished.expectedXml)
         return false;
       if (
         (await windowsHandoffTaskState(
           target.handoffId,
           finishedXml,
           runCommand,
-          finished.expectedXml !== null,
+          "expectedXml" in finished,
         )) !== "finished"
       )
         return false;
@@ -339,6 +342,14 @@ async function removeTask(
   if (gate.kind === "not-owned") throw gate.error;
   if (gate.task.kind === "caller") {
     if (finished !== null && gate.task.xml !== finishedXml) return false;
+    // Only the dead-worker sweep can retire a registered, resultless claim.
+    if (
+      finished !== null &&
+      "claimed" in finished &&
+      (await pendingExists(finished.claimed)) &&
+      !(await pendingExists(finished.outcome))
+    )
+      return false;
     await gate.exec(runCommand, TASK_OPTIONS);
   }
   await rm(launcher, { force: true });
@@ -403,6 +414,7 @@ async function sweepDeadHandoffs(
   profile: string,
   label: ServiceLabel,
   names: readonly string[],
+  failurePath: string | null,
 ): Promise<ReadonlySet<string>> {
   const dead = new Set<string>();
   for await (const { id, request, xml } of deadHandoffs(
@@ -413,9 +425,9 @@ async function sweepDeadHandoffs(
     dead.add(id);
     const paths = handoffPaths(profile, label, id);
     try {
-      if (request.kind === "host") {
+      if (request.kind === "host" && failurePath !== null) {
         await writeFileAtomic(
-          lastFailurePath(profile),
+          failurePath,
           JSON.stringify({
             command: request.command,
             message: UNFINISHED_COMMAND,
@@ -438,12 +450,34 @@ async function sweepDeadHandoffs(
   return dead;
 }
 
+async function handoffFilesAreOld(
+  files: readonly string[],
+  cutoff: number,
+): Promise<boolean> {
+  const ages = await Promise.all(
+    files.map(async (path) => {
+      try {
+        return (await lstat(path)).mtimeMs;
+      } catch (error) {
+        if (isErrnoException(error) && error.code === "ENOENT") return 0;
+        throw error;
+      }
+    }),
+  );
+  return ages.some((age) => age > 0) && ages.every((age) => age < cutoff);
+}
+
 async function sweepWindowsHandoffs(
   profile: string,
   label: ServiceLabel,
   names: readonly string[],
 ): Promise<void> {
-  const dead = await sweepDeadHandoffs(profile, label, names);
+  const dead = await sweepDeadHandoffs(
+    profile,
+    label,
+    names,
+    lastFailurePath(profile),
+  );
   const prefix = handoffFilePrefix(label);
   const cutoff = Date.now() - ABANDONED_HANDOFF_AGE_MS;
   const ids = new Set<string>();
@@ -460,23 +494,17 @@ async function sweepWindowsHandoffs(
     try {
       const paths = handoffPaths(profile, label, id);
       const files = Object.values(paths);
-      const ages = await Promise.all(
-        files.map(async (path) => {
-          try {
-            return (await lstat(path)).mtimeMs;
-          } catch (error) {
-            if (isErrnoException(error) && error.code === "ENOENT") return 0;
-            throw error;
-          }
-        }),
-      );
-      if (!ages.some((age) => age > 0) || ages.some((age) => age >= cutoff))
-        continue;
+      if (!(await handoffFilesAreOld(files, cutoff))) continue;
       if (
-        await removeTask(handoffTarget(id, paths.launcher), paths.launcher, {
-          expectedXml: null,
-        })
+        !(await removeTask(
+          handoffTarget(id, paths.launcher),
+          paths.launcher,
+          paths,
+        ))
       )
+        continue;
+      // A worker can publish its result and finish during the Scheduler reads.
+      if (await handoffFilesAreOld(files, cutoff))
         await Promise.allSettled(
           files.map((path) => rm(path, { force: true })),
         );
