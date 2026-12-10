@@ -204,6 +204,36 @@ describe("A team profile record write held before it is sent", () => {
     expect(toast.error).not.toHaveBeenCalled();
   });
 
+  it("hands nothing to the computer when the window switches while an accepted Remove is in flight", async () => {
+    const { harness, signIn, editor } = await openHeldProfileEditor();
+    await userEvent.click(
+      within(editor).getByRole("button", { name: "Remove profile" }),
+    );
+    const confirmation = await screen.findByRole("dialog", {
+      name: `Remove ${PROFILE_NAME}?`,
+    });
+    const removeAnswer = deferTeamProfileRecordAnswer();
+    teamProfileRecordHttpBoundary.nextActionAnswer = removeAnswer;
+    await userEvent.click(
+      within(confirmation).getByRole("button", { name: "Remove" }),
+    );
+    await waitFor(() => expect(recordPosts("remove")).toHaveLength(1));
+
+    switchWindowTo(signIn, "user-b");
+    removeAnswer.resolve({
+      status: 200,
+      body: {
+        profileId: PROFILE_ID,
+        harnessId: "claude",
+        recordRevision: "2",
+      },
+    });
+    await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+
+    expect(recordPosts("remove")).toHaveLength(1);
+    expect(harness.paramsOf("environment.readNow")).toEqual([]);
+  });
+
   it("sends a held availability switch to no one when the window switched before the release", async () => {
     seedRecordsOfOneProfile();
     const harness = mountVerifiedTeamProvidersPage(
@@ -246,7 +276,10 @@ describe("A team answer that arrives after its sign-in ended", () => {
     };
     const harness = mountTeamPageThroughBoundary(
       "admin",
-      handlers(() => []),
+      {
+        ...handlers(() => []),
+        "environment.readNow": () => ({ applied: true }),
+      },
       "providers",
     );
     await waitFor(() => {
@@ -286,7 +319,17 @@ describe("A team answer that arrives after its sign-in ended", () => {
     );
     const fail = (): void =>
       answer.resolve({ status: 422, body: { code: "harness_token_shape" } });
-    return { harness, signIn, fail };
+    const accept = (): void =>
+      answer.resolve({
+        status: 200,
+        body: {
+          profileId: "team-api-key",
+          harnessId: "claude",
+          kind: "api_key",
+          status: "connected",
+        },
+      });
+    return { harness, signIn, fail, accept };
   }
 
   it("tells nothing of a failed API key replacement once another account signed in", async () => {
@@ -306,6 +349,21 @@ describe("A team answer that arrives after its sign-in ended", () => {
     fail();
 
     expect(await screen.findByText("Couldn't save the API key.")).toBeTruthy();
+  });
+
+  it("hands nothing to the computer when the window switches while an accepted API key replacement is in flight", async () => {
+    const { harness, signIn, accept } = await pressApiKeyReplace();
+
+    switchWindowTo(signIn, "user-b");
+    accept();
+    await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+
+    expect(
+      teamProfileRecordHttpBoundary.calls.filter((call) =>
+        call.url.endsWith("/connect"),
+      ),
+    ).toHaveLength(1);
+    expect(harness.paramsOf("environment.readNow")).toEqual([]);
   });
 
   it("shows no outcome of a team colour change answered forbidden once another account signed in", async () => {

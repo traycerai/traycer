@@ -12,6 +12,7 @@ import {
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -170,7 +171,7 @@ function renderDialog(profile: ProviderProfile) {
       mutations: { retry: false },
     },
   });
-  return render(
+  const view = render(
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <ProfileEditDialog
@@ -197,6 +198,7 @@ function renderDialog(profile: ProviderProfile) {
       </TooltipProvider>
     </QueryClientProvider>,
   );
+  return { ...view, queryClient };
 }
 
 function installClient(handlers: MockHandlerMap<HostRpcRegistry>) {
@@ -414,6 +416,47 @@ describe("<ProfileEditDialog /> remove gate by profile kind", () => {
         params: { environmentId: "listed-environment" },
       },
     ]);
+  });
+
+  it("hands nothing to the computer when the sign-in changes while an accepted removal is in flight", async () => {
+    fixture.profileRecordsEnvironmentId = "listed-environment";
+    const signIn = createTestSignIn("user-1");
+    fixture.auth.environmentCloud = () => signIn.environmentCloud();
+    let accept: () => void = () => undefined;
+    fixture.auth.removeProfileRecord.mockReturnValue(
+      new Promise((resolve) => {
+        accept = () =>
+          resolve({
+            kind: "ok",
+            profileId: "profile-managed",
+            harnessId: "opencode",
+            recordRevision: "record-rev-1",
+          });
+      }),
+    );
+    const messenger = installClient({
+      "environment.readNow": () => ({ applied: true }),
+    });
+    const { queryClient } = renderDialog({
+      ...profileOfKind("managed"),
+      environmentProfileId: "profile-managed",
+      aliases: [],
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove profile" }));
+    fireEvent.click(screen.getByTestId("confirm-action"));
+    await waitFor(() =>
+      expect(fixture.auth.removeProfileRecord).toHaveBeenCalledTimes(1),
+    );
+
+    act(() => signIn.switchTo("user-2"));
+    act(() => accept());
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+    expect(fixture.auth.removeProfileRecord).toHaveBeenCalledTimes(1);
+    expect(
+      messenger.calls.map(({ method, params }) => ({ method, params })),
+    ).toEqual([]);
   });
 
   it("does not remove a record when the list has no environment witness", async () => {

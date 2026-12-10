@@ -1,10 +1,13 @@
-import { act, cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
-import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import {
+  MockHostMessenger,
+  type MockHandlerMap,
+} from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { ProfileRecordClient } from "@traycer-clients/shared/host-client/profile-record-actions";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
@@ -107,6 +110,54 @@ function wrapperFor(queryClient: QueryClient) {
   );
 }
 
+/** The rename hook on Host A, whose list holds the record as "Work". */
+function mountRename(
+  queryClient: QueryClient,
+  handlers: MockHandlerMap<HostRpcRegistry>,
+) {
+  const messenger = new MockHostMessenger<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    requestId: () => "req-name-record",
+    handlers,
+  });
+  const spine = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    invalidator: createHostQueryInvalidator(queryClient),
+    findHostById: (hostId) => (hostId === HOST_A.hostId ? HOST_A : null),
+    messenger,
+  });
+  spine.setRequestContext(
+    createRequestContextFixture({
+      origin: "renderer",
+      bearerToken: "tok-name-record",
+    }),
+  );
+  const clientA = spine.createRequester(HOST_A);
+  const listKey = hostQueryKeys.method<HostRpcRegistry, "providers.list">(
+    HOST_A.hostId,
+    "providers.list",
+    { native: null },
+  );
+  queryClient.setQueryData(listKey, recordProvidersList("Work"));
+
+  // The list is observed, as under the dialog, so the reread refetches it.
+  const { result } = renderHook(
+    () => {
+      useProvidersListForClient(clientA, {
+        enabled: true,
+        subscribed: true,
+      });
+      return useNameProfileRecordForClient(
+        clientA,
+        "claude-code",
+        "record-environment",
+      );
+    },
+    { wrapper: wrapperFor(queryClient) },
+  );
+  return { messenger, listKey, result };
+}
+
 describe("useNameProfileRecordForClient", () => {
   afterEach(() => cleanup());
 
@@ -129,52 +180,13 @@ describe("useNameProfileRecordForClient", () => {
         });
       },
     );
-    const messenger = new MockHostMessenger<HostRpcRegistry>({
-      registry: hostRpcRegistry,
-      requestId: () => "req-name-record",
-      handlers: {
-        "providers.list": () => recordProvidersList(computerName),
-        "environment.readNow": () => {
-          computerName = authnName;
-          return { applied: true };
-        },
+    const { messenger, listKey, result } = mountRename(queryClient, {
+      "providers.list": () => recordProvidersList(computerName),
+      "environment.readNow": () => {
+        computerName = authnName;
+        return { applied: true };
       },
     });
-    const spine = new HostClient<HostRpcRegistry>({
-      registry: hostRpcRegistry,
-      invalidator: createHostQueryInvalidator(queryClient),
-      findHostById: (hostId) => (hostId === HOST_A.hostId ? HOST_A : null),
-      messenger,
-    });
-    spine.setRequestContext(
-      createRequestContextFixture({
-        origin: "renderer",
-        bearerToken: "tok-name-record",
-      }),
-    );
-    const clientA = spine.createRequester(HOST_A);
-    const listKey = hostQueryKeys.method<HostRpcRegistry, "providers.list">(
-      HOST_A.hostId,
-      "providers.list",
-      { native: null },
-    );
-    queryClient.setQueryData(listKey, recordProvidersList(computerName));
-
-    // The list is observed, as under the dialog, so the reread refetches it.
-    const { result } = renderHook(
-      () => {
-        useProvidersListForClient(clientA, {
-          enabled: true,
-          subscribed: true,
-        });
-        return useNameProfileRecordForClient(
-          clientA,
-          "claude-code",
-          "record-environment",
-        );
-      },
-      { wrapper: wrapperFor(queryClient) },
-    );
     await act(() =>
       result.current.mutateAsync({
         providerId: "claude-code",
@@ -197,5 +209,58 @@ describe("useNameProfileRecordForClient", () => {
       handOvers: [[HOST_A.hostId, { environmentId: "record-environment" }]],
       listedNames: ["Renamed"],
     });
+  });
+
+  it("hands nothing to the computer when the sign-in changes while an accepted rename is in flight", async () => {
+    const queryClient = createAppQueryClient();
+    const signIn = createTestSignIn("user-1");
+    auth.environmentCloud = () => signIn.environmentCloud();
+    let accept: () => void = () => undefined;
+    auth.nameProfileRecord.mockReset();
+    auth.nameProfileRecord.mockImplementation(
+      (_target, harnessId, change, _signal) =>
+        new Promise((resolve) => {
+          accept = () =>
+            resolve({
+              kind: "ok",
+              profileId: change.profileId,
+              harnessId,
+              recordRevision: "2",
+              name: change.name,
+            });
+        }),
+    );
+    const { messenger, result } = mountRename(queryClient, {
+      "providers.list": () => recordProvidersList("Work"),
+      "environment.readNow": () => ({ applied: true }),
+    });
+    let write: Promise<unknown> = Promise.resolve();
+    act(() => {
+      write = Promise.allSettled([
+        result.current.mutateAsync({
+          providerId: "claude-code",
+          profileId: "work",
+          label: "Renamed",
+          enabled: true,
+          environmentProfileId: "work",
+        }),
+      ]);
+    });
+    await waitFor(() =>
+      expect(auth.nameProfileRecord).toHaveBeenCalledTimes(1),
+    );
+
+    act(() => signIn.switchTo("user-2"));
+    await act(async () => {
+      accept();
+      await write;
+    });
+
+    expect(auth.nameProfileRecord).toHaveBeenCalledTimes(1);
+    expect(
+      messenger.calls
+        .filter((call) => call.method === "environment.readNow")
+        .map((call) => call.params),
+    ).toEqual([]);
   });
 });
