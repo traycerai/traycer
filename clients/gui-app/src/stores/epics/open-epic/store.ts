@@ -141,6 +141,7 @@ import type { HeldArtifactBody } from "./session-registry";
 import { createBodyProgressDestination } from "./runtime/worker/body-progress-destination";
 import {
   captureBodyProgress,
+  selectCarrySources,
   type ProgressCapture,
 } from "./runtime/worker/capture-body-progress";
 import {
@@ -1770,6 +1771,7 @@ function seedHoldsAcknowledgedWords(
   archive: readonly AcknowledgedBodyCarry[],
   seed: Uint8Array,
 ): boolean {
+  if (archive.length === 0) return true;
   const doc = new Y.Doc();
   try {
     Y.applyUpdate(doc, seed);
@@ -4464,8 +4466,10 @@ export function createOpenEpicStore(
       readonly revision: number | undefined;
     };
 
-    function readCarryRevisions(): readonly CarryRevision[] {
-      const revisions = heldContext.readCarrySources().map((origin) => ({
+    function readCarryRevisions(
+      sources: readonly OpenEpicStoreHandle[],
+    ): readonly CarryRevision[] {
+      const revisions = sources.map((origin) => ({
         origin,
         revision: origin.readAcknowledgedCarryRevision?.(artifactId),
       }));
@@ -4524,19 +4528,27 @@ export function createOpenEpicStore(
         !resumed &&
         revisions.some(({ origin }) => {
           if (origin.hostId !== POOL_HOST_ID) return false;
-          const archive =
-            archives.get(origin)?.archive.filter(outstanding) ?? [];
+          const source = archives.get(origin);
+          if (source === undefined) return false;
+          const archive = source.archive.filter(outstanding);
           const proved = proveAcknowledgedArchive(
             artifactId,
             archive,
             seed,
             false,
           );
-          return !seedHoldsAcknowledgedWords(
+          source.proof = proved;
+          const holds = seedHoldsAcknowledgedWords(
             artifactId,
             archive.filter(({ cutId }) => proved?.cuts.get(cutId) !== true),
             seed.update,
           );
+          if (holds && proved !== null)
+            source.proof = {
+              seedSnapshot: proved.seedSnapshot,
+              cuts: new Map(archive.map(({ cutId }) => [cutId, true])),
+            };
+          return !holds;
         });
       if (
         poolProofTarget !== null &&
@@ -4571,23 +4583,41 @@ export function createOpenEpicStore(
       for (const { origin } of revisions) {
         const source = archives.get(origin);
         if (source === undefined) continue;
+        const outstanding = source.archive.filter((cut) =>
+          isUncoveredBodyCarry(heldContext.work, cut.binding, cut),
+        );
+        if (
+          source.proof !== null &&
+          (poolProofExpired ||
+            outstanding.every(
+              ({ cutId }) => source.proof?.cuts.get(cutId) === true,
+            ))
+        )
+          continue;
         source.proof = proveAcknowledgedArchive(
           artifactId,
-          source.archive.filter((cut) =>
-            isUncoveredBodyCarry(heldContext.work, cut.binding, cut),
-          ),
+          outstanding,
           seed,
           origin.hostId === POOL_HOST_ID && !poolProofExpired,
         );
       }
     }
 
-    async function qualifyBodyProgressSeed(
-      held: HeldArtifactBody | null,
-      target: BodyTarget,
-      owedCuts: number,
-      isCurrent: () => boolean,
-    ): Promise<
+    async function qualifyBodyProgressSeed({
+      held,
+      target,
+      owedCuts,
+      isCurrent,
+      sources,
+      sourcesCurrent,
+    }: {
+      held: HeldArtifactBody | null;
+      target: BodyTarget;
+      owedCuts: number;
+      isCurrent: () => boolean;
+      sources: readonly OpenEpicStoreHandle[];
+      sourcesCurrent: () => boolean;
+    }): Promise<
       | {
           readonly kind: "ready";
           readonly seed: ArtifactBodyTakeoverSeed | null;
@@ -4599,7 +4629,7 @@ export function createOpenEpicStore(
       | { readonly kind: "wait"; readonly for: "capture" | "proof" }
       | { readonly kind: "unreadable"; readonly content: string }
     > {
-      const revisions = readCarryRevisions();
+      const revisions = readCarryRevisions(sources);
       const binding = getBodyWriteBinding();
       if (held === null && revisions.length === 0 && owedCuts === 0)
         return {
@@ -4615,15 +4645,8 @@ export function createOpenEpicStore(
         if (seedRead === reading) seedRead = null;
         return { kind: "wait", for: "proof" };
       }
-      const sameSources = () => {
-        const sources = heldContext.readCarrySources();
-        return (
-          sources.length === revisions.length &&
-          sources.every((origin, index) => revisions[index].origin === origin)
-        );
-      };
       const sameArchives = () =>
-        sameSources() &&
+        sourcesCurrent() &&
         revisions.every(
           ({ origin, revision }) =>
             origin.readAcknowledgedCarryRevision?.(artifactId) === revision,
@@ -4819,6 +4842,7 @@ export function createOpenEpicStore(
         void lease.resident.catch(() => undefined);
         return lease.release;
       },
+      // eslint-disable-next-line complexity -- Qualify the exact sources selected for capture before placing them.
       async place(...[target, cuts, signal, onCovered, getOrigin]) {
         const binding = getBodyWriteBinding();
         const isCurrent = () =>
@@ -4827,12 +4851,36 @@ export function createOpenEpicStore(
           isSameCarryTarget(readTarget(), target);
         if (!isCurrent()) return { kind: "wait", for: "proof" };
         const held = heldContext.getHeldBody();
-        const qualified = await qualifyBodyProgressSeed(
+        const selectSources = () =>
+          selectCarrySources({
+            artifactId,
+            binding,
+            target,
+            cuts,
+            getOrigin,
+            retainedSources: heldContext.readCarrySources(),
+            ...(held === null ? {} : { heldSource: held.source }),
+          });
+        const selected = selectSources();
+        if (selected.kind !== "sources") return selected;
+        const sources = [...selected.sources.keys()];
+        const sourcesCurrent = () => {
+          const current = selectSources();
+          if (current.kind !== "sources") return false;
+          const origins = [...current.sources.keys()];
+          return (
+            origins.length === sources.length &&
+            origins.every((origin, index) => origin === sources[index])
+          );
+        };
+        const qualified = await qualifyBodyProgressSeed({
           held,
           target,
-          cuts.length,
+          owedCuts: cuts.length,
           isCurrent,
-        );
+          sources,
+          sourcesCurrent,
+        });
         if (qualified.kind === "follow")
           return followHeldBody(qualified, signal);
         if (qualified.kind !== "ready") return qualified;

@@ -12,9 +12,15 @@ import {
 } from "@/lib/registries/test-support/epic-session-held-body-release-rig";
 import { assertTestFixture } from "@/lib/registries/test-support/epic-session-pool-test-support";
 import * as stageModule from "@/stores/epics/open-epic/runtime/worker/stage-body-carries";
+import type {
+  OpenEpicBodyCarryPin,
+  OpenEpicBodyCarryScope,
+} from "@/stores/epics/open-epic/store";
+import type { CapturedBodyCarryManifest } from "@/stores/epics/open-epic/runtime/worker/renderer-body-cut";
 
 let restore: (() => void) | undefined;
 let timeouts: CapturedTimeouts;
+
 beforeEach(() => {
   restore = prepareHeldBodyReleaseWorld();
   timeouts = captureTimeouts([5_000], "store.ts");
@@ -28,13 +34,13 @@ afterEach(() => {
 it("retries placement when discovery adds a second retained source", async () => {
   const name = "second-source-discovery";
   const epicId = `epic-${name}`;
-  const registry = __getOpenEpicRegistryForTests();
   const rig = await openReleaseRig({
     name,
     paragraphs: ["base"],
     minors: { computer: 5, pool: 5 },
     staysOnComputer: false,
   });
+  const registry = __getOpenEpicRegistryForTests();
   const { artifactId } = rig;
   const firstSource = registry.peek(epicId);
   assertTestFixture(firstSource, "expected original pool");
@@ -82,6 +88,7 @@ it("retries placement when discovery adds a second retained source", async () =>
   await waitFor(() =>
     expect(firstCapture, "first capture").toHaveBeenCalledOnce(),
   );
+  expect(rig.computerWriteUpdates()).toHaveLength(0);
   await rig.openTile();
   const secondSource = registry.peek(epicId);
   assertTestFixture(secondSource, "expected the computer");
@@ -116,6 +123,7 @@ it("retries placement when discovery adds a second retained source", async () =>
     expect(candidateCapture, "candidate capture").toHaveBeenCalledOnce(),
   );
   expect(secondScan).toHaveBeenCalledOnce();
+  expect(rig.computerWriteUpdates()).toHaveLength(0);
   const stage = vi.spyOn(stageModule, "stageBodyCarries");
   releaseSecond();
   await rig.send();
@@ -133,4 +141,68 @@ it("retries placement when discovery adds a second retained source", async () =>
   expect(registry.peek(epicId)).toBe(winner);
   expect(registry.bodyCarrySources(epicId)).toEqual([]);
   expect(stage).toHaveBeenCalled();
+});
+
+it("does not write an owed tail before the unmounted pool source is discovered", async () => {
+  const name = "unmounted-pool-ack-prefix-owed-tail";
+  const rig = await openReleaseRig({
+    name,
+    paragraphs: ["base"],
+    minors: { computer: 5, pool: 5 },
+    staysOnComputer: false,
+  });
+  const source = __getOpenEpicRegistryForTests().peek(`epic-${name}`);
+  assertTestFixture(source, "expected the pool source");
+  const originalPinBodyCarry = source.pinBodyCarry;
+  assertTestFixture(originalPinBodyCarry, "expected pool carry capture");
+  const scanStarted = Promise.withResolvers<void>();
+  const scanManifest = Promise.withResolvers<CapturedBodyCarryManifest>();
+  const scan: { pin: OpenEpicBodyCarryPin | null } = { pin: null };
+  vi.spyOn(source, "pinBodyCarry").mockImplementation(
+    (
+      signal: AbortSignal,
+      scope: OpenEpicBodyCarryScope | undefined,
+    ): OpenEpicBodyCarryPin => {
+      const pin = originalPinBodyCarry.call(source, signal, scope);
+      if (scope === undefined) {
+        scan.pin = pin;
+        scanStarted.resolve();
+        return { ...pin, manifest: scanManifest.promise };
+      }
+      return pin;
+    },
+  );
+  await rig.type(edits.append(0, "A"));
+  await rig.poolAnswers(5, undefined);
+  expect(source.readAcknowledgedBodyCarry?.(rig.artifactId)).toHaveLength(1);
+  await rig.type(edits.append(0, "B"));
+  expect(rig.poolDelivery()).toMatchObject({ inFlight: true, owed: true });
+  const owedCuts = source.readOwedBodyCuts?.(rig.artifactId);
+  assertTestFixture(owedCuts?.[0], "expected B's owed cut");
+  rig.closeTile();
+
+  try {
+    await rig.poolLeaves();
+    await rig.beginComputerReturn();
+    await rig.computerSeeds({ paragraphs: ["base"], position: undefined });
+    await scanStarted.promise;
+    await rig.drive();
+    await rig.send();
+    expect(rig.computerWriteUpdates()).toHaveLength(0);
+    expect(source.readOwedBodyCuts?.(rig.artifactId)).toContain(owedCuts[0]);
+    await waitFor(() => expect(timeouts.pending(5_000)).toBe(1));
+    await rig.drive();
+    expect(rig.computerWriteUpdates()).toHaveLength(0);
+    expect(timeouts.fire(5_000)).toBe(1);
+    assertTestFixture(scan.pin, "expected the held discovery pin");
+    scanManifest.resolve(await scan.pin.manifest);
+    await rig.drive();
+    await rig.send();
+    expect(rig.computerWriteUpdates()).toHaveLength(1);
+    await rig.answerCurrentServer();
+    expect(rig.computerSaved()).toEqual(["base A B"]);
+    expect(rig.computerWriteUpdates()).toHaveLength(1);
+  } finally {
+    if (scan.pin !== null) scanManifest.resolve(await scan.pin.manifest);
+  }
 });

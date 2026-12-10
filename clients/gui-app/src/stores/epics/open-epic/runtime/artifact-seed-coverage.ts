@@ -220,8 +220,9 @@ export function proveAcknowledgedArchive(
   seed: ArchiveProofSeed,
   cloudAcknowledged: boolean,
 ): AcknowledgedArchiveProof | null {
+  if (archive.length === 0) return null;
   const destination = decodeArchiveAuthority(artifactId, seed.update);
-  if (destination === null || archive.length === 0) return null;
+  if (destination === null) return null;
   const unpositioned = archive.filter(
     ({ publishedSeq }) =>
       !positionCoversAcknowledgement(publishedSeq, seed.publishedSeq),
