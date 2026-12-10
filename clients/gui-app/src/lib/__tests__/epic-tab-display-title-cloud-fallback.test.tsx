@@ -276,7 +276,9 @@ describe("useEpicTabDisplayTitle cloud-list fallback", () => {
       await Promise.resolve();
     });
     expect(fixture.requests.value).toBe(0);
-    expect(rendered.result.current.display).toBe("Untitled agent");
+    // The held record is top-level and kind-less, so the task panel reads it
+    // as a bot: the saved "Untitled agent" snapshot reads "New bot".
+    expect(rendered.result.current.display).toBe("New bot");
   });
   it("a team host's chat, held as the creator's untitled stand-in, takes the arm row's title", () => {
     const fixture = createFixture([]);
@@ -352,7 +354,9 @@ describe("useEpicTabDisplayTitle cloud-list fallback", () => {
 
       expect(rendered.result.current).toEqual({
         display: name,
-        saveable: owner === null ? name : tile.name,
+        // The viewer's own record keeps the tab's saved fallback, which for
+        // a top-level kind-less chat (a bot) reads as its kind's name.
+        saveable: owner === null ? name : "New bot",
       });
     },
   );

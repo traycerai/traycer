@@ -170,9 +170,17 @@ describe("SideTabHoverCardBody", () => {
       // An untitled chat's projection carries "" (`ChatProjection.title` is
       // `string`, never `null`) - not the sentinel `WarmAgentList` itself
       // shows a fallback for.
+      // A sub-agent of a chat of the task: an agent by its position, so it
+      // reads "Untitled agent" (a top-level one would read "New bot").
       chats: {
-        allIds: ["agent-1"],
-        byId: { "agent-1": chatProjection("agent-1", { title: "" }) },
+        allIds: ["parent-1", "agent-1"],
+        byId: {
+          "parent-1": chatProjection("parent-1", { title: "Parent" }),
+          "agent-1": chatProjection("agent-1", {
+            title: "",
+            parentId: "parent-1",
+          }),
+        },
       },
     });
     act(() => {
@@ -196,6 +204,40 @@ describe("SideTabHoverCardBody", () => {
     expect(
       screen.getByTestId("side-tab-hover-card-agents").textContent,
     ).toContain("Untitled agent");
+  });
+
+  it("names an untitled top-level warm chat a bot", () => {
+    const registry = __getOpenEpicRegistryForTests();
+    const handle = openEpic("epic-warm-untitled-bot");
+    handle.store.setState({
+      chats: {
+        allIds: ["bot-1"],
+        byId: { "bot-1": chatProjection("bot-1", { title: "" }) },
+      },
+    });
+    act(() => {
+      registry.acquire("epic-warm-untitled-bot", () => handle);
+    });
+    __setAgentActivityStateForTests(
+      {
+        "epic-warm-untitled-bot": { working: ["bot-1"], turn: ["bot-1"] },
+      },
+      "local",
+      "connected",
+    );
+
+    render(
+      <SideTabHoverCardBody
+        title="Fix login"
+        epicId="epic-warm-untitled-bot"
+        badge={null}
+        agents={agents(1, 0, "covered")}
+      />,
+    );
+
+    const text = screen.getByTestId("side-tab-hover-card-agents").textContent;
+    expect(text).toContain("New bot");
+    expect(text).not.toContain("Untitled agent");
   });
 
   it("shows no agent list, warm or cold, when there is nothing live", () => {

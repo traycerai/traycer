@@ -14,6 +14,10 @@ import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useSurfaceSyncStore } from "@/stores/sync/surface-sync-store";
 import { useTileMinimapStore } from "@/stores/tile-minimap";
 import type {
+  ChatProjection,
+  ChatsSlice,
+} from "@/stores/epics/open-epic/types";
+import type {
   EpicCanvasState,
   EpicCanvasTileRef,
   TilePane,
@@ -85,9 +89,27 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => null,
 }));
 
+// The open task's raw state, which the bar reads to name a chat's kind (the
+// sync indicator says Bot, Thread or Agent). No chat by default, so a chat the
+// task does not hold keeps "Agent"; a test seeds `chats` to place one.
+const taskState = vi.hoisted(
+  (): {
+    chats: ChatsSlice;
+    artifacts: { readonly allIds: readonly string[] };
+    deletedArtifacts: { readonly allIds: readonly string[] };
+  } => ({
+    chats: { allIds: [], byId: {} },
+    artifacts: { allIds: [] },
+    deletedArtifacts: { allIds: [] },
+  }),
+);
 const epicHandle = vi.hoisted(() => ({
   hostId: "host-A",
   wakeTransport: () => undefined,
+  store: {
+    getState: () => taskState,
+    subscribe: () => () => undefined,
+  },
 }));
 vi.mock("@/providers/use-open-epic-handle", () => ({
   useMaybeOpenEpicHandle: () => epicHandle,
@@ -273,6 +295,24 @@ const CHAT: EpicCanvasTileRef = {
   hostId: "host-A",
 };
 
+function taskChat(id: string, parentId: string | null): ChatProjection {
+  return {
+    id,
+    title: "A chat",
+    parentId,
+    createdAt: 1,
+    updatedAt: 1,
+    userId: null,
+    ownedByViewer: true,
+    hostId: "host-A",
+    isTitleEditedByUser: false,
+    docResident: false,
+    pendingMove: false,
+    settings: null,
+    archivedAt: null,
+  };
+}
+
 function seed(
   tiles: ReadonlyArray<EpicCanvasTileRef>,
   active: string | null,
@@ -346,6 +386,7 @@ describe("<MobileEpicTileView /> level 2 forms", () => {
   beforeEach(() => {
     bodyMounts.mounted = 0;
     bodyMounts.unmounted = 0;
+    taskState.chats = { allIds: [], byId: {} };
     shell = installShellForm(SHELL_WIDTH_COLUMN_256);
     seed([SPEC_1, SPEC_2, FILE, CHAT], "inst-1");
   });
@@ -480,6 +521,50 @@ describe("<MobileEpicTileView /> level 2 forms", () => {
       useSurfaceSyncStore.getState().entries,
     ).find((entry) => entry.key === "chat:host-A:chat-1");
     expect(published?.spell.syncing).toBe(true);
+    // The task holds no row for this chat, so its kind is not settled.
+    expect(published?.label).toBe("Agent");
+  });
+
+  it("names the chat stream's report Bot for a top-level chat of the task", () => {
+    taskState.chats = {
+      allIds: ["chat-1"],
+      byId: { "chat-1": taskChat("chat-1", null) },
+    };
+    seed([SPEC_1, CHAT], "inst-chat");
+    renderView();
+    const published = Object.values(
+      useSurfaceSyncStore.getState().entries,
+    ).find((entry) => entry.key === "chat:host-A:chat-1");
+    expect(published?.label).toBe("Bot");
+  });
+
+  it("names the chat stream's report Agent for a chat under another chat", () => {
+    taskState.chats = {
+      allIds: ["parent-1", "chat-1"],
+      byId: {
+        "parent-1": taskChat("parent-1", null),
+        "chat-1": taskChat("chat-1", "parent-1"),
+      },
+    };
+    seed([SPEC_1, CHAT], "inst-chat");
+    renderView();
+    const published = Object.values(
+      useSurfaceSyncStore.getState().entries,
+    ).find((entry) => entry.key === "chat:host-A:chat-1");
+    expect(published?.label).toBe("Agent");
+  });
+
+  it("names the chat stream's report Thread for a stated thread", () => {
+    taskState.chats = {
+      allIds: ["chat-1"],
+      byId: { "chat-1": { ...taskChat("chat-1", null), chatKind: "thread" } },
+    };
+    seed([SPEC_1, CHAT], "inst-chat");
+    renderView();
+    const published = Object.values(
+      useSurfaceSyncStore.getState().entries,
+    ).find((entry) => entry.key === "chat:host-A:chat-1");
+    expect(published?.label).toBe("Thread");
   });
 
   it("keeps one mount of the tile body across a pane and bar flip", () => {

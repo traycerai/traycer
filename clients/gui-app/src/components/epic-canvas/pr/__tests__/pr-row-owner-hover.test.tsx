@@ -95,6 +95,15 @@ vi.mock("@/providers/use-open-epic-handle", () => ({
     hasSessionHandle ? { epicId: "epic-1" } : null,
 }));
 
+// The census reads the open task's raw store, which the projection mocks above
+// do not supply; every title here is non-empty, so the task holds no chat the
+// census would have to classify.
+vi.mock("@/lib/bots-in-tasks/use-task-chat-census", async () => {
+  const { censusOf } = await import("@/lib/bots-in-tasks/classify-task-chat");
+  const census = censusOf({ chatIds: [], artifactIds: null });
+  return { useTaskChatCensus: () => census };
+});
+
 // `hover-card.tsx`'s own default.
 const OPEN_DELAY_MS = 500;
 
