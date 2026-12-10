@@ -87,8 +87,7 @@ vi.mock(
     >()),
     useArtifactImageOperations: () => ({
       supported: true,
-      // The mocked operations ignore the session client they are handed.
-      client: null,
+      client: bound.binding?.hostClient ?? null,
       prepareBytes,
       prepareRemote,
       commit,
@@ -504,6 +503,16 @@ describe("AddImageToArtifactButton", () => {
       );
       fireEvent.click(await screen.findByRole("button", { name: /spec a/i }));
       await waitFor(() => expect(commit).toHaveBeenCalledTimes(1));
+      expect(prepareBytes).toHaveBeenCalledWith(
+        signIn.binding.hostClient,
+        expect.any(Uint8Array),
+      );
+      expect(commit).toHaveBeenCalledWith(
+        signIn.binding.hostClient,
+        "artifact-a",
+        "op-client",
+        0,
+      );
       expect(imageNodeCount()).toBe(1);
       await signIn.switchTo("user-b");
       held.reject(new Error("connection lost"));
