@@ -22,6 +22,7 @@ import type {
 } from "@traycer-clients/shared/platform/runner-host";
 import { authenticatedUserResponseRecordV100 } from "@traycer/protocol/auth/registry";
 import { cliCredentialsPath } from "@traycer/protocol/config/paths";
+import { inspectCredentialsFile } from "@traycer/protocol/config/credentials";
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
@@ -882,15 +883,10 @@ export function authProjection(value: unknown): DesktopAuthProjection | null {
 export async function credentialsUser(
   environment: string,
 ): Promise<string | null> {
-  let text: string;
-  try {
-    text = await readFile(cliCredentialsPath(environment), "utf8");
-  } catch (error) {
-    if (objectField(error, "code") === "ENOENT") return null;
-    throw error;
-  }
-  const id = objectField(objectField(JSON.parse(text), "user"), "id");
-  return typeof id === "string" ? id : null;
+  const file = await inspectCredentialsFile(cliCredentialsPath(environment));
+  if (file.kind === "present") return file.credentials.user.id;
+  if (file.kind === "absent") return null;
+  throw new Error("existing credentials file is malformed");
 }
 
 export async function seedDistinct(
