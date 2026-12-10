@@ -1,3 +1,4 @@
+import type { OrganizationCommandAction } from "@/hooks/organization/organization-context";
 import {
   defaultScheduler,
   notifyManager,
@@ -1347,7 +1348,7 @@ describe("OrganizationProvider draft group intent", () => {
       /** Hands the test the provider's own command, the one every menu and drag goes through. */
       function CommandProbe(props: {
         readonly capture: (
-          command: (action: OrganizationAction) => Promise<void>,
+          command: (action: OrganizationCommandAction) => Promise<void>,
         ) => void;
       }) {
         const organization = useOrganization();
@@ -1359,7 +1360,10 @@ describe("OrganizationProvider draft group intent", () => {
         return null;
       }
 
-      function moveTaskTo(taskId: string, groupId: string): OrganizationAction {
+      function moveTaskTo(
+        taskId: string,
+        groupId: string,
+      ): OrganizationCommandAction {
         return {
           kind: "groups",
           operations: [{ operation: "moveTask", taskId, groupId, position: 0 }],
@@ -1380,11 +1384,11 @@ describe("OrganizationProvider draft group intent", () => {
 
       /** Renders the provider, lets the draft's automatic move be refused, and returns the user's own command. */
       async function refuseTheAutomaticMove(): Promise<{
-        readonly choose: (action: OrganizationAction) => Promise<void>;
+        readonly choose: (action: OrganizationCommandAction) => Promise<void>;
         readonly rendered: RenderResult;
         readonly queryClient: QueryClient;
       }> {
-        let choose: (action: OrganizationAction) => Promise<void> = () =>
+        let choose: (action: OrganizationCommandAction) => Promise<void> = () =>
           Promise.reject(new Error("the provider has not rendered"));
         const queryClient = new QueryClient();
         const rendered = renderProvider(

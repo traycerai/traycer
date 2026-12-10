@@ -18,11 +18,15 @@ import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-trans
 import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { GetTaskContextsResponse } from "@traycer/protocol/host/epic/unary-schemas";
+import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
 
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import { useLandingComposerActions } from "@/components/home/hooks/use-landing-composer-actions";
 import type { LandingPlacementTarget } from "@/lib/composer/landing-placement";
 import * as landingSendsPort from "@/lib/persist/landing-sends-port";
+import { installDesktopLandingSends } from "@/lib/persist/landing-sends-port";
+import { LandingSendsTestMain } from "@/lib/persist/__tests__/landing-sends-test-main";
+import { createDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
 import { EpicSessionLifecycleBridge } from "@/providers/auth-lifecycle-bridge";
 import {
   createAccountHost,
@@ -30,6 +34,8 @@ import {
 } from "@/lib/host/__tests__/account-host-fixtures";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import {
+  applyLandingDraftDesktopProjection,
+  flushLandingDraftProjection,
   setLandingDraftDesktopProjectionBridge,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
@@ -46,6 +52,7 @@ const IMAGE_BYTES = new Uint8Array([104, 101, 108, 108, 111]);
 const IMAGE_HASH = "d".repeat(64);
 const PROMPT = "send this across the switch";
 let signIn: RealSignInBinding | null = null;
+let desktopSends: LandingSendsTestMain | null = null;
 
 function imageEditor(byHashEligible: boolean): ComposerPromptEditorHandle {
   const content: JsonContent = {
@@ -199,14 +206,58 @@ describe("home Send across an account change", () => {
     landingMocks.writePressBinding = signIn.binding;
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     cleanup();
     setLandingDraftDesktopProjectionBridge(null);
     vi.restoreAllMocks();
     signIn?.dispose();
     signIn = null;
     landingMocks.writePressBinding = null;
+    await desktopSends?.remove();
+    desktopSends = null;
+    vi.useRealTimers();
   });
+
+  async function installLandingSendsMain(): Promise<void> {
+    const main = await LandingSendsTestMain.start(null);
+    desktopSends = main;
+    const preload = main.openWindow("account-switch");
+    installDesktopLandingSends(preload.landingSends);
+    setLandingDraftDesktopProjectionBridge(
+      createDesktopPerWindowProjectionBridge({
+        update: preload.updateWindowState,
+      }),
+    );
+    applyLandingDraftDesktopProjection(preload.firstSnapshot());
+    preload.onSnapshot(applyLandingDraftDesktopProjection);
+    useLandingDraftStore.getState().createDraftWithId("owner-read-send", null);
+    await flushLandingDraftProjection();
+  }
+
+  function holdOwnerRead(hostId: string): {
+    readonly started: Promise<void>;
+    readonly resolve: () => void;
+  } {
+    if (signIn === null) throw new Error("sign-in binding is missing");
+    const started = Promise.withResolvers<void>();
+    const result = Promise.withResolvers<HostOwnershipResult>();
+    vi.spyOn(signIn.auth, "readHostOwnership").mockImplementation(() => {
+      started.resolve();
+      return result.promise;
+    });
+    return {
+      started: started.promise,
+      resolve: () =>
+        result.resolve({
+          kind: "ok",
+          host: {
+            hostId,
+            owner: { kind: "user", id: "user-a" },
+            kind: "personal",
+          },
+        }),
+    };
+  }
 
   it.each([
     {
@@ -592,5 +643,127 @@ describe("home Send across an account change", () => {
         description: "Your message couldn't be saved. Try again.",
       }),
     );
+  });
+
+  it("waits for the original owner read, refuses a competing stamp, then creates on time", async () => {
+    const host = createAccountHost({
+      "epic.create": () => ({ roomInfo: null, task: null }),
+    });
+    host.signIn("user-a");
+    await installLandingSendsMain();
+    const ownerRead = holdOwnerRead(host.hostId);
+    const { send, settled } = mountLanding(host);
+    await ownerRead.started;
+    const draftId = useLandingDraftStore.getState().drafts.at(0)?.id;
+    expect(draftId).toBeDefined();
+
+    send(editorHandleForPrompt(PROMPT));
+    if (draftId === undefined) throw new Error("draft was not created");
+    const originalStamp = desktopSends?.stamps()[draftId];
+    expect(originalStamp).toBeDefined();
+    if (originalStamp === undefined)
+      throw new Error("first Send was not stamped in main");
+    expect(originalStamp).toMatchObject({
+      accountId: "user-a",
+      hostId: host.hostId,
+      sentAt: expect.any(Number),
+    });
+    expect(host.sent()).toEqual([]);
+    expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
+
+    const competingAdmission = landingSendsPort.stampLandingSend(draftId, {
+      ...originalStamp,
+      epicId: `${originalStamp.epicId}-competitor`,
+      sentAt: originalStamp.sentAt + 1,
+    });
+    expect(competingAdmission).toBe("sending");
+    expect(desktopSends?.stamps()[draftId]).toEqual(originalStamp);
+    expect(landingSendsPort.readLandingSendStamps()?.stamps[draftId]).toEqual(
+      originalStamp,
+    );
+    expect(host.sent()).toEqual([]);
+    expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
+
+    await act(async () => {
+      ownerRead.resolve();
+      await waitFor(() => expect(settled).toHaveBeenCalledWith(true));
+    });
+
+    expect(host.sent()).toEqual([{ method: "epic.create", account: "user-a" }]);
+    expect(draftsHoldingTheSend()).toBe(1);
+  });
+
+  it("does not create after the same user re-enters while owner is unresolved", async () => {
+    const host = createAccountHost({
+      "epic.create": () => ({ roomInfo: null, task: null }),
+    });
+    host.signIn("user-a");
+    await installLandingSendsMain();
+    const ownerRead = holdOwnerRead(host.hostId);
+    const completion = observeSubmissionCompletion();
+    const { send } = mountLanding(host);
+    await ownerRead.started;
+    const generation = signIn?.auth.chosenSignIn().identityGeneration;
+
+    send(editorHandleForPrompt(PROMPT));
+    const draftId = useLandingDraftStore.getState().drafts.at(0)?.id;
+    if (draftId === undefined) throw new Error("draft was not created");
+    const originalStamp = desktopSends?.stamps()[draftId];
+    expect(originalStamp).toBeDefined();
+    expect(host.sent()).toEqual([]);
+    expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
+
+    await act(async () => {
+      if (signIn === null) throw new Error("sign-in binding is missing");
+      await signIn.reenter();
+      expect(signIn.auth.chosenSignIn().userId).toBe("user-a");
+      expect(signIn.auth.chosenSignIn().identityGeneration).toBeGreaterThan(
+        generation ?? 0,
+      );
+      expect(desktopSends?.stamps()[draftId]).toEqual(originalStamp);
+      ownerRead.resolve();
+      await completion;
+    });
+
+    expect(host.sent()).toEqual([]);
+    expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
+    expect(desktopSends?.stamps()[draftId]).toBeUndefined();
+    expect(draftContainingPrompt()?.id).toBe(draftId);
+    expect(draftsHoldingTheSend()).toBe(1);
+  });
+
+  it("leaves a stamped Send to its deadline when owner resolves afterward", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const host = createAccountHost({
+      "epic.create": () => ({ roomInfo: null, task: null }),
+    });
+    host.signIn("user-a");
+    await installLandingSendsMain();
+    const ownerRead = holdOwnerRead(host.hostId);
+    const completion = observeSubmissionCompletion();
+    const { send } = mountLanding(host);
+    await ownerRead.started;
+
+    send(editorHandleForPrompt(PROMPT));
+    const draftId = useLandingDraftStore.getState().drafts.at(0)?.id;
+    if (draftId === undefined) throw new Error("draft was not created");
+    const originalStamp = desktopSends?.stamps()[draftId];
+    expect(originalStamp).toBeDefined();
+    if (originalStamp === undefined)
+      throw new Error("first Send was not stamped in main");
+    expect(host.sent()).toEqual([]);
+    expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(90_001);
+      expect(desktopSends?.stamps()[draftId]).toEqual(originalStamp);
+      ownerRead.resolve();
+      await completion;
+    });
+
+    expect(host.sent()).toEqual([]);
+    expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
+    expect(desktopSends?.stamps()[draftId]).toEqual(originalStamp);
+    expect(draftContainingPrompt()?.id).toBe(draftId);
   });
 });
