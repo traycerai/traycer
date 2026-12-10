@@ -1,9 +1,11 @@
 const { app, session } = require("electron");
 
 // argv: <app dir> <phase> <bundle path>. The bundle exports the real
-// BrowserCookieChangeObserver and clearBrowserSite. `write` and `load` run
-// against the same `--user-data-dir`, so the second one loads the store the
-// first one wrote. `site-clear` runs alone, on in-memory partitions.
+// BrowserCookieChangeObserver and clearBrowserSite, and its timers never fire
+// (`held-timers.mjs`), so an observer's window closes only on `flush()`.
+// `write` and `load` run against the same `--user-data-dir`, so the second one
+// loads the store the first one wrote. `site-clear` runs alone, on in-memory
+// partitions.
 const [phase, bundlePath] = process.argv.slice(-2);
 
 const PARTITION = "persist:first-load";
