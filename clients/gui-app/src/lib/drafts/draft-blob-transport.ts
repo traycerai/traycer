@@ -68,8 +68,7 @@ const blobUnsupportedHosts = new Set<string>();
  *    would both upload. The key carries the OWNER as well as the digest,
  *    because the host's blob store is owner-partitioned: a joiner under a
  *    different account would be handed an answer about bytes that landed in
- *    somebody else's partition, and that answer feeds the landing draft's
- *    eviction gate.
+ *    somebody else's partition.
  *  - `unbridgeableBlobs`: digests this host answered `unsupported-format` for.
  *    Deliberately NOT owner-keyed - what a host's writer can decode is a
  *    property of the host BUILD, so a different account cannot change the
@@ -86,23 +85,9 @@ const blobUnsupportedHosts = new Set<string>();
  * blob - recording it then would leave the gate confident about bytes nothing
  * holds, and the send would go out bare.
  *
- * So each upload captures the host's epoch when it STARTS and reports success
- * only if that epoch still stands. Both consumers of the answer need the same
- * fence, which is why the retired-epoch arm reports FAILURE rather than "the
- * wire call succeeded but we did not memoize it":
- *
- *  - the send gate reads the memo, and a stale confirmation would send a bare
- *    hash to a host that no longer holds it;
- *  - `rememberLandingBlobsOnHost` reads `putDraftBlobs`' return, and
- *    `landingDraftPinsLocalImageBytes` stops pinning a landing draft's local
- *    bytes once every hash in it is "confirmed on the host". A stale
- *    acknowledgement there authorizes `evictAdoptedLandingMirrors` to discard
- *    the draft holding the only copy of the image.
- *
- * The second is the one that costs bytes rather than a round trip, and it is
- * exactly the host-restart case: the old conversation's ack cannot establish
- * custody on the new one. Reporting failure re-uploads on the new conversation,
- * which is the fail-safe direction.
+ * Each upload captures the host's epoch when it starts and reports success
+ * only while that epoch still stands. A stale confirmation must not let the
+ * send gate trust bytes on a host that may no longer hold them.
  *
  * `DraftMirrorSession`'s own `bootGeneration` looks like the right counter and
  * is not: it bumps only in `close()`, so the reconnect re-bootstrap - the case
@@ -645,12 +630,8 @@ function blobUploadKey(sha256: string, ownerUserId: string | null): string {
  * One upload per host, digest, owner and Clear lifetime. A new lifetime
  * never joins an upload that Clear ended.
  *
- * The owner is in the key because the host partitions blobs by it. Keyed by
- * digest alone, owner B joining owner A's flight was told `true` while
- * `uploadOneDraftBlob` recorded the confirmation only for A - and that `true`
- * is what `rememberLandingBlobsOnHost` turns into permission to evict B's local
- * bytes, in a partition that may not hold them. Same shape as the retired-epoch
- * bug one function down: an answer about one conversation used for another.
+ * The owner is in the key because the host partitions blobs by it. An upload
+ * under one account cannot confirm bytes in another account's partition.
  *
  * The registration is synchronous with the decision to start - before
  * `uploadOneDraftBlob`'s first await - which is the only ordering that actually
@@ -776,14 +757,7 @@ async function uploadOneDraftBlob(
       return false;
     }
     if (ownerUserId === null) {
-      // Acknowledged, and still UNCONFIRMED - the third case of the same rule
-      // as the two arms above. With no signed-in identity there is nothing to
-      // memoize against, so `isDraftBlobConfirmed` will keep answering false;
-      // returning `true` here would put the digest in
-      // `confirmedHostBlobHashes` anyway, and `landingDraftPinsLocalImageBytes`
-      // would stop pinning the local bytes on the strength of a claim no memo
-      // can corroborate. The two consumers must agree, and the memo is the one
-      // that can be asked again.
+      // Without an owner there is no account against which to confirm bytes.
       appLogger.warn("[draft-blobs] putBlob acknowledged with no owner", {
         sha256,
       });

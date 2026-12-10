@@ -424,7 +424,6 @@ describe("prepareSavedDraft", () => {
     expect(restored.content).toEqual(
       imageDocumentWithSize(hash, IMAGE_BYTES.byteLength),
     );
-    expect(restored.confirmedHostBlobHashes).toEqual([hash]);
   });
 
   it("installs a closed local mirror when the host record is open", async () => {

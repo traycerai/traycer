@@ -347,6 +347,7 @@ describe("useLandingDraftStore", () => {
                 lastTouchedAt: 123,
                 settings: null,
                 composerMode: "chat",
+                confirmedHostBlobHashes: ["legacy-image-hash"],
                 // no `workspace` - the pre-workspace persisted shape
               },
             ],
@@ -362,6 +363,7 @@ describe("useLandingDraftStore", () => {
       const draft = drafts[0];
       // The former crash site: reading `.workspace.folders` must not throw.
       expect(draft.workspace.folders).toEqual([]);
+      expect(Object.hasOwn(draft, "confirmedHostBlobHashes")).toBe(false);
       expect(useLandingDraftStore.getState().activeDraftId).toBe(
         "legacy-no-workspace",
       );
