@@ -172,6 +172,28 @@ describe("useMcpAppRpc once the sign-in the app was shown under ended", () => {
     }
   });
 
+  it("does not send a call once the store names another account, though the client still speaks as the owner", async () => {
+    mocks.createRequesterForHostId.mockReturnValue({
+      request: mocks.request,
+      getRequestContextUserId: () => "user-a",
+    });
+    const { result } = renderHook(() => useMcpAppRpc(), {
+      wrapper: tabWrapper(HOST_ID, null),
+    });
+    const notOwner = { kind: "error", code: "not-owner", message: null };
+
+    useAuthStore.setState({
+      contextMetadata: { userId: "user-b", username: "user-b" },
+    });
+
+    await expect(result.current.callTool(call)).resolves.toEqual(notOwner);
+    await expect(result.current.readResource(read)).resolves.toEqual(notOwner);
+    await expect(result.current.updateModelContext(context)).resolves.toEqual(
+      notOwner,
+    );
+    expect(mocks.request).not.toHaveBeenCalled();
+  });
+
   it("sends every call again once the same account signs back in", async () => {
     const signIn = await createRealSignInBinding();
     try {

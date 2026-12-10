@@ -70,8 +70,10 @@ export function useMcpAppRpc(): McpAppRpc {
         updateModelContext: () => unavailable("chat.mcpApp.updateModelContext"),
       };
     }
-    // Asked with no await before the request takes its context.
-    const shownToNow = (): boolean => sendsAsQueueOwner(client, shownTo);
+    // The row's account and the request's, with no await before the send.
+    const shownToNow = (): boolean =>
+      useAuthStore.getState().contextMetadata?.userId === shownTo &&
+      sendsAsQueueOwner(client, shownTo);
     return {
       callTool: (params) =>
         shownToNow()
