@@ -1481,6 +1481,7 @@ function draftsWithHostDocument(
         ownerHostId: document.ownerHostId,
         origin: document.origin,
         publication: document.publication,
+        lastTouchedAt: composerHostTouchedAt(current, document.lastTouchedAt),
       }),
     };
   }
@@ -1518,6 +1519,13 @@ function composerKeepsLocalContent(
     current.generation > current.syncedGeneration ||
     (existing !== undefined && sameJsonContent(current.content, content))
   );
+}
+
+/** A dirty draft retains its local edit time; a clean copy takes the host's. */
+function composerHostTouchedAt(current: DraftState, hostTime: number): number {
+  return current.generation > current.syncedGeneration
+    ? current.lastTouchedAt
+    : hostTime;
 }
 
 /** Clears the row holding `draftId`, and returns whether a row held it. */
