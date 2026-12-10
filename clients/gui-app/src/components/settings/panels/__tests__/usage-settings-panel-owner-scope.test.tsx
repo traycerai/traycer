@@ -57,6 +57,7 @@ vi.mock("@/hooks/environment/use-environment-cloud", () => ({
 }));
 vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
   useCloudChatViewerId: () => "user-usage",
+  useCloudChatHasCloudAuthorization: () => true,
 }));
 
 const status = {

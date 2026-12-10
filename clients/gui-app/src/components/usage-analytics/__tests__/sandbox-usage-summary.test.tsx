@@ -1,0 +1,355 @@
+import { cleanup, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { HostSandboxUsageSummaryResponse } from "@traycer/protocol/host/usage-analytics/schemas";
+import {
+  hostBucket,
+  response,
+} from "@/components/usage-analytics/__tests__/usage-summary-fixtures";
+import { SandboxUsageSummary } from "@/components/usage-analytics/sandbox-usage-summary";
+import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+
+const data = vi.hoisted(() => ({
+  sandboxes: [] as { id: string; displayName: string }[],
+}));
+vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
+  useSandboxList: () => ({ data }),
+}));
+
+afterEach(() => {
+  cleanup();
+  data.sandboxes = [];
+});
+
+function summary(
+  overrides: Partial<HostSandboxUsageSummaryResponse>,
+): HostSandboxUsageSummaryResponse {
+  return {
+    window: { fromAtMs: 100, toAtMs: 200 },
+    coverage: "complete",
+    sandboxes: [],
+    ...overrides,
+  };
+}
+
+const row: HostSandboxUsageSummaryResponse["sandboxes"][number] = {
+  sandboxId: "sandbox-a",
+  settledAmountMc: 1250,
+  awakeMinutes: 35,
+  suspendedMinutes: 8,
+  lifetimeAwakeMinutes: 900,
+  days: [],
+};
+
+describe("SandboxUsageSummary", () => {
+  it("combines complete sandbox charges with priced model usage and explains the estimate", () => {
+    const model = response({
+      servedBy: "cloud",
+      hostBuckets: [hostBucket("host-a", 2.5)],
+    });
+    render(
+      <SandboxUsageSummary
+        summary={summary({ sandboxes: [row] })}
+        model={model}
+        onSelect={null}
+      />,
+    );
+    expect(screen.getByText("$3.75*")).toBeDefined();
+    expect(screen.getByText("Models · $2.50*")).toBeDefined();
+    expect(
+      screen.getByText("* model usage if billed at full API rate"),
+    ).toBeDefined();
+  });
+
+  it("withholds the combined total for incomplete, local or missing inputs", () => {
+    const model = response({
+      servedBy: "cloud",
+      hostBuckets: [hostBucket("host-a", 2.5)],
+    });
+    const cases = [
+      { summary: summary({ coverage: "partial", sandboxes: [row] }), model },
+      {
+        summary: summary({ sandboxes: [{ ...row, settledAmountMc: null }] }),
+        model,
+      },
+      {
+        summary: summary({ sandboxes: [row] }),
+        model: { ...model, servedBy: "local" as const },
+      },
+      {
+        summary: summary({ sandboxes: [row] }),
+        model: {
+          ...model,
+          coverage: { ...model.coverage, unpricedFactCount: 1 },
+        },
+      },
+      {
+        summary: summary({ sandboxes: [row] }),
+        model: {
+          ...model,
+          summary: {
+            ...model.summary,
+            usageCompletenessBreakdown: { measured: 0, partial: 1, absent: 0 },
+          },
+        },
+      },
+      {
+        summary: summary({ sandboxes: [row] }),
+        model: {
+          ...model,
+          summary: {
+            ...model.summary,
+            usageCompletenessBreakdown: { measured: 0, partial: 0, absent: 1 },
+          },
+        },
+      },
+      { summary: summary({ sandboxes: [row] }), model: null },
+    ];
+    const { rerender } = render(
+      <SandboxUsageSummary
+        summary={cases[0].summary}
+        model={cases[0].model}
+        onSelect={null}
+      />,
+    );
+    for (const entry of cases) {
+      rerender(
+        <SandboxUsageSummary
+          summary={entry.summary}
+          model={entry.model}
+          onSelect={null}
+        />,
+      );
+      expect(screen.getByText("Total unavailable")).toBeDefined();
+      expect(screen.queryByText("$3.75*")).toBeNull();
+      if (entry.model === null || entry.model.coverage.unpricedFactCount > 0) {
+        expect(screen.getByText("Models · Unavailable")).toBeDefined();
+      }
+    }
+  });
+
+  it("preserves fractional cents and amounts above ten dollars in row and totals", () => {
+    data.sandboxes = [
+      sandboxSummaryFixture({ id: "sandbox-a", displayName: "Alpha" }),
+    ];
+    const model = response({
+      servedBy: "cloud",
+      hostBuckets: [hostBucket("host-a", 2)],
+    });
+    render(
+      <SandboxUsageSummary
+        model={model}
+        summary={summary({ sandboxes: [{ ...row, settledAmountMc: 12345 }] })}
+        onSelect={null}
+      />,
+    );
+    expect(
+      screen.getByRole("heading", { name: "Sandboxes · $12.345" }),
+    ).toBeDefined();
+    expect(
+      within(screen.getByRole("row", { name: /Alpha/ })).getByText("$12.345"),
+    ).toBeDefined();
+    expect(screen.getByText("$14.35*")).toBeDefined();
+  });
+
+  it("shows partial amounts and durations as unavailable without presenting them as zero", () => {
+    data.sandboxes = [
+      sandboxSummaryFixture({ id: "sandbox-a", displayName: "Alpha" }),
+    ];
+    render(
+      <SandboxUsageSummary
+        model={null}
+        summary={summary({
+          coverage: "partial",
+          sandboxes: [
+            {
+              ...row,
+              settledAmountMc: null,
+              awakeMinutes: null,
+              suspendedMinutes: null,
+            },
+          ],
+        })}
+        onSelect={null}
+      />,
+    );
+    expect(
+      screen.getByRole("heading", { name: "Sandboxes · Unavailable" }),
+    ).toBeDefined();
+    const cells = within(
+      screen.getByRole("row", { name: /Alpha/ }),
+    ).getAllByRole("cell");
+    expect(cells.map((cell) => cell.textContent)).toEqual([
+      "Alpha",
+      "Unavailable",
+      "Unavailable",
+      "Unavailable",
+    ]);
+    expect(screen.queryByText("$0.00")).toBeNull();
+  });
+
+  it("labels known charges as partial and leaves unknown charges unavailable", () => {
+    data.sandboxes = [
+      sandboxSummaryFixture({ id: "sandbox-a", displayName: "Alpha" }),
+      sandboxSummaryFixture({ id: "sandbox-b", displayName: "Beta" }),
+    ];
+    const model = response({
+      servedBy: "cloud",
+      hostBuckets: [hostBucket("host-a", 2.5)],
+    });
+    render(
+      <SandboxUsageSummary
+        model={model}
+        summary={summary({
+          coverage: "partial",
+          sandboxes: [
+            row,
+            { ...row, sandboxId: "sandbox-b", settledAmountMc: null },
+          ],
+        })}
+        onSelect={null}
+      />,
+    );
+    expect(screen.getByText("Total unavailable")).toBeDefined();
+    expect(screen.getByText("Models · $2.50*")).toBeDefined();
+    expect(
+      screen.getByText("* model usage if billed at full API rate"),
+    ).toBeDefined();
+    const heading = screen.getByRole("heading", { name: /Sandboxes/i });
+    expect(heading.textContent).toMatch(/partial/i);
+    expect(heading.textContent).toContain("$1.25");
+    const known = screen.getByRole("row", { name: /Alpha/ });
+    expect(known.textContent).toContain("$1.25");
+    expect(known.textContent).toMatch(/partial/i);
+    const unknown = screen.getByRole("row", { name: /Beta/ });
+    const cells = within(unknown).getAllByRole("cell");
+    expect(cells[3].textContent).toBe("Unavailable");
+    expect(unknown.textContent).not.toContain("$0.00");
+  });
+
+  it("renders unavailable coverage without a zero or stale rows", () => {
+    data.sandboxes = [
+      sandboxSummaryFixture({ id: "sandbox-a", displayName: "Alpha" }),
+    ];
+    render(
+      <SandboxUsageSummary
+        model={null}
+        summary={summary({ coverage: "unavailable", sandboxes: [row] })}
+        onSelect={null}
+      />,
+    );
+    expect(screen.getByText("Sandbox usage unavailable.")).toBeDefined();
+    expect(screen.queryByText("$0.00")).toBeNull();
+    expect(screen.queryByText("Alpha")).toBeNull();
+  });
+
+  it("renders compact day, hour, minute, zero and unknown durations in usage rows", () => {
+    data.sandboxes = [
+      sandboxSummaryFixture({ id: "sandbox-a", displayName: "Alpha" }),
+      sandboxSummaryFixture({ id: "sandbox-b", displayName: "Beta" }),
+      sandboxSummaryFixture({ id: "sandbox-c", displayName: "Gamma" }),
+      sandboxSummaryFixture({ id: "sandbox-d", displayName: "Delta" }),
+    ];
+    render(
+      <SandboxUsageSummary
+        model={null}
+        onSelect={null}
+        summary={summary({
+          sandboxes: [
+            {
+              ...row,
+              sandboxId: "sandbox-a",
+              awakeMinutes: 1776,
+              suspendedMinutes: 70,
+            },
+            {
+              ...row,
+              sandboxId: "sandbox-b",
+              awakeMinutes: 0,
+              suspendedMinutes: null,
+            },
+            {
+              ...row,
+              sandboxId: "sandbox-c",
+              awakeMinutes: 60,
+              suspendedMinutes: 1440,
+            },
+            {
+              ...row,
+              sandboxId: "sandbox-d",
+              awakeMinutes: 35,
+              suspendedMinutes: 185,
+            },
+          ],
+        })}
+      />,
+    );
+    const durations = (name: RegExp): (string | null)[] =>
+      within(screen.getByRole("row", { name }))
+        .getAllByRole("cell")
+        .slice(1, 3)
+        .map((cell) => cell.textContent);
+    expect(durations(/^Alpha /)).toEqual(["1d 5h 36m", "1h 10m"]);
+    expect(durations(/^Beta /)).toEqual(["0m", "Unavailable"]);
+    expect(durations(/^Gamma /)).toEqual(["1h", "1d"]);
+    expect(durations(/^Delta /)).toEqual(["35m", "3h 5m"]);
+  });
+
+  it("keeps unknown metadata unavailable and does not offer selection by a guessed name", () => {
+    const onSelect = vi.fn();
+    render(
+      <SandboxUsageSummary
+        model={null}
+        summary={summary({ sandboxes: [row] })}
+        onSelect={onSelect}
+      />,
+    );
+    const cells = within(screen.getAllByRole("row")[1]).getAllByRole("cell");
+    expect(cells.map((cell) => cell.textContent)).toEqual([
+      "Unavailable",
+      "35m",
+      "8m",
+      "$1.25",
+    ]);
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("shows sandbox-only rows from the supplied window and selects the authorized name and id", async () => {
+    data.sandboxes = [
+      sandboxSummaryFixture({ id: "sandbox-a", displayName: "Alpha" }),
+      sandboxSummaryFixture({ id: "other", displayName: "Other" }),
+    ];
+    const onSelect = vi.fn();
+    const { rerender } = render(
+      <SandboxUsageSummary
+        model={null}
+        summary={summary({ sandboxes: [row] })}
+        onSelect={onSelect}
+      />,
+    );
+    expect(
+      screen.getByRole("heading", { name: "Sandboxes · $1.25" }),
+    ).toBeDefined();
+    expect(screen.queryByText("Other")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Alpha" }));
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith("sandbox-a", "Alpha");
+    rerender(
+      <SandboxUsageSummary
+        model={null}
+        summary={summary({
+          window: { fromAtMs: 200, toAtMs: 300 },
+          sandboxes: [{ ...row, settledAmountMc: 4500, awakeMinutes: 70 }],
+        })}
+        onSelect={onSelect}
+      />,
+    );
+    expect(
+      screen.getByRole("heading", { name: "Sandboxes · $4.50" }),
+    ).toBeDefined();
+    expect(
+      within(screen.getByRole("row", { name: /Alpha/ })).getByText("1h 10m"),
+    ).toBeDefined();
+    expect(screen.queryByText("$1.25")).toBeNull();
+  });
+});

@@ -40,6 +40,8 @@ export interface SandboxStatusRowProps {
   /** Placement and padding, which belong to the surface the row sits in. */
   readonly className: string | undefined;
   readonly testId: string | undefined;
+  readonly onSelect?: (() => void) | null;
+  readonly usage?: ReactNode;
 }
 
 /**
@@ -52,7 +54,16 @@ export interface SandboxStatusRowProps {
 export function SandboxStatusRow(props: SandboxStatusRowProps): ReactNode {
   const { density, quiet } = props;
   return (
-    <div className="@container min-w-0" data-testid={props.testId}>
+    <div className="@container relative min-w-0" data-testid={props.testId}>
+      {props.onSelect === null || props.onSelect === undefined ? null : (
+        <button
+          type="button"
+          aria-label={`View usage for ${props.name}`}
+          aria-haspopup="dialog"
+          className="absolute inset-0 z-10 rounded-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
+          onClick={props.onSelect}
+        />
+      )}
       <div
         className={cn(
           "grid grid-cols-[auto_minmax(0,1fr)] items-center @md:grid-cols-[auto_minmax(0,1fr)_auto]",
@@ -104,14 +115,17 @@ export function SandboxStatusRow(props: SandboxStatusRowProps): ReactNode {
             )}
           </div>
           <SandboxStatusDetails density={density} details={props.details} />
+          {props.usage}
         </div>
         {props.actions === null ? null : (
-          <div className="col-span-full flex flex-wrap items-center justify-end gap-1.5 @md:col-span-1">
+          <div className="relative z-20 col-span-full flex flex-wrap items-center justify-end gap-1.5 @md:col-span-1">
             {props.actions}
           </div>
         )}
         {props.notice === null ? null : (
-          <div className="col-span-full min-w-0">{props.notice}</div>
+          <div className="relative z-20 col-span-full min-w-0">
+            {props.notice}
+          </div>
         )}
       </div>
     </div>

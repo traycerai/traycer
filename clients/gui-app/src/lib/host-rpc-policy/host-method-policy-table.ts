@@ -2922,6 +2922,11 @@ export const HOST_METHOD_POLL_TABLE = {
   // (matching `host.getRateLimitUsage`'s cadence below) so it self-heals
   // within a bounded time from a silently-reverted fetch instead of staying
   // stuck pending forever with no other trigger.
+  "host.usage.sandboxSummary": {
+    ...LATEST_SCHEDULING,
+    joinResponseTimeoutMs: USAGE_SUMMARY_RESPONSE_TIMEOUT_MS,
+    poll: { kind: "fixed", intervalMs: 15 * MINUTE_MS },
+  },
   "host.usage.summary": {
     ...LATEST_SCHEDULING,
     joinResponseTimeoutMs: USAGE_SUMMARY_RESPONSE_TIMEOUT_MS,

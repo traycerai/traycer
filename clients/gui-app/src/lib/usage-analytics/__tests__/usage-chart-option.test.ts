@@ -11,6 +11,7 @@ import {
   type UsageChartOption,
 } from "@/lib/usage-analytics/usage-chart-option";
 import { buildUsageSeriesScale } from "@/lib/usage-analytics/usage-series-scale";
+import { formatSandboxMillicredits } from "@/lib/usage-analytics/format-sandbox-millicredits";
 
 function bucket(overrides: Partial<UsageBucket>): UsageBucket {
   return {
@@ -96,6 +97,63 @@ describe("buildUsageChartOption", () => {
       expect(emphasis?.areaStyle?.color).toMatch(/^var\(--usage-series-/);
       expect(emphasis?.itemStyle?.color).toMatch(/^var\(--usage-series-/);
     }
+  });
+
+  it("uses exact sandbox values on the axis and tooltip while keeping model formatting by default", () => {
+    const sandbox = buildUsageChartOption({
+      columns,
+      scale,
+      metric: "cost",
+      hiddenSeries: new Set(),
+      formatValue: (value, metric) =>
+        metric === "cost"
+          ? formatSandboxMillicredits(Math.round(value * 1000))
+          : String(value),
+    });
+    const axis = Array.isArray(sandbox.yAxis)
+      ? sandbox.yAxis[0]
+      : sandbox.yAxis;
+    if (axis?.type !== "value") throw new Error("missing value axis");
+    const axisFormat = axis.axisLabel?.formatter;
+    if (typeof axisFormat !== "function")
+      throw new Error("missing value axis formatter");
+    expect(axisFormat(12.345, 0, undefined)).toBe("$12.345");
+    expect(axisFormat(-0.001, 0, undefined)).toBe("-$0.001");
+    const tooltip = Array.isArray(sandbox.tooltip)
+      ? sandbox.tooltip[0]
+      : sandbox.tooltip;
+    const tooltipFormat = tooltip?.formatter;
+    if (typeof tooltipFormat !== "function")
+      throw new Error("missing tooltip formatter");
+    const point = {
+      componentType: "series",
+      componentSubType: "line",
+      componentIndex: 0,
+      seriesName: "Sandbox",
+      name: "Dec 10",
+      dataIndex: 0,
+      data: 12.345,
+      value: 12.345,
+      color: "var(--usage-series-1)",
+      $vars: [],
+    };
+    const positive = tooltipFormat([point], "", () => undefined);
+    const negative = tooltipFormat(
+      [{ ...point, data: -0.001, value: -0.001 }],
+      "",
+      () => undefined,
+    );
+    expect(positive).toContain("$12.345");
+    expect(negative).toContain("-$0.001");
+    const defaultAxis = Array.isArray(option.yAxis)
+      ? option.yAxis[0]
+      : option.yAxis;
+    if (defaultAxis?.type !== "value")
+      throw new Error("missing default value axis");
+    const defaultFormat = defaultAxis.axisLabel?.formatter;
+    if (typeof defaultFormat !== "function")
+      throw new Error("missing default value axis formatter");
+    expect(defaultFormat(12.345, 0, undefined)).toBe("$12.35");
   });
 
   it("labels the x-axis with formatted day labels", () => {
@@ -199,6 +257,7 @@ describe("buildUsageTooltipHtml", () => {
         { label: "codex", colorVar: "var(--usage-series-2)", value: 0 },
       ],
       "cost",
+      undefined,
     );
     expect(html).toContain("Aug 1");
     expect(html).toContain("claude");
@@ -206,8 +265,28 @@ describe("buildUsageTooltipHtml", () => {
     expect(html).not.toContain("codex");
   });
 
+  it("includes negative corrections in the tooltip without inventing zero entries", () => {
+    const html = buildUsageTooltipHtml(
+      "Dec 10",
+      [
+        {
+          label: "Sandbox correction",
+          colorVar: "var(--usage-series-1)",
+          value: -0.25,
+        },
+        { label: "Zero", colorVar: "var(--usage-series-2)", value: 0 },
+      ],
+      "cost",
+      undefined,
+    );
+    expect(html).toContain("Sandbox correction");
+    expect(html).toContain("-$0.25");
+    expect(html).not.toContain("No usage");
+    expect(html).not.toContain("Zero");
+  });
+
   it("says no-usage instead of rendering an empty body", () => {
-    const html = buildUsageTooltipHtml("Aug 1", [], "cost");
+    const html = buildUsageTooltipHtml("Aug 1", [], "cost", undefined);
     expect(html).toContain("No usage");
   });
 
@@ -216,6 +295,7 @@ describe("buildUsageTooltipHtml", () => {
       "Aug 1",
       [{ label: "<img src=x>", colorVar: "red", value: 1 }],
       "tokens",
+      undefined,
     );
     expect(html).not.toContain("<img");
     expect(html).toContain("&lt;img src=x&gt;");

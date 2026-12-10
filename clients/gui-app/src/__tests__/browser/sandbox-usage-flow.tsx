@@ -1,0 +1,271 @@
+import { useEffect, useState, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  RouterContextProvider,
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+} from "@tanstack/react-router";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/shared/auth/auth-validation";
+import { createFakeEnvironmentCloudTransport } from "../../../__tests__/create-fake-runner-host";
+import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
+import type { AuthIdentityValidationResult } from "@traycer-clients/shared/auth/auth-validation-types";
+import type {
+  SandboxCostFetchResult,
+  SandboxCostsFetchResult,
+  SandboxFetchResult,
+  SandboxListFetchResult,
+  SandboxLifecycleVerbFetchResult,
+} from "@traycer-clients/shared/host-client/sandbox-control";
+import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
+import { LiveSandboxStatusRow } from "@/components/sandboxes/live-sandbox-status-row";
+import { EpicUsageDialog } from "@/components/epic-canvas/panels/epic-usage-dialog";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  sandboxCostFixture,
+  sandboxSummaryFixture,
+} from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { SharedTaskHostsContext } from "@/hooks/epic/task-shared-reads-context";
+import {
+  HostRuntimeProvider,
+  hostRpcRegistry,
+  type HostRpcRegistry,
+  type MessengerFactory,
+} from "@/lib/host";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { useSandboxDetailsStore } from "@/stores/sandboxes/sandbox-details-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import {
+  clearSandboxUsage,
+  useSandboxUsageNavigation,
+} from "@/stores/sandboxes/sandbox-usage-navigation";
+import "@/index.css";
+
+const EPIC = "epic-fixture";
+const TOKEN = "fixture-token";
+const USER = createAuthenticatedUserFixture(undefined);
+const ROWS = [
+  sandboxSummaryFixture({
+    id: "alpha",
+    hostId: "host-alpha",
+    displayName: "Alpha",
+    state: "suspended",
+  }),
+  sandboxSummaryFixture({
+    id: "beta",
+    hostId: "host-beta",
+    displayName: "Beta",
+    state: "suspended",
+  }),
+];
+const COSTS = ROWS.map((row) =>
+  sandboxCostFixture({ sandboxId: row.id, frozen: false }),
+);
+
+class FixtureRunner extends MockRunnerHost {
+  override runSandboxVerb(): Promise<SandboxLifecycleVerbFetchResult> {
+    document.body.dataset.verbCalls = String(
+      Number(document.body.dataset.verbCalls ?? "0") + 1,
+    );
+    return Promise.resolve({
+      kind: "network-error",
+      detail: "fixture offline",
+    });
+  }
+  override readonly environmentTransport = createFakeEnvironmentCloudTransport({
+    environments: () => [],
+  });
+  override listEnvironments(
+    _token: string,
+  ): Promise<EnvironmentDirectoryResult> {
+    return Promise.resolve({ kind: "ok", list: { environments: [] } });
+  }
+  override validateAuthTokenIdentity(
+    _token: string,
+  ): Promise<AuthIdentityValidationResult> {
+    return Promise.resolve({ kind: "valid", user: USER });
+  }
+  override listSandboxes(_token: string): Promise<SandboxListFetchResult> {
+    return Promise.resolve({ kind: "ok", response: { sandboxes: ROWS } });
+  }
+  override getSandbox(_token: string, id: string): Promise<SandboxFetchResult> {
+    const sandbox = ROWS.find((row) => row.id === id);
+    return Promise.resolve(
+      sandbox === undefined
+        ? { kind: "unauthorized" }
+        : { kind: "ok", sandbox },
+    );
+  }
+  override getSandboxCosts(_token: string): Promise<SandboxCostsFetchResult> {
+    return Promise.resolve({
+      kind: "ok",
+      costs: {
+        sandboxes: COSTS,
+        awakeBurnMillicreditsPerHour: 0,
+        todayYoursMillicredits: 0,
+        todayByEnvironment: [],
+      },
+    });
+  }
+  override getSandboxCost(
+    _token: string,
+    id: string,
+  ): Promise<SandboxCostFetchResult> {
+    const cost = COSTS.find((row) => row.sandboxId === id);
+    return Promise.resolve(
+      cost === undefined ? { kind: "unauthorized" } : { kind: "ok", cost },
+    );
+  }
+}
+const runner = new FixtureRunner({
+  signInUrl: "http://127.0.0.1:9/sign-in",
+  authnBaseUrl: "http://127.0.0.1:9",
+  localHost: null,
+  hosts: [],
+  workspaceFolderPickerPaths: undefined,
+  hasLocalHost: undefined,
+  traycerCli: undefined,
+});
+const session = runner.tokenStore.signIn(
+  { token: TOKEN, refreshToken: "fixture-refresh" },
+  credentialsIdentityFromAuthenticatedUser(USER),
+);
+useAuthStore.getState().setSignedIn(
+  {
+    userId: USER.user.id,
+    userName: "Fixture",
+    email: "fixture@example.invalid",
+  },
+  { userId: USER.user.id, username: "Fixture" },
+  [],
+);
+const noopStream: EpicStreamClientFactory = () => ({
+  applyUpdate: () => undefined,
+  awareness: () => undefined,
+  applyArtifactRoomUpdate: () => undefined,
+  artifactRoomAwareness: () => undefined,
+  retryMigration: () => undefined,
+  close: () => undefined,
+});
+const epic = openStoreForTest({
+  epicId: EPIC,
+  userId: USER.user.id,
+  factories: { streamClientFactory: noopStream, laneSelection: null },
+  writeCommand: null,
+});
+const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
+  new MockHostMessenger<HostRpcRegistry>({
+    registry,
+    requestId: () => "fixture-request",
+    handlers: {},
+  });
+const router = createRouter({
+  routeTree: createRootRoute(),
+  history: createMemoryHistory(),
+});
+const queryClient = new QueryClient({
+  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+});
+const taskHosts = {
+  epicId: EPIC,
+  view: {
+    kind: "hosts" as const,
+    hosts: ROWS.map((row) => ({
+      hostId: row.hostId,
+      label: row.displayName,
+      principal: { kind: "user" as const, id: USER.user.id },
+      reach: "same_principal" as const,
+      sandboxEnd: null,
+    })),
+  },
+};
+
+export function Surface(): ReactNode {
+  const detailsId = useSandboxDetailsStore((state) => state.sandboxId);
+  const request = useSandboxUsageNavigation((state) => state.request);
+  const [overviewOpen, setOverviewOpen] = useState(false);
+  return (
+    <main
+      className="mx-auto max-w-3xl space-y-3 p-6"
+      data-details-sandbox={detailsId ?? ""}
+    >
+      {ROWS.map((row) => (
+        <div
+          key={row.id}
+          className="rounded-md border"
+          data-testid={`card-${row.id}`}
+        >
+          <LiveSandboxStatusRow
+            summary={row}
+            density="card"
+            creatingSince={null}
+            readOnly={false}
+            className="p-3"
+            testId={undefined}
+          />
+        </div>
+      ))}
+      <EpicUsageDialog
+        epicId={EPIC}
+        client={null}
+        open={overviewOpen || request !== null}
+        onOpenChange={(open) => {
+          setOverviewOpen(open);
+          if (!open) clearSandboxUsage();
+        }}
+        chatTitles={null}
+        selectedSandboxId={request?.sandboxId ?? null}
+        onSandboxOverview={() => {
+          setOverviewOpen(true);
+          clearSandboxUsage();
+        }}
+      />
+    </main>
+  );
+}
+export function Fixture(): ReactNode {
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void session.then(() => {
+      if (active) setReady(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+  if (!ready) return null;
+  return (
+    <QueryClientProvider client={queryClient}>
+      <RunnerHostProvider runnerHost={runner}>
+        <HostRuntimeProvider
+          registry={hostRpcRegistry}
+          messengerFactory={messengerFactory}
+          invalidator={null}
+          requestId={null}
+          remoteFetcher={() => Promise.resolve({ kind: "hosts", entries: [] })}
+          fallback={null}
+        >
+          <EpicSessionContext value={epic}>
+            <SharedTaskHostsContext value={taskHosts}>
+              <RouterContextProvider router={router}>
+                <TooltipProvider>
+                  <Surface />
+                </TooltipProvider>
+              </RouterContextProvider>
+            </SharedTaskHostsContext>
+          </EpicSessionContext>
+        </HostRuntimeProvider>
+      </RunnerHostProvider>
+    </QueryClientProvider>
+  );
+}
+const root = document.getElementById("root");
+if (root === null) throw new Error("fixture root missing");
+createRoot(root).render(<Fixture />);
