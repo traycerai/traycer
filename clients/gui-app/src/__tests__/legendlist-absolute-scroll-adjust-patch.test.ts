@@ -2481,12 +2481,25 @@ recheckReaderAnchor(ctx);`,
       ).toBe(440);
     });
 
-    it(`${file} keeps a no-write hold on the live range and rechecks final sticky geometry`, () => {
+    it(`${file} keeps a no-write hold on the live range and publishes final sticky geometry`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       const start = source.indexOf("const liveRangeAfterLayout =");
       const end = source.indexOf("let startBuffered = null;", start);
       expect(start).toBeGreaterThanOrEqual(0);
       expect(end).toBeGreaterThan(start);
+      const lookup = source.indexOf("const resolveStickyState =");
+      const cachedRange = source.indexOf(
+        "if (!isInMVCPActiveMode(state))",
+        lookup,
+      );
+      expect(lookup).toBeGreaterThanOrEqual(0);
+      expect(cachedRange).toBeGreaterThan(lookup);
+      expect(source.slice(lookup, cachedRange)).not.toContain(
+        "resolveStickyState()",
+      );
+      expect(source.slice(cachedRange, start)).toContain(
+        "const stickyState = resolveStickyState();",
+      );
       for (const scenario of [
         { readerTookPass: true, didMVCPAdjustScroll: false, expected: 940 },
         { readerTookPass: false, didMVCPAdjustScroll: false, expected: 940 },
@@ -2494,7 +2507,7 @@ recheckReaderAnchor(ctx);`,
       ]) {
         const updateScroll2 = vi.fn();
         const resolveStickyState = vi.fn();
-        runInNewContext(`let stickyState; ${source.slice(start, end)}`, {
+        runInNewContext(source.slice(start, end), {
           ...scenario,
           state: { scroll: 540 },
           nativeScrollState: 940,
