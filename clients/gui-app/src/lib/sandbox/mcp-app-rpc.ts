@@ -23,9 +23,10 @@ import { useAuthStore } from "@/stores/auth/auth-store";
  * to. A host
  * without the methods answers `E_HOST_UNSUPPORTED` itself, and the row shows
  * the app read-only from its stored result. Every call, reads included, goes
- * out only as the account the app was shown to, as a queued write does
- * (`sendsAsQueueOwner`): while another account is signed in it is refused,
- * and once that account signs back in the app works again.
+ * out only as the account the app was shown to (`sendsAsQueueOwner`). The row
+ * is shown again when the signed-in account changes (`McpAppRow` keys on it),
+ * so this refuses only a call already in flight from the old frame, with the
+ * host's own `not-owner` answer.
  */
 export interface McpAppRpc {
   readonly callTool: (
@@ -41,12 +42,18 @@ export interface McpAppRpc {
 
 export const McpAppRpcContext = createContext<McpAppRpc | null>(null);
 
+/** The answer the host gives a caller that does not own the chat. */
+const NOT_OWNER: Extract<ChatMcpAppCallToolResponse, { kind: "error" }> = {
+  kind: "error",
+  code: "not-owner",
+  message: null,
+};
+
 export function useMcpAppRpc(): McpAppRpc {
   const override = use(McpAppRpcContext);
   const hostId = use(TabHostContext);
   const binding = useHostBinding();
-  // Taken once, at the row's first render: another account signing in later
-  // never takes the app over.
+  // Taken once per row: an account change shows the row again.
   const [shownTo] = useState(
     () => useAuthStore.getState().contextMetadata?.userId ?? null,
   );
@@ -64,26 +71,20 @@ export function useMcpAppRpc(): McpAppRpc {
       };
     }
     // Asked with no await before the request takes its context.
-    const asShownTo = <T>(
-      method: string,
-      send: () => Promise<T>,
-    ): Promise<T> =>
-      sendsAsQueueOwner(client, shownTo)
-        ? send()
-        : Promise.reject(hostClientUnavailableError(method));
+    const shownToNow = (): boolean => sendsAsQueueOwner(client, shownTo);
     return {
       callTool: (params) =>
-        asShownTo("chat.mcpApp.callTool", () =>
-          client.request("chat.mcpApp.callTool", params),
-        ),
+        shownToNow()
+          ? client.request("chat.mcpApp.callTool", params)
+          : Promise.resolve(NOT_OWNER),
       readResource: (params) =>
-        asShownTo("chat.mcpApp.readResource", () =>
-          client.request("chat.mcpApp.readResource", params),
-        ),
+        shownToNow()
+          ? client.request("chat.mcpApp.readResource", params)
+          : Promise.resolve(NOT_OWNER),
       updateModelContext: (params) =>
-        asShownTo("chat.mcpApp.updateModelContext", () =>
-          client.request("chat.mcpApp.updateModelContext", params),
-        ),
+        shownToNow()
+          ? client.request("chat.mcpApp.updateModelContext", params)
+          : Promise.resolve(NOT_OWNER),
     };
   }, [override, hostId, binding, shownTo]);
 }

@@ -148,25 +148,24 @@ describe("useMcpAppRpc once the sign-in the app was shown under ended", () => {
   const read = { ...BLOCK, uri: "ui://dash/view" };
   const context = { ...BLOCK, content: null, structuredContent: null };
 
-  it("refuses every call while another account is signed in", async () => {
+  it("does not send a call in flight from the old frame once another account is signed in", async () => {
     const signIn = await createRealSignInBinding();
     try {
       mocks.auth = signIn.auth;
       const { result } = renderHook(() => useMcpAppRpc(), {
         wrapper: tabWrapper(HOST_ID, null),
       });
+      const notOwner = { kind: "error", code: "not-owner", message: null };
 
       await signIn.switchTo("user-b");
 
-      await expect(result.current.callTool(call)).rejects.toMatchObject({
-        method: "chat.mcpApp.callTool",
-      });
-      await expect(result.current.readResource(read)).rejects.toMatchObject({
-        method: "chat.mcpApp.readResource",
-      });
-      await expect(
-        result.current.updateModelContext(context),
-      ).rejects.toMatchObject({ method: "chat.mcpApp.updateModelContext" });
+      await expect(result.current.callTool(call)).resolves.toEqual(notOwner);
+      await expect(result.current.readResource(read)).resolves.toEqual(
+        notOwner,
+      );
+      await expect(result.current.updateModelContext(context)).resolves.toEqual(
+        notOwner,
+      );
       expect(mocks.request).not.toHaveBeenCalled();
     } finally {
       signIn.dispose();
