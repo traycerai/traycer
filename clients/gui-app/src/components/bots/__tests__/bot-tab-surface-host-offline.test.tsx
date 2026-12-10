@@ -32,7 +32,7 @@ import {
 import { act, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
-import { answer, TAB_HOST } from "./bot-tab-surface-harness";
+import { answer, snapshot, TAB_HOST } from "./bot-tab-surface-harness";
 
 vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => mocks.navigate,
@@ -231,6 +231,39 @@ describe("<BotTabSurface /> on a listed computer whose lease reads it dead offli
     expect(screen.queryByTestId("bot-tab-connecting")).toBeNull();
     expect(screen.queryByTestId("bot-tab-error")).toBeNull();
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("puts the line above an open channel, with no press, when its computer goes off and takes it away when it returns", () => {
+    const authority = mountTestSelectionAuthority({
+      hosts: [
+        { hostId: TAB_HOST, kind: "remote", teamOwned: false, route: "relay" },
+      ],
+      readyComputers: [TAB_HOST],
+    });
+    mocks.state.openResult = answer({ kind: "serve-here", claimed: null });
+    mocks.state.snapshot = snapshot();
+    render(surface());
+    expect(screen.getByTestId("stub-channel")).toBeTruthy();
+    expect(screen.queryByTestId("bot-tab-host-offline")).toBeNull();
+
+    act(() => {
+      authority.goCold(TAB_HOST);
+    });
+
+    expect(screen.getByTestId("bot-tab-host-offline").textContent).toBe(
+      OFFLINE_LINE,
+    );
+    expect(screen.getByTestId("stub-channel")).toBeTruthy();
+    expect(screen.queryByTestId("bot-tab-error")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.getByLabelText("Channel box")).toBeTruthy();
+
+    act(() => {
+      authority.connectComputer(TAB_HOST);
+    });
+
+    expect(screen.queryByTestId("bot-tab-host-offline")).toBeNull();
+    expect(screen.getByTestId("stub-channel")).toBeTruthy();
   });
 
   it("opens the channel by itself, with no press, when the lease is alive again", () => {
