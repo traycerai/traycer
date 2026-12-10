@@ -93,7 +93,10 @@ function electronBinary(): string {
   return prepared;
 }
 
-/** Bundles the real cookie code for Electron's main process, as the app's own main bundle does. */
+/**
+ * Bundles the real cookie code for Electron's main process, as the app's own
+ * main bundle does, with its timers held (`held-timers.mjs`).
+ */
 async function bundleCookieCode(outfile: string): Promise<void> {
   await build({
     stdin: {
@@ -111,6 +114,7 @@ async function bundleCookieCode(outfile: string): Promise<void> {
     tsconfig: path.join(DESKTOP_ROOT, "tsconfig.main.json"),
     external: ["electron", "*.node", "font-list"],
     alias: { "jsonc-parser": "jsonc-parser/lib/esm/main.js" },
+    inject: [path.join(ELECTRON_APP_DIR, "held-timers.mjs")],
     logLevel: "silent",
     outfile,
   });
