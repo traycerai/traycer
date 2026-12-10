@@ -769,7 +769,7 @@ function SubagentResultSection(props: {
   );
 }
 
-const OPEN_AS_CHAT_LABEL = "Open as chat";
+const OPEN_AS_CHAT_LABEL = "Open as an agent";
 
 /**
  * The card header's open-as-chat control, or `null` when there is nowhere to

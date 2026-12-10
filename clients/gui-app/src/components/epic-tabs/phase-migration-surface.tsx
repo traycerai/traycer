@@ -55,17 +55,17 @@ export function PhaseMigrationSurface(
           </div>
           <div className="min-w-0 space-y-2">
             <h2 className="text-ui-sm font-semibold text-foreground">
-              Migrating Phase to Epic
+              Migrating Phase to task
             </h2>
             <p className="text-ui-sm leading-6 text-muted-foreground">
-              Converting this legacy Phase into an Epic. Phase tasks are being
+              Converting this legacy Phase into a task. Phase tasks are being
               turned into tickets, and saved plans or verification notes are
               being attached as spec and review artifacts.
             </p>
             {isPending && isTakingLonger ? (
               <p className="text-ui-sm leading-6 text-muted-foreground">
                 Still migrating. Larger Phases can take a little longer while
-                the desktop host copies the room and uploads the Epic.
+                the desktop host copies the room and uploads the task.
               </p>
             ) : null}
             {errorMessage !== null ? (

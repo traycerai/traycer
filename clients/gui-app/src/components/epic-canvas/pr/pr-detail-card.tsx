@@ -202,7 +202,7 @@ export function PrDetailCard(props: PrDetailCardProps): ReactNode {
 }
 
 /**
- * The "Chats" section, present only when an owner survives to fill it.
+ * The "Agents" section, present only when an owner survives to fill it.
  *
  * The raw owner array cannot decide that. A PR keeps naming chats the user
  * deleted (worktree bindings cascade on epic delete, not on chat delete), and
@@ -223,7 +223,7 @@ function PrOwnerCardSection(props: {
   const owners = usePresentPrOwners(props.owners);
   if (owners.length === 0) return null;
   return (
-    <PrCardSection heading="Chats">
+    <PrCardSection heading="Agents">
       <PrOwnerBadges
         owners={owners}
         epicId={props.epicId}

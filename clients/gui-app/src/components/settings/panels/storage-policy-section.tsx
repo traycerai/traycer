@@ -53,7 +53,7 @@ import { trackSettingChanged, type AnalyticsSetting } from "@/lib/analytics";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 
 const APPLIES_EVERYWHERE = "Applies on every host in this environment.";
-const CHAT_COMES_BACK = "A chat comes back when an agent continues it.";
+const CHAT_COMES_BACK = "An archived agent returns when it receives a message.";
 
 type StorageField = keyof StoragePolicyValue;
 type StorageControl = StorageField | keyof SnapshotPolicyValue;

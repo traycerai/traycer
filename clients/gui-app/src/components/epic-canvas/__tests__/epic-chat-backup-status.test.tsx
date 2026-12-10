@@ -120,10 +120,10 @@ describe("useEpicChatBackupStatus", () => {
     render(<EpicBackupStatusIndicator epicId={EPIC_ID} />);
 
     expect(screen.getByRole("status").textContent).toContain(
-      "Chat backup behind",
+      "Agent backup behind",
     );
     expect(screen.getByRole("status").textContent).toContain(
-      "2 chats not backed up · last backup 5m ago",
+      "2 agents not backed up · last backup 5m ago",
     );
   });
 
@@ -138,10 +138,10 @@ describe("useEpicChatBackupStatus", () => {
     render(<EpicBackupStatusIndicator epicId={EPIC_ID} />);
 
     expect(screen.getByRole("status").textContent).toContain(
-      "Chat backup paused on a fork decision",
+      "Agent backup paused on a fork decision",
     );
     expect(screen.getByRole("status").textContent).toContain(
-      "1 chat not backed up",
+      "1 agent not backed up",
     );
   });
 
@@ -157,7 +157,7 @@ describe("useEpicChatBackupStatus", () => {
     render(<EpicBackupStatusIndicator epicId={EPIC_ID} />);
 
     expect(screen.getByRole("status").textContent).toBe(
-      "Chat backup paused by plan",
+      "Agent backup paused by plan",
     );
   });
 
@@ -191,7 +191,7 @@ describe("useEpicChatBackupStatus", () => {
     render(<EpicBackupStatusIndicator epicId={EPIC_ID} />);
 
     expect(screen.getByRole("status").textContent).toBe(
-      "Chat backup paused on a fork decision",
+      "Agent backup paused on a fork decision",
     );
   });
 
@@ -212,7 +212,7 @@ describe("useEpicChatBackupStatus", () => {
     };
     render(<EpicBackupStatusIndicator epicId={EPIC_ID} />);
 
-    expect(screen.getByRole("status").textContent).toBe("Chat backup failing");
+    expect(screen.getByRole("status").textContent).toBe("Agent backup failing");
   });
 
   it("does not duplicate the app's offline state", () => {
@@ -248,7 +248,7 @@ describe("useEpicChatBackupStatus", () => {
 
     render(<EpicBackupStatusIndicator epicId={EPIC_ID} />);
 
-    expect(screen.getByRole("status").textContent).toBe("Backing up chats");
+    expect(screen.getByRole("status").textContent).toBe("Backing up agents");
     expect(screen.getByRole("status").textContent).not.toContain(
       "not backed up",
     );
@@ -265,7 +265,7 @@ describe("useEpicChatBackupStatus", () => {
 
     render(<EpicBackupStatusIndicator epicId={EPIC_ID} />);
 
-    expect(screen.getByRole("status").textContent).toBe("Backing up chats");
+    expect(screen.getByRole("status").textContent).toBe("Backing up agents");
   });
 
   it("alarms once a behind chat has been idle past the threshold", () => {
@@ -277,10 +277,10 @@ describe("useEpicChatBackupStatus", () => {
     render(<EpicBackupStatusIndicator epicId={EPIC_ID} />);
 
     expect(screen.getByRole("status").textContent).toContain(
-      "Chat backup behind",
+      "Agent backup behind",
     );
     expect(screen.getByRole("status").textContent).toContain(
-      "1 chat not backed up",
+      "1 agent not backed up",
     );
   });
 
@@ -305,10 +305,10 @@ describe("useEpicChatBackupStatus", () => {
     render(<EpicBackupStatusIndicator epicId={EPIC_ID} />);
 
     expect(screen.getByRole("status").textContent).toContain(
-      "1 chat not backed up",
+      "1 agent not backed up",
     );
     expect(screen.getByRole("status").textContent).not.toContain(
-      "2 chats not backed up",
+      "2 agents not backed up",
     );
   });
 
@@ -334,10 +334,10 @@ describe("useEpicChatBackupStatus", () => {
     render(<EpicBackupStatusIndicator epicId={EPIC_ID} />);
 
     expect(screen.getByRole("status").textContent).toContain(
-      "Chat backup failing",
+      "Agent backup failing",
     );
     expect(screen.getByRole("status").textContent).toContain(
-      "1 chat not backed up",
+      "1 agent not backed up",
     );
   });
 
@@ -356,7 +356,7 @@ describe("useEpicChatBackupStatus", () => {
     render(<EpicBackupStatusIndicator epicId={EPIC_ID} />);
 
     expect(screen.getByRole("status").textContent).toBe(
-      "Chat backup stopped: chat too large",
+      "Agent backup stopped: agent too large",
     );
   });
 });

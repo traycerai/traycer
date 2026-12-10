@@ -164,7 +164,7 @@ describe("useSlashCommands", () => {
       source: "local",
       harnessId: "claude",
       name: "btw",
-      description: "Ask a side question in a forked copy of this chat",
+      description: "Ask a side question in a forked copy of this agent",
       argumentHint: "<question>",
       kind: "slash-command",
       metadata: {},
@@ -193,7 +193,7 @@ describe("useSlashCommands", () => {
     expect(btwRows).toHaveLength(1);
     expect(btwRows[0]).toMatchObject({
       source: "local",
-      description: "Ask a side question in a forked copy of this chat",
+      description: "Ask a side question in a forked copy of this agent",
     });
     expect(result.current.data.map((command) => command.name)).toContain(
       "review",

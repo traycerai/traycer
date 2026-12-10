@@ -742,7 +742,7 @@ describe("HostEnvironmentSection", () => {
       ),
     ).toBeTruthy();
     expect(
-      await within(dialog).findByText("2 chats are running and will stop."),
+      await within(dialog).findByText("2 agents are running and will stop."),
     ).toBeTruthy();
     expect(countRequests).toEqual([
       { environmentId: TEAM.environmentId, subject: { kind: "computer" } },

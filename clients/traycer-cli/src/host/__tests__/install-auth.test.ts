@@ -1819,12 +1819,12 @@ describe("install auth helpers", () => {
     {
       label: "chats running",
       facts: { activeTurns: 3, terminals: 1 },
-      lines: ["3 chats are running and will stop."],
+      lines: ["3 agents are running and will stop."],
     },
     {
       label: "a count the computer cannot read",
       facts: { activeTurns: null, terminals: null },
-      lines: ["Running chats will stop."],
+      lines: ["Running agents will stop."],
     },
     {
       label: "nothing running",

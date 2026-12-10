@@ -939,6 +939,10 @@ export async function withUpdateContender<T>(
 export async function withSupervisorRelaunchContender<T>(
   options: Omit<WithUpdateContenderOptions, "admission"> & {
     readonly readInstalledIdentity: SupervisorRelaunchIdentityReader;
+    /** Proves the restart writer died and the installed generation is safe to start. */
+    readonly recoverInterruptedStart?: (
+      record: HostUpdateAttemptRecord,
+    ) => Promise<boolean>;
   },
   run: (
     capability: UpdateMutationCapability,
@@ -1139,7 +1143,11 @@ export async function withUpdateContenderAdoption<T>(
 }
 
 async function withUpdateContenderInternal<T>(
-  options: WithUpdateContenderOptions,
+  options: WithUpdateContenderOptions & {
+    readonly recoverInterruptedStart?: (
+      record: HostUpdateAttemptRecord,
+    ) => Promise<boolean>;
+  },
   run: (
     capability: UpdateMutationCapability,
     context: UpdateContenderExecutionContext,
@@ -1240,7 +1248,15 @@ async function withUpdateContenderInternal<T>(
       // update is active or parked, provided this contender won the physical
       // execution lock. It is a legacy service/process edge only: no record
       // transition, promotion, or parked-byte activation is authorized here.
-      if (disposition !== "allow") {
+      const interruptedStart =
+        options.admission === "supervisor-relaunch-maintenance" &&
+        activeAttempt.execution === "active" &&
+        (activeAttempt.phase === "preparing" ||
+          activeAttempt.phase === "applying" ||
+          activeAttempt.phase === "restarting" ||
+          activeAttempt.phase === "verifying") &&
+        (await options.recoverInterruptedStart?.(activeAttempt));
+      if (disposition !== "allow" && !interruptedStart) {
         return {
           kind: "nonterminal-attempt",
           disposition,

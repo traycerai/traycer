@@ -61,7 +61,7 @@ describe("<CanvasFullscreen /> for a board path", () => {
     expect(screen.getByRole("status").textContent).toBe("boom in the page");
     await userEvent
       .setup()
-      .click(screen.getByRole("button", { name: "Add to chat" }));
+      .click(screen.getByRole("button", { name: "Add to agent" }));
     expect(onAddError).toHaveBeenCalledWith("home.html", BOOM);
   });
 
@@ -73,6 +73,6 @@ describe("<CanvasFullscreen /> for a board path", () => {
       screen.getByRole("button", { name: "Choose board" }).textContent,
     ).toBe("constructor");
     expect(screen.queryByRole("status")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Add to chat" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add to agent" })).toBeNull();
   });
 });

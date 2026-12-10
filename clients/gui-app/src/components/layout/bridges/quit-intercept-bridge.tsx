@@ -425,7 +425,7 @@ export function QuitInterceptBridge(): null | React.ReactElement {
           */}
           <DialogTitle>You have unsynced changes.</DialogTitle>
           <DialogDescription>
-            {`${epicCount} Epic(s) have not finished syncing. Quitting continues on its own if they do, but some never will. Cancel to stay in the app, or quit and discard them.`}
+            {`${epicCount} ${epicCount === 1 ? "task has" : "tasks have"} not finished syncing. Quitting continues on its own if they do, but some never will. Cancel to stay in the app, or quit and discard them.`}
           </DialogDescription>
         </DialogHeader>
         {displayedEntries.length > 0 ? (

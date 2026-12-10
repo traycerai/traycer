@@ -84,7 +84,7 @@ export function ChatTargetMenu(props: ChatTargetMenuProps) {
                 />
               ))}
               {banded ? (
-                <DropdownMenuLabel>Other chats</DropdownMenuLabel>
+                <DropdownMenuLabel>Other agents</DropdownMenuLabel>
               ) : null}
               {otherTargets.map((target) => (
                 <ChatTargetItem
@@ -102,7 +102,7 @@ export function ChatTargetMenu(props: ChatTargetMenuProps) {
             className="shrink-0"
             onSelect={props.onSelectNewChat}
           >
-            New chat
+            New agent
           </DropdownMenuItem>
         )}
       </DropdownMenuContent>

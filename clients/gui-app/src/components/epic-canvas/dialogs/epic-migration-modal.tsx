@@ -22,15 +22,15 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicMigrationSlice } from "@/stores/epics/open-epic/store";
 import { BackdropDimSource } from "@/components/ui/backdrop-dim-source";
 
-const TITLE_RUNNING = "Migrating your epic";
+const TITLE_RUNNING = "Migrating your task";
 const TITLE_ERROR = "Migration didn't finish";
-const TITLE_NOT_ALLOWED = "This epic needs an update";
+const TITLE_NOT_ALLOWED = "This task needs an update";
 const BODY_RUNNING =
   "This usually takes under a minute. Please keep the app open.";
 const BODY_ERROR =
   "Something interrupted the migration. Your data is safe - you can retry now.";
 const BODY_NOT_ALLOWED =
-  "This epic must be upgraded before it can open, and only an owner or editor can perform the upgrade. Ask an owner or editor to open it once, then try again.";
+  "This task must be upgraded before it can open, and only an owner or editor can perform the upgrade. Ask an owner or editor to open it once, then try again.";
 
 type StepKey = EpicMigrationPhase;
 type StepState = "done" | "active" | "pending";
@@ -267,7 +267,7 @@ function ErrorBody(props: ErrorBodyProps): ReactNode {
             title: TITLE_ERROR,
             message: BODY_ERROR,
             code: null,
-            source: "Epic migration",
+            source: "Task migration",
           })}
           presentation="text"
           className={undefined}

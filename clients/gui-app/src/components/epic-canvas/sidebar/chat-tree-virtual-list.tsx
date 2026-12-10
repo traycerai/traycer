@@ -286,7 +286,7 @@ export function ChatTreeVirtualList(props: ChatTreeVirtualListProps) {
           ref={listRef}
           role="tree"
           tabIndex={-1}
-          aria-label="Epic agents tree"
+          aria-label="Task agents tree"
           // The number of rows the tree draws - every row a branch shows,
           // none a collapsed branch hides - whether or not the window has
           // them mounted. A row still fading out is no longer one of them.

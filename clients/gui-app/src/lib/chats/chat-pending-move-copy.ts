@@ -5,4 +5,4 @@
  * ways.
  */
 export const CHAT_PENDING_MOVE_LINE =
-  "Moving into chats. It opens when that finishes.";
+  "This agent will open when the move finishes.";

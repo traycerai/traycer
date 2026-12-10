@@ -408,7 +408,7 @@ describe("QuitInterceptBridge", () => {
     expect(screen.getByText("You have unsynced changes.")).not.toBeNull();
     expect(
       screen.getByText(
-        "2 Epic(s) have not finished syncing. Quitting continues on its own if they do, but some never will. Cancel to stay in the app, or quit and discard them.",
+        "2 tasks have not finished syncing. Quitting continues on its own if they do, but some never will. Cancel to stay in the app, or quit and discard them.",
       ),
     ).not.toBeNull();
 

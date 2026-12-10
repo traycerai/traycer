@@ -1,3 +1,4 @@
+import { shownWritePress } from "@/hooks/__tests__/shown-write-press";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -196,11 +197,10 @@ function CommandProbe() {
     <button
       type="button"
       onClick={() =>
-        void organization?.command({
-          kind: "appearance",
-          taskId: "task-a",
-          color: null,
-        })
+        void organization?.editAppearance(
+          { kind: "appearance", taskId: "task-a", color: null },
+          shownWritePress(),
+        )
       }
     >
       send command

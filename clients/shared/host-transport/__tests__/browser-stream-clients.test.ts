@@ -63,6 +63,54 @@ const CLOSE_TAB_FRAME: BrowserSessionsClientFrame = {
   tabId: "browser-tab-1",
 };
 
+/** A primary-jar delta with one removal from the desktop's first minute. */
+const PRIMARY_DELTA_WITH_A_FIRST_MINUTE_REMOVAL: Extract<
+  BrowserSessionsClientFrame,
+  { kind: "primaryProfileDelta" }
+> = {
+  kind: "primaryProfileDelta",
+  hasBinaryPayload: false,
+  domain: "example.com",
+  cookies: [
+    {
+      name: "kept",
+      value: "kept-value",
+      domain: "example.com",
+      path: "/",
+      expires: -1,
+      httpOnly: true,
+      secure: true,
+      sameSite: "Lax",
+      partitionKey: null,
+    },
+  ],
+  removedKeys: [
+    {
+      domain: "example.com",
+      name: "early",
+      path: "/",
+      valueDigest: "digest-of-early",
+      withinRemovalGrace: true,
+    },
+    {
+      domain: "example.com",
+      name: "later",
+      path: "/",
+      valueDigest: "digest-of-later",
+      withinRemovalGrace: false,
+    },
+  ],
+  issuedAt: 1_000,
+  removalId: "primary-removal-1",
+  removalsOnly: false,
+};
+/** The same delta as a line that answers no removal takes it: unnamed. */
+const {
+  removalId: _removalId,
+  removalsOnly: _removalsOnly,
+  ...PRIMARY_DELTA_UNNAMED
+} = PRIMARY_DELTA_WITH_A_FIRST_MINUTE_REMOVAL;
+
 class StubStreamWebSocket implements StreamWebSocketLike {
   onopen: ((event: WebSocketOpenEvent) => void) | null = null;
   onmessage: ((event: StreamWebSocketMessageEvent) => void) | null = null;
@@ -786,6 +834,30 @@ describe("BrowserSessionsStreamClient against a @1-only host (epic scope)", () =
 
     stream.close();
   });
+
+  it("sends a primary-jar delta in the @1 shape: keys with no value digest, and none removed in the desktop's first minute", () => {
+    const { factory, sockets } = makeFactory();
+    const stream = new BrowserSessionsStreamClient({
+      wsStreamClient: makeClient(factory),
+      scope: { kind: "epic", epicId: "epic-1" },
+      callbacks: {
+        onServerFrame: () => undefined,
+        onConnectionStatus: () => undefined,
+      },
+    });
+    completeHandshakeWithManifest(sockets[0], V1_ONLY_SERVED);
+    const sentBefore = sockets[0].textSent.length;
+
+    stream.sendClientFrame(PRIMARY_DELTA_WITH_A_FIRST_MINUTE_REMOVAL);
+
+    const sent = sockets[0].textSent.slice(sentBefore).map(parseSent);
+    expect(sent).toHaveLength(1);
+    expect(browserSessionsClientFrameSchemaV10.parse(sent[0])).toEqual({
+      ...PRIMARY_DELTA_UNNAMED,
+      removedKeys: [{ domain: "example.com", name: "later", path: "/" }],
+    });
+    stream.close();
+  });
 });
 
 describe("BrowserScreencastStreamClient against a @1-only host (epic scope)", () => {
@@ -1025,7 +1097,7 @@ describe("browser.sessions / browser.screencast with independent scope", () => {
     stream.close();
   });
 
-  it("subscribes at @2.6 with scope: independent against a host serving both majors", () => {
+  it("subscribes at @2.7 with scope: independent against a host serving both majors", () => {
     const { factory, sockets } = makeFactory();
     const client = makeClient(factory);
     const stream = new BrowserSessionsStreamClient({
@@ -1040,7 +1112,7 @@ describe("browser.sessions / browser.screencast with independent scope", () => {
     completeHandshake(sockets[0]);
 
     const subscribeFrame = parseSent(sockets[0].textSent[1]);
-    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 6 });
+    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 7 });
     expect(subscribeFrame.params).toEqual({ scope: { kind: "independent" } });
 
     stream.close();
@@ -1066,7 +1138,7 @@ describe("browser.sessions against a host serving @1 and @2 (epic scope)", () =>
     completeHandshake(sockets[0]);
 
     const subscribeFrame = parseSent(sockets[0].textSent[1]);
-    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 6 });
+    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 7 });
     expect(subscribeFrame.params).toEqual({
       scope: { kind: "epic", epicId: "epic-1" },
     });
@@ -1548,12 +1620,23 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
     const deltaPayload = {
       domain: "example.com",
       cookies: [cookie],
-      removedKeys: [{ domain: "example.com", name: "old", path: "/" }],
+      removedKeys: [
+        {
+          domain: "example.com",
+          name: "old",
+          path: "/",
+          valueDigest: "digest-of-the-old-value",
+        },
+      ],
       capturedAt: 2_000,
+      removalId: "removal-1",
     };
+    const { removalId: _removalId, ...deltaPayloadV26 } = deltaPayload;
     const forgetPayload = {
       forgottenAt: 3_000,
+      writerId: "desktop-1",
     };
+    const { writerId: _writerId, ...forgetPayloadV26 } = forgetPayload;
     const releasePayload = {
       sessionId: "sess-1",
       tabId: "tab-1",
@@ -1729,10 +1812,21 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
     stream26.sendClientFrame(guestClosedFrame);
     stream26.sendClientFrame(reopenFrame);
 
+    // A 2.6 host's strict arms reject the 2.7 digest, removal id and writer,
+    // so the delta and the forget go without them.
     expect(sockets26[0].textSent.slice(sentBefore26).map(parseSent)).toEqual([
       snapshotFrame,
-      deltaFrame,
-      forgetFrame,
+      {
+        kind: "remotePartitionCookiesDelta",
+        hasBinaryPayload: false,
+        ...deltaPayloadV26,
+        removedKeys: [{ domain: "example.com", name: "old", path: "/" }],
+      },
+      {
+        kind: "forgetRemotePartitionCookies",
+        hasBinaryPayload: false,
+        ...forgetPayloadV26,
+      },
       releaseFlushedFrame,
       guestClosedFrame,
       reopenFrame,
@@ -1755,5 +1849,54 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
       false,
     );
     expect(sockets26[0].textSent).toHaveLength(sentAfterClose);
+
+    // 3. On negotiated @2.7: the removal names the copy it ended, and itself;
+    // the forget names its desktop.
+    const { factory: factory27, sockets: sockets27 } = makeFactory();
+    const stream27 = new BrowserSessionsStreamClient({
+      wsStreamClient: makeClient(factory27),
+      scope: { kind: "epic", epicId: "epic-1" },
+      callbacks: {
+        onServerFrame: () => undefined,
+        onConnectionStatus: () => undefined,
+      },
+    });
+    completeHandshakeAtBrowserSessionsMinor(sockets27[0], 7);
+    const sentBefore27 = sockets27[0].textSent.length;
+    expect(stream27.sendRemotePartitionCookiesDelta(deltaPayload)).toBe(true);
+    expect(stream27.sendForgetRemotePartitionCookies(forgetPayload)).toBe(true);
+    expect(sockets27[0].textSent.slice(sentBefore27).map(parseSent)).toEqual([
+      deltaFrame,
+      forgetFrame,
+    ]);
+    stream27.close();
+  });
+
+  it("withholds a primary-jar removal from the desktop's first minute from a 2.6 home, and sends it to a 2.7 home", () => {
+    const sentAtMinor = (minor: number): unknown[] => {
+      const { factory, sockets } = makeFactory();
+      const stream = new BrowserSessionsStreamClient({
+        wsStreamClient: makeClient(factory),
+        scope: { kind: "epic", epicId: "epic-1" },
+        callbacks: {
+          onServerFrame: () => undefined,
+          onConnectionStatus: () => undefined,
+        },
+      });
+      completeHandshakeAtBrowserSessionsMinor(sockets[0], minor);
+      const sentBefore = sockets[0].textSent.length;
+      stream.sendClientFrame(PRIMARY_DELTA_WITH_A_FIRST_MINUTE_REMOVAL);
+      const sent = sockets[0].textSent.slice(sentBefore).map(parseSent);
+      stream.close();
+      return sent;
+    };
+
+    expect(sentAtMinor(6)).toEqual([
+      {
+        ...PRIMARY_DELTA_UNNAMED,
+        removedKeys: [{ domain: "example.com", name: "later", path: "/" }],
+      },
+    ]);
+    expect(sentAtMinor(7)).toEqual([PRIMARY_DELTA_WITH_A_FIRST_MINUTE_REMOVAL]);
   });
 });

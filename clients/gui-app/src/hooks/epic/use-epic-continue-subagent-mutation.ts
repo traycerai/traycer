@@ -14,11 +14,11 @@ import { epicMutationKeys } from "@/lib/query-keys/epic-mutation-keys";
  */
 const REFUSAL_COPY: Record<ContinueSubagentRefusalReason, string> = {
   unsupported_harness:
-    "Only Codex and Claude subagents can be continued as a chat.",
-  block_not_subagent: "This subagent can't be continued as a chat.",
+    "Only Codex and Claude subagents can be continued as an agent.",
+  block_not_subagent: "This subagent can't be continued as an agent.",
   still_running: "This subagent is still running. Try again when it finishes.",
   session_unreadable: "Couldn't read this subagent's conversation.",
-  creation_failed: "Couldn't create the chat.",
+  creation_failed: "Couldn't create the agent.",
 };
 
 interface ContinueSubagentMutationContext {
@@ -68,7 +68,10 @@ export function useEpicContinueSubagent() {
         invalidateEpicChatRecords(queryClient, ctx.hostId);
       },
       onError: (error) => {
-        toastFromHostError(error, "Couldn't continue this subagent as a chat.");
+        toastFromHostError(
+          error,
+          "Couldn't continue this subagent as an agent.",
+        );
       },
     },
   });

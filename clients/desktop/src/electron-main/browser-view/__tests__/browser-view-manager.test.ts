@@ -1,7 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import type { WebContents } from "electron";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { Mock } from "vitest";
 import { isHeldGuestFocused } from "../../app/held-guest-focus";
 import { log } from "../../app/logger";
@@ -281,6 +289,7 @@ class FakeDebugger implements BrowserViewDebugger {
   deferCommands = false;
   readonly commandResolvers: Array<(value: unknown) => void> = [];
   private deferredMethod: string | null = null;
+  private failedMethod: string | null = null;
   private readonly deferredMethodResolvers: Array<(value: unknown) => void> =
     [];
   readonly commands: Array<{
@@ -324,6 +333,9 @@ class FakeDebugger implements BrowserViewDebugger {
     this.lifecycle.push(method);
     this.commands.push({ method, params: commandParams, sessionId });
     this.changed();
+    if (this.failedMethod === method) {
+      return Promise.reject(new Error(`${method} failed`));
+    }
     if (this.deferCommands || this.deferredMethod === method) {
       return new Promise((resolve) => {
         if (this.deferCommands) this.commandResolvers.push(resolve);
@@ -373,6 +385,10 @@ class FakeDebugger implements BrowserViewDebugger {
 
   deferMethod(method: string): void {
     this.deferredMethod = method;
+  }
+
+  failMethod(method: string): void {
+    this.failedMethod = method;
   }
 
   resolveDeferredMethod(method: string, value: unknown): void {
@@ -1008,6 +1024,10 @@ type HarnessOptions = {
   ) => string | Promise<string>;
   readonly onPartitionLastTabClosed?: (partition: string) => Promise<void>;
   readonly isCurrentPrimaryPartition?: (partition: string) => boolean;
+  /** Whether a removal of the seed's site came after the seed. */
+  readonly seedIsStale?: (input: BrowserViewEnsureTab) => boolean;
+  /** Subscribes to every removal of a site this desktop makes. */
+  readonly subscribeSiteRemovals?: (listener: () => void) => () => void;
 };
 
 /**
@@ -1383,14 +1403,19 @@ function createHarnessWithOptions(
         ? harnessOptions.resolvePartition(input)
         : partitionForProfile(input.profile, input.sessionId),
     // The real one validates and narrows; this harness is about the manager,
-    // so it echoes what it was handed - the narrowing has its own suite.
+    // so it returns the seed's storage unnarrowed - the narrowing has its own
+    // suite. Like the real one, it returns storage alone: the seed's gates
+    // are not storage, and the seed script's strict parse rejects them.
     seedStorageState: async (input, webContents) => {
       seededWebContents.push(webContents);
       changed();
       const hold = pendingSeedHold;
       pendingSeedHold = null;
       if (hold !== null) await hold;
-      return input.seedStorageState;
+      const seed = input.seedStorageState;
+      return seed === null
+        ? null
+        : { cookies: seed.cookies, origins: seed.origins };
     },
     observePrimaryProfileOrigin: (url, _webContents, profile) => {
       if (profile !== "primary") return;
@@ -1407,6 +1432,9 @@ function createHarnessWithOptions(
       harnessOptions?.onPartitionLastTabClosed ?? (async () => undefined),
     isCurrentPrimaryPartition:
       harnessOptions?.isCurrentPrimaryPartition ?? (() => true),
+    seedIsStale: (input) => harnessOptions?.seedIsStale?.(input) ?? false,
+    subscribeSiteRemovals:
+      harnessOptions?.subscribeSiteRemovals ?? (() => () => undefined),
     hostPlatform: harnessOptions?.hostPlatform ?? "darwin",
     onCrashedGuestReplaced: (capability) => {
       replacedGuests.push(capability);
@@ -2709,6 +2737,14 @@ describe("BrowserViewManager native tab lifecycle", () => {
             localStorage: [{ name: "token", value: "carried" }],
           },
         ],
+        forgetLedgerAcked: 0,
+        primaryJar: {
+          userId: null,
+          unansweredRemovalSites: null,
+          unsentRemovalSites: [],
+          removalGeneration: 0,
+        },
+        homePartition: null,
       },
       connectionId: null,
     });
@@ -2769,6 +2805,127 @@ describe("BrowserViewManager native tab lifecycle", () => {
     expect(
       view.lifecycle.filter((step) => step === "Page.enable"),
     ).toHaveLength(2);
+  });
+
+  /** A tab whose home seeds its site's localStorage. */
+  const SEEDED_TAB: BrowserViewEnsureTab = {
+    hostId: "host-1",
+    sessionId: "session-1",
+    tabId: "tab-1",
+    requestedUrl: "https://example.com/target",
+    profile: "primary",
+    remoteRoute: false,
+    seedStorageState: {
+      cookies: [],
+      origins: [
+        {
+          origin: "https://example.com",
+          localStorage: [{ name: "token", value: "carried" }],
+        },
+      ],
+      forgetLedgerAcked: 0,
+      primaryJar: {
+        userId: null,
+        unansweredRemovalSites: null,
+        unsentRemovalSites: [],
+        removalGeneration: 0,
+      },
+      homePartition: null,
+    },
+    connectionId: null,
+  };
+
+  it("drops a seed's localStorage script before the first navigation when its site was removed after the seed", async () => {
+    let siteRemoved = false;
+    const harness = createHarnessWithOptions({
+      requireLoadedTargetForPageCommands: true,
+      seedIsStale: () => siteRemoved,
+    });
+    const provisioned = await harness.manager.ensureTab("window-1", SEEDED_TAB);
+    const view = harness.guests[0];
+    if (view === undefined) throw new Error("expected native guest");
+    expect(view.lifecycle.at(-1)).toBe("Page.addScriptToEvaluateOnNewDocument");
+
+    // The person clears the site before its home accepts the tab.
+    siteRemoved = true;
+    await harness.manager.acceptTab(provisioned);
+    await view.debugger.until(() =>
+      view.loadUrls.includes("https://example.com/target"),
+    );
+
+    // Gone before the page loads, so it never writes the cleared storage.
+    expect(view.lifecycle.slice(-2)).toEqual([
+      "Page.removeScriptToEvaluateOnNewDocument",
+      "loadURL",
+    ]);
+  });
+
+  it("drops a seed's localStorage script while its page is still loading once its site is removed", async () => {
+    let siteRemoved = false;
+    const removalListeners = new Set<() => void>();
+    const harness = createHarnessWithOptions({
+      requireLoadedTargetForPageCommands: true,
+      seedIsStale: () => siteRemoved,
+      subscribeSiteRemovals: (listener) => {
+        removalListeners.add(listener);
+        return () => {
+          removalListeners.delete(listener);
+        };
+      },
+    });
+    const provisioned = await harness.manager.ensureTab("window-1", SEEDED_TAB);
+    const view = harness.guests[0];
+    if (view === undefined) throw new Error("expected native guest");
+    const loading = Promise.withResolvers<void>();
+    view.nextLoadURLDeferred = loading;
+    await harness.manager.acceptTab(provisioned);
+    await view.debugger.until(() =>
+      view.loadUrls.includes("https://example.com/target"),
+    );
+
+    // The person clears the site while the first response is in flight.
+    siteRemoved = true;
+    for (const listener of removalListeners) listener();
+
+    // Gone before the page has loaded, so its document never runs it.
+    await vi.waitFor(() =>
+      expect(view.lifecycle.slice(-2)).toEqual([
+        "loadURL",
+        "Page.removeScriptToEvaluateOnNewDocument",
+      ]),
+    );
+    loading.resolve();
+    await vi.waitFor(() => expect(removalListeners.size).toBe(0));
+  });
+
+  it("keeps a tab off its page when its stale seed's script cannot be removed", async () => {
+    const harness = createHarnessWithOptions({
+      requireLoadedTargetForPageCommands: true,
+      seedIsStale: () => true,
+    });
+    const provisioned = await harness.manager.ensureTab("window-1", SEEDED_TAB);
+    const view = harness.guests[0];
+    if (view === undefined) throw new Error("expected native guest");
+    view.debugger.failMethod("Page.removeScriptToEvaluateOnNewDocument");
+    const warned = vi.spyOn(log, "warn");
+    onTestFinished(() => {
+      warned.mockRestore();
+    });
+    const keptOff = (): boolean =>
+      warned.mock.calls.some(
+        ([message]) =>
+          message ===
+          "[browser-view] kept a seeded tab off its page: its stale seed's script could not be removed",
+      );
+
+    await harness.manager.acceptTab(provisioned);
+    await vi.waitFor(() =>
+      expect(
+        keptOff() || view.loadUrls.includes("https://example.com/target"),
+      ).toBe(true),
+    );
+
+    expect(view.loadUrls).not.toContain("https://example.com/target");
   });
 
   it("attaches on the first agent dispatch and keeps that attachment for the incarnation", async () => {
@@ -4169,6 +4326,14 @@ describe("BrowserViewManager native tab lifecycle", () => {
             localStorage: [{ name: "token", value: "carried" }],
           },
         ],
+        forgetLedgerAcked: 0,
+        primaryJar: {
+          userId: null,
+          unansweredRemovalSites: null,
+          unsentRemovalSites: [],
+          removalGeneration: 0,
+        },
+        homePartition: null,
       },
       connectionId: null,
     } satisfies BrowserViewEnsureTab;
@@ -4893,6 +5058,67 @@ describe("BrowserViewManager native tab lifecycle", () => {
       });
     }
 
+    it("names the address that was still loading when its page crashed", async () => {
+      const harness = createHarness();
+      const { capability, view } = await attachNativeTab(
+        harness,
+        "window-1",
+        BASE_KEY,
+        PAGE,
+      );
+      view.nextLoadURLDeferred = Promise.withResolvers<void>();
+      await harness.manager.controlElectronTab("window-1", {
+        ...capability,
+        action: { kind: "navigate", url: "https://typed.example/" },
+        origin: "tileChrome",
+      });
+
+      view.emit("render-process-gone", {}, { reason: "crashed" });
+
+      // As Chrome's address bar does. The home records this url, so its
+      // Reload places the tab again at the address the person asked for.
+      expect(harness.nativeTabStatuses.at(-1)).toMatchObject({
+        status: "dead",
+        url: "https://typed.example/",
+        title: null,
+      });
+    });
+
+    it.each(["tile", "menu"])(
+      "names the page a %s Reload left it on, not an address the Reload discarded",
+      async (door) => {
+        const harness = createHarness();
+        const { capability, view } = await attachNativeTab(
+          harness,
+          "window-1",
+          BASE_KEY,
+          PAGE,
+        );
+        view.nextLoadURLDeferred = Promise.withResolvers<void>();
+        await harness.manager.controlElectronTab("window-1", {
+          ...capability,
+          action: { kind: "navigate", url: "https://typed.example/" },
+          origin: "tileChrome",
+        });
+        if (door === "menu") {
+          expect(harness.manager.reloadBrowserTab(view.id, false)).toBe(true);
+        } else {
+          await harness.manager.controlElectronTab("window-1", {
+            ...capability,
+            action: { kind: "reload" },
+            origin: "tileChrome",
+          });
+        }
+
+        view.emit("render-process-gone", {}, { reason: "crashed" });
+
+        expect(harness.nativeTabStatuses.at(-1)).toMatchObject({
+          status: "dead",
+          url: PAGE,
+        });
+      },
+    );
+
     it("stays dead: the crash alone does not tell its home", async () => {
       const harness = createHarness();
       await crashedTab(harness);
@@ -5075,7 +5301,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
     });
   });
 
-  it("keeps a typed address's certificate error up when its load then fails", async () => {
+  it("keeps a typed address's certificate error up, naming that address, when its load then fails", async () => {
     const harness = createHarness();
     const { capability, view } = await attachNativeTab(
       harness,
@@ -5091,7 +5317,8 @@ describe("BrowserViewManager native tab lifecycle", () => {
       origin: "tileChrome",
     });
 
-    // Electron reports the certificate first, then rejects `loadURL` for it.
+    // Electron reports the certificate first, then commits the error page for
+    // it, then rejects `loadURL`.
     harness.emitCertificateError({
       webContentsId: view.id,
       certificateErrorId: "certificate-1",
@@ -5102,12 +5329,23 @@ describe("BrowserViewManager native tab lifecycle", () => {
       subject: "subject",
       issuer: "issuer",
     });
+    view.emit(
+      "did-fail-provisional-load",
+      {},
+      -202,
+      "ERR_CERT_AUTHORITY_INVALID",
+      "https://self-signed.example/",
+      true,
+    );
     load.reject(new Error("ERR_CERT_AUTHORITY_INVALID"));
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     const last = harness.nativeTabStatuses.at(-1);
     expect(last?.status).toBe("dead");
     expect(last?.reason).toBe(BROWSER_VIEW_CERTIFICATE_ERROR_REASON);
+    // As Chrome's address bar does, the tab names the site whose certificate
+    // was refused, not the page it left.
+    expect(last?.url).toBe("https://self-signed.example/");
     expect(
       harness.manager.canTrustCertificateError("window-1", {
         ...BASE_TILE_KEY,
@@ -6656,6 +6894,14 @@ describe("BrowserViewManager renderer guest capability", () => {
             localStorage: [{ name: "token", value: "carried" }],
           },
         ],
+        forgetLedgerAcked: 0,
+        primaryJar: {
+          userId: null,
+          unansweredRemovalSites: null,
+          unsentRemovalSites: [],
+          removalGeneration: 0,
+        },
+        homePartition: null,
       },
       connectionId: null,
     });
@@ -9583,6 +9829,14 @@ describe("BrowserViewManager orphan release", () => {
             localStorage: [{ name: "token", value: "carried" }],
           },
         ],
+        forgetLedgerAcked: 0,
+        primaryJar: {
+          userId: null,
+          unansweredRemovalSites: null,
+          unsentRemovalSites: [],
+          removalGeneration: 0,
+        },
+        homePartition: null,
       },
     });
     const view = harness.guests[0];
@@ -9950,10 +10204,14 @@ describe("BrowserViewManager last-tab cookie observer flush (RT-5B)", () => {
       [];
     const observer = new BrowserCookieChangeObserver({
       cookies: {
-        get: async (filter) =>
-          jarCookies.filter((cookie) =>
-            matchesDomainFilter(cookie.domain ?? "", filter.domain),
-          ),
+        get: async (filter) => {
+          const domain = filter.domain;
+          return domain === undefined
+            ? [...jarCookies]
+            : jarCookies.filter((cookie) =>
+                matchesDomainFilter(cookie.domain ?? "", domain),
+              );
+        },
         on: (_event, listener) => {
           cookieListenerRef.current = listener;
         },
@@ -9964,11 +10222,12 @@ describe("BrowserViewManager last-tab cookie observer flush (RT-5B)", () => {
         },
       },
       emit: (delta) => deltas.push(delta),
+      onSiteRemoval: () => undefined,
       onLocalCookieWrite: () => undefined,
       now: () => Date.now(),
-      monotonicNow: () => performance.now(),
+      removalGraceClock: null,
       coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
-      includeSessionCookieRemovals: true,
+      singleHome: true,
     });
     observer.attach();
 

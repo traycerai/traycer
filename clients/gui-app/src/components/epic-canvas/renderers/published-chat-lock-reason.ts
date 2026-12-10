@@ -209,7 +209,7 @@ function publishedCopySentence(input: {
   // Team ownership does not identify the host's kind. Reachable hosts keep
   // their history or update facts below instead of an unavailability claim.
   if (input.environmentOwned && !input.ownerIsReachable) {
-    return `This chat's host isn't available — showing the last published copy.`;
+    return `This agent's host isn't available — showing the last published copy.`;
   }
   // A collaborator's chat, checked before either reachability arm: every
   // clause below it is written for the viewer's own fleet (see the
@@ -250,7 +250,7 @@ function replicaCopySentence(input: {
   // Same precedence, same reason, as `publishedCopySentence`'s environment
   // and foreign arms.
   if (input.environmentOwned && !input.ownerIsReachable) {
-    return `This chat's host isn't available — showing this device's synced copy.`;
+    return `This agent's host isn't available — showing this device's synced copy.`;
   }
   if (!input.environmentOwned && !input.ownedByViewer) {
     return `This agent belongs to ${collaboratorReference(input.ownerName)} — showing this device's synced copy.`;

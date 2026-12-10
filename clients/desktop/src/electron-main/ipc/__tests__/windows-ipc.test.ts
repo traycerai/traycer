@@ -669,17 +669,19 @@ async function writeDraftPicks(
 ): Promise<void> {
   await loadDraftPicks(windows, 101);
   for (const draftKey of drafts) {
-    await draftWindowInvoke(RunnerHostInvoke.desktopStateSetItem, 101, {
-      requestId: "choose-model:" + draftKey,
-      admissionId: windows.accounts.current().admissionId,
-      clearRevision: 0,
-      id: { key: RUN_SETTINGS, accountId: ACCOUNT },
-      edit: {
-        version: 2,
-        fields: [],
-        operation: { kind: "run-draft", draftKey, ...PICK },
-      },
-    });
+    await expect(
+      draftWindowInvoke(RunnerHostInvoke.desktopStateSetItem, 101, {
+        requestId: "choose-model:" + draftKey,
+        admissionId: windows.accounts.current().admissionId,
+        clearRevision: 0,
+        id: { key: RUN_SETTINGS, accountId: ACCOUNT },
+        edit: {
+          version: 2,
+          fields: [],
+          operation: { kind: "run-draft", draftKey, ...PICK },
+        },
+      }),
+    ).resolves.toMatchObject({ outcome: "applied" });
   }
 }
 

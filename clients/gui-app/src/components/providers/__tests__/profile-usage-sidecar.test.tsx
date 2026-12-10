@@ -192,7 +192,7 @@ describe("ProfileUsageSidecar states", () => {
     expect(await screen.findByText("Usage unavailable")).toBeDefined();
     expect(
       screen.getByText(
-        "Chats here sign in with CLAUDE_CODE_OAUTH_TOKEN instead of your Claude login.",
+        "Agents here sign in with CLAUDE_CODE_OAUTH_TOKEN instead of your Claude login.",
       ),
     ).toBeDefined();
   });
@@ -222,7 +222,7 @@ describe("ProfileUsageSidecar states", () => {
     );
     expect(
       await screen.findByText(
-        "Chats here are billed to GEMINI_API_KEY, not your Antigravity plan, so there are no plan limits to show.",
+        "Agents here are billed to GEMINI_API_KEY, not your Antigravity plan, so there are no plan limits to show.",
       ),
     ).toBeDefined();
   });

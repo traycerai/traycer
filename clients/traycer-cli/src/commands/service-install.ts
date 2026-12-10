@@ -61,11 +61,10 @@ export interface ServiceInstallArgs {
   readonly runAsAdministrator: boolean;
   readonly desktopRegisterOverPark?: boolean;
   /**
-   * The one host process this command may stop or boot out, or null for
-   * whichever runs (`host/restart-target-guard.ts`). Desktop passes it on the
-   * takeover its force restart's re-register fallback can reach.
+   * A confirmed restart targets one process. An automatic start requires an
+   * empty host slot through takeover. A null target leaves the choice to the service.
    */
-  readonly expectedHost: RestartTargetHost | null;
+  readonly expectedHost: RestartTargetHost | "down" | null;
   /** See `HostApplyArgs.attemptAdoption`. `null` for an ordinary invocation. */
   readonly attemptAdoption: string | null;
   /**

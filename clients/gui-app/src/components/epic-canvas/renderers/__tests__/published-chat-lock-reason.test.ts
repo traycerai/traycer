@@ -187,7 +187,7 @@ describe("publishedChatLockReason", () => {
       expect(reason).toBe(
         ownerIsReachable
           ? "Showing the last published copy of this agent, which lives on Team computer. That host needs an update to read its live history."
-          : "This chat's host isn't available — showing the last published copy.",
+          : "This agent's host isn't available — showing the last published copy.",
       );
     }
   });
@@ -701,7 +701,7 @@ describe("replicaChatLockReason", () => {
       expect(reason).toBe(
         ownerIsReachable
           ? "Showing this device's synced copy of this agent, which lives on Team computer."
-          : "This chat's host isn't available — showing this device's synced copy.",
+          : "This agent's host isn't available — showing this device's synced copy.",
       );
     }
   });

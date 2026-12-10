@@ -120,7 +120,7 @@ function RunningBody(props: RunningBodyProps): ReactNode {
       <p className="text-sm text-muted-foreground">
         {isRemote
           ? "A migration is running in another window. Please wait - it will finish shortly."
-          : "Moving your local tasks and epics to the cloud. Please don't close the app."}
+          : "Moving your local tasks to the cloud. Please don't close the app."}
       </p>
       <div className="flex items-center gap-3 rounded-md border border-border/60 bg-muted/40 px-3 py-2">
         <AgentSpinningDots
@@ -186,5 +186,5 @@ function progressLabel(
   if (totals === null) {
     return "Counting items…";
   }
-  return `tasks ${taskChainsSeen(counts)}/${totals.totalTaskChains}, epics ${epicsSeen(counts)}/${totals.totalLocalEpics}`;
+  return `Legacy task chains ${taskChainsSeen(counts)}/${totals.totalTaskChains}, tasks ${epicsSeen(counts)}/${totals.totalLocalEpics}`;
 }
