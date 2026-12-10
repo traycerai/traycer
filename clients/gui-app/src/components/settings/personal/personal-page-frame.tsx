@@ -128,7 +128,11 @@ export function PersonalPageFrame(props: {
       </CloudPageFrame>
     );
   }
-  if (pick.kind === "personal" && CLOUD_ONLY_SECTIONS.has(props.section)) {
+  if (
+    pick.kind === "personal" &&
+    (CLOUD_ONLY_SECTIONS.has(props.section) ||
+      props.section === "agent-memories")
+  ) {
     return (
       <CloudPageFrame
         section={props.section}
@@ -406,6 +410,23 @@ function PersonalPageFrameForKinds(props: {
     </PersonalPageContext.Provider>
   );
 }
+
+/** The selected Personal Memories page's proven computer supplies its notices. */
+export function PersonalMemoriesComputerStatus(props: {
+  readonly children: ReactNode;
+}): ReactNode {
+  const pick = useEnvironmentPick();
+  const environment = useWindowHostEnvironmentState(MEMORY_ITEM_KINDS);
+  return (
+    <PersonalPageContext.Provider
+      value={{ ...environment, section: "agent-memories", pick }}
+    >
+      {props.children}
+    </PersonalPageContext.Provider>
+  );
+}
+
+const MEMORY_ITEM_KINDS: ReadonlySet<string> = new Set(["agent_memory"]);
 
 /**
  * The read-only page's note, outside the inert region so it stays readable

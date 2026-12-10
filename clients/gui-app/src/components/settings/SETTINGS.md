@@ -956,11 +956,14 @@ Account; the rest is the app itself.
     current (`agent_memory`, key `memory`; the route and section id stay
     `agent-memories`). Its own page rather than a Permissions tab, because
     Permissions is what an agent may do inside a task and this is what it
-    carries between tasks. Read from the configuration on its own pages and
-    from `config.agentMemories.get` otherwise, the same two sources as
-    Browser agent access; the switch sits behind `useHostMethodSupport` on
-    both `config.agentMemories.get` and `.set`, so a host that cannot honour
-    it shows a disabled row rather than a flip that fails. Editing follows
+    carries between tasks. The same row reads `config.agentMemories.get` when
+    the window's reachable computer runs the selected configuration and its
+    revision-capable response names that configuration. A missing or unreadable
+    item revision refuses an edit based on that computer's value. Otherwise the
+    row reads the selected configuration's service row and saves against that
+    row's revision. A Local pick keeps its computer's own route and requires both
+    `config.agentMemories.get` and `.set`; an unsupported Local host shows a
+    disabled row. Editing follows
     the configuration's own authority (`useCanEditConfiguration()`), which is
     what the item-write route enforces; a viewer reads On/Off as text.
     `.set` answers `{enabled, state, revision, environmentId, uploadId}`.
@@ -1293,7 +1296,7 @@ every needs-choice row has Keep on this computer or Remove from this computer.
 
 **Personal ▸ Notices** (`personal/personal-page-notices.tsx`).
 In a Personal page's header, for the item kinds the
-page edits (Memories edits `agent_memory`): each convergence notice from `environment.notices`
+page edits (Memories edits `agent_memory` when this computer runs Personal): each convergence notice from `environment.notices`
 ("LOG_LEVEL from dev-box now applies everywhere.", or "from the dashboard")
 with Undo (`environment.undo`, with the grant) while `undoAvailable`. A variable
 is saved as typed, whatever its name or value, on
@@ -1313,8 +1316,8 @@ The exception is a host whose version still layers own values: one it already
 holds stays in effect there until the host updates, and the app neither shows
 nor clears it. A team's host shows no
 notices: its Personal pages are read-only (`inert`) under the team line,
-like a host whose version predates these settings. That covers every page that
-saves an item kind through the computer, Memories included, and on Permissions
+like a host whose version predates these settings. That covers pages that
+save an item kind through the computer, and on Permissions
 the Browser tab alone (`PersonalReadOnlyRegion`): the rest of that page saves no
 item kind. Such a host would save the change to the environment it serves,
 which on a team's computer is the team's.

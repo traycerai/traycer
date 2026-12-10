@@ -1,8 +1,11 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ConfigAgentMemoriesResponse } from "@traycer/protocol/host/config/schemas";
 import type { EnvironmentStatusResponseV12 } from "@traycer/protocol/host/environment-schemas";
+import { settingsSaveItemEdit } from "@traycer/protocol/host/environment/settings-save-mapping";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -14,7 +17,9 @@ import { EnvironmentHostBinding } from "@/components/settings/environment/enviro
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { SettingsRow } from "@/components/settings/settings-row";
-import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
+import { useEnvironmentHostReadQuery } from "@/hooks/bots/use-environment-host-read-query";
+import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-reads";
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import {
   hostClientUnavailableError,
@@ -22,26 +27,44 @@ import {
   useHostQueryEntryHash,
   useHostQueryWithResponseMap,
 } from "@/hooks/host/use-host-query";
-import { readHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
+import {
+  readHostReadiness,
+  useReactiveHostReadiness,
+} from "@/hooks/host/use-reactive-host-readiness";
 import { useSettingsSave } from "@/hooks/environment/use-settings-save";
-import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
+import {
+  pressedSignInEnded,
+  useCloudSavePress,
+  useEnvironmentCloud,
+} from "@/hooks/environment/use-environment-cloud";
 import { useHostScopedMutationForClient } from "@/hooks/host/use-host-scoped-mutation";
 import { trackSettingChanged } from "@/lib/analytics";
 import { configMutationKeys } from "@/lib/query-keys";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import { ConfigurationWriteFeedback } from "@/components/settings/environment/configuration-write-feedback";
-import { configurationWriteIssue } from "@/components/settings/environment/configuration-write-issue";
+import {
+  configurationWriteIssue,
+  type ConfigurationWriteIssue,
+} from "@/components/settings/environment/configuration-write-issue";
 import {
   useCanEditConfiguration,
   useConfigurationIsPersonal,
   useConfigurationSource,
+  type ConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
 import { useEnvironmentAgentMemoriesQuery } from "@/hooks/environment/team/use-agent-memories-query";
 import { useConfigurationItemMutations } from "@/hooks/environment/team/use-configuration-item-mutations";
 import { ConfigurationReadFailed } from "@/components/settings/environment/team-read-failed";
-import { useBoundedRead } from "@/hooks/environment/team/use-bounded-read";
+import {
+  useBoundedRead,
+  type BoundedRead,
+} from "@/hooks/environment/team/use-bounded-read";
 import { usePickedTeamLabel } from "@/components/settings/environment/team-pick-label";
 import { HostReadFailure } from "@/components/settings/host-scope/host-scope-gate";
+import { PersonalMemoriesComputerStatus } from "@/components/settings/personal/personal-page-frame";
+import { useRereadOnStaleWrite } from "@/hooks/environment/use-reread-on-stale-write";
+import { staleWriteMessage } from "@/lib/environment/stale-write";
+import { useSaveNotice } from "@/hooks/environment/use-save-notice";
 
 const AGENT_MEMORIES_GET = "config.agentMemories.get";
 const AGENT_MEMORIES_SET = "config.agentMemories.set";
@@ -50,6 +73,66 @@ const SAVED_KINDS = ["agent_memory"] as const;
 interface ConfirmationSnapshot<T> {
   readonly response: T;
   readonly attempt: symbol | null | undefined;
+}
+
+interface AgentMemoryObservation {
+  readonly client: HostClient<HostRpcRegistry>;
+  readonly hostId: string | null;
+  readonly queryRead: ConfigAgentMemoriesResponse | undefined;
+  readonly active: boolean;
+  readonly read: ConfigAgentMemoriesResponse | undefined;
+  readonly progress: AgentMemoryWriteProgress;
+}
+
+function shownMemoryObservation(input: {
+  readonly observation: AgentMemoryObservation | null;
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly hostId: string | null;
+  readonly source: ConfigurationSource;
+  readonly queryRead: ConfigAgentMemoriesResponse | undefined;
+}): AgentMemoryObservation | null {
+  const { observation, client, hostId, source, queryRead } = input;
+  if (
+    observation === null ||
+    observation.client !== client ||
+    observation.hostId !== hostId
+  )
+    return null;
+  if (
+    source.kind === "pool" &&
+    observation.read?.environmentId !== source.environmentId
+  )
+    return null;
+  return observation.active || observation.queryRead === queryRead
+    ? observation
+    : null;
+}
+
+function memoryReadPlacement(input: {
+  readonly source: ConfigurationSource;
+  readonly read: ConfigAgentMemoriesResponse | undefined;
+  readonly queryRead: ConfigAgentMemoriesResponse | undefined;
+  readonly hostMode: boolean;
+}): {
+  readonly legacyEnvironment: boolean;
+  readonly hostMismatch: boolean;
+  readonly serviceMode: boolean;
+} {
+  if (input.source.kind === "host")
+    return {
+      legacyEnvironment: false,
+      hostMismatch: false,
+      serviceMode: false,
+    };
+  const legacyEnvironment = input.read?.itemRevision === "legacy";
+  const hostMismatch =
+    input.queryRead !== undefined &&
+    input.queryRead.environmentId !== input.source.environmentId;
+  return {
+    legacyEnvironment,
+    hostMismatch,
+    serviceMode: !input.hostMode || legacyEnvironment || hostMismatch,
+  };
 }
 
 /** Reverted cancellation can return old data; only this attempt can confirm. */
@@ -67,86 +150,15 @@ function confirmationData<T>(
  * Settings ▸ Memories: whether the configuration's agents are shown its
  * shared memories and keep them current.
  *
- * The memories belong to the configuration, not to a computer, so the switch
- * is read and written where the rest of the configuration is - from the
- * configuration itself on its own pages, and from the window's host otherwise
- * (`EnvironmentHostBinding` re-provides the binding `useHostClient()` names).
- * Personal and a team are separate configurations and so are separate
- * answers; nothing here can reach across them.
+ * The row shows the computer's applied value when it serves the selected
+ * configuration, and the configuration's service value otherwise. Its save
+ * uses the revision of the value that was shown.
  */
 export function AgentMemoriesSettingsPanel(): ReactNode {
-  const source = useConfigurationSource();
-  const personal = useConfigurationIsPersonal();
-  const teamName =
-    usePickedTeamLabel(source.kind === "pool" ? source.environmentId : "") ??
-    "this team";
   return (
-    <SettingsPanelShell
-      title={AGENT_MEMORIES.page.label}
-      description={
-        source.kind === "pool" && !personal
-          ? `What ${teamName}'s agents carry from one task to the next, on every host running ${teamName}.`
-          : "What your agents carry from one task to the next, on every computer and sandbox running this configuration."
-      }
-      bodyClassName="flex flex-col gap-3 overflow-visible rounded-none border-none bg-transparent"
-    >
-      {/* No group heading: the page has one row, and the group's title would
-          only repeat the page's own. */}
-      <SettingsGroup
-        group={AGENT_MEMORIES.definitions.memories}
-        showTitle={false}
-        tone="default"
-        dataTestId="settings-agent-memories"
-        fill={false}
-      >
-        {source.kind === "pool" ? (
-          <TeamAgentMemoriesRow />
-        ) : (
-          <EnvironmentHostBinding>
-            <HostAgentMemories />
-          </EnvironmentHostBinding>
-        )}
-      </SettingsGroup>
-    </SettingsPanelShell>
-  );
-}
-
-/** The host's row, read beneath the binding of the computer the pick names. */
-function HostAgentMemories(): ReactNode {
-  const hostId = useAddressableHostId();
-  // BOTH methods, because they negotiate independently: the row is an
-  // interactive switch, so a host that could answer `get` but not `set` would
-  // render a control whose every flip fails. Two statements, not one `&&`:
-  // short-circuiting a hook call is a rules-of-hooks violation.
-  const getSupported = useHostMethodSupport(hostId, AGENT_MEMORIES_GET);
-  const setSupported = useHostMethodSupport(hostId, AGENT_MEMORIES_SET);
-  const supported =
-    getSupported === null || setSupported === null
-      ? null
-      : getSupported && setSupported;
-  return <HostAgentMemoriesRow supported={supported} />;
-}
-
-function HostAgentMemoriesRow(props: {
-  readonly supported: boolean | null;
-}): ReactNode {
-  if (props.supported === true) return <AgentMemoriesRow />;
-  return (
-    <SettingsRow
-      row={AGENT_MEMORIES.definitions.traycerMemories}
-      status={
-        props.supported === false
-          ? "Update this host to change this setting."
-          : undefined
-      }
-      control={
-        <Switch
-          checked={false}
-          disabled
-          aria-label={AGENT_MEMORIES.definitions.traycerMemories.label}
-        />
-      }
-    />
+    <EnvironmentHostBinding>
+      <AgentMemoriesPlacement />
+    </EnvironmentHostBinding>
   );
 }
 
@@ -183,16 +195,150 @@ function hostRowStatus(input: {
   }
 }
 
-/**
- * Rendered ONLY under a positive `useHostMethodSupport` for both the getter
- * and the setter, which is what makes `useHostClient()` safe here: a host that
- * advertised the methods has a binding.
- */
-function AgentMemoriesRow(): ReactNode {
+/** Select the window computer only after its binding names this environment. */
+function AgentMemoriesPlacement(): ReactNode {
   const client = useHostClient();
+  const source = useConfigurationSource();
+  const hostId = useRequesterHostId(client);
+  const readiness = useReactiveHostReadiness(client);
+  const { put } = useConfigurationItemMutations();
+  const [hostWrites, setHostWrites] = useState(0);
+  const hostWritesRef = useRef(0);
+  const serviceWriteRef = useRef(false);
+  const saveNotice = useSaveNotice();
+  const capturePress = useCloudSavePress();
+  const issue =
+    put.data === undefined ? null : configurationWriteIssue(put.data);
+  const getSupported = useHostMethodSupport(hostId, AGENT_MEMORIES_GET);
+  const setSupported = useHostMethodSupport(hostId, AGENT_MEMORIES_SET);
+  const supported =
+    getSupported === null || setSupported === null
+      ? null
+      : getSupported && setSupported;
+  const placement = useEnvironmentHostReadQuery(
+    client,
+    hostId,
+    source.kind === "pool" && hostId !== null,
+  );
+  const selectedEnvironmentId =
+    source.kind === "pool" ? source.environmentId : null;
+  const computerRunsEnvironment =
+    source.kind === "pool" &&
+    placement.kind === "binding" &&
+    !placement.query.isError &&
+    placement.query.data?.environment.environmentId === source.environmentId;
+  const hostMode =
+    source.kind === "host" ||
+    (computerRunsEnvironment && supported === true && readiness.canExecute);
+  function beginHostWrite(): boolean {
+    if (hostWritesRef.current !== 0 || serviceWriteRef.current) return false;
+    hostWritesRef.current += 1;
+    setHostWrites(hostWritesRef.current);
+    return true;
+  }
+  function endHostWrite(): void {
+    hostWritesRef.current -= 1;
+    setHostWrites(hostWritesRef.current);
+  }
+  function saveService(input: {
+    readonly environmentId: string;
+    readonly enabled: boolean;
+    readonly revision: number | null;
+  }): void {
+    if (hostWritesRef.current !== 0 || serviceWriteRef.current) return;
+    const mapped = settingsSaveItemEdit(
+      { method: AGENT_MEMORIES_SET, request: { enabled: input.enabled } },
+      { rows: [], hostOs: null },
+    );
+    if (mapped.kind !== "proposal" || mapped.edit.operation !== "put")
+      throw new Error("Could not map the Memories setting");
+    const notice = saveNotice();
+    const pressed = capturePress(null);
+    serviceWriteRef.current = true;
+    put.mutate(
+      {
+        environmentId: input.environmentId,
+        kind: mapped.edit.kind,
+        key: mapped.edit.key,
+        os: mapped.edit.os,
+        value: mapped.edit.value,
+        revision: input.revision,
+        from: null,
+      },
+      {
+        onSettled: () => {
+          serviceWriteRef.current = false;
+        },
+        onSuccess: (answer) => {
+          if (
+            answer.outcome !== "conflict" ||
+            pressedSignInEnded(pressed) ||
+            !notice.shows()
+          )
+            return;
+          const shown = toast.info(
+            staleWriteMessage({
+              changedBy: { kind: "dashboard" },
+              currentRevision: answer.current?.revision ?? null,
+            }),
+          );
+          notice.hold(() => toast.dismiss(shown));
+        },
+      },
+    );
+  }
+  return (
+    <AgentMemoriesRow
+      key={JSON.stringify([hostId, selectedEnvironmentId, hostMode])}
+      hostMode={hostMode}
+      supported={supported}
+      saveService={saveService}
+      servicePending={put.isPending}
+      hostPending={hostWrites !== 0}
+      beginHostWrite={beginHostWrite}
+      endHostWrite={endHostWrite}
+      issue={issue}
+    />
+  );
+}
+
+interface AgentMemoriesRowProps {
+  readonly hostMode: boolean;
+  readonly supported: boolean | null;
+  readonly saveService: (input: {
+    readonly environmentId: string;
+    readonly enabled: boolean;
+    readonly revision: number | null;
+  }) => void;
+  readonly servicePending: boolean;
+  readonly hostPending: boolean;
+  readonly beginHostWrite: () => boolean;
+  readonly endHostWrite: () => void;
+  readonly issue: ConfigurationWriteIssue;
+}
+
+function AgentMemoriesRow(props: AgentMemoriesRowProps): ReactNode {
+  const client = useHostClient();
+  const source = useConfigurationSource();
+  const selectedEnvironmentId =
+    source.kind === "pool" ? source.environmentId : null;
+  const hostId = useRequesterHostId(client);
+  const {
+    hostMode,
+    supported,
+    saveService,
+    servicePending,
+    hostPending: hostWritePending,
+    beginHostWrite,
+    endHostWrite,
+    issue,
+  } = props;
+  const cloudQuery = useEnvironmentAgentMemoriesQuery(false);
   const prepareSave = useSettingsSave(client, SAVED_KINDS);
   const cloudSource = useEnvironmentCloud();
   const queryClient = useQueryClient();
+  const readEpisode = useRef(0);
+  const pressedEpisode = useRef(0);
   const entryHash = useHostQueryEntryHash({
     cacheKeyIdentity: undefined,
     client,
@@ -239,15 +385,26 @@ function AgentMemoriesRow(): ReactNode {
     // stale without launching a parallel fetch; reopening before confirmation
     // must re-read even inside the normal cache freshness window.
     invalidateMethods: [],
-    captureContext: () => entryHash,
-    onSettled: (_hostId, capturedEntryHash) => {
+    captureContext: () => ({ entryHash, episode: pressedEpisode.current }),
+    onSettled: (_hostId, captured) => {
+      endHostWrite();
+      if (captured.episode !== readEpisode.current) {
+        const capturedEntry = {
+          predicate: (entry: { queryHash: string }) =>
+            entry.queryHash === captured.entryHash,
+        };
+        void queryClient
+          .cancelQueries(capturedEntry)
+          .then(() => queryClient.invalidateQueries(capturedEntry));
+        return;
+      }
       // Cancel first: an older GET could otherwise clear this invalidation
       // after an uncertain write, or restore its pre-fetch snapshot on unmount.
       void queryClient.cancelQueries({
-        predicate: (entry) => entry.queryHash === capturedEntryHash,
+        predicate: (entry) => entry.queryHash === captured.entryHash,
       });
       void queryClient.invalidateQueries({
-        predicate: (entry) => entry.queryHash === capturedEntryHash,
+        predicate: (entry) => entry.queryHash === captured.entryHash,
         refetchType: "none",
       });
     },
@@ -263,17 +420,14 @@ function AgentMemoriesRow(): ReactNode {
     // One `get` per open; the cached answer shows until it lands. A write's
     // read is published here only once the host has reached it, so this read
     // agrees with it or is newer.
-    options: { enabled: true, refetchOnMount: "always" },
+    options: {
+      enabled: hostMode && supported === true,
+      refetchOnMount: "always",
+    },
   });
-  const hostId = client.getActiveHostId();
-  const [observation, setObservation] = useState<{
-    readonly client: HostClient<HostRpcRegistry>;
-    readonly hostId: string | null;
-    readonly queryRead: ConfigAgentMemoriesResponse | undefined;
-    readonly active: boolean;
-    readonly read: ConfigAgentMemoriesResponse | undefined;
-    readonly progress: AgentMemoryWriteProgress;
-  } | null>(null);
+  const [observation, setObservation] = useState<AgentMemoryObservation | null>(
+    null,
+  );
   const observer = useRef<{
     readonly client: HostClient<HostRpcRegistry>;
     readonly live: () => boolean;
@@ -342,29 +496,54 @@ function AgentMemoriesRow(): ReactNode {
     method: "environment.status",
     params: {},
   });
-  useEffect(
-    () => () => {
-      observer.current?.stop();
-      observer.current = null;
-    },
-    [client],
-  );
   // Replacing the requester retires its observation, even for the same host.
   // A terminal observation bridges the cached read from before submission.
   // Once the real query receives another snapshot it owns the row again.
-  const shown =
-    observation?.client === client &&
-    observation.hostId === hostId &&
-    (observation.active || observation.queryRead === query.data)
-      ? observation
-      : null;
+  const shown = shownMemoryObservation({
+    observation,
+    client,
+    hostId,
+    source,
+    queryRead: query.data,
+  });
   const read = shown?.read ?? query.data;
+  const { legacyEnvironment, hostMismatch, serviceMode } = memoryReadPlacement({
+    source,
+    read,
+    queryRead: query.data,
+    hostMode,
+  });
+  useEffect(() => {
+    readEpisode.current += 1;
+    return () => {
+      readEpisode.current += 1;
+      observer.current?.stop();
+      observer.current = null;
+      setObservation(null);
+    };
+  }, [client, hostMode, selectedEnvironmentId, serviceMode]);
+  const cloudRead = useBoundedRead({
+    isPending: serviceMode && cloudQuery.isPending,
+    isError: serviceMode && cloudQuery.isError,
+    refetch: cloudQuery.refetch,
+  });
+  const observeHost = source.kind === "pool" && hostMode && !legacyEnvironment;
+  useEnvironmentStatusRead(
+    observeHost ? client : null,
+    observeHost ? hostId : null,
+    observeHost,
+  );
 
   function submit(asked: boolean): void {
+    if (!beginHostWrite()) return;
+    pressedEpisode.current = readEpisode.current;
     observer.current?.stop();
     const controller = new AbortController();
     const expiresAt = Date.now() + AGENT_MEMORY_CONFIRM_BOUND_MS;
-    const environmentId = read?.environmentId ?? null;
+    const environmentId =
+      source.kind === "pool"
+        ? source.environmentId
+        : (read?.environmentId ?? null);
     let timer: number | null = null;
     let deadline: number | null = null;
     let latestRead = read;
@@ -604,107 +783,228 @@ function AgentMemoriesRow(): ReactNode {
     );
   }
 
+  const activeHostMode = hostMode && !serviceMode;
+  useRereadOnStaleWrite(
+    source.kind === "pool" && activeHostMode ? hostId : null,
+    null,
+  );
   return (
-    <SettingsRow
-      row={AGENT_MEMORIES.definitions.traycerMemories}
-      status={
-        <HostReadFailure scope="picked" error={query.error} form="line">
-          {hostRowStatus({
-            readFailed: query.isError,
-            progress: shown?.progress ?? { kind: "settled" },
-          })}
-        </HostReadFailure>
-      }
-      control={
-        <div className="flex items-center gap-2">
-          <Switch
-            checked={read?.enabled === true}
-            disabled={query.isPending || query.isError || setEnabled.isPending}
-            aria-label={AGENT_MEMORIES.definitions.traycerMemories.label}
-            onCheckedChange={(next) => {
-              trackSettingChanged("agent-memories", "useTraycerMemories");
-              submit(next);
-            }}
-          />
-          {setEnabled.isPending ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-            />
-          ) : null}
-        </div>
-      }
+    <AgentMemoriesPresentation
+      activeHostMode={activeHostMode}
+      hostMode={hostMode}
+      serviceMode={serviceMode}
+      hostMismatch={hostMismatch}
+      selectedEnvironmentId={selectedEnvironmentId}
+      supported={supported}
+      read={read}
+      query={query}
+      cloudQuery={cloudQuery}
+      cloudRead={cloudRead}
+      progress={shown?.progress ?? { kind: "settled" }}
+      hostMutationPending={setEnabled.isPending}
+      servicePending={servicePending}
+      hostWritePending={hostWritePending}
+      issue={issue}
+      submit={submit}
+      saveService={saveService}
     />
   );
 }
 
-/**
- * A configuration's own page. Editing follows the configuration's own
- * authority: a viewer reads the state as text, and everyone the
- * configuration lets write items may flip it.
- */
-function TeamAgentMemoriesRow(): ReactNode {
+interface AgentMemoriesPresentationProps {
+  readonly activeHostMode: boolean;
+  readonly hostMode: boolean;
+  readonly serviceMode: boolean;
+  readonly hostMismatch: boolean;
+  readonly selectedEnvironmentId: string | null;
+  readonly supported: boolean | null;
+  readonly read: ConfigAgentMemoriesResponse | undefined;
+  readonly query: {
+    readonly isPending: boolean;
+    readonly isError: boolean;
+    readonly error: HostRpcError | null;
+  };
+  readonly cloudQuery: {
+    readonly data:
+      | { readonly enabled: boolean; readonly revision: number | null }
+      | undefined;
+  };
+  readonly cloudRead: BoundedRead;
+  readonly progress: AgentMemoryWriteProgress;
+  readonly hostMutationPending: boolean;
+  readonly servicePending: boolean;
+  readonly hostWritePending: boolean;
+  readonly issue: ConfigurationWriteIssue;
+  readonly submit: (asked: boolean) => void;
+  readonly saveService: AgentMemoriesRowProps["saveService"];
+}
+
+function AgentMemoriesPresentation(
+  props: AgentMemoriesPresentationProps,
+): ReactNode {
   const source = useConfigurationSource();
+  const personal = useConfigurationIsPersonal();
+  const teamName =
+    usePickedTeamLabel(source.kind === "pool" ? source.environmentId : "") ??
+    "this team";
   const canEdit = useCanEditConfiguration();
-  const query = useEnvironmentAgentMemoriesQuery(false);
-  const read = useBoundedRead(query);
-  const { put } = useConfigurationItemMutations();
-  const issue =
-    put.data === undefined ? null : configurationWriteIssue(put.data);
-  let control: ReactNode = null;
-  if (read.pending)
-    control = <span className="text-ui-xs text-muted-foreground">Loading</span>;
-  else if (query.data !== undefined) {
-    const data = query.data;
-    control = canEdit ? (
-      <div className="flex items-center gap-2">
-        <Switch
-          checked={data.enabled}
-          disabled={put.isPending}
-          aria-label={AGENT_MEMORIES.definitions.traycerMemories.label}
-          onCheckedChange={(enabled) => {
-            if (source.kind !== "pool") return;
-            put.mutate({
-              environmentId: source.environmentId,
-              kind: "agent_memory",
-              key: "memory",
-              os: null,
-              value: { enabled },
-              revision: data.revision,
-              from: null,
-            });
-          }}
-        />
-        {put.isPending ? (
-          <AgentSpinningDots
-            className={undefined}
-            testId={undefined}
-            variant={undefined}
+  const activeHostMode = props.activeHostMode;
+  const serviceMode = props.serviceMode;
+  const cloudQuery = props.cloudQuery;
+  const hostMutationPending = props.hostMutationPending;
+  const servicePending = props.servicePending;
+  const hostWritePending = props.hostWritePending;
+  const issue = props.issue;
+  const submit = props.submit;
+  const saveService = props.saveService;
+  const { value, disabled } = memorySwitchState(props);
+  const status = memoryStatus(props);
+  const control = (
+    <AgentMemoriesSwitch
+      canEdit={canEdit}
+      value={value}
+      disabled={disabled}
+      busy={hostMutationPending || hostWritePending || servicePending}
+      onChange={(enabled) => {
+        trackSettingChanged("agent-memories", "useTraycerMemories");
+        if (activeHostMode) submit(enabled);
+        else if (source.kind === "pool" && cloudQuery.data !== undefined)
+          saveService({
+            environmentId: source.environmentId,
+            enabled,
+            revision: cloudQuery.data.revision,
+          });
+      }}
+    />
+  );
+  const page = (
+    <SettingsPanelShell
+      title={AGENT_MEMORIES.page.label}
+      description={
+        source.kind === "pool" && !personal
+          ? `What ${teamName}'s agents carry from one task to the next, on every computer and sandbox running ${teamName}.`
+          : "What your agents carry from one task to the next, on every computer and sandbox running this configuration."
+      }
+      bodyClassName="flex flex-col gap-3 overflow-visible rounded-none border-none bg-transparent"
+    >
+      <SettingsGroup
+        group={AGENT_MEMORIES.definitions.memories}
+        showTitle={false}
+        tone="default"
+        dataTestId="settings-agent-memories"
+        fill={false}
+      >
+        <div className="flex flex-col gap-2">
+          <SettingsRow
+            row={AGENT_MEMORIES.definitions.traycerMemories}
+            status={status}
+            control={control}
           />
-        ) : null}
-      </div>
-    ) : (
+          {serviceMode && issue?.kind !== "conflict" ? (
+            <ConfigurationWriteFeedback issue={issue} />
+          ) : null}
+        </div>
+      </SettingsGroup>
+    </SettingsPanelShell>
+  );
+  const personalComputer = isPersonalMemoryComputer(props, personal);
+  return personalComputer ? (
+    <PersonalMemoriesComputerStatus>{page}</PersonalMemoriesComputerStatus>
+  ) : (
+    page
+  );
+}
+
+function memorySwitchState(props: AgentMemoriesPresentationProps): {
+  readonly value: boolean | undefined;
+  readonly disabled: boolean;
+} {
+  const hostPending =
+    props.activeHostMode &&
+    (props.supported === null || (props.supported && props.query.isPending));
+  const unavailable = props.activeHostMode && props.supported === false;
+  let value = props.cloudQuery.data?.enabled;
+  if (props.activeHostMode)
+    value = unavailable ? undefined : props.read?.enabled;
+  return {
+    value,
+    disabled:
+      hostPending ||
+      props.cloudRead.pending ||
+      unavailable ||
+      props.servicePending ||
+      props.hostWritePending ||
+      (props.activeHostMode &&
+        (props.query.isError || props.hostMutationPending)),
+  };
+}
+
+function memoryStatus(props: AgentMemoriesPresentationProps): ReactNode {
+  if (props.serviceMode && props.cloudRead.failed)
+    return (
+      <ConfigurationReadFailed
+        page="memories"
+        onRetry={props.cloudRead.retry}
+      />
+    );
+  if (props.activeHostMode && props.supported === false)
+    return "Update this host to change this setting.";
+  if (props.activeHostMode && props.supported === true)
+    return (
+      <HostReadFailure scope="picked" error={props.query.error} form="line">
+        {hostRowStatus({
+          readFailed: props.query.isError,
+          progress: props.progress,
+        })}
+      </HostReadFailure>
+    );
+  return SETTING_STATUS;
+}
+
+function isPersonalMemoryComputer(
+  props: AgentMemoriesPresentationProps,
+  personal: boolean,
+): boolean {
+  return (
+    personal &&
+    props.hostMode &&
+    !props.hostMismatch &&
+    props.read !== undefined &&
+    props.read.environmentId === props.selectedEnvironmentId
+  );
+}
+
+interface AgentMemoriesSwitchProps {
+  readonly canEdit: boolean;
+  readonly value: boolean | undefined;
+  readonly disabled: boolean;
+  readonly busy: boolean;
+  readonly onChange: (enabled: boolean) => void;
+}
+
+function AgentMemoriesSwitch(props: AgentMemoriesSwitchProps): ReactNode {
+  const { canEdit, value, disabled, busy, onChange } = props;
+  if (!canEdit && value !== undefined)
+    return (
       <span className="text-ui-sm text-muted-foreground">
-        {data.enabled ? "On" : "Off"}
+        {value ? "On" : "Off"}
       </span>
     );
-  }
-
   return (
-    <div className="flex flex-col gap-2">
-      <SettingsRow
-        row={AGENT_MEMORIES.definitions.traycerMemories}
-        status={
-          read.failed ? (
-            <ConfigurationReadFailed page="memories" onRetry={read.retry} />
-          ) : (
-            SETTING_STATUS
-          )
-        }
-        control={control}
+    <div className="flex items-center gap-2">
+      <Switch
+        checked={value === true}
+        disabled={!canEdit || disabled || value === undefined}
+        aria-label={AGENT_MEMORIES.definitions.traycerMemories.label}
+        onCheckedChange={onChange}
       />
-      <ConfigurationWriteFeedback issue={issue} />
+      {busy ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId={undefined}
+          variant={undefined}
+        />
+      ) : null}
     </div>
   );
 }
