@@ -373,7 +373,7 @@ async function putFile(input: {
     const bytesBase64 = await untilAborted(bytesToBase64Async(bytes), signal);
     if (!fileUploadIsCurrent(signal, press)) return "cancelled";
     const response = await untilAborted(
-      sendOnPress(press, "drafts.putBlob", () =>
+      sendOnPress(press, "drafts.putBlob", null, () =>
         put({
           target,
           request: {
