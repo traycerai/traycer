@@ -673,7 +673,7 @@ describe("the Agents tree's local rows: the reach mark comes from reach alone", 
       screen.getByTestId("epic-sidebar-tree-lock-chat-offline"),
     ).toBeTruthy();
     expect(localRowLabel("chat-offline")).toBe(
-      "Chat chat-offline, e2e-sbx-p1 isn't available — this chat stays readable.",
+      "Chat chat-offline, e2e-sbx-p1 isn't available — this conversation stays readable.",
     );
   });
 

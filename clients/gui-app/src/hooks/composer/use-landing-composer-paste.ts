@@ -283,7 +283,7 @@ export function useLandingComposerPaste(params: {
               title: "Could not attach image",
               message: null,
               code: null,
-              source: "Chat composer",
+              source: "Composer",
             },
           );
         }

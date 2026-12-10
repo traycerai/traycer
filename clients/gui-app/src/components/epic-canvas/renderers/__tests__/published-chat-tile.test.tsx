@@ -146,7 +146,7 @@ describe("PublishedChatTile - doc-replica fallback", () => {
     );
 
     expect(screen.queryByTestId("chat-tile-session-view")).toBeNull();
-    expect(screen.getByText("This chat could not be identified")).toBeTruthy();
+    expect(screen.getByText("This agent could not be identified")).toBeTruthy();
   });
 
   it("keeps today's notice when the cloud read is unpublished and the replica has no content", () => {
@@ -414,9 +414,9 @@ describe("PublishedChatTile - clicked owner identity", () => {
       ),
     ).toBe(true);
     const notice = screen.getByTestId("published-chat-notice");
-    expect(notice.textContent).toContain("This chat could not be identified");
+    expect(notice.textContent).toContain("This agent could not be identified");
     expect(notice.textContent).toContain(
-      "Another chat in this task shares this one's id, so it could not be opened safely. Try opening it from the list again.",
+      "Another agent in this task shares this one's id, so it could not be opened safely. Try opening it from the list again.",
     );
     expect(notice.textContent).not.toContain("other-owner");
     expect(screen.queryByTestId("chat-tile-session-view")).toBeNull();
@@ -653,13 +653,13 @@ describe("PublishedChatTile - Team cloud creator projection", () => {
       const surface = chatTileSessionViewCalls.at(-1);
       expect(surface?.cloudChat).toEqual(expectedCloudChat);
       expect(surface?.readOnlyNotice).toContain(
-        "This chat's host isn't available — showing the last published copy.",
+        "This agent's host isn't available — showing the last published copy.",
       );
     });
     expect(screen.getByRole("button", { name: "Clone agent" })).toBeTruthy();
     expect(
       screen.getByTestId("published-chat-dead-tile-chat-1").textContent,
-    ).toContain("This chat's host isn't available.");
+    ).toContain("This agent's host isn't available.");
     expect(
       screen.getByTestId("published-chat-dead-tile-chat-1").textContent,
     ).not.toContain("another collaborator");
@@ -1360,7 +1360,7 @@ describe("PublishedChatTile - footer ownership", () => {
 
     const footer = renderFooter();
 
-    expect(footer).toContain("This chat's host isn't available");
+    expect(footer).toContain("This agent's host isn't available");
     expect(footer).not.toContain("belongs to another collaborator");
   });
 
@@ -1368,7 +1368,7 @@ describe("PublishedChatTile - footer ownership", () => {
     signInAsAnotherUser();
     environments.list = TEAM_ENVIRONMENTS;
 
-    expect(renderFooter()).toContain("This chat's host isn't available");
+    expect(renderFooter()).toContain("This agent's host isn't available");
   });
 });
 
@@ -1759,7 +1759,7 @@ describe("PublishedChatTile - the sandbox's own state", () => {
     expect(screen.queryByTestId("published-chat-dead-tile-chat-1")).toBeNull();
     const footer = screen.getByTestId("chat-tile-session-view");
     expect(footer.textContent).toBe(
-      "e2e-sbx-p3 was destroyed on Oct 28 at 00:55 after its idle period. Its files are gone; this chat stays readable.",
+      "e2e-sbx-p3 was destroyed on Oct 28 at 00:55 after its idle period. Its files are gone; this conversation stays readable.",
     );
     // Its actions ride in the same line, for the chat's own owner host.
     const actions = within(footer).getByTestId("sandbox-end-actions");
@@ -1899,7 +1899,7 @@ describe("PublishedChatTile - a sandbox chat whose state is not known yet", () =
 
     expect(view.container.textContent).not.toContain("owner-host-1");
     expect(chatTileSessionViewCalls.at(-1)?.readOnlyNotice).toBe(
-      "e2e-sbx-p1 was destroyed on Oct 28 at 01:27 by you. Its files are gone; this chat stays readable.",
+      "e2e-sbx-p1 was destroyed on Oct 28 at 01:27 by you. Its files are gone; this conversation stays readable.",
     );
   });
 });
@@ -2115,7 +2115,7 @@ describe("PublishedChatTile - an unknown sandbox state, for every role", () => {
       );
 
       expect(screen.getByTestId("chat-tile-session-view").textContent).toBe(
-        "e2e-sbx-p1 isn't available — this chat stays readable.",
+        "e2e-sbx-p1 isn't available — this conversation stays readable.",
       );
       expect(
         screen.queryByTestId("published-chat-dead-tile-chat-1"),

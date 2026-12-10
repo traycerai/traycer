@@ -1346,7 +1346,7 @@ describe("<HostSwitcher /> composer mode computers", () => {
       "Linux · 2 vCPU · 4 GB · $0.21 an hour while awake · paid by Acme";
     const compatibility = "Acme pays · Linux compatibility facts";
     const refusal =
-      "Agents here cannot work with the agents on your hosts; the task still shares its files and chats.";
+      "Agents here cannot work with the agents on your hosts; the task still shares its files and agents.";
     renderSwitcher({
       hosts: [LAPTOP, frozen],
       composer: composerMode({

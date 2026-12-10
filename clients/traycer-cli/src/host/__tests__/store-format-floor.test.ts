@@ -1328,13 +1328,13 @@ describe("assertStoreFormatFloorAfterStop", () => {
       "an unplaced target",
       "1.9.0",
       "1.3.0-rc.4",
-      "its chat store format is unknown",
+      "its agent data store format is unknown",
     ],
     [
       "nothing installed",
       "1.2.0",
       null,
-      "no installed build vouches for this machine's chat stores",
+      "no installed build vouches for this machine's agent data stores",
     ],
   ])(
     "names what the formats could not settle with %s",
@@ -1460,9 +1460,9 @@ describe("assertStoreFormatFloorAfterStop", () => {
     const err = thrown as CliError;
     expect(err.code).toBe(CLI_ERROR_CODES.HOST_STORE_FORMAT_FLOOR);
     expect(err.message).toContain(
-      "its chat store format cannot be compared with the installed build's",
+      "its agent data store format cannot be compared with the installed build's",
     );
-    expect(err.message).not.toContain("reads an older chat store format");
+    expect(err.message).not.toContain("reads an older agent data store format");
   });
 
   it("--accept-store-format-loss bypasses the quiescence refusal, and the warn carries the same message", async () => {
@@ -1962,7 +1962,7 @@ describe("the task store floor", () => {
       "It also reads task store format 2, and this machine's task store is at format 4.",
     );
     expect(err.message).toContain(
-      "lose access to those chats and to local tasks.",
+      "lose access to those agents and to local tasks.",
     );
     expect(err.details?.targetTaskStore).toBe(2);
     expect(err.details?.onDiskTaskStore).toBe(4);
@@ -1982,7 +1982,7 @@ describe("the task store floor", () => {
     );
 
     expect(err.message).not.toContain("task store");
-    expect(err.message).toContain("anyway and lose access to those chats.");
+    expect(err.message).toContain("anyway and lose access to those agents.");
     expect(err.details).not.toHaveProperty("targetTaskStore");
   });
 

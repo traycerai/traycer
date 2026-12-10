@@ -693,7 +693,7 @@ describe("<StatusBarProviderSegment /> states", () => {
 
     const text = (await screen.findByRole("tooltip")).textContent;
     expect(text).toContain(
-      "Chats here are billed to ANTHROPIC_API_KEY, not your Claude plan, so there are no plan limits to show.",
+      "Agents here are billed to ANTHROPIC_API_KEY, not your Claude plan, so there are no plan limits to show.",
     );
     expect(text).not.toContain("not available for this account");
   });
@@ -712,7 +712,7 @@ describe("<StatusBarProviderSegment /> states", () => {
     fireEvent.focus(screen.getByTestId("status-bar-provider-tooltip-target"));
 
     expect((await screen.findByRole("tooltip")).textContent).toContain(
-      "Antigravity · Chats here are billed to GEMINI_API_KEY, not your Antigravity plan, so there are no plan limits to show.",
+      "Antigravity · Agents here are billed to GEMINI_API_KEY, not your Antigravity plan, so there are no plan limits to show.",
     );
   });
 

@@ -72,7 +72,7 @@ const LOCAL_MOVE_PAGES: ReadonlyMap<SettingsSectionId, LocalMovePageCopy> =
       {
         title: STORAGE.page.label,
         description: STORAGE.page.description,
-        gain: "Keep chats in the cloud instead of on disk, and clear out tasks nobody has used.",
+        gain: "Keep agents in the cloud instead of on disk, and clear out tasks nobody has used.",
         afterMove: (hostName) =>
           `Move ${hostName} to Personal to choose this once for every computer you use.`,
       },

@@ -19,7 +19,7 @@ You can use panels one at a time, stack them together, or rearrange them around 
 | [Mobile simulators](/panels/simulators) | iOS simulators and Android emulators you and your agents can use. |
 | [Artifacts](/panels/artifacts) | Documents, HTML pages, visual canvases and files. |
 | [Git Diff](/panels/git-diff) | Changed files for a selected worktree. |
-| [Pull Requests](/panels/pull-requests) | Pull requests found in the Task's chats. |
+| [Pull Requests](/panels/pull-requests) | Pull requests from agents in the Task. |
 | [File Tree](/panels/file-tree) | Project files and folders. |
 | [Sharing](/panels/sharing) | People and teams with access to the Task. |
 | [Comments](/panels/comments) | Comment threads for the active artifact. |
@@ -27,7 +27,7 @@ You can use panels one at a time, stack them together, or rearrange them around 
 Three panels appear only when they have something to show:
 
 - **Mobile simulators** appears when this computer can run a simulator or the Task already has one on another machine.
-- **Pull Requests** appears once a pull request is found in the Task's chats.
+- **Pull Requests** appears once a pull request is from agents in the Task.
 - **Comments** appears when you start or open a comment on the active artifact, and stays while a commentable artifact is open.
 
 **File Tree** starts hidden. The other panels are always in the rail unless you hide them. You can turn on **File Tree**, or force any conditional panel to show, from the [rail's right-click menu](#the-rail).
@@ -104,8 +104,8 @@ Right-click a tab in the canvas for:
 | **Split Up**, **Split Down**, **Split Left**, **Split Right** | Move the tab into a new group on that side. |
 | **Copy File Path** | Copy the file's full path. File tabs only. |
 | **Reveal in Sidebar** | Show the tab's item in its sidebar panel. File tabs offer it while **File Tree** is in the rail. |
-| **Usage** | Show the chat's usage. Chat tabs only, when the host supports it. |
-| **On a usage limit or error** | Follow device routing or keep this chat on its current account. See [Per-chat routing](/agents-and-models/usage-limits-and-routing#keep-one-chat-on-its-account). |
+| **Usage** | Show the agent's usage. Available on tabs using the Message interface, when the host supports it. |
+| **On a usage limit or error** | Follow device routing or keep this agent on its current account. See [Per-agent routing](/agents-and-models/usage-limits-and-routing#keep-one-agent-on-its-account). |
 
 ### Pane Opener
 
@@ -130,7 +130,7 @@ Press **Esc** or **Back** to leave a category.
 
 ### Find In A Tile
 
-Every tab has its own find bar. It works in chats, artifacts, files, diffs, terminals (including their scrollback), browser tabs running on this computer, and the agent office. Find isn't available in a browser tab [streamed from another machine](/panels/browsers#tabs-on-another-machine), and while you control one, the find shortcut goes to the page.
+Every tab has its own find bar. It works in conversations, artifacts, files, diffs, terminals (including their scrollback), browser tabs running on this computer, and the agent office. Find isn't available in a browser tab [streamed from another machine](/panels/browsers#tabs-on-another-machine), and while you control one, the find shortcut goes to the page.
 
 - Open it with <kbd>Cmd</kbd> + <kbd>F</kbd> on macOS, or <kbd>Ctrl</kbd> + <kbd>F</kbd> on Windows and Linux. A focused terminal keeps <kbd>Ctrl</kbd> + <kbd>F</kbd> there; use <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>F</kbd> instead.
 - Type to search. Toggle **Match case**, and use **Previous match** and **Next match**, or <kbd>Enter</kbd> and <kbd>Shift</kbd> + <kbd>Enter</kbd>. Press **Esc** to close.

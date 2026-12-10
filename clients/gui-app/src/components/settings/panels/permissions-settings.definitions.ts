@@ -109,7 +109,7 @@ export const PERMISSIONS = defineSettingsSection("permissions", {
       "default permission",
       "default permission mode",
       "permission mode",
-      "new chat",
+      "new agent",
       "new conversation",
       "permissions",
       "approval",

@@ -14,7 +14,7 @@ describe("<LandingTeamChatLine />", () => {
     render(<LandingTeamChatLine owner={{ teamId: "t1", slug: "acme" }} />);
 
     expect(screen.getByTestId("landing-team-first-chat-line").textContent).toBe(
-      "Chats here are visible to everyone in acme",
+      "Agents here are visible to everyone in acme",
     );
   });
 

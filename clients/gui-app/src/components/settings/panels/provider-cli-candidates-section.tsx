@@ -414,18 +414,18 @@ function managedLinesCaption(
   managedPick: ManagedPickMode,
 ): string {
   if (!managedPick.linesMoveChats) {
-    return "New chats use the Managed line you pick; existing chats keep the line they started on.";
+    return "New agents use the Managed line you pick; existing agents keep the line they started on.";
   }
   if (selectionFollowed(selection, managedPick.chatsFollow)) {
-    return "Your chats use the line you pick, including existing ones from their next message.";
+    return "Your agents use the line you pick, including existing ones from their next message.";
   }
   switch (selection.kind) {
     case "bundled":
-      return `New chats use Managed ${String(selection.line ?? DEFAULT_MANAGED_LINE)}.x until you pick one.`;
+      return `New agents use Managed ${String(selection.line ?? DEFAULT_MANAGED_LINE)}.x until you pick one.`;
     case "path":
-      return "New chats use the OpenCode on your PATH until you pick one.";
+      return "New agents use the OpenCode on your PATH until you pick one.";
     case "custom":
-      return `New chats use ${selection.path} until you pick one.`;
+      return `New agents use ${selection.path} until you pick one.`;
   }
 }
 

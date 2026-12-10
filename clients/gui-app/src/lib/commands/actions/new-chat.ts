@@ -298,14 +298,14 @@ function reportChatProjectionWaitExpired(intent: CreatedChatOpenIntent): void {
     "Your new agent hasn't shown up here yet.",
     {
       description:
-        "It was created - this device just hasn't received it yet. It should appear shortly; reopening the Epic re-reads the list.",
+        "It was created - this device just hasn't received it yet. It should appear shortly; reopening the task re-reads the list.",
       id: "chat-projection-wait-expired",
     },
     createReportIssueContext({
       title: "New agent never reached this device",
       message: null,
       code: null,
-      source: "Chat",
+      source: "Agent",
     }),
   );
 }
