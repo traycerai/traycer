@@ -3616,9 +3616,22 @@ describe("a message for an existing chat whose sandbox rests", () => {
   });
 });
 
-// Image bytes are read from IndexedDB on the real event loop, which this
-// file's fake clock does not drive, so a wait on a read yields turns until
-// its result lands (`untilClockless`), touching neither clock.
+/**
+ * Image bytes are read from IndexedDB on the real event loop, which this
+ * file's fake clock does not drive, so a wait on a read yields turns until
+ * its result lands (`untilClockless`), touching neither clock. It stops when
+ * its case ends, so a case that times out never reads a later case's state.
+ */
+async function untilLanded(landed: () => boolean): Promise<void> {
+  const caseState = { ended: false };
+  onTestFinished(() => {
+    caseState.ended = true;
+  });
+  await untilClockless(() => caseState.ended || landed());
+  if (caseState.ended)
+    throw new Error("the case ended before its result landed");
+}
+
 describe("a send whose message carries images, delivered on its sandbox", () => {
   const IMAGE_BYTES = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 7]);
 
@@ -3980,7 +3993,7 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
           );
       });
 
-      await untilClockless(
+      await untilLanded(
         () =>
           !Object.hasOwn(usePendingSandboxSendStore.getState().sends, SEND_ID),
       );
@@ -4065,7 +4078,7 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
       fireEvent.click(
         screen.getByRole("button", { name: "Cancel the message" }),
       );
-      await untilClockless(
+      await untilLanded(
         () =>
           !Object.hasOwn(usePendingSandboxSendStore.getState().sends, SEND_ID),
       );
@@ -4193,7 +4206,7 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     answerHost(SANDBOX_HOST, CODEX_READY);
     mount();
 
-    await untilClockless(() => createChatCalls().length > 0);
+    await untilLanded(() => createChatCalls().length > 0);
     expect(createChatCalls()).toHaveLength(1);
     const { content, attachmentsByHash } = sentMessage();
     const [node] = imageNodes(content);
@@ -4222,7 +4235,7 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     answerHost(SANDBOX_HOST, CODEX_READY);
     mount();
 
-    await untilClockless(() => createChatCalls().length > 0);
+    await untilLanded(() => createChatCalls().length > 0);
     expect(mocks.wire).toEqual([`drafts.putBlob:${hash}`, "epic.createChat"]);
     const { content, attachmentsByHash } = sentMessage();
     expect(attachmentsByHash).toBe(true);
@@ -4231,30 +4244,26 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
   });
 
   it("sends nothing and offers Retry when an image's bytes are nowhere on this device", async () => {
-    const restoreLocks = installImmediateExclusiveLocks();
-    try {
-      seed({
-        ...SEEDED,
-        send: { content: withImage("f".repeat(64)) },
-        phase: "handoff",
-        created: true,
-      });
-      answerHost(SANDBOX_HOST, CODEX_READY);
-      mount();
+    onTestFinished(installImmediateExclusiveLocks());
+    seed({
+      ...SEEDED,
+      send: { content: withImage("f".repeat(64)) },
+      phase: "handoff",
+      created: true,
+    });
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
 
-      await untilClockless(
-        () => (readStagedSandbox(SURFACE)?.failure ?? null) !== null,
-      );
-      expect(readStagedSandbox(SURFACE)?.failure).toEqual({ kind: "not-sent" });
-      expect(createChatCalls()).toEqual([]);
-      const line = screen.getByTestId("sandbox-refusal-line");
-      expect(within(line).getByRole("button", { name: "Retry" })).toBeDefined();
-      expect(
-        within(line).getByRole("button", { name: "Use Task host" }),
-      ).toBeDefined();
-    } finally {
-      restoreLocks();
-    }
+    await untilLanded(
+      () => (readStagedSandbox(SURFACE)?.failure ?? null) !== null,
+    );
+    expect(readStagedSandbox(SURFACE)?.failure).toEqual({ kind: "not-sent" });
+    expect(createChatCalls()).toEqual([]);
+    const line = screen.getByTestId("sandbox-refusal-line");
+    expect(within(line).getByRole("button", { name: "Retry" })).toBeDefined();
+    expect(
+      within(line).getByRole("button", { name: "Use Task host" }),
+    ).toBeDefined();
   });
 });
 
