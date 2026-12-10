@@ -1211,7 +1211,7 @@ describe("NewConversationModalBody mirror line", () => {
     const slot = screen.getByTestId("composer-host-notice");
     expect(slot.getAttribute("data-notice-kind")).toBe("mirror");
     expect(slot.textContent).toContain(
-      "Agents here cannot work with the agents on Acme sandbox; the task still shares its files and chats.",
+      "Agents here cannot work with the agents on Acme sandbox; the task still shares its files and agents.",
     );
     expect(
       composerMirrorLineSeen(

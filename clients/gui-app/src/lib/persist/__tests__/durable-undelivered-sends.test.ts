@@ -492,9 +492,41 @@ describe("undelivered sends on the desktop", () => {
     expect(createdKey).not.toBeNull();
     expect(stored(main, STAGES, surface)).toMatchObject({
       clientRequestId: createdKey,
+      phase: "handoff",
+      createdSandboxId: "sbx-1",
+      createdHostId: SANDBOX_HOST,
+      failure: null,
     });
+    expect(
+      window.staged.useStagedSandboxStore.getState().bySurface[surface],
+    ).toMatchObject({
+      phase: "handoff",
+      createdSandboxId: "sbx-1",
+      createdHostId: SANDBOX_HOST,
+      failure: null,
+    });
+
+    const rejectedWritesBeforeDispatch = fs.rejectedWriteData.length;
     fs.failWrites = true;
     expect(await claim(window, id, "chat-1")).toBe(false);
+    const rejectedDispatches = fs.rejectedWriteData
+      .slice(rejectedWritesBeforeDispatch)
+      .flatMap((data) => {
+        const envelope = z
+          .object({
+            body: z.object({ entries: z.record(z.string(), z.string()) }),
+          })
+          .parse(JSON.parse(data));
+        const sendKey = recordKey(SENDS, id);
+        if (!Object.hasOwn(envelope.body.entries, sendKey)) return [];
+        const serializedSend = envelope.body.entries[sendKey];
+        const send = z
+          .object({ dispatch: z.unknown() })
+          .loose()
+          .parse(JSON.parse(serializedSend));
+        return [send.dispatch];
+      });
+    expect(rejectedDispatches).toContainEqual(dispatchFor("chat-1"));
     fs.failWrites = false;
     await main.close();
     const relaunched = await start(main.directory, nodeUndeliveredSendsFs);

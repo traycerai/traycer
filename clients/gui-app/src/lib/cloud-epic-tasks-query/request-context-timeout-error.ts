@@ -6,9 +6,7 @@
  */
 export class CloudEpicTasksRequestContextTimeoutError extends Error {
   constructor(timeoutMs: number) {
-    super(
-      `Cloud epic tasks request context did not match within ${timeoutMs}ms.`,
-    );
+    super(`Cloud task request context did not match within ${timeoutMs}ms.`);
     this.name = "CloudEpicTasksRequestContextTimeoutError";
   }
 }

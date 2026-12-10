@@ -415,7 +415,7 @@ function hostClientForPendingPoolUnknown(
 }
 
 function sendButton(): HTMLElement {
-  return screen.getByRole("button", { name: "Send to chat" });
+  return screen.getByRole("button", { name: "Send to agent" });
 }
 
 function chooseChatOne(): void {
@@ -453,7 +453,7 @@ afterEach(() => {
   useAuthStore.setState({ status: "signed-out" });
 });
 
-describe("the comment draft box's Send to chat", () => {
+describe("the comment draft box's Send to agent", () => {
   it.each([
     [POOL_HOST_ID, "The comment could not be saved. Try again."],
     ["comment-computer", "Update the host to comment on this artifact."],
@@ -750,7 +750,7 @@ describe("the comment draft box's Send to chat", () => {
   it("is absent on a surface that cannot capture elements", () => {
     storeDraft({});
     renderPopover(null, null);
-    expect(screen.queryByRole("button", { name: "Send to chat" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send to agent" })).toBeNull();
   });
 
   it("is absent on a draft pinned to a canvas point, which has no element", () => {
@@ -759,7 +759,7 @@ describe("the comment draft box's Send to chat", () => {
       anchor: { kind: "canvas-point", page: "flow", x: 1, y: 2, label: "Pin" },
     });
     renderPopover(SURFACE, null);
-    expect(screen.queryByRole("button", { name: "Send to chat" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send to agent" })).toBeNull();
   });
 });
 
@@ -778,7 +778,7 @@ describe("the draft box's New chat", () => {
     });
     await openPicker();
 
-    fireEvent.click(screen.getByRole("menuitem", { name: "New chat" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "New agent" }));
 
     await waitFor(() => {
       expect(onClosed).toHaveBeenCalledOnce();
@@ -812,6 +812,6 @@ describe("the draft box's New chat", () => {
       });
     await openPicker();
 
-    expect(screen.queryByRole("menuitem", { name: "New chat" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "New agent" })).toBeNull();
   });
 });

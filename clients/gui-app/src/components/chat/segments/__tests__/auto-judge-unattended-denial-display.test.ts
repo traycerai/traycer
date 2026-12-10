@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { autoJudgeUnattendedDenialText } from "@/components/chat/segments/auto-judge-unattended-denial-display";
 
 const HEAD =
-  "Refused without asking. This chat was running for another agent, so there was nobody to ask.";
+  "Refused without asking. This agent was running for another agent, so there was nobody to ask.";
 
 describe("autoJudgeUnattendedDenialText", () => {
   it("is just the head sentence when neither rule nor reason is present", () => {

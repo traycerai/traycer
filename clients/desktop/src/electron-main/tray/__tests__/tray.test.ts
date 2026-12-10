@@ -653,7 +653,7 @@ describe("DesktopTrayController menu structure", () => {
 
     const template = latestMenuTemplate();
     const labels = template.map((entry) => entry.label);
-    expect(labels).toContain("No recent epics");
+    expect(labels).toContain("No recent tasks");
     expect(labels).toContain("Open Traycer");
     expect(labels).toContain("Quit Traycer");
 
@@ -709,7 +709,7 @@ describe("DesktopTrayController menu structure", () => {
     ).toBe("yesterday");
 
     // No "No recent epics" placeholder when epics are present.
-    expect(labels).not.toContain("No recent epics");
+    expect(labels).not.toContain("No recent tasks");
   });
 
   it("opens the clicked epic and brings the window forward", () => {
@@ -837,7 +837,7 @@ describe("DesktopTrayController menu structure", () => {
     // The host version row is gone.
     expect(labels.some((l) => l.startsWith("Host"))).toBe(false);
     expect(labels).toContain("Open Logs");
-    expect(labels).toContain("No recent epics");
+    expect(labels).toContain("No recent tasks");
     expect(labels[labels.length - 1]).toBe("Quit Traycer");
 
     template.find((entry) => entry.label === "Open Logs")?.click?.();

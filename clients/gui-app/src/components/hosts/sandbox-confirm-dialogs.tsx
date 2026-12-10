@@ -352,7 +352,7 @@ export function SandboxDestroyDialog(
       open={props.open}
       onOpenChange={props.onOpenChange}
       title={`Destroy ${name}?`}
-      description={`${sandboxDestroySessionsSentence(report, runsNothing)} The disk is not recoverable; files on it were never synced anywhere. Published chats stay readable.`}
+      description={`${sandboxDestroySessionsSentence(report, runsNothing)} The disk is not recoverable; files on it were never synced anywhere. Published conversations stay readable.`}
       cascadeSummary={null}
       actionLabel="Destroy"
       isPending={operation?.kind === "pending" && operation.verb === "destroy"}
@@ -957,7 +957,7 @@ function SandboxDestroyAllIdleConfirmation(props: {
               <span key={target.id}>{target.displayName}</span>
             ))}
           </span>
-          Files on these sandboxes cannot be recovered; published chats stay
+          Files on these sandboxes cannot be recovered; published agents stay
           readable.
         </>
       }

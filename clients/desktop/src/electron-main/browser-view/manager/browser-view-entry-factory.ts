@@ -401,6 +401,11 @@ export class BrowserViewEntryFactory {
    * this event (an abort never commits); if a later Electron emits it here
    * for a cancelled navigation, ignoring it degrades to the stall surface
    * instead of reporting `ready` under a superseder still in flight.
+   *
+   * A rejected certificate is the one failure already settled when its
+   * error page commits: the certificate report marks the tab `dead` for its
+   * card first. The url still follows, as Chrome's address bar names the
+   * site whose certificate failed, and the card stays up.
    */
   private handleFailedLoad(
     entry: BrowserViewEntry,
@@ -412,7 +417,9 @@ export class BrowserViewEntryFactory {
     if (entry.internalNavigation) return;
     if (!isMainFrame) return;
     if (!entry.identity.lifecycle.accepted) return;
-    if (entry.status !== "loading") return;
+    const certificateRefused =
+      entry.status === "dead" && entry.certificateError !== null;
+    if (entry.status !== "loading" && !certificateRefused) return;
     if (errorCode === ERR_ABORTED) return;
     // The guest is now showing Chromium's error page FOR this url, so the
     // entry follows it exactly as a successful commit would - otherwise the
@@ -420,6 +427,10 @@ export class BrowserViewEntryFactory {
     entry.currentUrl = validatedUrl;
     entry.requestedUrl = validatedUrl;
     entry.currentTitle = entry.webContents.getTitle();
+    if (certificateRefused) {
+      this.emitStatus(entry);
+      return;
+    }
     this.setStatus(entry, "ready", failedLoadReason(errorDescription));
   }
 
@@ -491,6 +502,14 @@ export class BrowserViewEntryFactory {
     detail: string,
   ): void {
     this.annotations.end(entry, "crash");
+    // An address still loading when the page crashed is what the tab names,
+    // as Chrome's address bar does, so Reload brings back that address. Only
+    // `navigate` sets `requestedUrl` apart from `currentUrl`; every settle
+    // joins them again.
+    if (entry.status === "loading" && entry.requestedUrl !== entry.currentUrl) {
+      entry.currentUrl = entry.requestedUrl;
+      entry.currentTitle = "";
+    }
     // A crashed guest is reported as a plain `dead` tab status and its
     // renderer guest is released. There is nothing to capture from a gone
     // renderer and nothing to hand off. Its home is not told now - a page

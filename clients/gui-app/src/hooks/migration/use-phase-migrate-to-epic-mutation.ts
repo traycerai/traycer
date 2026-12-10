@@ -43,7 +43,7 @@ export function usePhaseMigrateToEpic(
         }
       },
       onError: (error) =>
-        toastFromHostError(error, "Couldn't migrate Phase to Epic."),
+        toastFromHostError(error, "Couldn't migrate Phase to task."),
     },
   });
 }

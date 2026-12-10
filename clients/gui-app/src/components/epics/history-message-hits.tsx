@@ -218,7 +218,7 @@ function HistoryMessageHitsSection(
         pinBottom={!standalone}
         actions={
           <Button variant="link" size="sm" onClick={openDialog}>
-            Refine in chat search
+            Refine in messages search
             {chord === null ? null : (
               <span aria-hidden className="text-muted-foreground">
                 {formatChordForDisplay(chord)}
@@ -354,8 +354,8 @@ function HistoryMessageHitsBody(props: {
 
 /** A hit is one CHAT, however many of its messages matched. */
 function chatCountLabel(count: number, more: boolean): string {
-  if (more) return `${count}+ chats`;
-  return count === 1 ? "1 chat" : `${count} chats`;
+  if (more) return `${count}+ agents`;
+  return count === 1 ? "1 agent" : `${count} agents`;
 }
 
 function messageCountProjection(

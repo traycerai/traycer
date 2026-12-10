@@ -734,7 +734,7 @@ describe("BrowserAnnotationSession annotation overlay", () => {
 
     await expect(
       harness.session.preserveBeforeViewportChange(),
-    ).rejects.toThrow("Couldn't save the annotation to a chat draft");
+    ).rejects.toThrow("Couldn't save the annotation to an agent draft");
     expect(harness.session.isActive()).toBe(true);
     const expressions = evaluateExpressions(harness.webContents.debugger);
     expect(expressions).toContain(ANNOTATION_CAPTURE_FAILED_EXPRESSION);
@@ -756,7 +756,7 @@ describe("BrowserAnnotationSession annotation overlay", () => {
 
     await expect(
       harness.session.preserveBeforeViewportChange(),
-    ).rejects.toThrow("Couldn't save the annotation to a chat draft");
+    ).rejects.toThrow("Couldn't save the annotation to an agent draft");
     expect(harness.session.isActive()).toBe(true);
     expect(harness.session.zoomLocked()).toBe(true);
     expect(harness.webContents.captureCount).toBe(0);
@@ -787,7 +787,7 @@ describe("BrowserAnnotationSession annotation overlay", () => {
 
     await expect(
       harness.session.preserveBeforeViewportChange(),
-    ).rejects.toThrow("Couldn't save the annotation to a chat draft");
+    ).rejects.toThrow("Couldn't save the annotation to an agent draft");
     expect(harness.session.isActive()).toBe(true);
     expect(harness.session.zoomLocked()).toBe(true);
     expect(harness.webContents.captureCount).toBe(0);

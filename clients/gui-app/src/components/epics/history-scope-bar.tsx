@@ -95,7 +95,7 @@ export function HistoryScopedResults(props: {
             {scope !== "tasks"
               ? countStatus(
                   messageCount,
-                  `chats with message matches on ${hostLabel}`,
+                  `agents with message matches on ${hostLabel}`,
                 )
               : null}
           </p>

@@ -1,4 +1,5 @@
 import type { Cookie, CookiesSetDetails } from "electron";
+import type { BrowserCookieChangeSource } from "../browser-cookie-change-observer";
 
 /** Electron's `changed` listener signature, as both jar fakes install it. */
 export type CookieChangeListener = (
@@ -8,15 +9,21 @@ export type CookieChangeListener = (
   removed: boolean,
 ) => void;
 
-/** Chromium's own `get({domain})`: the domain itself or any host under it. */
+/**
+ * Electron's own `get({domain})`, as `browser-cookie-electron.test.ts` pins it:
+ * the cookies a request to that one host would carry - its host-only cookies
+ * and the domain cookies of it and its parents - and none set on a host under
+ * it. A dotted filter names domain cookies only.
+ */
 export function matchesDomainFilter(
   cookieDomain: string,
   filterDomain: string,
 ): boolean {
-  const normalized = cookieDomain.startsWith(".")
-    ? cookieDomain.slice(1)
-    : cookieDomain;
-  return normalized === filterDomain || normalized.endsWith(`.${filterDomain}`);
+  const dotted = filterDomain.startsWith(".");
+  const host = dotted ? filterDomain.slice(1) : filterDomain;
+  if (!cookieDomain.startsWith(".")) return !dotted && cookieDomain === host;
+  const domain = cookieDomain.slice(1);
+  return host === domain || host.endsWith(`.${domain}`);
 }
 
 /** A persistent cookie: it carries an expiry, so it outlives the process. */
@@ -50,6 +57,85 @@ export function makeSessionCookie(input: {
 }): Cookie {
   const { expirationDate: _expirationDate, ...cookie } = makeCookie(input);
   return { ...cookie, session: true };
+}
+
+/**
+ * Minimal stand-in for Electron's `Session["cookies"]`: a jar array plus the
+ * single listener slot the observer actually uses, and Electron's own `get`
+ * filter.
+ */
+export class FakeCookieChangeSource implements BrowserCookieChangeSource {
+  private readonly jar: Cookie[] = [];
+  private listener: CookieChangeListener | null = null;
+
+  get(filter: { readonly domain?: string }): Promise<Cookie[]> {
+    const domain = filter.domain;
+    return Promise.resolve(
+      domain === undefined
+        ? [...this.jar]
+        : this.jar.filter((cookie) =>
+            matchesDomainFilter(cookie.domain ?? "", domain),
+          ),
+    );
+  }
+
+  on(_event: "changed", listener: CookieChangeListener): void {
+    this.listener = listener;
+  }
+
+  off(_event: "changed", listener: CookieChangeListener): void {
+    if (this.listener === listener) this.listener = null;
+  }
+
+  /** Adds a cookie to the jar without firing a `changed` event - pre-existing state the observer never saw appear. */
+  seed(cookie: Cookie): void {
+    this.jar.push(cookie);
+  }
+
+  /** Upserts a cookie and fires the matching `changed` event - jar first, then event, exactly as Chromium does it. */
+  set(cookie: Cookie): void {
+    this.upsert(cookie);
+    this.emit(cookie, "explicit", false);
+  }
+
+  /** Removes a cookie from the jar and fires the matching removal event. */
+  remove(cookie: Cookie): void {
+    this.removeWithCause(cookie, "explicit");
+  }
+
+  /**
+   * The same, under one of Chromium's other removal causes: `expired` for the
+   * expiry sweep, `evicted` for capacity garbage collection, and
+   * `expired-overwrite` for a `Set-Cookie` carrying a past date - which is a
+   * server-side sign-out and stays witnessable.
+   */
+  removeWithCause(cookie: Cookie, cause: string): void {
+    const index = this.indexOf(cookie);
+    if (index !== -1) this.jar.splice(index, 1);
+    this.emit(cookie, cause, true);
+  }
+
+  private upsert(cookie: Cookie): void {
+    const index = this.indexOf(cookie);
+    if (index === -1) this.jar.push(cookie);
+    else this.jar[index] = cookie;
+  }
+
+  private indexOf(cookie: Cookie): number {
+    return this.jar.findIndex(
+      (existing) =>
+        existing.name === cookie.name &&
+        existing.domain === cookie.domain &&
+        existing.path === cookie.path,
+    );
+  }
+
+  private emit(cookie: Cookie, cause: string, removed: boolean): void {
+    if (this.listener === null) {
+      throw new Error("FakeCookieChangeSource fired before attach()");
+    }
+    this.listener({}, cookie, cause, removed);
+  }
 }
 
 /**

@@ -2,7 +2,7 @@ import type { EpicWriteCommandIntent } from "@/stores/epics/open-epic/runtime/ep
 import { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host/host-write-outcome";
 
 export function epicSessionEndedWriteMessage(reason: string): string {
-  return `The epic session ended before the write was answered (${reason})`;
+  return `The task session ended before the write was answered (${reason})`;
 }
 
 export function poolReplacementWriteFailureDetail(): string | null {

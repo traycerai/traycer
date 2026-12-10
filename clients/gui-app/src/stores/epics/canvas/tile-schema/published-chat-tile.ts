@@ -21,7 +21,7 @@ import type { PublishedChatTileRef } from "../types";
 import type { TileSchema } from "./index";
 import { readTileInstanceId } from "./instance-id";
 
-export const PUBLISHED_CHAT_TILE_FALLBACK_NAME = "Untitled chat";
+export const PUBLISHED_CHAT_TILE_FALLBACK_NAME = "Untitled agent";
 
 /**
  * The tile id for one published chat.

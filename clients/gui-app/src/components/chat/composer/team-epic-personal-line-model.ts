@@ -46,5 +46,5 @@ export function teamEpicContinueLabel(slug: string): string {
 
 /** What first use per person per team asks, verbatim. */
 export function teamEpicContinueCaution(slug: string): string {
-  return `Everything in this chat, including what people outside ${slug} wrote, becomes the working context of an agent that holds ${slug}'s secrets.`;
+  return `Everything in this agent, including what people outside ${slug} wrote, becomes the working context of an agent that holds ${slug}'s secrets.`;
 }

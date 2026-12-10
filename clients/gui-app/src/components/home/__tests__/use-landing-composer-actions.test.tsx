@@ -1112,7 +1112,7 @@ describe("useLandingComposerActions", () => {
       expect(toast.error).toHaveBeenCalled();
     });
     expect(toast.error).not.toHaveBeenCalledWith(
-      "Couldn't create epic.",
+      "Couldn't create task.",
       expect.objectContaining({
         description:
           "The active device changed while this was being prepared. Try again.",
@@ -1995,7 +1995,7 @@ describe("useLandingComposerActions", () => {
         .getState()
         .drafts.some((draft) => draft.id === draftId),
     ).toBe(false);
-    expect(toast.info).toHaveBeenCalledWith("Epic created in the background.");
+    expect(toast.info).toHaveBeenCalledWith("Task created in the background.");
     queryClient.clear();
   });
 
@@ -2044,7 +2044,7 @@ describe("useLandingComposerActions", () => {
 
     await waitFor(() => {
       expect(toast.info).toHaveBeenCalledWith(
-        "Epic created in the background.",
+        "Task created in the background.",
       );
     });
     expect(
@@ -2444,7 +2444,7 @@ describe("useLandingComposerActions", () => {
     ).toEqual(newerContent);
     expect(useTabsStore.getState().stripOrder).toEqual([draftRef]);
     expect(landingMocks.navigate).not.toHaveBeenCalled();
-    expect(toast.info).toHaveBeenCalledWith("Epic created in the background.");
+    expect(toast.info).toHaveBeenCalledWith("Task created in the background.");
     queryClient.clear();
   });
 
@@ -2599,7 +2599,7 @@ describe("useLandingComposerActions", () => {
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
     expect(landingMocks.navigate).toHaveBeenCalledTimes(1);
     expect(toast.info).not.toHaveBeenCalledWith(
-      "Epic created in the background.",
+      "Task created in the background.",
     );
     queryClient.clear();
   });
@@ -3042,7 +3042,7 @@ describe("useLandingComposerActions", () => {
       useInitialChatHandoffStore.getState().handoffs,
     )[0];
     expect(handoffAfterRefusal.status).toBe("failed");
-    expect(handoffAfterRefusal.failureReason).toBe("Couldn't create the epic.");
+    expect(handoffAfterRefusal.failureReason).toBe("Couldn't create the task.");
     expect(
       selectHasActiveInitialChatHandoffForEpic(
         useInitialChatHandoffStore.getState(),

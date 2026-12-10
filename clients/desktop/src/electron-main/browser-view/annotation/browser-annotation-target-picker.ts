@@ -43,7 +43,7 @@ export function createAnnotationTargetPicker(input: {
   const trigger = D.createElement("button");
   trigger.type = "button";
   trigger.className = "target-trigger";
-  trigger.textContent = "Send to chat";
+  trigger.textContent = "Send to agent";
   trigger.setAttribute("aria-haspopup", "menu");
   trigger.setAttribute("aria-expanded", "false");
   const menu = D.createElement("div");
@@ -121,7 +121,7 @@ export function createAnnotationTargetPicker(input: {
       option.className = "target-option";
       option.setAttribute("role", "menuitem");
       option.setAttribute("data-chat-id", target.chatId);
-      option.textContent = target.label || "Untitled chat";
+      option.textContent = target.label || "Untitled agent";
       option.title = option.textContent;
       menu.appendChild(option);
     }

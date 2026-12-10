@@ -119,9 +119,9 @@ export function feedbackDraftRefusalMessage(
   }
   switch (response.code) {
     case "not-allowed":
-      return "Nothing was sent: you can't act on this chat.";
+      return "Nothing was sent: you can't act on this agent.";
     case "session-unavailable":
-      return "Nothing was sent: this chat's host isn't available.";
+      return "Nothing was sent: this agent's host isn't available.";
     case "not-draft-block":
     case "already-decided":
       return "Nothing was sent: this feedback draft can't be decided.";
