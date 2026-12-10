@@ -33,7 +33,7 @@ import { authQueryKeys, hostQueryKeys } from "@/lib/query-keys";
 import { useHostOwnership } from "@/hooks/auth/use-host-ownership";
 import { SupersededAuthEraError } from "@/lib/auth/auth-service";
 import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
-import { useEpicCreateForClient } from "@/hooks/epic/use-epic-create-mutation";
+import { toastCreateOutcomeUnknown, useEpicCreateForClient } from "@/hooks/epic/use-epic-create-mutation";
 import {
   ATTACH_ENVIRONMENT_NEEDS_OWN_HOST_COPY,
   isAttachEnvironmentUnsupported,
@@ -127,6 +127,7 @@ import {
   DRAFT_BLOB_UPLOAD_CONCURRENCY,
   type DraftBlobUploadProgress,
 } from "@/lib/drafts/draft-blob-transport";
+import { blobClientOnPress, useWritePress, writePressEnded, type WritePress } from "@/hooks/use-write-press";
 import { mapWithConcurrency } from "@/lib/map-with-concurrency";
 import {
   createLeftNoAnswer,
@@ -341,6 +342,8 @@ interface FinalizeLandingSubmissionInput {
    * could answer with a host the user was never shown.
    */
   readonly hostId: string;
+  /** The account the Send was pressed as. */
+  readonly press: WritePress;
 }
 
 /**
@@ -449,6 +452,7 @@ export function useLandingComposerActions(
   // own, never an app-wide read. Named here so the by-hash upload and the
   // existence poll cannot reach for a different one than the create does.
   const submitClient = target.client;
+  const takeWritePress = useWritePress();
 
   // Guards the async (session-cold image) submit path against re-entry: on that
   // path `createEpic.isPending` — and thus the composer's `canSubmit` — only flips
@@ -1025,6 +1029,12 @@ export function useLandingComposerActions(
             // makes resubmitting work. `useEpicCreateForClient.onSuccess` owns
             // the user-facing message.
             if (response.refusal !== undefined) {
+              if (writePressEnded(input.press)) {
+                discardRetiredLandingEpic({ epicId, chatId });
+                void landingSend.settle("given-up");
+                draftRuntimeRegistry.complete(attempt);
+                return;
+              }
               settleUnlandedLandingEpic({
                 epicId,
                 chatId,
@@ -1080,6 +1090,11 @@ export function useLandingComposerActions(
               draftRuntimeRegistry.complete(attempt);
               return;
             }
+            if (writePressEnded(input.press)) {
+              discardRetiredLandingEpic({ epicId, chatId });
+              draftRuntimeRegistry.complete(attempt);
+              return;
+            }
             // ONE class of rejection no longer means "the epic never landed".
             // This create carries `idempotencyKey = epicId`, so an ambiguous
             // post-send drop (or a `keyReuseConflict`) leaves an epic the host
@@ -1104,24 +1119,31 @@ export function useLandingComposerActions(
               draftRuntimeRegistry.complete(attempt);
               return;
             }
-            // Deduped with the mutation's own poll for this pair, so the notice
-            // and this teardown are decided on ONE set of readings.
+            // This Send owns the poll, its notice and its settlement.
             void pollEpicExistence({
               client: submitClient,
               hostId: activeHostId,
               epicId,
+              isCurrent: () => !writePressEnded(input.press),
             }).then(
               (verdict) => {
+                if (writePressEnded(input.press)) {
+                  discardRetiredLandingEpic({ epicId, chatId });
+                  draftRuntimeRegistry.complete(attempt);
+                  return;
+                }
                 // Past its deadline a stamped send is the deadline's: a late
                 // reading here decides nothing.
                 if (verdict !== "exists" || landingSend.pastDeadline()) {
-                  if (!leftToDeadline)
+                  if (!leftToDeadline) {
+                    toastCreateOutcomeUnknown(error);
                     settleUnlandedLandingEpic({
                       epicId,
                       chatId,
                       hostId: activeHostId,
                       userId,
                     });
+                  }
                   draftRuntimeRegistry.complete(attempt);
                   return;
                 }
@@ -1159,13 +1181,20 @@ export function useLandingComposerActions(
                 landOnceSettled(placeLandedEpic);
               },
               () => {
-                if (!leftToDeadline)
+                if (writePressEnded(input.press)) {
+                  discardRetiredLandingEpic({ epicId, chatId });
+                  draftRuntimeRegistry.complete(attempt);
+                  return;
+                }
+                if (!leftToDeadline) {
+                  toastCreateOutcomeUnknown(error);
                   settleUnlandedLandingEpic({
                     epicId,
                     chatId,
                     hostId: activeHostId,
                     userId,
                   });
+                }
                 draftRuntimeRegistry.complete(attempt);
               },
             );
@@ -1181,19 +1210,22 @@ export function useLandingComposerActions(
   // stamp is taken only against the content the create sends.
   const flushThenFinalize = useCallback(
     (input: FinalizeLandingSubmissionInput): void => {
+      // The Send's hand-over to its create. An upload, a byte read or main's
+      // copy of the draft may have been awaited since the press, and a Send
+      // made as one account is never sent as the next: it ends here unsent,
+      // its text still in the draft.
+      const finalize = (): void => {
+        if (!writePressEnded(input.press)) finalizePreparedSubmission(input);
+        else draftRuntimeRegistry.complete(input.attempt);
+      };
       if (!desktopLandingSends()) {
-        finalizePreparedSubmission(input);
+        finalize();
         return;
       }
-      void flushLandingDraftProjection().then(
-        () => {
-          finalizePreparedSubmission(input);
-        },
-        () => {
-          reportMessageNotSaved();
-          draftRuntimeRegistry.complete(input.attempt);
-        },
-      );
+      void flushLandingDraftProjection().then(finalize, () => {
+        reportMessageNotSaved();
+        draftRuntimeRegistry.complete(input.attempt);
+      });
     },
     [finalizePreparedSubmission],
   );
@@ -1209,6 +1241,7 @@ export function useLandingComposerActions(
         return;
       }
       const stillCurrent = () =>
+        !writePressEnded(input.press) &&
         !attemptAborted(attempt) &&
         draftRuntimeRegistry
           .getOrHydrate(attempt.draftId)
@@ -1300,12 +1333,13 @@ export function useLandingComposerActions(
       readonly attempt: DraftSubmissionAttempt;
       readonly client: HostClient<HostRpcRegistry>;
       readonly editorContent: JsonContent;
+      readonly press: WritePress;
       readonly hostId: string;
       readonly plan: AttachmentsByHashPlan;
       readonly text: string;
       readonly workspaceContext: LandingWorkspaceContext;
     }) => {
-      const { attempt, editorContent, hostId, plan } = input;
+      const { attempt, editorContent, press, hostId, plan } = input;
       // BEFORE the upload, on the eligible set: an eligible set already over
       // the cap can never come back under it, so this keeps an oversized
       // request off the wire without paying for the uploads first. The
@@ -1331,16 +1365,17 @@ export function useLandingComposerActions(
       setAttachmentUpload({ completed: 0, total: 0 });
       void confirmAttachmentsByHash({
         hostId,
-        client: input.client,
+        client: blobClientOnPress(press, input.client),
         plan,
-        // Read here, not inside the leaf: a confirmation is recorded against
-        // the account that uploaded, and a `null` owner (no signed-in account
-        // in this window) confirms nothing, which inlines everything.
         ownerUserId: currentDraftBlobOwnerId(),
         onProgress: setAttachmentUpload,
       })
         .then(async (confirmed) => {
           if (attemptAborted(attempt)) return;
+          if (writePressEnded(press)) {
+            draftRuntimeRegistry.complete(attempt);
+            return;
+          }
           if (confirmed.inline.length === 0) {
             if (refusedOverWireHashCap(editorContent, attempt)) return;
             finalizeSubmission({
@@ -1352,6 +1387,7 @@ export function useLandingComposerActions(
               workspaceContext: input.workspaceContext,
               attempt,
               hostId,
+              press,
             });
             return;
           }
@@ -1366,6 +1402,10 @@ export function useLandingComposerActions(
             draftImageByteTargetForHost(hostId),
           );
           if (attemptAborted(attempt)) return;
+          if (writePressEnded(press)) {
+            draftRuntimeRegistry.complete(attempt);
+            return;
+          }
           const missing = confirmed.inline.filter(
             (hash) => !bytesByHash.has(hash),
           );
@@ -1404,10 +1444,15 @@ export function useLandingComposerActions(
             workspaceContext: input.workspaceContext,
             attempt,
             hostId,
+            press,
           });
         })
         .catch(() => {
           if (attemptAborted(attempt)) return;
+          if (writePressEnded(press)) {
+            draftRuntimeRegistry.complete(attempt);
+            return;
+          }
           reportableErrorToast(
             "Couldn't attach an image.",
             { description: "Image storage is unavailable. Please try again." },
@@ -1440,6 +1485,8 @@ export function useLandingComposerActions(
     ): boolean => {
       const { editor } = args;
       if (editor === null) return false;
+      // Taken at the press, before any wait: the account this Send is made as.
+      const press = takeWritePress();
 
       const normalized = normalizeComposerContentWithSelection(
         editor.getJSON(),
@@ -1494,6 +1541,7 @@ export function useLandingComposerActions(
           workspaceContext,
           attempt,
           hostId,
+          press,
         });
         return true;
       }
@@ -1521,6 +1569,7 @@ export function useLandingComposerActions(
           attempt,
           client: submitClient,
           editorContent,
+          press,
           hostId,
           plan,
           text,
@@ -1542,6 +1591,7 @@ export function useLandingComposerActions(
           workspaceContext,
           attempt,
           hostId,
+          press,
         });
         return true;
       }
@@ -1564,6 +1614,10 @@ export function useLandingComposerActions(
       void resolveBase64ByHash(hashes, draftImageByteTargetForHost(hostId))
         .then((bytesByHash) => {
           if (attemptAborted(attempt)) return;
+          if (writePressEnded(press)) {
+            draftRuntimeRegistry.complete(attempt);
+            return;
+          }
           const missing = hashes.filter((hash) => !bytesByHash.has(hash));
           if (missing.length > 0) {
             reportableErrorToast(
@@ -1593,10 +1647,15 @@ export function useLandingComposerActions(
             workspaceContext,
             attempt,
             hostId,
+            press,
           });
         })
         .catch(() => {
           if (attemptAborted(attempt)) return;
+          if (writePressEnded(press)) {
+            draftRuntimeRegistry.complete(attempt);
+            return;
+          }
           reportableErrorToast(
             "Couldn't attach an image.",
             {
@@ -1616,7 +1675,7 @@ export function useLandingComposerActions(
         });
       return true;
     },
-    [dispatchByHashSubmission, finalizeSubmission, submitClient],
+    [dispatchByHashSubmission, finalizeSubmission, submitClient, takeWritePress],
   );
 
   // The submit-time re-validation, and the FIRST thing both
