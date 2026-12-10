@@ -454,7 +454,15 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     }
   });
 
-  it("logs only the watcher read fault transitions and every tenth retry", async () => {
+  it("logs only the watcher read fault transitions and every tenth retry", async ({
+    onTestFailed,
+  }) => {
+    let stage = "logger-import";
+    let retryIndex = 0;
+    let reads = 0;
+    onTestFailed(() => {
+      console.error("[watch-read-diagnostic]", { stage, retryIndex, reads });
+    });
     const { log } = await import("../../app/logger");
     const path = credentialsPath();
     const notice = Promise.withResolvers<() => void>();
@@ -467,15 +475,17 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       },
     });
     stores.push(store);
+    stage = "initial-store-read";
     await store.get();
+    stage = "reserve-and-lock";
     await waitForCredentialReserve(path);
     const stop = store.subscribe(() => undefined);
+    stage = "watcher-registration";
     const deliver = await notice.promise;
     vi.mocked(log.warn).mockClear();
     vi.mocked(log.info).mockClear();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const retries = trackCredentialWatchRetries();
-    let reads = 0;
     diskWriteFault.beforeRead = (target) => {
       if (target !== path) return;
       reads += 1;
@@ -485,12 +495,17 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     };
     try {
       deliver();
+      stage = "initial-debounce";
       await vi.advanceTimersByTimeAsync(50);
+      stage = "initial-retry-arm";
       let delay = await retries.next();
       expect(delay).toBe(1_000);
       expect(reads).toBe(1);
       for (let retry = 1; retry <= 20; retry += 1) {
+        retryIndex = retry;
+        stage = "retry-advance";
         await advanceCredentialWatchRetry(delay);
+        stage = "retry-arm";
         const nextDelay = await retries.next();
         expect(nextDelay).toBe(Math.min(delay * 2, 30_000));
         delay = nextDelay;
@@ -513,8 +528,11 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       ]);
 
       diskWriteFault.beforeRead = null;
+      stage = "recovery-advance";
       await advanceCredentialWatchRetry(delay);
+      stage = "recovery-settlement";
       await store.getSettledSignIn();
+      stage = "recovery-log";
       expect(log.info).toHaveBeenCalledWith(
         "[file-token-store] credentials readable after watch event",
       );
