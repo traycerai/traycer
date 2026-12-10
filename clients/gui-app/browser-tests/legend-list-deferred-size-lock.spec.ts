@@ -76,6 +76,7 @@ declare global {
     __firstVisibleIndex?: () => number | null;
     __scrollToOffset?: (offset: number) => void;
     __scrollVisibleIndexIntoView?: () => void;
+    __setVisibleAnchorOffset?: (offset: number) => void;
     __applyOrdinarySizeDelta?: (delta: number) => void;
     __arm?: (plan: ArmPlan) => void;
     __readerScroll?: (delta: number) => Promise<void>;
@@ -286,7 +287,16 @@ test("successive size corrections carry only the actual movement of a clamped wr
     const adjust = window.__applyOrdinarySizeDelta;
     const command = window.__scrollToOffset;
     const noop = window.__scrollVisibleIndexIntoView;
-    if (!node || !measure || !landing || !adjust || !command || !noop)
+    const setOffset = window.__setVisibleAnchorOffset;
+    if (
+      !node ||
+      !measure ||
+      !landing ||
+      !adjust ||
+      !command ||
+      !noop ||
+      !setOffset
+    )
       throw new Error("no list fixture");
     let result: {
       native: number;
@@ -296,6 +306,8 @@ test("successive size corrections carry only the actual movement of a clamped wr
       secondAccounted: number | null;
       afterNoop: number;
       afterNoopMarker: number | null;
+      afterRelativeWrite: number;
+      afterRelativeMarker: number | null;
       afterCommandMarker: number | null;
     } | null = null;
     node.addEventListener(
@@ -313,7 +325,10 @@ test("successive size corrections carry only the actual movement of a clamped wr
         noop();
         const afterNoop = node.scrollTop;
         const afterNoopMarker = landing();
-        if (secondAccounted !== null) command(secondAccounted);
+        setOffset(10);
+        const afterRelativeWrite = node.scrollTop;
+        const afterRelativeMarker = landing();
+        if (afterRelativeMarker !== null) command(afterRelativeMarker);
         result = {
           native,
           first,
@@ -322,6 +337,8 @@ test("successive size corrections carry only the actual movement of a clamped wr
           secondAccounted,
           afterNoop,
           afterNoopMarker,
+          afterRelativeWrite,
+          afterRelativeMarker,
           afterCommandMarker: landing(),
         };
       },
@@ -341,6 +358,8 @@ test("successive size corrections carry only the actual movement of a clamped wr
     secondAccounted: 550,
     afterNoop: 100,
     afterNoopMarker: 550,
+    afterRelativeWrite: 110,
+    afterRelativeMarker: 560,
     afterCommandMarker: null,
   });
 });

@@ -109,6 +109,7 @@ declare global {
     __firstVisibleIndex?: () => number | null;
     __scrollToOffset?: (offset: number) => void;
     __scrollVisibleIndexIntoView?: () => void;
+    __setVisibleAnchorOffset?: (offset: number) => void;
     __applyOrdinarySizeDelta?: (delta: number) => void;
     /** One-shot: runs `plan` when `plan.rowIndex`'s size change is measured. */
     __arm?: (plan: ArmPlan) => void;
@@ -585,6 +586,9 @@ export function Harness() {
       const index = window.__firstVisibleIndex?.();
       if (typeof index !== "number") throw new Error("no visible list row");
       void listRef.current?.scrollIndexIntoView({ index, animated: false });
+    };
+    window.__setVisibleAnchorOffset = (offset) => {
+      listRef.current?.setVisibleContentAnchorOffset(offset);
     };
     window.__scrollToOffset = (offset) => {
       void listRef.current?.scrollToOffset({ offset, animated: false });
