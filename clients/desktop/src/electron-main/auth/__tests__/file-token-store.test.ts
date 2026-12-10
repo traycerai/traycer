@@ -284,6 +284,14 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
   // resolves under the temp home for this suite.
   let FileTokenStore: typeof import("../file-token-store").FileTokenStore;
   const stores: Array<InstanceType<typeof FileTokenStore>> = [];
+  let watchReadDiagnostic:
+    | (() => { stage: string; retryIndex: number; reads: number })
+    | null = null;
+  let watchReadBeforeCleanup: {
+    stage: string;
+    retryIndex: number;
+    reads: number;
+  } | null = null;
 
   function credentialsPath(): string {
     return cliCredentialsPath(ENVIRONMENT);
@@ -460,8 +468,9 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     let stage = "logger-import";
     let retryIndex = 0;
     let reads = 0;
+    watchReadDiagnostic = () => ({ stage, retryIndex, reads });
     onTestFailed(() => {
-      console.error("[watch-read-diagnostic]", { stage, retryIndex, reads });
+      console.error("[watch-read-diagnostic]", watchReadBeforeCleanup);
     });
     const { log } = await import("../../app/logger");
     const path = credentialsPath();
@@ -764,6 +773,8 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
   });
 
   afterEach(() => {
+    watchReadBeforeCleanup = watchReadDiagnostic?.() ?? null;
+    watchReadDiagnostic = null;
     vi.doUnmock("@traycer/protocol/config/credentials-mutation");
     for (const store of stores) {
       store.dispose();
