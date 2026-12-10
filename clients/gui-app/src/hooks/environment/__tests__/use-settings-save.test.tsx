@@ -1065,20 +1065,22 @@ describe("Memories on a computer running a team environment", () => {
       ownerKind: "organization",
       memoryItemRevision: 1,
     });
-    const itemsGate = deferred<EnvironmentTransportAnswer>();
-    harness.state.itemReadGates.push(itemsGate);
+    const hostsGate = deferred<EnvironmentTransportAnswer>();
+    const hostReadStarted = deferred<void>();
+    const transport = harness.cloud.transport;
+    vi.spyOn(harness.cloud, "transport").mockImplementation((request) => {
+      if (request.url.includes("/hosts?include=binding")) {
+        hostReadStarted.resolve(undefined);
+        return hostsGate.promise;
+      }
+      return transport(request);
+    });
     render(harness.wrapper({ children: <AgentMemoriesSettingsPanel /> }));
     const toggle = await screen.findByRole("switch", {
       name: AGENT_MEMORIES.definitions.traycerMemories.label,
     });
     await waitFor(() => expect(toggle.hasAttribute("disabled")).toBe(false));
-    await waitFor(() =>
-      expect(
-        harness.authnRequests.some((request) =>
-          request.url.includes("/items?kind=agent_memory"),
-        ),
-      ).toBe(true),
-    );
+    await hostReadStarted.promise;
     const checksBeforePress = harness.state.originSignInChecks;
     fireEvent.click(toggle);
     await waitFor(() =>
@@ -1087,9 +1089,7 @@ describe("Memories on a computer running a team environment", () => {
       ),
     );
     act(() => setAccount(ACCOUNT_B));
-    act(() =>
-      itemsGate.resolve({ status: 200, text: JSON.stringify({ items: [] }) }),
-    );
+    act(() => hostsGate.resolve(hostListAnswer(harness.state)));
     await waitForSaveToEnd(harness);
     expectNothingSent(harness);
   });
@@ -1112,6 +1112,37 @@ describe("Memories on a computer running a team environment", () => {
     expect(mutation?.state.error).toMatchObject({ code: "E_ROLE_FORBIDDEN" });
     expect(itemWrites(harness)).toHaveLength(1);
     expect(harness.saveRequests).not.toContain("config.agentMemories.set");
+  });
+
+  it("saves the displayed revision while the service item list is pending", async () => {
+    const harness = makeSaveHarness({
+      ownerKind: "organization",
+      memoryItemRevision: 1,
+    });
+    const itemsGate = deferred<EnvironmentTransportAnswer>();
+    harness.state.itemReadGates.push(itemsGate);
+    render(harness.wrapper({ children: <AgentMemoriesSettingsPanel /> }));
+    const toggle = await screen.findByRole("switch", {
+      name: AGENT_MEMORIES.definitions.traycerMemories.label,
+    });
+    await waitFor(() => expect(toggle.hasAttribute("disabled")).toBe(false));
+    await waitFor(() =>
+      expect(
+        harness.authnRequests.some((request) =>
+          request.url.includes("/items?kind=agent_memory"),
+        ),
+      ).toBe(true),
+    );
+    fireEvent.click(toggle);
+    await waitFor(() => expect(itemWrites(harness)).toHaveLength(1));
+    expect(keptWriteSchema.parse(itemWrites(harness)[0]?.body).revision).toBe(
+      1,
+    );
+    expect(harness.saveRequests).not.toContain("config.agentMemories.set");
+    act(() =>
+      itemsGate.resolve({ status: 200, text: JSON.stringify({ items: [] }) }),
+    );
+    await waitForSaveToEnd(harness);
   });
 
   it("writes the shown item revision through the service while the computer remains bound", async () => {

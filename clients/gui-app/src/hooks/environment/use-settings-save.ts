@@ -303,8 +303,13 @@ async function followPress(
 type MemorySaveBase =
   | {
       readonly kind: "proceed";
-      readonly displayed: boolean;
-      readonly revision: number | null | undefined;
+      readonly displayed: true;
+      readonly revision: number | null;
+    }
+  | {
+      readonly kind: "proceed";
+      readonly displayed: false;
+      readonly revision: undefined;
     }
   | PendingSettingsSave;
 
@@ -363,24 +368,29 @@ async function followSave(
     return unchangedOnService(environmentId, save, base, baseRows);
   }
   const { edit } = mapping;
-  const editRows =
-    address?.kind === edit.kind && address.key === edit.key
-      ? baseRows
-      : await rowsOf(edit.kind, edit.key);
+  let revision: number | null;
+  if (memory.displayed) {
+    revision = memory.revision;
+  } else {
+    const editRows =
+      address?.kind === edit.kind && address.key === edit.key
+        ? baseRows
+        : await rowsOf(edit.kind, edit.key);
+    revision = revisionShown(
+      save,
+      liveRowAt(editRows, edit.os)?.revision ?? null,
+    );
+  }
   // Nothing is written for a press whose sign-in has ended.
   if (!operation.cloud.onOriginSignIn()) {
     return { kind: "abandoned", method: save.method };
   }
-  const revision = liveRowAt(editRows, edit.os)?.revision ?? null;
   return {
     kind: "service",
     write: () =>
       writeToService(scope, operation, {
         edit,
-        revision:
-          memory.revision === undefined
-            ? revisionShown(save, revision)
-            : memory.revision,
+        revision,
         method: save.method,
       }),
   };
