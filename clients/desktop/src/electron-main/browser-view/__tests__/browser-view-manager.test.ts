@@ -51,6 +51,7 @@ import type {
   BrowserViewGuestHeldKey,
   BrowserViewGuestInputHeld,
   BrowserViewPagePromptChange,
+  BrowserViewPasskeyPickerChange,
   BrowserViewNativeTabCapability,
   BrowserViewOpenTileRequest,
   BrowserViewNativeTabStatusChange,
@@ -68,6 +69,7 @@ import {
   partitionForProfile,
   type BrowserSessionCertificateErrorChange,
   type BrowserSessionDownloadChange,
+  type BrowserSessionPasskeyRequest,
   type BrowserSessionProfileRequest,
 } from "../browser-session";
 import {
@@ -975,6 +977,9 @@ interface Harness {
   readonly createdPopupWindows: CreatedPopupWindow[];
   emitDownload(change: BrowserSessionDownloadChange): void;
   emitCertificateError(change: BrowserSessionCertificateErrorChange): void;
+  readonly passkeyPickers: BrowserViewPasskeyPickerChange[];
+  /** Whether a listener took the request, as the session policy asks. */
+  emitPasskeyRequest(request: BrowserSessionPasskeyRequest): boolean;
   emitWindowChange(): void;
   /** Shows or hides a host window and fires the shown-change listeners. */
   setWindowShown(windowId: string, shown: boolean): void;
@@ -1099,6 +1104,10 @@ function createHarnessWithOptions(
   const certificateListeners = new Set<
     (change: BrowserSessionCertificateErrorChange) => void
   >();
+  const passkeyListeners = new Set<
+    (request: BrowserSessionPasskeyRequest) => boolean
+  >();
+  const passkeyPickers: BrowserViewPasskeyPickerChange[] = [];
   let nextWebContentsId = 1;
   const guestByRegistrationId = new Map<string, FakeWebContents>();
   let pendingAttachHold: Promise<void> | null = null;
@@ -1251,6 +1260,12 @@ function createHarnessWithOptions(
         certificateListeners.delete(listener);
       };
     },
+    onPasskeyRequest: (listener) => {
+      passkeyListeners.add(listener);
+      return () => {
+        passkeyListeners.delete(listener);
+      };
+    },
     send: (windowId, channel, payload) => {
       switch (channel) {
         case RunnerHostEvent.browserViewNativeTabStatusChange:
@@ -1307,6 +1322,11 @@ function createHarnessWithOptions(
             windowId,
             ...asPayload<BrowserViewPagePromptChange>(payload),
           });
+          return true;
+        case RunnerHostEvent.browserViewPasskeyPickerChange:
+          passkeyPickers.push(
+            asPayload<BrowserViewPasskeyPickerChange>(payload),
+          );
           return true;
         case RunnerHostEvent.browserViewGuestInputHeld:
           guestInputHeld.push({
@@ -1425,6 +1445,9 @@ function createHarnessWithOptions(
     releasedIsolatedSessions,
     registeredPopupWebContents,
     createdPopupWindows,
+    passkeyPickers,
+    emitPasskeyRequest: (request) =>
+      [...passkeyListeners].some((listener) => listener(request)),
     emitDownload: (change) => {
       for (const listener of downloadListeners) listener(change);
     },
@@ -1557,6 +1580,37 @@ function drawHoldSteps(view: FakeWebContents): string[] {
       step === "Input.dispatchMouseEvent",
   );
 }
+
+describe("BrowserViewManager passkey requests", () => {
+  it("takes a request only for a guest a tile is showing", async () => {
+    const harness = createHarness();
+    const { bindingId, capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+    const choose = vi.fn<(credentialId: string | undefined) => void>();
+    const request = {
+      webContentsId: view.id,
+      relyingPartyId: "example.com",
+      accounts: [{ credentialId: "cred-a", name: null, displayName: null }],
+      choose,
+    };
+
+    expect(harness.emitPasskeyRequest(request)).toBe(true);
+    expect(harness.passkeyPickers).toMatchObject([
+      { kind: "opened", registrationId: capability.registrationId },
+    ]);
+
+    harness.passkeyPickers.length = 0;
+    harness.manager.detachSurface("window-1", { ...capability, bindingId });
+
+    expect(harness.emitPasskeyRequest(request)).toBe(false);
+    expect(harness.passkeyPickers).toEqual([]);
+    expect(choose).not.toHaveBeenCalled();
+  });
+});
 
 describe("BrowserViewManager primary profile observation", () => {
   it("observes each committed main-frame URL, and nothing a mere load emits", async () => {

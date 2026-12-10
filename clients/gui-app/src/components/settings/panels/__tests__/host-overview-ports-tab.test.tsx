@@ -53,11 +53,14 @@ import {
   within,
 } from "@testing-library/react";
 import {
+  defaultScheduler,
   focusManager,
+  notifyManager,
   QueryClient,
   QueryClientProvider,
+  type QueryCacheNotifyEvent,
 } from "@tanstack/react-query";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   heldPortForwardLeaseSchema,
   ownedPortForwardSchema,
@@ -155,6 +158,7 @@ interface Mounted {
   readonly source: PortsSource;
   /** How many `portForward.listForHost` requests the fixture has answered. */
   readonly listCalls: () => number;
+  readonly queryClient: QueryClient;
 }
 
 interface MountOptions {
@@ -226,7 +230,7 @@ function mountPanel(options: MountOptions): Mounted {
       </RunnerHostProvider>
     </QueryClientProvider>,
   );
-  return { fixture, source, listCalls: () => listCalls };
+  return { fixture, source, listCalls: () => listCalls, queryClient };
 }
 
 const defaults: MountOptions = {
@@ -251,6 +255,23 @@ function triggerCount(): string | null {
 async function advance(ms: number): Promise<void> {
   await act(async () => {
     await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
+/**
+ * Resolves when the next `portForward.listForHost` read succeeds, after the
+ * cache has told the query's observers, the panel's among them.
+ */
+function nextListAnswer(queryClient: QueryClient): Promise<void> {
+  return new Promise((resolve) => {
+    const unsubscribe = queryClient.getQueryCache().subscribe(
+      notifyManager.batchCalls((event: QueryCacheNotifyEvent) => {
+        if (event.type !== "updated" || event.action.type !== "success") return;
+        if (!event.query.queryHash.includes(LIST_METHOD)) return;
+        unsubscribe();
+        resolve();
+      }),
+    );
   });
 }
 
@@ -372,6 +393,11 @@ describe("Host Overview ▸ Ports tab and count", () => {
   describe("the 15 second read", () => {
     it("re-reads every 15 seconds and a forward that stopped drops out of the count", async () => {
       vi.useFakeTimers();
+      // The query library tells React about an answer from a `setTimeout(0)`,
+      // which the fake clock would hold until the test moved it again. On
+      // microtasks, an answer is on screen once its signal has resolved.
+      notifyManager.setScheduler(queueMicrotask);
+      onTestFinished(() => notifyManager.setScheduler(defaultScheduler));
       let reads = 0;
       const mounted = mountPanel({
         ...defaults,
@@ -388,8 +414,10 @@ describe("Host Overview ▸ Ports tab and count", () => {
       expect(mounted.listCalls()).toBe(1);
       expect(triggerCount()).toBe("2");
 
+      const reread = nextListAnswer(mounted.queryClient);
       await advance(1);
       expect(mounted.listCalls()).toBe(2);
+      await act(() => reread);
       expect(triggerCount()).toBe("1");
 
       await advance(POLL_MS);

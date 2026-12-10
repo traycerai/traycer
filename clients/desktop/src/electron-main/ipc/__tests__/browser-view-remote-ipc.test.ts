@@ -143,6 +143,7 @@ vi.mock("../../browser-view/browser-session", () => {
     noteBrowserPrimaryProfileAppliedKeys: vi.fn(),
     onBrowserPrimaryProfileDelta: vi.fn(() => () => undefined),
     onBrowserViewCertificateError: vi.fn(),
+    onBrowserViewPasskeyRequest: vi.fn(),
     onBrowserViewDownloadChange: vi.fn(),
     partitionForProfile: vi.fn((profile: string, sessionId: string) =>
       profile === "isolated"

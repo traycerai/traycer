@@ -22,6 +22,7 @@ import type {
   BrowserViewElectronTabControlOrigin,
   BrowserViewGuestHeldInputReport,
   BrowserViewPagePromptAnswer,
+  BrowserViewPasskeyPickerAnswer,
   BrowserViewElectronViewport,
   BrowserViewNativeTabCapability,
   BrowserViewTileKey,
@@ -40,6 +41,7 @@ import {
 import type {
   BrowserSessionCertificateErrorChange,
   BrowserSessionDownloadChange,
+  BrowserSessionPasskeyRequest,
   BrowserSessionProfile,
 } from "./browser-session";
 import type {
@@ -102,6 +104,7 @@ import {
   type BrowserViewGuestReset,
 } from "./manager/browser-view-guest-rest";
 import { BrowserViewPagePrompts } from "./manager/browser-view-page-prompts";
+import { BrowserViewPasskeyPickers } from "./manager/browser-view-passkey-pickers";
 import { isRemotePartitionSession } from "./remote-network/remote-networks";
 import {
   BrowserViewNativeCapture,
@@ -226,6 +229,9 @@ interface BrowserViewManagerOptions {
   readonly onCertificateError: (
     listener: (change: BrowserSessionCertificateErrorChange) => void,
   ) => () => void;
+  readonly onPasskeyRequest: (
+    listener: (request: BrowserSessionPasskeyRequest) => boolean,
+  ) => () => void;
   readonly onWindowChange: (listener: () => void) => () => void;
   /**
    * A tab whose page crashed is coming back: Reload or an address reached
@@ -349,6 +355,7 @@ export class BrowserViewManager {
   private readonly isWindowShown: (windowId: string) => boolean;
   private readonly offDownloadChange: () => void;
   private readonly offCertificateError: () => void;
+  private readonly offPasskeyRequest: () => void;
   private readonly entries = new BrowserViewEntryRegistry<BrowserViewEntry>();
   private readonly nativeTabStatusListeners = new Set<
     (change: BrowserViewNativeTabStatusChange) => void
@@ -375,6 +382,7 @@ export class BrowserViewManager {
   private readonly guestThrottling = new BrowserViewGuestThrottling();
   private readonly guestDrawing: BrowserViewGuestDrawingHolds;
   private readonly pagePrompts: BrowserViewPagePrompts;
+  private readonly passkeyPickers: BrowserViewPasskeyPickers;
   private readonly nativeCapture: BrowserViewNativeCapture;
 
   constructor(options: BrowserViewManagerOptions) {
@@ -417,6 +425,7 @@ export class BrowserViewManager {
       rest: guestRest,
     });
     this.pagePrompts = new BrowserViewPagePrompts(options.send);
+    this.passkeyPickers = new BrowserViewPasskeyPickers(options.send);
     this.nativeCapture = new BrowserViewNativeCapture({
       debugSessions: this.debugSessions,
       drawing: this.guestDrawing,
@@ -630,6 +639,12 @@ export class BrowserViewManager {
     });
     this.offCertificateError = options.onCertificateError((change) => {
       this.handleCertificateError(change);
+    });
+    this.offPasskeyRequest = options.onPasskeyRequest((request) => {
+      const entry = this.findEntryByWebContentsId(request.webContentsId);
+      // A popup, or a guest with no tile, has nowhere to show the card.
+      if (entry === null || entry.surface === null) return false;
+      return this.passkeyPickers.present(entry, request, request.choose);
     });
   }
 
@@ -1005,6 +1020,13 @@ export class BrowserViewManager {
     return this.nativeCapture.answerDialog(entry, dialogId, accept, promptText);
   }
 
+  answerPasskeyPicker(
+    windowId: string,
+    answer: BrowserViewPasskeyPickerAnswer,
+  ): void {
+    this.passkeyPickers.answer(windowId, answer);
+  }
+
   answerPagePrompt(
     windowId: string,
     answer: BrowserViewPagePromptAnswer,
@@ -1290,6 +1312,7 @@ export class BrowserViewManager {
     this.offDownloadChange();
     this.popupDownloadSurfaces.clear();
     this.offCertificateError();
+    this.offPasskeyRequest();
     for (const entry of Array.from(this.entries.guestValues())) {
       void this.closeEntry(entry);
     }
@@ -1930,6 +1953,7 @@ export class BrowserViewManager {
     step("pip", () => this.pip.forget(entry));
     step("draw-holds", () => this.drawHolds.forget(entry));
     step("native-capture", () => this.nativeCapture.forget(entry));
+    step("passkey-pickers", () => this.passkeyPickers.forget(entry));
     step("guest-throttling", () => this.guestThrottling.forget(entry));
     step("agent-focus", () => this.agentFocus.forget(entry));
     // Disposing the session ends every lease this guest handed out; the fields

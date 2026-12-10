@@ -23,12 +23,20 @@ import {
 import { workspaceMutationKeys } from "@/lib/query-keys";
 import { DropdownMenuLabel } from "@/components/ui/dropdown-menu";
 import { HostSection, WorkspaceHostSwitcher } from "./host-section";
-import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
+import {
+  useHostOptions,
+  type LocalHostReading,
+} from "@/components/settings/host-scope/use-host-options";
 import {
   connectingHostOption,
   findHostOption,
   unavailableHostOption,
+  type HostScopeOption,
 } from "@/components/settings/host-scope/host-scope-model";
+import type { HostHealthState } from "@/components/settings/host-scope/host-health";
+import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import { useHostLease } from "@/hooks/host/use-host-lease";
+import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { NO_HOST_OPTION_REFUSALS } from "@/components/settings/host-scope/host-option-model";
 import { activeRunNoticeFor } from "./active-run-notice";
 import type { PreparedWorkspaceFolder } from "@traycer/protocol/host/epic/unary-schemas";
@@ -542,13 +550,14 @@ export function ActiveHostWorkspaceControls(
     scopeHostId === null && composerPin.honoredSelection === null;
   const hostLabel =
     listedHostOption?.name ?? (following ? "Local" : "Unavailable");
-  const selectedHostOption =
-    activeHostId === null
-      ? null
-      : (listedHostOption ??
-        (following
-          ? connectingHostOption(activeHostId, null)
-          : unavailableHostOption(activeHostId, hostLabel)));
+  const activeRows = useActiveHostRows({
+    activeHostId,
+    following,
+    hostLabel,
+    hosts: hostOptions.hosts,
+    localHost: hostOptions.localHost,
+    surface: props.stagingKey.surface,
+  });
   const staging = useSandboxStaging({
     surface: props.sandboxStaging,
     memoryHostId: activeHostId,
@@ -557,9 +566,9 @@ export function ActiveHostWorkspaceControls(
   });
   const visibleHostOptions = hostPickerOptionsForScope(
     props.hostScope,
-    selectedHostOption,
-    listedHostOption,
-    hostOptions.hosts,
+    activeRows.selected,
+    activeRows.listed,
+    activeRows.hosts,
   );
   const homeWorkspaceSource = useHomeWorkspaceSource(
     props.stagingKey,
@@ -628,7 +637,7 @@ export function ActiveHostWorkspaceControls(
         <HostSection
           heading="Host"
           hosts={visibleHostOptions}
-          activeHostId={activeHostId}
+          activeHostId={activeRows.shownHostId}
           onSelect={handleSelectHost}
           refusalByHostId={refusalByHostId}
           inertExceptHostId={unselectableExceptHostId}
@@ -682,7 +691,7 @@ export function ActiveHostWorkspaceControls(
   const switcher = (
     <WorkspaceHostSwitcher
       hosts={visibleHostOptions}
-      activeHostId={activeHostId}
+      activeHostId={activeRows.shownHostId}
       onSelect={handleSelectHost}
       intent="pin"
       refusalByHostId={refusalByHostId}
@@ -734,6 +743,153 @@ function useWorkspaceControlsDisablement(
     disabled: propDisabled || hostStarting,
     disabledReason: hostStarting ? HOST_PROGRESS_IDLE_HEADING : null,
   };
+}
+
+/** {@link activeHostRows} over this window's live readings. */
+function useActiveHostRows(args: {
+  readonly activeHostId: string | null;
+  readonly following: boolean;
+  readonly hostLabel: string;
+  readonly hosts: readonly HostScopeOption[];
+  readonly localHost: LocalHostReading;
+  readonly surface: WorktreeStagingKey["surface"];
+}): ActiveHostRows {
+  const { startPageAwaitingHost } = useHostReadinessController();
+  // The directory's retained id: known before this machine's row is listed,
+  // and kept while its host is down.
+  const localHostId = useReactiveLocalHostId();
+  // A host already running needs no stand-in once nothing is bringing it up:
+  // the composer gets its host as soon as the authority dials it.
+  const awaitedLocalHostId =
+    args.following &&
+    startPageAwaitingHost &&
+    args.surface === "landing" &&
+    (!args.localHost.running || args.localHost.settingUp)
+      ? localHostId
+      : null;
+  const lease = useHostLease(args.activeHostId ?? awaitedLocalHostId);
+  return activeHostRows({
+    activeHostId: args.activeHostId,
+    following: args.following,
+    hostLabel: args.hostLabel,
+    hosts: args.hosts,
+    awaitedLocalHostId,
+    localHostId,
+    lease,
+    takingHostDown: args.localHost.takingDown,
+  });
+}
+
+/**
+ * Readings a row falls back to before its host process can answer: the
+ * registry's last-seen (`offline`, `reported-reachable`, `unknown`), the
+ * installed record (`stopped`) and an expected outage (`restarting`). None of
+ * them is the host speaking for itself.
+ */
+const UNANSWERED_HEALTH_STATES: ReadonlySet<HostHealthState> = new Set([
+  "offline",
+  "stopped",
+  "restarting",
+  "reported-reachable",
+  "unknown",
+]);
+
+interface ActiveHostRows {
+  /** The host the chip and the picker show as selected. */
+  readonly shownHostId: string | null;
+  readonly selected: HostScopeOption | null;
+  readonly listed: HostScopeOption | null;
+  readonly hosts: readonly HostScopeOption[];
+}
+
+/**
+ * The chip's row and the rows its picker lists.
+ *
+ * This machine's host, while it starts, reads as the connecting row ("Connecting…",
+ * then "<name> · Connecting…" once its row is listed), on the chip and in the
+ * list: it is starting while the selection engine has not given up on it (no
+ * lease verdict, a `connecting` lease, or an expected outage) and the host
+ * controller is not taking it down, and its row has no reading from the host
+ * itself. A row the controller reports as being set up keeps its own words, and
+ * once the engine gives up (a `dead` lease) the fallback readings stand.
+ *
+ * A following composer with no host yet shows this machine while its window
+ * waits for it (`awaitedLocalHostId`), and only while it is starting or being
+ * set up; nothing else about the composer's host changes.
+ */
+function activeHostRows(args: {
+  readonly activeHostId: string | null;
+  readonly awaitedLocalHostId: string | null;
+  readonly localHostId: string | null;
+  readonly lease: HostLeaseSnapshot | null;
+  readonly takingHostDown: boolean;
+  readonly hosts: readonly HostScopeOption[];
+  readonly following: boolean;
+  readonly hostLabel: string;
+}): ActiveHostRows {
+  const { activeHostId, hosts } = args;
+  const shownHostId = activeHostId ?? args.awaitedLocalHostId;
+  const listed = findHostOption(hosts, shownHostId);
+  const phase =
+    shownHostId === null
+      ? null
+      : localHostPhase({ ...args, shownHostId, listed });
+  if (shownHostId !== null && phase === "starting") {
+    const starting = connectingHostOption(shownHostId, listed);
+    if (listed === null) {
+      return { shownHostId, selected: starting, listed: null, hosts };
+    }
+    return {
+      shownHostId,
+      selected: starting,
+      listed: starting,
+      hosts: hosts.map((host) =>
+        host.hostId === shownHostId ? starting : host,
+      ),
+    };
+  }
+  const activeListed = findHostOption(hosts, activeHostId);
+  if (activeHostId === null) {
+    if (phase === "setting-up") {
+      return { shownHostId, selected: listed, listed, hosts };
+    }
+    return { shownHostId: null, selected: null, listed: null, hosts };
+  }
+  const selected =
+    activeListed ??
+    (args.following
+      ? connectingHostOption(activeHostId, null)
+      : unavailableHostOption(activeHostId, args.hostLabel));
+  return { shownHostId: activeHostId, selected, listed: activeListed, hosts };
+}
+
+/**
+ * Where this machine's host is in coming up, while the engine has not given up
+ * on it and the controller is not taking it down: `starting` with no reading
+ * from the host itself, `setting-up` while the controller brings it up, or
+ * `null` (another host, or a verdict the row already states).
+ */
+function localHostPhase(args: {
+  readonly shownHostId: string;
+  readonly localHostId: string | null;
+  readonly lease: HostLeaseSnapshot | null;
+  readonly takingHostDown: boolean;
+  readonly listed: HostScopeOption | null;
+}): "starting" | "setting-up" | null {
+  const { listed, lease } = args;
+  if (args.shownHostId !== args.localHostId || args.takingHostDown) {
+    return null;
+  }
+  if (
+    lease !== null &&
+    lease.status !== "connecting" &&
+    lease.status !== "restarting-expected"
+  ) {
+    return null;
+  }
+  if (listed === null) return "starting";
+  if (listed.settingUp) return "setting-up";
+  return UNANSWERED_HEALTH_STATES.has(listed.health.state) ? "starting" : null;
 }
 
 function inertWorkspaceSourceWhenDisabled(

@@ -51,6 +51,7 @@ import {
   onBrowserPrimaryProfileDelta,
   onBrowserViewCertificateError,
   onBrowserViewDownloadChange,
+  onBrowserViewPasskeyRequest,
   partitionForProfile,
   readBrowserViewPendingCertificateError,
   registerBrowserViewWebContents,
@@ -483,6 +484,7 @@ export function registerBrowserViewIpc(
     },
     onDownloadChange: onBrowserViewDownloadChange,
     onCertificateError: onBrowserViewCertificateError,
+    onPasskeyRequest: onBrowserViewPasskeyRequest,
     // Reached only by a person's Reload, address or reopened task, never by
     // the crash itself, so a page that keeps crashing cannot loop.
     onCrashedGuestReplaced: (capability) => {
@@ -1262,6 +1264,16 @@ export function registerBrowserViewIpc(
       manager.answerPagePrompt(
         readSenderWindowId(bridge, event),
         browserViewIpcPayload.pagePromptAnswer.parse(payload),
+      );
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.browserViewPasskeyPickerAnswer,
+    (event, payload) => {
+      manager.answerPasskeyPicker(
+        readSenderWindowId(bridge, event),
+        browserViewIpcPayload.passkeyPickerAnswer.parse(payload),
       );
     },
   );

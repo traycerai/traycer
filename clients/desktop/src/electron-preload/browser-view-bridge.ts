@@ -25,6 +25,7 @@ import type {
   BrowserViewGuestFrameRehideRequested,
   BrowserViewGuestInputHeld,
   BrowserViewPagePromptChange,
+  BrowserViewPasskeyPickerChange,
   LoginImportResult,
   LoginImportScan,
   LoginImportSource,
@@ -299,6 +300,16 @@ export function buildBrowserViewBridge(): { browserView: BrowserViewBridge } {
       answerPagePrompt: (input) =>
         invokeRunnerHost(
           RunnerHostInvoke.browserViewPagePromptAnswer,
+          input,
+        ) as Promise<void>,
+      onPasskeyPickerChange: (handler) =>
+        subscribe<BrowserViewPasskeyPickerChange>(
+          RunnerHostEvent.browserViewPasskeyPickerChange,
+          handler,
+        ),
+      answerPasskeyPicker: (input) =>
+        invokeRunnerHost(
+          RunnerHostInvoke.browserViewPasskeyPickerAnswer,
           input,
         ) as Promise<void>,
       onGuestInputHeld: (handler) =>
