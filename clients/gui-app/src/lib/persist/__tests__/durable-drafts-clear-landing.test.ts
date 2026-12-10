@@ -14,6 +14,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DesktopPerWindowSnapshot } from "@/lib/windows/types";
+import { draftTestWritePress } from "@/lib/drafts/__tests__/draft-test-request-methods";
 
 describe("Clear local app state", () => {
   it("empties every window's landing drafts and removes them from main's copy of the window", async () => {
@@ -56,6 +57,7 @@ describe("Clear local app state", () => {
         ownerHostId: null,
       },
       null,
+      draftTestWritePress(),
     );
     const landingId = landing.getState().createDraft(null);
     const landingDraft = landing
@@ -66,8 +68,8 @@ describe("Clear local app state", () => {
     if (!newChat.deleted || !landingRow.deleted) throw new Error("not deleted");
 
     await main.service.clear({ requestId: "clear" });
-    expect(newChat.undo?.()).toBe(false);
-    expect(landingRow.undo?.()).toBe(false);
+    expect(newChat.undo?.(draftTestWritePress())).toBe(false);
+    expect(landingRow.undo?.(draftTestWritePress())).toBe(false);
     expect(newChats.getState().draftPatchesByEpicId).toEqual({});
     expect(landing.getState().drafts).toEqual([]);
   });

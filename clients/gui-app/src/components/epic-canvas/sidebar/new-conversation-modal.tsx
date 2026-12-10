@@ -1,3 +1,9 @@
+import {
+  blobClientOnPress,
+  useWritePress,
+  writePressEnded,
+  type WritePress,
+} from "@/hooks/use-write-press";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import {
@@ -375,15 +381,21 @@ async function confirmCreateAttachmentHashes(input: {
    * an empty set and the whole surface falls back to inlining.
    */
   readonly ownerUserId: string | null;
+  readonly press: WritePress;
 }): Promise<ReadonlySet<string>> {
   // No progress surface here: the modal disables its own Send and shows the
   // attachment strip, and a create from it carries far fewer images than a
   // landing submit does.
   const confirmed = await confirmAttachmentsByHash({
     ...input,
+    client: blobClientOnPress(input.press, input.client),
     onProgress: null,
   });
   return confirmed.byHash;
+}
+
+function captureReadyForPress<T>(capture: T | null, press: WritePress): capture is T {
+  return capture !== null && !writePressEnded(press);
 }
 
 /**
@@ -1128,6 +1140,7 @@ function ComputerNewConversationModalBody(
     readonly sessionHostId: string | null;
   },
 ) {
+  const takeWritePress = useWritePress();
   const {
     epicId,
     tabId,
@@ -1211,7 +1224,10 @@ function ComputerNewConversationModalBody(
    */
   const [submitReentryTick, setSubmitReentryTick] = useState(0);
   const handledSubmitReentryTick = useRef(0);
-  const submitReentryAccount = useRef<ComposerSubmitAccount | null>(null);
+  const submitReentryAccount = useRef<{
+    account: ComposerSubmitAccount;
+    press: WritePress;
+  } | null>(null);
   const startingReentry = useRef<ComposerSubmitAccount | null>(null);
   // The picker store is lifted onto the always-mounted dialog so it survives
   // this body's focus-driven unmount (see the transient context); the hook falls
@@ -1856,8 +1872,8 @@ function ComputerNewConversationModalBody(
     [markMirrorLineSeen, mirrorLineShown, stagingKey],
   );
   const cleanupAfterSubmit = useCallback(
-    (lifetime: AccountWriteLifetime): void => {
-      clearDraft(epicId);
+    (lifetime: AccountWriteLifetime, press: WritePress): void => {
+      clearDraft(epicId, press);
       clearSubmittedState(lifetime);
       editorRef.current?.clear();
       onSubmitted();
@@ -1874,7 +1890,12 @@ function ComputerNewConversationModalBody(
     [draftWorkspace, latestWorkspaceSeed, stagingKey],
   );
   const preparePlacedCapture = useCallback(
-    (editor: ComposerPromptEditorHandle, lifetime: AccountWriteLifetime) => {
+    (
+      editor: ComposerPromptEditorHandle,
+      lifetime: AccountWriteLifetime,
+      press: WritePress,
+    ) => {
+      if (writePressEnded(press)) return null;
       const validatePlacement = () => {
         const verdict = resolveLandingPlacement(submitTargetRef.current);
         if (verdict.kind === "ready") return verdict.hostId;
@@ -1905,6 +1926,7 @@ function ComputerNewConversationModalBody(
       return resolveAnnotationImageAtoms(records)
         .then((resolved) => {
           if (
+            writePressEnded(press) ||
             !accountWriteLifetimeCurrent(lifetime) ||
             readNewConversationAnnotations(epicId) !== records ||
             useNewConversationModalStore.getState().draftPatchesByEpicId[
@@ -1959,6 +1981,7 @@ function ComputerNewConversationModalBody(
        */
       attachmentsByHash: boolean,
       lifetime: AccountWriteLifetime,
+      press: WritePress,
     ) => {
       if (!canSubmit) return;
       // The document arrives as an argument now, but a surface with no editor
@@ -1971,9 +1994,9 @@ function ComputerNewConversationModalBody(
       if (settings.model.length === 0) return;
       // Recheck placement after a capture read, before recording it or
       // taking custody of the draft.
-      const capture = preparePlacedCapture(submittedEditor, lifetime);
+      const capture = preparePlacedCapture(submittedEditor, lifetime, press);
       const prepared = capture instanceof Promise ? await capture : capture;
-      if (prepared === null) return;
+      if (!captureReadyForPress(prepared, press)) return;
       const {
         hostId: activeHostId,
         records: browserAnnotations,
@@ -2158,7 +2181,7 @@ function ComputerNewConversationModalBody(
                   ] === submittedDraft &&
                   readNewConversationAnnotations(epicId) === browserAnnotations
                 ) {
-                  clearDraft(epicId);
+                  clearDraft(epicId, press);
                   clearSubmittedState(lifetime);
                 }
               });
@@ -2212,7 +2235,7 @@ function ComputerNewConversationModalBody(
           browserAnnotations.length === 0 &&
           (delivery === null || initialMessage === null)
         ) {
-          cleanupAfterSubmit(lifetime);
+          cleanupAfterSubmit(lifetime, press);
         } else {
           onSubmitted();
         }
@@ -2271,6 +2294,7 @@ function ComputerNewConversationModalBody(
       stagedKey: string,
       staged: StagedSandbox,
       captured: JsonContent,
+      press: WritePress,
     ): Promise<void> => {
       if (stagedSubmitAttempt.current !== null) return Promise.resolve();
       const attempt = Symbol();
@@ -2289,6 +2313,7 @@ function ComputerNewConversationModalBody(
         .beforeSend(staged)
         .then((signedOut) => {
           if (
+            writePressEnded(press) ||
             stagedSubmitAttempt.current !== attempt ||
             readStagedSandbox(stagedKey) !== staged ||
             signedInUserId() !== account ||
@@ -2332,7 +2357,7 @@ function ComputerNewConversationModalBody(
               now: Date.now(),
             });
             if (handed !== null) {
-              if (delivery === null) cleanupAfterSubmit(lifetime);
+              if (delivery === null) cleanupAfterSubmit(lifetime, press);
               else {
                 const owner = signedInUserId();
                 if (
@@ -2389,370 +2414,374 @@ function ComputerNewConversationModalBody(
    * verbatim. The await below exists only for a hash-only node, and everything
    * it changes about ordering is confined to the branch that has one.
    */
-  const handleSubmit = useCallback((): void => {
-    const lifetime = captureAccountWriteLifetime();
-    // THE ATTEMPT COUNT BELONGS TO ONE PRESS OF SEND, so it is reset here
-    // rather than on the way out.
-    //
-    // `attempt` is decremented by nothing and cleared only by the latch owner,
-    // which runs exclusively when the async arm ran. Every other way out of
-    // this function - `canSubmit` false, no editor, and the synchronous fast
-    // path below - leaves it standing. A re-entry that lands on any of those
-    // therefore left `attempt` at 1 for the life of this component, and the
-    // NEXT submit that genuinely needed a re-entry was refused one and
-    // abandoned: no create, no toast, nothing to see.
-    //
-    // Reset at the single ENTRY instead of at each of those three exits: the
-    // exits are a set that grows, and a guard placed on today's members is one
-    // the next early return is added beside rather than into. ("The modal
-    // unmounts between uses" would also bound it, but that is a fact about a
-    // Dialog someone can make persistent without ever reading this file.)
-    const reentryAccount = startingReentry.current;
-    startingReentry.current = null;
-    if (reentryAccount === null) submitReentryAttempt.current = 0;
-    // The ENTRY gate, restored. `submitPreparedDraft` re-checks `canSubmit`
-    // live at the end, which is the check that matters for a condition that
-    // arrives DURING the read - but without one here, a Cmd/Ctrl+Enter pressed
-    // while the host is disconnected or ingestion is pending still started the
-    // flight (`usePrimaryActionShortcut` invokes the callback so it can claim
-    // the shortcut, unlike a disabled button). If the condition then cleared
-    // before resolution finished, the live check passed and the chat was
-    // created from a keystroke the user had every reason to read as a no-op.
-    if (!canSubmit) return;
-    const submittedAccount: ComposerSubmitAccount = {
-      ...toolbarStore.getState().selection,
-      hostId: resolvedHostId,
-    };
-    if (
-      reentryAccount !== null &&
-      submitAccountChangedOnHost(reentryAccount, submittedAccount)
-    ) {
-      return;
-    }
-    if (sandboxAgentRefusal !== null) {
-      raiseSendRefusal();
-      return;
-    }
-    const editor = editorRef.current;
-    if (editor === null) return;
-    const editorContent = editor.getJSON();
-    const browserAnnotations = readNewConversationAnnotations(epicId);
-    // PLANNED over the document the create will carry, never SENT:
-    // `submitPreparedDraft` appends the sidecar's crops itself, to whichever
-    // document reaches it, so handing it this one would carry every crop
-    // twice. Cached crops can take the inline path without staging ordinary
-    // images. Crops restored after planning are serialized without their
-    // inline hashes when ordinary images still need by-hash resolution.
-    const captured = appendImageAttachmentAtoms(
-      editorContent,
-      sessionAnnotationImageAtoms(browserAnnotations) ?? [],
-    );
-    // A staged sandbox takes the send: the
-    // message waits in this task, behind the setup line, until the agent the
-    // person picked is ready on the sandbox, and the modal closes at once. It
-    // runs on that agent and model, never one this host would swap in.
-    const stagedKey = stagingSurfaceKey(sandboxStaging);
-    const staged = stagedKey === null ? null : readStagedSandbox(stagedKey);
-    if (stagedKey !== null && staged !== null && staged.phase !== "handoff") {
-      void submitStagedSandbox(stagedKey, staged, editorContent);
-      return;
-    }
+  const handleSubmit = useCallback(
+    (press: WritePress): void => {
+      const lifetime = captureAccountWriteLifetime();
+      // THE ATTEMPT COUNT BELONGS TO ONE PRESS OF SEND, so it is reset here
+      // rather than on the way out.
+      //
+      // `attempt` is decremented by nothing and cleared only by the latch owner,
+      // which runs exclusively when the async arm ran. Every other way out of
+      // this function - `canSubmit` false, no editor, and the synchronous fast
+      // path below - leaves it standing. A re-entry that lands on any of those
+      // therefore left `attempt` at 1 for the life of this component, and the
+      // NEXT submit that genuinely needed a re-entry was refused one and
+      // abandoned: no create, no toast, nothing to see.
+      //
+      // Reset at the single ENTRY instead of at each of those three exits: the
+      // exits are a set that grows, and a guard placed on today's members is one
+      // the next early return is added beside rather than into. ("The modal
+      // unmounts between uses" would also bound it, but that is a fact about a
+      // Dialog someone can make persistent without ever reading this file.)
+      const reentryAccount = startingReentry.current;
+      startingReentry.current = null;
+      if (reentryAccount === null) submitReentryAttempt.current = 0;
+      // The ENTRY gate, restored. `submitPreparedDraft` re-checks `canSubmit`
+      // live at the end, which is the check that matters for a condition that
+      // arrives DURING the read - but without one here, a Cmd/Ctrl+Enter pressed
+      // while the host is disconnected or ingestion is pending still started the
+      // flight (`usePrimaryActionShortcut` invokes the callback so it can claim
+      // the shortcut, unlike a disabled button). If the condition then cleared
+      // before resolution finished, the live check passed and the chat was
+      // created from a keystroke the user had every reason to read as a no-op.
+      if (!canSubmit) return;
+      const submittedAccount: ComposerSubmitAccount = {
+        ...toolbarStore.getState().selection,
+        hostId: resolvedHostId,
+      };
+      if (
+        reentryAccount !== null &&
+        submitAccountChangedOnHost(reentryAccount, submittedAccount)
+      ) {
+        return;
+      }
+      if (sandboxAgentRefusal !== null) {
+        raiseSendRefusal();
+        return;
+      }
+      const editor = editorRef.current;
+      if (editor === null) return;
+      const editorContent = editor.getJSON();
+      const browserAnnotations = readNewConversationAnnotations(epicId);
+      // PLANNED over the document the create will carry, never SENT:
+      // `submitPreparedDraft` appends the sidecar's crops itself, to whichever
+      // document reaches it, so handing it this one would carry every crop
+      // twice. Cached crops can take the inline path without staging ordinary
+      // images. Crops restored after planning are serialized without their
+      // inline hashes when ordinary images still need by-hash resolution.
+      const captured = appendImageAttachmentAtoms(
+        editorContent,
+        sessionAnnotationImageAtoms(browserAnnotations) ?? [],
+      );
+      // A staged sandbox takes the send: the
+      // message waits in this task, behind the setup line, until the agent the
+      // person picked is ready on the sandbox, and the modal closes at once. It
+      // runs on that agent and model, never one this host would swap in.
+      const stagedKey = stagingSurfaceKey(sandboxStaging);
+      const staged = stagedKey === null ? null : readStagedSandbox(stagedKey);
+      if (stagedKey !== null && staged !== null && staged.phase !== "handoff") {
+        void submitStagedSandbox(stagedKey, staged, editorContent, press);
+        return;
+      }
 
-    // The draft this submit is FOR. The editor stays editable across the reads
-    // below and the create ends in `cleanupAfterSubmit`, which clears the draft
-    // store and the editor - so without this, a sentence typed during the read
-    // is wiped by a create that sent the document from before it.
-    // Content and capture edits bump the revision. A caret move does not.
-    const generation = captureComposerSubmitGeneration(
-      () =>
-        useNewConversationModalStore.getState().draftPatchesByEpicId[epicId]
-          ?.revision ?? 0,
-    );
-    // Nothing this surface INHERITS from the host, so the host-held set starts
-    // empty: a new chat has no sent message and no queued prompt to re-open.
-    // `epic.createChat@1.2` is what can WIDEN it - see the upload below - and
-    // the widened set is read live at every call rather than captured, because
-    // it grows when the upload confirms, mid-flight and after this line.
-    const hostHeldRef = { current: NO_CONFIRMED_HASHES };
-    // The machine those confirmations are ABOUT. A digest confirmed on host A
-    // is NOT host-held on host B, and the picker stays live through the upload,
-    // so a switch has to retract the whole set rather than carry it across.
-    //
-    // Retracting is enough to make the switch land correctly, and the
-    // reconcile loop is why: `readRequiredHashes` is consulted after every
-    // pass, so digests that stop being host-held come back as REQUIRED, are
-    // resolved on the next pass, and are inlined at commit. The create then
-    // goes to the new host carrying bytes instead of references that host never
-    // received - one create, on the new host, inline.
-    const flightHostId = resolvedHostId;
-    const liveHostHeld = (): ReadonlySet<string> =>
-      submitTargetRef.current.resolvedHostId === flightHostId
-        ? hostHeldRef.current
-        : NO_CONFIRMED_HASHES;
-    const pending = draftImageInliningNeeded(captured, NO_HOST_HELD_HASHES);
-    const readRequiredHashes = (): ReadonlyArray<string> => {
-      const live = editorRef.current;
-      if (live === null) return [];
-      return draftImageInliningNeeded(live.getJSON(), liveHostHeld());
-    };
-    if (pending.length === 0) {
-      void submitPreparedDraft(editorContent, false, lifetime);
-      return;
-    }
-    // One preparation at a time. A second Enter during resolution would
-    // otherwise start a second create for the same draft.
-    if (draftImagePrepFlight.current) return;
-    draftImagePrepFlight.current = true;
-    const incarnation = editor.getEditorIncarnation();
-    const holderId = `new-conversation-submit:${epicId}`;
-    // The captured document is the only thing that still names these bytes if
-    // the draft row is replaced while the read is in flight, so it is a GC root
-    // for exactly as long as the preparation runs.
-    // Resolved inside the continuation, not captured here: a draft mirror is
-    // acquired and released as tiles mount, and the live session is the one
-    // that can answer. The hold/release try/finally lives in the helper: a
-    // `try` without a `catch` in a hook body defeats the React Compiler's
-    // memoization.
-    void withHeldComposerContentImageRoots(
-      holderId,
-      captured,
-      async () => {
-        // `epic.createChat@1.2` MATERIALIZES from the host's own draft-blob
-        // tier, so a digest this host confirms need not be inlined at all.
-        // Uploaded first, before `prepareDraftImageInlining`, because the
-        // preparation's contract is that the caller has finished all its other
-        // awaiting - an await left running beside it is another window for an
-        // image to arrive unattended.
-        //
-        // Best effort by construction: what the host does not confirm is simply
-        // not host-held, and is inlined by the pass below exactly as it was
-        // before `@1.2` existed.
-        const byHashClient = submitTarget.client;
-        // NARROWED here rather than asserted. A modal with no resolved host has
-        // no machine to confirm against, and the honest answer is the one this
-        // surface gave before `@1.2` existed: leave the set empty and let the
-        // pass below inline everything.
-        //
-        // `flightHostId` and not `resolvedHostId`, though they hold the same
-        // value: it is the id `liveHostHeld` compares against, and recording
-        // confirmations under one id while validating them under another is the
-        // one way this arm could hand the host a digest it never received.
-        const byHashHostId = flightHostId;
-        const plan = planAttachmentsByHash(captured);
-        // THE SAME FOUR CONDITIONS THE LANDING COMPOSER GATES ON, and they are
-        // spelled out here rather than inherited because the two create
-        // surfaces must not drift: any failure lands on the inline path below,
-        // the one that has always worked.
-        //  - a client to upload on, and a host to upload to;
-        //  - no planned inline node with both bytes and a hash;
-        //  - at least one node the preparer marked eligible, so there is
-        //    something to gain from a round trip at all;
-        //  - the negotiated minor of the method this create actually
-        //    dispatches on, read at dispatch and failing closed.
-        if (
-          byHashClient !== null &&
-          byHashHostId !== null &&
-          !plan.hasInlineHashedNode &&
-          plan.eligible.length > 0 &&
-          createAttachmentsByHashSupported(byHashHostId, "epic.createChat")
-        ) {
-          // BEFORE the upload: an eligible set already over the cap can never
-          // come back under it, so uploading its blobs would be work for a
-          // create that cannot succeed. A REFUSAL and not a silent empty set -
-          // narrating it here is the only chance the user gets, because the
-          // post-inlining check below counts a different population (it also
-          // counts hashes this window never owned bytes for) and an eligible
-          // set of 33 that all inline cleanly would reach it as zero.
-          if (exceedsCreateAttachmentHashCap(plan.eligible)) {
-            reportCreateAttachmentHashCapExceeded();
-            return;
-          }
-          hostHeldRef.current = await confirmCreateAttachmentHashes({
-            hostId: byHashHostId,
-            client: byHashClient,
-            plan,
-            // Read at the upload, not captured when the flight started: the
-            // identity can change in between, and a confirmation recorded under
-            // one account is invisible to a gate asking under another.
-            ownerUserId: currentDraftBlobOwnerId(),
-          });
-        }
-        await prepareDraftImageInlining({
-          // Recomputed against the widened set: a digest the host just
-          // confirmed is no longer owed bytes by this client.
-          initialHashes: draftImageInliningNeeded(captured, liveHostHeld()),
-          target: draftImageByteTargetForHost(resolvedHostId),
-          // An image pasted while the read ran would otherwise be sent bare
-          // with its bytes sitting right here, and an initial create's epic has
-          // never seen it - so a send this could have completed is refused.
-          readRequiredHashes,
-          // Synchronous with the final required-set read above it: nothing can
-          // arrive between that check and this send.
-          commit: (base64ByHash) => {
-            const live = editorRef.current;
-            // No editor at all: there is nothing to send and nothing to
-            // re-enter for. The only plain abort here.
-            if (live === null) return;
-            // THE DRAFT MOVED UNDER THIS FLIGHT, by either of its two carriers.
-            //
-            // A different editor incarnation is a different document, and so is
-            // a bumped draft revision; both mean the same thing for this
-            // decision, so they are asked together rather than as two guards
-            // that could disagree. Sending the captured document would send
-            // something the user can no longer see, and `cleanupAfterSubmit`
-            // would then clear a surface that never asked.
-            //
-            // The answer is to RE-ENTER, not to abort. Re-reading the live
-            // editor below keeps the user's newer text, but it does not re-plan
-            // - which digests are eligible, whether the cap is blown, and which
-            // host they were confirmed against were all decided from the
-            // pre-await capture. Aborting instead would leave a user who
-            // pressed Enter with nothing sent and no notice; re-entry derives
-            // the whole plan from the document actually on screen.
-            if (
-              live.getEditorIncarnation() !== incarnation ||
-              !generation.stillCurrent()
-            ) {
-              // Bounded to ONE: typing through both passes sends nothing and
-              // clears nothing, leaving the draft intact to send again.
-              if (submitReentryAttempt.current === 0) {
-                submitReentryRequested.current = true;
-              }
-              return;
-            }
-            // Re-read, exactly as the chat composer's annotation read does: the
-            // revision moves on every keystroke, so comparing it would drop a
-            // send for one typed character, and the pre-flight capture is not
-            // what the user is looking at by the time the modal closes.
-            const inlined = inlineHashOnlyImageBytes(
-              live.getJSON(),
-              base64ByHash,
-            );
-            // NO refusal for a node this window could not resolve, and that is
-            // a deliberate difference from the landing composer rather than an
-            // omission.
-            //
-            // The pre-merge upstream arm refused here, on the premise that "a
-            // leg that missed leaves its node hash-only with nothing able to
-            // resolve it". That premise does not hold on THIS surface: the epic
-            // already exists, and a chat document routinely carries hashes whose
-            // bytes were never in this window's store at all - an image copied
-            // out of a rendered message, a quote seed - which address the epic's
-            // own attachment store and are resolved there first, before the host
-            // looks at the staging tier. Refusing them breaks creates that work
-            // today, and the client cannot tell that population apart from a
-            // genuinely lost byte. `epic.create` (landing) is the surface where
-            // refusing IS right, because no epic exists yet to resolve against.
-            //
-            // It is also the rule `draft-image-inlining.ts` states for every
-            // caller: a node whose bytes resolve nowhere is left hash-only and
-            // the host's dangling-hash guard decides. The client never refuses a
-            // send because its own replica came up empty.
-            //
-            // What the request will actually carry as bare hashes - host-held,
-            // epic-store and unresolved alike, because the host's cap counts
-            // them all the same way.
-            const wireHashes = hashOnlyImageHashes(inlined);
-            // The cap is the HOST's, counted over the whole request, so it is
-            // decided here rather than on the eligible set: a single uploaded
-            // image beside thirty-two copied out of the epic clears the
-            // pre-upload check and is still refused by the host - with an
-            // `InvalidArgumentError` no surface renders, after the modal has
-            // closed and cleared the draft.
-            if (exceedsCreateAttachmentHashCap(wireHashes)) {
+      // The draft this submit is FOR. The editor stays editable across the reads
+      // below and the create ends in `cleanupAfterSubmit`, which clears the draft
+      // store and the editor - so without this, a sentence typed during the read
+      // is wiped by a create that sent the document from before it.
+      // Content and capture edits bump the revision. A caret move does not.
+      const generation = captureComposerSubmitGeneration(
+        () =>
+          useNewConversationModalStore.getState().draftPatchesByEpicId[epicId]
+            ?.revision ?? 0,
+      );
+      // Nothing this surface INHERITS from the host, so the host-held set starts
+      // empty: a new chat has no sent message and no queued prompt to re-open.
+      // `epic.createChat@1.2` is what can WIDEN it - see the upload below - and
+      // the widened set is read live at every call rather than captured, because
+      // it grows when the upload confirms, mid-flight and after this line.
+      const hostHeldRef = { current: NO_CONFIRMED_HASHES };
+      // The machine those confirmations are ABOUT. A digest confirmed on host A
+      // is NOT host-held on host B, and the picker stays live through the upload,
+      // so a switch has to retract the whole set rather than carry it across.
+      //
+      // Retracting is enough to make the switch land correctly, and the
+      // reconcile loop is why: `readRequiredHashes` is consulted after every
+      // pass, so digests that stop being host-held come back as REQUIRED, are
+      // resolved on the next pass, and are inlined at commit. The create then
+      // goes to the new host carrying bytes instead of references that host never
+      // received - one create, on the new host, inline.
+      const flightHostId = resolvedHostId;
+      const liveHostHeld = (): ReadonlySet<string> =>
+        submitTargetRef.current.resolvedHostId === flightHostId
+          ? hostHeldRef.current
+          : NO_CONFIRMED_HASHES;
+      const pending = draftImageInliningNeeded(captured, NO_HOST_HELD_HASHES);
+      const readRequiredHashes = (): ReadonlyArray<string> => {
+        const live = editorRef.current;
+        if (live === null) return [];
+        return draftImageInliningNeeded(live.getJSON(), liveHostHeld());
+      };
+      if (pending.length === 0) {
+        void submitPreparedDraft(editorContent, false, lifetime, press);
+        return;
+      }
+      // One preparation at a time. A second Enter during resolution would
+      // otherwise start a second create for the same draft.
+      if (draftImagePrepFlight.current) return;
+      draftImagePrepFlight.current = true;
+      const incarnation = editor.getEditorIncarnation();
+      const holderId = `new-conversation-submit:${epicId}`;
+      // The captured document is the only thing that still names these bytes if
+      // the draft row is replaced while the read is in flight, so it is a GC root
+      // for exactly as long as the preparation runs.
+      // Resolved inside the continuation, not captured here: a draft mirror is
+      // acquired and released as tiles mount, and the live session is the one
+      // that can answer. The hold/release try/finally lives in the helper: a
+      // `try` without a `catch` in a hook body defeats the React Compiler's
+      // memoization.
+      void withHeldComposerContentImageRoots(
+        holderId,
+        captured,
+        async () => {
+          // `epic.createChat@1.2` MATERIALIZES from the host's own draft-blob
+          // tier, so a digest this host confirms need not be inlined at all.
+          // Uploaded first, before `prepareDraftImageInlining`, because the
+          // preparation's contract is that the caller has finished all its other
+          // awaiting - an await left running beside it is another window for an
+          // image to arrive unattended.
+          //
+          // Best effort by construction: what the host does not confirm is simply
+          // not host-held, and is inlined by the pass below exactly as it was
+          // before `@1.2` existed.
+          const byHashClient = submitTarget.client;
+          // NARROWED here rather than asserted. A modal with no resolved host has
+          // no machine to confirm against, and the honest answer is the one this
+          // surface gave before `@1.2` existed: leave the set empty and let the
+          // pass below inline everything.
+          //
+          // `flightHostId` and not `resolvedHostId`, though they hold the same
+          // value: it is the id `liveHostHeld` compares against, and recording
+          // confirmations under one id while validating them under another is the
+          // one way this arm could hand the host a digest it never received.
+          const byHashHostId = flightHostId;
+          const plan = planAttachmentsByHash(captured);
+          // THE SAME FOUR CONDITIONS THE LANDING COMPOSER GATES ON, and they are
+          // spelled out here rather than inherited because the two create
+          // surfaces must not drift: any failure lands on the inline path below,
+          // the one that has always worked.
+          //  - a client to upload on, and a host to upload to;
+          //  - no planned inline node with both bytes and a hash;
+          //  - at least one node the preparer marked eligible, so there is
+          //    something to gain from a round trip at all;
+          //  - the negotiated minor of the method this create actually
+          //    dispatches on, read at dispatch and failing closed.
+          if (
+            byHashClient !== null &&
+            byHashHostId !== null &&
+            !plan.hasInlineHashedNode &&
+            plan.eligible.length > 0 &&
+            createAttachmentsByHashSupported(byHashHostId, "epic.createChat")
+          ) {
+            // BEFORE the upload: an eligible set already over the cap can never
+            // come back under it, so uploading its blobs would be work for a
+            // create that cannot succeed. A REFUSAL and not a silent empty set -
+            // narrating it here is the only chance the user gets, because the
+            // post-inlining check below counts a different population (it also
+            // counts hashes this window never owned bytes for) and an eligible
+            // set of 33 that all inline cleanly would reach it as zero.
+            if (exceedsCreateAttachmentHashCap(plan.eligible)) {
               reportCreateAttachmentHashCapExceeded();
               return;
             }
-            // Derived from the document, never decided beside it: the flag
-            // means "this request carries hash-only nodes the host must
-            // resolve", and reading it off `inlined` makes it impossible to
-            // claim that of a document a late paste left fully inline.
-            // Keep the draft if a provider update changed this host's account
-            // while its attachments were being prepared.
-            if (
-              submitAccountChangedOnHost(submittedAccount, {
-                ...toolbarStore.getState().selection,
-                hostId: submitTargetRef.current.resolvedHostId,
-              })
-            )
-              return;
-            void submitPreparedDraftRef.current(
-              inlined,
-              wireHashes.length > 0,
-              lifetime,
-            );
-          },
+            hostHeldRef.current = await confirmCreateAttachmentHashes({
+              hostId: byHashHostId,
+              client: byHashClient,
+              press,
+              plan,
+              ownerUserId: currentDraftBlobOwnerId(),
+            });
+          }
+          await prepareDraftImageInlining({
+            // Recomputed against the widened set: a digest the host just
+            // confirmed is no longer owed bytes by this client.
+            initialHashes: draftImageInliningNeeded(captured, liveHostHeld()),
+            target: draftImageByteTargetForHost(resolvedHostId),
+            // An image pasted while the read ran would otherwise be sent bare
+            // with its bytes sitting right here, and an initial create's epic has
+            // never seen it - so a send this could have completed is refused.
+            readRequiredHashes,
+            // Synchronous with the final required-set read above it: nothing can
+            // arrive between that check and this send.
+            commit: (base64ByHash) => {
+              const live = editorRef.current;
+              // No editor at all: there is nothing to send and nothing to
+              // re-enter for. The only plain abort here.
+              if (live === null) return;
+              // THE DRAFT MOVED UNDER THIS FLIGHT, by either of its two carriers.
+              //
+              // A different editor incarnation is a different document, and so is
+              // a bumped draft revision; both mean the same thing for this
+              // decision, so they are asked together rather than as two guards
+              // that could disagree. Sending the captured document would send
+              // something the user can no longer see, and `cleanupAfterSubmit`
+              // would then clear a surface that never asked.
+              //
+              // The answer is to RE-ENTER, not to abort. Re-reading the live
+              // editor below keeps the user's newer text, but it does not re-plan
+              // - which digests are eligible, whether the cap is blown, and which
+              // host they were confirmed against were all decided from the
+              // pre-await capture. Aborting instead would leave a user who
+              // pressed Enter with nothing sent and no notice; re-entry derives
+              // the whole plan from the document actually on screen.
+              if (
+                live.getEditorIncarnation() !== incarnation ||
+                !generation.stillCurrent()
+              ) {
+                // Bounded to ONE: typing through both passes sends nothing and
+                // clears nothing, leaving the draft intact to send again.
+                if (submitReentryAttempt.current === 0) {
+                  submitReentryRequested.current = true;
+                }
+                return;
+              }
+              // Re-read, exactly as the chat composer's annotation read does: the
+              // revision moves on every keystroke, so comparing it would drop a
+              // send for one typed character, and the pre-flight capture is not
+              // what the user is looking at by the time the modal closes.
+              const inlined = inlineHashOnlyImageBytes(
+                live.getJSON(),
+                base64ByHash,
+              );
+              // NO refusal for a node this window could not resolve, and that is
+              // a deliberate difference from the landing composer rather than an
+              // omission.
+              //
+              // The pre-merge upstream arm refused here, on the premise that "a
+              // leg that missed leaves its node hash-only with nothing able to
+              // resolve it". That premise does not hold on THIS surface: the epic
+              // already exists, and a chat document routinely carries hashes whose
+              // bytes were never in this window's store at all - an image copied
+              // out of a rendered message, a quote seed - which address the epic's
+              // own attachment store and are resolved there first, before the host
+              // looks at the staging tier. Refusing them breaks creates that work
+              // today, and the client cannot tell that population apart from a
+              // genuinely lost byte. `epic.create` (landing) is the surface where
+              // refusing IS right, because no epic exists yet to resolve against.
+              //
+              // It is also the rule `draft-image-inlining.ts` states for every
+              // caller: a node whose bytes resolve nowhere is left hash-only and
+              // the host's dangling-hash guard decides. The client never refuses a
+              // send because its own replica came up empty.
+              //
+              // What the request will actually carry as bare hashes - host-held,
+              // epic-store and unresolved alike, because the host's cap counts
+              // them all the same way.
+              const wireHashes = hashOnlyImageHashes(inlined);
+              // The cap is the HOST's, counted over the whole request, so it is
+              // decided here rather than on the eligible set: a single uploaded
+              // image beside thirty-two copied out of the epic clears the
+              // pre-upload check and is still refused by the host - with an
+              // `InvalidArgumentError` no surface renders, after the modal has
+              // closed and cleared the draft.
+              if (exceedsCreateAttachmentHashCap(wireHashes)) {
+                reportCreateAttachmentHashCapExceeded();
+                return;
+              }
+              // Derived from the document, never decided beside it: the flag
+              // means "this request carries hash-only nodes the host must
+              // resolve", and reading it off `inlined` makes it impossible to
+              // claim that of a document a late paste left fully inline.
+              // Keep the draft if a provider update changed this host's account
+              // while its attachments were being prepared.
+              if (
+                submitAccountChangedOnHost(submittedAccount, {
+                  ...toolbarStore.getState().selection,
+                  hostId: submitTargetRef.current.resolvedHostId,
+                })
+              )
+                return;
+              if (writePressEnded(press)) return;
+              void submitPreparedDraftRef.current(
+                inlined,
+                wireHashes.length > 0,
+                lifetime,
+                press,
+              );
+            },
+          });
+        },
+        () => {
+          // The single exit. The latch is released FIRST so the re-entry below is
+          // not turned away by its own predecessor's flight, and the re-entry runs
+          // from here rather than from `commit` for exactly that reason: `commit`
+          // is still inside the preparation, and the helper's own release would
+          // land after a nested flight had claimed the latch.
+          draftImagePrepFlight.current = false;
+          if (!submitReentryRequested.current) {
+            // Only when nothing is QUEUED. The tick below is delivered on a
+            // macrotask, so between it and the layout effect a second chain can
+            // start and settle here - and resetting the count then would wipe the
+            // bound belonging to a re-entry that has not run yet. Unreachable
+            // today (a second chain with images cannot settle first, and one
+            // without sends and empties the draft, so the queued re-entry dies on
+            // the empty-draft guard), which is exactly why it is written down: it
+            // holds by ARGUMENT about today's control flow, not by construction,
+            // and the argument dies the day someone adds an await to the fast
+            // path.
+            if (submitReentryAccount.current === null)
+              submitReentryAttempt.current = 0;
+            return;
+          }
+          submitReentryRequested.current = false;
+          submitReentryAttempt.current += 1;
+          // The scheduled render can yield to another explicit Send. Only the
+          // layout effect consumes this automatic retry's account.
+          submitReentryAccount.current = { account: submittedAccount, press };
+          setSubmitReentryTick((tick) => tick + 1);
+        },
+      ).catch((error: unknown) => {
+        if (writePressEnded(press)) return;
+        // The third call site of this helper, and the same rule as the other
+        // two: it propagates deliberately rather than swallowing, so `void`
+        // alone left a rejection unhandled. The flight flag is cleared by the
+        // helper's `finally` either way, and the draft is untouched.
+        //
+        // But untouched is not the same as EXPLAINED. This modal has a visible
+        // notice channel and the two refusals beside it already use it, so a
+        // failure that only reached the log left the user pressing Send and
+        // watching nothing happen.
+        appLogger.error(
+          "[new-conversation] submit image preparation failed",
+          { epicId },
+          error,
+        );
+        raiseHostNotice({
+          kind: "refused",
+          message:
+            "The images in this prompt could not be prepared. The draft has been kept - try again.",
+          action: null,
         });
-      },
-      () => {
-        // The single exit. The latch is released FIRST so the re-entry below is
-        // not turned away by its own predecessor's flight, and the re-entry runs
-        // from here rather than from `commit` for exactly that reason: `commit`
-        // is still inside the preparation, and the helper's own release would
-        // land after a nested flight had claimed the latch.
-        draftImagePrepFlight.current = false;
-        if (!submitReentryRequested.current) {
-          // Only when nothing is QUEUED. The tick below is delivered on a
-          // macrotask, so between it and the layout effect a second chain can
-          // start and settle here - and resetting the count then would wipe the
-          // bound belonging to a re-entry that has not run yet. Unreachable
-          // today (a second chain with images cannot settle first, and one
-          // without sends and empties the draft, so the queued re-entry dies on
-          // the empty-draft guard), which is exactly why it is written down: it
-          // holds by ARGUMENT about today's control flow, not by construction,
-          // and the argument dies the day someone adds an await to the fast
-          // path.
-          if (submitReentryAccount.current === null)
-            submitReentryAttempt.current = 0;
-          return;
-        }
-        submitReentryRequested.current = false;
-        submitReentryAttempt.current += 1;
-        // The scheduled render can yield to another explicit Send. Only the
-        // layout effect consumes this automatic retry's account.
-        submitReentryAccount.current = submittedAccount;
-        setSubmitReentryTick((tick) => tick + 1);
-      },
-    ).catch((error: unknown) => {
-      // The third call site of this helper, and the same rule as the other
-      // two: it propagates deliberately rather than swallowing, so `void`
-      // alone left a rejection unhandled. The flight flag is cleared by the
-      // helper's `finally` either way, and the draft is untouched.
-      //
-      // But untouched is not the same as EXPLAINED. This modal has a visible
-      // notice channel and the two refusals beside it already use it, so a
-      // failure that only reached the log left the user pressing Send and
-      // watching nothing happen.
-      appLogger.error(
-        "[new-conversation] submit image preparation failed",
-        { epicId },
-        error,
-      );
-      raiseHostNotice({
-        kind: "refused",
-        message:
-          "The images in this prompt could not be prepared. The draft has been kept - try again.",
-        action: null,
       });
-    });
-  }, [
-    canSubmit,
-    epicId,
-    raiseHostNotice,
-    raiseSendRefusal,
-    resolvedHostId,
-    sandboxAgentRefusal,
-    sandboxStaging,
-    // The client the by-hash upload dispatches on, and it must be the CURRENT
-    // one: the host picker stays live while the upload runs, and bytes put on
-    // the machine the chip stopped showing are bytes the create's host never
-    // received.
-    submitTarget,
-    setSubmitReentryTick,
-    submitStagedSandbox,
-    submitPreparedDraft,
-    toolbarStore,
-  ]);
+    },
+    [
+      canSubmit,
+      epicId,
+      raiseHostNotice,
+      raiseSendRefusal,
+      resolvedHostId,
+      sandboxAgentRefusal,
+      sandboxStaging,
+      // The client the by-hash upload dispatches on, and it must be the CURRENT
+      // one: the host picker stays live while the upload runs, and bytes put on
+      // the machine the chip stopped showing are bytes the create's host never
+      // received.
+      submitTarget,
+      setSubmitReentryTick,
+      submitStagedSandbox,
+      submitPreparedDraft,
+      toolbarStore,
+    ],
+  );
   // The re-entry itself. Declared AFTER `handleSubmit` so it can name it
   // directly - that is the whole point of routing through state instead of a
   // ref.
@@ -2775,13 +2804,14 @@ function ComputerNewConversationModalBody(
     const account = submitReentryAccount.current;
     submitReentryAccount.current = null;
     if (account === null) return;
-    startingReentry.current = account;
-    handleSubmit();
+    if (writePressEnded(account.press)) return;
+    startingReentry.current = account.account;
+    handleSubmit(account.press);
   }, [submitReentryTick, handleSubmit]);
   const submitFromComposer = useCallback(() => {
     submitReentryAccount.current = null;
-    handleSubmit();
-  }, [handleSubmit]);
+    handleSubmit(takeWritePress());
+  }, [handleSubmit, takeWritePress]);
   usePrimaryActionShortcut(true, submitFromComposer);
   const notePrestartEdit = prestart.noteEdit;
   const handleAuthoredDocumentChange = useCallback(() => {
