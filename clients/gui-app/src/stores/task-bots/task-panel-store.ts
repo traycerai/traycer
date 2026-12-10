@@ -1,9 +1,10 @@
 import { create } from "zustand";
 import type { LeftPanelId } from "@/lib/left-panel-ids";
 
-/** The panel's six tabs, in their order. */
+/** The panel's seven tabs, in their order. */
 export const TASK_PANEL_TABS = [
   "bots",
+  "agents",
   "artifacts",
   "skills",
   "threads",

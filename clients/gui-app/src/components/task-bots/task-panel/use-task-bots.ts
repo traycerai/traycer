@@ -28,9 +28,11 @@ import {
   botGroup,
   needsYouByChat,
   summarizeTaskBots,
+  taskBotAgents,
   taskChatRowOf,
   type ArchivedTaskBot,
   type BotGroup,
+  type TaskBotAgents,
   type TaskBotSummary,
   type TaskChatRow,
   threadsOf,
@@ -115,6 +117,44 @@ export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
   ]);
   useMeetThreads(bots);
   return bots;
+}
+
+/**
+ * The agents of each of the open task's `bots`, running or finished, with
+ * their states, read as the bots' own states read them. Under the task's
+ * notification indicators, which its failures read.
+ */
+export function useOpenTaskBotAgents(
+  epicId: string,
+  bots: ReadonlyArray<TaskBotSummary>,
+): ReadonlyArray<TaskBotAgents> {
+  const rows = useOpenTaskChatRows();
+  const artifacts = useEpicStore((state) => state.artifacts);
+  const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
+  const activity = useEpicAgentActivity(epicId);
+  const needsYouPrompts = useNeedsYouPrompts();
+  const failures = useTaskChatFailures(epicId, rows);
+  return useMemo(
+    () =>
+      taskBotAgents({
+        bots,
+        chats: rows,
+        artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
+        activity,
+        needsYou: needsYouByChat(needsYouPrompts, epicId),
+        failures,
+      }),
+    [
+      activity,
+      artifacts,
+      bots,
+      deletedArtifacts,
+      epicId,
+      failures,
+      needsYouPrompts,
+      rows,
+    ],
+  );
 }
 
 /** The open task's archived bots, each with its archived threads and agents. */

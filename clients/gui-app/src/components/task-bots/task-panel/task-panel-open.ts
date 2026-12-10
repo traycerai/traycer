@@ -1,4 +1,7 @@
 import { v4 as uuidv4 } from "uuid";
+import { openTileIntoTargetGroup } from "@/lib/commands/actions/open-into-target";
+import { teamSandboxOwnerIdentity } from "@/lib/chats/team-sandbox-owner-identity";
+import { readNestedFocusNavigation } from "@/lib/nested-focus-navigation-ref";
 import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
 import { openInSidePane } from "@/lib/bots-in-tasks";
 import {
@@ -12,6 +15,7 @@ import {
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import {
   isOpenableEpicNodeKind,
   makeOpenableNodeRef,
@@ -131,4 +135,35 @@ export function openTaskArtifact(
       hostId: sessionHostId,
     }),
   );
+}
+
+/**
+ * Opens an agent's chat in the task canvas's active pane, as the command
+ * palette's Agents page opens it, focusing a tab already open for it. Its
+ * tile keeps an agent's chat closed to people.
+ */
+export function openAgentChat(
+  tabId: string,
+  sessionHostId: string,
+  chat: TaskChatRow,
+): void {
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+  if (canvas === undefined) return;
+  const firstPaneId =
+    canvas.root === null ? null : (collectPanes(canvas.root)[0]?.id ?? null);
+  const sandboxOwner = teamSandboxOwnerIdentity(chat.hostId, chat.userId);
+  openTileIntoTargetGroup({
+    tabId,
+    groupId: canvas.activePaneId ?? firstPaneId,
+    ref: {
+      id: chat.id,
+      instanceId: uuidv4(),
+      type: "chat",
+      name: displayTitle(chat.title, "agent"),
+      hostId: chat.hostId ?? sessionHostId,
+      ...(sandboxOwner === undefined ? {} : { ownerUserId: sandboxOwner }),
+    },
+    dedupe: true,
+    navigateNestedFocus: readNestedFocusNavigation() ?? undefined,
+  });
 }
