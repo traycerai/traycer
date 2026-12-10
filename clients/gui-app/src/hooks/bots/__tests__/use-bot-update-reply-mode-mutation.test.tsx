@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ChosenSignIn } from "@/lib/auth/auth-service";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -22,10 +23,8 @@ const binding = vi.hoisted(
           request: BotUpdateReplyModeRequest,
         ) => Promise<BotSetupWriteResult>;
         readonly getIdentityGeneration: () => number;
-        readonly chosenSignIn: () => {
-          readonly identityGeneration: number;
-          readonly userId: string | null;
-        };
+        readonly chosenSignIn: () => ChosenSignIn;
+        readonly signInCurrent: (chosen: ChosenSignIn) => boolean;
         readonly isIdentityCurrent: (generation: number) => boolean;
       };
     } | null;
@@ -57,7 +56,13 @@ describe("useBotUpdateReplyModeMutation", () => {
     binding.current = {
       auth: {
         getIdentityGeneration: () => 1,
-        chosenSignIn: () => ({ identityGeneration: 1, userId: "viewer" }),
+        chosenSignIn: () => ({
+          identityGeneration: 1,
+          accountGeneration: 0,
+          sessionFamily: null,
+          userId: "viewer",
+        }),
+        signInCurrent: (chosen) => chosen.identityGeneration === 1,
         isIdentityCurrent: (generation) => generation === 1,
         updateBotReplyMode: (request) => {
           sent.push(request);
@@ -102,7 +107,13 @@ describe("useBotUpdateReplyModeMutation", () => {
     binding.current = {
       auth: {
         getIdentityGeneration: () => 1,
-        chosenSignIn: () => ({ identityGeneration: 1, userId: "viewer" }),
+        chosenSignIn: () => ({
+          identityGeneration: 1,
+          accountGeneration: 0,
+          sessionFamily: null,
+          userId: "viewer",
+        }),
+        signInCurrent: (chosen) => chosen.identityGeneration === 1,
         isIdentityCurrent: (generation) => generation === 1,
         updateBotReplyMode: () =>
           Promise.resolve({
@@ -141,8 +152,12 @@ describe("useBotUpdateReplyModeMutation", () => {
         getIdentityGeneration: () => generation.value,
         chosenSignIn: () => ({
           identityGeneration: generation.value,
+          accountGeneration: 0,
+          sessionFamily: null,
           userId: "viewer",
         }),
+        signInCurrent: (chosen) =>
+          chosen.identityGeneration === generation.value,
         isIdentityCurrent: (pressedAt) => pressedAt === generation.value,
         updateBotReplyMode: (request) => {
           sent.push(request);

@@ -3615,6 +3615,8 @@ describe("a message for an existing chat whose sandbox rests", () => {
   });
 });
 
+// Image bytes are read from IndexedDB in real time, which this file's fake
+// clock does not wait for, so a wait on a read polls the wall clock.
 describe("a send whose message carries images, delivered on its sandbox", () => {
   const IMAGE_BYTES = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 7]);
 
@@ -3976,7 +3978,7 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
           );
       });
 
-      await waitFor(() => {
+      await vi.waitFor(() => {
         expect(
           usePendingSandboxSendStore.getState().sends[SEND_ID],
         ).toBeUndefined();
@@ -4062,7 +4064,7 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
       fireEvent.click(
         screen.getByRole("button", { name: "Cancel the message" }),
       );
-      await waitFor(() => {
+      await vi.waitFor(() => {
         expect(
           usePendingSandboxSendStore.getState().sends[SEND_ID],
         ).toBeUndefined();
@@ -4191,7 +4193,7 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     answerHost(SANDBOX_HOST, CODEX_READY);
     mount();
 
-    await waitFor(() => {
+    await vi.waitFor(() => {
       expect(createChatCalls()).toHaveLength(1);
     });
     const { content, attachmentsByHash } = sentMessage();
@@ -4221,7 +4223,7 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     answerHost(SANDBOX_HOST, CODEX_READY);
     mount();
 
-    await waitFor(() => {
+    await vi.waitFor(() => {
       expect(createChatCalls()).toHaveLength(1);
     });
     expect(mocks.wire).toEqual([`drafts.putBlob:${hash}`, "epic.createChat"]);
@@ -4243,7 +4245,7 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
       answerHost(SANDBOX_HOST, CODEX_READY);
       mount();
 
-      await waitFor(() => {
+      await vi.waitFor(() => {
         expect(readStagedSandbox(SURFACE)?.failure).toEqual({
           kind: "not-sent",
         });
