@@ -27,6 +27,7 @@ import {
   type LandingPanelCoverage,
 } from "@/components/home/terminal-panel/landing-pane-anchor-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { typed } from "@/components/composer/drafts/__tests__/drafts-list-test-fixtures";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import {
   __resetAppLocalNotificationsStoreForTests,
@@ -3190,6 +3191,39 @@ describe("<TabStrip />", () => {
     expect(router.state.location.pathname).toBe("/epics/e-2/e-2");
     expect(stripTabRenders).toContain("e-2");
     expect(stripTabRenders).not.toContain("e-4");
+  });
+
+  it("skips rendering a draft tab when only the host metadata changes", async () => {
+    const draftId = useLandingDraftStore.getState().createDraft(null);
+    const router = buildRouter(`/draft/${draftId}`);
+    render(<RouterProvider router={router} />);
+
+    const row = await screen.findByTestId(`tab-draft-${draftId}`);
+    expect(stripTabRenders).toContain(draftId);
+    stripTabRenders.length = 0;
+
+    act(() => {
+      useLandingDraftStore.setState((state) => ({
+        drafts: state.drafts.map((draft) =>
+          draft.id === draftId
+            ? { ...draft, hostRevision: 2, origin: "own" }
+            : draft,
+        ),
+      }));
+    });
+    expect(stripTabRenders).not.toContain(draftId);
+
+    act(() => {
+      useLandingDraftStore.setState((state) => ({
+        drafts: state.drafts.map((draft) =>
+          draft.id === draftId
+            ? { ...draft, content: typed("Edited draft title") }
+            : draft,
+        ),
+      }));
+    });
+    expect(stripTabRenders).toContain(draftId);
+    expect(row.textContent).toContain("Edited draft title");
   });
 
   describe("with task-pin readings from the host", () => {

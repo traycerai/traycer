@@ -325,6 +325,54 @@ describe("<DraftsDialog />", () => {
     expect(listText).toContain("Billing · New agent");
   });
 
+  it("lists a synced Start-page mirror past the local persist cap through the real inventory", () => {
+    inventoryMock.real = true;
+    useLandingDraftStore.setState({
+      drafts: Array.from({ length: 31 }, (_, index) =>
+        landingTab({
+          id: `dialog-synced-start-${index}`,
+          content: typed(`synced dialog draft ${index}`),
+          lastTouchedAt: index,
+          closed: false,
+          adoption: { state: "adopted", hostId: "host-a" },
+          origin: "own",
+          ownerHostId: "host-a",
+          generation: 1,
+          syncedGeneration: 1,
+        }),
+      ),
+      activeDraftId: null,
+    });
+    renderDialog({ activeEpicId: null, onClose: noop });
+
+    expect(optionIds()).toHaveLength(31);
+    const older = screen
+      .getAllByRole("option")
+      .find((option) => option.dataset.draftRowId === "dialog-synced-start-0");
+    expect(older?.textContent).toContain("synced dialog draft 0");
+  });
+
+  it("keeps a host-closed Start-page draft in the drafts dialog inventory", () => {
+    inventoryMock.real = true;
+    useLandingDraftStore.setState({
+      drafts: [
+        landingTab({
+          id: "closed-start-draft",
+          content: typed("Saved for later"),
+          closed: true,
+          adoption: { state: "adopted", hostId: "host-a" },
+          ownerHostId: "host-a",
+          origin: "own",
+        }),
+      ],
+      activeDraftId: null,
+    });
+    renderDialog({ activeEpicId: null, onClose: noop });
+
+    expect(optionIds()).toEqual(["closed-start-draft"]);
+    expect(screen.getByRole("option").textContent).toContain("Saved for later");
+  });
+
   it("opens the second row with Down then Enter and closes the dialog", () => {
     const first = landingRow({ id: "d-1", preview: "first" });
     const second = landingRow({ id: "d-2", preview: "second" });

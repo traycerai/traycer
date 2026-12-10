@@ -200,6 +200,33 @@ describe("ComposerDraftsControl", () => {
     ).toBeGreaterThan(0);
   });
 
+  it("counts and lists a synced Start-page draft past the local persist cap", () => {
+    useLandingDraftStore.setState({
+      drafts: Array.from({ length: 31 }, (_, index) =>
+        landingTab({
+          id: `synced-start-${index}`,
+          content: typed(`synced draft ${index}`),
+          lastTouchedAt: index,
+          closed: false,
+          adoption: { state: "adopted", hostId: HOST_ID },
+          origin: "own",
+          ownerHostId: HOST_ID,
+          generation: 1,
+          syncedGeneration: 1,
+        }),
+      ),
+      activeDraftId: null,
+    });
+    renderLandingControl(null);
+
+    const trigger = screen.getByRole("button", {
+      name: "Drafts: 31. Open drafts.",
+    });
+    openList();
+    expect(listedRowIds()).toContain("synced-start-0");
+    expect(trigger.getAttribute("aria-label")).toBe("Drafts: 31. Open drafts.");
+  });
+
   // H02: the start-page control has no filter any more - always `current`,
   // so there is nothing left to toggle and no source chip to show.
   it("never shows a filter toggle", () => {

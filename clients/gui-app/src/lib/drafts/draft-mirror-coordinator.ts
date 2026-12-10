@@ -16,6 +16,7 @@ import type { VersionedHostRequester } from "@traycer-clients/shared/host-client
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import type { TimerHandle } from "@traycer-clients/shared/host-transport/timer-handle";
 import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import {
@@ -1303,7 +1304,11 @@ function holdDocumentBlobs(document: DraftDocument): string | null {
  */
 export const LANDING_APPLY_WINDOW_MS = 16;
 
-let landingApplyTurn: Promise<void> | null = null;
+let landingApplyTurn: {
+  readonly promise: Promise<void>;
+  readonly resolve: () => void;
+  readonly timer: TimerHandle;
+} | null = null;
 
 interface WaitingLandingRow {
   readonly document: Extract<DraftDocument, { kind: "landing" }>;
@@ -1313,27 +1318,30 @@ interface WaitingLandingRow {
 }
 
 /** The landing documents waiting for the current turn, in arrival order. */
-let landingTurnRows: WaitingLandingRow[] = [];
+const landingTurnRows: WaitingLandingRow[] = [];
 
 /**
  * The window's turn, shared by every landing apply that reaches it before it
  * ends. They resume in the order they arrived, so an older document still
  * lands before a newer one of the same row.
  */
-function nextLandingApplyTurn(): Promise<void> {
-  landingApplyTurn ??= new Promise((resolve) => {
-    setTimeout(() => {
-      landingApplyTurn = null;
+function scheduleLandingApplyTurn(): void {
+  if (landingApplyTurn !== null) return;
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const timer = setTimeout(() => {
+    landingApplyTurn = null;
+    try {
       installLandingTurn(landingTurnRows.splice(0));
+    } finally {
       resolve();
-    }, LANDING_APPLY_WINDOW_MS);
-  });
-  return landingApplyTurn;
+    }
+  }, LANDING_APPLY_WINDOW_MS);
+  landingApplyTurn = { promise, resolve, timer };
 }
 
 /** Resolves once every landing apply waiting on the current turn has written. */
 export async function settleLandingAppliesForTests(): Promise<void> {
-  if (landingApplyTurn !== null) await landingApplyTurn;
+  await landingApplyTurn?.promise;
 }
 
 /**
@@ -1519,7 +1527,7 @@ function installLandingHostDocument(
     settle: resolve,
     fail: reject,
   });
-  void nextLandingApplyTurn();
+  scheduleLandingApplyTurn();
   onQueued?.();
   return promise;
 }
@@ -1537,14 +1545,12 @@ function installLandingTurn(rows: ReadonlyArray<WaitingLandingRow>): void {
     if (plain.length === 0) return;
     const batch = plain;
     plain = [];
-    try {
-      const taken = applyLandingHostDocuments(batch.map((row) => row.document));
-      batch.forEach((row, index) => {
-        row.settle(taken[index] ?? false);
-      });
-    } catch (error: unknown) {
-      for (const row of batch) row.fail(error);
-    }
+    const results = applyLandingHostDocuments(batch.map((row) => row.document));
+    batch.forEach((row, index) => {
+      const result = results[index];
+      if ("error" in result) row.fail(result.error);
+      else row.settle(result.taken);
+    });
   };
   for (const row of rows) {
     try {
@@ -2425,8 +2431,12 @@ export function resetDraftMirrorCoordinatorForTests(): void {
   landingAdoptionHostId = null;
   cloudIngestSeq = 0;
   cloudIngestSeqByDraft.clear();
-  landingApplyTurn = null;
-  landingTurnRows = [];
+  if (landingApplyTurn !== null) {
+    clearTimeout(landingApplyTurn.timer);
+    for (const row of landingTurnRows.splice(0)) row.settle(false);
+    landingApplyTurn.resolve();
+    landingApplyTurn = null;
+  }
   cloudSweepFenceByRow.clear();
   cloudSweepFenceByDraftId.clear();
   cloudDraftHeads.clear();
