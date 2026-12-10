@@ -37,6 +37,11 @@ import {
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
+vi.mock(
+  "@/hooks/host/use-host-client-for-host-id",
+  () => import("./composer-account-client"),
+);
+
 /**
  * Chat-composer submit gate.
  *

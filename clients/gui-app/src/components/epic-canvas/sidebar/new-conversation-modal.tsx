@@ -1,3 +1,4 @@
+import { blobClientOnPress, useWritePress, writePressEnded, type WritePress } from "@/hooks/use-write-press";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import {
@@ -375,12 +376,14 @@ async function confirmCreateAttachmentHashes(input: {
    * an empty set and the whole surface falls back to inlining.
    */
   readonly ownerUserId: string | null;
+  readonly press: WritePress;
 }): Promise<ReadonlySet<string>> {
   // No progress surface here: the modal disables its own Send and shows the
   // attachment strip, and a create from it carries far fewer images than a
   // landing submit does.
   const confirmed = await confirmAttachmentsByHash({
     ...input,
+    client: blobClientOnPress(input.press, input.client),
     onProgress: null,
   });
   return confirmed.byHash;
@@ -1128,6 +1131,7 @@ function ComputerNewConversationModalBody(
     readonly sessionHostId: string | null;
   },
 ) {
+  const takeWritePress = useWritePress();
   const {
     epicId,
     tabId,
@@ -1211,7 +1215,7 @@ function ComputerNewConversationModalBody(
    */
   const [submitReentryTick, setSubmitReentryTick] = useState(0);
   const handledSubmitReentryTick = useRef(0);
-  const submitReentryAccount = useRef<ComposerSubmitAccount | null>(null);
+  const submitReentryAccount = useRef<{ account: ComposerSubmitAccount; press: WritePress } | null>(null);
   const startingReentry = useRef<ComposerSubmitAccount | null>(null);
   // The picker store is lifted onto the always-mounted dialog so it survives
   // this body's focus-driven unmount (see the transient context); the hook falls
@@ -2389,7 +2393,7 @@ function ComputerNewConversationModalBody(
    * verbatim. The await below exists only for a hash-only node, and everything
    * it changes about ordering is confined to the branch that has one.
    */
-  const handleSubmit = useCallback((): void => {
+  const handleSubmit = useCallback((press: WritePress): void => {
     const lifetime = captureAccountWriteLifetime();
     // THE ATTEMPT COUNT BELONGS TO ONE PRESS OF SEND, so it is reset here
     // rather than on the way out.
@@ -2570,10 +2574,8 @@ function ComputerNewConversationModalBody(
           hostHeldRef.current = await confirmCreateAttachmentHashes({
             hostId: byHashHostId,
             client: byHashClient,
+            press,
             plan,
-            // Read at the upload, not captured when the flight started: the
-            // identity can change in between, and a confirmation recorded under
-            // one account is invisible to a gate asking under another.
             ownerUserId: currentDraftBlobOwnerId(),
           });
         }
@@ -2676,6 +2678,7 @@ function ComputerNewConversationModalBody(
               })
             )
               return;
+            if (writePressEnded(press)) return;
             void submitPreparedDraftRef.current(
               inlined,
               wireHashes.length > 0,
@@ -2710,10 +2713,11 @@ function ComputerNewConversationModalBody(
         submitReentryAttempt.current += 1;
         // The scheduled render can yield to another explicit Send. Only the
         // layout effect consumes this automatic retry's account.
-        submitReentryAccount.current = submittedAccount;
+        submitReentryAccount.current = { account: submittedAccount, press };
         setSubmitReentryTick((tick) => tick + 1);
       },
     ).catch((error: unknown) => {
+      if (writePressEnded(press)) return;
       // The third call site of this helper, and the same rule as the other
       // two: it propagates deliberately rather than swallowing, so `void`
       // alone left a rejection unhandled. The flight flag is cleared by the
@@ -2775,13 +2779,14 @@ function ComputerNewConversationModalBody(
     const account = submitReentryAccount.current;
     submitReentryAccount.current = null;
     if (account === null) return;
-    startingReentry.current = account;
-    handleSubmit();
+    if (writePressEnded(account.press)) return;
+    startingReentry.current = account.account;
+    handleSubmit(account.press);
   }, [submitReentryTick, handleSubmit]);
   const submitFromComposer = useCallback(() => {
     submitReentryAccount.current = null;
-    handleSubmit();
-  }, [handleSubmit]);
+    handleSubmit(takeWritePress());
+  }, [handleSubmit, takeWritePress]);
   usePrimaryActionShortcut(true, submitFromComposer);
   const notePrestartEdit = prestart.noteEdit;
   const handleAuthoredDocumentChange = useCallback(() => {
