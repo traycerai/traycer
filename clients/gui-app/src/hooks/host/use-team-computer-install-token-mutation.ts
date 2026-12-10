@@ -1,4 +1,10 @@
-import { useMutation, type UseMutationResult } from "@tanstack/react-query";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import {
+  onWritePress,
+  useWritePress,
+  type WritePress,
+} from "@/hooks/use-write-press";
+import type { UseMutationResult } from "@tanstack/react-query";
 import type { TeamComputerInstallTokenResult } from "@traycer-clients/shared/host-client/team-computer-install";
 import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
 import { useHostBinding } from "@/lib/host";
@@ -33,30 +39,40 @@ export function useTeamComputerInstallTokenMutation(
   const binding = useHostBinding();
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const status = useAuthStore((state) => state.status);
-  return useMutation({
+  const press = useWritePress();
+  return usePressCapturedMutation(press, {
     mutationKey: teamComputerMutationKeys.installToken(userId, environmentId),
     retry: false,
     gcTime: 60 * 60_000,
-    mutationFn: async () => {
-      if (binding === null || userId === null || status !== "signed-in") {
-        throw new Error("Sign in to create an install token.");
-      }
-      let result: TeamComputerInstallTokenResult;
-      try {
-        result = await binding.auth.mintTeamComputerInstallToken(environmentId);
-      } catch {
-        throw new Error("Couldn't create the install token. Try again.");
-      }
-      const current = useAuthStore.getState();
-      if (
-        current.status !== "signed-in" ||
-        current.contextMetadata?.userId !== userId
-      ) {
-        throw new Error("The signed-in account changed. Create a new token.");
-      }
-      if (result.kind !== "ok") throw new Error(mintFailure(result));
-      return { installToken: result.token, expiresAt: result.expiresAt };
-    },
+    mutationFn: (_variables: void, write: WritePress) =>
+      onWritePress(
+        write,
+        "teamComputers.installToken",
+        "Couldn't create the install token. Try again.",
+        async (): Promise<TeamComputerInstallToken> => {
+          if (binding === null || userId === null || status !== "signed-in") {
+            throw new Error("Sign in to create an install token.");
+          }
+          let result: TeamComputerInstallTokenResult;
+          try {
+            result =
+              await binding.auth.mintTeamComputerInstallToken(environmentId);
+          } catch {
+            throw new Error("Couldn't create the install token. Try again.");
+          }
+          const current = useAuthStore.getState();
+          if (
+            current.status !== "signed-in" ||
+            current.contextMetadata?.userId !== userId
+          ) {
+            throw new Error(
+              "The signed-in account changed. Create a new token.",
+            );
+          }
+          if (result.kind !== "ok") throw new Error(mintFailure(result));
+          return { installToken: result.token, expiresAt: result.expiresAt };
+        },
+      ),
   });
 }
 
