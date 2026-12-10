@@ -193,8 +193,10 @@ const DISABLED_SOURCE: LaunchWorkspaceSource = {
 /**
  * The workspace a Send of `draftId` on `hostId` would launch with, read as
  * that Send reads it (`readLandingWorkspaceContext`) and kept current while
- * `enabled`. Null while not enabled, and while the staged worktree intent is
- * suspended, which refuses that Send.
+ * `enabled`. Null while not enabled; while the staged worktree intent is
+ * suspended, which refuses that Send; and while a draft in folders with no
+ * intent waits for their summaries, whose answer decides what the chat runs.
+ * Through that wait a stream opened for an earlier launch stays open.
  */
 export function useLandingLaunchWorkspace(
   draftId: string | null,
@@ -235,10 +237,7 @@ function launchWorkspaceSource(
     // (`startIntentOf`), which is what the chat runs only once their summaries
     // say none is a git folder with a fork source; until they answer, no start.
     const summariesPending =
-      context.worktreeIntent === null &&
-      context.workspaceMode !== "folderless" &&
-      context.workspaceFolders.length > 0 &&
-      !context.folderSummariesSettled;
+      context.worktreeIntent === null && !context.folderSummariesSettled;
     const workspace =
       context.worktreeIntentSuspended || summariesPending
         ? null

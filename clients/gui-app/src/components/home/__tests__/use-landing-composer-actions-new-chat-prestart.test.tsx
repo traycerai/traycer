@@ -115,6 +115,7 @@ describe("the Start page's early agent through Send", () => {
       ]);
     });
 
+    expect(prestartHost.client.sessions).toHaveLength(1);
     const [session] = prestartHost.client.live;
     expect(session.params.worktreeIntent).toEqual({
       entries: [

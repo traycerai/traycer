@@ -166,7 +166,10 @@ export interface NewChatPrestartDraft {
   readonly hostId: string | null;
   /** Whether the draft may hold an agent at all: false closes the stream. */
   readonly eligible: boolean;
-  /** What Send would launch with, or null while Send would not be allowed. */
+  /**
+   * What Send would launch with, or null while there is nothing to start:
+   * Send would not be allowed, or what it would launch is not known yet.
+   */
   readonly launch: NewChatLaunch | null;
 }
 
@@ -272,8 +275,9 @@ class NewChatPrestartSlot {
       this.release();
       return;
     }
-    // Send would not be allowed (or has nowhere to go): what the stream was
-    // opened for still stands, so it is neither closed nor replaced.
+    // Nothing to start (Send would not be allowed, what it would launch is
+    // not known yet, or it has nowhere to go): what the stream was opened for
+    // still stands, so it is neither closed nor replaced.
     if (launch === null || hostId === null) return;
     const identity = identityOf(draftKey, hostId, launch);
     if (this.stream !== null) {
@@ -420,7 +424,7 @@ export function useNewChatPrestartSlot(): NewChatPrestartSlotState {
  * Keeps one agent started on `hostId` for the new chat a draft would create,
  * from the person's first edit (`slot.noteEdit`) while the draft is
  * `eligible`. A launch change replaces the stream with new ids; `launch`
- * null (Send would not be allowed) leaves it as it is; `eligible` false or
+ * null (nothing to start yet) leaves it as it is; `eligible` false or
  * an unmount closes it. Returns the element that holds the host's stream
  * client, to be rendered beside the composer.
  */
