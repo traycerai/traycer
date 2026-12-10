@@ -259,7 +259,8 @@
     "@tanstack/router-core@1.171.15": "patches/@tanstack%2Frouter-core@1.171.15.patch",
     "@tanstack/react-router@1.170.18": "patches/@tanstack%2Freact-router@1.170.18.patch",
     "@xyflow/react@12.12.0": "patches/@xyflow%2Freact@12.12.0.patch",
-    "@xyflow/system@0.0.83": "patches/@xyflow%2Fsystem@0.0.83.patch"
+    "@xyflow/system@0.0.83": "patches/@xyflow%2Fsystem@0.0.83.patch",
+    "@radix-ui/react-tooltip@1.2.15": "patches/@radix-ui%2Freact-tooltip@1.2.15.patch"
   },
   "trustedDependencies": [
     "electron"

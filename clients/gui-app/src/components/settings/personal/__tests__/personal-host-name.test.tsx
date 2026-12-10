@@ -15,7 +15,6 @@ function nameOnPageWith(hostName: string): string | null {
         pick: { kind: "personal" },
         state: { kind: "ready", status: environmentStatusFixture({}) },
         hostName,
-        localOverrides: [],
         hostId: null,
         client: null,
         notices: [],

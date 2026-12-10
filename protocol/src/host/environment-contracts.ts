@@ -489,60 +489,6 @@ export const environmentSetupPutUpgradeV10ToV11 = defineUpgradePath<
 });
 
 export const ENVIRONMENT_RPC_METHODS = {
-  "config.env.localOverride.set": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: defineRpcContract({
-            method: "config.env.localOverride.set",
-            schemaVersion: { major: 1, minor: 0 },
-            requestSchema: schemas.configEnvLocalOverrideSetRequestSchema,
-            responseSchema: schemas.configEnvLocalOverrideResponseSchema,
-          }),
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "config.env.localOverride.clear": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: defineRpcContract({
-            method: "config.env.localOverride.clear",
-            schemaVersion: { major: 1, minor: 0 },
-            requestSchema: schemas.configEnvLocalOverrideClearRequestSchema,
-            responseSchema: schemas.configEnvLocalOverrideResponseSchema,
-          }),
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "environment.localOverrides": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: defineRpcContract({
-            method: "environment.localOverrides",
-            schemaVersion: { major: 1, minor: 0 },
-            requestSchema: schemas.environmentLocalOverridesRequestSchema,
-            responseSchema: schemas.environmentLocalOverridesResponseSchema,
-          }),
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
   "environment.proposals": {
     degrade: { kind: "unsupported" },
     1: {

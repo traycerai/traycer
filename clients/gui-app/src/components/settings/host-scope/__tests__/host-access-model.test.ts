@@ -3,12 +3,8 @@ import type { UndoOutcome } from "@traycer-clients/shared/environment/environmen
 import type {
   EnvironmentNotice,
   EnvironmentStatusResponse,
-  LocalOverrideTarget,
 } from "@traycer/protocol/host/environment-schemas";
 import {
-  keepLocalTarget,
-  keepLocalText,
-  keptUndoFailedText,
   noticeText,
   SETUP_STEPS,
   setupView,
@@ -48,12 +44,8 @@ describe("the fixed copy", () => {
     ]);
   });
 
-  it("words the team line and the keep-local lines", () => {
+  it("words the team line", () => {
     expect(teamOwnedText("Acme")).toBe("These settings belong to Acme.");
-    expect(keepLocalText("dev-box")).toBe("Keep dev-box's value on dev-box");
-    expect(keptUndoFailedText("dev-box")).toBe(
-      "Kept on dev-box, but couldn't undo the change everywhere.",
-    );
   });
 });
 
@@ -191,97 +183,6 @@ describe("noticeText", () => {
   });
 });
 
-describe("keepLocalTarget", () => {
-  const fromDevBox = {
-    kind: "host",
-    hostId: "host-a",
-    hostLabel: "dev-box",
-  } as const;
-  const cases: ReadonlyArray<
-    [
-      label: string,
-      notice: Partial<EnvironmentNotice>,
-      windowHostId: string | null,
-      target: LocalOverrideTarget | null,
-    ]
-  > = [
-    [
-      "a variable changed on the window's host: every computer uses the environment's value, so no Keep",
-      { kind: "variable", key: "LOG_LEVEL", from: fromDevBox },
-      "host-a",
-      null,
-    ],
-    [
-      "a provider's variable, parsed from <providerId>:<variable>",
-      { kind: "env_override", key: "claude-code:ANTHROPIC_API_KEY" },
-      "host-a",
-      {
-        kind: "env_override",
-        providerId: "claude-code",
-        key: "ANTHROPIC_API_KEY",
-      },
-    ],
-    [
-      "a provider's variable whose name holds another colon",
-      { kind: "env_override", key: "codex:A:B" },
-      "host-a",
-      { kind: "env_override", providerId: "codex", key: "A:B" },
-    ],
-    [
-      "a provider id this desktop does not know",
-      { kind: "env_override", key: "not-a-provider:KEY" },
-      "host-a",
-      null,
-    ],
-    [
-      "an env override key with no colon",
-      { kind: "env_override", key: "ANTHROPIC_API_KEY" },
-      "host-a",
-      null,
-    ],
-    ["a shell item", { kind: "shell", key: "shell" }, "host-a", null],
-    [
-      "an MCP server item",
-      { kind: "mcp_server", key: "linear" },
-      "host-a",
-      null,
-    ],
-    [
-      "a change that came from the dashboard",
-      { kind: "variable", key: "LOG_LEVEL", from: { kind: "dashboard" } },
-      "host-a",
-      null,
-    ],
-    [
-      "a change that came from another host",
-      {
-        kind: "variable",
-        key: "LOG_LEVEL",
-        from: { kind: "host", hostId: "host-b", hostLabel: "laptop" },
-      },
-      "host-a",
-      null,
-    ],
-    [
-      "a change whose undo is no longer available",
-      { kind: "variable", key: "LOG_LEVEL", undoAvailable: false },
-      "host-a",
-      null,
-    ],
-    [
-      "a window with no host",
-      { kind: "variable", key: "LOG_LEVEL" },
-      null,
-      null,
-    ],
-  ];
-  it.each(cases)("%s", (_label, overrides, windowHostId, target) => {
-    expect(
-      keepLocalTarget(notice({ from: fromDevBox, ...overrides }), windowHostId),
-    ).toEqual(target);
-  });
-});
-
 describe("undoRefusalText", () => {
   const saved: UndoOutcome = { outcome: "saved", revision: 3 };
   const stale: UndoOutcome = {
@@ -290,28 +191,20 @@ describe("undoRefusalText", () => {
     changedBy: { kind: "dashboard" },
   };
   const needsGrant: UndoOutcome = { outcome: "needs_grant" };
-  const kept = { hostName: "dev-box" } as const;
 
-  it("says nothing for an undo that went through, kept or not", () => {
-    expect(undoRefusalText(saved, "LOG_LEVEL", null)).toBeNull();
-    expect(undoRefusalText(saved, "LOG_LEVEL", kept)).toBeNull();
+  it("says nothing for an undo that went through", () => {
+    expect(undoRefusalText(saved, "LOG_LEVEL")).toBeNull();
   });
 
   it("says the value was changed again since", () => {
-    expect(undoRefusalText(stale, "LOG_LEVEL", null)).toBe(
+    expect(undoRefusalText(stale, "LOG_LEVEL")).toBe(
       "Couldn't undo: LOG_LEVEL was changed again since.",
-    );
-    expect(undoRefusalText(stale, "LOG_LEVEL", kept)).toBe(
-      "Kept on dev-box, but couldn't undo the change everywhere: LOG_LEVEL was changed again since.",
     );
   });
 
   it("says the undo needs the person's confirmation", () => {
-    expect(undoRefusalText(needsGrant, "LOG_LEVEL", null)).toBe(
+    expect(undoRefusalText(needsGrant, "LOG_LEVEL")).toBe(
       "Couldn't undo: it needs your confirmation. Sign in again and retry.",
-    );
-    expect(undoRefusalText(needsGrant, "LOG_LEVEL", kept)).toBe(
-      "Kept on dev-box, but couldn't undo the change everywhere: it needs your confirmation. Sign in again and retry.",
     );
   });
 });

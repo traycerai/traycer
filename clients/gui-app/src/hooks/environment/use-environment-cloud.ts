@@ -51,6 +51,7 @@ import {
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
+import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import {
   resolveNamedHostClient,
   resolveSubtreeHostClient,
@@ -165,21 +166,72 @@ export function useEnvironmentHandOver(): EnvironmentHandOver {
   const activeHostId = useEffectiveHostId();
   return useCallback(
     async (environmentId) => {
-      const scoped = resolveSubtreeHostClient(binding, activeHostId);
-      const scopedHostId =
-        typeof binding?.hostId === "string" ? binding.hostId : activeHostId;
-      const active =
-        activeHostId === null || activeHostId === scopedHostId
-          ? null
-          : resolveNamedHostClient(binding, activeHostId);
-      await Promise.all(
-        [scoped, active]
-          .filter((client) => client !== null)
-          .map((client) => handOverToHost(client, environmentId)),
+      await handOverToComputerAndActive(
+        binding,
+        activeHostId,
+        {
+          client: resolveSubtreeHostClient(binding, activeHostId),
+          hostId:
+            typeof binding?.hostId === "string" ? binding.hostId : activeHostId,
+        },
+        environmentId,
       );
     },
     [binding, activeHostId],
   );
+}
+
+/** Answers whether `client`'s computer has read the write. */
+export type ClientHandOver = (
+  client: HostClient<HostRpcRegistry>,
+  environmentId: string,
+) => Promise<boolean>;
+
+/**
+ * {@link useEnvironmentHandOver} for a write that belongs to the list one
+ * computer draws, made through that computer's `client`: it is handed to that
+ * computer and, when the app's active one is another computer, to that one
+ * too.
+ */
+export function useHandOverFromClient(): ClientHandOver {
+  const binding = useHostBinding();
+  const activeHostId = useEffectiveHostId();
+  return useCallback(
+    (client, environmentId) =>
+      handOverToComputerAndActive(
+        binding,
+        activeHostId,
+        { client, hostId: client.getActiveHostId() },
+        environmentId,
+      ),
+    [binding, activeHostId],
+  );
+}
+
+/**
+ * Hands a write to `computer` and to the app's active host when it is another
+ * computer. Answers for `computer`.
+ */
+async function handOverToComputerAndActive(
+  binding: HostRuntimeBinding<HostRpcRegistry> | null,
+  activeHostId: string | null,
+  computer: {
+    readonly client: HostClient<HostRpcRegistry> | null;
+    readonly hostId: string | null;
+  },
+  environmentId: string,
+): Promise<boolean> {
+  const active =
+    activeHostId === null || activeHostId === computer.hostId
+      ? null
+      : resolveNamedHostClient(binding, activeHostId);
+  const [computerRead] = await Promise.all([
+    computer.client === null
+      ? false
+      : handOverToHost(computer.client, environmentId),
+    active === null ? false : handOverToHost(active, environmentId),
+  ]);
+  return computerRead;
 }
 
 /**
@@ -188,7 +240,7 @@ export function useEnvironmentHandOver(): EnvironmentHandOver {
  * after the call is applied; false when it could not read then, or is older,
  * unreachable or out of time, which leaves the write as today.
  */
-export async function handOverToHost(
+async function handOverToHost(
   client: HostClient<HostRpcRegistry>,
   environmentId: string,
 ): Promise<boolean> {

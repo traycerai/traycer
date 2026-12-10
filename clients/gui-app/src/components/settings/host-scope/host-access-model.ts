@@ -2,9 +2,7 @@ import type { UndoOutcome } from "@traycer-clients/shared/environment/environmen
 import type {
   EnvironmentNotice,
   EnvironmentStatusResponse,
-  LocalOverrideTarget,
 } from "@traycer/protocol/host/environment-schemas";
-import { providerIdSchema } from "@traycer/protocol/host/provider-schemas";
 import { itemLabel } from "@/components/settings/personal/personal-page-status";
 
 /*
@@ -115,68 +113,17 @@ export function noticeText(notice: EnvironmentNotice): string {
   return `${itemLabel(notice)} from ${from.hostLabel ?? "another host"} now applies everywhere.`;
 }
 
-/** The only own value a computer in an environment keeps: a provider's variable. */
-export type KeptProviderVariable = Extract<
-  LocalOverrideTarget,
-  { readonly kind: "env_override" }
->;
-
-/**
- * The value the "Keep" action writes on this host, as a local override, or
- * `null` where it is not offered. Offered only for a provider's variable (a
- * variable uses the environment's value on every computer), only while undo
- * still is, and only on the host the change came from (the window's host).
- */
-export function keepLocalTarget(
-  notice: EnvironmentNotice,
-  windowHostId: string | null,
-): KeptProviderVariable | null {
-  if (!notice.undoAvailable || windowHostId === null) return null;
-  if (notice.from.kind !== "host" || notice.from.hostId !== windowHostId) {
-    return null;
-  }
-  if (notice.kind !== "env_override") return null;
-  // An env override's item key is `<providerId>:<variable>`.
-  const separator = notice.key.indexOf(":");
-  if (separator === -1) return null;
-  const providerId = providerIdSchema.safeParse(notice.key.slice(0, separator));
-  if (!providerId.success) return null;
-  return {
-    kind: "env_override",
-    providerId: providerId.data,
-    key: notice.key.slice(separator + 1),
-  };
-}
-
-/** "Keep dev-box's value on dev-box". */
-export function keepLocalText(hostName: string): string {
-  return `Keep ${hostName}'s value on ${hostName}`;
-}
-
-/**
- * What an Undo that did not go through says, or `null` for one that did.
- * `kept` is the Keep action's Undo: the value stays on this host either way.
- */
+/** What an Undo that did not go through says, or `null` for one that did. */
 export function undoRefusalText(
   outcome: UndoOutcome,
   label: string,
-  kept: { readonly hostName: string } | null,
 ): string | null {
-  const prefix =
-    kept === null
-      ? "Couldn't undo"
-      : `Kept on ${kept.hostName}, but couldn't undo the change everywhere`;
   switch (outcome.outcome) {
     case "saved":
       return null;
     case "stale":
-      return `${prefix}: ${label} was changed again since.`;
+      return `Couldn't undo: ${label} was changed again since.`;
     case "needs_grant":
-      return `${prefix}: it needs your confirmation. Sign in again and retry.`;
+      return "Couldn't undo: it needs your confirmation. Sign in again and retry.";
   }
-}
-
-/** The Keep action's Undo failed outright; the value stays on this host. */
-export function keptUndoFailedText(hostName: string): string {
-  return `Kept on ${hostName}, but couldn't undo the change everywhere.`;
 }

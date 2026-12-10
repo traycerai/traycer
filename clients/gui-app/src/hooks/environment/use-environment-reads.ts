@@ -4,7 +4,6 @@ import { useEffect, useRef } from "react";
 import { type Query, useQueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
-  EnvironmentLocalOverridesResponse,
   EnvironmentNoticesResponse,
   EnvironmentReviewResponse,
   EnvironmentReviewResponseV11,
@@ -239,20 +238,4 @@ export function useEnvironmentReviewRead(
           recorded: recorded !== null,
         };
   return { supported: true, data, isError: false };
-}
-
-export function useEnvironmentLocalOverridesRead(
-  client: HostClient<HostRpcRegistry> | null,
-  hostId: string | null,
-  enabled: boolean,
-): EnvironmentRead<EnvironmentLocalOverridesResponse> {
-  const supported = useHostMethodSupport(hostId, "environment.localOverrides");
-  const query = useHostQuery<HostRpcRegistry, "environment.localOverrides">({
-    cacheKeyIdentity: undefined,
-    client,
-    method: "environment.localOverrides",
-    params: {},
-    options: { enabled: enabled && supported === true },
-  });
-  return { supported, data: query.data ?? null, isError: query.isError };
 }

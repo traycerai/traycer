@@ -69,7 +69,6 @@ export const DEVELOPMENT_MANIFEST = Object.fromEntries(
   [
     "environment.status",
     "environment.list",
-    "environment.localOverrides",
     "environment.review",
     "providers.list",
     "config.shell.get",
@@ -141,7 +140,6 @@ export function personalStatusHandler(
           broker === "moved" ? { acceptedAt: 1, planHash: "plan-1" } : null,
         setup: null,
       }),
-    "environment.localOverrides": () => ({ overrides: [] }),
     "environment.review": () => ({
       shownAt: null,
       acknowledgedAt: null,

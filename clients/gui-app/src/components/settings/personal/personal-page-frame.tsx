@@ -1,12 +1,8 @@
 import { useContext, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type {
-  EnvironmentNotice,
-  LocalOverride,
-} from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentNotice } from "@traycer/protocol/host/environment-schemas";
 import {
   NO_NOTICES,
-  NO_OVERRIDES,
   PersonalPageContext,
 } from "@/components/settings/personal/personal-page-context";
 import { PersonalPageNotices } from "@/components/settings/personal/personal-page-notices";
@@ -24,7 +20,6 @@ import {
   type PersonalHostState,
 } from "@/components/settings/personal/personal-page-status";
 import {
-  useEnvironmentLocalOverridesRead,
   useEnvironmentNoticesRead,
   useEnvironmentStatusRead,
 } from "@/hooks/environment/use-environment-reads";
@@ -54,25 +49,15 @@ interface WindowHostEnvironment {
   readonly hostId: string | null;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly hostName: string;
-  readonly localOverrides: readonly LocalOverride[];
   readonly notices: readonly EnvironmentNotice[];
 }
 
-/**
- * Read through the window's own host, like every Personal page. Only a page
- * whose entries can be kept on this computer reads its local overrides.
- */
+/** Read through the window's own host, like every Personal page. */
 function useWindowHostEnvironmentState(
   kinds: ReadonlySet<string>,
-  readsLocalOverrides: boolean,
 ): WindowHostEnvironment {
   const scope = usePersonalHostScope();
   const status = useEnvironmentStatusRead(scope.client, scope.hostId, true);
-  const overrides = useEnvironmentLocalOverridesRead(
-    scope.client,
-    scope.hostId,
-    readsLocalOverrides,
-  );
   const state = personalHostStateOf(status);
   // Notices are the person's own settings' facts: none on a host without
   // them, or on a team's host.
@@ -84,7 +69,6 @@ function useWindowHostEnvironmentState(
     hostId: scope.hostId,
     client: scope.client,
     hostName: scope.hostLabel,
-    localOverrides: overrides.data?.overrides ?? NO_OVERRIDES,
     notices: personal
       ? ofKinds(notices.data?.notices ?? NO_NOTICES, kinds)
       : NO_NOTICES,
@@ -311,7 +295,6 @@ function HostPageContents(props: {
           hostName: "",
           hostId: null,
           client: null,
-          localOverrides: NO_OVERRIDES,
           notices: NO_NOTICES,
         }}
       >
@@ -336,10 +319,7 @@ function PermissionsFrame(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const pick = useEnvironmentPick();
-  const environment = useWindowHostEnvironmentState(
-    PERMISSIONS_ITEM_KINDS,
-    false,
-  );
+  const environment = useWindowHostEnvironmentState(PERMISSIONS_ITEM_KINDS);
   return (
     <PersonalPageContext.Provider
       value={{ ...environment, section: props.section, pick }}
@@ -390,7 +370,6 @@ function TeamPageFrame(props: {
         hostName: scope.viewingHost?.hostLabel ?? "",
         hostId: scope.viewingHost?.hostId ?? null,
         client: scope.client,
-        localOverrides: NO_OVERRIDES,
         notices: NO_NOTICES,
       }}
     >
@@ -405,7 +384,7 @@ function PersonalPageFrameForKinds(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const pick = useEnvironmentPick();
-  const environment = useWindowHostEnvironmentState(props.kinds, true);
+  const environment = useWindowHostEnvironmentState(props.kinds);
   const { state } = environment;
   // A save on this page that lost to a change made elsewhere re-reads it.
   useRereadOnStaleWrite(environment.hostId, null);
