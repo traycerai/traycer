@@ -17,6 +17,7 @@ import {
 } from "react";
 import { markStartupComposerReady } from "@/lib/perf/startup-marks";
 import { isAndroid, isiOS, isSafari, type Editor } from "@tiptap/core";
+import { skipTrailingNodeMeta } from "@tiptap/extensions/trailing-node";
 import { EditorContent, useEditor, type UseEditorOptions } from "@tiptap/react";
 import { closeHistory } from "@tiptap/pm/history";
 import { EditorState, Selection, type Transaction } from "@tiptap/pm/state";
@@ -971,11 +972,15 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       bodyChanged: boolean,
     ) => {
       if (editor === null || editor.isDestroyed) return false;
-      const normalized = bodyChanged
+      const needsLegacySelectionMapping =
+        !bodyChanged &&
+        content.type === "doc" &&
+        content.content?.[0]?.type === "attachmentGroup";
+      const normalized = bodyChanged || needsLegacySelectionMapping
         ? normalizeComposerContentWithSelection(content, selection)
         : null;
       const targetSelection =
-        normalized?.selection ?? (bodyChanged ? null : selection);
+        normalized === null ? selection : normalized.selection;
       if (bodyChanged) bumpComposerDraftGeneration(editor);
       caretPlacedRef.current = true;
       let applied = false;
@@ -983,9 +988,11 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
         withEditorGuard(applyingContentRef, () => {
           const chain = editor.chain().command(({ tr }) => {
             tr.setMeta("addToHistory", false);
+            tr.setMeta("preventUpdate", true);
+            if (!bodyChanged) tr.setMeta(skipTrailingNodeMeta, true);
             return true;
           });
-          if (normalized !== null)
+          if (bodyChanged && normalized !== null)
             chain.setContent(normalized.content, { emitUpdate: false });
           if (targetSelection === null) {
             chain.command(({ tr }) => {
