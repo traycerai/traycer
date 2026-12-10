@@ -6,8 +6,8 @@ import type { ConfigurationItem } from "@/hooks/environment/team/use-configurati
 import { ORDERED_PROVIDERS } from "@/lib/provider-ordering";
 
 /** One account's `managed_profile` row and every profile id it answers for. */
-export interface AccountProfileRow {
-  readonly item: ConfigurationItem;
+export interface AccountProfileRow<Item extends ConfigurationItem> {
+  readonly item: Item;
   readonly profileIds: readonly string[];
 }
 
@@ -41,10 +41,10 @@ export function answeredProfileRecords(
  * environment aliases all answer to that row. Without an answered list, every
  * entry is its own row.
  */
-export function accountProfileRows(
-  items: readonly ConfigurationItem[],
+export function accountProfileRows<Item extends ConfigurationItem>(
+  items: readonly Item[],
   records: EnvironmentProfileRecords["providers"] | null,
-): AccountProfileRow[] {
+): AccountProfileRow<Item>[] {
   const profiles = items.filter((item) => item.kind === "managed_profile");
   const keys = new Set(profiles.map((item) => item.key));
   const entryOf = new Map<string, string>();

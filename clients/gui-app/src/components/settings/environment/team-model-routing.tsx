@@ -63,7 +63,6 @@ import {
   accountProfileRows,
   answeredProfileRecords,
 } from "./account-profile-rows";
-import { configurationProfileValueSchema } from "@/hooks/environment/team/configuration-item-values";
 import {
   useCloudProviderApiKeyQuery,
   useCloudProviderKeyScope,
@@ -96,14 +95,11 @@ export function TeamModelRouting(): ReactNode {
       profiles: accountProfileRows(
         query.data.profileItems,
         records.providers,
-      ).map((row) => {
-        const value = configurationProfileValueSchema.parse(row.item.value);
-        return {
-          profileIds: row.profileIds,
-          name: value.name,
-          enabled: value.enabled,
-        };
-      }),
+      ).map((row) => ({
+        profileIds: row.profileIds,
+        name: row.item.profile.name,
+        enabled: row.item.profile.enabled,
+      })),
     };
     editor =
       snapshot.revision === null ? (
