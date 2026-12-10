@@ -139,9 +139,10 @@ export function windowsRenameRetryDelayMs(
 }
 
 /**
- * Whether `error` is a refusal that Windows gives while something else still
- * has the file open and that ends without anyone acting on it. Never true off
- * win32, where the same codes are permission faults that stay.
+ * Whether `error` is a refusal Windows gives while something else still has
+ * the file open. That usually ends once the other handle closes, but the same
+ * codes also report a denial that stays, so a caller bounds its own wait.
+ * Never true off win32.
  */
 export function isTransientWindowsFsError(error: unknown): boolean {
   if (process.platform !== "win32") return false;
