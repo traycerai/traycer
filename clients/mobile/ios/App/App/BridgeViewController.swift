@@ -97,7 +97,7 @@ class BridgeViewController: CAPBridgeViewController {
             forwardingTo: capacitorHandler,
             appOrigin: appOrigin
         )
-        let navigationGuard = SandboxNavigationGuard(inner: capacitorHandler, appOrigin: appOrigin)
+        let navigationGuard = SandboxNavigationGuard(inner: capacitorHandler, appOrigin: appOrigin, reportsProcessEnd: true)
         sandboxNavigationGuard = navigationGuard
         webView.navigationDelegate = navigationGuard
         // The scheme Capacitor serves the app and its native routes on, which
