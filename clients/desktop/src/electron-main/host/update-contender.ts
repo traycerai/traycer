@@ -30,6 +30,8 @@ export interface WithDesktopUpdateContenderOptions {
   readonly waitMs: number;
   readonly pollIntervalMs: number;
   readonly admission: UpdateContenderAdmission;
+  /** See `AcquireUpdateAttemptLockOptions.awaitInProcessHolder`. */
+  readonly awaitInProcessHolder?: true;
 }
 
 export type DesktopUpdateContenderOutcome<T> =
@@ -91,6 +93,9 @@ export async function withDesktopUpdateContender<T>(
       waitMs: options.waitMs,
       pollIntervalMs: options.pollIntervalMs,
       admission: options.admission,
+      ...(options.awaitInProcessHolder === undefined
+        ? {}
+        : { awaitInProcessHolder: options.awaitInProcessHolder }),
     },
     async (capability) => underDesktopCliLock(options, capability, run),
   );
