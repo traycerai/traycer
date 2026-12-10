@@ -134,6 +134,8 @@ export interface PerWindowLandingDraft {
   readonly mirrorHostId?: string;
   /** This window has edited content the owning host has not acknowledged. */
   readonly localContentEdit?: true;
+  /** The account that made that edit, as its bucket hash; only with it. */
+  readonly editAccount?: string;
   /** Identity of the current content edit, kept through a matching host ACK. */
   readonly localContentEditId?: string;
   /** Set by main in the order it receives authored edits and Send stamps. */

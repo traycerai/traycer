@@ -174,11 +174,11 @@ it.each([
 
 it.each([
   {
-    name: "keeps an installed draft adopted before the switch but not published",
+    name: "leaves an installed draft adopted before the switch for its account to publish",
     adoptedBeforeSwitch: true,
   },
   {
-    name: "adopts an installed draft that had no host before the switch",
+    name: "leaves an installed draft that had no host before the switch for its account to publish",
     adoptedBeforeSwitch: false,
   },
 ])("$name", async ({ adoptedBeforeSwitch }) => {
@@ -214,30 +214,40 @@ it.each([
     adoptedBeforeSwitch ? host.hostId : undefined,
   );
   expect(beforeSwitch?.localContentEdit).toBe(true);
+  const sentBeforeSwitch = writes().length;
 
   warm.switchAccount();
   warm.bindAdoptionHost(host.hostId);
   const next = warm.attachTransport(incoming);
   await afterLandingApply(() => expect(next.sessions).toHaveLength(1));
-  await afterLandingApply(() =>
-    expect(warm.rows()).toContainEqual({
-      id,
-      body: content("restored text"),
-      hostRevision: 2,
-    }),
-  );
-  expect(writes().filter(({ owner }) => owner === incoming)).toMatchObject([
-    {
-      draft: {
-        portable: {
-          content: content("restored text"),
-        },
-      },
-      owner: incoming,
-    },
-  ]);
+  await warm.settleBootstrap();
+  expect(writes()).toHaveLength(sentBeforeSwitch);
+  expect(warm.rows()).toContainEqual({
+    id,
+    body: content("restored text"),
+    hostRevision: 0,
+  });
   warm.oldWrite.resolve();
   await outgoingFlush;
+  await warm.flushProjection();
+  expect(await onDisk()).toMatchObject({
+    content: content("restored text"),
+    localContentEdit: true,
+  });
+
+  warm.switchBack();
+  const returned = warm.attachTransport(previous);
+  await afterLandingApply(() => expect(returned.sessions).toHaveLength(1));
+  await afterLandingApply(() =>
+    expect(writes()).toHaveLength(sentBeforeSwitch + 1),
+  );
+  await warm.flushMirror();
+  expect(writes().slice(sentBeforeSwitch)).toMatchObject([
+    {
+      draft: { portable: { content: content("restored text") } },
+      owner: previous,
+    },
+  ]);
   await warm.flushProjection();
   const acknowledged = await onDisk();
   expect(acknowledged).toMatchObject({

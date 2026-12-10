@@ -24,6 +24,7 @@ import type {
 import type { HostStreamClientBinding } from "@/hooks/host/use-host-stream-client-for";
 import { RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS } from "@/lib/drafts/draft-capability";
 import { remoteAwareOwnerIdentity } from "@/lib/host/transport-key";
+import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 
 export const host = mockLocalHostEntry;
 export const previous = "account-before";
@@ -363,6 +364,20 @@ export async function openWindow(
     bindAdoptionHost: (hostId: string | null) =>
       mirror.bindLandingAdoptionHost(hostId),
     flushMirror: () => mirror.flushDraftMirrorSessions(null),
+    /**
+     * Wait out the mounted mirror's bootstrap, its writes included. The
+     * listing must have no rows to apply: those wait on the faked clock.
+     */
+    settleBootstrap: async () => {
+      const session = mirror.acquireDraftMirrorSession({
+        hostId: host.hostId,
+        client,
+        streamClient: fakeDraftStreamClient(),
+        timing: undefined,
+      });
+      await session.refresh();
+      mirror.releaseDraftMirrorSession(host.hostId);
+    },
     signOut: () =>
       act(() => {
         spine.setRequestContext(null);

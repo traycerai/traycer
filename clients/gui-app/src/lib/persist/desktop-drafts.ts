@@ -5,7 +5,7 @@ import type {
 } from "@traycer-clients/shared/preference-field-edits";
 import { CURRENT_PERSIST_VERSION } from "@/lib/persist/persist-options";
 import { appLogger } from "@/lib/logger";
-import { notifyDraftLocalEdit } from "@/lib/drafts/draft-local-edits";
+import { notifyDraftArrivedDirty } from "@/lib/drafts/draft-local-edits";
 import {
   desktopPreferencesBridged,
   isProjectingDraftRecord,
@@ -31,7 +31,7 @@ export function mirrorNewlyProjectedDrafts(
       draft.draftId !== before[address]?.draftId &&
       draft.generation > draft.syncedGeneration
     )
-      notifyDraftLocalEdit(draft.draftId);
+      notifyDraftArrivedDirty(draft.draftId);
   }
 }
 
