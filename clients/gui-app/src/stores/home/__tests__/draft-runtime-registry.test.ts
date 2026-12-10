@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftSelection } from "@/stores/composer/composer-draft-store";
+import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
+import { landingDocument } from "@/lib/drafts/__tests__/draft-listing-test-support";
 import {
   draftRuntimeRegistry,
   type DraftSubmissionPlacement,
@@ -8,6 +10,9 @@ import {
 import * as landingDraftContent from "@/stores/home/landing-draft-content";
 import {
   applyLandingDraftDesktopProjection,
+  applyLandingHostDocument,
+  applyLandingHostDocuments,
+  collectLandingDirtyWrites,
   resetLandingDraftsForTests,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
@@ -501,6 +506,414 @@ describe("DraftRuntimeRegistry", () => {
         .getState()
         .drafts.find((draft) => draft.id === "draft-mega")?.selection,
     ).toEqual({ from: 5, to: 5 });
+  });
+
+  it("flushes a pending local edit before planning a host document", () => {
+    useLandingDraftStore.getState().createDraftWithId("draft-a", null);
+    const runtime = draftRuntimeRegistry.attach("draft-a");
+    if (runtime === null) throw new Error("expected keyed draft runtime");
+
+    const localContent = content("local edit in flight");
+    const localSelection = { from: 4, to: 4 };
+    const { setDraftContentSpy, setDraftSelectionSpy } = spyRegistryWrites();
+
+    runtime.setSnapshot(localContent, localSelection);
+    const hostDocument = landingDocument("draft-a", 2, "new host body");
+    expect(
+      applyLandingHostDocument(hostDocument, hostDocument.portable.content),
+    ).toBe(true);
+
+    expect(setDraftContentSpy).toHaveBeenCalledExactlyOnceWith(
+      "draft-a",
+      localContent,
+      localSelection,
+    );
+    expect(setDraftSelectionSpy).not.toHaveBeenCalled();
+    const durable = useLandingDraftStore
+      .getState()
+      .drafts.find((draft) => draft.id === "draft-a");
+    expect(durable).toMatchObject({
+      content: localContent,
+      selection: localSelection,
+      hostRevision: 2,
+    });
+    expect(durable?.generation).toBeGreaterThan(durable?.syncedGeneration ?? 0);
+    expect(runtime.store.getState()).toMatchObject({
+      content: localContent,
+      selection: localSelection,
+    });
+    vi.advanceTimersByTime(300);
+    expect(setDraftContentSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not preflight a pending edit for an older host revision", () => {
+    const initial = landingDocument("draft-a", 5, "current host body");
+    expect(applyLandingHostDocument(initial, initial.portable.content)).toBe(
+      true,
+    );
+    const runtime = draftRuntimeRegistry.attach("draft-a");
+    if (runtime === null) throw new Error("expected keyed draft runtime");
+
+    const localContent = content("local edit in flight");
+    const localSelection = { from: 4, to: 4 };
+    const { setDraftContentSpy } = spyRegistryWrites();
+    runtime.setSnapshot(localContent, localSelection);
+
+    const stale = landingDocument("draft-a", 4, "stale host body");
+    expect(applyLandingHostDocument(stale, stale.portable.content)).toBe(false);
+    expect(setDraftContentSpy).not.toHaveBeenCalled();
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === "draft-a")?.content,
+    ).toEqual(initial.portable.content);
+
+    vi.advanceTimersByTime(300);
+    expect(setDraftContentSpy).toHaveBeenCalledExactlyOnceWith(
+      "draft-a",
+      localContent,
+      localSelection,
+    );
+  });
+
+  it("keeps the final host selection across an A to B to A landing batch", () => {
+    const initial = landingDocument("draft-a", 1, "body A");
+    expect(applyLandingHostDocument(initial, initial.portable.content)).toBe(
+      true,
+    );
+    const runtime = draftRuntimeRegistry.attach("draft-a");
+    if (runtime === null) throw new Error("expected keyed draft runtime");
+    const { setDraftSelectionSpy } = spyRegistryWrites();
+    runtime.setSelection({ from: 6, to: 6 });
+
+    const copy = (
+      revision: number,
+      text: string,
+      selection: DraftSelection | null,
+    ) => {
+      const document = landingDocument("draft-a", revision, text);
+      return {
+        ...document,
+        portable: { ...document.portable, selection },
+      };
+    };
+    const finalSelection = { from: 9, to: 9 };
+    expect(
+      applyLandingHostDocuments([
+        copy(2, "body A", { from: 3, to: 3 }),
+        copy(3, "body B", { from: 4, to: 4 }),
+        copy(4, "body A", finalSelection),
+      ]),
+    ).toEqual([{ taken: true }, { taken: true }, { taken: true }]);
+
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === "draft-a"),
+    ).toMatchObject({
+      content: initial.portable.content,
+      selection: finalSelection,
+    });
+    expect(runtime.store.getState()).toMatchObject({
+      content: initial.portable.content,
+      selection: finalSelection,
+    });
+    vi.advanceTimersByTime(300);
+    expect(setDraftSelectionSpy).not.toHaveBeenCalled();
+  });
+
+  it("does not turn a null host selection into local recency or a content write", () => {
+    const initial = landingDocument("draft-a", 1, "initial body");
+    expect(applyLandingHostDocument(initial, initial.portable.content)).toBe(
+      true,
+    );
+    const runtime = draftRuntimeRegistry.attach("draft-a");
+    if (runtime === null) throw new Error("expected keyed draft runtime");
+    runtime.setSelection({ from: 5, to: 5 });
+
+    const incoming = landingDocument("draft-a", 2, "accepted body");
+    expect(
+      applyLandingHostDocument(
+        {
+          ...incoming,
+          portable: { ...incoming.portable, selection: null },
+        },
+        incoming.portable.content,
+      ),
+    ).toBe(true);
+
+    const row = useLandingDraftStore
+      .getState()
+      .drafts.find((draft) => draft.id === "draft-a");
+    expect(row).toMatchObject({
+      content: incoming.portable.content,
+      selection: null,
+      lastTouchedAt: incoming.lastTouchedAt,
+      generation: row?.syncedGeneration,
+    });
+    expect(collectLandingDirtyWrites("host-owner")).toEqual([]);
+    expect(runtime.store.getState().selection).toBeNull();
+  });
+
+  it("isolates a throwing pending writer to its own host row in a batch", () => {
+    useLandingDraftStore.getState().createDraftWithId("draft-a", null);
+    useLandingDraftStore.getState().createDraftWithId("draft-b", null);
+    const runtimeA = draftRuntimeRegistry.attach("draft-a");
+    const runtimeB = draftRuntimeRegistry.attach("draft-b");
+    if (runtimeA === null || runtimeB === null)
+      throw new Error("expected keyed draft runtimes");
+    const failure = new Error("draft-a local write failed");
+    draftRuntimeRegistry.configure({
+      read: (draftId) => {
+        const draft = useLandingDraftStore
+          .getState()
+          .drafts.find((entry) => entry.id === draftId);
+        return draft === undefined
+          ? null
+          : { content: draft.content, selection: draft.selection };
+      },
+      write: (draftId, nextContent, selection) => {
+        if (draftId === "draft-a") throw failure;
+        useLandingDraftStore
+          .getState()
+          .setDraftContent(draftId, nextContent, selection);
+      },
+      writeSelection: (draftId, selection) => {
+        useLandingDraftStore.getState().setDraftSelection(draftId, selection);
+      },
+    });
+    runtimeA.setSnapshot(content("pending local A"), null);
+
+    const incomingA = landingDocument("draft-a", 1, "host A");
+    const incomingB = landingDocument("draft-b", 1, "host B");
+    const results = applyLandingHostDocuments([incomingA, incomingB]);
+
+    expect(results[0]).toEqual({ error: failure });
+    expect(results[1]).toEqual({ taken: true });
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === "draft-a")?.content,
+    ).not.toEqual(incomingA.portable.content);
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === "draft-b")?.content,
+    ).toEqual(incomingB.portable.content);
+  });
+
+  it("discards a pending caret for the old body when a changed host body applies", () => {
+    useLandingDraftStore.getState().createDraftWithId("draft-a", null);
+    const runtime = draftRuntimeRegistry.attach("draft-a");
+    if (runtime === null) throw new Error("expected keyed draft runtime");
+
+    const hostContent = content("accepted host body");
+    const hostSelection = { from: 8, to: 8 };
+    const { setDraftContentSpy, setDraftSelectionSpy } = spyRegistryWrites();
+
+    runtime.setSelection({ from: 5, to: 5 });
+    runtime.applyHostDocument(hostContent, hostSelection, true);
+    vi.advanceTimersByTime(300);
+
+    expect(runtime.store.getState()).toMatchObject({
+      content: hostContent,
+      selection: hostSelection,
+    });
+    expect(setDraftContentSpy).not.toHaveBeenCalled();
+    expect(setDraftSelectionSpy).not.toHaveBeenCalled();
+  });
+
+  it("drops an outstanding recovery confirmation when a changed host body replaces it", () => {
+    useLandingDraftStore.getState().createDraftWithId("draft-a", null);
+    const runtime = draftRuntimeRegistry.attach("draft-a");
+    if (runtime === null) throw new Error("expected keyed draft runtime");
+
+    const recoveredContent = content("recovered local body");
+    const hostContent = content("host body");
+    const recoveryConfirmed = vi.fn();
+    expect(
+      runtime.applyRecoveryUpgrade(
+        landingDraftContentFingerprint(runtime.store.getState().content),
+        recoveredContent,
+        recoveryConfirmed,
+      ),
+    ).toBe(true);
+    const recoveryRevision = runtime.store.getState().contentRevision;
+
+    expect(runtime.hasPendingRecovery()).toBe(true);
+    draftRuntimeRegistry.applyHostDocument(
+      "draft-a",
+      hostContent,
+      { from: 1, to: 1 },
+      true,
+    );
+
+    expect(runtime.store.getState()).toMatchObject({
+      content: hostContent,
+    });
+    expect(runtime.store.getState().contentRevision).toBeGreaterThan(
+      recoveryRevision,
+    );
+    expect(runtime.hasPendingRecovery()).toBe(false);
+    runtime.confirmRecoveryUpgrade(recoveryRevision);
+    expect(recoveryConfirmed).not.toHaveBeenCalled();
+  });
+
+  it("keeps an outstanding recovery confirmation for an equal host echo", () => {
+    useLandingDraftStore.getState().createDraftWithId("draft-a", null);
+    const runtime = draftRuntimeRegistry.attach("draft-a");
+    if (runtime === null) throw new Error("expected keyed draft runtime");
+
+    const localSelection = { from: 2, to: 2 };
+    runtime.setSelection(localSelection);
+    vi.advanceTimersByTime(300);
+    const recoveredContent = content("recovered local body");
+    const recoveryConfirmed = vi.fn();
+    expect(
+      runtime.applyRecoveryUpgrade(
+        landingDraftContentFingerprint(runtime.store.getState().content),
+        recoveredContent,
+        recoveryConfirmed,
+      ),
+    ).toBe(true);
+    const recoveryRevision = runtime.store.getState().contentRevision;
+
+    draftRuntimeRegistry.applyHostDocument(
+      "draft-a",
+      recoveredContent,
+      { from: 4, to: 4 },
+      false,
+    );
+
+    expect(runtime.hasPendingRecovery()).toBe(true);
+    expect(runtime.store.getState()).toMatchObject({
+      content: recoveredContent,
+      selection: localSelection,
+      recoveryRevision,
+    });
+    expect(recoveryConfirmed).not.toHaveBeenCalled();
+  });
+
+  it("confirms a recovery only for its current editor revision and only once", () => {
+    useLandingDraftStore.getState().createDraftWithId("draft-a", null);
+    const runtime = draftRuntimeRegistry.attach("draft-a");
+    if (runtime === null) throw new Error("expected keyed draft runtime");
+
+    const recoveryConfirmed = vi.fn();
+    const recoveredContent = content("recovered body");
+    expect(
+      runtime.applyRecoveryUpgrade(
+        landingDraftContentFingerprint(runtime.store.getState().content),
+        recoveredContent,
+        recoveryConfirmed,
+      ),
+    ).toBe(true);
+    const recoveryRevision = runtime.store.getState().contentRevision;
+
+    runtime.confirmRecoveryUpgrade(recoveryRevision - 1);
+    expect(recoveryConfirmed).not.toHaveBeenCalled();
+    runtime.confirmRecoveryUpgrade(recoveryRevision);
+    runtime.confirmRecoveryUpgrade(recoveryRevision);
+
+    expect(recoveryConfirmed).toHaveBeenCalledTimes(1);
+  });
+
+  it("retires recovery and caret state before a changed host close detaches the runtime", () => {
+    const initial = landingDocument("draft-a", 1, "body A");
+    expect(applyLandingHostDocument(initial, initial.portable.content)).toBe(
+      true,
+    );
+    const runtime = draftRuntimeRegistry.attach("draft-a");
+    if (runtime === null) throw new Error("expected keyed draft runtime");
+    const { setDraftContentSpy, setDraftSelectionSpy } = spyRegistryWrites();
+
+    const recoveredContent = content("recovery body B");
+    const recoveryConfirmed = vi.fn();
+    expect(
+      runtime.applyRecoveryUpgrade(
+        landingDraftContentFingerprint(runtime.store.getState().content),
+        recoveredContent,
+        recoveryConfirmed,
+      ),
+    ).toBe(true);
+    const oldSelection = { from: 5, to: 5 };
+    runtime.setSelection(oldSelection);
+
+    const hostContent = content("closed host body C");
+    const hostSelection = { from: 9, to: 9 };
+    const closedDocument = landingDocument("draft-a", 2, "closed host body C");
+    const acceptedClose = {
+      ...closedDocument,
+      portable: {
+        ...closedDocument.portable,
+        content: hostContent,
+        selection: hostSelection,
+        closed: true,
+      },
+    };
+    let observedClosedRow = false;
+    const unsubscribe = useLandingDraftStore.subscribe((state) => {
+      const row = state.drafts.find((draft) => draft.id === "draft-a");
+      if (!row?.closed) return;
+      observedClosedRow = true;
+      expect(row).toMatchObject({
+        content: hostContent,
+        selection: hostSelection,
+      });
+      unsubscribe();
+      draftRuntimeRegistry.detach("draft-a");
+    });
+
+    expect(applyLandingHostDocument(acceptedClose, hostContent)).toBe(true);
+    unsubscribe();
+    vi.advanceTimersByTime(300);
+
+    expect(observedClosedRow).toBe(true);
+    expect(runtime.attached()).toBe(false);
+    expect(runtime.hasPendingRecovery()).toBe(false);
+    expect(recoveryConfirmed).not.toHaveBeenCalled();
+    expect(setDraftContentSpy).not.toHaveBeenCalled();
+    expect(setDraftSelectionSpy).not.toHaveBeenCalled();
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === "draft-a"),
+    ).toMatchObject({
+      content: hostContent,
+      selection: hostSelection,
+      closed: true,
+    });
+  });
+
+  it("detaches safely from a synchronous close-state subscriber", () => {
+    useLandingDraftStore.getState().createDraftWithId("draft-a", null);
+    const runtime = draftRuntimeRegistry.attach("draft-a");
+    if (runtime === null) throw new Error("expected keyed draft runtime");
+
+    const settled = vi.fn();
+    const attempt = runtime.startSubmission(PLACEMENT, settled);
+    if (attempt === null) throw new Error("expected a pending submission");
+    const recoveredContent = content("recovered body");
+    const recoveryConfirmed = vi.fn();
+    expect(
+      runtime.applyRecoveryUpgrade(
+        landingDraftContentFingerprint(runtime.store.getState().content),
+        recoveredContent,
+        recoveryConfirmed,
+      ),
+    ).toBe(true);
+
+    const stop = runtime.store.subscribe((state) => {
+      if (state.isSubmitting) return;
+      stop();
+      draftRuntimeRegistry.detach("draft-a");
+    });
+    runtime.close();
+
+    expect(runtime.attached()).toBe(false);
+    expect(runtime.hasPendingRecovery()).toBe(false);
+    expect(recoveryConfirmed).toHaveBeenCalledTimes(1);
+    expect(settled).toHaveBeenCalledWith(false);
   });
 
   it("coalesces a selection into a pending document write as one setDraftContent", () => {
