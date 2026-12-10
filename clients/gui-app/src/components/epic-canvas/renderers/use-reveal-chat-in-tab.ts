@@ -1,5 +1,6 @@
 import { useCallback } from "react";
 import { v4 as uuidv4 } from "uuid";
+import { chatTitleKindIn } from "@/lib/bots-in-tasks/chat-title-kind";
 
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
@@ -30,7 +31,8 @@ export function useRevealChatInTab(args: {
 
   return useCallback(
     (chatId: string) => {
-      const chats = handle.store.getState().chats;
+      const state = handle.store.getState();
+      const chats = state.chats;
       if (!Object.hasOwn(chats.byId, chatId)) return;
       const chat = chats.byId[chatId];
       openTile(
@@ -39,7 +41,7 @@ export function useRevealChatInTab(args: {
             id: chat.id,
             instanceId: uuidv4(),
             type: "chat",
-            name: displayTitle(chat.title, "agent"),
+            name: displayTitle(chat.title, chatTitleKindIn(state, chat.id)),
             hostId: chat.hostId ?? tabHostId,
           },
           { tabId: viewTabId },

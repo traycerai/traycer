@@ -19,6 +19,7 @@ import type {
   OpenEpicState,
   OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
+import { chatTitleKindIn } from "@/lib/bots-in-tasks/chat-title-kind";
 
 const PROJECTED_NODE_OPEN_WAIT_MS = 30_000;
 
@@ -134,8 +135,9 @@ function resolveProjectedSidebarNode(
     return {
       id: chat.id,
       type: "chat",
-      // Durable Agent node: an untitled chat renders as "Untitled agent".
-      name: displayTitle(chat.title, "agent"),
+      // An untitled chat is named by its kind: "New bot", "New thread",
+      // "Untitled agent".
+      name: displayTitle(chat.title, chatTitleKindIn(state, nodeId)),
       hostId: chat.hostId ?? fallbackHostId,
     };
   }

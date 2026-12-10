@@ -44,6 +44,7 @@ import { selectWorktreeCleanupView } from "@/stores/settings/worktree-cleanup-vi
 import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { markOptionalFocusRequest } from "@/lib/optional-focus-requests";
+import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 
 export type NotificationPayloadKind =
   | "session"
@@ -1108,7 +1109,9 @@ function routeChatOnTargetHost(
           id: chatId,
           instanceId: uuidv4(),
           type: "chat",
-          name: bystander?.name ?? displayTitle("", "agent"),
+          name:
+            bystander?.name ??
+            displayTitle("", chatTitleKindForTask(payload.epicId, chatId)),
           hostId: targetHostId,
         }),
         gesture: "explicit",

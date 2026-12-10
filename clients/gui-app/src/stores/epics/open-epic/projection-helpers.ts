@@ -6,6 +6,8 @@ import {
   type ArtifactHead,
   type ArtifactObjectRef,
 } from "@traycer/protocol/persistence/epic/artifacts";
+import { chatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { censusOf } from "@/lib/bots-in-tasks/classify-task-chat";
 /**
  * Pure projection + Y.Doc-mutation helpers shared between the projector
  * and the store's mutation actions. No React, no zustand, no module
@@ -971,15 +973,20 @@ function collectRawTreeRecords(
   chats: ChatsSlice,
 ): ReadonlyArray<RawTreeRecord> {
   const out: RawTreeRecord[] = [];
+  // Read as the task panel reads a chat; a chat on a deleted artifact, which
+  // these slices do not name, is unsettled here as there, so it keeps "chat".
+  const census = censusOf({
+    chatIds: chats.allIds,
+    artifactIds: artifacts.allIds,
+  });
   for (const id of chats.allIds) {
     const chat = chats.byId[id];
     out.push({
       id,
       parentIdRaw: chat.parentId,
-      // Durable Agent tree row: an untitled Chat-interface Agent falls back to
-      // "Untitled agent", not "Untitled agent". `type` stays the structural
-      // "chat" interface discriminator.
-      title: displayTitle(chat.title, "agent"),
+      // An untitled row is named by its kind: "New bot", "New thread",
+      // "Untitled agent". `type` stays the structural "chat" discriminator.
+      title: displayTitle(chat.title, chatTitleKind(chat, census)),
       type: "chat",
       status: null,
       createdAt: chat.createdAt,

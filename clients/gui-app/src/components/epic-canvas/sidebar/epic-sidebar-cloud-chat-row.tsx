@@ -35,6 +35,8 @@ import {
   useNodeIconDisplay,
   useTreeRowMotion,
 } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
+import { statedChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { displayTitle } from "@/lib/display-title";
 
 /**
  * One agent in this task that lives on a host this device cannot reach.
@@ -90,7 +92,9 @@ export function EpicSidebarCloudChatRow(
   props: EpicSidebarCloudChatRowProps,
 ): ReactNode {
   const { chat, hasChildren, expanded, expansionId, onToggleExpanded } = props;
-  const title = chat.title ?? "Untitled agent";
+  // Named by the kind its own computer stated: "New bot", "New thread",
+  // "Untitled agent".
+  const title = displayTitle(chat.title ?? "", statedChatTitleKind(chat));
   const placement = useColumnOverlayPlacement("row");
   const handleToggle = useCallback(
     (event: MouseEvent<HTMLSpanElement>) => {

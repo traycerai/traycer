@@ -5,6 +5,7 @@ import {
   openTileWithNavigation,
 } from "@/lib/canvas/tile-open/open-tile";
 import { makeChatOpenTileRef } from "@/lib/chats/chat-open-tile-ref";
+import { displayTitle } from "@/lib/display-title";
 import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { readNestedFocusNavigation } from "@/lib/nested-focus-navigation-ref";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
@@ -17,7 +18,7 @@ import {
 } from "@/stores/epics/canvas/types";
 
 /** What a thread is called until a message names it. */
-export const NEW_THREAD_TITLE = "New thread";
+export const NEW_THREAD_TITLE = displayTitle("", "thread");
 
 /** A task's bot or thread, as a tab is opened for it. */
 export interface TaskChatOpen {

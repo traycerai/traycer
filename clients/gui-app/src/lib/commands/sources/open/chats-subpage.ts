@@ -69,6 +69,11 @@ import {
 import type { OpenerInterfaceItems } from "@/lib/commands/sources/open/agents-subpage";
 import type { CommandContext, CommandItem } from "@/lib/commands/types";
 import { hostNameFromLabel } from "@/hooks/agent/use-host-reachability";
+import {
+  chatTitleKind,
+  statedChatTitleKind,
+  taskChatCensus,
+} from "@/lib/bots-in-tasks/chat-title-kind";
 
 const EMPTY_IDS: ReadonlyArray<string> = [];
 const EMPTY_CLOUD_CHATS: ReadonlyArray<CloudChatSummary> = [];
@@ -189,6 +194,7 @@ export function useChatsOpenerItems(ctx: CommandContext): ChatsOpenerItems {
     if (projection === null) {
       return { create: newChat, existing: [], cloudOnly: [] };
     }
+    const census = taskChatCensus(projection);
     const existing = projection.chats.allIds.map((id) => {
       const chat = projection.chats.byId[id];
       const sandboxOwner = teamSandboxOwnerIdentity(chat.hostId, chat.userId);
@@ -199,9 +205,9 @@ export function useChatsOpenerItems(ctx: CommandContext): ChatsOpenerItems {
           id: chat.id,
           instanceId: uuidv4(),
           type: "chat",
-          // Read surface: an untitled Agent renders the render-tier "Untitled
-          // agent" fallback, NOT the creation-tier "New chat" default title.
-          name: displayTitle(chat.title, "agent"),
+          // Read surface: an untitled chat is named by its kind ("New bot",
+          // "New thread", "Untitled agent"), NOT the creation-tier default.
+          name: displayTitle(chat.title, chatTitleKind(chat, census)),
           hostId: chat.hostId ?? defaultHostId,
           ...(sandboxOwner === undefined ? {} : { ownerUserId: sandboxOwner }),
         },
@@ -209,7 +215,7 @@ export function useChatsOpenerItems(ctx: CommandContext): ChatsOpenerItems {
       );
     });
     const cloudOnly = cloudOnlyChats.map((chat) => {
-      const name = displayTitle(chat.title ?? "", "agent");
+      const name = displayTitle(chat.title ?? "", statedChatTitleKind(chat));
       const leaf = openerActionLeaf({
         // Keyed on the owner too: `open:chats:<chatId>` is a LOCAL row's id,
         // and a cloud row can share a host-minted chat id with one. The

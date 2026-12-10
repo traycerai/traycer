@@ -19,6 +19,12 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import {
+  CHAT_TITLE_KIND_LABELS,
+  chatTitleKindIn,
+  type ChatTitleKind,
+} from "@/lib/bots-in-tasks/chat-title-kind";
 
 interface MobileCurrentTileBarProps {
   readonly epicId: string;
@@ -81,6 +87,11 @@ function MobileCurrentTileBarBody(
   // served by the Epic stream the outer strip covers. `null` for the rest, so
   // the hook is unconditional and simply resolves no session.
   const isChat = tile.type === "chat";
+  // The chat's kind names the sync indicator: Bot, Thread or Agent.
+  const chatTitleKind = useMaybeEpicStore<ChatTitleKind>(
+    (state) => (isChat ? chatTitleKindIn(state, tile.id) : "chat"),
+    "chat",
+  );
   const chatSync = useChatStreamSyncState(
     epicId,
     tile.id,
@@ -112,7 +123,7 @@ function MobileCurrentTileBarBody(
     // conversation on another machine.
     key: `chat:${tile.hostId}:${tile.id}`,
     rank: SURFACE_SYNC_RANK.chat,
-    label: "Agent",
+    label: CHAT_TITLE_KIND_LABELS[chatTitleKind],
     spell: isChat ? chatSpell : NO_STREAM_SYNCING_SPELL,
     wake: isChat ? chatSync.wake : null,
   });

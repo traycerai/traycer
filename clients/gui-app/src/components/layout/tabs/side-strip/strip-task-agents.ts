@@ -29,6 +29,8 @@ import {
   type UnreadLocalFailures,
 } from "@/stores/notifications/notification-indicator-state";
 import { useStripTaskNeedsYou } from "./strip-needs-you-context";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 
 /** What a nested agent row says, in the order the strip lists them. */
 export type StripAgentStatus = "waiting" | "failed" | "turn" | "background";
@@ -38,6 +40,8 @@ export interface StripAgent {
   readonly id: string;
   /** `null` while the agent is untitled. */
   readonly title: string | null;
+  /** What names it while untitled: "New bot", "New thread", "Untitled agent". */
+  readonly titleKind: ChatTitleKind;
   readonly status: StripAgentStatus;
   /** The Agents panel's ladder kind behind `status`, which picks the row's glyph. */
   readonly kind: ChatDescendantStatusKind;
@@ -206,12 +210,12 @@ export function useStripTaskAgents(epicId: string | null): StripTaskAgents {
           // A waiting agent's time is its prompt's; with none loaded, it has none.
           const since =
             status === "waiting" ? (askedAt ?? 0) : (updatedAts.at(index) ?? 0);
-          return agent === null
-            ? []
-            : [{ id, title: agent.title, status, kind, since }];
+          if (agent === null || epicId === null) return [];
+          const titleKind = chatTitleKindForTask(epicId, id);
+          return [{ id, title: agent.title, titleKind, status, kind, since }];
         }),
       ),
-    [statuses, named, updatedAts],
+    [epicId, statuses, named, updatedAts],
   );
   const warm = liveAgentIds !== null;
   return useMemo(() => ({ warm, agents }), [warm, agents]);

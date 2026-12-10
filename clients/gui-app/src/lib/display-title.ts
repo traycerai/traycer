@@ -33,18 +33,20 @@ import { createEpicName } from "@/lib/epic-name";
 /**
  * Kinds that carry a display title. Superset of `EpicNodeKind` with the two
  * top-level task kinds (`epic`, `phase`) that live outside the node tree, plus
- * the interface-agnostic `agent` kind and the `bot` a task's bot surfaces
- * name - all share the same empty-title fallback contract.
+ * the interface-agnostic `agent` kind and the `bot` and `thread` a task's bot
+ * surfaces name - all share the same empty-title fallback contract.
  */
 export type DisplayTitleKind =
   | EpicNodeKind
   | "epic"
   | "phase"
   | "agent"
-  | "bot";
+  | "bot"
+  | "thread";
 
 /**
- * Per-kind "Untitled <kind>" labels, and a bot's "New bot".
+ * Per-kind "Untitled <kind>" labels, and a bot's "New bot" and a thread's
+ * "New thread".
  * A non-empty stored title is displayed as supplied.
  */
 const UNTITLED_LABELS: Readonly<Record<DisplayTitleKind, string>> = {
@@ -54,6 +56,8 @@ const UNTITLED_LABELS: Readonly<Record<DisplayTitleKind, string>> = {
   // A bot is made at the click and its first message names it, so until then
   // it is new rather than untitled.
   bot: "New bot",
+  // As a bot: made at the click, named by its first message.
+  thread: "New thread",
   chat: "Untitled agent",
   terminal: "Untitled terminal",
   spec: "Untitled spec",

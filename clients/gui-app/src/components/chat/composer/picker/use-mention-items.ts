@@ -11,6 +11,11 @@ import {
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { chatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import {
+  censusOf,
+  type TaskChatCensus,
+} from "@/lib/bots-in-tasks/classify-task-chat";
 
 import { useEpicMentionEntries } from "@/hooks/composer/use-epic-mention-entries";
 import {
@@ -976,15 +981,16 @@ function buildChatMentionEntry(
   chat: ChatProjection,
   epicId: string,
   epicTitle: string,
+  census: TaskChatCensus,
 ): EpicChatMentionEntry {
   return chatMentionEntry(chat, {
     epicId,
     epicTitle,
-    // The picker addresses the durable Agent, so an untitled record falls back
-    // to "Untitled agent". A record whose stored title
-    // literally reads "Untitled chat" keeps that text - it is data, not a
-    // fallback, and is indistinguishable from a title the user chose.
-    label: displayTitle(chat.title, "agent"),
+    // An untitled record falls back to its kind's name ("New bot", "New
+    // thread", "Untitled agent"). A record whose stored title literally reads
+    // "Untitled chat" keeps that text - it is data, not a fallback, and is
+    // indistinguishable from a title the user chose.
+    label: displayTitle(chat.title, chatTitleKind(chat, census)),
     description: epicTitle,
   });
 }
@@ -1004,9 +1010,12 @@ export function epicAgentMentionEntriesFromEpic(
 ): ReadonlyArray<EpicChatMentionEntry> {
   if (chats.allIds.length === 0) return EMPTY_AGENT_ENTRIES;
   const epicTitle = taskMentionTitle(rawEpicTitle);
+  // The task's artifacts are not read here; the panel's own reading of a chat
+  // under an unknown parent (an artifact's) applies.
+  const census = censusOf({ chatIds: chats.allIds, artifactIds: null });
   const entries = chats.allIds.flatMap((id) => {
     if (!Object.hasOwn(chats.byId, id)) return [];
-    return [buildChatMentionEntry(chats.byId[id], epicId, epicTitle)];
+    return [buildChatMentionEntry(chats.byId[id], epicId, epicTitle, census)];
   });
   return entries.length === 0 ? EMPTY_AGENT_ENTRIES : entries;
 }

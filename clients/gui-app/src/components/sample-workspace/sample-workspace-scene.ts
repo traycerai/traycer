@@ -507,6 +507,8 @@ function sampleLiveAgent(
   return {
     id: agent.id,
     title: agent.title,
+    // Sample rows are titled; the kind only names an untitled one.
+    titleKind: "agent",
     status,
     kind,
     since: SAMPLE_EPOCH - agent.idleMinutes * MINUTE_MS,

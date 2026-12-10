@@ -8,6 +8,8 @@ import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
 import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
+import { chatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { useTaskChatCensus } from "@/lib/bots-in-tasks/use-task-chat-census";
 
 export interface ManagedCommandChatBacklinkProps {
   readonly tabId: string;
@@ -31,10 +33,11 @@ export function ManagedCommandChatBacklink(
   const chat = useEpicStore((state) =>
     Object.hasOwn(state.chats.byId, chatId) ? state.chats.byId[chatId] : null,
   );
+  const census = useTaskChatCensus();
   const { openTile } = useEpicTileNavigation();
 
   if (chat === null) return null;
-  const label = displayTitle(chat.title, "agent");
+  const label = displayTitle(chat.title, chatTitleKind(chat, census));
 
   const open = (event: MouseEvent<HTMLButtonElement>) => {
     openTile(

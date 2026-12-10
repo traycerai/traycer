@@ -38,6 +38,9 @@ import { usePresentPrOwners } from "@/hooks/pr/use-present-pr-owners";
 import { displayTitle } from "@/lib/display-title";
 import { cn } from "@/lib/utils";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { chatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import type { TaskChatCensus } from "@/lib/bots-in-tasks/classify-task-chat";
+import { useTaskChatCensus } from "@/lib/bots-in-tasks/use-task-chat-census";
 
 const DELETED_OWNER_LABEL = "Removed agent";
 const OwnerIcon = EPIC_NODE_ICONS.chat;
@@ -63,6 +66,7 @@ function usePrOwnerResolution(args: {
   readonly openOwner: () => void;
 } {
   const chat = useChatById(args.owner.ownerId);
+  const census = useTaskChatCensus();
   // A chat predating the per-node `hostId` field falls back to the host the
   // CALLER nominated, exactly as the sidebar's own node opener does - a tile
   // ref has no null host, and refusing to open would be worse than the fallback
@@ -70,7 +74,7 @@ function usePrOwnerResolution(args: {
   const nodeHostId = useEpicNodeHostId(args.owner.ownerId);
   const hostId = nodeHostId ?? args.fallbackHostId;
   const { openTile } = useEpicTileNavigation();
-  const label = resolvePrOwnerLabel(chat);
+  const label = resolvePrOwnerLabel(chat, census);
   const { epicId } = args;
   const { ownerId } = args.owner;
   const openOwner = useCallback((): void => {
@@ -95,8 +99,13 @@ function usePrOwnerResolution(args: {
   return { label, hostId, openOwner };
 }
 
-function resolvePrOwnerLabel(chat: EpicChatProjection | null): string | null {
-  return chat === null ? null : displayTitle(chat.title, "chat");
+function resolvePrOwnerLabel(
+  chat: EpicChatProjection | null,
+  census: TaskChatCensus,
+): string | null {
+  return chat === null
+    ? null
+    : displayTitle(chat.title, chatTitleKind(chat, census));
 }
 
 /**
@@ -109,8 +118,9 @@ export function PrOwnerLabel(props: {
   readonly className: string | undefined;
 }): ReactNode {
   const chat = useChatById(props.owner?.ownerId ?? null);
+  const census = useTaskChatCensus();
   if (props.owner === null) return null;
-  const label = resolvePrOwnerLabel(chat) ?? DELETED_OWNER_LABEL;
+  const label = resolvePrOwnerLabel(chat, census) ?? DELETED_OWNER_LABEL;
   return (
     <span
       className={cn(

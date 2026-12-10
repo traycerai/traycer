@@ -37,6 +37,11 @@ import {
 import type { EpicChatProjection } from "@/lib/epic-selectors";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
+import {
+  chatTitleKind,
+  type ChatTitleKind,
+} from "@/lib/bots-in-tasks/chat-title-kind";
+import { useTaskChatCensus } from "@/lib/bots-in-tasks/use-task-chat-census";
 
 /**
  * How long a `pending` handoff may sit with no projected chat before the
@@ -139,6 +144,24 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
   const handoffCreatedAt = handoff?.createdAt ?? 0;
   const projectedChatId = projectedChat?.id ?? null;
   const projectedChatTitle = projectedChat?.title ?? null;
+  const census = useTaskChatCensus();
+  // What the tab is named until the chat has a title. Before the chat
+  // projects, the task panel's reading of a chat with no parent - which is
+  // what a handoff creates - names it.
+  const projectedChatTitleKind = useMemo<ChatTitleKind>(() => {
+    if (projectedChat !== null) return chatTitleKind(projectedChat, census);
+    if (handoffChatId === null) return "chat";
+    return chatTitleKind(
+      {
+        id: handoffChatId,
+        parentId: null,
+        createdAt: 0,
+        updatedAt: 0,
+        archivedAt: null,
+      },
+      census,
+    );
+  }, [projectedChat, handoffChatId, census]);
   const adoptableChatId = adoptableChat?.id ?? null;
 
   // Bounded wait for the folded chat to exist at all. The tab is eager-opened
@@ -248,6 +271,7 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
       markedChatIdRef,
       projectedChatId,
       projectedChatTitle,
+      projectedChatTitleKind,
       scope,
       tabId,
       unmarkArtifactPendingCreate,
@@ -263,6 +287,7 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
     navigateNested,
     projectedChatId,
     projectedChatTitle,
+    projectedChatTitleKind,
     scope,
     unmarkArtifactPendingCreate,
     tabId,
@@ -323,6 +348,7 @@ interface CanvasHandoffTransitionInput {
   readonly markedChatIdRef: { current: string | null };
   readonly projectedChatId: string | null;
   readonly projectedChatTitle: string | null;
+  readonly projectedChatTitleKind: ChatTitleKind;
   readonly scope: InitialChatHandoffScope;
   readonly tabId: string;
   readonly unmarkArtifactPendingCreate: (artifactId: string) => void;
@@ -366,10 +392,12 @@ function runCanvasHandoffTransition(input: CanvasHandoffTransitionInput): void {
     instanceId: uuidv4(),
     type: "chat",
     // Snapshot fallback label for the node: the projected title when present,
-    // else the "Untitled agent" render fallback (this is a durable Agent tab,
-    // addressed as an Agent regardless of its Chat interface). Never the
-    // "New chat" placeholder.
-    name: displayTitle(input.projectedChatTitle ?? "", "agent"),
+    // else the chat's kind's untitled name ("New bot" for the top-level chat a
+    // handoff makes). Never the "New chat" placeholder.
+    name: displayTitle(
+      input.projectedChatTitle ?? "",
+      input.projectedChatTitleKind,
+    ),
     hostId: input.tileHostId ?? UNKNOWN_HOST_PLACEHOLDER,
   };
   // Latch every placement kind once per handoffChatId. The ref guards

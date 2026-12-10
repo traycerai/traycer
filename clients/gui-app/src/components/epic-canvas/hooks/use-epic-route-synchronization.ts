@@ -169,6 +169,7 @@ import {
 } from "@/lib/bots-in-tasks/use-chat-powers";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { isCurrentEpicTabRoute } from "@/lib/epic-nested-focus-navigation";
+import { statedChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 
 const PRIMARY_CHAT_COMPOSER_SELECTOR =
   "[data-chat-composer] [data-composer-editor]";
@@ -1729,7 +1730,7 @@ function landingTileRef(
   const { chat } = landing;
   return makeCloudChatOpenTileRef({
     chat,
-    name: displayTitle(chat.title ?? "", "agent"),
+    name: displayTitle(chat.title ?? "", statedChatTitleKind(chat)),
     // Read as the landing opens: the owner can come or go while the lists
     // are still answering.
     opensLive:
