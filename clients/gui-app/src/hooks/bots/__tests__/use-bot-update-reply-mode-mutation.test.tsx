@@ -8,6 +8,10 @@ import { EnvironmentCloudError } from "@traycer-clients/shared/environment/envir
 import type { HostRpcRegistry } from "@/lib/host";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { useBotUpdateReplyModeMutation } from "@/hooks/bots/use-bot-mutations";
+import {
+  createEndablePressBinding,
+  type EndablePressBinding,
+} from "@/hooks/epic/__tests__/endable-press-binding";
 
 const BOT_ID = "bot_01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const REQUEST: BotUpdateReplyModeRequest = {
@@ -17,16 +21,10 @@ const REQUEST: BotUpdateReplyModeRequest = {
 const binding = vi.hoisted(
   (): {
     current: {
-      readonly auth: {
+      readonly auth: EndablePressBinding["auth"] & {
         readonly updateBotReplyMode: (
           request: BotUpdateReplyModeRequest,
         ) => Promise<BotSetupWriteResult>;
-        readonly getIdentityGeneration: () => number;
-        readonly chosenSignIn: () => {
-          readonly identityGeneration: number;
-          readonly userId: string | null;
-        };
-        readonly isIdentityCurrent: (generation: number) => boolean;
       };
     } | null;
   } => ({ current: null }),
@@ -54,11 +52,10 @@ describe("useBotUpdateReplyModeMutation", () => {
   it("writes through the person's sign-in and invalidates every host list", async () => {
     const queryClient = new QueryClient();
     const sent: BotUpdateReplyModeRequest[] = [];
+    const press = createEndablePressBinding();
     binding.current = {
       auth: {
-        getIdentityGeneration: () => 1,
-        chosenSignIn: () => ({ identityGeneration: 1, userId: "viewer" }),
-        isIdentityCurrent: (generation) => generation === 1,
+        ...press.auth,
         updateBotReplyMode: (request) => {
           sent.push(request);
           return Promise.resolve({
@@ -99,11 +96,10 @@ describe("useBotUpdateReplyModeMutation", () => {
 
   it("throws the mapped refusal and leaves every cached list current", async () => {
     const queryClient = new QueryClient();
+    const press = createEndablePressBinding();
     binding.current = {
       auth: {
-        getIdentityGeneration: () => 1,
-        chosenSignIn: () => ({ identityGeneration: 1, userId: "viewer" }),
-        isIdentityCurrent: (generation) => generation === 1,
+        ...press.auth,
         updateBotReplyMode: () =>
           Promise.resolve({
             kind: "refused" as const,
@@ -134,16 +130,11 @@ describe("useBotUpdateReplyModeMutation", () => {
 
   it("does not dispatch reply mode after the pressed sign-in ends", async () => {
     const queryClient = new QueryClient();
-    const generation = { value: 1 };
+    const press = createEndablePressBinding();
     const sent: BotUpdateReplyModeRequest[] = [];
     binding.current = {
       auth: {
-        getIdentityGeneration: () => generation.value,
-        chosenSignIn: () => ({
-          identityGeneration: generation.value,
-          userId: "viewer",
-        }),
-        isIdentityCurrent: (pressedAt) => pressedAt === generation.value,
+        ...press.auth,
         updateBotReplyMode: (request) => {
           sent.push(request);
           return Promise.resolve({
@@ -180,7 +171,7 @@ describe("useBotUpdateReplyModeMutation", () => {
     let abandoned: Promise<unknown> | undefined;
     act(() => {
       abandoned = result.current.mutateAsync(REQUEST);
-      generation.value += 1;
+      press.endOnSameAccount();
     });
     await act(async () => {
       await expect(abandoned).resolves.toBeNull();

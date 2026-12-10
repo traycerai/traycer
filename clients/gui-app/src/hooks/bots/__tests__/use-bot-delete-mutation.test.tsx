@@ -7,22 +7,20 @@ import type { BotDeleteRequest } from "@traycer/protocol/host/bot/schemas";
 import type { HostRpcRegistry } from "@/lib/host";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { useBotDeleteMutation } from "@/hooks/bots/use-bot-mutations";
+import {
+  createEndablePressBinding,
+  type EndablePressBinding,
+} from "@/hooks/epic/__tests__/endable-press-binding";
 
 const BOT_ID = "bot_01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const REQUEST: BotDeleteRequest = { botId: BOT_ID };
 const binding = vi.hoisted(
   (): {
     current: {
-      readonly auth: {
+      readonly auth: EndablePressBinding["auth"] & {
         readonly deleteBot: (
           request: BotDeleteRequest,
         ) => Promise<BotDeleteResult>;
-        readonly getIdentityGeneration: () => number;
-        readonly chosenSignIn: () => {
-          readonly identityGeneration: number;
-          readonly userId: string | null;
-        };
-        readonly isIdentityCurrent: (generation: number) => boolean;
       };
     } | null;
   } => ({ current: null }),
@@ -52,11 +50,10 @@ describe("useBotDeleteMutation", () => {
     async (deleted) => {
       const queryClient = new QueryClient();
       const sent: BotDeleteRequest[] = [];
+      const press = createEndablePressBinding();
       binding.current = {
         auth: {
-          getIdentityGeneration: () => 1,
-          chosenSignIn: () => ({ identityGeneration: 1, userId: "viewer" }),
-          isIdentityCurrent: (generation) => generation === 1,
+          ...press.auth,
           deleteBot: (request) => {
             sent.push(request);
             return Promise.resolve({ kind: "ok" as const, deleted });
@@ -88,11 +85,10 @@ describe("useBotDeleteMutation", () => {
 
   it("maps a refusal without invalidating a bot list", async () => {
     const queryClient = new QueryClient();
+    const press = createEndablePressBinding();
     binding.current = {
       auth: {
-        getIdentityGeneration: () => 1,
-        chosenSignIn: () => ({ identityGeneration: 1, userId: "viewer" }),
-        isIdentityCurrent: (generation) => generation === 1,
+        ...press.auth,
         deleteBot: () =>
           Promise.resolve({
             kind: "refused" as const,
@@ -120,16 +116,11 @@ describe("useBotDeleteMutation", () => {
 
   it("captures delete origin at press before TanStack continues", async () => {
     const queryClient = new QueryClient();
-    const generation = { value: 1 };
+    const press = createEndablePressBinding();
     const sent: BotDeleteRequest[] = [];
     binding.current = {
       auth: {
-        getIdentityGeneration: () => generation.value,
-        chosenSignIn: () => ({
-          identityGeneration: generation.value,
-          userId: "viewer",
-        }),
-        isIdentityCurrent: (pressedAt) => pressedAt === generation.value,
+        ...press.auth,
         deleteBot: (request) => {
           sent.push(request);
           return Promise.resolve({ kind: "ok" as const, deleted: true });
@@ -153,7 +144,7 @@ describe("useBotDeleteMutation", () => {
     let abandoned: Promise<unknown> | undefined;
     act(() => {
       abandoned = result.current.mutateAsync(REQUEST);
-      generation.value += 1;
+      press.endOnSameAccount();
     });
     await act(async () => {
       await expect(abandoned).resolves.toBeNull();
