@@ -3,7 +3,16 @@
  * each before hearing the other. Main applies each window's named operation
  * to the live record, so both edits land and every cap holds at apply.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { PreferenceOperation } from "@traycer-clients/shared/preference-field-edits";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { DesktopStateRecordValue } from "../../../../../desktop/src/ipc-contracts/desktop-state-types";
 import {
   DesktopStateTestMain,
@@ -401,23 +410,56 @@ describe("named preference operations across windows", () => {
     const storage = await import("@/lib/persist/preference-storage");
     const second =
       await import("@/stores/command-palette/command-palette-store");
-    const refusals: string[] = [];
-    storage.preferenceStorage.subscribeRefusals(PALETTE_KEY, (_op, reason) => {
-      refusals.push(reason);
+    const winningPins = ["p1", "p2", "p3", "p4", "p5"];
+    const unsubscribe: Array<() => void> = [];
+    const refusals: Array<{
+      operation: PreferenceOperation;
+      reason: string;
+    }> = [];
+    unsubscribe.push(
+      storage.preferenceStorage.subscribeRefusals(
+        PALETTE_KEY,
+        (operation, reason) => {
+          refusals.push({ operation, reason });
+        },
+      ),
+    );
+    let rendererRollback: {
+      from: ReadonlyArray<string>;
+      to: ReadonlyArray<string>;
+    } | null = null;
+    unsubscribe.push(
+      second.useCommandPaletteStore.subscribe((state, previousState) => {
+        if (
+          previousState.pinnedIds.includes("p6") &&
+          state.pinnedIds.length === winningPins.length &&
+          state.pinnedIds.every((id, index) => id === winningPins[index])
+        ) {
+          rendererRollback = {
+            from: previousState.pinnedIds,
+            to: state.pinnedIds,
+          };
+        }
+      }),
+    );
+    onTestFinished(() => {
+      for (const stop of unsubscribe) stop();
     });
 
+    const writesBeforeToggles = sentWrites.length;
     expect(first.useCommandPaletteStore.getState().togglePin("p5")).toBe(true);
     expect(second.useCommandPaletteStore.getState().togglePin("p6")).toBe(true);
 
-    await vi.waitFor(() => {
-      expect(refusals).toEqual(["list-full"]);
-      expect(second.useCommandPaletteStore.getState().pinnedIds).toEqual([
-        "p1",
-        "p2",
-        "p3",
-        "p4",
-        "p5",
-      ]);
+    await Promise.all(sentWrites.slice(writesBeforeToggles));
+    expect(refusals).toEqual([
+      {
+        operation: { kind: "list-add", list: "palette-pins", item: "p6" },
+        reason: "list-full",
+      },
+    ]);
+    expect(rendererRollback).toEqual({
+      from: [...winningPins.slice(0, 4), "p6"],
+      to: winningPins,
     });
     const state = await reopenedState(main, PALETTE_KEY);
     expect(state.pinnedIds).toEqual(["p1", "p2", "p3", "p4", "p5"]);
