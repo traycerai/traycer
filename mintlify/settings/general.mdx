@@ -3,9 +3,12 @@ title: "General"
 description: "Composer behavior, keeping the computer awake while agents run, the worktree branch prefix, agent roles, and resetting this device's app state."
 ---
 
-**General** holds app behavior that doesn't belong to a provider, a host, or one part of the app. It sits in the **Application** group of [Settings](/settings). Most settings apply to the app on this device, whichever host you are looking at; automatic chat archiving applies to your account across hosts.
+**General** holds app behavior that doesn't belong to a provider, a host, or one part of the app. It sits in the **Application** group of [Settings](/settings). Most settings apply to the app on this device, whichever host you are looking at; automatic agent archiving applies to your account across hosts.
 
-## Chat & Composer
+<a id="chat-composer" />
+<a id="chat--composer" />
+
+## Messages & Composer
 
 | Setting | Default | What it does |
 | --- | --- | --- |
@@ -19,16 +22,18 @@ To hide the mic button but keep the dictation shortcut, set **Microphone** to **
 
 **Prevent sleep while running** keeps the computer awake while an agent is running, so work continues when you step away. It is off by default.
 
-## Automatically Archive Idle Chats
+<a id="automatically-archive-idle-chats" />
 
-In **General › Agents**, turn on **Archive idle agents automatically**. It is off by default. The setting applies across your hosts and initially includes only chats started by agents. While it is on, two options appear under it:
+## Automatically Archive Idle Agents
 
-- **Archive after** sets how long a chat must be idle. Pick a preset from 1 hour to 30 days, or choose **Custom…** to enter a number of minutes, hours or days.
-- **Include chats I started** archives your own chats too.
+In **General › Agents**, turn on **Archive idle agents automatically**. It is off by default. The setting applies across your hosts and initially includes only agents started by agents. While it is on, two options appear under it:
+
+- **Archive after** sets how long an agent must be idle. Pick a preset from 1 hour to 30 days, or choose **Custom…** to enter a number of minutes, hours or days.
+- **Include agents I started** archives your own agents too.
 
 Turning the setting off hides the options and keeps your choices for the next time you turn it on.
 
-The host skips chats that are being viewed or still have work running. Archiving is applied when a host next looks at the chat's Task, rather than at an exact deadline. Sending a new message unarchives the chat.
+The host skips agents that are being viewed or still have work running. Archiving is applied when a host next looks at the agent's Task, rather than at an exact deadline. Sending a new message unarchives the agent.
 
 ## When You Quit Traycer
 

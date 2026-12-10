@@ -895,7 +895,7 @@ describe("managed-command output window", () => {
     });
 
     expect(
-      screen.getByText("You no longer have access to this epic's shells."),
+      screen.getByText("You no longer have access to this task's shells."),
     ).not.toBeNull();
     expect(screen.getByRole("button", { name: "Close tab" })).toBeTruthy();
     expect(screen.queryByText("watching src/")).toBeNull();

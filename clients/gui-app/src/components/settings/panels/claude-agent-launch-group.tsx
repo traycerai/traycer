@@ -37,7 +37,7 @@ function ClaudeAgentLaunchRows(props: { readonly hostId: string }): ReactNode {
   const save = useHostScopedMutationForClient(client, {
     method: WRITE,
     mutationKey: [WRITE],
-    errorMessage: "Couldn't save the settings for chats started by agents.",
+    errorMessage: "Couldn't save settings for agents started by another agent.",
     invalidateMethods: [READ],
     scope: { id: `${WRITE}:${props.hostId}` },
     onSuccess: async (saved, _change, hostId) => {
@@ -55,7 +55,9 @@ function ClaudeAgentLaunchRows(props: { readonly hostId: string }): ReactNode {
   const preferences = query.data;
   const settling = save.isPending || query.isFetching;
   const readStatus = query.isError ? (
-    <p role="alert">Couldn't read the settings for chats started by agents.</p>
+    <p role="alert">
+      Couldn't read settings for agents started by another agent.
+    </p>
   ) : (
     <MutedAgentSpinner />
   );
@@ -82,7 +84,9 @@ function ClaudeAgentLaunchRows(props: { readonly hostId: string }): ReactNode {
                 <Switch
                   checked={preferences.nativeMemory}
                   disabled={settling}
-                  aria-label="Use memories in chats started by agents"
+                  aria-label={
+                    PROVIDERS.definitions.claudeAgentLaunchNativeMemory.label
+                  }
                   onCheckedChange={(value) =>
                     save.mutate({ preference: "nativeMemory", value })
                   }

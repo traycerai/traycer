@@ -32,7 +32,9 @@ describe("FallbackDangerZone - confirm dialog scope", () => {
     );
     openConfirmDialog();
     expect(
-      screen.getByText(/Applies to your chat agents on Anurag's MacBook\./),
+      screen.getByText(
+        /Applies to your agents using the message interface on Anurag's MacBook\./,
+      ),
     ).not.toBeNull();
   });
 
@@ -51,7 +53,11 @@ describe("FallbackDangerZone - confirm dialog scope", () => {
     // The negative pin: stub `resetConfirmDescription` to always append the
     // host clause (or to render "on No host" for a null label) and this
     // assertion goes red.
-    expect(screen.queryByText(/Applies to your chat agents on/)).toBeNull();
+    expect(
+      screen.queryByText(
+        /Applies to your agents using the message interface on/,
+      ),
+    ).toBeNull();
     // Positive control: the dialog still rendered its (host-independent)
     // description, so the absence above is the clause missing, not the
     // dialog failing to open.

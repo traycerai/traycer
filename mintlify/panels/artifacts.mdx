@@ -5,7 +5,7 @@ description: "Browse documents, interactive HTML pages, visual canvas boards, an
 
 import { FeatureVideo } from "/snippets/feature-video.jsx";
 
-Artifacts are durable documents, interactive pages, visual boards, and files inside a Task. They keep plans, work items, and review findings where you and your agents can both find them, instead of leaving them buried in a chat transcript.
+Artifacts are durable documents, interactive pages, visual boards, and files inside a Task. They keep plans, work items, and review findings where you and your agents can both find them, instead of leaving them buried in a conversation transcript.
 
 The **Artifacts** panel shows the Task's artifact tree. Open an artifact to read, preview, or edit it in a panel. See [Editing artifacts](/panels/artifacts/editing).
 
@@ -100,7 +100,9 @@ Search matches artifact titles, folder paths, and body text. It reads the Task's
 
 Choose **Select artifacts** from the ⋯ menu, or ⌘-click / Ctrl-click rows. The header then shows how many are selected, with **Select all**, **Cancel selection**, an export button, and a delete button. See [Export](/panels/artifacts/export).
 
-## Reference an Artifact in Chat
+<a id="reference-an-artifact-in-chat" />
+
+## Reference an Artifact in a Message
 
 Type **@** in an agent message and choose **Artifacts**, then select the artifact by title. The same list includes Markdown documents, HTML artifacts, canvases, and file artifacts. Use the reference to ask for a change or direct the agent to a particular deliverable. Nothing is sent until you send the message.
 
@@ -186,7 +188,7 @@ Agents can work with these files using ordinary file tools. For HTML and canvas 
     Preview and download shared deliverables.
   </Card>
   <Card title="Editing" icon="pen" href="/panels/artifacts/editing">
-    The editor toolbar, links, images, and sending passages to a chat.
+    The editor toolbar, links, images, and sending passages to an agent.
   </Card>
   <Card title="Version history and recovery" icon="clock-rotate-left" href="/panels/artifacts/version-history">
     Compare and restore earlier versions, and bring back deleted artifacts.

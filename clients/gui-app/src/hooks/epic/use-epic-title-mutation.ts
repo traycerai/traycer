@@ -57,7 +57,7 @@ export function useEpicUpdateTitle() {
             delta.title,
           );
         }
-        toast.success("Epic renamed");
+        toast.success("Task renamed");
       },
       onError: (error, _variables, ctx) => {
         const unknown = settleUnknownEpicTitleWrite(
@@ -68,7 +68,7 @@ export function useEpicUpdateTitle() {
         );
         if (unknown && !(error instanceof SettingsSaveSignInEndedError))
           toastIndeterminateHostWrite();
-        else toastFromHostError(error, "Couldn't rename epic.");
+        else toastFromHostError(error, "Couldn't rename task.");
       },
     },
   });

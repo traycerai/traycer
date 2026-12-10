@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 vi.mock(
   "@traycer-clients/shared/host-client/minimum-host-version",
   async (importOriginal) => {
@@ -24,7 +25,9 @@ import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/hos
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import {
   hostListItemToDirectoryEntry,
+  isRemoteHostDirectoryEntry,
   type HostListFetchResult,
+  type RemoteHostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { log } from "../../app/logger";
 import { createBrowserSessionsHostDirectory } from "../browser-sessions-transport";
@@ -43,6 +46,33 @@ import {
   type FakeStreamSession,
   type RegistryHarness,
 } from "./browser-sessions-stream-fixture";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
+import {
+  BROWSER_FORGET_LEDGER_MAX_DOMAINS,
+  browserForgetLedgerSchema,
+  type BrowserForgetLedger,
+} from "@traycer/protocol/host/browser/contracts";
+import {
+  keepLegacyBrowserForgetsIn,
+  legacyForgetsForHost,
+  recordLegacyForgetAck,
+  retireLegacyBrowserJarOnce,
+  selectLegacyForgetsAccount,
+} from "../../browser-view/storage/browser-legacy-jar";
+import { browserCookieValueDigest } from "@traycer/protocol/host/browser/cookie-value-digest";
+import {
+  BROWSER_COOKIE_DELTA_WINDOW_MS,
+  BROWSER_COOKIE_REMOVAL_GRACE_MS,
+  BrowserCookieChangeObserver,
+} from "../../browser-view/storage/browser-cookie-change-observer";
+import {
+  FakeCookieChangeSource,
+  makeCookie,
+  makeSessionCookie,
+} from "../../browser-view/storage/__tests__/cookie-jar-fixture";
 
 /**
  * The jar plane in the main process (browser-security-hardening H10).
@@ -55,8 +85,16 @@ import {
  */
 
 vi.mock("../../app/logger", () => ({
-  log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+  log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
   describeLogError: (error: unknown) => String(error),
+  isDebugEnabled: () => false,
+  sanitizeLogFields: (fields: Record<string, unknown>) => fields,
+}));
+vi.mock("electron", () => ({
+  app: { getPath: () => "/tmp/traycer-desktop-test" },
+}));
+vi.mock("../../browser-view/browser-session", () => ({
+  clearLegacyBrowserViewJar: () => Promise.resolve(),
 }));
 
 const OPEN_REQUEST = {
@@ -1113,7 +1151,17 @@ describe("the browser.sessions jar plane lives in main", () => {
     expect(harness.tabs.ensured).toHaveLength(1);
     // The seed reached the one validated write path with its provenance, and
     // never transited a renderer: the frame that carries it is not projected.
-    expect(harness.tabs.ensured[0]?.input.seedStorageState).toEqual(SEED);
+    expect(harness.tabs.ensured[0]?.input.seedStorageState).toEqual({
+      ...SEED,
+      forgetLedgerAcked: 0,
+      primaryJar: {
+        userId: "user-1",
+        unansweredRemovalSites: null,
+        unsentRemovalSites: [],
+        removalGeneration: 0,
+      },
+      homePartition: null,
+    });
     expect(harness.tabs.ensured[0]?.input.connectionId).not.toBeNull();
     expect(harness.tabs.ensured[0]?.windowId).toBe("window-1");
     expect(renderedFrameKinds(harness.emitted)).toEqual(["snapshot"]);
@@ -1529,6 +1577,39 @@ describe("the browser.sessions jar plane lives in main", () => {
     expect(harness.jar.acks[1]?.connectionId).not.toBe(firstConnectionId);
   });
 
+  it("carries on each jar write the ack its connection had made when the frame arrived", async () => {
+    harness.jar.ledger = { forgetAllAt: null, domains: [], revision: 4 };
+    const session = await openLiveStream(harness, registry, "window-1");
+    const ack: BrowserSessionsServerFrame = {
+      kind: "primaryProfileForgetLedgerAck",
+      hasBinaryPayload: false,
+      revision: 4,
+    };
+
+    // A create and a sign-in the home sent before it pruned, then its ack,
+    // then one of each it sent after.
+    session.emit(createTabFrame(), null);
+    session.emit(observedProfileFrame(), null);
+    session.emit(ack, null);
+    session.emit(
+      { ...createTabFrame(), requestId: "create-2", tabId: "tab-2" },
+      null,
+    );
+    session.emit(observedProfileFrame(), null);
+    await vi.waitFor(() => {
+      expect(harness.tabs.ensured).toHaveLength(2);
+    });
+
+    expect(
+      harness.tabs.ensured.map(
+        (entry) => entry.input.seedStorageState?.forgetLedgerAcked,
+      ),
+    ).toEqual([0, 4]);
+    expect(
+      harness.jar.observed.map((observed) => observed.forgetLedgerAcked),
+    ).toEqual([0, 4]);
+  });
+
   it("re-pushes the digest to a live stream when a forget lands in another window", async () => {
     const session = await openLiveStream(harness, registry, "window-1");
     harness.jar.ledger = { forgetAllAt: 99, domains: [], revision: 9 };
@@ -1806,7 +1887,7 @@ describe("the browser.sessions jar plane lives in main", () => {
     // slice there, so asking twice would only ask for the same work twice.
     const second = await openLiveStream(harness, registry, "window-2");
 
-    const hosts = registry.forgetLoginsOnEveryHost();
+    const hosts = registry.forgetLoginsOnEveryHost("user-1");
 
     expect(hosts).toBe(1);
     expect(first.framesOfKind("forgetLogins")).toHaveLength(1);
@@ -2822,6 +2903,48 @@ describe("owner-level primary-profile delta carrier election", () => {
     expect(a.framesOfKind("primaryProfileDelta")).toHaveLength(0);
     expect(b.framesOfKind("primaryProfileDelta")).toHaveLength(1);
   });
+
+  // Across an account change the previous account's streams can still be
+  // live while the next account's open: each speaks for its own account.
+  it("carries a delta of one account's jar, and its Remove all, to that account's homes alone", async () => {
+    harness.userId = "user-2";
+    const other = await openLiveStream(harness, registry, "window-other");
+    harness.userId = "user-1";
+    const own = await openLiveStream(harness, registry, "window-own");
+
+    harness.jar.emitDelta(delta());
+    const hosts = registry.forgetLoginsOnEveryHost("user-1");
+
+    expect(own.framesOfKind("primaryProfileDelta")).toHaveLength(1);
+    expect(other.framesOfKind("primaryProfileDelta")).toHaveLength(0);
+    expect(hosts).toBe(1);
+    expect(own.framesOfKind("forgetLogins")).toHaveLength(1);
+    expect(other.framesOfKind("forgetLogins")).toHaveLength(0);
+  });
+
+  it("tells a home its digest only once the jar is its account's, and then as its attach digest", async () => {
+    harness.jar.jarAccount = "user-0";
+    harness.jar.legacyForgets = {
+      forgetAllAt: null,
+      domains: [{ domain: "legacy.test", forgottenAt: 1 }],
+      revision: 0,
+    };
+    const stream = await openLiveStream(harness, registry, "window-a");
+    expect(stream.framesOfKind("primaryProfileForgetLedger")).toEqual([]);
+
+    harness.jar.jarAccount = "user-1";
+    harness.jar.emitLedgerChange();
+
+    expect(stream.framesOfKind("primaryProfileForgetLedger")).toEqual([
+      {
+        kind: "primaryProfileForgetLedger",
+        hasBinaryPayload: false,
+        forgetAllAt: null,
+        domains: [{ domain: "legacy.test", forgottenAt: 1 }],
+        revision: 0,
+      },
+    ]);
+  });
 });
 
 describe("desktop DevTools port reports", () => {
@@ -3128,12 +3251,39 @@ describe("desktop DevTools port reports", () => {
   });
 });
 
-/** A personal home as production reads it: a host-list row, converted. */
-function personalRemoteEntry(hostId: string): HostDirectoryEntry {
-  const listed = hostListResultForOwner(hostId, PERSONAL_OWNER);
+/** A remote host as production reads it: a host-list row, converted. */
+function remoteEntryOwnedBy(
+  hostId: string,
+  owner: HostOwnerPrincipal,
+): HostDirectoryEntry {
+  const listed = hostListResultForOwner(hostId, owner);
   const item = listed.kind === "ok" ? listed.response.hosts[0] : undefined;
   if (item === undefined) throw new Error("expected a host-list row");
   return hostListItemToDirectoryEntry(item, `wss://relay.test/${hostId}`);
+}
+
+function personalRemoteEntry(hostId: string): HostDirectoryEntry {
+  return remoteEntryOwnedBy(hostId, PERSONAL_OWNER);
+}
+
+/** A cloud sandbox owned by `owner`, and by its team when `owner` is one. */
+function sandboxEntryOwnedBy(
+  hostId: string,
+  owner: HostOwnerPrincipal,
+): RemoteHostDirectoryEntry {
+  const entry = remoteEntryOwnedBy(hostId, owner);
+  if (!isRemoteHostDirectoryEntry(entry))
+    throw new Error("expected a remote row");
+  return {
+    ...entry,
+    sandbox: {
+      state: null,
+      frozen: false,
+      profile: null,
+      ownerTeamName: owner.kind === "team" ? owner.name : null,
+      ownerTeamId: owner.kind === "team" ? owner.id : null,
+    },
+  };
 }
 
 function acceptanceFrame(
@@ -3161,25 +3311,26 @@ function statusesForHost(harness: RegistryHarness, hostId: string) {
     }));
 }
 
-describe("remote desktop lifecycle readiness, capability gating, and acceptance", () => {
-  async function openStreamWithVersion(
-    harness: RegistryHarness,
-    registry: BrowserSessionsRegistry,
-    windowId: string,
-    hostId: string,
-    minor: number,
-  ): Promise<FakeStreamSession> {
-    const nextClient = harness.nextClient();
-    registry.open(windowId, { ...OPEN_REQUEST, hostId });
-    const client = await nextClient;
-    const session = client.sessions[0];
-    if (session === undefined) throw new Error("expected session");
-    session.negotiatedSchemaVersion = { major: 2, minor };
-    session.emitStatus("open");
-    session.emit(snapshotFrame(), null);
-    return session;
-  }
+/** Opens a stream that negotiated `browser.sessions@2.<minor>`, open with its snapshot delivered. */
+async function openStreamWithVersion(
+  harness: RegistryHarness,
+  registry: BrowserSessionsRegistry,
+  windowId: string,
+  hostId: string,
+  minor: number,
+): Promise<FakeStreamSession> {
+  const nextClient = harness.nextClient();
+  registry.open(windowId, { ...OPEN_REQUEST, hostId });
+  const client = await nextClient;
+  const session = client.sessions[0];
+  if (session === undefined) throw new Error("expected session");
+  session.negotiatedSchemaVersion = { major: 2, minor };
+  session.emitStatus("open");
+  session.emit(snapshotFrame(), null);
+  return session;
+}
 
+describe("remote desktop lifecycle readiness, capability gating, and acceptance", () => {
   it("opens a personal remote stream and sends remoteDesktopLifecycleReady without a local host", async () => {
     const harness = createRegistryHarness();
     const remoteHostId = "remote-host-no-local";
@@ -3216,6 +3367,210 @@ describe("remote desktop lifecycle readiness, capability gating, and acceptance"
     ).toHaveLength(1);
     expect(remote.framesOfKind("electronTabLifecycleReady")).toHaveLength(0);
     expect(remote.framesOfKind("electronTabLifecycleReadyV2")).toHaveLength(0);
+    registry.dispose();
+  });
+
+  it("tells a personal home a Remove all made while it was away when a hostless desktop reconnects, and tells a team host or a collaborator's host nothing", async () => {
+    const harness = createRegistryHarness();
+    const homeId = "remote-home";
+    const teamId = "remote-team";
+    const collaboratorId = "remote-collaborator";
+    const homeEntry = personalRemoteEntry(homeId);
+    const teamEntry = remoteEntryOwnedBy(teamId, TEAM_OWNER);
+    // Personal, but another person's: it must not hear this user's sites.
+    const collaboratorEntry = remoteEntryOwnedBy(collaboratorId, {
+      kind: "user",
+      id: "user-2",
+    });
+    harness.localHostId = null;
+    harness.publishDirectoryEntry(homeId, homeEntry);
+    harness.publishDirectoryEntry(teamId, teamEntry);
+    harness.publishDirectoryEntry(collaboratorId, collaboratorEntry);
+    const entries = new Map([
+      [homeId, homeEntry],
+      [teamId, teamEntry],
+      [collaboratorId, collaboratorEntry],
+    ]);
+    harness.resolveHost = async (hostId) => entries.get(hostId) ?? null;
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    const home = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-home",
+      homeId,
+      4,
+    );
+    const team = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-team",
+      teamId,
+      4,
+    );
+    const collaborator = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-collaborator",
+      collaboratorId,
+      4,
+    );
+
+    home.emitStatus("reconnecting");
+    harness.jar.ledger = { forgetAllAt: 99, domains: [], revision: 3 };
+    harness.jar.emitLedgerChange();
+    home.emitStatus("open");
+
+    expect(home.framesOfKind("primaryProfileForgetLedger").at(-1)).toEqual({
+      kind: "primaryProfileForgetLedger",
+      hasBinaryPayload: false,
+      forgetAllAt: 99,
+      domains: [],
+      revision: 3,
+    });
+    home.emit(
+      {
+        kind: "primaryProfileForgetLedgerAck",
+        hasBinaryPayload: false,
+        revision: 3,
+      },
+      null,
+    );
+    expect(harness.jar.acks.at(-1)).toMatchObject({
+      hostId: homeId,
+      revision: 3,
+      sentRevision: 3,
+    });
+    expect(team.framesOfKind("primaryProfileForgetLedger")).toEqual([]);
+    expect(collaborator.framesOfKind("primaryProfileForgetLedger")).toEqual([]);
+    registry.dispose();
+  });
+
+  it("tells a personal sandbox no team owns a Remove all made while it was away when a hostless desktop reconnects, and hears its ack, and a team's sandbox nothing", async () => {
+    const harness = createRegistryHarness();
+    const sandboxId = "remote-sandbox";
+    const teamSandboxId = "remote-team-sandbox";
+    const entries = new Map([
+      [sandboxId, sandboxEntryOwnedBy(sandboxId, PERSONAL_OWNER)],
+      [teamSandboxId, sandboxEntryOwnedBy(teamSandboxId, TEAM_OWNER)],
+    ]);
+    harness.localHostId = null;
+    for (const [hostId, entry] of entries) {
+      harness.publishDirectoryEntry(hostId, entry);
+    }
+    harness.resolveHost = async (hostId) => entries.get(hostId) ?? null;
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    const sandbox = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-sandbox",
+      sandboxId,
+      4,
+    );
+    const teamSandbox = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-team-sandbox",
+      teamSandboxId,
+      4,
+    );
+
+    sandbox.emitStatus("reconnecting");
+    harness.jar.ledger = { forgetAllAt: 99, domains: [], revision: 3 };
+    harness.jar.emitLedgerChange();
+    sandbox.emitStatus("open");
+
+    expect(sandbox.framesOfKind("primaryProfileForgetLedger").at(-1)).toEqual({
+      kind: "primaryProfileForgetLedger",
+      hasBinaryPayload: false,
+      forgetAllAt: 99,
+      domains: [],
+      revision: 3,
+    });
+    // Its ack is heard too, so its next digest carries only what follows.
+    sandbox.emit(
+      {
+        kind: "primaryProfileForgetLedgerAck",
+        hasBinaryPayload: false,
+        revision: 3,
+      },
+      null,
+    );
+    expect(harness.jar.acks.at(-1)).toMatchObject({
+      hostId: sandboxId,
+      revision: 3,
+      sentRevision: 3,
+    });
+    expect(teamSandbox.framesOfKind("primaryProfileForgetLedger")).toEqual([]);
+    registry.dispose();
+  });
+
+  it("tells a home listed with no owner, as the person's own, when a hostless desktop reconnects", async () => {
+    const harness = createRegistryHarness();
+    const homeId = "remote-unowned-row";
+    // An authn that ignores `include=owner` lists the person's homes so.
+    const homeEntry = { ...personalRemoteEntry(homeId), owner: null };
+    harness.localHostId = null;
+    harness.publishDirectoryEntry(homeId, homeEntry);
+    harness.resolveHost = async () => homeEntry;
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    const home = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-home",
+      homeId,
+      4,
+    );
+
+    home.emitStatus("reconnecting");
+    harness.jar.ledger = { forgetAllAt: 99, domains: [], revision: 3 };
+    harness.jar.emitLedgerChange();
+    home.emitStatus("open");
+
+    expect(home.framesOfKind("primaryProfileForgetLedger").at(-1)).toEqual({
+      kind: "primaryProfileForgetLedger",
+      hasBinaryPayload: false,
+      forgetAllAt: 99,
+      domains: [],
+      revision: 3,
+    });
+    registry.dispose();
+  });
+
+  it("gives a collaborator's home whose jar plane is ready the digest and the jar, as before", async () => {
+    const harness = createRegistryHarness();
+    const collaboratorId = "remote-collaborator-ready";
+    const collaboratorEntry = remoteEntryOwnedBy(collaboratorId, {
+      kind: "user",
+      id: "user-2",
+    });
+    harness.localHostId = "host-1";
+    harness.publishDirectoryEntry(collaboratorId, collaboratorEntry);
+    harness.resolveHost = async (hostId) =>
+      hostId === collaboratorId ? collaboratorEntry : LOCAL_HOST_ENTRY;
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    const collaborator = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-collaborator",
+      collaboratorId,
+      4,
+    );
+    await vi.waitFor(() => {
+      expect(
+        collaborator.framesOfKind("electronTabLifecycleReady"),
+      ).toHaveLength(1);
+    });
+
+    expect(
+      collaborator.framesOfKind("primaryProfileForgetLedger"),
+    ).toHaveLength(1);
+    harness.jar.emitDelta({
+      domain: "example.com",
+      cookies: SEED.cookies,
+      removedKeys: [],
+      issuedAt: 1,
+    });
+    expect(collaborator.framesOfKind("primaryProfileDelta")).toHaveLength(1);
     registry.dispose();
   });
 
@@ -3655,5 +4010,797 @@ describe("status events carry the negotiated reopenTabHere capability", () => {
 
   it("is false on a stream that negotiated browser.sessions@2.4", async () => {
     expect(await liveStatusAt(4)).toBe(false);
+  });
+});
+
+/**
+ * The host's rule for digests that reach it before it grants the jar: it
+ * parks one per connection, each replacing the last, and prunes and acks the
+ * parked one at the grant. Answers what it pruned.
+ */
+function grantJar(session: FakeStreamSession): BrowserForgetLedger {
+  const parked = session.framesOfKind("primaryProfileForgetLedger").at(-1);
+  if (parked === undefined) throw new Error("no digest parked");
+  const pruned = browserForgetLedgerSchema.parse({
+    forgetAllAt: parked.forgetAllAt,
+    domains: parked.domains,
+    revision: parked.revision,
+  });
+  session.emit(
+    {
+      kind: "primaryProfileForgetLedgerAck",
+      hasBinaryPayload: false,
+      revision: pruned.revision,
+    },
+    null,
+  );
+  return pruned;
+}
+
+describe("what the ledger every account shared still owes each home", () => {
+  let harness: RegistryHarness;
+  let registry: BrowserSessionsRegistry;
+  let directory = "";
+  let legacyForgetsPath = "";
+
+  beforeEach(async () => {
+    directory = await mkdtemp(join(tmpdir(), "legacy-forgets-"));
+    legacyForgetsPath = join(directory, "browser-legacy-forgets.json");
+    const paths = {
+      markerPath: join(directory, "browser-legacy-jar-retired"),
+      legacyLedgerPath: join(directory, "browser-forget-ledger.json"),
+      legacyForgetsPath,
+      credentialsPath: join(directory, "credentials.json"),
+      accountCacheIdentityDirectory: join(directory, "identity"),
+    };
+    // The shared ledger as the last build left it: a forget-all at revision
+    // 1, then example.com at 2. host-1 acked through 1, so it never
+    // confirmed example.com; host-2 confirmed both; host-3 was never named.
+    await writeFile(
+      paths.legacyLedgerPath,
+      JSON.stringify({
+        revision: 2,
+        clearedThrough: 2,
+        forgetAll: { at: 5, revision: 1 },
+        domains: [{ domain: "example.com", forgottenAt: 10, revision: 2 }],
+        ackedByHost: [
+          { hostId: "host-1", revision: 1 },
+          { hostId: "host-2", revision: 2 },
+        ],
+        headlessOriginKeys: [],
+      }),
+    );
+    // user-a browsed on that jar: its account-cache identity is saved.
+    await mkdir(paths.accountCacheIdentityDirectory);
+    await writeFile(
+      join(
+        paths.accountCacheIdentityDirectory,
+        `${credentialAccountHash("user-a")}.json`,
+      ),
+      "{}",
+    );
+    // The update's first start.
+    await keepLegacyBrowserForgetsIn(paths);
+    await retireLegacyBrowserJarOnce({
+      ...paths,
+      clearLegacyJar: () => Promise.resolve(),
+    });
+    selectLegacyForgetsAccount("user-a");
+    harness = createRegistryHarness();
+    registry = new BrowserSessionsRegistry({
+      ...harness.deps,
+      jar: {
+        ...harness.jar.port,
+        readLegacyForgets: (_userId, hostId) => legacyForgetsForHost(hostId),
+        recordLegacyForgetAck: (_userId, hostId) =>
+          recordLegacyForgetAck(hostId),
+      },
+    });
+  });
+
+  afterEach(async () => {
+    registry.dispose();
+    selectLegacyForgetsAccount(null);
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  it.each([
+    {
+      why: "what the home never acked",
+      home: "host-1",
+      owed: {
+        forgetAllAt: null,
+        domains: [{ domain: "example.com", forgottenAt: 10 }],
+      },
+    },
+    {
+      why: "all of it, for a home it never named",
+      home: "host-3",
+      owed: {
+        forgetAllAt: 5,
+        domains: [{ domain: "example.com", forgottenAt: 10 }],
+      },
+    },
+  ])(
+    "has a pre-update account's home prune $why at the grant, though a later forget parked over the first digest, then never again",
+    async ({ home, owed }) => {
+      const session = await openLiveStreamForHost(
+        harness,
+        registry,
+        "window-1",
+        home,
+      );
+      // A forget lands before the host grants the jar: a second digest.
+      harness.jar.ledger = {
+        forgetAllAt: null,
+        domains: [{ domain: "new.test", forgottenAt: 20 }],
+        revision: 1,
+      };
+      harness.jar.emitLedgerChange();
+
+      expect(grantJar(session)).toEqual({
+        forgetAllAt: owed.forgetAllAt,
+        domains: [{ domain: "new.test", forgottenAt: 20 }, ...owed.domains],
+        revision: 1,
+      });
+      // One ack, and it is the account's too.
+      expect(harness.jar.acks).toEqual([
+        expect.objectContaining({ revision: 1, sentRevision: 1 }),
+      ]);
+      await vi.waitFor(async () => {
+        const kept: unknown = JSON.parse(
+          await readFile(legacyForgetsPath, "utf8"),
+        );
+        expect(kept).toMatchObject({
+          homes: expect.arrayContaining([{ hostId: home, digest: null }]),
+        });
+      });
+
+      session.emitStatus("reconnecting");
+      session.emitStatus("open");
+      session.emit(snapshotFrame(), null);
+
+      expect(grantJar(session)).toEqual(harness.jar.ledger);
+    },
+  );
+
+  it("counts no ack for a home that became owed after it attached, and carries them at its next attach", async () => {
+    // Verification is still pending when the stream attaches.
+    selectLegacyForgetsAccount(null);
+    const session = await openLiveStreamForHost(
+      harness,
+      registry,
+      "window-1",
+      "host-1",
+    );
+    // It completes on the same connection, and a forget lands.
+    selectLegacyForgetsAccount("user-a");
+    harness.jar.ledger = {
+      forgetAllAt: null,
+      domains: [{ domain: "new.test", forgottenAt: 20 }],
+      revision: 1,
+    };
+    harness.jar.emitLedgerChange();
+    // The host acks the attach digest, which carried none of them.
+    session.emit(
+      {
+        kind: "primaryProfileForgetLedgerAck",
+        hasBinaryPayload: false,
+        revision: 0,
+      },
+      null,
+    );
+
+    expect(legacyForgetsForHost("host-1")).not.toBeNull();
+
+    session.emitStatus("reconnecting");
+    session.emitStatus("open");
+    session.emit(snapshotFrame(), null);
+    expect(grantJar(session).domains).toContainEqual({
+      domain: "example.com",
+      forgottenAt: 10,
+    });
+  });
+
+  it.each([
+    {
+      why: "it would go over the frame's bound",
+      forget: () => {
+        harness.jar.ledger = {
+          forgetAllAt: null,
+          domains: Array.from(
+            { length: BROWSER_FORGET_LEDGER_MAX_DOMAINS },
+            (_, index) => ({ domain: `site-${index}.test`, forgottenAt: 20 }),
+          ),
+          revision: 1,
+        };
+      },
+    },
+    {
+      why: "nothing is owed while it is built",
+      forget: () => {
+        selectLegacyForgetsAccount("user-c");
+        harness.jar.ledger = {
+          forgetAllAt: null,
+          domains: [{ domain: "new.test", forgottenAt: 20 }],
+          revision: 1,
+        };
+      },
+    },
+  ])(
+    "counts no ack for a later digest that carried none of them because $why",
+    async ({ forget }) => {
+      const session = await openLiveStreamForHost(
+        harness,
+        registry,
+        "window-1",
+        "host-1",
+      );
+      forget();
+      harness.jar.emitLedgerChange();
+      selectLegacyForgetsAccount("user-a");
+
+      grantJar(session);
+
+      expect(legacyForgetsForHost("host-1")).not.toBeNull();
+    },
+  );
+
+  it("rides the digest a desktop with no host of its own pushes its own home on connect, and reaches no other person's home", async () => {
+    const homeEntry = personalRemoteEntry("host-3");
+    const collaboratorEntry = remoteEntryOwnedBy("host-4", {
+      kind: "user",
+      id: "user-2",
+    });
+    const entries = new Map([
+      ["host-3", homeEntry],
+      ["host-4", collaboratorEntry],
+    ]);
+    harness.localHostId = null;
+    for (const [hostId, entry] of entries) {
+      harness.publishDirectoryEntry(hostId, entry);
+    }
+    harness.resolveHost = async (hostId) => entries.get(hostId) ?? null;
+
+    const home = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-home",
+      "host-3",
+      4,
+    );
+    const collaborator = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-collaborator",
+      "host-4",
+      4,
+    );
+
+    // Neither home was ever named by the shared ledger, so it owes both all
+    // of it; only the person's own may hear it.
+    expect(grantJar(home)).toEqual({
+      forgetAllAt: 5,
+      domains: [{ domain: "example.com", forgottenAt: 10 }],
+      revision: 0,
+    });
+    expect(collaborator.framesOfKind("primaryProfileForgetLedger")).toEqual([]);
+  });
+
+  it.each([
+    {
+      why: "a home that had acked all of it",
+      account: "user-a",
+      home: "host-2",
+    },
+    {
+      why: "the home of an account first seen after the update, not even its forget-all",
+      account: "user-c",
+      home: "host-3",
+    },
+  ])("never reaches $why", async ({ account, home }) => {
+    selectLegacyForgetsAccount(account);
+    const session = await openLiveStreamForHost(
+      harness,
+      registry,
+      "window-1",
+      home,
+    );
+
+    expect(grantJar(session)).toEqual(harness.jar.ledger);
+  });
+});
+
+describe("a removal from this desktop's own jar", () => {
+  const signOut: BrowserPrimaryProfileDelta = {
+    domain: "example.com",
+    cookies: [],
+    removedKeys: [
+      {
+        domain: "example.com",
+        name: "sid",
+        path: "/",
+        valueDigest: null,
+        withinRemovalGrace: false,
+      },
+    ],
+    issuedAt: 1,
+  };
+
+  function removalAnswer(removalId: string): BrowserSessionsServerFrame {
+    return {
+      kind: "primaryProfileRemovalApplied",
+      hasBinaryPayload: false,
+      removalId,
+    };
+  }
+
+  function removalIdsSent(
+    session: FakeStreamSession,
+  ): readonly (string | null)[] {
+    return session
+      .framesOfKind("primaryProfileDelta")
+      .map(
+        (frame) =>
+          z.object({ removalId: z.string().nullable() }).parse(frame).removalId,
+      );
+  }
+
+  /** Signs `userId` in, and answers the 2.7 stream restarted for it. */
+  async function signInAs(
+    harness: RegistryHarness,
+    userId: string,
+  ): Promise<FakeStreamSession> {
+    const restarted = harness.nextClient();
+    harness.userId = userId;
+    harness.rotateBearer();
+    const session = (await restarted).sessions[0];
+    if (session === undefined) throw new Error("the stream was not restarted");
+    session.negotiatedSchemaVersion = { major: 2, minor: 7 };
+    return session;
+  }
+
+  /** What an observed sign-in arriving on `session` now is held to. */
+  function heldOnArrival(
+    harness: RegistryHarness,
+    session: FakeStreamSession,
+  ): unknown {
+    session.emit(observedProfileFrame(), null);
+    return harness.jar.observed.at(-1)?.primaryJar;
+  }
+
+  it("names it to a 2.7 home, and holds its site on every connection to that home until each hears the answer", async () => {
+    const harness = createRegistryHarness();
+    harness.jar.ledger = { forgetAllAt: null, domains: [], revision: 4 };
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    const carrier = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-a",
+      OPEN_REQUEST.hostId,
+      7,
+    );
+    const other = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-b",
+      OPEN_REQUEST.hostId,
+      7,
+    );
+    carrier.emit(
+      {
+        kind: "primaryProfileForgetLedgerAck",
+        hasBinaryPayload: false,
+        revision: 4,
+      },
+      null,
+    );
+    harness.jar.removalGeneration = 3;
+
+    harness.jar.emitDelta(signOut);
+    const [removalId] = removalIdsSent(carrier);
+    if (removalId === undefined || removalId === null) {
+      throw new Error("expected a named removal");
+    }
+    // Only the carrier sends it, but the home may build the other window's
+    // sign-ins before it applies it too.
+    expect(removalIdsSent(other)).toEqual([]);
+    expect(heldOnArrival(harness, other)).toEqual({
+      userId: "user-1",
+      unansweredRemovalSites: ["example.com"],
+      unsentRemovalSites: [],
+      removalGeneration: 3,
+    });
+
+    carrier.emit(removalAnswer(removalId), null);
+    expect(heldOnArrival(harness, carrier)).toMatchObject({
+      unansweredRemovalSites: [],
+    });
+    expect(heldOnArrival(harness, other)).toMatchObject({
+      unansweredRemovalSites: ["example.com"],
+    });
+    other.emit(removalAnswer(removalId), null);
+    expect(heldOnArrival(harness, other)).toMatchObject({
+      unansweredRemovalSites: [],
+    });
+
+    // A delta that removes nothing names nothing, and holds nothing.
+    harness.jar.emitDelta({
+      ...signOut,
+      removedKeys: [],
+      cookies: SEED.cookies,
+    });
+    expect(removalIdsSent(carrier).at(-1)).toBeNull();
+    expect(heldOnArrival(harness, other)).toMatchObject({
+      unansweredRemovalSites: [],
+    });
+    registry.dispose();
+  });
+
+  it("holds an unanswered removal on each new connection to its home, sends it there again first as removals only, and lets the home's seeds in once answered", async () => {
+    const harness = createRegistryHarness();
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    const session = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-a",
+      OPEN_REQUEST.hostId,
+      7,
+    );
+    /** What a create's seed arriving on the session now is held to. */
+    const seedHeldOnCreate = async (): Promise<unknown> => {
+      const created = harness.tabs.ensured.length + 1;
+      session.emit(
+        {
+          ...createTabFrame(),
+          requestId: `create-${created}`,
+          tabId: `tab-${created}`,
+        },
+        null,
+      );
+      await vi.waitFor(() => {
+        expect(harness.tabs.ensured).toHaveLength(created);
+      });
+      return harness.tabs.ensured.at(-1)?.input.seedStorageState?.primaryJar;
+    };
+    // A sign-out that leaves another of the site's cookies in the jar.
+    harness.jar.emitDelta({ ...signOut, cookies: SEED.cookies });
+    const [removalId] = removalIdsSent(session);
+    if (removalId === undefined || removalId === null) {
+      throw new Error("expected a named removal");
+    }
+    expect(session.framesOfKind("primaryProfileDelta")).toMatchObject([
+      { cookies: SEED.cookies, removalsOnly: false },
+    ]);
+    const resent = {
+      kind: "primaryProfileDelta",
+      hasBinaryPayload: false,
+      ...signOut,
+      removalId,
+      removalsOnly: true,
+    };
+
+    // A connection that drops, and one held through a drop that comes back
+    // as a new connection, both before the home answers.
+    session.emitStatus("reconnecting");
+    session.emitStatus("open");
+    session.emit(snapshotFrame(), null);
+    expect(session.framesOfKind("primaryProfileDelta").at(-1)).toEqual(resent);
+    expect(await seedHeldOnCreate()).toMatchObject({
+      unansweredRemovalSites: ["example.com"],
+    });
+    session.emitContinuityStatus("reconnecting", "held");
+    session.emitContinuityStatus("open", null);
+    expect(session.framesOfKind("primaryProfileDelta")).toHaveLength(3);
+    expect(session.framesOfKind("primaryProfileDelta").at(-1)).toEqual(resent);
+    expect(await seedHeldOnCreate()).toMatchObject({
+      unansweredRemovalSites: ["example.com"],
+    });
+
+    session.emit(removalAnswer(removalId), null);
+    expect(await seedHeldOnCreate()).toMatchObject({
+      unansweredRemovalSites: [],
+    });
+    // Answered once, it is neither held nor sent on the next connection.
+    session.emitStatus("reconnecting");
+    session.emitStatus("open");
+    session.emit(snapshotFrame(), null);
+    expect(session.framesOfKind("primaryProfileDelta")).toHaveLength(3);
+    expect(await seedHeldOnCreate()).toMatchObject({
+      unansweredRemovalSites: [],
+    });
+    registry.dispose();
+  });
+
+  it("holds a site whose removal the jar made and has not yet sent against a write arriving now, from a 2.7 home and a 2.6 one", async () => {
+    const harness = createRegistryHarness();
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    const current = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-a",
+      OPEN_REQUEST.hostId,
+      7,
+    );
+    const older = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-b",
+      OPEN_REQUEST.hostId,
+      6,
+    );
+    harness.jar.unsentRemovalSites = ["example.com"];
+
+    expect(heldOnArrival(harness, current)).toMatchObject({
+      unansweredRemovalSites: [],
+      unsentRemovalSites: ["example.com"],
+    });
+    expect(heldOnArrival(harness, older)).toMatchObject({
+      unansweredRemovalSites: null,
+      unsentRemovalSites: ["example.com"],
+    });
+    registry.dispose();
+  });
+
+  it.each([
+    { home: "this machine's home", hostId: OPEN_REQUEST.hostId, remote: false },
+    { home: "a personal remote home", hostId: "host-3", remote: true },
+  ])(
+    "keeps a removal an account that has left reports for $home, sends it nowhere, and sends it there first once the account is back",
+    async ({ hostId, remote }) => {
+      const harness = createRegistryHarness();
+      if (remote) {
+        const entry = personalRemoteEntry(hostId);
+        harness.publishDirectoryEntry(hostId, entry);
+        harness.resolveHost = async () => entry;
+      }
+      const registry = new BrowserSessionsRegistry(harness.deps);
+      const left = await openStreamWithVersion(
+        harness,
+        registry,
+        "window-a",
+        hostId,
+        7,
+      );
+      const next = await signInAs(harness, "user-2");
+      next.emitStatus("open");
+      next.emit(snapshotFrame(), null);
+
+      harness.jar.emitDelta(signOut);
+
+      expect(left.framesOfKind("primaryProfileDelta")).toEqual([]);
+      expect(next.framesOfKind("primaryProfileDelta")).toEqual([]);
+      const [kept] = harness.jar.primaryRemovals;
+      expect(harness.jar.primaryRemovals).toEqual([
+        {
+          userId: "user-1",
+          hostId,
+          removal: { removalId: kept?.removal.removalId, delta: signOut },
+        },
+      ]);
+
+      const back = await signInAs(harness, "user-1");
+      back.emitStatus("open");
+      back.emit(snapshotFrame(), null);
+
+      expect(back.framesOfKind("primaryProfileDelta")).toEqual([
+        {
+          kind: "primaryProfileDelta",
+          hasBinaryPayload: false,
+          ...signOut,
+          removalId: kept?.removal.removalId,
+          removalsOnly: true,
+        },
+      ]);
+      expect(heldOnArrival(harness, back)).toMatchObject({
+        unansweredRemovalSites: ["example.com"],
+      });
+      // Back, its jar's deltas go out again.
+      harness.jar.emitDelta(signOut);
+      expect(back.framesOfKind("primaryProfileDelta").at(-1)).toMatchObject({
+        removalsOnly: false,
+      });
+      registry.dispose();
+    },
+  );
+
+  it("keeps nothing for a 2.6 home of an account that has left, which answers no removal", async () => {
+    const harness = createRegistryHarness();
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    await openStreamWithVersion(
+      harness,
+      registry,
+      "window-a",
+      OPEN_REQUEST.hostId,
+      6,
+    );
+    await signInAs(harness, "user-2");
+
+    harness.jar.emitDelta(signOut);
+
+    expect(harness.jar.primaryRemovals).toEqual([]);
+    registry.dispose();
+  });
+
+  it.each([
+    { when: "before its connection opens", openFirst: false },
+    {
+      when: "on its open connection, before that carries the jar",
+      openFirst: true,
+    },
+  ])(
+    "keeps a removal its jar reports once the account is back, $when, and sends it there first",
+    async ({ openFirst }) => {
+      const harness = createRegistryHarness();
+      const registry = new BrowserSessionsRegistry(harness.deps);
+      await openStreamWithVersion(
+        harness,
+        registry,
+        "window-a",
+        OPEN_REQUEST.hostId,
+        7,
+      );
+      await signInAs(harness, "user-2");
+      const back = await signInAs(harness, "user-1");
+
+      // What the observer a switch retired still held lands only now.
+      if (openFirst) back.emitStatus("open");
+      harness.jar.emitDelta(signOut);
+      if (!openFirst) back.emitStatus("open");
+      back.emit(snapshotFrame(), null);
+
+      const [kept] = harness.jar.primaryRemovals;
+      expect(back.framesOfKind("primaryProfileDelta")).toEqual([
+        {
+          kind: "primaryProfileDelta",
+          hasBinaryPayload: false,
+          ...signOut,
+          removalId: kept?.removal.removalId,
+          removalsOnly: true,
+        },
+      ]);
+      expect(heldOnArrival(harness, back)).toMatchObject({
+        unansweredRemovalSites: ["example.com"],
+      });
+      registry.dispose();
+    },
+  );
+
+  it("sends a 2.6 home its removals unnamed, and holds them to no answer", async () => {
+    const harness = createRegistryHarness();
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    const session = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-a",
+      OPEN_REQUEST.hostId,
+      6,
+    );
+    harness.jar.emitDelta(signOut);
+
+    expect(
+      session
+        .framesOfKind("primaryProfileDelta")
+        .map((frame) => "removalId" in frame),
+    ).toEqual([false]);
+    expect(heldOnArrival(harness, session)).toEqual({
+      userId: "user-1",
+      unansweredRemovalSites: null,
+      unsentRemovalSites: [],
+      removalGeneration: 0,
+    });
+    registry.dispose();
+  });
+  describe("a site's sign-out of a session a home seeded, from the jar's own observer", () => {
+    /**
+     * The home's seed of a persistent and a session cookie, then the site's
+     * logout expiring both in one response, through a real observer
+     * configured as the account jar's is and past its first minute.
+     */
+    async function signOutOfSeededSession(
+      harness: RegistryHarness,
+    ): Promise<void> {
+      let graceClockMs = 0;
+      const source = new FakeCookieChangeSource();
+      const observer = new BrowserCookieChangeObserver({
+        cookies: source,
+        emit: harness.jar.emitObservedDelta,
+        now: () => 5,
+        removalGraceClock: () => graceClockMs,
+        coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
+        singleHome: false,
+        onLocalCookieWrite: () => undefined,
+        onSiteRemoval: () => undefined,
+      });
+      observer.attach();
+      graceClockMs += BROWSER_COOKIE_REMOVAL_GRACE_MS;
+      const signIn = [
+        {
+          ...makeCookie({ name: "local_persist", domain: "example.com" }),
+          value: "owner",
+        },
+        {
+          ...makeSessionCookie({
+            name: "local_session",
+            domain: "example.com",
+          }),
+          value: "sess-5005",
+        },
+      ];
+      observer.noteAppliedKeys(
+        signIn.map(({ name }) => ({ domain: "example.com", name, path: "/" })),
+      );
+      signIn.forEach((cookie) => {
+        source.set(cookie);
+      });
+      await observer.flush();
+      signIn.forEach((cookie) => {
+        source.removeWithCause(cookie, "expired-overwrite");
+      });
+      await observer.flush();
+      observer.dispose();
+    }
+
+    it("reaches a 2.6 home byte for byte as before 2.7: the session cookie's removal only by its absence", async () => {
+      const harness = createRegistryHarness();
+      const registry = new BrowserSessionsRegistry(harness.deps);
+      const session = await openStreamWithVersion(
+        harness,
+        registry,
+        "window-a",
+        OPEN_REQUEST.hostId,
+        6,
+      );
+
+      await signOutOfSeededSession(harness);
+
+      expect(
+        JSON.stringify(session.framesOfKind("primaryProfileDelta").at(-1)),
+      ).toBe(
+        '{"kind":"primaryProfileDelta","hasBinaryPayload":false,"domain":"example.com","cookies":[],"removedKeys":[{"domain":"example.com","name":"local_persist","path":"/"}],"issuedAt":5}',
+      );
+      registry.dispose();
+    });
+
+    it("names both removals to a 2.7 home, each with the value it ended", async () => {
+      const harness = createRegistryHarness();
+      const registry = new BrowserSessionsRegistry(harness.deps);
+      const session = await openStreamWithVersion(
+        harness,
+        registry,
+        "window-a",
+        OPEN_REQUEST.hostId,
+        7,
+      );
+
+      await signOutOfSeededSession(harness);
+
+      expect(session.framesOfKind("primaryProfileDelta").at(-1)).toEqual({
+        kind: "primaryProfileDelta",
+        hasBinaryPayload: false,
+        domain: "example.com",
+        cookies: [],
+        removedKeys: [
+          {
+            domain: "example.com",
+            name: "local_persist",
+            path: "/",
+            valueDigest: browserCookieValueDigest("owner"),
+            withinRemovalGrace: false,
+          },
+          {
+            domain: "example.com",
+            name: "local_session",
+            path: "/",
+            valueDigest: browserCookieValueDigest("sess-5005"),
+            withinRemovalGrace: false,
+          },
+        ],
+        issuedAt: 5,
+        removalId: expect.any(String),
+        removalsOnly: false,
+      });
+      registry.dispose();
+    });
   });
 });

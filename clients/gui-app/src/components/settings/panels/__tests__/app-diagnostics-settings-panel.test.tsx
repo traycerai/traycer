@@ -604,7 +604,7 @@ describe("<AppDiagnosticsSettingsPanel />", () => {
 
     const table = await screen.findByRole("table");
     expect(within(table).getByText("This window")).toBeTruthy();
-    expect(within(table).getByText("Epic runtime worker")).toBeTruthy();
+    expect(within(table).getByText("Task runtime worker")).toBeTruthy();
     expect(within(table).getByText("Diff highlighter worker")).toBeTruthy();
 
     const usedTotal = breakdown.isolates.reduce(

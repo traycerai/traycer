@@ -70,7 +70,7 @@ export function TerminalQuoteControl(props: TerminalQuoteControlProps) {
             )}
           >
             <MessageSquareShare className="size-3.5 shrink-0" aria-hidden />
-            <span className="shrink-0">Send to chat</span>
+            <span className="shrink-0">Send to agent</span>
             <ChevronDown
               className="size-3 shrink-0 text-muted-foreground"
               aria-hidden

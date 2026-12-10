@@ -136,7 +136,7 @@ describe("<BrowserStartPage /> empty state names the right scope", () => {
         "Start one in a terminal here",
       );
     });
-    expect(screen.getByRole("status").textContent).not.toContain("this epic");
+    expect(screen.getByRole("status").textContent).not.toContain("this task");
   });
 
   it("still points at the epic on the canvas start page", async () => {
@@ -145,7 +145,7 @@ describe("<BrowserStartPage /> empty state names the right scope", () => {
     );
     await waitFor(() => {
       expect(screen.getByRole("status").textContent).toContain(
-        "Start one in this epic",
+        "Start one in this task",
       );
     });
   });

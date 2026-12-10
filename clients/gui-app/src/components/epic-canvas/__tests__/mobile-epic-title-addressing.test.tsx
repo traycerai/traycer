@@ -318,7 +318,7 @@ describe("MobileEpicHeaderTitle requester fallback", () => {
               ),
           ).toHaveLength(1);
         } else {
-          expect(renameError).toHaveBeenCalledWith("Couldn't rename epic.");
+          expect(renameError).toHaveBeenCalledWith("Couldn't rename task.");
         }
       });
       expect(renameSuccess).not.toHaveBeenCalled();
@@ -454,7 +454,7 @@ describe("MobileEpicHeaderTitle requester fallback", () => {
     submitMobileTitle(input, "No evidence title");
 
     await waitFor(() => {
-      expect(failureToast).toHaveBeenCalledWith("Couldn't rename epic.");
+      expect(failureToast).toHaveBeenCalledWith("Couldn't rename task.");
     });
     expect(titleUpdateCalls(requesterFixture.messenger)).toEqual([]);
   });

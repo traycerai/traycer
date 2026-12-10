@@ -515,7 +515,7 @@ function ArtifactSearchResultsRegion(props: ArtifactSearchResultsRegionProps) {
       <SidebarPanelEmptyState
         icon={Search}
         title="Artifact search isn't ready yet."
-        description="This Epic's artifacts are still syncing to this device."
+        description="This task's artifacts are still syncing to this device."
         action={null}
         testId="epic-artifact-search-mirror-unavailable"
       />

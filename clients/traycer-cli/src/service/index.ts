@@ -276,6 +276,8 @@ export interface UpdateShutdownOptions {
 }
 
 export interface StopServiceOptions extends UpdateShutdownOptions {
+  /** The forced update can start the agent without recycling a confirmed successor. */
+  readonly restartForUpdate?: true;
   readonly force: boolean;
   /** Announces a granted strict stop immediately before commit. */
   readonly onBeforeCooperativeCommit?: BeforeCooperativeCommit;

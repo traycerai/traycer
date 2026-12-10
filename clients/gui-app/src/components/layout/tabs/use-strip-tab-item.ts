@@ -327,7 +327,7 @@ export function useStripTabItem(input: StripTabItemInput): StripTabItem {
               next,
             );
           },
-          source: "Epic tabs",
+          source: "Task tabs",
           handle,
         });
         return;
@@ -341,13 +341,13 @@ export function useStripTabItem(input: StripTabItemInput): StripTabItem {
       });
       if (client === null) {
         reportableErrorToast(
-          "Couldn't reach the host to rename the epic.",
+          "Couldn't reach the host to rename the task.",
           undefined,
           {
-            title: "Could not rename Epic",
+            title: "Could not rename task",
             message: "The host was unavailable.",
             code: null,
-            source: "Epic tabs",
+            source: "Task tabs",
           },
         );
         return;
@@ -372,11 +372,11 @@ export function useStripTabItem(input: StripTabItemInput): StripTabItem {
           },
           (error: unknown) => {
             if (!(error instanceof HostRpcError)) {
-              reportableErrorToast("Couldn't rename epic.", undefined, {
-                title: "Could not rename Epic",
+              reportableErrorToast("Couldn't rename task.", undefined, {
+                title: "Could not rename task",
                 message: null,
                 code: null,
-                source: "Epic tabs",
+                source: "Task tabs",
               });
               return;
             }
@@ -388,7 +388,7 @@ export function useStripTabItem(input: StripTabItemInput): StripTabItem {
             );
             if (unknown && !(error instanceof SettingsSaveSignInEndedError))
               toastIndeterminateHostWrite();
-            else toastFromHostError(error, "Couldn't rename epic.");
+            else toastFromHostError(error, "Couldn't rename task.");
           },
         ),
       );
@@ -411,7 +411,7 @@ export function useStripTabItem(input: StripTabItemInput): StripTabItem {
     onCommit: (next: string) => {
       settleDetachedEpicTitleCommit(
         commitEpicTitle(next, press()),
-        "Epic tabs",
+        "Task tabs",
       );
     },
   });

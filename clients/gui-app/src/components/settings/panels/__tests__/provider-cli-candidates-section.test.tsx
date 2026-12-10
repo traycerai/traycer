@@ -1853,7 +1853,7 @@ describe("ProviderCliCandidatesSection: OpenCode Managed lines", () => {
     );
     expect(radios()).toHaveLength(1);
     expect(screen.queryByText("Default")).toBeNull();
-    expect(screen.queryByText(/existing chats keep the line/u)).toBeNull();
+    expect(screen.queryByText(/existing agents keep the line/u)).toBeNull();
   });
 
   it("keeps a single row for a sibling provider", () => {
@@ -1896,9 +1896,9 @@ describe("ProviderCliCandidatesSection: OpenCode Managed lines", () => {
 
 describe("ProviderCliCandidatesSection: chats follow the Managed line", () => {
   const NEW_CHATS_ONLY =
-    "New chats use the Managed line you pick; existing chats keep the line they started on.";
+    "New agents use the Managed line you pick; existing agents keep the line they started on.";
   const FOLLOW =
-    "Your chats use the line you pick, including existing ones from their next message.";
+    "Your agents use the line you pick, including existing ones from their next message.";
 
   function managedLine(line: 1 | 2): ProviderManagedLine {
     return {
@@ -1972,7 +1972,7 @@ describe("ProviderCliCandidatesSection: chats follow the Managed line", () => {
       renderOpencode({ kind: "bundled" }, undefined);
       expect(checked()).toEqual([false, false]);
       expect(
-        screen.getByText("New chats use Managed 2.x until you pick one."),
+        screen.getByText("New agents use Managed 2.x until you pick one."),
       ).toBeDefined();
       expect(screen.queryByText(FOLLOW)).toBeNull();
       expect(screen.queryByText(NEW_CHATS_ONLY)).toBeNull();
@@ -1995,7 +1995,7 @@ describe("ProviderCliCandidatesSection: chats follow the Managed line", () => {
       renderOpencode({ kind: "bundled", line: 1 }, undefined);
       expect(checked()).toEqual([false, false]);
       expect(
-        screen.getByText("New chats use Managed 1.x until you pick one."),
+        screen.getByText("New agents use Managed 1.x until you pick one."),
       ).toBeDefined();
       expect(screen.queryByText(FOLLOW)).toBeNull();
     });
@@ -2017,7 +2017,7 @@ describe("ProviderCliCandidatesSection: chats follow the Managed line", () => {
         expect(checked()).toEqual([false, false, false, false]);
         expect(
           screen.getByText(
-            "New chats use the OpenCode on your PATH until you pick one.",
+            "New agents use the OpenCode on your PATH until you pick one.",
           ),
         ).toBeDefined();
         expect(screen.queryByText(FOLLOW)).toBeNull();
@@ -2047,7 +2047,7 @@ describe("ProviderCliCandidatesSection: chats follow the Managed line", () => {
         );
         expect(checked()).toEqual([false, false, false, false]);
         expect(
-          screen.getByText("New chats use /opt/oc until you pick one."),
+          screen.getByText("New agents use /opt/oc until you pick one."),
         ).toBeDefined();
         expect(screen.queryByLabelText(CUSTOM_ROW)).not.toBeNull();
       });

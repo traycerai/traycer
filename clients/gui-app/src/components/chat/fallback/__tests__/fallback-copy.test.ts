@@ -131,10 +131,10 @@ describe("siblingSwitchingClause", () => {
   it("is null at zero and singular vs plural above it", () => {
     expect(siblingSwitchingClause(0)).toBeNull();
     expect(siblingSwitchingClause(1)).toBe(
-      "1 other chat in this task is also switching",
+      "1 other agent in this task is also switching",
     );
     expect(siblingSwitchingClause(4)).toBe(
-      "4 other chats in this task are also switching",
+      "4 other agents in this task are also switching",
     );
   });
 });
@@ -148,7 +148,7 @@ describe("joinCostClauses", () => {
     expect(
       joinCostClauses([queuedMovingClause(1), siblingSwitchingClause(2)]),
     ).toBe(
-      "1 queued message moves with it · 2 other chats in this task are also switching",
+      "1 queued message moves with it · 2 other agents in this task are also switching",
     );
   });
 });
@@ -243,18 +243,18 @@ const REFUSAL_TABLE: ReadonlyArray<{
 }> = [
   {
     kind: "turn_running",
-    text: "This chat is busy. The actions come back when the current turn ends.",
+    text: "This agent is busy. The actions come back when the current turn ends.",
     remaining: "none",
   },
   { kind: "routing_active", text: null, remaining: "none" },
   {
     kind: "worktree_missing",
-    text: `This chat's worktree no longer exists on ${HOST_LABEL}. Start a new chat from this task.`,
+    text: `This agent's worktree no longer exists on ${HOST_LABEL}. Start a new agent from this task.`,
     remaining: "none",
   },
   {
     kind: "no_workspace",
-    text: "This chat has no folder to run in any more. Start a new chat from this task.",
+    text: "This agent has no folder to run in any more. Start a new agent from this task.",
     remaining: "none",
   },
   {
@@ -284,17 +284,17 @@ const REFUSAL_TABLE: ReadonlyArray<{
   },
   {
     kind: "host_unavailable",
-    text: "This chat's host is restarting. Try again in a moment.",
+    text: "This agent's host is restarting. Try again in a moment.",
     remaining: "all",
   },
   {
     kind: "settings_missing",
-    text: "This chat has no model set. Pick one in the composer and send again.",
+    text: "This agent has no model set. Pick one in the composer and send again.",
     remaining: "none",
   },
   {
     kind: "storage_failed",
-    text: "Couldn't save this chat's state just now. Try again.",
+    text: "Couldn't save this agent's state just now. Try again.",
     remaining: "all",
   },
   {
@@ -345,10 +345,10 @@ describe("describeRefusalDetail", () => {
       retryable: false,
     };
     expect(describeRefusalDetail(detail, "Surya's MacBook").text).toBe(
-      "This chat's worktree no longer exists on Surya's MacBook. Start a new chat from this task.",
+      "This agent's worktree no longer exists on Surya's MacBook. Start a new agent from this task.",
     );
     expect(describeRefusalDetail(detail, null).text).toBe(
-      "This chat's worktree no longer exists on its host. Start a new chat from this task.",
+      "This agent's worktree no longer exists on its host. Start a new agent from this task.",
     );
   });
 
@@ -420,7 +420,7 @@ describe("describeManualRungRefusal", () => {
         hostLabel: null,
       }),
     ).toEqual({
-      text: "This chat has moved on since that message. Send a new message to continue.",
+      text: "This agent has moved on since that message. Send a new message to continue.",
       remaining: "none",
     });
   });

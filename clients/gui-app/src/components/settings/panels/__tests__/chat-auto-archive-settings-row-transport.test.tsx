@@ -57,7 +57,7 @@ vi.mock("@/hooks/host/use-host-client-for", () => ({
 
 const AWAY_LINE = "Can't reach Studio Mac from here";
 const ROW_DESCRIPTION =
-  "Tidy up chats agents started once they go quiet. Applies on all your hosts.";
+  "Tidy up agents created by other agents once they go quiet. Applies on all your hosts.";
 
 type ReadAnswer = "transport" | "refusal" | "answered";
 

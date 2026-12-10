@@ -125,7 +125,7 @@ function humanSummary(args: {
     "",
   ];
   if (args.epicLines.length === 0 && args.failureLines.length === 0) {
-    lines.push("no per-epic chat stores found");
+    lines.push("no per-task agent data stores found");
     return lines.join("\n");
   }
   lines.push(...args.epicLines, ...args.failureLines);

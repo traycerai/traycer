@@ -104,7 +104,7 @@ export interface ArtifactToolbarProps {
   readonly commentAction: ArtifactCommentAction | null;
   /**
    * Pass `null` for tiles whose content cannot be quoted into a chat. When
-   * non-null, the bar shows the Send to chat action beside Comment, under the
+   * non-null, the bar shows the Send to agent action beside Comment, under the
    * same rules.
    */
   readonly quoteAction: ArtifactQuoteAction | null;
@@ -174,7 +174,7 @@ const TOOLBAR_EDGE_INSET_PX = 16;
  *   They are not rendered at all for a viewer, nor inside a code block where
  *   the schema would reject them - dead, disabled buttons are exactly the
  *   width a narrow tile cannot spare.
- * - ACTIONS (labeled `ToolbarActionButton`s: Comment, Send to chat) apply to
+ * - ACTIONS (labeled `ToolbarActionButton`s: Comment, Send to agent) apply to
  *   any selection anyone can make, code included. They carry their words on
  *   screen because two speech-bubble icons are not tellable apart otherwise,
  *   and the words are the last thing this bar gives up: when the tile is too
@@ -352,7 +352,7 @@ export function ArtifactToolbar(props: ArtifactToolbarProps) {
                         aria-hidden="true"
                       />
                     }
-                    label="Send to chat"
+                    label="Send to agent"
                     tooltip={null}
                     aria-haspopup="menu"
                     onMouseDown={(event) => event.preventDefault()}

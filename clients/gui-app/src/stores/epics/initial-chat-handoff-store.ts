@@ -665,6 +665,35 @@ function updateHandoff(
   return updated;
 }
 
+/** Fail only the still-pending handoff for a create that was never sent. */
+export function failPendingInitialChatHandoffByAction(
+  scope: InitialChatHandoffScope,
+  chatId: string,
+  clientActionId: string,
+  reason: string,
+): boolean {
+  return updateHandoff(
+    (update) => useInitialChatHandoffStore.setState(update),
+    scope,
+    (handoff) => {
+      if (
+        handoff.hostId !== scope.hostId ||
+        handoff.status !== "pending" ||
+        handoff.importedPending === true ||
+        handoff.chatId !== chatId ||
+        handoff.clientActionId !== clientActionId
+      )
+        return null;
+      return {
+        ...handoff,
+        status: "failed",
+        failureReason: reason,
+        updatedAt: Date.now(),
+      };
+    },
+  );
+}
+
 /**
  * A registered handoff's prompt is a GC root for its images.
  *

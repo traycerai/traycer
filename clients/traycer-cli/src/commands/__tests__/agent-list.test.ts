@@ -76,13 +76,13 @@ const LEGACY_LIST_RESPONSE = {
   ],
 };
 
-const LEGACY_HUMAN_OUTPUT = `Agents in epic (relative to you):
+const LEGACY_HUMAN_OUTPUT = `Agents in this task (relative to you):
 You:
 agent-parent [self] "Parent" gui/codex profile: unobservable mode: unobservable dir: /repo
 
 Legend:
 [self]: this agent, i.e. the caller of agent.list
-"<title>": the agent's chat/session title (omitted when untitled)
+"<title>": the agent's title (omitted when untitled)
 R: the agent has a readable transcript
 S: the agent can be sent messages to
 R/S: the agent has a readable transcript and can be sent messages to
@@ -282,7 +282,7 @@ describe("agent list session facet", () => {
 
     expect(result.data).toHaveProperty("agents.0.archived", true);
     expect(result.human).toContain("[archived]");
-    expect(result.human).toContain("\n[archived]: the agent/chat is archived");
+    expect(result.human).toContain("\n[archived]: the agent is archived");
     expect(result.human).toContain("session: stopped");
     expect(result.human).toContain(
       "An ARCHIVED agent is not over - it stays addressable, and your next message unarchives and wakes it; a deleted one is gone",

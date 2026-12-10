@@ -265,7 +265,7 @@ describe("FeedbackDraftCard", () => {
         mocks.canAct = false;
       },
       SCOPE,
-      "Only someone who can act in this chat can send it.",
+      "Only someone who can act in this agent can send it.",
     ],
     [
       "a host without the method",
@@ -279,7 +279,7 @@ describe("FeedbackDraftCard", () => {
       "a transcript with no live chat",
       () => {},
       null,
-      "Open this chat in the desktop app to send it.",
+      "Open this agent in the desktop app to send it.",
     ],
   ] as const)("is read-only for %s", (_label, arrange, scope, copy) => {
     arrange();
