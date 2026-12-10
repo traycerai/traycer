@@ -3,6 +3,7 @@ import { WorktreeDeleteBatchStreamClient } from "@traycer-clients/shared/host-tr
 import type { WorktreeDeletionSource } from "@traycer/protocol/host/worktree-delete-batch-stream";
 import type { DurableStreamTransport } from "@/lib/host/durable-stream-transport";
 import { openOwnedDurableStreamClient } from "@/lib/host/owned-durable-stream-client";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import { appLogger } from "@/lib/logger";
 
 /**
@@ -28,6 +29,17 @@ const DECLINED_REASON = "The host declined the deletion.";
 const NEVER_REACHED_HOST_REASON =
   "Couldn't reach the host to start the deletion.";
 const STREAM_OPEN_FAILED_REASON = "Couldn't open the deletion stream.";
+const SIGN_IN_ENDED_REASON = "The sign-in ended before the deletion was sent.";
+
+/**
+ * Why a stream that never opened left its paths in place. An opener refuses
+ * once its press's sign-in ended, and nothing was dialled for them.
+ */
+function openFailureReason(error: unknown): string {
+  return error instanceof SettingsSaveSignInEndedError
+    ? SIGN_IN_ENDED_REASON
+    : STREAM_OPEN_FAILED_REASON;
+}
 
 export interface WorktreeCleanupOutcome {
   readonly removed: ReadonlyArray<string>;
@@ -358,7 +370,7 @@ function runCleanupCommand(
         hostId,
         error: error instanceof Error ? error.message : String(error),
       });
-      settle({ kind: "failed", reason: STREAM_OPEN_FAILED_REASON });
+      settle({ kind: "failed", reason: openFailureReason(error) });
     }
   });
 }
@@ -522,7 +534,7 @@ function deleteOneWorktree(input: {
         worktreePath: input.worktreePath,
         error: error instanceof Error ? error.message : String(error),
       });
-      finish({ kind: "failed", reason: STREAM_OPEN_FAILED_REASON });
+      finish({ kind: "failed", reason: openFailureReason(error) });
     }
   });
 }

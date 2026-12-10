@@ -28,6 +28,10 @@ const binding = vi.hoisted(
           request: BotUpdateRunSettingsRequest,
         ) => Promise<BotSetupWriteResult>;
         readonly getIdentityGeneration: () => number;
+        readonly chosenSignIn: () => {
+          readonly identityGeneration: number;
+          readonly userId: string | null;
+        };
         readonly isIdentityCurrent: (generation: number) => boolean;
       };
     } | null;
@@ -97,6 +101,7 @@ describe("useBotUpdateRunSettingsMutation", () => {
           });
         },
         getIdentityGeneration: () => 1,
+        chosenSignIn: () => ({ identityGeneration: 1, userId: "viewer" }),
         isIdentityCurrent: (generation) => generation === 1,
       },
     };
@@ -201,6 +206,10 @@ describe("useBotUpdateRunSettingsMutation", () => {
     binding.current = {
       auth: {
         getIdentityGeneration: () => generation.value,
+        chosenSignIn: () => ({
+          identityGeneration: generation.value,
+          userId: "viewer",
+        }),
         isIdentityCurrent: (pressedAt) => pressedAt === generation.value,
         updateBotRunSettings: (request) => {
           sent.push(request);

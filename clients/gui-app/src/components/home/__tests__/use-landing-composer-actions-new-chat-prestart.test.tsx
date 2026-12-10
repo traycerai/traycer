@@ -4,10 +4,19 @@ import {
   createdEpicIdFromRequests,
   deferred,
   foldedChatIdFromCreateEpicPayload,
+  setGlobalWorkspaceFolders,
+  TEST_HOST_ID,
 } from "./use-landing-composer-actions.fixture";
 import {
+  answerFolderSummaries,
+  gitFolderSummary,
+  plainFolderSummary,
+} from "./folder-summary-fixtures";
+import {
   PRESTART_SURFACE,
+  createPrestartToolbarStore,
   installPrestartHost,
+  mountPrestartHarness,
   openPrestartedStream,
   prestartHost,
   removePrestartHost,
@@ -24,6 +33,32 @@ import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
 
 const DRAFT_ID = "draft-prestart";
+
+/** A draft in `folders`, edited once, before any folder summary answers. */
+function editDraftIn(
+  folders: ReadonlyArray<string>,
+  primaryPath: string | null,
+) {
+  setGlobalWorkspaceFolders({
+    folders,
+    folderInfoByPath: Object.fromEntries(
+      folders.map((path) => [
+        path,
+        { path, name: path, repoIdentifier: null, hostId: TEST_HOST_ID },
+      ]),
+    ),
+    primaryPath,
+  });
+  useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
+  const harness = mountPrestartHarness({
+    draftId: DRAFT_ID,
+    toolbarStore: createPrestartToolbarStore(),
+    hasSubmittableContent: true,
+    closed: false,
+  });
+  harness.edit();
+  return harness;
+}
 
 function startPrestartedDraft() {
   useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
@@ -67,6 +102,89 @@ describe("the Start page's early agent through Send", () => {
         permissionMode: "supervised",
       },
     });
+  });
+
+  it("starts a draft in folders with no worktree intent on one Local row per folder, primary first, and its create still carries none", async () => {
+    const harness = editDraftIn(["/work/notes", "/work/app"], "/work/app");
+    expect(prestartHost.client.sessions).toEqual([]);
+
+    act(() => {
+      answerFolderSummaries(harness.queryClient, TEST_HOST_ID, [
+        plainFolderSummary("/work/notes"),
+        plainFolderSummary("/work/app"),
+      ]);
+    });
+
+    expect(prestartHost.client.sessions).toHaveLength(1);
+    const [session] = prestartHost.client.live;
+    expect(session.params.worktreeIntent).toEqual({
+      entries: [
+        {
+          kind: "local",
+          workspacePath: "/work/app",
+          repoIdentifier: null,
+          isPrimary: true,
+        },
+        {
+          kind: "local",
+          workspacePath: "/work/notes",
+          repoIdentifier: null,
+          isPrimary: false,
+        },
+      ],
+    });
+    const dispatched = deferred<void>();
+    landingMocks.request.mockImplementation((method) => {
+      if (method === "epic.create") dispatched.resolve();
+      return new Promise(() => undefined);
+    });
+
+    harness.send(null);
+    await dispatched.promise;
+
+    expect(createCall()).toEqual({
+      epicId: session.params.epicId,
+      chatId: session.params.chatId,
+    });
+    expect(
+      landingMocks.request.mock.calls.find(
+        (call) => call[0] === "epic.create",
+      )?.[1],
+    ).toMatchObject({
+      chat: { worktreeIntent: null },
+      workspaces: [
+        { workspacePath: "/work/app" },
+        { workspacePath: "/work/notes" },
+      ],
+    });
+    harness.queryClient.clear();
+  });
+
+  it("starts nothing for a git draft until its folder summary answers, then an agent on its worktree intent", () => {
+    const harness = editDraftIn(["/work/app"], null);
+    expect(prestartHost.client.sessions).toEqual([]);
+
+    act(() => {
+      answerFolderSummaries(harness.queryClient, TEST_HOST_ID, [
+        gitFolderSummary("/work/app"),
+      ]);
+    });
+
+    expect(
+      prestartHost.client.sessions.map(
+        (session) => session.params.worktreeIntent,
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        entries: [
+          expect.objectContaining({
+            kind: "worktree",
+            workspacePath: "/work/app",
+          }),
+        ],
+      }),
+    ]);
+    harness.queryClient.clear();
   });
 
   describe("a dispatched create", () => {

@@ -27,7 +27,12 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { profileResponse } from "./team-chat-auto-archive-test-support";
 
 const ERA: AuthEra = { identity: "user-a", credentialGeneration: 1 };
-const CHOSEN: ChosenSignIn = { identityGeneration: 1, userId: "user-a" };
+const CHOSEN: ChosenSignIn = {
+  identityGeneration: 1,
+  accountGeneration: 0,
+  sessionFamily: null,
+  userId: "user-a",
+};
 
 type CredentialSignals = Pick<
   RequestContextProvider,
