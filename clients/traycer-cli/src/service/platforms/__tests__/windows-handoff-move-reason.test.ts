@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { MigrationId } from "@traycer/protocol/config/data-migration-contracts";
 import { resolveDataRoot } from "@traycer/protocol/config/data-root";
-import * as bootstrapRecords from "@traycer/protocol/config/data-bootstrap-records";
 import type { RunResult } from "../../process-runner";
 
 // The worker that runs a handed-off command records a failure thrown before the
@@ -19,6 +18,7 @@ const world = vi.hoisted(() => ({
   afterRename: null as ((claimed: string) => Promise<void>) | null,
   /** From now on the data folder resolves to somewhere else. */
   rootMoved: false,
+  resultWriteFails: false,
 }));
 
 vi.mock("node:os", async (importOriginal) => {
@@ -111,6 +111,11 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
+    writeFile: async (...args: Parameters<typeof actual.writeFile>) => {
+      if (world.resultWriteFails && String(args[0]).includes(".result.json."))
+        throw new Error("result denied");
+      return actual.writeFile(...args);
+    },
     rename: async (from: string, to: string) => {
       await actual.rename(from, to);
       if (to.endsWith(".claimed.json")) await world.afterRename?.(to);
@@ -179,16 +184,23 @@ describe.skipIf(process.platform === "win32")(
     async function plannedMove(): Promise<{
       harness: EngineHarness;
       id: MigrationId;
+      request: Extract<WindowsHandoffRequest, { kind: "move" }>;
     }> {
       const harness = await scope.create();
       world.home = harness.home;
       world.waitFails = null;
       world.afterRename = null;
       world.rootMoved = false;
+      world.resultWriteFails = false;
+      const requests: Extract<WindowsHandoffRequest, { kind: "move" }>[] = [];
       await startMigration(
         harness.makeDeps({
           moveTask: new FakeMoveTask(harness.services),
-          handoffMove: () => Promise.resolve({ wait: null }),
+          handoffMove: (request, sourceRoot) => {
+            expect(sourceRoot).toBe(harness.sourceRoot);
+            requests.push(request);
+            return Promise.resolve({ wait: null });
+          },
         }),
         {
           destination: harness.destinationRoot,
@@ -198,7 +210,12 @@ describe.skipIf(process.platform === "win32")(
       );
       const journal = readActiveJournal(harness.bootstrapDir);
       expect(journal.phase).toBe("planned");
-      return { harness, id: journal.id };
+      const request = requests[0];
+      expect(requests).toHaveLength(1);
+      if (request === undefined) throw new Error("Move was not handed off");
+      expect(request.id).toBe(journal.id);
+      expect(request.revision).toBe(journal.revision);
+      return { harness, id: journal.id, request };
     }
 
     function pendingPath(harness: EngineHarness, id: string): string {
@@ -233,16 +250,6 @@ describe.skipIf(process.platform === "win32")(
     const hostStatusFile = (harness: EngineHarness): string =>
       join(harness.bootstrapDir, `handoff-failure-${label.id}.json`);
 
-    function moveRequest(id: MigrationId): WindowsHandoffRequest {
-      return {
-        kind: "move",
-        id,
-        revision: 1,
-        acceptedDigest: null,
-        plannedDigest: null,
-      };
-    }
-
     /** The move's reason as `traycer data status` shows it, through the real command. */
     async function statusText(harness: EngineHarness): Promise<string> {
       const deps: DataCommandDeps = {
@@ -263,8 +270,8 @@ describe.skipIf(process.platform === "win32")(
     const WORKER_ID = "77777777-7777-4777-8777-777777777777";
 
     it("a move whose claimed bytes change before it runs: its own reason, shown by data status, with the journal still planned", async () => {
-      const { harness, id } = await plannedMove();
-      await publish(harness, WORKER_ID, moveRequest(id), homeRoot(harness));
+      const { harness, id, request } = await plannedMove();
+      await publish(harness, WORKER_ID, request, homeRoot(harness));
       world.afterRename = async (claimed) => {
         const { writeFile } = await import("node:fs/promises");
         await writeFile(claimed, "{}");
@@ -296,8 +303,8 @@ describe.skipIf(process.platform === "win32")(
     });
 
     it("a move whose recorded data folder differs is refused by the proof before the claim: nothing was changed, no reason", async () => {
-      const { harness, id } = await plannedMove();
-      await publish(harness, WORKER_ID, moveRequest(id), "D:\\Elsewhere");
+      const { harness, id, request } = await plannedMove();
+      await publish(harness, WORKER_ID, request, "D:\\Elsewhere");
 
       const exit = await runWindowsHostStopWorker(WORKER_ID, () =>
         Promise.resolve(FAILED),
@@ -306,12 +313,13 @@ describe.skipIf(process.platform === "win32")(
       // The data folder is proved before the claim, so nothing was claimed or run.
       expect(exit).toBe(1);
       expect(readMoveReason(harness.bootstrapDir, id)).toBeNull();
+      expect(existsSync(pendingPath(harness, WORKER_ID))).toBe(true);
       expect(existsSync(hostStatusFile(harness))).toBe(false);
     });
 
     it("a move whose data folder changes after the claim: its own reason names the data folder", async () => {
-      const { harness, id } = await plannedMove();
-      await publish(harness, WORKER_ID, moveRequest(id), homeRoot(harness));
+      const { harness, id, request } = await plannedMove();
+      await publish(harness, WORKER_ID, request, homeRoot(harness));
       // After the claim, the configured data folder resolves somewhere else.
       world.afterRename = () => {
         world.rootMoved = true;
@@ -329,8 +337,8 @@ describe.skipIf(process.platform === "win32")(
     });
 
     it("keeps the move reason when publishing the wait result fails", async () => {
-      const { harness, id } = await plannedMove();
-      await publish(harness, WORKER_ID, moveRequest(id), homeRoot(harness));
+      const { harness, id, request } = await plannedMove();
+      await publish(harness, WORKER_ID, request, homeRoot(harness));
       const pending = pendingPath(harness, WORKER_ID);
       const { writeFile } = await import("node:fs/promises");
       const record = JSON.parse(await readFile(pending, "utf8"));
@@ -339,37 +347,26 @@ describe.skipIf(process.platform === "win32")(
         world.rootMoved = true;
         return Promise.resolve();
       };
-      const write = bootstrapRecords.writeFileAtomic;
-      const spy = vi
-        .spyOn(bootstrapRecords, "writeFileAtomic")
-        .mockImplementation((path, data) =>
-          path.endsWith(".result.json")
-            ? Promise.reject(new Error("result denied"))
-            : write(path, data),
-        );
-      try {
-        await expect(
-          runWindowsHostStopWorker(WORKER_ID, () => Promise.resolve(FAILED)),
-        ).rejects.toThrow("result denied");
-        expect(readMoveReason(harness.bootstrapDir, id)).toEqual({
-          code: "move-handoff-refused",
-          message: "Traycer's data folder changed. Run the command again.",
-          digest: null,
-        });
-        expect(await statusText(harness)).toContain(
-          "Traycer's data folder changed.",
-        );
-        expect(existsSync(hostStatusFile(harness))).toBe(false);
-      } finally {
-        spy.mockRestore();
-      }
+      world.resultWriteFails = true;
+      await expect(
+        runWindowsHostStopWorker(WORKER_ID, () => Promise.resolve(FAILED)),
+      ).rejects.toThrow("result denied");
+      expect(readMoveReason(harness.bootstrapDir, id)).toEqual({
+        code: "move-handoff-refused",
+        message: "Traycer's data folder changed. Run the command again.",
+        digest: null,
+      });
+      expect(await statusText(harness)).toContain(
+        "Traycer's data folder changed.",
+      );
+      expect(existsSync(hostStatusFile(harness))).toBe(false);
     });
 
     it("a move whose body throws: no reason and no host-status record from the worker", async () => {
-      const { harness, id } = await plannedMove();
-      await publish(harness, WORKER_ID, moveRequest(id), homeRoot(harness));
+      const { harness, id, request } = await plannedMove();
+      await publish(harness, WORKER_ID, request, homeRoot(harness));
 
-      const exit = await runWindowsHostStopWorker(WORKER_ID, () =>
+      const execute = vi.fn(() =>
         Promise.reject(
           cliError({
             code: CLI_ERROR_CODES.DATA_MIGRATION_BLOCKED,
@@ -379,28 +376,30 @@ describe.skipIf(process.platform === "win32")(
           }),
         ),
       );
+      const exit = await runWindowsHostStopWorker(WORKER_ID, execute);
 
       expect(exit).toBe(1);
+      expect(execute).toHaveBeenCalledWith(request);
       expect(readMoveReason(harness.bootstrapDir, id)).toBeNull();
       expect(existsSync(hostStatusFile(harness))).toBe(false);
     });
 
     it("a move whose body returns exit 1: neither record", async () => {
-      const { harness, id } = await plannedMove();
-      await publish(harness, WORKER_ID, moveRequest(id), homeRoot(harness));
+      const { harness, id, request } = await plannedMove();
+      await publish(harness, WORKER_ID, request, homeRoot(harness));
 
-      const exit = await runWindowsHostStopWorker(WORKER_ID, () =>
-        Promise.resolve(FAILED),
-      );
+      const execute = vi.fn(() => Promise.resolve(FAILED));
+      const exit = await runWindowsHostStopWorker(WORKER_ID, execute);
 
       expect(exit).toBe(1);
+      expect(execute).toHaveBeenCalledWith(request);
       expect(readMoveReason(harness.bootstrapDir, id)).toBeNull();
       expect(existsSync(hostStatusFile(harness))).toBe(false);
     });
 
     it("a move whose caller-exit wait fails with a CliError before the body: that error's own message", async () => {
-      const { harness, id } = await plannedMove();
-      await publish(harness, WORKER_ID, moveRequest(id), homeRoot(harness));
+      const { harness, id, request } = await plannedMove();
+      await publish(harness, WORKER_ID, request, homeRoot(harness));
       world.waitFails = cliError({
         code: CLI_ERROR_CODES.DATA_MIGRATION_BLOCKED,
         message: "A different move is running.",
@@ -419,8 +418,8 @@ describe.skipIf(process.platform === "win32")(
     });
 
     it("a move whose caller-exit wait fails with a plain error holding a path: the fixed sentence, never the path", async () => {
-      const { harness, id } = await plannedMove();
-      await publish(harness, WORKER_ID, moveRequest(id), homeRoot(harness));
+      const { harness, id, request } = await plannedMove();
+      await publish(harness, WORKER_ID, request, homeRoot(harness));
       world.waitFails = new Error("C:\\Users\\private-person\\x.lock is busy");
 
       await runWindowsHostStopWorker(WORKER_ID, () => Promise.resolve(FAILED));
