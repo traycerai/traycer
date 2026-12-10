@@ -72,8 +72,22 @@ export function useChatMigrationRun(
  */
 export const CHAT_MIGRATION_RESULT_SHOWN_MS: number = 5000;
 
-/** The finished runs whose result this app window has shown for its time. */
-const resultShownOver = new Set<string>();
+/**
+ * When each finished run's result stops being said, by key: set the first
+ * time the row says it, and kept for the app window's life, so the result is
+ * said once, for its time in all, whether the row stays, unmounts or comes
+ * back (another task brought in front, then this one again).
+ */
+const resultSaidUntil = new Map<string, number>();
+
+/** Whether run `key`'s result is still being said; its time starts the first time this is asked. */
+function resultStillSaid(key: string): boolean {
+  const now = Date.now();
+  const until =
+    resultSaidUntil.get(key) ?? now + CHAT_MIGRATION_RESULT_SHOWN_MS;
+  resultSaidUntil.set(key, until);
+  return now < until;
+}
 
 const NO_RUNS_SEEN: ReadonlySet<number> = new Set();
 
@@ -108,23 +122,24 @@ export function useChatMigrationResultShown(): ChatMigrationProgress | null {
   const slice = useChatMigrationState();
   const laneHostId = useEpicSessionHostId();
   const key = chatMigrationResultKey(laneHostId, slice);
-  const [, setShownOver] = useState(0);
+  const [, setSaidOver] = useState(0);
+  const said =
+    key !== null && CHAT_MIGRATION_RESULT_SHOWN_MS > 0 && resultStillSaid(key);
+  // Draws the row again when the result's time is up, from wherever it is
+  // now: a remount inside the time does not start it again.
   useEffect(() => {
-    if (key === null || resultShownOver.has(key)) return undefined;
-    const timer = setTimeout(() => {
-      resultShownOver.add(key);
-      setShownOver((count) => count + 1);
-    }, CHAT_MIGRATION_RESULT_SHOWN_MS);
+    if (key === null) return undefined;
+    const until = resultSaidUntil.get(key);
+    if (until === undefined) return undefined;
+    const timer = setTimeout(
+      () => {
+        setSaidOver((count) => count + 1);
+      },
+      Math.max(0, until - Date.now()),
+    );
     return () => {
       clearTimeout(timer);
     };
   }, [key]);
-  if (
-    key === null ||
-    resultShownOver.has(key) ||
-    CHAT_MIGRATION_RESULT_SHOWN_MS <= 0
-  ) {
-    return null;
-  }
-  return slice.lastFinished?.progress ?? null;
+  return said ? (slice.lastFinished?.progress ?? null) : null;
 }
