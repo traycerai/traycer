@@ -434,7 +434,7 @@ describe("clearBrowserSite delta behaviour", () => {
       now: () => 1_000,
       removalGraceClock: null,
       coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
-      includeSessionCookieRemovals: false,
+      singleHome: false,
       onSiteRemoval: () => undefined,
       onLocalCookieWrite: () => undefined,
     });

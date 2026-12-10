@@ -236,7 +236,7 @@ describe("carry-over loop, desktop side of the wire", () => {
       // Additions only, which no removal guard touches, so one faked clock
       // answers for both.
       coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
-      includeSessionCookieRemovals: false,
+      singleHome: false,
       // This suite is about the echo, not about ownership attribution, which
       // `browser-observed-profile.test.ts` pins against the real observer.
       onSiteRemoval: () => undefined,
@@ -296,7 +296,7 @@ describe("carry-over loop, desktop side of the wire", () => {
       now: () => Date.now(),
       removalGraceClock: null,
       coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
-      includeSessionCookieRemovals: false,
+      singleHome: false,
       onSiteRemoval: () => undefined,
       onLocalCookieWrite: (key) => {
         releases.push(releaseHeadlessOriginCookieKeys([key]));
@@ -358,7 +358,7 @@ describe("orphan observer mark on an unchanged replay (ticket 03 fixup-01)", () 
       now: () => Date.now(),
       removalGraceClock: null,
       coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
-      includeSessionCookieRemovals: false,
+      singleHome: false,
       onSiteRemoval: () => undefined,
       onLocalCookieWrite: (key) => {
         releases.push(releaseHeadlessOriginCookieKeys([key]));
@@ -429,7 +429,7 @@ describe("orphan observer mark on an unchanged replay (ticket 03 fixup-01)", () 
       now: () => Date.now(),
       removalGraceClock: null,
       coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
-      includeSessionCookieRemovals: false,
+      singleHome: false,
       onSiteRemoval: () => undefined,
       onLocalCookieWrite: (key) => {
         releases.push(releaseHeadlessOriginCookieKeys([key]));

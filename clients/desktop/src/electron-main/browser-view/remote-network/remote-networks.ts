@@ -1176,7 +1176,7 @@ export class RemoteNetworks {
     }
     const observer = new BrowserCookieChangeObserver({
       cookies: partitionSession.cookies,
-      includeSessionCookieRemovals: true,
+      singleHome: true,
       coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
       now: () => Date.now(),
       removalGraceClock: null,

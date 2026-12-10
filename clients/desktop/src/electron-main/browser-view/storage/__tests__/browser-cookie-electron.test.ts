@@ -7,6 +7,7 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { build } from "esbuild";
+import { browserCookieValueDigest } from "@traycer/protocol/host/browser/cookie-value-digest";
 import { matchesDomainFilter } from "./cookie-jar-fixture";
 
 // The jar behaviours the cookie code is written against, pinned on the
@@ -23,6 +24,11 @@ import { matchesDomainFilter } from "./cookie-jar-fixture";
 // `cookies.get({ domain })` and `cookies.remove(url, name)` are as narrow as
 // one request to one host, which `cookie-jar-fixture.ts` models for every jar
 // fake. A site's own reads and clears have to reach the hosts under it.
+//
+// A session cookie leaves the jar without an event at a restart: none when its
+// tab is torn down or the app quits, and none at launch, where Chromium does
+// not load it. So a session cookie's removal that does reach the observer is a
+// page's or the site's act, and the observer names it like any other.
 
 const DESKTOP_ROOT = path.resolve(import.meta.dirname, "../../../../..");
 const ELECTRON_APP_DIR = path.join(import.meta.dirname, "cookie-electron-app");
@@ -39,12 +45,15 @@ const EXPIRY_MARGIN_MS = 500;
 const writeReportSchema = z.object({
   result: z.object({ expiresAtMs: z.number() }),
 });
+const jarEventSchema = z.object({
+  name: z.string(),
+  cause: z.string(),
+  removed: z.boolean(),
+});
 const loadReportSchema = z.object({
   result: z.object({
     loaded: z.array(z.string()),
-    events: z.array(
-      z.object({ name: z.string(), cause: z.string(), removed: z.boolean() }),
-    ),
+    events: z.array(jarEventSchema),
     removedKeys: z.array(z.string()),
   }),
 });
@@ -64,6 +73,38 @@ const siteClearReportSchema = z.object({
   }),
 });
 type SiteClearReport = z.infer<typeof siteClearReportSchema>["result"];
+const sessionQuitReportSchema = z.object({
+  result: z.object({
+    signedIn: z.array(z.string()),
+    afterSignIn: z.array(jarEventSchema),
+    removedKeys: z.array(z.string()),
+  }),
+});
+type SessionQuitReport = z.infer<typeof sessionQuitReportSchema>["result"];
+const sessionLaunchReportSchema = z.object({
+  result: z.object({
+    jar: z.array(z.string()),
+    events: z.array(jarEventSchema),
+    removedKeys: z.array(z.string()),
+  }),
+});
+type SessionLaunchReport = z.infer<typeof sessionLaunchReportSchema>["result"];
+const sessionSignoutReportSchema = z.object({
+  result: z.object({
+    removals: z.array(jarEventSchema),
+    slices: z.array(
+      z.object({
+        cookies: z.array(z.string()),
+        removedKeys: z.array(
+          z.object({ name: z.string(), valueDigest: z.string().nullable() }),
+        ),
+      }),
+    ),
+  }),
+});
+type SessionSignoutReport = z.infer<
+  typeof sessionSignoutReportSchema
+>["result"];
 
 function electronBinary(): string {
   const requireFromDesktop = createRequire(
@@ -123,7 +164,13 @@ async function bundleCookieCode(outfile: string): Promise<void> {
 /** Runs one phase of the app to completion and returns the one result line it prints. */
 async function runApp(
   workDir: string,
-  phase: "write" | "load" | "site-clear",
+  phase:
+    | "write"
+    | "load"
+    | "site-clear"
+    | "session-quit"
+    | "session-launch"
+    | "session-signout",
   bundlePath: string,
 ): Promise<unknown> {
   const executable = electronBinary();
@@ -312,5 +359,82 @@ describe("one site's cookies in a jar of the installed Electron", () => {
 
   it("clears every cookie of a site, its subdomains' included, and nothing outside it", () => {
     expect(report.afterClear).toEqual(["lookalike", "unrelated"]);
+  });
+});
+
+describe("a session cookie across a restart of the installed Electron", () => {
+  let workDir: string;
+  let quit: SessionQuitReport;
+  let launch: SessionLaunchReport;
+
+  beforeAll(async () => {
+    workDir = await mkdtemp(path.join(tmpdir(), "traycer-cookie-restart-"));
+    const bundlePath = path.join(workDir, "cookie-bundle.cjs");
+    await bundleCookieCode(bundlePath);
+    quit = sessionQuitReportSchema.parse(
+      await runApp(workDir, "session-quit", bundlePath),
+    ).result;
+    launch = sessionLaunchReportSchema.parse(
+      await runApp(workDir, "session-launch", bundlePath),
+    ).result;
+  }, RUN_TIMEOUT_MS);
+
+  afterAll(async () => {
+    await rm(workDir, { recursive: true, force: true, maxRetries: 3 });
+  });
+
+  it("sends no event for a session cookie when its tab is torn down or the app quits", () => {
+    expect(quit.signedIn).toEqual(["local_persist", "local_session"]);
+    expect(quit.afterSignIn).toEqual([]);
+    expect(quit.removedKeys).toEqual([]);
+  });
+
+  it("leaves the session cookie out at the next launch without an event, so the observer names no removal", () => {
+    expect(launch.jar).toEqual(["local_persist"]);
+    expect(launch.events).toEqual([]);
+    expect(launch.removedKeys).toEqual([]);
+  });
+});
+
+describe("a site's sign-out of a home-seeded session in the installed Electron", () => {
+  let workDir: string;
+  let report: SessionSignoutReport;
+
+  beforeAll(async () => {
+    workDir = await mkdtemp(path.join(tmpdir(), "traycer-cookie-signout-"));
+    const bundlePath = path.join(workDir, "cookie-bundle.cjs");
+    await bundleCookieCode(bundlePath);
+    report = sessionSignoutReportSchema.parse(
+      await runApp(workDir, "session-signout", bundlePath),
+    ).result;
+  }, RUN_TIMEOUT_MS);
+
+  afterAll(async () => {
+    await rm(workDir, { recursive: true, force: true, maxRetries: 3 });
+  });
+
+  it("expires both cookies with a `Set-Cookie` the jar labels `expired-overwrite`", () => {
+    expect(report.removals).toEqual([
+      { name: "local_persist", cause: "expired-overwrite", removed: true },
+      { name: "local_session", cause: "expired-overwrite", removed: true },
+    ]);
+  });
+
+  it("names both removals in one delta, each with the digest of the value the jar held", () => {
+    expect(report.slices).toEqual([
+      {
+        cookies: [],
+        removedKeys: [
+          {
+            name: "local_persist",
+            valueDigest: browserCookieValueDigest("owner"),
+          },
+          {
+            name: "local_session",
+            valueDigest: browserCookieValueDigest("sess-5005"),
+          },
+        ],
+      },
+    ]);
   });
 });

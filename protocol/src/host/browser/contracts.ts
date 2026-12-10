@@ -496,8 +496,7 @@ export type BrowserRemotePartitionCookiesDeltaV26 = z.infer<
 /**
  * One coalescing window's worth of cookie changes and witnessed removals for a
  * single registrable domain on a remote desktop partition. Unlike
- * `primaryProfileDelta`, this never removes by absence and covers session-cookie
- * removals too.
+ * `primaryProfileDelta`, this never removes by absence.
  */
 export const browserRemotePartitionCookiesDeltaSchema = lazySchema(() =>
   z

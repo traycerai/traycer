@@ -1,10 +1,12 @@
-const { app, session } = require("electron");
+const { BrowserWindow, app, session } = require("electron");
+const http = require("node:http");
 
 // argv: <app dir> <phase> <bundle path>. The bundle exports the real
 // BrowserCookieChangeObserver and clearBrowserSite, and its timers never fire
 // (`held-timers.mjs`), so an observer's window closes only on `flush()`.
-// `write` and `load` run against the same `--user-data-dir`, so the second one
-// loads the store the first one wrote. `site-clear` runs alone, on in-memory
+// `write` then `load`, and `session-quit` then `session-launch`, run against
+// one `--user-data-dir`, so the second of each pair loads the store the first
+// one wrote. `site-clear` and `session-signout` run alone, on in-memory
 // partitions.
 const [phase, bundlePath] = process.argv.slice(-2);
 
@@ -44,6 +46,28 @@ const REMOVE_SEED_DOMAINS = [
   ".www.site.test",
   "a.www.site.test",
 ];
+const RESTART_PARTITION = "persist:session-restart";
+const SIGNOUT_PARTITION = "session-signout";
+/**
+ * A site that signs in with one cookie of each lifetime, as the e2e site does:
+ * `local_persist` lasts a day and never changes, `local_session` has no expiry
+ * and is new at each sign-in. Its logout expires both in one response.
+ */
+const SITE_ROUTES = {
+  "/login": [
+    "local_persist=owner; Path=/; Max-Age=86400; SameSite=Lax",
+    "local_session=sess-login; Path=/; HttpOnly; SameSite=Lax",
+  ],
+  "/logout": [
+    "local_persist=; Path=/; Max-Age=0; SameSite=Lax",
+    "local_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax",
+  ],
+};
+/** The two cookies as a home's seed put them in a tab: `local_session` #5005. */
+const SEEDED_SIGN_IN = [
+  { name: "local_persist", value: "owner", persistent: true },
+  { name: "local_session", value: "sess-5005", persistent: false },
+];
 
 function report(result) {
   process.stdout.write(`${JSON.stringify({ result })}\n`);
@@ -59,6 +83,69 @@ async function waitFor(predicate) {
 
 function names(cookies) {
   return cookies.map((cookie) => cookie.name).sort();
+}
+
+/** Every `changed` event of a jar, in the order the jar sent them. */
+function recordEvents(cookies) {
+  const events = [];
+  cookies.on("changed", (_event, cookie, cause, removed) => {
+    events.push({ name: cookie.name, cause, removed });
+  });
+  return events;
+}
+
+/**
+ * Waits until every event the jar sent before now has arrived. Events ride one
+ * pipe in order, so once a fresh cookie's insert lands, nothing earlier is
+ * still in flight. The marker is a session cookie on its own site, and is left
+ * out of what a phase reports.
+ */
+async function drainEvents(cookies, events, marker) {
+  await cookies.set({ url: "https://marker.test/", name: marker, value: "1" });
+  await waitFor(() => events.some((event) => event.name === marker));
+}
+
+function withoutMarkers(events) {
+  return events.filter((event) => !event.name.startsWith("marker_"));
+}
+
+/** As `browser-session.ts` builds the observer of the account's own jar. */
+function primaryObserver(BrowserCookieChangeObserver, cookies, deltas) {
+  const observer = new BrowserCookieChangeObserver({
+    cookies,
+    emit: (delta) => deltas.push(delta),
+    now: () => Date.now(),
+    removalGraceClock: null,
+    coalesceWindowMs: 50,
+    singleHome: false,
+    onLocalCookieWrite: () => undefined,
+    onSiteRemoval: () => undefined,
+  });
+  observer.attach();
+  return observer;
+}
+
+function serveSite() {
+  const server = http.createServer((request, response) => {
+    const setCookie = SITE_ROUTES[request.url];
+    response.writeHead(200, {
+      "Content-Type": "text/html",
+      ...(setCookie === undefined ? {} : { "Set-Cookie": setCookie }),
+    });
+    response.end("<!doctype html><title>site</title>");
+  });
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      resolve(`http://127.0.0.1:${server.address().port}`);
+    });
+  });
+}
+
+/** A tab on `partition`, loaded. */
+async function openTab(partition, url) {
+  const tab = new BrowserWindow({ show: false, webPreferences: { partition } });
+  await tab.loadURL(url);
+  return tab;
 }
 
 async function write() {
@@ -95,7 +182,7 @@ async function load() {
     now: () => Date.now(),
     removalGraceClock: null,
     coalesceWindowMs: 50,
-    includeSessionCookieRemovals: true,
+    singleHome: true,
     onLocalCookieWrite: () => undefined,
     onSiteRemoval: () => undefined,
   });
@@ -147,20 +234,14 @@ async function siteClear() {
     filtered[domain] = names(await cookies.get({ domain }));
   }
 
-  // As the shared primary jar's observer. A page signs in on `www`, and
-  // another refreshes a `www` cookie, inside one window.
+  // A page signs in on `www`, and another refreshes a `www` cookie, inside one
+  // window.
   const deltas = [];
-  const observer = new BrowserCookieChangeObserver({
+  const observer = primaryObserver(
+    BrowserCookieChangeObserver,
     cookies,
-    emit: (delta) => deltas.push(delta),
-    now: () => Date.now(),
-    removalGraceClock: null,
-    coalesceWindowMs: 50,
-    includeSessionCookieRemovals: false,
-    onLocalCookieWrite: () => undefined,
-    onSiteRemoval: () => undefined,
-  });
-  observer.attach();
+    deltas,
+  );
   const www = "https://www.site.test/";
   await cookies.set({
     url: www,
@@ -217,7 +298,126 @@ async function siteClear() {
   });
 }
 
-const PHASES = { write, load, "site-clear": siteClear };
+/**
+ * A page signs in, its tab is torn down, and the app quits, with the account
+ * jar's observer listening throughout. Reported once `will-quit` fires: every
+ * event the jar sent from the sign-in on, and what the observer named.
+ */
+async function sessionQuit() {
+  const { BrowserCookieChangeObserver } = require(bundlePath);
+  const { cookies } = session.fromPartition(RESTART_PARTITION);
+  const events = recordEvents(cookies);
+  const deltas = [];
+  const observer = primaryObserver(
+    BrowserCookieChangeObserver,
+    cookies,
+    deltas,
+  );
+  const site = await serveSite();
+  const tab = await openTab(RESTART_PARTITION, `${site}/login`);
+  await waitFor(() => events.length >= 2);
+  const signedIn = events.length;
+  tab.destroy();
+  await drainEvents(cookies, events, "marker_teardown");
+  await observer.flush();
+  await cookies.flushStore();
+  const quitting = new Promise((resolve) => app.once("will-quit", resolve));
+  app.quit();
+  await quitting;
+  report({
+    signedIn: names(events.slice(0, signedIn)),
+    afterSignIn: withoutMarkers(events.slice(signedIn)),
+    removedKeys: deltas.flatMap((delta) => names(delta.removedKeys)),
+  });
+}
+
+/** The same jar at the next launch, its observer attached before the load. */
+async function sessionLaunch() {
+  const { BrowserCookieChangeObserver } = require(bundlePath);
+  const { cookies } = session.fromPartition(RESTART_PARTITION);
+  const events = recordEvents(cookies);
+  const deltas = [];
+  const observer = primaryObserver(
+    BrowserCookieChangeObserver,
+    cookies,
+    deltas,
+  );
+  const jar = names(await cookies.get({}));
+  await drainEvents(cookies, events, "marker_load");
+  await observer.flush();
+  observer.dispose();
+  report({
+    jar,
+    events: withoutMarkers(events),
+    removedKeys: deltas.flatMap((delta) => names(delta.removedKeys)),
+  });
+}
+
+/**
+ * A home's seed puts both cookies in a tab, announced to the observer as the
+ * applier announces it, and the site's logout then expires both.
+ */
+async function sessionSignout() {
+  const { BrowserCookieChangeObserver } = require(bundlePath);
+  const { cookies } = session.fromPartition(SIGNOUT_PARTITION);
+  const events = recordEvents(cookies);
+  const deltas = [];
+  const observer = primaryObserver(
+    BrowserCookieChangeObserver,
+    cookies,
+    deltas,
+  );
+  const site = await serveSite();
+  observer.noteAppliedKeys(
+    SEEDED_SIGN_IN.map(({ name }) => ({
+      domain: "127.0.0.1",
+      name,
+      path: "/",
+    })),
+  );
+  for (const { name, value, persistent } of SEEDED_SIGN_IN) {
+    await cookies.set({
+      url: site,
+      name,
+      value,
+      ...(persistent ? { expirationDate: Date.now() / 1000 + 3600 } : {}),
+    });
+  }
+  await waitFor(() => events.length >= SEEDED_SIGN_IN.length);
+  await observer.flush();
+  const seeded = deltas.length;
+  const tab = await openTab(SIGNOUT_PARTITION, `${site}/logout`);
+  await waitFor(
+    () =>
+      events.filter((event) => event.removed).length >= SEEDED_SIGN_IN.length,
+  );
+  await observer.flush();
+  observer.dispose();
+  tab.destroy();
+  report({
+    removals: events
+      .filter((event) => event.removed)
+      .sort((a, b) => a.name.localeCompare(b.name)),
+    slices: deltas.slice(seeded).map((delta) => ({
+      cookies: names(delta.cookies),
+      removedKeys: delta.removedKeys
+        .map(({ name, valueDigest }) => ({ name, valueDigest }))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    })),
+  });
+}
+
+const PHASES = {
+  write,
+  load,
+  "site-clear": siteClear,
+  "session-quit": sessionQuit,
+  "session-launch": sessionLaunch,
+  "session-signout": sessionSignout,
+};
+
+// Electron quits once its last window closes; a phase closes its tabs itself.
+app.on("window-all-closed", () => undefined);
 
 app.whenReady().then(async () => {
   try {
