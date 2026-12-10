@@ -1182,6 +1182,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
         });
         const byRun = new Map<string, TakenRecord[]>();
         for (const taken of free) {
+          if (deleting.has(keyId(taken.key))) continue;
           const run = JSON.stringify([
             taken.key[2],
             taken.key[3],
