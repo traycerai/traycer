@@ -1,22 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppInfo } from "@capacitor/app";
 import type { DeviceInfo } from "@capacitor/device";
-import {
-  captureException,
-  close,
-  flush,
-  getCurrentScope,
-  getGlobalScope,
-  getIsolationScope,
-  init,
-  type Breadcrumb,
-  type ErrorEvent,
-} from "@sentry/browser";
+import { type Breadcrumb, type ErrorEvent } from "@sentry/browser";
 import {
   attachBuildAndPhoneDetails,
   sentryInitOptions,
   type SentryBakedConfig,
 } from "../src/sentry";
+import {
+  capturedEvent,
+  fieldOf,
+  resetSentry,
+  startClient,
+} from "./sentry-test-support";
 
 const nativeMocks = vi.hoisted(() => ({
   deviceGetInfo: vi.fn(),
@@ -35,34 +31,10 @@ vi.mock("@capacitor/app", () => ({
   },
 }));
 
-const DSN = "https://public@sentry.invalid/1";
 const COMMIT = "9e22d16369e50665faa2bc7fc3c3caf25513046a";
 const DEVICE_NAME = "PERSONAL-PHONE-NAME";
 const APP_DISPLAY_NAME = "APP-DISPLAY-NAME";
 const MEM_USED = 8675309;
-
-function fieldOf(value: unknown, key: string): unknown {
-  if (value === null || typeof value !== "object") {
-    return undefined;
-  }
-  return Reflect.get(value, key);
-}
-
-function arrayOf(value: unknown): unknown[] {
-  return Array.isArray(value) ? value : [];
-}
-
-function eventFrom(envelopes: readonly unknown[]): unknown {
-  for (const envelope of envelopes) {
-    for (const item of arrayOf(arrayOf(envelope)[1])) {
-      const pair = arrayOf(item);
-      if (fieldOf(pair[0], "type") === "event") {
-        return pair[1];
-      }
-    }
-  }
-  return undefined;
-}
 
 function deviceInfo(): DeviceInfo {
   return {
@@ -85,59 +57,6 @@ function appInfo(): AppInfo {
     build: "42",
     version: "1.5.7",
   };
-}
-
-/**
- * The shell's options, sent through the real browser SDK.
- * `defaultIntegrations: false` keeps the SDK's own integrations (culture
- * context, request data, sessions) off the envelope, so its contexts are the
- * ones `attachBuildAndPhoneDetails` set. `integrations: []` alone still
- * installs the defaults.
- */
-function startClient(): unknown[] {
-  const options = sentryInitOptions({
-    sentryDsn: DSN,
-    environment: "staging",
-  });
-  if (options === null) {
-    throw new Error("sentryInitOptions returned null for a configured DSN");
-  }
-  const sent: unknown[] = [];
-  init({
-    ...options,
-    defaultIntegrations: false,
-    integrations: [],
-    transport: () => ({
-      send: (envelope) => {
-        sent.push(envelope);
-        return Promise.resolve({ statusCode: 200 });
-      },
-      flush: () => Promise.resolve(true),
-    }),
-  });
-  return sent;
-}
-
-async function capturedEvent(sent: readonly unknown[]): Promise<unknown> {
-  captureException(new Error("synthetic mobile crash"));
-  const flushed = await flush(2_000);
-  if (!flushed) {
-    throw new Error("Sentry client did not flush");
-  }
-  const event = eventFrom(sent);
-  if (event === undefined) {
-    throw new Error("Sentry transport sent no event");
-  }
-  return event;
-}
-
-async function resetSentry(): Promise<void> {
-  await close(2_000);
-  getGlobalScope().clear();
-  getIsolationScope().clear();
-  getCurrentScope().clear();
-  nativeMocks.deviceGetInfo.mockReset();
-  nativeMocks.appGetInfo.mockReset();
 }
 
 const environments: ReadonlyArray<SentryBakedConfig["environment"]> = [
@@ -211,7 +130,7 @@ describe("sentryInitOptions", () => {
     );
   });
 
-  it("reduces a fetch breadcrumb URL to origin and path at record time", () => {
+  it("cuts a fetch breadcrumb URL to its origin at record time", () => {
     const options = sentryInitOptions({
       sentryDsn: "https://example.ingest.sentry.io/1",
       environment: "staging",
@@ -220,8 +139,8 @@ describe("sentryInitOptions", () => {
     const beforeBreadcrumb = options?.beforeBreadcrumb;
     expect(beforeBreadcrumb).toBeTypeOf("function");
     if (beforeBreadcrumb === undefined) return;
-    // The link-login sign-in code travels in a query string; the browser SDK
-    // records the full fetch URL. The hook must drop the query.
+    // Called directly, so the shared scrub does not run again afterwards.
+    // The link-login sign-in code is in the query of the URL the SDK records.
     const breadcrumb: Breadcrumb = {
       category: "fetch",
       data: {
@@ -232,9 +151,8 @@ describe("sentryInitOptions", () => {
     };
     const kept = beforeBreadcrumb(breadcrumb, {});
     expect(kept).toBe(breadcrumb);
-    expect(breadcrumb.data?.["url"]).toBe(
-      "https://authn.test/api/v3/auth/link/status",
-    );
+    expect(breadcrumb.data?.["url"]).toBe("https://authn.test");
+    expect(JSON.stringify(kept)).not.toContain("/api/v3/auth/link/status");
   });
 
   it("registers the transaction and span hooks even with no tracing", () => {
@@ -273,6 +191,8 @@ function useNativeReads(
 describe("phone details on a captured crash", () => {
   beforeEach(async () => {
     await resetSentry();
+    nativeMocks.deviceGetInfo.mockReset();
+    nativeMocks.appGetInfo.mockReset();
   });
 
   it("tags the commit and sends the phone contexts, not the device name", async () => {
@@ -280,7 +200,7 @@ describe("phone details on a captured crash", () => {
     const app = Promise.resolve(appInfo());
     useNativeReads(device, app);
 
-    const sent = startClient();
+    const sent = startClient("staging");
     attachBuildAndPhoneDetails(COMMIT);
     await Promise.all([device, app]);
     const event = await capturedEvent(sent);
@@ -317,7 +237,7 @@ describe("phone details on a captured crash", () => {
     const app = Promise.resolve(appInfo());
     useNativeReads(device, app);
 
-    const sent = startClient();
+    const sent = startClient("staging");
     attachBuildAndPhoneDetails("");
     await Promise.allSettled([device, app]);
     const event = await capturedEvent(sent);
@@ -335,7 +255,7 @@ describe("phone details on a captured crash", () => {
     const app = Promise.reject(new Error("app unavailable"));
     useNativeReads(device, app);
 
-    const sent = startClient();
+    const sent = startClient("staging");
     attachBuildAndPhoneDetails(COMMIT);
     await Promise.allSettled([device, app]);
     const event = await capturedEvent(sent);
@@ -363,7 +283,7 @@ describe("phone details on a captured crash", () => {
     const app = Promise.resolve(appInfo());
     useNativeReads(device, app);
 
-    const sent = startClient();
+    const sent = startClient("staging");
     attachBuildAndPhoneDetails(COMMIT);
     await app;
     const event = await capturedEvent(sent);
@@ -381,7 +301,7 @@ describe("phone details on a captured crash", () => {
     const app = new Promise<AppInfo>(() => {});
     useNativeReads(device, app);
 
-    const sent = startClient();
+    const sent = startClient("staging");
     attachBuildAndPhoneDetails(COMMIT);
     await device;
     const event = await capturedEvent(sent);
@@ -409,7 +329,7 @@ describe("phone details on a captured crash", () => {
     const app = Promise.reject(new Error("app unavailable"));
     useNativeReads(device, app);
 
-    const sent = startClient();
+    const sent = startClient("staging");
     attachBuildAndPhoneDetails(COMMIT);
     await Promise.allSettled([device, app]);
     const event = await capturedEvent(sent);

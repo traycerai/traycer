@@ -191,7 +191,11 @@ interface UrlBearingBreadcrumb {
  * (fetch / xhr / the electron integration's renderer properties) and
  * `from`/`to` (navigation).
  */
-const URL_BEARING_KEYS = new Set(["url", "from", "to"]);
+export const URL_BEARING_KEYS: ReadonlySet<string> = new Set([
+  "url",
+  "from",
+  "to",
+]);
 
 function reduceBreadcrumbUrlsInPlace(breadcrumb: UrlBearingBreadcrumb): void {
   const data = breadcrumb.data;

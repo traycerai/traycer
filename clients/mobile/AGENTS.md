@@ -101,7 +101,12 @@ have to move together or the app half-changes shell:
   `device`, `os`, `app` and `browser` contexts from the Device and App
   plugins: model, maker, emulator, system name and version, WebView version,
   bundle id, version and build number. Never the device's name or an
-  identifier. Every event and breadcrumb passes the shared scrub
+  identifier. `beforeBreadcrumb` cuts every trail URL to its origin
+  (`src/sentry.ts`): a path names the person, team, environment,
+  organisation or session it acts on, and no list of route words can tell a
+  word from a value in a parameter's place. The router keeps an in-memory
+  history, so the trail has no navigation entries.
+  Every event and breadcrumb passes the shared scrub
   (`clients/shared/platform/sentry-scrub.ts`, the same hooks the desktop
   renderer installs) - not optional, the link-login code rides in a query
   string. `@sentry/browser` and NOT `@sentry/capacitor`, deliberately - the
