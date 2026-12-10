@@ -923,10 +923,14 @@ describe("mountSelectionAuthorityBridge", () => {
         );
       }
       expect(trackSpy).toHaveBeenCalledWith(AnalyticsEvent.HostFailover, null);
-      expect(onReset).toHaveBeenCalledExactlyOnceWith({
-        previousEffectiveHostId: "target",
-        nextEffectiveHostId: "candidate",
-      });
+      if (poolConfigured) {
+        expect(onReset).not.toHaveBeenCalled();
+      } else {
+        expect(onReset).toHaveBeenCalledExactlyOnceWith({
+          previousEffectiveHostId: "target",
+          nextEffectiveHostId: "candidate",
+        });
+      }
     },
   );
 
