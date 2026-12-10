@@ -709,9 +709,6 @@ export const HOST_UNARY_RPC_ROUTES = {
   "drafts.retract": "target-host",
   "drafts.upsert": "target-host",
   "editor.openPaths": "target-host",
-  "environment.agentDefinitions.delete": "target-host",
-  "environment.agentDefinitions.list": "target-host",
-  "environment.agentDefinitions.put": "target-host",
   // A named host's binding from the account's records: Home's bot hosts, the
   // Settings host list and the host scope read every row's binding here,
   // without a connection to each host.
@@ -791,7 +788,6 @@ export const HOST_UNARY_RPC_ROUTES = {
   "environment.reachDiagnostics": "target-host",
   "environment.readNow": "target-host",
   "environment.review": "target-host",
-  "environment.review.heldApply": "target-host",
   "environment.review.record": "target-host",
   "environment.secrets.consent": "account-wide",
   "environment.secrets.create": "account-wide",

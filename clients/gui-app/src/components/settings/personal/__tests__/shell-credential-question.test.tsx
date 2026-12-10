@@ -68,7 +68,6 @@ import {
   render,
   screen,
   waitFor,
-  within,
 } from "@testing-library/react";
 import {
   afterEach,
@@ -703,7 +702,7 @@ describe("a variable held for the person on a Personal page", () => {
     heldAt: 1,
   });
 
-  it("keeps a held variable editable and opens its computer's retrospective sheet from Review", async () => {
+  it("keeps a variable editable and draws no held row, whatever an earlier host reports as on hold", async () => {
     renderShellPage(
       {
         ...READY_HOST,
@@ -713,20 +712,9 @@ describe("a variable held for the person on a Personal page", () => {
       undefined,
     );
 
-    const banner = await screen.findByTestId("personal-review-row");
-    expect(
-      within(banner).getByText(
-        "SHELL_INIT (variable) changes how programs start and is on hold until you choose",
-      ),
-    ).toBeTruthy();
-    expect(screen.getByLabelText("Value for SHELL_INIT")).toBeTruthy();
+    expect(await screen.findByLabelText("Value for SHELL_INIT")).toBeTruthy();
+    expect(screen.queryByTestId("personal-review-row")).toBeNull();
     expect(screen.queryByTestId("env-held-row")).toBeNull();
-
-    fireEvent.click(within(banner).getByRole("button", { name: "Review" }));
-    expect(useRetrospectiveSheetStore.getState()).toMatchObject({
-      open: true,
-      target: { hostId: HOST_ID, hostName: "host-a" },
-    });
   });
 });
 

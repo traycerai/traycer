@@ -864,8 +864,8 @@ host's id), so a draft or a write's conflict never shows in another
 configuration whose names and revisions match.
 
 Team hooks live under `hooks/environment/team/`. Variables, provider env
-overrides, shell, managed profiles, pack policies, MCP tool toggles, agent
-definitions, browser access and model routing read revisioned configuration
+overrides, shell, managed profiles, pack policies, MCP tool toggles,
+browser access and model routing read revisioned configuration
 items through the configuration's serving tier on the viewer's session.
 Pool-only methods use the pool requester when configured, including when no
 computer is selected; without a pool they retain the surface host. Capability
@@ -938,7 +938,7 @@ Account; the rest is the app itself.
   the row; **Sign out everywhere** is on the list.
 - **Environment** (group id `personal`) - Providers, MCP servers, Skills,
   Permissions, Memories (id `agent-memories`), Agents (id `agents`:
-  tabs Selection guide and Definitions), Model routing, Variables & shells
+  the selection guide), Model routing, Variables & shells
   (id `shell`), Secrets, Sandboxes, Storage, and Members on a team; a Local
   row shows only Providers, Permissions, Agents,
   Model routing, Variables & shells and Secrets. Browser agent access is the
@@ -1009,7 +1009,8 @@ Section ids are a compatibility surface and did not change when Providers,
 Model routing, Variables and shells, Agent selection, Permissions and
 Notifications left the Host group; only their group did. Browser agent access
 moved out of Browser into its own section, `browser-agent-access`, and then
-into Permissions; agent definitions became the Agents page's Definitions tab.
+into Permissions; agent definitions, once the Agents page's Definitions tab,
+are no longer carried and their route redirects to Agents.
 Notifications (`notifications`) is retired with notification hooks, the last
 thing it held: its route, a remembered section and a host's "hooks removed"
 row all open Alerts (`RETIRED_SECTION_REPLACEMENTS`), and it has no search
@@ -1168,13 +1169,12 @@ viewing host, offers the host switch when available, and lists its shell and all
 applied variable values. Applied values are not repeated beside each editor. OS
 selection, role gates and accepted/refused write handling remain.
 
-Agents shows the page description "How agents are picked, and the agents each
-coding agent can start." under the title. The Selection guide tab shows one
-caption, "The guide agents read when they pick a coding agent, model and effort
+Agents shows the page description "How agents are picked." under the title,
+then one caption, "The guide agents read when they pick a coding agent, model and effort
 for work they hand off.", and the editor heading "Agent selection guide". That
 caption is not repeated inside the editor. The room-backed and legacy editors
 share the heading and the full-height editor, which scrolls inside its own
-frame. The Definitions tab scrolls inside the panel.
+frame.
 
 Secret rows name every address they are sent to: "Set · sent to api.stripe.com",
 or several addresses joined with commas, and the line wraps. Details holds
@@ -5184,9 +5184,8 @@ min`): "The judge didn't finish in time, so it's asking you instead."
   provider-native subagents, which follow the provider's configuration and have
   no separate Traycer agent IDs. OpenCode's native task uses the named agent's
   configured model, or inherits the parent model when none is configured. The
-  page description is "How agents are picked, and the agents each coding agent
-  can start." The Selection guide tab captions what the guide is for, and the
-  editor is headed "Agent selection guide". The native-subagent distinction
+  page description is "How agents are picked." A caption says what the guide
+  is for, and the editor is headed "Agent selection guide". The native-subagent distinction
   stays in the shared guide output and the host prompt; it is not a second page
   description. The host prompt also describes the existing
   `traycer_list_harness_models` → `traycer_create_agent` (explicit `harnessId`

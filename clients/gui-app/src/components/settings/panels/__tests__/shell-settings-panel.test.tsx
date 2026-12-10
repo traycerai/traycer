@@ -221,7 +221,6 @@ function renderShellPanelOverRpc(options: {
     hostId,
     client: fixture.client,
     notices: [],
-    review: [],
   } satisfies PersonalPageContextValue;
   const panel = () => (
     <QueryClientProvider client={queryClient}>

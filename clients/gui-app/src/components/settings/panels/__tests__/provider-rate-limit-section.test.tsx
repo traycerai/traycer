@@ -104,7 +104,6 @@ vi.mock("@/lib/host", async (importOriginal) => {
 import {
   NO_NOTICES,
   NO_OVERRIDES,
-  NO_REVIEW,
   PersonalPageContext,
 } from "@/components/settings/personal/personal-page-context";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
@@ -263,7 +262,6 @@ describe("ProviderRateLimitForProvider", () => {
           hostId: "host-1",
           client: null,
           notices: NO_NOTICES,
-          review: NO_REVIEW,
         }}
       >
         <ProviderRateLimitForProvider

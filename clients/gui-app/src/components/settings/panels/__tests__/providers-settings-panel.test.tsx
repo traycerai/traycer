@@ -6448,7 +6448,6 @@ describe("<ProvidersSettingsPanel />", () => {
                 client: null,
                 localOverrides,
                 notices: [],
-                review: [],
               }}
             >
               <ProvidersSettingsPanel />

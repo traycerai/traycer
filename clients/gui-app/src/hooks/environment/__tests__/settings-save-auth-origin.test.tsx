@@ -31,17 +31,11 @@ import { HostRuntimeContext } from "@/lib/host";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
-import { SettingsSaveCoordinatorProvider } from "@/providers/settings-save-coordinator-provider";
 import { useProvidersSetPackPolicy } from "@/hooks/providers/use-providers-set-pack-policy-mutation";
 import { useBotSlackDisconnectMutation } from "@/hooks/bots/use-bot-slack-mutations";
 import { useConfigurationItemMutations } from "@/hooks/environment/team/use-configuration-item-mutations";
 import { useBotSlackPendingInstallStore } from "@/stores/bots/bot-slack-pending-install-store";
-import { settingsSaveMemoryKey } from "@/lib/persist";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import {
-  useSettingsSaveMemoryStore,
-  type SettingsSaveMemoryRecord,
-} from "@/stores/settings/settings-save-memory-store";
 import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
@@ -113,7 +107,6 @@ interface AuthSaveHarness {
   readonly queryClient: QueryClient;
   readonly authnRequests: EnvironmentTransportRequest[];
   readonly hostWrites: ProvidersSetPackPolicyRequestV11[];
-  readonly recordsAtSend: (SettingsSaveMemoryRecord | null)[];
   readonly wrapper: (props: { readonly children: ReactNode }) => ReactNode;
   readonly dispose: () => void;
 }
@@ -122,17 +115,11 @@ const activeHarnesses: AuthSaveHarness[] = [];
 
 function makeHarness(mutationGate: Promise<void> | null): AuthSaveHarness {
   window.localStorage.clear();
-  useSettingsSaveMemoryStore.persist.setOptions({
-    name: settingsSaveMemoryKey(null),
-  });
-  useSettingsSaveMemoryStore.persist.clearStorage();
-  useSettingsSaveMemoryStore.setState({ records: {}, inFlight: {} });
   useBotSlackPendingInstallStore.setState({ entries: {} });
   useAuthStore.setState(useAuthStore.getInitialState(), true);
   const restoreFetch = installAuthValidationFetch();
   const authnRequests: EnvironmentTransportRequest[] = [];
   const hostWrites: ProvidersSetPackPolicyRequestV11[] = [];
-  const recordsAtSend: (SettingsSaveMemoryRecord | null)[] = [];
   const mutationCache = new MutationCache(
     mutationGate === null ? {} : { onMutate: () => mutationGate },
   );
@@ -206,10 +193,6 @@ function makeHarness(mutationGate: Promise<void> | null): AuthSaveHarness {
       "environment.host.read": () => TEAM_HOST_BINDING,
       "providers.setPackPolicy": (request) => {
         hostWrites.push(request);
-        recordsAtSend.push(
-          Object.values(useSettingsSaveMemoryStore.getState().records)[0] ??
-            null,
-        );
         return { autoDownload: request.autoDownload };
       },
     },
@@ -249,9 +232,7 @@ function makeHarness(mutationGate: Promise<void> | null): AuthSaveHarness {
   const wrapper = (props: { readonly children: ReactNode }): ReactNode => (
     <QueryClientProvider client={queryClient}>
       <HostRuntimeContext.Provider value={binding}>
-        <SettingsSaveCoordinatorProvider>
-          {props.children}
-        </SettingsSaveCoordinatorProvider>
+        {props.children}
       </HostRuntimeContext.Provider>
     </QueryClientProvider>
   );
@@ -262,7 +243,6 @@ function makeHarness(mutationGate: Promise<void> | null): AuthSaveHarness {
     queryClient,
     authnRequests,
     hostWrites,
-    recordsAtSend,
     wrapper,
     dispose: () => {
       runtime.dispose();
@@ -314,8 +294,6 @@ afterEach(() => {
   cleanup();
   for (const harness of activeHarnesses.splice(0)) harness.dispose();
   useAuthStore.setState(useAuthStore.getInitialState(), true);
-  useSettingsSaveMemoryStore.persist.clearStorage();
-  useSettingsSaveMemoryStore.setState({ records: {}, inFlight: {} });
   useBotSlackPendingInstallStore.setState({ entries: {} });
   window.localStorage.clear();
   resetNegotiatedManifests();
@@ -426,12 +404,6 @@ describe("settings save origin through the real AuthService", () => {
     });
 
     expect(harness.hostWrites).toEqual([PACK_POLICY, PACK_POLICY]);
-    expect(harness.recordsAtSend[0]).toBeNull();
-    expect(harness.recordsAtSend[1]).toMatchObject({
-      kind: "pack_policy",
-      key: "pack-a",
-      operation: "put",
-    });
     expect(harness.authnRequests).toHaveLength(readsBeforeSend);
   });
 
@@ -473,8 +445,5 @@ describe("settings save origin through the real AuthService", () => {
     expect(
       harness.authnRequests.some((request) => request.url.includes("/review")),
     ).toBe(false);
-    expect(
-      Object.values(useSettingsSaveMemoryStore.getState().records),
-    ).toEqual([]);
   });
 });

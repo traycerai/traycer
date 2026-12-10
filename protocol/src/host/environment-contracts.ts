@@ -466,51 +466,6 @@ export const environmentSecretsConsentUpgradeV10ToV11 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
-export const environmentAgentDefinitionsPutV10 = defineRpcContract({
-  method: "environment.agentDefinitions.put",
-  schemaVersion: { major: 1, minor: 0 },
-  requestSchema: schemas.environmentAgentDefinitionsPutRequestSchema,
-  responseSchema: schemas.environmentWriteOutcomeSchema,
-});
-export const environmentAgentDefinitionsPutV11 = defineRpcContract({
-  method: "environment.agentDefinitions.put",
-  schemaVersion: { major: 1, minor: 1 },
-  requestSchema: schemas.environmentAgentDefinitionsPutRequestSchema,
-  responseSchema: schemas.environmentLocalWriteOutcomeSchema,
-});
-export const environmentAgentDefinitionsPutUpgradeV10ToV11 = defineUpgradePath<
-  typeof environmentAgentDefinitionsPutV10,
-  typeof environmentAgentDefinitionsPutV11
->({
-  from: environmentAgentDefinitionsPutV10.schemaVersion,
-  to: environmentAgentDefinitionsPutV11.schemaVersion,
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
-});
-
-export const environmentAgentDefinitionsDeleteV10 = defineRpcContract({
-  method: "environment.agentDefinitions.delete",
-  schemaVersion: { major: 1, minor: 0 },
-  requestSchema: schemas.environmentAgentDefinitionsDeleteRequestSchema,
-  responseSchema: schemas.environmentWriteOutcomeSchema,
-});
-export const environmentAgentDefinitionsDeleteV11 = defineRpcContract({
-  method: "environment.agentDefinitions.delete",
-  schemaVersion: { major: 1, minor: 1 },
-  requestSchema: schemas.environmentAgentDefinitionsDeleteRequestSchema,
-  responseSchema: schemas.environmentLocalWriteOutcomeSchema,
-});
-export const environmentAgentDefinitionsDeleteUpgradeV10ToV11 =
-  defineUpgradePath<
-    typeof environmentAgentDefinitionsDeleteV10,
-    typeof environmentAgentDefinitionsDeleteV11
-  >({
-    from: environmentAgentDefinitionsDeleteV10.schemaVersion,
-    to: environmentAgentDefinitionsDeleteV11.schemaVersion,
-    upgradeRequest: (request) => request,
-    upgradeResponse: (response) => response,
-  });
-
 export const environmentSetupPutV10 = defineRpcContract({
   method: "environment.setup.put",
   schemaVersion: { major: 1, minor: 0 },
@@ -757,63 +712,6 @@ export const ENVIRONMENT_RPC_METHODS = {
         1: {
           contract: environmentSecretsConsentV11,
           upgradeFromPreviousVersion: environmentSecretsConsentUpgradeV10ToV11,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "environment.agentDefinitions.list": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: defineRpcContract({
-            method: "environment.agentDefinitions.list",
-            schemaVersion: { major: 1, minor: 0 },
-            requestSchema: schemas.environmentAgentDefinitionsListRequestSchema,
-            responseSchema:
-              schemas.environmentAgentDefinitionsListResponseSchema,
-          }),
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "environment.agentDefinitions.put": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 1,
-      versions: {
-        0: {
-          contract: environmentAgentDefinitionsPutV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: environmentAgentDefinitionsPutV11,
-          upgradeFromPreviousVersion:
-            environmentAgentDefinitionsPutUpgradeV10ToV11,
-          responseGrowthProjectionGated: true,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "environment.agentDefinitions.delete": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 1,
-      versions: {
-        0: {
-          contract: environmentAgentDefinitionsDeleteV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: environmentAgentDefinitionsDeleteV11,
-          upgradeFromPreviousVersion:
-            environmentAgentDefinitionsDeleteUpgradeV10ToV11,
-          responseGrowthProjectionGated: true,
         },
       },
       downgradePathsFromLatest: {},

@@ -19,7 +19,6 @@ function nameOnPageWith(hostName: string): string | null {
         hostId: null,
         client: null,
         notices: [],
-        review: [],
       }}
     >
       {props.children}

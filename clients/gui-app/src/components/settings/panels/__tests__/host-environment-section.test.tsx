@@ -227,6 +227,7 @@ describe("HostEnvironmentSection", () => {
         },
         keyChoices: [],
         personal: null,
+        savesExecutables: false,
       },
     ]);
     expect(calls.starts).toEqual([
