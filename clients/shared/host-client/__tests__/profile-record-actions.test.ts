@@ -593,6 +593,7 @@ describe("readProfileRecordsViaHttp", () => {
         providers: [],
         removedProfiles: [],
         providerKeys: [],
+        accountAliases: [],
       },
     });
     expectRequests(requests, expectedGet(), 1);
@@ -623,6 +624,7 @@ describe("readProfileRecordsViaHttp", () => {
         profileSyncEnabled: true,
         providerKeys: [],
         removedProfiles: [],
+        accountAliases: [],
         providers: [
           {
             providerId: PROVIDER_ID,
