@@ -15,6 +15,7 @@ import {
   type SeedOptions,
 } from "@/lib/registries/test-support/epic-session-held-body-release-rig";
 import { assertTestFixture } from "@/lib/registries/test-support/epic-session-pool-test-support";
+import { captureTimeouts } from "@/lib/registries/test-support/captured-timeouts";
 import {
   type RuntimeWorkerCallMap,
   isMainToWorkerFrame,
@@ -461,6 +462,8 @@ it("installs the recorded successor binding with the late real-store cut", async
 });
 
 it("stages contiguous cuts once per seed and installs the prepared document", async () => {
+  const timeouts = captureTimeouts([5_000], "store.ts");
+  onTestFinished(timeouts.restore);
   const name = "recorded-handoff-staging-construction-count";
   const { rig, laggingSeed, deliverSaved } = await openRecordedRelease(name);
   const gate = holdNextPrepareReply();
@@ -477,10 +480,13 @@ it("stages contiguous cuts once per seed and installs the prepared document", as
   const cuts = held.source.readOwedBodyCuts?.(rig.artifactId) ?? [];
   expect(cuts).toHaveLength(2);
   const staging = observeStaging();
-  const moved = deliverSaved();
+  await rig.drive();
+  expect(timeouts.fire(5_000)).toBe(1);
   await gate.ready;
-  gate.release();
+  expect(staging.passes, "passes before cloud update").toHaveLength(1);
+  const moved = deliverSaved();
   await moved;
+  gate.release();
   await rig.reaches({
     text: ["published words vn2a vn2b vn2c vn2d"],
     order: "exact",
