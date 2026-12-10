@@ -45,6 +45,7 @@ export interface Renderer {
   readonly port: typeof import("@/lib/persist/landing-sends-port");
   readonly composer: typeof import("@/stores/composer/composer-draft-store");
   readonly interview: typeof import("@/stores/composer/interview-draft-store");
+  readonly landingDrafts: typeof import("@/stores/home/landing-draft-store");
   readonly mirror: typeof import("@/lib/drafts/draft-mirror-coordinator");
 }
 
@@ -127,6 +128,7 @@ export function createMirroredDraftDeliveryHarness() {
       port,
       composer: await import("@/stores/composer/composer-draft-store"),
       interview: await import("@/stores/composer/interview-draft-store"),
+      landingDrafts: await import("@/stores/home/landing-draft-store"),
       mirror: await import("@/lib/drafts/draft-mirror-coordinator"),
     };
   }

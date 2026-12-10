@@ -4,7 +4,10 @@ import { v4 as uuidv4 } from "uuid";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftSelection } from "@/stores/composer/composer-draft-store";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
-import { EMPTY_LANDING_DRAFT_CONTENT } from "./landing-draft-content";
+import {
+  EMPTY_LANDING_DRAFT_CONTENT,
+  sameDraftHostContent,
+} from "./landing-draft-content";
 
 const DRAFT_CONTENT_DEBOUNCE_MS = 300;
 
@@ -107,6 +110,7 @@ export class DraftRuntime {
   private attempt: DraftSubmissionAttempt | null = null;
   private attachmentCount = 0;
   private confirmRecovery: (() => void) | null = null;
+  private applyingHostDocument = false;
   private closed = false;
 
   constructor(
@@ -178,6 +182,69 @@ export class DraftRuntime {
         : { kind: "selection", selection };
     this.scheduleFlush();
     this.store.setState({ selection });
+  }
+
+  /** Drain a real local edit before deciding whether a host body may land. */
+  prepareHostDocument(): void {
+    if (this.pending?.kind === "document") this.flush();
+  }
+
+  /** Retire stale transient state before a committed close can detach us. */
+  prepareHostClose(content: JsonContent, replacedBody: boolean): void {
+    if (this.pending?.kind === "document") return;
+    const sameBody = sameDraftHostContent(
+      this.store.getState().content,
+      content,
+    );
+    if (!sameBody) this.confirmRecovery = null;
+    if (!sameBody || replacedBody) {
+      if (this.timer !== null) clearTimeout(this.timer);
+      this.timer = null;
+      this.pending = null;
+    }
+  }
+
+  isApplyingHostDocument(): boolean {
+    return this.applyingHostDocument;
+  }
+
+  /** Refresh the editor from the row the host actually installed. */
+  applyHostDocument(
+    content: JsonContent,
+    selection: DraftSelection | null,
+    replacedBody: boolean,
+  ): void {
+    if (this.pending?.kind === "document") {
+      this.flush();
+      return;
+    }
+    const current = this.store.getState();
+    const sameBody = sameDraftHostContent(current.content, content);
+    if (!replacedBody && sameBody) return;
+    if (!sameBody) this.confirmRecovery = null;
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = null;
+    this.pending = null;
+    const wasApplyingHostDocument = this.applyingHostDocument;
+    this.applyingHostDocument = true;
+    try {
+      this.store.setState(
+        sameBody
+          ? { selection }
+          : {
+              content,
+              selection,
+              contentRevision: current.contentRevision + 1,
+              attachmentRoots: imageHashes(content),
+            },
+      );
+    } finally {
+      this.applyingHostDocument = wasApplyingHostDocument;
+    }
+  }
+
+  hasPendingRecovery(): boolean {
+    return this.confirmRecovery !== null;
   }
 
   applyRecoveryUpgrade(
@@ -413,6 +480,33 @@ export class DraftRuntimeRegistry {
   flush(draftId: string | null): void {
     if (draftId === null) return;
     this.runtimes.get(draftId)?.flush();
+  }
+
+  prepareHostDocument(draftId: string): void {
+    this.runtimes.get(draftId)?.prepareHostDocument();
+  }
+
+  prepareHostClose(
+    draftId: string,
+    content: JsonContent,
+    replacedBody: boolean,
+  ): void {
+    this.runtimes.get(draftId)?.prepareHostClose(content, replacedBody);
+  }
+
+  hasRuntime(draftId: string): boolean {
+    return this.runtimes.has(draftId);
+  }
+
+  applyHostDocument(
+    draftId: string,
+    content: JsonContent,
+    selection: DraftSelection | null,
+    replacedBody: boolean,
+  ): void {
+    this.runtimes
+      .get(draftId)
+      ?.applyHostDocument(content, selection, replacedBody);
   }
 
   close(draftId: string): void {
