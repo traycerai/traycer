@@ -176,7 +176,15 @@ vi.mock("@/components/chat/fallback/routing-destination-picker", () => ({
 }));
 
 vi.mock("@/providers/use-open-epic-handle", () => ({
-  useMaybeOpenEpicHandle: () => ({ epicId: EPIC_ID }),
+  // A task with no chat rows: the chat's kind is then unsettled, so its
+  // sentences keep the word "agent".
+  useMaybeOpenEpicHandle: () => ({
+    epicId: EPIC_ID,
+    store: {
+      getState: () => ({ chats: { allIds: [], byId: {} } }),
+      subscribe: () => () => undefined,
+    },
+  }),
 }));
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({

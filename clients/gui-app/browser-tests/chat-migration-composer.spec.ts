@@ -39,11 +39,14 @@ declare global {
   }
 }
 
-const NOTICES: Readonly<Record<Reason, string>> = {
-  updating: "This chat is read-only until its update finishes.",
-  unchecked: "We couldn't finish checking this chat. It's read-only for now.",
+// Each names the chat by its kind ("This bot …"), as the task panel reads it.
+const NOTICES: Readonly<Record<Reason, RegExp>> = {
+  updating:
+    /^This (bot|thread|agent) is read-only until its update finishes\.$/,
+  unchecked:
+    /^We couldn't finish checking this (bot|thread|agent)\. It's read-only for now\.$/,
   "set-aside":
-    "This chat couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.",
+    /^This (bot|thread|agent) couldn't be updated to the new version\. Nothing in it was deleted\. Report it so we can fix it\.$/,
 };
 
 const SHOTS_DIR = process.env.CHAT_MIGRATION_COMPOSER_SHOTS_DIR;

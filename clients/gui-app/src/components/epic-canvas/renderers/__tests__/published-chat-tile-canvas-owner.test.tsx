@@ -290,7 +290,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
       if (kind === "pool") {
         expect(
           await screen.findByText(
-            "The published copy could not be fetched. Check your connection and reopen this agent.",
+            "The published copy could not be fetched. Check your connection and reopen this bot.",
           ),
         ).not.toBeNull();
         expect(
@@ -358,11 +358,13 @@ describe("TabGroupView with the live and published chat renderers", () => {
       if (resolverOwnerUserId === null) {
         expect(await screen.findByText("here is the change")).not.toBeNull();
         expect(
-          screen.queryByText("This agent could not be identified"),
+          screen.queryByText(
+            /^This (agent|bot|thread) could not be identified$/,
+          ),
         ).toBeNull();
       } else {
         expect(
-          await screen.findByText("This agent could not be identified"),
+          await screen.findByText("This bot could not be identified"),
         ).not.toBeNull();
         expect(screen.queryByText("here is the change")).toBeNull();
       }

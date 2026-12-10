@@ -4,6 +4,8 @@ import type { AccumulatedChangeRow } from "@/lib/chat/accumulated-change-rows";
 import { ChatAccumulatedChangesPanel } from "@/components/chat/chat-accumulated-changes-panel";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { ChatTitleKindContext } from "@/lib/bots-in-tasks/chat-title-kind-context";
 
 /**
  * The changes panel's revert controls (Undo all, and each file's Undo)
@@ -33,8 +35,16 @@ function change(filePath: string): AccumulatedChangeRow {
 }
 
 function renderPanel(overrides: Partial<ChatRestoreContextValue>) {
+  return renderPanelInTile(null, overrides);
+}
+
+/** `kind` is the tile's chat kind, or `null` for a panel outside any tile. */
+function renderPanelInTile(
+  kind: ChatTitleKind | null,
+  overrides: Partial<ChatRestoreContextValue>,
+) {
   const revertFileChanges = vi.fn().mockReturnValue(null);
-  render(
+  const panel = (
     <TooltipProvider delayDuration={0}>
       <ChatAccumulatedChangesPanel
         restore={{
@@ -54,7 +64,14 @@ function renderPanel(overrides: Partial<ChatRestoreContextValue>) {
         separated={false}
         scrollRegionMaxHeightClass="max-h-96"
       />
-    </TooltipProvider>,
+    </TooltipProvider>
+  );
+  render(
+    kind === null ? (
+      panel
+    ) : (
+      <ChatTitleKindContext value={kind}>{panel}</ChatTitleKindContext>
+    ),
   );
   return revertFileChanges;
 }
@@ -114,5 +131,45 @@ describe("the changes panel's revert controls on a chat that takes no person's w
     expect(await tooltipOf(undoAll())).toBe(
       "Only the agent owner can revert files.",
     );
+  });
+
+  it.each([
+    ["bot", "bot"],
+    ["thread", "thread"],
+    ["agent", "agent"],
+    ["chat", "agent"],
+  ] as const)(
+    "tells a viewer of a %s tile's chat that only the %s owner can revert",
+    async (kind, noun) => {
+      renderPanelInTile(kind, { accessRole: "viewer" });
+
+      expect(await tooltipOf(undoAll())).toBe(
+        `Only the ${noun} owner can revert files.`,
+      );
+    },
+  );
+});
+
+describe("the Undo all dialog names the chat by its kind", () => {
+  it.each([
+    ["bot", "bot"],
+    ["thread", "thread"],
+    ["chat", "agent"],
+  ] as const)("says edited by this %s as %s", (kind, noun) => {
+    renderPanelInTile(kind, {});
+    fireEvent.click(undoAll());
+
+    expect(screen.getByTestId("undo-all-dialog").textContent).toContain(
+      `it was edited by this ${noun}.`,
+    );
+  });
+
+  it("says agent outside any chat tile, never another kind", () => {
+    renderPanelInTile(null, {});
+    fireEvent.click(undoAll());
+
+    const text = screen.getByTestId("undo-all-dialog").textContent;
+    expect(text).toContain("it was edited by this agent.");
+    expect(text).not.toMatch(/edited by this (bot|thread)\./);
   });
 });

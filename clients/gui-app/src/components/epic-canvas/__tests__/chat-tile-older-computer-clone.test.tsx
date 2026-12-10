@@ -29,17 +29,17 @@ import {
 } from "./chat-tile-queue-edit-harness";
 
 // A chat that states no kind, on a computer known to run an older Traycer,
-// offers Clone agent beside the older-computer notice: where this app has
+// offers Clone beside the older-computer notice: where this app has
 // reached the computer (its handshake), and where the host directory says it
 // runs an older Traycer. Never for a chat that states a kind, and never beside
 // another notice.
 
 const OLDER_NOTICE =
-  /^This chat is on .+, which runs an older Traycer\. Update Traycer there to use it from here\.$/;
-const NEUTRAL_NOTICE = "This chat is read-only until Traycer has checked it.";
-const UPDATING_NOTICE = "This chat is read-only until its update finishes.";
+  /^This bot is on .+, which runs an older Traycer\. Update Traycer there to use it from here\.$/;
+const NEUTRAL_NOTICE = "This bot is read-only until Traycer has checked it.";
+const UPDATING_NOTICE = "This bot is read-only until its update finishes.";
 const UNCHECKED_NOTICE =
-  "We couldn't finish checking this chat. It's read-only for now.";
+  "We couldn't finish checking this bot. It's read-only for now.";
 const AGENT_NOTICE =
   "Agents take their work from their bot. Message the bot instead.";
 const OWNER = "owner-1";
@@ -209,12 +209,12 @@ const OLDER_BY_DIRECTORY: Setup = {
 };
 
 describe("a chat that states no kind, on a computer this app reached that runs an older Traycer", () => {
-  it("offers Clone agent beside the notice and Update now, and a click clones this chat from its computer with its own record", async () => {
+  it("offers Clone beside the notice and Update now, and a click clones this chat from its computer with its own record", async () => {
     await openChat(OLDER_BY_HANDSHAKE);
 
     expect(screen.getByText(OLDER_NOTICE)).not.toBeNull();
     expect(screen.getByTestId("chat-older-computer-update")).not.toBeNull();
-    const button = screen.getByRole("button", { name: "Clone agent" });
+    const button = screen.getByRole("button", { name: "Clone" });
     expect(button.getAttribute("data-testid")).toBe(
       "chat-older-computer-clone",
     );
@@ -245,13 +245,13 @@ describe("a chat that states no kind, on a computer this app reached that runs a
 });
 
 describe("a chat nothing says is open, on another computer", () => {
-  it("offers Clone agent beside the older notice when the directory says that computer is older", async () => {
+  it("offers Clone beside the older notice when the directory says that computer is older", async () => {
     await openChat(OLDER_BY_DIRECTORY);
 
     expect(screen.getByText(OLDER_NOTICE)).not.toBeNull();
     expect(screen.getByTestId("chat-older-computer-update")).not.toBeNull();
     expect(cloneButton()).not.toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Clone agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Clone" }));
     expect(cloneOffer.calls).toHaveLength(1);
     expect(cloneOffer.calls[0]).toMatchObject({
       chatId: CHAT_ARTIFACT.id,
@@ -340,12 +340,12 @@ describe("a notice that is not the older-computer one", () => {
   });
 });
 
-describe("the Clone agent button", () => {
+describe("the Clone button", () => {
   it("does not clone when the active computer is unavailable on the pool at the click", async () => {
     await openChat(OLDER_BY_HANDSHAKE);
     cloneOffer.readUnavailableOnPool = true;
 
-    fireEvent.click(screen.getByRole("button", { name: "Clone agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Clone" }));
 
     expect(cloneOffer.calls).toEqual([]);
   });
@@ -354,7 +354,7 @@ describe("the Clone agent button", () => {
     cloneOffer.cloning = true;
     await openChat(OLDER_BY_HANDSHAKE);
 
-    const button = screen.getByRole("button", { name: "Clone agent" });
+    const button = screen.getByRole("button", { name: "Clone" });
     expect((button as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(button);
     expect(cloneOffer.calls).toEqual([]);
@@ -365,9 +365,7 @@ describe("the Clone agent button", () => {
     await openChat(OLDER_BY_HANDSHAKE);
 
     expect(
-      screen
-        .getByRole("button", { name: "Clone agent" })
-        .hasAttribute("disabled"),
+      screen.getByRole("button", { name: "Clone" }).hasAttribute("disabled"),
     ).toBe(true);
   });
 
@@ -375,9 +373,7 @@ describe("the Clone agent button", () => {
     await openChat(OLDER_BY_HANDSHAKE);
 
     expect(
-      screen
-        .getByRole("button", { name: "Clone agent" })
-        .hasAttribute("disabled"),
+      screen.getByRole("button", { name: "Clone" }).hasAttribute("disabled"),
     ).toBe(false);
   });
 });

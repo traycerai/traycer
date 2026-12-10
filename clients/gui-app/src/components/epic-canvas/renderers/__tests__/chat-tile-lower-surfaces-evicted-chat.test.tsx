@@ -746,7 +746,7 @@ describe("the composer of an evicted chat the pool serves", () => {
       if (access.isViewer || access.isCopy) {
         expect(screen.queryByText("Read-only viewer.")).toBeNull();
         expect(
-          screen.queryByRole("button", { name: "Clone agent" }),
+          screen.queryByRole("button", { name: /^Clone( agent)?$/ }),
         ).toBeNull();
         expect(screen.queryByTestId("host-workspace-selector")).toBeNull();
       }
@@ -875,7 +875,9 @@ describe("the composer of an evicted chat the pool serves", () => {
       expect(
         screen.getByRole("button", { name: "Connect a computer" }),
       ).toBeTruthy();
-      expect(screen.queryByRole("button", { name: "Clone agent" })).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: /^Clone( agent)?$/ }),
+      ).toBeNull();
       expect(screen.queryByTestId("host-workspace-selector")).toBeNull();
       expect(screen.queryByTestId("composer-stub")).toBeNull();
       if (state.kind === "failed") {
@@ -1060,7 +1062,9 @@ describe("the composer of an evicted chat the pool serves", () => {
     expect(
       screen.getByRole("button", { name: "Host: none selected" }),
     ).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Clone agent" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /^Clone( agent)?$/ }),
+    ).toBeNull();
     expect(screen.queryByTestId("composer-stub")).toBeNull();
     expect(
       useComposerDraftStore.getState().drafts[
@@ -1078,7 +1082,7 @@ describe("the composer of an evicted chat the pool serves", () => {
     expect(
       screen.queryByRole("button", { name: "Host: none selected" }),
     ).toBeNull();
-    expect(screen.getByRole("button", { name: "Clone agent" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
     expect(
       useComposerDraftStore.getState().drafts[
         chatDraftKey({ epicId: base.epicId, chatId: base.chatId })
@@ -1307,7 +1311,7 @@ describe("the composer of an evicted chat the pool serves", () => {
     expect(
       screen.queryByRole("button", { name: "Host: none selected" }),
     ).toBeNull();
-    expect(screen.getByRole("button", { name: "Clone agent" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
     expect(screen.queryByTestId("composer-stub")).toBeNull();
     expect(
       useComposerDraftStore.getState().drafts[
@@ -1382,7 +1386,7 @@ describe("the composer of an evicted chat the pool serves", () => {
     });
   });
 
-  it("keeps a parked chat read-only for a viewer and offers Clone agent", () => {
+  it("keeps a parked chat read-only for a viewer and offers Clone", () => {
     const onClone = vi.fn();
     const interactionProps = props(evictedAccess(true));
     render(
@@ -1395,7 +1399,7 @@ describe("the composer of an evicted chat the pool serves", () => {
     expect(screen.queryByTestId("composer-stub")).toBeNull();
     expect(composerProps).toEqual([]);
     expect(screen.getByText("Read-only viewer.")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Clone agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Clone" }));
     expect(onClone).toHaveBeenCalledTimes(1);
   });
 
@@ -1442,6 +1446,6 @@ describe("the composer of an evicted chat the pool serves", () => {
 
     expect(screen.queryByTestId("composer-stub")).toBeNull();
     expect(screen.getByText("Read-only viewer.")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Clone agent" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
   });
 });

@@ -57,11 +57,23 @@ describe("hostRunsOlderTraycer", () => {
 
 describe("olderComputerNotice", () => {
   it("names the computer, and says another computer when it has no name", () => {
-    expect(olderComputerNotice("Studio Mac")).toBe(
-      "This chat is on Studio Mac, which runs an older Traycer. Update Traycer there to use it from here.",
+    expect(olderComputerNotice("Studio Mac", "agent")).toBe(
+      "This agent is on Studio Mac, which runs an older Traycer. Update Traycer there to use it from here.",
     );
-    expect(olderComputerNotice(null)).toBe(
-      "This chat is on another computer, which runs an older Traycer. Update Traycer there to use it from here.",
+    expect(olderComputerNotice(null, "agent")).toBe(
+      "This agent is on another computer, which runs an older Traycer. Update Traycer there to use it from here.",
+    );
+  });
+
+  it("names a bot and a thread by its kind, and an unsettled chat as an agent", () => {
+    expect(olderComputerNotice("Studio Mac", "bot")).toBe(
+      "This bot is on Studio Mac, which runs an older Traycer. Update Traycer there to use it from here.",
+    );
+    expect(olderComputerNotice(null, "thread")).toBe(
+      "This thread is on another computer, which runs an older Traycer. Update Traycer there to use it from here.",
+    );
+    expect(olderComputerNotice("Studio Mac", "chat")).toBe(
+      olderComputerNotice("Studio Mac", "agent"),
     );
   });
 });

@@ -29,10 +29,13 @@ declare global {
   }
 }
 
-const NEUTRAL = "This chat is read-only until Traycer has checked it.";
-const UPDATING = "This chat is read-only until its update finishes.";
+// Each names the chat by its kind ("This bot …"), as the task panel reads it.
+const NEUTRAL =
+  /^This (bot|thread|agent) is read-only until Traycer has checked it\.$/;
+const UPDATING =
+  /^This (bot|thread|agent) is read-only until its update finishes\.$/;
 const OLDER =
-  /This chat is on .+, which runs an older Traycer\. Update Traycer there to use it from here\./;
+  /This (bot|thread|agent) is on .+, which runs an older Traycer\. Update Traycer there to use it from here\./;
 
 const SIZES = [
   ["desktop", { width: 900, height: 600 }],

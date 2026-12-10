@@ -66,7 +66,19 @@ import {
 
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { CHAT_NOT_CHECKED_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
-import { CHAT_POWERS_NOTICE } from "@/lib/bots-in-tasks/chat-powers";
+import {
+  CHAT_POWERS_NOTICE,
+  chatPowersNotice,
+} from "@/lib/bots-in-tasks/chat-powers";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  __getOpenEpicRegistryForTests,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
 import {
   OLDER_TASK_COMPUTER_NOTICE,
   OlderComputerError,
@@ -3541,6 +3553,82 @@ describe("a message for an existing chat whose sandbox rests", () => {
       },
     );
 
+    // The task is open here, so the held message's chat is named by the kind
+    // its row gives it: a bot's, a thread's, or an agent's own.
+    describe.each([
+      ["bot", {}],
+      ["thread", { chatKind: "thread" }],
+      ["agent", { parentId: "parent-chat" }],
+    ] as const)("for a %s the task holds", (kind, overrides) => {
+      beforeEach(() => {
+        warmEpic("epic-1", [
+          chatProjection("existing-chat", overrides),
+          chatProjection("parent-chat", {}),
+        ]);
+      });
+      afterEach(coolAllEpics);
+
+      it.each([
+        [CHAT_NOT_CHECKED_CODE, "unchecked", "Report issue"],
+        ["CHAT_BEING_UPDATED", "updating", null],
+      ] as const)(
+        "names it in a %s refusal's toast",
+        async (code, powers, report) => {
+          const reportable =
+            useDesktopDialogStore.getState().reportIssueAvailable;
+          useDesktopDialogStore.setState({ reportIssueAvailable: true });
+          const warning = vi.spyOn(toast, "warning");
+          onTestFinished(() => {
+            warning.mockRestore();
+            useDesktopDialogStore.setState({
+              reportIssueAvailable: reportable,
+            });
+          });
+          seedAwakeMessage();
+          session.openAsOwner();
+          mountInChat();
+
+          await waitFor(() => {
+            expect(sendFrames()).toHaveLength(1);
+          });
+          session.rejectSend(onlyPendingActionId(), "refused", code);
+
+          await waitFor(() => {
+            expect(warning).toHaveBeenCalledTimes(1);
+          });
+          const [said, options] = warning.mock.calls[0];
+          expect(said).toBe(chatPowersNotice(powers, kind));
+          expect(said).toMatch(new RegExp(`^.* ${kind}\\b`));
+          expect(options?.cancel ?? null).toEqual(
+            report === null ? null : expect.objectContaining({ label: report }),
+          );
+        },
+      );
+
+      it("names it in the older-computer toast", async () => {
+        seedAwakeMessage();
+        recordNegotiatedHostManifest(
+          SANDBOX_HOST,
+          manifestOf(BASE_COMPUTER_METHODS, {
+            "epic.createChat": { major: 1, minor: 2 },
+          }),
+        );
+        // The task's lane is on that computer, so the chat reads as older.
+        const taskHandle = __getOpenEpicRegistryForTests().peek("epic-1");
+        if (taskHandle === null) throw new Error("expected the task's session");
+        handleHostIds.set(taskHandle, SANDBOX_HOST);
+        session.openAsOwner();
+        mountInChat();
+
+        await waitFor(() => {
+          expect(toastSpies.show).toHaveBeenCalledWith(
+            olderComputerNotice(RESUME_TARGET.name, kind),
+          );
+        });
+        expect(sendFrames()).toEqual([]);
+      });
+    });
+
     it("holds a message to a chat on a computer running an older Traycer: Not sent, nothing sent, the message kept, and says why", async () => {
       seedAwakeMessage();
       recordNegotiatedHostManifest(
@@ -3558,7 +3646,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
         });
       });
       expect(toastSpies.show).toHaveBeenCalledWith(
-        olderComputerNotice(RESUME_TARGET.name),
+        olderComputerNotice(RESUME_TARGET.name, "chat"),
       );
       expect(sendFrames()).toEqual([]);
       expect(

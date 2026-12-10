@@ -737,6 +737,7 @@ vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
       const cloneTargetLabel = useChatCloneTargetLabel();
       return (
         <ChatDeadTileBanner
+          chatKind="agent"
           hostLabel={props.hostLabel}
           reason={props.reason}
           ownedByViewer={ownership.ownedByViewer}

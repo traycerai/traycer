@@ -43,10 +43,10 @@ import { BRANCH_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negoti
 // of the chat, short of a chat the task's host set aside. A chat whose host
 // says nothing is as it was.
 
-const NEUTRAL_NOTICE = "This chat is read-only until Traycer has checked it.";
-const UPDATING_NOTICE = "This chat is read-only until its update finishes.";
+const NEUTRAL_NOTICE = "This bot is read-only until Traycer has checked it.";
+const UPDATING_NOTICE = "This bot is read-only until its update finishes.";
 const UNCHECKED_NOTICE =
-  "We couldn't finish checking this chat. It's read-only for now.";
+  "We couldn't finish checking this bot. It's read-only for now.";
 const AGENT_NOTICE =
   "Agents take their work from their bot. Message the bot instead.";
 const OWNER = "owner-1";

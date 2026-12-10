@@ -39,10 +39,10 @@ import {
 // labelled chat and a team computer's chat stay open; a chat read-only is read
 // closed to open only, never open to closed.
 
-const NEUTRAL_NOTICE = "This chat is read-only until Traycer has checked it.";
-const UPDATING_NOTICE = "This chat is read-only until its update finishes.";
+const NEUTRAL_NOTICE = "This bot is read-only until Traycer has checked it.";
+const UPDATING_NOTICE = "This bot is read-only until its update finishes.";
 const OLDER_NOTICE =
-  /^This chat is on .+, which runs an older Traycer\. Update Traycer there to use it from here\.$/;
+  /^This bot is on .+, which runs an older Traycer\. Update Traycer there to use it from here\.$/;
 const OWNER = "owner-1";
 const NAMED_ELSEWHERE = [{ ownerUserId: OWNER, chatId: "another-chat" }];
 

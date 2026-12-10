@@ -109,6 +109,12 @@ vi.mock("@/hooks/host/use-host-directory-entry", () => ({
 }));
 
 import { useChatContinueHere } from "../use-chat-continue-here";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import {
+  openStoreForTest,
+  type OpenedStoreForTest,
+} from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 type ContinueHere = {
   readonly eligible: boolean;
@@ -592,5 +598,179 @@ describe("useChatContinueHere errors", () => {
 
     expect(harness.toastFromHostError).toHaveBeenCalledTimes(1);
     expect(harness.fallback).not.toHaveBeenCalled();
+  });
+});
+
+describe("useChatContinueHere names the chat by its kind", () => {
+  const handles: OpenedStoreForTest[] = [];
+
+  afterEach(() => {
+    for (const handle of handles.splice(0)) handle.dispose();
+  });
+
+  function row(id: string, overrides: Partial<ChatProjection>): ChatProjection {
+    return {
+      id,
+      title: "",
+      parentId: null,
+      createdAt: 0,
+      updatedAt: 0,
+      userId: null,
+      ownedByViewer: true,
+      hostId: SOURCE_HOST_ID,
+      isTitleEditedByUser: false,
+      docResident: false,
+      pendingMove: false,
+      archivedAt: null,
+      settings: null,
+      ...overrides,
+    };
+  }
+
+  /** A task whose chat-1 is read as `overrides` say, or a task with no chat-1. */
+  function taskHolding(
+    overrides: Partial<ChatProjection> | null,
+  ): OpenedStoreForTest {
+    const handle = openStoreForTest({
+      epicId: "epic-1",
+      userId: null,
+      factories: {
+        streamClientFactory: () => ({
+          applyUpdate: () => undefined,
+          awareness: () => undefined,
+          applyArtifactRoomUpdate: () => undefined,
+          artifactRoomAwareness: () => undefined,
+          retryMigration: () => undefined,
+          close: () => undefined,
+        }),
+        laneSelection: null,
+      },
+      writeCommand: null,
+    });
+    handles.push(handle);
+    const rows =
+      overrides === null ? [] : [row("chat-1", overrides), row("parent", {})];
+    handle.store.setState({
+      chats: {
+        allIds: rows.map((chat) => chat.id),
+        byId: Object.fromEntries(rows.map((chat) => [chat.id, chat])),
+      },
+    });
+    return handle;
+  }
+
+  async function pressIn(
+    task: OpenedStoreForTest,
+    client: HostClient<HostRpcRegistry>,
+  ): Promise<void> {
+    harness.client.mockReturnValue(client);
+    const { result } = renderHook(
+      () =>
+        useChatContinueHere({
+          epicId: "epic-1",
+          chatId: "chat-1",
+          sourceHostId: SOURCE_HOST_ID,
+          ownerUserId: ENVIRONMENT_ID,
+          name: "Agent",
+          fallback: harness.fallback,
+        }),
+      {
+        wrapper: ({ children }: { readonly children: ReactNode }) => (
+          <EpicSessionContext.Provider value={task}>
+            {wrapper({ children })}
+          </EpicSessionContext.Provider>
+        ),
+      },
+    );
+    act(() => {
+      result.current.continueHere();
+    });
+    await waitFor(() => {
+      expect(result.current.continuing).toBe(false);
+    });
+  }
+
+  function storeRefusal(): HostClient<HostRpcRegistry> {
+    return clientFailing(
+      new HostRpcError({
+        code: "CHAT_STORE_FEATURE_UNAVAILABLE",
+        message: "refused",
+        requestId: "req-1",
+        method: "chat.continueHere",
+        fatalDetails: null,
+      }),
+    );
+  }
+
+  function otherFailure(): HostClient<HostRpcRegistry> {
+    return clientFailing(
+      new HostRpcError({
+        code: "RPC_ERROR",
+        message: "refused",
+        requestId: "req-1",
+        method: "chat.continueHere",
+        fatalDetails: null,
+      }),
+    );
+  }
+
+  const KINDS = [
+    ["bot", {}, "bot"],
+    ["thread", { chatKind: "thread" }, "thread"],
+    ["agent", { parentId: "parent" }, "agent"],
+  ] as const;
+
+  it.each(KINDS)(
+    "says %s in every sentence about a %s",
+    async (_kind, overrides, noun) => {
+      const task = taskHolding(overrides);
+
+      await pressIn(task, storeRefusal());
+      expect(harness.toast).toHaveBeenLastCalledWith(
+        `This ${noun} can't continue here yet.`,
+      );
+
+      await pressIn(task, otherFailure());
+      expect(harness.toastFromHostError).toHaveBeenLastCalledWith(
+        expect.anything(),
+        `Couldn't continue this ${noun} here.`,
+      );
+
+      await pressIn(
+        task,
+        clientAnswering({
+          kind: "refused",
+          reason: "source-live",
+          ownerHostId: null,
+        }),
+      );
+      expect(harness.toast).toHaveBeenLastCalledWith(
+        `This ${noun}'s sandbox still exists. Resume it instead.`,
+      );
+
+      await pressIn(
+        task,
+        clientAnswering({
+          kind: "refused",
+          reason: "never-published",
+          ownerHostId: null,
+        }),
+      );
+      expect(harness.toast).toHaveBeenLastCalledWith(
+        `This ${noun} has nothing saved to continue from.`,
+      );
+    },
+  );
+
+  it("says agent for a chat the task holds no row for", async () => {
+    await pressIn(taskHolding(null), storeRefusal());
+    expect(harness.toast).toHaveBeenLastCalledWith(
+      "This agent can't continue here yet.",
+    );
+    await pressIn(taskHolding(null), otherFailure());
+    expect(harness.toastFromHostError).toHaveBeenLastCalledWith(
+      expect.anything(),
+      "Couldn't continue this agent here.",
+    );
   });
 });

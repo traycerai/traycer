@@ -57,14 +57,14 @@ import {
 // person's message, closed at the same points as an agent's chat; a chat set
 // aside does not open and reads nothing.
 
-const UPDATING_NOTICE = "This chat is read-only until its update finishes.";
-const UNKNOWN_NOTICE = "This chat is read-only until Traycer has checked it.";
+const UPDATING_NOTICE = "This bot is read-only until its update finishes.";
+const UNKNOWN_NOTICE = "This bot is read-only until Traycer has checked it.";
 const UNCHECKED_NOTICE =
-  "We couldn't finish checking this chat. It's read-only for now.";
+  "We couldn't finish checking this bot. It's read-only for now.";
 const AGENT_NOTICE =
   "Agents take their work from their bot. Message the bot instead.";
 const SET_ASIDE_NOTICE =
-  "This chat couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.";
+  "This bot couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.";
 const NAMED = [{ ownerUserId: "owner-1", chatId: CHAT_ARTIFACT.id }];
 
 const DONE: ChatMigrationResult = {
@@ -481,7 +481,7 @@ describe("a chat set aside", () => {
 
 describe("a chat on another computer that runs an older Traycer", () => {
   const OLDER_NOTICE =
-    /^This chat is on .+, which runs an older Traycer\. Update Traycer there to use it from here\.$/;
+    /^This bot is on .+, which runs an older Traycer\. Update Traycer there to use it from here\.$/;
 
   afterEach(resetNegotiatedManifests);
 

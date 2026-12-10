@@ -31,11 +31,11 @@ import {
 // that hook: a real directory row would also make the chat session open a live
 // stream here.
 
-const NEUTRAL_NOTICE = "This chat is read-only until Traycer has checked it.";
+const NEUTRAL_NOTICE = "This bot is read-only until Traycer has checked it.";
 const OLDER_NOTICE =
-  /^This chat is on .+, which runs an older Traycer\. Update Traycer there to use it from here\.$/;
+  /^This bot is on .+, which runs an older Traycer\. Update Traycer there to use it from here\.$/;
 const UNCHECKED_NOTICE =
-  "We couldn't finish checking this chat. It's read-only for now.";
+  "We couldn't finish checking this bot. It's read-only for now.";
 const OWNER = "owner-1";
 /** The computers the host directory says run an older Traycer than this app. */
 const directory = vi.hoisted(() => ({ older: new Set<string>() }));

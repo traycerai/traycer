@@ -277,7 +277,9 @@ describe("S2 — host-starting is bounded, and Clone arrives AT the deadline", (
     ).not.toBeNull();
     // The whole point of the early state: cloning here would fork a thread
     // whose host is seconds from publishing.
-    expect(screen.queryByRole("button", { name: "Clone agent" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /^Clone( agent)?$/ }),
+    ).toBeNull();
   });
 
   it("falls to the unreachable banner WITH Clone once the budget elapses", async () => {
@@ -300,7 +302,7 @@ describe("S2 — host-starting is bounded, and Clone arrives AT the deadline", (
     ).not.toBeNull();
     // The affordance that was withheld forever.
     expect(
-      screen.queryByRole("button", { name: "Clone agent" }),
+      screen.queryByRole("button", { name: /^Clone( agent)?$/ }),
     ).not.toBeNull();
   });
 });
@@ -395,7 +397,7 @@ describe("a dead-offline lease draws the Clone banner over a directory that has 
     expect(banner.textContent).toContain(
       'Clone this agent to continue while "Office Mac" is offline; the original stays there.',
     );
-    expect(screen.getByRole("button", { name: "Clone agent" })).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Clone" })).not.toBeNull();
     // The body above the strip points at the button the strip draws.
     expect(
       screen.getByTestId(`chat-tile-pre-content-${CHAT_ARTIFACT.id}`)
@@ -421,7 +423,7 @@ describe("a dead-offline lease draws the Clone banner over a directory that has 
       "while the host is offline; the original stays there.",
     );
     expect(banner.textContent).not.toContain(CHAT_ARTIFACT.hostId);
-    expect(screen.getByRole("button", { name: "Clone agent" })).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Clone" })).not.toBeNull();
   });
 
   it("names the host as the host, not its id, when the directory entry has no label", async () => {
@@ -450,7 +452,7 @@ describe("a dead-offline lease draws the Clone banner over a directory that has 
     await settleEpicSession();
 
     expect(screen.getByTestId(bannerTestId)).not.toBeNull();
-    expect(screen.getByRole("button", { name: "Clone agent" })).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Clone" })).not.toBeNull();
     expect(
       screen.getByTestId(`chat-tile-pre-content-${CHAT_ARTIFACT.id}`)
         .textContent,
@@ -464,7 +466,9 @@ describe("a dead-offline lease draws the Clone banner over a directory that has 
     await settleEpicSession();
 
     expect(screen.queryByTestId(bannerTestId)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Clone agent" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /^Clone( agent)?$/ }),
+    ).toBeNull();
   });
 
   it("draws no banner for a removed host the directory still lists", async () => {
@@ -474,7 +478,9 @@ describe("a dead-offline lease draws the Clone banner over a directory that has 
     await settleEpicSession();
 
     expect(screen.queryByTestId(bannerTestId)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Clone agent" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /^Clone( agent)?$/ }),
+    ).toBeNull();
   });
 
   it("draws no banner while a live session to the host is ready, whatever the lease says", async () => {
@@ -485,6 +491,8 @@ describe("a dead-offline lease draws the Clone banner over a directory that has 
     await settleEpicSession();
 
     expect(screen.queryByTestId(bannerTestId)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Clone agent" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /^Clone( agent)?$/ }),
+    ).toBeNull();
   });
 });

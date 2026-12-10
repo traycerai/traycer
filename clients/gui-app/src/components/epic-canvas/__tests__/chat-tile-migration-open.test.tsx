@@ -26,11 +26,11 @@ import {
 // one being updated or not checked opens its transcript as usual. Counted as
 // `chat.subscribe` streams opened.
 
-const UPDATING_NOTICE = "This chat is read-only until its update finishes.";
+const UPDATING_NOTICE = "This bot is read-only until its update finishes.";
 const UNCHECKED_NOTICE =
-  "We couldn't finish checking this chat. It's read-only for now.";
+  "We couldn't finish checking this bot. It's read-only for now.";
 const SET_ASIDE_NOTICE =
-  "This chat couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.";
+  "This bot couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.";
 const NAMED = [{ ownerUserId: "owner-1", chatId: CHAT_ARTIFACT.id }];
 
 const DONE: ChatMigrationResult = {

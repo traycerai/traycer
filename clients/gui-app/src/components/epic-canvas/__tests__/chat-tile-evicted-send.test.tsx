@@ -108,9 +108,7 @@ describe("a message sent to a chat the pool serves because its host dropped the 
       await mountOnThePool(POOL_VIEWER_ACCESS, source);
 
       expect(screen.getByText("Read-only viewer.")).not.toBeNull();
-      expect(
-        screen.getByRole("button", { name: "Clone agent" }),
-      ).not.toBeNull();
+      expect(screen.getByRole("button", { name: "Clone" })).not.toBeNull();
       expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
       putInComposer(FIRST_TEXT);
       expect(screen.queryByRole("button", { name: "Send" })).toBeNull();

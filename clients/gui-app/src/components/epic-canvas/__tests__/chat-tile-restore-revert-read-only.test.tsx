@@ -36,7 +36,7 @@ vi.mock("@/providers/use-resolved-theme", () => ({
   useResolvedTheme: () => ({ resolvedTheme: "dark", themePreset: "neutral" }),
 }));
 
-const UPDATING_NOTICE = "This chat is read-only until its update finishes.";
+const UPDATING_NOTICE = "This bot is read-only until its update finishes.";
 const AGENT_NOTICE =
   "Agents take their work from their bot. Message the bot instead.";
 

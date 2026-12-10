@@ -1405,6 +1405,9 @@ function fakeEpicStoreState() {
         ]),
       ),
     },
+    // The task panel's chat census reads Deleted artifacts too, which this
+    // fake has none of.
+    deletedArtifacts: { allIds: [], byId: {} },
   };
 }
 
@@ -6879,7 +6882,7 @@ describe("chat row archive", () => {
     const turnItem = dropdownItem("archive-item-chat-root");
     expect(isMenuItemUnavailable(turnItem)).toBe(true);
     expect(tooltipTextIn(turnItem)).toBe(
-      "Can't archive while this agent is working. Stopping it ends a turn, but not a detached subagent or workflow. Wait for it to go idle, or stop it, then archive.",
+      "Can't archive while this bot is working. Stopping it ends a turn, but not a detached subagent or workflow. Wait for it to go idle, or stop it, then archive.",
     );
     // The `turn` TIER is not "a turn is running": `chatActivityIndicator` maps
     // a detached subagent or workflow outliving its turn into it, and
@@ -6892,7 +6895,7 @@ describe("chat row archive", () => {
     view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
     const bgItem = dropdownItem("archive-item-chat-root");
     expect(tooltipTextIn(bgItem)).toBe(
-      "Can't archive while this agent has background items running. Stopping the agent won't clear them — wait for them to finish, or stop them in its conversation.",
+      "Can't archive while this bot has background items running. Stopping the bot won't clear them — wait for them to finish, or stop them in its conversation.",
     );
     // The background arm must never advertise stopping the AGENT as the
     // remedy. `stopActiveTurn()` early-returns with no turn running, and this

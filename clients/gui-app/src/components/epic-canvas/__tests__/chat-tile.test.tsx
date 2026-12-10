@@ -4621,7 +4621,9 @@ describe("<ChatTile />", () => {
     ).toBeTruthy();
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByTestId("composer-editor")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Clone agent" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /^Clone( agent)?$/ }),
+    ).toBeNull();
     expect(
       useComposerDraftStore.getState().drafts[CHAT_ARTIFACT.id]?.content,
     ).toEqual(draftBefore);
@@ -4649,7 +4651,7 @@ describe("<ChatTile />", () => {
     expect(screen.getByTestId("chat-tile").textContent).toContain(
       "This agent lives on Test host, which is offline — showing the last published copy.",
     );
-    expect(screen.getByRole("button", { name: "Clone agent" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
     expect(
       __getChatSessionRegistryForTests()
         .listHandles()
@@ -5106,7 +5108,7 @@ describe("<ChatTile />", () => {
     expect(screen.getByTestId("chat-tile").textContent).toContain(
       "This agent belongs to Ada Lovelace — showing the last published copy.",
     );
-    expect(screen.getByRole("button", { name: "Clone agent" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
   });
 
   it("holds an open pool view when owner discovery becomes inconclusive", async () => {
@@ -5358,14 +5360,16 @@ describe("<ChatTile />", () => {
         .callbacks()
         .onWindowedSnapshot(poolWindowedSnapshot(undefined));
     });
-    expect(screen.queryByText("This agent hasn't loaded yet.")).toBeNull();
+    expect(
+      screen.queryByText(/^This (agent|bot|thread) hasn't loaded yet\.$/),
+    ).toBeNull();
     expect(screen.getByText("Windowed pool message")).toBeTruthy();
     expect(
       screen.getByText(
         "This agent lives on Test host, which is offline — showing the last published copy. Sending resumes when that host is back.",
       ),
     ).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Clone agent" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
   });
 
   it.each([
@@ -6683,7 +6687,7 @@ describe("<ChatTile />", () => {
         "Another owner",
       );
     });
-    expect(screen.getByText("This agent could not be identified")).toBeTruthy();
+    expect(screen.getByText("This bot could not be identified")).toBeTruthy();
     expect(useAppLocalNotificationsStore.getState().orderedIds).toEqual(before);
   });
 
@@ -6720,7 +6724,9 @@ describe("<ChatTile />", () => {
       );
     });
     await settleLegendList();
-    expect(screen.queryByText("This agent could not be identified")).toBeNull();
+    expect(
+      screen.queryByText(/^This (agent|bot|thread) could not be identified$/),
+    ).toBeNull();
     expect(screen.getByText("Team chat on the pool")).toBeTruthy();
     expect(first).toMatchObject({
       hostId: POOL_HOST_ID,
@@ -7344,7 +7350,7 @@ describe("<ChatTile />", () => {
         "Could not confirm",
       );
     });
-    expect(screen.getByText("This agent could not be identified")).toBeTruthy();
+    expect(screen.getByText("This bot could not be identified")).toBeTruthy();
     expect(
       useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId[
         node.instanceId
@@ -8799,7 +8805,7 @@ describe("<ChatTile />", () => {
 
     expect(
       await screen.findByText(
-        "This chat is read-only until its update finishes.",
+        "This bot is read-only until its update finishes.",
       ),
     ).not.toBeNull();
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
@@ -8996,9 +9002,7 @@ describe("<ChatTile />", () => {
         expect(chatHarness.sent).toHaveLength(0);
       } else {
         expect(screen.getByText("Read-only viewer.")).not.toBeNull();
-        expect(
-          screen.getByRole("button", { name: "Clone agent" }),
-        ).not.toBeNull();
+        expect(screen.getByRole("button", { name: "Clone" })).not.toBeNull();
         expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
       }
     },
@@ -11123,7 +11127,7 @@ describe("<ChatTile />", () => {
         "steer-settings-conflict-dialog",
       );
       expect(dialog.textContent).toContain(
-        "This agent can't take images while its turn is running.",
+        "This bot can't take images while its turn is running.",
       );
       expect(chatHarness.sent.at(-1)).toBe(first);
 
@@ -12234,7 +12238,7 @@ describe("<ChatTile />", () => {
 
     const dialog = await screen.findByTestId("steer-settings-conflict-dialog");
     expect(dialog.textContent).toContain(
-      "This agent can't take images while its turn is running.",
+      "This bot can't take images while its turn is running.",
     );
     expect(chatHarness.sent.at(-1)).toBe(first);
 
@@ -13318,7 +13322,7 @@ describe("<ChatTile />", () => {
 
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
     expect(screen.getByText("Read-only viewer.")).not.toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Clone agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Clone" }));
     expect(await screen.findByLabelText("Fork agent title")).not.toBeNull();
     expect(chatHarness.sent).toHaveLength(0);
   });
@@ -13367,7 +13371,7 @@ describe("<ChatTile />", () => {
     expect(screen.queryByRole("button", { name: "Skip" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
     expect(screen.getByText("Read-only viewer.")).not.toBeNull();
-    expect(screen.getByRole("button", { name: "Clone agent" })).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Clone" })).not.toBeNull();
     expect(chatHarness.sent).toHaveLength(0);
   });
 
@@ -13693,7 +13697,7 @@ describe("<ChatTile />", () => {
       screen.queryByRole("button", { name: "Steer queued message now" }),
     ).toBeNull();
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Clone agent" })).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Clone" })).not.toBeNull();
     expect(chatHarness.sent).toHaveLength(0);
   });
 

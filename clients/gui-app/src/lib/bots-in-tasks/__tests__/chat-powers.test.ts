@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  CHAT_POWERS_NOTICE,
   chatPowers,
+  chatPowersNotice,
+  SET_ASIDE_REPORT_CONTEXT,
+  UNCHECKED_REPORT_CONTEXT,
   hasStatedOrKeptRole,
   TEAM_COMPUTER_CHAT_POWERS,
   type ChatPowersFacts,
@@ -268,5 +272,68 @@ describe("hasStatedOrKeptRole", () => {
         result: { ...DONE, sortsChats: false, kindlessAreUpdating: true },
       }),
     ).toBe(false);
+  });
+});
+
+describe("chatPowersNotice", () => {
+  it.each([
+    ["unknown", "This bot is read-only until Traycer has checked it."],
+    [
+      "older",
+      "This bot is on another computer, which runs an older Traycer. Update Traycer there to use it from here.",
+    ],
+    [
+      "unchecked",
+      "We couldn't finish checking this bot. It's read-only for now.",
+    ],
+    ["updating", "This bot is read-only until its update finishes."],
+    [
+      "set-aside",
+      "This bot couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.",
+    ],
+  ] as const)("names a bot in the %s notice", (powers, text) => {
+    expect(chatPowersNotice(powers, "bot")).toBe(text);
+  });
+
+  it("names a thread, and swaps nothing but the noun", () => {
+    for (const powers of [
+      "unknown",
+      "older",
+      "unchecked",
+      "updating",
+      "set-aside",
+    ] as const) {
+      expect(chatPowersNotice(powers, "thread")).toBe(
+        chatPowersNotice(powers, "bot").replace("bot", "thread"),
+      );
+    }
+    expect(chatPowersNotice("updating", "thread")).toBe(
+      "This thread is read-only until its update finishes.",
+    );
+  });
+
+  it("reads the table of notices as an agent, the word for a chat of unsettled kind", () => {
+    expect(CHAT_POWERS_NOTICE.unknown).toBe(
+      "This agent is read-only until Traycer has checked it.",
+    );
+    expect(CHAT_POWERS_NOTICE.unchecked).toBe(
+      "We couldn't finish checking this agent. It's read-only for now.",
+    );
+    expect(CHAT_POWERS_NOTICE.updating).toBe(
+      "This agent is read-only until its update finishes.",
+    );
+    expect(CHAT_POWERS_NOTICE["set-aside"]).toBe(
+      "This agent couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.",
+    );
+    expect(CHAT_POWERS_NOTICE.older).toBe(chatPowersNotice("older", "agent"));
+  });
+
+  it("titles the two reports with the agent word", () => {
+    expect(SET_ASIDE_REPORT_CONTEXT.title).toBe(
+      "This agent couldn't be updated",
+    );
+    expect(UNCHECKED_REPORT_CONTEXT.title).toBe(
+      "Couldn't finish checking this agent",
+    );
   });
 });

@@ -10,13 +10,14 @@
  * are stood in (`chat-tree-host-mocks`).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, renderHook, screen } from "@testing-library/react";
+import { cleanup, render, renderHook, screen } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { chatTreeLayout } from "@/__tests__/chat-tree-virtual-layout";
+import { AgentPowersMark } from "@/components/epic-canvas/sidebar/agent-powers-mark";
 import { useAgentPowersMark } from "@/components/epic-canvas/sidebar/use-agent-powers-mark";
 import {
-  CHAT_POWERS_NOTICE,
   CHAT_POWERS_ROW_LINE,
+  chatPowersNotice,
   type ChatPowers,
 } from "@/lib/bots-in-tasks/chat-powers";
 import { handleHostIds } from "@/lib/registries/epic-session-registry";
@@ -176,14 +177,14 @@ describe("an Agents-tree row whose chat is read-only or set aside", () => {
     {
       chat: "chat-bare",
       result: null,
-      notice: CHAT_POWERS_NOTICE.unknown,
+      notice: chatPowersNotice("unknown", "bot"),
     },
     {
       chat: "chat-set-aside",
       result: {
         setAsideChatIds: [{ ownerUserId: "x", chatId: "chat-set-aside" }],
       },
-      notice: CHAT_POWERS_NOTICE["set-aside"],
+      notice: chatPowersNotice("set-aside", "bot"),
     },
   ] as const)(
     "says the chat's own notice in $chat's tooltip",
@@ -323,5 +324,77 @@ describe("useAgentPowersMark", () => {
       powers: null,
       line: null,
     });
+  });
+});
+
+describe("AgentPowersMark's tooltip names the chat by its kind", () => {
+  function markOf(chatId: string, powers: Exclude<ChatPowers, "full">) {
+    const opened = openChatSession(SEEDED);
+    session = opened;
+    const { chats } = opened.store.getState();
+    opened.store.setState({
+      chats: {
+        ...chats,
+        byId: {
+          ...chats.byId,
+          "chat-bot": { ...chats.byId["chat-bot"], chatKind: "bot" },
+          "chat-bare": { ...chats.byId["chat-bare"], chatKind: "thread" },
+        },
+      },
+    });
+    render(
+      <TooltipProvider>
+        <EpicSessionContext.Provider value={opened}>
+          <AgentPowersMark
+            powers={powers}
+            chatId={chatId}
+            testId="powers-mark"
+          />
+        </EpicSessionContext.Provider>
+      </TooltipProvider>,
+    );
+  }
+
+  async function tooltipTexts(): Promise<readonly (string | null)[]> {
+    const user = userEvent.setup({ delay: null });
+    await user.hover(screen.getByTestId("powers-mark"));
+    return (await screen.findAllByRole("tooltip")).map(
+      (tip) => tip.textContent,
+    );
+  }
+
+  it.each([
+    ["chat-bot", "bot"],
+    ["chat-bare", "thread"],
+  ] as const)(
+    "says %s is a %s in the read-only notices",
+    async (chatId, kind) => {
+      markOf(chatId, "updating");
+      expect(await tooltipTexts()).toContain(
+        chatPowersNotice("updating", kind),
+      );
+      expect(await tooltipTexts()).toContain(
+        `This ${kind} is read-only until its update finishes.`,
+      );
+    },
+  );
+
+  it("says the set-aside notice with the bot", async () => {
+    markOf("chat-bot", "set-aside");
+    expect(await tooltipTexts()).toContain(
+      "This bot couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.",
+    );
+  });
+
+  it("says agent for a chat the task holds no row for, and draws nothing for no powers", async () => {
+    markOf("chat-missing", "unchecked");
+    expect(await tooltipTexts()).toContain(
+      "We couldn't finish checking this agent. It's read-only for now.",
+    );
+    cleanup();
+    render(
+      <AgentPowersMark powers={null} chatId="chat-bot" testId="powers-mark" />,
+    );
+    expect(screen.queryByTestId("powers-mark")).toBeNull();
   });
 });

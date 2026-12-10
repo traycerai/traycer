@@ -616,7 +616,9 @@ describe("a chat whose stated kind is agent", () => {
     render(<ChatLowerInteractionSurfaces {...agentProps(true)} />);
 
     expect(screen.getByText(AGENT_NOTICE)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Clone agent" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /^Clone( agent)?$/ }),
+    ).toBeNull();
     expect(screen.queryByTestId("composer-stub")).toBeNull();
   });
 });
