@@ -130,6 +130,16 @@ function transcript(): ChatMessage[] {
           markdown: `Old answer ${String(exchange)}, written before bots in tasks, in the classic view.`,
           isStreaming: false,
         },
+        // The last old answer also holds a message to the person, which the
+        // classic Detailed view draws as plain text, not as a card.
+        ...(exchange === OLD_EXCHANGES - 1
+          ? [
+              bubbleSend(
+                "old-message-to-person",
+                "Old message to you, sent before bots in tasks.",
+              ),
+            ]
+          : []),
       ],
     });
   }

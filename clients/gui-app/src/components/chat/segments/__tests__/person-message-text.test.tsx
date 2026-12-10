@@ -1,0 +1,284 @@
+/**
+ * A bot's message to the person in the Detailed view is the bot's own words as
+ * plain text: no card, header, time or chevron. What the card said besides the
+ * words stays as small lines beneath, only when there is something to say.
+ * A message to an agent, and the row variant, keep the card.
+ */
+import {
+  cleanup,
+  render as rtlRender,
+  screen,
+  within,
+} from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactNode } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import type { AgentMessageDelivery } from "@traycer/protocol/persistence/epic/content-blocks";
+import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
+import { deriveToolInputSummary } from "@traycer/protocol/host/agent/gui/tool-input-summary";
+import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
+import { chatFindA2ASendBodyUnitId } from "@/components/chat/chat-find-projection";
+import { ToolSegment } from "@/components/chat/segments/tool-segment";
+import { SPOKEN_TEXT_ATTR } from "@/lib/speech/spoken-reply-dom";
+import { useToolOpenStore } from "@/stores/chats/tool-open-store";
+
+vi.mock("@/hooks/host/use-host-directory-entry", () => ({
+  useHostDirectoryEntry: () => null,
+}));
+
+vi.mock("@/hooks/host/use-host-query", () => ({
+  useHostQuery: () => ({ data: undefined }),
+}));
+
+vi.mock("@/hooks/host/use-tab-host-client", () => ({
+  useTabHostClient: () => null,
+  useMaybeTabHostClient: () => null,
+}));
+
+vi.mock("@/lib/epic-selectors", () => ({
+  useRegisteredEpicLiveAgents: () => [],
+  useEpicAgentReference: (referenceId: string) =>
+    referenceId === "agent-receiver-1"
+      ? {
+          id: "agent-receiver-1",
+          parentId: null,
+          title: "Reviewer",
+          hostId: "host-1",
+        }
+      : null,
+  useMaybeOpenEpicId: () => "epic-1",
+}));
+
+vi.mock("@/providers/use-open-epic-handle", () => ({
+  useMaybeOpenEpicHandle: () => ({ epicId: "epic-1" }),
+}));
+
+vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
+  useEpicTileNavigation: () => ({ openTile: vi.fn() }),
+}));
+
+vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
+  useTabHostId: () => "active-host-1",
+}));
+
+const SEGMENT_ID = "person-message-1";
+const TOOL_NAME = "traycer_a2a/traycer_send_message";
+const MESSAGE =
+  "I **finished** the change; see [the diff](https://example.com).";
+const REFUSAL_SENTENCE =
+  "not reachable from this host: host h-1 belongs to someone else";
+
+interface SendOptions {
+  readonly receiver?: string;
+  readonly variant?: "card" | "row";
+  readonly error?: string | null;
+  readonly isStreaming?: boolean;
+  readonly endState?: "superseded" | "interrupted" | null;
+  readonly expectReply?: boolean;
+  readonly delivery?: AgentMessageDelivery | null;
+}
+
+function render(ui: ReactNode) {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return rtlRender(
+    <QueryClientProvider client={queryClient}>
+      <ChatExpansionTestProviders tileInstanceId="person-message-test-tile">
+        {ui}
+      </ChatExpansionTestProviders>
+    </QueryClientProvider>,
+  );
+}
+
+function renderSend(options: SendOptions) {
+  const receiver = options.receiver ?? COURIER_PERSON_RECIPIENT;
+  const expectReply = options.expectReply ?? false;
+  const input = {
+    toAgentId: receiver,
+    message: MESSAGE,
+    responseId: null,
+    expectReply,
+  };
+  return render(
+    <ToolSegment
+      headerFindUnitId={null}
+      id={SEGMENT_ID}
+      toolName={TOOL_NAME}
+      inputSummary={deriveToolInputSummary(TOOL_NAME, input)}
+      inputDetail={deriveToolInputDetail(TOOL_NAME, input)}
+      imageResults={[]}
+      error={options.error ?? null}
+      agentMessageSend={{
+        receiverAgentId: receiver,
+        message: MESSAGE,
+        responseId: null,
+        expectReply,
+      }}
+      managedCommand={null}
+      artifact={null}
+      mcpApp={null}
+      feedbackDraft={null}
+      sandbox={null}
+      agentMessageReceipt={null}
+      agentMessageDelivery={options.delivery ?? null}
+      isStreaming={options.isStreaming ?? false}
+      endState={options.endState ?? null}
+      stopped={false}
+      progress={null}
+      backgroundOutput={null}
+      backgroundTask={false}
+      startedAt={1_700_000_000_000}
+      durationMs={null}
+      variant={options.variant ?? "card"}
+    />,
+  );
+}
+
+function delivery(state: AgentMessageDelivery["state"]): AgentMessageDelivery {
+  return {
+    targetHostId: "host-2",
+    eventId: "evt-1",
+    state,
+    targetHostOffline: false,
+  };
+}
+
+function root(): HTMLElement {
+  return screen.getByTestId("person-message-text");
+}
+
+afterEach(() => {
+  useToolOpenStore.getState().reset("default");
+  cleanup();
+});
+
+describe("a message to the person, in the card variant", () => {
+  it("is the message as plain text, with no card, header, time, chevron or copy button", () => {
+    renderSend({});
+
+    const text = root();
+    expect(within(text).getByText("finished").tagName).toBe("STRONG");
+    expect(
+      within(text).getByRole("link", { name: "the diff" }).getAttribute("href"),
+    ).toBe("https://example.com");
+    expect(text.textContent).toBe("I finished the change; see the diff.");
+    expect(screen.queryByText("Message to you")).toBeNull();
+    expect(screen.queryByText("Sent message")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy message" })).toBeNull();
+    // No card around it: nothing here carries a border, and the sr-only
+    // "Sent message" label of the card is not drawn.
+    expect(text.className).not.toContain("border");
+    expect(text.querySelector('[class*="border"]')).toBeNull();
+  });
+
+  it("is read aloud with the turn, found by the chat's find, and quotable", () => {
+    renderSend({});
+
+    const spoken = root().querySelector(`[${SPOKEN_TEXT_ATTR}]`);
+    if (spoken === null) throw new Error("expected the spoken text wrapper");
+    expect(spoken.getAttribute("data-chat-find-unit")).toBe(
+      chatFindA2ASendBodyUnitId(SEGMENT_ID),
+    );
+    expect(spoken.className).toContain("text-ui");
+    expect(spoken.className).toContain("leading-7");
+    expect(
+      spoken.querySelector(".md-prose")?.hasAttribute("data-quotable"),
+    ).toBe(true);
+  });
+});
+
+describe("what a message to the person says beyond its words", () => {
+  it("says nothing for a settled, delivered send", () => {
+    renderSend({ delivery: delivery("delivered") });
+
+    // The words alone: one child, no status, note, refusal or error line.
+    expect(root().children).toHaveLength(1);
+  });
+
+  it("shows a live pulse while it is still sending", () => {
+    renderSend({ isStreaming: true });
+
+    expect(within(root()).getByLabelText("Tool running")).toBeTruthy();
+    expect(within(root()).queryByText(/^error$/i)).toBeNull();
+  });
+
+  it("shows the error badge and the error text when the send failed", () => {
+    renderSend({ error: "the host dropped the call" });
+
+    expect(within(root()).getByText(/^error$/i)).toBeTruthy();
+    expect(within(root()).getByTestId("person-message-error").textContent).toBe(
+      "the host dropped the call",
+    );
+    expect(within(root()).queryByLabelText("Tool running")).toBeNull();
+  });
+
+  it("shows a refusal as its sentence, with no error badge and no error text", () => {
+    renderSend({ error: `traycer_send_message failed: ${REFUSAL_SENTENCE}` });
+
+    expect(within(root()).getByTestId("a2a-send-refusal").textContent).toBe(
+      REFUSAL_SENTENCE,
+    );
+    expect(within(root()).queryByText(/^error$/i)).toBeNull();
+    expect(within(root()).queryByTestId("person-message-error")).toBeNull();
+  });
+
+  it.each(["expired", "failed"] as const)(
+    "shows the not delivered badge and its note when delivery %s",
+    (state) => {
+      renderSend({ delivery: delivery(state) });
+
+      expect(within(root()).getByText("not delivered")).toBeTruthy();
+      expect(within(root()).getByText(/^Not delivered:/)).toBeTruthy();
+    },
+  );
+
+  it("shows the badge once, not beside an error badge, when a failed send also carries an error", () => {
+    renderSend({
+      delivery: delivery("failed"),
+      error: "the host dropped the call",
+    });
+
+    expect(within(root()).queryByText("not delivered")).toBeNull();
+    expect(within(root()).getAllByText(/^error$/i)).toHaveLength(1);
+  });
+
+  it("notes that a reply is expected", () => {
+    renderSend({ expectReply: true });
+
+    expect(within(root()).getByText("Reply expected")).toBeTruthy();
+  });
+
+  it.each([
+    { endState: "superseded", label: "superseded" },
+    { endState: "interrupted", label: "stopped" },
+  ] as const)(
+    "shows the $label badge when the send ended $endState",
+    ({ endState, label }) => {
+      renderSend({ endState });
+
+      expect(within(root()).getByText(label)).toBeTruthy();
+    },
+  );
+});
+
+describe("what keeps its card", () => {
+  it("draws a message to an agent as the card that names its receiver", () => {
+    renderSend({ receiver: "agent-receiver-1" });
+
+    expect(screen.queryByTestId("person-message-text")).toBeNull();
+    expect(screen.getByText("to")).toBeTruthy();
+    expect(screen.getByText("Reviewer")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Sent message/ })).toBeTruthy();
+  });
+
+  it("draws a message to the person in a row as the row, not as plain text", () => {
+    renderSend({ variant: "row" });
+
+    expect(screen.queryByTestId("person-message-text")).toBeNull();
+    expect(screen.getByText("Message to you")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Sent message/ })).toBeTruthy();
+  });
+});

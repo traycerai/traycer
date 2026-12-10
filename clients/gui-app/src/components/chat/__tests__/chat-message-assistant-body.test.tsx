@@ -18,6 +18,7 @@ import {
 } from "@/components/chat/segments/subagent-open-as-chat";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
 import { formatMessageTimeWithSeconds } from "@/lib/relative-time";
 import type { AutonomousResumeTrigger } from "@traycer/protocol/persistence/epic/content-blocks";
@@ -1213,4 +1214,80 @@ describe("AssistantMessageBody decided approvals in a bot's chat", () => {
       expect(screen.getByText("Bash")).toBeTruthy();
     },
   );
+});
+
+describe("AssistantMessageBody, a bot's message to the person in the Detailed view", () => {
+  function sendTo(receiverAgentId: string): ToolSegment {
+    return {
+      id: `send-${receiverAgentId}`,
+      kind: "tool",
+      toolName: "mcp__traycer_a2a__traycer_send_message",
+      inputSummary: null,
+      inputDetail: null,
+      taskTodoItems: null,
+      error: null,
+      agentMessageSend: {
+        receiverAgentId,
+        message: "The migration is done; nothing else is needed.",
+        responseId: null,
+        expectReply: false,
+      },
+      managedCommand: null,
+      agentMessageReceipt: null,
+      agentMessageDelivery: null,
+      botSendReceipt: null,
+      status: "completed",
+      isStreaming: false,
+      endState: null,
+      stopped: false,
+      progress: null,
+      backgroundOutput: null,
+      backgroundTask: false,
+      imageResults: [],
+      artifact: null,
+      mcpApp: null,
+      feedbackDraft: null,
+      startedAt: 1,
+      durationMs: null,
+      parentId: null,
+    };
+  }
+
+  it("shows the message inline as plain text, beside the turn's own text, with no card", () => {
+    render(
+      <AssistantMessageBody
+        turnId={null}
+        {...bodyProps({
+          segments: [TEXT_SEGMENT, sendTo(COURIER_PERSON_RECIPIENT)],
+        })}
+      />,
+    );
+
+    const message = screen.getByTestId("person-message-text");
+    expect(message.textContent).toBe(
+      "The migration is done; nothing else is needed.",
+    );
+    expect(screen.getByText("Here is the answer.")).toBeTruthy();
+    expect(screen.queryByText("Message to you")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Sent message/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy message" })).toBeNull();
+    // Not folded into an activity group either: no group header to open.
+    expect(
+      screen.queryByRole("button", { name: /request|tool call/i }),
+    ).toBeNull();
+  });
+
+  it("keeps a message to an agent as its card", () => {
+    render(
+      <AssistantMessageBody
+        turnId={null}
+        {...bodyProps({
+          segments: [TEXT_SEGMENT, sendTo("agent-receiver-1")],
+        })}
+      />,
+    );
+
+    expect(screen.queryByTestId("person-message-text")).toBeNull();
+    expect(screen.getByRole("button", { name: /Sent message/ })).toBeTruthy();
+  });
 });

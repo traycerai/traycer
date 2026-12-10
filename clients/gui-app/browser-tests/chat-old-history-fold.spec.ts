@@ -150,6 +150,56 @@ test("pressing the fold opens the old answers and pressing it again closes them"
   await expect(fold(page)).toHaveCount(1);
 });
 
+const OLD_MESSAGE_TO_PERSON = "Old message to you, sent before bots in tasks.";
+
+test("an old message to the person reads as plain text in the classic view, with no card", async ({
+  page,
+}) => {
+  await openFixture(page, 0);
+
+  // The new bubble reply is a message to her too; it is the old one asked for.
+  const message = page
+    .getByTestId("person-message-text")
+    .filter({ hasText: OLD_MESSAGE_TO_PERSON });
+  await expect(message).toHaveCount(1);
+  await expect(message).toHaveText(OLD_MESSAGE_TO_PERSON);
+  await expect(page.getByText("Message to you", { exact: true })).toHaveCount(
+    0,
+  );
+  await expect(page.getByRole("button", { name: /Sent message/ })).toHaveCount(
+    0,
+  );
+  await expect(fold(page)).toHaveCount(0);
+});
+
+test("inside the opened Earlier conversation the old message to the person reads as plain text", async ({
+  page,
+}) => {
+  await openFixture(page, 0);
+  await setOldHistory(page, "folded");
+  await expect(fold(page)).toHaveCount(1);
+  await foldHasSettled(page);
+  // Folded, the old rows, and the message in them, are not drawn.
+  await expect(page.getByText(OLD_MESSAGE_TO_PERSON)).toHaveCount(0);
+
+  const toggle = fold(page).getByRole("button");
+  const point = await centreOf(toggle);
+  await page.mouse.click(point.x, point.y);
+  await expect(toggle).toHaveAttribute("data-state", "open");
+
+  const message = page
+    .getByTestId("person-message-text")
+    .filter({ hasText: OLD_MESSAGE_TO_PERSON });
+  await expect(message).toBeVisible();
+  await expect(message).toHaveText(OLD_MESSAGE_TO_PERSON);
+  await expect(page.getByText("Message to you", { exact: true })).toHaveCount(
+    0,
+  );
+  await expect(page.getByRole("button", { name: /Sent message/ })).toHaveCount(
+    0,
+  );
+});
+
 /** The number in the first visible old answer, or in the new replies. */
 async function visibleNumbers(
   page: Page,
