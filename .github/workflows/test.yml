@@ -717,12 +717,8 @@ jobs:
           set -euo pipefail
           base="$(scripts/ci-last-green-sha.sh test.yml "$BRANCH" "$BEFORE")"
           echo "sha=${base}" >> "$GITHUB_OUTPUT"
-      # What the credential tests read: the credential store in `protocol`
-      # (`protocol/src/config/credentials*`, code and tests, and the four
-      # modules it imports for the platform: process liveness, the Windows
-      # process tools, the no-follow read and the paths) and the Desktop
-      # store and its watcher (`clients/desktop/src/electron-main/auth/`, code
-      # and tests), the root files every project reads, and this workflow.
+      # Credential code, its desktop consumers and shared dependencies, plus
+      # the test setup and root configuration used to run the suites.
       # `-z --no-renames`, as every path list a CI decision reads. A push with
       # no usable base and a manual run always run the tests.
       - name: Does this change touch what the credential tests read?
@@ -734,7 +730,13 @@ jobs:
         run: |
           set -euo pipefail
           case "$EVENT" in
-            pull_request) range="$PR_BASE...HEAD" ;;
+            pull_request)
+              if [ -z "$PR_BASE" ] || ! git cat-file -e "$PR_BASE^{commit}" 2>/dev/null; then
+                echo "run=true" >> "$GITHUB_OUTPUT"
+                echo "No usable pull request base: running the credential tests."
+                exit 0
+              fi
+              range="$PR_BASE...HEAD" ;;
             push)
               if [ -z "$PUSH_BASE" ] || ! git cat-file -e "$PUSH_BASE^{commit}" 2>/dev/null; then
                 echo "run=true" >> "$GITHUB_OUTPUT"
@@ -748,9 +750,11 @@ jobs:
               exit 0 ;;
           esac
           relevant=$(git diff -z --name-only --no-renames "$range" | tr '\0' '\n' | awk '
-            /^protocol\/src\/config\/(__tests__\/(fixtures\/)?)?credentials/ ||
-            /^protocol\/src\/config\/(process-liveness|windows-process-tools|host-update-attempt-fs|paths)\.ts$/ ||
-            /^clients\/desktop\/src\/electron-main\/auth\// ||
+            /^protocol\/src\/config\// ||
+            /^clients\/shared\/(auth|platform|test-fixtures)\// ||
+            /^clients\/desktop\/src\/electron-main\/(auth|ipc|desktop-state|windows|app|__tests__)\// ||
+            /^(protocol|clients\/desktop)\/vitest[^/]*\.ts$/ ||
+            /^scripts\/(vitest-run-temp|test-worker-environment|test-poll-lasts-its-test)\.ts$/ ||
             /^(package\.json|bun\.lock|nx\.json|tsconfig[^\/]*\.json)$/ ||
             /^\.github\/workflows\/test\.yml$/ { print }
           ')
@@ -798,9 +802,8 @@ jobs:
       )
       && !cancelled()
     runs-on: windows-latest
-    # About four and a half minutes, and a minute and a half more when the
-    # credential steps run.
-    timeout-minutes: 15
+    # Keep the previous default allowance for cold and blackhole dispatches.
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 360 || 15 }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
