@@ -1091,6 +1091,58 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     ).toEqual(["cold_keep", "dev_live"]);
   });
 
+  it("clears a site's cookies on the hosts under it and carries their removal home", async () => {
+    const delivered: RemotePartitionObservedDelta[] = [];
+    makeNetworks({
+      userId: () => "user-a",
+      entries: new Map(),
+      delivered,
+      online: () => true,
+      onPortOpen: () => undefined,
+    });
+    const coldPartition = remotePartitionFor("user-a", "cold-home");
+    await recordRemotePartition({
+      userId: "user-a",
+      hostId: "cold-home",
+      partition: coldPartition,
+    });
+    const coldSession = getOrCreateSession(coldPartition);
+    coldSession.seed(
+      makeCookie({ name: "www_sid", domain: "www.clear-me.test" }),
+    );
+    coldSession.seed(
+      makeCookie({ name: "www_live", domain: "www.clear-me.test" }),
+    );
+    // A page that writes `www_live` straight back, as above.
+    const remove = coldSession.cookies.remove;
+    coldSession.cookies.remove = async (url, name) => {
+      if (name !== "www_live") await remove(url, name);
+    };
+
+    await clearRemoteSiteForUser("user-a", "clear-me.test");
+
+    expect(delivered).toMatchObject([
+      {
+        hostId: "cold-home",
+        delta: {
+          domain: "clear-me.test",
+          cookies: [{ domain: "www.clear-me.test", name: "www_live" }],
+          removedKeys: [
+            {
+              domain: "www.clear-me.test",
+              name: "www_sid",
+              path: "/",
+              valueDigest: null,
+            },
+          ],
+        },
+      },
+    ]);
+    expect(
+      (await coldSession.cookies.get({})).map((cookie) => cookie.name),
+    ).toEqual(["www_live"]);
+  });
+
   it("carries a clear's removals to the home straight after the partition's first attach, once and naming no value", async () => {
     const entries = new Map<string, HostDirectoryEntry>([
       [

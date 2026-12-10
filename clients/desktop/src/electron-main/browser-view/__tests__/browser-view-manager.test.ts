@@ -10204,10 +10204,14 @@ describe("BrowserViewManager last-tab cookie observer flush (RT-5B)", () => {
       [];
     const observer = new BrowserCookieChangeObserver({
       cookies: {
-        get: async (filter) =>
-          jarCookies.filter((cookie) =>
-            matchesDomainFilter(cookie.domain ?? "", filter.domain),
-          ),
+        get: async (filter) => {
+          const domain = filter.domain;
+          return domain === undefined
+            ? [...jarCookies]
+            : jarCookies.filter((cookie) =>
+                matchesDomainFilter(cookie.domain ?? "", domain),
+              );
+        },
         on: (_event, listener) => {
           cookieListenerRef.current = listener;
         },

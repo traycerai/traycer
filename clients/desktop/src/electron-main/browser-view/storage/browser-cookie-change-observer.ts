@@ -1,4 +1,4 @@
-import type { Cookie } from "electron";
+import type { Cookie, CookiesGetFilter } from "electron";
 import type {
   BrowserCookieKey,
   BrowserPrimaryProfileDelta,
@@ -6,18 +6,18 @@ import type {
   BrowserStorageCookie,
 } from "@traycer/protocol/host/browser/contracts";
 import { browserCookieValueDigest } from "@traycer/protocol/host/browser/cookie-value-digest";
-import {
-  cookieDomainInScope,
-  cookieJarHost,
-  registrableDomain,
-} from "@traycer/protocol/host/browser/registrable-domain";
+import { registrableDomain } from "@traycer/protocol/host/browser/registrable-domain";
 import {
   describeLogError,
   isDebugEnabled,
   log,
   sanitizeLogFields,
 } from "../../app/logger";
-import { browserStorageCookies, cookieKeyId } from "./browser-storage-state";
+import {
+  browserJarCookies,
+  browserStorageCookies,
+  cookieKeyId,
+} from "./browser-storage-state";
 
 /**
  * Watches one persistent browser partition for cookie changes and turns them
@@ -43,7 +43,7 @@ import { browserStorageCookies, cookieKeyId } from "./browser-storage-state";
 
 /** The slice of Electron's `Session["cookies"]` this observer needs. */
 export interface BrowserCookieChangeSource {
-  get(filter: { readonly domain: string }): Promise<Cookie[]>;
+  get(filter: CookiesGetFilter): Promise<Cookie[]>;
   on(
     event: "changed",
     listener: (
@@ -778,15 +778,10 @@ export class BrowserCookieChangeObserver {
     removedKeys: ReadonlyMap<string, BrowserPrimaryProfileRemovedCookieKey>,
     issuedAt: number,
   ): Promise<BrowserPrimaryProfileDelta> {
-    // `get({ domain })` already answers with the domain and its subdomains;
-    // the domain-match filter is what proves that to the reader, and drops
-    // anything Chromium's looser matching might add. A cookie the shell cannot
-    // normalise is skipped by `browserStorageCookies` rather than thrown on:
+    // A cookie the shell cannot normalise is skipped rather than thrown on:
     // this whole delta - the removedKeys that carry the logout evidence
     // included - would otherwise be lost to one unrepresentable cookie.
-    const cookies = browserStorageCookies(
-      await this.options.cookies.get({ domain: cookieJarHost(domain) }),
-    ).filter((cookie) => cookieDomainInScope(cookie.domain, domain));
+    const cookies = await browserJarCookies(domain, this.options.cookies);
     return {
       domain,
       cookies: [...cookies],

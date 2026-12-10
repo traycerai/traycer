@@ -961,6 +961,25 @@ describe("observed sign-in ownership rule", () => {
     expect(harness.jar.names()).toEqual(["sid"]);
   });
 
+  it("refuses a desktop-owned name the jar holds on a host under the site", async () => {
+    const harness = new ObservedApplyHarness();
+    harness.jar.seed(
+      seededCookie({
+        name: "sid",
+        value: "desktop-session",
+        domain: "accounts.example.com",
+      }),
+    );
+
+    const shadow = await harness.applyFrame([
+      observedCookie({ name: "sid", domain: ".example.com", expires: -1 }),
+    ]);
+
+    expect(shadow.ownedByDesktopCookies).toBe(1);
+    expect(shadow.appliedCookies).toBe(0);
+    expect(harness.jar.names()).toEqual(["sid"]);
+  });
+
   it("hands back the claim over a key the jar refused, instead of keeping a right to a cookie nobody wrote", async () => {
     // Chromium refuses cookies the applier cannot predict from the wire alone.
     // The claim is taken BEFORE the write (which is what stops the applier's
