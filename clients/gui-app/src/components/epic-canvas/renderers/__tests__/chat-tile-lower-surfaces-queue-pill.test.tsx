@@ -355,7 +355,7 @@ const TURN_ERROR_SENTENCE =
   "Held because the last turn failed. Resume to send it.";
 const HOLD_REASON = "Queue paused while routing recovers the failed turn.";
 const RESTAMP_REASON =
-  "Queue paused: this message's settings are not supported on the provider the agent switched to, so it was left on the previous one. Resume it to run it anyway.";
+  "Queue paused: this message's settings are not supported on the provider the chat switched to, so it was left on the previous one. Resume it to run it anyway.";
 
 const SETTINGS: ChatRunSettings = {
   ultracode: false,
@@ -544,7 +544,11 @@ describe("queue pill tooltip through the tile, routing pause", () => {
 
     const [heldRow, rejectedRow] = rows();
     expect(tooltipTextNear(badgeOf(rejectedRow))).toBe(ROUTING_SENTENCE);
-    expect(within(rejectedRow).getByText(RESTAMP_REASON)).not.toBeNull();
+    expect(
+      within(rejectedRow).getByText(
+        "Queue paused: this message's settings are not supported on the provider the agent switched to, so it was left on the previous one. Resume it to run it anyway.",
+      ),
+    ).not.toBeNull();
     expect(rejectedRow.textContent).not.toContain("runs when routing finishes");
     expect(tooltipTextNear(badgeOf(rejectedRow))).not.toContain(
       "runs when routing finishes",

@@ -883,7 +883,7 @@ describe("useStripTabItem through a bare presentation", () => {
 
     await waitFor(() => {
       expect(failureToast).toHaveBeenCalledWith(
-        "Couldn't reach the host to rename the epic.",
+        "Couldn't reach the host to rename the task.",
       );
     });
     expect(titleUpdateCalls(requesterFixture.messenger)).toEqual([]);

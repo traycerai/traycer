@@ -172,7 +172,7 @@ describe("<OpeningBehaviorPanel /> side chats", () => {
   it("writes the side-chat placement", () => {
     render(<OpeningBehaviorPanel />);
 
-    choose("Side chats", "In this pane");
+    choose("Side conversations", "In this pane");
 
     expect(useSettingsStore.getState().tilePlacement.sideChat).toBe("tab");
   });

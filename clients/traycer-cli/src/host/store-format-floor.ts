@@ -713,7 +713,7 @@ function describeFailureReason(reason: ChatDbStampFailureReason): string {
     case "chat-directory-not-a-directory":
       return "the agent entry is not a directory";
     case "unreadable-epic-state-directory":
-      return "the epic-state directory could not be read";
+      return "the task state directory could not be read";
     case "chat-db-not-a-file":
       return "chat.db is not a regular file";
     case "missing-or-invalid-schema-version":

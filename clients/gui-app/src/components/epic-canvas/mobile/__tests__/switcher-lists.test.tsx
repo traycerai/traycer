@@ -292,7 +292,7 @@ vi.mock("@/hooks/notifications/use-notification-indicators-query", () => ({
     return holder.indicators;
   },
 }));
-// Each category list renders its own create row/menu (Agents: New chat,
+// Each category list renders its own create row/menu (Agents: New agent,
 // Terminals: New terminal, Artifacts: a "+" kind menu); stub all three to
 // markers so their own wiring (composer mode, the terminal picker dialog, the
 // artifact-kind dropdown) doesn't need to mount here - this file exercises
@@ -705,11 +705,11 @@ describe("<SwitcherArtifactsList />", () => {
 });
 
 describe("<SwitcherAgentsList />", () => {
-  it("disables New chat when the frozen placement is unavailable", () => {
+  it("disables New agent when the frozen placement is unavailable", () => {
     holder.newChatUnavailable = true;
     render(<SwitcherAgentsList {...PROPS} />);
 
-    const newChat = screen.getByRole("button", { name: "New chat" });
+    const newChat = screen.getByRole("button", { name: "New agent" });
     expect(newChat.hasAttribute("disabled")).toBe(true);
     fireEvent.click(newChat);
     expect(holder.startNewChat).not.toHaveBeenCalled();

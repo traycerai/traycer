@@ -120,7 +120,7 @@ export interface HeldLandingSendsDeps {
 
 export type LandingSendOutcome = "landed" | "given-up";
 
-const CREATE_FAILED = "Couldn't create the epic.";
+const CREATE_FAILED = "Couldn't create the task.";
 
 /** This window's creates in flight, each cancelled at its send's deadline. */
 const deadlines = new Map<string, AbortController>();

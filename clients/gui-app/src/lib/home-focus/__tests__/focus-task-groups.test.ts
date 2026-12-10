@@ -744,7 +744,7 @@ describe("selectTaskGroupBody via labels", () => {
       agentRow({ agentId: "root", title: null, surface: "chat" }),
       agentRow({ agentId: "child", title: "docs", parentId: "root" }),
     ]);
-    expect(chats[1].via).toBe("Chat");
+    expect(chats[1].via).toBe("Agent");
   });
 
   it("falls back to 'Agent' for a parent with no surface either", () => {

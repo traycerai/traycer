@@ -416,7 +416,7 @@ describe("PublishedChatTile - clicked owner identity", () => {
     const notice = screen.getByTestId("published-chat-notice");
     expect(notice.textContent).toContain("This agent could not be identified");
     expect(notice.textContent).toContain(
-      "Another chat in this task shares this one's id, so it could not be opened safely. Try opening it from the list again.",
+      "Another agent in this task shares this one's id, so it could not be opened safely. Try opening it from the list again.",
     );
     expect(notice.textContent).not.toContain("other-owner");
     expect(screen.queryByTestId("chat-tile-session-view")).toBeNull();

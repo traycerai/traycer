@@ -134,7 +134,7 @@ describe("<EpicMigrationModal />", () => {
     };
     view.rerender(tree());
     const modal = await screen.findByRole("dialog", {
-      name: "Migrating your epic",
+      name: "Migrating your task",
     });
     const shell = screen.getByTestId("epic-shell");
     expect(shell.getAttribute("inert")).toBe("");

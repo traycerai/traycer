@@ -4699,7 +4699,7 @@ function useChatTileSessionViewModel(
         },
       });
       if (cancel === null) {
-        toast.error("Couldn't start the side chat. Try again.");
+        toast.error("Couldn't start the side conversation. Try again.");
         return false;
       }
       sideChatCancelsRef.current.add(cancel);

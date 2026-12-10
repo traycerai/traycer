@@ -2065,17 +2065,26 @@ describe("<QueuedMessagePanel /> paused pill by pausedReason", () => {
       expect(row.textContent).not.toContain("Queue paused because");
     });
 
-    it("is drawn under a Paused pill when a routing restamp was rejected", () => {
-      const restampReason =
-        "Queue paused: this message's settings are not supported on the provider the agent switched to, so it was left on the previous one. Resume it to run it anyway.";
-      const row = renderReasonRow(
-        pausedQueue("routing"),
-        promptWithReason("paused", restampReason),
-      );
-
-      expect(badge().textContent).toBe(QUEUED_MESSAGE_PAUSED_LABEL);
-      expect(within(row).getByText(restampReason)).not.toBeNull();
-    });
+    it.each([
+      [
+        "Queue paused: this message's settings are not supported on the provider the chat switched to, so it was left on the previous one. Resume it to run it anyway.",
+        "Queue paused: this message's settings are not supported on the provider the agent switched to, so it was left on the previous one. Resume it to run it anyway.",
+      ],
+      [
+        "This message was accepted but did not start before the chat closed. Resume the queue to send it.",
+        "This message was accepted but did not start before the agent closed. Resume the queue to send it.",
+      ],
+    ])(
+      "shows the current label for a persisted pause reason: %s",
+      (reason, label) => {
+        const row = renderReasonRow(
+          pausedQueue("routing"),
+          promptWithReason("paused", reason),
+        );
+        expect(badge().textContent).toBe(QUEUED_MESSAGE_PAUSED_LABEL);
+        expect(within(row).getByText(label)).not.toBeNull();
+      },
+    );
 
     it("is drawn under a Paused pill for a leftover steer's reason", () => {
       const steerReason =

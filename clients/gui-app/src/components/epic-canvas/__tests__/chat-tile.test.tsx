@@ -7283,7 +7283,7 @@ describe("<ChatTile />", () => {
       ).toBeTruthy();
       expect(
         screen.getByText(
-          "Another chat in this task shares this one's id, so it could not be opened safely. Try opening it from the list again.",
+          "Another agent in this task shares this one's id, so it could not be opened safely. Try opening it from the list again.",
         ),
       ).toBeTruthy();
       expect(

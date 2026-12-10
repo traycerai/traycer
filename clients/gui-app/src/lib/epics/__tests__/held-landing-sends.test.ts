@@ -1691,7 +1691,7 @@ describe("a landing Send on the desktop", () => {
         expect(main.draftIds("w1")).toEqual([DRAFT]);
         expect(JSON.parse(sends.read(recordKey) ?? "null")).toMatchObject({
           status: "failed",
-          failureReason: "Couldn't create the epic.",
+          failureReason: "Couldn't create the task.",
         });
         await elapse(1_001);
         expect(main.draftIds("w1")).toEqual([DRAFT]);

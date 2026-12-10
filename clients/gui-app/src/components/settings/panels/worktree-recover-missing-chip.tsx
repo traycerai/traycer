@@ -36,7 +36,7 @@ const RECOVER_OPTIONS: ReadonlyArray<{
     value: "on",
     label: "Recover",
     description:
-      "When a worktree is gone, the run uses its repository folder. A folder that is gone is removed from the chat.",
+      "When a worktree is gone, the run uses its repository folder. Missing folders are removed from the agent's workspace.",
   },
   {
     value: "off",
