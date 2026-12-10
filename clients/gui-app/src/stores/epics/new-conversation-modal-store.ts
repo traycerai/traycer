@@ -34,7 +34,7 @@ import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 import { isJsonContent } from "@/lib/editor/prosemirror-json";
-import { sameJsonContent } from "@/stores/home/landing-draft-content";
+import { sameDraftHostContent } from "@/stores/home/landing-draft-content";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import { mintSendableComposerDraftId } from "@/lib/drafts/draft-ids";
 import { runSettingsFromDraftEcho } from "@/lib/drafts/draft-write-codec";
@@ -1044,7 +1044,7 @@ function sameNewChatHostContent(
       sameLandingDraftWorkspace(current.workspace, workspace));
   return (
     current.content !== null &&
-    sameJsonContent(current.content, portable.content) &&
+    sameDraftHostContent(current.content, portable.content) &&
     sameNullableChatRunSettings(current.settings, settings) &&
     sameWorkspace
   );

@@ -1,4 +1,3 @@
-import { replaceEqualDeep } from "@tanstack/react-query";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 /**
@@ -12,7 +11,62 @@ export const EMPTY_LANDING_DRAFT_CONTENT: JsonContent = {
   content: [{ type: "paragraph" }],
 };
 
-/** Compare JSON values structurally while preserving array order. */
+/** Preserve the editor's serialized-content comparison. */
 export function sameJsonContent(a: JsonContent, b: JsonContent): boolean {
-  return a === b || replaceEqualDeep(a, b) === a;
+  return a === b || JSON.stringify(a) === JSON.stringify(b);
+}
+
+/** Compare a local draft with a host copy without depending on object key order. */
+export function sameDraftHostContent(a: JsonContent, b: JsonContent): boolean {
+  return sameHostJsonValue(a, b);
+}
+
+function sameHostJsonValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && sameHostJsonArray(a, b);
+  }
+  if (
+    a === null ||
+    b === null ||
+    typeof a !== "object" ||
+    typeof b !== "object" ||
+    !isPlainJsonObject(a) ||
+    !isPlainJsonObject(b)
+  )
+    return false;
+  return sameHostJsonObject(a, b);
+}
+
+function sameHostJsonArray(a: readonly unknown[], b: readonly unknown[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let index = 0; index < a.length; index += 1) {
+    if (!sameHostJsonValue(a[index] ?? null, b[index] ?? null)) return false;
+  }
+  return true;
+}
+
+function sameHostJsonObject(a: object, b: object): boolean {
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  let matched = 0;
+  for (const key of aKeys) {
+    const value: unknown = Reflect.get(a, key);
+    // JSON omits undefined object fields on the way to the host.
+    if (value === undefined) continue;
+    if (!Object.prototype.propertyIsEnumerable.call(b, key)) return false;
+    if (!sameHostJsonValue(value, Reflect.get(b, key))) return false;
+    matched += 1;
+  }
+  if (matched === bKeys.length) return true;
+  let visible = 0;
+  for (const key of bKeys) {
+    if (Reflect.get(b, key) !== undefined) visible += 1;
+  }
+  return matched === visible;
+}
+
+function isPlainJsonObject(value: object): boolean {
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return prototype === null || prototype === Object.prototype;
 }

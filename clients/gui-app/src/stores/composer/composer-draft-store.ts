@@ -40,7 +40,7 @@ import {
   mintSendableComposerDraftId,
 } from "@/lib/drafts/draft-ids";
 import { notifyDraftLocalEdit } from "@/lib/drafts/draft-local-edits";
-import { sameJsonContent } from "@/stores/home/landing-draft-content";
+import { sameDraftHostContent } from "@/stores/home/landing-draft-content";
 import {
   chatDraftAddressFromKey,
   chatDraftKey,
@@ -1517,7 +1517,7 @@ function composerKeepsLocalContent(
 ): boolean {
   return (
     current.generation > current.syncedGeneration ||
-    (existing !== undefined && sameJsonContent(current.content, content))
+    (existing !== undefined && sameDraftHostContent(current.content, content))
   );
 }
 
