@@ -1,4 +1,5 @@
 import type { DraftRuntime } from "@/stores/home/draft-runtime-registry";
+import { sameDraftHostContent } from "@/stores/home/landing-draft-content";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
 import { draftDocumentSchema } from "@traycer/protocol/host/drafts/schemas";
@@ -47,6 +48,50 @@ import {
 
 const harness = createMirroredDraftDeliveryHarness();
 const { openRenderer } = harness;
+
+function waitForStoreChange(
+  subscribe: (listener: () => void) => () => void,
+  ready: () => boolean,
+): Promise<void> {
+  if (ready()) return Promise.resolve();
+  return new Promise((resolve) => {
+    const unsubscribe = subscribe(() => {
+      if (!ready()) return;
+      unsubscribe();
+      resolve();
+    });
+  });
+}
+
+async function waitForLateRefusalRestoration(
+  renderer: Renderer,
+  newer: JsonContent | null,
+  actionId: string,
+  content: JsonContent,
+): Promise<void> {
+  await waitForStoreChange(
+    renderer.composer.useComposerDraftStore.subscribe,
+    () =>
+      sameDraftHostContent(
+        renderer.composer.readComposerDraftSnapshot(address).content,
+        newer ?? MESSAGE_CONTENT,
+      ),
+  );
+  expect(renderer.composer.readComposerDraftSnapshot(address).content).toEqual(
+    newer ?? MESSAGE_CONTENT,
+  );
+  if (newer === null) return;
+  await waitForStoreChange(renderer.session.handle.store.subscribe, () => {
+    const prompts = renderer.session.handle.store.getState().lastCopyPrompts;
+    return (
+      Object.hasOwn(prompts, actionId) &&
+      sameDraftHostContent(prompts[actionId].content, content)
+    );
+  });
+  expect(
+    renderer.session.handle.store.getState().lastCopyPrompts[actionId]?.content,
+  ).toEqual(content);
+}
 
 const recoveryRestartScenarios = [
   "restart after recovery save",
@@ -803,7 +848,10 @@ async function checkRecoveryHostReplacement({
       await readFile(join(main.directory, "desktop-windows.json"), "utf8"),
     ).toContain("newer host body C");
 
-    ledger.store.checkLandingRecoveryWrites();
+    expect(
+      ledger.store.issuedLandingRecoveryUpgrades(windowId)[before.id],
+    ).toEqual(issuedBefore);
+    ledger.clock.advance(1_000);
     expect(
       ledger.store.issuedLandingRecoveryUpgrades(windowId)[before.id],
     ).toBeUndefined();
@@ -1496,19 +1544,13 @@ export function testLateRefusals(
         await rename(parked, file);
         reopened.store.load();
       }
-      await vi.waitFor(() =>
-        expect(
-          original.composer.readComposerDraftSnapshot(address).content,
-        ).toEqual(newer ?? MESSAGE_CONTENT),
+      await waitForLateRefusalRestoration(
+        original,
+        newer,
+        wire.clientActionId,
+        content,
       );
       if (newer !== null) {
-        await vi.waitFor(() =>
-          expect(
-            original.session.handle.store.getState().lastCopyPrompts[
-              wire.clientActionId
-            ]?.content,
-          ).toEqual(content),
-        );
         expect(reopened.view().deliveries).toEqual([]);
         if (
           scenario !== "empty slot" &&

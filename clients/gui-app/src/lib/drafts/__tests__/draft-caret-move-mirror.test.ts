@@ -1076,6 +1076,10 @@ describe("revision-zero cloud copies on a mirrored landing draft", () => {
       summary,
       document: cloudDocument,
     });
+    expect(landingDraft()).toMatchObject({
+      origin: "replica",
+      hostRevision: landing.revision,
+    });
     listed = {
       ...landing,
       revision: landing.revision - 1,

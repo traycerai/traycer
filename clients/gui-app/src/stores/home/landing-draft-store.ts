@@ -3522,7 +3522,7 @@ function landingRowFromHostDocument({
   readonly existing: LandingDraftTab | undefined;
   readonly omitted: OmittedLandingDraft | undefined;
   readonly sameBody: boolean;
-}): LandingDraftTab {
+}): { readonly next: LandingDraftTab; readonly takesHostSelection: boolean } {
   const preferences = localDraftPreferencesForHostDocument(document, existing);
   const workspace =
     document.workspace === null
@@ -3537,31 +3537,34 @@ function landingRowFromHostDocument({
     sameLandingDraftWorkspace(existing.workspace, workspace) &&
     sameNullableChatRunSettings(existing.settings, preferences.settings);
   return {
-    id: document.draftId,
-    content,
-    selection: sameContent ? existing.selection : document.portable.selection,
-    lastTouchedAt: sameContent
-      ? Math.max(existing.lastTouchedAt, document.lastTouchedAt)
-      : document.lastTouchedAt,
-    ...preferences,
-    workspace,
-    adoption: { state: "adopted", hostId: document.adoption.hostId },
-    localContentEditId: sameBody ? existing?.localContentEditId : undefined,
-    retainedContentEditId: existing?.retainedContentEditId,
-    hostRevision: landingHostRevision(document, existing),
-    generation: existing?.generation ?? 0,
-    syncedGeneration: existing?.generation ?? 0,
-    ownerHostId: document.ownerHostId,
-    origin: document.origin,
-    // A host document's `supersedes` is the HOST's debt (a re-mint), already
-    // on the cloud; this device sends nothing for it. Re-keying an open tab
-    // onto the successor is the coordinator's job before the apply.
-    supersedes: null,
-    publication: document.publication,
-    confirmedHostBlobHashes: existing?.confirmedHostBlobHashes ?? [],
-    ...incomingLandingView(document, existing, omitted),
-    returnedSandbox: keptReturnedSandbox(existing),
-    namedHostId: keptNamedHostId(existing),
+    takesHostSelection: !sameContent,
+    next: {
+      id: document.draftId,
+      content,
+      selection: sameContent ? existing.selection : document.portable.selection,
+      lastTouchedAt: sameContent
+        ? Math.max(existing.lastTouchedAt, document.lastTouchedAt)
+        : document.lastTouchedAt,
+      ...preferences,
+      workspace,
+      adoption: { state: "adopted", hostId: document.adoption.hostId },
+      localContentEditId: sameBody ? existing?.localContentEditId : undefined,
+      retainedContentEditId: existing?.retainedContentEditId,
+      hostRevision: landingHostRevision(document, existing),
+      generation: existing?.generation ?? 0,
+      syncedGeneration: existing?.generation ?? 0,
+      ownerHostId: document.ownerHostId,
+      origin: document.origin,
+      // A host document's `supersedes` is the HOST's debt (a re-mint), already
+      // on the cloud; this device sends nothing for it. Re-keying an open tab
+      // onto the successor is the coordinator's job before the apply.
+      supersedes: null,
+      publication: document.publication,
+      confirmedHostBlobHashes: existing?.confirmedHostBlobHashes ?? [],
+      ...incomingLandingView(document, existing, omitted),
+      returnedSandbox: keptReturnedSandbox(existing),
+      namedHostId: keptNamedHostId(existing),
+    },
   };
 }
 
@@ -3607,7 +3610,7 @@ type LandingHostDocumentPlan =
   | {
       readonly kind: "row";
       readonly next: LandingDraftTab;
-      readonly bodyChanged: boolean;
+      readonly takesHostSelection: boolean;
     };
 
 function planLandingHostDocument(
@@ -3629,16 +3632,16 @@ function planLandingHostDocument(
   );
   if (existing !== undefined && importedEdit)
     return { kind: "merge", existing, importedEdit };
+  const row = landingRowFromHostDocument({
+    document,
+    content,
+    existing,
+    omitted,
+    sameBody,
+  });
   return {
     kind: "row",
-    bodyChanged: existing !== undefined && !sameBody,
-    next: landingRowFromHostDocument({
-      document,
-      content,
-      existing,
-      omitted,
-      sameBody,
-    }),
+    ...row,
   };
 }
 
@@ -3685,7 +3688,7 @@ function mergeLandingHostDocument(
 interface LandingHostRow {
   readonly document: LandingHostDocument;
   readonly next: LandingDraftTab;
-  readonly replacedBody: boolean;
+  readonly takesHostSelection: boolean;
 }
 
 function finishLandingHostRow({ document, next }: LandingHostRow): void {
@@ -3758,9 +3761,17 @@ export function applyLandingHostDocument(
     mergeLandingHostDocument(document, plan.existing, plan.importedEdit);
     return true;
   }
-  const row = { document, next: plan.next, replacedBody: false };
+  const row = {
+    document,
+    next: plan.next,
+    takesHostSelection: plan.takesHostSelection,
+  };
   if (row.next.closed)
-    draftRuntimeRegistry.prepareHostClose(row.next.id, row.next.content, false);
+    draftRuntimeRegistry.prepareHostClose(
+      row.next.id,
+      row.next.content,
+      row.takesHostSelection,
+    );
   useLandingDraftStore.setState((state) => withLandingHostRows(state, [row]));
   if (draftRuntimeRegistry.hasRuntime(document.draftId)) {
     const installed = useLandingDraftStore
@@ -3771,7 +3782,7 @@ export function applyLandingHostDocument(
         installed.id,
         installed.content,
         installed.selection,
-        false,
+        row.takesHostSelection,
       );
   }
   finishLandingHostRow(row);
@@ -3800,8 +3811,10 @@ export function applyLandingHostDocuments(
     pending = [];
     pendingById.clear();
     storedById = null;
-    const plannedReplacements = new Set(
-      rows.filter((row) => row.replacedBody).map((row) => row.document.draftId),
+    const plannedHostSelections = new Set(
+      rows
+        .filter((row) => row.takesHostSelection)
+        .map((row) => row.document.draftId),
     );
     const finalRows = new Map(rows.map((row) => [row.next.id, row]));
     const closeErrors = new Map<string, unknown>();
@@ -3811,7 +3824,7 @@ export function applyLandingHostDocuments(
         draftRuntimeRegistry.prepareHostClose(
           next.id,
           next.content,
-          plannedReplacements.has(next.id),
+          plannedHostSelections.has(next.id),
         );
       } catch (error: unknown) {
         closeErrors.set(next.id, error);
@@ -3823,8 +3836,10 @@ export function applyLandingHostDocuments(
       return false;
     });
     if (rows.length === 0) return;
-    const replacedBodies = new Set(
-      rows.filter((row) => row.replacedBody).map((row) => row.document.draftId),
+    const hostSelections = new Set(
+      rows
+        .filter((row) => row.takesHostSelection)
+        .map((row) => row.document.draftId),
     );
     try {
       useLandingDraftStore.setState((state) =>
@@ -3848,9 +3863,9 @@ export function applyLandingHostDocuments(
             installed.id,
             installed.content,
             installed.selection,
-            replacedBodies.delete(document.draftId),
+            hostSelections.delete(document.draftId),
           );
-        finishLandingHostRow({ document, next, replacedBody: false });
+        finishLandingHostRow({ document, next, takesHostSelection: false });
         results[index] = { taken: true };
       } catch (error: unknown) {
         results[index] = { error };
@@ -3891,7 +3906,8 @@ export function applyLandingHostDocuments(
           document,
           next: plan.next,
           index,
-          replacedBody: draftRuntimeRegistry.hasRuntime(id) && plan.bodyChanged,
+          takesHostSelection:
+            draftRuntimeRegistry.hasRuntime(id) && plan.takesHostSelection,
         });
         pendingById.set(id, plan.next);
         // An unmounted draft's stage owner watches for the row to close.
