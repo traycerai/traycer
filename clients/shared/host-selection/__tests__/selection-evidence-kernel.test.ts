@@ -453,6 +453,23 @@ describe("SelectionEvidenceKernel - the window's sleep is not host evidence", ()
     ]);
   });
 
+  it("drops what a wake settle holds when the client rotates to another account, so its end reports nothing to the next", async () => {
+    const { client, kernel, clock } = await startedKernel();
+    kernel.sessionEstablished("H", "s1", "remote-relay", undefined);
+    kernel.noteSuspended();
+    clock.now = 100;
+    kernel.noteResumed();
+    clock.now = 1_100;
+    kernel.reportDialHostAbsent("H", "a1", "park-1", "remote-relay");
+    client.reportEvidenceCalls.length = 0;
+
+    client.emitReattach({ revision: 10 });
+    clock.now = 20_100;
+    vi.advanceTimersByTime(20_000);
+
+    expect(client.reportEvidenceCalls).toEqual([]);
+  });
+
   it("reports a pool's new session before the loss of the one it had before the sleep", async () => {
     const { client, kernel, clock } = await startedKernel();
     kernel.sessionEstablished("H", "s1", "remote-relay", undefined);

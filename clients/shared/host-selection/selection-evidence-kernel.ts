@@ -280,7 +280,12 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
       client.onReattachRequired(() => {
         // The MANDATORY trigger: the client has already rotated to a fresh
         // generation, so this attach carries the same inventory onto the new
-        // one atomically.
+        // one atomically. What a wake settle held belongs to the outgoing
+        // generation's account, so it is dropped, never reported to the next.
+        this.cancelSettle?.();
+        this.cancelSettle = null;
+        this.held.length = 0;
+        this.settlingHosts.clear();
         void this.attach();
       }),
     );
