@@ -99,6 +99,7 @@ export async function continueMacUpdateAfterStart(
   serviceLabel: string,
   record: HostUpdateAttemptRecord,
   child: ChildProcess,
+  stopRequested: () => Promise<boolean>,
 ): Promise<void> {
   const ready = await waitForSupervisorRelaunch(environment, {
     ...defaultSupervisorRelaunchWaitDeps,
@@ -120,7 +121,13 @@ export async function continueMacUpdateAfterStart(
     serviceLabel,
     record,
   );
-  if (argv === null) return;
+  if (
+    argv === null ||
+    (await stopRequested()) ||
+    child.exitCode !== null ||
+    child.signalCode !== null
+  )
+    return;
   const updater = spawn(process.execPath, argv, {
     detached: true,
     stdio: "ignore",

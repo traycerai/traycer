@@ -174,9 +174,10 @@ describe("interruptedMacUpdateCommand", () => {
 });
 
 describe("continueMacUpdateAfterStart", () => {
-  it.each([true, false])(
-    "waits for the child to answer before dispatching; matching evidence: %s",
-    async (matchingEvidence) => {
+  it.each(["resume", "missing-evidence", "stopping"] as const)(
+    "waits for the child to answer before deciding whether to dispatch: %s",
+    async (scenario) => {
+      const matchingEvidence = scenario !== "missing-evidence";
       const pid = await deadPid();
       await fixture({ pid, ...(matchingEvidence ? {} : { writerId: null }) });
       const record = await readFixtureAttempt();
@@ -240,13 +241,14 @@ describe("continueMacUpdateAfterStart", () => {
           smAppServiceAgentLabelId(serviceLabelFor("production")),
           record,
           child,
+          async () => scenario === "stopping" && ready,
         );
         await firstProbe.promise;
         expect(spawnUpdate).not.toHaveBeenCalled();
         ready = true;
         continueWait.resolve();
         await operation;
-        if (matchingEvidence) {
+        if (scenario === "resume") {
           expect(spawnUpdate).toHaveBeenCalledTimes(1);
           expect(spawnUpdate).toHaveBeenCalledWith(
             process.execPath,

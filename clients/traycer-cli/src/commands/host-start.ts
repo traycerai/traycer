@@ -1034,6 +1034,7 @@ const defaultRunDeps: RunHostStartDeps = {
         serviceLabel,
         interrupted,
         outcome.result,
+        async () => (await handoff.stopRequested()) !== null,
       ).catch((cause: unknown) =>
         createCliLogger(options.environment).warn(
           "Could not resume the interrupted host update after startup",

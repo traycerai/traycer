@@ -18002,41 +18002,77 @@ describe("the packaged-Mac park kickstart, and CLI-owned --defer-if-parked", () 
     }
   });
 
-  it("(r1) linked teardown, job loaded: `waiting-for-work` starts through `host service start`", async () => {
+  it("recovers a failed no-op registration with a takeover bound to an empty host slot", async () => {
     const { controller, comeUp } = stageParkedHostDownMutable();
-    rcWriteAttemptRecord(
-      rcAttemptRecordFields({
-        phase: "waiting-for-work",
-        execution: "parked",
-        continuation: "resume-apply",
-        targetVersion: "9.9.9",
-      }),
+    vi.mocked(registerHostLoginItem).mockResolvedValueOnce("not-registered");
+    vi.mocked(streamBundledTraycerCliJson).mockImplementation(
+      async ({ args }) => {
+        if (args.includes("ensure")) {
+          return {
+            data: {
+              action: "noop",
+              version: RC_INSTALLED_VERSION,
+              runtimeVersion: RC_INSTALLED_VERSION,
+            },
+          };
+        }
+        if (
+          args.includes("--takeover") &&
+          args.includes("--only-if-host-down")
+        ) {
+          comeUp();
+          return { data: { runtimeVersion: RC_INSTALLED_VERSION } };
+        }
+        throw new Error("unexpected unguarded service operation");
+      },
     );
-    const beforeBytes = rcReadAttemptRecordBytes();
-    stageEnsureNoopAnd(async () => {
-      comeUp();
-      return { data: {} };
+    await expect(
+      controller.convergeReady(false, { kind: "background" }, "pinned-minimum"),
+    ).resolves.toEqual({
+      kind: "ok",
+      value: { running: true, version: RC_INSTALLED_VERSION },
     });
-
-    const outcome = await controller.convergeReady(
-      false,
-      { kind: "background" },
-      "keep-installed",
-    );
-    expect(outcome.kind).toBe("ok");
-    expect(serviceStartWasCalled()).toBe(true);
-    expect(registerHostLoginItem).not.toHaveBeenCalled();
-    expect(rcReadAttemptRecordBytes()).toBe(beforeBytes);
-    // The bundled-spawn helper appends `--lifecycle-origin desktop` to every
-    // start-capable command it sends (`withDesktopLifecycleOrigin`) - the
-    // `host service start` call this row's fix makes is no exception.
-    expect(
-      argvHasConsecutive(serviceStartArgv() ?? [], [
-        "--lifecycle-origin",
-        "desktop",
-      ]),
-    ).toBe(true);
+    expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
   });
+
+  it.each(["keep-installed", "pinned-minimum"] as const)(
+    "starts the loaded job over a waiting-for-work attempt with %s",
+    async (policy) => {
+      const { controller, comeUp } = stageParkedHostDownMutable();
+      rcWriteAttemptRecord(
+        rcAttemptRecordFields({
+          phase: "waiting-for-work",
+          execution: "parked",
+          continuation: "resume-apply",
+          targetVersion: "9.9.9",
+        }),
+      );
+      const beforeBytes = rcReadAttemptRecordBytes();
+      stageEnsureNoopAnd(async () => {
+        comeUp();
+        return { data: {} };
+      });
+
+      const outcome = await controller.convergeReady(
+        false,
+        { kind: "background" },
+        policy,
+      );
+      expect(outcome.kind).toBe("ok");
+      expect(serviceStartWasCalled()).toBe(true);
+      expect(registerHostLoginItem).not.toHaveBeenCalled();
+      expect(rcReadAttemptRecordBytes()).toBe(beforeBytes);
+      // The bundled-spawn helper appends `--lifecycle-origin desktop` to every
+      // start-capable command it sends (`withDesktopLifecycleOrigin`) - the
+      // `host service start` call this row's fix makes is no exception.
+      expect(
+        argvHasConsecutive(serviceStartArgv() ?? [], [
+          "--lifecycle-origin",
+          "desktop",
+        ]),
+      ).toBe(true);
+    },
+  );
 
   it("(r2) install lease stopped the host, job booted out: `host service start` refuses E_SERVICE_CONTROL_FAILED, falls back to the login-item register", async () => {
     const { controller, comeUp } = stageParkedHostDownMutable();
