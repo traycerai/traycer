@@ -209,9 +209,14 @@ function expectDowngradeUnsupported(thrown: unknown): void {
 // ── (a) ─────────────────────────────────────────────────────────────────────
 
 describe("new methods are off every released floor", () => {
-  it("registers exactly 24 environment methods", () => {
-    expect(ENVIRONMENT_METHOD_NAMES).toHaveLength(24);
-    expect(Object.keys(ENVIRONMENT_RPC_METHODS)).toHaveLength(24);
+  it("does not register the retired agent definition methods", () => {
+    for (const method of [
+      "environment.agentDefinitions.list",
+      "environment.agentDefinitions.put",
+      "environment.agentDefinitions.delete",
+    ]) {
+      expect(Object.keys(hostRpcRegistry)).not.toContain(method);
+    }
   });
 
   it("keeps all of them out of RELEASED_FLOOR_METHOD_NAMES", () => {
