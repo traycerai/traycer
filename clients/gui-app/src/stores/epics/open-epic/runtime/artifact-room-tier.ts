@@ -10,7 +10,7 @@ import {
   type BodyBatchProof,
   snapshotContainsBodyUpdate,
   snapshotContainsSnapshot,
-  snapshotSharesHistory,
+  sharesHistory,
 } from "./body-update-coverage";
 import { completeSnapshot } from "./worker/owed-body-work";
 import { bodyOwesWork } from "./body-work-custody";
@@ -1078,16 +1078,20 @@ export function createArtifactRoomTier(
     if (input.seed !== "full" || input.docGuid === null) return false;
     const entry = replicas.get(input.artifactRoomId);
     if (entry === undefined) return false;
-    const incoming = Y.createSnapshot(
-      Y.decodeUpdate(input.snapshotBytes).ds,
-      Y.decodeStateVector(Y.encodeStateVectorFromUpdate(input.snapshotBytes)),
+    const incoming = Y.decodeStateVector(
+      Y.encodeStateVectorFromUpdate(input.snapshotBytes),
     );
     const basis = freezeOutgoingBasis(entry);
     if (basis !== null && basis.sv.size > 0)
-      return !snapshotContainsSnapshot(incoming, basis);
+      return !snapshotContainsSnapshot(
+        Y.createSnapshot(Y.decodeUpdate(input.snapshotBytes).ds, incoming),
+        basis,
+      );
     return (
-      !snapshotSharesHistory(incoming, Y.snapshot(entry.doc)) &&
-      readsTheSame(input.artifactRoomId, entry.doc, input.snapshotBytes)
+      !sharesHistory(
+        incoming,
+        Y.decodeStateVector(Y.encodeStateVector(entry.doc)),
+      ) && readsTheSame(input.artifactRoomId, entry.doc, input.snapshotBytes)
     );
   }
 

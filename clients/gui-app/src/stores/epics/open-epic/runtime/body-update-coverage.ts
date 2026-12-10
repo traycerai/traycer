@@ -47,12 +47,12 @@ export function snapshotHoldsHistory(
 }
 
 /** Whether `covered` holds any struct of a writer `compared` holds. */
-export function snapshotSharesHistory(
-  covered: Y.Snapshot,
-  compared: Y.Snapshot,
+export function sharesHistory(
+  covered: ReadonlyMap<number, number>,
+  compared: ReadonlyMap<number, number>,
 ): boolean {
-  for (const [client, clock] of compared.sv)
-    if (clock > 0 && (covered.sv.get(client) ?? 0) > 0) return true;
+  for (const [client, clock] of compared)
+    if (clock > 0 && (covered.get(client) ?? 0) > 0) return true;
   return false;
 }
 

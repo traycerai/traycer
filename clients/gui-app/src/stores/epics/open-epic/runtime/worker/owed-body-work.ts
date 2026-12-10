@@ -19,7 +19,7 @@ import {
   snapshotContainsBodyProof,
   snapshotContainsSnapshot,
   snapshotHoldsHistory,
-  snapshotSharesHistory,
+  sharesHistory,
   type BodyBatchProof,
 } from "../body-update-coverage";
 
@@ -557,7 +557,7 @@ function extendsNatively(
 ): boolean {
   return before.sv.size > 0
     ? snapshotContainsSnapshot(destination, before)
-    : snapshotSharesHistory(destination, after);
+    : sharesHistory(destination.sv, after.sv);
 }
 
 /** A native cut that continues the previous one, or the authority itself. */
