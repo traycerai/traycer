@@ -9,6 +9,7 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { SandboxUsageSummary } from "@/components/usage-analytics/sandbox-usage-summary";
 import { useSandboxUsageSummary } from "@/hooks/usage-analytics/use-sandbox-usage-summary-query";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useUsageImageExport } from "@/hooks/usage-analytics/use-usage-image-export";
 import { UsageExportImageActions } from "@/components/usage-analytics/usage-export-image-actions";
@@ -432,30 +433,67 @@ function AccountSandboxUsage(props: {
     enabled,
     membershipKey: null,
   });
+  const viewerId = useCloudChatViewerId();
+  const targetHostId = props.client?.getActiveHostId() ?? null;
+  const ownerScope = JSON.stringify(props.owner);
+  const scope = useMemo(
+    () => ({
+      client: props.client,
+      viewerId,
+      targetHostId,
+      ownerScope,
+      windowDays: props.windowDays,
+      timezone: query.timezone,
+    }),
+    [
+      props.client,
+      viewerId,
+      targetHostId,
+      ownerScope,
+      props.windowDays,
+      query.timezone,
+    ],
+  );
+  const [pending, setPending] = useState<typeof scope | null>(null);
+  const retrying = query.isFetching && pending === scope;
+  const error = query.error;
+  const transportError = error !== null && isTransientHostRpcFailure(error);
+  const retryable =
+    transportError ||
+    (error?.code === "RPC_ERROR" &&
+      error.message === "Sandbox usage is unavailable");
   return (
     <>
       <SandboxUsageSummary
-        summary={enabled && !query.isError ? (query.data ?? null) : null}
+        summary={!query.isError ? (query.data ?? null) : null}
         model={props.model}
         onSelect={null}
         showPartialCombined
       />
-      {enabled &&
-      query.isEnabled &&
-      query.error !== null &&
-      (isTransientHostRpcFailure(query.error) ||
-        (query.error.code === "RPC_ERROR" &&
-          query.error.message === "Sandbox usage is unavailable")) ? (
+      {query.isEnabled && (retryable || retrying) ? (
         <Button
           type="button"
           variant="outline"
           size="sm"
           aria-label="Retry sandbox usage"
           disabled={query.isFetching}
+          aria-busy={query.isFetching}
           onClick={() => {
-            void query.refetch();
+            if (transportError && targetHostId !== null)
+              redialHostForRetry(targetHostId);
+            setPending(scope);
+            void query.refetch({ cancelRefetch: false }).finally(() => {
+              setPending((current) => (current === scope ? null : current));
+            });
           }}
         >
+          {query.isFetching ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId={undefined}
+              variant={undefined}
+            />
+          ) : null}
           Retry
         </Button>
       ) : null}

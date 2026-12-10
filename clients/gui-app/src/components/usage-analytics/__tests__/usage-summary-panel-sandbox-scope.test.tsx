@@ -16,6 +16,7 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
   HostRpcError,
+  HostTransportFailureError,
   type RequestOfMethod,
   type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -34,6 +35,14 @@ import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtu
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { buildUsageOwnerOptions } from "@/lib/usage-analytics/usage-owner-scope";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
+
+const retryMocks = vi.hoisted(() => ({
+  redial: vi.fn<(hostId: string) => void>(),
+}));
+vi.mock("@/lib/host/session-connectivity", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host/session-connectivity")>()),
+  redialHostForRetry: retryMocks.redial,
+}));
 
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
   useSandboxList: () => ({
@@ -60,9 +69,14 @@ type SandboxResponse = ResponseOfMethod<
 >;
 
 let fixtureStaleTime = 0;
+let fixtureCurrentHostId = mockLocalHostEntry.hostId;
+let fixtureInitialSandboxFailure: HostRpcError | null = null;
 
 beforeEach(() => {
   fixtureStaleTime = 0;
+  fixtureCurrentHostId = mockLocalHostEntry.hostId;
+  fixtureInitialSandboxFailure = null;
+  retryMocks.redial.mockReset();
   useAuthStore.setState({
     status: "signed-in",
     contextMetadata: { userId: "user-fixture-1", username: "viewer-a" },
@@ -121,6 +135,8 @@ function renderPanel(plane: "local-only" | null): {
         "host.usage.summary": () => modelReply(),
         "host.usage.sandboxSummary": (request) => {
           sandboxRequests.push(request);
+          if (fixtureInitialSandboxFailure !== null)
+            return Promise.reject(fixtureInitialSandboxFailure);
           return sandboxReply(request);
         },
       },
@@ -145,7 +161,7 @@ function renderPanel(plane: "local-only" | null): {
     <UsageSummaryPanel
       client={client}
       hostNames={new Map()}
-      currentHostId={mockLocalHostEntry.hostId}
+      currentHostId={fixtureCurrentHostId}
       plane={plane}
       ownerControl={{
         kind: "picker",
@@ -407,6 +423,11 @@ describe("account sandbox usage scope", () => {
     await waitFor(() =>
       expect(sandboxRequests).toHaveLength(requestsBeforeRetry + 1),
     );
+    const retry = screen.getByRole("button", { name: "Retry sandbox usage" });
+    expect(retry.hasAttribute("disabled")).toBe(true);
+    expect(retry.getAttribute("aria-busy")).toBe("true");
+    expect(retry.querySelector('[aria-hidden="true"]')).not.toBeNull();
+    expect(retryMocks.redial).not.toHaveBeenCalled();
     expect(
       screen.queryByRole("heading", { name: "Sandboxes · $1.25" }),
     ).toBeNull();
@@ -448,6 +469,182 @@ describe("account sandbox usage scope", () => {
     expect(
       screen.queryByRole("button", { name: "Retry sandbox usage" }),
     ).toBeNull();
+    expect(retryMocks.redial).not.toHaveBeenCalled();
+  });
+
+  it("keeps cold-failure Retry busy and mounted until the held retry succeeds", async () => {
+    fixtureInitialSandboxFailure = new HostRpcError({
+      code: "RPC_ERROR",
+      message: "Sandbox usage is unavailable",
+      requestId: "sandbox-read",
+      method: "host.usage.sandboxSummary",
+      fatalDetails: null,
+    });
+    const user = userEvent.setup();
+    const { sandboxRequests, setSandboxReply } = renderPanel(null);
+    await screen.findByText("Sandbox usage unavailable.");
+    const retry = await screen.findByRole("button", {
+      name: "Retry sandbox usage",
+    });
+    const before = sandboxRequests.length;
+    const pending = Promise.withResolvers<SandboxResponse>();
+    fixtureInitialSandboxFailure = null;
+    setSandboxReply(() => pending.promise);
+    await user.click(retry);
+    await waitFor(() => expect(sandboxRequests).toHaveLength(before + 1));
+    expect(screen.getByRole("button", { name: "Retry sandbox usage" })).toBe(
+      retry,
+    );
+    expect(retry.hasAttribute("disabled")).toBe(true);
+    expect(retry.getAttribute("aria-busy")).toBe("true");
+    expect(retry.querySelector('[aria-hidden="true"]')).not.toBeNull();
+    await act(async () => {
+      pending.resolve({
+        window: { fromAtMs: 0, toAtMs: 1 },
+        coverage: "complete",
+        sandboxes: [
+          {
+            sandboxId: "sandbox-a",
+            settledAmountMc: 2500,
+            awakeMinutes: 35,
+            suspendedMinutes: 8,
+            lifetimeAwakeMinutes: 900,
+            days: [],
+          },
+        ],
+      });
+      await pending.promise;
+    });
+    expect(
+      await screen.findByRole("heading", { name: "Sandboxes · $2.50" }),
+    ).toBeDefined();
+    expect(
+      screen.queryByRole("button", { name: "Retry sandbox usage" }),
+    ).toBeNull();
+  });
+
+  it("does not carry a pending cold retry into another payer's report", async () => {
+    fixtureInitialSandboxFailure = new HostRpcError({
+      code: "RPC_ERROR",
+      message: "Sandbox usage is unavailable",
+      requestId: "sandbox-read",
+      method: "host.usage.sandboxSummary",
+      fatalDetails: null,
+    });
+    const user = userEvent.setup();
+    const { sandboxRequests, setSandboxReply } = renderPanel(null);
+    await screen.findByText("Sandbox usage unavailable.");
+    const retry = await screen.findByRole("button", {
+      name: "Retry sandbox usage",
+    });
+    const oldReport = Promise.withResolvers<SandboxResponse>();
+    const teamReport = Promise.withResolvers<SandboxResponse>();
+    fixtureInitialSandboxFailure = null;
+    setSandboxReply((request) =>
+      request.owner?.kind === "environment" &&
+      request.owner.environmentId === TEAM_ID
+        ? teamReport.promise
+        : oldReport.promise,
+    );
+    const before = sandboxRequests.length;
+    await user.click(retry);
+    await waitFor(() => expect(sandboxRequests).toHaveLength(before + 1));
+    expect(retry.getAttribute("aria-busy")).toBe("true");
+    await user.click(screen.getByTestId("usage-owner-picker"));
+    await user.click(
+      await screen.findByTestId(`usage-owner-option-${TEAM_ID}`),
+    );
+    await waitFor(() =>
+      expect(sandboxRequests.at(-1)).toMatchObject({
+        owner: { kind: "environment", environmentId: TEAM_ID },
+      }),
+    );
+    expect(
+      screen.queryByRole("button", { name: "Retry sandbox usage" }),
+    ).toBeNull();
+    await act(async () => {
+      teamReport.resolve({
+        window: { fromAtMs: 0, toAtMs: 1 },
+        coverage: "complete",
+        sandboxes: [
+          {
+            sandboxId: "sandbox-a",
+            settledAmountMc: 2500,
+            awakeMinutes: 35,
+            suspendedMinutes: 8,
+            lifetimeAwakeMinutes: 900,
+            days: [],
+          },
+        ],
+      });
+      await teamReport.promise;
+    });
+    expect(
+      await screen.findByRole("heading", { name: "Sandboxes · $2.50" }),
+    ).toBeDefined();
+    await act(async () => {
+      oldReport.resolve({
+        window: { fromAtMs: 0, toAtMs: 1 },
+        coverage: "complete",
+        sandboxes: [
+          {
+            sandboxId: "sandbox-a",
+            settledAmountMc: 99000,
+            awakeMinutes: 35,
+            suspendedMinutes: 8,
+            lifetimeAwakeMinutes: 900,
+            days: [],
+          },
+        ],
+      });
+      await oldReport.promise;
+    });
+    expect(
+      screen.getByRole("heading", { name: "Sandboxes · $2.50" }),
+    ).toBeDefined();
+    expect(screen.queryByText("$99.00")).toBeNull();
+  });
+
+  it("redials the requester's active host on transport refusal before retrying sandbox reporting", async () => {
+    fixtureCurrentHostId = "different-ui-host";
+    const user = userEvent.setup();
+    const { queryClient, sandboxRequests, setSandboxReply } = renderPanel(null);
+    await screen.findByRole("heading", { name: "Sandboxes · $1.25" });
+    setSandboxReply(() =>
+      Promise.reject(
+        new HostTransportFailureError({
+          code: "RPC_ERROR",
+          message: "connection interrupted",
+          requestId: "sandbox-read",
+          method: "host.usage.sandboxSummary",
+          fatalDetails: null,
+        }),
+      ),
+    );
+    await act(() => queryClient.invalidateQueries());
+    await screen.findByText("Sandbox usage unavailable.");
+    const pending = Promise.withResolvers<SandboxResponse>();
+    setSandboxReply(() => pending.promise);
+    const before = sandboxRequests.length;
+    await user.click(
+      screen.getByRole("button", { name: "Retry sandbox usage" }),
+    );
+    await waitFor(() => expect(sandboxRequests).toHaveLength(before + 1));
+    expect(retryMocks.redial).toHaveBeenCalledExactlyOnceWith(
+      mockLocalHostEntry.hostId,
+    );
+    const retry = screen.getByRole("button", { name: "Retry sandbox usage" });
+    expect(retry.hasAttribute("disabled")).toBe(true);
+    expect(retry.getAttribute("aria-busy")).toBe("true");
+    expect(retry.querySelector('[aria-hidden="true"]')).not.toBeNull();
+    await act(async () => {
+      pending.resolve({
+        window: { fromAtMs: 0, toAtMs: 1 },
+        coverage: "complete",
+        sandboxes: [],
+      });
+      await pending.promise;
+    });
   });
 
   it("retains the QueryClient default stale time for account sandbox reporting", async () => {
