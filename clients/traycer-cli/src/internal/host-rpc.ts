@@ -523,7 +523,8 @@ export async function requireHostRpcCapabilityAtEndpoint(
   }
 }
 
-async function callHostRpcAtExplicitEndpoint<
+/** Apply caller-specified dispatch controls to the captured local endpoint. */
+export async function callHostRpcAtExplicitEndpoint<
   Method extends keyof HostRpcRegistry & string,
 >(
   method: Method,
@@ -569,12 +570,11 @@ async function callHostRpcAtExplicitEndpoint<
     );
     throw hostNotRunningCliError();
   }
-  return requestAtEndpoint(
+  return callHostRpcAtResolvedEndpoint(
     method,
     params,
     endpoint,
     auth,
-    DEFAULT_TRANSPORT_RETRY_POLICY,
     dispatch,
   );
 }

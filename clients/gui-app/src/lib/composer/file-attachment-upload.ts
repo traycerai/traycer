@@ -1,4 +1,9 @@
 import {
+  sendOnPress,
+  writePressEnded,
+  type WritePress,
+} from "@/hooks/use-write-press";
+import {
   anyAbortSignal,
   untilAborted,
 } from "@traycer-clients/shared/auth/request-abort";
@@ -338,8 +343,10 @@ export function refuseFileAttachment(
 
 type PutOutcome = "stored" | "host-outdated" | "failed" | "cancelled";
 
-function fileUploadIsCurrent(signal: AbortSignal): boolean {
-  return !signal.aborted && hostDispatchIsCurrent(signal);
+function fileUploadIsCurrent(signal: AbortSignal, press: WritePress): boolean {
+  return (
+    !signal.aborted && hostDispatchIsCurrent(signal) && !writePressEnded(press)
+  );
 }
 
 async function putFile(input: {
@@ -352,39 +359,42 @@ async function putFile(input: {
     readonly mediaType: string;
   };
   readonly signal: AbortSignal;
+  readonly press: WritePress;
 }): Promise<PutOutcome> {
-  const { put, target, file, identity, signal } = input;
+  const { put, target, file, identity, signal, press } = input;
   try {
-    if (!fileUploadIsCurrent(signal)) return "cancelled";
+    if (!fileUploadIsCurrent(signal, press)) return "cancelled";
     const bytes = new Uint8Array(
       await untilAborted(file.arrayBuffer(), signal),
     );
-    if (!fileUploadIsCurrent(signal)) return "cancelled";
+    if (!fileUploadIsCurrent(signal, press)) return "cancelled";
     // Re-read, so a file whose bytes changed on disk since the pick is not
     // sent under the old digest; the host would refuse it anyway.
     const hash = await untilAborted(sha256Hex(bytes), signal);
-    if (!fileUploadIsCurrent(signal)) return "cancelled";
+    if (!fileUploadIsCurrent(signal, press)) return "cancelled";
     if (hash !== identity.hash) return "failed";
     const bytesBase64 = await untilAborted(bytesToBase64Async(bytes), signal);
-    if (!fileUploadIsCurrent(signal)) return "cancelled";
+    if (!fileUploadIsCurrent(signal, press)) return "cancelled";
     const response = await untilAborted(
-      put({
-        target,
-        request: {
-          kind: "file",
-          sha256: identity.hash,
-          bytesBase64,
-          fileName: identity.fileName,
-          mediaType: identity.mediaType,
-        },
-        signal,
-      }),
+      sendOnPress(press, "drafts.putBlob", null, () =>
+        put({
+          target,
+          request: {
+            kind: "file",
+            sha256: identity.hash,
+            bytesBase64,
+            fileName: identity.fileName,
+            mediaType: identity.mediaType,
+          },
+          signal,
+        }),
+      ),
       signal,
     );
-    if (!fileUploadIsCurrent(signal)) return "cancelled";
+    if (!fileUploadIsCurrent(signal, press)) return "cancelled";
     return response.ok ? "stored" : "failed";
   } catch (error: unknown) {
-    if (!fileUploadIsCurrent(signal)) return "cancelled";
+    if (!fileUploadIsCurrent(signal, press)) return "cancelled";
     if (
       error instanceof HostMethodVersionUnsatisfiedError ||
       isDraftsCapabilityMissing(error) ||
@@ -436,6 +446,7 @@ export async function attachFileAttachment(input: {
   readonly put: PutFileBlob;
   readonly insert: FileInsertion;
   readonly settle: FileNodeSettle;
+  readonly press: WritePress;
   readonly writeSignal?: AbortSignal;
 }): Promise<"inserted" | "over-cap" | "dropped"> {
   const { file, target, put, insert, settle } = input;
@@ -443,17 +454,21 @@ export async function attachFileAttachment(input: {
   // as the hash exists and re-read for the upload, so a queued file does not
   // hold its bytes while it waits its turn.
   const lifetime = input.writeSignal ?? draftMirrorWriteSignal();
-  if (!draftMirrorWriteIsCurrent(lifetime)) return "dropped";
+  if (!draftMirrorWriteIsCurrent(lifetime) || writePressEnded(input.press))
+    return "dropped";
   let hash: string;
   try {
     const bytes = await untilAborted(file.arrayBuffer(), lifetime);
-    if (!draftMirrorWriteIsCurrent(lifetime)) return "dropped";
+    if (!draftMirrorWriteIsCurrent(lifetime) || writePressEnded(input.press))
+      return "dropped";
     hash = await untilAborted(sha256Hex(new Uint8Array(bytes)), lifetime);
   } catch (error: unknown) {
-    if (!draftMirrorWriteIsCurrent(lifetime)) return "dropped";
+    if (!draftMirrorWriteIsCurrent(lifetime) || writePressEnded(input.press))
+      return "dropped";
     throw error;
   }
-  if (!draftMirrorWriteIsCurrent(lifetime)) return "dropped";
+  if (!draftMirrorWriteIsCurrent(lifetime) || writePressEnded(input.press))
+    return "dropped";
   const attrs: ComposerFileAttachmentAttrs = {
     id: uuidv4(),
     hash,
@@ -482,9 +497,10 @@ export async function attachFileAttachment(input: {
       file,
       identity: attrs,
       signal,
+      press: input.press,
     });
     if (readFileAttachmentUploadStatus(attrs.id) !== "uploading") return;
-    if (outcome === "cancelled") {
+    if (outcome === "cancelled" || !fileUploadIsCurrent(signal, input.press)) {
       setUploadEntry(attrs.id, { status: "cancelled", controller });
       return;
     }

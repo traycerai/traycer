@@ -797,7 +797,7 @@ describe("choosing Stop on an unclaimed send", () => {
     ).toBe("pinned-host");
 
     act(() => {
-      useNewConversationModalStore.getState().clearDraft("epic-1");
+      useNewConversationModalStore.getState().clearDraft("epic-1", null);
     });
 
     await waitFor(() => {

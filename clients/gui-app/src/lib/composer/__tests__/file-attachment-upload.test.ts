@@ -33,6 +33,7 @@ import {
   okPut,
   oversizedFile,
   recordingSettle,
+  testWritePress,
   targetFor,
   uniqueFile,
   waitForSettled,
@@ -67,6 +68,7 @@ async function attach(input: {
   await attachFileAttachment({
     file: input.file,
     target: targetFor(input.hostId),
+    press: testWritePress().press,
     put: input.put,
     insert,
     settle,
@@ -351,6 +353,7 @@ describe("attachFileAttachment", () => {
       const placed = await attachFileAttachment({
         file: uniqueFile("a.txt"),
         target: targetFor(freshHostId("host")),
+        press: testWritePress().press,
         put,
         insert: () => answer,
         settle,

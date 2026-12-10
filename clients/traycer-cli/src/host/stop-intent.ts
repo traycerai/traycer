@@ -36,9 +36,8 @@ export type { StopIntent, StopIntentReason };
  *
  * The stopper is never the supervisor. On POSIX that barely matters - launchd
  * and systemd signal the supervisor directly, so it knows - but on Windows
- * `schtasks /End` terminates only the task's root process (`wscript.exe`) and
- * Task Scheduler does not job-object the tree, so the supervisor survives as an
- * orphan and is never told anything. A file is the only channel that reaches it.
+ * `schtasks /End` can leave the supervisor running after its task wrapper
+ * exits. The supervisor must see the intent even if it gets no signal.
  *
  * ### Staleness
  *

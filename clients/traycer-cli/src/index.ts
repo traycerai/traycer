@@ -22,6 +22,8 @@ import { isProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
 import type { RestartTargetHost } from "@traycer-clients/shared/host-lock/restart-target";
 import { readFeatureSettingsSync } from "@traycer/protocol/config/store";
 import { config } from "./config";
+import { resolveHostAuth } from "./internal/host-auth";
+import { currentCliAuthMode } from "./internal/managed-host-auth";
 import { resolveCliVersion } from "./cli-version";
 import {
   admitCliInvocation,
@@ -31,6 +33,21 @@ import {
   runDataControlEntry,
   selectsDataControlCommand,
 } from "./data-migration/commands/data-control-entry";
+import { runHandedOffDataMove } from "./data-migration/commands/data-migrate";
+import { withWindowsEnsureUntilMutate } from "./host/windows-host-stop-handoff";
+import {
+  clearWindowsHostHandoffFailure,
+  handoffWindowsHostStop,
+  refuseWindowsMaintenanceInJob,
+  runWindowsHostStopWorker,
+  selectWindowsHostStopWorker,
+} from "./service/windows-host-stop";
+import {
+  windowsHandoffErrorOutcome,
+  windowsHostStopCommand,
+  type WindowsHandoffOutcome,
+  type WindowsHandoffRequest,
+} from "./service/windows-handoff-record";
 import { buildCliFinalizeUpgradeCommand } from "./commands/cli-finalize-upgrade";
 import { cliIdentityCommand } from "./commands/cli-identity";
 import {
@@ -165,7 +182,12 @@ import {
   serviceRefreshCommand,
 } from "./commands/service-refresh";
 import { buildWhoamiCommand } from "./commands/whoami";
-import { CLI_ERROR_CODES, CliError, cliError } from "./runner/errors";
+import {
+  CLI_ERROR_CODES,
+  CliError,
+  cliError,
+  toCliError,
+} from "./runner/errors";
 import {
   createCliLogger,
   describeErrorOrigin,
@@ -182,10 +204,17 @@ import { addRunnerFlags, extractRunnerFlags } from "./runner/commander-flags";
 import {
   finishAfterProcessFatal,
   finishAndExit,
+  isProcessFatal,
+  markCommandSettled,
+  markCommandStarted,
   markProcessFatal,
 } from "./runner/exit";
 import { parsePositiveIntegerArg } from "./runner/parse-positive-integer-arg";
-import { runCommand, type CommandFn } from "./runner/runner";
+import {
+  runCommand,
+  runCommandWithExit,
+  type CommandFn,
+} from "./runner/runner";
 import { readonlyEnv, resolveRuntimeContext } from "./runner/runtime";
 import { createOutput } from "./runner/output";
 import {
@@ -421,6 +450,13 @@ export function commanderCommandPath(command: CommanderCommand): string {
   return segments.join(" ");
 }
 
+type HostStopWorker = {
+  readonly command: string;
+  outcome: WindowsHandoffOutcome | null;
+};
+
+let hostStopWorker: HostStopWorker | null = null;
+
 function withRunner(
   cmd: CommanderCommand,
   build: (
@@ -455,6 +491,107 @@ function withRunner(
       return build(optsBag, positionals)(ctx);
     };
     const flags = extractRunnerFlags(optsBag);
+    const worker = hostStopWorker;
+    if (worker !== null) {
+      await runCommandWithExit(
+        async (ctx) => {
+          try {
+            const result = await guarded(ctx);
+            worker.outcome = {
+              exitCode: result.exitCode,
+              error: null,
+              data: result.data ?? null,
+              text: result.human === null ? [] : [result.human],
+            };
+            return result;
+          } catch (error) {
+            worker.outcome = windowsHandoffErrorOutcome(toCliError(error));
+            throw error;
+          }
+        },
+        flags,
+        async (code) => {
+          const outcome = worker.outcome;
+          // The worker reports a process fatal with the command's own result at publication.
+          if (!isProcessFatal() && outcome?.exitCode !== code) {
+            worker.outcome = windowsHandoffErrorOutcome(
+              cliError({
+                code: CLI_ERROR_CODES.UNEXPECTED,
+                message: "Traycer could not confirm the command finished.",
+                details: null,
+                exitCode: code,
+              }),
+            );
+          }
+        },
+      );
+      return;
+    }
+    const windowsStop = windowsHostStopCommand(commandPath);
+    const windowsHostStop =
+      process.platform === "win32" &&
+      windowsStop !== null &&
+      (windowsStop !== "host apply" || optsBag.service !== false) &&
+      (windowsStop !== "host install" || optsBag.serviceRegister !== false);
+    let ensureUntilMutate = false;
+    if (windowsHostStop) {
+      try {
+        const handoff = await handoffWindowsHostStop(
+          {
+            kind: "host",
+            command: windowsStop,
+            args: process.argv.slice(2),
+            cwd: process.cwd(),
+          },
+          async () => {
+            if (windowsStop !== "host install" && windowsStop !== "host ensure")
+              return false;
+            if (typeof optsBag.team === "string") return true;
+            const needsSignIn =
+              optsBag.serviceRegister !== false &&
+              currentCliAuthMode() !== "managed" &&
+              (await resolveHostAuth("optional").catch(() => null)) === null;
+            ensureUntilMutate = windowsStop === "host ensure" && needsSignIn;
+            return needsSignIn;
+          },
+        );
+        ensureUntilMutate = false;
+        if (handoff !== null) {
+          await runCommand(async (ctx) => {
+            if (handoff.wait === null) {
+              return {
+                data: { handedOff: true, command: windowsStop },
+                human: hostStopHandoffMessage(windowsStop),
+                exitCode: 0,
+              };
+            }
+            const outcome = await handoff.wait();
+            if (outcome.error !== null) {
+              for (const line of outcome.text) ctx.output.human(line);
+              throw cliError({
+                ...outcome.error,
+                exitCode: outcome.exitCode,
+              });
+            }
+            return {
+              data: outcome.data,
+              human: outcome.text.join("\n") || null,
+              exitCode: outcome.exitCode,
+            };
+          }, flags);
+          return;
+        }
+      } catch (error) {
+        if (
+          !ensureUntilMutate ||
+          !(error instanceof CliError) ||
+          error.code !== CLI_ERROR_CODES.INVALID_ARGUMENT
+        ) {
+          await runCommand(() => Promise.reject(error), flags);
+          return;
+        }
+      }
+    }
     // Linux: a command that is about to stop the host runs in a transient
     // scope of its own, because on this platform it would otherwise be killed
     // by the stop it issues (see host/cgroup-relocation.ts).
@@ -487,8 +624,26 @@ function withRunner(
       await finishAndExit(relocation.exitCode);
       return;
     }
+    if (windowsHostStop) {
+      await runCommandWithExit(
+        ensureUntilMutate
+          ? (ctx) => withWindowsEnsureUntilMutate(() => guarded(ctx))
+          : guarded,
+        flags,
+        async (code) => {
+          if (code === 0)
+            await clearWindowsHostHandoffFailure().catch(() => undefined);
+          await finishAndExit(code);
+        },
+      );
+      return;
+    }
     await runCommand(guarded, flags);
   });
+}
+
+function hostStopHandoffMessage(command: string): string {
+  return `Traycer will run \`traycer ${command}\` outside this terminal. This terminal may close if Traycer stops. Check the result with \`traycer host status\`.`;
 }
 
 /**
@@ -1401,6 +1556,7 @@ function registerHostCommands(program: Command): void {
         return;
       }
       try {
+        await refuseWindowsMaintenanceInJob();
         await runHostMaintenanceLease(config.environment, admission, target);
       } catch (err) {
         writeStdout(
@@ -3944,6 +4100,56 @@ function registerAgentCommands(
 // the CLI invocation itself - including the Windows `traycer.exe`
 // suffix.
 const entryArgv = typeof process !== "undefined" ? process.argv[1] : undefined;
+const hostStopWorkerId = isTraycerCliEntrypoint(entryArgv)
+  ? selectWindowsHostStopWorker(process.argv)
+  : null;
+if (hostStopWorkerId !== null) {
+  markCommandStarted();
+  void runWindowsHostStopWorker(hostStopWorkerId, executeWindowsHostStopRequest)
+    .catch(() => 1)
+    .finally(markCommandSettled)
+    .then(finishAndExit);
+}
+
+async function executeWindowsHostStopRequest(
+  request: WindowsHandoffRequest,
+): Promise<WindowsHandoffOutcome> {
+  if (request.kind === "move") return runHandedOffDataMove(request);
+  process.chdir(request.cwd);
+  process.argv.splice(2, process.argv.length - 2, ...request.args);
+  installStdioErrorGuards();
+  installProcessFailureHandlers(createCliLogger(config.environment));
+  const admission = await admitCliInvocation();
+  if (admission.kind === "refused") {
+    throw cliError({
+      code: CLI_ERROR_CODES.DATA_MIGRATION_BLOCKED,
+      message: admission.message,
+      details: null,
+      exitCode: 1,
+    });
+  }
+  const worker: HostStopWorker = { command: request.command, outcome: null };
+  hostStopWorker = worker;
+  try {
+    const program = buildProgram();
+    program.hook("preAction", (_program, command) => {
+      if (commanderCommandPath(command) !== worker.command)
+        throw cliError({
+          code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+          message:
+            "Traycer could not match the command it was asked to continue.",
+          details: null,
+          exitCode: 1,
+        });
+    });
+    await program.parseAsync(process.argv);
+    if (worker.outcome === null)
+      throw new Error("The handed-off command did not run");
+    return worker.outcome;
+  } finally {
+    hostStopWorker = null;
+  }
+}
 // `traycer data ...` takes its own control entry INSTEAD of everything below:
 // no CLI log, no migration admission, no slot refresh, no ordinary program.
 // It must answer while a migration holds the startup barrier or the location
@@ -3951,14 +4157,16 @@ const entryArgv = typeof process !== "undefined" ? process.argv[1] : undefined;
 // admitted participant nor a writer of the folder it moves. Only argv whose
 // command is `data` goes there; see `data-control-entry.ts`.
 const dataControl =
-  isTraycerCliEntrypoint(entryArgv) && selectsDataControlCommand(process.argv);
+  hostStopWorkerId === null &&
+  isTraycerCliEntrypoint(entryArgv) &&
+  selectsDataControlCommand(process.argv);
 if (dataControl) {
   void runDataControlEntry(process.argv);
 }
 // The hidden commands a 1.5.x host's terminal-agent plugins still run take
 // their own silent entry too; see `retired-terminal-agent-commands.ts`.
 const retiredCommand =
-  isTraycerCliEntrypoint(entryArgv) && !dataControl
+  hostStopWorkerId === null && isTraycerCliEntrypoint(entryArgv) && !dataControl
     ? selectsRetiredTerminalAgentCommand(process.argv)
     : null;
 if (retiredCommand !== null) {
@@ -3966,6 +4174,7 @@ if (retiredCommand !== null) {
 }
 if (
   isTraycerCliEntrypoint(entryArgv) &&
+  hostStopWorkerId === null &&
   !dataControl &&
   retiredCommand === null
 ) {

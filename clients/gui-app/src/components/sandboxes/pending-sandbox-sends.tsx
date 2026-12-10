@@ -157,7 +157,7 @@ import {
   type RemovedProviderProfile,
 } from "@/components/providers/provider-profile-model";
 import { startVisibleInterval } from "@/lib/dom/visible-interval";
-import { currentDraftBlobOwnerId } from "@/lib/drafts/draft-blob-transport";
+import type { DraftBlobClient } from "@/lib/drafts/draft-blob-transport";
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
 import type {
   NestedFocusProvenance,
@@ -1474,14 +1474,16 @@ function prepareAndDeliverSend(input: {
   deliveriesPreparing.add(send.id);
   const browserAnnotations =
     send.request.kind === "chat" ? (send.request.browserAnnotations ?? []) : [];
-  void preparePendingChatContent(
-    hostId,
-    input.client,
-    send.content,
+  void preparePendingChatContent(hostId, input.client, send.content, {
     browserAnnotations,
-  )
+    ownerUserId: send.userId,
+  })
     .then(async (prepared) => {
-      if (!preparingSendCurrent(send)) return;
+      if (
+        !preparingSendCurrent(send) ||
+        !sendsAsQueueOwner(input.client, send.userId)
+      )
+        return;
       if (prepared?.kind !== "ready") {
         reportPendingCapturePreparationFailure(prepared?.kind ?? "missing");
         const decision = transitionPendingSend(
@@ -1497,9 +1499,15 @@ function prepareAndDeliverSend(input: {
           send.sandboxSetupFixFile,
           prepared.content,
           { hostId, client: input.client },
-          () => preparingSendCurrent(send),
+          () =>
+            preparingSendCurrent(send) &&
+            sendsAsQueueOwner(input.client, send.userId),
         );
-        if (!preparingSendCurrent(send)) return;
+        if (
+          !preparingSendCurrent(send) ||
+          !sendsAsQueueOwner(input.client, send.userId)
+        )
+          return;
       }
       const latest = readStagedSandbox(surfaceKey);
       const decision = transitionPendingSend(
@@ -1599,8 +1607,12 @@ async function preparePendingChatContent(
   hostId: string,
   client: HostClient<HostRpcRegistry>,
   content: JsonContent,
-  browserAnnotations: readonly BrowserAnnotationRecord[],
+  input: {
+    readonly browserAnnotations: readonly BrowserAnnotationRecord[];
+    readonly ownerUserId: string | null;
+  },
 ) {
+  const { browserAnnotations, ownerUserId } = input;
   if (browserAnnotations.length > 0 && !hostCreatesChatWithAnnotations(hostId))
     return { kind: "unsupported" as const };
   const crops = await resolveAnnotationImageAtoms(browserAnnotations);
@@ -1610,6 +1622,7 @@ async function preparePendingChatContent(
     hostId,
     client,
     appendImageAttachmentAtoms(content, crops),
+    ownerUserId,
   );
   return prepared === null ? null : { kind: "ready" as const, ...prepared };
 }
@@ -1654,10 +1667,21 @@ async function contentForHost(
   hostId: string,
   client: HostClient<HostRpcRegistry>,
   content: JsonContent,
+  ownerUserId: string | null,
 ): Promise<{
   readonly content: JsonContent;
   readonly attachmentsByHash: boolean;
 } | null> {
+  const ownerClient: DraftBlobClient = {
+    request: (method, params) =>
+      sendsAsQueueOwner(client, ownerUserId)
+        ? client.request(method, params)
+        : Promise.reject(new Error("Queued send account changed")),
+    requestWithOptions: (method, params, options) =>
+      sendsAsQueueOwner(client, ownerUserId)
+        ? client.requestWithOptions(method, params, options)
+        : Promise.reject(new Error("Queued send account changed")),
+  };
   const plan = planAttachmentsByHash(content);
   if (plan.eligible.length === 0 && plan.ineligible.length === 0) {
     return { content, attachmentsByHash: false };
@@ -1668,9 +1692,9 @@ async function contentForHost(
     createAttachmentsByHashSupported(hostId, "epic.createChat")
       ? await confirmAttachmentsByHash({
           hostId,
-          client,
+          client: ownerClient,
           plan,
-          ownerUserId: currentDraftBlobOwnerId(),
+          ownerUserId,
           onProgress: null,
         })
       : {
