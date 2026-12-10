@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { commitWithoutNavigation } from "@/lib/canvas/tile-open/open-tile";
+import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
 import { registerNestedFocusNavigation } from "@/lib/nested-focus-navigation-ref";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
@@ -12,12 +12,12 @@ import type { TaskChatRow } from "../task-bots-model";
 import { openAgentChat } from "../task-panel-open";
 
 /**
- * A press on an agent row opens the agent's chat into the canvas's active
- * pane, as the command palette's Agents page does: a tab already open for it
- * is focused rather than doubled, a canvas with no pane yet places the tile
- * itself, and the tile carries the owner a team sandbox's chat is served by.
- * The canvas is the real store and the open the real one; only the team
- * sandbox lookup, which reads the host directory, is stood in.
+ * A press on an agent row opens the agent's chat beside its bot, in the
+ * task's side pane, as a thread's or an artifact's row opens: the pane is made
+ * when the task has none, a tab already open for the chat is focused rather
+ * than doubled, and the tile carries the owner a team sandbox's chat is
+ * served by. The canvas is the real store and the open the real one; only the
+ * team sandbox lookup, which reads the host directory, is stood in.
  */
 
 const TASK_ID = "task-agents-open";
@@ -28,6 +28,8 @@ const SANDBOX_HOST = "host-sandbox";
 const sandboxes = vi.hoisted(() => ({ hosts: new Set<string>() }));
 
 vi.mock("@/lib/chats/team-sandbox-owner-identity", () => ({
+  isTeamSandboxOwner: (hostId: string | null): boolean =>
+    hostId !== null && sandboxes.hosts.has(hostId),
   teamSandboxOwnerIdentity: (
     hostId: string | null,
     ownerUserId: string | null,
@@ -81,133 +83,134 @@ function canvasOf(tabId: string) {
   return canvas;
 }
 
-/** A task tab holding a bots pane and a threads pane, the second one active. */
-function openTwoPanes(): {
-  tabId: string;
-  firstPaneId: string;
-  activePaneId: string;
-} {
+/** A task tab holding only a bots pane, as a task before any thread. */
+function openBotsOnly(): string {
   const tabId = useEpicCanvasStore.getState().openEpicTab(TASK_ID, "Task");
-  const store = useEpicCanvasStore.getState();
-  store.openBotsPaneTileInTab(tabId, BOT_TILE);
-  store.openSidePaneTileInTab(tabId, THREAD_TILE);
-  const root = canvasOf(tabId).root;
-  if (root === null) throw new Error("expected a layout");
-  const panes = collectPanes(root);
-  if (panes.length < 2) throw new Error("expected two panes");
-  const [first, second] = panes;
-  useEpicCanvasStore.setState((state) => ({
-    canvasByTabId: {
-      ...state.canvasByTabId,
-      [tabId]: { ...canvasOf(tabId), activePaneId: second.id },
-    },
-  }));
-  return { tabId, firstPaneId: first.id, activePaneId: second.id };
+  useEpicCanvasStore.getState().openBotsPaneTileInTab(tabId, BOT_TILE);
+  return tabId;
 }
 
-/** The tile of `chatId` open in the task's canvas, with the pane holding it. */
-function tilesOf(
-  tabId: string,
-  chatId: string,
-): ReadonlyArray<{ readonly ref: EpicCanvasTileRef; readonly paneId: string }> {
+/** A task tab holding a bots pane and a threads pane with one thread. */
+function openBotsAndThreads(): string {
+  const tabId = openBotsOnly();
+  useEpicCanvasStore.getState().openSidePaneTileInTab(tabId, THREAD_TILE);
+  return tabId;
+}
+
+/** Each pane's role and the chat ids of its tabs, in layout order. */
+function layoutOf(tabId: string): ReadonlyArray<{
+  readonly role: string | null;
+  readonly chats: string[];
+}> {
   const canvas = canvasOf(tabId);
   if (canvas.root === null) return [];
-  return collectPanes(canvas.root).flatMap((pane) =>
-    pane.tabInstanceIds.flatMap((instanceId) => {
+  return collectPanes(canvas.root).map((pane) => ({
+    role: pane.role ?? null,
+    chats: pane.tabInstanceIds.flatMap((instanceId) => {
       const ref = canvas.tilesByInstanceId[instanceId];
-      return ref !== undefined && ref.type === "chat" && ref.id === chatId
-        ? [{ ref, paneId: pane.id }]
-        : [];
+      return ref === undefined || ref.type !== "chat" ? [] : [ref.id];
     }),
+  }));
+}
+
+/** The tiles of `chatId` open in the task's canvas. */
+function tilesOf(tabId: string, chatId: string): EpicCanvasTileRef[] {
+  return Object.values(canvasOf(tabId).tilesByInstanceId).flatMap((ref) =>
+    ref !== undefined && ref.type === "chat" && ref.id === chatId ? [ref] : [],
   );
 }
 
 beforeEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
-  registerNestedFocusNavigation(commitWithoutNavigation);
+  registerNestedFocusNavigation((_epicId, _tabId, prepare) => prepare());
   sandboxes.hosts.clear();
 });
 
 describe("openAgentChat", () => {
-  it("opens the agent's chat as a tab of the active pane, not the first", () => {
-    const { tabId, firstPaneId, activePaneId } = openTwoPanes();
-    expect(activePaneId).not.toBe(firstPaneId);
+  it("opens the agent's chat as a tab of a threads pane it makes beside the bot, when the task has none", () => {
+    const tabId = openBotsOnly();
 
-    openAgentChat(tabId, SESSION_HOST, agentRow({}));
+    openAgentChat(TASK_ID, SESSION_HOST, agentRow({}));
 
-    const opened = tilesOf(tabId, "agent-1");
-    expect(opened).toHaveLength(1);
-    expect(opened[0].paneId).toBe(activePaneId);
-    expect(opened[0].ref).toMatchObject({
+    expect(layoutOf(tabId)).toEqual([
+      { role: "bots", chats: ["bot-1"] },
+      { role: "threads", chats: ["agent-1"] },
+    ]);
+    expect(tilesOf(tabId, "agent-1")[0]).toMatchObject({
       type: "chat",
       name: "Reviewer",
       hostId: TEST_HOST_ID,
     });
   });
 
-  it("opens into the first pane when the canvas names no active one", () => {
-    const { tabId, firstPaneId } = openTwoPanes();
-    useEpicCanvasStore.setState((state) => ({
-      canvasByTabId: {
-        ...state.canvasByTabId,
-        [tabId]: { ...canvasOf(tabId), activePaneId: null },
-      },
-    }));
+  it("joins the task's existing threads pane rather than making another, and leaves the bots pane alone", () => {
+    const tabId = openBotsAndThreads();
 
-    openAgentChat(tabId, SESSION_HOST, agentRow({}));
+    openAgentChat(TASK_ID, SESSION_HOST, agentRow({}));
 
-    expect(tilesOf(tabId, "agent-1").map((tile) => tile.paneId)).toEqual([
-      firstPaneId,
+    expect(layoutOf(tabId)).toEqual([
+      { role: "bots", chats: ["bot-1"] },
+      { role: "threads", chats: ["thread-1", "agent-1"] },
     ]);
   });
 
-  it("opens the chat in a canvas that has no pane yet, which places the tile itself", () => {
+  it("opens the chat in a task whose canvas has no pane yet", () => {
     const tabId = useEpicCanvasStore.getState().openEpicTab(TASK_ID, "Task");
     expect(canvasOf(tabId).root).toBeNull();
 
-    openAgentChat(tabId, SESSION_HOST, agentRow({}));
+    openAgentChat(TASK_ID, SESSION_HOST, agentRow({}));
 
-    const opened = tilesOf(tabId, "agent-1");
-    expect(opened).toHaveLength(1);
-    expect(opened[0].ref.name).toBe("Reviewer");
+    expect(layoutOf(tabId)).toEqual([{ role: "threads", chats: ["agent-1"] }]);
   });
 
   it("focuses the tab already open for the agent rather than opening a second", () => {
-    const { tabId } = openTwoPanes();
+    const tabId = openBotsAndThreads();
 
-    openAgentChat(tabId, SESSION_HOST, agentRow({}));
-    openAgentChat(tabId, SESSION_HOST, agentRow({}));
+    openAgentChat(TASK_ID, SESSION_HOST, agentRow({}));
+    // Another tab takes the pane's focus, then the same agent is pressed again.
+    useEpicCanvasStore.getState().openSidePaneTileInTab(tabId, {
+      ...THREAD_TILE,
+      id: "thread-2",
+      instanceId: "inst-thread-2",
+    });
+    openAgentChat(TASK_ID, SESSION_HOST, agentRow({}));
 
     expect(tilesOf(tabId, "agent-1")).toHaveLength(1);
+    const canvas = canvasOf(tabId);
+    const panes = canvas.root === null ? [] : collectPanes(canvas.root);
+    const side = panes.find((pane) => pane.role === "threads");
+    expect(side?.activeTabId).toBe(tilesOf(tabId, "agent-1")[0].instanceId);
   });
 
-  it("opens two different agents as two tabs", () => {
-    const { tabId } = openTwoPanes();
+  it("opens two different agents as two tabs of the one pane", () => {
+    const tabId = openBotsOnly();
 
-    openAgentChat(tabId, SESSION_HOST, agentRow({}));
-    openAgentChat(tabId, SESSION_HOST, agentRow({ id: "agent-2" }));
+    openAgentChat(TASK_ID, SESSION_HOST, agentRow({}));
+    openAgentChat(TASK_ID, SESSION_HOST, agentRow({ id: "agent-2" }));
 
-    expect(tilesOf(tabId, "agent-1")).toHaveLength(1);
-    expect(tilesOf(tabId, "agent-2")).toHaveLength(1);
+    expect(layoutOf(tabId)).toEqual([
+      { role: "bots", chats: ["bot-1"] },
+      { role: "threads", chats: ["agent-1", "agent-2"] },
+    ]);
   });
 
   it("names an untitled chat Untitled agent, and one with no host on the session's", () => {
-    const { tabId } = openTwoPanes();
+    const tabId = openBotsOnly();
 
-    openAgentChat(tabId, SESSION_HOST, agentRow({ title: "", hostId: null }));
+    openAgentChat(TASK_ID, SESSION_HOST, agentRow({ title: "", hostId: null }));
 
-    expect(tilesOf(tabId, "agent-1")[0].ref).toMatchObject({
+    expect(tilesOf(tabId, "agent-1")[0]).toMatchObject({
       name: "Untitled agent",
       hostId: SESSION_HOST,
     });
   });
 
   it("carries the owner a team sandbox's chat is served by, and none for any other computer", () => {
-    const { tabId } = openTwoPanes();
+    const tabId = openBotsOnly();
     sandboxes.hosts.add(SANDBOX_HOST);
 
     openAgentChat(
-      tabId,
+      TASK_ID,
       SESSION_HOST,
       agentRow({
         id: "sandbox-agent",
@@ -216,33 +219,36 @@ describe("openAgentChat", () => {
       }),
     );
     openAgentChat(
-      tabId,
+      TASK_ID,
       SESSION_HOST,
       agentRow({ id: "other-agent", userId: "env_team" }),
     );
 
-    expect(tilesOf(tabId, "sandbox-agent")[0].ref).toMatchObject({
+    expect(tilesOf(tabId, "sandbox-agent")[0]).toMatchObject({
       hostId: SANDBOX_HOST,
       ownerUserId: "env_team",
     });
-    expect(tilesOf(tabId, "other-agent")[0].ref).not.toHaveProperty(
-      "ownerUserId",
-    );
+    expect(tilesOf(tabId, "other-agent")[0]).not.toHaveProperty("ownerUserId");
   });
 
-  it("commits the open through the registered nested-focus navigator", () => {
-    const { tabId } = openTwoPanes();
-    const navigate = vi.fn(commitWithoutNavigation);
+  it("commits the open through the registered nested-focus navigator, as the person's own", () => {
+    const tabId = openBotsOnly();
+    const navigate = vi.fn<NavigateNestedFocus>((_epicId, _tabId, prepare) =>
+      prepare(),
+    );
     registerNestedFocusNavigation(navigate);
 
-    openAgentChat(tabId, SESSION_HOST, agentRow({}));
+    openAgentChat(TASK_ID, SESSION_HOST, agentRow({}));
 
-    expect(navigate).toHaveBeenCalled();
+    expect(navigate).toHaveBeenCalledTimes(1);
+    expect(navigate.mock.calls[0][0]).toBe(TASK_ID);
+    expect(navigate.mock.calls[0][1]).toBe(tabId);
+    expect(navigate.mock.calls[0][3]).toBe("user");
     expect(tilesOf(tabId, "agent-1")).toHaveLength(1);
   });
 
-  it("opens nothing for a task tab with no canvas", () => {
-    openAgentChat("no-such-tab", SESSION_HOST, agentRow({}));
+  it("opens nothing for a task with no open tab", () => {
+    openAgentChat("no-such-task", SESSION_HOST, agentRow({}));
 
     expect(Object.keys(useEpicCanvasStore.getState().canvasByTabId)).toEqual(
       [],

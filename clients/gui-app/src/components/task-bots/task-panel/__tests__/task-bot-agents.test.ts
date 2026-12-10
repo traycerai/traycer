@@ -6,6 +6,7 @@ import {
 import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
 import {
   summarizeTaskBots,
+  taskAgentsOutsideBots,
   taskBotAgents,
   type TaskAgentRow,
   type TaskBotAgents,
@@ -78,6 +79,36 @@ function agentsOf(
     bots,
     chats,
     artifactIds: [],
+    activity: reads.activity,
+    needsYou: reads.needsYou,
+    failures: reads.failures,
+  });
+}
+
+function outsideOf(
+  chats: ReadonlyArray<TaskChatRow>,
+  reads: Reads,
+  artifactIds: ReadonlyArray<string>,
+): ReadonlyArray<TaskAgentRow> {
+  const bots = summarizeTaskBots({
+    chats,
+    artifactIds,
+    activity: reads.activity,
+    needsYou: reads.needsYou,
+    failures: reads.failures,
+  });
+  const placed = taskBotAgents({
+    bots,
+    chats,
+    artifactIds,
+    activity: reads.activity,
+    needsYou: reads.needsYou,
+    failures: reads.failures,
+  });
+  return taskAgentsOutsideBots({
+    placed,
+    chats,
+    artifactIds,
     activity: reads.activity,
     needsYou: reads.needsYou,
     failures: reads.failures,
@@ -318,5 +349,139 @@ describe("taskBotAgents: each agent's state", () => {
     for (const id of ["agent-1", "agent-2", "agent-3", "agent-4"]) {
       expect(stateOf(groups, id)).toEqual({ kind: "idle" });
     }
+  });
+});
+
+describe("taskAgentsOutsideBots: agents under no listed bot", () => {
+  it("lists an agent under an archived bot, and one under an archived thread of a live bot", () => {
+    const outside = outsideOf(
+      [
+        bot("bot-live", {}),
+        bot("bot-gone", { archivedAt: 50 }),
+        thread("thread-gone", "bot-live", { archivedAt: 60 }),
+        chat("agent-of-gone-bot", { parentId: "bot-gone", createdAt: 10 }),
+        chat("agent-of-gone-thread", {
+          parentId: "thread-gone",
+          createdAt: 11,
+        }),
+      ],
+      NO_READS,
+      [],
+    );
+
+    expect(outside.map((row) => [row.chat.id, row.depth])).toEqual([
+      ["agent-of-gone-bot", 0],
+      ["agent-of-gone-thread", 0],
+    ]);
+  });
+
+  it("lists an agent of an artifact's chat, and an agent that states its kind though its parent is not among the task's chats", () => {
+    const outside = outsideOf(
+      [
+        bot("bot-live", {}),
+        chat("artifact-chat", { parentId: "artifact-1", createdAt: 5 }),
+        chat("agent-of-artifact-chat", {
+          parentId: "artifact-chat",
+          createdAt: 10,
+        }),
+        chat("stated-orphan", {
+          parentId: "not-arrived",
+          chatKind: "agent",
+          createdAt: 11,
+        }),
+      ],
+      NO_READS,
+      ["artifact-1"],
+    );
+
+    expect(outside.map((row) => row.chat.id)).toEqual([
+      "agent-of-artifact-chat",
+      "stated-orphan",
+    ]);
+  });
+
+  it("does not list an agent a bot's group already lists, or a bot, a thread or an artifact's chat", () => {
+    const outside = outsideOf(
+      [
+        bot("bot-live", {}),
+        thread("thread-live", "bot-live", {}),
+        chat("artifact-chat", { parentId: "artifact-1" }),
+        chat("agent-of-bot", { parentId: "bot-live", createdAt: 10 }),
+        chat("agent-of-thread", { parentId: "thread-live", createdAt: 11 }),
+        chat("agent-deeper", { parentId: "agent-of-bot", createdAt: 12 }),
+      ],
+      NO_READS,
+      ["artifact-1"],
+    );
+
+    expect(outside).toEqual([]);
+  });
+
+  it("does not list an archived agent", () => {
+    const outside = outsideOf(
+      [
+        bot("bot-gone", { archivedAt: 50 }),
+        chat("archived-agent", { parentId: "bot-gone", archivedAt: 70 }),
+        chat("live-agent", { parentId: "bot-gone", createdAt: 9 }),
+      ],
+      NO_READS,
+      [],
+    );
+
+    expect(outside.map((row) => row.chat.id)).toEqual(["live-agent"]);
+  });
+
+  it("lists them oldest first, whatever order the chats arrive in, each at depth 0", () => {
+    const outside = outsideOf(
+      [
+        bot("bot-gone", { archivedAt: 50 }),
+        chat("newer", { parentId: "bot-gone", createdAt: 30 }),
+        chat("nested", { parentId: "older", createdAt: 25 }),
+        chat("older", { parentId: "bot-gone", createdAt: 10 }),
+      ],
+      NO_READS,
+      [],
+    );
+
+    expect(outside.map((row) => [row.chat.id, row.depth])).toEqual([
+      ["older", 0],
+      ["nested", 0],
+      ["newer", 0],
+    ]);
+  });
+
+  it("says each one's state as a bot's agent's", () => {
+    const outside = outsideOf(
+      [
+        bot("bot-gone", { archivedAt: 50 }),
+        chat("needs", { parentId: "bot-gone", createdAt: 10 }),
+        chat("busy", { parentId: "bot-gone", createdAt: 11 }),
+        chat("broke", { parentId: "bot-gone", createdAt: 12 }),
+        chat("rests", { parentId: "bot-gone", createdAt: 13 }),
+      ],
+      {
+        activity: working("busy"),
+        needsYou: new Map([["needs", "reply" as const]]),
+        failures: new Map([[chatFailureKey(HOST, "broke"), true]]),
+      },
+      [],
+    );
+
+    expect(outside.map((row) => row.state)).toEqual([
+      { kind: "needs-you", reason: "reply" },
+      { kind: "working", agents: 0 },
+      { kind: "failed" },
+      { kind: "idle" },
+    ]);
+  });
+
+  it("is empty when every agent has a listed bot", () => {
+    const outside = outsideOf(
+      [bot("bot-a", {}), chat("agent-a", { parentId: "bot-a" })],
+      NO_READS,
+      [],
+    );
+
+    expect(outside).toEqual([]);
   });
 });

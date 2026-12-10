@@ -11,11 +11,13 @@ import {
 import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 
 // The task panel's Agents tab lists a task's agents under the bot each works
-// for, and a press on a row opens the agent's chat. The fixture is the real
-// `TaskPanelAgentsTab` over a task of two bots: one with two agents (the
-// second with an agent of its own, drawn one level in) and one with none,
-// whose heading is left out. Hit testing and indentation are the claims, so
-// the press is real input by coordinates.
+// for, and a press on a row opens the agent's chat beside the bot, in the
+// task's side pane. The fixture is the real `TaskPanelAgentsTab` over a task
+// of two bots: one with two agents (the second with an agent of its own, drawn
+// one level in) and one with none, whose heading is left out; a removed bot's
+// agent is in a last group, "Agents". The task's canvas has no pane yet, as a
+// task just opened. Hit testing and indentation are the claims, so the press
+// is real input by coordinates.
 //
 // Pictures: the tab is attached; TASK_PANEL_AGENTS_SHOTS_DIR=<dir> also writes
 // it into <dir>.
@@ -24,6 +26,7 @@ const SHOTS_DIR = process.env.TASK_PANEL_AGENTS_SHOTS_DIR;
 
 interface AgentsTabProbe {
   readonly openedChatIds: () => ReadonlyArray<string>;
+  readonly openedPanes: () => ReadonlyArray<readonly [string, string]>;
   readonly reset: () => void;
 }
 
@@ -55,6 +58,12 @@ function openedChatIds(page: Page): Promise<ReadonlyArray<string>> {
   return page.evaluate(() => window.__agentsTabProbe?.openedChatIds() ?? []);
 }
 
+function openedPanes(
+  page: Page,
+): Promise<ReadonlyArray<readonly [string, string]>> {
+  return page.evaluate(() => window.__agentsTabProbe?.openedPanes() ?? []);
+}
+
 async function picture(
   page: Page,
   testInfo: TestInfo,
@@ -78,7 +87,25 @@ test("the tab lists a bot's agents under its heading, an agent's own agent one l
   const column = page.getByTestId("agents-tab-column");
   await expect(column.getByText("Release helper")).toBeVisible();
   await expect(column.getByText("Deploy checker")).toHaveCount(0);
-  for (const name of ["Test runner", "Changelog writer", "Notes drafter"]) {
+  // The removed bot has no heading of its own: its agent is in the last group.
+  await expect(column.getByText("Retired helper")).toHaveCount(0);
+  await expect(column.getByText("Agents", { exact: true })).toBeVisible();
+  const lastGroup = await column
+    .getByText("Agents", { exact: true })
+    .boundingBox();
+  const orphan = await rowOf(page, "agents-agent-orphan").boundingBox();
+  const lastOfFirst = await rowOf(page, "agents-agent-changelog").boundingBox();
+  if (lastGroup === null || orphan === null || lastOfFirst === null) {
+    throw new Error("a heading or row has no box");
+  }
+  expect(lastGroup.y).toBeGreaterThan(lastOfFirst.y);
+  expect(orphan.y).toBeGreaterThan(lastGroup.y);
+  for (const name of [
+    "Test runner",
+    "Changelog writer",
+    "Notes drafter",
+    "Orphan agent",
+  ]) {
     await expect(column.getByText(name, { exact: true })).toBeVisible();
   }
   const top = await rowOf(page, "agents-agent-changelog").boundingBox();
@@ -98,7 +125,7 @@ test("the tab lists a bot's agents under its heading, an agent's own agent one l
   await picture(page, testInfo, "task-panel-agents-tab");
 });
 
-test("a press at an agent's title opens that agent's chat, and a press on another opens it beside, not the first twice", async ({
+test("a press at an agent's title opens that agent's chat in the side pane, once however often, and a press on another opens it beside", async ({
   page,
 }) => {
   await open(page);
@@ -112,6 +139,11 @@ test("a press at an agent's title opens that agent's chat, and a press on anothe
     .poll(() => openedChatIds(page))
     .toEqual(["agents-agent-changelog"]);
 
+  // The task had no pane: the chat is in the side pane the press made.
+  expect(await openedPanes(page)).toEqual([
+    ["agents-agent-changelog", "threads"],
+  ]);
+
   // The same row again focuses the open tab rather than opening a second.
   await page.mouse.click(title.x, title.y);
   await nextFrames(page, 2);
@@ -122,6 +154,13 @@ test("a press at an agent's title opens that agent's chat, and a press on anothe
   await expect
     .poll(async () => [...(await openedChatIds(page))].sort())
     .toEqual(["agents-agent-changelog", "agents-agent-tests"]);
+  // Both are tabs of the one side pane.
+  expect(
+    [...(await openedPanes(page))].sort(([a], [b]) => a.localeCompare(b)),
+  ).toEqual([
+    ["agents-agent-changelog", "threads"],
+    ["agents-agent-tests", "threads"],
+  ]);
 });
 
 test("Tab reaches each agent's row in order, and Enter on one opens its chat", async ({

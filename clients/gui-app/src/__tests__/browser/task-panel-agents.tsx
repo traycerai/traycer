@@ -11,6 +11,7 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
   createFixtureMessengerFactory,
@@ -26,15 +27,18 @@ import "@/index.css";
  *
  * The real `TaskPanelAgentsTab` in a phone-width column over a task of two
  * bots: one with two agents, the second of them with an agent of its own, and
- * one with none (its heading is left out). A press on a row opens the agent's
- * chat as a tile of the task's canvas; `window.__agentsTabProbe` reads the
- * chat tiles back and `reset` puts the canvas back to the seeded state.
+ * one with none (its heading is left out); and a removed bot whose agent sits
+ * in the last group, "Agents". A press on a row opens the agent's chat as a
+ * tab of the task's side pane; `window.__agentsTabProbe` reads the chat tiles
+ * and their panes back and `reset` puts the canvas back to the seeded state.
  */
 
 interface AgentsTabProbe {
   readonly ready: true;
   /** The agents' chat ids open as tiles in the task's canvas, in no particular order. */
   readonly openedChatIds: () => ReadonlyArray<string>;
+  /** Each opened agent's chat id with the role of the pane holding its tile. */
+  readonly openedPanes: () => ReadonlyArray<readonly [string, string]>;
   readonly reset: () => void;
 }
 
@@ -115,6 +119,15 @@ function chat(
 const CHATS = [
   chat("agents-bot-release", "Release helper", { chatKind: "bot" }),
   chat("agents-bot-deploy", "Deploy checker", { chatKind: "bot" }),
+  chat("agents-bot-retired", "Retired helper", {
+    chatKind: "bot",
+    archivedAt: NOW - 30_000,
+  }),
+  chat("agents-agent-orphan", "Orphan agent", {
+    chatKind: "agent",
+    parentId: "agents-bot-retired",
+    createdAt: NOW - 70_000,
+  }),
   chat("agents-agent-tests", "Test runner", {
     chatKind: "agent",
     parentId: "agents-bot-release",
@@ -163,6 +176,28 @@ function openedChatIds(): ReadonlyArray<string> {
   return ids;
 }
 
+function openedPanes(): ReadonlyArray<readonly [string, string]> {
+  const panes: Array<readonly [string, string]> = [];
+  for (const canvas of Object.values(
+    useEpicCanvasStore.getState().canvasByTabId,
+  )) {
+    if (canvas === undefined || canvas.root === null) continue;
+    for (const pane of collectPanes(canvas.root)) {
+      for (const instanceId of pane.tabInstanceIds) {
+        const ref = canvas.tilesByInstanceId[instanceId];
+        if (
+          ref !== undefined &&
+          ref.type === "chat" &&
+          ref.id.startsWith("agents-agent-")
+        ) {
+          panes.push([ref.id, pane.role ?? "none"]);
+        }
+      }
+    }
+  }
+  return panes;
+}
+
 function Tab(): ReactNode {
   const bots = useOpenTaskBots(EPIC_ID);
   return (
@@ -180,6 +215,7 @@ export function AgentsTabFixture(): ReactNode {
     window.__agentsTabProbe = {
       ready: true,
       openedChatIds,
+      openedPanes,
       reset: () => {
         useEpicCanvasStore.setState(seededCanvas, true);
       },

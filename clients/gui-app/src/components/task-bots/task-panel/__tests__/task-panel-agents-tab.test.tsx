@@ -16,6 +16,7 @@ import {
   within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type {
   HostNotificationsIndicatorState,
   HostNotificationsIndicatorStateResponse,
@@ -25,6 +26,7 @@ import {
   coolAllEpics,
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   __getOpenEpicRegistryForTests,
@@ -37,17 +39,67 @@ import {
   pendingApproval,
 } from "@/stores/chats/test-support/held-chat-session";
 import { __setHostAgentActivityStateForTests } from "@/stores/agent-activity-store";
+import { useSidebarNodeRevealStore } from "@/stores/epics/sidebar-node-reveal-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { TASK_PANEL_TABS } from "@/stores/task-bots/task-panel-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { TaskPanel } from "../task-panel";
+import { revealChatInTaskPanel } from "../task-panel-reveal";
 
 /** Each host's answer to the indicator query, by host id. */
 const answers = vi.hoisted(() => ({
   byHost: new Map<string, HostNotificationsIndicatorStateResponse>(),
+}));
+
+/** What the cloud lists for the task, and the tiles its rows open as. */
+const cloud = vi.hoisted(() => ({
+  result: { data: { chats: [] as CloudChatSummaryV13[] } },
+  cloudRefFor: [] as Array<{ chatId: string; name: string }>,
+}));
+
+vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/chats/use-cloud-chat-queries")
+  >()),
+  useCloudChatList: () => cloud.result,
+}));
+
+vi.mock("@/hooks/epics/use-collaborator-display-name", () => ({
+  useCollaboratorDisplayName: () => "Dana",
+}));
+
+vi.mock(
+  "@/lib/commands/sources/open/chats-subpage",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/lib/commands/sources/open/chats-subpage")
+    >()),
+    poolChatOpenerRef: () => null,
+  }),
+);
+
+vi.mock("@/lib/chats/chat-open-tile-ref", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/chats/chat-open-tile-ref")>()),
+  makeCloudChatOpenTileRef: (input: {
+    readonly chat: CloudChatSummaryV13;
+    readonly name: string;
+  }) => {
+    cloud.cloudRefFor.push({
+      chatId: input.chat.identity.chatId,
+      name: input.name,
+    });
+    return {
+      id: input.chat.identity.chatId,
+      instanceId: `inst-${input.chat.identity.chatId}`,
+      type: "chat",
+      name: input.name,
+      hostId: input.chat.ownerHostId,
+    };
+  },
 }));
 
 vi.mock("@/hooks/notifications/use-fleet-notification-indicators", () => ({
@@ -220,11 +272,49 @@ function Providers(props: { readonly children: ReactNode }): ReactNode {
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <EpicSessionContext.Provider value={handle}>
-          {props.children}
+          <EpicViewTabContext.Provider value={tabId}>
+            {props.children}
+          </EpicViewTabContext.Provider>
         </EpicSessionContext.Provider>
       </TooltipProvider>
     </QueryClientProvider>
   );
+}
+
+function setCloudRows(rows: CloudChatSummaryV13[]): void {
+  cloud.result = { data: { chats: rows } };
+}
+
+function cloudRow(
+  chatId: string,
+  extra: Partial<CloudChatSummaryV13>,
+): CloudChatSummaryV13 {
+  return {
+    identity: { taskId: EPIC_ID, chatId, ownerUserId: "dana-user" },
+    ownerHostId: "dana-host",
+    createdAt: 100,
+    visibility: "task",
+    title: `Title of ${chatId}`,
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    isArchived: false,
+    runSettingsSummary: null,
+    metadataUpdatedAt: 200,
+    headSha256: null,
+    publishedAt: null,
+    throughRecordSeq: null,
+    isOwnedByViewer: false,
+    ...extra,
+  };
+}
+
+/** Each group's heading and count, in the order the tab shows them. */
+function groupHeadings(): ReadonlyArray<readonly [string, string]> {
+  const body = screen.getByTestId("task-panel-agents");
+  return Array.from(body.children).map((group) => {
+    const spans = group.firstElementChild?.querySelectorAll("span") ?? [];
+    return [spans[0]?.textContent ?? "", spans[1]?.textContent ?? ""] as const;
+  });
 }
 
 function showAgentsTab(): void {
@@ -280,6 +370,8 @@ beforeEach(() => {
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   answers.byHost.clear();
+  setCloudRows([]);
+  cloud.cloudRefFor = [];
 });
 
 afterEach(() => {
@@ -352,7 +444,7 @@ describe("the Agents tab's list", () => {
     expect(marked("agent-two").style.paddingInlineStart).toBe("0px");
   });
 
-  it("shows no row and no text when the task has no agents", () => {
+  it("says No agents yet, and what makes them, when the task has none", () => {
     warm([
       chatOf("bot-alpha", { title: "Alpha bot", chatKind: "bot" }),
       chatOf("bot-beta", { title: "Beta bot", chatKind: "bot" }),
@@ -361,7 +453,9 @@ describe("the Agents tab's list", () => {
 
     const body = screen.getByTestId("task-panel-agents");
     expect(rowIds()).toEqual([]);
-    expect(body.textContent).toBe("");
+    expect(body.textContent).toBe(
+      "No agents yet. Bots start agents when they need help.",
+    );
   });
 
   it("leaves out an archived agent and everything under it", () => {
@@ -514,6 +608,197 @@ describe("an agent the task's chats are being updated under", () => {
   });
 });
 
+/** A task with the person's two bots, one with an agent. */
+function warmWithOutsideAgents(): void {
+  warm([
+    chatOf("bot-alpha", { title: "Alpha bot", chatKind: "bot", createdAt: 1 }),
+    chatOf("agent-one", {
+      title: "Agent one",
+      parentId: "bot-alpha",
+      chatKind: "agent",
+      createdAt: 10,
+    }),
+    chatOf("bot-gone", {
+      title: "Gone bot",
+      chatKind: "bot",
+      createdAt: 2,
+      archivedAt: 9,
+    }),
+    chatOf("agent-of-gone", {
+      title: "Agent of a gone bot",
+      parentId: "bot-gone",
+      chatKind: "agent",
+      createdAt: 11,
+    }),
+  ]);
+}
+
+describe("the agents only the cloud lists, and the ones under no listed bot", () => {
+  const THEIR_BOT = cloudRow("their-bot", { chatKind: "bot" });
+  const THEIR_AGENT = cloudRow("their-agent", {
+    chatKind: "agent",
+    parentChatId: "their-bot",
+  });
+  const MY_CLOUD_AGENT = cloudRow("my-cloud-agent", {
+    chatKind: "agent",
+    parentChatId: "bot-alpha",
+    identity: { taskId: EPIC_ID, chatId: "my-cloud-agent", ownerUserId: OWNER },
+    ownerHostId: "host-elsewhere",
+    isOwnedByViewer: true,
+  });
+  const LOOSE_AGENT = cloudRow("loose-agent", {
+    chatKind: "agent",
+    parentChatId: "not-held",
+  });
+
+  it("lists the person's bots' groups first, then a teammate's bot's, then one last group Agents, each with its count", () => {
+    warmWithOutsideAgents();
+    setCloudRows([THEIR_AGENT, THEIR_BOT, MY_CLOUD_AGENT, LOOSE_AGENT]);
+    showAgentsTab();
+
+    expect(groupHeadings()).toEqual([
+      ["Alpha bot", "2"],
+      ["Title of their-bot", "1"],
+      ["Agents", "2"],
+    ]);
+    expect(
+      screen
+        .getAllByTestId("task-panel-cloud-agent-row")
+        .map((row) =>
+          row.closest("[data-chat-id]")?.getAttribute("data-chat-id"),
+        ),
+    ).toEqual(["my-cloud-agent", "their-agent", "loose-agent"]);
+    expect(rowIds()).toEqual(["agent-one", "agent-of-gone"]);
+  });
+
+  it("lists the unplaced local agents before the cloud's in the last group, and leaves the group out when there are none", () => {
+    warmWithOutsideAgents();
+    setCloudRows([LOOSE_AGENT]);
+    showAgentsTab();
+
+    const lastGroup = screen.getByTestId("task-panel-agents").lastElementChild;
+    expect(
+      Array.from(lastGroup?.querySelectorAll("[data-chat-id]") ?? []).map(
+        (row) => row.getAttribute("data-chat-id"),
+      ),
+    ).toEqual(["agent-of-gone", "loose-agent"]);
+
+    cleanup();
+    coolAllEpics();
+    warm(twoBotsOneWithAgents());
+    setCloudRows([]);
+    showAgentsTab();
+    expect(groupHeadings().map(([label]) => label)).not.toContain("Agents");
+  });
+
+  it("marks a teammate's agent with the Bots tab's words for a teammate's bot, and the person's own cloud agent with none", () => {
+    warmWithOutsideAgents();
+    setCloudRows([THEIR_BOT, THEIR_AGENT, MY_CLOUD_AGENT]);
+    showAgentsTab();
+
+    const rows = screen.getAllByTestId("task-panel-cloud-agent-row");
+    const theirs = rows.find((row) =>
+      row.textContent.includes("Title of their-agent"),
+    );
+    const mine = rows.find((row) =>
+      row.textContent.includes("Title of my-cloud-agent"),
+    );
+    expect(
+      within(theirs as HTMLElement).getByText(
+        "On Dana's computer, not reachable from here. Opens read-only from the last published copy.",
+      ),
+    ).not.toBeNull();
+    expect(
+      within(mine as HTMLElement).queryByText(/not reachable from here/),
+    ).toBeNull();
+  });
+
+  it("leaves out a team computer's agent, an archived one, and one that states no kind", () => {
+    warmWithOutsideAgents();
+    setCloudRows([
+      cloudRow("sandbox-agent", {
+        chatKind: "agent",
+        parentChatId: "bot-alpha",
+        identity: {
+          taskId: EPIC_ID,
+          chatId: "sandbox-agent",
+          ownerUserId: "env_team",
+        },
+      }),
+      cloudRow("archived-agent", {
+        chatKind: "agent",
+        parentChatId: "bot-alpha",
+        isArchived: true,
+      }),
+      cloudRow("kindless-chat", { parentChatId: "bot-alpha" }),
+    ]);
+    showAgentsTab();
+
+    expect(screen.queryAllByTestId("task-panel-cloud-agent-row")).toEqual([]);
+    expect(groupHeadings()).toEqual([
+      ["Alpha bot", "1"],
+      ["Agents", "1"],
+    ]);
+  });
+
+  it("opens a cloud agent in the side pane through the shared cloud open, once however often it is pressed", () => {
+    warmWithOutsideAgents();
+    setCloudRows([THEIR_BOT, THEIR_AGENT]);
+    showAgentsTab();
+
+    const row = screen.getByTestId("task-panel-cloud-agent-row");
+    fireEvent.click(row);
+    fireEvent.click(row);
+
+    expect(cloud.cloudRefFor.map((entry) => entry.chatId)).toContain(
+      "their-agent",
+    );
+    expect(cloud.cloudRefFor[0]).toEqual({
+      chatId: "their-agent",
+      name: "Title of their-agent",
+    });
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    if (canvas === undefined || canvas.root === null)
+      throw new Error("no canvas");
+    const sidePane = collectPanes(canvas.root).filter(
+      (pane) => pane.role === "threads",
+    );
+    expect(sidePane).toHaveLength(1);
+    expect(
+      sidePane[0].tabInstanceIds.map(
+        (id) => canvas.tilesByInstanceId[id]?.name,
+      ),
+    ).toEqual(["Title of their-agent"]);
+  });
+});
+
+describe("Reveal in sidebar on an agent's tile", () => {
+  it("shows the Agents tab and has the row of that agent served, which carries its chat id as its node id", () => {
+    warm(twoBotsOneWithAgents());
+    showAgentsTab();
+    act(() => {
+      useTaskPanelStore.getState().showView(tabId, "bots");
+    });
+    expect(screen.queryByTestId("task-panel-agents")).toBeNull();
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error("not warm");
+
+    act(() => {
+      revealChatInTaskPanel(handle, tabId, "agent-two");
+    });
+
+    expect(screen.getByTestId("task-panel-agents")).not.toBeNull();
+    expect(
+      screen
+        .getByTestId("task-panel-agents")
+        .querySelector('[data-sidebar-node-id="agent-two"]'),
+    ).not.toBeNull();
+    expect(
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[tabId],
+    ).toBeUndefined();
+  });
+});
+
 /** The chat tiles open in the task's canvas, as `[chat id, name, host id]`. */
 function openChatTiles(): ReadonlyArray<readonly [string, string, string]> {
   const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
@@ -523,6 +808,19 @@ function openChatTiles(): ReadonlyArray<readonly [string, string, string]> {
       ? [[ref.id, ref.name, ref.hostId] as const]
       : [],
   );
+}
+
+/** Each pane of the task's canvas: its role and the chat ids of its tabs. */
+function panesOfCanvas(): ReadonlyArray<readonly [string, string[]]> {
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+  if (canvas === undefined || canvas.root === null) return [];
+  return collectPanes(canvas.root).map((pane) => [
+    pane.role ?? "none",
+    pane.tabInstanceIds.flatMap((instanceId) => {
+      const ref = canvas.tilesByInstanceId[instanceId];
+      return ref !== undefined && ref.type === "chat" ? [ref.id] : [];
+    }),
+  ]);
 }
 
 describe("pressing an agent's row", () => {
@@ -535,5 +833,25 @@ describe("pressing an agent's row", () => {
     fireEvent.click(agentRow("agent-two"));
 
     expect(openChatTiles()).toEqual([["agent-two", "Agent two", HOST]]);
+  });
+
+  it("opens it beside the bot, in the side pane, and leaves the bots pane as it was", () => {
+    warm(twoBotsOneWithAgents());
+    useEpicCanvasStore.getState().openBotsPaneTileInTab(tabId, {
+      id: "bot-alpha",
+      instanceId: "inst-bot-alpha",
+      type: "chat",
+      name: "Alpha bot",
+      hostId: HOST,
+    });
+    showAgentsTab();
+
+    fireEvent.click(agentRow("agent-one"));
+    fireEvent.click(agentRow("agent-two"));
+
+    expect(panesOfCanvas()).toEqual([
+      ["bots", ["bot-alpha"]],
+      ["threads", ["agent-one", "agent-two"]],
+    ]);
   });
 });
