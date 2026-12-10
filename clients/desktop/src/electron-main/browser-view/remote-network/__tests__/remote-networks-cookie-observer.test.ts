@@ -34,6 +34,8 @@ class FakePartitionCookieJar {
   readonly localStorageClears: string[] = [];
   /** A site clear's localStorage half rejects, after its cookies went. */
   localStorageClearFails = false;
+  /** Runs as a site clear empties one origin's localStorage. */
+  onLocalStorageClear: () => void = () => undefined;
 
   async setProxy(config: ProxyConfig): Promise<void> {
     this.proxyConfigs.push(config);
@@ -55,6 +57,7 @@ class FakePartitionCookieJar {
       if (this.localStorageClearFails) {
         throw new Error("localStorage clear failed");
       }
+      this.onLocalStorageClear();
       this.localStorageClears.push(options.origin);
       return;
     }
@@ -1394,7 +1397,10 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
       networks.siteRemovedSince("user-a", hostId, site, before);
     expect(removedSince("live-home", "tab-clear.test")).toBe(true);
     expect(removedSince("cold-home", "clear-me.test")).toBe(true);
-    expect(removedSince("live-home", "clear-me.test")).toBe(false);
+    // Settings' clear empties the site's localStorage in every partition,
+    // cookies of it there or not.
+    expect(removedSince("live-home", "clear-me.test")).toBe(true);
+    expect(removedSince("live-home", "other.test")).toBe(false);
     expect(removedSince("cold-home", "tab-clear.test")).toBe(false);
     expect(
       networks.siteRemovedSince(
@@ -1441,6 +1447,50 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     expect(removedSince("signed-out.test")).toBe(true);
     expect(removedSince("other.test")).toBe(false);
     await networks.flushAllPartitions();
+  });
+
+  it("marks a site cleared in an observed home's partition before the clear empties its localStorage, so a seed committing meanwhile is already stale", async () => {
+    const networks = makeNetworks({
+      userId: () => "user-a",
+      entries: new Map<string, HostDirectoryEntry>([
+        [
+          "live-home",
+          makeRemoteEntry({
+            hostId: "live-home",
+            label: "Live Home",
+            kind: "personal",
+            ownerId: "user-a",
+            ownerKind: "user",
+          }),
+        ],
+      ]),
+      delivered: [],
+      online: () => true,
+      onPortOpen: () => undefined,
+    });
+    const live = await networks.ensure("live-home");
+    if (live.kind !== "ready") throw new Error("expected ready");
+    const liveSession = getOrCreateSession(live.partition);
+    liveSession.seed(
+      makeCookie({ name: "live_sid", domain: "tab-clear.test" }),
+    );
+    networks.noteVisitedOrigin(liveSession, "https://app.tab-clear.test/");
+    const before = networks.removalGeneration();
+    const staleAtLocalStorageClear: boolean[] = [];
+    liveSession.onLocalStorageClear = () => {
+      staleAtLocalStorageClear.push(
+        networks.siteRemovedSince(
+          "user-a",
+          "live-home",
+          "tab-clear.test",
+          before,
+        ),
+      );
+    };
+
+    await networks.clearSiteInTab("tab-clear.test", liveSession);
+
+    expect(staleAtLocalStorageClear).toEqual([true]);
   });
 
   it("holds a sign-out in a home's partition as unsent from when the jar performs it until it goes home, queued offline included", async () => {
