@@ -111,6 +111,35 @@ async function attach(
 }
 
 describe("a file upload across an account change", () => {
+  it("does not apply a failure when sign-out occurs as the upload answer is consumed", async () => {
+    const host = createAccountHost({ "drafts.putBlob": () => ({ ok: true }) });
+    const realSignIn = await createRealSignInBinding();
+    signIn = realSignIn;
+    host.signIn("user-a");
+    const press = mountAttachmentPress(host, realSignIn);
+    const signedOut = Promise.withResolvers<boolean>();
+    const put = vi.fn<PutFileBlob>().mockResolvedValue({
+      get ok(): false {
+        void realSignIn.auth.signOut().then(signedOut.resolve);
+        return false;
+      },
+      reason: "digest-mismatch",
+    });
+    const { id, settle } = await attach(
+      host,
+      uniqueFile("answer.txt"),
+      put,
+      press,
+    );
+    await waitFor(() => {
+      expect(readFileAttachmentUploadStatus(id)).toBe("cancelled");
+    });
+    expect(await signedOut.promise).toBe(true);
+    expect(put).toHaveBeenCalledOnce();
+    expect(settle).not.toHaveBeenCalled();
+    expect(toasts.error).not.toHaveBeenCalled();
+  });
+
   it("does not insert a file whose initial read finishes after the press ends", async () => {
     const host = createAccountHost({ "drafts.putBlob": () => ({ ok: true }) });
     const realSignIn = await createRealSignInBinding();

@@ -17,11 +17,14 @@
  * this file observes.
  */
 import {
+  emptyTransfer,
   fileTransfer,
   pdfFile,
   nodesOfType,
   typedPathSpans,
+  uriOnlyTransfer,
 } from "@/lib/composer/__tests__/file-drop-fixtures";
+import { Editor } from "@tiptap/core";
 import {
   forwardRef,
   useCallback,
@@ -464,6 +467,8 @@ afterEach(() => {
   signIn?.dispose();
   signIn = null;
   useAuthStore.getState().setSignedOut();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 function composerElement(restingSandbox: RestingChatSandbox | null) {
@@ -590,6 +595,98 @@ async function expectUploaded(): Promise<void> {
 }
 
 describe("a file dropped or pasted into a regular chat's composer", () => {
+  it.each(["file", "native"] as const)(
+    "inserts a resolved %s path while the original sign-in remains current",
+    async (kind) => {
+      const realSignIn = await createRealSignInBinding();
+      signIn = realSignIn;
+      answers.localHostId = "host-local";
+      fileDrops.readNativeClipboardFilePaths.mockResolvedValue([REPORT_PATH]);
+      render(
+        <HostRuntimeContext.Provider value={realSignIn.binding}>
+          <QueryClientProvider client={queryClient}>
+            {composerElement(null)}
+          </QueryClientProvider>
+        </HostRuntimeContext.Provider>,
+      );
+      const editor = await screen.findByTestId("composer-editor");
+      await waitFor(() => expect(answers.editorHandle?.isReady()).toBe(true));
+      if (kind === "native") {
+        fireEvent.paste(editor, { clipboardData: emptyTransfer() });
+      } else {
+        fireEvent.drop(editor, {
+          dataTransfer: fileTransfer([pdfFile("report.pdf")]),
+        });
+      }
+      await waitFor(() =>
+        expect(typedPathSpans(answers.document)).toEqual([REPORT_PATH]),
+      );
+      await settled();
+      expect(host.requestWithOptions).not.toHaveBeenCalled();
+      expect(toasts.error).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["file", "uri", "native"] as const)(
+    "releases a held %s path without inserting or notifying after re-entry",
+    async (kind) => {
+      const realSignIn = await createRealSignInBinding();
+      signIn = realSignIn;
+      answers.localHostId = "host-local";
+      render(
+        <HostRuntimeContext.Provider value={realSignIn.binding}>
+          <QueryClientProvider client={queryClient}>
+            {composerElement(null)}
+          </QueryClientProvider>
+        </HostRuntimeContext.Provider>,
+      );
+      const editor = await screen.findByTestId("composer-editor");
+      await waitFor(() => expect(answers.editorHandle?.isReady()).toBe(true));
+      const started = Promise.withResolvers<void>();
+      const result = Promise.withResolvers<string[]>();
+      const held = () => {
+        started.resolve();
+        return result.promise;
+      };
+      if (kind === "file")
+        fileDrops.resolveDroppedFilePaths.mockImplementation(held);
+      else if (kind === "uri")
+        fileDrops.copyDroppedFilePaths.mockImplementation(held);
+      else fileDrops.readNativeClipboardFilePaths.mockImplementation(held);
+      const on = vi.spyOn(Editor.prototype, "on");
+      const off = vi.spyOn(Editor.prototype, "off");
+      if (kind === "native") {
+        fireEvent.paste(editor, { clipboardData: emptyTransfer() });
+      } else {
+        fireEvent.drop(editor, {
+          dataTransfer:
+            kind === "file"
+              ? fileTransfer([pdfFile("report.pdf")])
+              : uriOnlyTransfer("file:///repo/report.pdf"),
+        });
+      }
+      try {
+        await started.promise;
+        await act(async () => {
+          await realSignIn.reenter();
+        });
+      } finally {
+        result.resolve(kind === "uri" ? [] : [REPORT_PATH]);
+      }
+      await settled();
+      expect(typedPathSpans(answers.document)).toEqual([]);
+      expect(nodesOfType(answers.document, "fileAttachment")).toEqual([]);
+      expect(host.requestWithOptions).not.toHaveBeenCalled();
+      expect(toasts.error).not.toHaveBeenCalled();
+      expect(
+        on.mock.calls.filter(([event]) => event === "transaction"),
+      ).toHaveLength(1);
+      expect(
+        off.mock.calls.filter(([event]) => event === "transaction"),
+      ).toHaveLength(1);
+    },
+  );
+
   it("keeps an unconfirmed file removable after the same user signs in again", async () => {
     const realSignIn = await createRealSignInBinding();
     signIn = realSignIn;
