@@ -16,10 +16,9 @@ import {
 import { isDebugEnabled, log, sanitizeLogFields } from "../../../app/logger";
 import { browserStorageCookies } from "../browser-storage-state";
 import {
+  FakeCookieChangeSource,
   makeCookie,
   makeSessionCookie,
-  matchesDomainFilter,
-  type CookieChangeListener,
 } from "./cookie-jar-fixture";
 
 vi.mock("../../../app/logger", () => ({
@@ -35,85 +34,6 @@ vi.mock("../../../app/logger", () => ({
   sanitizeLogFields: vi.fn((fields: Record<string, unknown>) => fields),
   describeLogError: (error: unknown) => String(error),
 }));
-
-/**
- * Minimal stand-in for Electron's `Session["cookies"]`: a jar array plus the
- * single listener slot the observer actually uses, and Electron's own `get`
- * filter.
- */
-class FakeCookieChangeSource implements BrowserCookieChangeSource {
-  private readonly jar: Cookie[] = [];
-  private listener: CookieChangeListener | null = null;
-
-  get(filter: { readonly domain?: string }): Promise<Cookie[]> {
-    const domain = filter.domain;
-    return Promise.resolve(
-      domain === undefined
-        ? [...this.jar]
-        : this.jar.filter((cookie) =>
-            matchesDomainFilter(cookie.domain ?? "", domain),
-          ),
-    );
-  }
-
-  on(_event: "changed", listener: CookieChangeListener): void {
-    this.listener = listener;
-  }
-
-  off(_event: "changed", listener: CookieChangeListener): void {
-    if (this.listener === listener) this.listener = null;
-  }
-
-  /** Adds a cookie to the jar without firing a `changed` event - pre-existing state the observer never saw appear. */
-  seed(cookie: Cookie): void {
-    this.jar.push(cookie);
-  }
-
-  /** Upserts a cookie and fires the matching `changed` event - jar first, then event, exactly as Chromium does it. */
-  set(cookie: Cookie): void {
-    this.upsert(cookie);
-    this.emit(cookie, "explicit", false);
-  }
-
-  /** Removes a cookie from the jar and fires the matching removal event. */
-  remove(cookie: Cookie): void {
-    this.removeWithCause(cookie, "explicit");
-  }
-
-  /**
-   * The same, under one of Chromium's other removal causes: `expired` for the
-   * expiry sweep, `evicted` for capacity garbage collection, and
-   * `expired-overwrite` for a `Set-Cookie` carrying a past date - which is a
-   * server-side sign-out and stays witnessable.
-   */
-  removeWithCause(cookie: Cookie, cause: string): void {
-    const index = this.indexOf(cookie);
-    if (index !== -1) this.jar.splice(index, 1);
-    this.emit(cookie, cause, true);
-  }
-
-  private upsert(cookie: Cookie): void {
-    const index = this.indexOf(cookie);
-    if (index === -1) this.jar.push(cookie);
-    else this.jar[index] = cookie;
-  }
-
-  private indexOf(cookie: Cookie): number {
-    return this.jar.findIndex(
-      (existing) =>
-        existing.name === cookie.name &&
-        existing.domain === cookie.domain &&
-        existing.path === cookie.path,
-    );
-  }
-
-  private emit(cookie: Cookie, cause: string, removed: boolean): void {
-    if (this.listener === null) {
-      throw new Error("FakeCookieChangeSource fired before attach()");
-    }
-    this.listener({}, cookie, cause, removed);
-  }
-}
 
 /**
  * The same jar with every `get()` parked until the test releases it. The flush
@@ -194,6 +114,10 @@ const localWrites: BrowserCookieKey[] = [];
 /** Every site the observer reported a removal of, as the jar performed it. */
 const siteRemovals: string[] = [];
 
+/** Beside each delta, in order: its removals that ended a session cookie. */
+const sessionCookieRemovals: (readonly BrowserPrimaryProfileRemovedCookieKey[])[] =
+  [];
+
 /**
  * A removed key as the observer names it: with the digest of the value the
  * jar dropped, which for a fixture cookie is `<name>-value`, and unmarked.
@@ -221,11 +145,14 @@ function attachPrimaryObserver(
 ): BrowserCookieChangeObserver {
   const observer = new BrowserCookieChangeObserver({
     cookies: source,
-    emit: (delta) => deltas.push(delta),
+    emit: (delta, sessionRemovals) => {
+      deltas.push(delta);
+      sessionCookieRemovals.push(sessionRemovals);
+    },
     now: () => Date.now(),
     removalGraceClock: () => removalGraceClockMs,
     coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
-    includeSessionCookieRemovals: false,
+    singleHome: false,
     onLocalCookieWrite: (key) => localWrites.push(key),
     onSiteRemoval: (site) => siteRemovals.push(site),
   });
@@ -253,6 +180,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   localWrites.length = 0;
   siteRemovals.length = 0;
+  sessionCookieRemovals.length = 0;
   removalGraceClockMs = 0;
 });
 
@@ -805,40 +733,41 @@ describe("BrowserCookieChangeObserver removedKeys (ticket 14)", () => {
  * reconciles the host's cache from `cookies`; it evicts nothing.
  */
 describe("BrowserCookieChangeObserver witnessed-removal hardening", () => {
-  it("never witnesses a session cookie's removal", async () => {
+  it("names a session cookie's removal with the value it ended, a home's seeded copy included, and says which it is", async () => {
     const source = new FakeCookieChangeSource();
-    const sessionCookie = makeSessionCookie({
-      name: "sid",
-      domain: "example.com",
-    });
-    source.seed(sessionCookie);
-
     const deltas: BrowserPrimaryProfileDelta[] = [];
     const observer = makeObserver(source, deltas);
-
-    // A session cookie dies with the process, so its removal is what a
-    // restart looks like.
-    source.remove(sessionCookie);
+    // A home's seed puts the site's sign-in in a tab, announced as the applier
+    // announces it: a persistent cookie and a session cookie.
+    const signIn = [
+      makeCookie({ name: "local_persist", domain: "127.0.0.1" }),
+      makeSessionCookie({ name: "local_session", domain: "127.0.0.1" }),
+    ];
+    observer.noteAppliedKeys(
+      signIn.map(({ name }) => ({ domain: "127.0.0.1", name, path: "/" })),
+    );
+    signIn.forEach((cookie) => {
+      source.set(cookie);
+    });
     await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
 
-    expect(deltas).toHaveLength(1);
-    expect(deltas[0]?.removedKeys).toEqual([]);
-    // The desktop's own view still tracked the change: the slice was re-read
-    // and the cookie is gone from it. Only the logout claim was withheld.
-    expect(deltas[0]?.cookies).toEqual([]);
-    // Suppression is traceable, which is how the next forensic pass tells
-    // "nothing was removed" apart from "a removal was not believed". At DEBUG,
-    // because a session cookie dying is ordinary traffic and INFO would write
-    // a line per domain per window for the life of the process.
-    expect(log.debug).toHaveBeenCalledWith(
-      "[browser-view] withheld cookie removals from a delta",
-      {
-        domain: "example.com",
-        reason: "session-cookie",
-        cause: "explicit",
-        removals: 1,
-      },
-    );
+    // The site's logout expires both in one response.
+    signIn.forEach((cookie) => {
+      source.removeWithCause(cookie, "expired-overwrite");
+    });
+    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
+
+    expect(deltas.map((delta) => delta.removedKeys)).toEqual([
+      [],
+      [
+        removedKey("127.0.0.1", "local_persist"),
+        removedKey("127.0.0.1", "local_session"),
+      ],
+    ]);
+    expect(sessionCookieRemovals).toEqual([
+      [],
+      [removedKey("127.0.0.1", "local_session")],
+    ]);
 
     observer.dispose();
   });
@@ -1074,30 +1003,6 @@ describe("BrowserCookieChangeObserver witnessed-removal hardening", () => {
 
     observer.dispose();
   });
-
-  it("counts no suppression for a session cookie the server merely re-set", async () => {
-    const source = new FakeCookieChangeSource();
-    const cookie = makeSessionCookie({ name: "sid", domain: "example.com" });
-    source.seed(cookie);
-
-    const deltas: BrowserPrimaryProfileDelta[] = [];
-    const observer = makeObserver(source, deltas);
-
-    // Chromium's overwrite pair, which is what a silent refresh looks like -
-    // the single most common thing that happens to a session cookie. Counting
-    // the removal half as a suppression would trace ordinary churn forever.
-    source.remove(cookie);
-    source.set(cookie);
-    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
-
-    expect(deltas).toHaveLength(1);
-    expect(deltas[0]?.cookies.map((entry) => entry.name)).toEqual(["sid"]);
-    expect(deltas[0]?.removedKeys).toEqual([]);
-    expect(log.debug).not.toHaveBeenCalled();
-    expect(log.info).not.toHaveBeenCalled();
-
-    observer.dispose();
-  });
 });
 
 describe("BrowserCookieChangeObserver first-minute removals", () => {
@@ -1322,7 +1227,7 @@ function makeRemoteObserver(
     now: () => Date.now(),
     removalGraceClock: null,
     coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
-    includeSessionCookieRemovals: true,
+    singleHome: true,
     onLocalCookieWrite: (key) => localWrites.push(key),
     onSiteRemoval: (site) => siteRemovals.push(site),
   });

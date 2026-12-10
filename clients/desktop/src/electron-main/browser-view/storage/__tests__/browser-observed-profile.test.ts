@@ -1361,7 +1361,7 @@ describe("observed sign-in echo", () => {
       // This test is about additions, which no removal guard touches, so one
       // faked clock answers for both.
       coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
-      includeSessionCookieRemovals: false,
+      singleHome: false,
       onSiteRemoval: () => undefined,
       onLocalCookieWrite: () => undefined,
     });

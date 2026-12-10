@@ -1,6 +1,7 @@
 import type {
   BrowserForgetLedger,
   BrowserPrimaryProfileDelta,
+  BrowserPrimaryProfileRemovedCookieKey,
 } from "@traycer/protocol/host/browser/contracts";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import type {
@@ -65,8 +66,16 @@ export interface JarRecorder {
    */
   jarAccount: string;
   emitLedgerChange: () => void;
-  /** A delta of the jar of {@link jarAccount}. */
+  /** A delta of the jar of {@link jarAccount}, ending no session cookie. */
   emitDelta: (delta: BrowserPrimaryProfileDelta) => void;
+  /**
+   * A delta of the jar of {@link jarAccount} as its observer emits it: the
+   * `emit` a suite hands a real `BrowserCookieChangeObserver`.
+   */
+  emitObservedDelta: (
+    delta: BrowserPrimaryProfileDelta,
+    sessionCookieRemovals: readonly BrowserPrimaryProfileRemovedCookieKey[],
+  ) => void;
   readonly port: BrowserSessionsJarPort;
   /**
    * When true, `capturePrimaryProfile` returns a promise that only settles
@@ -106,7 +115,11 @@ export interface JarRecorder {
 export function createJarRecorder(): JarRecorder {
   const ledgerListeners = new Set<() => void>();
   const deltaListeners = new Set<
-    (delta: BrowserPrimaryProfileDelta, userId: string) => void
+    (
+      delta: BrowserPrimaryProfileDelta,
+      userId: string,
+      sessionCookieRemovals: readonly BrowserPrimaryProfileRemovedCookieKey[],
+    ) => void
   >();
   const pendingCaptures: Array<() => void> = [];
   let barrierWaiters: Array<() => void> = [];
@@ -168,8 +181,11 @@ export function createJarRecorder(): JarRecorder {
       for (const listener of ledgerListeners) listener();
     },
     emitDelta: (delta) => {
+      recorder.emitObservedDelta(delta, []);
+    },
+    emitObservedDelta: (delta, sessionCookieRemovals) => {
       for (const listener of deltaListeners) {
-        listener(delta, recorder.jarAccount);
+        listener(delta, recorder.jarAccount, sessionCookieRemovals);
       }
     },
     port: {

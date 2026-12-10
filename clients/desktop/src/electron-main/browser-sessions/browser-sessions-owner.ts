@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type {
   BrowserForgetLedger,
   BrowserPrimaryProfileDelta,
+  BrowserPrimaryProfileRemovedCookieKey,
   BrowserRemotePartitionCookiesDelta,
   BrowserSessionsClientFrame,
   BrowserSessionsServerFrame,
@@ -266,9 +267,16 @@ export interface BrowserSessionsJarPort {
    */
   readLegacyForgets(userId: string, hostId: string): BrowserForgetLedger | null;
   recordLegacyForgetAck(userId: string, hostId: string): Promise<void>;
-  /** Each delta of the durable `primary` jar, with the account whose it is. */
+  /**
+   * Each delta of the durable `primary` jar, with the account whose it is and
+   * the entries of its `removedKeys` that ended a session cookie.
+   */
   onPrimaryProfileDelta(
-    listener: (delta: BrowserPrimaryProfileDelta, userId: string) => void,
+    listener: (
+      delta: BrowserPrimaryProfileDelta,
+      userId: string,
+      sessionCookieRemovals: readonly BrowserPrimaryProfileRemovedCookieKey[],
+    ) => void,
   ): { dispose: () => void };
 }
 
@@ -466,8 +474,8 @@ export class BrowserSessionsRegistry {
       for (const stream of this.streams.values()) stream.retireIfOwnerChanged();
     });
     this.primaryProfileDeltas = deps.jar.onPrimaryProfileDelta(
-      (delta, userId) => {
-        this.sendPrimaryProfileDelta(delta, userId);
+      (delta, userId, sessionCookieRemovals) => {
+        this.sendPrimaryProfileDelta(delta, userId, sessionCookieRemovals);
       },
     );
     this.stopLocalHostChanges = deps.subscribeLocalHostChange(() => {
@@ -865,6 +873,7 @@ export class BrowserSessionsRegistry {
   private sendPrimaryProfileDelta(
     delta: BrowserPrimaryProfileDelta,
     userId: string,
+    sessionCookieRemovals: readonly BrowserPrimaryProfileRemovedCookieKey[],
   ): void {
     const streams = [...this.streams.values()].filter(
       (stream) => stream.primaryProfileReady && stream.isOpenedFor(userId),
@@ -888,7 +897,11 @@ export class BrowserSessionsRegistry {
       const carrier = carriers.get(stream.hostId);
       // Until an ack proves authorization, preserve delivery on every ready stream.
       if (carrier !== undefined && carrier !== stream) continue;
-      const sent = stream.sendPrimaryProfileDelta(delta, removalId);
+      const sent = stream.sendPrimaryProfileDelta(
+        delta,
+        sessionCookieRemovals,
+        removalId,
+      );
       if (sent !== null) named.push(sent);
     }
     for (const sent of named) this.keepUnansweredPrimaryRemoval(sent);
@@ -966,6 +979,19 @@ interface SentRemotePartitionRemoval {
 
 function removalSiteOf(domain: string): string {
   return registrableDomain(domain) ?? domain;
+}
+
+/** Whether two removal claims name one cookie key and the one value it ended. */
+function sameRemovalClaim(
+  a: BrowserPrimaryProfileRemovedCookieKey,
+  b: BrowserPrimaryProfileRemovedCookieKey,
+): boolean {
+  return (
+    a.domain === b.domain &&
+    a.name === b.name &&
+    a.path === b.path &&
+    a.valueDigest === b.valueDigest
+  );
 }
 
 /**
@@ -1813,27 +1839,37 @@ class BrowserSessionsStream {
    * to this connection's home, or `null`: a delta with no `removalId`, and
    * one to a home below `browser.sessions@2.7`, which gets it unnamed and
    * answers none.
+   *
+   * A home below 2.7 evicts a whole site from its live pages on a named
+   * removal, so it is not sent `sessionCookieRemovals`: it learns that a
+   * session cookie has gone by its absence, as every home did before 2.7.
    */
   sendPrimaryProfileDelta(
     delta: BrowserPrimaryProfileDelta,
+    sessionCookieRemovals: readonly BrowserPrimaryProfileRemovedCookieKey[],
     removalId: string | null,
   ): BrowserPrimaryUnansweredRemoval | null {
     if (!this.primaryProfileReady) return null;
+    const answered = this.client?.supportsRemovalAnswers() === true;
+    const removedKeys = answered
+      ? delta.removedKeys
+      : delta.removedKeys.filter(
+          (key) =>
+            !sessionCookieRemovals.some((removal) =>
+              sameRemovalClaim(removal, key),
+            ),
+        );
     this.sendClientFrame({
       kind: "primaryProfileDelta",
       hasBinaryPayload: false,
       ...delta,
-      removalId,
+      removedKeys,
+      // A delta names its removals' id exactly when it names a removal.
+      removalId: removedKeys.length > 0 ? removalId : null,
       removalsOnly: false,
     });
     const userId = this.openedUserId;
-    if (
-      removalId === null ||
-      userId === null ||
-      this.client?.supportsRemovalAnswers() !== true
-    ) {
-      return null;
-    }
+    if (removalId === null || userId === null || !answered) return null;
     return {
       userId,
       hostId: this.hostId,

@@ -445,7 +445,9 @@ export type BrowserPrimaryProfileDeltaV26 = z.infer<
  * reconciliation buries cookies for all sorts of innocent reasons (a headless
  * context contributed a cookie this desktop never had), so the host propagates
  * a sign-out to live sessions from `removedKeys` alone and never from what a
- * merge happened to tombstone.
+ * merge happened to tombstone. A session cookie's removal is named only to a
+ * home on `browser.sessions@2.7` or later; an older home learns of it by
+ * absence, as it always has.
  */
 export const browserPrimaryProfileDeltaSchema = lazySchema(() =>
   z
@@ -496,8 +498,7 @@ export type BrowserRemotePartitionCookiesDeltaV26 = z.infer<
 /**
  * One coalescing window's worth of cookie changes and witnessed removals for a
  * single registrable domain on a remote desktop partition. Unlike
- * `primaryProfileDelta`, this never removes by absence and covers session-cookie
- * removals too.
+ * `primaryProfileDelta`, this never removes by absence.
  */
 export const browserRemotePartitionCookiesDeltaSchema = lazySchema(() =>
   z
