@@ -1343,7 +1343,9 @@ shown, even when its last line break is removed. The multi-line field reads ever
 edited value is saved with LF; a value left untouched is never written. No
 computer keeps a value of its own: every computer uses the environment's, so a
 notice offers only Undo, and a Variables or Env row's only note is Pending.
-A team's host shows no
+The exception is a host whose version still layers own values: one it already
+holds stays in effect there until the host updates, and the app neither shows
+nor clears it. A team's host shows no
 notices: its Personal pages are read-only (`inert`) under the team line,
 like a host whose version predates these settings. That covers every page that
 saves an item kind through the computer, Memories included, and on Permissions
