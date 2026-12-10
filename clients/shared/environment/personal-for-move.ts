@@ -40,7 +40,7 @@ export async function readPersonalForMove(
       environmentMeSchema,
     );
     const [read, secrets, records] = await Promise.all([
-      readConfigurationItems(cloud, environmentId),
+      readConfigurationItems(cloud, environmentId, []),
       listSecrets(cloud, environmentId),
       sendSettings(
         cloud,
