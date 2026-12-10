@@ -515,6 +515,7 @@ function ComputerLandingComposer(
   const [initialSelection] = useState<DraftSelection | null>(
     () => runtimeState.selection,
   );
+  const initialContentRevision = useRef(runtimeState.contentRevision);
   const draftId = props.draftId;
   // Phones collapse the composer toolbar into a single options-sheet trigger.
   // Only the toolbar slot swaps, so the editor keeps its position in the tree
@@ -918,6 +919,7 @@ function ComputerLandingComposer(
       draftId,
     });
   const appliedRecoveryRevision = useRef<number | undefined>(undefined);
+  const pendingHostProjection = useRef<{ bodyChanged: boolean } | null>(null);
   const syncRecoveredContent = useCallback(() => {
     const snapshot = runtimeStore.getState();
     const editor = editorRef.current;
@@ -932,13 +934,61 @@ function ComputerLandingComposer(
     editor.syncContent(snapshot.content, snapshot.selection);
     runtime?.confirmRecoveryUpgrade(snapshot.recoveryRevision);
   }, [runtime, runtimeStore]);
+  const syncHostProjection = useCallback(() => {
+    const pending = pendingHostProjection.current;
+    const editor = editorRef.current;
+    if (pending === null || editor?.isReady() !== true) return;
+    pendingHostProjection.current = null;
+    const snapshot = runtimeStore.getState();
+    editor.projectHostDraft(snapshot.content, snapshot.selection, pending.bodyChanged);
+  }, [runtimeStore]);
   useLayoutEffect(() => {
     syncRecoveredContent();
   }, [syncRecoveredContent, runtimeState.recoveryRevision]);
+  useLayoutEffect(() => {
+    if (runtime === null) return;
+    const stop = runtime.store.subscribe((next, previous) => {
+      if (!runtime.isApplyingHostDocument()) {
+        if (pendingHostProjection.current !== null && runtime.hasPendingRecovery())
+          pendingHostProjection.current = null;
+        else if (
+          pendingHostProjection.current !== null &&
+          next.contentRevision !== previous.contentRevision
+        )
+          pendingHostProjection.current = { bodyChanged: true };
+        return;
+      }
+      pendingHostProjection.current = {
+        bodyChanged:
+          pendingHostProjection.current?.bodyChanged === true ||
+          next.contentRevision !== previous.contentRevision,
+      };
+      syncHostProjection();
+    });
+    const current = runtime.store.getState();
+    const sameSelection =
+      current.selection === initialSelection ||
+      (current.selection !== null &&
+        initialSelection !== null &&
+        current.selection.from === initialSelection.from &&
+        current.selection.to === initialSelection.to);
+    if (
+      !runtime.hasPendingRecovery() &&
+      appliedRecoveryRevision.current !== current.contentRevision &&
+      (current.contentRevision !== initialContentRevision.current || !sameSelection)
+    ) {
+      pendingHostProjection.current = {
+        bodyChanged: current.contentRevision !== initialContentRevision.current,
+      };
+      syncHostProjection();
+    }
+    return stop;
+  }, [initialSelection, runtime, syncHostProjection]);
   const onEditorReady = useCallback(() => {
     syncRecoveredContent();
+    syncHostProjection();
     reingestPendingImages();
-  }, [syncRecoveredContent, reingestPendingImages]);
+  }, [syncRecoveredContent, syncHostProjection, reingestPendingImages]);
   const attachmentPending = composerAttachmentsHoldSend(
     paste,
     containsPendingFileAttachment(runtimeState.content),
