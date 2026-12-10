@@ -38,20 +38,21 @@ vi.mock("../../../app/logger", () => ({
 
 /**
  * Minimal stand-in for Electron's `Session["cookies"]`: a jar array plus the
- * single listener slot the observer actually uses. `get({domain})` mirrors
- * Chromium's own domain-match filter (the domain itself or any subdomain of
- * it) - the observer's flush path leans on exactly that behaviour to read
- * back "everything the scope currently holds".
+ * single listener slot the observer actually uses, and Electron's own `get`
+ * filter.
  */
 class FakeCookieChangeSource implements BrowserCookieChangeSource {
   private readonly jar: Cookie[] = [];
   private listener: CookieChangeListener | null = null;
 
-  get(filter: { readonly domain: string }): Promise<Cookie[]> {
+  get(filter: { readonly domain?: string }): Promise<Cookie[]> {
+    const domain = filter.domain;
     return Promise.resolve(
-      this.jar.filter((cookie) =>
-        matchesDomainFilter(cookie.domain ?? "", filter.domain),
-      ),
+      domain === undefined
+        ? [...this.jar]
+        : this.jar.filter((cookie) =>
+            matchesDomainFilter(cookie.domain ?? "", domain),
+          ),
     );
   }
 
@@ -126,7 +127,7 @@ class GatedCookieChangeSource extends FakeCookieChangeSource {
     readonly fail: () => void;
   } | null = null;
 
-  override get(filter: { readonly domain: string }): Promise<Cookie[]> {
+  override get(filter: { readonly domain?: string }): Promise<Cookie[]> {
     // Read the jar now, resolve later: what the flush ends up holding is the
     // slice as it was when the read started, exactly as a real in-flight read
     // would be.
@@ -172,7 +173,7 @@ class FailingReadCookieChangeSource extends FakeCookieChangeSource {
   failures = 0;
   reads = 0;
 
-  override get(filter: { readonly domain: string }): Promise<Cookie[]> {
+  override get(filter: { readonly domain?: string }): Promise<Cookie[]> {
     this.reads += 1;
     if (this.failures > 0) {
       this.failures -= 1;
@@ -697,6 +698,29 @@ describe("BrowserCookieChangeObserver removedKeys (ticket 14)", () => {
     // having fired during the window must not survive as a removal claim.
     expect(delta.cookies.map((cookie) => cookie.name)).toEqual(["sid"]);
     expect(delta.removedKeys).toEqual([]);
+
+    observer.dispose();
+  });
+
+  it("drops a remove-then-re-set of a key on a host under the site, which the slice holds too", async () => {
+    const source = new FakeCookieChangeSource();
+    const cookie = makeCookie({ name: "sid", domain: "accounts.example.com" });
+    source.seed(cookie);
+
+    const deltas: BrowserPrimaryProfileDelta[] = [];
+    const observer = makeObserver(source, deltas);
+
+    source.remove(cookie);
+    source.set(cookie);
+    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
+
+    expect(deltas).toMatchObject([
+      {
+        domain: "example.com",
+        cookies: [{ name: "sid", domain: "accounts.example.com" }],
+        removedKeys: [],
+      },
+    ]);
 
     observer.dispose();
   });

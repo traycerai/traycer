@@ -480,6 +480,7 @@ vi.mock("../../browser-view/storage/browser-storage-state", () => ({
       state.siteClears.push({ domain, partition: browserSession.partition });
     },
   ),
+  browserJarCookies: vi.fn(() => Promise.resolve([])),
   browserStorageCookies: vi.fn(() => []),
   cookieKeyId: (key: {
     readonly domain: string;

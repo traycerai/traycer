@@ -8,15 +8,21 @@ export type CookieChangeListener = (
   removed: boolean,
 ) => void;
 
-/** Chromium's own `get({domain})`: the domain itself or any host under it. */
+/**
+ * Electron's own `get({domain})`, as `browser-cookie-electron.test.ts` pins it:
+ * the cookies a request to that one host would carry - its host-only cookies
+ * and the domain cookies of it and its parents - and none set on a host under
+ * it. A dotted filter names domain cookies only.
+ */
 export function matchesDomainFilter(
   cookieDomain: string,
   filterDomain: string,
 ): boolean {
-  const normalized = cookieDomain.startsWith(".")
-    ? cookieDomain.slice(1)
-    : cookieDomain;
-  return normalized === filterDomain || normalized.endsWith(`.${filterDomain}`);
+  const dotted = filterDomain.startsWith(".");
+  const host = dotted ? filterDomain.slice(1) : filterDomain;
+  if (!cookieDomain.startsWith(".")) return !dotted && cookieDomain === host;
+  const domain = cookieDomain.slice(1);
+  return host === domain || host.endsWith(`.${domain}`);
 }
 
 /** A persistent cookie: it carries an expiry, so it outlives the process. */

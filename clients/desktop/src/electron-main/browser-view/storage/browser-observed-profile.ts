@@ -460,7 +460,7 @@ export async function applyBrowserObservedProfile(
       if (heldOnArrival !== null) return refuseFrame(scope, heldOnArrival);
       const target = dependencies.getTargetJar();
       // Read inside the serialized section for both ownership and comparison.
-      const jarCookies = await browserJarCookies(scope, target.session);
+      const jarCookies = await browserJarCookies(scope, target.session.cookies);
       if (debugEnabled) {
         const current = new Map(
           jarCookies.map((cookie) => [cookieKeyId(cookie), cookie]),

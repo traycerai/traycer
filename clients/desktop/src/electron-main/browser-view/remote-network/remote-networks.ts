@@ -6,11 +6,7 @@ import type {
   BrowserRemovedCookieKey,
   BrowserStorageCookie,
 } from "@traycer/protocol/host/browser/contracts";
-import {
-  cookieDomainInScope,
-  cookieJarHost,
-  registrableDomain,
-} from "@traycer/protocol/host/browser/registrable-domain";
+import { registrableDomain } from "@traycer/protocol/host/browser/registrable-domain";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { isPersonalRemoteHost } from "@traycer-clients/shared/host-client/personal-remote-host";
 import {
@@ -24,6 +20,7 @@ import {
   BrowserCookieChangeObserver,
 } from "../storage/browser-cookie-change-observer";
 import {
+  browserJarCookies,
   browserStorageCookies,
   clearBrowserSite,
   cookieKeyId,
@@ -1287,9 +1284,7 @@ async function clearSiteCarryingRemovals(
   witnessedRemovals: readonly BrowserCookieKey[],
   deliver: (delta: BrowserRemotePartitionCookiesDelta) => Promise<void>,
 ): Promise<void> {
-  const before = browserStorageCookies(
-    await partitionSession.cookies.get({ domain: cookieJarHost(domain) }),
-  ).filter((cookie) => cookieDomainInScope(cookie.domain, domain));
+  const before = await browserJarCookies(domain, partitionSession.cookies);
   // A clear that fails part-way may already have taken cookies. What left the
   // jar still goes home before the failure is passed on: a retry finds those
   // cookies gone and would carry nothing.
@@ -1317,9 +1312,7 @@ async function deliverClearedRemovals(
   deliver: (delta: BrowserRemotePartitionCookiesDelta) => Promise<void>,
 ): Promise<void> {
   if (before.length === 0 && witnessedRemovals.length === 0) return;
-  const after = browserStorageCookies(
-    await partitionSession.cookies.get({ domain: cookieJarHost(domain) }),
-  ).filter((cookie) => cookieDomainInScope(cookie.domain, domain));
+  const after = await browserJarCookies(domain, partitionSession.cookies);
   const afterIds = new Set(after.map((cookie) => cookieKeyId(cookie)));
   const seenRemoved = new Map<string, BrowserRemovedCookieKey>();
   for (const key of [...before, ...witnessedRemovals]) {
@@ -1337,7 +1330,7 @@ async function deliverClearedRemovals(
   if (removedKeys.length === 0) return;
   await deliver({
     domain,
-    cookies: after,
+    cookies: [...after],
     removedKeys,
     capturedAt: Date.now(),
     removalId: null,
