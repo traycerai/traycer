@@ -197,7 +197,7 @@ describe("a comment is posted once", () => {
 });
 
 describe("the unknown-outcome notice", () => {
-  it("the unknown-outcome notice reads the owner's words", async () => {
+  it("the unknown-outcome notice says the comment may or may not have gone through", async () => {
     const opened = openHost("pool");
     opened.fates.push("dropped-ambiguous");
     const { result } = renderCreate(opened);

@@ -3911,7 +3911,7 @@ describe("artifact write echo holds through the real records lane and queue", ()
 
 describe("a keyed rename the pool asks to resend, with no replacement", () => {
   it("commits on the third send of one key, applied once, with no notice", async () => {
-    const endpoint = new FakePoolEndpoint("wss://pool.test/lost-05b", {
+    const endpoint = new FakePoolEndpoint("wss://pool.test/pool-replacement", {
       omittedStreamMethods: [],
       acknowledgeOpen: true,
     });
@@ -3934,7 +3934,7 @@ describe("a keyed rename the pool asks to resend, with no replacement", () => {
         });
       }
     };
-    const messenger = realPoolMessengerStack(endpoint, "lost-05b-user");
+    const messenger = realPoolMessengerStack(endpoint, "pool-replacement-user");
     const queryClient = new QueryClient();
     const spine = new HostClient<typeof hostRpcRegistry>({
       registry: hostRpcRegistry,
