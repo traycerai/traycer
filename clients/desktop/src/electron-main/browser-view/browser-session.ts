@@ -12,6 +12,7 @@ import { join } from "node:path";
 import type {
   BrowserCookieKey,
   BrowserPrimaryProfileDelta,
+  BrowserPrimaryProfileRemovedCookieKey,
 } from "@traycer/protocol/host/browser/contracts";
 import { describeLogError, log } from "../app/logger";
 import { confirmDestructiveInMain } from "../app/confirm-destructive";
@@ -243,7 +244,11 @@ const sessionsByPartition = new Map<string, Session>();
  */
 const pendingReleasesByPartition = new Map<string, Promise<void>>();
 const browserCookieDeltaListeners = new Set<
-  (delta: BrowserPrimaryProfileDelta, userId: string) => void
+  (
+    delta: BrowserPrimaryProfileDelta,
+    userId: string,
+    sessionCookieRemovals: readonly BrowserPrimaryProfileRemovedCookieKey[],
+  ) => void
 >();
 /**
  * The observer of the current account's durable jar, the only observed
@@ -368,9 +373,9 @@ function observePrimaryProfileCookieChanges(
   }
   const observer = new BrowserCookieChangeObserver({
     cookies: browserSession.cookies,
-    emit: (delta) => {
+    emit: (delta, sessionCookieRemovals) => {
       browserCookieDeltaListeners.forEach((listener) =>
-        listener(delta, userId),
+        listener(delta, userId, sessionCookieRemovals),
       );
     },
     now: () => Date.now(),
@@ -431,11 +436,16 @@ export function browserPrimarySiteRemovedSince(
 
 /**
  * Every coalesced cookie delta from the durable `primary` jar, with the
- * account whose jar it is. The jar-plane streams send each one as
- * `primaryProfileDelta` to that account's homes only.
+ * account whose jar it is and which of its removals ended a session cookie.
+ * The jar-plane streams send each one as `primaryProfileDelta` to that
+ * account's homes only.
  */
 export function onBrowserPrimaryProfileDelta(
-  listener: (delta: BrowserPrimaryProfileDelta, userId: string) => void,
+  listener: (
+    delta: BrowserPrimaryProfileDelta,
+    userId: string,
+    sessionCookieRemovals: readonly BrowserPrimaryProfileRemovedCookieKey[],
+  ) => void,
 ): () => void {
   browserCookieDeltaListeners.add(listener);
   return () => {

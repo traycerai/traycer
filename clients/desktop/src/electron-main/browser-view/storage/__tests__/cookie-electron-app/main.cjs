@@ -109,11 +109,19 @@ function withoutMarkers(events) {
   return events.filter((event) => !event.name.startsWith("marker_"));
 }
 
-/** As `browser-session.ts` builds the observer of the account's own jar. */
+/**
+ * As `browser-session.ts` builds the observer of the account's own jar. Each
+ * delta is recorded with the names of the removals the observer said ended a
+ * session cookie, as `sessionCookieRemovals`.
+ */
 function primaryObserver(BrowserCookieChangeObserver, cookies, deltas) {
   const observer = new BrowserCookieChangeObserver({
     cookies,
-    emit: (delta) => deltas.push(delta),
+    emit: (delta, sessionCookieRemovals) =>
+      deltas.push({
+        ...delta,
+        sessionCookieRemovals: names(sessionCookieRemovals),
+      }),
     now: () => Date.now(),
     removalGraceClock: null,
     coalesceWindowMs: 50,
@@ -403,6 +411,7 @@ async function sessionSignout() {
       removedKeys: delta.removedKeys
         .map(({ name, valueDigest }) => ({ name, valueDigest }))
         .sort((a, b) => a.name.localeCompare(b.name)),
+      sessionCookieRemovals: delta.sessionCookieRemovals,
     })),
   });
 }

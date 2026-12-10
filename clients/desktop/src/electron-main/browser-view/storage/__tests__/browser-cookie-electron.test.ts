@@ -98,6 +98,7 @@ const sessionSignoutReportSchema = z.object({
         removedKeys: z.array(
           z.object({ name: z.string(), valueDigest: z.string().nullable() }),
         ),
+        sessionCookieRemovals: z.array(z.string()),
       }),
     ),
   }),
@@ -420,7 +421,7 @@ describe("a site's sign-out of a home-seeded session in the installed Electron",
     ]);
   });
 
-  it("names both removals in one delta, each with the digest of the value the jar held", () => {
+  it("names both removals in one delta, each with the digest of the value the jar held, and says which ended the session cookie", () => {
     expect(report.slices).toEqual([
       {
         cookies: [],
@@ -434,6 +435,7 @@ describe("a site's sign-out of a home-seeded session in the installed Electron",
             valueDigest: browserCookieValueDigest("sess-5005"),
           },
         ],
+        sessionCookieRemovals: ["local_session"],
       },
     ]);
   });

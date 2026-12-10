@@ -39,9 +39,10 @@ import {
  * other: a restart drops session cookies without a `changed` event - none at a
  * tab's teardown or at quit, and none at launch, where Chromium does not load
  * them (`browser-cookie-electron.test.ts`) - so one that reaches this observer
- * is a page's or the site's act. The shared `primary` jar also marks a removal
- * from its first minute (`withinRemovalGrace`), for homes on a line that
- * expects it held back.
+ * is a page's or the site's act. Which removals ended a session cookie is
+ * emitted beside the delta, never in it, for the homes that must not be sent
+ * them. The shared `primary` jar also marks a removal from its first minute
+ * (`withinRemovalGrace`), for homes on a line that expects it held back.
  */
 
 /** The slice of Electron's `Session["cookies"]` this observer needs. */
@@ -69,7 +70,15 @@ export interface BrowserCookieChangeSource {
 
 export interface BrowserCookieChangeObserverOptions {
   readonly cookies: BrowserCookieChangeSource;
-  readonly emit: (delta: BrowserPrimaryProfileDelta) => void;
+  /**
+   * One window's delta, and the entries of its `removedKeys` that ended a
+   * session cookie. That list never goes on the wire: each home's send reads
+   * it to leave those removals out for a home below `browser.sessions@2.7`.
+   */
+  readonly emit: (
+    delta: BrowserPrimaryProfileDelta,
+    sessionCookieRemovals: readonly BrowserPrimaryProfileRemovedCookieKey[],
+  ) => void;
   /**
    * This jar's OWN browsing wrote `key` - the desktop owns it from here on,
    * whatever an earlier observed frame contributed (universal-sign-in ticket
@@ -140,7 +149,7 @@ export const BROWSER_COOKIE_DELTA_MAX_WAIT_MS = 10_000;
  * most important removal this observer exists to carry. `overwrite` is left
  * witnessable too because it is neutralised more precisely elsewhere: its
  * insert half re-sets the key inside the same window, and
- * {@link removedKeysNotPresent} drops any claim the flushed slice still holds.
+ * {@link removalsNotPresent} drops any claim the flushed slice still holds.
  */
 const HOUSEKEEPING_REMOVAL_CAUSES: ReadonlySet<string> = new Set([
   "expired",
@@ -172,6 +181,18 @@ export const BROWSER_COOKIE_REMOVAL_GRACE_MS = 60_000;
  */
 const MAX_AWAITED_APPLIER_WRITES = 1_024;
 
+/** One removal claim, and whether the cookie it ended was a session cookie. */
+interface WitnessedRemoval {
+  readonly key: BrowserPrimaryProfileRemovedCookieKey;
+  readonly sessionCookie: boolean;
+}
+
+/** One window's delta, and which of its removals ended a session cookie. */
+interface ObservedSlice {
+  readonly delta: BrowserPrimaryProfileDelta;
+  readonly sessionCookieRemovals: readonly BrowserPrimaryProfileRemovedCookieKey[];
+}
+
 interface CoalescingWindow {
   /** When the window opened - the delta's `issuedAt`. */
   readonly issuedAt: number;
@@ -181,7 +202,7 @@ interface CoalescingWindow {
    * ({@link removalClaimId}): a key rotated and then signed out in one window
    * ended two copies, and the home may hold either.
    */
-  readonly removedKeys: Map<string, BrowserPrimaryProfileRemovedCookieKey>;
+  readonly removedKeys: Map<string, WitnessedRemoval>;
   /**
    * Removals withheld from `removedKeys` for a housekeeping cause
    * ({@link HOUSEKEEPING_REMOVAL_CAUSES}): Chromium's own `cause` string by
@@ -223,7 +244,7 @@ export class BrowserCookieChangeObserver {
    */
   private readonly removalsOwedToSiteInstructions = new Map<
     string,
-    Map<string, BrowserPrimaryProfileRemovedCookieKey>
+    Map<string, WitnessedRemoval>
   >();
   /**
    * Insert events this observer is still expecting from the observed-sign-in
@@ -394,7 +415,9 @@ export class BrowserCookieChangeObserver {
       }
       this.removalsOwedToSiteInstructions.delete(site);
       const keys = new Map<string, BrowserCookieKey>();
-      for (const { domain: keyDomain, name, path } of witnessed.values()) {
+      for (const {
+        key: { domain: keyDomain, name, path },
+      } of witnessed.values()) {
         const key = { domain: keyDomain, name, path };
         keys.set(cookieKeyId(key), key);
       }
@@ -575,11 +598,16 @@ export class BrowserCookieChangeObserver {
     // ends only that copy at the home.
     const valueDigest = browserCookieValueDigest(normalized.value);
     window.removedKeys.set(removalClaimId(keyId, valueDigest), {
-      domain: normalized.domain,
-      name: normalized.name,
-      path: normalized.path,
-      valueDigest,
-      withinRemovalGrace: this.withinRemovalGrace(),
+      key: {
+        domain: normalized.domain,
+        name: normalized.name,
+        path: normalized.path,
+        valueDigest,
+        withinRemovalGrace: this.withinRemovalGrace(),
+      },
+      // Negative `expires` is the session-cookie sentinel the capture path
+      // normalises Electron's absent `expirationDate` to.
+      sessionCookie: normalized.expires < 0,
     });
   }
 
@@ -606,7 +634,7 @@ export class BrowserCookieChangeObserver {
   private openWindow(domain: string): CoalescingWindow {
     const window: CoalescingWindow = {
       issuedAt: this.options.now(),
-      removedKeys: new Map<string, BrowserPrimaryProfileRemovedCookieKey>(),
+      removedKeys: new Map<string, WitnessedRemoval>(),
       suppressedRemovals: new Map<string, string>(),
       quietTimer: setTimeout(() => {
         void this.flushWindow(domain);
@@ -659,9 +687,9 @@ export class BrowserCookieChangeObserver {
     window: CoalescingWindow,
     epoch: number,
   ): Promise<void> {
-    let delta: BrowserPrimaryProfileDelta;
+    let slice: ObservedSlice;
     try {
-      delta = await this.readSlice(domain, window.removedKeys, window.issuedAt);
+      slice = await this.readSlice(domain, window.removedKeys, window.issuedAt);
     } catch (error) {
       log.warn("[browser-view] cookie delta capture failed", {
         error: describeLogError(error),
@@ -682,7 +710,7 @@ export class BrowserCookieChangeObserver {
       return;
     }
     try {
-      this.options.emit(delta);
+      this.options.emit(slice.delta, slice.sessionCookieRemovals);
     } catch (error) {
       log.warn("[browser-view] cookie delta capture failed", {
         error: describeLogError(error),
@@ -727,12 +755,12 @@ export class BrowserCookieChangeObserver {
   /** Removals a site's instruction, waiting on a read, carries instead. */
   private oweToSiteInstruction(
     domain: string,
-    removedKeys: ReadonlyMap<string, BrowserPrimaryProfileRemovedCookieKey>,
+    removedKeys: ReadonlyMap<string, WitnessedRemoval>,
   ): void {
     const owed =
       this.removalsOwedToSiteInstructions.get(domain) ??
-      new Map<string, BrowserPrimaryProfileRemovedCookieKey>();
-    for (const [keyId, key] of removedKeys) owed.set(keyId, key);
+      new Map<string, WitnessedRemoval>();
+    for (const [keyId, removal] of removedKeys) owed.set(keyId, removal);
     this.removalsOwedToSiteInstructions.set(domain, owed);
   }
 
@@ -742,18 +770,24 @@ export class BrowserCookieChangeObserver {
    */
   private async readSlice(
     domain: string,
-    removedKeys: ReadonlyMap<string, BrowserPrimaryProfileRemovedCookieKey>,
+    removedKeys: ReadonlyMap<string, WitnessedRemoval>,
     issuedAt: number,
-  ): Promise<BrowserPrimaryProfileDelta> {
+  ): Promise<ObservedSlice> {
     // A cookie the shell cannot normalise is skipped rather than thrown on:
     // this whole delta - the removedKeys that carry the logout evidence
     // included - would otherwise be lost to one unrepresentable cookie.
     const cookies = await browserJarCookies(domain, this.options.cookies);
+    const removals = removalsNotPresent(removedKeys, cookies);
     return {
-      domain,
-      cookies: [...cookies],
-      removedKeys: [...removedKeysNotPresent(removedKeys, cookies)],
-      issuedAt,
+      delta: {
+        domain,
+        cookies: [...cookies],
+        removedKeys: removals.map(({ key }) => key),
+        issuedAt,
+      },
+      sessionCookieRemovals: removals.flatMap(({ key, sessionCookie }) =>
+        sessionCookie ? [key] : [],
+      ),
     };
   }
 }
@@ -764,13 +798,13 @@ export class BrowserCookieChangeObserver {
  * claiming it would evict a live login on the strength of a coalescing
  * artifact.
  */
-function removedKeysNotPresent(
-  removed: ReadonlyMap<string, BrowserPrimaryProfileRemovedCookieKey>,
+function removalsNotPresent(
+  removed: ReadonlyMap<string, WitnessedRemoval>,
   present: readonly BrowserStorageCookie[],
-): readonly BrowserPrimaryProfileRemovedCookieKey[] {
+): readonly WitnessedRemoval[] {
   const presentIds = new Set(present.map((cookie) => cookieKeyId(cookie)));
   return [...removed.values()].filter(
-    (key) => !presentIds.has(cookieKeyId(key)),
+    ({ key }) => !presentIds.has(cookieKeyId(key)),
   );
 }
 
@@ -781,10 +815,10 @@ function removalClaimId(keyId: string, valueDigest: string): string {
 
 /** Drops every claim on `keyId`, whatever value each ended. */
 function dropClaimsOfKey(
-  removedKeys: Map<string, BrowserPrimaryProfileRemovedCookieKey>,
+  removedKeys: Map<string, WitnessedRemoval>,
   keyId: string,
 ): void {
-  for (const [claimId, key] of removedKeys) {
+  for (const [claimId, { key }] of removedKeys) {
     if (cookieKeyId(key) === keyId) removedKeys.delete(claimId);
   }
 }

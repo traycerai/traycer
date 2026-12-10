@@ -62,6 +62,17 @@ import {
   retireLegacyBrowserJarOnce,
   selectLegacyForgetsAccount,
 } from "../../browser-view/storage/browser-legacy-jar";
+import { browserCookieValueDigest } from "@traycer/protocol/host/browser/cookie-value-digest";
+import {
+  BROWSER_COOKIE_DELTA_WINDOW_MS,
+  BROWSER_COOKIE_REMOVAL_GRACE_MS,
+  BrowserCookieChangeObserver,
+} from "../../browser-view/storage/browser-cookie-change-observer";
+import {
+  FakeCookieChangeSource,
+  makeCookie,
+  makeSessionCookie,
+} from "../../browser-view/storage/__tests__/cookie-jar-fixture";
 
 /**
  * The jar plane in the main process (browser-security-hardening H10).
@@ -74,8 +85,10 @@ import {
  */
 
 vi.mock("../../app/logger", () => ({
-  log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+  log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
   describeLogError: (error: unknown) => String(error),
+  isDebugEnabled: () => false,
+  sanitizeLogFields: (fields: Record<string, unknown>) => fields,
 }));
 vi.mock("electron", () => ({
   app: { getPath: () => "/tmp/traycer-desktop-test" },
@@ -4677,5 +4690,117 @@ describe("a removal from this desktop's own jar", () => {
       removalGeneration: 0,
     });
     registry.dispose();
+  });
+  describe("a site's sign-out of a session a home seeded, from the jar's own observer", () => {
+    /**
+     * The home's seed of a persistent and a session cookie, then the site's
+     * logout expiring both in one response, through a real observer
+     * configured as the account jar's is and past its first minute.
+     */
+    async function signOutOfSeededSession(
+      harness: RegistryHarness,
+    ): Promise<void> {
+      let graceClockMs = 0;
+      const source = new FakeCookieChangeSource();
+      const observer = new BrowserCookieChangeObserver({
+        cookies: source,
+        emit: harness.jar.emitObservedDelta,
+        now: () => 5,
+        removalGraceClock: () => graceClockMs,
+        coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
+        singleHome: false,
+        onLocalCookieWrite: () => undefined,
+        onSiteRemoval: () => undefined,
+      });
+      observer.attach();
+      graceClockMs += BROWSER_COOKIE_REMOVAL_GRACE_MS;
+      const signIn = [
+        {
+          ...makeCookie({ name: "local_persist", domain: "example.com" }),
+          value: "owner",
+        },
+        {
+          ...makeSessionCookie({
+            name: "local_session",
+            domain: "example.com",
+          }),
+          value: "sess-5005",
+        },
+      ];
+      observer.noteAppliedKeys(
+        signIn.map(({ name }) => ({ domain: "example.com", name, path: "/" })),
+      );
+      signIn.forEach((cookie) => {
+        source.set(cookie);
+      });
+      await observer.flush();
+      signIn.forEach((cookie) => {
+        source.removeWithCause(cookie, "expired-overwrite");
+      });
+      await observer.flush();
+      observer.dispose();
+    }
+
+    it("reaches a 2.6 home byte for byte as before 2.7: the session cookie's removal only by its absence", async () => {
+      const harness = createRegistryHarness();
+      const registry = new BrowserSessionsRegistry(harness.deps);
+      const session = await openStreamWithVersion(
+        harness,
+        registry,
+        "window-a",
+        OPEN_REQUEST.hostId,
+        6,
+      );
+
+      await signOutOfSeededSession(harness);
+
+      expect(
+        JSON.stringify(session.framesOfKind("primaryProfileDelta").at(-1)),
+      ).toBe(
+        '{"kind":"primaryProfileDelta","hasBinaryPayload":false,"domain":"example.com","cookies":[],"removedKeys":[{"domain":"example.com","name":"local_persist","path":"/"}],"issuedAt":5}',
+      );
+      registry.dispose();
+    });
+
+    it("names both removals to a 2.7 home, each with the value it ended", async () => {
+      const harness = createRegistryHarness();
+      const registry = new BrowserSessionsRegistry(harness.deps);
+      const session = await openStreamWithVersion(
+        harness,
+        registry,
+        "window-a",
+        OPEN_REQUEST.hostId,
+        7,
+      );
+
+      await signOutOfSeededSession(harness);
+
+      expect(session.framesOfKind("primaryProfileDelta").at(-1)).toEqual({
+        kind: "primaryProfileDelta",
+        hasBinaryPayload: false,
+        domain: "example.com",
+        cookies: [],
+        removedKeys: [
+          {
+            domain: "example.com",
+            name: "local_persist",
+            path: "/",
+            valueDigest: browserCookieValueDigest("owner"),
+            withinRemovalGrace: false,
+          },
+          {
+            domain: "example.com",
+            name: "local_session",
+            path: "/",
+            valueDigest: browserCookieValueDigest("sess-5005"),
+            withinRemovalGrace: false,
+          },
+        ],
+        issuedAt: 5,
+        removalId: expect.any(String),
+        removalsOnly: false,
+      });
+      registry.dispose();
+    });
   });
 });
