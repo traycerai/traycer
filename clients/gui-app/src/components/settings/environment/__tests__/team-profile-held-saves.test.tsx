@@ -88,6 +88,7 @@ async function openHeldProfileEditor() {
         providers: [claudeLoginProviderRow()],
         native: null,
       }),
+      "environment.readNow": () => ({ applied: true }),
     },
     "providers",
   );
@@ -178,7 +179,7 @@ describe("A team profile record write held before it is sent", () => {
     expect(toast.error).not.toHaveBeenCalled();
   });
 
-  it("sends a held Remove to no one when the window switched before the release", async () => {
+  it("sends a held Remove to no one, and hands nothing to the computer, when the window switched before the release", async () => {
     const { harness, signIn, editor } = await openHeldProfileEditor();
     await userEvent.click(
       within(editor).getByRole("button", { name: "Remove profile" }),
@@ -199,6 +200,7 @@ describe("A team profile record write held before it is sent", () => {
     await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
 
     expect(recordPosts("remove")).toEqual([]);
+    expect(harness.paramsOf("environment.readNow")).toEqual([]);
     expect(toast.error).not.toHaveBeenCalled();
   });
 
