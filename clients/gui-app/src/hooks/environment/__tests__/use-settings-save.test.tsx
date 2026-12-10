@@ -1167,6 +1167,12 @@ describe("Memories on a computer running a team environment", () => {
     fireEvent.click(toggle);
     await waitForSaveToEnd(harness);
     expect(itemWrites(harness)).toHaveLength(1);
+    const write = harness.authnRequests.find(
+      (request) => request.method === "PUT" && request.url.includes("/items/"),
+    );
+    if (write === undefined) throw new Error("expected the service write");
+    expect(write.url).toContain(`/environments/${ENVIRONMENT_ID}/items/`);
+    expect(write.headers[EXPECTED_HOST_ID_HEADER]).toBe(HOST_ID);
     expect(keptWriteSchema.parse(itemWrites(harness)[0]?.body)).toMatchObject({
       revision: 1,
       value: { enabled: true },

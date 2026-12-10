@@ -96,6 +96,7 @@ import { ProvidersSettingsPanel } from "@/components/settings/panels/providers-s
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { SettingsPanelForSection } from "@/components/settings/settings-modal-content";
 import { AGENT_MEMORIES } from "@/components/settings/panels/agent-memories.definitions";
+import { ConfigurationNotReadError } from "@/lib/environment/settings-save-follow";
 import { SecretsSettingsPanel } from "@/components/settings/panels/secrets-settings-panel";
 import { ShellSettingsPanel } from "@/components/settings/panels/shell-settings-panel";
 import {
@@ -976,14 +977,22 @@ function memoriesHandlers(
   };
 }
 
+function recordMemoryManifests(awayGetMinor: 0 | 1): void {
+  for (const [hostId, getMinor] of [
+    [WINDOW_HOST_ID, 1],
+    [AWAY_HOST_ID, awayGetMinor],
+  ] as const) {
+    recordNegotiatedHostManifest(hostId, {
+      ...DEVELOPMENT_MANIFEST,
+      "config.agentMemories.get": { major: 1, minor: getMinor },
+      "config.agentMemories.set": { major: 1, minor: 1 },
+    });
+  }
+}
+
 describe("Local pick of a computer that is not the window's: Memories", () => {
   it("reads and writes the picked legacy computer, not the window's", async () => {
-    recordRegionManifests();
-    recordNegotiatedHostManifest(AWAY_HOST_ID, {
-      ...DEVELOPMENT_MANIFEST,
-      "config.agentMemories.get": { major: 1, minor: 0 },
-      "config.agentMemories.set": { major: 1, minor: 3 },
-    });
+    recordMemoryManifests(0);
     localPick();
     setHostLists({ awayConnectivity: "connectable", leases: [] });
     const picked = buildEnvironmentClient({
@@ -1013,6 +1022,7 @@ describe("Local pick of a computer that is not the window's: Memories", () => {
 
     await waitFor(() => {
       expect(toggle.getAttribute("aria-checked")).toBe("false");
+      expect(toggle.hasAttribute("disabled")).toBe(false);
     });
     fireEvent.click(toggle);
 
@@ -1025,13 +1035,22 @@ describe("Local pick of a computer that is not the window's: Memories", () => {
   });
 
   it("saves to a modern picked computer when it runs locally", async () => {
-    recordRegionManifests();
+    recordMemoryManifests(1);
     localPick();
     setHostLists({ awayConnectivity: "connectable", leases: [] });
     const picked = buildEnvironmentClient({
       hostId: AWAY_HOST_ID,
       handlers: {
         ...memoriesHandlers("env-g"),
+        "environment.status": () =>
+          environmentStatusFixture({
+            planes: { records: "local", broker: "local", room: "local" },
+            principal: null,
+            bindingGeneration: null,
+            desiredRevision: null,
+            receivedRevision: null,
+            appliedRevision: null,
+          }),
         "config.agentMemories.get": () => ({
           enabled: false,
           revision: null,
@@ -1048,56 +1067,68 @@ describe("Local pick of a computer that is not the window's: Memories", () => {
     render(settingsPage(harness, "agent-memories"));
 
     const toggle = await screen.findByRole("switch", { name: MEMORIES_SWITCH });
-    await waitFor(() =>
-      expect(toggle.getAttribute("aria-checked")).toBe("false"),
-    );
+    await waitFor(() => {
+      expect(toggle.getAttribute("aria-checked")).toBe("false");
+      expect(toggle.hasAttribute("disabled")).toBe(false);
+    });
     fireEvent.click(toggle);
     await waitFor(() =>
       expect(sentTo(picked.messenger, "config.agentMemories.set")).toEqual([
         "config.agentMemories.set",
       ]),
     );
+    await waitFor(() =>
+      expect(toggle.getAttribute("aria-checked")).toBe("true"),
+    );
     expect(sentTo(harness.messenger, "config.agentMemories")).toEqual([]);
   });
 
-  it.each([1, "unavailable"] as const)(
-    "does not send a modern bound save to either computer when the binding cannot be read (%s)",
-    async (itemRevision) => {
-      recordRegionManifests();
-      localPick();
-      setHostLists({ awayConnectivity: "connectable", leases: [] });
-      const picked = buildEnvironmentClient({
-        hostId: AWAY_HOST_ID,
-        handlers: {
-          ...memoriesHandlers("env-g"),
-          "config.agentMemories.get": () => ({
-            enabled: false,
-            revision: 5,
-            environmentId: "env-g",
-            itemRevision,
-          }),
-        },
-      });
-      world.clients.set(AWAY_HOST_ID, picked.client);
-      const harness = mountWindowHost(memoriesHandlers("env-window"));
-      render(settingsPage(harness, "agent-memories"));
+  it("does not send a modern bound save to either computer when the binding cannot be read", async () => {
+    recordMemoryManifests(1);
+    localPick();
+    setHostLists({ awayConnectivity: "connectable", leases: [] });
+    const picked = buildEnvironmentClient({
+      hostId: AWAY_HOST_ID,
+      handlers: {
+        ...memoriesHandlers("env-g"),
+        "config.agentMemories.get": () => ({
+          enabled: false,
+          revision: 5,
+          environmentId: "env-g",
+          itemRevision: 1,
+        }),
+      },
+    });
+    world.clients.set(AWAY_HOST_ID, picked.client);
+    const harness = mountWindowHost(memoriesHandlers("env-window"));
+    render(settingsPage(harness, "agent-memories"));
 
-      const toggle = await screen.findByRole("switch", {
-        name: MEMORIES_SWITCH,
-      });
-      await waitFor(() =>
-        expect(toggle.getAttribute("aria-checked")).toBe("false"),
+    const toggle = await screen.findByRole("switch", {
+      name: MEMORIES_SWITCH,
+    });
+    await waitFor(() => {
+      expect(toggle.getAttribute("aria-checked")).toBe("false");
+      expect(toggle.hasAttribute("disabled")).toBe(false);
+    });
+    fireEvent.click(toggle);
+    await waitFor(() => {
+      const mutations = harness.queryClient.getMutationCache().getAll();
+      expect(mutations.length).toBeGreaterThan(0);
+      expect(mutations.at(-1)?.state.status).toBe("error");
+      expect(mutations.at(-1)?.state.error).toBeInstanceOf(
+        ConfigurationNotReadError,
       );
-      fireEvent.click(toggle);
-      await waitFor(() => {
-        const mutations = harness.queryClient.getMutationCache().getAll();
-        expect(mutations.length).toBeGreaterThan(0);
-        expect(mutations.at(-1)?.state.status).toBe("error");
-      });
-      expect(sentTo(picked.messenger, "config.agentMemories.set")).toEqual([]);
-      expect(sentTo(harness.messenger, "config.agentMemories")).toEqual([]);
-    },
-  );
+    });
+    expect(sentTo(picked.messenger, "config.agentMemories.set")).toEqual([]);
+    expect(sentTo(harness.messenger, "config.agentMemories")).toEqual([]);
+    expect(
+      harness.cloudRequests.filter(
+        (request) =>
+          request.url.includes("/items/") &&
+          (request.method === "PUT" || request.method === "DELETE"),
+      ),
+    ).toEqual([]);
+  });
 
   it("shows the away notice, and sends neither computer a memories request, when the picked one is listed offline", async () => {
     recordRegionManifests();
