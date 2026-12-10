@@ -79,7 +79,7 @@ describe("FallbackLadderEditor", () => {
     }
     expect(
       screen.getAllByText(
-        "Switching accounts or models starts a new agent session using this chat's history, and retries the blocked message there. Messages waiting to run use the new account or model too.",
+        "Switching accounts or models starts a new agent session using this agent's history, and retries the blocked message there. Messages waiting to run use the new account or model too.",
       ),
     ).toHaveLength(1);
     expect(screen.queryByText("Help")).toBeNull();

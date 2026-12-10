@@ -141,7 +141,7 @@ function countStatus(count: HistoryCount, unit: string): string | null {
   if (count === "pending") return `Searching ${unit}…`;
   const label =
     count === "1"
-      ? unit.replace(/^(tasks|chats)\b/, (word) => word.slice(0, -1))
+      ? unit.replace(/^(tasks|agents)\b/, (word) => word.slice(0, -1))
       : unit;
   return `${count} ${label}`;
 }

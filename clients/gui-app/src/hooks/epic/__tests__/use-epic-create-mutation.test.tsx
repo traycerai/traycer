@@ -1068,7 +1068,7 @@ describe("useEpicCreateForClient seed hold", () => {
         }),
       );
       expect(JSON.stringify(vi.mocked(toast.error).mock.calls)).toContain(
-        "Work Mac can't create epics",
+        "Work Mac can't create tasks",
       );
       expect(pollMocks.pollEpicExistence).not.toHaveBeenCalled();
     });

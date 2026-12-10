@@ -182,7 +182,7 @@ function StubChatTargetMenu(props: {
               role="menuitem"
               onClick={props.onSelectNewChat}
             >
-              New chat
+              New agent
             </button>
           )}
         </div>
@@ -763,7 +763,7 @@ describe("the comment draft box's Send to agent", () => {
   });
 });
 
-describe("the draft box's New chat", () => {
+describe("the draft box's New agent", () => {
   async function openPicker(): Promise<void> {
     storeDraft({});
     renderPopover(SURFACE, null);
@@ -805,7 +805,7 @@ describe("the draft box's New chat", () => {
   it.each([
     ["a host below the minor", { major: 1, minor: 4 }],
     ["a host that has not negotiated", null],
-  ])("offers no New chat for %s", async (_name, version) => {
+  ])("offers no New agent for %s", async (_name, version) => {
     if (version !== null)
       recordNegotiatedHostManifest(SCOPE.hostId, {
         "epic.createChat": version,
